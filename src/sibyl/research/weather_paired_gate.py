@@ -1,0 +1,603 @@
+"""The paired, event-level weather promotion gate (RSI PR-3b, bar ``weather-venue-bar-v3``).
+
+PURE. No I/O: every input (the rounds' paired records, the family matrix, the family's
+trial count K and the R2 verdict) is passed in, so the whole gate is a function of what
+the tournament already persisted. ``WeatherTournament.is_auto_promotable`` calls
+:func:`assess` after the base strict gates pass, where the ``PAIRED_GATE_ABSENT`` latch
+used to be.
+
+THE EVIDENCE. A challenger's round carries ``paired``: per event, the incumbent's and the
+challenger's event Brier on exactly the events the challenger scored, and the event's
+cell count. The per-event GAIN is ``b_base - b_ch`` (positive = the challenger scored
+better), on the same scale as the bar's ``ic_delta``.
+
+THE CONDITIONS (all conjunctive; the design's table, G1-G6; G7, shadow only, is the
+promotion path's):
+
+- G1: a scored round with no usable paired record is not evidence, and ends the streak.
+- G2: per round, the family-corrected lower bound of the mean gain must exceed ``delta``,
+  on at least ``min_events_per_round`` events. The correction is the studentized
+  max-statistic over the family on ONE joint event bootstrap per round
+  (:func:`round_lower_bound`); Bonferroni over K when the family matrix cannot be used.
+- G3: ``streak_required`` consecutive passing rounds, spaced, with disjoint event sets.
+- G4: the streak's events, deduplicated, reach ``min_events`` on ``min_dates`` target
+  dates; duplicate records that disagree refuse.
+- G5: the challenger's event Brier over those events is strictly below the in-sample
+  constant (climatology) forecast's.
+- G6: the scorecard's ``R2/weather`` verdict is PASS.
+
+Codes returned here are the string values of ``tournament.ReasonCode`` members; the
+tournament maps them (and a test pins that every one exists there).
+"""
+
+from __future__ import annotations
+
+import functools
+import hashlib
+import json
+import math
+import random
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from typing import Any
+
+import numpy as np
+
+# ---- codes (tournament.ReasonCode values) -----------------------------------------
+
+PAIRED_MISSING = "paired_missing"
+ROUND_TOO_SMALL = "round_too_small"
+PAIRED_LB_BELOW_DELTA = "paired_lb_below_delta"
+FAMILY_COUNT_UNREADABLE = "family_count_unreadable"
+STREAK_BELOW_REQUIRED = "streak_below_required"
+EVIDENCE_FLOOR_UNMET = "evidence_floor_unmet"
+EVENT_RECORDS_DISAGREE = "event_records_disagree"
+CLIMATOLOGY_FLOOR = "climatology_floor"
+R2_NOT_PASS = "r2_not_pass"
+R2_UNMEASURED = "r2_unmeasured"
+PAIRED_GATE_PASS = "paired_gate_pass"
+
+#: No judgement rendered: archived INSUFFICIENT, never FAIL (the archive serves FAIL
+#: rows as "already tried and failed"). The rest of the refusals here are judgements.
+INSUFFICIENT_CODES = frozenset(
+    {
+        PAIRED_MISSING,
+        ROUND_TOO_SMALL,
+        FAMILY_COUNT_UNREADABLE,
+        EVIDENCE_FLOOR_UNMET,
+        EVENT_RECORDS_DISAGREE,
+        R2_NOT_PASS,
+        R2_UNMEASURED,
+    }
+)
+
+#: A bootstrap standard error at or below this is ZERO: the θ is excluded from the max
+#: and cannot pass. Gains are Brier differences on [0, 1], and the identity θ's are
+#: float round-off (about 1e-17), which must not be studentized into noise.
+ZERO_SE_TOL = 1e-12
+
+
+@dataclass(frozen=True)
+class PairedGateSpec:
+    """The paired gate's thresholds, as ONE committed value. Its digest is written into
+    bar v3's ``paired_gate`` text, so the bar's digest covers every field here while
+    ``PromotionBar``'s own schema (and so v1's and v2's digests) stays unchanged.
+    A changed field is a new spec version, never an edit in place."""
+
+    version: str
+    delta: float
+    alpha: float
+    multiplicity: str
+    n_boot: int
+    seed_rule: str
+    bootstrap_unit: str
+    min_events_per_round: int
+    min_events: int
+    min_dates: int
+    date_basis: str
+    climatology: str
+    r2: str
+
+    def digest(self) -> str:
+        """First 16 hex of sha256 over the sorted-key JSON of EVERY field."""
+        payload = json.dumps(asdict(self), sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(payload.encode()).hexdigest()[:16]
+
+
+PAIRED_GATE_V1 = PairedGateSpec(
+    version="paired-gate-v1",
+    delta=0.02,
+    alpha=0.05,
+    multiplicity="maxstat_studentized_joint",
+    n_boot=10_000,
+    seed_rule="sha256(family_tag|round_at|event_set_sha256|spec_digest), first 16 hex",
+    bootstrap_unit="event",
+    min_events_per_round=10,
+    min_events=60,
+    min_dates=7,
+    date_basis="target",
+    climatology="in_sample_constant",
+    r2="scorecard_R2/weather",
+)
+
+
+# ---- the records ------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PairedEvent:
+    """One event of a round's paired record: ``[event_key, b_base, b_ch, n_cells]``."""
+
+    key: str
+    b_base: float
+    b_ch: float
+    n_cells: int
+
+    @property
+    def gain(self) -> float:
+        return self.b_base - self.b_ch
+
+
+def _brier_value(x: Any) -> float | None:
+    if isinstance(x, bool) or not isinstance(x, (int, float)):
+        return None
+    v = float(x)
+    return v if math.isfinite(v) and 0.0 <= v <= 1.0 else None
+
+
+def parse_paired(paired: Any) -> tuple[PairedEvent, ...] | None:
+    """The round's paired events, or None when the record is absent or malformed.
+
+    Malformed is fail-closed (no evidence): not a mapping, no ``events`` list, an entry
+    that is not ``[str, Brier, Brier, int >= 1]``, a Brier outside [0, 1] or non-finite,
+    or an event key repeated within the round (the scorer writes one entry per event).
+    """
+    if not isinstance(paired, Mapping):
+        return None
+    raw = paired.get("events")
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return None
+    out: list[PairedEvent] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, (list, tuple)) or len(item) != 4:
+            return None
+        key, b_base, b_ch, n_cells = item
+        base, ch = _brier_value(b_base), _brier_value(b_ch)
+        if (
+            not isinstance(key, str)
+            or key in seen
+            or base is None
+            or ch is None
+            or isinstance(n_cells, bool)
+            or not isinstance(n_cells, int)
+            or n_cells < 1
+        ):
+            return None
+        seen.add(key)
+        out.append(PairedEvent(key, base, ch, n_cells))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class FamilyMatrix:
+    """One round's family matrix (FOLD 6): every family θ scored on the round's events.
+
+    ``events`` is ``(event_key, b_base, n_cells)`` per event; ``b_ch`` maps each family
+    digest to its per-event Brier in ``events`` order. The gain matrix is
+    ``b_base - b_ch``, event x digest.
+    """
+
+    events: tuple[tuple[str, float, int], ...]
+    b_ch: Mapping[str, tuple[float, ...]]
+
+
+def parse_matrix(raw: Any) -> FamilyMatrix | None:
+    """A persisted family matrix, or None when absent or malformed (then the gate falls
+    back to Bonferroni over K: :func:`round_lower_bound`)."""
+    if not isinstance(raw, Mapping):
+        return None
+    events, b_ch = raw.get("events"), raw.get("b_ch")
+    if not isinstance(events, (list, tuple)) or not events or not isinstance(b_ch, Mapping):
+        return None
+    evs: list[tuple[str, float, int]] = []
+    keys: set[str] = set()
+    for e in events:
+        if not isinstance(e, (list, tuple)) or len(e) != 3:
+            return None
+        key, b_base, n_cells = e
+        base = _brier_value(b_base)
+        if (
+            not isinstance(key, str)
+            or key in keys
+            or base is None
+            or isinstance(n_cells, bool)
+            or not isinstance(n_cells, int)
+            or n_cells < 1
+        ):
+            return None
+        keys.add(key)
+        evs.append((key, base, n_cells))
+    rows: dict[str, tuple[float, ...]] = {}
+    for digest, row in b_ch.items():
+        if not isinstance(digest, str) or not isinstance(row, (list, tuple)):
+            return None
+        vals = tuple(_brier_value(v) for v in row)
+        if len(vals) != len(evs) or any(v is None for v in vals):
+            return None
+        rows[digest] = tuple(float(v) for v in vals if v is not None)
+    if not rows:
+        return None
+    return FamilyMatrix(tuple(evs), rows)
+
+
+def parse_target_date(event_key: str) -> date | None:
+    """``WX:DAILY_HIGH:2026-09-22:NY`` -> 2026-09-22; None for any other shape (the same
+    rule as ``weather_fitness._parse_event_key``, which this module may not import:
+    it is PURE and that module carries the loader)."""
+    parts = event_key.split(":")
+    if len(parts) != 4 or parts[0] != "WX" or parts[1] != "DAILY_HIGH":
+        return None
+    try:
+        return date.fromisoformat(parts[2])
+    except ValueError:
+        return None
+
+
+# ---- G2: the per-round, family-corrected lower bound ------------------------------
+
+
+def event_set_sha256(keys: Sequence[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest()
+
+
+def bootstrap_seed(
+    family_tag: str, round_at: str, keys: Sequence[str], spec: PairedGateSpec
+) -> int:
+    """The round's ONE seed: from the family version, the round, its event set and the
+    spec, NEVER from a θ's digest, so every θ of a round is judged on the same resample
+    and the critical value cannot depend on which θ is asked about."""
+    text = f"{family_tag}|{round_at}|{event_set_sha256(keys)}|{spec.digest()}"
+    return int(hashlib.sha256(text.encode()).hexdigest()[:16], 16)
+
+
+@functools.lru_cache(maxsize=64)
+def bootstrap_indices(seed: int, n_events: int, n_boot: int) -> np.ndarray:
+    """``n_boot`` x ``n_events`` event indices, resampled with replacement.
+
+    Drawn from ``random.Random(seed).random()``, the one stream Python guarantees to
+    reproduce across versions for a given seed, so a re-run reproduces the bound exactly.
+    Memoized, because every θ of a round is judged on the same resample; the array is
+    read-only so no caller can alter another's.
+    """
+    rng = random.Random(seed)
+    draws = [int(rng.random() * n_events) for _ in range(n_boot * n_events)]
+    out = np.asarray(draws, dtype=np.int64).reshape(n_boot, n_events)
+    out.flags.writeable = False
+    return out
+
+
+def _quantile(values: np.ndarray, q: float) -> float:
+    return float(np.quantile(values, q, method="linear"))
+
+
+@dataclass(frozen=True)
+class RoundBound:
+    """G2 on one round for one θ."""
+
+    passed: bool
+    code: str | None
+    method: str
+    n_events: int
+    k: int | None
+    mean: float | None = None
+    lb: float | None = None
+    crit: float | None = None
+    detail: str = ""
+
+
+def _matrix_problem(
+    matrix: FamilyMatrix | None,
+    events: tuple[PairedEvent, ...],
+    digest: str,
+    k: int,
+    family_digests: frozenset[str] | None,
+) -> str | None:
+    """Why the family matrix cannot carry this θ's round, or None."""
+    if matrix is None:
+        return "no family matrix for the round"
+    if len(matrix.b_ch) < k:
+        return f"the matrix covers {len(matrix.b_ch)} of K={k} digests"
+    if family_digests is not None and not family_digests <= set(matrix.b_ch):
+        missing = len(family_digests - set(matrix.b_ch))
+        return f"the matrix lacks {missing} of the family's {len(family_digests)} digests"
+    row = matrix.b_ch.get(digest)
+    if row is None:
+        return "the matrix has no row for this digest"
+    if [e[0] for e in matrix.events] != [e.key for e in events]:
+        return "the matrix's events are not this round's"
+    for (key, b_base, n_cells), b_ch, ev in zip(matrix.events, row, events, strict=True):
+        if (b_base, b_ch, n_cells) != (ev.b_base, ev.b_ch, ev.n_cells):
+            return f"the matrix disagrees with the paired record at {key}"
+    return None
+
+
+def round_lower_bound(
+    events: tuple[PairedEvent, ...],
+    matrix: FamilyMatrix | None,
+    *,
+    digest: str,
+    k: int | None,
+    spec: PairedGateSpec,
+    family_tag: str,
+    round_at: str,
+    family_digests: frozenset[str] | None = None,
+) -> RoundBound:
+    """G2: does this θ's family-corrected lower bound on the round's mean gain exceed
+    ``spec.delta``?
+
+    THE MAX-STATISTIC (FOLDS 1-3). One joint bootstrap per round: each replicate
+    resamples the event indices ONCE and every θ of the family matrix is recomputed on
+    them. Each θ's bootstrap standard error ``se_k`` is the spread of its replicate means;
+    ``T* = max_k (m*_k - m_k) / se_k`` over the θ with a non-zero ``se_k``; ``c`` is T*'s
+    ``1 - alpha`` quantile; ``LB_k = m_k - c * se_k``. A zero-se θ (the identity, whose
+    gains are 0) is excluded from the max and cannot pass.
+
+    THE FALLBACK. When the matrix is missing, holds fewer than K digests or not every one
+    of ``family_digests`` (the registry's, when the caller has them), or does not
+    reproduce this θ's paired record on the same events, the bound is Bonferroni over K:
+    the ``alpha / K`` quantile of this θ's own replicate means. The reason names it.
+    """
+    n = len(events)
+    if n < spec.min_events_per_round:
+        return RoundBound(
+            False, ROUND_TOO_SMALL, "none", n, k,
+            detail=f"{n} scored events < {spec.min_events_per_round}",
+        )  # fmt: skip
+    if k is None or k < 1:
+        return RoundBound(
+            False, FAMILY_COUNT_UNREADABLE, "none", n, k,
+            detail=f"the family's trial count K is unreadable ({k!r})",
+        )  # fmt: skip
+    idx = bootstrap_indices(
+        bootstrap_seed(family_tag, round_at, [e.key for e in events], spec), n, spec.n_boot
+    )
+    own = np.asarray([e.gain for e in events], dtype=np.float64)
+    mean = float(own.mean())
+    problem = _matrix_problem(matrix, events, digest, k, family_digests)
+    if problem is not None:
+        lb = _quantile(own[idx].mean(axis=1), spec.alpha / k)
+        passed = lb > spec.delta
+        return RoundBound(
+            passed, None if passed else PAIRED_LB_BELOW_DELTA, "bonferroni", n, k,
+            mean=mean, lb=lb,
+            detail=f"Bonferroni over K={k} ({problem}): LB {lb:.4f} vs delta {spec.delta}",
+        )  # fmt: skip
+    assert matrix is not None  # _matrix_problem returned None
+    digests = sorted(matrix.b_ch)
+    base = np.asarray([e[1] for e in matrix.events], dtype=np.float64)
+    gains = base[:, None] - np.asarray([matrix.b_ch[d] for d in digests], dtype=np.float64).T
+    means = gains.mean(axis=0)
+    boot = gains[idx].mean(axis=1)  # n_boot x digests, every θ on the SAME indices
+    se = boot.std(axis=0, ddof=1)
+    live = se > ZERO_SE_TOL
+    t = digests.index(digest)
+    if not live[t]:
+        return RoundBound(
+            False, PAIRED_LB_BELOW_DELTA, "maxstat", n, k, mean=mean,
+            detail="zero bootstrap se: excluded from the max, and cannot pass",
+        )  # fmt: skip
+    tstar = ((boot[:, live] - means[live]) / se[live]).max(axis=1)
+    crit = _quantile(tstar, 1.0 - spec.alpha)
+    lb = float(means[t] - crit * se[t])
+    passed = lb > spec.delta
+    return RoundBound(
+        passed, None if passed else PAIRED_LB_BELOW_DELTA, "maxstat", n, k,
+        mean=mean, lb=lb, crit=crit,
+        detail=(
+            f"max-stat over {int(live.sum())} of {len(digests)} θ (K={k}): c {crit:.3f}, "
+            f"LB {lb:.4f} vs delta {spec.delta}"
+        ),
+    )  # fmt: skip
+
+
+# ---- G3-G6 ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RoundInput:
+    """One recorded round of the θ being judged, as the tournament persisted it."""
+
+    round_at: str
+    ic: float | None
+    paired: Any
+    matrix: Any = None
+
+
+@dataclass(frozen=True)
+class StreakRound:
+    round_at: str
+    events: tuple[PairedEvent, ...]
+    bound: RoundBound
+
+
+@dataclass(frozen=True)
+class GateVerdict:
+    """:func:`assess`'s answer. ``snapshot`` is what the archived verdict carries (D6)."""
+
+    passed: bool
+    code: str
+    detail: str
+    streak: tuple[StreakRound, ...] = ()
+    snapshot: dict[str, Any] = field(default_factory=dict)
+
+
+def paired_streak(
+    rounds: Sequence[RoundInput],
+    *,
+    digest: str,
+    k: int | None,
+    spec: PairedGateSpec,
+    family_tag: str,
+    streak_required: int,
+    spaced: Callable[[str, str], bool],
+    family_digests: frozenset[str] | None = None,
+) -> tuple[tuple[StreakRound, ...], str | None, str]:
+    """G1-G3. Walk the θ's rounds newest-first and count the passing streak.
+
+    A round that is unscored, has no paired record (G1), is too small or has no K (G2),
+    or fails its bound (G2) ENDS the streak: a failed week is never skipped over. A
+    passing round too close to the last counted one, or sharing any event with it, is
+    not fresh evidence: it is skipped, neither counted nor breaking (the base streak's
+    spacing rule, extended to the events). Returns the counted rounds (newest first),
+    the code that stopped the walk (None if the rounds ran out or the streak completed),
+    and a detail string.
+    """
+    ordered = sorted(rounds, key=lambda r: r.round_at, reverse=True)
+    counted: list[StreakRound] = []
+    for r in ordered:
+        if len(counted) >= streak_required:
+            break
+        if r.ic is None:
+            return tuple(counted), STREAK_BELOW_REQUIRED, f"unscored round at {r.round_at}"
+        events = parse_paired(r.paired)
+        if events is None:
+            return tuple(counted), PAIRED_MISSING, f"no usable paired record at {r.round_at}"
+        bound = round_lower_bound(
+            events, parse_matrix(r.matrix), digest=digest, k=k, spec=spec,
+            family_tag=family_tag, round_at=r.round_at, family_digests=family_digests,
+        )  # fmt: skip
+        if not bound.passed:
+            assert bound.code is not None
+            return tuple(counted), bound.code, f"{r.round_at}: {bound.detail}"
+        if counted:
+            last = counted[-1]
+            if not spaced(last.round_at, r.round_at):
+                continue
+            if {e.key for e in last.events} & {e.key for e in events}:
+                continue
+        counted.append(StreakRound(r.round_at, events, bound))
+    return tuple(counted), None, ""
+
+
+def evidence_floor(
+    streak: Sequence[StreakRound], spec: PairedGateSpec
+) -> tuple[tuple[PairedEvent, ...] | None, str | None, str]:
+    """G4. The streak's events, deduplicated by key, must reach ``min_events`` on
+    ``min_dates`` distinct TARGET dates (``date_basis="target"``).
+
+    The dedup fails closed: two records of one event that disagree in any field refuse
+    (``EVENT_RECORDS_DISAGREE``). An event whose key has no parseable target date counts
+    toward neither total. Returns the deduplicated, dated events on a pass.
+    """
+    by_key: dict[str, PairedEvent] = {}
+    for sr in streak:
+        for ev in sr.events:
+            prior = by_key.get(ev.key)
+            if prior is not None and prior != ev:
+                return None, EVENT_RECORDS_DISAGREE, f"two records of {ev.key} disagree"
+            by_key[ev.key] = ev
+    dated = {k: parse_target_date(k) for k in by_key}
+    kept = tuple(by_key[k] for k in sorted(by_key) if dated[k] is not None)
+    n_dates = len({d for d in dated.values() if d is not None})
+    detail = (
+        f"{len(kept)} events on {n_dates} target dates "
+        f"(floor {spec.min_events} on {spec.min_dates})"
+    )
+    if len(kept) < spec.min_events or n_dates < spec.min_dates:
+        return None, EVIDENCE_FLOOR_UNMET, detail
+    return kept, None, detail
+
+
+def climatology_brier(events: Sequence[PairedEvent]) -> float:
+    """The in-sample constant forecast's event Brier on these events.
+
+    Each scored event has exactly one YES cell (the loader excludes the rest), so the
+    event-weighted YES rate is ``c = mean(1 / n_e)``, and an event's Brier under the
+    constant ``c`` is ``((c - 1)^2 + (n_e - 1) c^2) / n_e``: the estimator
+    ``score_round_for_weather_venue`` reports as ``base_rate_brier``.
+    """
+    c = sum(1.0 / e.n_cells for e in events) / len(events)
+    return sum(((c - 1.0) ** 2 + (e.n_cells - 1) * c * c) / e.n_cells for e in events) / len(events)
+
+
+def climatology_floor(events: Sequence[PairedEvent]) -> tuple[str | None, str]:
+    """G5. The challenger's event Brier must be STRICTLY below climatology's."""
+    b_ch = sum(e.b_ch for e in events) / len(events)
+    b_clim = climatology_brier(events)
+    detail = f"challenger Brier {b_ch:.4f} vs climatology {b_clim:.4f}"
+    return (None if b_ch < b_clim else CLIMATOLOGY_FLOOR), detail
+
+
+def r2_permits(verdict: str | None) -> tuple[str | None, str]:
+    """G6. Only the scorecard's ``PASS`` permits; ``None`` (not measured, or the
+    measurement failed) is ``R2_UNMEASURED``; every other status is ``R2_NOT_PASS``."""
+    if verdict is None:
+        return R2_UNMEASURED, "R2/weather was not measured"
+    if verdict == "PASS":
+        return None, "R2/weather PASS"
+    return R2_NOT_PASS, f"R2/weather {verdict}"
+
+
+def assess(
+    rounds: Sequence[RoundInput],
+    *,
+    digest: str,
+    k: int | None,
+    r2_verdict: str | None,
+    spec: PairedGateSpec,
+    family_tag: str,
+    streak_required: int,
+    spaced: Callable[[str, str], bool],
+    family_digests: frozenset[str] | None = None,
+) -> GateVerdict:
+    """G1-G6 for one θ, in order; the first refusal is the verdict.
+
+    The snapshot (D6) records K, the event-set hash of every streak round, the method
+    and bound of each, and the R2 verdict, so an archived verdict can be re-adjudicated.
+    """
+    streak, stop, why = paired_streak(
+        rounds, digest=digest, k=k, spec=spec, family_tag=family_tag,
+        streak_required=streak_required, spaced=spaced, family_digests=family_digests,
+    )  # fmt: skip
+    snapshot: dict[str, Any] = {
+        "spec": spec.version,
+        "spec_digest": spec.digest(),
+        "k": k,
+        "r2_verdict": r2_verdict,
+        "streak": [
+            {
+                "round_at": s.round_at,
+                "event_set_sha256": event_set_sha256([e.key for e in s.events])[:16],
+                "n_events": s.bound.n_events,
+                "method": s.bound.method,
+                "lb": s.bound.lb,
+                "crit": s.bound.crit,
+            }
+            for s in streak
+        ],
+    }
+    if len(streak) < streak_required:
+        # No judgement (INSUFFICIENT), or the newest round itself failed its bound: that
+        # code is the verdict. A streak cut short by a later judged failure is a short
+        # streak.
+        if stop in INSUFFICIENT_CODES or (stop == PAIRED_LB_BELOW_DELTA and not streak):
+            assert stop is not None
+            return GateVerdict(False, stop, why, streak, snapshot)
+        return GateVerdict(
+            False, STREAK_BELOW_REQUIRED,
+            f"paired streak {len(streak)} < {streak_required}" + (f" ({why})" if why else ""),
+            streak, snapshot,
+        )  # fmt: skip
+    kept, code, detail = evidence_floor(streak, spec)
+    if kept is None:
+        assert code is not None
+        return GateVerdict(False, code, detail, streak, snapshot)
+    code, clim = climatology_floor(kept)
+    if code is not None:
+        return GateVerdict(False, code, clim, streak, snapshot)
+    code, r2 = r2_permits(r2_verdict)
+    if code is not None:
+        return GateVerdict(False, code, r2, streak, snapshot)
+    return GateVerdict(True, PAIRED_GATE_PASS, f"{detail}; {clim}; {r2}", streak, snapshot)

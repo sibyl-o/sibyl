@@ -1,0 +1,521 @@
+"""RSI PR-3b: the paired, event-level weather promotion gate (the pure module).
+
+Each test names the design row it pins (DESIGN rev 3, §2-§3). The module is pure, so
+these build its inputs directly; the tournament and round-script wiring is tested
+where it lives.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import math
+import random
+from datetime import date, datetime, timedelta
+from typing import Any
+
+import numpy as np
+import pytest
+
+from sibyl.research import weather_paired_gate as G
+
+SPEC = G.PAIRED_GATE_V1
+FAMILY = "weather_logit_blend_v1"
+T0 = datetime(2026, 10, 5, 7, 30)
+
+
+def _key(i: int, *, dates: int = 7, start: date = date(2026, 10, 1)) -> str:
+    """Event i, on one of ``dates`` target dates; the city suffix keeps keys distinct."""
+    return f"WX:DAILY_HIGH:{(start + timedelta(days=i % dates)).isoformat()}:C{i}"
+
+
+def _events(gains: list[float], *, b0: float = 0.5, n_cells: int = 5, start: int = 0,
+            dates: int = 7) -> list[list[Any]]:  # fmt: skip
+    return [[_key(start + i, dates=dates), b0, b0 - g, n_cells] for i, g in enumerate(gains)]
+
+
+def _gains(n: int, mean: float, sd: float, seed: int) -> list[float]:
+    rng = random.Random(seed)
+    return [mean + sd * rng.gauss(0.0, 1.0) for _ in range(n)]
+
+
+def _family(n: int, *, seed: int, k: int = 12, lift: float = 0.0,
+            noise: float = 0.01) -> dict[str, list[float]]:  # fmt: skip
+    """k correlated θ: one common per-event factor, scaled per θ, plus ``noise``.
+    θ ``d00`` is lifted by ``lift`` on every event."""
+    rng = random.Random(seed)
+    common = [0.05 + 0.06 * rng.gauss(0.0, 1.0) for _ in range(n)]
+    fam: dict[str, list[float]] = {}
+    for j in range(k):
+        scale = 0.6 + 0.8 * j / max(k - 1, 1)
+        fam[f"d{j:02d}"] = [
+            c * scale + noise * rng.gauss(0.0, 1.0) + (lift if j == 0 else 0.0) for c in common
+        ]
+    return fam
+
+
+def _matrix(fam: dict[str, list[float]], *, b0: float = 0.5, n_cells: int = 5,
+            start: int = 0) -> dict[str, Any]:  # fmt: skip
+    n = len(next(iter(fam.values())))
+    return {
+        "events": [[_key(start + i), b0, n_cells] for i in range(n)],
+        "b_ch": {d: [b0 - g for g in gs] for d, gs in fam.items()},
+    }
+
+
+def _paired(gains: list[float], **kw: Any) -> dict[str, Any]:
+    return {"baseline_brier": 0.5, "events": _events(gains, **kw)}
+
+
+def _bound(gains: list[float], matrix: Any, *, digest: str = "d00", k: int | None = 12,
+           round_at: str = "2026-10-05T07:30:00+00:00", spec: G.PairedGateSpec = SPEC,
+           **kw: Any) -> G.RoundBound:  # fmt: skip
+    events = G.parse_paired(_paired(gains, **kw))
+    assert events is not None
+    return G.round_lower_bound(
+        events, G.parse_matrix(matrix), digest=digest, k=k, spec=spec, family_tag=FAMILY,
+        round_at=round_at,
+    )  # fmt: skip
+
+
+def _spaced(newer: str, older: str) -> bool:
+    a, b = datetime.fromisoformat(newer), datetime.fromisoformat(older)
+    return abs((a - b).total_seconds()) >= 6 * 86400
+
+
+# ── §1: the spec ─────────────────────────────────────────────────────────────────────
+
+
+def _perturb(v: Any) -> Any:
+    if isinstance(v, bool):
+        return not v
+    if isinstance(v, int):
+        return v + 1
+    if isinstance(v, float):
+        return v + 0.01
+    return v + "x"
+
+
+@pytest.mark.parametrize("name", [f.name for f in dataclasses.fields(G.PairedGateSpec)])
+def test_the_spec_digest_moves_with_every_field(name):
+    old = getattr(SPEC, name)
+    new = _perturb(old)
+    assert new != old, "the perturbation must differ from the value it replaces"
+    assert dataclasses.replace(SPEC, **{name: new}).digest() != SPEC.digest()
+
+
+def test_the_v1_spec_is_the_designs():
+    assert (SPEC.delta, SPEC.alpha, SPEC.n_boot) == (0.02, 0.05, 10_000)
+    assert (SPEC.bootstrap_unit, SPEC.date_basis) == ("event", "target")
+    assert (SPEC.min_events_per_round, SPEC.min_events, SPEC.min_dates) == (10, 60, 7)
+    assert SPEC.multiplicity == "maxstat_studentized_joint"
+
+
+# ── the records ────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "paired",
+    [
+        None,
+        [],
+        {},
+        {"events": []},
+        {"events": [["k", 0.5, 0.4]]},
+        {"events": [[1, 0.5, 0.4, 5]]},
+        {"events": [["k", 0.5, 1.2, 5]]},
+        {"events": [["k", float("nan"), 0.4, 5]]},
+        {"events": [["k", 0.5, 0.4, 0]]},
+        {"events": [["k", 0.5, 0.4, True]]},
+        {"events": [["k", True, 0.4, 5]]},
+        {"events": [["k", 0.5, 0.4, 5], ["k", 0.5, 0.3, 5]]},
+    ],
+)
+def test_a_malformed_paired_record_is_no_evidence(paired):
+    assert G.parse_paired(paired) is None
+
+
+def test_a_paired_record_parses_to_its_gains():
+    (ev,) = G.parse_paired({"events": [["WX:DAILY_HIGH:2026-10-01:NY", 0.3, 0.1, 4]]})
+    assert ev == G.PairedEvent("WX:DAILY_HIGH:2026-10-01:NY", 0.3, 0.1, 4)
+    assert ev.gain == pytest.approx(0.2)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        None,
+        {"events": [], "b_ch": {"d": []}},
+        {"events": [["k", 0.5, 5]], "b_ch": {}},
+        {"events": [["k", 0.5, 5]], "b_ch": {"d": [0.4, 0.4]}},
+        {"events": [["k", 0.5, 5]], "b_ch": {"d": [1.5]}},
+        {"events": [["k", 0.5, 5], ["k", 0.5, 5]], "b_ch": {"d": [0.4, 0.4]}},
+    ],
+)
+def test_a_malformed_matrix_is_none(raw):
+    assert G.parse_matrix(raw) is None
+
+
+def test_the_target_date_is_parsed_from_the_event_key():
+    assert G.parse_target_date("WX:DAILY_HIGH:2026-09-22:NY") == date(2026, 9, 22)
+    for bad in ("WX:DAILY_HIGH:2026-13-22:NY", "WX:DAILY_LOW:2026-09-22:NY", "x"):
+        assert G.parse_target_date(bad) is None
+
+
+# ── G2: the per-round lower bound ──────────────────────────────────────────────────
+
+
+def test_nine_events_are_too_small_and_ten_are_judged():
+    assert _bound([0.3] * 9, None).code == G.ROUND_TOO_SMALL
+    ten = _bound(_gains(10, 0.3, 0.02, 1), None)
+    assert ten.code is None and ten.passed and ten.method == "bonferroni"
+
+
+def test_an_unreadable_k_refuses_as_insufficient():
+    b = _bound(_gains(20, 0.3, 0.02, 1), None, k=None)
+    assert b.code == G.FAMILY_COUNT_UNREADABLE and G.FAMILY_COUNT_UNREADABLE in G.INSUFFICIENT_CODES
+
+
+def test_bonferroni_k1_passes_where_k12_refuses():
+    gains = _gains(20, 0.05, 0.08, 11)
+    one, twelve = _bound(gains, None, k=1), _bound(gains, None, k=12)
+    assert one.lb is not None and twelve.lb is not None
+    assert one.lb > SPEC.delta >= twelve.lb, "precondition: the data sit between the two"
+    assert one.passed and not twelve.passed and twelve.code == G.PAIRED_LB_BELOW_DELTA
+
+
+def _own_quantile(gains: list[float], round_at: str, q: float) -> float:
+    """The q-quantile of this θ's replicate means on the round's resample, from the gains
+    as the gate computes them (b_base - b_ch off the paired record)."""
+    events = G.parse_paired(_paired(gains))
+    assert events is not None
+    keys = [e.key for e in events]
+    idx = G.bootstrap_indices(G.bootstrap_seed(FAMILY, round_at, keys, SPEC), len(keys),
+                              SPEC.n_boot)  # fmt: skip
+    own = np.asarray([e.gain for e in events])
+    return float(np.quantile(own[idx].mean(axis=1), q))
+
+
+def test_an_uncorrected_pass_that_the_family_correction_refuses():
+    """The max-stat's reason to exist: θ d00's own 5% bound clears delta, and the bound
+    corrected for the 12 θ it was tried alongside does not."""
+    at = "2026-10-05T07:30:00+00:00"
+    fam = _family(20, seed=11, lift=0.02, noise=0.05)
+    b = _bound(fam["d00"], _matrix(fam), round_at=at)
+    assert b.method == "maxstat" and b.lb is not None
+    assert _own_quantile(fam["d00"], at, SPEC.alpha) > SPEC.delta >= b.lb
+    assert not b.passed and b.code == G.PAIRED_LB_BELOW_DELTA
+
+
+def test_the_reverse_a_corrected_pass_passes():
+    fam = _family(20, seed=3, lift=0.06)
+    b = _bound(fam["d00"], _matrix(fam))
+    assert b.method == "maxstat" and b.passed and b.lb is not None and b.lb > SPEC.delta
+
+
+def test_every_theta_of_a_round_is_judged_on_one_resample():
+    """FOLD 1: one joint bootstrap per round. Two θ of the same round get the same
+    critical value; the seed takes no digest at all."""
+    fam = _family(20, seed=3)
+    m = _matrix(fam)
+    a, b = _bound(fam["d00"], m, digest="d00"), _bound(fam["d05"], m, digest="d05")
+    assert a.crit == b.crit and a.crit is not None
+    assert "digest" not in G.bootstrap_seed.__code__.co_varnames
+
+
+def test_a_rerun_reproduces_the_bound_exactly_and_another_round_resamples():
+    fam = _family(20, seed=3, lift=0.06)
+    m = _matrix(fam)
+    first = _bound(fam["d00"], m)
+    G.bootstrap_indices.cache_clear()
+    again = _bound(fam["d00"], m)
+    assert again == first
+    later = _bound(fam["d00"], m, round_at="2026-10-12T07:30:00+00:00")
+    assert later.lb != first.lb and later.crit != first.crit
+
+
+def test_the_identity_changes_nothing_about_c_and_cannot_pass():
+    """FOLD 3: a zero-se θ is excluded from the max, and refused."""
+    fam = _family(20, seed=3, lift=0.06)
+    without = _bound(fam["d00"], _matrix(fam))
+    fam_id = {**fam, "identity": [0.0] * 20}
+    with_id = _bound(fam["d00"], _matrix(fam_id))
+    assert with_id.crit == without.crit and with_id.lb == without.lb
+    ident = _bound([0.0] * 20, _matrix(fam_id), digest="identity")
+    assert not ident.passed and ident.code == G.PAIRED_LB_BELOW_DELTA
+    assert "zero bootstrap se" in ident.detail
+
+
+def test_float_round_off_is_still_zero_se():
+    """The identity's real gains are round-off, not exact zeros: here one ulp of 0.5
+    either way, a gain of about 1e-16 that must not be studentized into noise."""
+    ulp = [0.5 - math.nextafter(0.5, 1.0 if i % 2 else 0.0) for i in range(20)]
+    assert all(g != 0.0 for g in ulp)
+    fam = {**_family(20, seed=3, lift=0.06), "identity": ulp}
+    ident = _bound(fam["identity"], _matrix(fam), digest="identity")
+    assert "zero bootstrap se" in ident.detail
+
+
+def test_a_matrix_short_of_k_falls_back_to_bonferroni_over_k():
+    """K counts retired θ too: 11 rows against K=12 is not the family, so the bound is
+    Bonferroni with the divisor 12, named in the reason."""
+    fam = _family(20, seed=3, lift=0.06)
+    short = {d: g for d, g in fam.items() if d != "d11"}
+    b = _bound(fam["d00"], _matrix(short), k=12)
+    assert b.method == "bonferroni" and "covers 11 of K=12" in b.detail
+    assert b.lb == _own_quantile(fam["d00"], "2026-10-05T07:30:00+00:00", SPEC.alpha / 12)
+
+
+def test_a_matrix_of_k_rows_that_misses_a_family_digest_falls_back():
+    """The count alone is not coverage: 12 rows, one a stranger, while a family θ is
+    missing. With the registry's digests the gap is seen."""
+    fam = _family(20, seed=3, lift=0.06)
+    swapped = {**{d: g for d, g in fam.items() if d != "d11"}, "stranger": fam["d11"]}
+    events = G.parse_paired(_paired(fam["d00"]))
+    assert events is not None
+    b = G.round_lower_bound(
+        events, G.parse_matrix(_matrix(swapped)), digest="d00", k=12, spec=SPEC,
+        family_tag=FAMILY, round_at="2026-10-05T07:30:00+00:00", family_digests=frozenset(fam),
+    )  # fmt: skip
+    assert b.method == "bonferroni" and "lacks 1 of the family's 12 digests" in b.detail
+    control = _bound(fam["d00"], _matrix(fam))
+    assert control.method == "maxstat"
+
+
+def test_a_matrix_that_disagrees_with_the_paired_record_falls_back():
+    fam = _family(20, seed=3, lift=0.06)
+    m = _matrix(fam)
+    m["b_ch"]["d00"][4] -= 0.001
+    b = _bound(fam["d00"], m)
+    assert b.method == "bonferroni" and "disagrees with the paired record" in b.detail
+
+
+def test_a_matrix_over_other_events_falls_back():
+    fam = _family(20, seed=3, lift=0.06)
+    b = _bound(fam["d00"], _matrix(fam, start=100))
+    assert b.method == "bonferroni" and "events are not this round's" in b.detail
+
+
+def test_a_matrix_without_this_digest_falls_back():
+    fam = _family(20, seed=3, lift=0.06)
+    b = _bound(fam["d00"], _matrix(fam), digest="dzz")
+    assert b.method == "bonferroni" and "no row for this digest" in b.detail
+
+
+# ── G1 and G3: the streak ───────────────────────────────────────────────────────────
+
+
+def _week(i: int, gains: list[float] | None, *, start: int | None = None, ic: float | None = 0.9,
+          paired: Any = "auto", matrix: Any = None) -> G.RoundInput:  # fmt: skip
+    at = (T0 + timedelta(days=7 * i)).isoformat() + "+00:00"
+    s = 30 * i if start is None else start
+    p = _paired(gains, start=s) if paired == "auto" and gains is not None else paired
+    return G.RoundInput(at, ic, p, matrix)
+
+
+def _streak(rounds: list[G.RoundInput], *, k: int = 1) -> tuple[Any, ...]:
+    return G.paired_streak(rounds, digest="d00", k=k, spec=SPEC, family_tag=FAMILY,
+                           streak_required=3, spaced=_spaced)  # fmt: skip
+
+
+PASS = [0.2 + 0.001 * i for i in range(30)]
+FAIL = [0.0 + 0.001 * i for i in range(30)]
+
+
+def test_three_spaced_disjoint_passes_are_a_streak():
+    counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS)])
+    assert len(counted) == 3 and stop is None
+
+
+def test_two_passes_are_not_a_streak():
+    v = G.assess([_week(0, PASS), _week(1, PASS)], digest="d00", k=1, r2_verdict="PASS",
+                 spec=SPEC, family_tag=FAMILY, streak_required=3, spaced=_spaced)  # fmt: skip
+    assert v.code == G.STREAK_BELOW_REQUIRED and len(v.streak) == 2
+
+
+def test_a_failing_middle_round_ends_the_streak():
+    counted, stop, _ = _streak([_week(0, PASS), _week(1, FAIL), _week(2, PASS)])
+    assert len(counted) == 1 and stop == G.PAIRED_LB_BELOW_DELTA
+
+
+def test_an_unpaired_scored_round_is_no_evidence_and_ends_the_streak():
+    """G1: the seam a hand-injected round passes through (it passes _round_counts)."""
+    counted, stop, _ = _streak([_week(0, PASS), _week(1, None, paired=None), _week(2, PASS)])
+    assert len(counted) == 1 and stop == G.PAIRED_MISSING
+    control, stop2, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS)])
+    assert len(control) == 3 and stop2 is None
+
+
+def test_an_unscored_round_ends_the_streak():
+    counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS, ic=None), _week(2, PASS)])
+    assert len(counted) == 1 and stop == G.STREAK_BELOW_REQUIRED
+
+
+def test_two_passes_within_six_days_count_once():
+    close = G.RoundInput((T0 + timedelta(days=14, hours=-30)).isoformat() + "+00:00", 0.9,
+                         _paired(PASS, start=500))  # fmt: skip
+    counted, _, _ = _streak([_week(0, PASS), _week(1, PASS), close])
+    # Newest first: the close round counts, week 1 sits 5.75 days before it and is
+    # skipped, and week 0 counts.
+    assert [c.round_at for c in counted] == [close.round_at, _week(0, PASS).round_at]
+
+
+def test_a_round_sharing_an_event_with_the_previous_streak_round_does_not_extend_it():
+    overlap = _week(1, PASS, start=30 * 2 + 29)  # its first event is week 2's last
+    counted, _, _ = _streak([_week(0, PASS), overlap, _week(2, PASS)])
+    assert [c.round_at for c in counted] == [_week(2, PASS).round_at, _week(0, PASS).round_at]
+    disjoint = _week(1, PASS, start=30 * 2 + 30)
+    control, _, _ = _streak([_week(0, PASS), disjoint, _week(2, PASS)])
+    assert len(control) == 3
+
+
+def test_the_newest_rounds_failure_is_the_verdict():
+    v = G.assess([_week(0, PASS), _week(1, PASS), _week(2, FAIL)], digest="d00", k=1,
+                 r2_verdict="PASS", spec=SPEC, family_tag=FAMILY, streak_required=3,
+                 spaced=_spaced)  # fmt: skip
+    assert v.code == G.PAIRED_LB_BELOW_DELTA and v.streak == ()
+
+
+# ── G4: the evidence floor ─────────────────────────────────────────────────────────
+
+
+def _sr(events: list[list[Any]], i: int = 0) -> G.StreakRound:
+    evs = G.parse_paired({"events": events})
+    assert evs is not None
+    b = G.RoundBound(True, None, "maxstat", len(evs), 12)
+    return G.StreakRound((T0 + timedelta(days=7 * i)).isoformat(), evs, b)
+
+
+@pytest.mark.parametrize(
+    ("n", "dates", "ok"), [(60, 7, True), (59, 7, False), (60, 6, False), (61, 8, True)]
+)
+def test_the_floor_is_sixty_events_on_seven_target_dates(n, dates, ok):
+    kept, code, _ = G.evidence_floor([_sr(_events([0.1] * n, dates=dates))], SPEC)
+    assert (kept is not None) is ok
+    assert code == (None if ok else G.EVIDENCE_FLOOR_UNMET)
+
+
+def test_the_same_events_in_two_rounds_count_once():
+    ev = _events([0.1] * 30)
+    kept, code, detail = G.evidence_floor([_sr(ev, 0), _sr(ev, 1)], SPEC)
+    assert code == G.EVIDENCE_FLOOR_UNMET and detail.startswith("30 events")
+
+
+@pytest.mark.parametrize("field_", [1, 2, 3])
+def test_two_records_of_one_event_that_disagree_refuse(field_):
+    ev = _events([0.1] * 60)
+    other = [list(e) for e in ev]
+    other[5][field_] = other[5][field_] + (1 if field_ == 3 else 0.01)
+    kept, code, _ = G.evidence_floor([_sr(ev, 0), _sr(other, 1)], SPEC)
+    assert kept is None and code == G.EVENT_RECORDS_DISAGREE
+
+
+def test_an_event_without_a_target_date_does_not_count():
+    ev = _events([0.1] * 60)
+    ev[0][0] = "WX:DAILY_HIGH:not-a-date:C0"
+    kept, code, detail = G.evidence_floor([_sr(ev)], SPEC)
+    assert code == G.EVIDENCE_FLOOR_UNMET and detail.startswith("59 events")
+
+
+# ── G5: climatology ────────────────────────────────────────────────────────────────
+
+
+def _pe(b_ch: float, n: int, i: int = 0) -> G.PairedEvent:
+    return G.PairedEvent(_key(i), 0.5, b_ch, n)
+
+
+def test_climatology_is_the_constant_one_yes_forecast():
+    evs = [_pe(0.1, 4, 0), _pe(0.1, 2, 1)]
+    c = (1 / 4 + 1 / 2) / 2
+    want = (((c - 1) ** 2 + 3 * c * c) / 4 + ((c - 1) ** 2 + c * c) / 2) / 2
+    assert G.climatology_brier(evs) == pytest.approx(want)
+
+
+def test_a_challenger_equal_to_climatology_is_refused():
+    evs = [_pe(0.0, 4, i) for i in range(4)]
+    clim = G.climatology_brier(evs)
+    equal = [dataclasses.replace(e, b_ch=clim) for e in evs]
+    assert G.climatology_floor(equal)[0] == G.CLIMATOLOGY_FLOOR
+    below = [dataclasses.replace(e, b_ch=math.nextafter(clim, 0.0)) for e in evs]
+    assert G.climatology_floor(below)[0] is None
+
+
+def test_climatology_matches_the_venue_scorers_base_rate_brier(tmp_path, monkeypatch):
+    """PARITY: from ``paired`` alone, the same number ``score_round_for_weather_venue``
+    reports as ``base_rate_brier`` on the same events."""
+    import re
+
+    from .test_weather_challenger import BASE, EV_A, EV_B, _payload, _register, _scorer, _setup
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    wp, t, reg = _setup(tmp_path, monkeypatch)
+    spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
+    scorer = _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    base = scorer(_payload(t, BASE), AS_OF)
+    ch = scorer(_payload(t, spec.name), AS_OF)
+    events = G.parse_paired(ch.paired)
+    assert events is not None and len(events) == base.n_observations
+    reported = float(re.search(r"base_rate_brier=([0-9.]+)", base.notes).group(1))
+    assert G.climatology_brier(events) == pytest.approx(reported, abs=5e-5)
+
+
+# ── G6: R2 ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("verdict", "code"),
+    [("PASS", None), ("FAIL", G.R2_NOT_PASS), ("VOID", G.R2_NOT_PASS), (None, G.R2_UNMEASURED),
+     ("pass", G.R2_NOT_PASS)],
+)  # fmt: skip
+def test_only_an_r2_pass_permits(verdict, code):
+    assert G.r2_permits(verdict)[0] == code
+
+
+# ── assess: the order, and the pass ────────────────────────────────────────────────
+
+
+def _good(n: int) -> list[float]:
+    """Gains of 0.45-0.47 on b_base 0.5: b_ch about 0.04, below climatology's 0.16."""
+    return [0.45 + 0.001 * j for j in range(n)]
+
+
+def _good_rounds(*, n: int = 25, start: int = 0) -> list[G.RoundInput]:
+    return [_week(i, _good(n), start=start + n * i) for i in range(3)]
+
+
+def _assess(rounds: list[G.RoundInput], r2: str | None = "PASS", k: int | None = 1) -> Any:
+    return G.assess(rounds, digest="d00", k=k, r2_verdict=r2, spec=SPEC, family_tag=FAMILY,
+                    streak_required=3, spaced=_spaced)  # fmt: skip
+
+
+def test_a_full_pass():
+    v = _assess(_good_rounds())
+    assert v.passed and v.code == G.PAIRED_GATE_PASS and len(v.streak) == 3
+    assert v.snapshot["k"] == 1 and v.snapshot["r2_verdict"] == "PASS"
+    assert len(v.snapshot["streak"]) == 3 and v.snapshot["spec_digest"] == SPEC.digest()
+
+
+def test_a_streak_below_the_floor_is_insufficient():
+    v = _assess(_good_rounds(n=15))
+    assert v.code == G.EVIDENCE_FLOOR_UNMET and G.EVIDENCE_FLOOR_UNMET in G.INSUFFICIENT_CODES
+
+
+def test_r2_is_asked_last():
+    assert _assess(_good_rounds(), r2=None).code == G.R2_UNMEASURED
+    assert _assess(_good_rounds(), r2="FAIL").code == G.R2_NOT_PASS
+
+
+def test_a_challenger_worse_than_climatology_fails():
+    rounds = [
+        _week(i, None, paired={"events": [[_key(25 * i + j), 0.95, 0.9, 5] for j in range(25)]})
+        for i in range(3)
+    ]
+    assert _assess(rounds).code == G.CLIMATOLOGY_FLOOR
+
+
+def test_the_snapshot_moves_with_its_inputs():
+    a, b = _assess(_good_rounds(), k=1), _assess(_good_rounds(), k=2)
+    assert a.snapshot["k"] != b.snapshot["k"]
+    c = _assess(_good_rounds(start=500))
+    assert [s["event_set_sha256"] for s in c.snapshot["streak"]] != [
+        s["event_set_sha256"] for s in a.snapshot["streak"]
+    ]
