@@ -4521,16 +4521,19 @@ class LiveTrader:
             # (e.g. the NWS daily-high temp) threaded onto the SettlementEvent so the
             # CRPS scoreboard scores against the real value (ADR-021 #52-weather D1),
             # not a ladder-density-dependent boundary reconstruction.
-            # A 4th element (``settle_reason``) is DELIBERATELY not read here. This is
-            # the POSITION path, which settles through the trade recorder's own reason
-            # (``contract_yes``) and never calls ``mark_settled_forecasts``, so there is
-            # nowhere honest to put it. Today that costs nothing: the only settler that
-            # emits a 4-tuple is weather, whose rows are all ``quantity=0`` observations
-            # and therefore arrive on the forecast sweep instead. Said out loud because
-            # if weather ever holds a real position, its venue-sourced verdict would be
-            # stamped with the position path's reason and the provenance would be lost.
+            # The optional 4th element is ``settle_reason``: WHERE the outcome came
+            # from. Weather's settler returns the venue's (``venue_determination`` /
+            # ``venue_determined_unfinalized``), and weather books DO hold positions that
+            # settle on this path. It rides the SettlementEvent onto the one ledger row
+            # this settle updates (#2349). This path used to skip it, so that row read
+            # as a verdict our settler DERIVED, and the agreement check counted the venue
+            # agreeing with itself. A settler that names no reason (every other domain)
+            # leaves it None and its rows keep NULL, unchanged.
             contract_id, favorable = _settlement_item[0], _settlement_item[1]
             realized_value = _settlement_item[2] if len(_settlement_item) > 2 else None
+            # A 4th element of None is "no reason", never the string "None".
+            _reason = _settlement_item[3] if len(_settlement_item) > 3 else None
+            settle_reason = None if _reason is None else str(_reason)
             # Futures settle to a PRICE, not a binary 0/100¢ payout. record_settlement
             # deliberately rejects BUY/SELL, so the binary settle path below would leave
             # the tracker position open (drift at expiry) while the client drops it at a
@@ -4925,6 +4928,7 @@ class LiveTrader:
                             cost_cents=_entry_fee,
                             realized_value=realized_value,
                             quantity=filled_qty if _entry_fee is not None else None,
+                            settle_reason=settle_reason,
                         )
                     )
 

@@ -236,6 +236,27 @@ class TestPersistence:
         assert len(recovered) == 1
         assert recovered[0].quantity == 25
 
+    def test_replay_preserves_settle_reason(self, tmp_path):
+        """#2349: dropping ``settle_reason`` on crash-restart replay would land a
+        venue-copied position settle with NULL, read as a verdict we derived."""
+        persist_file = tmp_path / "retry.jsonl"
+        bus1 = SettlementBus(persistence_path=persist_file)
+        bus1.subscribe(_ExplodingSubscriber())
+        event = SettlementEvent(
+            contract_id="KXHIGHDEN-26SEP23-B80.5",
+            predicted_prob=0.6,
+            outcome=False,
+            realized_pnl_cents=-324,
+            side="yes",
+            domain="weather",
+            settled_at=datetime.now(UTC),
+            settle_reason="venue_determination",
+        )
+        bus1.publish(event)
+        recovered = SettlementBus(persistence_path=persist_file).replay_events()
+        assert len(recovered) == 1
+        assert recovered[0].settle_reason == "venue_determination"
+
     def test_stats_includes_all_metrics(self, tmp_path):
         bus = SettlementBus(persistence_path=tmp_path / "retry.jsonl")
         bus.subscribe(_ExplodingSubscriber())

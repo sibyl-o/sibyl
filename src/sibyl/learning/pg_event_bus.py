@@ -868,6 +868,11 @@ def _serialize_settlement(event: SettlementEvent) -> dict:
     # None so forecast/record-only events stay compact.
     if event.quantity is not None:
         payload["quantity"] = event.quantity
+    # #2349: where the outcome came from. Same round-trip trap: a subscriber in
+    # another process (or a replay) would otherwise write the row's reason NULL.
+    # Dropped when None so every reason-less event stays compact.
+    if event.settle_reason is not None:
+        payload["settle_reason"] = event.settle_reason
     return payload
 
 
@@ -914,6 +919,8 @@ def _deserialize_settlement(payload: dict) -> SettlementEvent:
         # WS-3: absent in legacy rows → None; corrupt store bytes coerced to
         # None (panel backfill: the durable path must match the live guard).
         quantity=coerce_quantity(payload.get("quantity")),
+        # #2349: absent in legacy / reason-less rows → None (dataclass default).
+        settle_reason=payload.get("settle_reason"),
     )
 
 
