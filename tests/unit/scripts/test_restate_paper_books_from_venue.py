@@ -172,6 +172,7 @@ class World:
     books: tuple
     host: FakeHost
     store: FakeStore
+    checkpoint_override: str | None = None
 
     def ckpt(self, book) -> Path:
         return self.root / book.checkpoint
@@ -184,7 +185,8 @@ class World:
             host=self.host,
             store=self.store,
             config_reader=lambda path: R.RiskSettings(
-                checkpoint_path=next(b.checkpoint for b in self.books if b.config == path),
+                checkpoint_path=self.checkpoint_override
+                or next(b.checkpoint for b in self.books if b.config == path),
                 bankroll_cents=BANKROLL,
                 max_daily_loss_pct=0.10,
                 max_drawdown_pct=0.15,
@@ -197,14 +199,16 @@ class World:
         return rc, "\n".join(out)
 
 
-def _write_checkpoint(path: Path, tracker: PnLTracker, *, peak: int | None = None) -> None:
+def _write_checkpoint(
+    path: Path, tracker: PnLTracker, *, peak: int | None = None, day_start: int | None = None
+) -> None:
     eq = tracker.total_equity_cents
     ks = {
         "triggered": False,
         "trigger_reason": None,
         "peak_equity_cents": peak or eq,
         "current_equity_cents": eq,
-        "day_start_equity_cents": eq,
+        "day_start_equity_cents": day_start or eq,
         "current_day": "2026-09-26@KALSHI_ET",
         "consecutive_errors": 0,
     }
@@ -238,7 +242,14 @@ def _gap_book(tmp: Path):
     )
 
 
-def world(tmp_path: Path, *, gap_book: bool = False, peak: int | None = None, **store_kw) -> World:
+def world(
+    tmp_path: Path,
+    *,
+    gap_book: bool = False,
+    peak: int | None = None,
+    day_start: int | None = None,
+    **store_kw,
+) -> World:
     """One book whose checkpoint is the fold of its ledger; or (gap_book) a book whose
     checkpoint closed a lot the ledger holds open (J, written off) and took an equal
     cash/realized shift of -123, the shape #2376 measured on paper-weather."""
@@ -251,7 +262,7 @@ def world(tmp_path: Path, *, gap_book: bool = False, peak: int | None = None, **
     if gap_book:
         tracker.settle_contract(J, False)  # the checkpoint wrote J off; the ledger never did
         tracker.record_adjustment(-123)  # the unexplained equal shift
-    _write_checkpoint(tmp_path / book.checkpoint, tracker, peak=peak)
+    _write_checkpoint(tmp_path / book.checkpoint, tracker, peak=peak, day_start=day_start)
     books = (book,)
     return World(
         tmp_path,
@@ -289,6 +300,7 @@ def test_the_dry_run_writes_nothing_and_reports_the_plan(tmp_path) -> None:
     # restated equity 100,000 + 1,100 - 1,000 = 100,100, against a 1,680,701 peak: trips
     assert "re-seed weather_ensemble:bankroll_reseed:2026-09-27 -100c -> 100000c" in text
     assert "RESTATED ONLY (no re-seed): equity 100100c" in text and "trips at 15.00%: YES" in text
+    assert "daily -0.99% (trips at -10.00%: no)" in text  # day_start 101,100
     assert "live_trader.py:2187-2188" in text
     assert "REFUSALS: none" in text
 
@@ -306,6 +318,7 @@ def _assert_clean_end_state(w: World, book) -> PnLTracker:
     assert raw["kill_switch"]["day_start_equity_cents"] == BANKROLL
     assert raw["kill_switch"]["current_day"] == "2026-09-27@KALSHI_ET"
     assert raw["drawdown"]["peak_equity_cents"] == BANKROLL
+    assert raw["day_start_equity_cents"] == BANKROLL  # the tracker's own day, too
     folded = fold_to_tracker(w.store.load_events(book.ledger_domain), ck._initial_equity_cents)  # noqa: SLF001
     assert folded._cash_cents == ck._cash_cents  # noqa: SLF001
     assert folded.realized_pnl_cents == ck.realized_pnl_cents
@@ -604,3 +617,35 @@ def test_a_store_that_loses_the_restatement_is_caught_before_the_unit_starts(tmp
     rc, text = w.run("--apply", "--plan", str(plan(w)))
     assert rc == 2 and "does not fold to the checkpoint" in text
     assert w.host.started == []
+
+
+def test_a_restated_equity_far_below_the_days_start_trips_the_daily_loss(tmp_path) -> None:
+    """paper-weather's shape: day_start 1,674,971 against a restated equity near zero."""
+    w = world(tmp_path, peak=1_680_701, day_start=1_674_971)
+    rc, text = w.run()
+    assert rc == 0, text
+    assert "(trips at -10.00%: YES)" in text
+
+
+def test_a_ledger_reseed_row_with_another_amount_refuses(tmp_path) -> None:
+    from sibyl.learning.account_reconciliation import bankroll_reseed_event
+
+    w = world(tmp_path)
+    (book,) = w.books
+    w.store.logs[book.ledger_domain].append(
+        bankroll_reseed_event(
+            domain=book.ledger_domain,
+            key=f"{book.ledger_domain}:bankroll_reseed:{DAY.isoformat()}",
+            amount_cents=-99,
+            occurred_at=T0,
+        )
+    )
+    rc, text = w.run()
+    assert rc == 1 and "row holds -99, this plan deposits -100" in text
+
+
+def test_a_config_writing_another_checkpoint_refuses(tmp_path) -> None:
+    w = world(tmp_path)
+    w.checkpoint_override = "data/paper_state_weather_v1.json"
+    rc, text = w.run()
+    assert rc == 1 and "not the declared" in text and "paper_state_weather_v1.json" in text
