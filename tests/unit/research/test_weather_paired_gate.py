@@ -598,7 +598,8 @@ def test_the_snapshot_moves_with_its_inputs():
 def _v3_tour(tmp_path, monkeypatch, gains_by_theta, *, r2: str | None = "PASS",
              rounds: int = 3, drift: float = 0.001, n_cells: int = 5,
              weeks: dict[Any, set[int]] | None = None,
-             override: dict[tuple[Any, int], list[float]] | None = None) -> tuple[Any, ...]:  # fmt: skip
+             override: dict[tuple[Any, int], list[float]] | None = None,
+             pred_std: float = 0.2) -> tuple[Any, ...]:  # fmt: skip
     """A WeatherTournament with the baseline and one registered θ per entry of
     ``gains_by_theta`` ((a, b) -> 25 per-event gains), scored weekly after registration.
     Every round carries each θ's paired record and ONE family matrix over all of them;
@@ -630,7 +631,7 @@ def _v3_tour(tmp_path, monkeypatch, gains_by_theta, *, r2: str | None = "PASS",
                 "baseline_brier": 0.5,
                 "events": [[k, 0.5, b, n_cells] for k, b in zip(keys, row, strict=True)],
             }
-            t.record_round(RoundResult(spec.name, at, 1 - sum(row) / 25, 25, 125, pred_std=0.2,
+            t.record_round(RoundResult(spec.name, at, 1 - sum(row) / 25, 25, 125, pred_std=pred_std,
                                        predictor_digest=spec.predictor_digest, paired=paired))  # fmt: skip
         t.state.family_matrices[at] = {"events": [[k, 0.5, n_cells] for k in keys], "b_ch": b_ch}
     t.state.save(t.state_path)
@@ -1417,9 +1418,12 @@ def test_f2_a_rerun_replaces_the_rounds_matrix_and_a_failed_one_drops_it(tmp_pat
     assert AS_OF not in TournamentState.load(t.state_path).family_matrices
 
 
-def test_f2_a_matrix_step_that_raises_drops_the_earlier_runs_matrix(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("exc", [RuntimeError, ValueError, KeyError])
+def test_f2_a_matrix_step_that_raises_drops_the_earlier_runs_matrix(tmp_path, monkeypatch, capsys,
+                                                                     exc):  # fmt: skip
     """F2 through the real weekly main: a stale matrix for the round, then a matrix step
-    that raises. The round keeps its scores and loses the stale matrix."""
+    that raises, of any Exception class (G-Ta). The round keeps its scores (G-Tc) and
+    loses the stale matrix, and ANOTHER round's matrix is untouched (G-Tb)."""
     import sys
     from unittest.mock import MagicMock
 
@@ -1448,10 +1452,12 @@ def test_f2_a_matrix_step_that_raises_drops_the_earlier_runs_matrix(tmp_path, mo
         theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
     )  # fmt: skip
     t.state.family_matrices[AS_OF] = {"events": [["stale", 0.5, 5]], "b_ch": {"d": [0.4]}}
+    other = {"events": [["older", 0.5, 5]], "b_ch": {"d": [0.3]}}
+    t.state.family_matrices["2026-09-01T07:30:00+00:00"] = other
     t.state.save(t.state_path)
 
     def boom(**kw: Any) -> Any:
-        raise RuntimeError("population load failed")
+        raise exc("population load failed")
 
     monkeypatch.setattr(wf, "score_family_round", boom)
     monkeypatch.setattr(
@@ -1460,9 +1466,12 @@ def test_f2_a_matrix_step_that_raises_drops_the_earlier_runs_matrix(tmp_path, mo
     )  # fmt: skip
     monkeypatch.setattr(tr, "_INSTANCES", {})
     assert _round_script().main() == 0
-    assert "weather family matrix: FAILED RuntimeError" in capsys.readouterr().out
+    assert f"weather family matrix: FAILED {exc.__name__}" in capsys.readouterr().out
     monkeypatch.setattr(tr, "_INSTANCES", {})
-    assert AS_OF not in tr.get_tournament("weather").state.family_matrices
+    state = tr.get_tournament("weather").state
+    assert AS_OF not in state.family_matrices
+    assert state.family_matrices["2026-09-01T07:30:00+00:00"] == other
+    assert [r for r in state.rounds if r.get("round_at") == AS_OF], "the round's scores stand"
 
 
 def test_t8_the_weekly_main_hands_the_gate_its_r2_registry_and_matrix(tmp_path, monkeypatch):
@@ -1810,3 +1819,248 @@ def test_t_s10_the_gate_receives_the_measured_r2_and_only_a_pass_promotes(
     call, spec, promoted = _weekly_main(tmp_path, monkeypatch, runner, gates_pass=True)
     assert call["r2_verdict"] == (None if r2 == "UNMEASURED" else r2)
     assert promoted == ([(spec.name, "shadow_production")] if r2 == "PASS" else [])
+
+
+# ── round 2, batch 2 (tau's verify at ce96de5ca): the tournament and round-script survivors ──
+
+
+def test_t_s1_the_selection_ranks_by_the_newest_rounds_bound(tmp_path, monkeypatch):
+    """T-S1: the run's one selection is the passer with the higher bound in its LATEST
+    round. Here A leads in the newest round and B in the oldest."""
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25()}
+    over = {((0.5, 0.5), 2): _good25(shift=0.05), ((0.25, 0.25), 0): _good25(shift=0.05)}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains, override=over)
+    a, b = specs[(0.5, 0.5)], specs[(0.25, 0.25)]
+    va, vb = t._paired_verdict(a.name, T_SPEC()), t._paired_verdict(b.name, T_SPEC())
+    assert va.passed and vb.passed
+    assert va.streak[0].bound.lb > vb.streak[0].bound.lb, "precondition: A leads the newest"
+    assert va.streak[-1].bound.lb < vb.streak[-1].bound.lb, "precondition: B leads the oldest"
+    calls = _promote_calls(monkeypatch, reg)
+    _decide(t, reg)
+    assert calls == [(a.name, "shadow_production")]
+
+
+def test_t_s3_an_unreadable_family_refuses_as_insufficient_never_raises(tmp_path, monkeypatch):
+    """T-S3: a registry read that raises (any Exception) is no K: FAMILY_COUNT_UNREADABLE,
+    and the decision loop completes."""
+    from sibyl.research.tournament import ReasonCode
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+
+    def boom(registry: Any) -> Any:
+        raise RuntimeError("registry unreachable")
+
+    monkeypatch.setattr(wp, "_family_rows", boom)
+    v = t._paired_verdict(spec.name, T_SPEC())
+    assert v.code == G.FAMILY_COUNT_UNREADABLE and v.snapshot["k"] is None
+    assert _decide(t, reg)[spec.name].reason.code == ReasonCode.FAMILY_COUNT_UNREADABLE
+
+
+def test_t_m0_no_registry_is_no_k_not_zero(tmp_path, monkeypatch):
+    """T-M0: without a registry K is UNKNOWN (None), never 0."""
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    t.trials_registry = None
+    (spec,) = specs.values()
+    v = t._paired_verdict(spec.name, T_SPEC())
+    assert v.snapshot["k"] is None and "unreadable (None)" in v.detail
+
+
+def test_t_s4_t_s14_one_registry_read_and_the_familys_own_tag(tmp_path, monkeypatch):
+    """T-S4: one verdict reads the registry ONCE (K and the digests from the same read).
+    T-S14: the gate is called with the family's own tag, which seeds the resample."""
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    reads: list[Any] = []
+    real_rows = wp._family_rows
+    monkeypatch.setattr(wp, "_family_rows", lambda r: (reads.append(r), real_rows(r))[1])
+    seen: list[dict[str, Any]] = []
+    real_assess = G.assess
+    monkeypatch.setattr(
+        G, "assess", lambda rounds, **kw: (seen.append(kw), real_assess(rounds, **kw))[1]
+    )
+    assert t._paired_verdict(spec.name, T_SPEC()).passed
+    assert len(reads) == 1
+    assert seen[0]["family_tag"] == wp.FAMILY_TAG
+
+
+def test_t_s18_the_bar_names_its_spec_by_the_whole_digest():
+    """T-S18: a bar whose paired_gate text carries a PREFIX of the spec's digest names no
+    spec (the latch holds); the whole digest names it."""
+    from sibyl.research.tournament import WEATHER_PROMOTION_BAR_V3, paired_gate_spec
+
+    whole = WEATHER_PROMOTION_BAR_V3
+    assert paired_gate_spec(whole) == SPEC
+    head, digest, rest = whole.paired_gate.split(":", 2)
+    for cut in (digest[:8], digest[:-1]):
+        bar = dataclasses.replace(whole, paired_gate=f"{head}:{cut}:{rest}")
+        assert paired_gate_spec(bar) is None, cut
+
+
+def test_t_s21_the_base_pred_std_floor_still_binds_under_v3(tmp_path, monkeypatch):
+    """T-S21: v3 drops only the base LEAD streak. A challenger with degenerate predictions
+    (pred_std below the bar's 0.05) is refused by the base gate before the paired gate."""
+    from sibyl.research.tournament import ReasonCode
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()}, pred_std=0.01)
+    (spec,) = specs.values()
+    calls = _promote_calls(monkeypatch, reg)
+    assert _decide(t, reg)[spec.name].reason.code == ReasonCode.PRED_STD_DEGENERATE
+    assert calls == []
+    wp2, t2, reg2, specs2 = _v3_tour(tmp_path / "control", monkeypatch, {(0.5, 0.5): _good25()})
+    (spec2,) = specs2.values()
+    assert _decide(t2, reg2)[spec2.name].promoted, "control: pred_std 0.2 promotes"
+
+
+class _Tour:
+    """What record_family_matrix reads from a tournament: the roster, the registry and
+    the state (a family matrix per round_at)."""
+
+    def __init__(self, stamps: list[str], matrices: dict[str, Any] | None = None) -> None:
+        from types import SimpleNamespace
+
+        self.specs = [SimpleNamespace(predictor=object(), registered_at=s) for s in stamps]
+        self.trials_registry = object()
+        self.state = SimpleNamespace(family_matrices=dict(matrices or {}), save=lambda p: None)
+        self.state_path = None
+
+    def list_challengers(self, active_only: bool = True) -> list[Any]:
+        return self.specs
+
+
+def _matrix_step(
+    monkeypatch, tour: _Tour, result: Any, *, window_days: int | None = 7
+) -> tuple[str, dict[str, Any]]:
+    from sibyl.research import weather_fitness as wf
+    from sibyl.research import weather_predictor as wp
+
+    from .test_weather_challenger import _round_script
+
+    seen: dict[str, Any] = {}
+    monkeypatch.setattr(wf, "score_family_round", lambda **kw: (seen.update(kw), result)[1])
+    monkeypatch.setattr(wp, "family_predictors", lambda reg: {})
+    note = _round_script().record_family_matrix(tournament=tour, as_of=AT, window_days=window_days)
+    return note, seen
+
+
+def test_p_r11_p_r17_the_latest_registration_is_the_latest_instant(monkeypatch):
+    """P-R11: the roster's latest registration is the latest INSTANT, not the latest
+    string: 09:30-04:00 (13:30Z) is later than 13:00+00:00, whose string sorts higher.
+    P-R17: the round's window reaches the scorer."""
+    tour = _Tour(["2026-09-21T13:00:00+00:00", "2026-09-21T09:30:00-04:00"])
+    _, seen = _matrix_step(monkeypatch, tour, "stub: no matrix")
+    assert seen["registered_at"] == "2026-09-21T09:30:00-04:00"
+    assert seen["window_days"] == 7 and seen["as_of"] == AT
+
+
+def test_p_r15_p_r16_a_new_matrix_replaces_the_rounds_whole_matrix(monkeypatch):
+    """P-R15 / P-R16: the new matrix REPLACES the round's: no row of the old one is kept
+    (a digest the new one lacks), even when the new one has fewer events."""
+    old = {"events": [[_key(i), 0.5, 5] for i in range(3)],
+           "b_ch": {"d": [0.4, 0.4, 0.4], "gone": [0.3, 0.3, 0.3]}}  # fmt: skip
+    new = {"events": [[_key(i), 0.5, 5] for i in range(2)], "b_ch": {"d": [0.1, 0.2]}}
+    tour = _Tour(["2026-09-21T13:00:00+00:00"], {AT: old})
+    note, _ = _matrix_step(monkeypatch, tour, new)
+    assert tour.state.family_matrices[AT] == new and note == "1 θ x 2 events"
+
+
+def test_g_tb_a_round_without_a_matrix_drops_only_its_own(monkeypatch):
+    """G-Tb: when the scorer returns no matrix, THIS round's stale one goes and every
+    other round's stays."""
+    older = "2026-09-28T07:30:00+00:00"
+    keep = {"events": [[_key(0), 0.5, 5]], "b_ch": {"d": [0.4]}}
+    tour = _Tour(["2026-09-21T13:00:00+00:00"], {AT: {"events": [], "b_ch": {}}, older: keep})
+    note, _ = _matrix_step(monkeypatch, tour, "no events")
+    assert note == "no matrix: no events"
+    assert AT not in tour.state.family_matrices and tour.state.family_matrices[older] == keep
+
+
+# ── round 2, batch 2: the gate module's survivors outside C1's rewrite ───────────────
+
+
+def _keyed_week(i: int, keys: list[str], *, at: str | None = None) -> G.RoundInput:
+    """A passing round (PASS's gains) on exactly these event keys."""
+    events = [[k, 0.5, 0.5 - g, 5] for k, g in zip(keys, PASS, strict=False)]
+    rnd = _week(i, None, paired={"events": events})
+    return rnd if at is None else G.RoundInput(at, rnd.ic, rnd.paired, rnd.matrix)
+
+
+@pytest.mark.parametrize("shared", [0, 15], ids=["first-key", "middle-key"])
+def test_g_sa_a_round_sharing_any_one_key_of_a_counted_round_is_skipped(shared):
+    """G-Sa: G3's union holds EVERY key of every counted round, not the last key only.
+    Week 0 shares ONE key (not the last) with week 2, the round counted first."""
+    wk2, wk1 = _week(2, PASS, start=0), _week(1, PASS, start=60)
+    wk0 = _keyed_week(0, [_key(shared)] + [_key(200 + j) for j in range(29)])
+    counted, stop, _ = _streak([wk0, wk1, wk2])
+    assert [c.round_at for c in counted] == [wk2.round_at, wk1.round_at] and stop is None
+    control = _keyed_week(0, [_key(300 + j) for j in range(30)])
+    assert len(_streak([control, wk1, wk2])[0]) == 3
+
+
+def test_g_sc_a_skipped_round_adds_nothing_to_the_union():
+    """G-Sc: a passing round skipped for spacing is not evidence, so its events do not
+    block an older round that shares them. Newest first: week 2 counts, a round 30 hours
+    before it is skipped (not spaced), week 1 shares the skipped round's events and
+    counts, and week 0 counts."""
+    close_at = (T0 + timedelta(days=14, hours=-30)).isoformat() + "+00:00"
+    skipped = _keyed_week(9, [_key(100 + j) for j in range(30)], at=close_at)
+    wk1 = _keyed_week(1, [_key(100 + j) for j in range(30)])
+    rounds = [_week(0, PASS, start=200), wk1, skipped, _week(2, PASS, start=0)]
+    counted, stop, _ = _streak(rounds)
+    assert close_at not in [c.round_at for c in counted]
+    assert len(counted) == 3 and stop is None and wk1.round_at in [c.round_at for c in counted]
+
+
+@pytest.mark.parametrize(
+    ("rounds", "code"),
+    [("empty", G.PAIRED_STREAK_INCOMPLETE), ("one-pass", G.PAIRED_STREAK_INCOMPLETE),
+     ("too-small", G.ROUND_TOO_SMALL)],
+    ids=["empty-history", "single-pass", "round-too-small"],
+)  # fmt: skip
+def test_g_se_sf_si_no_judgement_is_archived_insufficient_never_fail(rounds, code):
+    """G-Se / G-Sf / G-Si: an empty history, a single passing round and a round too small
+    to judge render no judgement. Their code is INSUFFICIENT, through the tournament's
+    own mapping, never FAIL (the archive serves FAIL rows as "tried and failed")."""
+    from sibyl.research.tournament import AutoPromoteDecision, Reason, ReasonCode, WeatherTournament
+
+    rs = {"empty": [], "one-pass": [_week(0, PASS)], "too-small": [_week(0, PASS[:9])]}[rounds]
+    v = _assess(rs)
+    assert v.code == code and code in G.INSUFFICIENT_CODES
+    d = AutoPromoteDecision("c", None, False, Reason(ReasonCode(code)))
+    assert WeatherTournament._outcome_for(d) == "INSUFFICIENT"
+
+
+def test_t2c_every_key_of_the_event_set_moves_the_seed():
+    """The seed hashes the WHOLE event set: changing any one key (first, middle or last,
+    after sorting) moves it."""
+    keys = sorted(_key(i) for i in range(20))
+    base = G.bootstrap_seed(FAMILY, AT, keys, SPEC)
+    for pos in (0, 10, 19):
+        changed = list(keys)
+        changed[pos] = _key(500 + pos)
+        assert G.bootstrap_seed(FAMILY, AT, changed, SPEC) != base, pos
+
+
+def test_t_s22_each_streak_rounds_snapshot_hash_is_its_own():
+    v = _assess(_good_rounds())
+    assert v.passed and len(v.streak) == 3
+    hashes = [s["event_set_sha256"] for s in v.snapshot["streak"]]
+    assert hashes == [G.event_set_sha256([e.key for e in s.events])[:16] for s in v.streak]
+    assert len(set(hashes)) == 3
+
+
+def test_g_rb_a_paired_entry_of_five_fields_is_malformed():
+    ok = [_key(0), 0.5, 0.4, 5]
+    assert G.parse_paired({"events": [ok]}) is not None
+    assert G.parse_paired({"events": [[*ok, "extra"]]}) is None
+    assert G.parse_paired({"events": [ok[:3]]}) is None
+
+
+def test_g_re_the_evidence_floor_counts_distinct_target_dates_across_the_streak():
+    """G-Re: three rounds of 25 events, all on the SAME three target dates: 75 events on
+    3 dates, below the floor of 7, however many rounds repeat them."""
+    streak = [_sr(_events([0.1] * 25, dates=3, start=25 * i), i) for i in range(3)]
+    kept, code, detail = G.evidence_floor(streak, SPEC)
+    assert (
+        kept is None and code == G.EVIDENCE_FLOOR_UNMET and "75 events on 3 target dates" in detail
+    )

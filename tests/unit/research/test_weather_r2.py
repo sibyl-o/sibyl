@@ -257,3 +257,148 @@ def test_f3_the_default_runner_is_refused_under_pytest(monkeypatch, tmp_path):
     m = W.measure_r2(tmp_path)
     assert m.status is None and "refused under pytest" in m.detail
     assert W.measure_r2(REPO, run=_Run(out=_clean_r2())).status == "PASS", "control"
+
+
+# ── round 2, batch 2 (tau's verify at ce96de5ca): the measurement's survivors ────────
+
+
+class _Run2(_Run):
+    """``_Run``, plus every call's keyword arguments, and each git read's rc on its own."""
+
+    def __init__(self, *, blob_rc: int = 0, show_rc: int = 0, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.blob_rc, self.show_rc = blob_rc, show_rc
+        self.kws: list[dict[str, Any]] = []
+
+    def __call__(self, argv: list[str], **kw: Any) -> Any:
+        self.kws.append(kw)
+        r = super().__call__(argv, **kw)
+        if argv[:2] == ["git", "rev-parse"] and self.blob_rc:
+            return SimpleNamespace(returncode=self.blob_rc, stdout="", stderr="fatal\n")
+        if argv[:2] == ["git", "show"] and self.show_rc:
+            return SimpleNamespace(returncode=self.show_rc, stdout=b"", stderr=b"fatal\n")
+        return r
+
+
+@pytest.mark.parametrize("rc", [-9, -15, 1, 2])
+def test_p_w1_any_non_zero_rc_is_unmeasured_even_with_clean_output(live, rc):
+    """P-W1: a signal-killed psql has a NEGATIVE rc. Only 0 is a completed query; any
+    other rc is UNMEASURED, even when its (partial) output would classify PASS."""
+    m = W.measure_r2(REPO, run=_Run(out=_clean_r2(), rc=rc))
+    assert m.status is None and f"rc={rc}" in m.detail
+
+
+def test_p_w5_w10_w16_the_git_reads_are_exact(live):
+    """The SQL is read from THIS repo's HEAD, the blob of that path, each read bounded."""
+    run = _Run2(out=_clean_r2())
+    assert W.measure_r2(REPO, run=run).status == "PASS"
+    (a0, _), (a1, _), (_a2, stdin) = run.calls
+    assert a0 == ["git", "rev-parse", "--short", f"HEAD:{W.R2_SQL}"]
+    assert a1 == ["git", "show", f"HEAD:{W.R2_SQL}"]
+    for kw in run.kws[:2]:
+        assert kw["cwd"] == REPO and kw["timeout"] == 30 and kw["capture_output"] is True
+    assert run.kws[2]["timeout"] == 300 and stdin == b"-- the committed SQL\n"
+
+
+@pytest.mark.parametrize(("blob_rc", "show_rc"), [(128, 0), (0, 128), (128, 128)],
+                         ids=["blob-fails", "show-fails", "both-fail"])  # fmt: skip
+def test_p_w6_either_git_read_failing_is_unmeasured(live, blob_rc, show_rc):
+    run = _Run2(out=_clean_r2(), blob_rc=blob_rc, show_rc=show_rc)
+    m = W.measure_r2(REPO, run=run)
+    assert m.status is None and "not in HEAD" in m.detail
+    assert len(run.calls) == 2, "the query never ran"
+
+
+@pytest.mark.parametrize("case", ["setup-phase", "measurement-env-on", "command-file-present"])
+def test_p_w7_e1_e2_the_f3_refusal_has_no_bypass(monkeypatch, tmp_path, case):
+    """P-W7 / E-1 / E-2: under pytest the DEFAULT runner is refused in every test phase,
+    whatever ``SIBYL_R2_MEASUREMENT`` holds, and whether or not ``repo_root`` holds the
+    command file.
+
+    Inert on ANY tree: the module's ``subprocess.run`` is replaced by one that raises, so
+    a bypassed guard fails this test and runs nothing; and ``repo_root`` is a temporary
+    directory (no git repository) whose command is ``false``."""
+    monkeypatch.delenv(W.DISABLE_ENV, raising=False)
+
+    def never(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the default runner ran under pytest")
+
+    monkeypatch.setattr(W.subprocess, "run", never)
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / W.R2_PSQL_FILE).write_text("false\n")
+    if case == "setup-phase":
+        monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/unit/x.py::t (setup)")
+    if case == "measurement-env-on":
+        monkeypatch.setenv(W.DISABLE_ENV, "on")
+    m = W.measure_r2(tmp_path)
+    assert m.status is None and "refused under pytest" in m.detail
+
+
+def test_p_w8_an_empty_command_file_is_unmeasured_and_nothing_runs(live, tmp_path):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / W.R2_PSQL_FILE).write_text("\n")
+    run = _Run(out=_clean_r2())
+    m = W.measure_r2(tmp_path, run=run)
+    assert m.status is None and "is empty" in m.detail and run.calls == []
+
+
+@pytest.mark.parametrize("label", ["floor", "R2a", "R2c", "R2d"])
+def test_p_w9_a_section_with_two_data_rows_is_unparseable(live, label):
+    """P-W9: each single-row section must hold EXACTLY one data row (the scorecard's
+    ``_ONE_KEYS``). The same row twice is ambiguous: UNMEASURED."""
+    lines = _clean_r2().split("\n")
+    i = next(n for n, ln in enumerate(lines) if ln.startswith(label + ","))
+    out = "\n".join(lines[: i + 1] + [lines[i]] + lines[i + 1 :])
+    m = W.measure_r2(REPO, run=_Run(out=out))
+    assert m.status is None and f"rows_{label}(≠1)" in m.detail
+    assert W.measure_r2(REPO, run=_Run(out=_clean_r2())).status == "PASS", "control"
+
+
+def test_p_w13_a_column_name_the_scorecard_skips_is_skipped(live):
+    """P-W13: a key whose name the scorecard's ``read`` loop would skip (here a hyphen) is
+    skipped by the port too; a well-formed key beside it is kept."""
+    lines = _clean_r2().split("\n")
+    i = next(n for n, ln in enumerate(lines) if ln.startswith("c,events_with_venue_scalar"))
+    lines[i] += ",bad-name"
+    lines[i + 1] += ",7"
+    parsed = W.parse_r2_csv("\n".join(lines))
+    assert "R2d_bad-name" not in parsed and parsed["R2d_ambiguous"] == "0"
+
+
+def test_p_w15a_a_failed_or_unrun_query_keeps_the_sql_blob(live):
+    """The failure returns still name the SQL they would have run (D6 provenance)."""
+    assert W.measure_r2(REPO, run=_Run(rc=2, err="psql: error: x\n")).sql_blob == "abc1234"
+    run = _Run(out=_clean_r2())
+
+    def raising(argv: list[str], **kw: Any) -> Any:
+        if argv[0] == "git":
+            return run(argv, **kw)
+        raise OSError("docker not found")
+
+    assert W.measure_r2(REPO, run=raising).sql_blob == "abc1234"
+
+
+def test_p_w15b_no_look_line_is_none_not_empty(live):
+    out = "\n".join(_clean_r2().split("\n")[2:])  # no look_utc header, no look row
+    m = W.measure_r2(REPO, run=_Run(out=out))
+    assert m.status == "PASS" and m.look is None
+
+
+@pytest.mark.parametrize("exc", [OSError("git not found"), subprocess.TimeoutExpired("git", 30)])
+def test_p_w15d_a_git_read_that_raises_is_unmeasured(live, exc):
+    def raising(argv: list[str], **kw: Any) -> Any:
+        raise exc
+
+    m = W.measure_r2(REPO, run=raising)
+    assert m.status is None and "git could not read" in m.detail
+
+
+def test_p_w15e_the_meta_detail_is_capped_at_300():
+    assert len(W.R2Measurement(None, "x" * 1000, None, None).meta()["detail"]) == 300
+
+
+def test_p_w15f_the_error_line_is_picked_from_stderr_not_the_first_line(live):
+    err = "Pseudo-terminal will not be allocated\npsql: error: connection to server failed\n"
+    m = W.measure_r2(REPO, run=_Run(rc=2, err=err))
+    assert "psql: error: connection to server failed" in m.detail
+    assert "Pseudo-terminal" not in m.detail
