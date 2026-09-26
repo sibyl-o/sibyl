@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import pathlib
 import re
@@ -53,6 +54,12 @@ from datetime import UTC, datetime
 
 import httpx
 from mcp.server.fastmcp import FastMCP
+
+# httpx logs every request URL (and httpcore every connection event) at INFO. A process
+# that imports this server and configures INFO logging would otherwise print one line per
+# leg call; no key belongs in a URL (#2361), and this keeps it that way for any that might.
+for _noisy in ("httpx", "httpcore"):
+    logging.getLogger(_noisy).setLevel(logging.WARNING)
 
 # ---------------------------------------------------------------------------
 # .env bridge — repo-root .env overrides inherited env for our keys.
@@ -629,9 +636,11 @@ async def _gemini_respond(
         body["system_instruction"] = {"parts": [{"text": system}]}
     try:
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
+            # The key goes in the header the Gemini API accepts, never the URL: httpx logs
+            # every request URL at INFO, and its errors can quote the URL (#2361).
             resp = await client.post(
                 f"{GEMINI_API_BASE}/models/{model}:generateContent",
-                params={"key": api_key},
+                headers={"x-goog-api-key": api_key},
                 json=body,
             )
         data = resp.json()
