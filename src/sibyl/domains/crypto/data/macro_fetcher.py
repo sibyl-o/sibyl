@@ -38,6 +38,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 import httpx
 
@@ -83,6 +84,20 @@ MACRO_SERIES = [
     "WPU0121",  # Producer price index — corn (monthly)
     "WPU0122",  # Producer price index — wheat (monthly)
 ]
+
+
+def scrub_secret(text: str, secret: str) -> str:
+    """``text`` with every occurrence of ``secret``, raw or percent-encoded, redacted.
+
+    FRED authenticates by QUERY PARAMETER, so the key is inside every request URL, and
+    httpx embeds that URL in ``HTTPStatusError`` / ``RequestError`` messages. Anything
+    derived from such an exception passes through here before it is logged.
+    """
+    if not secret:
+        return text
+    for form in {secret, quote(secret, safe="")}:
+        text = text.replace(form, "<redacted>")
+    return text
 
 
 class MacroFetcher:
@@ -148,7 +163,13 @@ class MacroFetcher:
             resp.raise_for_status()
             observations = resp.json().get("observations", [])
         except (httpx.HTTPStatusError, httpx.ConnectError, httpx.TimeoutException) as exc:
-            logger.warning("FRED fetch failed for %s: %s", series_id, exc)
+            # The message carries the request URL, and the URL carries the key.
+            logger.warning(
+                "FRED fetch failed for %s: %s: %s",
+                series_id,
+                type(exc).__name__,
+                scrub_secret(str(exc), key),
+            )
             return []
 
         validated, stats = validate_rows(

@@ -33,6 +33,12 @@ _BACKOFF_MULTIPLIER = 2.0
 _DEFAULT_RETRY_AFTER = 5.0
 
 
+def _loggable_url(resp: httpx.Response) -> str:
+    """The request URL WITHOUT its query string. Some APIs (FRED) authenticate by query
+    parameter, so the full URL would put the key in the log."""
+    return str(resp.url).split("?", 1)[0]
+
+
 class RateLimiter:
     """Async rate limiter with token bucket pacing and 429 backoff.
 
@@ -83,7 +89,7 @@ class RateLimiter:
         logger.warning(
             "HTTP 429 rate limited — backing off %.1fs (url=%s)",
             sleep_time,
-            str(resp.url),
+            _loggable_url(resp),
         )
         await asyncio.sleep(sleep_time)
 
@@ -144,7 +150,7 @@ class SyncRateLimiter:
         logger.warning(
             "HTTP 429 rate limited — backing off %.1fs (url=%s)",
             sleep_time,
-            str(resp.url),
+            _loggable_url(resp),
         )
         time.sleep(sleep_time)
         self._backoff = min(self._backoff * _BACKOFF_MULTIPLIER, _MAX_BACKOFF)
