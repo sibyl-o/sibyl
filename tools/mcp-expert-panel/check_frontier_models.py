@@ -59,7 +59,7 @@ _PROVIDERS = [
         "gemini",
         "GEMINI_API_KEY",
         "https://generativelanguage.googleapis.com/v1beta/models",
-        "query",
+        "goog_header",
         r"gemini-\d.*(pro|ultra)",
         "gemini-3.1-pro-preview",
     ),
@@ -85,8 +85,9 @@ def _load_env() -> dict[str, str]:
 
 def _fetch_models(url: str, key: str, auth: str) -> list[dict]:
     """Return [{id, created, aliases}] — `created` is the release oracle, aliases collapse twins."""
-    if auth == "query":
-        req = urllib.request.Request(f"{url}?key={key}")
+    if auth == "goog_header":
+        # Gemini: the key goes in the header the API accepts, never the URL (#2361).
+        req = urllib.request.Request(url, headers={"x-goog-api-key": key})
     else:
         req = urllib.request.Request(url, headers={"Authorization": f"Bearer {key}"})
     with urllib.request.urlopen(req, timeout=20) as r:  # noqa: S310 (trusted provider URLs)
