@@ -2064,3 +2064,53 @@ def test_g_re_the_evidence_floor_counts_distinct_target_dates_across_the_streak(
     assert (
         kept is None and code == G.EVIDENCE_FLOOR_UNMET and "75 events on 3 target dates" in detail
     )
+
+
+# ── round 2, batch 2: the last survivors of the re-run at de147bbe1 ──────────────────
+
+
+def test_t2d_the_seed_is_the_specs_recipe_exactly():
+    """E-8: the seed follows the spec's committed ``seed_rule``, field order included,
+    recomputed here from the rule alone, so an archived bound can be re-derived (D6)."""
+    import hashlib
+
+    keys = [_key(i) for i in range(20)]
+    event_set = hashlib.sha256("\n".join(sorted(keys)).encode()).hexdigest()
+    text = f"{FAMILY}|{AT}|{event_set}|{SPEC.digest()}"
+    want = int(hashlib.sha256(text.encode()).hexdigest()[:16], 16)
+    assert G.bootstrap_seed(FAMILY, AT, keys, SPEC) == want
+    assert (
+        SPEC.seed_rule == "sha256(family_tag|round_at|event_set_sha256|spec_digest), first 16 hex"
+    )
+
+
+def test_q3_the_resample_is_the_documented_stream():
+    """G-Q3a: ``bootstrap_indices`` draws ``int(random.Random(seed).random() * n)``, row by
+    row: pinned against an independent draw, so a re-run of an archived round reproduces
+    its resample."""
+    seed, n, b = 12345, 7, 5
+    rng = random.Random(seed)
+    want = [[int(rng.random() * n) for _ in range(n)] for _ in range(b)]
+    assert G.bootstrap_indices(seed, n, b).tolist() == want
+
+
+def test_q4_every_theta_of_a_round_reuses_one_cached_resample():
+    """G-Q4: the round's resample is drawn once and reused for every θ (the memo)."""
+    G.bootstrap_indices.cache_clear()
+    fam = _family(20, seed=3, lift=0.06)
+    _bound(fam["d00"], _matrix(fam))
+    _bound(fam["d01"], _matrix(fam), digest="d01")
+    info = G.bootstrap_indices.cache_info()
+    assert (info.misses, info.hits) == (1, 1)
+
+
+def test_m4_the_max_counts_only_the_live_theta():
+    """G-M4: a zero-se θ (the identity) is not in the max, and the count says so."""
+    fam = {**_family(20, seed=3, lift=0.06), "identity": [0.0] * 20}
+    m = G.parse_matrix(_matrix(fam))
+    assert m is not None
+    keys = [_key(i) for i in range(20)]
+    idx = G.bootstrap_indices(G.bootstrap_seed(FAMILY, AT, keys, SPEC), 20, SPEC.n_boot)
+    bounds, _, n_live = G.maxstat_bounds(m, idx, SPEC)
+    assert n_live == 12 and bounds["identity"] is None
+    assert "over 12 of 13" in _bound(fam["d00"], _matrix(fam), k=13).detail

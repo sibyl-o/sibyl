@@ -402,3 +402,36 @@ def test_p_w15f_the_error_line_is_picked_from_stderr_not_the_first_line(live):
     m = W.measure_r2(REPO, run=_Run(rc=2, err=err))
     assert "psql: error: connection to server failed" in m.detail
     assert "Pseudo-terminal" not in m.detail
+
+
+def test_p_r3_a_measurement_that_raises_clears_a_stale_verdict(tmp_path, monkeypatch):
+    """P-R3: the round's tournament may already carry a verdict (the instance is cached
+    per process). A measurement that raises must leave it UNMEASURED, never the stale
+    PASS."""
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+    from sibyl.research.tournament import ChallengerSpec
+
+    from .test_weather_challenger import BASE, EV_A, EV_B, _round_script, _scorer
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr.get_tournament("weather")
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    t.r2_verdict = "PASS"  # stale, from an earlier measurement in this process
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("docker socket")
+
+    monkeypatch.setattr(W, "measure_r2", boom)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["tournament_round.py", "--domain", "weather", "--all-active", "--as-of", AS_OF],
+    )
+    assert _round_script().main() == 0
+    assert tr.get_tournament("weather") is t and t.r2_verdict is None
