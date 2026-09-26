@@ -159,12 +159,19 @@ class _Cursor:
         return None
 
     def execute(self, sql: str, params: tuple[Any, ...]) -> None:
+        if sql is M._LOCK_TIMEOUT_SQL:
+            self._db.log.append(("timeout", params))
+            return
         if sql is M._LOCK_SQL:
             self._db.locks += 1
+            self._db.log.append("lock")
+            if self._db.lock_error is not None:
+                raise self._db.lock_error
             (pids,) = params
             self._fetched = [r for r in self._db.locked_rows if r[0] in pids]
             return
         assert sql is M._QUARANTINE_SQL, sql
+        self._db.log.append("update")
         self._db.updates.append(params)
         self.rowcount = self._db.rowcount
 
@@ -184,11 +191,20 @@ class _Db:
     """`rows` answer the check; `locked_rows` (default: the same) answer the in-transaction
     FOR UPDATE read, so a test can make the state move between the two."""
 
-    def __init__(self, rows: list[tuple[Any, ...]], *, rowcount: int = 1, locked_rows=None) -> None:
+    def __init__(
+        self,
+        rows: list[tuple[Any, ...]],
+        *,
+        rowcount: int = 1,
+        locked_rows=None,
+        lock_error: Exception | None = None,
+    ) -> None:
         self.rows = rows
         self.locked_rows = rows if locked_rows is None else locked_rows
         self.rowcount = rowcount
+        self.lock_error = lock_error
         self.updates: list[tuple[Any, ...]] = []
+        self.log: list[Any] = []
         self.transactions = 0
         self.locks = 0
 
@@ -240,6 +256,8 @@ def test_apply_replans_on_the_locked_rows_then_writes_each_with_its_full_fingerp
     db = _Db(GOOD)
     assert _run(db, apply=True) == 0
     assert db.transactions == 1 and db.locks == 1
+    # The lock wait is bounded BEFORE the lock read, and every write follows it.
+    assert db.log == [("timeout", ("5s",)), "lock", "update", "update"]
     assert db.updates == [
         ("R", "p1", "KXHIGHDEN-A", "weather", "weather_v2", 100),
         ("R", "p2", "KXHIGHDEN-B", "weather", "weather_v2", -50),
@@ -249,9 +267,85 @@ def test_apply_replans_on_the_locked_rows_then_writes_each_with_its_full_fingerp
 def test_a_row_that_moved_before_the_lock_refuses_before_the_first_update():
     """K2: the report said clean, the locked re-plan finds a moved row → nothing written."""
     db = _Db(GOOD, locked_rows=[_row("p1", "KXHIGHDEN-A", 100), _row("p2", "KXHIGHDEN-B", -51)])
-    with pytest.raises(RuntimeError, match="refused at write time: 1 row"):
+    with pytest.raises(
+        RuntimeError,
+        match=r"changed since the report: now .*'broken': \[\('p2', 'gross -51 != -50'\)\]",
+    ):
         _run(db, apply=True)
     assert db.locks == 1 and db.updates == []
+
+
+def test_an_already_row_that_turned_foreign_before_the_lock_refuses():
+    """K4: the set to write is UNCHANGED ([p2]), but p1 went from ours to another reason, so
+    the report the operator read ("already: 1") is false. The whole plan is compared."""
+    rows = [_row("p1", "KXHIGHDEN-A", 100, quar=True, reason="R"), _row("p2", "KXHIGHDEN-B", -50)]
+    locked = [
+        _row("p1", "KXHIGHDEN-A", 100, quar=True, reason="#2325: x"),
+        _row("p2", "KXHIGHDEN-B", -50),
+    ]
+    db = _Db(rows, locked_rows=locked)
+    with pytest.raises(RuntimeError, match="changed since the report"):
+        _run(db, apply=True)
+    assert db.updates == []
+
+
+def test_a_same_size_swap_of_the_write_set_refuses():
+    """K4: the report would write [p2, p3]; before the lock p1 is released and p2 gains a
+    foreign reason, so the locked plan writes [p1, p3], the same LENGTH, other rows."""
+    ev = (*EV, ("p3", "KXHIGHDEN-C", 7))
+    rows = [
+        _row("p1", "KXHIGHDEN-A", 100, quar=True, reason="R"),
+        _row("p2", "KXHIGHDEN-B", -50),
+        _row("p3", "KXHIGHDEN-C", 7),
+    ]
+    locked = [
+        _row("p1", "KXHIGHDEN-A", 100),
+        _row("p2", "KXHIGHDEN-B", -50, reason="#2325: x"),
+        _row("p3", "KXHIGHDEN-C", 7),
+    ]
+    db = _Db(rows, locked_rows=locked)
+    with pytest.raises(RuntimeError, match="changed since the report"):
+        M.run(db, apply=True, evidence=ev, domain="weather", model_id="weather_v2", reason="R")
+    assert db.updates == []
+
+
+def test_another_quarantine_that_changed_before_the_lock_refuses():
+    """K4: only the OTHER category changes (one foreign reason becomes another); the set to
+    write and "already" are the same, but the report's "other" line is false."""
+    rows = [
+        _row("p1", "KXHIGHDEN-A", 100, quar=True, reason="#2325: x"),
+        _row("p2", "KXHIGHDEN-B", -50),
+    ]
+    locked = [
+        _row("p1", "KXHIGHDEN-A", 100, quar=True, reason="#2325: y"),
+        _row("p2", "KXHIGHDEN-B", -50),
+    ]
+    db = _Db(rows, locked_rows=locked)
+    with pytest.raises(RuntimeError, match="changed since the report: now {'other_reason'"):
+        _run(db, apply=True)
+    assert db.updates == []
+
+
+class _PgError(Exception):
+    def __init__(self, pgcode: str) -> None:
+        super().__init__(f"pg {pgcode}")
+        self.pgcode = pgcode
+
+
+@pytest.mark.parametrize("code", ["55P03", "40P01"], ids=["lock-timeout", "deadlock"])
+def test_a_lock_it_cannot_take_refuses_and_writes_nothing(code):
+    db = _Db(GOOD, lock_error=_PgError(code))
+    with pytest.raises(RuntimeError, match=f"could not lock .*SQLSTATE {code}.*re-run the dry run"):
+        _run(db, apply=True)
+    assert db.updates == []
+
+
+def test_control_any_other_database_error_is_not_called_a_lock_failure():
+    """Only the two lock SQLSTATEs are mapped; anything else propagates as itself."""
+    db = _Db(GOOD, lock_error=_PgError("23505"))
+    with pytest.raises(_PgError):
+        _run(db, apply=True)
+    assert db.updates == []
 
 
 def test_a_write_set_that_changed_before_the_lock_refuses_before_the_first_update():
@@ -310,7 +404,11 @@ def test_main_reports_a_failed_apply_as_exit_1(monkeypatch):
 
 
 def test_the_write_time_read_is_the_check_read_under_a_row_lock():
-    """A SPEC pin, not a behavioural one: single-threaded, a re-plan without the lock reads
-    the same state, so only a concurrent writer could tell the difference. The lock read
-    must be exactly the check read plus FOR UPDATE."""
-    assert M._LOCK_SQL == M._CHECK_SQL.rstrip() + "\n   FOR UPDATE\n"
+    """A SPEC pin for the lock ORDER (a deadlock between two concurrent runs is not
+    reproducible here); that the rows ARE locked, and that a held lock times out, is driven
+    against a real server in the integration tests. The lock read must be exactly the check
+    read, ordered by prediction_id, plus FOR UPDATE, and the wait is bounded to THIS
+    transaction (`set_config(..., true)` is SET LOCAL)."""
+    assert M._LOCK_SQL == M._CHECK_SQL.rstrip() + "\n ORDER BY prediction_id\n   FOR UPDATE\n"
+    assert M.LOCK_TIMEOUT == "5s"
+    assert M._LOCK_TIMEOUT_SQL == "SELECT set_config('lock_timeout', %s, true)"

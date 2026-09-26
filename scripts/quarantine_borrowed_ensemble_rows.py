@@ -23,10 +23,12 @@ row already quarantined with THIS reason is skipped (the script is idempotent). 
 carries ANY other quarantine state (another reason, flagged or not; a flag without a reason)
 is reported and never written.
 
-``--apply`` re-plans INSIDE its transaction, on the rows locked ``FOR UPDATE``, and refuses
-before the first UPDATE if anything moved or the set to write changed since the report. Each
-UPDATE also re-asserts the fingerprint and an empty quarantine state, and must touch exactly
-one row.
+``--apply`` re-plans INSIDE its transaction, on the rows locked ``FOR UPDATE`` (in
+prediction_id order, waiting at most ``LOCK_TIMEOUT``), and refuses before the first UPDATE
+if the plan differs in ANY way from the report the operator read: a row moved, gained or lost
+a quarantine state, or the set to write changed. A lock it cannot take in time (another
+writer holds a row, or a deadlock) refuses the same way. Each UPDATE also re-asserts the
+fingerprint and an empty quarantine state, and must touch exactly one row.
 
 Evidence: measured read-only on gmk 2026-09-26 10:30:25Z. Source:
 ``.claude/handoff/2026-09-26/identity-miss-2357/`` (``borrowed_vs_venue.out``,
@@ -85,8 +87,20 @@ SELECT prediction_id::text, contract_id, domain, model_id, gross_pnl_cents,
 """
 
 # The same read, taken INSIDE the write transaction with the rows locked, so the plan the
-# writes follow is the state they are written over.
-_LOCK_SQL = _CHECK_SQL.rstrip() + "\n   FOR UPDATE\n"
+# writes follow is the state they are written over. The rows are locked in ONE fixed order,
+# so two concurrent runs take their locks in the same sequence.
+_LOCK_SQL = _CHECK_SQL.rstrip() + "\n ORDER BY prediction_id\n   FOR UPDATE\n"
+
+#: How long the write transaction waits for an evidence row's lock before it refuses. A
+#: concurrent holder makes the apply fail fast and roll back instead of hanging the operator.
+LOCK_TIMEOUT = "5s"
+
+# `set_config(..., true)` is SET LOCAL: the bound applies to this transaction only.
+_LOCK_TIMEOUT_SQL = "SELECT set_config('lock_timeout', %s, true)"
+
+# SQLSTATEs of a lock the write transaction could not take: lock_not_available (the timeout)
+# and deadlock_detected.
+_LOCK_FAILURES = frozenset({"55P03", "40P01"})
 
 # Every fingerprint and an EMPTY quarantine state are re-asserted IN the UPDATE, so a row that
 # moved, or gained any quarantine state, is not touched (rowcount 0 → the whole transaction
@@ -179,17 +193,26 @@ def run(
         with conn.cursor() as cur:
             # Re-plan on the rows as locked by THIS transaction: "any BROKEN row refuses the
             # whole run" must hold at write time, not only at check time.
-            cur.execute(_LOCK_SQL, (pids,))
+            cur.execute(_LOCK_TIMEOUT_SQL, (LOCK_TIMEOUT,))
+            try:
+                cur.execute(_LOCK_SQL, (pids,))
+            except Exception as exc:
+                code = getattr(exc, "pgcode", None)
+                if code not in _LOCK_FAILURES:
+                    raise
+                raise RuntimeError(
+                    f"refused at write time: could not lock the evidence rows within "
+                    f"{LOCK_TIMEOUT} (SQLSTATE {code}); nothing written, re-run the dry run"
+                ) from exc
             locked = plan(cur.fetchall(), evidence, domain=domain, model_id=model_id, reason=reason)
-            if locked["broken"]:
+            # The WHOLE plan, not only the set to write: the operator approved the report, so
+            # any row whose state differs now (moved, or gained or lost a quarantine state)
+            # makes that report false.
+            if locked != p:
+                now = {k: locked[k] for k in p if locked[k] != p[k]}
                 raise RuntimeError(
-                    f"refused at write time: {len(locked['broken'])} row(s) moved since the "
-                    f"check: {locked['broken']}"
-                )
-            if locked["quarantine"] != p["quarantine"]:
-                raise RuntimeError(
-                    "refused at write time: the rows to quarantine changed since the report; "
-                    "re-run the dry run"
+                    f"refused at write time: the plan changed since the report: now {now}; "
+                    "nothing written, re-run the dry run"
                 )
             for pid, cid, gross in locked["quarantine"]:
                 cur.execute(_QUARANTINE_SQL, (reason, pid, cid, domain, model_id, gross))

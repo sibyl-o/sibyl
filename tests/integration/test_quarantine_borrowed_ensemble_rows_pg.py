@@ -6,7 +6,8 @@ The unit fakes match SQL by string; only a server shows what the `ANY(%s)` bindi
 
 SAFETY: a LOCAL `*_test` database with no live crypto ledger, fresh model_ids, cleanup after.
 Every move a test makes happens BEFORE the script's transaction (a move during it would wait
-on the FOR UPDATE lock).
+on the FOR UPDATE lock). The lock tests use a SECOND connection: a NOWAIT probe during the
+in-transaction re-plan, and a holder that takes a row lock before the run.
 """
 
 from __future__ import annotations
@@ -175,6 +176,60 @@ def _snapshot(db, pids):
     return {p: _json(db, p) for p in pids}
 
 
+def _set_state(db, pid: str, quar: bool, reason: str | None) -> None:
+    db.execute(
+        "UPDATE alpha_event_ledger SET quarantined = %s, quarantine_reason = %s "
+        "WHERE prediction_id = %s",
+        (quar, reason, pid),
+    )
+
+
+def _hook_plan(monkeypatch, *, on_call: int, fn) -> dict[str, int]:
+    """Run `fn` once, at plan() call `on_call`: call 1 is the REPORT (before the write
+    transaction), call 2 the locked re-plan (inside it, after the lock read)."""
+    real_plan = M.plan
+    calls = {"n": 0, "fired": 0}
+
+    def _plan(rows, ev, **kw):
+        calls["n"] += 1
+        if calls["n"] == on_call:
+            calls["fired"] += 1
+            fn()
+        return real_plan(rows, ev, **kw)
+
+    monkeypatch.setattr(M, "plan", _plan)
+    return calls
+
+
+def _connect(db):
+    """A SECOND connection, outside the script's pool."""
+    import psycopg2
+
+    return psycopg2.connect(db.dsn, password=db.config.password)
+
+
+def _probe_locks(db, pids, out: dict[str, str]) -> None:
+    """From a separate connection: can each row be locked right now? (NOWAIT)"""
+    import psycopg2.errors
+
+    conn = _connect(db)
+    try:
+        for pid in pids:
+            with conn.cursor() as cur:
+                try:
+                    cur.execute(
+                        "SELECT 1 FROM alpha_event_ledger WHERE prediction_id = %s "
+                        "FOR UPDATE NOWAIT",
+                        (pid,),
+                    )
+                    out[pid] = "free"
+                except psycopg2.errors.LockNotAvailable:
+                    out[pid] = "locked"
+            conn.rollback()
+    finally:
+        conn.close()
+
+
 def test_dry_run_writes_nothing(db, model):
     evidence, bystander, twin = _setup(db, model)
     pids = [p for p, _c, _g in evidence] + [bystander, twin]
@@ -183,14 +238,15 @@ def test_dry_run_writes_nothing(db, model):
     assert _snapshot(db, pids) == before
 
 
-def test_apply_changes_only_the_two_flags_and_only_on_the_evidence(db, model):
+def test_apply_changes_only_the_two_flags_and_only_on_the_evidence(db, model, capsys):
     """T1 + T2: every evidence row is unchanged but for the two flag columns (a fixture
     where realized != gross, so `realized = gross` cannot hide); the bystander and the TWIN
-    are byte-identical."""
+    are byte-identical. The final line reports the rows actually written."""
     evidence, bystander, twin = _setup(db, model)
     pids = [p for p, _c, _g in evidence]
     before = _snapshot(db, [*pids, bystander, twin])
     assert _run(db, model, evidence, apply=True) == 0
+    assert "APPLIED: quarantined 3 row(s)." in capsys.readouterr().out
     for pid in pids:
         after = _json(db, pid)
         assert _strip(after) == _strip(before[pid])
@@ -199,14 +255,16 @@ def test_apply_changes_only_the_two_flags_and_only_on_the_evidence(db, model):
     assert _json(db, twin) == before[twin]
 
 
-def test_a_rerun_rewrites_nothing(db, model):
+def test_a_rerun_rewrites_nothing(db, model, capsys):
     """Idempotent, checked by xmin: the second apply issues no UPDATE at all."""
     evidence, _bystander, _twin = _setup(db, model)
     pids = [p for p, _c, _g in evidence]
     assert _run(db, model, evidence, apply=True) == 0
     xmins = {p: _xmin(db, p) for p in pids}
     snap = _snapshot(db, pids)
+    capsys.readouterr()
     assert _run(db, model, evidence, apply=True) == 0
+    assert "APPLIED: quarantined 0 row(s)." in capsys.readouterr().out
     assert {p: _xmin(db, p) for p in pids} == xmins
     assert _snapshot(db, pids) == snap
 
@@ -327,6 +385,7 @@ def test_a_mixed_state_writes_exactly_the_open_rows(db, model, capsys):
     assert "to quarantine        : 1" in out
     assert "already (this reason): 1" in out
     assert "other quarantine     : 1" in out
+    assert "APPLIED: quarantined 1 row(s)." in out
     assert _quar(db, open_) == (True, REASON)
     assert _strip(_json(db, open_)) == _strip(before[open_])
     for pid in (ours, foreign, bystander, twin):
@@ -346,3 +405,119 @@ def test_another_flagged_quarantine_is_never_overwritten(db, model):
     assert _json(db, pid0) == before
     for pid, _c, _g in evidence[1:]:
         assert _quar(db, pid) == (True, REASON)
+
+
+def test_an_already_row_that_turns_foreign_after_the_report_refuses(db, model, monkeypatch):
+    """K4: the set to write is UNCHANGED, but a row the report counted as ALREADY ours now
+    carries another reason, so the report the operator approved is false. Nothing is
+    written, and the foreign state stays."""
+    evidence, bystander, twin = _setup(db, model)
+    pids = [p for p, _c, _g in evidence]
+    _set_state(db, pids[0], True, REASON)
+    calls = _hook_plan(monkeypatch, on_call=1, fn=lambda: _set_state(db, pids[0], True, FOREIGN))
+    before = _snapshot(db, [pids[1], pids[2], bystander, twin])
+    with pytest.raises(RuntimeError, match="changed since the report"):
+        _run(db, model, evidence, apply=True)
+    assert calls["fired"] == 1
+    assert _snapshot(db, [pids[1], pids[2], bystander, twin]) == before
+    assert _quar(db, pids[0]) == (True, FOREIGN)
+
+
+def test_a_same_size_swap_of_the_write_set_after_the_report_refuses(db, model, monkeypatch):
+    """K4: the report writes [row1, row2]; before the lock row0 (ours) is released and row1
+    gains a foreign reason, so the locked plan would write [row0, row2]: the same LENGTH,
+    other rows. Refused, and no row is written."""
+    evidence, bystander, twin = _setup(db, model)
+    pids = [p for p, _c, _g in evidence]
+    _set_state(db, pids[0], True, REASON)
+    before = _snapshot(db, [*pids, bystander, twin])
+
+    def _swap() -> None:
+        _set_state(db, pids[0], False, None)
+        _set_state(db, pids[1], False, FOREIGN)
+
+    _hook_plan(monkeypatch, on_call=1, fn=_swap)
+    with pytest.raises(RuntimeError, match="changed since the report"):
+        _run(db, model, evidence, apply=True)
+    assert [_quar(db, p) for p in pids] == [(False, None), (False, FOREIGN), (False, None)]
+    for pid in pids:
+        assert _strip(_json(db, pid)) == _strip(before[pid])
+    assert _snapshot(db, [bystander, twin]) == {k: before[k] for k in (bystander, twin)}
+
+
+def test_the_locked_replan_holds_a_row_lock_on_every_evidence_row(db, model, monkeypatch):
+    """The lock, behaviourally: during the in-transaction re-plan a second connection
+    cannot lock ANY evidence row (open, already ours, another reason), and the bystander
+    and the twin stay free."""
+    evidence, bystander, twin = _setup(db, model)
+    pids = [p for p, _c, _g in evidence]
+    _set_state(db, pids[0], True, REASON)
+    _set_state(db, pids[1], True, FOREIGN)
+    seen: dict[str, str] = {}
+    calls = _hook_plan(
+        monkeypatch, on_call=2, fn=lambda: _probe_locks(db, [*pids, bystander, twin], seen)
+    )
+    assert _run(db, model, evidence, apply=True) == 0
+    assert calls["fired"] == 1
+    assert {p: seen[p] for p in pids} == dict.fromkeys(pids, "locked")
+    assert (seen[bystander], seen[twin]) == ("free", "free")
+
+
+def test_a_row_another_writer_holds_refuses_within_the_timeout(db, model, monkeypatch, capsys):
+    """K3, through the real main(): a second connection holds one evidence row's lock. The
+    apply gives up after LOCK_TIMEOUT, exits 1 with the message, and writes nothing. The
+    holder lets go after 15 s, so a run with NO bound gets the lock and writes (and fails
+    here) instead of hanging."""
+    import functools
+    import threading
+    import time
+
+    evidence, bystander, twin = _setup(db, model)
+    pids = [p for p, _c, _g in evidence]
+    before = _snapshot(db, [*pids, bystander, twin])
+    monkeypatch.setattr(
+        M,
+        "run",
+        functools.partial(
+            M.run, evidence=evidence, domain="weather", model_id=model, reason=REASON
+        ),
+    )
+    holder = _connect(db)
+    release = threading.Timer(15.0, holder.rollback)
+    try:
+        with holder.cursor() as cur:
+            cur.execute(
+                "SELECT 1 FROM alpha_event_ledger WHERE prediction_id = %s FOR UPDATE",
+                (pids[1],),
+            )
+        release.start()
+        t0 = time.monotonic()
+        rc = M.main(["--apply"])
+        elapsed = time.monotonic() - t0
+    finally:
+        release.cancel()
+        holder.rollback()
+        holder.close()
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "could not lock the evidence rows within 5s (SQLSTATE 55P03)" in err
+    assert "nothing written, re-run the dry run" in err
+    assert 4.0 <= elapsed < 12.0
+    assert _snapshot(db, [*pids, bystander, twin]) == before
+
+
+def test_another_quarantine_that_changes_after_the_report_refuses(db, model, monkeypatch):
+    """K4, the one transition that changes a SINGLE category: a row under another reason
+    gets a different other reason. The write set and every other category are unchanged,
+    but the report's "other" line is false. Refused, and nothing is written."""
+    evidence, bystander, twin = _setup(db, model)
+    pids = [p for p, _c, _g in evidence]
+    _set_state(db, pids[0], True, FOREIGN)
+    calls = _hook_plan(
+        monkeypatch, on_call=1, fn=lambda: _set_state(db, pids[0], True, FOREIGN + " (revised)")
+    )
+    before = _snapshot(db, [pids[1], pids[2], bystander, twin])
+    with pytest.raises(RuntimeError, match="changed since the report: now {'other_reason'"):
+        _run(db, model, evidence, apply=True)
+    assert calls["fired"] == 1
+    assert _snapshot(db, [pids[1], pids[2], bystander, twin]) == before
