@@ -567,7 +567,8 @@ def test_the_snapshot_moves_with_its_inputs():
 
 
 def _v3_tour(tmp_path, monkeypatch, gains_by_theta, *, r2: str | None = "PASS",
-             rounds: int = 3, drift: float = 0.001) -> tuple[Any, ...]:  # fmt: skip
+             rounds: int = 3, drift: float = 0.001, n_cells: int = 5,
+             weeks: dict[Any, set[int]] | None = None) -> tuple[Any, ...]:  # fmt: skip
     """A WeatherTournament with the baseline and one registered θ per entry of
     ``gains_by_theta`` ((a, b) -> 25 per-event gains), scored weekly after registration.
     Every round carries each θ's paired record and ONE family matrix over all of them;
@@ -589,14 +590,16 @@ def _v3_tour(tmp_path, monkeypatch, gains_by_theta, *, r2: str | None = "PASS",
         for theta, gains in gains_by_theta.items():
             spec = specs[theta]
             row = [0.5 - g - drift * i for g in gains]
+            b_ch[spec.predictor_digest] = row
+            if weeks is not None and i not in weeks.get(theta, set(range(rounds))):
+                continue  # this θ was not scored that week (registered later, say)
             paired = {
                 "baseline_brier": 0.5,
-                "events": [[k, 0.5, b, 5] for k, b in zip(keys, row, strict=True)],
+                "events": [[k, 0.5, b, n_cells] for k, b in zip(keys, row, strict=True)],
             }
             t.record_round(RoundResult(spec.name, at, 1 - sum(row) / 25, 25, 125, pred_std=0.2,
                                        predictor_digest=spec.predictor_digest, paired=paired))  # fmt: skip
-            b_ch[spec.predictor_digest] = row
-        t.state.family_matrices[at] = {"events": [[k, 0.5, 5] for k in keys], "b_ch": b_ch}
+        t.state.family_matrices[at] = {"events": [[k, 0.5, n_cells] for k in keys], "b_ch": b_ch}
     t.state.save(t.state_path)
     return wp, t, reg, specs
 
@@ -1058,6 +1061,8 @@ def test_at_the_delta_boundary_some_theta_passes_at_most_alpha_of_rounds(n_event
         bounds, _, _ = G.maxstat_bounds(matrix, idx, spec)
         hits += any(lb is not None and lb > spec.delta for lb in bounds.values())
     assert hits / rounds <= SPEC.alpha + 3 * mc_se, hits / rounds
+    # NON-DEGENERACY (T1): a statistic that never passes would meet the bound above too.
+    assert hits / rounds > 0.01, hits / rounds
 
 
 def test_round_lower_bound_reads_its_bound_from_the_family_bounds():
@@ -1072,3 +1077,421 @@ def test_round_lower_bound_reads_its_bound_from_the_family_bounds():
     assert matrix is not None
     bounds, crit, n_live = G.maxstat_bounds(matrix, idx, SPEC)
     assert (b.lb, b.crit, n_live) == (bounds["d00"], crit, 12)
+
+
+# ── round 1 (tau's adjudication 2026-09-26): the pins the verify stage proved missing ──
+
+
+def test_f1_a_round_sharing_an_event_with_an_older_counted_round_is_skipped():
+    """F1: G3's disjointness is against EVERY counted round, not only the last one.
+    Newest first: week 2 (events 0-29) counts, week 1 (60-89) counts, and week 0 repeats
+    week 2's events, so it is skipped although it is disjoint from week 1."""
+    counted, stop, _ = _streak([_week(0, PASS, start=0), _week(1, PASS, start=60),
+                                _week(2, PASS, start=0)])  # fmt: skip
+    assert [c.round_at for c in counted] == [_week(2, PASS).round_at, _week(1, PASS).round_at]
+    assert stop is None
+
+
+def test_f1_a_round_sharing_an_event_with_only_the_newest_counted_round_is_skipped():
+    """The other side: week 0 (59-88) shares event 59 with week 1 (30-59), the round
+    counted LAST, and nothing with week 2 (0-29), the round counted first."""
+    counted, _, _ = _streak([_week(0, PASS, start=59), _week(1, PASS, start=30),
+                             _week(2, PASS, start=0)])  # fmt: skip
+    assert len(counted) == 2
+    control, _, _ = _streak([_week(0, PASS, start=60), _week(1, PASS, start=30),
+                             _week(2, PASS, start=0)])  # fmt: skip
+    assert len(control) == 3
+
+
+def test_f4_a_zero_se_theta_on_the_bonferroni_path_is_refused():
+    b = _bound([0.3] * 20, None)
+    assert b.method == "bonferroni" and not b.passed and b.lb is None
+    assert b.code == G.PAIRED_LB_BELOW_DELTA and "zero se, cannot pass" in b.detail
+
+
+def test_f5_a_streak_broken_by_a_judged_failure_is_a_fail():
+    """F5, the FAIL side: a failing round behind a pass is a judgement, so a short streak
+    there is STREAK_BELOW_REQUIRED, which is not a no-judgement code."""
+    v = _assess([_week(0, PASS), _week(1, FAIL), _week(2, PASS)])
+    assert v.code == G.STREAK_BELOW_REQUIRED and len(v.streak) == 1
+    assert G.STREAK_BELOW_REQUIRED not in G.INSUFFICIENT_CODES
+
+
+def test_f5_an_unscored_round_behind_a_pass_is_insufficient():
+    v = _assess([_week(0, PASS), _week(1, PASS, ic=None), _week(2, PASS)])
+    assert v.code == G.PAIRED_STREAK_INCOMPLETE and len(v.streak) == 1
+
+
+def test_f6_the_resample_cache_is_small():
+    assert G.bootstrap_indices.cache_info().maxsize == 8
+
+
+def _indep_maxstat(fam: dict[str, list[float]], round_at: str) -> tuple[float, dict[str, float]]:
+    """T1: the max-stat's critical value and bounds, recomputed in plain Python (no call
+    to the module's statistic): per replicate, the max over θ of each θ's mean shift
+    studentized by ITS OWN replicate se; c is the 1 - alpha quantile."""
+    n = len(next(iter(fam.values())))
+    keys = [_key(i) for i in range(n)]
+    idx = G.bootstrap_indices(G.bootstrap_seed(FAMILY, round_at, keys, SPEC), n, SPEC.n_boot)
+    gains = {d: [0.5 - (0.5 - g) for g in gs] for d, gs in fam.items()}  # as the matrix holds them
+    mean = {d: sum(g) / n for d, g in gains.items()}
+    se = {d: math.sqrt(sum((x - mean[d]) ** 2 for x in g) / (n - 1)) / math.sqrt(n)
+          for d, g in gains.items()}  # fmt: skip
+    ts = []
+    for row in idx.tolist():
+        best = -math.inf
+        for d, g in gains.items():
+            xs = [g[i] for i in row]
+            mm = sum(xs) / n
+            s_rep = math.sqrt(sum((x - mm) ** 2 for x in xs) / (n - 1)) / math.sqrt(n)
+            if s_rep > G.ZERO_SE_TOL:
+                best = max(best, (mm - mean[d]) / s_rep)
+        if math.isfinite(best):
+            ts.append(best)
+    c = float(np.quantile(np.asarray(ts), 1 - SPEC.alpha, method="linear"))
+    return c, {d: mean[d] - c * se[d] for d in gains}
+
+
+def test_t1_the_critical_value_matches_an_independent_computation():
+    at = "2026-10-05T07:30:00+00:00"
+    fam = _family(15, seed=21, k=4, lift=0.04)
+    c, lbs = _indep_maxstat(fam, at)
+    b = _bound(fam["d00"], _matrix(fam), k=4, round_at=at)
+    assert b.method == "maxstat" and b.crit is not None and b.lb is not None
+    assert b.crit == pytest.approx(c, rel=1e-9) and b.lb == pytest.approx(lbs["d00"], rel=1e-9)
+    assert c > 1.0, "a real critical value, not a degenerate one"
+
+
+def test_t2_every_part_of_the_seed_moves_the_resample():
+    """The seed hashes the family tag, the round, the event SET and the spec: each part
+    moves the resample on its own. The event order does not (a set)."""
+    at = "2026-10-05T07:30:00+00:00"
+    keys = [_key(i) for i in range(20)]
+    base = G.bootstrap_seed(FAMILY, at, keys, SPEC)
+    moved = {
+        "family_tag": G.bootstrap_seed(FAMILY + "_v2", at, keys, SPEC),
+        "round_at": G.bootstrap_seed(FAMILY, "2026-10-12T07:30:00+00:00", keys, SPEC),
+        "event keys": G.bootstrap_seed(FAMILY, at, [_key(i) for i in range(1, 21)], SPEC),
+        "spec": G.bootstrap_seed(FAMILY, at, keys, dataclasses.replace(SPEC, delta=0.03)),
+    }
+    first = G.bootstrap_indices(base, 20, 50)
+    for part, seed in moved.items():
+        assert seed != base, part
+        assert not np.array_equal(G.bootstrap_indices(seed, 20, 50), first), part
+    assert G.bootstrap_seed(FAMILY, at, keys[::-1], SPEC) == base
+
+
+def test_t3_every_theta_is_resampled_on_the_same_indices():
+    """Inside maxstat_bounds: a θ that is another θ shifted by a constant has the same
+    studentized replicate on the SAME indices, so adding it leaves c unchanged. On
+    different indices per θ the max of the two would raise c."""
+    at = "2026-10-05T07:30:00+00:00"
+    (g,) = _family(20, seed=3, k=1).values()
+    one = G.parse_matrix(_matrix({"d00": g}))
+    pair = G.parse_matrix(_matrix({"d00": g, "d01": [x + 0.01 for x in g]}))
+    assert one is not None and pair is not None
+    idx = G.bootstrap_indices(G.bootstrap_seed(FAMILY, at, [_key(i) for i in range(20)], SPEC),
+                              20, SPEC.n_boot)  # fmt: skip
+    _, c1, n1 = G.maxstat_bounds(one, idx, SPEC)
+    bounds, c2, n2 = G.maxstat_bounds(pair, idx, SPEC)
+    assert (n1, n2) == (1, 2)
+    assert c2 == pytest.approx(c1, rel=1e-9)
+    assert bounds["d01"] == pytest.approx(bounds["d00"] + 0.01, rel=1e-9)
+
+
+@pytest.mark.parametrize("path", ["maxstat", "bonferroni"])
+def test_t4_a_bound_equal_to_delta_is_refused_and_one_ulp_above_passes(monkeypatch, path):
+    """G2 is STRICT: LB > delta. Pinned on both paths with the bound monkeypatched to
+    exactly delta, then to the next float above it."""
+    fam = _family(20, seed=3, lift=0.06)
+    for lb, want in ((SPEC.delta, False), (math.nextafter(SPEC.delta, 1.0), True)):
+        if path == "maxstat":
+            monkeypatch.setattr(G, "maxstat_bounds",
+                                lambda m, idx, spec, lb=lb: ({d: lb for d in fam}, 2.0, 12))  # fmt: skip
+            b = _bound(fam["d00"], _matrix(fam))
+        else:
+            monkeypatch.setattr(G, "own_bootstrap_t_lb", lambda g, idx, tail, lb=lb: lb)
+            b = _bound(fam["d00"], None)
+        assert b.method == path and b.lb == lb
+        assert b.passed is want and b.code == (None if want else G.PAIRED_LB_BELOW_DELTA)
+
+
+def test_t5_a_small_nonzero_se_is_in_the_max_and_can_pass():
+    """ZERO_SE_TOL catches round-off (about 1e-16), not a real θ whose gains barely vary:
+    se about 1e-7 here. Such a θ is in the max and its bound is judged."""
+    rng = random.Random(5)
+    tiny = [0.3 + 5e-7 * rng.gauss(0.0, 1.0) for _ in range(20)]
+    fam = {**_family(20, seed=3, lift=0.06), "tiny": tiny}
+    events = G.parse_paired(_paired(tiny))
+    assert events is not None
+    se = float(np.std([e.gain for e in events], ddof=1)) / math.sqrt(20)
+    assert 1e-8 < se < 1e-6, se
+    b = _bound(tiny, _matrix(fam), digest="tiny", k=13)
+    assert b.method == "maxstat" and b.passed and b.lb == pytest.approx(0.3, abs=1e-5)
+    assert "over 13 of 13" in b.detail
+
+
+def _promote_calls(monkeypatch, reg: Any) -> list[tuple[str, str]]:
+    calls: list[tuple[str, str]] = []
+    real = reg.promote
+
+    def spy(model_id: str, to_status: str = "production") -> None:
+        calls.append((model_id, to_status))
+        real(model_id, to_status=to_status)
+
+    monkeypatch.setattr(reg, "promote", spy)
+    return calls
+
+
+def test_t6a_the_first_run_promotes_exactly_the_selection(tmp_path, monkeypatch):
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25()}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    first = min(specs.values(), key=lambda s: s.predictor_digest)
+    calls = _promote_calls(monkeypatch, reg)
+    promoted = [n for n, d in _decide(t, reg).items() if d.promoted]
+    assert promoted == [first.name]
+    assert calls == [(first.name, "shadow_production")]
+
+
+def test_t6b_the_selection_is_the_higher_bound_not_the_higher_mean(tmp_path, monkeypatch):
+    """A higher mean gain with a wider spread has the LOWER corrected bound: the bound
+    decides, not the mean (nor the leaderboard's order, which is the mean's)."""
+    from sibyl.research.tournament import ReasonCode
+
+    wide = [0.42 + (0.07 if j % 2 else -0.07) for j in range(25)]
+    tight = [0.40 + 0.0004 * j for j in range(25)]
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): wide, (0.25, 0.25): tight})
+    w, n = specs[(0.5, 0.5)], specs[(0.25, 0.25)]
+    vw, vn = t._paired_verdict(w.name, T_SPEC()), t._paired_verdict(n.name, T_SPEC())
+    assert vw.passed and vn.passed, (vw.code, vn.code)
+    assert vw.streak[0].bound.mean > vn.streak[0].bound.mean, (
+        "precondition: wide has the higher mean"
+    )
+    assert vw.streak[0].bound.lb < vn.streak[0].bound.lb, "precondition: tight has the higher bound"
+    assert t.compute_leaderboard()[0].challenger_name != n.name, "precondition: tight is not first"
+    calls = _promote_calls(monkeypatch, reg)
+    decisions = _decide(t, reg)
+    assert calls == [(n.name, "shadow_production")]
+    assert decisions[w.name].reason.code == ReasonCode.NOT_SELECTED
+
+
+def test_t6c_a_gate_reacher_that_fails_never_blocks_the_passer(tmp_path, monkeypatch):
+    """A MIXED board: the θ with the higher bound reached the paired gate but has two
+    scored rounds of three, so it does not pass. The passer is promoted, not refused
+    NOT_SELECTED behind a θ that cannot be promoted."""
+    from sibyl.research.tournament import ReasonCode
+
+    gains = {(0.5, 0.5): _good25(shift=0.05), (0.25, 0.25): _good25()}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains, weeks={(0.5, 0.5): {1, 2}})
+    hi, ok = specs[(0.5, 0.5)], specs[(0.25, 0.25)]
+    v_hi, v_ok = t._paired_verdict(hi.name, T_SPEC()), t._paired_verdict(ok.name, T_SPEC())
+    assert v_hi.code == ReasonCode.PAIRED_STREAK_INCOMPLETE.value and v_ok.passed
+    assert v_hi.streak[0].bound.lb > v_ok.streak[0].bound.lb, (
+        "precondition: the failer ranks higher"
+    )
+    calls = _promote_calls(monkeypatch, reg)
+    decisions = _decide(t, reg)
+    assert decisions[hi.name].reason.code == ReasonCode.PAIRED_STREAK_INCOMPLETE, (
+        "precondition: the failer reached the paired gate"
+    )
+    assert calls == [(ok.name, "shadow_production")]
+    assert decisions[ok.name].promoted is True
+
+
+def test_t6d_three_passers_one_promotion(tmp_path, monkeypatch):
+    from sibyl.research.tournament import ReasonCode
+
+    gains = {
+        (0.5, 0.5): _good25(),
+        (0.25, 0.25): _good25(shift=0.02),
+        (0.0, 1.0): _good25(shift=0.01),
+    }
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    top = specs[(0.25, 0.25)]
+    calls = _promote_calls(monkeypatch, reg)
+    decisions = _decide(t, reg)
+    assert calls == [(top.name, "shadow_production")]
+    others = [s.name for s in specs.values() if s is not top]
+    assert {decisions[n].reason.code for n in others} == {ReasonCode.NOT_SELECTED}
+
+
+@pytest.mark.parametrize(
+    ("kw", "code", "outcome"),
+    [
+        ({"n_cells": 50}, "climatology_floor", "FAIL"),  # climatology 0.0196 < b_ch ~0.08
+        ({"rounds": 2}, "paired_streak_incomplete", "INSUFFICIENT"),
+    ],
+    ids=["fail-class", "insufficient-class"],
+)
+def test_t7_each_class_reaches_the_archived_row(tmp_path, monkeypatch, kw, code, outcome):
+    """End to end, one code per class: the paired gate's code becomes the archived row's
+    reason, and its class the row's outcome."""
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **k: rows.append(k))
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()}, **kw)
+    (spec,) = specs.values()
+    _decide(t, reg)
+    row = next(r for r in rows if r["subject_id"] == spec.name)
+    assert row["reason_detail"]["paired_gate"]["code"] == code
+    assert row["outcome"] == outcome
+
+
+def test_t11_a_retired_theta_registered_later_does_not_move_the_event_set(tmp_path, monkeypatch):
+    """record_family_matrix reads the ACTIVE roster's latest registration. b, registered
+    later and now retired, no longer sets the round's events (a's three do); its row
+    stays in the matrix (the family counts retired θ)."""
+    from .test_weather_challenger import EV_A, EV_B, REG, _round_script
+    from .test_weather_venue_fitness import AS_OF, _db_of, _event
+
+    ev_c = _event(23, {"B67.5": 0.2, "B69.5": 0.5, "T70": 0.3}, "B69.5",
+                  mids={"B67.5": 10, "B69.5": 60, "T70": 30})  # fmt: skip
+    wp, t, reg, a, b = _two_registered(
+        tmp_path, monkeypatch, second_at=datetime(2026, 9, 21, 13, 0, tzinfo=REG.tzinfo)
+    )
+    t.trials_registry = reg
+    t.deactivate_challenger(b.name, registry=reg)
+    note = _round_script().record_family_matrix(
+        tournament=t, as_of=AS_OF, window_days=None, db=_db_of(EV_A, EV_B, ev_c)
+    )
+    assert note == "2 θ x 3 events"
+    assert b.predictor_digest in t.state.family_matrices[AS_OF]["b_ch"]
+
+
+def test_f2_a_rerun_replaces_the_rounds_matrix_and_a_failed_one_drops_it(tmp_path, monkeypatch):
+    """F2: a re-run's matrix REPLACES the round's, and a re-run that yields none leaves
+    the round with none (the gate then falls back to Bonferroni over K), never with the
+    earlier run's rows. Both on disk too."""
+    from sibyl.research.tournament import TournamentState
+
+    from .test_weather_challenger import EV_A, EV_B, _round_script
+    from .test_weather_venue_fitness import AS_OF, _db_of, _event
+
+    ev_c = _event(23, {"B67.5": 0.2, "B69.5": 0.5, "T70": 0.3}, "B69.5",
+                  mids={"B67.5": 10, "B69.5": 60, "T70": 30})  # fmt: skip
+    wp, t, reg, a, b = _two_registered(tmp_path, monkeypatch)
+    t.trials_registry = reg
+    mod = _round_script()
+
+    def run(*events: Any) -> str:
+        return mod.record_family_matrix(tournament=t, as_of=AS_OF, window_days=None,
+                                        db=_db_of(*events))  # fmt: skip
+
+    assert run(EV_A, EV_B) == "2 θ x 2 events"
+    assert run(EV_A, EV_B, ev_c) == "2 θ x 3 events"
+    assert len(TournamentState.load(t.state_path).family_matrices[AS_OF]["events"]) == 3
+    assert run(EV_A).startswith("no matrix:")
+    assert AS_OF not in t.state.family_matrices
+    assert AS_OF not in TournamentState.load(t.state_path).family_matrices
+
+
+def test_f2_a_matrix_step_that_raises_drops_the_earlier_runs_matrix(tmp_path, monkeypatch, capsys):
+    """F2 through the real weekly main: a stale matrix for the round, then a matrix step
+    that raises. The round keeps its scores and loses the stale matrix."""
+    import sys
+    from unittest.mock import MagicMock
+
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+    from sibyl.research import weather_fitness as wf
+    from sibyl.research.tournament import ChallengerSpec
+
+    from .test_weather_challenger import BASE, EV_A, EV_B, REG, _round_script, _scorer
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    from sibyl.research import weather_predictor as wp
+
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr._FACTORIES["weather"]()
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    from sibyl.models.registry import ModelRegistry
+
+    wp.register_weather_challenger(
+        t, ModelRegistry(backend="json"), a=0.5, b=0.5, models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )  # fmt: skip
+    t.state.family_matrices[AS_OF] = {"events": [["stale", 0.5, 5]], "b_ch": {"d": [0.4]}}
+    t.state.save(t.state_path)
+
+    def boom(**kw: Any) -> Any:
+        raise RuntimeError("population load failed")
+
+    monkeypatch.setattr(wf, "score_family_round", boom)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["tournament_round.py", "--domain", "weather", "--all-active", "--as-of", AS_OF],
+    )  # fmt: skip
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert _round_script().main() == 0
+    assert "weather family matrix: FAILED RuntimeError" in capsys.readouterr().out
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert AS_OF not in tr.get_tournament("weather").state.family_matrices
+
+
+def test_t8_the_weekly_main_hands_the_gate_its_r2_registry_and_matrix(tmp_path, monkeypatch):
+    """T8: the REAL main() on a v3 tournament, with R2 measured through the real
+    measure_r2 and classifier on an injected runner (no database). The base strict gates
+    are opened for this test only, so one round reaches the paired gate: what is under
+    test is what the gate RECEIVES, which a consumer never driven would never show."""
+    import sys
+    from unittest.mock import MagicMock
+
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+    from sibyl.research import weather_r2 as W
+    from sibyl.research.tournament import ChallengerSpec, Reason, ReasonCode, Tournament
+
+    from ..scripts.test_release_criteria_r_rows import _clean_r2
+    from .test_weather_challenger import BASE, EV_A, EV_B, REG, _round_script, _scorer
+    from .test_weather_r2 import _Run
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.delenv(W.DISABLE_ENV, raising=False)
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    from sibyl.research import weather_predictor as wp
+
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr._FACTORIES["weather"]()
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    from sibyl.models.registry import ModelRegistry
+
+    spec = wp.register_weather_challenger(
+        t, ModelRegistry(backend="json"), a=0.5, b=0.5, models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )  # fmt: skip
+    real_measure = W.measure_r2
+    runner = _Run(out=_clean_r2())
+    monkeypatch.setattr(W, "measure_r2", lambda root, **kw: real_measure(root, run=runner))
+    monkeypatch.setattr(Tournament, "is_auto_promotable",
+                        lambda self, e, **kw: (True, Reason(ReasonCode.STRICT_GATES_PASS)))  # fmt: skip
+    seen: list[dict[str, Any]] = []
+    real_assess = G.assess
+
+    def spy(rounds: Any, **kw: Any) -> Any:
+        seen.append({"rounds": list(rounds), **kw})
+        return real_assess(rounds, **kw)
+
+    monkeypatch.setattr(G, "assess", spy)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["tournament_round.py", "--domain", "weather", "--all-active", "--as-of", AS_OF],
+    )  # fmt: skip
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert _round_script().main() == 0
+    assert runner.calls, "R2 was measured through the injected runner"
+    (call,) = [c for c in seen if c["digest"] == spec.predictor_digest]
+    assert call["r2_verdict"] == "PASS"
+    assert call["k"] == 1 and call["family_digests"] == frozenset({spec.predictor_digest})
+    (rnd,) = call["rounds"]
+    assert rnd.round_at == AS_OF and rnd.paired is not None
+    assert rnd.matrix is not None and set(rnd.matrix["b_ch"]) == {spec.predictor_digest}

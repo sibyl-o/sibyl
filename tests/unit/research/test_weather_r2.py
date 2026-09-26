@@ -237,3 +237,18 @@ def test_without_a_patch_the_conftest_guard_leaves_it_unmeasured(tmp_path, monke
     assert (
         "weather R2: UNMEASURED (not measured: SIBYL_R2_MEASUREMENT=off)" in capsys.readouterr().out
     )
+
+
+def test_f3_the_default_runner_is_refused_under_pytest(monkeypatch):
+    """F3: a test that removes the environment guard still cannot reach the real command
+    (CI runs on gmk, where the command's container is production). Only an injected
+    runner measures."""
+    monkeypatch.delenv(W.DISABLE_ENV, raising=False)
+
+    def never(*a: Any, **k: Any) -> Any:
+        raise AssertionError("the default runner ran under pytest")
+
+    monkeypatch.setattr(W.subprocess, "run", never)
+    m = W.measure_r2(REPO)
+    assert m.status is None and "refused under pytest" in m.detail
+    assert W.measure_r2(REPO, run=_Run(out=_clean_r2())).status == "PASS", "control"

@@ -1026,6 +1026,32 @@ def test_the_latch_refuses_a_pass_under_any_reason_code(tmp_path, monkeypatch):
     assert not ok and reason.code.value == "paired_gate_absent"
 
 
+@pytest.mark.parametrize(
+    "paired_gate",
+    ["absent: a custom bar", "paired-gate-v1:0000000000000000: a digest no spec has"],
+    ids=["absent", "unresolvable"],
+)
+def test_a_custom_bar_without_a_paired_gate_stays_latched(tmp_path, archive, paired_gate):
+    """Round 1 (T10): the latch is keyed on the bar naming no RESOLVABLE paired gate, not
+    on the bar being BAR_V2. A registered bar with v3's thresholds and no paired gate
+    (or one that names a gate no spec has) refuses a clear winner PAIRED_GATE_ABSENT,
+    archived INSUFFICIENT, and promotes nothing."""
+    custom = dataclasses.replace(
+        BAR_V3, version="weather-venue-bar-custom", paired_gate=paired_gate
+    )
+    assert T.paired_gate_spec(custom) is None, "precondition: no paired gate resolves"
+    cls = type("_CustomBar", (WeatherTournament,), {"PROMOTION_BAR": custom})
+    t = _tour(tmp_path, [B] * 4, CLEAR_WIN, cls=cls)
+    ok, _ = Tournament.is_auto_promotable(t, _chal(t.compute_leaderboard()))
+    assert ok, "precondition: the probe clears the base gates"
+    reg = _RegistrySpy()
+    decs = t.auto_promote_eligible(t.compute_leaderboard(), reg, _verdict_db=object())
+    assert reg.promoted == []
+    d = next(d for d in decs if d.challenger_name == "wx_chal")
+    assert d.reason.code == ReasonCode.PAIRED_GATE_ABSENT
+    assert _row(archive)["outcome"] == "INSUFFICIENT"
+
+
 def test_the_archived_digest_is_the_bar_that_judged(tmp_path, archive):
     """Under a PROMOTION_BAR override the archived ``bar_digest`` must be the override's —
     the same digest the idempotency key carries — not the module constant's (sweep VB12:

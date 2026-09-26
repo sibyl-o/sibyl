@@ -1066,6 +1066,15 @@ _PARITY = [
         for o, v in _R2B_CASES
     ],
     ("R2b and floor disagree", _clean_r2(r2b=[("all inherited", 1, 1, 10, 0)])),
+    # Round 1 (T9): each bound from both sides. One failing event is a FAIL (zero: clean).
+    ("R2b one failing event", _clean_r2(r2b=[("all inherited", 1, 1, 154, 0), ("some derived", 2, 1, 1, 0)])),
+    # One derived row: judged, not "not applicable" (zero rows: the case above).
+    ("R2c one derived row mismatched", _clean_r2(r2c={"derived_rows": 1, "compared": 1, "mismatched": 1})),
+    ("R2c one derived row agreeing", _clean_r2(r2c={"derived_rows": 1, "compared": 1, "mismatched": 0})),
+    ("unparseable: a malformed floor row", _clean_r2().replace("floor,155,22", "floor,155x,22")),
+    ("unparseable: a floor row short a column", _clean_r2().replace("floor,155,22", "floor,155")),
+    ("unparseable: two floor rows", _clean_r2().replace("floor,155,22\n", "floor,155,22\nfloor,155,22\n")),
+    ("unparseable: no R2d section", _without_section(_clean_r2(), "events_with_venue_scalar")),
     ("unparseable: no R2c", _without_section(_clean_r2(), "derived_rows")),
     ("unparseable: no floor", _without_section(_clean_r2(), "fully_settled_events")),
     ("unparseable: a second floor", _clean_r2() + "c,fully_settled_events,settle_dates\nfloor,1,1\n"),
