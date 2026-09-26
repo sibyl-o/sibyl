@@ -661,11 +661,12 @@ def r2_permits(verdict: str | None) -> tuple[str | None, str]:
 
 
 def _finite(v: float | None) -> float | None:
-    """A number as the verdict archive can store it. A round whose replicates are mostly
+    """A bound as the verdict archive can store it. A round whose replicates are mostly
     degenerate has an infinite critical value and a bound of -inf (C1). Python's
     ``json.dumps`` writes that as ``-Infinity``, which PostgreSQL's ``jsonb`` rejects, and
-    the verdict row is then lost. So a non-finite number is recorded as None; the round's
-    ``code`` still says why it failed."""
+    the verdict row is then lost. So a non-finite ``lb`` or ``crit`` is recorded as None;
+    the round's ``code`` still says why it failed. (``mean`` needs no guard: it averages
+    gains that :func:`parse_paired` has already required to be finite Briers.)"""
     return v if v is not None and math.isfinite(v) else None
 
 
@@ -719,7 +720,7 @@ def assess(
         | {
             "passed": newest.bound.passed,
             "code": newest.bound.code,
-            "mean": _finite(newest.bound.mean),
+            "mean": newest.bound.mean,
         },
     }
     if len(streak) < streak_required:
