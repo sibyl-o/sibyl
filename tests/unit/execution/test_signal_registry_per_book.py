@@ -214,14 +214,17 @@ def test_the_explain_read_searches_every_book_and_never_the_shared_file(tmp_path
 
     cid = "KXMLBGAME-26SEP271410LAAMIN-MIN"
     store.save_registry(tmp_path / "paper_mlb_state.json", A_REG)
-    store.save_registry(tmp_path / "paper_weather_state.json", B_REG)
+    store.save_registry(tmp_path / "paper_weather_state.json", {**B_REG, cid: {"side": "no"}})
     (tmp_path / "signal_registry.json").write_text(json.dumps({cid: {"side": "SHARED"}}))
     (tmp_path / "paper_nhl_state.signal_registry.json").write_text("{torn")
     (tmp_path / "x.signal_registry.json.corrupt-20260926T120000Z").write_text(json.dumps({cid: {}}))
     (tmp_path / ".paper_mlb_state.signal_registry.json.abc.tmp").write_text(json.dumps({cid: {}}))
     out = store.explain_contract(tmp_path, cid)
     assert out["found"] is True and out["signal"] == A_REG[cid]
-    assert out["books"] == {"paper_mlb_state.signal_registry.json": A_REG[cid]}
+    assert out["books"] == {
+        "paper_mlb_state.signal_registry.json": A_REG[cid],
+        "paper_weather_state.signal_registry.json": {"side": "no"},
+    }
     assert out["unreadable"] == ["paper_nhl_state.signal_registry.json"]
     assert out["book"] == "paper_mlb_state.signal_registry.json"
     assert [p.name for p in store.book_registry_files(tmp_path)] == [
@@ -231,3 +234,13 @@ def test_the_explain_read_searches_every_book_and_never_the_shared_file(tmp_path
     ]
     missing = store.explain_contract(tmp_path / "nowhere", cid)
     assert missing["found"] is False and "no book signal registry" in missing["error"]
+
+
+async def test_a_shutdown_with_an_empty_registry_clears_the_books_file(tmp_path):
+    """Through the real stop(): a book whose positions all settled writes {}, so its next
+    restart does not reload the registrations of positions that no longer exist."""
+    a = tmp_path / "data" / "paper_mlb_state.json"
+    a.parent.mkdir()
+    await _stop_book(a, A_REG)
+    await _stop_book(a, {})
+    assert _restore(a) == {}
