@@ -96,6 +96,17 @@ class _Cur:
                 }
             )
             self.rowcount = 1
+        elif s.startswith("SELECT idempotency_key FROM paper_ledger_events"):
+            # reseed_events' round-4 guard (#2358): the book's _BANKROLL_ rows.
+            domain, account, contract_id = params
+            self._result = [
+                (r["idem"],)
+                for r in self._store
+                if r["domain"] == domain
+                and r["account"] == account
+                and r["event_type"] == "adjustment"
+                and r["contract_id"] == contract_id
+            ]
         elif s.startswith("SELECT") and "FROM paper_ledger_events" in s:
             domain, account = params
             rows = sorted(
@@ -193,7 +204,7 @@ def test_noop_when_log_already_matches(monkeypatch):
     monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
     tr = _tracker_with_open_lot()
     # Pre-seed the log so it already reproduces the tracker.
-    seed = seed_events_from_tracker("crypto", tr, TS)
+    seed = seed_events_from_tracker("crypto", tr, TS, log=[])
     db = _FakeDB()
     for ev in seed:
         append_event(ev, db=db)
@@ -267,7 +278,7 @@ def _drifted_nonempty_log(db) -> PnLTracker:
     """
     other = PnLTracker(initial_equity_cents=100_000)
     other.record_fill("KXOTHER", Side.YES, 40, 7)
-    for ev in seed_events_from_tracker("crypto", other, TS):
+    for ev in seed_events_from_tracker("crypto", other, TS, log=[]):
         append_event(ev, db=db)
     return _tracker_with_open_lot()
 

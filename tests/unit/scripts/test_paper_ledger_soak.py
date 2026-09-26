@@ -152,7 +152,7 @@ def test_soak_ok_when_log_mirrors_live(tmp_path: Path):
     _write_checkpoint(data, "crypto", live)
 
     db = _FakeDB()
-    for ev in seed_events_from_tracker("crypto", live, TS):
+    for ev in seed_events_from_tracker("crypto", live, TS, log=[]):
         append_event(ev, db=db)
 
     results = soak.run_soak(data, tolerance_cents=5, db=db)
@@ -198,7 +198,7 @@ def test_soak_handles_multiple_books(tmp_path: Path):
         t = PnLTracker(initial_equity_cents=100_000)
         t.record_fill("X", Side.YES, 50, 4)
         _write_checkpoint(data, dom, t)
-        for ev in seed_events_from_tracker(dom, t, TS):
+        for ev in seed_events_from_tracker(dom, t, TS, log=[]):
             append_event(ev, db=db)
     results = soak.run_soak(data, tolerance_cents=5, db=db)
     assert {r["domain"] for r in results} == {"crypto", "nfl"}
@@ -464,7 +464,7 @@ def test_phase4_no_broker_leg_for_non_broker_book(tmp_path: Path):
     live.record_fill("X", Side.YES, 60, 10)
     _write_checkpoint(data, "crypto", live)
     db = _FakeDB()
-    for ev in seed_events_from_tracker("crypto", live, TS):
+    for ev in seed_events_from_tracker("crypto", live, TS, log=[]):
         append_event(ev, db=db)
     results = soak.run_soak(data, tolerance_cents=5, db=db, include_copy_book=False)
     crypto = next(r for r in results if r["domain"] == "crypto")
@@ -503,7 +503,7 @@ def test_main_returns_zero_when_clean(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
 
     db = _FakeDB()
-    for ev in seed_events_from_tracker("crypto", live, TS):
+    for ev in seed_events_from_tracker("crypto", live, TS, log=[]):
         append_event(ev, db=db)
     orig_run = soak.run_soak
     monkeypatch.setattr(soak, "run_soak", lambda *a, **k: orig_run(data, tolerance_cents=5, db=db))
@@ -543,7 +543,7 @@ def test_require_all_passes_when_all_books_match(tmp_path: Path, monkeypatch: py
     monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
 
     db = _FakeDB()
-    for ev in seed_events_from_tracker("crypto", live, TS):
+    for ev in seed_events_from_tracker("crypto", live, TS, log=[]):
         append_event(ev, db=db)
     orig = soak.run_soak
     monkeypatch.setattr(
@@ -589,7 +589,7 @@ def test_require_all_passes_with_excluded_empty_book(
     monkeypatch.setenv("SIBYL_COPY_STATE_PATH", str(tmp_path / "no_copy.json"))
 
     db = _FakeDB()
-    for ev in seed_events_from_tracker("crypto", live, TS):
+    for ev in seed_events_from_tracker("crypto", live, TS, log=[]):
         append_event(ev, db=db)
     orig = soak.run_soak
     monkeypatch.setattr(
@@ -639,7 +639,7 @@ def test_soak_live_book_folds_against_live_account(tmp_path: Path, monkeypatch: 
 
     db = _FakeDB()
     # Live events under account='live' (mirror the open book).
-    for ev in seed_events_from_tracker("crypto", live, TS):
+    for ev in seed_events_from_tracker("crypto", live, TS, log=[]):
         append_event(_with_account(ev, "live"), db=db)
 
     results = soak.run_soak(data, tolerance_cents=5, db=db, include_copy_book=False)
@@ -668,7 +668,7 @@ def test_soak_live_and_paper_same_domain_dont_collide(
     monkeypatch.setenv("SIBYL_LIVE_BOOKS", str(data / "live_state.json") + ":crypto")
 
     db = _FakeDB()
-    for ev in seed_events_from_tracker("crypto", paper, TS):
+    for ev in seed_events_from_tracker("crypto", paper, TS, log=[]):
         append_event(ev, db=db)  # account='paper'
     # live log only has the open (missing the close) → live should drift
     append_event(
@@ -933,7 +933,7 @@ def test_soak_seeded_tracker_all_adjustment_log_keeps_full_fold(tmp_path: Path):
     _write_checkpoint(data, "crypto", live)
 
     db = _FakeDB()
-    seeded = seed_events_from_tracker("crypto", live, TS)
+    seeded = seed_events_from_tracker("crypto", live, TS, log=[])
     assert seeded and all(e.event_type == "adjustment" for e in seeded)  # the trap shape
     for ev in seeded:
         append_event(ev, db=db)

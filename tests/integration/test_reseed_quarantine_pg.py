@@ -293,7 +293,9 @@ def test_a_restore_makes_the_FOLD_reproduce_the_restored_history(sibyl_db, book)
 
     reseed_events(
         book,
-        seed_events_from_tracker(book, truth, datetime.now(UTC)),
+        seed_events_from_tracker(
+            book, truth, datetime.now(UTC), log=load_events(book, db=sibyl_db)
+        ),
         reason="boot_drift",
         db=sibyl_db,
     )

@@ -351,7 +351,7 @@ def test_seed_then_forward_activity_matches():
     live.record_fill("OPEN1", Side.YES, 40, 10)  # pre-existing open book
 
     # Seed the log from the current open book.
-    for ev in seed_events_from_tracker("crypto", live, TS):
+    for ev in seed_events_from_tracker("crypto", live, TS, log=[]):
         append_event(ev, db=db)
     # A fold of just the seed reproduces cash for the open book.
     ok, detail = fold_matches_tracker("crypto", live, db=db)
@@ -370,7 +370,7 @@ def test_seed_is_idempotent():
     db = _FakeDB()
     live = PnLTracker(initial_equity_cents=100_000)
     live.record_fill("X", Side.YES, 40, 10)
-    seed = seed_events_from_tracker("crypto", live, TS)
+    seed = seed_events_from_tracker("crypto", live, TS, log=[])
     for ev in seed:
         append_event(ev, db=db)
     # Re-running the backfill is a no-op (seed-scoped idempotency keys).
@@ -391,7 +391,7 @@ def test_seed_with_realized_baseline_matches():
     live.record_fill("OPEN", Side.YES, 40, 10)  # still-open book
     assert live.realized_pnl_cents == 100
 
-    for ev in seed_events_from_tracker("crypto", live, TS):
+    for ev in seed_events_from_tracker("crypto", live, TS, log=[]):
         append_event(ev, db=db)
     ok, detail = fold_matches_tracker("crypto", live, db=db)
     assert ok, detail
@@ -407,7 +407,7 @@ def test_seed_includes_one_realized_baseline_adjustment():
     live.record_fill("CLOSED", Side.YES, 60, 10)
     live.record_fill("CLOSED", Side.NO, 30, 10)  # realized +100
     live.record_fill("OPEN", Side.YES, 40, 10)
-    seed = seed_events_from_tracker("crypto", live, TS)
+    seed = seed_events_from_tracker("crypto", live, TS, log=[])
     adjustments = [e for e in seed if e.event_type == "adjustment"]
     assert len(adjustments) == 1
     assert adjustments[0].realized_pnl_cents == 100
@@ -419,7 +419,7 @@ def test_seed_no_realized_baseline_when_zero():
     (keeps the existing realized=0 seed behaviour byte-identical)."""
     live = PnLTracker(initial_equity_cents=100_000)
     live.record_fill("OPEN", Side.YES, 40, 10)  # realized 0
-    seed = seed_events_from_tracker("crypto", live, TS)
+    seed = seed_events_from_tracker("crypto", live, TS, log=[])
     assert all(e.event_type == "fill" for e in seed)
     assert seed_realized_baseline("crypto", 0, TS) == []
 
@@ -430,7 +430,7 @@ def test_seed_with_realized_is_idempotent():
     live.record_fill("CLOSED", Side.YES, 60, 10)
     live.record_fill("CLOSED", Side.NO, 30, 10)
     live.record_fill("OPEN", Side.YES, 40, 10)
-    seed = seed_events_from_tracker("crypto", live, TS)
+    seed = seed_events_from_tracker("crypto", live, TS, log=[])
     for ev in seed:
         append_event(ev, db=db)
     for ev in seed:  # baseline adjustment included — all no-ops
@@ -522,7 +522,7 @@ class TestReconcileOnBoot:
         db = _FakeDB()
         ckpt = PnLTracker(initial_equity_cents=100_000)
         ckpt.record_fill("X", Side.YES, 60, 10)
-        for ev in seed_events_from_tracker("crypto", ckpt, TS):
+        for ev in seed_events_from_tracker("crypto", ckpt, TS, log=[]):
             append_event(ev, db=db)
         out = reconcile_on_boot("crypto", ckpt, db=db)
         assert out is ckpt  # unchanged object — log adds nothing

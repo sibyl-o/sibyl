@@ -105,6 +105,18 @@ class _Cur:
                 }
             )
             self.rowcount = 1
+        elif s.startswith("SELECT idempotency_key FROM paper_ledger_events"):
+            # reseed_events' round-4 guard (#2358): the book's _BANKROLL_ rows, which a
+            # re-seed must carry. Modelled, or the guard would fire against the double.
+            domain, account, contract_id = params
+            self._result = [
+                (r["idem"],)
+                for r in self._store
+                if r["domain"] == domain
+                and r["account"] == account
+                and r["event_type"] == "adjustment"
+                and r["contract_id"] == contract_id
+            ]
         elif s.startswith("SELECT") and "FROM paper_ledger_events" in s:
             domain, account = params
             rows = sorted(

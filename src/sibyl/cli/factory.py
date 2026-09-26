@@ -2567,6 +2567,7 @@ def _shadow_reseed_on_boot(
         from datetime import UTC, datetime
 
         from sibyl.learning.paper_ledger import (
+            InFlightAction,
             fold_to_tracker,
             load_events,
             reseed_count_for_book,
@@ -2623,7 +2624,21 @@ def _shadow_reseed_on_boot(
             _notify_reseed_refused(book, cash_delta, real_delta, prior_reseeds, window_h)
             return
 
-        events = seed_events_from_tracker(book, pnl_tracker, datetime.now(UTC), account=account)
+        try:
+            events = seed_events_from_tracker(
+                book, pnl_tracker, datetime.now(UTC), account=account, log=existing
+            )
+        except InFlightAction as exc:
+            # #2358 round 4: re-seeding from a checkpoint that has not booked an
+            # operator action's rows would quarantine them and UNDO the action. ERROR,
+            # not the fail-soft DEBUG below: this is a refusal the operator must see.
+            logger.error(
+                "ADR-013 shadow self-heal REFUSED for book=%s: %s. The log was left "
+                "intact; resume or finish the restatement action, do not force a re-seed.",
+                book,
+                exc,
+            )
+            return
         check = fold_to_tracker(events, initial)
         if (
             abs(check._cash_cents - pnl_tracker._cash_cents) > tolerance_cents  # noqa: SLF001
@@ -2653,6 +2668,55 @@ def _shadow_reseed_on_boot(
         logger.debug("ADR-013 shadow self-heal on boot failed (fail-soft)", exc_info=True)
 
 
+class InFlightActionRefusesBoot(RuntimeError):
+    """A paper book whose ledger holds an operator action's unbooked rows must not run."""
+
+
+def _refuse_boot_while_an_action_is_in_flight(
+    trader_config: LiveTraderConfig, pnl_tracker: PnLTracker, *, db: object | None = None
+) -> None:
+    """NO paper book runs while an operator action is in flight (#2358 round 4).
+
+    An action (the venue restatement) writes the ledger first and the checkpoint
+    after. Between the two, the ledger holds checkpoint-keyed rows the checkpoint
+    has not booked (``paper_ledger.in_flight_keys``). A book started there trades on
+    a half-done checkpoint, and the re-plan's deposit then absorbs whatever it did.
+    The runbook's "keep the unit stopped" cannot stop a reboot or an accidental
+    start. This check can: the boot raises, systemd retries, and the journal says why.
+
+    Runs whatever ``SIBYL_PAPER_LEDGER_SHADOW`` says. An unreadable ledger fails OPEN
+    with an ERROR: no action can be in flight while PG is down (the action itself
+    needs it), and a book must not be held down by an outage it cannot see through.
+    A book with no checkpoint-keyed rows is untouched.
+    """
+    book = _ledger_book_id(trader_config)
+    if book is None:
+        return
+    account = "live" if getattr(trader_config, "mode", "") == "live" else "paper"
+    from sibyl.learning.paper_ledger import in_flight_keys, load_events
+
+    try:
+        log = load_events(book, account=account, db=db, raise_on_error=True)
+    except Exception:
+        logger.error(
+            "In-flight action check: could not read the ledger for book=%s; booting "
+            "without the check (fail-open).",
+            book,
+            exc_info=True,
+        )
+        return
+    keys = in_flight_keys(log, pnl_tracker)
+    if keys:
+        msg = (
+            f"REFUSING TO BOOT paper book {book!r}: an operator action is in flight. The "
+            f"ledger holds {len(keys)} checkpoint-keyed row(s) the checkpoint has not "
+            f"booked: {', '.join(keys)}. Resume or finish the restatement action "
+            "(scripts/restate_paper_books_from_venue.py); do not force-start."
+        )
+        logger.critical(msg)
+        raise InFlightActionRefusesBoot(msg)
+
+
 def _restore_checkpoint(
     trader_config: LiveTraderConfig,
     pnl_tracker: PnLTracker,
@@ -2674,6 +2738,8 @@ def _restore_checkpoint(
     try:
         pnl_tracker = PnLTracker.from_checkpoint(trader_config.checkpoint_path)
         logger.info("Loaded PnL checkpoint from %s", trader_config.checkpoint_path)
+        # Before anything reads or heals the ledger against this checkpoint (#2358 r4).
+        _refuse_boot_while_an_action_is_in_flight(trader_config, pnl_tracker)
 
         # ADR-013 phase 5 cutover (FLAG-GATED, default OFF): when
         # SIBYL_PAPER_LEDGER_CANONICAL=1, the append-only event log is
@@ -2882,6 +2948,10 @@ def _restore_checkpoint(
                 )
     except FileNotFoundError:
         logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
+        # A LOST checkpoint is the same hazard: a fresh tracker books nothing, so a
+        # ledger holding an action's rows refuses the boot instead of the book
+        # trading fresh over them (#2358 round 4, F2's lost-checkpoint form).
+        _refuse_boot_while_an_action_is_in_flight(trader_config, pnl_tracker)
 
     # Load signal registry for settlement pairing: this book's OWN file only (#2365).
     # The retired shared <dir>/signal_registry.json is never read; an unreadable own

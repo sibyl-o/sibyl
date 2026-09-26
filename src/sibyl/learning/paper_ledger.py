@@ -65,6 +65,11 @@ __all__ = [
     "fold_realized_matches",
     "reconcile_on_boot",
     "seed_events_from_tracker",
+    "BANKROLL_CONTRACT_ID",
+    "RESTATEMENT_KEY_SUFFIX",
+    "InFlightAction",
+    "is_checkpoint_keyed",
+    "in_flight_keys",
     "seed_realized_baseline",
     "seed_genesis_marker",
     "fold_with_synthetic_fees",
@@ -88,6 +93,55 @@ class LedgerEvent:
     multiplier: int = 1
     realized_pnl_cents: int | None = None
     trace_id: str | None = None
+
+
+#: The contract id of a bankroll re-seed's audit row (#2358). Not a market.
+BANKROLL_CONTRACT_ID = "_BANKROLL_"
+#: Suffix that turns a settlement's idempotency key into its restatement's key (#2358).
+RESTATEMENT_KEY_SUFFIX = ":venue_restatement"
+
+
+class InFlightAction(RuntimeError):
+    """The log holds an operator action's rows that the checkpoint has not booked.
+
+    Raised instead of building a seed that would quarantine them: a re-seed from a
+    checkpoint that never took an action's rows UNDOES the action (#2358 round 3,
+    F1: the boot healer rebuilt a restated ledger from the unrestated checkpoint,
+    and the re-plan then found nothing to restate).
+    """
+
+    def __init__(self, keys: Sequence[str]) -> None:
+        self.keys = tuple(keys)
+        super().__init__(
+            f"{len(self.keys)} checkpoint-keyed row(s) in the log are not booked in the "
+            f"checkpoint (an operator action is in flight): {', '.join(self.keys)}"
+        )
+
+
+def is_checkpoint_keyed(ev: LedgerEvent) -> bool:
+    """A row the checkpoint books BY KEY (``PnLTracker.applied_adjustment_keys``).
+
+    Two kinds, both written by the #2358 restatement: a settle's restatement (an
+    ``adjustment`` keyed ``<settle key>:venue_restatement``) and a bankroll re-seed's
+    audit row (an ``adjustment`` on ``_BANKROLL_``). No other producer keys an
+    adjustment into the checkpoint.
+    """
+    return ev.event_type == "adjustment" and (
+        ev.contract_id == BANKROLL_CONTRACT_ID
+        or ev.idempotency_key.endswith(RESTATEMENT_KEY_SUFFIX)
+    )
+
+
+def in_flight_keys(log: Sequence[LedgerEvent], tracker: PnLTracker) -> list[str]:
+    """The checkpoint-keyed rows of ``log`` that ``tracker`` has NOT booked, sorted.
+
+    Empty means no operator action is in flight. Non-empty means the ledger is ahead
+    of the checkpoint by an action's rows (a kill or a refusal between the ledger
+    write and the checkpoint write): nothing may re-seed over them and no book may
+    run on that checkpoint until the action is resumed or finished.
+    """
+    booked = tracker.applied_adjustment_keys
+    return sorted({ev.idempotency_key for ev in log if is_checkpoint_keyed(ev)} - set(booked))
 
 
 def domain_from_checkpoint_path(checkpoint_path: str | None) -> str | None:
@@ -683,6 +737,24 @@ def reseed_events(
 
         db = get_db()
     with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        # A BANKROLL RE-SEED ROW IS PERMANENT (#2358 round 4). R3's identity is the
+        # checkpoint's initial equity == the config bankroll + the book's _BANKROLL_
+        # rows, and the fold cannot see those rows (no realized P&L). So a re-seed that
+        # drops one breaks the identity for good. seed_events_from_tracker carries them
+        # forward; this refuses a seed built any other way, before anything moves.
+        cur.execute(
+            "SELECT idempotency_key FROM paper_ledger_events "
+            "WHERE domain = %s AND account = %s AND event_type = 'adjustment' "
+            "AND contract_id = %s",
+            (domain, account, BANKROLL_CONTRACT_ID),
+        )
+        kept = {e.idempotency_key for e in events}
+        dropped = sorted(row[0] for row in cur.fetchall() if row[0] not in kept)
+        if dropped:
+            raise RuntimeError(
+                f"reseed of {domain}/{account} would drop bankroll re-seed row(s) {dropped}; "
+                "refusing (build the seed with seed_events_from_tracker, which carries them)"
+            )
         # PRESERVE FIRST, in the same transaction — if the copy fails the DELETE
         # never happens, which is the correct direction for a destructive op.
         #
@@ -791,9 +863,17 @@ def reseed_events(
 
 
 def load_events(
-    domain: str, *, account: str = "paper", db: object | None = None
+    domain: str,
+    *,
+    account: str = "paper",
+    db: object | None = None,
+    raise_on_error: bool = False,
 ) -> list[LedgerEvent]:
-    """Load all events for an account in append (``seq``) order. ``[]`` on error."""
+    """Load all events for an account in append (``seq``) order. ``[]`` on error.
+
+    ``raise_on_error`` re-raises instead, for a caller that must tell an unreadable
+    ledger from an empty one (the boot's in-flight-action check, #2358 round 4).
+    """
     try:
         if db is None:
             from sibyl.db import get_db
@@ -813,6 +893,8 @@ def load_events(
             )
             rows = cur.fetchall()
     except Exception:
+        if raise_on_error:
+            raise
         logger.debug("paper_ledger load failed (shadow, fail-soft)", exc_info=True)
         return []
     out: list[LedgerEvent] = []
@@ -1006,8 +1088,29 @@ def seed_events_from_tracker(
     occurred_at: datetime,
     *,
     account: str = "paper",
+    log: Sequence[LedgerEvent],
+    carry_unbooked: frozenset[str] = frozenset(),
 ) -> list[LedgerEvent]:
     """Build the events that reproduce a tracker's CURRENT state at soak start.
+
+    ``log`` is the book's CURRENT live log, which this seed will replace. It is
+    required (#2358 round 4) because two kinds of row in it must not be lost:
+
+    * **An in-flight operator action** (:func:`in_flight_keys`: checkpoint-keyed rows
+      the checkpoint has not booked) raises :class:`InFlightAction`. A seed built
+      from that checkpoint would quarantine the action's rows and so undo it.
+    * **A bankroll re-seed's audit rows** (``_BANKROLL_`` adjustments the checkpoint
+      HAS booked) are carried forward unchanged (same key, amount and time). They
+      carry no realized P&L, so the fold (and every caller's fold-back check) is
+      unchanged, and R3's identity (initial equity == bankroll + the re-seed rows)
+      survives every later heal. A restatement row is never carried: it is bound
+      to its settle, which the re-seed moves to the quarantine, and its P&L is
+      already inside the realized baseline below.
+
+    ``carry_unbooked`` names ``_BANKROLL_`` rows to carry although the checkpoint has
+    not booked them yet. Only the restatement's own re-baseline passes it, for ITS
+    action's rows, which it books right after; the boot healer and the operator
+    re-seed never do.
 
     The JSON checkpoint retains only *open* FIFO lots (closed lots are gone), so
     this emits those open lots as ``fill`` events PLUS one ``adjustment`` that
@@ -1021,6 +1124,26 @@ def seed_events_from_tracker(
     forward activity (closes after the seed) is then validated against this
     baseline by the live producers.
     """
+    unbooked_rows = {
+        ev.idempotency_key: ev
+        for ev in log
+        if is_checkpoint_keyed(ev) and ev.idempotency_key not in tracker.applied_adjustment_keys
+    }
+    stray = sorted(k for k in carry_unbooked if k not in unbooked_rows)
+    not_bankroll = sorted(
+        k
+        for k in carry_unbooked
+        if k in unbooked_rows and unbooked_rows[k].contract_id != BANKROLL_CONTRACT_ID
+    )
+    if stray or not_bankroll:
+        raise ValueError(
+            "carry_unbooked names only unbooked _BANKROLL_ rows of the log; "
+            f"not in the log unbooked: {stray}; not a _BANKROLL_ row: {not_bankroll}"
+        )
+    in_flight = sorted(k for k in unbooked_rows if k not in carry_unbooked)
+    if in_flight:
+        raise InFlightAction(in_flight)
+
     events: list[LedgerEvent] = []
     for cid, pos in tracker._positions.items():  # noqa: SLF001 — same-package seed
         if pos.quantity <= 0:
@@ -1041,6 +1164,14 @@ def seed_events_from_tracker(
             )
     events.extend(
         seed_realized_baseline(domain, tracker.realized_pnl_cents, occurred_at, account=account)
+    )
+    carried = set(tracker.applied_adjustment_keys) | carry_unbooked
+    events.extend(
+        replace(ev, domain=domain, account=account)
+        for ev in log
+        if ev.event_type == "adjustment"
+        and ev.contract_id == BANKROLL_CONTRACT_ID
+        and ev.idempotency_key in carried
     )
     return events
 

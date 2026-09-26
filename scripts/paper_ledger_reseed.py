@@ -104,7 +104,8 @@ def reseed_one_book(
     """Clear + re-seed one book's log from its checkpoint. Never raises.
 
     ``action``: ``reseeded`` (wrote) / ``dry-run`` (would write, verify passed)
-    / ``refused`` (verify FAILED — not written) / ``error`` / ``skipped``.
+    / ``refused`` (verify FAILED, or an operator action is in flight — not
+    written) / ``error`` / ``skipped``.
     """
     from sibyl.learning.paper_ledger import (
         RESEED_REASON_OPERATOR,
@@ -123,9 +124,10 @@ def reseed_one_book(
     existing = load_events(domain, account=account, db=db)
     result["n_existing"] = len(existing)
 
-    events, meta = build_seed_events(state_path, domain, occurred_at, account=account)
+    events, meta = build_seed_events(state_path, domain, occurred_at, account=account, log=existing)
     if meta["action"] != "build":
-        result["action"] = "error" if meta["action"] == "error" else "skipped"
+        # an operator action in flight is a REFUSAL, never a skip (#2358 round 4)
+        result["action"] = {"error": "error", "refused": "refused"}.get(meta["action"], "skipped")
         result["reason"] = meta.get("reason", "")
         return result
     if meta.get("genesis"):

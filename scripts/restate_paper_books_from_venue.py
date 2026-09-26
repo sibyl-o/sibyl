@@ -71,6 +71,7 @@ from sibyl.civil import civil_day  # noqa: E402
 from sibyl.learning.account_reconciliation import (  # noqa: E402
     BANKROLL_CONTRACT_ID,
     Reconciliation,
+    ReconciliationError,
     SettleClass,
     bankroll_reseed_event,
     bankroll_reseed_key,
@@ -78,6 +79,8 @@ from sibyl.learning.account_reconciliation import (  # noqa: E402
     traded_contracts,
 )
 from sibyl.learning.paper_ledger import (  # noqa: E402
+    RESTATEMENT_KEY_SUFFIX,
+    InFlightAction,
     LedgerEvent,
     fold_to_tracker,
     reseed_events,
@@ -95,7 +98,8 @@ ACCOUNT = "paper"
 VENUE_DOMAIN = "weather"
 #: Unit states in which the book's process is not running.
 STOPPED_STATES = frozenset({"inactive", "failed"})
-PLAN_VERSION = 1
+#: 2 since round 4: the plan identity carries ``in_flight``.
+PLAN_VERSION = 2
 #: The operator action the bankroll re-seed belongs to. Its key names this, never a
 #: date, so re-planning the same action can never mint a second deposit (round 1, E2).
 RESEED_ACTION = "restate-2358"
@@ -432,6 +436,12 @@ class BookPlan:
     trip_restated_only: TripView
     stranded_checkpoint: tuple[str, ...]
     refusals: list[str] = field(default_factory=list)
+    #: Incomplete, and the action has written something (its restatement rows in the
+    #: ledger, its keys booked in the checkpoint, or its re-seed rows): no unit may
+    #: run, and no message may tell the operator to start one (round 4).
+    in_flight: bool = False
+    #: Printed, never refusing: e.g. positions on a FINAL verdict while in flight.
+    warnings: list[str] = field(default_factory=list)
 
     def identity(self) -> dict[str, Any]:
         """What ``--apply`` compares whole against the approved plan."""
@@ -445,6 +455,7 @@ class BookPlan:
             "batch_id": self.batch_id,
             "deposit_key": self.deposit_key,
             "complete": self.complete,
+            "in_flight": self.in_flight,
             "book_rows": [list(r) for r in self.book_rows],
             "new_rows": [list(r) for r in self.new_rows],
             "bankroll_cents": self.risk.bankroll_cents,
@@ -454,6 +465,24 @@ class BookPlan:
 def _is_this_actions(key: str, action_key: str) -> bool:
     """Is ``key`` one of this action's re-seed rows: its deposit, or a derived top-up."""
     return key == action_key or key.startswith(f"{action_key}:topup-")
+
+
+def _do_not_start(unit: str) -> str:
+    return f"DO NOT start {unit}: this action is in flight. Fix the cause and re-run --apply."
+
+
+def _stranded_equity_move(
+    path: Path, rec: Reconciliation, verdicts: VenueVerdicts, stranded: Sequence[str]
+) -> int:
+    """How far equity moves when the book settles ``stranded`` on the venue's verdict,
+    from the restated checkpoint, on a throwaway tracker."""
+    sim = PnLTracker.from_checkpoint(path)
+    for r in rec.restatements:
+        sim.record_adjustment(r.amount_cents, key=r.key)
+    before = sim.total_equity_cents
+    for cid in stranded:
+        sim.settle_contract(cid, verdicts.decided[cid])
+    return sim.total_equity_cents - before
 
 
 def _sha256(path: Path) -> str:
@@ -529,7 +558,14 @@ def plan_book(
     gap_after = gap(fold_to_tracker(after_events, restated._initial_equity_cents), restated)  # noqa: SLF001
 
     rebaseline_needed = not gap_after.zero
+    # This action's rows. The key names the action, never a date (round 1, E2).
+    key = bankroll_reseed_key(book.ledger_domain, RESEED_ACTION)
+    restated_equity = restated.total_equity_cents
+    applied = restated.applied_adjustment_keys
+    ours = [rs for rs in rec.reseeds if _is_this_actions(rs.key, key)]
+    ledger_keys = {rs.key for rs in ours}
     reason = ""
+    seed: list[LedgerEvent] | None = None
     # Refusals about STARTING the epoch; a completed action has started it already.
     epoch_refusals: list[str] = []
     if rebaseline_needed:
@@ -539,10 +575,29 @@ def plan_book(
                 f"restatement ({gap_after}); this book is not declared for a re-baseline"
             )
         else:
-            seed = seed_events_from_tracker(
-                book.ledger_domain, restated, datetime.now(UTC), account=ACCOUNT
-            )
-            if not gap(fold_to_tracker(seed, restated._initial_equity_cents), restated).zero:  # noqa: SLF001
+            # The re-seed replaces the log it is built from, so it gets that log: booked
+            # bankroll rows are carried forward, and THIS action's own unbooked ones too
+            # (round 4, F2: a re-baseline must not quarantine the action's deposit row).
+            # Any other unbooked checkpoint-keyed row is an action this one cannot see
+            # through, and the seed builder refuses it.
+            try:
+                seed = seed_events_from_tracker(
+                    book.ledger_domain,
+                    restated,
+                    datetime.now(UTC),
+                    account=ACCOUNT,
+                    log=after_events,
+                    carry_unbooked=frozenset(k for k in ledger_keys if k not in applied),
+                )
+            except InFlightAction as exc:
+                epoch_refusals.append(f"the re-baseline cannot re-seed over the log: {exc}")
+            if (
+                seed is not None
+                and not gap(
+                    fold_to_tracker(seed, restated._initial_equity_cents),  # noqa: SLF001
+                    restated,
+                ).zero
+            ):
                 epoch_refusals.append(
                     "a re-seed of the restated checkpoint does not fold back to it"
                 )
@@ -555,16 +610,6 @@ def plan_book(
         and cid not in verdicts.unfinalized
         and cid not in verdicts.contradictory
     )
-    if stranded:
-        epoch_refusals.append(
-            f"{len(stranded)} open position(s) sit on a FINAL venue verdict "
-            f"({', '.join(stranded)}); "
-            "the new epoch would start stranded. Let the book settle them, then re-plan."
-        )
-    if rec.stranded and not rebaseline_needed:
-        epoch_refusals.append(
-            f"the ledger holds open lots on a FINAL verdict: {', '.join(rec.stranded)}"
-        )
 
     # THE DEPOSIT, RESUMABLE (round 2). This action's rows are its key and derived top-ups.
     # A row the ledger holds but the checkpoint never took (a kill between the two) is
@@ -572,11 +617,9 @@ def plan_book(
     # row, and only while the action is incomplete. Once the checkpoint has taken the
     # deposit and the identity holds, the action is COMPLETE and a re-plan writes
     # nothing: the book has traded since, and a top-up then would erase real P&L.
-    key = bankroll_reseed_key(book.ledger_domain, RESEED_ACTION)
-    restated_equity = restated.total_equity_cents
-    applied = restated.applied_adjustment_keys
-    ours = [rs for rs in rec.reseeds if _is_this_actions(rs.key, key)]
-    ledger_keys = {rs.key for rs in ours}
+    # A 0c deposit row is written on purpose when no deposit is needed: its booked key
+    # is the completion marker that makes a later re-plan a no-op.
+    #
     # The R3 identity (initial equity == config bankroll + the ledger's re-seeds) must be
     # reconcilable after the action. A re-seed this action did not write, or a checkpoint
     # re-seeded outside it, is history this action cannot account for: refuse, never guess.
@@ -601,15 +644,75 @@ def plan_book(
         and not lost
         and initial == bankroll_cents + sum(rs.amount_cents for rs in rec.reseeds)
     )
+    # In flight: incomplete, and the action has already written something. Read from the
+    # CHECKPOINT as it is (not the simulated restatement) and the ledger as it is.
+    in_flight = not complete and (
+        bool(rec.applied)
+        or bool(ours)
+        or any(
+            k.endswith(RESTATEMENT_KEY_SUFFIX) or _is_this_actions(k, key)
+            for k in checkpoint.applied_adjustment_keys
+        )
+    )
+    warnings: list[str] = []
     book_rows: tuple[tuple[str, int], ...] = ()
     new_rows: tuple[tuple[str, int], ...] = ()
     outstanding: tuple[str, ...] = ()
     if complete:
         projected = checkpoint.total_equity_cents
         outstanding = tuple(r.settle_key for r in rec.pending)
+        # the SAME checks the no-op apply makes before it starts the unit (round 3): a
+        # dry run never says "none" for an apply that will refuse
+        refusals.extend(
+            f"the action is complete but {problem}"
+            for problem in post_action_problems(book, path, store, bankroll_cents)
+        )
     else:
         refusals.extend(epoch_refusals)
+        ledger_stranded = rec.stranded if not rebaseline_needed else ()
+        if stranded or ledger_stranded:
+            if in_flight:
+                # Mid-action a stranded position is NOT a refusal (round 4, b): the fix
+                # would be to run the book, which must not happen now. Since #2313 it
+                # settles on the venue's verdict when the book runs after completion.
+                move = _stranded_equity_move(path, rec, verdicts, stranded)
+                warnings.append(
+                    f"{len(stranded) + len(ledger_stranded)} open position(s) sit on a FINAL "
+                    f"venue verdict ({', '.join((*stranded, *ledger_stranded))}); the action is "
+                    "in flight, so they do not refuse it. When the book runs after completion "
+                    "they settle on the venue's verdict and move equity off the bankroll by "
+                    f"{move:+d}c"
+                )
+            else:
+                if stranded:
+                    refusals.append(
+                        f"{len(stranded)} open position(s) sit on a FINAL venue verdict "
+                        f"({', '.join(stranded)}); the new epoch would start stranded. Nothing "
+                        "is written yet: let the book settle them, then re-plan."
+                    )
+                if ledger_stranded:
+                    refusals.append(
+                        "the ledger holds open lots on a FINAL verdict: "
+                        f"{', '.join(ledger_stranded)}"
+                    )
         book_rows = tuple((rs.key, rs.amount_cents) for rs in ours if rs.key not in applied)
+        if seed is not None:
+            # computed from the SIMULATED post-re-baseline log (round 4, c); the carry
+            # makes it equal the pre-re-baseline set, and this refuses if it does not
+            after = tuple(
+                (ev.idempotency_key, ev.price_cents)
+                for ev in seed
+                if ev.event_type == "adjustment"
+                and ev.contract_id == BANKROLL_CONTRACT_ID
+                and _is_this_actions(ev.idempotency_key, key)
+                and ev.idempotency_key not in applied
+            )
+            if sorted(after) != sorted(book_rows):
+                refusals.append(
+                    "the re-baseline would change this action's unbooked re-seed rows: "
+                    f"{list(book_rows)} before, {list(after)} after"
+                )
+            book_rows = after
         after_booking = restated_equity + sum(a for _, a in book_rows)
         remainder = bankroll_cents - after_booking
         if key not in ledger_keys:
@@ -629,6 +732,8 @@ def plan_book(
         refusals.append(
             f"{book.checkpoint} holds key(s) the tracker cannot write back: {sorted(dropped)}"
         )
+    if in_flight and refusals:
+        refusals.append(_do_not_start(book.unit))
 
     ks_snap = raw.get("kill_switch") or {}
     return BookPlan(
@@ -654,6 +759,8 @@ def plan_book(
         trip_restated_only=trip_view(ks_snap, restated_equity, risk),
         stranded_checkpoint=stranded,
         refusals=refusals,
+        in_flight=in_flight,
+        warnings=warnings,
     )
 
 
@@ -772,9 +879,15 @@ def report(p: BookPlan) -> str:
             f"after the action: equity = peak = day_start = {p.projected_equity_cents}c; "
             "drawdown 0, daily 0: no trip"
         )
+    if p.in_flight:
+        lines.append(
+            "IN FLIGHT: this action has written and is not complete. The unit must stay "
+            "stopped (it refuses to boot) until --apply finishes it"
+        )
     lines += [
         "stranded (checkpoint open on a FINAL verdict): "
         + (", ".join(p.stranded_checkpoint) or "none"),
+        *(f"WARNING: {w}" for w in p.warnings),
         "REFUSALS: " + ("; ".join(p.refusals) if p.refusals else "none"),
     ]
     return "\n".join(lines)
@@ -834,10 +947,22 @@ def _cas_save(
     return _sha256(path)
 
 
-def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
-    """Carry out one book's approved plan. The unit must be stopped."""
+def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> str:
+    """Carry out one book's approved plan, and say what it did.
+
+    ``"applied"``: the action's writes, its checks, then the unit started.
+    ``"complete"``: the action was already complete; nothing written, checked, started.
+    ``"complete-active"``: complete, and its unit already runs. Nothing to do: a two-book
+    resume after one book finished must not refuse that book for being active, nor start
+    it twice (round 3); ``--verify`` checks it.
+
+    Otherwise the unit must be stopped. Once anything is written, every refusal and every
+    failure says not to start the unit (round 4): it would refuse to boot anyway.
+    """
     b = p.book
     state = host.is_active(b.unit)
+    if p.complete and not p.refusals and state == "active":
+        return "complete-active"
     if state not in STOPPED_STATES:
         raise Refused(f"{b.unit} is {state!r}; stop it first")
     if p.refusals:
@@ -849,8 +974,23 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
         if problems:
             raise Refused(f"{b.name}: the action is complete but {'; '.join(problems)}")
         host.start(b.unit)
-        return
+        return "complete"
 
+    wrote = [p.in_flight]
+    try:
+        _write_the_action(p, store=store, now=now, wrote=wrote)
+    except Exception as exc:
+        if not wrote[0]:
+            raise
+        detail = str(exc) if isinstance(exc, Refused) else f"{type(exc).__name__}: {exc}"
+        raise Refused(f"{detail}. {_do_not_start(b.unit)}") from exc
+    host.start(b.unit)
+    return "applied"
+
+
+def _write_the_action(p: BookPlan, *, store: Store, now: datetime, wrote: list[bool]) -> None:
+    """Steps 1-5 of the apply. ``wrote[0]`` turns True after the first durable write."""
+    b = p.book
     # 1. ledger restatement, under a lock on the settles it restates; each settle row
     #    must still be exactly the row the plan priced (contract, encoded outcome, P&L)
     settle_rows = {r.settle_key: r for r in p.rec.records}
@@ -864,6 +1004,7 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
             [rs.ledger_event(domain=b.ledger_domain, occurred_at=now) for rs in p.rec.pending],
             fp,
         )
+        wrote[0] = True
 
     # 2. checkpoint restatement (keyed: an adjustment already applied books nothing)
     tracker = PnLTracker.from_checkpoint(p.checkpoint_path)
@@ -878,14 +1019,27 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
         dd=aux.get("drawdown"),
         tracked=aux.get("tracked_orders"),
     )
+    wrote[0] = True
 
     # 3. P1: re-baseline the ledger to the restated checkpoint, in ONE quarantine batch
     if p.rebaseline_needed:
-        seed = seed_events_from_tracker(b.ledger_domain, tracker, now, account=ACCOUNT)
+        # the log it replaces, with THIS action's unbooked re-seed rows carried (round 4)
+        try:
+            seed = seed_events_from_tracker(
+                b.ledger_domain,
+                tracker,
+                now,
+                account=ACCOUNT,
+                log=store.load_events(b.ledger_domain),
+                carry_unbooked=frozenset(k for k, _ in p.book_rows),
+            )
+        except InFlightAction as exc:
+            raise Refused(f"{b.name}: the re-baseline cannot re-seed over the log: {exc}") from exc
         # reseed_events' contract: the caller verifies the fold BEFORE the write
         if not gap(fold_to_tracker(seed, tracker._initial_equity_cents), tracker).zero:  # noqa: SLF001
             raise Refused(f"{b.name}: the re-seed does not fold back to the restated checkpoint")
         store.rebaseline(b.ledger_domain, seed, reason=p.rebaseline_reason, batch_id=p.batch_id)
+        wrote[0] = True
 
     # 4. bankroll re-seed: the audit row, then the checkpoint, with the kill switch and
     #    drawdown monitor rebased in the SAME write (else the boot guard reads the old
@@ -901,6 +1055,7 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
                 domain=b.ledger_domain, key=k, amount_cents=amount, occurred_at=now
             )
         )
+        wrote[0] = True
         tracker.record_bankroll_reseed(amount, key=k)
     equity = tracker.total_equity_cents
     if equity != p.risk.bankroll_cents:
@@ -928,8 +1083,6 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
     problems = post_action_problems(p.book, p.checkpoint_path, store, p.risk.bankroll_cents)
     if problems:
         raise Refused(f"{b.name}: after the action {'; '.join(problems)}")
-
-    host.start(b.unit)
 
 
 def post_action_problems(
@@ -975,14 +1128,20 @@ def verify_book(
     store: Store,
     config_reader: ConfigReader,
     bankroll_cents: int,
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """``--verify``, READ-ONLY: is the action complete and the book running?
+
+    Returns ``(problems, outstanding)``. Empty ``problems`` is a PASS.
 
     The POSITIVE post-start check. A journal grep for the healer is only a silence check:
     the healer runs only when ``SIBYL_PAPER_LEDGER_SHADOW=1``, returns before logging for
     a checkpoint whose name yields no ledger domain (paper-weather's), and logs its
     fail-soft path at DEBUG. This reads the facts instead: the post-action invariants,
     every restatement in the live log applied, and the unit active.
+
+    ``outstanding`` is its own category, never a failure (round 3): a settle that
+    disagrees only AFTER the action completed is one the completed action deliberately
+    does not top up over (the book has traded since). It is reported, for a new action.
     """
     path = repo_root / config_reader(book.config).checkpoint_path
     problems = post_action_problems(book, path, store, bankroll_cents)
@@ -998,16 +1157,22 @@ def verify_book(
         initial_equity_cents=PnLTracker.from_checkpoint(path)._initial_equity_cents,  # noqa: SLF001
     )
     applied = PnLTracker.from_checkpoint(path).applied_adjustment_keys
-    unapplied = [r.key for r in rec.restatements if r.key not in applied]
-    if rec.pending or unapplied:
+    unapplied = sorted(k for k in rec.applied if k not in applied)
+    if unapplied:
         problems.append(
-            f"{len(rec.pending)} restatement(s) missing from the ledger, {len(unapplied)} from "
-            "the checkpoint"
+            f"{len(unapplied)} restatement(s) in the ledger the checkpoint has not booked "
+            "(the action is in flight)"
         )
+    outstanding: list[str] = []
+    if rec.pending:
+        if problems:
+            problems.append(f"{len(rec.pending)} restatement(s) missing from the ledger")
+        else:
+            outstanding = [r.settle_key for r in rec.pending]
     state = host.is_active(book.unit)
     if state != "active":
         problems.append(f"{book.unit} is {state!r}, not active")
-    return problems
+    return problems, outstanding
 
 
 # ── the plan file and main ────────────────────────────────────────────────────────
@@ -1049,19 +1214,32 @@ def run(
     args = ap.parse_args(argv)
     if args.apply and not args.plan:
         ap.error("--apply requires --plan")
-    if args.verify and (args.apply or args.plan_out):
-        ap.error("--verify is read-only; it takes neither --apply nor --plan-out")
+    if args.verify and (args.apply or args.plan_out or args.plan):
+        ap.error("--verify is read-only; it takes none of --apply, --plan, --plan-out")
 
     selected = [b for b in books if not args.book or b.name in args.book]
     if args.verify:
         failed = 0
         for b in selected:
-            problems = verify_book(
-                b, repo_root=repo_root, host=host, store=store,
-                config_reader=config_reader, bankroll_cents=args.bankroll,
-            )  # fmt: skip
+            # each book is verified on its own: one that cannot be read is a FAIL line,
+            # never a crash that leaves the next book unverified (round 3)
+            try:
+                problems, outstanding = verify_book(
+                    b, repo_root=repo_root, host=host, store=store,
+                    config_reader=config_reader, bankroll_cents=args.bankroll,
+                )  # fmt: skip
+            except (ReconciliationError, Refused) as exc:
+                problems, outstanding = [f"could not verify: {exc}"], []
+            except Exception as exc:  # noqa: BLE001 — read-only; report it, verify the next
+                problems, outstanding = [f"could not verify: {type(exc).__name__}: {exc}"], []
             failed += bool(problems)
             out(f"VERIFY {b.name}: " + ("PASS" if not problems else "FAIL: " + "; ".join(problems)))
+            if outstanding:
+                out(
+                    f"OUTSTANDING {b.name}: {len(outstanding)} settle(s) disagree with the venue "
+                    "after the action completed; the action does not top up over traded P&L "
+                    f"(a new operator action): {', '.join(outstanding[:5])}"
+                )
         return 1 if failed else 0
     approved: dict[str, Any] = {}
     if args.apply:
@@ -1099,11 +1277,19 @@ def run(
             return 2
     for p in plans:
         try:
-            apply_book(p, host=host, store=store, now=now)
+            status = apply_book(p, host=host, store=store, now=now)
         except Refused as exc:
             out(f"REFUSED {p.book.name}: {exc}")
             return 2
-        out(f"APPLIED {p.book.name}")
+        out(
+            {
+                "applied": f"APPLIED {p.book.name}",
+                "complete": f"COMPLETE {p.book.name}: nothing written; checked, started "
+                f"{p.book.unit}",
+                "complete-active": f"COMPLETE {p.book.name}: {p.book.unit} already active, "
+                "nothing to do (run --verify)",
+            }[status]
+        )
     return 0
 
 

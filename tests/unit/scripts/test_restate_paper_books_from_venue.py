@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import logging
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -367,26 +368,48 @@ def test_the_healer_after_the_action_deletes_nothing(tmp_path, monkeypatch) -> N
     assert reseeds == []
 
 
+def _drift_row(book: R.Book, key: str) -> LedgerEvent:
+    return LedgerEvent(
+        domain=book.ledger_domain,
+        event_type="adjustment",
+        contract_id=C,
+        side="",
+        quantity=0,
+        price_cents=0,
+        occurred_at=T0,
+        idempotency_key=key,
+        realized_pnl_cents=-1_000,
+    )
+
+
 def test_control_the_healer_does_heal_a_checkpoint_the_ledger_does_not_match(
     tmp_path, monkeypatch
 ) -> None:
-    """The red above must be able to see a heal: skip the checkpoint's restatement and it fires."""
+    """The red above must be able to see a heal: an ordinary (unkeyed) row the checkpoint
+    lacks, and it fires.
+
+    Until round 4 this control drifted the ledger with an UNBOOKED RESTATEMENT row
+    (``x:venue_restatement``) and asserted the heal. That row is an in-flight action, and
+    healing it is round 3's F1: the fixture pinned the defect as the expected behaviour.
+    The in-flight case is now its own test, below."""
     w = world(tmp_path)
     (book,) = w.books
-    w.store.logs[book.ledger_domain].append(
-        LedgerEvent(
-            domain=book.ledger_domain,
-            event_type="adjustment",
-            contract_id=C,
-            side="",
-            quantity=0,
-            price_cents=0,
-            occurred_at=T0,
-            idempotency_key="x:venue_restatement",
-            realized_pnl_cents=-1_000,
-        )
-    )
+    w.store.logs[book.ledger_domain].append(_drift_row(book, "x:operator_adjustment"))
     assert _drive_healer(w, book, monkeypatch) != []
+
+
+def test_the_healer_never_re_seeds_over_an_action_in_flight(tmp_path, monkeypatch, caplog) -> None:
+    """Round 3, F1: the ledger holds a restatement row the checkpoint has not booked (the
+    apply stopped between the ledger write and the checkpoint write). The REAL healer must
+    re-seed NOTHING (a re-seed from the unrestated checkpoint would quarantine the row and
+    undo the action) and say so at ERROR, not at the fail-soft DEBUG."""
+    w = world(tmp_path)
+    (book,) = w.books
+    w.store.logs[book.ledger_domain].append(_drift_row(book, "x:venue_restatement"))
+    with caplog.at_level(logging.DEBUG, logger="sibyl.cli.factory"):
+        assert _drive_healer(w, book, monkeypatch) == []
+    errors = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("REFUSED" in m and "x:venue_restatement" in m for m in errors), errors
 
 
 class _NoDb:
@@ -550,8 +573,9 @@ def test_a_crash_mid_apply_resumes_by_replanning_and_books_nothing_twice(tmp_pat
     (book,) = w.books
     p = plan(w)
     w.store.fail_rebaseline_once = True
-    with pytest.raises(RuntimeError, match="simulated crash"):
-        w.run("--apply", "--plan", str(p))
+    rc, text = w.run("--apply", "--plan", str(p))
+    # after the first write a failure is a REFUSED line that says not to start the unit
+    assert rc == 2 and "simulated crash" in text and f"DO NOT start {book.unit}" in text, text
     # the ledger restatement and the checkpoint restatement landed; the re-baseline did not
     rc, text = w.run("--apply", "--plan", str(p))
     assert rc == 2 and "differs from the approved one" in text  # never forced
@@ -1126,31 +1150,30 @@ def test_a_late_verdict_after_a_kill_is_resumed_with_a_top_up(tmp_path, monkeypa
     assert _drive_healer(w, book, monkeypatch) == []
 
 
-def test_a_position_settled_after_a_kill_is_resumed_with_a_top_up(tmp_path, monkeypatch) -> None:
-    """STUCK-K4 (ii), the path the stranded refusal itself prescribes: C3 finalizes, the
-    plan refuses, the book settles C3 (+200), and the re-plan resumes."""
+def test_a_position_on_a_final_verdict_mid_action_is_a_warning_never_a_start(
+    tmp_path, monkeypatch
+) -> None:
+    """Round 4 (b). Until round 4 this was STUCK-K4 (ii): C3 finalized mid-action, the plan
+    refused "let the book settle them", and the test had the BOOK settle C3 before the
+    re-plan. Running the book mid-action is exactly what round 4 forbids (it now refuses to
+    boot). So in flight a stranded position is a WARNING with the equity move, the action
+    completes without it, and C3 settles on the venue's verdict when the book runs after."""
     w = world(tmp_path, determined={C3: True}, peak=1_680_701)
     (book,) = w.books
     _kill_after_the_audit_row(w, monkeypatch)
     w.store.final[C3] = True
     rc, text = w.run()
-    assert rc == 1 and "FINAL venue verdict" in text
-    ck = PnLTracker.from_checkpoint(w.ckpt(book))
-    aux = ck.auxiliary_state
-    ck.settle_contract(C3, True)
-    ck.save_checkpoint(
-        w.ckpt(book),
-        kill_switch_state=aux.get("kill_switch"),
-        drawdown_state=aux.get("drawdown"),
-        tracked_orders=aux.get("tracked_orders"),
-    )
-    w.store.logs[book.ledger_domain].append(
-        settle(book.ledger_domain, C3, True, 200, f"{book.ledger_domain}:s3")
-    )
+    assert rc == 0, text
+    assert "IN FLIGHT" in text and "WARNING:" in text and "FINAL venue verdict" in text
+    assert "move equity off the bankroll by +200c" in text, text
+    assert "settle them" not in text and "Let the book" not in text
     rc, text = w.run("--apply", "--plan", str(plan(w)))
     assert rc == 0, text
-    assert _bankroll_rows(w, book) == [(ACTION_KEY, -100), (f"{ACTION_KEY}:topup-1", -200)]
-    _assert_clean_end_state(w, book)
+    assert _bankroll_rows(w, book) == [(ACTION_KEY, -100)]
+    ck = _assert_clean_end_state(w, book)
+    assert C3 in ck.open_position_ids, "the action does not settle positions"
+    ck.settle_contract(C3, True)  # the book, after completion, on the venue's verdict
+    assert ck.total_equity_cents == BANKROLL + 200, "the move the warning printed"
 
 
 def test_a_late_disagreement_after_a_completed_action_is_reported_not_restated(
@@ -1234,7 +1257,22 @@ def test_verify_passes_after_the_action_and_writes_nothing(tmp_path) -> None:
     assert sha(w.ckpt(book)) == before and w.store.writes == writes
 
 
-@pytest.mark.parametrize("fault", ["unit-inactive", "doubled-row", "unrestated"])
+def test_verify_reports_a_later_disagreement_as_outstanding_not_a_failure(tmp_path) -> None:
+    """Round 3: a settle that disagrees only after the action completed is one the complete
+    path deliberately does not top up over. --verify must not FAIL on it forever; it is
+    reported on its own line, for a new action."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.host.state = "active"
+    w.store.final[C2] = True  # a settle the action did not restate now disagrees
+    rc, text = w.run("--verify")
+    assert rc == 0, text
+    assert f"VERIFY {book.name}: PASS" in text
+    assert f"OUTSTANDING {book.name}: 1 settle(s)" in text, text
+
+
+@pytest.mark.parametrize("fault", ["unit-inactive", "doubled-row"])
 def test_verify_fails_on_each_fact_it_checks(tmp_path, fault) -> None:
     from sibyl.learning.account_reconciliation import bankroll_reseed_event
 
@@ -1248,8 +1286,6 @@ def test_verify_fails_on_each_fact_it_checks(tmp_path, fault) -> None:
                 domain=book.ledger_domain, key=f"{ACTION_KEY}:x", amount_cents=-100, occurred_at=T0
             )
         )
-    if fault == "unrestated":
-        w.store.final[C2] = True  # a settle the action did not restate now disagrees
     rc, text = w.run("--verify")
     assert rc == 1 and f"VERIFY {book.name}: FAIL" in text
 
@@ -1281,12 +1317,17 @@ def test_two_kills_with_drift_between_them_number_their_top_ups(tmp_path, monkey
 
 
 def test_a_complete_action_whose_ledger_drifted_does_not_start_the_unit(tmp_path) -> None:
-    """The no-op apply still checks what the action wrote before starting anything."""
+    """The no-op apply still checks what the action wrote before starting anything, and
+    since round 4 the DRY RUN makes the same check: it never says "none" for an apply
+    that will refuse (round 3; this test pinned the plan's "none" until then)."""
     w = world(tmp_path)
     (book,) = w.books
     assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
     w.store.logs[book.ledger_domain].append(fill(book.ledger_domain, C, "yes", 10, 1, "stray"))
-    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    out = w.root / "plan-drifted.json"
+    rc, text = w.run("--plan-out", str(out))
+    assert rc == 1 and "the action is complete but" in text and "does not fold" in text
+    rc, text = w.run("--apply", "--plan", str(out))
     assert rc == 2 and "the action is complete but" in text and "does not fold" in text
     assert w.host.started == [book.unit], "only the first apply started it"
 

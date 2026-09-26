@@ -48,14 +48,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
-from sibyl.learning.paper_ledger import LedgerEvent, apply_ledger_event
+from sibyl.learning.paper_ledger import (
+    BANKROLL_CONTRACT_ID,
+    RESTATEMENT_KEY_SUFFIX,
+    LedgerEvent,
+    apply_ledger_event,
+)
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.reality.determination_store import VenueVerdicts
 
-#: The contract id of the bankroll re-seed's audit row. Not a market.
-BANKROLL_CONTRACT_ID = "_BANKROLL_"
-#: Suffix that turns a settlement's idempotency key into its restatement's key.
-RESTATEMENT_KEY_SUFFIX = ":venue_restatement"
+# BANKROLL_CONTRACT_ID and RESTATEMENT_KEY_SUFFIX live in paper_ledger (round 4): the
+# seed builder and the boot guard must recognise these rows without importing the
+# engine.
 
 
 def restatement_key(settle_key: str) -> str:
