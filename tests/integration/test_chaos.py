@@ -651,10 +651,12 @@ class TestStaleMarketData:
 class TestKillSwitchMidCycle:
     """Kill switch triggers after the first contract, mid-cycle."""
 
-    async def test_remaining_contracts_skipped_after_kill_switch(self):
-        """When kill switch triggers mid-cycle, remaining contracts are NOT processed.
+    async def test_remaining_contracts_are_priced_but_not_traded_after_kill_switch(self):
+        """When the kill switch triggers mid-cycle, the remaining contracts are still
+        PRICED, and none is traded.
 
-        The poll_cycle loop checks kill_switch.is_triggered before each contract.
+        #2373: a trip stops orders, never observation. The per-contract loop no longer
+        breaks on a trip; Layer 1 of check_signal refuses every order instead.
         """
         trader, pnl, risk_mgr, client, executor = _build_chaos_stack(
             contract_ids=["TEST-CHAOS-001", "TEST-CHAOS-002", "TEST-CHAOS-003"],
@@ -675,24 +677,23 @@ class TestKillSwitchMidCycle:
         await trader.start()
         await trader._poll_cycle()
 
-        # Only the first contract should have been processed
-        assert len(processed_contracts) == 1, (
-            f"Expected 1 contract processed before kill switch, got {len(processed_contracts)}: "
-            f"{processed_contracts}"
-        )
-        assert processed_contracts[0] == "TEST-CHAOS-001"
+        # Every contract is still processed (observed and priced) after the trip
+        assert processed_contracts == ["TEST-CHAOS-001", "TEST-CHAOS-002", "TEST-CHAOS-003"]
 
         # Kill switch should be active
         assert risk_mgr.kill_switch.is_triggered
 
-        # Remaining contracts should NOT have positions
-        assert "TEST-CHAOS-002" not in pnl.open_position_ids
-        assert "TEST-CHAOS-003" not in pnl.open_position_ids
+        # The contracts were priced into signals, and none was approved or traded (the
+        # trip lands before the first contract's handler runs)
+        assert trader._signals_generated > 0, "vacuous: the stack emitted no signal"
+        assert trader._signals_approved == 0
+        assert pnl.open_position_ids == set()
 
         await trader.stop()
 
-    async def test_kill_switch_prevents_subsequent_cycles(self):
-        """After kill switch triggers, subsequent poll_cycles generate no signals."""
+    async def test_kill_switch_prevents_orders_in_subsequent_cycles(self):
+        """After the kill switch triggers, later poll_cycles still price the contracts
+        (#2373: a trip stops orders, never observation), and place no order."""
         trader, pnl, risk_mgr, client, executor = _build_chaos_stack(
             contract_ids=["TEST-CHAOS-001"],
         )
@@ -703,11 +704,11 @@ class TestKillSwitchMidCycle:
         risk_mgr.kill_switch.manual_trigger("pre_cycle_kill")
 
         signals_before = trader._signals_generated
+        approved_before = trader._signals_approved
         await trader._poll_cycle()
 
-        # No new signals should be generated
-        assert trader._signals_generated == signals_before, (
-            "Kill switch should prevent all signal generation"
-        )
+        assert trader._signals_generated > signals_before, "a tripped book still prices"
+        assert trader._signals_approved == approved_before, "a tripped book approves nothing"
+        assert pnl.open_position_ids == set()
 
         await trader.stop()

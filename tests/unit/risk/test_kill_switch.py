@@ -158,6 +158,23 @@ class TestConsecutiveErrors:
         event = ks.record_error()  # Back to 1
         assert event is None
 
+    def test_a_success_while_tripped_keeps_the_trip_count(self):
+        """#2373: while triggered, a success leaves the error count alone, as an error does.
+        The per-contract loop now runs under a trip and records a success per contract, so
+        without this a consecutive_errors trip's count would be zeroed in the checkpoint."""
+        ks = KillSwitch(
+            initial_equity_cents=100_000, config=KillSwitchConfig(max_consecutive_errors=3)
+        )
+        for _ in range(3):
+            ks.record_error()
+        assert ks.is_triggered
+        ks.record_success()
+        assert ks.snapshot_state()["consecutive_errors"] == 3
+        ks.reset()
+        ks.record_error()
+        ks.record_success()
+        assert ks.snapshot_state()["consecutive_errors"] == 0, "untripped, a success still resets"
+
     def test_consecutive_errors_trigger(self):
         """10 consecutive errors triggers kill switch."""
         ks = KillSwitch(initial_equity_cents=100_000)

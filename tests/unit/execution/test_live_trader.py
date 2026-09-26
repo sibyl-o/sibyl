@@ -520,17 +520,28 @@ class TestFillHandling:
 
 
 class TestKillSwitch:
-    async def test_stops_trading(self):
+    async def test_a_trip_stops_orders_not_observation(self):
+        """#2373: a trip no longer short-circuits the per-contract loop, so the strategy
+        still sees market data; the ORDER is refused by Layer 1 of check_signal. The risk
+        manager here is a mock, so its Layer 1 verdict is mocked too. The real ladder is
+        driven in test_trip_stops_orders_not_observation.py."""
         signal = _make_signal()
         trader, mocks = _make_trader(signals=[signal])
+        mocks["risk_manager"].check_signal.return_value = RiskCheckResult(
+            approved=False,
+            signal=signal,
+            reason="Kill switch active: test",
+            layer="kill_switch",
+            original_quantity=signal.quantity,
+            kill_switch_active=True,
+        )
         await trader.start()
 
-        # Make kill switch appear triggered during poll
         mocks["kill_switch"].is_triggered = True
         await trader._poll_cycle()
 
-        # Should not have called strategy (short-circuited)
-        mocks["strategy"].on_market_data.assert_not_called()
+        mocks["strategy"].on_market_data.assert_called()
+        mocks["executor"].submit_signal.assert_not_awaited()
         await trader.stop()
 
 
@@ -1038,6 +1049,8 @@ class TestStats:
             "signals_approved",
             "signals_blocked",
             "signals_blocked_band",
+            # #2373: kill-switch refusals counted instead of logged.
+            "kill_switch_breaches_counted",
             # #2365: startup loads that found this book's registry unreadable.
             "signal_registry_corrupt_loads",
             "signal_registry_aside_failures",
