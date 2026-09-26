@@ -1129,3 +1129,117 @@ class TestTheCheckReadsStatusLikeTheSettler:
         ]
         _, report = _evaluate([_row("A", True)], dets)
         assert "['active', 'closed', 'open', 'settled']" in report.failure_details[mod.UNREADABLE]
+
+
+# ---------------------------------------------------------------------------
+# #2349 tripwire: an UNLABELLED venue copy is counted and warned, never a verdict
+# ---------------------------------------------------------------------------
+
+EPOCH = datetime(2026, 9, 23, 23, 53, tzinfo=UTC)  # gmk pulled #2313
+LATER_NOW = datetime(2026, 9, 26, 12, 0, tzinfo=UTC)
+
+
+def _settled(contract_id, outcome, settled_at, *, settle_reason=None, prediction_id=None):
+    row = _row(
+        contract_id, outcome, prediction_id=prediction_id or f"p-{contract_id}",
+        settle_reason=settle_reason,
+    )  # fmt: skip
+    row["settled_at"] = settled_at
+    return row
+
+
+def _two_armed(null_row):
+    """A PASS-shaped sample (both arms, fresh captures, fresh settles, all agreeing)
+    that also carries ``null_row``: the verdict must not care about the tripwire."""
+    fresh = LATER_NOW - timedelta(hours=2)
+    rows = [
+        _settled("Y", True, LATER_NOW - timedelta(hours=3), settle_reason="forecast"),
+        _settled("N", False, LATER_NOW - timedelta(hours=3), settle_reason="forecast"),
+        null_row,
+    ]
+    dets = [
+        _det("Y", "yes", fetched_at=fresh),
+        _det("N", "no", fetched_at=fresh),
+        _det(null_row["contract_id"], "yes" if null_row["outcome"] else "no", fetched_at=fresh),
+    ]
+    return rows, dets
+
+
+class TestUnlabelledVenueCopiesAreCountedNotFailed:
+    """After #2313 the weather settler only COPIES the venue, so a weather row settled
+    after gmk's pull with settle_reason NULL is a copy the position path did not label
+    (#2349). It is compared as a derived verdict, i.e. an AGREE the venue gave itself.
+    The check COUNTS it and WARNS; it is never a verdict state (a known, provable set)."""
+
+    @pytest.mark.parametrize("reason", [None, ""], ids=["null", "empty"])
+    def test_an_unlabelled_row_after_the_epoch_is_counted_and_the_verdict_is_untouched(
+        self, reason
+    ):
+        # An empty reason names no provenance either.
+        mod = _mod()
+        rows, dets = _two_armed(
+            _settled("C", True, LATER_NOW - timedelta(hours=3), settle_reason=reason)
+        )
+        report = mod.evaluate_agreement(rows, dets, domain="weather", now=LATER_NOW)
+        assert report.unlabelled_copies_after_epoch == 1
+        assert report.verdict == "PASS", report.reasons
+
+    @pytest.mark.parametrize(
+        ("offset", "counted"),
+        [(timedelta(seconds=-1), 0), (timedelta(0), 0), (timedelta(seconds=1), 1)],
+        ids=["before", "at", "after"],
+    )
+    def test_only_rows_settled_strictly_after_the_epoch_count(self, offset, counted):
+        # Before the pull a NULL row is a genuine DERIVED verdict (NWS), exactly what
+        # the check exists to compare: it must not be counted.
+        mod = _mod()
+        rows, dets = _two_armed(_settled("C", True, EPOCH + offset))
+        report = mod.evaluate_agreement(rows, dets, domain="weather", now=LATER_NOW)
+        assert report.unlabelled_copies_after_epoch == counted
+
+    @pytest.mark.parametrize("reason", ["venue_determination", "forecast"])
+    def test_a_row_that_names_its_reason_is_not_counted(self, reason):
+        mod = _mod()
+        rows, dets = _two_armed(
+            _settled("C", True, LATER_NOW - timedelta(hours=3), settle_reason=reason)
+        )
+        report = mod.evaluate_agreement(rows, dets, domain="weather", now=LATER_NOW)
+        assert report.unlabelled_copies_after_epoch == 0
+
+    def test_the_epoch_is_a_weather_fact_and_other_domains_are_not_counted(self):
+        mod = _mod()
+        rows, dets = _two_armed(_settled("C", True, LATER_NOW - timedelta(hours=3)))
+        report = mod.evaluate_agreement(rows, dets, domain="economics", now=LATER_NOW)
+        assert report.unlabelled_copies_after_epoch == 0
+
+    def test_main_warns_prints_the_count_and_keeps_the_exit_code(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        import sibyl.db as sibyl_db
+
+        mod = _mod()
+        rows, dets = _two_armed(_settled("C", True, LATER_NOW - timedelta(hours=3)))
+        db = _FakeDb(ledger=rows, determinations=dets)
+        monkeypatch.setattr(sibyl_db, "get_db", lambda: db)
+        monkeypatch.setattr(mod, "_utcnow", lambda: LATER_NOW)
+        out_json = tmp_path / "r.json"
+        assert mod.main(["--json", str(out_json)]) == 0  # PASS stays PASS
+        out = capsys.readouterr().out
+        assert "WARN: 1 weather row(s) settled after 2026-09-23T23:53:00+00:00" in out
+        assert (
+            "unlabelled venue copies   : 1 "
+            "(settle_reason NULL after 2026-09-23T23:53:00+00:00; informational, WARN)"
+        ) in out
+        assert json.loads(out_json.read_text())["unlabelled_copies_after_epoch"] == 1
+
+    def test_main_is_silent_when_there_is_nothing_to_count(self, monkeypatch, capsys):
+        import sibyl.db as sibyl_db
+
+        mod = _mod()
+        rows, dets = _two_armed(
+            _settled("C", True, LATER_NOW - timedelta(hours=3), settle_reason="forecast")
+        )
+        monkeypatch.setattr(sibyl_db, "get_db", lambda: _FakeDb(ledger=rows, determinations=dets))
+        monkeypatch.setattr(mod, "_utcnow", lambda: LATER_NOW)
+        assert mod.main([]) == 0
+        assert "WARN" not in capsys.readouterr().out

@@ -127,6 +127,16 @@ class SettlementEvent:
     # ``pg_event_bus._serialize_settlement`` / ``_deserialize_settlement`` or it
     # silently strips cross-process (the documented strike_type round-trip trap).
     quantity: int | None = None
+    # #2349: WHERE the outcome came from, when the settler says so. The weather settler
+    # returns it as its 4th tuple element (``venue_determination`` /
+    # ``venue_determined_unfinalized``: a verdict COPIED from the venue), and the
+    # position path now carries it onto the one ledger row it settles. Without it that
+    # row read as a verdict our settler DERIVED, so the agreement check counted the
+    # venue agreeing with itself. None for every settler that names no reason (every
+    # other domain): those rows keep NULL. Optional + None (trace_id precedent). MUST
+    # be mirrored in ``replay_events`` below AND in ``pg_event_bus`` (the strike_type
+    # round-trip trap).
+    settle_reason: str | None = None
 
     @property
     def prob_yes(self) -> float | None:
@@ -627,6 +637,9 @@ class SettlementBus:
                             # WS-3: same trap — dropping it here would strip the fee
                             # input on crash-restart replay.
                             quantity=coerce_quantity(ev.get("quantity")),
+                            # #2349: same trap — a replayed position settle would
+                            # otherwise land its row with settle_reason NULL.
+                            settle_reason=ev.get("settle_reason"),
                         )
                     )
             # Clear the file after successful read

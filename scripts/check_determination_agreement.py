@@ -119,6 +119,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 # derivation.
 INHERITED_SETTLE_REASONS = frozenset({"venue_determination", "venue_determined_unfinalized"})
 
+# gmk pulled #2313 at this instant; from then on the weather settler only COPIES the
+# venue's verdict. A weather row settled AFTER it with `settle_reason` NULL is a copy
+# the position path did not label (#2349): it is compared below as a verdict our
+# settler DERIVED, i.e. an AGREE the venue gave itself. It is COUNTED and WARNED, never
+# a verdict state: such rows are a known, provable set (a backfill labels them), and
+# the NULL rows BEFORE this instant are genuine NWS-derived verdicts this check exists
+# to compare.
+UNLABELLED_COPY_EPOCH = datetime(2026, 9, 23, 23, 53, tzinfo=UTC)
+
 EXIT_PASS = 0
 EXIT_SCRIPT_ERROR = 1
 EXIT_FAIL = 2
@@ -314,6 +323,11 @@ class AgreementReport:
     # means our settler is not resolving markets the venue has resolved.
     venue_settled_ledger_open: int = 0
 
+    # Informational, NOT part of the verdict (#2349): weather rows in the window settled
+    # after `UNLABELLED_COPY_EPOCH` with `settle_reason` NULL. Each is a venue copy
+    # compared as a derived verdict; the run WARNS when this is above zero.
+    unlabelled_copies_after_epoch: int = 0
+
     def to_dict(self) -> dict[str, Any]:
         skip = {"newest_capture_at", "newest_settlement_at", "mismatch_examples"}
         out = {k: v for k, v in self.__dict__.items() if k not in skip}
@@ -464,6 +478,15 @@ def evaluate_agreement(
     """
     report = AgreementReport(domain=domain)
     report.determinations_seen = len(determinations)
+    # #2349 tripwire. Counted here, read by nothing below: the verdict never sees it.
+    if domain == "weather":
+        report.unlabelled_copies_after_epoch = sum(
+            1
+            for row in ledger_rows
+            if not row.get("settle_reason")
+            and isinstance(row.get("settled_at"), datetime)
+            and row["settled_at"] > UNLABELLED_COPY_EPOCH
+        )
 
     # Group captures by the key we asked the venue with. This is the JOIN, and it
     # is a lookup with an explicit miss branch, not an inner join: a contract with
@@ -825,6 +848,9 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    age (hours)             : {report.settlement_age_hours}"
         + ("  [UNMEASURABLE]" if report.settlement_age_unmeasurable else ""),
         f"    venue-settled, ledger open: {report.venue_settled_ledger_open} (informational)",
+        f"    unlabelled venue copies   : {report.unlabelled_copies_after_epoch} "
+        f"(settle_reason NULL after {UNLABELLED_COPY_EPOCH.isoformat()}; informational"
+        + (", WARN)" if report.unlabelled_copies_after_epoch else ")"),
     ]
     if report.mismatch_examples:
         lines.append("  mismatches:")
@@ -894,6 +920,16 @@ def main(argv: list[str] | None = None) -> int:
             "persistently large value means our settler is not resolving markets "
             "the venue has resolved. Promoting this to a verdict state is an "
             "operator decision (see src/sibyl/reality/README.md)"
+        )
+    if report.unlabelled_copies_after_epoch:
+        # #2349. Whatever the verdict: a WARN, never a state. The verdict above never
+        # read this count, so these rows cannot flip it; they only pad the AGREEs.
+        report.reasons.append(
+            f"WARN: {report.unlabelled_copies_after_epoch} weather row(s) settled after "
+            f"{UNLABELLED_COPY_EPOCH.isoformat()} carry settle_reason NULL. Since #2313 "
+            "the weather settler only copies the venue, so each is a venue copy the "
+            "position path did not label (#2349), compared here as a derived verdict: "
+            "an AGREE the venue gave itself. A provable backfill labels them"
         )
 
     print(_render(report, window_hours=args.since_hours))
