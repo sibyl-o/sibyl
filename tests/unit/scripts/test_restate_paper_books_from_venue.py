@@ -1,0 +1,606 @@
+"""``scripts/restate_paper_books_from_venue.py``: the #2358 operator action, end to end on fakes.
+
+Every side effect goes through a fake (systemd, the ledger, the venue captures, the
+config) and the checkpoint lives under ``tmp_path``, so no test can reach a real unit or
+database on any tree. The healer red drives the REAL ``_shadow_reseed_on_boot`` with a
+sentinel ``db`` that raises on use, so it is inert even if its monkeypatch stopped applying.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import sys
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sibyl.learning.paper_ledger import LedgerEvent, fold_to_tracker
+from sibyl.monitoring.pnl_tracker import PnLTracker
+from sibyl.reality.determination_store import VenueVerdicts
+from sibyl.risk.drawdown_monitor import DrawdownMonitor
+
+SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "restate_paper_books_from_venue.py"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("restate_paper_books_from_venue", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+R = _load()
+
+T0 = datetime(2026, 9, 26, 12, tzinfo=UTC)
+NOW = datetime(2026, 9, 27, 14, tzinfo=UTC)
+DAY = date(2026, 9, 27)
+BANKROLL = 100_000
+C, C2, C3, J = (
+    "KXHIGHNY-26SEP25-B80.5",
+    "KXHIGHNY-26SEP25-B82.5",
+    "KXHIGHNY-26SEP27-B78.5",
+    "KXHIGHNY-26JUN05-B91.5",
+)
+
+
+def fill(dom: str, cid: str, side: str, px: int, q: int, key: str) -> LedgerEvent:
+    return LedgerEvent(
+        domain=dom,
+        event_type="fill",
+        contract_id=cid,
+        side=side,
+        quantity=q,
+        price_cents=px,
+        occurred_at=T0,
+        idempotency_key=key,
+    )
+
+
+def settle(dom: str, cid: str, yes: bool, rpnl: int, key: str) -> LedgerEvent:
+    return LedgerEvent(
+        domain=dom,
+        event_type="settlement",
+        contract_id=cid,
+        side="",
+        quantity=0,
+        price_cents=100 if yes else 0,
+        occurred_at=T0,
+        idempotency_key=key,
+        realized_pnl_cents=rpnl,
+    )
+
+
+def history(dom: str) -> list[LedgerEvent]:
+    """C: YES 10@30 booked YES (+700), the venue says NO (restate -1,000).
+    C2: NO 5@20 booked NO (+400), the venue agrees. C3: YES 4@50, still open."""
+    return [
+        fill(dom, C, "yes", 30, 10, f"{dom}:f1"),
+        settle(dom, C, True, 700, f"{dom}:s1"),
+        fill(dom, C2, "no", 20, 5, f"{dom}:f2"),
+        settle(dom, C2, False, 400, f"{dom}:s2"),
+        fill(dom, C3, "yes", 50, 4, f"{dom}:f3"),
+    ]
+
+
+FINAL = {C: False, C2: False}
+
+
+class FakeHost:
+    def __init__(self, books, state: str = "inactive", config_override: dict | None = None) -> None:
+        self.configs = {b.unit: (config_override or {}).get(b.unit, b.config) for b in books}
+        self.state = state
+        self.started: list[str] = []
+
+    def exec_start(self, unit: str) -> str:
+        return (
+            f"ExecStart={{ path=/x/.venv/bin/sibyl ; argv[]=/x/.venv/bin/sibyl run --paper "
+            f"--config {self.configs[unit]} --domain weather --yes ; ignore_errors=no }}"
+        )
+
+    def is_active(self, unit: str) -> str:
+        return self.state
+
+    def start(self, unit: str) -> None:
+        self.started.append(unit)
+
+
+class FakeStore:
+    def __init__(
+        self,
+        logs: dict[str, list[LedgerEvent]],
+        final: dict[str, bool],
+        determined: dict[str, bool] | None = None,
+    ) -> None:
+        self.logs = {k: list(v) for k, v in logs.items()}
+        self.final, self.determined = final, determined or {}
+        self.quarantine: list[tuple[str, str, int]] = []  # (batch_id, reason, rows)
+        self.writes = 0
+        self.fail_rebaseline_once = False
+
+    def load_events(self, domain: str) -> list[LedgerEvent]:
+        return list(self.logs.get(domain, []))
+
+    def venue_verdicts(self, tickers) -> VenueVerdicts:
+        decided = {t: v for t, v in {**self.determined, **self.final}.items() if t in set(tickers)}
+        return VenueVerdicts(
+            decided=decided,
+            contradictory=frozenset(),
+            unfinalized={t: T0 for t in self.determined if t not in self.final},
+        )
+
+    def _insert(self, ev: LedgerEvent) -> int:
+        log = self.logs.setdefault(ev.domain, [])
+        if any(e.idempotency_key == ev.idempotency_key for e in log):
+            return 0
+        log.append(ev)
+        self.writes += 1
+        return 1
+
+    def append_restatements(self, domain, rows, fingerprints) -> int:
+        have = {
+            e.idempotency_key: (e.contract_id, e.price_cents, e.realized_pnl_cents)
+            for e in self.logs[domain]
+            if e.event_type == "settlement" and e.idempotency_key in fingerprints
+        }
+        if have != fingerprints:
+            raise R.Refused("fingerprints changed")
+        return sum(self._insert(ev) for ev in rows)
+
+    def rebaseline(self, domain, events, *, reason, batch_id) -> int:
+        if self.fail_rebaseline_once:
+            self.fail_rebaseline_once = False
+            raise RuntimeError("simulated crash inside the re-baseline")
+        self.quarantine.append((batch_id, reason, len(self.logs.get(domain, []))))
+        self.logs[domain] = []
+        self.writes += 1
+        return sum(self._insert(ev) for ev in events)
+
+    def append_event(self, ev: LedgerEvent) -> int:
+        return self._insert(ev)
+
+
+@dataclass
+class World:
+    root: Path
+    books: tuple
+    host: FakeHost
+    store: FakeStore
+
+    def ckpt(self, book) -> Path:
+        return self.root / book.checkpoint
+
+    def run(self, *args: str) -> tuple[int, str]:
+        out: list[str] = []
+        rc = R.run(
+            ["--bankroll", str(BANKROLL), "--reseed-day", DAY.isoformat(), *args],
+            repo_root=self.root,
+            host=self.host,
+            store=self.store,
+            config_reader=lambda path: R.RiskSettings(
+                checkpoint_path=next(b.checkpoint for b in self.books if b.config == path),
+                bankroll_cents=BANKROLL,
+                max_daily_loss_pct=0.10,
+                max_drawdown_pct=0.15,
+            ),
+            books=self.books,
+            now=NOW,
+            new_batch_id=lambda: "batch-fixed",
+            out=out.append,
+        )
+        return rc, "\n".join(out)
+
+
+def _write_checkpoint(path: Path, tracker: PnLTracker, *, peak: int | None = None) -> None:
+    eq = tracker.total_equity_cents
+    ks = {
+        "triggered": False,
+        "trigger_reason": None,
+        "peak_equity_cents": peak or eq,
+        "current_equity_cents": eq,
+        "day_start_equity_cents": eq,
+        "current_day": "2026-09-26@KALSHI_ET",
+        "consecutive_errors": 0,
+    }
+    dm = DrawdownMonitor(initial_equity_cents=BANKROLL)
+    dm.record_equity(eq)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tracker.save_checkpoint(
+        path, kill_switch_state=ks, drawdown_state=dm.snapshot_state(), tracked_orders=[]
+    )
+
+
+def _ensemble_book(tmp: Path):
+    return R.Book(
+        name="ens",
+        ledger_domain="weather_ensemble",
+        unit="sibyl-paper-weather-ensemble.service",
+        config=str(tmp / "ens.toml"),
+        checkpoint="data/paper_weather_ensemble_state.json",
+    )
+
+
+def _gap_book(tmp: Path):
+    return R.Book(
+        name="pw",
+        ledger_domain="weather",
+        unit="sibyl-paper-weather.service",
+        config=str(tmp / "pw.toml"),
+        checkpoint="data/paper_state_weather_v2.json",
+        rebaseline_ledger=True,
+        rebaseline_note="see #2376 and the 0701 backup",
+    )
+
+
+def world(tmp_path: Path, *, gap_book: bool = False, peak: int | None = None, **store_kw) -> World:
+    """One book whose checkpoint is the fold of its ledger; or (gap_book) a book whose
+    checkpoint closed a lot the ledger holds open (J, written off) and took an equal
+    cash/realized shift of -123, the shape #2376 measured on paper-weather."""
+    book = _gap_book(tmp_path) if gap_book else _ensemble_book(tmp_path)
+    dom = book.ledger_domain
+    log = history(dom)
+    if gap_book:
+        log.append(fill(dom, J, "yes", 20, 5, f"{dom}:fJ"))
+    tracker = fold_to_tracker(log, BANKROLL)
+    if gap_book:
+        tracker.settle_contract(J, False)  # the checkpoint wrote J off; the ledger never did
+        tracker.record_adjustment(-123)  # the unexplained equal shift
+    _write_checkpoint(tmp_path / book.checkpoint, tracker, peak=peak)
+    books = (book,)
+    return World(
+        tmp_path,
+        books,
+        FakeHost(books),
+        FakeStore({dom: log}, store_kw.pop("final", FINAL), **store_kw),
+    )
+
+
+def sha(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def plan(w: World) -> Path:
+    out = w.root / "plan.json"
+    rc, text = w.run("--plan-out", str(out))
+    assert rc == 0, text
+    return out
+
+
+# ── the dry run writes nothing ────────────────────────────────────────────────────
+
+
+def test_the_dry_run_writes_nothing_and_reports_the_plan(tmp_path) -> None:
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    before = sha(w.ckpt(book))
+    rc, text = w.run()
+    assert rc == 0, text
+    assert sha(w.ckpt(book)) == before
+    assert w.store.writes == 0 and w.host.started == []
+    assert "settles: agree 1  disagree 1" in text
+    assert "restatement: 1 settle(s), sum -1000c (1 pending, 0 already in the ledger)" in text
+    assert "equal, no re-baseline" in text
+    # restated equity 100,000 + 1,100 - 1,000 = 100,100, against a 1,680,701 peak: trips
+    assert "re-seed weather_ensemble:bankroll_reseed:2026-09-27 -100c -> 100000c" in text
+    assert "RESTATED ONLY (no re-seed): equity 100100c" in text and "trips at 15.00%: YES" in text
+    assert "live_trader.py:2187-2188" in text
+    assert "REFUSALS: none" in text
+
+
+# ── apply ─────────────────────────────────────────────────────────────────────────
+
+
+def _assert_clean_end_state(w: World, book) -> PnLTracker:
+    ck = PnLTracker.from_checkpoint(w.ckpt(book))
+    raw = json.loads(w.ckpt(book).read_text())
+    assert ck.total_equity_cents == BANKROLL
+    assert raw["kill_switch"]["triggered"] is False
+    assert raw["kill_switch"]["peak_equity_cents"] == BANKROLL
+    assert raw["kill_switch"]["current_equity_cents"] == BANKROLL
+    assert raw["kill_switch"]["day_start_equity_cents"] == BANKROLL
+    assert raw["kill_switch"]["current_day"] == "2026-09-27@KALSHI_ET"
+    assert raw["drawdown"]["peak_equity_cents"] == BANKROLL
+    folded = fold_to_tracker(w.store.load_events(book.ledger_domain), ck._initial_equity_cents)  # noqa: SLF001
+    assert folded._cash_cents == ck._cash_cents  # noqa: SLF001
+    assert folded.realized_pnl_cents == ck.realized_pnl_cents
+    assert w.host.started == [book.unit]
+    return ck
+
+
+def test_apply_restates_both_stores_reseeds_and_rebases(tmp_path) -> None:
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    p = plan(w)
+    rc, text = w.run("--apply", "--plan", str(p))
+    assert rc == 0, text
+    ck = _assert_clean_end_state(w, book)
+    keys = [e.idempotency_key for e in w.store.logs["weather_ensemble"]]
+    assert "weather_ensemble:s1:venue_restatement" in keys
+    assert "weather_ensemble:bankroll_reseed:2026-09-27" in keys
+    assert ck.realized_pnl_cents == 700 + 400 - 1_000  # true P&L, not the deposit
+    assert ck._initial_equity_cents == BANKROLL - 100  # noqa: SLF001  # the withdrawal of 100
+    audit = next(e for e in w.store.logs["weather_ensemble"] if e.contract_id == "_BANKROLL_")
+    assert (audit.price_cents, audit.realized_pnl_cents) == (-100, None)
+
+
+def test_apply_keeps_every_checkpoint_key(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    before = set(json.loads(w.ckpt(book).read_text()))
+    w.run("--apply", "--plan", str(plan(w)))
+    assert before <= set(json.loads(w.ckpt(book).read_text()))
+
+
+def test_the_healer_after_the_action_deletes_nothing(tmp_path, monkeypatch) -> None:
+    """THE invariant (tau, 09-26): a simulated boot's _shadow_reseed_on_boot finds
+    fold == checkpoint and re-baselines NOTHING."""
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    reseeds = _drive_healer(w, book, monkeypatch)
+    assert reseeds == []
+
+
+def test_control_the_healer_does_heal_a_checkpoint_the_ledger_does_not_match(
+    tmp_path, monkeypatch
+) -> None:
+    """The red above must be able to see a heal: skip the checkpoint's restatement and it fires."""
+    w = world(tmp_path)
+    (book,) = w.books
+    w.store.logs[book.ledger_domain].append(
+        LedgerEvent(
+            domain=book.ledger_domain,
+            event_type="adjustment",
+            contract_id=C,
+            side="",
+            quantity=0,
+            price_cents=0,
+            occurred_at=T0,
+            idempotency_key="x:venue_restatement",
+            realized_pnl_cents=-1_000,
+        )
+    )
+    assert _drive_healer(w, book, monkeypatch) != []
+
+
+class _NoDb:
+    """Records any use AND raises: the healer swallows every exception
+    (factory.py:2652), so a raise alone could be silenced into a vacuous pass."""
+
+    touched: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        _NoDb.touched.append(name)
+        raise AssertionError(f"a test reached a database handle ({name})")
+
+
+def _drive_healer(w: World, book, monkeypatch) -> list:
+    import sibyl.learning.paper_ledger as pl
+    from sibyl.cli.factory import _shadow_reseed_on_boot
+
+    calls: list = []
+    monkeypatch.setattr(
+        pl, "load_events", lambda domain, account="paper", db=None: w.store.load_events(domain)
+    )
+    monkeypatch.setattr(pl, "reseed_count_for_book", lambda *a, **k: 0)
+    monkeypatch.setattr(pl, "reseed_events", lambda *a, **k: calls.append((a, k)) or 0)
+
+    @dataclass
+    class _Cfg:
+        checkpoint_path: str
+        mode: str = "paper"
+
+    _NoDb.touched.clear()
+    _shadow_reseed_on_boot(
+        _Cfg(book.checkpoint), PnLTracker.from_checkpoint(w.ckpt(book)), db=_NoDb()
+    )
+    assert _NoDb.touched == []
+    return calls
+
+
+def test_a_gap_book_is_rebaselined_in_one_recorded_batch(tmp_path) -> None:
+    w = world(tmp_path, gap_book=True)
+    (book,) = w.books
+    rc, text = w.run("--plan-out", str(tmp_path / "plan.json"))
+    assert rc == 0, text
+    assert "RE-BASELINE the ledger (batch batch-fixed)" in text
+    rc, text = w.run("--apply", "--plan", str(tmp_path / "plan.json"))
+    assert rc == 0, text
+    ((batch, reason, displaced),) = w.store.quarantine
+    assert batch == "batch-fixed" and displaced == 7  # 5 history rows + J + the restatement
+    assert f"{J} (cost 100c, no venue verdict)" in reason
+    # the checkpoint took -123 that the ledger never saw: fold - checkpoint = +123
+    assert "equal cash/realized shift (fold-checkpoint) 123c" in reason
+    assert "see #2376 and the 0701 backup" in reason
+    _assert_clean_end_state(w, book)
+    # the audit row lands AFTER the re-baseline, so it survives in the live log
+    assert any(e.contract_id == "_BANKROLL_" for e in w.store.logs["weather"])
+
+
+# ── refusals: nothing written ─────────────────────────────────────────────────────
+
+
+def _untouched(w: World, book, before_sha: str) -> None:
+    assert sha(w.ckpt(book)) == before_sha
+    assert w.store.writes == 0 and w.host.started == []
+
+
+def test_apply_refuses_while_the_unit_runs(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    p = plan(w)
+    w.host.state = "active"
+    before = sha(w.ckpt(book))
+    rc, text = w.run("--apply", "--plan", str(p))
+    assert rc == 2 and "stop it first" in text
+    _untouched(w, book, before)
+
+
+def test_apply_refuses_a_checkpoint_that_changed_since_the_plan(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    p = plan(w)
+    t = PnLTracker.from_checkpoint(w.ckpt(book))
+    t.record_adjustment(1)
+    _write_checkpoint(w.ckpt(book), t)
+    before = sha(w.ckpt(book))
+    rc, text = w.run("--apply", "--plan", str(p))
+    assert rc == 2 and "differs from the approved one" in text
+    _untouched(w, book, before)
+
+
+def test_a_book_not_declared_for_rebaseline_refuses_a_ledger_gap(tmp_path) -> None:
+    w = world(tmp_path, gap_book=True)
+    w.books = (replace(w.books[0], rebaseline_ledger=False),)
+    w.host = FakeHost(w.books)
+    rc, text = w.run()
+    assert rc == 1 and "not declared for a re-baseline" in text
+
+
+def test_an_open_position_on_a_final_verdict_refuses(tmp_path) -> None:
+    """P1 condition 2: the new epoch must not start with a stranded lot."""
+    w = world(tmp_path, final={**FINAL, C3: True})
+    (book,) = w.books
+    before = sha(w.ckpt(book))
+    rc, text = w.run("--plan-out", str(tmp_path / "plan.json"))
+    assert rc == 1 and f"({C3})" in text and "FINAL venue verdict" in text
+    rc, text = w.run("--apply", "--plan", str(tmp_path / "plan.json"))
+    assert rc == 2 and "the plan refuses" in text
+    _untouched(w, book, before)
+
+
+def test_control_a_determined_only_verdict_on_an_open_position_does_not_refuse(tmp_path) -> None:
+    w = world(tmp_path, determined={C3: True})
+    rc, text = w.run()
+    assert rc == 0, text
+
+
+def test_a_unit_running_another_config_refuses(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    w.host = FakeHost(w.books, config_override={book.unit: "/etc/sibyl/paper_weather_v1.toml"})
+    rc, text = w.run()
+    assert rc == 1 and "not the declared" in text
+
+
+def test_the_checkpoint_write_is_a_compare_and_swap(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    path = w.ckpt(book)
+    stale = sha(path)
+    t = PnLTracker.from_checkpoint(path)
+    t.record_adjustment(1)
+    _write_checkpoint(path, t)  # another writer (the halt scrubber) got there first
+    after_other_writer = sha(path)
+    aux = t.auxiliary_state
+    with pytest.raises(R.Refused, match="changed since it was read"):
+        R._cas_save(t, path, stale, ks=aux["kill_switch"], dd=aux["drawdown"], tracked=[])
+    assert sha(path) == after_other_writer
+
+
+# ── re-runs ───────────────────────────────────────────────────────────────────────
+
+
+def test_a_rerun_after_a_complete_apply_changes_nothing_but_the_rebase(tmp_path) -> None:
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    rows = list(w.store.logs["weather_ensemble"])
+    rc, text = w.run("--plan-out", str(tmp_path / "plan2.json"))
+    assert rc == 0, text
+    assert "(0 pending, 1 already in the ledger)" in text and "already applied" in text
+    assert w.run("--apply", "--plan", str(tmp_path / "plan2.json"))[0] == 0
+    assert w.store.logs["weather_ensemble"] == rows
+    assert PnLTracker.from_checkpoint(w.ckpt(book)).total_equity_cents == BANKROLL
+
+
+def test_a_crash_mid_apply_resumes_by_replanning_and_books_nothing_twice(tmp_path) -> None:
+    w = world(tmp_path, gap_book=True)
+    (book,) = w.books
+    p = plan(w)
+    w.store.fail_rebaseline_once = True
+    with pytest.raises(RuntimeError, match="simulated crash"):
+        w.run("--apply", "--plan", str(p))
+    # the ledger restatement and the checkpoint restatement landed; the re-baseline did not
+    rc, text = w.run("--apply", "--plan", str(p))
+    assert rc == 2 and "differs from the approved one" in text  # never forced
+    p2 = plan(w)
+    assert w.run("--apply", "--plan", str(p2))[0] == 0
+    ck = _assert_clean_end_state(w, book)
+    assert ck.realized_pnl_cents == 700 + 400 - 100 - 123 - 1_000  # restated once
+
+
+# ── the checkpoint keeps every key ────────────────────────────────────────────────
+
+
+def _add_keys(path: Path, **extra: Any) -> None:
+    raw = json.loads(path.read_text())
+    raw.update(extra)
+    path.write_text(json.dumps(raw, indent=2))
+
+
+def test_signal_settle_skips_survive_the_apply(tmp_path) -> None:
+    """The live trader writes it whenever a skip is counted, and never restores it."""
+    w = world(tmp_path)
+    (book,) = w.books
+    _add_keys(w.ckpt(book), signal_settle_skips={"no_verdict": 3})
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert json.loads(w.ckpt(book).read_text())["signal_settle_skips"] == {"no_verdict": 3}
+
+
+def test_a_key_the_tracker_cannot_write_refuses_in_the_dry_run(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    _add_keys(w.ckpt(book), future_key=1)
+    before = sha(w.ckpt(book))
+    rc, text = w.run("--plan-out", str(tmp_path / "plan.json"))
+    assert rc == 1 and "cannot write back: ['future_key']" in text
+    rc, text = w.run("--apply", "--plan", str(tmp_path / "plan.json"))
+    assert rc == 2
+    _untouched(w, book, before)
+
+
+@pytest.mark.parametrize(
+    ("snapshots", "why"),
+    [(True, "changed since it was read"), (False, "would drop key")],
+    ids=["stale-sha", "lost-keys"],
+)
+def test_the_cas_write_leaves_no_candidate_behind_when_it_refuses(tmp_path, snapshots, why) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    path = w.ckpt(book)
+    before = sha(path)
+    t = PnLTracker.from_checkpoint(path)
+    aux = t.auxiliary_state if snapshots else {}
+    with pytest.raises(R.Refused, match=why):
+        R._cas_save(
+            t,
+            path,
+            "0" * 64 if snapshots else before,
+            ks=aux.get("kill_switch"),
+            dd=aux.get("drawdown"),
+            tracked=[],
+        )
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+    assert sha(path) == before
+
+
+class _LosingStore(FakeStore):
+    def append_restatements(self, domain, rows, fingerprints) -> int:
+        return 0  # acknowledges, writes nothing
+
+
+def test_a_store_that_loses_the_restatement_is_caught_before_the_unit_starts(tmp_path) -> None:
+    w = world(tmp_path)
+    w.store = _LosingStore(w.store.logs, FINAL)
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 2 and "does not fold to the checkpoint" in text
+    assert w.host.started == []

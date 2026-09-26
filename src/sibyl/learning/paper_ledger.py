@@ -640,9 +640,14 @@ def reseed_events(
     account: str = "paper",
     reason: str = "unspecified",
     db: object | None = None,
+    batch_id: str | None = None,
 ) -> int:
     """Atomically replace a book's log: DELETE all ``(domain, account)`` rows
     then INSERT ``events``, in ONE transaction. Returns rows inserted.
+
+    ``batch_id`` names the quarantine batch; a fresh one is generated when omitted.
+    A caller that must cite the batch afterwards passes its own (the #2358
+    restatement records it as paper-weather's R3 epoch).
 
     The empty-log seed path (:func:`seed_events_from_tracker` via
     ``paper_ledger_seed.py``) deliberately refuses a NON-empty log to avoid
@@ -672,7 +677,7 @@ def reseed_events(
     """
     import uuid
 
-    batch_id = uuid.uuid4().hex
+    batch_id = batch_id or uuid.uuid4().hex
     if db is None:
         from sibyl.db import get_db
 
@@ -854,39 +859,50 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
     # buried the one live flip that mattered (2026-07-11 crypto incident).
     tracker = PnLTracker(initial_equity_cents=initial_equity_cents, log_flips=False)
     for ev in events:
-        if ev.event_type == "fill":
-            try:
-                side = Side(ev.side)
-            except ValueError:
-                logger.debug("fold: unknown side %r on %s, skipping", ev.side, ev.contract_id)
-                continue
-            tracker.record_fill(
-                ev.contract_id, side, ev.price_cents, ev.quantity, fee_cents=ev.fee_cents
-            )
-        elif ev.event_type == "settlement":
-            # #2018 NOTE — do NOT "skip zero-valued settlements" here. It looks
-            # safe and is not: `price_cents == 0` is MEANINGFUL, it encodes
-            # "resolved NO" (see the line below). An all-zero settlement is
-            # therefore ambiguous between a NO resolution and a genuine no-op,
-            # and skipping it silently drops real money from the fold. Tried and
-            # reverted 2026-08-29; `test_fold_settlement_no_side_loss_matches_live`
-            # is the test that catches it.
-            market_outcome_yes = ev.price_cents >= 100
-            # No-op when the position isn't folded in (settle_contract returns
-            # None on missing/closed position) — keeps the fold robust to a
-            # settlement whose opening fills predate the log's seed.
-            tracker.settle_contract(ev.contract_id, market_outcome_yes)
-        elif ev.event_type == "adjustment":
-            # Realized P&L with no per-lot fill detail (equities notional book,
-            # ADR-013 phase 3). Books realized + cash directly.
-            if ev.realized_pnl_cents is not None:
-                tracker.record_adjustment(ev.realized_pnl_cents)
-        elif ev.event_type == "mtm":
-            # Futures daily mark-to-market variation (ADR-013 A2). The producer
-            # records the per-session daily P&L delta in realized_pnl_cents.
-            if ev.realized_pnl_cents is not None:
-                tracker.record_mtm(ev.realized_pnl_cents)
+        apply_ledger_event(tracker, ev)
     return tracker
+
+
+def apply_ledger_event(tracker: PnLTracker, ev: LedgerEvent) -> None:
+    """Apply ONE ledger event to ``tracker``, exactly as :func:`fold_to_tracker` does.
+
+    The fold's per-event dispatch, factored out so a replay that must stop at each
+    event (``sibyl.reality.account_reconciliation``, #2358 / R3) goes through the
+    same code and cannot drift from the fold.
+    """
+    if ev.event_type == "fill":
+        try:
+            side = Side(ev.side)
+        except ValueError:
+            logger.debug("fold: unknown side %r on %s, skipping", ev.side, ev.contract_id)
+            return
+        tracker.record_fill(
+            ev.contract_id, side, ev.price_cents, ev.quantity, fee_cents=ev.fee_cents
+        )
+    elif ev.event_type == "settlement":
+        # #2018 NOTE — do NOT "skip zero-valued settlements" here. It looks
+        # safe and is not: `price_cents == 0` is MEANINGFUL, it encodes
+        # "resolved NO" (see the line below). An all-zero settlement is
+        # therefore ambiguous between a NO resolution and a genuine no-op,
+        # and skipping it silently drops real money from the fold. Tried and
+        # reverted 2026-08-29; `test_fold_settlement_no_side_loss_matches_live`
+        # is the test that catches it.
+        market_outcome_yes = ev.price_cents >= 100
+        # No-op when the position isn't folded in (settle_contract returns
+        # None on missing/closed position) — keeps the fold robust to a
+        # settlement whose opening fills predate the log's seed.
+        tracker.settle_contract(ev.contract_id, market_outcome_yes)
+    elif ev.event_type == "adjustment":
+        # Realized P&L with no per-lot fill detail (equities notional book,
+        # ADR-013 phase 3). Books realized + cash directly. A row with no
+        # realized P&L moves nothing (the bankroll re-seed's audit row, #2358).
+        if ev.realized_pnl_cents is not None:
+            tracker.record_adjustment(ev.realized_pnl_cents)
+    elif ev.event_type == "mtm":
+        # Futures daily mark-to-market variation (ADR-013 A2). The producer
+        # records the per-session daily P&L delta in realized_pnl_cents.
+        if ev.realized_pnl_cents is not None:
+            tracker.record_mtm(ev.realized_pnl_cents)
 
 
 def fold_with_synthetic_fees(
