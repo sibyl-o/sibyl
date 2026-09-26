@@ -21,7 +21,29 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
+
+#: The package under guard. Its modules are ENUMERATED, never listed: a file added
+#: to ``sibyl.reality`` is on the decode path the day it lands, and a hard-coded list
+#: checks only the files that existed when someone wrote it.
+REALITY = REPO / "src" / "sibyl" / "reality"
+
+
+def _package_modules(root: Path) -> list[Path]:
+    """Every ``.py`` file under ``root``, subpackages included, in a stable order."""
+    return sorted(root.rglob("*.py"))
+
+
+def _module_name(path: Path) -> str:
+    """``src/sibyl/reality/x.py`` → ``sibyl.reality.x``; an ``__init__.py`` is its package."""
+    parts = path.relative_to(REPO / "src").with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+REALITY_MODULES = _package_modules(REALITY)
+_IDS = [str(p.relative_to(REALITY)) for p in REALITY_MODULES]
 
 #: Every module that stands between a Kalshi weather contract and the outcome we
 #: score it with. If one of these is reachable from the decode path, the two
@@ -62,18 +84,34 @@ def _offenders(modules: list[str]) -> list[str]:
 
 
 class TestDerivationPathIndependence:
-    def test_the_fetcher_imports_nothing_that_decides_a_settlement(self):
-        offenders = _offenders(_imported_closure("sibyl.reality.kalshi_determination"))
+    @pytest.mark.parametrize("path", REALITY_MODULES, ids=_IDS)
+    def test_no_module_in_the_package_imports_anything_that_decides_a_settlement(self, path):
+        offenders = _offenders(_imported_closure(_module_name(path)))
         assert offenders == [], (
-            "the decode path reached the settle path: "
+            f"{_module_name(path)} reached the settle path: "
             f"{offenders}. ADR-031 §1.0: the stored value must be the venue's own "
             "field, and anything richer needs a second implementation that does "
             "not import the first."
         )
 
-    def test_the_store_imports_nothing_that_decides_a_settlement(self):
-        offenders = _offenders(_imported_closure("sibyl.reality.determination_store"))
-        assert offenders == [], f"the writer reached the settle path: {offenders}"
+    def test_the_enumeration_finds_the_modules_the_package_is_known_to_hold(self):
+        # An empty parameter set SKIPS rather than fails, so a glob that found
+        # nothing would turn every parametrized check in this file into a green
+        # no-op. Pin it to the modules the package already holds.
+        assert {"__init__.py", "kalshi_determination.py", "determination_store.py"} <= {
+            p.name for p in REALITY_MODULES
+        }
+
+    def test_the_probe_imports_each_module_by_its_real_name(self):
+        # A wrong name does not even fail loudly: ``src.sibyl.reality.x`` imports
+        # cleanly from the repo root, where the probe runs. Under it, a relative
+        # import resolves outside ``sibyl.`` and the prefix check cannot see it.
+        assert _module_name(REALITY / "__init__.py") == "sibyl.reality"
+        assert (
+            _module_name(REALITY / "kalshi_determination.py")
+            == "sibyl.reality.kalshi_determination"
+        )
+        assert _module_name(REALITY / "sub" / "newcomer.py") == "sibyl.reality.sub.newcomer"
 
     def test_the_probe_can_actually_fail(self):
         # A guard that cannot go red is not a guard. Importing the real weather
@@ -125,6 +163,25 @@ def _every_import(path: Path) -> set[str]:
     return names
 
 
+def _settle_path_imports(path: Path) -> list[str]:
+    """What ``path`` imports, at any nesting level, that sits on the settle path."""
+    return sorted(m for m in _every_import(path) if m.startswith(FORBIDDEN_PREFIXES))
+
+
+def _unexpected_sibyl_imports(path: Path) -> list[str]:
+    """``path``'s ``sibyl`` imports beyond storage (``sibyl.db``) and this package.
+
+    ``sibyl.db`` is the storage layer: the place the row lands, not a value on its
+    way in. ``sibyl.reality.*`` is this package. Nothing else.
+    """
+    return sorted(
+        m
+        for m in _every_import(path)
+        if m.split(".")[0] == "sibyl"
+        and not (m == "sibyl.db" or m.startswith(("sibyl.db.", "sibyl.reality")))
+    )
+
+
 class TestNoLazyImportDodge:
     """The import-closure test above is the real one; this closes its one hole.
 
@@ -134,29 +191,47 @@ class TestNoLazyImportDodge:
     imports, so this can name the forbidden modules in prose without tripping.
     """
 
-    def test_no_settle_path_import_at_any_nesting_level(self):
-        for name in ("kalshi_determination.py", "determination_store.py"):
-            imported = _every_import(REPO / "src" / "sibyl" / "reality" / name)
-            offenders = sorted(m for m in imported if m.startswith(FORBIDDEN_PREFIXES))
-            assert offenders == [], f"{name} imports {offenders}"
-            # A dynamic import whose target cannot be read statically is refused
-            # outright: "we cannot tell what this imports" is not a pass.
-            assert not any("non-constant" in m for m in imported), (
-                f"{name} imports by a computed module name, which no static guard can resolve"
-            )
+    @pytest.mark.parametrize("path", REALITY_MODULES, ids=_IDS)
+    def test_no_settle_path_import_at_any_nesting_level(self, path):
+        offenders = _settle_path_imports(path)
+        assert offenders == [], f"{path.name} imports {offenders}"
+        # A dynamic import whose target cannot be read statically is refused
+        # outright: "we cannot tell what this imports" is not a pass.
+        assert not any("non-constant" in m for m in _every_import(path)), (
+            f"{path.name} imports by a computed module name, which no static guard can resolve"
+        )
 
-    def test_the_only_sibyl_imports_are_storage_and_this_package(self):
-        # `sibyl.db` is the storage layer — the place the row lands, not a value
-        # on its way in. `sibyl.reality.*` is this package. Nothing else.
-        for name in ("kalshi_determination.py", "determination_store.py"):
-            imported = _every_import(REPO / "src" / "sibyl" / "reality" / name)
-            sibyl_imports = {m for m in imported if m.split(".")[0] == "sibyl"}
-            unexpected = {
-                m
-                for m in sibyl_imports
-                if not (m == "sibyl.db" or m.startswith(("sibyl.db.", "sibyl.reality")))
-            }
-            assert unexpected == set(), f"{name} imports {sorted(unexpected)}"
+    @pytest.mark.parametrize("path", REALITY_MODULES, ids=_IDS)
+    def test_the_only_sibyl_imports_are_storage_and_this_package(self, path):
+        unexpected = _unexpected_sibyl_imports(path)
+        assert unexpected == [], f"{path.name} imports {unexpected}"
+
+    def test_a_module_added_to_the_package_is_checked_without_editing_a_list(self, tmp_path):
+        # The hole the enumeration closes: a NEW file (in a subpackage, too) that
+        # imports the settle path. A list of the two original modules never read it.
+        pkg = tmp_path / "reality"
+        (pkg / "sub").mkdir(parents=True)
+        (pkg / "__init__.py").write_text("")
+        (pkg / "sub" / "__init__.py").write_text("")
+        newcomer = pkg / "sub" / "newcomer.py"
+        newcomer.write_text("import sibyl.learning\n")
+        assert newcomer in _package_modules(pkg)
+        assert _settle_path_imports(newcomer) == ["sibyl.learning"]
+        assert _unexpected_sibyl_imports(newcomer) == ["sibyl.learning"]
+
+    def test_a_clean_new_module_is_enumerated_and_passes(self, tmp_path):
+        # The control: the new file is found, and it is not flagged merely for being
+        # new. Storage and this package are the allowed imports.
+        pkg = tmp_path / "reality"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text("")
+        newcomer = pkg / "newcomer.py"
+        newcomer.write_text(
+            "from sibyl.db import SibylDatabase\nfrom sibyl.reality import kalshi_determination\n"
+        )
+        assert newcomer in _package_modules(pkg)
+        assert _settle_path_imports(newcomer) == []
+        assert _unexpected_sibyl_imports(newcomer) == []
 
     def test_a_dynamic_import_of_the_settle_path_is_caught(self, tmp_path):
         # The dodge the statement-only walk misses. Written to a temp file so the
