@@ -11,14 +11,14 @@ not public API contracts.
 - **Minor** (`x.Y.0`) — new features, new domains, new exchanges, new risk layers. Cut when a coherent scope of work is stable.
 - **Major** (`X.0.0`) — **an operational-trust contract is crossed.** v1.0.0 (2026-06-15) was the GA milestone (per `docs/adr/006-v1.0-ga-readiness.md`); that meaning is now spent. Post-1.0, a major marks a step up the **trust ladder**: **v2.0.0 = model-trust** (the learned DL/RL brain becomes the trusted live decision-maker; capital still ADR-005 gated — `docs/adr/019-v2-ga-readiness.md`); **v3.0.0 = capital-trust** (real money at scale, gated on demonstrated shadow PnL). Forward plan: `docs/ROADMAP.md`.
 
-- **The v1.1 line is the exception** (`docs/adr/026-v1.1-readiness.md`, Amendment
-  2026-09-26). v1.1 is released **per anchored domain**, and its patch number names a
-  *domain release*, not a bug-fix release.
+- **The v1.1 line is the exception** (operator decision, 2026-09-26: "Weather = 1.1.1; amend
+  RELEASE.md". Mechanics: `docs/adr/026-v1.1-readiness.md`, Amendment 2026-09-26, which is
+  Proposed).
+  - v1.1 is released **per anchored domain**, and its patch number names a *domain
+    release*, not a bug-fix release.
   - **v1.1.1 = weather.** Each later domain ships as the next v1.1.x, once an amendment of
     ADR-026 binds it.
   - **No v1.1.0 is cut.** The 2026-09-17 amendment left no domain-free v1.1 to release.
-  - **Fixes between domain releases** are not tagged on their own. They ride
-    `[Unreleased]` into the next v1.1.x.
   - After v1.1.1, `pyproject.toml` goes to `1.1.2-dev`.
 
 Between releases, `pyproject.toml` has a `-dev` suffix (e.g. `0.4.0-dev`) so

@@ -20,25 +20,42 @@ single source of truth going forward.
 ### Changed
 
 - **v1.1 ships per anchored domain, and v1.1.1 is weather** (ADR-026, Amendment
-  2026-09-26; operator decision). The M-criteria bound to options and mlb are
-  re-bound to weather. Neither of those domains can anchor, so v1.1 as written could not
-  ship at all.
-  - **M1:** the bar-v3 weekly verdict, where ≥1 θ was judged (`judged.method` is
-    max-stat or Bonferroni).
-  - **M2:** the family matrix covers K/K digests on ≥10 paired events.
-  - **M3:** the verdict's K equals the registry's family count.
-  - **M4:** a bar-v3 auto-promotion confirmed at S2′'s look-1 (first archived record,
-    DRIFT-checked). RSI S3 serving is not required.
-  - **M5:** scalar-basis (CRPS) series are not folded while R2d is not PASS.
+  2026-09-26, **Proposed**).
+  - **Who decided:** the operator rebound v1.1 to weather and set the versioning. The
+    per-criterion rulings are the operator's or tau's (the PM session), as the amendment
+    attributes each.
+  - The M-criteria bound to options and mlb are re-bound to weather. Neither of those
+    domains can anchor, so v1.1 as written could not ship at all.
+  - **Weather anchors only when R1–R4 all pass.** At the 2026-09-26 look, R1 and R2 pass.
+  - **M1** (tau): the newest bar-v3 weekly run judged ≥1 family θ (`judged.method` is
+    `maxstat` or `bonferroni`), and no active family θ has zero scored rounds after its 2nd
+    eligible run. A θ within its first 2 eligible runs is named "not yet judged".
+  - **M2** (proposed, no ruling yet): the family matrix covers K/K digests, judged by
+    `maxstat`, on ≥N₂ paired events. N₂ is 10 (proposed) or 30 (the revert).
+  - **M3** (tau): the run's K equals the registry's family trial count, ≥12.
+  - **M4** (operator: no serving): a bar-v3 auto-promotion confirmed at S2′'s look-1
+    (first archived record, DRIFT-checked). RSI S3 serving is not required.
+  - **M5** (tau): the release domain only. Every ledger-level check folds (accounting,
+    cost_accounting, stale_open). Only the scalar-basis `crps` series' series-level checks
+    are left out, while that metric is VOID.
   - **M6:** the release is 1.1.1.
+  - **Relaxations:** the amendment names four, each with its decider and restore condition:
+    - R3 leg (a) for paper;
+    - M4 without serving;
+    - M5 without the `crps` series;
+    - the M2 floor, which is proposed.
   - **Versioning:** no v1.1.0 is cut, and later domains ship as v1.1.x, as
     `docs/RELEASE.md` now records.
-  - **R3** for a paper-only domain is leg (b) plus positions-on-finalized plus the
-    all-history cash identity. Leg (a), the venue's statement, is a named NOT APPLICABLE
-    limit, re-armed by a live book.
+  - **R3** for a paper-only domain (tau): leg (b) plus positions-on-finalized plus the
+    all-history cash identity.
+    - PASS needs ≥60 settles on ≥7 dates in the window, with zero unrestated DISAGREE,
+      UNRECONCILED or NO_VERDICT.
+    - It reads the live log only, and the overall result is the worse book's.
+    - Leg (a), the venue's statement, is a named NOT APPLICABLE limit, re-armed by a live
+      book.
   - The `docs/ROADMAP.md` v1.1 exit is restated to match.
-  - The scorecard's re-binding follows in its own PR. Until then `just release-check-v11`
-    still reads the old bindings.
+  - **The scorecard's re-binding is PENDING** (its own PR). Until then
+    `just release-check-v11` still reads the old bindings.
 
 - **`just release-check-v11` now scores ADR-026's R1–R4 reality-contact
   preconditions (#2318).** One row per criterion per domain, an `ANCHOR` row
