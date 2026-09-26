@@ -1,0 +1,209 @@
+"""The weekly weather run's family record (ADR-026 Amendment 2026-09-26, M1).
+
+``research_verdicts`` rows carry no run identity: ``no_mean_ic`` rows are keyed once per
+bar version, ``paired_gate.judged.round_at`` is a θ's newest RECORDED round, and a
+family θ that is not on the leaderboard gets no decision row at all
+(``auto_promote_eligible`` iterates the leaderboard). So "every family θ was judged in
+the newest run" could not be read. Each bar-v3 run now archives ONE ``family_run`` row
+that enumerates the REGISTRY's family, with each member's decision, judged record, and
+scored-round count.
+
+Tau's conditions, pinned here:
+- the write runs after every decision of the run is final, and is fail-soft;
+- a write failure (a raise, or a write that returns nothing) changes NO decision and NO
+  promotion;
+- the run's decisions are identical with the write stubbed out;
+- the outcome is PASS (a θ promoted) or INSUFFICIENT, NEVER FAIL, because
+  ``recent_failures`` reads FAIL/ABANDONED rows as "ideas already tried and failed".
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+import pytest
+
+from .test_weather_paired_gate import _decide, _good25, _v3_tour
+
+A, B, C = (0.5, 0.5), (0.25, 0.75), (2 / 3, 1 / 3)
+BAD25 = [g - 0.40 for g in _good25()]  # G5 fails: the challenger's Brier ~0.5 > 0.16
+
+
+def _capture(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    return rows
+
+
+def _runs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in rows if r["subject_kind"] == "family_run"]
+
+
+def _tour(tmp_path, monkeypatch, gains=None, **kw):
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains or {A: _good25()}, **kw)
+    t.run_as_of = max(t.state.family_matrices)  # the round script attaches its as_of
+    return wp, t, reg, specs
+
+
+def test_a_v3_run_archives_one_row_listing_the_registrys_family(tmp_path, monkeypatch):
+    """Every family θ in the REGISTRY is a member. A θ that never scored is still on the
+    leaderboard (every active challenger is), with no_mean_ic and ZERO scored rounds: the
+    count M1's never-scored rule reads. A RETIRED θ is off the board, with no decision."""
+    from sibyl.research import weather_predictor as wp_mod
+
+    rows = _capture(monkeypatch)
+    wp, t, reg, specs = _tour(tmp_path, monkeypatch, {A: _good25(), B: _good25(), C: _good25()},
+                              weeks={B: set(), C: set()})  # fmt: skip
+    t.deactivate_challenger(specs[C].name, reason="test: retired", registry=reg)
+    _decide(t, reg)
+    (run,) = _runs(rows)
+    assert run["stage"] == "weekly_run" and run["domain"] == "weather"
+    assert run["subject_id"] == wp_mod.FAMILY_TAG
+    d = run["reason_detail"]
+    family = {e.model_id: e for e in wp_mod._family_rows(reg).values()}
+    assert {m["name"] for m in d["family"]} == set(family)
+    assert d["as_of"] == t.run_as_of and d["k"] == wp_mod.family_trial_count(reg)
+    by_name = {m["name"]: m for m in d["family"]}
+    scored, unscored = by_name[specs[A].name], by_name[specs[B].name]
+    assert scored["on_leaderboard"] and scored["decision"] and scored["n_scored_rounds"] == 3
+    assert scored["judged"] is not None and scored["judged"]["method"] in {"maxstat", "bonferroni"}
+    assert unscored["on_leaderboard"] and unscored["decision"] == "no_mean_ic"
+    assert unscored["n_scored_rounds"] == 0 and unscored["judged"] is None
+    assert unscored["eligible_runs"] == 3, "three runs fell after its registration"
+    retired = by_name[specs[C].name]
+    assert not retired["on_leaderboard"] and retired["decision"] is None
+    assert retired["status"] != "active"
+    assert run["bar"]["bar_version"] == "weather-venue-bar-v3"
+    json.dumps(run["reason_detail"], allow_nan=False)
+
+
+def test_a_promotion_is_pass_and_no_promotion_is_insufficient_never_fail(tmp_path, monkeypatch):
+    rows = _capture(monkeypatch)
+    _, t, reg, _ = _tour(tmp_path / "p", monkeypatch)
+    _decide(t, reg)
+    (promoted,) = _runs(rows)
+    assert promoted["outcome"] == "PASS" and promoted["reason_code"].startswith("promoted:")
+    rows.clear()
+    _, t2, reg2, _ = _tour(tmp_path / "n", monkeypatch, {A: BAD25})
+    _decide(t2, reg2)
+    (none,) = _runs(rows)
+    assert none["outcome"] == "INSUFFICIENT" and none["reason_code"] == "no_promotion"
+
+
+def test_a_rerun_appends_a_second_row(tmp_path, monkeypatch):
+    rows = _capture(monkeypatch)
+    _, t, reg, specs = _tour(tmp_path, monkeypatch, {A: BAD25})
+    _decide(t, reg)
+    _decide(t, reg)
+    keys = [r["idempotency_key"] for r in _runs(rows)]
+    assert len(keys) == 2 and len(set(keys)) == 2
+
+
+def test_no_row_without_the_rounds_as_of_or_without_a_paired_gate(tmp_path, monkeypatch):
+    from sibyl.research.tournament import WEATHER_PROMOTION_BAR_V2
+
+    rows = _capture(monkeypatch)
+    _, t, reg, _ = _v3_tour(tmp_path / "a", monkeypatch, {A: _good25()})  # no run_as_of
+    _decide(t, reg)
+    assert _runs(rows) == []
+    _, t2, reg2, _ = _tour(tmp_path / "b", monkeypatch)
+    t2.PROMOTION_BAR = WEATHER_PROMOTION_BAR_V2
+    t2.AUTO_PROMOTE_STREAK_REQUIRED = t2.promotion_streak_required = 4  # v2's own bar
+    _decide(t2, reg2)
+    assert _runs(rows) == []
+
+
+def _decisions_and_promotions(tmp_path, monkeypatch, write: Any) -> tuple[list[Any], list[Any]]:
+    """One run's decisions and promotions, with the family-run write replaced by
+    ``write``. The registry is patched per INSTANCE, so two runs in one test never chain."""
+    import sibyl.research.verdicts as V
+
+    monkeypatch.setattr(V, "record_verdict",
+                        lambda db, **kw: write(kw) if kw["subject_kind"] == "family_run" else 1)  # fmt: skip
+    _, t, reg, _ = _tour(tmp_path, monkeypatch, {A: _good25(), C: _good25()})
+    promoted: list[Any] = []
+    real_promote = reg.promote
+    monkeypatch.setattr(reg, "promote",
+                        lambda m, to_status="production": (promoted.append((m, to_status)),
+                                                           real_promote(m, to_status=to_status))[1])  # fmt: skip
+    # Plain tuples: dataclasses.asdict deep-copies Reason (a str with an enum slot) and
+    # cannot rebuild it.
+    decisions = [
+        (d.challenger_name, d.model_id, d.promoted, str(d.reason), getattr(d.reason, "code", None))
+        for d in t.auto_promote_eligible(t.compute_leaderboard(), reg, _verdict_db=object())
+    ]
+    return decisions, promoted
+
+
+def _raise(kw: dict[str, Any]) -> Any:
+    raise RuntimeError("archive down")
+
+
+@pytest.mark.parametrize("write", [_raise, lambda kw: None], ids=["raises", "writes-nothing"])
+def test_a_failed_write_changes_no_decision_and_no_promotion(tmp_path, monkeypatch, caplog, write):
+    """The control is the same run with the write stubbed to succeed: identical
+    decisions and identical promotions."""
+    control = _decisions_and_promotions(tmp_path / "c", monkeypatch, lambda kw: 1)
+    with caplog.at_level(logging.ERROR, logger="sibyl.research.tournament"):
+        failed = _decisions_and_promotions(tmp_path / "f", monkeypatch, write)
+    assert failed == control
+    assert control[1], "precondition: the run promotes, so a promotion could have changed"
+    if write is _raise:
+        assert any("family_run" in r.getMessage() for r in caplog.records
+                   if r.levelno >= logging.ERROR)  # fmt: skip
+
+
+def test_the_write_comes_after_every_decision_is_final(tmp_path, monkeypatch):
+    """The family row is the LAST archive write of the run, after the promotion."""
+    import sibyl.research.verdicts as V
+
+    events: list[str] = []
+    monkeypatch.setattr(V, "record_verdict",
+                        lambda db, **kw: events.append(kw["subject_kind"]) or 1)  # fmt: skip
+    _, t, reg, _ = _tour(tmp_path, monkeypatch)
+    real_promote = reg.promote
+    monkeypatch.setattr(reg, "promote",
+                        lambda m, to_status="production": (events.append("promote"),
+                                                           real_promote(m, to_status=to_status))[1])  # fmt: skip
+    _decide(t, reg)
+    assert "promote" in events and events[-1] == "family_run"
+
+
+def test_the_round_script_attaches_its_as_of(tmp_path, monkeypatch):
+    """maybe_auto_promote receives a tournament whose run_as_of is the run's as_of."""
+    from .test_weather_challenger import _round_script
+
+    mod = _round_script()
+    seen: list[Any] = []
+    monkeypatch.setattr(mod, "maybe_auto_promote",
+                        lambda tournament, dry_run: seen.append(getattr(tournament, "run_as_of", "UNSET"))
+                        or {"n_entries": 0, "n_promoted": 0})  # fmt: skip
+    import sys
+    from unittest.mock import MagicMock
+
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+    from sibyl.research.tournament import ChallengerSpec
+
+    from .test_weather_challenger import BASE, EV_A, EV_B, REG, _scorer
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    from sibyl.research import weather_predictor as wp
+
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr._FACTORIES["weather"]()
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    monkeypatch.setattr(sys, "argv",
+                        ["tournament_round.py", "--domain", "weather", "--all-active", "--as-of", AS_OF])  # fmt: skip
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert mod.main() == 0
+    assert seen == [AS_OF]

@@ -1006,6 +1006,11 @@ def main() -> int:
 
     promote_summary: dict[str, Any] = {"n_entries": 0, "n_promoted": 0}
     if not args.skip_promote:
+        # ADR-026 M1: the weekly run's identity, for the family-run record the weather
+        # tournament archives after its decisions. Only a tournament that declares the
+        # attribute receives it.
+        if hasattr(tournament, "run_as_of"):
+            tournament.run_as_of = as_of
         promote_summary = maybe_auto_promote(tournament, dry_run=args.dry_run)
         if promote_summary["n_promoted"]:
             for name in promote_summary.get("promoted", []):
