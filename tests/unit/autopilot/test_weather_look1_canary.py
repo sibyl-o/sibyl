@@ -1,0 +1,294 @@
+"""RSI S2' F3/F4: the canary acts on weather's LOOK-1 decision at first sight.
+
+Weather's live verdict is decided once, at look-1 (``research.weather_live_gate``), so the
+canary reads it for a weather shadow before the soak floor and the canary metric, as it
+reads a paper_active's FAIL:
+
+- a look-1 decision (PASS, FAIL, or look-1's own undefined-bound INSUFFICIENT) is
+  archived to ``research_verdicts`` under a per-trial key, so the FIRST record wins; a
+  pre-look-1 INSUFFICIENT or a data-quality halt is not a decision and is never archived;
+- a look-1 FAIL retires the shadow to ``deprecated`` (the ADR-026 precedent "a look-1
+  FAIL revokes"), whether or not the archive write succeeded.
+
+Driven through the real ``canary_check`` with an injected live verdict and archive
+writer. Each non-control test fails at 49b508576 (S2' round 1), where a weather shadow's
+FAIL is only held and nothing is archived.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import sibyl.autopilot.live_confirmation as lc
+import sibyl.autopilot.retrain_loop as rl
+from sibyl.autopilot.retrain_loop import canary_check
+from sibyl.models.registry import ModelRegistry
+
+from .test_canary_mandatory_no_live_gate import _beats, _cfg, _entry, _Spy
+
+FLIP = datetime(2026, 10, 19, 6, 30, tzinfo=UTC)
+LOOK1_END = FLIP + timedelta(days=14)
+SHA_A = "a" * 64
+SHA_B = "b" * 64
+
+
+@pytest.fixture
+def registry(tmp_path: Path) -> ModelRegistry:
+    return ModelRegistry(path=tmp_path / "registry.json", backend="json")
+
+
+@pytest.fixture(autouse=True)
+def _audit_in_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No audit write outside tmp_path (#2328)."""
+    real = rl._append_audit
+
+    def guarded(path, event):  # noqa: ANN001, ANN202
+        assert tmp_path.resolve() in Path(path).resolve().parents, path
+        return real(path, event)
+
+    monkeypatch.setattr(rl, "_append_audit", guarded)
+
+
+class _Look1Fn:
+    """A live_confirmation_fn returning one weather verdict, at look-1 or before it."""
+
+    def __init__(
+        self,
+        verdict: str,
+        *,
+        look1: bool = True,
+        sha: str = SHA_A,
+        ci_low: float | None = -0.01,
+    ) -> None:
+        self.verdict, self.look1, self.sha, self.ci_low = verdict, look1, sha, ci_low
+        self.calls = 0
+
+    def __call__(self, **kw: Any) -> lc.LiveConfirmation:
+        self.calls += 1
+        return lc.LiveConfirmation(
+            domain=kw["domain"],
+            challenger_id=kw["challenger_id"],
+            challenger_version=kw["challenger_version"],
+            incumbent_id="weather_v2",
+            incumbent_version=2,
+            metric_kind="weather_event_brier_look1",
+            verdict=self.verdict,
+            stage="superiority",
+            passed=self.verdict in lc._PASSING_VERDICTS,
+            pre_registered=True,
+            n_matched=60,
+            n_dropped_universe_mismatch=0,
+            mismatch_frac=0.0,
+            mean_delta=0.0,
+            delta_ci_low=self.ci_low,
+            delta_ci_high=None,
+            low_sample=not self.look1,
+            min_n=60,
+            superiority_n=60,
+            reason=f"stub {self.verdict}",
+            paired={
+                "verdict_inputs": {
+                    "look1_reached": self.look1,
+                    "window": [FLIP.isoformat(), LOOK1_END.isoformat()],
+                    "event_set_sha256": self.sha,
+                    "n_dates": 12,
+                }
+            },
+        )
+
+
+class _Archive:
+    """research_verdicts as record_verdict sees it: UNIQUE (idempotency_key), ON CONFLICT
+    DO NOTHING, so the first row per key wins. ``fail`` makes every write raise."""
+
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls: list[dict[str, Any]] = []
+        self.rows: dict[str, dict[str, Any]] = {}
+
+    def __call__(self, db: Any, **kw: Any) -> int | None:
+        self.calls.append(kw)
+        if self.fail:
+            raise RuntimeError("research_verdicts unavailable")
+        if kw["idempotency_key"] in self.rows:
+            return None
+        self.rows[kw["idempotency_key"]] = kw
+        return len(self.rows)
+
+
+def _weather_shadow(registry: ModelRegistry, root: Path, *, age_weeks: float = 5) -> None:
+    registry.register(_entry("weather_v2", "weather", 2, root, status="production"))
+    registry.register(
+        _entry(
+            "weather_blend_x", "weather", 1, root, status="shadow_production", age_weeks=age_weeks
+        )
+    )
+
+
+def _canary(registry, tmp_path, fn, archive, *, mode="mandatory", metric=None, **kw):  # noqa: ANN001, ANN003, ANN202
+    return canary_check(
+        "weather",
+        _cfg(tmp_path, mode),
+        registry,
+        metric_lookup=metric or _beats("weather_blend_x"),
+        live_confirmation_fn=fn,
+        _record_verdict=archive,
+        **kw,
+    )
+
+
+# ── F4: a look-1 FAIL retires the shadow, at first sight ────────────────────────
+
+
+@pytest.mark.parametrize("mode", ["mandatory", "advisory"])
+def test_a_look1_fail_retires_the_shadow_and_is_archived(
+    registry: ModelRegistry, tmp_path: Path, mode: str
+) -> None:
+    """Before the 3-week soak floor, with no canary metric at all: the look-1 decision is
+    final, so neither can hold it back."""
+    _weather_shadow(registry, tmp_path, age_weeks=1)
+    spy, archive = _Spy(registry), _Archive()
+    result = _canary(
+        registry,
+        tmp_path,
+        _Look1Fn(lc.FAIL_SUPERIORITY),
+        archive,
+        mode=mode,
+        metric=lambda *_: None,
+    )
+    assert result["decision"] == "shadow_revoked", result
+    assert spy.calls == [("weather_blend_x", "deprecated")]
+    assert result["live_confirmation"]["verdict"] == lc.FAIL_SUPERIORITY
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "FAIL" and row["reason_code"] == lc.FAIL_SUPERIORITY
+    assert row["reason_detail"]["event_set_sha256"] == SHA_A
+    assert (row["evidence_start"], row["evidence_end"]) == (FLIP.isoformat(), LOOK1_END.isoformat())
+    assert row["idempotency_key"] == "live_look1:weather_event_brier_look1:weather_blend_x:v1"
+
+
+@pytest.mark.parametrize("mode", ["mandatory", "advisory"])
+def test_a_look1_pass_is_archived_and_writes_nothing_else(
+    registry: ModelRegistry, tmp_path: Path, mode: str
+) -> None:
+    """M4 needs the PASS record. The registry does not move (the serving interlock)."""
+    _weather_shadow(registry, tmp_path)
+    spy, archive = _Spy(registry), _Archive()
+    result = _canary(
+        registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03), archive, mode=mode
+    )
+    assert result["decision"] == "hold" and spy.calls == [], result
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "PASS" and row["reason_code"] == lc.PASS_SUPERIORITY
+    assert len(archive.calls) == 1
+
+
+def test_look1s_undefined_bound_is_archived_as_its_final_insufficient(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    _weather_shadow(registry, tmp_path)
+    spy, archive = _Spy(registry), _Archive()
+    result = _canary(registry, tmp_path, _Look1Fn(lc.INSUFFICIENT, ci_low=None), archive)
+    assert result["decision"] == "hold" and spy.calls == [], result
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "INSUFFICIENT"
+
+
+@pytest.mark.parametrize(
+    "fn",
+    [
+        _Look1Fn(lc.INSUFFICIENT, look1=False, ci_low=None),
+        _Look1Fn(lc.INSUFFICIENT_DATA_QUALITY_HALT),
+    ],
+    ids=["before-look1", "a-halt-at-look1"],
+)
+def test_no_decision_no_record(registry: ModelRegistry, tmp_path: Path, fn: _Look1Fn) -> None:
+    """A pre-look-1 INSUFFICIENT must never become the first record (it would win
+    forever); a data-quality halt is a refusal, not a decision."""
+    _weather_shadow(registry, tmp_path)
+    spy, archive = _Spy(registry), _Archive()
+    result = _canary(registry, tmp_path, fn, archive)
+    assert result["decision"] == "hold" and spy.calls == [], result
+    assert archive.calls == []
+
+
+def test_the_first_look1_record_wins(registry: ModelRegistry, tmp_path: Path) -> None:
+    """A second canary pass whose look-1 sample drifted (another event set) writes under
+    the SAME per-trial key, so the first record stands."""
+    _weather_shadow(registry, tmp_path)
+    archive = _Archive()
+    _canary(registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03), archive)
+    _canary(registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03, sha=SHA_B), archive)
+    assert len(archive.calls) == 2
+    assert archive.calls[0]["idempotency_key"] == archive.calls[1]["idempotency_key"]
+    (row,) = archive.rows.values()
+    assert row["reason_detail"]["event_set_sha256"] == SHA_A
+
+
+@pytest.mark.parametrize(
+    ("verdict", "decision", "writes"),
+    [
+        (lc.FAIL_SUPERIORITY, "shadow_revoked", [("weather_blend_x", "deprecated")]),
+        (lc.PASS_SUPERIORITY, "hold", []),
+    ],
+    ids=["fail-still-revokes", "pass-still-writes-nothing"],
+)
+def test_a_failed_archive_write_changes_no_decision(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    verdict: str,
+    decision: str,
+    writes: list[tuple[str, str]],
+) -> None:
+    _weather_shadow(registry, tmp_path)
+    spy, archive = _Spy(registry), _Archive(fail=True)
+    with caplog.at_level(logging.ERROR, logger="sibyl.autopilot.retrain_loop"):
+        result = _canary(registry, tmp_path, _Look1Fn(verdict, ci_low=0.03), archive)
+    assert result["decision"] == decision and spy.calls == writes, result
+    assert any(
+        r.levelno == logging.ERROR and "FAILED to archive the look-1 decision" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_a_dry_run_retires_nothing_and_archives_nothing(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    _weather_shadow(registry, tmp_path)
+    spy, archive = _Spy(registry), _Archive()
+    cfg = dataclasses.replace(_cfg(tmp_path, "mandatory"), dry_run=True)
+    result = canary_check(
+        "weather",
+        cfg,
+        registry,
+        metric_lookup=_beats("weather_blend_x"),
+        live_confirmation_fn=_Look1Fn(lc.FAIL_SUPERIORITY),
+        _record_verdict=archive,
+    )
+    assert result["decision"] == "shadow_revoked"
+    assert spy.calls == [] and archive.calls == []
+
+
+def test_control_a_multi_look_domain_is_untouched(registry: ModelRegistry, tmp_path: Path) -> None:
+    """CONTROL (passes before and after): crypto re-looks with a rising bar, so its
+    shadow's FAIL is held as before, never revoked and never archived here."""
+    registry.register(_entry("crypto_v16b", "crypto", 16, tmp_path, status="production"))
+    registry.register(
+        _entry("crypto_x", "crypto", 1, tmp_path, status="shadow_production", age_weeks=5)
+    )
+    spy, archive = _Spy(registry), _Archive()
+    result = canary_check(
+        "crypto",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=_beats("crypto_x"),
+        live_confirmation_fn=_Look1Fn(lc.FAIL_SUPERIORITY),
+        _record_verdict=archive,
+    )
+    assert result["decision"] == "hold" and spy.calls == [] and archive.calls == [], result

@@ -192,7 +192,7 @@ def test_the_weather_flip_pre_registers_its_live_trial(tmp_path) -> None:  # noq
             "weather_blend_x",
             1,
             "weather",
-            "weather_event_brier",
+            "weather_event_brier_look1",
             60,
             60,
             0.02,
@@ -280,7 +280,7 @@ def test_a_repeated_weather_flip_keeps_the_first_frozen_bar(tmp_path, monkeypatc
     )
     assert prereg is not None
     assert (prereg.min_n, prereg.superiority_n, prereg.margin) == (60, 60, 0.02)
-    assert prereg.metric_kind == "weather_event_brier" and prereg.incumbent_id == "weather_v2"
+    assert prereg.metric_kind == "weather_event_brier_look1" and prereg.incumbent_id == "weather_v2"
 
 
 def test_the_family_flip_pre_registers_only_the_theta_it_promotes(tmp_path, monkeypatch) -> None:  # noqa: ANN001
@@ -306,7 +306,7 @@ def test_the_family_flip_pre_registers_only_the_theta_it_promotes(tmp_path, monk
             hi.name,
             int(reg.get(hi.name).version),
             "weather",
-            "weather_event_brier",
+            "weather_event_brier_look1",
             60,
             60,
             0.02,

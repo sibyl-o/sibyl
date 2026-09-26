@@ -176,7 +176,7 @@ class _VerdictFn:
             challenger_version=kw["challenger_version"],
             incumbent_id="weather_v2",
             incumbent_version=2,
-            metric_kind="weather_event_brier",
+            metric_kind="weather_event_brier_look1",
             verdict=self.verdict,
             stage="superiority",
             passed=self.verdict in lc._PASSING_VERDICTS,

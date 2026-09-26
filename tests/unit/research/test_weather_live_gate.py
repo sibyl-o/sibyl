@@ -44,6 +44,9 @@ CITIES = ("NY", "CHI", "DEN", "LAX", "MIA")
 FLIP = datetime(2026, 10, 1, 0, 0, tzinfo=UTC)
 #: The evaluation instant every test measures at: 40 days after the flip.
 AS_OF = FLIP + timedelta(days=40)
+#: Look-1 for the 60-event, 12-date fixture: its last event settles on day 13 at 14:00Z,
+#: so the 14th daily look is the first holding all 60.
+LOOK1 = FLIP + timedelta(days=14)
 FIRST_DAY = date(2026, 10, 2)
 MID_YES = 80  # cents: the market's YES mid on every fixture event
 MARKET = (0.0, 1.0)  # the committed pure-market θ (FAMILY_GRID_V1's (w, s) = (1, 1))
@@ -193,10 +196,12 @@ def test_a_bound_that_is_not_finite_never_passes_and_serializes(market_theta) ->
     import json
 
     gains = [0.025] * 9 + [0.0]
-    pc = _compare(_events(gains, n_dates=10), market_theta, min_n=2)
+    pc = _compare(_events(gains, n_dates=10), market_theta, min_n=10)
+    # At look-1 (all 10 events, 10 dates): look-1's own final non-pass.
+    assert pc.verdict_inputs["look1_reached"] is True and pc.n_matched == 10
     assert pc.delta_ci_low is None and not pc.sufficient
     json.dumps(pc.to_dict(), allow_nan=False)
-    assert _decide(pc, min_n=2).verdict == lc.INSUFFICIENT
+    assert _decide(pc, min_n=10).verdict == lc.INSUFFICIENT
 
 
 def test_a_theta_that_does_not_beat_the_incumbent_is_refused(market_theta) -> None:
@@ -308,6 +313,10 @@ def test_the_cohort_is_read_over_the_trials_window_only(market_theta) -> None:
     late = _events([0.0] * 5, first_day=AS_OF.date())  # settles the day after AS_OF
     db = _merge(inside, late)
     pc = _compare(db, market_theta, min_n=2)
+    # One target date: look-1 is never reached, so the last daily look (AS_OF, the 40th)
+    # is the one reported, and it is the last one the cohort was asked about.
+    assert pc.verdict_inputs["look1_reached"] is False
+    assert pc.verdict_inputs["window"] == [FLIP.isoformat(), AS_OF.isoformat()]
     assert db.cohort_params == (wf.COHORT_STRATEGY, FLIP, AS_OF, wf.WEATHER_FITNESS_EPOCH_UTC)
     assert pc.n_matched == 5 and pc.mean_delta == pytest.approx(0.25)
 
@@ -320,6 +329,59 @@ def test_a_label_determined_but_not_final_waits_its_24_hours(market_theta, age_h
     since = {t: AS_OF - timedelta(hours=age_h) for t in base.captures}
     pc = _compare(_merge(base, determined_since=since), market_theta)
     assert pc.n_matched == n
+
+
+# ── one look decides: look-1 (no optional stopping) ─────────────────────────────
+
+
+WINNERS = [0.20 + 0.01 * (i % 10) for i in range(60)]
+TIE = [0.01 * ((i % 5) - 2) for i in range(60)]  # mean 0
+
+
+def test_look1_is_the_first_daily_look_holding_both_floors(market_theta) -> None:
+    pc = _compare(_events(WINNERS), market_theta)
+    vi = pc.verdict_inputs
+    assert vi["look1_reached"] is True and vi["look_grid_index"] == 14
+    assert vi["window"] == [FLIP.isoformat(), LOOK1.isoformat()]
+    assert vi["as_of"] == AS_OF.isoformat() and pc.n_matched == 60
+
+
+@pytest.mark.parametrize(
+    ("first", "later", "verdict"),
+    [(TIE, WINNERS, lc.FAIL_SUPERIORITY), (WINNERS, TIE, lc.PASS_SUPERIORITY)],
+    ids=["a-look1-fail-stays-failed", "a-look1-pass-stays-passed"],
+)
+def test_evidence_after_look1_never_redecides(market_theta, first, later, verdict) -> None:
+    """Sixty more events after look-1, which alone would decide the other way: the
+    verdict is still look-1's, on look-1's 60 events."""
+    after = _events(later, first_day=date(2026, 10, 16))  # settle by 10-28, before AS_OF
+    pc = _compare(_merge(_events(first), after), market_theta)
+    assert pc.n_matched == 60 and pc.verdict_inputs["window"][1] == LOOK1.isoformat()
+    assert _decide(pc).verdict == verdict
+    # CONTROL: the later 60 alone ARE a look-1, and decide the other way.
+    alone = _compare(after, market_theta)
+    assert _decide(alone).verdict != verdict and alone.n_matched == 60
+
+
+@pytest.mark.parametrize(
+    ("as_of", "reached", "n"),
+    [(LOOK1 - timedelta(hours=4), False, 55), (LOOK1, True, 60)],
+    ids=["between-two-looks", "at-look-1"],
+)
+def test_sixty_events_between_two_daily_looks_are_not_yet_look1(
+    market_theta, as_of: datetime, reached: bool, n: int
+) -> None:
+    """At 20:00Z on day 13 the window [flip, as_of) already holds all 60 events (the
+    last settled at 14:00Z), but the latest daily look (day 13, 00:00Z) holds 55: not
+    look-1 yet. The next look is."""
+    pc = _compare(_events(WINNERS), market_theta, as_of=as_of)
+    assert pc.verdict_inputs["look1_reached"] is reached and pc.n_matched == n
+    assert _decide(pc).verdict == (lc.PASS_SUPERIORITY if reached else lc.INSUFFICIENT)
+
+
+def test_before_the_first_daily_look_there_is_nothing_to_measure(market_theta) -> None:
+    out = _compare(_events(WINNERS), market_theta, as_of=FLIP + timedelta(hours=23))
+    assert isinstance(out, str) and out.startswith("look-1 not reached")
 
 
 # ── which θ: refused unless the running code serves the registered one ───────────
@@ -520,8 +582,9 @@ def test_live_confirmation_confirms_a_winning_weather_shadow(
     assert out.verdict == lc.PASS_SUPERIORITY and out.passed
     assert out.n_matched == 60
     # The halt check was asked about weather's own halts, in the measured env, over
-    # exactly the window the gate measured: from the flip to the evaluation instant.
-    assert halts == [{"domain": "weather", "start": FLIP, "end": AS_OF, "env": "paper"}]
+    # exactly the window the verdict was decided on: from the flip to LOOK-1 (the 14th
+    # daily look, the first holding all 60 events), not to the evaluation instant.
+    assert halts == [{"domain": "weather", "start": FLIP, "end": LOOK1, "env": "paper"}]
 
 
 def test_live_confirmation_holds_on_a_halt_in_the_measured_window(
@@ -639,6 +702,34 @@ def test_an_unparseable_registration_is_insufficient_never_a_judgement(
     out = _live(db, market_theta, monkeypatch)
     assert out.verdict == lc.INSUFFICIENT and not out.passed
     assert "'not-a-timestamp' is unparseable" in out.reason
+
+
+def test_live_confirmation_keeps_a_look1_fail_after_later_winners(
+    market_theta, halts, monkeypatch
+) -> None:
+    """End to end: FAIL at look-1, then sixty winners. Asked 40 days after the flip, the
+    verdict is still look-1's FAIL."""
+    later = _events(WINNERS, first_day=date(2026, 10, 16))
+    out = _live(_live_db(_merge(_events(TIE), later), market_theta), market_theta, monkeypatch)
+    assert out.verdict == lc.FAIL_SUPERIORITY and out.n_matched == 60
+
+
+@pytest.mark.parametrize(
+    ("halt_at", "verdict"),
+    [
+        (FLIP + timedelta(days=10), lc.INSUFFICIENT_DATA_QUALITY_HALT),
+        (FLIP + timedelta(days=20), lc.PASS_SUPERIORITY),
+    ],
+    ids=["halt-inside-look1", "halt-after-look1"],
+)
+def test_only_a_halt_inside_look1s_window_taints_it(
+    market_theta, monkeypatch, halt_at: datetime, verdict: str
+) -> None:
+    monkeypatch.setattr(
+        lc, "was_halted_during", lambda db, *, domain, start, end, env: start <= halt_at < end
+    )
+    out = _live(_live_db(_events(WINNERS), market_theta), market_theta, monkeypatch)
+    assert out.verdict == verdict
 
 
 def test_control_no_pre_registration_is_still_insufficient(

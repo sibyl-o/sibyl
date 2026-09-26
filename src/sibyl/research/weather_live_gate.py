@@ -15,11 +15,11 @@ to the cohort's cells recorded STRICTLY after the trial's frozen registration (t
 The population IS the tournament's, by construction. This calls the same functions a
 challenger round does, with the same arguments:
 
-- ``weather_fitness.load_weather_fitness_rows`` over ``[registered_at, as_of)`` by
-  ``settled_at``: settled rows, venue-decided under the settler's finality policy,
-  exactly-one-YES events, the LATEST pre-cutoff pass per event (the COMPLETE snapshot:
-  gap-filled legs share its ``predicted_at``), and the rest-of-ladder cell as the
-  tournament builds it;
+- ``weather_fitness.load_weather_fitness_rows`` over ``[registered_at, end)`` by
+  ``settled_at``, for each daily look's ``end`` (below): settled rows, venue-decided
+  under the settler's finality policy, exactly-one-YES events, the LATEST pre-cutoff
+  pass per event (the COMPLETE snapshot: gap-filled legs share its ``predicted_at``),
+  and the rest-of-ladder cell as the tournament builds it;
 - ``weather_fitness._challenger_events(pop, registered_at)``: events predicted before the
   registration, and events with a priced cell that has no quote, are left out;
 - ``weather_fitness._paired_entry`` per event: the incumbent's and θ's event Brier.
@@ -34,15 +34,33 @@ A single pre-registered test, so the tail is ``alpha`` with no family correction
 family's correction was spent at selection, and this confirmation is forward on data
 disjoint from it.
 
+ONE LOOK DECIDES (look-1). The looks are a daily grid anchored at the frozen flip:
+``T_k = registered_at + k * 24h`` for every ``T_k <= as_of``, each loaded at its own
+finality clock (``window_end = T_k``). Look-1 is the FIRST ``T_k`` whose window holds at
+least ``min_n`` events on at least ``PAIRED_GATE_V1.min_dates`` target dates, and the
+verdict is computed on look-1's sample only, however late it is asked: a later look
+re-reports it and never re-decides. For weather ``min_n = superiority_n``, so every look
+past 60 events would test the same fixed margin; deciding on whichever look happened to
+pass is optional stopping, and the grid's single look-1 removes it. The look time depends
+only on the sample SIZE, never on the outcome. Before look-1 the verdict is INSUFFICIENT,
+even when ``[registered_at, as_of)`` already holds 60 events between two grid points.
+A look-1 whose bound is undefined or not finite is a final non-pass.
+
+The grid is recomputed from the ledger on every call (stateless). A retroactive edit
+inside look-1's window (a quarantine flip, a ``settled_at`` rewrite) can therefore move
+look-1; its window and ``event_set_sha256`` are recorded in ``verdict_inputs`` so a
+reader holding the first record can see that happen (the canary archives the first
+look-1 decision for exactly that; this module never reads an archive).
+
 THE BAR is the platform's graduated rule (``decide_live_confirmation``) over the FROZEN
-pre-registration: for weather ``min_n = superiority_n``, so the first decisive look already
-asks for superiority, ``delta_ci_low > margin``. Two floors come before it, and below
-either the verdict is INSUFFICIENT, never FAIL: ``min_n`` events, and
-``PAIRED_GATE_V1.min_dates`` distinct target dates.
+pre-registration: ``delta_ci_low > margin`` at look-1. Below either floor (``min_n``
+events, ``PAIRED_GATE_V1.min_dates`` distinct target dates) the verdict is
+INSUFFICIENT, never FAIL.
 
 What is frozen, and where. The pre-registration freezes ``min_n``, ``superiority_n``,
-``epsilon_degradation``, ``margin`` and the incumbent at the flip, and the decision reads
-THOSE (``PreRegistration.gate_config``), never the live config. The statistic's own
+``epsilon_degradation``, ``margin``, the incumbent, the flip instant the grid is anchored
+at, and the metric kind, whose name carries the look rule (``..._look1``), and the
+decision reads THOSE (``PreRegistration.gate_config``), never the live config. The statistic's own
 constants (``delta`` context, ``alpha``, ``n_boot``, the seed rule, ``min_dates``) are
 ``PAIRED_GATE_V1``, whose digest travels in every comparison's ``verdict_inputs`` and is
 bound into RSI PR-3b's pinned bar-v3 digest: an in-place edit of V1 trips that pin, and a
@@ -52,7 +70,8 @@ The incumbent is the family's parent, fixed at the flip: a θ transforms ``weath
 recorded cells, so a trial frozen with any other incumbent is refused (fail-closed), never
 paired on cells that are not its incumbent's.
 
-Deterministic: the same ledger and the same ``as_of`` give the same verdict. Fail-closed:
+Deterministic: the same ledger gives the same look-1, and the same verdict at every
+``as_of`` from look-1 on. Fail-closed:
 every reason this cannot MEASURE is returned as a string (INSUFFICIENT with that reason).
 An unexpected fault after the reads (inside the bootstrap, say) raises out of here, and
 ``live_confirmation``'s weather branch converts any raise to INSUFFICIENT with its reason.
@@ -62,7 +81,8 @@ from __future__ import annotations
 
 import logging
 import math
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import numpy as np
@@ -70,8 +90,14 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 #: The live gate's quantity for weather, frozen into the pre-registration at the flip:
-#: the mean per-event Brier gain of θ over the incumbent on the tournament's cells.
-WEATHER_LIVE_METRIC_KIND = "weather_event_brier"
+#: the mean per-event Brier gain of θ over the incumbent on the tournament's cells, at
+#: LOOK-1 only. The look rule is part of the name: a different rule is a different kind,
+#: which the branch's frozen-metric guard refuses for a trial frozen under this one.
+WEATHER_LIVE_METRIC_KIND = "weather_event_brier_look1"
+
+#: The look grid's step, from the flip.
+LOOK_STEP = timedelta(days=1)
+LOOK_STEP_ISO = "P1D"
 
 
 def weather_live_comparison(
@@ -86,9 +112,13 @@ def weather_live_comparison(
     min_n: int,
     registry: Any = None,
 ) -> Any:
-    """The paired comparison for one promoted θ, or a ``str``: why it cannot be measured.
+    """The paired comparison for one promoted θ at LOOK-1, or a ``str``: why it cannot
+    be measured.
 
-    Returns a :class:`~sibyl.monitoring.scoreboard_pairs.PairedComparison` whose
+    Before look-1 it is the latest daily look's comparison (below a floor, so the
+    decision is INSUFFICIENT); ``verdict_inputs`` says which (``look1_reached``, the
+    ``window`` decided on). Returns a
+    :class:`~sibyl.monitoring.scoreboard_pairs.PairedComparison` whose
     ``delta_ci_low`` is PR-3b's lower bound (``None`` when the bound is undefined or not
     finite: never a pass). ``sufficient`` says only that a bound exists and the DATE floor
     holds. The EVENT floor is not judged here: ``decide_live_confirmation`` compares
@@ -96,7 +126,6 @@ def weather_live_comparison(
     for the record, computed with the ``min_n`` passed in).
     """
     from sibyl.monitoring.scoreboard_pairs import PairedComparison
-    from sibyl.research import weather_fitness as wf
     from sibyl.research import weather_paired_gate as pg
     from sibyl.research import weather_predictor as wp
 
@@ -144,31 +173,32 @@ def weather_live_comparison(
             "no other incumbent can be paired on them"
         )
 
-    # --- THE POPULATION: the tournament's, over [registered_at, as_of) ------------------
-    try:
-        pop = wf.load_weather_fitness_rows(db, window_start=registered_at, window_end=as_of)
-    except wf.ProbabilityConventionError as exc:
-        return f"FAIL-CLOSED probability convention: {exc}"
-    except Exception as exc:  # noqa: BLE001 — a failed read is no evidence, not a verdict
-        return f"FAIL-CLOSED cohort unreadable: {type(exc).__name__}: {exc}"
-    if pop.lookup_failed:
-        return "FAIL-CLOSED venue verdict lookup failed: unscoreable, not empty"
-    events, n_pre, n_unquoted = wf._challenger_events(pop, registered_at)
-    at_flip = [e for e in events if e[1][0].predicted_at <= registered_at]
-    events = [e for e in events if e[1][0].predicted_at > registered_at]
-
-    # --- THE PAIRS -------------------------------------------------------------------
-    gains: list[float] = []
-    keys: list[str] = []
-    for key, event_rows in events:
-        try:
-            entry, _p, _cells = wf._paired_entry(predictor, key, event_rows)
-        except wp.PredictorOutputError as exc:
-            return f"FAIL-CLOSED predictor output: {exc}"
-        keys.append(key)
-        gains.append(float(entry[1]) - float(entry[2]))
+    # --- THE LOOKS: a daily grid from the flip; look-1 decides, once -------------------
+    ends: list[datetime] = []
+    end = registered_at + LOOK_STEP
+    while end <= as_of:
+        ends.append(end)
+        end += LOOK_STEP
+    if not ends:
+        return (
+            f"look-1 not reached: the first daily look is at {end.isoformat()}, after "
+            f"as_of {as_of.isoformat()}"
+        )
+    look: _Look | None = None
+    look1 = False
+    grid_index = 0
+    for grid_index, end in enumerate(ends, start=1):
+        measured = _measure(db, predictor, registered_at, end)
+        if isinstance(measured, str):
+            return measured
+        look = measured
+        # The look time depends on the sample SIZE only, never on the outcome.
+        look1 = len(look.gains) >= min_n and len(look.dates) >= spec.min_dates
+        if look1:
+            break
+    assert look is not None  # `ends` is non-empty
+    gains, keys, dates = look.gains, look.keys, look.dates
     n = len(gains)
-    dates = {d for d in (pg.parse_target_date(k) for k in keys) if d is not None}
 
     lb: float | None = None
     seed: int | None = None
@@ -209,7 +239,13 @@ def weather_live_comparison(
         sufficient=lb is not None and not below_dates,
         min_n=int(min_n),
         verdict_inputs={
-            "window": [registered_at.isoformat(), as_of.isoformat()],
+            # The window the verdict was decided on: look-1's once reached, else the
+            # latest daily look. `as_of` is only when it was asked.
+            "window": [registered_at.isoformat(), look.end.isoformat()],
+            "as_of": as_of.isoformat(),
+            "look1_reached": look1,
+            "look_grid_index": grid_index,
+            "look_step": LOOK_STEP_ISO,
             "predictor_digest": digest,
             "n_events": n,
             "n_dates": len(dates),
@@ -220,9 +256,63 @@ def weather_live_comparison(
             "event_set_sha256": pg.event_set_sha256(keys) if keys else None,
             "spec": spec.version,
             "spec_digest": spec.digest(),
-            "excluded_pre_registration": n_pre,
-            "excluded_at_registration": len(at_flip),
-            "excluded_unquoted": n_unquoted,
-            "excluded_population": dict(pop.excluded),
+            "excluded_pre_registration": look.n_pre,
+            "excluded_at_registration": look.n_at_flip,
+            "excluded_unquoted": look.n_unquoted,
+            "excluded_population": dict(look.excluded),
         },
+    )
+
+
+@dataclass(frozen=True)
+class _Look:
+    """One daily look's paired sample: window ``[registered_at, end)``."""
+
+    end: datetime
+    keys: list[str]
+    gains: list[float]
+    dates: set[date]
+    n_pre: int
+    n_at_flip: int
+    n_unquoted: int
+    excluded: dict[str, int]
+
+
+def _measure(db: Any, predictor: Any, registered_at: datetime, end: datetime) -> _Look | str:
+    """The tournament's population over ``[registered_at, end)``, loaded at ``end``'s
+    finality clock, and its per-event gains; or a ``str``, why it cannot be measured."""
+    from sibyl.research import weather_fitness as wf
+    from sibyl.research import weather_paired_gate as pg
+    from sibyl.research import weather_predictor as wp
+
+    try:
+        pop = wf.load_weather_fitness_rows(db, window_start=registered_at, window_end=end)
+    except wf.ProbabilityConventionError as exc:
+        return f"FAIL-CLOSED probability convention: {exc}"
+    except Exception as exc:  # noqa: BLE001 — a failed read is no evidence, not a verdict
+        return f"FAIL-CLOSED cohort unreadable: {type(exc).__name__}: {exc}"
+    if pop.lookup_failed:
+        return "FAIL-CLOSED venue verdict lookup failed: unscoreable, not empty"
+    events, n_pre, n_unquoted = wf._challenger_events(pop, registered_at)
+    at_flip = [e for e in events if e[1][0].predicted_at <= registered_at]
+    events = [e for e in events if e[1][0].predicted_at > registered_at]
+
+    gains: list[float] = []
+    keys: list[str] = []
+    for key, event_rows in events:
+        try:
+            entry, _p, _cells = wf._paired_entry(predictor, key, event_rows)
+        except wp.PredictorOutputError as exc:
+            return f"FAIL-CLOSED predictor output: {exc}"
+        keys.append(key)
+        gains.append(float(entry[1]) - float(entry[2]))
+    return _Look(
+        end=end,
+        keys=keys,
+        gains=gains,
+        dates={d for d in (pg.parse_target_date(k) for k in keys) if d is not None},
+        n_pre=n_pre,
+        n_at_flip=len(at_flip),
+        n_unquoted=n_unquoted,
+        excluded=dict(pop.excluded),
     )

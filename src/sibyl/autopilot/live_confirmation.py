@@ -114,6 +114,12 @@ LIVE_GATE_DOMAINS: frozenset[str] = (
     frozenset({"equities", "crypto", "weather"}) | BINARY_LEDGER_DOMAINS
 )
 
+# Live-gated domains whose verdict is decided ONCE, at a pre-registered look-1, and only
+# re-reported afterwards (weather: research.weather_live_gate). Their decision is final,
+# so the canary acts on it at first sight: a fail_* retires the shadow (the ADR-026
+# precedent "a look-1 FAIL revokes"), and the canary archives the look-1 decision.
+SINGLE_LOOK_DOMAINS: frozenset[str] = frozenset({"weather"})
+
 # Generous ceiling on the ledger matcher's calendar window (independent of, and
 # always looser than, the ``since=registered_at`` OOS bound the trial actually
 # enforces) -- big enough that a long-soaking trial is never truncated by this
@@ -726,9 +732,10 @@ def live_confirmation(
 ) -> LiveConfirmation:
     """Layer-1 live-settled confirmation for a shadow→live recommendation.
 
-    ``now`` is the evaluation instant, the END of weather's measured window
-    ``[registered_at, now)`` (default: the wall clock). Injectable so a test can put the
-    window where its evidence is; no other domain reads it.
+    ``now`` is the evaluation instant for weather (default: the wall clock): the latest
+    daily look the gate may take is at or before it, and weather decides at LOOK-1 only
+    (:mod:`sibyl.research.weather_live_gate`). Injectable so a test can put the
+    evaluation where its evidence is; no other domain reads it.
 
     Reads the challenger's FROZEN pre-registration (incumbent + metric + thresholds),
     runs the paired challenger-vs-incumbent comparison over identical live-settled
@@ -1069,7 +1076,7 @@ def live_confirmation(
             )
         from sibyl.research.weather_live_gate import weather_live_comparison
 
-        weather_window = (since_dt, now if now is not None else datetime.now(UTC))
+        weather_as_of = now if now is not None else datetime.now(UTC)
         try:
             measured = weather_live_comparison(
                 db,
@@ -1078,7 +1085,7 @@ def live_confirmation(
                 incumbent_id=prereg.incumbent_id,
                 incumbent_version=prereg.incumbent_version,
                 registered_at=since_dt,
-                as_of=weather_window[1],
+                as_of=weather_as_of,
                 min_n=gate_cfg.min_n,
             )
         except Exception as exc:  # noqa: BLE001 — a crashed read is no evidence
@@ -1106,6 +1113,10 @@ def live_confirmation(
                 pre_registered=True,
             )
         pc = measured
+        # The halt check covers the window the verdict was DECIDED on, as the gate
+        # recorded it (look-1's, or the latest daily look before look-1), not
+        # [flip, now): a halt after look-1 cannot taint a decision taken before it.
+        weather_window = (since_dt, datetime.fromisoformat(pc.verdict_inputs["window"][1]))
     else:
         try:
             pc = paired_comparison(

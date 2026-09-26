@@ -914,7 +914,7 @@ def test_binary_domains_are_live_gated_and_weather_since_rsi_s2() -> None:
         assert d in lc_mod.LIVE_GATE_DOMAINS
         assert lc_mod.metric_kind_for_domain(d) == "brier"
     assert "weather" in lc_mod.LIVE_GATE_DOMAINS
-    assert lc_mod.metric_kind_for_domain("weather") == "weather_event_brier"
+    assert lc_mod.metric_kind_for_domain("weather") == "weather_event_brier_look1"
     assert "futures" not in lc_mod.LIVE_GATE_DOMAINS
 
 

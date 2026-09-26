@@ -267,10 +267,13 @@ train_timeout_seconds = 1800
 # registration; the quantity is the mean per-event Brier gain of the promoted θ over
 # weather_v2, bounded below by RSI PR-3b's studentized bootstrap-t. These are
 # PAIRED_GATE_V1's own numbers (weather_paired_gate.py): min_events = 60, delta = 0.02.
-# min_n = superiority_n, so the first decisive look already asks for superiority
-# (delta_ci_low > margin); below 60 events, or below PAIRED_GATE_V1.min_dates = 7 target
-# dates, the verdict is INSUFFICIENT, never FAIL. epsilon_degradation is unused (the
-# non-inferiority stage is unreachable when min_n = superiority_n) and set to the margin.
+# min_n = superiority_n, so the decisive look asks for superiority (delta_ci_low >
+# margin). ONE look decides (look-1, metric weather_event_brier_look1): the first daily
+# look from the flip holding >= 60 events on >= PAIRED_GATE_V1.min_dates = 7 target
+# dates; later looks re-report it (no optional stopping). Before look-1 the verdict is
+# INSUFFICIENT, never FAIL; a look-1 FAIL retires the shadow θ (canary: shadow_revoked).
+# epsilon_degradation is unused (the non-inferiority stage is unreachable when min_n =
+# superiority_n) and set to the margin.
 # FROZEN into each trial's pre-registration at the shadow_production flip: editing these
 # never moves an open trial's bar. A PASS writes no registry change until RSI S3 (the
 # weather serving interlock, retrain_loop._weather_serving_interlock).
