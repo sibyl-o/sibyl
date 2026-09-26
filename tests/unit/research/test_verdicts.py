@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 
 import pytest
 
 from sibyl.research.regime_label import RegimeVerdict
 from sibyl.research.verdicts import (
+    DUPLICATE,
+    FAILED,
+    INSERTED,
     VALID_OUTCOMES,
+    VerdictWrite,
     record_verdict,
     subject_fingerprint,
+    write_verdict,
 )
 
 
@@ -232,6 +238,74 @@ def test_record_verdict_is_fail_soft():
 def test_record_verdict_returns_none_on_idempotency_conflict():
     db = _FakeDb(returns=None)  # ON CONFLICT DO NOTHING -> no row returned
     assert _record(db) is None
+
+
+def _write(db, **over):
+    kwargs = {
+        "subject_kind": "challenger",
+        "subject_id": "cand_a",
+        "domain": "equities",
+        "definition": DEF_A,
+        "outcome": "FAIL",
+        "stage": "auto_promote",
+        "reason_code": "dsr_below_floor",
+        "idempotency_key": "k1",
+        "source": "tournament",
+        "written_by": "svc",
+        "write_trigger": "tournament.py:auto_promote",
+    }
+    kwargs.update(over)
+    return write_verdict(db, **kwargs)
+
+
+def test_write_verdict_tells_inserted_duplicate_and_failed_apart(caplog):
+    """A caller acting only on the FIRST record per key needs all three: record_verdict
+    answers None for both a duplicate and a failure."""
+    assert _write(_FakeDb(returns=(7,))) == VerdictWrite(INSERTED, 7)
+    assert _write(_FakeDb(returns=None)) == VerdictWrite(DUPLICATE)
+    with caplog.at_level(logging.ERROR, logger="sibyl.research.verdicts"):
+        assert _write(_FakeDb(raise_on_execute=True)) == VerdictWrite(FAILED)
+    assert any(
+        r.levelno == logging.ERROR and "write FAILED" in r.getMessage() for r in caplog.records
+    )
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("column", ["reason_detail", "bar"])
+def test_a_non_finite_value_is_a_failed_write_never_a_rejected_row(caplog, bad, column):
+    """JSONB has no NaN or Infinity: the writer refuses one itself (FAILED, at ERROR)
+    instead of handing PostgreSQL a row it rejects. The DB is never reached."""
+    db = _FakeDb()
+    with caplog.at_level(logging.ERROR, logger="sibyl.research.verdicts"):
+        assert _write(db, **{column: {"x": bad}}).status == FAILED
+    assert db.calls == []
+    assert any(r.levelno == logging.ERROR for r in caplog.records)
+    # CONTROL: the same column with a finite value is written.
+    assert _write(_FakeDb(), **{column: {"x": 0.5}}).status == INSERTED
+
+
+def _regime(**inputs: float) -> RegimeVerdict:
+    return RegimeVerdict(
+        label="risk_on", reason="ok", asof=date(2026, 9, 1), inputs=inputs, inputs_hash="h"
+    )
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_regime_input_is_a_failed_write_too(caplog, bad):
+    """Round-3 verify N1: the regime's inputs are the third JSON column, serialised the
+    same way (``allow_nan=False``), so a NaN there is FAILED before the DB too."""
+    db = _FakeDb()
+    with caplog.at_level(logging.ERROR, logger="sibyl.research.verdicts"):
+        assert _write(db, regime=_regime(VIXCLS=bad)).status == FAILED
+    assert db.calls == []
+    # CONTROL: a finite input is written.
+    assert _write(_FakeDb(), regime=_regime(VIXCLS=30.0)).status == INSERTED
+
+
+def test_record_verdict_keeps_its_int_or_none_contract():
+    assert _record(_FakeDb(returns=(7,))) == 7
+    assert _record(_FakeDb(returns=None)) is None
+    assert _record(_FakeDb(raise_on_execute=True)) is None
 
 
 def test_null_regime_writes_null_never_a_bucket():

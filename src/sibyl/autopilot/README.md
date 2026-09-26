@@ -69,8 +69,15 @@ an AND of two layers: `promote = Layer0 ∧ live_confirmation(...)`.
   paired live-settled comparison (`scoreboard_pairs.paired_comparison` over
   `model_performance_series`, `universe_hash`-matched), and applies a graduated rule:
   INSUFFICIENT (`n_matched < min_n=12`) → NON_INFERIORITY (early) → SUPERIORITY (mature).
-  `LIVE_GATE_DOMAINS = {equities, crypto} | BINARY_LEDGER_DOMAINS` (= mlb, nfl, nhl,
-  economics); for every other domain `_compute_live_confirmation` returns
+  `LIVE_GATE_DOMAINS = {equities, crypto, weather} | BINARY_LEDGER_DOMAINS` (= mlb, nfl,
+  nhl, economics). Weather (RSI S2') confirms a promoted θ on the baseline cohort's
+  post-flip cells with RSI PR-3b's paired bound (`research/weather_live_gate.py`),
+  decided ONCE at look-1 (the first daily look from the flip with 60 events on 7 dates;
+  `SINGLE_LOOK_DOMAINS`). The canary acts on a look-1 decision at first sight, and ONCE: it
+  archives it to `research_verdicts` (first record per trial wins), and a look-1 FAIL
+  whose record is the first, or whose write is not confirmed, retires the shadow
+  (`shadow_revoked`); a later recompute is held. Until RSI S3 its serving-tier writes are HELD by
+  `_weather_serving_interlock` (a PASS is archived, the registry does not move). For every other domain `_compute_live_confirmation` returns
   `deferred_domain_confirmation(...)` — an INSUFFICIENT verdict (`DEFERRED_DOMAIN`,
   `passed=False`) built without a database, so it cannot come back `None` the way a
   gated domain's uncomputable verdict can. `live_gate_outcome` combines with Layer 0 as `advisory`

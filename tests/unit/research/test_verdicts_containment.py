@@ -31,6 +31,11 @@ GATE_PATHS = [
     SRC / "autopilot" / "live_confirmation.py",
     SRC / "autopilot" / "overfitting_gate.py",
     SRC / "research" / "strategy_trials.py",
+    # The weather gates: the live verdict (RSI S2') and the promotion gate (RSI PR-3b).
+    # tournament.py stays out: it WRITES via record_verdict, which the spec allows, and a
+    # string tripwire cannot tell a write from a read.
+    SRC / "research" / "weather_live_gate.py",
+    SRC / "research" / "weather_paired_gate.py",
 ]
 
 FORBIDDEN = ("sibyl.research.verdicts", "research_verdicts")
@@ -69,4 +74,8 @@ def test_the_gate_paths_actually_exist():
     tripwire is watching something real.
     """
     present = [p for p in GATE_PATHS if p.exists()]
-    assert len(present) >= 4, f"only {len(present)} of {len(GATE_PATHS)} gate paths found"
+    # EVERY listed gate must exist: with a floor below the list (it was >= 4 of 7), a
+    # listed gate could be renamed or deleted and drop out of the tripwire on a green run.
+    assert len(present) == len(GATE_PATHS), (
+        f"only {len(present)} of {len(GATE_PATHS)} gate paths found"
+    )

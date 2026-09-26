@@ -106,7 +106,24 @@ def subject_fingerprint(*, subject_kind: str, domain: str, definition: Mapping[s
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def record_verdict(
+#: :func:`write_verdict` outcomes. INSERTED: this call appended the row. DUPLICATE: a row
+#: with this ``idempotency_key`` already existed, so nothing was written (the FIRST record
+#: stands). FAILED: nothing was written, for any other reason (logged at ERROR).
+INSERTED = "INSERTED"
+DUPLICATE = "DUPLICATE"
+FAILED = "FAILED"
+
+
+@dataclass(frozen=True)
+class VerdictWrite:
+    """What one :func:`write_verdict` call did: ``status``, and the new row's id when
+    ``status`` is INSERTED."""
+
+    status: str
+    verdict_id: int | None = None
+
+
+def write_verdict(
     db: Any,
     *,
     subject_kind: str,
@@ -128,8 +145,16 @@ def record_verdict(
     evidence_start: Any = None,
     evidence_end: Any = None,
     n_observations: int | None = None,
-) -> int | None:
-    """Append one terminal verdict. Returns the id, or ``None`` on conflict/failure.
+) -> VerdictWrite:
+    """Append one terminal verdict, and say which of three things happened.
+
+    INSERTED (with the id), DUPLICATE (``ON CONFLICT (idempotency_key) DO NOTHING``
+    returned no row: the first record stands), or FAILED (anything else, logged at
+    ERROR). A caller that must act only on the FIRST record per key reads this; it never
+    has to read the table back (the promotion-gate and DSR roles may not, spec §6.1).
+
+    The JSON columns are serialised with ``allow_nan=False``: a NaN or Infinity is
+    FAILED here, loudly, instead of a row PostgreSQL's JSONB rejects.
 
     Raises :class:`ValueError` for an invalid ``outcome`` — a call-site
     programming error that must not be swallowed by the fail-soft path.
@@ -157,14 +182,14 @@ def record_verdict(
             outcome,
             stage,
             reason_code,
-            json.dumps(dict(reason_detail), default=str) if reason_detail else None,
-            json.dumps(dict(bar), default=str) if bar else None,
+            _json(reason_detail),
+            _json(bar),
             evidence_start,
             evidence_end,
             n_observations,
             regime.label if regime else None,
             regime.asof if regime else None,
-            json.dumps(regime.inputs, default=str) if regime and regime.inputs else None,
+            _json(regime.inputs) if regime else None,
             regime.inputs_hash if regime else None,
             # A taxonomy on a NULL-label row would imply a classification that
             # was never actually made. Inline so mypy narrows `regime`.
@@ -176,20 +201,80 @@ def record_verdict(
         )
         row = db.execute_returning(_INSERT, params)
         if not row:
-            return None
+            return VerdictWrite(DUPLICATE)
         # Drivers differ: a tuple/list row indexes by position, a DictRow by
         # column name. Neither shape may escape into the caller.
         raw = row["verdict_id"] if isinstance(row, Mapping) else row[0]
-        return int(raw)
+        return VerdictWrite(INSERTED, int(raw))
     except Exception:  # noqa: BLE001 — fail-soft by design; never break a cycle
-        logger.warning(
-            "research_verdicts: write failed for %s/%s (%s)",
+        logger.error(
+            "research_verdicts: write FAILED for %s/%s (%s), key %s",
             domain,
             subject_id,
             stage,
+            idempotency_key,
             exc_info=True,
         )
-        return None
+        return VerdictWrite(FAILED)
+
+
+def _json(value: Mapping[str, Any] | None) -> str | None:
+    """A JSON column's text, or None for an empty value. ``allow_nan=False``: JSONB has no
+    NaN or Infinity, so one is a FAILED write here, never a row the database rejects."""
+    return json.dumps(dict(value), default=str, allow_nan=False) if value else None
+
+
+def record_verdict(
+    db: Any,
+    *,
+    subject_kind: str,
+    subject_id: str,
+    domain: str,
+    definition: Mapping[str, Any],
+    outcome: str,
+    stage: str,
+    reason_code: str,
+    idempotency_key: str,
+    source: str,
+    written_by: str,
+    write_trigger: str,
+    regime: RegimeVerdict | None = None,
+    subject_version: int | None = None,
+    trial_id: int | None = None,
+    reason_detail: Mapping[str, Any] | None = None,
+    bar: Mapping[str, Any] | None = None,
+    evidence_start: Any = None,
+    evidence_end: Any = None,
+    n_observations: int | None = None,
+) -> int | None:
+    """Append one terminal verdict. Returns the id, or ``None`` on conflict/failure.
+
+    :func:`write_verdict` with its tri-state collapsed: a caller that must tell a
+    duplicate from a failure calls that instead. Raises :class:`ValueError` for an
+    invalid ``outcome``, as it does.
+    """
+    return write_verdict(
+        db,
+        subject_kind=subject_kind,
+        subject_id=subject_id,
+        domain=domain,
+        definition=definition,
+        outcome=outcome,
+        stage=stage,
+        reason_code=reason_code,
+        idempotency_key=idempotency_key,
+        source=source,
+        written_by=written_by,
+        write_trigger=write_trigger,
+        regime=regime,
+        subject_version=subject_version,
+        trial_id=trial_id,
+        reason_detail=reason_detail,
+        bar=bar,
+        evidence_start=evidence_start,
+        evidence_end=evidence_end,
+        n_observations=n_observations,
+    ).verdict_id
 
 
 @dataclass(frozen=True)

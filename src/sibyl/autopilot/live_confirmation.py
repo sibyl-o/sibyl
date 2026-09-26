@@ -76,7 +76,8 @@ from sibyl.monitoring.scoreboard_pairs import (
     crypto_paired_comparison_ledger,
     paired_comparison,
 )
-from sibyl.risk.data_quality_halt import was_halted_during
+from sibyl.research.weather_live_gate import WEATHER_LIVE_METRIC_KIND
+from sibyl.risk.data_quality_halt import HaltHistoryUnreadable, was_halted_during
 
 logger = logging.getLogger(__name__)
 
@@ -105,11 +106,19 @@ FAIL_SUPERIORITY = "fail_superiority"
 _PASSING_VERDICTS = frozenset({PASS_NON_INFERIORITY, PASS_SUPERIORITY})
 
 # Domains whose paired read-path is implemented: equities (series pairing,
-# PR-B), crypto (shadow-forecaster ledger RPS), and the binary ledger domains
+# PR-B), crypto (shadow-forecaster ledger RPS), the binary ledger domains
 # (mlb/nfl/nhl/economics — per-contract Brier pairing from alpha_event_ledger,
-# WS1 PR-3). weather defers (scalar-bracket matcher is a follow-up), so its
-# live gate reports INSUFFICIENT (deferred) rather than crashing.
-LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"}) | BINARY_LEDGER_DOMAINS
+# WS1 PR-3), and weather (RSI S2': the promoted θ applied to the baseline cohort's
+# post-flip cells, paired per event on RSI PR-3b's statistic; research.weather_live_gate).
+LIVE_GATE_DOMAINS: frozenset[str] = (
+    frozenset({"equities", "crypto", "weather"}) | BINARY_LEDGER_DOMAINS
+)
+
+# Live-gated domains whose verdict is decided ONCE, at a pre-registered look-1, and only
+# re-reported afterwards (weather: research.weather_live_gate). Their decision is final,
+# so the canary acts on it at first sight: a fail_* retires the shadow (the ADR-026
+# precedent "a look-1 FAIL revokes"), and the canary archives the look-1 decision.
+SINGLE_LOOK_DOMAINS: frozenset[str] = frozenset({"weather"})
 
 # Generous ceiling on the ledger matcher's calendar window (independent of, and
 # always looser than, the ``since=registered_at`` OOS bound the trial actually
@@ -136,6 +145,8 @@ _METRIC_KIND: dict[str, str] = {
     "crypto": CRYPTO_LEDGER_METRIC_KIND,
     # Binary ledger domains (WS1 PR-3): per-contract Brier from alpha_event_ledger.
     **{d: BINARY_LEDGER_METRIC_KIND for d in BINARY_LEDGER_DOMAINS},
+    # Weather (RSI S2'): the mean per-event Brier gain of the promoted θ.
+    "weather": WEATHER_LIVE_METRIC_KIND,
 }
 
 
@@ -717,8 +728,14 @@ def live_confirmation(
     challenger_version: int,
     config: LiveGateConfig | None = None,
     outcomes_path: str | None = None,
+    now: datetime | None = None,
 ) -> LiveConfirmation:
     """Layer-1 live-settled confirmation for a shadow→live recommendation.
+
+    ``now`` is the evaluation instant for weather (default: the wall clock): the latest
+    daily look the gate may take is at or before it, and weather decides at LOOK-1 only
+    (:mod:`sibyl.research.weather_live_gate`). Injectable so a test can put the
+    evaluation where its evidence is; no other domain reads it.
 
     Reads the challenger's FROZEN pre-registration (incumbent + metric + thresholds),
     runs the paired challenger-vs-incumbent comparison over identical live-settled
@@ -823,6 +840,9 @@ def live_confirmation(
             pre_registered=True,
         )
 
+    # Weather's scored window is explicit ([registered_at, as_of)); every other domain's
+    # comes from its live-settled series below.
+    weather_window: tuple[datetime, datetime] | None = None
     if d == "crypto":
         # FROZEN-METRIC GUARD (before calling the matcher): a pre-registration is
         # immutable, so a trial frozen with the entry-gate's Brier metric (pre-Task-2
@@ -1016,6 +1036,108 @@ def live_confirmation(
                 reason="INSUFFICIENT: no paired ledger rows in the OOS window",
                 pre_registered=True,
             )
+    elif d == "weather":
+        # Weather branch (RSI S2'): the same guard ladder as crypto and binary.
+        # Frozen metric first: a trial frozen on another quantity is unconfirmable here.
+        if prereg.metric_kind != WEATHER_LIVE_METRIC_KIND:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    "INSUFFICIENT: weather pre-registration frozen with "
+                    f"metric_kind={prereg.metric_kind!r} != {WEATHER_LIVE_METRIC_KIND!r} "
+                    "-- unconfirmable via the weather live read; re-register or cancel "
+                    "this stale trial"
+                ),
+                pre_registered=True,
+            )
+        # One look decides, so the frozen bar must ask for superiority AT that look: with
+        # min_n < superiority_n, look-1 would be judged on non-inferiority and a tie
+        # could be a final PASS. Refused, never decided.
+        if gate_cfg.superiority_n != gate_cfg.min_n:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    "INSUFFICIENT: a single-look weather trial must be frozen with "
+                    f"superiority_n == min_n; this one has superiority_n={gate_cfg.superiority_n} "
+                    f"and min_n={gate_cfg.min_n}, so look-1 would not ask for superiority; "
+                    "re-register or cancel this trial"
+                ),
+                pre_registered=True,
+            )
+        since_dt = _parse_registered_at(prereg.registered_at)
+        if since_dt is None:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    f"INSUFFICIENT: registered_at={prereg.registered_at!r} is "
+                    "unparseable; cannot establish the post-flip window"
+                ),
+                pre_registered=True,
+            )
+        from sibyl.research.weather_live_gate import weather_live_comparison
+
+        weather_as_of = now if now is not None else datetime.now(UTC)
+        try:
+            measured = weather_live_comparison(
+                db,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                registered_at=since_dt,
+                as_of=weather_as_of,
+                min_n=gate_cfg.min_n,
+            )
+        except Exception as exc:  # noqa: BLE001 — a crashed read is no evidence
+            measured = f"FAIL-CLOSED weather live read raised: {type(exc).__name__}: {exc}"
+        if isinstance(measured, str):
+            logger.warning(
+                "weather live-gate: INSUFFICIENT for %s v%s (incumbent %s v%s, since %s): %s",
+                challenger_id,
+                challenger_version,
+                prereg.incumbent_id,
+                prereg.incumbent_version,
+                since_dt,
+                measured,
+            )
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=f"INSUFFICIENT: {measured}",
+                pre_registered=True,
+            )
+        pc = measured
+        # The halt check covers the window the verdict was DECIDED on, as the gate
+        # recorded it (look-1's, or the latest daily look before look-1), not
+        # [flip, now): a halt after look-1 cannot taint a decision taken before it.
+        weather_window = (since_dt, datetime.fromisoformat(pc.verdict_inputs["window"][1]))
     else:
         try:
             pc = paired_comparison(
@@ -1077,15 +1199,59 @@ def live_confirmation(
     # flagged). Refuse to confirm on tainted evidence (never a pass), regardless of
     # what the delta says. Forward-only (only halts recorded after this shipped are
     # visible) + fail-open (no halt history ⇒ trust the window).
-    window = _live_settled_window(
-        db,
-        challenger_id=challenger_id,
-        challenger_version=challenger_version,
-        metric_kind=metric_kind_for_domain(d),
+    # Weather has no live-settled series (its θ is scored on the cohort's cells), so
+    # its window is the one it measured; without this the check would silently find
+    # no window and skip.
+    window = (
+        weather_window
+        if weather_window is not None
+        else _live_settled_window(
+            db,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            metric_kind=metric_kind_for_domain(d),
+        )
     )
-    if window is not None and was_halted_during(
-        db, domain=d, start=window[0], end=window[1], env=_LIVE_MEASUREMENT_ENV
-    ):
+    halted = False
+    if window is not None:
+        try:
+            halted = was_halted_during(
+                db,
+                domain=d,
+                start=window[0],
+                end=window[1],
+                env=_LIVE_MEASUREMENT_ENV,
+                strict=d in SINGLE_LOOK_DOMAINS,
+            )
+        except HaltHistoryUnreadable as exc:
+            # A single-look decision is FINAL, so "could not read the halt history" must
+            # not read as "no halt". INSUFFICIENT with the read fault, and NO comparison
+            # attached: the canary sees no look-1 (nothing archived, no action), and the
+            # next run reads the history again.
+            logger.warning(
+                "live-gate INSUFFICIENT (halt history unreadable): challenger=%s v%s "
+                "domain=%s window %s..%s: %s",
+                challenger_id,
+                challenger_version,
+                d,
+                window[0],
+                window[1],
+                exc,
+            )
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=f"INSUFFICIENT: FAIL-CLOSED halt history unreadable: {exc}",
+                pre_registered=True,
+                n_matched=pc.n_matched,
+            )
+    if halted and window is not None:  # `halted` implies a window; the check narrows it
         logger.warning(
             "live-gate INSUFFICIENT (data-quality halt): challenger=%s v%s domain=%s "
             "live-settled window %s..%s overlaps a data-quality halt — evidence untrusted",
@@ -1110,6 +1276,10 @@ def live_confirmation(
             ),
             pre_registered=True,
             n_matched=pc.n_matched,
+            # The comparison rides along (audit), so a single-look domain's canary can
+            # tell a halt inside LOOK-1's window (a final non-decision, archived) from
+            # one before look-1 is reached.
+            paired=pc.to_dict(),
         )
 
     lc = decide_live_confirmation(pc, gate_cfg, pre_registered=True)
