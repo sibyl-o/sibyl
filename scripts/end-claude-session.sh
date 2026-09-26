@@ -65,6 +65,43 @@ worktree_dir="$parent_dir/${repo_name}-${tag}"
 
 registry="$HOME/.claude/plans/active-sessions.json"
 
+# #2347. With no upstream, "unpushed" means the WHOLE history, which is true of two
+# different branches: one never pushed (push it), and one whose PR GitHub squash-merged or
+# closed and then deleted (pushing RE-CREATES the merged branch on origin). Only GitHub can
+# tell them apart. Prints MERGED or CLOSED when a PR for branch $1 in that state has a head
+# equal to the local tip, or a descendant of it (the tip's work is contained in it), and
+# prints nothing when there is no such PR. Returns non-zero, with the reason on stderr,
+# when it cannot tell: gh missing or failing, or a PR head this clone has never seen. The
+# caller then refuses rather than guesses.
+landed_pr_state() {
+    local branch_name="$1" tip rows state oid found=""
+    if ! command -v gh >/dev/null 2>&1; then
+        echo "  gh not on PATH: cannot tell a squash-merged branch from an unpushed one" >&2
+        return 1
+    fi
+    tip=$(git rev-parse HEAD) || return 1
+    if ! rows=$(gh pr list --head "$branch_name" --state all --json state,headRefOid \
+        --jq '.[] | "\(.state) \(.headRefOid)"' 2>&1); then
+        echo "  gh pr list failed: ${rows:-no output}" >&2
+        return 1
+    fi
+    while read -r state oid; do
+        [[ "$state" == MERGED || "$state" == CLOSED ]] || continue
+        if [[ "$oid" != "$tip" ]] && ! git cat-file -e "${oid}^{commit}" 2>/dev/null; then
+            echo "  PR head $oid ($state) is not in this clone: cannot tell whether the tip is contained in it" >&2
+            return 1
+        fi
+        if [[ "$oid" == "$tip" ]] || git merge-base --is-ancestor "$tip" "$oid"; then
+            if [[ "$state" == MERGED ]]; then
+                found=MERGED
+            elif [[ -z "$found" ]]; then
+                found=CLOSED
+            fi
+        fi
+    done <<< "$rows"
+    printf '%s' "$found"
+}
+
 if [[ ! -d "$worktree_dir" ]]; then
     echo "  worktree dir not present: $worktree_dir"
     echo "  cleaning registry only"
@@ -92,6 +129,22 @@ else
     # Track whether origin has every local commit — only then is local-branch
     # deletion safe (the work is durable on origin).
     branch_safe_to_delete=0
+    merged_pr=0
+    if [[ $upstream_ok -eq 0 && "$ahead" -gt 0 ]]; then
+        if ! landed=$(landed_pr_state "$branch"); then
+            echo "ERROR: not pushing '$branch' and not removing the worktree (see above)." >&2
+            echo "  Check the branch's PR by hand, then push it or remove the worktree yourself." >&2
+            exit 1
+        fi
+        if [[ "$landed" == MERGED ]]; then
+            echo "  '$branch': its PR merged at or after this tip — nothing to push"
+            ahead=0
+            merged_pr=1
+        elif [[ "$landed" == CLOSED ]]; then
+            echo "  '$branch': its PR was closed at or after this tip — not pushing it again"
+            ahead=0
+        fi
+    fi
     if [[ "$ahead" -gt 0 ]]; then
         echo "  pushing $ahead unpushed commit(s) to origin/$branch..."
         git push -u origin HEAD
@@ -133,6 +186,9 @@ else
     # (we just verified or pushed it), so the local ref is dead weight.
     if [[ $keep_branch -eq 1 ]]; then
         echo "  --keep-branch: local branch '$branch' preserved"
+    elif [[ $merged_pr -eq 1 ]]; then
+        git branch -D "$branch" >/dev/null
+        echo "  ✓ local branch '$branch' deleted (its PR merged; the work is on main)"
     elif [[ $branch_safe_to_delete -eq 1 ]]; then
         git branch -D "$branch" >/dev/null
         echo "  ✓ local branch '$branch' deleted (still on origin until PR merges)"
