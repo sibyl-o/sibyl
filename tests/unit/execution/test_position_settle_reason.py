@@ -71,7 +71,10 @@ class _LedgerDb:
         self.updates: list[dict[str, Any]] = []
 
     def execute_returning(self, query: str, params: tuple[Any, ...]) -> Any:
-        columns = re.findall(r"(\w+)=%s", query.split(" WHERE ")[0])
+        # A column's placeholder may sit inside a COALESCE (#2353): the recorded value is
+        # the PARAM, i.e. what this settle asks to write.
+        columns = re.findall(r"(\w+)=(?:COALESCE\()?%s", query.split(" WHERE ")[0])
+        assert len(columns) == query.split(" WHERE ")[0].count("%s"), query
         values = dict(zip(columns, params, strict=False))
         values["_where_prediction_id"] = "WHERE prediction_id=%s" in query
         self.updates.append(values)
