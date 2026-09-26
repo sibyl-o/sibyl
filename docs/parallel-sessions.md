@@ -91,12 +91,19 @@ $ scripts/end-claude-session.sh dashboard
 ```
 
 The remote branch stays on `origin` for PR review; the local ref is deleted
-(`--keep-branch` keeps it). A branch whose upstream is missing or gone and that
-has commits beyond `origin/main` is checked with `gh` first (#2347):
+(`--keep-branch` keeps it). An upstream that resolves is confirmed first with
+`git ls-remote` on the full `refs/heads/<branch>`: `fetch.prune` is unset, so a
+tracking ref can outlive a squash-merged branch. A branch whose upstream is
+missing or gone and that has commits beyond `origin/main` is then checked with
+`gh` (#2347):
 - **its PR merged or closed at or after the tip:** nothing is pushed, because a squash merge deletes the remote branch
-  and a push would re-create it. A merged branch's local ref is deleted; a closed one's is kept.
-- **gh (or `origin`) cannot be asked:** the script refuses with exit 1 and changes nothing.
+  and a push would re-create it. A merged branch's local ref is deleted; a closed one's is kept (its work is nowhere
+  else).
+- **`origin` or gh cannot be asked:** the script refuses with exit 1 and changes nothing.
 - **no commits beyond `origin/main`:** neither gh nor a push is needed.
+
+`--pr` asks gh as well, even for a live branch. It skips when the PR already
+merged or closed at or after the tip, or when gh cannot say.
 
 ### Check who's running
 

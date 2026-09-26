@@ -6,17 +6,24 @@ re-created the merged branch. It now asks GitHub first:
 - a MERGED or CLOSED PR whose head is the local tip (or a descendant of it) needs no
   push;
 - a branch with no commits beyond origin/main needs neither gh nor a push;
-- a stale ``@{u}`` (fetch.prune is unset) is confirmed with ``git ls-remote`` before
-  a push;
+- a resolving ``@{u}`` (it can be STALE: fetch.prune is unset) is always confirmed with
+  ``git ls-remote`` on the full ``refs/heads/<branch>``;
+- ``--pr`` asks GitHub even for a live branch, and opens nothing for a landed PR;
 - when GitHub or origin cannot be asked, it refuses (exit 1) rather than guesses.
 
 Each test runs the REAL script (copied into a scratch repo, whose layout it derives its
-paths from) against a real bare ``origin`` repo. The fake ``gh`` on PATH honours gh's
-real contract, so a broken projection fails a test instead of silently pushing:
-- it emits gh's JSON for ``--json``;
-- it applies the caller's ``--jq`` with the REAL ``jq``;
-- it honours ``--head``, ``--state`` (default ``open``) and ``--limit`` (default 30);
-- it writes its errors to stderr.
+paths from) against a real bare ``origin`` repo. The fake ``gh`` on PATH honours real
+gh 2.101.0's contract (each error string below was read from that binary), so a broken
+projection fails a test instead of silently pushing, and a spelling real gh accepts is
+never killed falsely:
+- flags parse as pflag does: ``--flag value``, ``--flag=value``, the short aliases, and
+  booleans; an unknown flag or subcommand exits 1;
+- ``pr list`` emits gh's JSON for ``--json`` and applies ``--jq`` with the REAL ``jq``;
+  ``--jq`` without ``--json`` is refused;
+- it honours ``--head``, ``--state`` (default ``open``; case-insensitive; ``closed``
+  includes MERGED, as real gh's does) and ``--limit`` (default 30; below 1 refused);
+- ``pr create`` refuses without ``--title`` and ``--body`` (no TTY here);
+- every call's argv is logged as one JSON line, and errors go to stderr.
 
 HOME and XDG_CONFIG_HOME point at the scratch dir, so neither the user's git config
 (hooks) nor the session registry is touched.
@@ -37,58 +44,107 @@ REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "scripts" / "end-claude-session.sh"
 TAG = "wt"
 BRANCH = f"claude/{TAG}"
+ENDED = f"═══ session '{TAG}' ended ═══"
 
 #: The fake gh: a small Python program speaking gh's contract for the two calls the
-#: script makes. Arguments are logged one call per line.
+#: script makes.
 FAKE_GH = r"""#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, shutil, subprocess, sys
 
 args = sys.argv[1:]
 with open(os.environ["GH_LOG"], "a") as fh:
-    fh.write(" ".join(args) + "\n")
+    fh.write(json.dumps(args) + "\n")
 rc = int(os.environ.get("GH_RC", "0"))
 if rc:
     sys.stderr.write(os.environ.get("GH_ERR", "gh: error") + "\n")
     sys.exit(rc)
-if args[:2] == ["pr", "list"]:
-    opts, i = {}, 2
-    while i < len(args):
-        if args[i].startswith("--") and i + 1 < len(args):
-            opts[args[i]] = args[i + 1]
-            i += 2
+
+
+def die(msg):
+    sys.stderr.write(msg + "\n")
+    sys.exit(1)
+
+
+def parse(argv, values, bools, aliases):
+    opts, i = {}, 0
+    while i < len(argv):
+        raw = argv[i]
+        name, eq, val = raw.partition("=")
+        name = aliases.get(name, name)
+        if name in values:
+            if not eq:
+                if i + 1 >= len(argv):
+                    die(f"flag needs an argument: {raw}")
+                i += 1
+                val = argv[i]
+            opts[name] = val
+        elif name in bools and (not eq or val in ("true", "false")):
+            opts[name] = val != "false"
+        elif raw.startswith("-"):
+            die(f"unknown flag: {raw}")
         else:
-            i += 1
+            die(f"unexpected argument: {raw!r}")
+        i += 1
+    return opts
+
+
+if args[:2] == ["pr", "list"]:
+    opts = parse(args[2:], {"--head", "--state", "--limit", "--json", "--jq"}, {"--draft"},
+                 {"-H": "--head", "-s": "--state", "-L": "--limit", "-q": "--jq", "-d": "--draft"})
+    if "--jq" in opts and "--json" not in opts:
+        die("cannot use `--jq` without specifying `--json`")
+    state = opts.get("--state", "open").lower()
+    wanted = {"open": {"OPEN"}, "closed": {"CLOSED", "MERGED"}, "merged": {"MERGED"},
+              "all": {"OPEN", "CLOSED", "MERGED"}}.get(state)
+    if wanted is None:
+        die(f'invalid argument "{opts["--state"]}" for "-s, --state" flag: '
+            "valid values are {open|closed|merged|all}")
+    try:
+        limit = int(opts.get("--limit", "30"))
+    except ValueError:
+        die(f'invalid argument "{opts["--limit"]}" for "-L, --limit" flag')
+    if limit < 1:
+        die(f"invalid value for --limit: {limit}")
     try:
         prs = json.load(open(os.environ["GH_PRS"]))
     except FileNotFoundError:
         prs = []
     rows = [p for p in prs if p["headRefName"] == opts.get("--head", p["headRefName"])]
-    state = opts.get("--state", "open")
-    if state != "all":
-        rows = [p for p in rows if p["state"].lower() == state]
-    rows = rows[: int(opts.get("--limit", "30"))]
+    rows = [p for p in rows if p["state"] in wanted][:limit]
     if "--json" in opts:
         fields = opts["--json"].split(",")
         unknown = [f for f in fields if f not in {"state", "headRefOid", "headRefName", "number"}]
         if unknown:
-            sys.stderr.write(f"Unknown JSON field: {unknown[0]!r}\n")
-            sys.exit(1)
+            die(f"Unknown JSON field: {unknown[0]!r}")
         rows = [{f: p[f] for f in fields} for p in rows]
     out = json.dumps(rows)
     if "--jq" in opts:
+        if shutil.which("jq") is None:
+            sys.stderr.write("fake gh: the real jq is not on PATH\n")
+            sys.exit(97)
         p = subprocess.run(["jq", "-r", opts["--jq"]], input=out, capture_output=True, text=True)
         if p.returncode:
-            sys.stderr.write(p.stderr)
-            sys.exit(1)
+            die(p.stderr.rstrip())
         sys.stdout.write(p.stdout)
     else:
         sys.stdout.write(out + "\n")
     sys.exit(0)
 if args[:2] == ["pr", "create"]:
+    opts = parse(args[2:], {"--title", "--body", "--base", "--head", "--body-file"},
+                 {"--draft", "--fill", "--fill-first", "--fill-verbose"},
+                 {"-t": "--title", "-b": "--body", "-B": "--base", "-H": "--head",
+                  "-F": "--body-file", "-d": "--draft", "-f": "--fill"})
+    fill = any(opts.get(f) for f in ("--fill", "--fill-first", "--fill-verbose"))
+    if not fill and not ("--title" in opts and ("--body" in opts or "--body-file" in opts)):
+        die("must provide `--title` and `--body` (or `--fill` or `fill-first` or "
+            "`--fillverbose`) when not running interactively")
     print("https://github.com/o/r/pull/1")
     sys.exit(0)
-sys.exit(0)
+die(f'unknown command "{" ".join(args)}" for "gh"')
 """
+
+#: The tools the script runs, for a PATH without gh.
+TOOLS = ("bash", "git", "dirname", "basename", "rm", "mv", "mktemp", "cat", "jq")
 
 
 def _env(tmp: Path, path: str) -> dict[str, str]:
@@ -117,6 +173,7 @@ class Fixture:
     """A main repo with the real script, a bare origin, and the session worktree."""
 
     def __init__(self, tmp: Path, *, gh: bool = True) -> None:
+        assert shutil.which("jq"), "the fake gh applies --jq with the REAL jq: install jq"
         self.tmp = tmp
         (tmp / "home").mkdir()
         self.bin = tmp / "bin"
@@ -175,10 +232,10 @@ class Fixture:
         """A PATH without gh: the tools the script needs, linked one by one."""
         only = self.tmp / "only"
         only.mkdir()
-        for tool in ("bash", "git", "dirname", "basename", "rm", "mv", "mktemp", "cat", "jq"):
+        for tool in TOOLS:
             found = shutil.which(tool)
-            if found:
-                (only / tool).symlink_to(found)
+            assert found, f"{tool} is not on PATH: the gh-less PATH would be incomplete"
+            (only / tool).symlink_to(found)
         self.env["PATH"] = str(only)
 
     def run(self, *flags: str) -> subprocess.CompletedProcess[str]:
@@ -194,9 +251,71 @@ class Fixture:
     def local_branch(self) -> bool:
         return bool(_git(self.env, self.main, "branch", "--list", BRANCH))
 
-    def gh_calls(self) -> list[str]:
+    def gh_calls(self) -> list[list[str]]:
         log = self.tmp / "gh.log"
-        return log.read_text().splitlines() if log.exists() else []
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def gh(self, sub: str) -> list[list[str]]:
+        """The logged ``gh pr <sub>`` calls, each its full argv."""
+        return [c for c in self.gh_calls() if c[:2] == ["pr", sub]]
+
+    def ended(self, p: subprocess.CompletedProcess[str]) -> None:
+        """The teardown ran to its end: the worktree is gone and the last line printed."""
+        assert not self.wt.exists(), "the worktree is removed"
+        assert p.stdout.rstrip().endswith(ENDED), p.stdout
+
+
+# ── the fake gh keeps real gh's contract ────────────────────────────────────────────
+
+
+def _fake(tmp_path: Path, *argv: str) -> subprocess.CompletedProcess[str]:
+    f = Fixture(tmp_path)
+    return subprocess.run([str(f.bin / "gh"), *argv], env=f.env, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize(
+    "argv, err",
+    [
+        (["pr", "list", "--jq", "."], "cannot use `--jq` without specifying `--json`"),
+        (["pr", "list", "--state", "bogus"], 'invalid argument "bogus" for "-s, --state" flag'),
+        (["pr", "list", "--limit", "0"], "invalid value for --limit: 0"),
+        (["pr", "list", "--bogus"], "unknown flag: --bogus"),
+        (["pr", "bogus"], 'unknown command "pr bogus" for "gh"'),
+        (["pr", "create", "--draft", "--title", "t"], "must provide `--title` and `--body`"),
+    ],
+    ids=["jq-without-json", "bad-state", "limit-0", "unknown-flag", "unknown-command", "no-body"],
+)
+def test_the_fake_gh_refuses_what_real_gh_refuses(tmp_path, argv, err):
+    p = _fake(tmp_path, *argv)
+    assert p.returncode == 1 and err in p.stderr, (p.returncode, p.stderr)
+
+
+def test_the_fake_gh_accepts_every_spelling_real_gh_accepts(tmp_path):
+    """``--flag=value``, the short aliases and an upper-case state: real gh 2.101.0 takes
+    each of these, so a mutant spelling one of them is not a behaviour change."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    f.prs(("MERGED", tip))
+    jq = '.[] | "\\(.state) \\(.headRefOid)"'
+    for argv in (
+        [
+            "--head",
+            BRANCH,
+            "--state",
+            "all",
+            "--limit",
+            "100",
+            "--json",
+            "state,headRefOid",
+            "--jq",
+            jq,
+        ],
+        [f"--head={BRANCH}", "--state=ALL", "--limit=100", "--json=state,headRefOid", f"--jq={jq}"],
+        ["-H", BRANCH, "-s", "closed", "-L", "100", "--json", "state,headRefOid", "-q", jq],
+    ):
+        p = subprocess.run([str(f.bin / "gh"), "pr", "list", *argv], env=f.env,
+                           capture_output=True, text=True)  # fmt: skip
+        assert (p.returncode, p.stdout) == (0, f"MERGED {tip}\n"), (argv, p.stderr)
 
 
 # ── RED: a squash-merged branch is not re-created ─────────────────────────────────
@@ -211,9 +330,9 @@ def test_a_merged_pr_at_the_tip_is_not_pushed_again(tmp_path):
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() is None, "the merged branch must not come back"
-    assert not f.wt.exists(), "the worktree is still removed"
     assert not f.local_branch(), "a merged branch's local ref is deleted"
     assert "nothing to push" in p.stdout and "(its PR merged)" in p.stdout
+    f.ended(p)
 
 
 def test_a_tip_behind_the_merged_head_is_not_pushed_either(tmp_path):
@@ -229,6 +348,7 @@ def test_a_tip_behind_the_merged_head_is_not_pushed_either(tmp_path):
     assert p.returncode == 0, p.stderr
     assert f.on_origin() is None
     assert not f.local_branch() and "nothing to push" in p.stdout
+    f.ended(p)
 
 
 def test_a_closed_pr_at_the_tip_is_not_pushed_and_the_branch_is_kept(tmp_path):
@@ -244,7 +364,7 @@ def test_a_closed_pr_at_the_tip_is_not_pushed_and_the_branch_is_kept(tmp_path):
     assert f.local_branch(), "an unmerged branch's work is kept locally"
     assert "kept (its PR was closed unmerged)" in p.stdout
     assert "no upstream" not in p.stderr, "no contradictory 'push it manually' warning"
-    assert not f.wt.exists() and "session 'wt' ended" in p.stdout
+    f.ended(p)
 
 
 def test_a_tip_behind_a_closed_head_is_not_pushed(tmp_path):
@@ -257,6 +377,7 @@ def test_a_tip_behind_a_closed_head_is_not_pushed(tmp_path):
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() is None and f.local_branch()
+    f.ended(p)
 
 
 @pytest.mark.parametrize("order", [("CLOSED", "MERGED"), ("MERGED", "CLOSED")])
@@ -268,18 +389,20 @@ def test_merged_wins_over_closed_in_either_order(tmp_path, order):
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() is None and not f.local_branch() and "(its PR merged)" in p.stdout
+    f.ended(p)
 
 
-def test_a_landed_pr_older_than_the_default_page_is_still_found(tmp_path):
-    """--limit 100: gh returns 30 PRs by default, so a MERGED PR behind 30 newer ones for
-    the same head would be cut off, and the branch pushed."""
+def test_a_landed_pr_at_the_last_row_of_the_page_is_still_found(tmp_path):
+    """--limit 100: gh returns 30 PRs by default. The MERGED PR is row 100, behind 99
+    newer ones for the same head, so any limit below 100 cuts it off and pushes."""
     f = Fixture(tmp_path)
     tip = f.commit("a.txt")
     f.push_then_delete_remotely()
-    f.prs(*[("OPEN", "e" * 40)] * 30, ("MERGED", tip))
+    f.prs(*[("OPEN", "e" * 40)] * 99, ("MERGED", tip))
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() is None
+    f.ended(p)
 
 
 def test_prs_of_other_branches_do_not_count(tmp_path):
@@ -291,6 +414,7 @@ def test_prs_of_other_branches_do_not_count(tmp_path):
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip, "no landed PR for this branch: its work is pushed"
+    f.ended(p)
 
 
 @pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
@@ -303,8 +427,9 @@ def test_pr_flag_on_a_landed_branch_neither_pushes_nor_creates(tmp_path, state):
     p = f.run("--pr")
     assert p.returncode == 0, p.stderr
     assert f.on_origin() is None
-    assert not [c for c in f.gh_calls() if c.startswith("pr create")]
+    assert not f.gh("create")
     assert f"--pr: its PR already {state.lower()}; skipping" in p.stdout
+    f.ended(p)
 
 
 def test_merged_with_keep_branch_keeps_the_ref(tmp_path):
@@ -315,25 +440,87 @@ def test_merged_with_keep_branch_keeps_the_ref(tmp_path):
     p = f.run("--keep-branch")
     assert p.returncode == 0, p.stderr
     assert f.on_origin() is None and f.local_branch()
+    assert "--keep-branch: local branch" in p.stdout
+    f.ended(p)
 
 
 # ── the stale upstream (fetch.prune unset) ─────────────────────────────────────────
 
 
-def test_a_stale_upstream_with_commits_asks_github_first(tmp_path):
-    """The tracking ref outlived the merged branch: `@{u}` resolves and one commit is
-    "ahead" of it, but the tip is the merged PR's head (pushed from elsewhere). The
-    script confirms the branch with ls-remote, finds it gone, and asks GitHub."""
+@pytest.mark.parametrize("flags", [(), ("--pr",)], ids=["plain", "pr"])
+@pytest.mark.parametrize("extra", [0, 1], ids=["ahead0", "ahead1"])
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_a_stale_upstream_is_confirmed_whatever_is_ahead(tmp_path, state, extra, flags):
+    """The tracking ref outlived the merged branch, so `@{u}` resolves. The tip is the
+    landed PR's head (``ahead1``: one commit past the stale ref, pushed from elsewhere).
+    The script confirms the branch with ls-remote, finds it gone, and asks GitHub.
+
+    RED on 13c01c0a1 for ``ahead0`` (K1): the probe ran only when something was ahead,
+    so the local ref was deleted as "still on origin until PR merges" (FALSE: origin's
+    branch is gone; for CLOSED its work then existed nowhere), and --pr opened a new PR
+    for a landed branch."""
     f = Fixture(tmp_path)
-    f.commit("a.txt")
+    tip = f.commit("a.txt")
     f.push_then_delete_remotely(prune=False)
-    tip = f.commit("b.txt")
-    f.prs(("MERGED", tip))
-    p = f.run()
+    if extra:
+        tip = f.commit("b.txt")
+    f.prs((state, tip))
+    p = f.run(*flags)
     assert p.returncode == 0, p.stderr
     assert "upstream is gone from origin" in p.stdout
     assert f.on_origin() is None, "not re-created through a stale @{u}"
-    assert [c for c in f.gh_calls() if c.startswith("pr list")]
+    assert f.gh("list"), "GitHub was asked"
+    assert not f.gh("create")
+    assert "still on origin" not in p.stdout
+    if state == "MERGED":
+        assert not f.local_branch() and "(its PR merged)" in p.stdout
+    else:
+        assert f.local_branch() and "kept (its PR was closed unmerged)" in p.stdout
+    if flags:
+        assert f"--pr: its PR already {state.lower()}; skipping" in p.stdout
+    f.ended(p)
+
+
+def test_a_nested_branch_on_origin_is_not_mistaken_for_this_one(tmp_path):
+    """ls-remote matches a bare pattern against a ref's TAIL, so `claude/wt` also
+    matches refs/heads/x/claude/wt. The probe asks for the FULL ref; otherwise such a
+    branch makes a stale @{u} read as live, and the push re-creates the merged one."""
+    f = Fixture(tmp_path)
+    pushed = f.commit("a.txt")
+    f.push_then_delete_remotely(prune=False)
+    tip = f.commit("b.txt")
+    _git(f.env, f.origin, "update-ref", f"refs/heads/x/{BRANCH}", pushed)
+    f.prs(("MERGED", tip))
+
+    def ls(pattern: str) -> int:
+        return subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", pattern],
+                              cwd=f.wt, env=f.env, capture_output=True).returncode  # fmt: skip
+
+    assert (ls(BRANCH), ls(f"refs/heads/{BRANCH}")) == (0, 2), "precondition: tail matching"
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "upstream is gone from origin" in p.stdout
+    assert f.on_origin() is None
+    f.ended(p)
+
+
+def test_a_stale_upstream_whose_tip_reached_origin_main_is_not_pushed(tmp_path):
+    """The stale @{u} is one commit behind the tip, and the tip reached origin/main (a
+    rebase merge) before GitHub deleted the branch. Nothing is left to preserve: no
+    push (the stale count of 1 is reset), and no gh call."""
+    f = Fixture(tmp_path)
+    f.commit("a.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    f.commit("b.txt")
+    _git(f.env, f.wt, "push", "origin", "HEAD:main")
+    _git(f.env, f.origin, "branch", "-D", BRANCH)
+    assert _git(f.env, f.wt, "rev-list", "--count", "@{u}..HEAD") == "1", "precondition: stale @{u}"
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "upstream is gone from origin" in p.stdout
+    assert "no commits beyond origin/main" in p.stdout
+    assert f.on_origin() is None and f.gh_calls() == [] and not f.local_branch()
+    f.ended(p)
 
 
 def test_an_unreachable_origin_refuses_rather_than_reading_gone(tmp_path):
@@ -348,6 +535,19 @@ def test_an_unreachable_origin_refuses_rather_than_reading_gone(tmp_path):
     assert f.wt.exists() and f.local_branch() and f.gh_calls() == []
 
 
+def test_an_unreachable_origin_refuses_even_with_nothing_ahead(tmp_path):
+    """RED on 13c01c0a1 (K1): with nothing ahead the probe was skipped, so the local ref
+    was deleted as "still on origin" although origin was never asked."""
+    f = Fixture(tmp_path)
+    f.commit("a.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    _git(f.env, f.main, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+    p = f.run()
+    assert p.returncode == 1
+    assert "cannot tell whether origin still has" in p.stderr
+    assert f.wt.exists() and f.local_branch()
+
+
 def test_control_a_live_upstream_with_commits_pushes_without_gh(tmp_path):
     """MUST SURVIVE. The remote branch exists (ls-remote exit 0): push, never ask gh."""
     f = Fixture(tmp_path)
@@ -357,6 +557,103 @@ def test_control_a_live_upstream_with_commits_pushes_without_gh(tmp_path):
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip and f.gh_calls() == []
+    f.ended(p)
+
+
+# ── --pr on a live branch ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("state", ["MERGED", "CLOSED"])
+def test_pr_flag_on_a_live_branch_whose_pr_landed_at_the_tip_creates_nothing(tmp_path, state):
+    """RED on 13c01c0a1. The remote branch still exists (a PR closed unmerged keeps it;
+    so does a merge with delete_branch_on_merge off), so the push path never asked
+    GitHub, and --pr opened a NEW PR for work that already landed. The answer steers
+    only --pr: the branch is on origin, so its local ref goes as it would without --pr."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    f.prs((state, tip))
+    p = f.run("--pr")
+    assert p.returncode == 0, p.stderr
+    assert not f.gh("create")
+    assert f"--pr: its PR already {state.lower()}; skipping" in p.stdout
+    assert f.on_origin() == tip and not f.local_branch()
+    assert "still on origin until PR merges" in p.stdout
+    f.ended(p)
+
+
+def test_control_pr_flag_on_a_live_branch_with_work_past_a_closed_pr_creates(tmp_path):
+    """MUST SURVIVE. The PR was closed at an OLDER commit: the new work is pushed and
+    gets its own PR (a CLOSED row decides only for a tip it contains)."""
+    f = Fixture(tmp_path)
+    closed = f.commit("a.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    tip = f.commit("b.txt")
+    f.prs(("CLOSED", closed))
+    p = f.run("--pr")
+    assert p.returncode == 0, p.stderr
+    assert f.on_origin() == tip
+    assert f.gh("create") == [
+        ["pr", "create", "--draft", "--title", TAG, "--body", "- b.txt\n- a.txt"]
+    ]
+    f.ended(p)
+
+
+def test_pr_flag_on_a_live_branch_when_gh_cannot_answer_skips_with_a_warning(tmp_path):
+    """gh fails: whether the PR landed is unknown, so no PR is opened. The branch itself
+    is on origin, so the teardown still completes (rc 0)."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    f.gh_fails("HTTP 502: Bad Gateway")
+    p = f.run("--pr")
+    assert p.returncode == 0, p.stderr
+    assert "cannot tell whether this branch's PR already landed" in p.stderr
+    assert "Bad Gateway" in p.stderr
+    assert f.gh("list") and not f.gh("create")
+    assert f.on_origin() == tip
+    f.ended(p)
+
+
+# ── origin/main, never the local main ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("flags", [(), ("--pr",)], ids=["plain", "pr"])
+def test_work_only_in_the_local_main_is_still_pushed(tmp_path, flags):
+    """The script compares with origin/main, never the local main (the primary checkout
+    is never pulled, and may hold anything). Here the local main was fast-forwarded to
+    the session's tip but never pushed: the work is on no remote, so it is pushed, and
+    --pr opens its PR with the commit in its body."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    _git(f.env, f.main, "merge", "--ff-only", BRANCH)
+    assert _git(f.env, f.main, "rev-parse", "main") == tip
+    assert _git(f.env, f.main, "rev-parse", "origin/main") != tip
+    p = f.run(*flags)
+    assert p.returncode == 0, p.stderr
+    assert f.on_origin() == tip
+    if flags:
+        assert f.gh("create") == [["pr", "create", "--draft", "--title", TAG, "--body", "- a.txt"]]
+    f.ended(p)
+
+
+@pytest.mark.parametrize("flags", [(), ("--pr",)], ids=["plain", "pr"])
+def test_work_already_on_origin_main_needs_no_push_while_the_local_main_is_behind(tmp_path, flags):
+    """The session's tip reached origin/main (a rebase merge) and the local main never
+    pulled it: nothing to preserve, so no push and no gh call, even for --pr (the
+    commits-ahead check runs BEFORE --pr asks GitHub)."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    _git(f.env, f.wt, "push", "origin", "HEAD:main")
+    assert _git(f.env, f.main, "rev-parse", "origin/main") == tip
+    assert _git(f.env, f.main, "rev-parse", "main") != tip
+    p = f.run(*flags)
+    assert p.returncode == 0, p.stderr
+    assert "no commits beyond origin/main" in p.stdout
+    assert f.on_origin() is None and f.gh_calls() == [] and not f.local_branch()
+    if flags:
+        assert "--pr: no commits ahead of origin/main; skipping PR" in p.stdout
+    f.ended(p)
 
 
 # ── refusals: fail closed, exit exactly 1, change nothing ──────────────────────────
@@ -419,6 +716,7 @@ def test_control_a_branch_never_pushed_is_pushed(tmp_path):
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip
     assert not f.local_branch(), "deleted once origin holds it"
+    f.ended(p)
 
 
 def test_control_commits_after_the_merged_head_are_pushed(tmp_path):
@@ -431,6 +729,21 @@ def test_control_commits_after_the_merged_head_are_pushed(tmp_path):
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip
+    f.ended(p)
+
+
+def test_control_commits_after_the_closed_head_are_pushed(tmp_path):
+    """MUST SURVIVE. The PR was closed at an OLDER commit, the remote branch is gone:
+    the work after it belongs to no PR, so it is pushed (not lost with the local ref)."""
+    f = Fixture(tmp_path)
+    closed = f.commit("a.txt")
+    f.push_then_delete_remotely()
+    tip = f.commit("b.txt")
+    f.prs(("CLOSED", closed))
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert f.on_origin() == tip and not f.local_branch()
+    f.ended(p)
 
 
 def test_control_an_open_pr_with_its_branch_gone_is_pushed(tmp_path):
@@ -442,6 +755,7 @@ def test_control_an_open_pr_with_its_branch_gone_is_pushed(tmp_path):
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip
+    f.ended(p)
 
 
 def test_control_an_up_to_date_upstream_asks_nobody(tmp_path):
@@ -453,27 +767,45 @@ def test_control_an_up_to_date_upstream_asks_nobody(tmp_path):
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip and not f.local_branch()
     assert f.gh_calls() == []
+    f.ended(p)
 
 
 def test_control_pr_flag_on_unlanded_work_still_creates(tmp_path):
-    """MUST SURVIVE. --pr on a never-pushed branch with work: pushed, then the PR opened."""
+    """MUST SURVIVE. --pr on a never-pushed branch with work: pushed, then the PR opened
+    with the tag as its title and the commits as its body, as a draft."""
     f = Fixture(tmp_path)
     tip = f.commit("a.txt")
     p = f.run("--pr")
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip
-    assert [c for c in f.gh_calls() if c.startswith("pr create")]
+    assert f.gh("create") == [["pr", "create", "--draft", "--title", TAG, "--body", "- a.txt"]]
+    f.ended(p)
+
+
+def test_pr_flag_reuses_the_push_paths_answer(tmp_path):
+    """With no upstream the push path already asked GitHub; --pr does not ask again."""
+    f = Fixture(tmp_path)
+    f.commit("a.txt")
+    p = f.run("--pr")
+    assert p.returncode == 0, p.stderr
+    assert len(f.gh("list")) == 1 and len(f.gh("create")) == 1
 
 
 def test_an_empty_session_without_gh_ends_cleanly(tmp_path):
     """No commits beyond origin/main: no work to preserve, so neither gh nor a push is
-    needed (RED on c3b78b81a: the whole-history count asked gh, and refused)."""
+    needed (RED on c3b78b81a: the whole-history count asked gh, and refused). The
+    session is still deregistered."""
     f = Fixture(tmp_path, gh=False)
     f.without_gh()
+    reg = tmp_path / "home" / ".claude" / "plans" / "active-sessions.json"
+    reg.parent.mkdir(parents=True)
+    reg.write_text(json.dumps({"sessions": [{"id": TAG}]}))
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert "no commits beyond origin/main" in p.stdout
-    assert f.on_origin() is None and not f.wt.exists() and not f.local_branch()
+    assert f.on_origin() is None and not f.local_branch()
+    assert json.loads(reg.read_text()) == {"sessions": []}
+    f.ended(p)
 
 
 def test_the_session_is_deregistered_and_its_marker_does_not_block_removal(tmp_path):
@@ -485,5 +817,6 @@ def test_the_session_is_deregistered_and_its_marker_does_not_block_removal(tmp_p
     reg.write_text(json.dumps({"sessions": [{"id": TAG}, {"id": "other"}]}))
     p = f.run()
     assert p.returncode == 0, p.stderr
-    assert f.on_origin() == tip and not f.wt.exists()
+    assert f.on_origin() == tip
     assert json.loads(reg.read_text()) == {"sessions": [{"id": "other"}]}
+    f.ended(p)

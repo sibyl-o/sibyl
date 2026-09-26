@@ -8,14 +8,19 @@ Usage:
 
 This wraps `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]`, which:
 1. **Aborts if the worktree is dirty** (no auto-commit — you decide what to commit).
-2. Pushes unpushed commits to `origin` (so the work is durable even after teardown). A branch whose upstream is
-   missing or gone and that has commits beyond `origin/main` first asks GitHub (`gh`, required there) whether its PR
-   already merged or closed: a squash merge deletes the remote branch, and pushing again would re-create it (#2347).
-   If gh (or `origin`) cannot be asked, it refuses with exit 1 and leaves the worktree in place.
-3. Optionally opens a draft PR (`--pr`), skipped when the branch's PR already merged or closed.
+2. Pushes unpushed commits to `origin` (so the work is durable even after teardown). An upstream that resolves is
+   first confirmed with `git ls-remote` against the full `refs/heads/<branch>`, because a tracking ref can outlive
+   its remote branch (`fetch.prune` is unset). A branch whose upstream is missing or gone and that has commits beyond
+   `origin/main` then asks GitHub (`gh`, required there) whether its PR already merged or closed: a squash merge
+   deletes the remote branch, and pushing again would re-create it (#2347). If `origin` or gh cannot be asked, it
+   refuses with exit 1 and leaves the worktree in place.
+3. Optionally opens a draft PR (`--pr`). It skips, with the reason, when there are no commits beyond `origin/main`,
+   when the branch's PR already merged or closed at or after the tip (it asks gh even when the branch is live), or
+   when gh cannot say.
 4. `git worktree remove`s the worktree (it `cd`s to the main checkout first).
 5. Deletes the local branch unless `--keep-branch`, once its work is safe: on origin (the remote ref lives until
-   its PR merges), in a merged PR, or no commits beyond `origin/main`. A branch whose PR was closed unmerged is kept.
+   its PR merges), in a merged PR, or no commits beyond `origin/main`. A branch whose remote branch is gone and whose
+   PR was closed unmerged is kept: its work is nowhere else.
 6. **Deregisters the session from `~/.claude/plans/active-sessions.json`** — the Sibyl-specific bit.
 
 ## Relationship to `/finishing-a-development-branch`

@@ -10,15 +10,20 @@
 #      handles that for subagent worktrees; top-level sessions should be
 #      explicit about what they commit).
 #   2. Push the branch to origin if it carries unpushed work (so the work is
-#      preserved even if you trash the worktree). A branch whose upstream is
-#      missing or gone and that carries commits beyond origin/main first asks
-#      GitHub (`gh`, REQUIRED on that path) whether its PR already merged or
-#      closed: a squash merge deletes the remote branch, and pushing again would
-#      RE-CREATE it (#2347). If GitHub cannot be asked, it refuses, exit 1.
+#      preserved even if you trash the worktree). A resolving upstream is first
+#      confirmed with `git ls-remote` (fetch.prune is unset, so a tracking ref
+#      can outlive its remote branch); if origin cannot be asked, it refuses,
+#      exit 1. A branch whose upstream is missing or gone and that carries commits
+#      beyond origin/main then asks GitHub (`gh`, REQUIRED on that path) whether
+#      its PR already merged or closed: a squash merge deletes the remote branch,
+#      and pushing again would RE-CREATE it (#2347). If GitHub cannot be asked,
+#      it refuses, exit 1.
+#   --pr opens a draft PR, unless the branch's PR already merged or closed at (or
+#      after) this tip, or GitHub cannot say: then it skips, with the reason.
 #   3. `git worktree remove` to clean up.
 #   4. Delete the local branch once its work is safe: on origin, in a merged PR,
-#      or no work beyond origin/main. A branch whose PR was closed unmerged is
-#      kept. --keep-branch always keeps it.
+#      or no work beyond origin/main. A branch whose remote branch is gone and
+#      whose PR was closed unmerged is kept. --keep-branch always keeps it.
 #   5. Remove the session entry from ~/.claude/plans/active-sessions.json.
 set -euo pipefail
 
@@ -129,22 +134,23 @@ else
     ahead=0
     if [[ $upstream_ok -eq 1 ]]; then
         ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)
-        if [[ "$ahead" -gt 0 ]]; then
-            # #2347: fetch.prune is unset, so a squash-merged branch's tracking ref
-            # outlives its remote branch: `@{u}` resolves, and a push would RE-CREATE
-            # the merged branch. Only when there is something to push, ask origin
-            # whether the branch still exists. Exit 2 = gone (take the no-upstream
-            # path below); any other failure refuses (a network error is not "gone").
-            ls_rc=0
-            git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1 || ls_rc=$?
-            if [[ $ls_rc -eq 2 ]]; then
-                echo "  '$branch': its upstream is gone from origin (a stale tracking ref)"
-                upstream_ok=0
-            elif [[ $ls_rc -ne 0 ]]; then
-                echo "ERROR: cannot tell whether origin still has '$branch' (git ls-remote exit $ls_rc)." >&2
-                echo "  Not pushing and not removing the worktree. Check the remote, then re-run." >&2
-                exit 1
-            fi
+        # #2347: fetch.prune is unset, so a squash-merged branch's tracking ref outlives
+        # its remote branch: `@{u}` resolves, a push would RE-CREATE the merged branch,
+        # and with nothing ahead the local ref would be deleted as "still on origin".
+        # So whenever an upstream resolves, ask origin whether the branch still exists
+        # (one network call per teardown). Exit 2 = gone (take the no-upstream path
+        # below, whose every arm sets `ahead`); any other failure refuses (a network
+        # error is not "gone"). The FULL ref: a bare name would also match a nested
+        # refs/heads/x/<branch>.
+        ls_rc=0
+        git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1 || ls_rc=$?
+        if [[ $ls_rc -eq 2 ]]; then
+            echo "  '$branch': its upstream is gone from origin (a stale tracking ref)"
+            upstream_ok=0
+        elif [[ $ls_rc -ne 0 ]]; then
+            echo "ERROR: cannot tell whether origin still has '$branch' (git ls-remote exit $ls_rc)." >&2
+            echo "  Not pushing and not removing the worktree. Check the remote, then re-run." >&2
+            exit 1
         fi
     fi
     # Track whether origin has every local commit — only then is local-branch
@@ -187,21 +193,30 @@ else
 
     # Optional: open a draft PR. Skip if the branch's PR already merged or closed (in
     # a TTY `gh pr create` offers to push the head branch: the very re-creation this
-    # script refuses), if no commits are ahead of main, or if a PR already exists for
-    # this branch (gh exits non-zero — caught and reported).
+    # script refuses, and a CLOSED PR would be opened again as a new one), if GitHub
+    # cannot say, if no commits are ahead of main, or if a PR already exists for this
+    # branch (gh exits non-zero — caught and reported).
     if [[ $open_pr -eq 1 ]]; then
-        if [[ -n "$landed" ]]; then
-            if [[ "$landed" == MERGED ]]; then
-                echo "  --pr: its PR already merged; skipping"
-            else
-                echo "  --pr: its PR already closed; skipping"
-            fi
+        commits_vs_main=$(git rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)
+        if [[ "$commits_vs_main" -eq 0 ]]; then
+            echo "  --pr: no commits ahead of origin/main; skipping PR"
         elif ! command -v gh >/dev/null 2>&1; then
             echo "  WARNING: --pr requested but gh not on PATH; skipping" >&2
         else
-            commits_vs_main=$(git rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)
-            if [[ "$commits_vs_main" -eq 0 ]]; then
-                echo "  --pr: no commits ahead of origin/main; skipping PR"
+            pr_landed=$landed
+            if [[ $upstream_ok -eq 1 ]]; then
+                # A live upstream never asked GitHub above: ask now. Only --pr acts on
+                # the answer; the branch is on origin, so the teardown below is unchanged.
+                if ! pr_landed=$(landed_pr_state "$branch"); then
+                    pr_landed=UNKNOWN
+                fi
+            fi
+            if [[ "$pr_landed" == MERGED ]]; then
+                echo "  --pr: its PR already merged; skipping"
+            elif [[ "$pr_landed" == CLOSED ]]; then
+                echo "  --pr: its PR already closed; skipping"
+            elif [[ "$pr_landed" == UNKNOWN ]]; then
+                echo "  WARNING: --pr: cannot tell whether this branch's PR already landed (see above); skipping" >&2
             else
                 pr_body=$(git log "origin/main..HEAD" --pretty='- %s')
                 echo "  opening draft PR for $branch..."
