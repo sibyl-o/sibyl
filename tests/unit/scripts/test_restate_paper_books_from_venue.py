@@ -260,6 +260,9 @@ def world(
     if gap_book:
         log.append(fill(dom, J, "yes", 20, 5, f"{dom}:fJ"))
     tracker = fold_to_tracker(log, BANKROLL)
+    # Roll the tracker's own day so its day start (101,100) is NOT the bankroll: with
+    # day start == bankroll, dropping the action's day roll left the same number (S18).
+    tracker.new_trading_day()
     if gap_book:
         tracker.settle_contract(J, False)  # the checkpoint wrote J off; the ledger never did
         tracker.record_adjustment(-123)  # the unexplained equal shift
