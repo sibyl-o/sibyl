@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+from sibyl.learning.alpha_event_ledger import FORECAST_SETTLE_REASONS, AlphaEventLedger
 from sibyl.learning.settlement_bus import SettlementEvent
 
 pytestmark = pytest.mark.integration
@@ -73,7 +73,7 @@ def model_id(db):
 def _open_row(db, model_id: str, *, domain: str = "weather") -> tuple[str, str]:
     """One OPEN ledger row, as the recorder writes it. Returns (prediction_id, contract)."""
     pid = str(uuid.uuid4())
-    cid = f"KXHIGHDEN-26SEP23-B{uuid.uuid4().int % 90}.5"
+    cid = f"KXHIGHDEN-26SEP23-B{uuid.uuid4().int % 10**6}.5"
     db.execute(
         "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
         "strategy, contract_id, predicted_prob, predicted_at) "
@@ -85,12 +85,20 @@ def _open_row(db, model_id: str, *, domain: str = "weather") -> tuple[str, str]:
 
 def _state(db, pid: str) -> dict[str, Any]:
     row = db.fetch_one(
-        "SELECT settle_reason, gross_pnl_cents, realized_pnl_cents, cost_cents, settled_at "
-        "FROM alpha_event_ledger WHERE prediction_id = %s",
+        "SELECT settle_reason, gross_pnl_cents, realized_pnl_cents, cost_cents, settled_at, "
+        "realized_value FROM alpha_event_ledger WHERE prediction_id = %s",
         (pid,),
     )
-    keys = ("settle_reason", "gross", "realized", "cost", "settled_at")
+    keys = ("settle_reason", "gross", "realized", "cost", "settled_at", "realized_value")
     return dict(zip(keys, row, strict=True))
+
+
+def _raw(db, pid: str) -> str:
+    """The WHOLE row, every column, as text: "unchanged" means byte-identical."""
+    return db.fetch_one(
+        "SELECT row_to_json(t)::text FROM alpha_event_ledger t WHERE prediction_id = %s",
+        (pid,),
+    )[0]
 
 
 def _sweep(db, model_id: str, cid: str, reason: str) -> None:
@@ -108,7 +116,13 @@ def _sweep(db, model_id: str, cid: str, reason: str) -> None:
 
 
 def _position_event(
-    pid: str | None, model_id: str, cid: str, *, pnl: int = -324, at: datetime = POSITION_AT
+    pid: str | None,
+    model_id: str,
+    cid: str,
+    *,
+    pnl: int = -324,
+    at: datetime = POSITION_AT,
+    realized_value: float | None = None,
 ) -> SettlementEvent:
     return SettlementEvent(
         contract_id=cid,
@@ -122,6 +136,7 @@ def _position_event(
         model_id=model_id,
         model_version=1,
         opened_at=PREDICTED_AT,
+        realized_value=realized_value,
     )
 
 
@@ -150,9 +165,8 @@ def test_the_natural_key_path_upgrades_it_too(db, model_id):
 
 @pytest.mark.parametrize("position_reason", ["venue_determination", "expiry"])
 def test_the_upgraded_row_takes_the_position_settles_reason(db, model_id, position_reason):
-    """RED on main. The row's reason becomes the POSITION settle's: after #2349 that is the
-    weather settler's `venue_determination`. (Before #2349 the position path names no
-    reason, so an upgrade would write NULL: this PR merges after #2349.)"""
+    """RED on main. A settle that NAMES a reason writes it: after #2349 the weather
+    settler's `venue_determination`."""
     pid, cid = _open_row(db, model_id)
     _sweep(db, model_id, cid, "venue_determination")
     assert AlphaEventLedger(db=db).mark_settled(
@@ -161,35 +175,104 @@ def test_the_upgraded_row_takes_the_position_settles_reason(db, model_id, positi
     assert _state(db, pid)["settle_reason"] == position_reason
 
 
+@pytest.mark.parametrize("sweep_reason", INHERITED)
+def test_a_reasonless_upgrade_keeps_the_venue_label(db, model_id, sweep_reason):
+    """RED on main (round 1, C1). A position settle that names no reason (every settler but
+    weather's) still settles on the venue's verdict the sweep copied. Writing NULL over the
+    label would make the determination-agreement check read a venue copy as a verdict we
+    DERIVED."""
+    pid, cid = _open_row(db, model_id)
+    _sweep(db, model_id, cid, sweep_reason)
+    assert AlphaEventLedger(db=db).mark_settled(_position_event(pid, model_id, cid))
+    after = _state(db, pid)
+    assert after["gross"] == -324
+    assert after["settle_reason"] == sweep_reason
+
+
+@pytest.mark.parametrize("sweep_reason", ["forecast", "venue_determination"])
+def test_a_scalarless_upgrade_keeps_the_scalar_the_sweep_recorded(db, model_id, sweep_reason):
+    """RED on main (round 1, C1b). The sweep records the observed scalar; a position event
+    carries none, and must not erase it."""
+    pid, cid = _open_row(db, model_id)
+    _sweep(db, model_id, cid, sweep_reason)
+    assert _state(db, pid)["realized_value"] == 79.0
+    assert AlphaEventLedger(db=db).mark_settled(
+        _position_event(pid, model_id, cid), settle_reason="venue_determination"
+    )
+    after = _state(db, pid)
+    assert after["gross"] == -324
+    assert after["realized_value"] == 79.0
+
+
+@pytest.mark.parametrize("sweep_reason", ["forecast", "venue_determination"])
+@pytest.mark.parametrize("reason", sorted(FORECAST_SETTLE_REASONS))
+def test_an_observe_only_settle_never_upgrades(db, model_id, reason, sweep_reason):
+    """No position, no upgrade (round 1, C2): a 'forecast' or 'reconciler_*' settle may only
+    settle an OPEN row. RED on main for a 'reconciler_*' settle over a 'forecast' row (main
+    treated every reason but 'forecast' as a position), and on round 0 over both rows. No
+    caller passes a reconciler reason to `mark_settled` today (the reconciler writes through
+    the sweep writer), so this is defense-in-depth; 'forecast' is a control."""
+    pid, cid = _open_row(db, model_id)
+    _sweep(db, model_id, cid, sweep_reason)
+    before = _raw(db, pid)
+    assert (
+        AlphaEventLedger(db=db).mark_settled(
+            _position_event(pid, model_id, cid, pnl=0), settle_reason=reason
+        )
+        is False
+    )
+    assert _raw(db, pid) == before
+
+
 # ── CONTROLS: pass before and after ──────────────────────────────────────────────
 
 
 @pytest.mark.parametrize("domain", ["weather", "nfl"])
 def test_control_a_forecast_row_still_upgrades_as_today(db, model_id, domain):
+    """And, reasonless, writes NULL over 'forecast' as today (round 1, C1): 'forecast' means
+    "never traded, no fee", and measurement_health's cost cohort excludes it, so an
+    EXECUTED row must not keep it."""
     pid, cid = _open_row(db, model_id, domain=domain)
     _sweep(db, model_id, cid, "forecast")
     AlphaEventLedger(db=db).on_settlement(_position_event(pid, model_id, cid))
-    assert _state(db, pid)["realized"] == -324
+    after = _state(db, pid)
+    assert after["realized"] == -324
+    assert after["settle_reason"] is None
 
 
+def test_control_a_position_settle_with_a_scalar_writes_its_own(db, model_id):
+    pid, cid = _open_row(db, model_id)
+    _sweep(db, model_id, cid, "forecast")
+    assert AlphaEventLedger(db=db).mark_settled(
+        _position_event(pid, model_id, cid, realized_value=81.0),
+        settle_reason="venue_determination",
+    )
+    assert _state(db, pid)["realized_value"] == 81.0
+
+
+@pytest.mark.parametrize("first_gross", [-324, 900], ids=["loss", "win"])
 @pytest.mark.parametrize("first_reason", [None, "venue_determination"], ids=["null", "venue"])
-def test_control_a_row_a_position_already_settled_is_not_re_upgraded(db, model_id, first_reason):
+def test_control_a_row_a_position_already_settled_is_not_re_upgraded(
+    db, model_id, first_reason, first_gross
+):
     """A second book's position settle never overwrites the first book's executed P&L.
     After #2349 the first settle writes `venue_determination`, a reason the clause admits,
-    so the ZERO-GROSS guard is the only thing stopping the second book: pinned both ways."""
+    so the ZERO-GROSS guard is the only thing stopping the second book: pinned for a loss
+    AND a win (a `>= 0` or `<= 0` guard lets one of them through)."""
     pid, cid = _open_row(db, model_id)
     assert AlphaEventLedger(db=db).mark_settled(
-        _position_event(pid, model_id, cid), settle_reason=first_reason
+        _position_event(pid, model_id, cid, pnl=first_gross), settle_reason=first_reason
     )
-    assert _state(db, pid)["gross"] == -324
+    assert _state(db, pid)["gross"] == first_gross
     assert _state(db, pid)["settle_reason"] == first_reason
+    before = _raw(db, pid)
     second = _position_event(
-        pid, model_id, cid, pnl=900, at=datetime(2026, 9, 24, 15, 0, tzinfo=UTC)
+        pid, model_id, cid, pnl=17, at=datetime(2026, 9, 24, 15, 0, tzinfo=UTC)
     )
     assert (
         AlphaEventLedger(db=db).mark_settled(second, settle_reason="venue_determination") is False
     )
-    assert _state(db, pid)["gross"] == -324
+    assert _raw(db, pid) == before
 
 
 def test_control_a_row_that_carries_a_cost_is_not_upgraded(db, model_id):
@@ -205,21 +288,33 @@ def test_control_a_row_that_carries_a_cost_is_not_upgraded(db, model_id):
     assert _state(db, pid)["gross"] == 0
 
 
-def test_control_a_reconciler_backfilled_row_is_not_upgraded(db, model_id):
+@pytest.mark.parametrize("backfill_reason", ["reconciler_api", "reconciler_cache"])
+def test_control_a_reconciler_backfilled_row_is_not_upgraded(db, model_id, backfill_reason):
     """`reconciler_*` rows are observe-only too, but were never upgradeable: unchanged."""
     pid, cid = _open_row(db, model_id)
-    _sweep(db, model_id, cid, "reconciler_api")
+    _sweep(db, model_id, cid, backfill_reason)
+    before = _raw(db, pid)
     AlphaEventLedger(db=db).on_settlement(_position_event(pid, model_id, cid))
-    assert _state(db, pid)["gross"] == 0
+    assert _raw(db, pid) == before
 
 
-def test_control_a_forecast_flavoured_settle_never_upgrades(db, model_id):
+@pytest.mark.parametrize("by_pid", [True, False], ids=["prediction_id", "natural_key"])
+def test_control_an_upgrade_touches_only_its_own_row(db, model_id, by_pid):
+    """The open clause's outer parentheses are load-bearing: `... AND settled_at IS NULL OR
+    <fragment>` would UPDATE every sweep-settled row in the table. One bystander per
+    upgradeable reason, other contracts of the same model, stays byte-identical. (The
+    upgraded row is a 'forecast' one, so this passes on main too.)"""
+    bystanders = []
+    for reason in ("forecast", *INHERITED):
+        bpid, bcid = _open_row(db, model_id)
+        _sweep(db, model_id, bcid, reason)
+        bystanders.append(bpid)
+    before = {b: _raw(db, b) for b in bystanders}
     pid, cid = _open_row(db, model_id)
-    _sweep(db, model_id, cid, "venue_determination")
-    assert (
-        AlphaEventLedger(db=db).mark_settled(
-            _position_event(pid, model_id, cid, pnl=0), settle_reason="forecast"
-        )
-        is False
+    _sweep(db, model_id, cid, "forecast")
+    assert AlphaEventLedger(db=db).mark_settled(
+        _position_event(pid if by_pid else None, model_id, cid),
+        settle_reason="venue_determination",
     )
-    assert _state(db, pid)["settle_reason"] == "venue_determination"
+    assert _state(db, pid)["gross"] == -324
+    assert {b: _raw(db, b) for b in bystanders} == before

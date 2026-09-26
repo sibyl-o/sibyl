@@ -145,6 +145,27 @@ class FakeDb:
             and row.get("cost_cents") is None
         )
 
+    @staticmethod
+    def _apply_settle(q: str, row: dict[str, Any], settle: dict[str, Any]) -> None:
+        """Mirror the ledger's SET clause, read from the query text (#2353 round 1): a
+        settle without a scalar keeps the row's, and one without a reason keeps only a
+        reason in the query's CASE list. A query without the COALESCE writes the params
+        as they are, as PG would."""
+        new = dict(settle)
+        if new["realized_value"] is None and "realized_value=COALESCE(%s, realized_value)" in q:
+            new["realized_value"] = row.get("realized_value")
+        if new["settle_reason"] is None:
+            m = re.search(
+                r"settle_reason=COALESCE\(%s, CASE WHEN settle_reason IN \(([^)]*)\) "
+                r"THEN settle_reason END\)",
+                q,
+            )
+            if m is not None:
+                kept = set(re.findall(r"'(\w+)'", m.group(1)))
+                old = row.get("settle_reason")
+                new["settle_reason"] = old if old in kept else None
+        row.update(new)
+
     def execute_returning(
         self, query: str, params: tuple[Any, ...] | None = None
     ) -> tuple[Any, ...] | None:
@@ -160,7 +181,7 @@ class FakeDb:
                 pid = params[_n]
                 row = self.rows.get(pid)
                 if row is not None and self._row_open_for(q, row):
-                    row.update(settle)
+                    self._apply_settle(q, row, settle)
                     return (pid,)
                 return None
             if "WHERE model_id=%s" in q:
@@ -173,7 +194,7 @@ class FakeDb:
                         and row["contract_id"] == contract_id
                         and row["predicted_at"] == predicted_at
                     ):
-                        row.update(settle)
+                        self._apply_settle(q, row, settle)
                         return (row["prediction_id"],)
                 return None
             raise AssertionError(f"unexpected UPDATE: {q}")
