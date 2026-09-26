@@ -85,14 +85,18 @@ $ scripts/new-claude-session.sh review claude/some-pr   # off another claude bra
 $ scripts/end-claude-session.sh dashboard
   pushing 3 unpushed commit(s) to origin/claude/dashboard-2026-05-14...
   ✓ worktree removed: /Users/dro/rice/sibyl-dashboard
-  (branch claude/dashboard-2026-05-14 preserved — delete with: git branch -D ...)
+  ✓ local branch 'claude/dashboard-2026-05-14' deleted (still on origin until PR merges)
   ✓ deregistered from ~/.claude/plans/active-sessions.json
 ═══ session 'dashboard' ended ═══
 ```
 
-The branch is **not** deleted — it stays on `origin` for PR review or
-later reopening. To fully remove: `git branch -D claude/dashboard-...` +
-`git push origin --delete claude/dashboard-...`.
+The remote branch stays on `origin` for PR review; the local ref is deleted
+(`--keep-branch` keeps it). A branch whose upstream is missing or gone and that
+has commits beyond `origin/main` is checked with `gh` first (#2347):
+- **its PR merged or closed at or after the tip:** nothing is pushed, because a squash merge deletes the remote branch
+  and a push would re-create it. A merged branch's local ref is deleted; a closed one's is kept.
+- **gh (or `origin`) cannot be asked:** the script refuses with exit 1 and changes nothing.
+- **no commits beyond `origin/main`:** neither gh nor a push is needed.
 
 ### Check who's running
 
@@ -319,8 +323,10 @@ Everything else is dead weight. The scripts now enforce that:
 | PR merged on GitHub | — | — | **auto-removed** (`delete_branch_on_merge` enabled) |
 
 `end-claude-session.sh` deletes the local branch by default after a successful
-push — the work is on origin, the local ref is dead weight. Pass `--keep-branch`
-if you need to reopen the same session later without re-cloning.
+push — the work is on origin, the local ref is dead weight — and when the branch's
+PR merged (nothing is pushed, #2347) or it has no commits beyond `origin/main`. A
+branch whose PR was closed unmerged is kept. Pass `--keep-branch` if you need to
+reopen the same session later without re-cloning.
 
 The remote branch stays alive only as long as its PR is open. The Sibyl repo
 has GitHub's "Automatically delete head branches" enabled (verify with

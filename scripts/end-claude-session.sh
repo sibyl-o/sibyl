@@ -2,20 +2,24 @@
 # Tear down a Claude Code session started by new-claude-session.sh.
 #
 # Usage:
-#   scripts/end-claude-session.sh <tag>
+#   scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]
 #
 # What it does:
 #   1. If the worktree has uncommitted changes, abort with instructions
 #      (no auto-commit — the existing `claude-worktree-guard` subagent hook
 #      handles that for subagent worktrees; top-level sessions should be
 #      explicit about what they commit).
-#   2. Push the branch to origin if there are unpushed commits (so the
-#      work is preserved even if you trash the worktree).
+#   2. Push the branch to origin if it carries unpushed work (so the work is
+#      preserved even if you trash the worktree). A branch whose upstream is
+#      missing or gone and that carries commits beyond origin/main first asks
+#      GitHub (`gh`, REQUIRED on that path) whether its PR already merged or
+#      closed: a squash merge deletes the remote branch, and pushing again would
+#      RE-CREATE it (#2347). If GitHub cannot be asked, it refuses, exit 1.
 #   3. `git worktree remove` to clean up.
-#   4. Remove the session entry from ~/.claude/plans/active-sessions.json.
-#
-# The branch is NOT deleted — it's preserved in case you want to reopen
-# the session later or merge it via PR.
+#   4. Delete the local branch once its work is safe: on origin, in a merged PR,
+#      or no work beyond origin/main. A branch whose PR was closed unmerged is
+#      kept. --keep-branch always keeps it.
+#   5. Remove the session entry from ~/.claude/plans/active-sessions.json.
 set -euo pipefail
 
 tag=""
@@ -65,14 +69,15 @@ worktree_dir="$parent_dir/${repo_name}-${tag}"
 
 registry="$HOME/.claude/plans/active-sessions.json"
 
-# #2347. With no upstream, "unpushed" means the WHOLE history, which is true of two
-# different branches: one never pushed (push it), and one whose PR GitHub squash-merged or
-# closed and then deleted (pushing RE-CREATES the merged branch on origin). Only GitHub can
-# tell them apart. Prints MERGED or CLOSED when a PR for branch $1 in that state has a head
-# equal to the local tip, or a descendant of it (the tip's work is contained in it), and
-# prints nothing when there is no such PR. Returns non-zero, with the reason on stderr,
-# when it cannot tell: gh missing or failing, or a PR head this clone has never seen. The
-# caller then refuses rather than guesses.
+# #2347. With no live upstream, "unpushed" is true of two different branches: one
+# never pushed (push it), and one whose PR GitHub squash-merged or closed and then
+# deleted (pushing RE-CREATES the merged branch on origin). Only GitHub can tell them
+# apart. Prints MERGED or CLOSED when a PR for branch $1 in that state has a head equal
+# to the local tip, or a descendant of it (the tip's work is contained in it); MERGED
+# wins when both exist. Prints nothing when there is no such PR. Returns non-zero, with
+# the reason on stderr, when it cannot tell: gh missing or failing, or a MERGED/CLOSED
+# PR head this clone has never seen (fail-closed, even if another row would decide).
+# The caller then refuses rather than guesses.
 landed_pr_state() {
     local branch_name="$1" tip rows state oid found=""
     if ! command -v gh >/dev/null 2>&1; then
@@ -80,8 +85,8 @@ landed_pr_state() {
         return 1
     fi
     tip=$(git rev-parse HEAD) || return 1
-    if ! rows=$(gh pr list --head "$branch_name" --state all --json state,headRefOid \
-        --jq '.[] | "\(.state) \(.headRefOid)"' 2>&1); then
+    if ! rows=$(gh pr list --head "$branch_name" --state all --limit 100 \
+        --json state,headRefOid --jq '.[] | "\(.state) \(.headRefOid)"' 2>&1); then
         echo "  gh pr list failed: ${rows:-no output}" >&2
         return 1
     fi
@@ -121,28 +126,54 @@ else
     if git rev-parse --verify "@{u}" >/dev/null 2>&1; then
         upstream_ok=1
     fi
+    ahead=0
     if [[ $upstream_ok -eq 1 ]]; then
         ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)
-    else
-        ahead=$(git rev-list --count HEAD 2>/dev/null || echo 0)
+        if [[ "$ahead" -gt 0 ]]; then
+            # #2347: fetch.prune is unset, so a squash-merged branch's tracking ref
+            # outlives its remote branch: `@{u}` resolves, and a push would RE-CREATE
+            # the merged branch. Only when there is something to push, ask origin
+            # whether the branch still exists. Exit 2 = gone (take the no-upstream
+            # path below); any other failure refuses (a network error is not "gone").
+            ls_rc=0
+            git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1 || ls_rc=$?
+            if [[ $ls_rc -eq 2 ]]; then
+                echo "  '$branch': its upstream is gone from origin (a stale tracking ref)"
+                upstream_ok=0
+            elif [[ $ls_rc -ne 0 ]]; then
+                echo "ERROR: cannot tell whether origin still has '$branch' (git ls-remote exit $ls_rc)." >&2
+                echo "  Not pushing and not removing the worktree. Check the remote, then re-run." >&2
+                exit 1
+            fi
+        fi
     fi
     # Track whether origin has every local commit — only then is local-branch
     # deletion safe (the work is durable on origin).
     branch_safe_to_delete=0
-    merged_pr=0
-    if [[ $upstream_ok -eq 0 && "$ahead" -gt 0 ]]; then
-        if ! landed=$(landed_pr_state "$branch"); then
-            echo "ERROR: not pushing '$branch' and not removing the worktree (see above)." >&2
-            echo "  Check the branch's PR by hand, then push it or remove the worktree yourself." >&2
-            exit 1
-        fi
-        if [[ "$landed" == MERGED ]]; then
-            echo "  '$branch': its PR merged at or after this tip — nothing to push"
+    delete_note="still on origin until PR merges"
+    landed=""
+    if [[ $upstream_ok -eq 0 ]]; then
+        if git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+            # No commits beyond origin/main: no work to preserve, nothing to ask.
+            echo "  '$branch': no commits beyond origin/main — nothing to push"
             ahead=0
-            merged_pr=1
-        elif [[ "$landed" == CLOSED ]]; then
-            echo "  '$branch': its PR was closed at or after this tip — not pushing it again"
-            ahead=0
+            branch_safe_to_delete=1
+            delete_note="no commits beyond origin/main"
+        else
+            if ! landed=$(landed_pr_state "$branch"); then
+                echo "ERROR: not pushing '$branch' and not removing the worktree (see above)." >&2
+                echo "  Check the branch's PR by hand, then push it or remove the worktree yourself." >&2
+                exit 1
+            fi
+            if [[ "$landed" == MERGED ]]; then
+                echo "  '$branch': its PR merged at or after this tip — nothing to push"
+                ahead=0
+            elif [[ "$landed" == CLOSED ]]; then
+                echo "  '$branch': its PR was closed at or after this tip — not pushing it again"
+                ahead=0
+            else
+                ahead=$(git rev-list --count origin/main..HEAD 2>/dev/null || echo 1)
+            fi
         fi
     fi
     if [[ "$ahead" -gt 0 ]]; then
@@ -154,10 +185,18 @@ else
         branch_safe_to_delete=1
     fi
 
-    # Optional: open a draft PR. Skip if no commits ahead of main, or if a PR
-    # already exists for this branch (gh exits non-zero — caught and reported).
+    # Optional: open a draft PR. Skip if the branch's PR already merged or closed (in
+    # a TTY `gh pr create` offers to push the head branch: the very re-creation this
+    # script refuses), if no commits are ahead of main, or if a PR already exists for
+    # this branch (gh exits non-zero — caught and reported).
     if [[ $open_pr -eq 1 ]]; then
-        if ! command -v gh >/dev/null 2>&1; then
+        if [[ -n "$landed" ]]; then
+            if [[ "$landed" == MERGED ]]; then
+                echo "  --pr: its PR already merged; skipping"
+            else
+                echo "  --pr: its PR already closed; skipping"
+            fi
+        elif ! command -v gh >/dev/null 2>&1; then
             echo "  WARNING: --pr requested but gh not on PATH; skipping" >&2
         else
             commits_vs_main=$(git rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)
@@ -182,16 +221,18 @@ else
     git worktree remove "$worktree_dir"
     echo "  ✓ worktree removed: $worktree_dir"
 
-    # Delete the local branch unless asked to keep it. The work is on origin
-    # (we just verified or pushed it), so the local ref is dead weight.
+    # Delete the local branch unless asked to keep it, or unless its work exists
+    # nowhere else (a PR closed unmerged, or a branch that was never pushed).
     if [[ $keep_branch -eq 1 ]]; then
         echo "  --keep-branch: local branch '$branch' preserved"
-    elif [[ $merged_pr -eq 1 ]]; then
+    elif [[ "$landed" == MERGED ]]; then
         git branch -D "$branch" >/dev/null
-        echo "  ✓ local branch '$branch' deleted (its PR merged; the work is on main)"
+        echo "  ✓ local branch '$branch' deleted (its PR merged)"
+    elif [[ "$landed" == CLOSED ]]; then
+        echo "  local branch '$branch' kept (its PR was closed unmerged)"
     elif [[ $branch_safe_to_delete -eq 1 ]]; then
         git branch -D "$branch" >/dev/null
-        echo "  ✓ local branch '$branch' deleted (still on origin until PR merges)"
+        echo "  ✓ local branch '$branch' deleted ($delete_note)"
     else
         echo "  WARNING: branch '$branch' has no upstream — keeping local ref" >&2
         echo "           push it manually or pass --keep-branch to silence this" >&2
