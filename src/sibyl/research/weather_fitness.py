@@ -636,7 +636,13 @@ def _challenger_events(
         by_event.setdefault(r.event_key, []).append(r)
     pre_registration = unquoted = 0
     events: list[tuple[str, list[FitnessRow]]] = []
-    for key, rows in by_event.items():
+    # SORTED by key, never first appearance. The cohort query has no ORDER BY, and the
+    # paired gate bootstraps these events POSITIONALLY: its seed hashes the sorted keys,
+    # but the indices land on the gains in this order. So one ledger returned in two row
+    # orders got one seed and two bounds, a FAIL and a PASS at the margin (measured on a
+    # fixture: tests/unit/research/test_weather_fitness_row_order.py).
+    for key in sorted(by_event):
+        rows = by_event[key]
         # Every cell of an event is one pass and shares its predicted_at.
         if rows[0].predicted_at < registered:
             pre_registration += 1

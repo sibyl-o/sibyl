@@ -1165,7 +1165,12 @@ def _indep_maxstat(fam: dict[str, list[float]], round_at: str) -> tuple[float, d
     n = len(next(iter(fam.values())))
     keys = [_key(i) for i in range(n)]
     idx = G.bootstrap_indices(G.bootstrap_seed(FAMILY, round_at, keys, SPEC), n, SPEC.n_boot)
-    gains = {d: [0.5 - (0.5 - g) for g in gs] for d, gs in fam.items()}  # as the matrix holds them
+    # The gate judges the events in KEY order (#2381), and `_key` cycles its date, so
+    # index order is not key order: the gains are laid out as the gate lays them out.
+    order = sorted(range(n), key=lambda i: keys[i])
+    gains = {
+        d: [0.5 - (0.5 - gs[i]) for i in order] for d, gs in fam.items()
+    }  # as the matrix holds them
     mean = {d: sum(g) / n for d, g in gains.items()}
     se = {d: math.sqrt(sum((x - mean[d]) ** 2 for x in g) / (n - 1)) / math.sqrt(n)
           for d, g in gains.items()}  # fmt: skip
