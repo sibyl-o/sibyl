@@ -550,5 +550,8 @@ def test_a_row_that_fails_to_build_is_logged_at_ERROR_naming_the_challenger(
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1, [r.getMessage() for r in caplog.records]
     assert "cand_b" in errors[0].getMessage() and "NOT recorded" in errors[0].getMessage()
-    assert errors[0].exc_info is not None, "the traceback travels with it"
+    # The traceback travels with it. `exc_info=False` is stored as False, not None, so
+    # the check is on the exception itself (found by the F1 mutation sweep).
+    exc = errors[0].exc_info
+    assert exc and exc[0] is RuntimeError and "snapshot build failed" in str(exc[1])
     assert len(db.rows) == 2, "the other two rows are still recorded"
