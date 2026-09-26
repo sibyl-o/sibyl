@@ -1266,6 +1266,43 @@ def test_the_exemption_is_the_family_row_not_the_name_nor_the_predictor(
     assert wp.family_trial_count(reg) == k == 1, "the exempt entry is the one K counts"
 
 
+def test_a_retired_row_on_an_active_entry_is_still_exempt(tmp_path, monkeypatch, archive):
+    """Round 1 (DeepSeek, m5). Exempt means counted in K, and K counts RETIRED rows. The
+    reachable case: a deactivation retired the row and its state save then failed, so the
+    entry is still active. Meeting every prune criterion, it is exempt, not pruned."""
+    wp, t, reg, spec = _exempt_setup(tmp_path, monkeypatch)
+    reg.deprecate(spec.name)
+    assert reg.get(spec.name).status == "deprecated" and wp.family_trial_count(reg) == 1
+    _meets_every_prune_criterion(t, spec.name)
+    assert t.prune_underperformers(registry=reg) == [DECOY]
+    assert t.state.challengers[spec.name]["active"] is True
+
+
+def test_the_archive_gets_the_registry_the_family_was_read_from(tmp_path, monkeypatch, archive):
+    """Round 1 (Kimi). When the round passes no registry (ModelRegistry() failed) and
+    trials_registry is set, the pruned entry's verdict goes to trials_registry. Given
+    the caller's None, the base archive would silently write nowhere."""
+    wp, t, reg, spec = _exempt_setup(tmp_path, monkeypatch)
+    t.trials_registry = reg
+    seen: list[Any] = []
+    real = t._record_verdicts
+    monkeypatch.setattr(
+        t,
+        "_record_verdicts",
+        lambda *a, **kw: (seen.append(kw.get("_registry")), real(*a, **kw))[1],
+    )
+    assert t.prune_underperformers(registry=None) == [DECOY]
+    assert seen == [reg]
+    other = ModelRegistry(path=tmp_path / "other.json", backend="json")
+    for row in reg.list_all():
+        other.register(row)
+    seen.clear()
+    _legacy(t, "wx_second")
+    _four_losing_weeks(t, {"wx_second": None})
+    assert t.prune_underperformers(registry=other) == ["wx_second"]
+    assert seen == [other], "a registry the caller passes is the one used"
+
+
 def test_the_family_is_read_from_trials_registry_when_none_is_passed(
     tmp_path, monkeypatch, archive
 ):
@@ -1303,7 +1340,11 @@ def test_an_unreadable_family_prunes_nothing(tmp_path, monkeypatch, archive, cap
     assert t.prune_underperformers(registry=reg) == []
     assert t.state.challengers[spec.name]["active"] is True
     assert t.state.challengers[DECOY]["active"] is True
-    assert "prune REFUSED for weather: the challenger family is unreadable" in caplog.text
+    (record,) = [
+        r for r in caplog.records if "the challenger family is unreadable" in r.getMessage()
+    ]
+    assert record.getMessage().startswith("prune REFUSED for weather")
+    assert record.exc_info is not None and record.exc_info[1] is exc, "the traceback is logged"
 
 
 def test_an_interrupt_reading_the_family_propagates(tmp_path, monkeypatch, archive):

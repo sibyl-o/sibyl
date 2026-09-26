@@ -3172,11 +3172,12 @@ class WeatherTournament(Tournament):
         holds the baseline and the whole family.
 
         Everything else is the base rule, unchanged: the bar, the leaderboard-#1
-        protection, ``protect_names``, ``min_rounds``, and the registry the deactivation
-        archive is given. An entry outside the family that meets every criterion is still
-        pruned. With no registry, or one that cannot be read, NOTHING is pruned: which
-        entries are exempt is then unknown, and a missed prune costs nothing here while a
-        wrong one is permanent.
+        protection, ``protect_names`` and ``min_rounds``. An entry outside the family that
+        meets every criterion is still pruned, and its deactivation archive receives the
+        registry the family was read from (``registry``, else ``trials_registry``), so the
+        verdict reaches a database even when the round passes none (round 1, Kimi). With no
+        registry, or one that cannot be read, NOTHING is pruned: which entries are exempt is
+        then unknown, and a missed prune costs nothing here while a wrong one is permanent.
         """
         reg = registry if registry is not None else self.trials_registry
         if reg is None:
@@ -3201,7 +3202,7 @@ class WeatherTournament(Tournament):
         return super().prune_underperformers(
             min_rounds=min_rounds,
             protect_names={*protect_names, *exempt},
-            registry=registry,
+            registry=reg,
         )
 
     # ---- RSI PR-4: executable, forward-only challengers ---------------
