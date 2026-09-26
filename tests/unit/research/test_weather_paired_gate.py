@@ -2216,6 +2216,7 @@ def test_a_passing_newest_round_is_judged_and_matches_its_streak_entry():
     assert j["passed"] is True and j["code"] is None
     assert {k: j[k] for k in newest} == newest, "the same round, the same record"
     assert j["round_at"] == max(r.round_at for r in _good_rounds())
+    assert j["mean"] == pytest.approx(sum(_good(25)) / 25), "mean on a PASSING round too"
 
 
 def test_judged_is_the_newest_round_even_when_an_older_one_stops_the_walk():
@@ -2225,6 +2226,8 @@ def test_judged_is_the_newest_round_even_when_an_older_one_stops_the_walk():
     assert len(v.streak) == 2
     assert v.snapshot["judged"]["round_at"] == rounds[2].round_at
     assert v.snapshot["judged"]["passed"] is True
+    # The newest round's own code (None: it passed), never the code that stopped the walk.
+    assert v.snapshot["judged"]["code"] is None and v.code != G.PAIRED_GATE_PASS
 
 
 def test_a_too_small_newest_round_is_judged_without_a_bound():
@@ -2286,6 +2289,7 @@ def test_an_older_round_that_stops_the_walk_before_g2_keeps_the_newest_judged(ol
     assert len(v.streak) == 1 and v.code in {G.PAIRED_STREAK_INCOMPLETE, G.PAIRED_MISSING}
     assert v.snapshot["judged"]["round_at"] == rounds[2].round_at
     assert v.snapshot["judged"]["passed"] is True
+    assert v.snapshot["judged"]["code"] is None, "the newest round's code, not the walk's stop"
 
 
 # ── F1: a non-finite bound never reaches the archive ─────────────────────────────────
@@ -2342,3 +2346,47 @@ def test_the_archived_verdict_is_storable_when_the_bound_is_not_finite(tmp_path,
     assert j["method"] == "maxstat" and j["code"] == G.PAIRED_LB_BELOW_DELTA
     assert j["lb"] is None and j["crit"] is None
     json.dumps(row["reason_detail"], allow_nan=False)
+
+
+# ── F1 review (2026-09-26): each of these pins a mutant that survived the tests above ──
+
+
+@pytest.mark.parametrize("with_matrix", [False, True], ids=["bonferroni", "maxstat"])
+@pytest.mark.parametrize("newest_gains", [FAIL[:25], _good(25)], ids=["failing", "passing"])
+def test_judged_carries_the_bound_g2_computed_for_that_round(with_matrix, newest_gains):
+    """The VALUES, not only their presence: judged's lb, crit, mean and size are the bound
+    G2 computed for the newest round. A halved lb or a doubled crit survived, because the
+    only value checks compared judged with a streak entry built by the same helper."""
+    m = _matrix({"d00": newest_gains}, start=50) if with_matrix else None
+    rounds = [_week(0, _good(25), start=0), _week(1, _good(25), start=25),
+              _week(2, newest_gains, start=50, matrix=m)]  # fmt: skip
+    b = _bound(newest_gains, m, k=1, round_at=rounds[2].round_at, start=50)
+    j = _assess(rounds).snapshot["judged"]
+    assert j["method"] == b.method == ("maxstat" if with_matrix else "bonferroni")
+    assert (j["lb"], j["crit"], j["mean"], j["n_events"]) == (b.lb, b.crit, b.mean, b.n_events)
+    assert j["passed"] is b.passed and j["code"] == b.code
+
+
+def test_judged_hashes_the_dated_events_g2_judged_not_the_raw_record():
+    """C2: G2 judges only the events with a target date, so judged hashes THAT set. A
+    judged built from the raw record survived, because every fixture was dated."""
+    base = _week(2, _good(25), start=50)
+    undated = [[f"XX:{i}", 0.5, 0.05, 5] for i in range(20)]
+    newest = G.RoundInput(
+        base.round_at, base.ic, {"baseline_brier": 0.5, "events": base.paired["events"] + undated}
+    )
+    v = _assess([_week(0, _good(25), start=0), _week(1, _good(25), start=25), newest])
+    j = v.snapshot["judged"]
+    dated = G.event_set_sha256([e[0] for e in base.paired["events"]])[:16]
+    assert j["event_set_sha256"] == dated == v.snapshot["streak"][0]["event_set_sha256"]
+    assert j["n_events"] == 25
+
+
+def test_an_unreadable_k_is_still_judged_it_is_g2_that_refuses():
+    """G2 reached the round and refused it for an unreadable K: a judgement, recorded like
+    any other. A judged suppressed for FAMILY_COUNT_UNREADABLE survived."""
+    v = _assess(_good_rounds(), k=None)
+    j = v.snapshot["judged"]
+    assert v.code == G.FAMILY_COUNT_UNREADABLE
+    assert j["code"] == G.FAMILY_COUNT_UNREADABLE and j["method"] == "none"
+    assert j["coverage"] == [None, None] and j["lb"] is None and j["passed"] is False

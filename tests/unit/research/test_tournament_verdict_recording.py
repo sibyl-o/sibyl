@@ -549,7 +549,8 @@ def test_a_row_that_fails_to_build_is_logged_at_ERROR_naming_the_challenger(
         tournament._record_verdicts(_decisions(), [], _db=db)
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1, [r.getMessage() for r in caplog.records]
-    assert "cand_b" in errors[0].getMessage() and "NOT recorded" in errors[0].getMessage()
+    msg = errors[0].getMessage()
+    assert "equities/cand_b (stage=auto_promote)" in msg and "NOT recorded" in msg
     # The traceback travels with it. `exc_info=False` is stored as False, not None, so
     # the check is on the exception itself (found by the F1 mutation sweep).
     exc = errors[0].exc_info
