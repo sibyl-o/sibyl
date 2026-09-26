@@ -10,7 +10,10 @@ This wraps `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]`, which:
 1. **Aborts if the worktree is dirty** (no auto-commit — you decide what to commit).
 2. Pushes unpushed commits to `origin` (so the work is durable even after teardown). An upstream that resolves is
    first confirmed with `git ls-remote` against the full `refs/heads/<branch>`, because a tracking ref can outlive
-   its remote branch (`fetch.prune` is unset). A branch whose upstream is missing or gone and that has commits beyond
+   its remote branch (`fetch.prune` is unset). Unpushed commits are counted against the tip `origin` reports, not the
+   tracking ref (it can be stale in either direction); a tip this clone lacks is fetched first, and if it cannot be,
+   the script refuses. A diverged `origin` rejects the push, and the run stops before the teardown. A branch whose
+   upstream is missing or gone and that has commits beyond
    `origin/main` then asks GitHub (`gh`, required there) whether its PR already merged or closed: a squash merge
    deletes the remote branch, and pushing again would re-create it (#2347). If `origin` or gh cannot be asked, it
    refuses with exit 1 and leaves the worktree in place.

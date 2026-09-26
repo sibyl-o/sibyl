@@ -7,7 +7,10 @@ re-created the merged branch. It now asks GitHub first:
   push;
 - a branch with no commits beyond origin/main needs neither gh nor a push;
 - a resolving ``@{u}`` (it can be STALE: fetch.prune is unset) is always confirmed with
-  ``git ls-remote`` on the full ``refs/heads/<branch>``;
+  ``git ls-remote`` on the full ``refs/heads/<branch>``, and only the line naming exactly
+  that ref counts;
+- a live branch's unpushed commits are counted against the tip origin REPORTS, never
+  ``@{u}`` (stale either way); a tip the clone lacks is fetched first, or it refuses;
 - ``--pr`` asks GitHub even for a live branch, and opens nothing for a landed PR;
 - when GitHub or origin cannot be asked, it refuses (exit 1) rather than guesses.
 
@@ -213,6 +216,19 @@ class Fixture:
         p = subprocess.run(["git", "rev-parse", "--verify", "@{u}"], cwd=self.wt, env=self.env,
                            capture_output=True, text=True)  # fmt: skip
         assert (p.returncode != 0) is prune, "precondition: the upstream resolves iff not pruned"
+
+    def move_origin_to_a_commit_only_it_has(self, parent: str, name: str) -> str:
+        """Point origin's branch at a new child of ``parent`` made IN origin, so this
+        clone has never seen it and its tracking ref is stale."""
+        oid = _git(
+            self.env, self.origin, "commit-tree", f"{parent}^{{tree}}", "-p", parent, "-m", name
+        )
+        _git(self.env, self.origin, "update-ref", f"refs/heads/{BRANCH}", oid)
+        return oid
+
+    def has_commit(self, oid: str) -> bool:
+        return subprocess.run(["git", "cat-file", "-e", f"{oid}^{{commit}}"], cwd=self.main,
+                              env=self.env, capture_output=True).returncode == 0  # fmt: skip
 
     def prs(self, *rows: tuple[str, str], head: str = BRANCH) -> None:
         """The PRs GitHub knows, newest first: (state, head oid) for branch ``head``."""
@@ -568,6 +584,112 @@ def test_control_a_live_upstream_with_commits_pushes_without_gh(tmp_path):
     p = f.run()
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip and f.gh_calls() == []
+    f.ended(p)
+
+
+# ── the tracking ref is not the remote (round 3) ────────────────────────────────────
+
+
+def test_a_tracking_ref_ahead_of_origin_s_tip_is_pushed_not_deleted(tmp_path):
+    """Origin's branch was force-pushed back (A-B-C → A) and this clone never fetched,
+    so ``@{u}`` still says C: nothing ahead. Counted against that stale ref, the local
+    branch was deleted as "on origin" while B and C existed nowhere else. Counted
+    against the tip origin REPORTS, two commits are ahead: pushed, a fast-forward.
+
+    RED on 12daf0e13: no push, the local ref deleted, origin left at A."""
+    f = Fixture(tmp_path)
+    a = f.commit("a.txt")
+    f.commit("b.txt")
+    tip = f.commit("c.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    _git(f.env, f.origin, "update-ref", f"refs/heads/{BRANCH}", a)
+    assert _git(f.env, f.wt, "rev-list", "--count", "@{u}..HEAD") == "0", "precondition: stale @{u}"
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "pushing 2 unpushed commit(s)" in p.stdout
+    assert f.on_origin() == tip, "origin holds the work again"
+    assert not f.local_branch() and f.gh_calls() == []
+    f.ended(p)
+
+
+def test_an_origin_re_created_elsewhere_rejects_the_push_and_nothing_is_removed(tmp_path):
+    """Origin's branch was re-created at D, a sibling of B-C off A that this clone has
+    never seen. The script fetches D, finds the tip is not contained in it, and pushes;
+    origin rejects the non-fast-forward and errexit stops the run before the teardown:
+    rc != 0, and the worktree and the local ref are kept.
+
+    RED on 12daf0e13: the stale @{u} said nothing ahead, so the local ref was deleted
+    with B and C on no remote."""
+    f = Fixture(tmp_path)
+    a = f.commit("a.txt")
+    f.commit("b.txt")
+    tip = f.commit("c.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    d = f.move_origin_to_a_commit_only_it_has(a, "d")
+    p = f.run()
+    assert p.returncode != 0
+    assert "rejected" in p.stderr, "stopped by the push, not before it"
+    assert f.wt.exists() and _git(f.env, f.main, "rev-parse", BRANCH) == tip
+    assert f.on_origin() == d, "a divergent origin is never overwritten"
+    assert ENDED not in p.stdout
+
+
+def test_a_tip_origin_cannot_send_refuses(tmp_path):
+    """Origin's tip is not in this clone, and the fetch that would bring it fails (here
+    origin cannot pack objects, while listing its refs still works). Whether the local
+    tip is contained cannot be told, so the script refuses, exit 1, as it does for an
+    unreachable origin: nothing pushed, nothing removed.
+
+    RED on 12daf0e13: the stale @{u} said nothing ahead, and the ref was deleted."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    e = f.move_origin_to_a_commit_only_it_has(tip, "e")
+    _git(f.env, tmp_path, "config", "--global", "uploadpack.packObjectsHook", "false")
+    p = f.run()
+    assert p.returncode == 1
+    assert "cannot fetch origin's tip" in p.stderr
+    assert not f.has_commit(e), "the fetch really failed"
+    assert f.wt.exists() and f.local_branch() and f.on_origin() == e
+
+
+def test_a_ref_that_only_ends_like_this_branch_is_not_taken_for_it(tmp_path):
+    """ls-remote matches even the FULL ref against a ref's tail, so a stale @{u} whose
+    branch is gone still gets exit 0 when origin holds refs/heads/x/refs/heads/<branch>.
+    Only the line naming exactly this ref counts: the branch is gone, GitHub is asked,
+    and the merged branch is not re-created."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    f.push_then_delete_remotely(prune=False)
+    _git(f.env, f.origin, "update-ref", f"refs/heads/x/refs/heads/{BRANCH}", tip)
+    ls = subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{BRANCH}"],
+                        cwd=f.wt, env=f.env, capture_output=True, text=True)  # fmt: skip
+    assert ls.returncode == 0 and ls.stdout.split()[1] == f"refs/heads/x/refs/heads/{BRANCH}", (
+        "precondition: only the lookalike matches"
+    )
+    f.prs(("MERGED", tip))
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "upstream is gone from origin" in p.stdout
+    assert f.on_origin() is None and f.gh("list")
+    assert not f.local_branch() and "(its PR merged)" in p.stdout
+    f.ended(p)
+
+
+def test_control_origin_ahead_of_the_tip_is_fetched_and_the_ref_deleted(tmp_path):
+    """MUST SURVIVE (it passes on 12daf0e13 too). Someone pushed E on top of this tip and
+    this clone never fetched it: ``@{u}`` is stale BEHIND. Origin already holds every
+    local commit, so nothing is pushed and the local ref is deleted. E is not in this
+    clone, so the containment check needs the fetch first: without it, the check on a
+    missing object errors and errexit ends the run (rc != 0)."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    e = f.move_origin_to_a_commit_only_it_has(tip, "e")
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "pushing" not in p.stdout
+    assert f.on_origin() == e and not f.local_branch()
     f.ended(p)
 
 

@@ -12,12 +12,14 @@
 #   2. Push the branch to origin if it carries unpushed work (so the work is
 #      preserved even if you trash the worktree). A resolving upstream is first
 #      confirmed with `git ls-remote` (fetch.prune is unset, so a tracking ref
-#      can outlive its remote branch); if origin cannot be asked, it refuses,
-#      exit 1. A branch whose upstream is missing or gone and that carries commits
-#      beyond origin/main then asks GitHub (`gh`, REQUIRED on that path) whether
-#      its PR already merged or closed: a squash merge deletes the remote branch,
-#      and pushing again would RE-CREATE it (#2347). If GitHub cannot be asked,
-#      it refuses, exit 1.
+#      can outlive its remote branch), and "unpushed" is counted against the tip
+#      origin reports, never the tracking ref, which can be stale either way; a tip
+#      this clone lacks is fetched first. If origin cannot be asked or its tip cannot
+#      be fetched, it refuses, exit 1. A branch whose upstream is missing or gone
+#      and that carries commits beyond origin/main then asks GitHub (`gh`, REQUIRED
+#      on that path) whether its PR already merged or closed: a squash merge deletes
+#      the remote branch, and pushing again would RE-CREATE it (#2347). If GitHub
+#      cannot be asked, it refuses, exit 1.
 #   --pr opens a draft PR, unless the branch's PR already merged or closed at (or
 #      after) this tip, or GitHub cannot say: then it skips, with the reason.
 #   3. `git worktree remove` to clean up.
@@ -133,7 +135,6 @@ else
     fi
     ahead=0
     if [[ $upstream_ok -eq 1 ]]; then
-        ahead=$(git rev-list --count '@{u}..HEAD' 2>/dev/null || echo 0)
         # #2347: fetch.prune is unset, so a squash-merged branch's tracking ref outlives
         # its remote branch: `@{u}` resolves, a push would RE-CREATE the merged branch,
         # and with nothing ahead the local ref would be deleted as "still on origin".
@@ -141,16 +142,43 @@ else
         # (one network call per teardown). Exit 2 = gone (take the no-upstream path
         # below, whose every arm sets `ahead`); any other failure refuses (a network
         # error is not "gone"). The FULL ref: a bare name would also match a nested
-        # refs/heads/x/<branch>.
+        # refs/heads/x/<branch>. ls-remote still matches a ref's TAIL, so only the line
+        # naming exactly this ref counts; without one, the branch is gone.
         ls_rc=0
-        git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1 || ls_rc=$?
-        if [[ $ls_rc -eq 2 ]]; then
+        remote_refs=$(git ls-remote --exit-code --heads origin "refs/heads/$branch" 2>/dev/null) || ls_rc=$?
+        remote_tip=""
+        if [[ $ls_rc -eq 0 ]]; then
+            while read -r oid ref; do
+                if [[ "$ref" == "refs/heads/$branch" ]]; then
+                    remote_tip=$oid
+                fi
+            done <<< "$remote_refs"
+        fi
+        if [[ $ls_rc -eq 2 || ( $ls_rc -eq 0 && -z "$remote_tip" ) ]]; then
             echo "  '$branch': its upstream is gone from origin (a stale tracking ref)"
             upstream_ok=0
         elif [[ $ls_rc -ne 0 ]]; then
             echo "ERROR: cannot tell whether origin still has '$branch' (git ls-remote exit $ls_rc)." >&2
             echo "  Not pushing and not removing the worktree. Check the remote, then re-run." >&2
             exit 1
+        else
+            # The tracking ref can be stale in EITHER direction (the branch force-pushed
+            # back, or deleted and re-created elsewhere), so count the unpushed commits
+            # against the tip origin REPORTS, never `@{u}`: against a stale-ahead ref,
+            # commits origin never had read as pushed and the local ref was deleted.
+            # A tip this clone has not seen is fetched first; if it cannot be, refuse.
+            if ! git cat-file -e "${remote_tip}^{commit}" 2>/dev/null; then
+                if ! git fetch --quiet origin "refs/heads/$branch" \
+                    || ! git cat-file -e "${remote_tip}^{commit}" 2>/dev/null; then
+                    echo "ERROR: cannot fetch origin's tip of '$branch' ($remote_tip), so cannot tell whether it holds this one." >&2
+                    echo "  Not pushing and not removing the worktree. Check the remote, then re-run." >&2
+                    exit 1
+                fi
+            fi
+            # The local commits origin lacks: 0 when its tip is this tip or a descendant
+            # of it. If origin diverged, the (unforced) push below is rejected and
+            # errexit stops the run before the teardown.
+            ahead=$(git rev-list --count "$remote_tip..HEAD")
         fi
     fi
     # Track whether origin has every local commit — only then is local-branch
