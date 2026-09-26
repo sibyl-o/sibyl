@@ -162,3 +162,12 @@ def test_the_targeted_read_raises_on_a_database_error():
 
     with pytest.raises(ConnectionError):
         checkpoint_keyed_keys(DOM, db=_Broken())
+
+
+def test_under_pytest_the_ambient_read_is_sealed():
+    """The conftest seals the boot check's ambient read, so no unit test's boot reads a
+    real ledger (on a gmk CI runner, production's). Called through the MODULE attribute:
+    a name imported at module load is the unsealed original."""
+    import sibyl.learning.paper_ledger as pl
+
+    assert pl.checkpoint_keyed_keys("weather") == set()

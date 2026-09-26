@@ -71,7 +71,6 @@ from sibyl.civil import civil_day  # noqa: E402
 from sibyl.learning.account_reconciliation import (  # noqa: E402
     BANKROLL_CONTRACT_ID,
     Reconciliation,
-    ReconciliationError,
     SettleClass,
     bankroll_reseed_event,
     bankroll_reseed_key,
@@ -1228,9 +1227,8 @@ def run(
                     b, repo_root=repo_root, host=host, store=store,
                     config_reader=config_reader, bankroll_cents=args.bankroll,
                 )  # fmt: skip
-            except (ReconciliationError, Refused) as exc:
-                problems, outstanding = [f"could not verify: {exc}"], []
             except Exception as exc:  # noqa: BLE001 — read-only; report it, verify the next
+                # a ReconciliationError (the venue lookup failed, ...) or an unreadable store
                 problems, outstanding = [f"could not verify: {type(exc).__name__}: {exc}"], []
             failed += bool(problems)
             out(f"VERIFY {b.name}: " + ("PASS" if not problems else "FAIL: " + "; ".join(problems)))
