@@ -318,6 +318,17 @@ def test_the_fake_gh_accepts_every_spelling_real_gh_accepts(tmp_path):
         assert (p.returncode, p.stdout) == (0, f"MERGED {tip}\n"), (argv, p.stderr)
 
 
+@pytest.mark.parametrize(("limit", "rows"), [((), 30), (("--limit", "5"), 5), (("-L", "100"), 31)])
+def test_the_fake_gh_pages_as_real_gh_does(tmp_path, limit, rows):
+    """30 rows by default, else ``--limit``: without this the fake could return every
+    row and a too-small ``--limit`` in the script would never be seen."""
+    f = Fixture(tmp_path)
+    f.prs(*[("OPEN", "e" * 40)] * 31)
+    argv = ["pr", "list", "--head", BRANCH, "--state", "all", *limit, "--json", "state"]
+    p = subprocess.run([str(f.bin / "gh"), *argv], env=f.env, capture_output=True, text=True)
+    assert p.returncode == 0 and len(json.loads(p.stdout)) == rows, p.stderr
+
+
 # ── RED: a squash-merged branch is not re-created ─────────────────────────────────
 
 
@@ -758,8 +769,10 @@ def test_control_an_open_pr_with_its_branch_gone_is_pushed(tmp_path):
     f.ended(p)
 
 
-def test_control_an_up_to_date_upstream_asks_nobody(tmp_path):
-    """MUST SURVIVE. With a live upstream and nothing ahead, the script asks no one."""
+def test_control_an_up_to_date_upstream_never_asks_github(tmp_path):
+    """MUST SURVIVE. With a live upstream and nothing ahead, the script asks gh nothing.
+    (Since round 2 it does ask ORIGIN, through the ls-remote probe; on c3b78b81a it asked
+    no one at all.)"""
     f = Fixture(tmp_path)
     tip = f.commit("a.txt")
     _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
