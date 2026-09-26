@@ -2063,6 +2063,9 @@ _LOOK1_INSERTED, _LOOK1_DUPLICATE, _LOOK1_FAILED = "INSERTED", "DUPLICATE", "FAI
 #: Not a writer status: a dry run writes nothing, so it cannot know whether its look-1
 #: decision would be the FIRST record. Its report says so; it never claims INSERTED.
 _LOOK1_DRY_RUN = "UNKNOWN_DRY_RUN"
+#: A dry run's look-1 FAIL: its decision says it is a dry run, and conditional, so no reader
+#: of the decision alone (the CLI table, the dashboard's audit feed) takes it for a revoke.
+LOOK1_DRY_RUN_REVOKE = "dry_run_revoke_if_first_record"
 _LOOK1_DRY_RUN_NOTE = (
     "the archive status is unknown in a dry run (nothing is written); a real run acts on "
     "this look-1 decision only if it is the first record (a FAIL also revokes when its "
@@ -2280,10 +2283,11 @@ def canary_check(
 
     Returns:
         Dict with keys ``decision`` (one of "promoted", "hold", "no_shadow",
-        "paper_active_advanced", "paper_active_demoted", "shadow_revoked"), ``shadow_id`` (the
-        SOURCE model — paper_active when one exists), ``source_tier``,
-        ``shadow_age_weeks``, ``reason``, and (when the live gate ran)
-        ``live_confirmation`` + ``live_gate_mode``.
+        "paper_active_advanced", "paper_active_demoted", "shadow_revoked", and a dry run's
+        look-1 FAIL, ``LOOK1_DRY_RUN_REVOKE``), ``shadow_id`` (the SOURCE model —
+        paper_active when one exists), ``source_tier``, ``shadow_age_weeks``, ``reason``,
+        (when the live gate ran) ``live_confirmation`` + ``live_gate_mode``, and (for a
+        look-1 decision) ``archive_status``.
     """
     if domain not in _VALID_DOMAINS:
         msg = f"Unknown domain '{domain}'"
@@ -2293,6 +2297,20 @@ def canary_check(
     audit = audit_path or config.audit_path
     domain_cfg = config.for_domain(domain)
     metric_lookup = metric_lookup or _attribution_proxy_metric
+    # A dry run's look-1 PASS or final INSUFFICIENT falls through to the rest of the canary
+    # (the first-record path, previewed). Every later exit then says so: the archive status
+    # is unknown, and a real run acts on it only if it is the first record.
+    dry_run_look1: str | None = None
+
+    def _emit(result: dict[str, Any]) -> dict[str, Any]:
+        if dry_run_look1 is not None:
+            result["archive_status"] = _LOOK1_DRY_RUN
+            result["reason"] = (
+                f"[dry run; look-1 {dry_run_look1}] {result.get('reason', '')}; "
+                f"{_LOOK1_DRY_RUN_NOTE}"
+            )
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
 
     shadow = registry.get_shadow_production(domain)
     paper_active = registry.get_paper_active(domain)  # WS1 pure reader — None if absent
@@ -2390,6 +2408,7 @@ def canary_check(
                         look1,
                         _LOOK1_DRY_RUN_NOTE,
                     )
+                    dry_run_look1 = look1
                 if status == _LOOK1_DUPLICATE or (status == _LOOK1_FAILED and look1 != "FAIL"):
                     held = _look1_not_acted_on(domain, shadow, precomputed_lc, look1, status, now)
                     held["live_gate_mode"] = domain_cfg.live_gate_mode
@@ -2411,7 +2430,9 @@ def canary_check(
                 if status == _LOOK1_DRY_RUN:
                     reason = f"[dry run] {reason}; {_LOOK1_DRY_RUN_NOTE}"
                 result = {
-                    "decision": "shadow_revoked",
+                    "decision": (
+                        LOOK1_DRY_RUN_REVOKE if status == _LOOK1_DRY_RUN else "shadow_revoked"
+                    ),
                     "domain": domain,
                     "shadow_id": shadow.model_id,
                     "source_tier": "shadow_production",
@@ -2457,8 +2478,7 @@ def canary_check(
                 f"need >= {domain_cfg.min_shadow_weeks}wk (soak floor)"
             ),
         }
-        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-        return result
+        return _emit(result)
 
     # Production must exist for a comparison. With none, there is no canary to
     # win and no incumbent for a live paired comparison: under mandatory that is
@@ -2484,8 +2504,7 @@ def canary_check(
                 f"operator bootstrap: `sibyl model promote {source.model_id}`"
             ),
         }
-        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-        return result
+        return _emit(result)
 
     # RSI S2': no automatic weather write into a serving tier until the book serves the
     # registry (S3). Checked here once and applied at every serving write below.
@@ -2505,8 +2524,7 @@ def canary_check(
                 f"no production model, but the slot is not filled: {serving_refusal}"
             ),
         }
-        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-        return result
+        return _emit(result)
 
     if prod is None:
         logger.warning(
@@ -2531,8 +2549,7 @@ def canary_check(
                 f"production exists; promoting directly"
             ),
         }
-        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-        return result
+        return _emit(result)
 
     # If we have neither metric, hold rather than promote on faith. This runs
     # BEFORE Edge A (panel-mandated): a metricless shadow must hold exactly as
@@ -2552,8 +2569,7 @@ def canary_check(
                 f"{'shadow' if shadow_metric is None else 'production'}"
             ),
         }
-        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-        return result
+        return _emit(result)
 
     # ── WS1 PR-2 Edge A: shadow that self-proved advances to paper_active ───
     # Verdict-driven: deferred/insufficient confirms never fire this, so
@@ -2589,8 +2605,7 @@ def canary_check(
                 "live_confirmation": precomputed_lc.to_dict(),
                 "live_gate_mode": domain_cfg.live_gate_mode,
             }
-            _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-            return result
+            return _emit(result)
         if precomputed_lc is not None and precomputed_lc.passed:
             if not config.dry_run:
                 registry.promote(source.model_id, "paper_active")
@@ -2613,8 +2628,7 @@ def canary_check(
                 "live_confirmation": precomputed_lc.to_dict(),
                 "live_gate_mode": domain_cfg.live_gate_mode,
             }
-            _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-            return result
+            return _emit(result)
 
     # ── Layer 0: the canary metric comparison (existing behaviour) ──────────
     canary_beats = shadow_metric > prod_metric
@@ -2688,8 +2702,7 @@ def canary_check(
     if live_conf is not None:
         result["live_confirmation"] = live_conf.to_dict()
         result["live_gate_mode"] = domain_cfg.live_gate_mode
-    _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-    return result
+    return _emit(result)
 
 
 __all__ = [
