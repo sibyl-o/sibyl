@@ -8,15 +8,15 @@ Usage:
 
 This wraps `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]`, which:
 1. **Aborts if the worktree is dirty** (no auto-commit — you decide what to commit).
-2. Pushes unpushed commits to `origin` (so the work is durable even after teardown). An upstream that resolves is
-   first confirmed with `git ls-remote` against the full `refs/heads/<branch>`, because a tracking ref can outlive
-   its remote branch (`fetch.prune` is unset). Unpushed commits are counted against the tip `origin` reports, not the
-   tracking ref (it can be stale in either direction); a tip this clone lacks is fetched first, and if it cannot be,
-   the script refuses. A diverged `origin` rejects the push, and the run stops before the teardown. A branch whose
-   upstream is missing or gone and that has commits beyond
-   `origin/main` then asks GitHub (`gh`, required there) whether its PR already merged or closed: a squash merge
-   deletes the remote branch, and pushing again would re-create it (#2347). If `origin` or gh cannot be asked, it
-   refuses with exit 1 and leaves the worktree in place.
+2. Pushes unpushed commits to `origin` (so the work is durable even after teardown). What `origin` holds is read
+   from `origin` itself, once (`git ls-remote` of the full `refs/heads/<branch>` and `refs/heads/main`), never from a
+   local tracking ref: those can be stale in either direction (`fetch.prune` is unset; a force-push back, a branch
+   re-created elsewhere, or a rewound main), and a new session's `@{u}` is `origin/main` anyway. A tip this clone
+   lacks is fetched first, and if it cannot be, the script refuses. A branch on `origin` is pushed if it has commits
+   `origin`'s lacks; a refused push (a diverged branch) exits 1 before the teardown. A branch not on `origin` that has
+   commits beyond `origin`'s main asks GitHub (`gh`, required there) whether its PR already merged or closed: a
+   squash merge deletes the remote branch, and pushing again would re-create it (#2347). If `origin` or gh cannot
+   be asked, it refuses with exit 1 and leaves the worktree in place.
 3. Optionally opens a draft PR (`--pr`). It skips, with the reason, when there are no commits beyond `origin/main`,
    when the branch's PR already merged or closed at or after the tip (it asks gh even when the branch is live), or
    when gh cannot say.

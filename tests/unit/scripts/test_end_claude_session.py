@@ -6,11 +6,13 @@ re-created the merged branch. It now asks GitHub first:
 - a MERGED or CLOSED PR whose head is the local tip (or a descendant of it) needs no
   push;
 - a branch with no commits beyond origin/main needs neither gh nor a push;
-- a resolving ``@{u}`` (it can be STALE: fetch.prune is unset) is always confirmed with
-  ``git ls-remote`` on the full ``refs/heads/<branch>``, and only the line naming exactly
-  that ref counts;
-- a live branch's unpushed commits are counted against the tip origin REPORTS, never
-  ``@{u}`` (stale either way); a tip the clone lacks is fetched first, or it refuses;
+- what origin holds is read from ORIGIN, once (``git ls-remote`` of the full
+  ``refs/heads/<branch>`` and ``refs/heads/main``, and only a line naming a ref exactly
+  counts), never from a tracking ref: ``@{u}`` and ``origin/main`` can be STALE either
+  way, and a new session's ``@{u}`` is origin/main anyway;
+- a branch on origin is counted against origin's tip of it, one not on origin against
+  origin's main; a tip the clone lacks is fetched first, or it refuses;
+- a push origin refuses (a diverged branch) exits 1 before the teardown;
 - ``--pr`` asks GitHub even for a live branch, and opens nothing for a landed PR;
 - when GitHub or origin cannot be asked, it refuses (exit 1) rather than guesses.
 
@@ -173,9 +175,13 @@ def _git(env: dict[str, str], cwd: Path, *args: str) -> str:
 
 
 class Fixture:
-    """A main repo with the real script, a bare origin, and the session worktree."""
+    """A main repo with the real script, a bare origin, and the session worktree.
 
-    def __init__(self, tmp: Path, *, gh: bool = True) -> None:
+    ``session=True`` is the layout new-claude-session.sh makes: the branch starts at
+    ``origin/main`` and so TRACKS it (``@{u}`` = origin/main). The default starts at the
+    local main with no upstream."""
+
+    def __init__(self, tmp: Path, *, gh: bool = True, session: bool = False) -> None:
         assert shutil.which("jq"), "the fake gh applies --jq with the REAL jq: install jq"
         self.tmp = tmp
         (tmp / "home").mkdir()
@@ -198,7 +204,13 @@ class Fixture:
         _git(self.env, self.main, "remote", "add", "origin", str(self.origin))
         _git(self.env, self.main, "push", "-u", "origin", "main")
         self.wt = tmp / f"sibyl-{TAG}"
-        _git(self.env, self.main, "worktree", "add", "-b", BRANCH, str(self.wt))
+        start = ("origin/main",) if session else ()
+        _git(self.env, self.main, "worktree", "add", "-b", BRANCH, str(self.wt), *start)
+        upstream = subprocess.run(["git", "rev-parse", "--abbrev-ref", "@{u}"], cwd=self.wt,
+                                  env=self.env, capture_output=True, text=True).stdout.strip()  # fmt: skip
+        assert upstream == ("origin/main" if session else ""), (
+            f"precondition: @{{u}} = {upstream!r}"
+        )
 
     def commit(self, name: str) -> str:
         (self.wt / name).write_text(name)
@@ -691,6 +703,170 @@ def test_control_origin_ahead_of_the_tip_is_fetched_and_the_ref_deleted(tmp_path
     assert "pushing" not in p.stdout
     assert f.on_origin() == e and not f.local_branch()
     f.ended(p)
+
+
+# ── origin's own main, and the real session layout (round 5) ─────────────────────────
+
+
+def _seed_origin_with(f: Fixture, commit: str) -> None:
+    """Give origin ``commit``'s objects without any branch naming it."""
+    _git(f.env, f.wt, "push", "origin", f"{commit}:refs/tmp/seed")
+    _git(f.env, f.origin, "update-ref", "-d", "refs/tmp/seed")
+
+
+@pytest.mark.parametrize("layout", ["session", "no-upstream", "stale-upstream"])
+def test_a_rewound_origin_main_is_not_trusted_to_hold_the_work(tmp_path, layout):
+    """E1a-c. The session's commits reached origin's main by a fast-forward push (the
+    local origin/main moved with them), then origin's main was rewound and this clone
+    never fetched. The local origin/main holds the tip; origin holds it nowhere.
+    Measured against the local ref, the branch was deleted as having "no commits
+    beyond origin/main". Measured against origin's own main, the work is unpushed:
+    pushed.
+
+    RED on d4bd0387e in every layout."""
+    f = Fixture(tmp_path, session=layout == "session")
+    base = _git(f.env, f.origin, "rev-parse", "main")
+    f.commit("a.txt")
+    tip = f.commit("c.txt")
+    if layout == "stale-upstream":
+        _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    _git(f.env, f.wt, "push", "origin", "HEAD:main")
+    if layout == "stale-upstream":
+        _git(f.env, f.origin, "update-ref", "-d", f"refs/heads/{BRANCH}")
+    _git(f.env, f.origin, "update-ref", "refs/heads/main", base)
+    assert _git(f.env, f.wt, "rev-list", "--count", "origin/main..HEAD") == "0", (
+        "precondition: the local origin/main is stale-ahead"
+    )
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "pushing 2 unpushed commit(s)" in p.stdout
+    assert "no commits beyond origin/main" not in p.stdout
+    assert f.on_origin() == tip, "the work is on origin"
+    f.ended(p)
+
+
+@pytest.mark.parametrize("layout", ["session", "no-upstream"])
+def test_origin_holding_the_branch_ahead_needs_no_upstream_to_end_cleanly(tmp_path, layout):
+    """E2. This clone never pushed the branch (no upstream, or @{u}=origin/main), but
+    origin holds it at D, a descendant of the tip pushed from elsewhere. Origin
+    already holds every local commit: no push, no gh, the ref deleted.
+
+    RED on d4bd0387e for ``no-upstream``: without a resolving upstream origin was never
+    asked, so it pushed, the push was rejected, and the run failed. (``session``
+    passed there: its @{u}, origin/main, resolved, so origin's branch was asked.)"""
+    f = Fixture(tmp_path, session=layout == "session")
+    tip = f.commit("a.txt")
+    _seed_origin_with(f, tip)
+    d = f.move_origin_to_a_commit_only_it_has(tip, "d")
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "pushing" not in p.stdout and f.gh_calls() == []
+    assert f.on_origin() == d and not f.local_branch()
+    f.ended(p)
+
+
+def test_an_origin_branch_diverged_with_no_upstream_to_it_refuses_at_the_push(tmp_path):
+    """E3. No upstream, and origin holds the branch at X, a sibling of this tip. Its
+    tip is fetched, the local commits it lacks are pushed, origin refuses the
+    non-fast-forward, and the script exits 1 with its OWN refusal: the worktree and
+    the ref kept, origin untouched.
+
+    RED on d4bd0387e: no refusal line (the push's errexit alone)."""
+    f = Fixture(tmp_path)
+    a = f.commit("a.txt")
+    tip = f.commit("c.txt")
+    _seed_origin_with(f, a)
+    x = f.move_origin_to_a_commit_only_it_has(a, "x")
+    p = f.run()
+    assert p.returncode == 1
+    assert "the push to origin failed" in p.stderr
+    assert f.wt.exists() and _git(f.env, f.main, "rev-parse", BRANCH) == tip
+    assert f.on_origin() == x
+
+
+def test_an_unreachable_origin_refuses_with_no_upstream_too(tmp_path):
+    """S6d. With no upstream, origin used to go unasked until the push failed (git's
+    rc 128, and no refusal of the script's own). Origin is now read first, whatever
+    the upstream: exit 1 with the refusal, gh never asked, nothing removed."""
+    f = Fixture(tmp_path)
+    f.commit("a.txt")
+    _git(f.env, f.main, "remote", "set-url", "origin", str(tmp_path / "nowhere.git"))
+    p = f.run()
+    assert p.returncode == 1
+    assert "cannot tell whether origin still has" in p.stderr
+    assert f.wt.exists() and f.local_branch() and f.gh_calls() == []
+
+
+def test_a_new_session_is_not_called_a_stale_tracking_ref(tmp_path):
+    """A new session's @{u} is origin/main, which says nothing about this branch. Its
+    first teardown pushes it and says the branch was not on origin, not that its
+    upstream went stale.
+
+    RED on d4bd0387e: "its upstream is gone from origin (a stale tracking ref)"."""
+    f = Fixture(tmp_path, session=True)
+    tip = f.commit("a.txt")
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "not on origin" in p.stdout and "stale tracking ref" not in p.stdout
+    assert f.on_origin() == tip and not f.local_branch()
+    f.ended(p)
+
+
+def test_a_ref_that_only_ends_like_main_is_not_taken_for_origin_s_main(tmp_path):
+    """The exact-line rule for main too. Origin's main is at its base, and a lookalike,
+    refs/heads/x/refs/heads/main, holds this tip (it sorts after refs/heads/main in
+    ls-remote's output). Taken for main, the tip would read as already on origin's main
+    and the branch would be deleted unpushed. Counted against the real main: pushed."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    _git(f.env, f.wt, "push", "origin", "HEAD:refs/heads/x/refs/heads/main")
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "no commits beyond origin/main" not in p.stdout
+    assert f.on_origin() == tip
+    f.ended(p)
+
+
+def test_control_an_empty_new_session_ends_cleanly(tmp_path):
+    """MUST SURVIVE (passes on d4bd0387e too). The real layout with nothing committed:
+    no commits beyond origin's main, nothing pushed, the ref deleted."""
+    f = Fixture(tmp_path, session=True)
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert "no commits beyond origin/main" in p.stdout
+    assert f.on_origin() is None and not f.local_branch()
+    f.ended(p)
+
+
+def test_origin_s_main_ahead_of_this_clone_is_fetched_before_counting(tmp_path):
+    """Origin's main moved on (M, a commit only origin has) since this clone fetched.
+    The branch is not on origin, so its commits are counted against origin's main,
+    whose tip is fetched first; the session's commit is still beyond it: pushed."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    m = _git(f.env, f.origin, "commit-tree", "main^{tree}", "-p", "main", "-m", "m")
+    _git(f.env, f.origin, "update-ref", "refs/heads/main", m)
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert f.has_commit(m), "origin's main tip was fetched"
+    assert "pushing 1 unpushed commit(s)" in p.stdout and f.on_origin() == tip
+    f.ended(p)
+
+
+def test_origin_s_main_tip_that_cannot_be_fetched_refuses(tmp_path):
+    """As above, but origin cannot send objects (listing its refs still works): what
+    origin's main holds cannot be told, so the script refuses, exit 1, nothing pushed,
+    nothing removed."""
+    f = Fixture(tmp_path)
+    f.commit("a.txt")
+    m = _git(f.env, f.origin, "commit-tree", "main^{tree}", "-p", "main", "-m", "m")
+    _git(f.env, f.origin, "update-ref", "refs/heads/main", m)
+    _git(f.env, tmp_path, "config", "--global", "uploadpack.packObjectsHook", "false")
+    p = f.run()
+    assert p.returncode == 1
+    assert "cannot fetch origin's tip of refs/heads/main" in p.stderr
+    assert not f.has_commit(m), "the fetch really failed"
+    assert f.wt.exists() and f.local_branch() and f.on_origin() is None
 
 
 # ── --pr on a live branch ───────────────────────────────────────────────────────────

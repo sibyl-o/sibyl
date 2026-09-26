@@ -91,15 +91,16 @@ $ scripts/end-claude-session.sh dashboard
 ```
 
 The remote branch stays on `origin` for PR review; the local ref is deleted
-(`--keep-branch` keeps it). An upstream that resolves is confirmed first with
-`git ls-remote` on the full `refs/heads/<branch>`: `fetch.prune` is unset, so a
-tracking ref can outlive a squash-merged branch. For a live branch, unpushed
-commits are counted against the tip `origin` reports, never the tracking ref,
-which can be stale in either direction (a force-push back, or a branch re-created
-elsewhere). A tip this clone lacks is fetched first, and the script refuses if it
-cannot be. A diverged `origin` rejects the push, which stops the run before the
-teardown. A branch whose upstream is missing or gone and that has commits beyond
-`origin/main` is then checked with `gh` (#2347):
+(`--keep-branch` keeps it). What `origin` holds is read from `origin` itself, once:
+one `git ls-remote` of the full `refs/heads/<branch>` and `refs/heads/main`, never
+a local tracking ref. Those can be stale in either direction: `fetch.prune` is
+unset, so a ref outlives a squash-merged branch; a force-push back, a branch
+re-created elsewhere, or a rewound main leaves one AHEAD of `origin`. And a new
+session's `@{u}` is `origin/main`, which says nothing about the branch. A tip this
+clone lacks is fetched first, and the script refuses if it cannot be. A branch on
+`origin` is pushed if it has commits `origin`'s lacks; a refused push (a diverged
+branch) exits 1 before the teardown. A branch not on `origin` that has commits
+beyond `origin`'s main is then checked with `gh` (#2347):
 - **its PR merged or closed at or after the tip:** nothing is pushed, because a squash merge deletes the remote branch
   and a push would re-create it. A merged branch's local ref is deleted; a closed one's is kept (its work is nowhere
   else).
