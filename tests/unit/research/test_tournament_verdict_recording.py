@@ -523,3 +523,32 @@ def test_the_verdict_seam_is_separate_from_the_prereg_seam(tournament):
     prereg, verdict = _RecorderDb(), _RecorderDb()
     tournament.auto_promote_eligible([], registry=object(), _prereg_db=prereg, _verdict_db=verdict)
     assert prereg.rows == []
+
+
+def test_a_row_that_fails_to_build_is_logged_at_ERROR_naming_the_challenger(
+    tournament, caplog, monkeypatch
+):
+    """A lost verdict row must be loud (RSI F1, tau 2026-09-26).
+
+    record_verdict logs its own write failures (WARNING) and returns None. This is the
+    other half: a failure while BUILDING the row (its key, its detail, its bar) reached
+    the per-row ``except`` here and was logged at DEBUG, so the row vanished with no
+    operator-visible trace. One row failing must not take the others with it."""
+    import logging
+
+    real = Tournament._verdict_detail
+
+    def detail(self: Any, decision: AutoPromoteDecision) -> dict[str, Any]:
+        if decision.challenger_name == "cand_b":
+            raise RuntimeError("snapshot build failed")
+        return real(self, decision)
+
+    monkeypatch.setattr(Tournament, "_verdict_detail", detail)
+    db = _RecorderDb()
+    with caplog.at_level(logging.DEBUG, logger="sibyl.research.tournament"):
+        tournament._record_verdicts(_decisions(), [], _db=db)
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert len(errors) == 1, [r.getMessage() for r in caplog.records]
+    assert "cand_b" in errors[0].getMessage() and "NOT recorded" in errors[0].getMessage()
+    assert errors[0].exc_info is not None, "the traceback travels with it"
+    assert len(db.rows) == 2, "the other two rows are still recorded"

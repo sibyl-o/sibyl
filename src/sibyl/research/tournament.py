@@ -1957,9 +1957,15 @@ class Tournament:
                         exc_info=True,
                     )
                 except Exception:  # noqa: BLE001 — one bad row, not the batch
-                    logger.debug(
-                        "verdict archive: row failed for %s",
+                    # Building the row failed (its key, detail or bar): record_verdict
+                    # was never reached, so nothing else reports it. A lost verdict
+                    # must be loud (RSI F1); it was DEBUG, where it vanished.
+                    logger.error(
+                        "verdict archive: row for %s/%s (stage=%s) failed to build; "
+                        "this verdict was NOT recorded",
+                        self.domain,
                         decision.challenger_name,
+                        _stage,
                         exc_info=True,
                     )
         except Exception:  # noqa: BLE001 — archive failures never break a cycle
