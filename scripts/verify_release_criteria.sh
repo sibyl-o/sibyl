@@ -3,7 +3,8 @@
 # checks (docs/adr/006-v1.0-ga-readiness.md) and prints one PASS/FAIL/WARN/SKIP
 # row per gate. Read-only w.r.t. the working tree and repo content (C11 runs
 # `git fetch` to refresh the remote-tracking ref so it can't green-stamp a
-# stale main); no working-tree writes, no temp files.
+# stale main, and C10's `uv run --extra dashboard` may add that extra to the
+# project venv); no working-tree writes, no temp files.
 #
 # --v11 switches to the ADR-026 v1.1 readiness scorecard
 # (docs/adr/026-v1.1-readiness.md). Since the 2026-09-17 amendment (R2 redefined
@@ -94,6 +95,11 @@
 #        step would corrupt the file); post-cut the dated heading satisfies it.
 #   C7 — the ADR's original grep ('Status: Accepted') never matched the actual
 #        markdown ('**Status:** Accepted'); 'Met' also accepted post-cut.
+#   C10 — the checker runs with `--strict-added`, CI's lint-job gate. The ADR's
+#        criterion, "covers all live routes", is what ADDED checks. It also runs
+#        with `--json`: the verdict needs the report, so a checker that could not
+#        load the app is SKIP. The ADR's "exits 0" reads an exit code that a
+#        crash shares with drift. Fixed 2026-09-26.
 #   C12 — the portal endpoints fail OPEN to benign-empty (ops_dashboard catches
 #        read errors and returns count=0 / no tripped layers), so "0 halts" and
 #        "halts unreadable" are indistinguishable from this side. C12 treats a
@@ -376,15 +382,54 @@ check_c9() {
 }
 
 # --- C10: OpenAPI spec covers all live dashboard routes ----------------------
+# --- C10: declared portal OpenAPI spec vs the live FastAPI app -----------------
+# The SAME criterion CI's lint job enforces (`--strict-added`): ADR-006 C10 reads
+# "the OpenAPI spec covers all live dashboard routes", which an ADDED (served,
+# undeclared) route breaks, as a REMOVED one does. CHANGED stays a warning.
+# The checker exits 1 on drift, but ALSO on every failure to load the app (an
+# uncaught import error, or its own SystemExit(<message>)). So the exit code alone
+# cannot tell "drift" from "never reached a verdict": on 2026-09-26 a venv without
+# the dashboard extra (no fastapi) printed "C10 FAIL portal API drift" at a main
+# that had none. The checker's --json report is the proof it ran. With no report,
+# C10 is SKIP. With one, the verdict is the checker's own exit policy,
+# cross-checked against the report (REMOVED or ADDED ⇔ rc 1 under --strict-added).
+# A disagreement is SKIP, because the policy moved or the run broke after printing.
+# stderr is never shown: unknown content (a traceback can carry a DSN).
+# `--extra dashboard` is the dependency the import needs (CI's lint job installs it
+# for the same gate). `uv run` syncs inexactly, so it may ADD that extra to the
+# project venv. It removes nothing.
+C10_CHECK=(scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard --strict-added)
 check_c10() {
     if ! command -v uv >/dev/null 2>&1; then
         record C10 SKIP "uv not available to run the drift check"
         return
     fi
-    if uv run python scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard >/dev/null 2>&1; then
-        record C10 PASS "no drift between declared OpenAPI spec and live FastAPI app"
+    local out rc counts n_decl n_live n_add n_rem n_chg drift
+    out=$(uv run --extra dashboard python "${C10_CHECK[@]}" --json 2>/dev/null)
+    rc=$?
+    counts=$(printf '%s' "$out" | jq -r '
+        select((.added | type) == "array" and (.removed | type) == "array"
+               and (.changed | type) == "array"
+               and (.n_declared | type) == "number" and (.n_actual | type) == "number")
+        | "\(.n_declared) \(.n_actual) \(.added | length) \(.removed | length) \(.changed | length)"' \
+        2>/dev/null)
+    if [ -z "$counts" ]; then
+        record C10 SKIP "the drift checker printed no JSON report (rc=$rc): it never reached a verdict — not a pass, not drift. Run by hand: uv run --extra dashboard python ${C10_CHECK[*]}"
+        return
+    fi
+    read -r n_decl n_live n_add n_rem n_chg <<<"$counts"
+    if [ "$rc" = 0 ] && [ "$n_rem" = 0 ] && [ "$n_add" = 0 ]; then
+        record C10 PASS "the declared spec covers every live route: $n_decl declared / $n_live live endpoints, 0 REMOVED, 0 ADDED ($n_chg CHANGED: warnings)"
+    elif [ "$rc" = 1 ] && [ $((n_rem + n_add)) -gt 0 ]; then
+        drift=$(printf '%s' "$out" | jq -r '
+            def part(k; what): (.[k] | length) as $n
+                | if $n > 0 then "\($n) \(what): \(.[k][:5] | join(", "))\(if $n > 5 then ", …" else "" end)"
+                  else empty end;
+            [part("removed"; "REMOVED (declared, not served)"),
+             part("added"; "ADDED (served, not declared)")] | join("; ")')
+        record C10 FAIL "portal API drift: $drift — run: uv run --extra dashboard python ${C10_CHECK[*]}"
     else
-        record C10 FAIL "portal API drift (run scripts/check_portal_api_drift.py --from-import sibyl.monitoring.ops_dashboard)"
+        record C10 SKIP "the drift checker's exit code and report disagree (rc=$rc, $n_rem REMOVED, $n_add ADDED; under --strict-added it fails on either) — no verdict"
     fi
 }
 
@@ -392,7 +437,10 @@ check_c10() {
 check_c11() {
     local sha rc fresh
     if [ "$FULL" = 1 ]; then
-        if uv run pytest tests/integration/ -m integration -q; then
+        # The extras .github/workflows/integration.yml installs for this suite (a test
+        # pins the two equal). A venv without them cannot spawn pytest, and that
+        # failure-to-run would read as "suite failed", C10's false red again.
+        if uv run --extra dev --extra dashboard --extra db --extra crypto-ml pytest tests/integration/ -m integration -q; then
             record C11 PASS "local integration suite green (--full)"
         else
             record C11 FAIL "local integration suite failed (--full)"
