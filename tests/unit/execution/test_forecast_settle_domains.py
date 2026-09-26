@@ -36,7 +36,7 @@ def _book(name: str) -> tuple[str, set[str]]:
     """``(checkpoint_path, plugin domains)`` from ``configs/<name>.toml``."""
     cfg = tomllib.loads((REPO / "configs" / f"{name}.toml").read_text())
     plugins = set(cfg.get("domains", {})) or {cfg["trader"]["domain"]}
-    return cfg["trader"]["checkpoint_path"], plugins
+    return cfg["trader"].get("checkpoint_path", ""), plugins
 
 
 def _registry(plugins: set[str]) -> Any:
@@ -121,6 +121,7 @@ def test_the_ensembles_sweep_settles_its_weather_rows_and_captures_its_determina
     ("book", "want"),
     [
         ("paper_weather", {"weather"}),  # nonconforming stem: None, then the plugins
+        ("paper_nfl", {"nfl"}),  # no checkpoint_path: None, then the plugins (round 1, S2)
         ("paper_mlb", {"mlb"}),
         ("paper_nhl", {"nhl"}),
         ("paper_economics", {"economics"}),
@@ -162,3 +163,34 @@ def test_the_plugins_decide_only_within_the_resolvable_set():
     trader = _trader("data/paper_weather_ensemble_state.json", {"weather", "crypto"})
     assert trader._forecast_settle_domains() == {"weather"} & _RESULT_RESOLVABLE_DOMAINS
     assert _trader("data/paper_widgets_state.json", {"crypto"})._forecast_settle_domains() == set()
+
+
+# ── round 1 (tau's adjudication 2026-09-26): three pins the verify stage proved missing ──
+
+
+def test_s1_a_none_ledger_domain_is_not_a_declaration():
+    """``_config.ledger_domain`` = None is unset, not declared: it takes the derived path.
+    (``if declared != ""`` would treat it as a declaration and sweep nothing.)"""
+    checkpoint, plugins = _book("paper_weather_ensemble")
+    trader = _trader(checkpoint, plugins)
+    trader._config.ledger_domain = None
+    assert trader._forecast_settle_domains() == {"weather"}
+
+
+@pytest.mark.parametrize(
+    ("plugins", "want"), [({"nfl"}, {"nfl"}), ({"nhl", "crypto"}, {"nhl"}), ({"mlb"}, {"mlb"})]
+)
+def test_s2_the_plugin_fallback_is_the_plugins_not_weather(plugins, want):
+    """A derived book name that is not a market falls back to WHATEVER plugins the book
+    registers, intersected with the resolvable set: not a hard-coded weather."""
+    trader = _trader("data/paper_widgets_state.json", plugins)
+    assert trader._process_ledger_domain() in (None, "widgets")
+    assert trader._forecast_settle_domains() == want
+
+
+def test_s3_a_resolvable_derived_market_is_the_whole_answer():
+    """Exclusivity: a derived resolvable stem is EXACTLY the sweep, never unioned with the
+    book's other resolvable plugins."""
+    trader = _trader("data/paper_mlb_state.json", {"weather"})
+    assert trader._process_ledger_domain() == "mlb"
+    assert trader._forecast_settle_domains() == {"mlb"}

@@ -4956,8 +4956,15 @@ class LiveTrader:
     def _forecast_settle_domains(self) -> set[str]:
         """Domains this book's forecast sweep covers — the ledger re-key's domain leg.
 
-        The explicit process ledger domain when resolvable; else the book's REGISTERED
-        domain plugins (the actual topology). Config-artifact parsing proved fragile:
+        In priority order:
+
+        1. a DECLARED ``ledger_domain``, strictly: ``{declared} & resolvable``;
+        2. a DERIVED name (``_process_ledger_domain``, the checkpoint stem) that IS a
+           resolvable market: exactly ``{derived}``;
+        3. the book's REGISTERED domain plugins (the actual topology) ``& resolvable``;
+        4. nothing.
+
+        Config-artifact parsing proved fragile: Config-artifact parsing proved fragile:
         weather's nonconforming checkpoint stem (``paper_state_weather_v2.json``) and
         nfl's missing ``checkpoint_path`` both made ``_process_ledger_domain`` return
         None → the sweep silently starved every cycle while recording (which has a
@@ -4977,6 +4984,8 @@ class LiveTrader:
         market stem is unaffected: the crypto book's plugins are crypto, which the
         resolvable set excludes.
         """
+        # `_config.ledger_domain` is the SOLE source of a declared domain: nothing else is
+        # a declaration, and an unset or None value takes the derived path.
         declared = getattr(self._config, "ledger_domain", "")
         if declared:
             return {declared} & _RESULT_RESOLVABLE_DOMAINS
