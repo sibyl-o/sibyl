@@ -165,3 +165,18 @@ def test_the_model_listing_sends_the_key_in_its_header_never_its_url(monkeypatch
     headers = dict(req.header_items())
     assert headers.get("X-goog-api-key") == KEY
     assert sum(v.count(KEY) for v in [req.full_url, *headers.values()]) == 1
+
+
+def test_redact_removes_the_url_encoded_form_too():
+    """The test key above (and every real Gemini key: [A-Za-z0-9_-]) URL-encodes to ITSELF,
+    so nothing else can see `_redact`'s encoded branch. A secret whose encoding differs pins
+    it: both forms are removed from a text carrying each."""
+    import urllib.parse
+
+    secret = "k/+=y"
+    encoded = urllib.parse.quote(secret, safe="")
+    assert encoded != secret, "precondition: this secret has a distinct URL-encoded form"
+    text = f"raw={secret} url=https://h/x?key={encoded}&a=1"
+    out = server._redact(text, secret)
+    assert secret not in out and encoded not in out
+    assert out.count("[REDACTED]") == 2
