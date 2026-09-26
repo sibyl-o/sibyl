@@ -365,9 +365,9 @@ class TestBackfill:
         monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", _uncaptured)
 
     def test_a_settled_contract_with_no_verdict_is_re_asked(self, monkeypatch):
-        # The permanent hole: our settler resolves on an NWS observation that can
-        # land BEFORE the venue finalises, so the row settles carrying only a
-        # `result=""` capture and leaves the open set forever.
+        # The permanent hole: a row that settles BEFORE the venue finalises (before
+        # #2313 on an NWS observation, carrying only a `result=""` capture; since #2326
+        # on a `determined` verdict past the 24h cap) leaves the open set forever.
         events: list = []
         batches: list = []
         _patch_capture(monkeypatch, events, captured_batches=batches)
@@ -553,3 +553,392 @@ class TestOpenContractsOutrankTheBackfill:
         trader._settle_signal_forecasts()  # open contracts, now terminal
         trader._settle_signal_forecasts()  # backfill gets its turn
         assert batches[1] == ("KXHIGHCHI-26AUG01-T60",)
+
+
+# ---------------------------------------------------------------------------
+# #2345: a HELD position is asked about too.
+#
+# Since #2313 a weather position settles only on a captured venue verdict, and the
+# sweep dropped held contracts (`if cid in held: continue`) BEFORE the capture ran.
+# Nobody asked for the verdict a held position waits on, so it waited PENDING
+# forever. On gmk (2026-09-25) that was 28 contracts, every one of them held at its
+# close by the one weather book whose sweep runs.
+# ---------------------------------------------------------------------------
+
+# A real stranded contract (gmk, 2026-09-25): held when its market closed, never asked.
+HELD = "KXHIGHDEN-26SEP23-B80.5"
+# Its neighbouring bracket in the same event, not held: the control.
+UNHELD = "KXHIGHDEN-26SEP23-B78.5"
+
+
+class TestHeldPositionsAreAsked:
+    """The capture asks ``attempted ∪ (held ∩ this domain's open contracts)``. The
+    SETTLE path is unchanged: a held contract never reaches the forecast settler."""
+
+    def test_a_held_contract_is_asked_about(self, monkeypatch):
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        trader = _weather_trader([_row(HELD), _row(UNHELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._settle_signal_forecasts()
+        assert batches == [tuple(sorted((HELD, UNHELD)))]
+
+    def test_a_domain_whose_every_open_contract_is_held_is_still_asked(self, monkeypatch):
+        # The early return: with no unheld contract left, the sweep used to return
+        # before the capture ran.
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        trader = _weather_trader([_row(HELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._settle_signal_forecasts()
+        assert batches == [(HELD,)]
+        assert not any(e[0] == "settler" for e in events), "nothing to forecast-settle"
+
+    def test_held_contracts_are_asked_when_every_unheld_one_is_dead_lettered(self, monkeypatch):
+        # The second early return. The dead-lettered contract stays excluded, as before.
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        trader = _weather_trader([_row(HELD), _row(UNHELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._forecast_dead_letter["weather"] = {UNHELD}
+        trader._settle_signal_forecasts()
+        assert batches == [(HELD,)]
+        assert not any(e[0] == "settler" for e in events)
+
+    def test_with_nothing_held_and_every_contract_dead_lettered_nothing_is_asked(self, monkeypatch):
+        # CONTROL: that sweep returned before the capture, so the backfill did not run
+        # either. It still does not.
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        TestBackfill._patch_backfill(monkeypatch, ["KXHIGHCHI-26SEP10-T80"])
+        trader = _weather_trader([_row(UNHELD)], events)
+        trader._forecast_dead_letter["weather"] = {UNHELD}
+        trader._settle_signal_forecasts()
+        assert batches == []
+
+    def test_a_held_contract_is_asked_even_when_it_is_dead_lettered(self, monkeypatch):
+        # A contract dead-lettered while unheld and bought later is BOTH held and in the
+        # dead-letter set. The dead-letter excludes it from the forecast settler only; its
+        # position still waits on a verdict, so it is still asked. Filtering held ids by
+        # the dead-letter would strand it exactly as #2345 did (r1, M3).
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        trader = _weather_trader([_row(HELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._forecast_dead_letter["weather"] = {HELD}
+        trader._settle_signal_forecasts()
+        assert batches == [(HELD,)]
+
+    def test_a_held_dead_lettered_contract_and_an_unheld_one_are_both_asked(self, monkeypatch):
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        trader = _weather_trader([_row(HELD), _row(UNHELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._forecast_dead_letter["weather"] = {HELD}
+        trader._settle_signal_forecasts()
+        assert batches == [tuple(sorted((HELD, UNHELD)))]
+        assert [e for e in events if e[0] == "settler"] == [("settler", (UNHELD,))]
+
+    def test_a_contract_both_held_open_and_backfill_eligible_is_asked_once(self, monkeypatch):
+        # Reachable: a held contract whose position row settled while its other rows are
+        # still open is in the OPEN tier and in the settled-rows backfill. One fetch slot
+        # and one stored row, never two (r1, M4).
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        TestBackfill._patch_backfill(monkeypatch, [HELD])
+        trader = _weather_trader([_row(HELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._settle_signal_forecasts()
+        assert batches == [(HELD,)]
+
+    def test_a_held_contract_is_never_handed_to_the_forecast_settler(self, monkeypatch):
+        # A held position settles through `_settle_expired`, with its real P&L.
+        events: list = []
+        _patch_capture(monkeypatch, events, captured_batches=[])
+        trader = _weather_trader([_row(HELD), _row(UNHELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._settle_signal_forecasts()
+        assert [e for e in events if e[0] == "settler"] == [("settler", (UNHELD,))]
+        assert [e for e in events if e[0] == "settle"] == [("settle", UNHELD, True)]
+
+    def test_an_unheld_contract_is_handled_exactly_as_before(self, monkeypatch):
+        """CONTROL: holding one contract changes nothing for the others. Apart from the
+        capture, the sweep makes the same settler call and the same ledger writes as a
+        sweep in which the held contract does not appear at all."""
+
+        def _run(rows, held):
+            events: list = []
+            _patch_capture(monkeypatch, events, captured_batches=[])
+            trader = _weather_trader(rows, events)
+            trader._pnl_tracker.open_position_ids = held
+            trader._settle_signal_forecasts()
+            return [e for e in events if e[0] != "capture"]
+
+        with_held = _run([_row(HELD), _row(UNHELD)], {HELD})
+        assert with_held == _run([_row(UNHELD)], set())
+        assert with_held  # the comparison is not between two empty sweeps
+
+    def test_a_held_contract_with_no_open_row_in_this_domain_is_not_asked(self, monkeypatch):
+        # `held ∩ this domain's open contracts`, not every held id: a book can hold a
+        # position whose rows are not in this domain's open set.
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        trader = _weather_trader([_row(UNHELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD, "KXNHLGAME-26JUN30SEADAL-SEA"}
+        trader._settle_signal_forecasts()
+        assert batches == [(UNHELD,)]
+
+    def test_a_held_contract_in_a_non_capture_domain_is_not_asked(self, monkeypatch):
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        held_nhl = "KXNHLGAME-26JUN30SEADAL-SEA"
+        trader = _weather_trader([_row(held_nhl), _row("KXNHLGAME-26JUN30BOSNYR-BOS")], events)
+        trader._process_ledger_domain = lambda: "nhl"  # type: ignore[method-assign]
+        trader._forecast_settle_domains = lambda: {"nhl"}  # type: ignore[method-assign]
+        trader._pnl_tracker.open_position_ids = {held_nhl}
+        trader._settle_signal_forecasts()
+        assert batches == []
+
+    def test_a_full_window_of_held_contracts_is_not_a_stuck_backlog(self, monkeypatch):
+        # "FULL window fetched but 0 settled" means unresolvable rows pin the backlog.
+        # A window of held contracts had nothing to settle here and was not counted
+        # before; it still is not (that half is a control, and holds on main too). The
+        # window IS now asked about, which main never did.
+        import sibyl.execution.live_trader as lt
+
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        monkeypatch.setattr(lt, "_OPEN_FORECAST_DEFAULT_LIMIT", 2)
+        trader = _weather_trader([_row(HELD), _row(UNHELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD, UNHELD}
+        trader._settle_signal_forecasts()
+        assert batches == [tuple(sorted((HELD, UNHELD)))]
+        assert trader._forecast_full_window_zero.get("weather") is None
+
+    def test_a_full_window_pinned_by_dead_letters_is_still_counted(self, monkeypatch):
+        # CONTROL, the other direction: when every unheld row is dead-lettered, the
+        # counter fires, as before, whether or not a held contract is asked about.
+        import sibyl.execution.live_trader as lt
+
+        events: list = []
+        _patch_capture(monkeypatch, events, captured_batches=[])
+        monkeypatch.setattr(lt, "_OPEN_FORECAST_DEFAULT_LIMIT", 2)
+        trader = _weather_trader([_row(HELD), _row(UNHELD)], events)
+        trader._pnl_tracker.open_position_ids = {HELD}
+        trader._forecast_dead_letter["weather"] = {UNHELD}
+        trader._settle_signal_forecasts()
+        assert trader._forecast_full_window_zero.get("weather") == 1
+
+    def test_the_per_sweep_cap_delays_a_held_contract_but_cannot_starve_it(self, monkeypatch):
+        """The cap and the least-recently-asked order still bound the fetches, and a
+        held contract queues like any other. Worst case here: the cap at 2, re-asking
+        allowed every sweep, nothing ever terminal, and the held id sorting LAST. It is
+        asked on sweep ceil(6/2) = 3, then every third sweep: a queue, not a wall."""
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        class _NeverTerminal:
+            def __init__(self, db=None):
+                pass
+
+            def record_many(self, determinations, *, domain):
+                summary = store_mod.CaptureSummary(domain=domain)
+                for _ in determinations:
+                    summary.n_attempted += 1
+                    summary.n_recorded += 1
+                return summary
+
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        monkeypatch.setattr(store_mod, "DeterminationStore", _NeverTerminal)
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 2)
+        monkeypatch.setattr(lt, "_DETERMINATION_RECAPTURE_S", 0.0)
+        held_last = "KXHIGHNY-26SEP24-T66"  # sorts after every KXHIGHDEN id below
+        rows = [_row(f"KXHIGHDEN-26SEP24-B{n}.5") for n in (70, 72, 74, 76, 78)]
+        trader = _weather_trader([*rows, _row(held_last)], events)
+        trader._pnl_tracker.open_position_ids = {held_last}
+        for _ in range(6):
+            trader._settle_signal_forecasts()
+        assert [i for i, batch in enumerate(batches) if held_last in batch] == [2, 5]
+
+
+class _VenueDeterminationTable:
+    """The one table both halves share, in memory.
+
+    The capture's REAL ``DeterminationStore`` inserts into it, and the REAL weather
+    settler reads it through the REAL ``venue_verdicts``. Only the SQL engine is stood
+    in for. Each statement is matched by IDENTITY to the constant it must be, so a new
+    query reaching this fake fails loudly instead of reading as "the venue has not
+    ruled". The verdict read mirrors ``_VERDICTS_FOR_TICKERS`` over ``_USABLE_SQL``:
+    usable means no fetch error, a confirmed attachment and a non-empty result, split
+    by FINALIZED / DETERMINED status.
+    """
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+
+    def execute(self, query, params=None):
+        import sibyl.reality.determination_store as store_mod
+
+        assert query is store_mod._INSERT, query
+        (_id, venue_ticker, result, status, _scalar, fetched_at, _http, fetch_error) = params[:8]
+        requested, domain, attachment = params[10:13]
+        self.rows.append(
+            {
+                "requested_ticker": requested,
+                "venue_ticker": venue_ticker,
+                "venue_result": result,
+                "venue_status": status,
+                "fetched_at": fetched_at,
+                "fetch_error": fetch_error,
+                "domain": domain,
+                "attachment": attachment,
+            }
+        )
+
+    def fetch_all_dicts(self, query, params=None):
+        import sibyl.reality.determination_store as store_mod
+
+        if query is store_mod._UNCAPTURED_SETTLED:
+            return []  # no SETTLED ledger row exists here: the held position's case
+        assert query is store_mod._VERDICTS_FOR_TICKERS, query
+        domain, tickers = params
+        out = []
+        for ticker in sorted(set(tickers)):
+            usable = [
+                r
+                for r in self.rows
+                if r["requested_ticker"] == ticker
+                and r["domain"] == domain
+                and r["fetch_error"] is None
+                and r["attachment"] == "confirmed"
+                and r["venue_result"]
+            ]
+            if not usable:
+                continue
+
+            def _at(status, rows=usable):
+                return [r for r in rows if (r["venue_status"] or "").lower() == status]
+
+            final = sorted({r["venue_result"].lower() for r in _at("finalized")})
+            determined = _at("determined")
+            out.append(
+                {
+                    "ticker": ticker,
+                    "final_verdicts": final or None,
+                    "determined_verdicts": sorted({r["venue_result"].lower() for r in determined})
+                    or None,
+                    "first_unfinalized_at": min(
+                        (r["fetched_at"] for r in determined), default=None
+                    ),
+                }
+            )
+        return out
+
+
+def _patch_venue(monkeypatch, venue, table):
+    """The venue answers from ``venue`` (ticker -> (status, result)), which the test
+    moves; the REAL ``DeterminationStore`` writes every answer into ``table``."""
+    import datetime as _dt
+
+    import sibyl.reality.determination_store as store_mod
+    import sibyl.reality.kalshi_determination as fetch_mod
+
+    real_store = store_mod.DeterminationStore
+
+    def _fetch(tickers, **_kw):
+        for ticker in sorted(tickers):
+            status, result = venue[ticker]
+            yield fetch_mod.VenueDetermination(
+                requested_ticker=ticker,
+                venue_ticker=ticker,
+                venue_result=result,
+                venue_status=status,
+                fetched_at=_dt.datetime.now(_dt.UTC),
+                source_url="u",
+            )
+
+    class _StoreOnTable(real_store):  # type: ignore[misc, valid-type]
+        def __init__(self, db=None):
+            super().__init__(table)
+
+    monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
+    monkeypatch.setattr(store_mod, "DeterminationStore", _StoreOnTable)
+
+
+class TestAHeldPositionSettlesOnceTheVenueFinalizes:
+    """#2345 end to end: the REAL sweep asks, the REAL store writes the shared table,
+    the REAL weather settler reads it for ``_settle_expired``, and a REAL PnLTracker
+    closes the position. Only the network (the venue, NWS) and the SQL engine are
+    stood in for."""
+
+    def test_the_position_settles_after_the_venue_finalizes(self, monkeypatch, tmp_path):
+        import datetime as _dt
+
+        import sibyl.cli.factory as factory_mod
+        import sibyl.execution.live_trader as lt
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher, ObservationData
+        from sibyl.markets.base import Side
+
+        monkeypatch.chdir(tmp_path)  # `_settle_expired` appends to relative log paths
+        table = _VenueDeterminationTable()
+        # DEN's 09-23 market has closed and the venue has not ruled on HELD yet; its
+        # neighbour is already finalized.
+        venue = {HELD: ("closed", ""), UNHELD: ("finalized", "no")}
+        _patch_venue(monkeypatch, venue, table)
+        monkeypatch.setattr(lt, "_DETERMINATION_RECAPTURE_S", 0.0)
+
+        async def _observation(self, city, target_date):  # noqa: ARG001
+            return ObservationData(
+                city=city,
+                target_date=target_date,
+                observed_high_f=79.0,
+                observed_low_f=55.0,
+                precipitation_in=None,
+                snowfall_in=None,
+            )
+
+        async def _close(self):  # noqa: ARG001
+            return None
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _observation, raising=True)
+        monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
+
+        events: list = []
+        # 14:00Z on 09-24: past Denver's local close of 09-23 (06:00Z), inside the
+        # settler's 24h wait for a verdict.
+        settler = factory_mod._make_weather_settler(
+            table, now_fn=lambda: _dt.datetime(2026, 9, 24, 14, 0, tzinfo=_dt.UTC)
+        )
+        trader = _weather_trader([_row(HELD), _row(UNHELD)], events, settler=settler)
+        tracker = PnLTracker(initial_equity_cents=100_000_000)
+        tracker.record_fill(HELD, Side.YES, 9, 36)  # gmk's position: BUY YES 36 @9c
+        trader._pnl_tracker = tracker
+
+        trader._settle_signal_forecasts()
+        trader._settle_expired()
+        assert tracker.open_position_ids == {HELD}
+        assert trader._position_settle_pending == {HELD}
+        # The unheld neighbour settled on the forecast path, exactly as before.
+        assert ("settle", UNHELD, False) in events
+
+        venue[HELD] = ("finalized", "no")
+        trader._settle_signal_forecasts()
+        trader._settle_expired()
+
+        assert tracker.open_position_ids == set(), "the held position never settled"
+        assert HELD in trader._settled_contract_ids
+        assert tracker.realized_pnl_cents == -9 * 36
+        # Its money moved on the position path; it was never forecast-settled.
+        assert not any(e[0] == "settle" and e[1] == HELD for e in events)

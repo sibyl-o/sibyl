@@ -523,8 +523,9 @@ _SCALAR_BRACKET_FORECAST_DOMAINS = frozenset({"crypto"})
 # ADR-021 signal-settlement reconciler (2026-06-30): domains whose UNFILLED signal
 # predictions (recorded WATCH/HOLD names never traded) are settled OFF the trade path
 # via the factory-injected `_contract_settler` — which for these domains resolves any
-# contract by id against authoritative ground truth (NWS observation / final game
-# score), POSITION-INDEPENDENTLY. The keystone bug (flywheel audit): `_settle_expired`
+# contract by id against authoritative ground truth (for weather the venue's own
+# determination since #2313, an NWS observation before it / final game score),
+# POSITION-INDEPENDENTLY. The keystone bug (flywheel audit): `_settle_expired`
 # settles only FILLED positions, so the scoreboard measured the EXECUTED subset, never
 # the SIGNAL (its whole purpose). This generalizes the weather forecast-settle sweep to
 # every settler-resolvable domain — the `_contract_settler` IS the per-domain result
@@ -5003,11 +5004,12 @@ class LiveTrader:
         challenger/cohort books' rows.
 
         Per domain: the factory-injected ``_contract_settler`` resolves contracts
-        against authoritative ground truth (NWS observation / final game score / FRED),
-        position-independently. Contracts held by THIS book are excluded (they settle
-        via ``_settle_expired`` with real PnL); the ``_settled_contract_ids``
-        scanner-suppression set deliberately does NOT gate the sweep — rows the
-        position back-fill missed (crash orphans) must heal here, and
+        against authoritative ground truth (for weather the venue's own determination
+        since #2313 / final game score / FRED), position-independently. Contracts held
+        by THIS book are excluded from it (they settle via ``_settle_expired`` with real
+        PnL) but still offered to the venue-determination capture (#2345); the
+        ``_settled_contract_ids`` scanner-suppression set deliberately does NOT gate the
+        sweep — rows the position back-fill missed (crash orphans) must heal here, and
         ``mark_settled_forecasts`` is idempotent so re-sweeps are free. A row another
         book position-settles later upgrades cleanly (``_mark_settled``'s
         forecast-upgrade clause). Successful writes suppress the scanner + publish on
@@ -5100,16 +5102,18 @@ class LiveTrader:
 
         * ``domain`` must be in ``_DETERMINATION_CAPTURE_DOMAINS`` — weather today.
         * the candidate pool is the sweep's OPEN contracts **plus a BACKFILL** of
-          settled ledger contracts that still carry no usable determination. Open
-          rows alone are not enough: a contract leaves that set the instant our
-          settler resolves it, and our settler resolves on an NWS observation that
-          can be published BEFORE the venue finalises — so the last capture reads
-          ``result=''``, the row settles, and nothing ever re-asks. The backfill
-          also reaches the population the sweep never offers: contracts held as
-          POSITIONS (``if cid in held: continue`` — the rows with real money on
-          them), which settle through ``_settle_expired`` and reach the ledger on
-          the main channel, so a settled row exists for the backfill to find.
-          It does NOT reach a DEAD-LETTERED contract: that one never settles, so
+          settled ledger contracts that still carry no usable FINALIZED
+          determination. Open rows alone are not enough: a contract leaves that set
+          the instant its row settles, and a row can settle BEFORE the venue
+          finalises. Since #2326 that happens on a ``determined`` verdict past the
+          24h cap; before #2313 it happened on an NWS observation, when the last
+          capture could read ``result=''``. Either way nothing would ever re-ask. The open
+          contracts include this book's HELD ones (the rows with real money on
+          them), which the sweep offers here but never to its forecast-settle call
+          (#2345). The backfill cannot be what reaches them: since #2313 a held weather position
+          settles only on a captured verdict, so until one is captured it has no
+          settled row for the backfill to find.
+          The backfill does NOT reach a DEAD-LETTERED contract: that one never settles, so
           it has no settled ledger row — and for the same reason it is not in the
           check's denominator either. See `src/sibyl/reality/README.md` for that
           limit, which is not closed here.
@@ -5237,13 +5241,15 @@ class LiveTrader:
 
         held = set(self._pnl_tracker.open_position_ids)
         idents_by_cid: dict[str, list[dict[str, Any]]] = {}
+        held_open: set[str] = set()
         for r in open_rows:
             cid = str(r["contract_id"])
             if cid in held:
-                continue  # this book's positions settle via _settle_expired w/ real PnL
+                # This book's positions settle via _settle_expired with real PnL, never
+                # through the forecast settler below. They are still ASKED about (#2345).
+                held_open.add(cid)
+                continue
             idents_by_cid.setdefault(cid, []).append(r)
-        if not idents_by_cid:
-            return
 
         # Dead-letter exclusion (head-of-line fix, 2026-07-02): contracts the settler
         # already failed to resolve _FORECAST_DEAD_LETTER_MISSES consecutive sweeps
@@ -5251,9 +5257,6 @@ class LiveTrader:
         # returns them (rows stay open + visible; a restart clears the set).
         dead = self._forecast_dead_letter.setdefault(domain, set())
         attempted = set(idents_by_cid) - dead
-        if not attempted:
-            self._note_full_window_zero(domain, full_window)
-            return
 
         # ADR-031 §1.0: capture the VENUE's own determination for these contracts
         # BEFORE our settler runs, and independently of what it returns. Ordering is
@@ -5261,7 +5264,20 @@ class LiveTrader:
         # would record the venue's verdict only where our parser already produced
         # one, so the two columns could never disagree about a contract our parser
         # got wrong, which is the only disagreement worth having. Fail-soft.
-        self._capture_venue_determinations(domain, attempted)
+        #
+        # The held contracts go to the capture too, and it runs BEFORE both early
+        # returns below (#2345). Since #2313 a weather position settles only on a
+        # captured venue verdict, which `_settle_expired` reads back through the
+        # settler; skipping held contracts here left a held position PENDING unless
+        # some OTHER book's sweep happened to ask for its verdict. The capture's own cap and
+        # least-recently-asked order still bound the fetches. With nothing to ask
+        # (every unheld contract dead-lettered, none held) it is skipped, as before.
+        if attempted or held_open:
+            self._capture_venue_determinations(domain, attempted | held_open)
+        if not attempted:
+            if idents_by_cid:
+                self._note_full_window_zero(domain, full_window)
+            return
 
         try:
             settlements = self._contract_settler(attempted)  # type: ignore[misc]

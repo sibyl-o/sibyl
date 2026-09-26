@@ -139,6 +139,10 @@ is reserved for the script itself failing, so a crash can never be read as a ver
       tickers`) adds settled ledger contracts with no usable determination, which also reaches the
       two populations the sweep never offered: contracts held as POSITIONS (the rows with real
       money on them) and contracts dead-lettered after three misses.
+      *(Corrected 2026-09-25, #2345: it reaches neither. A dead-lettered contract never settles,
+      so it has no settled row. Since #2313 a held weather position settles only on a captured
+      verdict, so it has none until one is captured. The sweep now offers its held contracts
+      to the capture directly.)*
 - [x] The capture pass is bounded in WALL CLOCK, not only in exceptions. It is synchronous on the
       settle path and 25 tickers × 4 attempts × a 10s venue timeout is ~16 minutes of stalled
       weather settlement.
