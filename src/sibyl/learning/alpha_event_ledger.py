@@ -188,6 +188,17 @@ FORECAST_SETTLE_REASONS: frozenset[str] = frozenset(
     {"forecast", "reconciler_cache", "reconciler_api"}
 )
 
+# A settled row a genuine POSITION settle may upgrade (#2353): the settle sweep's own
+# observe-only write. The sweep settles as 'forecast' and, since #2313, weather's as the
+# venue's reason; it always writes gross 0 and cost NULL. A position settle writes the
+# executed gross (and, when its fills are known, a cost), so a row a first book's
+# position already settled is never re-upgraded by a second book. 'reconciler_*'
+# back-fills stay out, as before. One fragment, so the SQL and its test double agree.
+_SWEEP_SETTLED_UPGRADEABLE = (
+    "(settle_reason IN ('forecast', 'venue_determination', 'venue_determined_unfinalized') "
+    "AND gross_pnl_cents = 0 AND cost_cents IS NULL)"
+)
+
 # Domains routed to Kalshi, i.e. the ones whose ledger rows a Kalshi fee may
 # legitimately be derived for. Kept in sync with ``live_trader._LEDGER_DOMAINS``
 # (imported as a literal rather than by reference — ``live_trader`` imports THIS
@@ -1207,16 +1218,18 @@ class AlphaEventLedger:
 
         prediction_id = getattr(event, "prediction_id", None)
 
-        # A row the forecast sweep already settled (settle_reason='forecast',
-        # pnl zeroed) is UPGRADEABLE by a genuine position settle — the sweep is
-        # observe-only and must never permanently block real executed PnL from
-        # landing (panel landmine: cross-book race — a domain-scoped sweep can
-        # forecast-settle a contract another book holds as a position; first-
-        # writer-wins would zero the executed row forever). Forecast-flavored
-        # events never upgrade (defense-in-depth; the ledger is main-channel-only
-        # so measurement publishes shouldn't reach here at all).
+        # A row the settle sweep already settled observe-only (see
+        # `_SWEEP_SETTLED_UPGRADEABLE`) is UPGRADEABLE by a genuine position settle — the
+        # sweep must never permanently block real executed PnL from landing (panel
+        # landmine: cross-book race — a domain-scoped sweep can settle a contract another
+        # book holds as a position; first-writer-wins would zero the executed row
+        # forever). The clause admitted only 'forecast', and since #2313 the weather
+        # sweep settles as the venue's reason, so such positions matched NO row and were
+        # dropped as UNMATCHED (#2353). The upgraded row takes THIS settle's reason.
+        # Forecast-flavored events never upgrade (defense-in-depth; the ledger is
+        # main-channel-only so measurement publishes shouldn't reach here at all).
         open_clause = (
-            "AND (settled_at IS NULL OR settle_reason = 'forecast') "
+            f"AND (settled_at IS NULL OR {_SWEEP_SETTLED_UPGRADEABLE}) "
             if reason != "forecast"
             else "AND settled_at IS NULL "
         )
