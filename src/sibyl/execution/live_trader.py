@@ -4964,7 +4964,7 @@ class LiveTrader:
         3. the book's REGISTERED domain plugins (the actual topology) ``& resolvable``;
         4. nothing.
 
-        Config-artifact parsing proved fragile: Config-artifact parsing proved fragile:
+        Config-artifact parsing proved fragile:
         weather's nonconforming checkpoint stem (``paper_state_weather_v2.json``) and
         nfl's missing ``checkpoint_path`` both made ``_process_ledger_domain`` return
         None → the sweep silently starved every cycle while recording (which has a
