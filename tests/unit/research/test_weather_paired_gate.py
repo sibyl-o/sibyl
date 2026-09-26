@@ -170,8 +170,11 @@ def test_nine_events_are_too_small_and_ten_are_judged():
     assert ten.code is None and ten.passed and ten.method == "bonferroni"
 
 
-def test_an_unreadable_k_refuses_as_insufficient():
-    b = _bound(_gains(20, 0.3, 0.02, 1), None, k=None)
+@pytest.mark.parametrize("k", [None, 0])
+def test_an_unreadable_k_refuses_as_insufficient(k):
+    """No count, or a count of 0 with a θ being judged (unreachable through the door),
+    is not a divisor: refused, never divided by."""
+    b = _bound(_gains(20, 0.3, 0.02, 1), None, k=k)
     assert b.code == G.FAMILY_COUNT_UNREADABLE and G.FAMILY_COUNT_UNREADABLE in G.INSUFFICIENT_CODES
 
 
@@ -343,6 +346,16 @@ def test_an_unpaired_scored_round_is_no_evidence_and_ends_the_streak():
     assert len(counted) == 1 and stop == G.PAIRED_MISSING
     control, stop2, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS)])
     assert len(control) == 3 and stop2 is None
+
+
+def test_an_unpaired_round_behind_a_pass_is_the_verdict_not_a_short_streak():
+    """Through assess: the walk stopped at a round with no evidence, so no judgement was
+    rendered on the streak. PAIRED_MISSING (INSUFFICIENT), not STREAK_BELOW_REQUIRED
+    (FAIL)."""
+    v = G.assess([_week(0, PASS), _week(1, None, paired=None), _week(2, PASS)], digest="d00",
+                 k=1, r2_verdict="PASS", spec=SPEC, family_tag=FAMILY, streak_required=3,
+                 spaced=_spaced)  # fmt: skip
+    assert v.code == G.PAIRED_MISSING and len(v.streak) == 1
 
 
 def test_an_unscored_round_ends_the_streak():
@@ -698,6 +711,8 @@ def test_the_archived_verdict_carries_the_paired_snapshot(tmp_path, monkeypatch)
     assert snap["code"] == "paired_gate_pass" and len(snap["streak"]) == 3
     assert all(len(s["event_set_sha256"]) == 16 for s in snap["streak"])
     assert [s["coverage"] for s in snap["streak"]] == [[1, 1]] * 3, "digests present / K"
+    assert {s["method"] for s in snap["streak"]} == {"maxstat"}, "the round's matrix was used"
+    assert snap["r2"] == t.r2_meta
     base_row = next(r for r in rows if r["subject_id"] != spec.name)
     assert "paired_gate" not in base_row["reason_detail"], "the baseline never reached it"
     rows.clear()
@@ -948,3 +963,24 @@ def test_a_failed_matrix_costs_the_matrix_not_the_round(tmp_path, monkeypatch, c
     out = capsys.readouterr().out
     assert "weather family matrix: FAILED RuntimeError: population load failed" in out
     assert "[tour-round] OK challenger=" in out
+
+
+def test_the_round_script_uses_the_latest_roster_registration(tmp_path, monkeypatch):
+    """record_family_matrix's events are those of the roster θ registered LAST, so every
+    event is forward of every roster θ: here 2 events, where the earlier θ alone sees 3."""
+    from .test_weather_challenger import EV_A, EV_B, REG, _round_script
+    from .test_weather_venue_fitness import AS_OF, _db_of, _event
+
+    ev_c = _event(23, {"B67.5": 0.2, "B69.5": 0.5, "T70": 0.3}, "B69.5",
+                  mids={"B67.5": 10, "B69.5": 60, "T70": 30})  # fmt: skip
+    wp, t, reg, a, b = _two_registered(
+        tmp_path, monkeypatch, second_at=datetime(2026, 9, 21, 13, 0, tzinfo=REG.tzinfo)
+    )
+    t.trials_registry = reg
+    note = _round_script().record_family_matrix(
+        tournament=t, as_of=AS_OF, window_days=None, db=_db_of(EV_A, EV_B, ev_c)
+    )
+    assert note == "2 θ x 2 events"
+    assert [e[0] for e in t.state.family_matrices[AS_OF]["events"]] == [
+        "WX:DAILY_HIGH:2026-09-22:NY", "WX:DAILY_HIGH:2026-09-23:NY",
+    ]  # fmt: skip
