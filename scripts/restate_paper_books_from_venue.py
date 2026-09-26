@@ -143,9 +143,11 @@ BOOKS: tuple[Book, ...] = (
 TRIP_STOPS = (
     "while tripped the per-contract loop breaks at its first statement "
     "(live_trader.py:2187-2188): no market data, model pricing, decision rows "
-    "(_record_alpha_prediction), orders or mark-to-market; the weather_baseline pass records "
-    "nothing (empty ladder index, :6594-6606). Settlement, the forecast sweep and venue "
-    "capture continue. No automatic reset reaches this book (#2374)."
+    "(_record_alpha_prediction) or new orders; the weather_baseline pass records nothing "
+    "(empty ladder index, :6594-6606). Settlement, the forecast sweep and venue capture "
+    "continue, and open positions are still marked from the paper book (:2282-2287), but "
+    "the kill switch's own equity stays frozen (kill_switch.py:442-443). No automatic reset "
+    "reaches this book (#2374)."
 )
 
 
