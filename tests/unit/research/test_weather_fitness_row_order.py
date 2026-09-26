@@ -167,3 +167,150 @@ def test_control_the_event_set_digest_and_seed_were_already_order_free() -> None
     assert G.event_set_sha256(ours) == G.event_set_sha256(theirs)
     seed = G.bootstrap_seed(wp.FAMILY_TAG, AS_OF, ours, G.PAIRED_GATE_V1)
     assert G.bootstrap_seed(wp.FAMILY_TAG, AS_OF, theirs, G.PAIRED_GATE_V1) == seed
+
+
+# ── round 1 (#2381): the gate reads its inputs in key order too ────────────────────
+
+
+def _record(db: _FakeDB, predictor: dict[str, Any]) -> dict[str, Any]:
+    """A challenger's persisted paired record, built as the challenger round builds it."""
+    pop = wf.load_weather_fitness_rows(db, **_window())
+    events, _, _ = wf._challenger_events(pop, datetime.fromisoformat(REGISTERED_AT))
+    return {"events": [wf._paired_entry(predictor, key, rows)[0] for key, rows in events]}
+
+
+def _persisted_reversed(matrix: dict[str, Any]) -> dict[str, Any]:
+    """The same matrix persisted in the opposite order: events and every row alike."""
+    return {
+        "events": list(reversed(matrix["events"])),
+        "b_ch": {d: list(reversed(row)) for d, row in matrix["b_ch"].items()},
+    }
+
+
+def test_a_matrix_persisted_in_another_order_parses_to_the_same_matrix() -> None:
+    """parse_matrix sorts the events and moves every Brier WITH its event."""
+    digest, _ = _theta()
+    matrix = _matrix(_ledger())
+    shuffled = list(range(len(matrix["events"])))
+    random.Random("persisted").shuffle(shuffled)
+    persisted = {
+        "events": [matrix["events"][i] for i in shuffled],
+        "b_ch": {d: [row[i] for i in shuffled] for d, row in matrix["b_ch"].items()},
+    }
+    ours, theirs = G.parse_matrix(matrix), G.parse_matrix(persisted)
+    assert ours is not None and theirs is not None
+    assert theirs == ours
+    by_key = dict(zip((e[0] for e in matrix["events"]), matrix["b_ch"][digest], strict=True))
+    assert [by_key[e[0]] for e in theirs.events] == list(theirs.b_ch[digest]), "rows aligned"
+
+
+def test_a_record_persisted_in_another_order_parses_to_the_same_record() -> None:
+    _, predictor = _theta()
+    record = _record(_ledger(), predictor)
+    persisted = {"events": list(reversed(record["events"]))}
+    ours, theirs = G.parse_paired(record), G.parse_paired(persisted)
+    assert ours is not None and theirs == ours
+    assert [e.key for e in theirs] == sorted(e.key for e in theirs)
+
+
+@pytest.mark.parametrize("reversed_part", ["record", "matrix", "both"])
+def test_inputs_persisted_in_row_order_get_the_bound_and_method_of_sorted_ones(
+    reversed_part,
+) -> None:
+    """The gate itself must not trust the producer's order: a record or matrix written in
+    row order (before #2381, or by a producer bypassing _challenger_events) is judged as
+    if it were sorted."""
+    digest, predictor = _theta()
+    ledger = _ledger()
+    record, matrix = _record(ledger, predictor), _matrix(ledger)
+
+    def bound(rec: dict[str, Any], mat: dict[str, Any]) -> G.RoundBound:
+        events = G.parse_paired(rec)
+        assert events is not None
+        return G.round_lower_bound(
+            events, G.parse_matrix(mat), digest=digest, k=1, spec=G.PAIRED_GATE_V1,
+            family_tag=wp.FAMILY_TAG, round_at=AS_OF,
+        )  # fmt: skip
+
+    ours = bound(record, matrix)
+    theirs = bound(
+        {"events": list(reversed(record["events"]))} if reversed_part != "matrix" else record,
+        _persisted_reversed(matrix) if reversed_part != "record" else matrix,
+    )
+    assert ours.method == "maxstat"
+    assert (theirs.method, theirs.lb, theirs.passed) == (ours.method, ours.lb, ours.passed)
+
+
+_CITIES = {"NY": "KXHIGHNY", "CHI": "KXHIGHCHI", "MIA": "KXHIGHMIA", "DEN": "KXHIGHDEN"}
+
+
+def _multicity_ledger(n_days: int = 30, seed: int = 11) -> _FakeDB:
+    """Four cities a day, one pass per day covering all four, so several events share one
+    ``predicted_at``. An order keyed on anything coarser than the event key (the pass
+    time, say) leaves ties that the row order breaks."""
+    rng = random.Random(seed)
+    db = _FakeDB(cohort=[])
+    first = datetime(2026, 5, 20, 12, 0, tzinfo=UTC)
+    for i in range(n_days):
+        at = first + timedelta(days=i)
+        day = at.date()
+        tag = f"26{_MON[day.month]}{day.day:02d}"
+        for city, series in _CITIES.items():
+            legs = ["B67.5", "B69.5", "T70"]
+            top_p = rng.uniform(0.75, 0.9)
+            split = rng.uniform(0.2, 0.8) * (1.0 - top_p)
+            probs = [top_p, split, 1.0 - top_p - split]
+            rng.shuffle(probs)
+            top = legs[probs.index(top_p)]
+            yes = top if rng.random() < 0.4 else rng.choice([x for x in legs if x != top])
+            event = f"WX:DAILY_HIGH:{day.isoformat()}:{city}"
+            for leg, p in zip(legs, probs, strict=True):
+                mid = rng.randint(20, 50)
+                ticker = f"{series}-{tag}-{leg}"
+                db.cohort.append(_row(ticker, p, event=event, at=at, bid=mid - 1, ask=mid + 1))
+                db.captures[ticker] = ["yes" if leg == yes else "no"]
+    return db
+
+
+def test_events_sharing_a_pass_time_are_still_in_key_order_with_one_bound() -> None:
+    """A tie on predicted_at must not be broken by the row order. (Sorting by pass time
+    survived the one-city ledger above, where every pass time is unique.)"""
+    digest, predictor = _theta()
+    ledger = _multicity_ledger()
+    bounds, orders = set(), set()
+    for how in ["as returned", *ORDERS, "shuffle-c"]:
+        db = ledger if how == "as returned" else _reordered(ledger, how)
+        record = G.parse_paired(_record(db, predictor))
+        pop = wf.load_weather_fitness_rows(db, **_window())
+        keys = [k for k, _ in wf._challenger_events(pop, datetime.fromisoformat(REGISTERED_AT))[0]]
+        assert keys == sorted(keys)
+        assert record is not None
+        orders.add(tuple(keys))
+        bounds.add(
+            G.round_lower_bound(
+                record, None, digest=digest, k=1, spec=G.PAIRED_GATE_V1,
+                family_tag=wp.FAMILY_TAG, round_at=AS_OF,
+            ).lb
+        )  # fmt: skip
+    assert len(orders) == 1 and len(bounds) == 1
+
+
+def test_a_record_and_a_matrix_from_two_loads_keep_the_max_statistic() -> None:
+    """The matrix and each challenger's record are SEPARATE loads of the ledger. When the
+    two came back in different row orders, the parity check (element by element) failed
+    and the gate fell back to Bonferroni over K, a materially lower bound. K = 2 here."""
+    digest, predictor = _theta()
+    other = wp.canonical_predictor(0.5, 0.0)
+    family = {digest: predictor, wp.predictor_digest(other): other}
+    ledger = _ledger()
+    matrix = wf.score_family_round(
+        predictors=family, registered_at=REGISTERED_AT, as_of=AS_OF, db=ledger
+    )
+    assert isinstance(matrix, dict) and len(matrix["b_ch"]) == 2
+    record = G.parse_paired(_record(_reordered(ledger, "reversed"), predictor))
+    assert record is not None
+    bound = G.round_lower_bound(
+        record, G.parse_matrix(matrix), digest=digest, k=2, spec=G.PAIRED_GATE_V1,
+        family_tag=wp.FAMILY_TAG, round_at=AS_OF,
+    )  # fmt: skip
+    assert bound.method == "maxstat", bound.detail

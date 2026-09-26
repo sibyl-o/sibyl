@@ -151,7 +151,14 @@ def _brier_value(x: Any) -> float | None:
 
 
 def parse_paired(paired: Any) -> tuple[PairedEvent, ...] | None:
-    """The round's paired events, or None when the record is absent or malformed.
+    """The round's paired events IN KEY ORDER, or None when the record is absent or
+    malformed.
+
+    KEY ORDER, whatever order the record was persisted in. The bootstrap is positional
+    (its seed hashes the sorted keys, its indices land on positions), so a record in row
+    order, persisted before the producer sorted (PR #2381) or by a producer that does not,
+    would otherwise be judged on another resample than the same events sorted, and fail
+    the parity check against a sorted matrix. :func:`parse_matrix` sorts the same way.
 
     Malformed is fail-closed (no evidence): not a mapping, no ``events`` list, an entry
     that is not ``[str, Brier, Brier, int >= 1]``, a Brier outside [0, 1] or non-finite,
@@ -181,16 +188,18 @@ def parse_paired(paired: Any) -> tuple[PairedEvent, ...] | None:
             return None
         seen.add(key)
         out.append(PairedEvent(key, base, ch, n_cells))
-    return tuple(out)
+    return tuple(sorted(out, key=lambda e: e.key))
 
 
 @dataclass(frozen=True)
 class FamilyMatrix:
     """One round's family matrix (FOLD 6): every family θ scored on the round's events.
 
-    ``events`` is ``(event_key, b_base, n_cells)`` per event; ``b_ch`` maps each family
-    digest to its per-event Brier in ``events`` order. The gain matrix is
-    ``b_base - b_ch``, event x digest.
+    ``events`` is ``(event_key, b_base, n_cells)`` per event, IN KEY ORDER; ``b_ch`` maps
+    each family digest to its per-event Brier in ``events`` order. The gain matrix is
+    ``b_base - b_ch``, event x digest. The bootstrap indexes it by position, so the order
+    is part of the round: :func:`parse_matrix` sorts it, and a paired record is sorted the
+    same way (:func:`parse_paired`).
     """
 
     events: tuple[tuple[str, float, int], ...]
@@ -198,8 +207,12 @@ class FamilyMatrix:
 
 
 def parse_matrix(raw: Any) -> FamilyMatrix | None:
-    """A persisted family matrix, or None when absent or malformed (then the gate falls
-    back to Bonferroni over K: :func:`round_lower_bound`)."""
+    """A persisted family matrix IN KEY ORDER, or None when absent or malformed (then the
+    gate falls back to Bonferroni over K: :func:`round_lower_bound`).
+
+    The events are sorted by key and every digest's row is permuted by the SAME
+    positions, so each Brier stays with its event whatever order the matrix was
+    persisted in (see :class:`FamilyMatrix`)."""
     if not isinstance(raw, Mapping):
         return None
     events, b_ch = raw.get("events"), raw.get("b_ch")
@@ -233,7 +246,10 @@ def parse_matrix(raw: Any) -> FamilyMatrix | None:
         rows[digest] = tuple(float(v) for v in vals if v is not None)
     if not rows:
         return None
-    return FamilyMatrix(tuple(evs), rows)
+    order = sorted(range(len(evs)), key=lambda i: evs[i][0])
+    return FamilyMatrix(
+        tuple(evs[i] for i in order), {d: tuple(row[i] for i in order) for d, row in rows.items()}
+    )
 
 
 def _dated_matrix(matrix: FamilyMatrix | None) -> FamilyMatrix | None:
@@ -387,6 +403,12 @@ def round_lower_bound(
     reproduce this θ's paired record on the same events, the bound is Bonferroni over K
     on this θ's own studentized bootstrap-t (:func:`own_bootstrap_t_lb` at ``alpha / K``;
     F4: the percentile tail at alpha / K under-covers at small n). The reason names it.
+
+    THE ORDER CONTRACT. ``events`` and ``matrix.events`` are in KEY ORDER, as
+    :func:`parse_paired` and :func:`parse_matrix` return them. The resample is
+    positional (the seed hashes the sorted keys; the indices land on positions), so one
+    event set in two orders would get two bounds. The parity check compares the two
+    event lists element by element, so two orders would also fall back to Bonferroni.
     """
     n = len(events)
     if n < spec.min_events_per_round:
