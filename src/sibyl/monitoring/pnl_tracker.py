@@ -791,7 +791,7 @@ class PnLTracker:
         winning side minus the exact FIFO cost basis, ``0`` for a directional
         (BUY/SELL) position, which :meth:`record_settlement` refuses to book, and
         None when no position is open. Used to price a settle on the venue's
-        verdict (``sibyl.reality.account_reconciliation``, #2358, R3).
+        verdict (``sibyl.learning.account_reconciliation``, #2358, R3).
         """
         pos = self._positions.get(contract_id)
         if pos is None or pos.quantity <= 0:

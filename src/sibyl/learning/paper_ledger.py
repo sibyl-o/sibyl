@@ -867,7 +867,7 @@ def apply_ledger_event(tracker: PnLTracker, ev: LedgerEvent) -> None:
     """Apply ONE ledger event to ``tracker``, exactly as :func:`fold_to_tracker` does.
 
     The fold's per-event dispatch, factored out so a replay that must stop at each
-    event (``sibyl.reality.account_reconciliation``, #2358 / R3) goes through the
+    event (``sibyl.learning.account_reconciliation``, #2358 / R3) goes through the
     same code and cannot drift from the fold.
     """
     if ev.event_type == "fill":
