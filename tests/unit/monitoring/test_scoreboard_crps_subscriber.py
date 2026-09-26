@@ -189,9 +189,11 @@ def _settlement(sig: Signal, *, outcome: bool, realized: float) -> SettlementEve
     )
 
 
-def _drive(db: WeatherLedgerFakeDb, cfg: ScoreboardConfig) -> ScoreboardSubscriber:
+def _drive(
+    db: WeatherLedgerFakeDb, cfg: ScoreboardConfig, *, health_ledger: object = None
+) -> ScoreboardSubscriber:
     ledger = AlphaEventLedger(db=db)
-    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg, ledger=health_ledger)
     sigs: dict[str, Signal] = {}
     # Phase 1 — record the whole ladder at decision time.
     for cid, prob, _outcome in _ladder():
@@ -238,6 +240,22 @@ def test_crps_branch_persists_a_crps_series_row(tmp_path):
     # The explicit realized value was used (DECISION 1) — no boundary fallback.
     assert rec["health"]["n_explicit_y"] == 1
     assert rec["health"]["n_fallback_y"] == 0
+
+
+def test_crps_health_exports_the_ledger_miss_split(tmp_path):
+    """#2357: the CRPS series health carries BOTH ledger counters: genuine misses and the
+    settlements that carried no identity at all."""
+    from types import SimpleNamespace
+
+    db = WeatherLedgerFakeDb()
+    cfg = ScoreboardConfig(crps_domains=("weather",), data_root=tmp_path)
+    counters = SimpleNamespace(
+        skipped_missing_identity=0, unmatched_settlements=2, unmatched_no_identity=5
+    )
+    _drive(db, cfg, health_ledger=counters)
+    rec = json.loads((tmp_path / "weather" / "rolling_ic.jsonl").read_text().splitlines()[-1])
+    assert rec["health"]["ledger_unmatched_settlements"] == 2
+    assert rec["health"]["ledger_unmatched_no_identity"] == 5
 
 
 def test_crps_branch_inert_when_weather_not_in_crps_domains(tmp_path):

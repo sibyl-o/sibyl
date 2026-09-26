@@ -34,8 +34,9 @@ contract_id, predicted_at)``. There is no "contract" in a cross-sectional
 equity slate, so:
 
 * ``contract_id`` = the NAME, namespaced: ``EQ:<TICKER>``. Namespaced because
-  ``lookup_open_identity`` matches on ``contract_id`` alone across all domains,
-  and a bare ``AAPL`` would sit in the same key space as a venue ticker.
+  ``lookup_open_identity`` matches on ``contract_id`` and the caller's
+  ``model_id`` with no domain filter, and a bare ``AAPL`` would sit in the same
+  key space as a venue ticker.
 * ``event_ticker`` = the SLATE, ``EQSLATE:<session-date>[:<slate_id>]``. This is
   the true analogue of crypto's bracket partition / weather's ladder: the set of
   rows that form ONE cross-section, which is the unit a rank IC is computed over
@@ -137,7 +138,8 @@ EQUITIES_SLATE_STRATEGY = "equities_slate"
 
 #: ``contract_id`` namespace. A slate row's contract is a NAME, not a venue
 #: contract; the prefix keeps it out of the venue-ticker key space that
-#: ``AlphaEventLedger.lookup_open_identity`` searches without a domain filter.
+#: ``AlphaEventLedger.lookup_open_identity`` searches by contract and model,
+#: without a domain filter.
 EQUITY_CONTRACT_PREFIX = "EQ:"
 
 #: ``event_ticker`` namespace — the cross-section (slate) key.

@@ -742,6 +742,22 @@ def test_scoreboard_surfaces_ledger_health_counters(tmp_path):
     )
     ledger.record_prediction(bad)  # no model_id → skipped_missing_identity += 1
     assert ledger.skipped_missing_identity == 1
+    # Settlements carrying NO identity (#2357): counted apart, not as genuine misses.
+    # TWO of them, so the three exported counters differ (1 / 0 / 2) and a key that
+    # read the wrong counter could not pass.
+    for cid in ("KXNFLGAME-26-YY", "KXNFLGAME-26-ZZ"):
+        ledger.on_settlement(
+            SettlementEvent(
+                contract_id=cid,
+                predicted_prob=0.5,
+                outcome=True,
+                realized_pnl_cents=0,
+                side="yes",
+                domain="nfl",
+                settled_at=datetime.now(UTC),
+            )
+        )
+    assert ledger.unmatched_no_identity == 2
 
     for cid, prob, market, outcome, pnl in _FIXTURE:
         sig = _signal(cid, prob, market)
@@ -754,6 +770,7 @@ def test_scoreboard_surfaces_ledger_health_counters(tmp_path):
     health = scoreboard.last_result.health
     assert health["ledger_skipped_missing_identity"] == 1
     assert health["ledger_unmatched_settlements"] == 0
+    assert health["ledger_unmatched_no_identity"] == 2
     assert "scoreboard_skipped_no_identity" in health
 
 

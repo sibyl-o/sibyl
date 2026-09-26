@@ -220,7 +220,13 @@ def _settlement(sig: Signal, *, outcome: bool, st: str, floor, cap) -> Settlemen
     )
 
 
-def _run(db: ScalarLedgerFakeDb, cfg: ScoreboardConfig, event_tickers: list[str]):
+def _run(
+    db: ScalarLedgerFakeDb,
+    cfg: ScoreboardConfig,
+    event_tickers: list[str],
+    *,
+    health_ledger: object = None,
+):
     """Production-shaped flow: the scanner RECORDS the full bracket ladder of every
     event at decision time, THEN (hours later) the brackets SETTLE one-by-one on
     the bus. Recording the whole ladder up front is what lets the completeness gate
@@ -228,7 +234,7 @@ def _run(db: ScalarLedgerFakeDb, cfg: ScoreboardConfig, event_tickers: list[str]
     from sibyl.domains.shared.scalar_bracket import scalar_bracket_event_id
 
     ledger = AlphaEventLedger(db=db)
-    scoreboard = ScoreboardSubscriber(db=db, config=cfg)
+    scoreboard = ScoreboardSubscriber(db=db, config=cfg, ledger=health_ledger)
     settlements: list[SettlementEvent] = []
     # Phase 1 — record every bracket of every event (scan time).
     for ticker in event_tickers:
@@ -279,6 +285,24 @@ def test_crypto_two_events_writes_rps_series_and_sidecar(tmp_path):
     assert sc["rank_ic"] is None
     assert sc["n_observations"] == 2  # events
     assert sc["ci_metric"] == "rps"
+
+
+def test_crypto_health_exports_the_ledger_miss_split(tmp_path):
+    """#2357: the scalar (RPS) series health carries BOTH ledger counters."""
+    from types import SimpleNamespace
+
+    db = ScalarLedgerFakeDb()
+    cfg = ScoreboardConfig(bootstrap_n=200, data_root=tmp_path)
+    counters = SimpleNamespace(
+        skipped_missing_identity=0, unmatched_settlements=3, unmatched_no_identity=7
+    )
+    _ledger, scoreboard = _run(
+        db, cfg, ["KXBTC-26JUN0508", "KXBTC-26JUN0512"], health_ledger=counters
+    )
+    assert scoreboard.last_scalar_result is not None
+    health = scoreboard.last_scalar_result.health
+    assert health["ledger_unmatched_settlements"] == 3
+    assert health["ledger_unmatched_no_identity"] == 7
 
 
 def test_crypto_batch_by_event_dedup_skips_redundant_recompute(tmp_path):

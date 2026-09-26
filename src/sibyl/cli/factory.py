@@ -125,7 +125,8 @@ def create_settlement_subscribers(
         from sibyl.monitoring.scoreboard import ScoreboardSubscriber
 
         # Pass the settlement-side ledger so the scoreboard surfaces its health
-        # counters (skipped_missing_identity / unmatched_settlements).
+        # counters (skipped_missing_identity / unmatched_settlements /
+        # unmatched_no_identity).
         # defer=True: score on a worker thread, not on the settlement bus.
         # The bus dispatches 9 subscribers synchronously, so scoreboard PG I/O
         # used to block every other subscriber and the settle path itself

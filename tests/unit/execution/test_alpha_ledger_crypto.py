@@ -602,13 +602,17 @@ def test_recover_ledger_identity_lazily_constructs_ledger():
 
 
 def test_settlement_event_recovers_identity_when_registry_lost():
-    """The end-to-end crash scenario (ADR-021 task #51).
+    """The crash scenario (ADR-021 task #51), recovery half.
 
     An open ledger row exists (recorded at decision time, durable in PG), but
     the in-memory ``_signal_registry`` entry is GONE (ungraceful restart). The
     settlement-construction merge logic must recover model identity from the
     ledger so the constructed ``SettlementEvent`` carries model_id + version —
     without it BOTH the ledger back-fill and the scoreboard silently drop it.
+
+    NOT end-to-end: the merge below is a COPY of ``_settle_expired``'s, driven by
+    hand; only the record and ``_recover_ledger_identity`` are the real code. The
+    real merge is driven in ``test_ledger_identity_scope.py``.
     """
     db = _FakeLedgerDb()
     recorder = _make_trader(db)

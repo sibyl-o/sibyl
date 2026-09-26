@@ -2293,6 +2293,12 @@ class ScoreboardSubscriber:
             result.health["ledger_unmatched_settlements"] = getattr(
                 self._ledger, "unmatched_settlements", None
             )
+            # Settlements with no identity at all (no prediction_id, no model_id), counted
+            # apart from the genuine misses above (#2357), so the split is observable here
+            # and not only in a log line.
+            result.health["ledger_unmatched_no_identity"] = getattr(
+                self._ledger, "unmatched_no_identity", None
+            )
 
         self._persist_series(db, result)
         self._write_sidecar(result)
@@ -2547,6 +2553,12 @@ class ScoreboardSubscriber:
             result.health["ledger_unmatched_settlements"] = getattr(
                 self._ledger, "unmatched_settlements", None
             )
+            # Settlements with no identity at all (no prediction_id, no model_id), counted
+            # apart from the genuine misses above (#2357), so the split is observable here
+            # and not only in a log line.
+            result.health["ledger_unmatched_no_identity"] = getattr(
+                self._ledger, "unmatched_no_identity", None
+            )
 
         self._persist_scalar_series(db, result)
         self._append_sidecar(result.domain, scalar_bracket_sidecar_record(result))
@@ -2761,6 +2773,12 @@ class ScoreboardSubscriber:
             )
             result.health["ledger_unmatched_settlements"] = getattr(
                 self._ledger, "unmatched_settlements", None
+            )
+            # Settlements with no identity at all (no prediction_id, no model_id), counted
+            # apart from the genuine misses above (#2357), so the split is observable here
+            # and not only in a log line.
+            result.health["ledger_unmatched_no_identity"] = getattr(
+                self._ledger, "unmatched_no_identity", None
             )
 
         self._persist_crps_series(db, result)

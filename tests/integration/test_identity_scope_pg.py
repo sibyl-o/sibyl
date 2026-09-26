@@ -227,15 +227,34 @@ def test_control_crash_recovery_still_finds_the_books_own_open_row(
     assert _gross(db, mine) == -324
 
 
-def test_control_a_cohort_book_finds_only_its_own(db, models, tmp_path, monkeypatch):
-    """A cohort book (its own tournament id) beside another model's OLDER open row on the
-    same contract: it recovers its own, newer row, and the other stays untouched."""
+@pytest.mark.parametrize("theirs_at", [OLDER, NEWER], ids=["theirs-older", "theirs-newer"])
+def test_a_cohort_book_finds_only_its_own(db, models, tmp_path, monkeypatch, theirs_at):
+    """A cohort book (its own tournament id) beside another model's open row on the same
+    contract, in BOTH orders: it recovers its own row, and the other stays untouched.
+    theirs-older passes on main too; theirs-newer is red on main (the unscoped lookup took
+    the newest row of any model)."""
     own, other = models
     cid = _contract()
-    theirs = _open_row(db, other, cid, OLDER)
-    mine = _open_row(db, own, cid, NEWER)
+    theirs = _open_row(db, other, cid, theirs_at)
+    mine = _open_row(db, own, cid, NEWER if theirs_at == OLDER else OLDER)
     before = _raw(db, theirs)
     _ledger, event = _settle(db, cid, tmp_path, monkeypatch, tournament=own)
     assert event.prediction_id == mine
     assert _gross(db, mine) == -324
     assert _raw(db, theirs) == before
+
+
+def test_recovery_takes_the_newest_open_row_of_the_books_own_model(
+    db, models, tmp_path, monkeypatch
+):
+    """Two OPEN rows of the SAME model on one contract (a re-opened contract): recovery
+    returns the NEWEST (`ORDER BY predicted_at DESC`), and the older one stays open."""
+    own, _other = models
+    cid = _contract()
+    older = _open_row(db, own, cid, OLDER)
+    newer = _open_row(db, own, cid, NEWER)
+    before = _raw(db, older)
+    _ledger, event = _settle(db, cid, tmp_path, monkeypatch, tournament=own)
+    assert event.prediction_id == newer
+    assert _gross(db, newer) == -324
+    assert _raw(db, older) == before

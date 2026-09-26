@@ -839,8 +839,8 @@ def _identityless(ev: SettlementEvent, **keep: Any) -> SettlementEvent:
 
 
 def test_a_settlement_with_no_identity_is_counted_as_by_design_not_as_a_miss(caplog):
-    """#2357: a book that records no predictions (the weather-ensemble book) settles with
-    no prediction_id and no model_id. There was never a row to match: counted apart, at
+    """#2357: a book with no ledger identity (the weather-ensemble book) settles with no
+    prediction_id and no model_id. There is no row it could match: counted apart, at
     INFO, and NOT in `unmatched_settlements`, the scoreboard's genuine-miss signal."""
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)
@@ -873,6 +873,34 @@ def test_control_a_settlement_with_any_identity_is_still_a_genuine_miss(caplog, 
     assert ledger.unmatched_settlements == 1
     assert ledger.unmatched_no_identity == 0
     assert [r for r in caplog.records if r.levelname == "WARNING" and "UNMATCHED" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"prediction_id": "", "model_id": ""}, id="empty-strings"),
+        pytest.param({"model_version": 3}, id="a-version-alone"),
+    ],
+)
+def test_no_identity_means_no_prediction_id_and_no_model_id_whatever_else(fields):
+    """The condition is exactly `not prediction_id and not model_id`: empty strings are no
+    identity (an `is None` test would miss them), and a model_version alone does not make
+    one (nothing can be matched on a version)."""
+    ledger = AlphaEventLedger(db=FakeDb())
+    ev = _identityless(_settlement_for(_stamped_signal(), pnl=250), **fields)
+    assert ledger.mark_settled(ev) is False
+    assert ledger.unmatched_no_identity == 1
+    assert ledger.unmatched_settlements == 0
+
+
+def test_the_no_identity_counter_counts_each_settlement():
+    ledger = AlphaEventLedger(db=FakeDb())
+    base = _identityless(_settlement_for(_stamped_signal(), pnl=250))
+    for i in range(3):
+        # A different settle instant per event, so the replay dedup does not drop them.
+        ev = replace(base, settled_at=datetime(2026, 9, 26, 12, i, tzinfo=UTC))
+        assert ledger.mark_settled(ev) is False
+    assert ledger.unmatched_no_identity == 3
 
 
 def test_unmatched_settlement_never_inserts_even_across_restart():
@@ -923,9 +951,11 @@ def test_lookup_open_identity_none_when_no_row():
 
 
 def test_lookup_open_identity_never_returns_another_models_row():
-    """#2357: two books hold open rows on one contract. The ensemble book minted no
-    identity and recovered "the newest open row of any model", paper-weather's, then
-    wrote its own P&L onto it (26 rows on gmk). The lookup is scoped to the caller."""
+    """#2357: ONE book's open row (model nfl_v3) on a contract. A caller asking under
+    another model id gets nothing; only the row's own model recovers it. On gmk the
+    ensemble book, which minted no identity, recovered "the newest open row of any
+    model" (paper-weather's) and wrote its own P&L onto it (26 rows). The lookup is
+    scoped to the caller."""
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)
     sig = _stamped_signal()
@@ -959,8 +989,14 @@ def test_lookup_open_identity_requires_the_callers_model():
     assert db.queries == []
 
 
-def test_lookup_open_identity_fail_soft_on_db_error():
-    # Fail-soft: a DB error → None (never raises into the settle path).
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("PG down"), ValueError("bad row"), Exception("anything")],
+    ids=["RuntimeError", "ValueError", "Exception"],
+)
+def test_lookup_open_identity_fail_soft_on_db_error(error):
+    # Fail-soft: ANY DB error → None (never raises into the settle path), not only a
+    # RuntimeError.
     class _RaisingDb:
         def execute(self, query, params=None):  # pragma: no cover - unused
             raise AssertionError
@@ -969,7 +1005,7 @@ def test_lookup_open_identity_fail_soft_on_db_error():
             raise AssertionError
 
         def fetch_all_dicts(self, query, params=None):
-            raise RuntimeError("PG down")
+            raise error
 
     ledger = AlphaEventLedger(db=_RaisingDb())
     assert ledger.lookup_open_identity("KXNFLGAME-26-KC", model_id="nfl_v3") is None

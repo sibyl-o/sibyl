@@ -561,10 +561,13 @@ class AlphaEventLedger:
         # NEVER lose data silently. PR-2's scoreboard surfaces these so a skipped
         # prediction or an unmatched settlement is visible, not invisible.
         self.skipped_missing_identity = 0  # predictions dropped: no model_id/version
-        self.unmatched_settlements = 0  # settlements with no open prediction row
+        # Genuine misses: settlements that carry an identity (a prediction_id or a
+        # model_id) and still found no open prediction row.
+        self.unmatched_settlements = 0
         # Settlements that carry NO identity at all (no prediction_id, no model_id):
-        # the settling book records no predictions, so there is nothing to match, by
-        # design (#2357). Counted apart so a genuine miss stays visible in the one above.
+        # the settling book has no ledger identity, so there is no row it could
+        # match, by design (#2357). Counted apart so a genuine miss stays visible in
+        # the one above.
         self.unmatched_no_identity = 0
 
     @property
@@ -1313,15 +1316,15 @@ class AlphaEventLedger:
         #    settlements for reconciliation, if ever needed, belongs in a
         #    separate table, not the canonical measurement ledger.)
         if not prediction_id and not model_id:
-            # No identity at all: the settling book records no predictions (e.g. the
-            # weather-ensemble book, #2357), so there was never a row to match. Not a
+            # No identity at all: the settling book has no ledger identity (e.g. the
+            # weather-ensemble book, #2357), so there is no row it could match. Not a
             # failure, and counted apart so it does not dilute the genuine misses
             # below. A book that HAS an identity always stamps its model_id on the
             # event (LiveTrader._settle_expired), so a lost registry lands below.
             self.unmatched_no_identity += 1
             logger.info(
-                "AlphaEventLedger: settlement %s carries no ledger identity (the "
-                "settling book records no predictions); not matched, by design. "
+                "AlphaEventLedger: settlement %s carries no ledger identity (no "
+                "prediction_id, no model_id); not matched, by design. "
                 "no_identity=%d",
                 key,
                 self.unmatched_no_identity,
