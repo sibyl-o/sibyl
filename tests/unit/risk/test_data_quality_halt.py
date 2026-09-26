@@ -185,6 +185,29 @@ def test_was_halted_during_true_false_and_failopen():
     assert H.was_halted_during(None, domain="equities", start=start, end=end) is False
 
 
+def test_a_strict_read_never_reads_unknown_as_no_halt():
+    """The single-look live gate's read (its decision is final): every way the history
+    cannot be KNOWN raises HaltHistoryUnreadable instead of answering False."""
+    start, end = _dt("2026-06-10T00:00:00"), _dt("2026-06-20T00:00:00")
+    kw = {"domain": "weather", "start": start, "end": end, "strict": True}
+    unparseable = _FakeEventDb([{"payload": "{not json", "created_at": _dt("2026-06-15T00:00:00")}])
+    with pytest.raises(H.HaltHistoryUnreadable, match="query failed"):
+        H.was_halted_during(_FakeEventDb(raise_on_query=True), **kw)
+    with pytest.raises(H.HaltHistoryUnreadable, match="no DB handle"):
+        H.was_halted_during(None, **kw)
+    with pytest.raises(H.HaltHistoryUnreadable, match="unparseable"):
+        H.was_halted_during(unparseable, **kw)
+    # CONTROLS: strictly, an empty trail is still no halt and a real halt is still one...
+    assert H.was_halted_during(_FakeEventDb([]), **kw) is False
+    hit = _FakeEventDb([_halt_row("2026-06-15T00:00:00", "2026-06-15T06:00:00")])
+    assert H.was_halted_during(hit, **kw) is True
+    # ...and the default read stays fail-open on the same three faults.
+    loose = {k: v for k, v in kw.items() if k != "strict"}
+    assert H.was_halted_during(_FakeEventDb(raise_on_query=True), **loose) is False
+    assert H.was_halted_during(None, **loose) is False
+    assert H.was_halted_during(unparseable, **loose) is False
+
+
 def test_set_and_clear_halt_publish_audit_events(monkeypatch):
     published: list[dict] = []
 

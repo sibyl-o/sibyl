@@ -145,13 +145,16 @@ def _look1(verdict: str, sha: str) -> Any:
 
 def test_the_first_look1_record_wins(txn: _TxnDb) -> None:
     """The canary's archive write, twice for one trial: the second pass saw a DIFFERENT
-    look-1 sample and a different verdict. One row, the first one."""
+    look-1 sample and a different verdict. One row, the first one; and the writer TELLS the
+    canary which pass was first (INSERTED, then DUPLICATE: the real ``ON CONFLICT DO
+    NOTHING RETURNING`` returns no row on the conflict), so the canary acts only once."""
     from sibyl.autopilot import live_confirmation as lc
     from sibyl.autopilot import retrain_loop as rl
 
     entry = SimpleNamespace(model_id=f"weather_blend_pgtest_{uuid.uuid4().hex[:12]}", version=1)
-    rl._archive_look1(txn, "weather", entry, _look1(lc.FAIL_SUPERIORITY, "a" * 64), "FAIL")
-    rl._archive_look1(txn, "weather", entry, _look1(lc.PASS_SUPERIORITY, "b" * 64), "PASS")
+    first = rl._archive_look1(txn, "weather", entry, _look1(lc.FAIL_SUPERIORITY, "a" * 64), "FAIL")
+    again = rl._archive_look1(txn, "weather", entry, _look1(lc.PASS_SUPERIORITY, "b" * 64), "PASS")
+    assert (first, again) == ("INSERTED", "DUPLICATE")
     with txn.conn.cursor() as cur:
         cur.execute(
             "SELECT outcome, reason_code, reason_detail->>'event_set_sha256', idempotency_key "

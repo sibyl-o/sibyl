@@ -254,8 +254,21 @@ def _halt_started_overlaps(
     return h_start <= end and h_end >= start
 
 
+class HaltHistoryUnreadable(RuntimeError):
+    """The halt history could not be read, under ``was_halted_during(..., strict=True)``.
+
+    A strict caller must never read "unknown" as "no halt": it gets this instead of False.
+    """
+
+
 def was_halted_during(
-    db: Any, *, domain: str, start: datetime, end: datetime, env: str = "paper"
+    db: Any,
+    *,
+    domain: str,
+    start: datetime,
+    end: datetime,
+    env: str = "paper",
+    strict: bool = False,
 ) -> bool:
     """True iff a data-quality halt for ``domain``/``env`` overlapped ``[start, end]``.
 
@@ -269,8 +282,18 @@ def was_halted_during(
     written (``_persist_event`` degrades silently) AND this read fail-opens — so the
     taint veto is quietly disabled until PG recovers. That double-fail-open is the
     deliberate "never wedge the promotion loop on infra" tradeoff, not a bug.
+
+    ``strict=True`` (the single-look live gate: its decision is FINAL, so a missed veto
+    cannot be corrected by a later look) turns every way this read cannot KNOW into
+    :class:`HaltHistoryUnreadable` instead of False: no DB handle, a query error, and a
+    halt row whose payload cannot be parsed. An empty trail is still False (no evidence of
+    a halt is not an unreadable history). The default stays fail-open.
     """
-    if start is None or end is None or db is None:
+    if start is None or end is None:
+        return False
+    if db is None:
+        if strict:
+            raise HaltHistoryUnreadable("no DB handle to read the halt history")
         return False
     lo = start - _HALT_LOOKBACK  # scan floor >> any real halt duration (see _HALT_LOOKBACK)
     try:
@@ -280,7 +303,11 @@ def was_halted_during(
             "AND payload->>'env' = %s AND created_at >= %s AND created_at <= %s",
             (_DATA_QUALITY_CHANNEL, domain, env, lo, end),
         )
-    except Exception:  # noqa: BLE001 — a degraded PG must not block a promotion decision
+    except Exception as exc:  # noqa: BLE001 — a degraded PG must not block a promotion decision
+        if strict:
+            raise HaltHistoryUnreadable(
+                f"sibyl_events halt query failed: {type(exc).__name__}: {exc}"
+            ) from exc
         logger.warning("was_halted_during: sibyl_events query failed (fail-open)", exc_info=True)
         return False
     for r in rows or []:
@@ -288,7 +315,11 @@ def was_halted_during(
         if isinstance(payload, str):  # defensive: JSONB normally arrives as a dict
             try:
                 payload = json.loads(payload)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError) as exc:
+                if strict:
+                    raise HaltHistoryUnreadable(
+                        f"unparseable halt_started payload for {domain}"
+                    ) from exc
                 # A real halt row we can't parse would be silently treated as
                 # non-overlapping (a missed veto) — surface it rather than hide it.
                 logger.warning(

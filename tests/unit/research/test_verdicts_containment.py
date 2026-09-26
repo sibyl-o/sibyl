@@ -74,4 +74,8 @@ def test_the_gate_paths_actually_exist():
     tripwire is watching something real.
     """
     present = [p for p in GATE_PATHS if p.exists()]
-    assert len(present) >= 4, f"only {len(present)} of {len(GATE_PATHS)} gate paths found"
+    # EVERY listed gate must exist: with a floor below the list (it was >= 4 of 7), a
+    # listed gate could be renamed or deleted and drop out of the tripwire on a green run.
+    assert len(present) == len(GATE_PATHS), (
+        f"only {len(present)} of {len(GATE_PATHS)} gate paths found"
+    )

@@ -171,15 +171,20 @@ def test_a_theta_that_beats_the_incumbent_confirms_superiority(market_theta) -> 
     assert pc.delta_ci_low is not None and pc.delta_ci_low > 0.02
     assert pc.sufficient and not pc.low_sample
     # PR-3b's statistic, recomputed here from its own parts: the seed rule over the
-    # event set, PAIRED_GATE_V1's n_boot, and the tail alpha. Any drift in what the gate
-    # feeds it moves the bound.
+    # event set, PAIRED_GATE_V1's n_boot, and the tail alpha, on the events in the gate's
+    # CANONICAL order (sorted by key: the bootstrap resamples by position). Any drift in
+    # what the gate feeds it, its order included, moves the bound.
     spec = pg.PAIRED_GATE_V1
-    keys = [
-        f"WX:DAILY_HIGH:{(FIRST_DAY + timedelta(days=i // 5)).isoformat()}:{CITIES[i % 5]}"
-        for i in range(60)
-    ]
+    pairs = sorted(
+        (
+            f"WX:DAILY_HIGH:{(FIRST_DAY + timedelta(days=i // 5)).isoformat()}:{CITIES[i % 5]}",
+            g,
+        )
+        for i, g in enumerate(gains)
+    )
+    keys = [k for k, _ in pairs]
     seed = pg.bootstrap_seed(wp.FAMILY_TAG, FLIP.isoformat(), keys, spec)
-    measured = [(1.0 - _p_yes_for_gain(g)) ** 2 - 0.04 for g in gains]
+    measured = [(1.0 - _p_yes_for_gain(g)) ** 2 - 0.04 for _, g in pairs]
     expected = pg.own_bootstrap_t_lb(
         np.asarray(measured), pg.bootstrap_indices(seed, 60, spec.n_boot), spec.alpha
     )
@@ -210,15 +215,50 @@ def test_a_theta_that_does_not_beat_the_incumbent_is_refused(market_theta) -> No
     assert lc_.verdict == lc.FAIL_SUPERIORITY and not lc_.passed
 
 
-def test_the_c1_shape_does_not_confirm_superiority(market_theta) -> None:
-    """RSI PR-3b round 2's C1 (a degenerate-replicate fail-open), at the gate's size:
-    mean 0.0225 above the 0.02 margin, but the bound is not. Fixed at this base
-    (a0876d413, 'a degenerate replicate is scored by sign, never dropped')."""
-    gains = [0.025] * 54 + [0.0] * 6
-    pc = _compare(_events(gains), market_theta)
-    assert pc.mean_delta == pytest.approx(0.0225)
-    assert pc.delta_ci_low is not None and pc.delta_ci_low <= 0.02
-    assert _decide(pc).verdict == lc.FAIL_SUPERIORITY
+def _arrangements(gains: list[float]) -> list[list[float]]:
+    """The same multiset of gains assigned to the fixture's events three ways: as given,
+    reversed, and interleaved. Each puts different events (so different canonical bootstrap
+    positions) on each value."""
+    return [gains, gains[::-1], gains[1::2] + gains[::2]]
+
+
+def test_the_c1_shape_is_bounded_below_its_mean(market_theta) -> None:
+    """RSI PR-3b round 2's C1 (a degenerate-replicate fail-open), at the gate's size: with 6
+    zeros in 60, about 18 of the 10,000 resamples are all 0.025 (zero se). Dropping them
+    made the bound EQUAL the mean (0.0225); scoring them by sign keeps it clearly below.
+    Asserted for every arrangement of the gains over the events.
+
+    This pins the bound, not a verdict. A two-valued sample's bootstrap-t bound is
+    QUANTIZED (each resample's t depends only on how many zeros it drew), and this
+    fixture's two adjacent levels, 0.0197 and 0.0208, straddle the 0.02 margin: which one
+    an arrangement lands on is position luck. (Measured with PR-3b's statistic: 40 of 40
+    random arrangements, each under its own bootstrap seed, gave 0.01971; the fixture's canonical order gives 0.02078. Before the canonical order it read
+    0.0197 by where its rows arrived: round 2's P5.)"""
+    for gains in _arrangements([0.025] * 54 + [0.0] * 6):
+        pc = _compare(_events(gains), market_theta)
+        assert pc.mean_delta == pytest.approx(0.0225)
+        assert pc.delta_ci_low is not None and pc.delta_ci_low < pc.mean_delta - 0.001
+
+
+def test_a_mean_above_the_margin_with_a_bound_clearly_below_it_fails_in_every_order(
+    market_theta,
+) -> None:
+    """The verdict pin the C1 shape cannot give: mean 0.0207, above the 0.02 margin, and a
+    bound about 0.0172 (measured over 40 random arrangements, each under its own bootstrap
+    seed), far from any quantization
+    edge. FAIL_SUPERIORITY for every arrangement over the events and for two permutations of
+    the cohort rows (which the canonical order makes bit-identical)."""
+    base = [0.031] * 40 + [0.0] * 20
+    for gains in _arrangements(base):
+        db = _events(gains)
+        rows = db.cohort
+        for cohort in (rows, rows[::-1], rows[1::2] + rows[::2]):
+            pc = _compare(
+                _WindowedDB(cohort=list(cohort), captures=dict(db.captures)), market_theta
+            )
+            assert pc.mean_delta == pytest.approx(0.02067, abs=1e-5)
+            assert pc.delta_ci_low is not None and pc.delta_ci_low < 0.019, pc.delta_ci_low
+            assert _decide(pc).verdict == lc.FAIL_SUPERIORITY
 
 
 def test_fewer_than_min_n_events_is_insufficient_never_fail(market_theta) -> None:
@@ -235,6 +275,8 @@ def test_the_target_date_floor(market_theta, n_dates: int, expected: str) -> Non
     gains = [0.20 + 0.01 * (i % 7) for i in range(n)]
     pc = _compare(_events(gains, n_dates=n_dates), market_theta, min_n=10)
     assert pc.verdict_inputs["n_dates"] == n_dates
+    # Look-1 is reached at EXACTLY the floor (>=, not >): 7 dates are a look-1, 6 are not.
+    assert pc.verdict_inputs["look1_reached"] is (n_dates == 7)
     assert _decide(pc, min_n=10).verdict == expected
 
 
@@ -540,8 +582,8 @@ def halts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """Records every halt check asked (domain, window, env); answers "no halt"."""
     asked: list[dict[str, Any]] = []
 
-    def _was_halted(db, *, domain, start, end, env):  # noqa: ANN001
-        asked.append({"domain": domain, "start": start, "end": end, "env": env})
+    def _was_halted(db, *, domain, start, end, env, strict=False):  # noqa: ANN001
+        asked.append({"domain": domain, "start": start, "end": end, "env": env, "strict": strict})
         return False
 
     monkeypatch.setattr(lc, "was_halted_during", _was_halted)
@@ -584,7 +626,11 @@ def test_live_confirmation_confirms_a_winning_weather_shadow(
     # The halt check was asked about weather's own halts, in the measured env, over
     # exactly the window the verdict was decided on: from the flip to LOOK-1 (the 14th
     # daily look, the first holding all 60 events), not to the evaluation instant.
-    assert halts == [{"domain": "weather", "start": FLIP, "end": LOOK1, "env": "paper"}]
+    # ...and STRICTLY: a single-look decision is final, so an unreadable halt history must
+    # not read as "no halt".
+    assert halts == [
+        {"domain": "weather", "start": FLIP, "end": LOOK1, "env": "paper", "strict": True}
+    ]
 
 
 def test_live_confirmation_holds_on_a_halt_in_the_measured_window(
@@ -692,6 +738,19 @@ def test_the_frozen_bar_decides_never_the_live_config(
     assert out.n_matched == n_events and out.verdict == verdict
 
 
+@pytest.mark.parametrize("gains", [TIE, WINNERS], ids=["tie", "winners"])
+def test_a_single_look_trial_not_frozen_at_superiority_is_refused(
+    market_theta, halts, monkeypatch, gains: list[float]
+) -> None:
+    """Round-2 verify P6: with a frozen superiority_n above min_n, look-1 would be judged
+    on non-inferiority, so a TIE would be a final PASS. Refused (INSUFFICIENT, naming
+    both numbers) and never decided, whatever the evidence."""
+    db = _live_db(_events(gains), market_theta, superiority_n=100)
+    out = _live(db, market_theta, monkeypatch)
+    assert out.verdict == lc.INSUFFICIENT and not out.passed
+    assert "superiority_n=100" in out.reason and "min_n=60" in out.reason
+
+
 def test_an_unparseable_registration_is_insufficient_never_a_judgement(
     market_theta, halts, monkeypatch
 ) -> None:
@@ -726,42 +785,60 @@ def test_only_a_halt_inside_look1s_window_taints_it(
     market_theta, monkeypatch, halt_at: datetime, verdict: str
 ) -> None:
     monkeypatch.setattr(
-        lc, "was_halted_during", lambda db, *, domain, start, end, env: start <= halt_at < end
+        lc,
+        "was_halted_during",
+        lambda db, *, domain, start, end, env, strict=False: start <= halt_at < end,
     )
     out = _live(_live_db(_events(WINNERS), market_theta), market_theta, monkeypatch)
     assert out.verdict == verdict
 
 
 def _canary_on_the_real_gate(
-    market_theta, monkeypatch, tmp_path: Path, archive: Any, *, halt_at: datetime | None
+    market_theta,
+    monkeypatch,
+    tmp_path: Path,
+    archive: Any,
+    *,
+    halt_at: datetime | None = None,
+    db: _LiveDb | None = None,
+    real_halt_read: bool = False,
 ) -> dict[str, Any]:
-    """One canary pass for the θ as a weather shadow, its live verdict from the REAL gate
-    on 60 winners (look-1 at LOOK1), with a data-quality halt at ``halt_at`` (or none)."""
+    """One canary pass for the θ as a weather shadow at ``now = AS_OF``, its live verdict
+    from the REAL gate (``live_confirmation`` on ``db``; 60 winners by default, look-1 at
+    LOOK1), with the canary's own clock forwarded. The halt read is patched to a halt at
+    ``halt_at`` (or none), unless ``real_halt_read``: then the REAL ``was_halted_during``
+    reads ``db``. The registry file persists across passes in one test."""
     from sibyl.autopilot import retrain_loop as rl
     from sibyl.models.registry import ModelRegistry
+    from sibyl.research import weather_predictor as wp
 
     from ..autopilot.test_canary_mandatory_no_live_gate import _beats, _cfg, _entry
 
-    name, version, _reg = market_theta
+    name, version, theta_reg = market_theta
     reg = ModelRegistry(path=tmp_path / "canary_registry.json", backend="json")
     if reg.get("weather_v2") is None:
         reg.register(_entry("weather_v2", "weather", 2, tmp_path, status="production"))
         reg.register(
             _entry(name, "weather", version, tmp_path, status="shadow_production", age_weeks=5)
         )
-    monkeypatch.setattr(
-        lc,
-        "was_halted_during",
-        lambda db, *, domain, start, end, env: halt_at is not None and start <= halt_at < end,
-    )
-    db = _live_db(_events(WINNERS), market_theta)
+    if not real_halt_read:
+        monkeypatch.setattr(
+            lc,
+            "was_halted_during",
+            lambda db, *, domain, start, end, env, strict=False: (
+                halt_at is not None and start <= halt_at < end
+            ),
+        )
+    monkeypatch.setattr(wp, "scoring_registry", lambda: theta_reg)
+    live_db = db if db is not None else _live_db(_events(WINNERS), market_theta)
     return rl.canary_check(
         "weather",
         _cfg(tmp_path, "mandatory"),
         reg,
+        now=AS_OF,
         metric_lookup=_beats(name),
-        live_confirmation_fn=lambda **_kw: _live(db, market_theta, monkeypatch),
-        _record_verdict=archive,
+        live_confirmation_fn=lambda **kw: lc.live_confirmation(live_db, **kw),
+        _write_verdict=archive,
     )
 
 
@@ -803,6 +880,139 @@ def test_dropping_the_halt_after_the_archive_cannot_redecide_end_to_end(
     assert [c["outcome"] for c in archive.calls] == ["INSUFFICIENT", "PASS"]
     (row,) = archive.rows.values()
     assert (row["outcome"], row["reason_code"]) == ("INSUFFICIENT", "halted_in_look1_window")
+
+
+# ── round-2 verify: row order (C2), act once (C3), a strict halt read (C4) ─────────
+
+
+@pytest.mark.parametrize("order", ["reversed", "interleaved"])
+def test_the_bound_does_not_depend_on_the_databases_row_order(market_theta, order: str) -> None:
+    """C2 (P4/P5): the cohort statement has no ORDER BY and the bootstrap resamples by
+    POSITION, so the same ledger in another row order used to give another bound, and at
+    the margin another verdict. Events and their rows are now put in a canonical order:
+    the bound is bit-identical. "interleaved" also splits each event's legs apart."""
+    a = _events(WINNERS)
+    rows = list(reversed(a.cohort)) if order == "reversed" else a.cohort[1::2] + a.cohort[::2]
+    b = _WindowedDB(cohort=rows, captures=dict(a.captures))
+    pa, pb = _compare(a, market_theta), _compare(b, market_theta)
+    for k in ("event_set_sha256", "seed", "window", "n_events"):
+        assert pa.verdict_inputs[k] == pb.verdict_inputs[k], k
+    assert pa.delta_ci_low == pb.delta_ci_low and pa.mean_delta == pb.mean_delta
+    assert _decide(pa).verdict == _decide(pb).verdict == lc.PASS_SUPERIORITY
+
+
+def test_a_halted_first_record_is_never_revoked_by_a_later_read_end_to_end(
+    market_theta, monkeypatch, tmp_path: Path
+) -> None:
+    """C3 (P1): a TIE whose look-1 was halted is archived INSUFFICIENT. The next run's halt
+    read no longer sees the halt, so the recompute reads FAIL: DUPLICATE, no revoke."""
+    from ..autopilot.test_weather_look1_canary import _Archive
+
+    db = _live_db(_events(TIE), market_theta)
+    archive = _Archive()
+    r1 = _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, archive, halt_at=FLIP + timedelta(days=10), db=db
+    )
+    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, archive, db=db)
+    assert r1["decision"] == "hold"
+    assert [c["outcome"] for c in archive.calls] == ["INSUFFICIENT", "FAIL"]
+    assert r2["decision"] == "hold" and r2["archive_status"] == "DUPLICATE", r2
+    (row,) = archive.rows.values()
+    assert (row["outcome"], row["reason_code"]) == ("INSUFFICIENT", "halted_in_look1_window")
+
+
+def test_a_pass_first_record_is_never_revoked_after_a_retroactive_edit_end_to_end(
+    market_theta, monkeypatch, tmp_path: Path
+) -> None:
+    """C3 (P3): look-1 PASSes and is archived. A retroactive quarantine of 30 in-window
+    events then moves look-1 onto a later, losing sample, and the recompute reads FAIL:
+    DUPLICATE, no revoke. The first decision stands (M4 sees the drift)."""
+    from ..autopilot.test_weather_look1_canary import _Archive
+
+    modest = [0.03 + 0.01 * (i % 5) for i in range(60)]
+    head = _events(modest)
+    post = _events([-0.035 + 0.005 * (i % 3) for i in range(60)], first_day=date(2026, 10, 16))
+    archive = _Archive()
+    r1 = _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, archive, db=_live_db(_merge(head, post), market_theta)
+    )
+    events_in_order = list(dict.fromkeys(r["event_ticker"] for r in head.cohort))
+    gone = set(events_in_order[:30])
+    edited = _live_db(_merge(head, post), market_theta)
+    edited.cohort = [r for r in edited.cohort if r["event_ticker"] not in gone]
+    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, archive, db=edited)
+    assert r1["decision"] == "hold"
+    assert [c["outcome"] for c in archive.calls] == ["PASS", "FAIL"]
+    assert r2["decision"] == "hold" and r2["archive_status"] == "DUPLICATE", r2
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "PASS"
+
+
+class _HaltDb(_LiveDb):
+    """_LiveDb that also answers the REAL was_halted_during's sibyl_events query: one halt
+    inside look-1's window ("row"), a query error ("raise"), or an empty trail."""
+
+    halt_mode = "none"
+
+    def fetch_all_dicts(self, query, params=None):  # noqa: ANN001, ANN201
+        if "FROM sibyl_events" in query:
+            if self.halt_mode == "raise":
+                raise RuntimeError("canceling statement due to statement timeout")
+            if self.halt_mode == "row":
+                t0 = FLIP + timedelta(days=10)
+                return [
+                    {
+                        "payload": {
+                            "env": "paper",
+                            "halted_at": t0.isoformat(),
+                            "expires_at": (t0 + timedelta(hours=2)).isoformat(),
+                        },
+                        "created_at": t0,
+                    }
+                ]
+            return []
+        return super().fetch_all_dicts(query, params)
+
+
+def test_an_unreadable_halt_history_is_a_read_fault_never_a_decision(
+    market_theta, monkeypatch
+) -> None:
+    """C4 (P2), at the gate: the REAL halt read, its query erroring. Strictly, that is not
+    "no halt": INSUFFICIENT with the read fault, carrying NO comparison (so no look-1)."""
+    base = _events(TIE)
+    db = _HaltDb(cohort=base.cohort, captures=base.captures)
+    db.prereg = _prereg(market_theta[0], market_theta[1])
+    db.halt_mode = "raise"
+    out = _live(db, market_theta, monkeypatch)
+    assert out.verdict == lc.INSUFFICIENT and not out.passed
+    assert "halt history unreadable" in out.reason and out.paired == {}
+
+
+def test_a_transient_halt_read_error_never_revokes_end_to_end(
+    market_theta, monkeypatch, tmp_path: Path
+) -> None:
+    """C4 (P2), through the canary: run 1 reads the halt and archives look-1 as halted; run
+    2's halt query errors. Fail-open, that read "no halt" and the TIE's FAIL revoked the θ.
+    Strict, it is a read fault: nothing archived, nothing done, retried next run."""
+    from ..autopilot.test_weather_look1_canary import _Archive
+
+    base = _events(TIE)
+    db = _HaltDb(cohort=base.cohort, captures=base.captures)
+    db.prereg = _prereg(market_theta[0], market_theta[1])
+    archive = _Archive()
+    db.halt_mode = "row"
+    r1 = _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, archive, db=db, real_halt_read=True
+    )
+    db.halt_mode = "raise"
+    r2 = _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, archive, db=db, real_halt_read=True
+    )
+    assert r1["decision"] == "hold"
+    (row,) = archive.rows.values()
+    assert row["reason_code"] == "halted_in_look1_window"
+    assert len(archive.calls) == 1  # run 2 had no look-1 to archive
+    assert r2["decision"] != "shadow_revoked", r2
 
 
 def test_control_no_pre_registration_is_still_insufficient(

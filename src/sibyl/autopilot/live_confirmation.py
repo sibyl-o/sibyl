@@ -77,7 +77,7 @@ from sibyl.monitoring.scoreboard_pairs import (
     paired_comparison,
 )
 from sibyl.research.weather_live_gate import WEATHER_LIVE_METRIC_KIND
-from sibyl.risk.data_quality_halt import was_halted_during
+from sibyl.risk.data_quality_halt import HaltHistoryUnreadable, was_halted_during
 
 logger = logging.getLogger(__name__)
 
@@ -1057,6 +1057,27 @@ def live_confirmation(
                 ),
                 pre_registered=True,
             )
+        # One look decides, so the frozen bar must ask for superiority AT that look: with
+        # min_n < superiority_n, look-1 would be judged on non-inferiority and a tie
+        # could be a final PASS. Refused, never decided.
+        if gate_cfg.superiority_n != gate_cfg.min_n:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    "INSUFFICIENT: a single-look weather trial must be frozen with "
+                    f"superiority_n == min_n; this one has superiority_n={gate_cfg.superiority_n} "
+                    f"and min_n={gate_cfg.min_n}, so look-1 would not ask for superiority; "
+                    "re-register or cancel this trial"
+                ),
+                pre_registered=True,
+            )
         since_dt = _parse_registered_at(prereg.registered_at)
         if since_dt is None:
             return _insufficient(
@@ -1191,9 +1212,46 @@ def live_confirmation(
             metric_kind=metric_kind_for_domain(d),
         )
     )
-    if window is not None and was_halted_during(
-        db, domain=d, start=window[0], end=window[1], env=_LIVE_MEASUREMENT_ENV
-    ):
+    halted = False
+    if window is not None:
+        try:
+            halted = was_halted_during(
+                db,
+                domain=d,
+                start=window[0],
+                end=window[1],
+                env=_LIVE_MEASUREMENT_ENV,
+                strict=d in SINGLE_LOOK_DOMAINS,
+            )
+        except HaltHistoryUnreadable as exc:
+            # A single-look decision is FINAL, so "could not read the halt history" must
+            # not read as "no halt". INSUFFICIENT with the read fault, and NO comparison
+            # attached: the canary sees no look-1 (nothing archived, no action), and the
+            # next run reads the history again.
+            logger.warning(
+                "live-gate INSUFFICIENT (halt history unreadable): challenger=%s v%s "
+                "domain=%s window %s..%s: %s",
+                challenger_id,
+                challenger_version,
+                d,
+                window[0],
+                window[1],
+                exc,
+            )
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=f"INSUFFICIENT: FAIL-CLOSED halt history unreadable: {exc}",
+                pre_registered=True,
+                n_matched=pc.n_matched,
+            )
+    if halted and window is not None:  # `halted` implies a window; the check narrows it
         logger.warning(
             "live-gate INSUFFICIENT (data-quality halt): challenger=%s v%s domain=%s "
             "live-settled window %s..%s overlaps a data-quality halt — evidence untrusted",

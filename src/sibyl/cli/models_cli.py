@@ -244,14 +244,23 @@ def _warn_weather_not_served(domain: str, model_id: str, to_status: str) -> None
     """
     if (domain or "").lower() != "weather" or to_status not in _SERVING_TIERS:
         return
-    from sibyl.domains.weather import serving
+    # A warning must never stop the operator's command: a capability that cannot be read
+    # is treated as NOT served (the interlock's reading), loudly, and the promote goes on.
+    try:
+        from sibyl.domains.weather import serving
 
-    # The interlock's reading: only a literal True is the capability.
-    if serving.SERVES_REGISTRY_PRODUCTION is True:
-        return
+        # The interlock's reading: only a literal True is the capability.
+        if serving.SERVES_REGISTRY_PRODUCTION is True:
+            return
+        consequence = str(serving.NOT_SERVED_CONSEQUENCE)
+    except Exception as exc:  # noqa: BLE001 — every fault is a warning here, never a stop
+        consequence = (
+            f"serving capability unreadable ({type(exc).__name__}: {exc}): treated as NOT "
+            "served, so the weather book is assumed to keep trading its pinned model_dir"
+        )
     message = (
         f"WARNING: promoting weather model {model_id} to {to_status}: "
-        f"{serving.NOT_SERVED_CONSEQUENCE}. Proceeding because the operator asked."
+        f"{consequence}. Proceeding because the operator asked."
     )
     logger.warning(message)
     console.print(f"[bold red]{message}[/]")

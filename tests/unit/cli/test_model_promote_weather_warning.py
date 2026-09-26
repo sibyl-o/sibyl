@@ -78,6 +78,26 @@ def test_a_capability_that_is_not_literally_true_still_warns(
     assert any(CONSEQUENCE in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.parametrize("attr", ["SERVES_REGISTRY_PRODUCTION", "NOT_SERVED_CONSEQUENCE"])
+def test_an_unreadable_capability_warns_and_the_promote_proceeds(
+    registry: ModelRegistry,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    attr: str,
+) -> None:
+    """Round-2 verify: the warning must never stop the operator's command. A capability
+    that cannot be read is treated as NOT served, loudly, and the promote goes on."""
+    monkeypatch.delattr(serving, attr)
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
+        model_promote_impl("weather_blend_x", "production")
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(
+        "serving capability unreadable (AttributeError" in m and "treated as NOT served" in m
+        for m in warned
+    ), warned
+    assert registry.get("weather_blend_x").status == "production"
+
+
 def test_control_no_warning_for_a_non_serving_tier_or_another_domain(
     registry: ModelRegistry, caplog: pytest.LogCaptureFixture
 ) -> None:

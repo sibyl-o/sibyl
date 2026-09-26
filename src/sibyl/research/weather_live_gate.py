@@ -41,8 +41,12 @@ least ``min_n`` events on at least ``PAIRED_GATE_V1.min_dates`` target dates, an
 verdict is computed on look-1's sample only, however late it is asked: a later look
 re-reports it and never re-decides. For weather ``min_n = superiority_n``, so every look
 past 60 events would test the same fixed margin; deciding on whichever look happened to
-pass is optional stopping, and the grid's single look-1 removes it. The look time depends
-only on the sample SIZE, never on the outcome. Before look-1 the verdict is INSUFFICIENT,
+pass is optional stopping, and the grid's single look-1 removes it. The look time is set
+by the sample's SIZE, never by the gains: an event's INCLUSION does read that event's own
+verdict (the tournament's filters: exactly one YES, no contradictory capture, not
+quarantined, settled in the window), so look-1 can move with outcomes, but no rule reads
+another event's gain, so there is no optional-stopping inflation; it is the tournament's
+population, by construction. Before look-1 the verdict is INSUFFICIENT,
 even when ``[registered_at, as_of)`` already holds 60 events between two grid points.
 A look-1 whose bound is undefined or not finite is a final non-pass.
 
@@ -71,7 +75,8 @@ recorded cells, so a trial frozen with any other incumbent is refused (fail-clos
 paired on cells that are not its incumbent's.
 
 Deterministic: the same ledger gives the same look-1, and the same verdict at every
-``as_of`` from look-1 on. Fail-closed:
+``as_of`` from look-1 on, whatever order the database returns its rows in (events and
+their rows are put in a canonical order before the positional bootstrap). Fail-closed:
 every reason this cannot MEASURE is returned as a string (INSUFFICIENT with that reason).
 An unexpected fault after the reads (inside the bootstrap, say) raises out of here, and
 ``live_confirmation``'s weather branch converts any raise to INSUFFICIENT with its reason.
@@ -192,7 +197,8 @@ def weather_live_comparison(
         if isinstance(measured, str):
             return measured
         look = measured
-        # The look time depends on the sample SIZE only, never on the outcome.
+        # The look time is set by the sample's SIZE, never by the gains (see the module
+        # docstring for what event inclusion does read).
         look1 = len(look.gains) >= min_n and len(look.dates) >= spec.min_dates
         if look1:
             break
@@ -296,6 +302,14 @@ def _measure(db: Any, predictor: Any, registered_at: datetime, end: datetime) ->
     events, n_pre, n_unquoted = wf._challenger_events(pop, registered_at)
     at_flip = [e for e in events if e[1][0].predicted_at <= registered_at]
     events = [e for e in events if e[1][0].predicted_at > registered_at]
+    # CANONICAL ORDER. The cohort statement has no ORDER BY, and the bootstrap resamples by
+    # POSITION (its seed hashes the sorted keys), so the bound must not depend on the order
+    # the database returns rows in: events by key, and each event's rows by (rest cell
+    # last, contract id), which also makes the per-event Brier sums bit-exact.
+    events = sorted(
+        ((key, sorted(rows, key=lambda r: (r.is_rest, r.contract_id))) for key, rows in events),
+        key=lambda e: e[0],
+    )
 
     gains: list[float] = []
     keys: list[str] = []
