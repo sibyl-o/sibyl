@@ -195,3 +195,12 @@ def test_the_weekly_main_stores_an_offset_as_of_as_utc(tmp_path, monkeypatch):
     assert set(state.family_matrices) == {AS_OF_UTC}
     theta_ats = {r["round_at"] for r in state.rounds if r["challenger_name"] == spec.name}
     assert theta_ats == {AS_OF_UTC}
+
+
+def test_as_of_utc_refuses_an_unparsed_stamp():
+    """main() rejects a bad --as-of at parse time. The helper also refuses, so a caller
+    that skips that check can never store an unparsed stamp as a round_at."""
+    from .test_weather_challenger import _round_script
+
+    with pytest.raises(ValueError, match="not an ISO-8601 timestamp"):
+        _round_script()._as_of_utc("2026-13-45")
