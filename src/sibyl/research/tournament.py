@@ -811,6 +811,17 @@ def _train_and_register_full_data(spec: ChallengerSpec, model_id: str, registry:
     )
 
 
+#: The domains whose shadow flip happens in THIS module (``auto_promote_eligible``), and
+#: the incumbent each freezes into its live-gate trial when the challenger's spec names no
+#: parent (:meth:`Tournament._pre_register_live_trial`). Weather's is the family's parent,
+#: ``weather_predictor.PARENT_MODEL_ID`` (a test pins the two equal; importing it here
+#: would be circular).
+_LIVE_TRIAL_FALLBACK_INCUMBENT: dict[str, str] = {
+    "crypto": "crypto_v16b",
+    "weather": "weather_v2",
+}
+
+
 # ---------------------------------------------------------------------
 # Tournament class
 # ---------------------------------------------------------------------
@@ -1758,17 +1769,21 @@ class Tournament:
     ) -> None:
         """Pre-register the ADR-021 live-gate trial at the shadow_production flip.
 
-        Crypto only: equities challengers earn shadow via the retrain loop, which
-        pre-registers there (``retrain_loop._pre_register_shadow_trial``); crypto's
-        flip happens HERE (tournament auto-promote), so the trial must be frozen
-        here or the live gate stays NO_PRE_REGISTRATION forever. The FROZEN
-        incumbent is ``spec.parent_model_id`` (the baseline the entry gate compared
-        against) or the production fallback ``crypto_v16b`` — matching
-        ``_backtest_gate_confirms``. Fail-soft end to end: a registration failure
-        must NEVER block the flip (a missing pre-registration only makes the live
-        gate INSUFFICIENT, never a wrong promotion).
+        Crypto and weather: equities challengers earn shadow via the retrain loop,
+        which pre-registers there (``retrain_loop._pre_register_shadow_trial``); the
+        crypto and weather flips happen HERE (tournament auto-promote), so the trial
+        must be frozen here or the live gate stays NO_PRE_REGISTRATION forever
+        (weather's did, until RSI S2'). The FROZEN incumbent is
+        ``spec.parent_model_id`` (the baseline the entry gate compared against) or the
+        domain's fallback: ``crypto_v16b`` (matching ``_backtest_gate_confirms``), and
+        for weather the family's parent ``weather_v2``, whose recorded cells every θ
+        transforms. ``pre_register_trial`` is INSERT ... ON CONFLICT DO NOTHING, so a
+        repeated flip keeps the FIRST frozen bar. Fail-soft end to end: a registration
+        failure must NEVER block the flip (a missing pre-registration only makes the
+        live gate INSUFFICIENT, never a wrong promotion).
         """
-        if self.domain != "crypto":
+        fallback_incumbent = _LIVE_TRIAL_FALLBACK_INCUMBENT.get(self.domain)
+        if fallback_incumbent is None:
             return
         # Test fixtures (SIBYL_TEST_MODE=1) must never reach a real PG registry DB;
         # tests exercise this path by injecting ``_db`` explicitly.
@@ -1785,12 +1800,13 @@ class Tournament:
             db = _resolve_registry_db(registry, _db)
             if db is None:
                 logger.warning(
-                    "live-gate: no DB to pre-register crypto shadow trial for %s; "
+                    "live-gate: no DB to pre-register %s shadow trial for %s; "
                     "the live gate will report no_pre_registration",
+                    self.domain,
                     model_id,
                 )
                 return
-            incumbent_id = spec.get("parent_model_id") or "crypto_v16b"
+            incumbent_id = spec.get("parent_model_id") or fallback_incumbent
             # validator_outcomes pairing keys on model_id only (rows carry no
             # version) — the versions here are trial provenance, never a filter.
             incumbent_version = 1
@@ -1814,7 +1830,8 @@ class Tournament:
             )
         except Exception:  # noqa: BLE001 — pre-registration is never load-bearing
             logger.warning(
-                "live-gate: failed to pre-register crypto shadow trial for %s; continuing",
+                "live-gate: failed to pre-register %s shadow trial for %s; continuing",
+                self.domain,
                 model_id,
                 exc_info=True,
             )

@@ -1360,6 +1360,29 @@ def _live_gate_config(domain_cfg: _DomainConfig) -> Any:
     )
 
 
+def _weather_serving_interlock(domain: str) -> str | None:
+    """Why an AUTOMATIC weather write into a serving tier is refused, or None.
+
+    RSI S2' (panel ruling 2026-09-26). The weather book serves its pinned ``model_dir``,
+    not the registry's ``production`` or ``paper_active`` weather row, so promoting a
+    weather model into either would make the registry name one model while the book
+    trades another. Until RSI S3 makes the book serve the registry's row
+    (:data:`sibyl.domains.weather.serving.SERVES_REGISTRY_PRODUCTION`), the autopilot
+    HOLDS instead of writing: the live verdict is still computed and archived with the
+    decision, and nothing moves. The operator's manual ``sibyl model promote`` is not
+    refused; it warns (``cli.models_cli``). No lock is taken: while this refuses, no
+    automatic weather serving-tier write exists to race. S3 must take the family's
+    registration lock when it lifts this.
+    """
+    if (domain or "").lower() != "weather":
+        return None
+    from sibyl.domains.weather import serving
+
+    if serving.SERVES_REGISTRY_PRODUCTION:
+        return None
+    return f"WEATHER SERVING INTERLOCK (RSI S3 not deployed): {serving.NOT_SERVED_CONSEQUENCE}"
+
+
 def _pre_register_shadow_trial(
     registry: ModelRegistry,
     db: Any,
@@ -1372,7 +1395,7 @@ def _pre_register_shadow_trial(
 
     Freezes the incumbent (= current production) + metric + thresholds so the later
     live confirmation cannot cherry-pick its baseline or window (anti hypothesis-
-    shopping). Only a domain in ``LIVE_GATE_DOMAINS`` (equities, crypto, and the
+    shopping). Only a domain in ``LIVE_GATE_DOMAINS`` (equities, crypto, weather, and the
     binary-ledger domains mlb/nfl/nhl/economics) is pre-registered; any other domain
     has no live gate to register for, and its verdict is the deferral itself
     (``_compute_live_confirmation``). Fail-soft: any DB error is swallowed (a
@@ -1722,6 +1745,26 @@ def run_once(
             f"No existing production model for {domain} and live_gate_mode is "
             f"mandatory: {cand_id} is NOT registered as production (no comparison, "
             f"no live verdict) — operator bootstrap: `sibyl model promote {cand_id}`"
+        )
+        outcome.cand_metrics = _read_metrics_json(Path(cand_entry.path) / "metrics.json")
+        _append_audit(
+            audit,
+            {
+                "event": "autopilot_retrain",
+                "ts": outcome.timestamp,
+                **outcome.to_dict(),
+            },
+        )
+        _log_mlflow(outcome, cand_entry, None)
+        return outcome
+
+    serving_refusal = _weather_serving_interlock(domain) if prod_entry is None else None
+    if serving_refusal is not None:
+        logger.warning("autopilot retrain: %s held: %s", domain, serving_refusal)
+        outcome.decision = "no_production_held"
+        outcome.reason = (
+            f"No existing production model for {domain}; {cand_id} is NOT registered as "
+            f"production: {serving_refusal}"
         )
         outcome.cand_metrics = _read_metrics_json(Path(cand_entry.path) / "metrics.json")
         _append_audit(
@@ -2159,6 +2202,27 @@ def canary_check(
         _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
         return result
 
+    # RSI S2': no automatic weather write into a serving tier until the book serves the
+    # registry (S3). Checked here once and applied at every serving write below.
+    serving_refusal = _weather_serving_interlock(domain)
+    if prod is None and serving_refusal is not None:
+        logger.warning("autopilot canary: %s held: %s", domain, serving_refusal)
+        result = {
+            "decision": "hold",
+            "domain": domain,
+            "shadow_id": source.model_id,
+            "source_tier": source_tier,
+            "production_id": None,
+            "shadow_age_weeks": round(age_weeks, 3),
+            "live_gate_mode": domain_cfg.live_gate_mode,
+            "reason": (
+                f"{source_tier} {source.model_id} aged {age_weeks:.1f}wk and {domain} has "
+                f"no production model, but the slot is not filled: {serving_refusal}"
+            ),
+        }
+        _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+        return result
+
     if prod is None:
         logger.warning(
             "autopilot canary: %s has no production model — filling the slot with %s %s "
@@ -2215,6 +2279,32 @@ def canary_check(
         precomputed_lc = _compute_live_confirmation(
             registry, db, domain, source, domain_cfg, live_confirmation_fn
         )
+        if precomputed_lc is not None and precomputed_lc.passed and serving_refusal is not None:
+            # The verdict is archived with the hold; the registry does not move.
+            logger.warning(
+                "autopilot canary: %s %s passed live confirm (%s) but is held: %s",
+                domain,
+                source.model_id,
+                precomputed_lc.verdict,
+                serving_refusal,
+            )
+            result = {
+                "decision": "hold",
+                "domain": domain,
+                "shadow_id": source.model_id,
+                "source_tier": source_tier,
+                "production_id": prod.model_id,
+                "shadow_age_weeks": round(age_weeks, 3),
+                "reason": (
+                    f"shadow {source.model_id} passed live confirm "
+                    f"({precomputed_lc.verdict}) — NOT advanced to paper_active: "
+                    f"{serving_refusal}"
+                ),
+                "live_confirmation": precomputed_lc.to_dict(),
+                "live_gate_mode": domain_cfg.live_gate_mode,
+            }
+            _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
+            return result
         if precomputed_lc is not None and precomputed_lc.passed:
             if not config.dry_run:
                 registry.promote(source.model_id, "paper_active")
@@ -2286,6 +2376,12 @@ def canary_check(
             "LIVE-GATE BLOCK (mandatory): live confirmation could not be computed "
             "(fail-closed — no promote without a live verdict)"
         )
+    if promote and serving_refusal is not None:
+        # RSI S2': the canary and the live gate both said promote; the registry still
+        # does not move, and the verdict stays on the record with the hold.
+        logger.warning("autopilot canary: %s %s held: %s", domain, source.model_id, serving_refusal)
+        promote = False
+        annotation = f"{annotation}; {serving_refusal}" if annotation else serving_refusal
     reason = f"{base_reason}; {annotation}" if annotation else base_reason
 
     if promote and not config.dry_run:

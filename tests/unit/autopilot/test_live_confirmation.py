@@ -372,20 +372,22 @@ def test_live_confirmation_uses_frozen_incumbent_not_current_production() -> Non
 
 
 def test_live_confirmation_deferred_domain_is_insufficient() -> None:
+    # A domain with no paired read. Weather was this example until RSI S2' gated it
+    # (research.weather_live_gate); futures has none.
     db = FakeDb()
     cfg = LiveGateConfig(min_n=3, superiority_n=10)
     pre_register_trial(
         db,
-        model_id="weather_v3",
+        model_id="futures_v3",
         model_version=3,
-        domain="weather",
-        incumbent_id="weather_v2",
+        domain="futures",
+        incumbent_id="futures_v2",
         incumbent_version=2,
         config=cfg,
         metric_kind="rps",
     )
     lc = live_confirmation(
-        db, domain="weather", challenger_id="weather_v3", challenger_version=3, config=cfg
+        db, domain="futures", challenger_id="futures_v3", challenger_version=3, config=cfg
     )
     assert lc.verdict == DEFERRED_DOMAIN
     assert lc.passed is False
@@ -907,11 +909,13 @@ def _binary_prereg(db: FakeDb, cfg: LiveGateConfig) -> None:
     assert prereg.metric_kind == "brier"  # metric_kind_for_domain froze the ledger quantity
 
 
-def test_binary_domains_are_live_gated_weather_still_deferred() -> None:
+def test_binary_domains_are_live_gated_and_weather_since_rsi_s2() -> None:
     for d in ("mlb", "nfl", "nhl", "economics"):
         assert d in lc_mod.LIVE_GATE_DOMAINS
         assert lc_mod.metric_kind_for_domain(d) == "brier"
-    assert "weather" not in lc_mod.LIVE_GATE_DOMAINS
+    assert "weather" in lc_mod.LIVE_GATE_DOMAINS
+    assert lc_mod.metric_kind_for_domain("weather") == "weather_event_brier"
+    assert "futures" not in lc_mod.LIVE_GATE_DOMAINS
 
 
 def test_binary_ledger_superior_comparison_passes(monkeypatch) -> None:

@@ -1,0 +1,92 @@
+"""RSI S2': a MANUAL weather serving-tier promote proceeds, and warns loudly.
+
+The autopilot refuses these writes until RSI S3 (``retrain_loop._weather_serving_interlock``);
+the operator's ``sibyl model promote`` stays an explicit override (tau, 2026-09-26). It
+must still say what it does NOT do: the weather book keeps trading its pinned
+``model_dir``, so the registry will not match what is served.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from sibyl.cli.models_cli import model_promote_impl
+from sibyl.domains.weather import serving
+from sibyl.models.registry import ModelEntry, ModelRegistry
+
+CONSEQUENCE = "the weather book will keep trading weather_v2"
+
+
+def _entry(model_id: str, domain: str, root: Path, status: str) -> ModelEntry:
+    path = root / model_id
+    path.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(UTC).isoformat()
+    return ModelEntry(
+        model_id=model_id,
+        domain=domain,
+        version=1,
+        path=str(path),
+        status=status,
+        trained_at=ts,
+        registered_at=ts,
+        n_features=1,
+        metrics={},
+    )
+
+
+@pytest.fixture
+def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModelRegistry:
+    reg = ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    reg.register(_entry("weather_v2", "weather", tmp_path, "production"))
+    reg.register(_entry("weather_blend_x", "weather", tmp_path, "shadow_production"))
+    reg.register(_entry("nfl_x", "nfl", tmp_path, "shadow_production"))
+    monkeypatch.setattr("sibyl.models.registry.ModelRegistry", lambda *a, **kw: reg)
+    return reg
+
+
+@pytest.mark.parametrize("to_status", ["production", "paper_active"])
+def test_a_manual_weather_serving_promote_warns_and_proceeds(
+    registry: ModelRegistry, caplog: pytest.LogCaptureFixture, to_status: str
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
+        model_promote_impl("weather_blend_x", to_status)
+    warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any(CONSEQUENCE in m and "Proceeding because the operator asked" in m for m in warned)
+    assert registry.get("weather_blend_x").status == to_status
+
+
+def test_control_no_warning_for_a_non_serving_tier_or_another_domain(
+    registry: ModelRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
+        model_promote_impl("weather_blend_x", "shadow_production")
+        model_promote_impl("nfl_x", "production")
+    assert not [r for r in caplog.records if CONSEQUENCE in r.getMessage()]
+
+
+def test_control_no_warning_once_the_book_serves_the_registry(
+    registry: ModelRegistry, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", True)
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
+        model_promote_impl("weather_blend_x", "production")
+    assert not [r for r in caplog.records if CONSEQUENCE in r.getMessage()]
+
+
+def test_promote_from_shadow_into_production_warns_for_weather(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The operator's other manual path into production (`--promote-registry`) warns the
+    same way and proceeds."""
+    from .test_model_promote_from_shadow import _Entry, _patches, _run
+
+    shadow = _Entry("weather_blend_x", "weather")
+    registry, soak_cls, _chat, chat_cls = _patches(verdict="READY_FOR_APPROVAL", shadow=shadow)
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
+        _run("weather", registry, soak_cls, chat_cls, promote_registry=True)
+    registry.promote.assert_called_once_with("weather_blend_x", "production")
+    assert any(CONSEQUENCE in r.getMessage() for r in caplog.records)

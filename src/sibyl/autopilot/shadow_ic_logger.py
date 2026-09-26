@@ -146,9 +146,9 @@ def record_shadow_ic_series(
     """
     if domain != "equities":
         # This logger feeds the EQUITIES live gate only: the rank-IC series it accrues
-        # is cross-sectional. The other live-gated domains (crypto and the binary-
-        # ledger domains, live_confirmation.LIVE_GATE_DOMAINS) are paired from their
-        # own ledgers, not from here.
+        # is cross-sectional. The other live-gated domains (crypto, the binary-
+        # ledger domains, and weather's baseline cohort; live_confirmation.
+        # LIVE_GATE_DOMAINS) are paired from their own ledgers, not from here.
         return ShadowICLogSummary(None, None, reason="non_equities_domain")
 
     if _score_fn is None:

@@ -13,6 +13,13 @@ and ``run_once``.
 These drive ``canary_check`` (what ``sibyl-autopilot-canary.timer`` runs, via
 ``sibyl autopilot canary --all``) and ``run_once`` (``sibyl autopilot retrain
 --all``), not the helpers alone. Each non-control test fails on the pre-fix code.
+
+SINCE RSI S2' (2026-09-26) weather IS live-gated, and its serving-tier writes are held
+by the weather serving interlock until RSI S3. No real domain is "served from the
+registry, with no live gate" any more, but the guard this file pins still stands for
+the next one. So weather STANDS IN for that domain here: the autouse fixture below
+removes it from ``LIVE_GATE_DOMAINS`` and declares its book serves the registry, for
+this module only.
 """
 
 from __future__ import annotations
@@ -26,10 +33,10 @@ from pathlib import Path
 
 import pytest
 
+import sibyl.autopilot.live_confirmation as lc_mod
 from sibyl.autopilot.live_confirmation import (
     DEFERRED_DOMAIN,
     INSUFFICIENT,
-    LIVE_GATE_DOMAINS,
     PASS_NON_INFERIORITY,
     LiveConfirmation,
     deferred_domain_confirmation,
@@ -47,6 +54,16 @@ from sibyl.models.registry import ModelEntry, ModelRegistry
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _weather_stands_in_for_an_ungated_served_domain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """See the module docstring. Every reader of ``LIVE_GATE_DOMAINS`` reads the
+    module attribute at call time, so patching it reaches them all."""
+    from sibyl.domains.weather import serving
+
+    monkeypatch.setattr(lc_mod, "LIVE_GATE_DOMAINS", lc_mod.LIVE_GATE_DOMAINS - {"weather"})
+    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", True)
 
 
 @pytest.fixture
@@ -204,8 +221,8 @@ def _weather_with_prod_and(registry: ModelRegistry, root: Path, *, tier: str) ->
 
 
 def test_weather_is_not_live_gated() -> None:
-    """The premise every test below rests on."""
-    assert "weather" not in LIVE_GATE_DOMAINS
+    """The premise every test below rests on (in this module: see the autouse fixture)."""
+    assert "weather" not in lc_mod.LIVE_GATE_DOMAINS
 
 
 def test_weather_mandatory_canary_winner_holds_without_a_live_gate(

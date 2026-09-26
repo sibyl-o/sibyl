@@ -22,8 +22,8 @@ def _consult_live_verdict(
     """Best-effort Layer-1 live verdict for the domain's shadow challenger.
 
     Restricted to domains the live gate actually MEASURES
-    (:data:`~sibyl.autopilot.live_confirmation.LIVE_GATE_DOMAINS` — equities, crypto
-    and the binary-ledger domains mlb/nfl/nhl/economics). For any other domain there
+    (:data:`~sibyl.autopilot.live_confirmation.LIVE_GATE_DOMAINS` — equities, crypto,
+    weather and the binary-ledger domains mlb/nfl/nhl/economics). For any other domain there
     is no live verdict to override, so we return ``None`` and the existing soak-gate +
     ``--force`` governs unchanged: this is the OPERATOR sign-off path, so a human is
     the gate there (the automatic canary, by contrast, HOLDS such a domain under
@@ -230,6 +230,32 @@ def model_compare_impl(model_ids: list[str]) -> None:
     console.print(table)
 
 
+#: The registry tiers a book can be pointed at (``@production`` / ``@paper_active``).
+_SERVING_TIERS = frozenset({"production", "paper_active"})
+
+
+def _warn_weather_not_served(domain: str, model_id: str, to_status: str) -> None:
+    """Loudly name what a manual weather serving-tier promote does NOT do (RSI S2').
+
+    The operator's command is an explicit override and proceeds as given: the autopilot
+    is what refuses these writes (``retrain_loop._weather_serving_interlock``). Until RSI
+    S3 makes the weather book serve the registry's row, the book keeps trading its pinned
+    ``model_dir``, so the registry will name a model the book does not trade.
+    """
+    if (domain or "").lower() != "weather" or to_status not in _SERVING_TIERS:
+        return
+    from sibyl.domains.weather import serving
+
+    if serving.SERVES_REGISTRY_PRODUCTION:
+        return
+    message = (
+        f"WARNING: promoting weather model {model_id} to {to_status}: "
+        f"{serving.NOT_SERVED_CONSEQUENCE}. Proceeding because the operator asked."
+    )
+    logger.warning(message)
+    console.print(f"[bold red]{message}[/]")
+
+
 def model_promote_impl(model_id: str, to_status: str, *, bypass_offline_gate: bool = False) -> None:
     from sibyl.domains.crypto.offline_gate import enforce_offline_gate_or_bypass
     from sibyl.models.registry import ModelRegistry
@@ -251,6 +277,7 @@ def model_promote_impl(model_id: str, to_status: str, *, bypass_offline_gate: bo
     if not allowed:
         console.print(f"[red]REFUSED[/]: offline gate blocked {model_id}: {gate_reason}")
         raise typer.Exit(1)
+    _warn_weather_not_served(entry.domain, model_id, to_status)
     registry.promote(model_id, to_status)
 
     console.print(f"[green]{model_id}[/] -> [bold]{to_status}[/]")
@@ -520,6 +547,7 @@ def model_promote_from_shadow_impl(
             )
         else:
             old_prod = registry.get_production(domain)
+            _warn_weather_not_served(domain, shadow.model_id, "production")
             registry.promote(shadow.model_id, "production")
             console.print(f"[green]{shadow.model_id}[/] -> [bold]production[/]")
             if old_prod and old_prod.model_id != shadow.model_id:

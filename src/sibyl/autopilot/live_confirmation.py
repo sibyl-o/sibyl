@@ -76,6 +76,7 @@ from sibyl.monitoring.scoreboard_pairs import (
     crypto_paired_comparison_ledger,
     paired_comparison,
 )
+from sibyl.research.weather_live_gate import WEATHER_LIVE_METRIC_KIND
 from sibyl.risk.data_quality_halt import was_halted_during
 
 logger = logging.getLogger(__name__)
@@ -105,11 +106,13 @@ FAIL_SUPERIORITY = "fail_superiority"
 _PASSING_VERDICTS = frozenset({PASS_NON_INFERIORITY, PASS_SUPERIORITY})
 
 # Domains whose paired read-path is implemented: equities (series pairing,
-# PR-B), crypto (shadow-forecaster ledger RPS), and the binary ledger domains
+# PR-B), crypto (shadow-forecaster ledger RPS), the binary ledger domains
 # (mlb/nfl/nhl/economics — per-contract Brier pairing from alpha_event_ledger,
-# WS1 PR-3). weather defers (scalar-bracket matcher is a follow-up), so its
-# live gate reports INSUFFICIENT (deferred) rather than crashing.
-LIVE_GATE_DOMAINS: frozenset[str] = frozenset({"equities", "crypto"}) | BINARY_LEDGER_DOMAINS
+# WS1 PR-3), and weather (RSI S2': the promoted θ applied to the baseline cohort's
+# post-flip cells, paired per event on RSI PR-3b's statistic; research.weather_live_gate).
+LIVE_GATE_DOMAINS: frozenset[str] = (
+    frozenset({"equities", "crypto", "weather"}) | BINARY_LEDGER_DOMAINS
+)
 
 # Generous ceiling on the ledger matcher's calendar window (independent of, and
 # always looser than, the ``since=registered_at`` OOS bound the trial actually
@@ -136,6 +139,8 @@ _METRIC_KIND: dict[str, str] = {
     "crypto": CRYPTO_LEDGER_METRIC_KIND,
     # Binary ledger domains (WS1 PR-3): per-contract Brier from alpha_event_ledger.
     **{d: BINARY_LEDGER_METRIC_KIND for d in BINARY_LEDGER_DOMAINS},
+    # Weather (RSI S2'): the mean per-event Brier gain of the promoted θ.
+    "weather": WEATHER_LIVE_METRIC_KIND,
 }
 
 
@@ -823,6 +828,9 @@ def live_confirmation(
             pre_registered=True,
         )
 
+    # Weather's scored window is explicit ([registered_at, as_of)); every other domain's
+    # comes from its live-settled series below.
+    weather_window: tuple[datetime, datetime] | None = None
     if d == "crypto":
         # FROZEN-METRIC GUARD (before calling the matcher): a pre-registration is
         # immutable, so a trial frozen with the entry-gate's Brier metric (pre-Task-2
@@ -1016,6 +1024,83 @@ def live_confirmation(
                 reason="INSUFFICIENT: no paired ledger rows in the OOS window",
                 pre_registered=True,
             )
+    elif d == "weather":
+        # Weather branch (RSI S2'): the same guard ladder as crypto and binary.
+        # Frozen metric first: a trial frozen on another quantity is unconfirmable here.
+        if prereg.metric_kind != WEATHER_LIVE_METRIC_KIND:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    "INSUFFICIENT: weather pre-registration frozen with "
+                    f"metric_kind={prereg.metric_kind!r} != {WEATHER_LIVE_METRIC_KIND!r} "
+                    "-- unconfirmable via the weather live read; re-register or cancel "
+                    "this stale trial"
+                ),
+                pre_registered=True,
+            )
+        since_dt = _parse_registered_at(prereg.registered_at)
+        if since_dt is None:
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=(
+                    f"INSUFFICIENT: registered_at={prereg.registered_at!r} is "
+                    "unparseable; cannot establish the post-flip window"
+                ),
+                pre_registered=True,
+            )
+        from sibyl.research.weather_live_gate import weather_live_comparison
+
+        weather_window = (since_dt, datetime.now(UTC))
+        try:
+            measured = weather_live_comparison(
+                db,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                registered_at=since_dt,
+                as_of=weather_window[1],
+                min_n=gate_cfg.min_n,
+            )
+        except Exception as exc:  # noqa: BLE001 — a crashed read is no evidence
+            measured = f"FAIL-CLOSED weather live read raised: {type(exc).__name__}: {exc}"
+        if isinstance(measured, str):
+            logger.warning(
+                "weather live-gate: INSUFFICIENT for %s v%s (incumbent %s v%s, since %s): %s",
+                challenger_id,
+                challenger_version,
+                prereg.incumbent_id,
+                prereg.incumbent_version,
+                since_dt,
+                measured,
+            )
+            return _insufficient(
+                domain=d,
+                challenger_id=challenger_id,
+                challenger_version=challenger_version,
+                incumbent_id=prereg.incumbent_id,
+                incumbent_version=prereg.incumbent_version,
+                metric_kind=prereg.metric_kind,
+                config=gate_cfg,
+                verdict=INSUFFICIENT,
+                reason=f"INSUFFICIENT: {measured}",
+                pre_registered=True,
+            )
+        pc = measured
     else:
         try:
             pc = paired_comparison(
@@ -1077,11 +1162,18 @@ def live_confirmation(
     # flagged). Refuse to confirm on tainted evidence (never a pass), regardless of
     # what the delta says. Forward-only (only halts recorded after this shipped are
     # visible) + fail-open (no halt history ⇒ trust the window).
-    window = _live_settled_window(
-        db,
-        challenger_id=challenger_id,
-        challenger_version=challenger_version,
-        metric_kind=metric_kind_for_domain(d),
+    # Weather has no live-settled series (its θ is scored on the cohort's cells), so
+    # its window is the one it measured; without this the check would silently find
+    # no window and skip.
+    window = (
+        weather_window
+        if weather_window is not None
+        else _live_settled_window(
+            db,
+            challenger_id=challenger_id,
+            challenger_version=challenger_version,
+            metric_kind=metric_kind_for_domain(d),
+        )
     )
     if window is not None and was_halted_during(
         db, domain=d, start=window[0], end=window[1], env=_LIVE_MEASUREMENT_ENV
