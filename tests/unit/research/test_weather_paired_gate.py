@@ -107,7 +107,7 @@ def test_the_v1_spec_is_the_designs():
     assert (SPEC.delta, SPEC.alpha, SPEC.n_boot) == (0.02, 0.05, 10_000)
     assert (SPEC.bootstrap_unit, SPEC.date_basis) == ("event", "target")
     assert (SPEC.min_events_per_round, SPEC.min_events, SPEC.min_dates) == (10, 60, 7)
-    assert SPEC.multiplicity == "maxstat_studentized_joint"
+    assert SPEC.multiplicity == "maxstat_bootstrap_t_joint"
 
 
 # ── the records ────────────────────────────────────────────────────────────────────
@@ -245,7 +245,7 @@ def test_the_identity_changes_nothing_about_c_and_cannot_pass():
     assert with_id.crit == without.crit and with_id.lb == without.lb
     ident = _bound([0.0] * 20, _matrix(fam_id), digest="identity")
     assert not ident.passed and ident.code == G.PAIRED_LB_BELOW_DELTA
-    assert "zero bootstrap se" in ident.detail
+    assert "zero se: excluded from the max" in ident.detail
 
 
 def test_float_round_off_is_still_zero_se():
@@ -255,7 +255,7 @@ def test_float_round_off_is_still_zero_se():
     assert all(g != 0.0 for g in ulp)
     fam = {**_family(20, seed=3, lift=0.06), "identity": ulp}
     ident = _bound(fam["identity"], _matrix(fam), digest="identity")
-    assert "zero bootstrap se" in ident.detail
+    assert "zero se: excluded from the max" in ident.detail
 
 
 def test_a_matrix_short_of_k_falls_back_to_bonferroni_over_k():
@@ -984,3 +984,55 @@ def test_the_round_script_uses_the_latest_roster_registration(tmp_path, monkeypa
     assert [e[0] for e in t.state.family_matrices[AS_OF]["events"]] == [
         "WX:DAILY_HIGH:2026-09-22:NY", "WX:DAILY_HIGH:2026-09-23:NY",
     ]  # fmt: skip
+
+
+# ── the optional-stopping bound's premise, measured (DESIGN §2; tau's ruling 2026-09-26) ──
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("n_events", [10, 20])
+def test_at_the_delta_boundary_some_theta_passes_at_most_alpha_of_rounds(n_events):
+    """REQUIRED (tau 2026-09-26). With every θ's true gain EXACTLY delta, the rate of rounds
+    in which ANY θ of a correlated 12-θ family passes G2 is at most alpha, within 3
+    Monte-Carlo standard errors. At 10 events (G2's minimum) and at 20.
+
+    The family is synthetic and Gaussian: a common per-event factor scaled per θ, like the
+    blends of two inputs the real family is, plus noise. It runs on the module's own
+    resample and bounds (``bootstrap_indices``, ``maxstat_bounds``) with ``n_boot`` 1000
+    for speed; the rate is a property of the statistic, not of B. FOLD 2's first
+    statistic failed this (0.112 at 10 events, 0.079 at 20)."""
+    spec = dataclasses.replace(SPEC, n_boot=1000)
+    rounds = 1200
+    mc_se = math.sqrt(SPEC.alpha * (1 - SPEC.alpha) / rounds)
+    assert 3 * mc_se < 0.02, "enough rounds to resolve the tolerance"
+    hits = 0
+    for r in range(rounds):
+        rng = random.Random(7000 + r)
+        common = [rng.gauss(0.0, 0.05) for _ in range(n_events)]
+        fam = {
+            f"d{j:02d}": [SPEC.delta + c * (0.6 + 0.8 * j / 11) + 0.02 * rng.gauss(0.0, 1.0) for c in common]
+            for j in range(12)
+        }  # fmt: skip
+        matrix = G.parse_matrix(_matrix(fam))
+        assert matrix is not None
+        keys = [e[0] for e in matrix.events]
+        idx = G.bootstrap_indices(
+            G.bootstrap_seed(FAMILY, f"r{r}", keys, spec), n_events, spec.n_boot
+        )
+        bounds, _, _ = G.maxstat_bounds(matrix, idx, spec)
+        hits += any(lb is not None and lb > spec.delta for lb in bounds.values())
+    assert hits / rounds <= SPEC.alpha + 3 * mc_se, hits / rounds
+
+
+def test_round_lower_bound_reads_its_bound_from_the_family_bounds():
+    """The one path: G2's bound for a θ is its entry of maxstat_bounds on the round's
+    resample (the FWER test above measures that function)."""
+    fam = _family(20, seed=3, lift=0.06)
+    b = _bound(fam["d00"], _matrix(fam))
+    at = "2026-10-05T07:30:00+00:00"
+    keys = [_key(i) for i in range(20)]
+    idx = G.bootstrap_indices(G.bootstrap_seed(FAMILY, at, keys, SPEC), 20, SPEC.n_boot)
+    matrix = G.parse_matrix(_matrix(fam))
+    assert matrix is not None
+    bounds, crit, n_live = G.maxstat_bounds(matrix, idx, SPEC)
+    assert (b.lb, b.crit, n_live) == (bounds["d00"], crit, 12)

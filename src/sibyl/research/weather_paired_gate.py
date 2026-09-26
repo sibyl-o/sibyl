@@ -109,7 +109,7 @@ PAIRED_GATE_V1 = PairedGateSpec(
     version="paired-gate-v1",
     delta=0.02,
     alpha=0.05,
-    multiplicity="maxstat_studentized_joint",
+    multiplicity="maxstat_bootstrap_t_joint",
     n_boot=10_000,
     seed_rule="sha256(family_tag|round_at|event_set_sha256|spec_digest), first 16 hex",
     bootstrap_unit="event",
@@ -339,12 +339,9 @@ def round_lower_bound(
     """G2: does this θ's family-corrected lower bound on the round's mean gain exceed
     ``spec.delta``?
 
-    THE MAX-STATISTIC (FOLDS 1-3). One joint bootstrap per round: each replicate
-    resamples the event indices ONCE and every θ of the family matrix is recomputed on
-    them. Each θ's bootstrap standard error ``se_k`` is the spread of its replicate means;
-    ``T* = max_k (m*_k - m_k) / se_k`` over the θ with a non-zero ``se_k``; ``c`` is T*'s
-    ``1 - alpha`` quantile; ``LB_k = m_k - c * se_k``. A zero-se θ (the identity, whose
-    gains are 0) is excluded from the max and cannot pass.
+    THE MAX-STATISTIC (FOLDS 1 and 3; FOLD 2 corrected 2026-09-26 on measurement): the
+    studentized bootstrap-t over the family, :func:`maxstat_bounds`. A zero-se θ (the
+    identity, whose gains are 0) is excluded from the max and cannot pass.
 
     THE FALLBACK. When the matrix is missing, holds fewer than K digests or not every one
     of ``family_digests`` (the registry's, when the caller has them), or does not
@@ -378,31 +375,66 @@ def round_lower_bound(
             detail=f"Bonferroni over K={k} ({problem}): LB {lb:.4f} vs delta {spec.delta}",
         )  # fmt: skip
     assert matrix is not None  # _matrix_problem returned None
+    bounds, crit, n_live = maxstat_bounds(matrix, idx, spec)
+    lb_t = bounds[digest]
+    if lb_t is None:
+        return RoundBound(
+            False, PAIRED_LB_BELOW_DELTA, "maxstat", n, k, mean=mean, n_digests=n_digests,
+            detail="zero se: excluded from the max, and cannot pass",
+        )  # fmt: skip
+    passed = lb_t > spec.delta
+    return RoundBound(
+        passed, None if passed else PAIRED_LB_BELOW_DELTA, "maxstat", n, k,
+        mean=mean, lb=lb_t, crit=crit, n_digests=n_digests,
+        detail=(
+            f"bootstrap-t max-stat over {n_live} of {len(matrix.b_ch)} θ (K={k}): "
+            f"c {crit:.3f}, LB {lb_t:.4f} vs delta {spec.delta}"
+        ),
+    )  # fmt: skip
+
+
+def maxstat_bounds(
+    matrix: FamilyMatrix, idx: np.ndarray, spec: PairedGateSpec
+) -> tuple[dict[str, float | None], float, int]:
+    """Every θ's family-corrected lower bound on one resample: ``({digest: LB or None},
+    c, number of θ in the max)``.
+
+    THE STUDENTIZED BOOTSTRAP-T (FOLD 2 corrected 2026-09-26 on measurement). ``idx`` is
+    the round's ONE joint resample (FOLD 1): every θ is recomputed on the same indices.
+    For replicate ``b``, ``T*_b = max_k (m*_bk - m_k) / se*_bk``, each θ studentized by
+    ITS OWN replicate standard error ``se*_bk = sd(gains_k[idx_b]) / sqrt(n)``; ``c`` is
+    ``T*``'s ``1 - alpha`` quantile; ``LB_k = m_k - c * se_k`` with the plug-in
+    ``se_k = sd(gains_k) / sqrt(n)``.
+
+    The first implementation studentized every replicate by one bootstrap se per θ. At the
+    delta boundary it passed some θ of a correlated 12-θ family in 11.2% of rounds of 10
+    events, 7.9% at 20 and 6.7% at 35 (nominal 5%); this statistic gives 3.8%, 3.1% and
+    5.4% on the same simulated rounds (DESIGN §3, the measurement tables).
+
+    A θ whose plug-in se is at most :data:`ZERO_SE_TOL` is excluded from the max and has
+    no bound (None). So is a replicate entry whose own se is (a resample drawing one event
+    only); a replicate with no finite entry at all is dropped.
+    """
+    n = idx.shape[1]
     digests = sorted(matrix.b_ch)
     base = np.asarray([e[1] for e in matrix.events], dtype=np.float64)
     gains = base[:, None] - np.asarray([matrix.b_ch[d] for d in digests], dtype=np.float64).T
     means = gains.mean(axis=0)
-    boot = gains[idx].mean(axis=1)  # n_boot x digests, every θ on the SAME indices
-    se = boot.std(axis=0, ddof=1)
+    se = gains.std(axis=0, ddof=1) / math.sqrt(n)
     live = se > ZERO_SE_TOL
-    t = digests.index(digest)
-    if not live[t]:
-        return RoundBound(
-            False, PAIRED_LB_BELOW_DELTA, "maxstat", n, k, mean=mean, n_digests=n_digests,
-            detail="zero bootstrap se: excluded from the max, and cannot pass",
-        )  # fmt: skip
-    tstar = ((boot[:, live] - means[live]) / se[live]).max(axis=1)
+    if not live.any():
+        return {d: None for d in digests}, math.nan, 0
+    sample = gains[idx][:, :, live]  # n_boot x n x live θ, every θ on the SAME indices
+    rep_se = sample.std(axis=1, ddof=1) / math.sqrt(n)
+    ok = rep_se > ZERO_SE_TOL
+    z = np.where(ok, (sample.mean(axis=1) - means[live]) / np.where(ok, rep_se, 1.0), -np.inf)
+    tstar = z.max(axis=1)
+    tstar = tstar[np.isfinite(tstar)]
     crit = _quantile(tstar, 1.0 - spec.alpha)
-    lb = float(means[t] - crit * se[t])
-    passed = lb > spec.delta
-    return RoundBound(
-        passed, None if passed else PAIRED_LB_BELOW_DELTA, "maxstat", n, k,
-        mean=mean, lb=lb, crit=crit, n_digests=n_digests,
-        detail=(
-            f"max-stat over {int(live.sum())} of {len(digests)} θ (K={k}): c {crit:.3f}, "
-            f"LB {lb:.4f} vs delta {spec.delta}"
-        ),
-    )  # fmt: skip
+    bounds: dict[str, float | None] = {
+        d: (float(means[i] - crit * se[i]) if live[i] else None) for i, d in enumerate(digests)
+    }
+    return bounds, crit, int(live.sum())
 
 
 # ---- G3-G6 ------------------------------------------------------------------------

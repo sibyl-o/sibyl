@@ -901,7 +901,7 @@ def test_bar_v2_is_v1_with_the_event_basis():
 
 @pytest.mark.parametrize(
     ("cls", "version", "digest"),
-    [(_V2Bar, "weather-venue-bar-v2", V2_DIGEST), (WeatherTournament, "weather-venue-bar-v3", "22f232007e5317c7")],
+    [(_V2Bar, "weather-venue-bar-v2", V2_DIGEST), (WeatherTournament, "weather-venue-bar-v3", "046a5e7c3cbda2db")],
     ids=["v2", "v3"],
 )  # fmt: skip
 def test_archived_verdicts_carry_their_bars_digest(tmp_path, archive, cls, version, digest):
@@ -920,7 +920,7 @@ def test_archived_verdicts_carry_their_bars_digest(tmp_path, archive, cls, versi
 
 # ── weather-venue-bar-v3 (RSI PR-3b) ──────────────────────────────────────────────
 
-V3_DIGEST = "22f232007e5317c7"
+V3_DIGEST = "046a5e7c3cbda2db"
 
 
 def test_bar_v3_is_v2_with_the_paired_gate_and_is_in_force():
@@ -992,11 +992,11 @@ def test_bar_v3_is_pinned_whole():
             "#2318)"
         ),
         "paired_gate": (
-            "paired-gate-v1:c5367a56ff486b02: the paired, K-corrected lower bound (G2) is the "
+            "paired-gate-v1:5df25b41a17be1b2: the paired, K-corrected lower bound (G2) is the "
             "ONLY edge and multiplicity guard; shadow promotion only"
         ),
     }
-    assert PAIRED_GATE_V1.digest() == "c5367a56ff486b02"
+    assert PAIRED_GATE_V1.digest() == "5df25b41a17be1b2"
 
 
 def test_the_baseline_row_is_archived_insufficient_not_fail(tmp_path, archive):
