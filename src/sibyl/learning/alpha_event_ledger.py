@@ -295,12 +295,15 @@ class _DbLike(Protocol):
 
 
 # SQL for the crash-durable identity recovery (see ``lookup_open_identity``):
-# the most-recent OPEN (unsettled) ledger row for a contract. Ordered newest-
-# first so a re-opened contract recovers the live prediction, not a stale one.
+# the most-recent OPEN (unsettled) ledger row for a contract, of THE CALLER'S OWN
+# model. Two books can hold open rows on one contract; without the model filter a
+# book that minted nothing borrowed another book's row and wrote its P&L onto that
+# book's prediction (#2357). Ordered newest-first so a re-opened contract recovers
+# the live prediction, not a stale one.
 _OPEN_IDENTITY_SELECT = (
     "SELECT prediction_id, model_id, model_version, regime_id "
     "FROM alpha_event_ledger "
-    "WHERE contract_id = %s AND settled_at IS NULL "
+    "WHERE contract_id = %s AND model_id = %s AND settled_at IS NULL "
     "ORDER BY predicted_at DESC LIMIT 1"
 )
 
@@ -559,6 +562,10 @@ class AlphaEventLedger:
         # prediction or an unmatched settlement is visible, not invisible.
         self.skipped_missing_identity = 0  # predictions dropped: no model_id/version
         self.unmatched_settlements = 0  # settlements with no open prediction row
+        # Settlements that carry NO identity at all (no prediction_id, no model_id):
+        # the settling book records no predictions, so there is nothing to match, by
+        # design (#2357). Counted apart so a genuine miss stays visible in the one above.
+        self.unmatched_no_identity = 0
 
     @property
     def _db(self) -> _DbLike | None:
@@ -590,7 +597,7 @@ class AlphaEventLedger:
 
     # -- Crash-durable identity recovery --------------------------------------
 
-    def lookup_open_identity(self, contract_id: str) -> dict[str, Any] | None:
+    def lookup_open_identity(self, contract_id: str, *, model_id: str) -> dict[str, Any] | None:
         """Recover a prediction's model identity from the durable PG open row.
 
         The settlement→prediction join normally rides ``LiveTrader``'s in-memory
@@ -602,16 +609,21 @@ class AlphaEventLedger:
 
         This method recovers the identity that was persisted crash-durably to
         Postgres at ``record_prediction`` time: the most-recent OPEN (unsettled)
-        ledger row for ``contract_id``. Returns the provenance dict
+        ledger row for ``contract_id`` OF ``model_id``, the caller's own model.
+        ``model_id`` is required and has no default: "any model" is how a book that
+        minted nothing borrowed another book's row (#2357). A falsy ``model_id``
+        returns ``None`` without querying. Returns the provenance dict
         (``prediction_id`` / ``model_id`` / ``model_version`` / ``regime_id``) or
         ``None`` when there is no DB, no open row, or any error (fail-soft — a DB
         outage must never break the settle path).
         """
+        if not model_id:
+            return None
         db = self._db
         if db is None:
             return None
         try:
-            rows = db.fetch_all_dicts(_OPEN_IDENTITY_SELECT, (contract_id,))
+            rows = db.fetch_all_dicts(_OPEN_IDENTITY_SELECT, (contract_id, model_id))
         except Exception:
             logger.debug(
                 "AlphaEventLedger.lookup_open_identity failed for %s",
@@ -1300,6 +1312,21 @@ class AlphaEventLedger:
         #    logged (visible), never inserted as a phantom. (Capturing unmatched
         #    settlements for reconciliation, if ever needed, belongs in a
         #    separate table, not the canonical measurement ledger.)
+        if not prediction_id and not model_id:
+            # No identity at all: the settling book records no predictions (e.g. the
+            # weather-ensemble book, #2357), so there was never a row to match. Not a
+            # failure, and counted apart so it does not dilute the genuine misses
+            # below. A book that HAS an identity always stamps its model_id on the
+            # event (LiveTrader._settle_expired), so a lost registry lands below.
+            self.unmatched_no_identity += 1
+            logger.info(
+                "AlphaEventLedger: settlement %s carries no ledger identity (the "
+                "settling book records no predictions); not matched, by design. "
+                "no_identity=%d",
+                key,
+                self.unmatched_no_identity,
+            )
+            return False
         self.unmatched_settlements += 1
         logger.warning(
             "AlphaEventLedger: UNMATCHED settlement %s (no open prediction row); "

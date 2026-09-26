@@ -4913,7 +4913,14 @@ class LiveTrader:
                             trace_id=settlement_trace_id,
                             side_known=side_known,
                             prediction_id=_meta.get("prediction_id"),
-                            model_id=_meta.get("model_id") or sig_data.get("model_id"),
+                            # A ledger book stamps its OWN id when neither the
+                            # registry nor recovery supplied one, so the ledger can
+                            # tell a lost identity (a genuine miss) from a book that
+                            # has none (by design, #2357).
+                            model_id=_meta.get("model_id")
+                            or sig_data.get("model_id")
+                            or (self._ledger_model_id() if domain in _LEDGER_DOMAINS else None)
+                            or None,
                             model_version=_meta.get("model_version"),
                             opened_at=_opened_at,
                             entry_price_cents=sig_data.get("price_cents"),
@@ -5815,6 +5822,18 @@ class LiveTrader:
         self._alpha_model_cache[model_id] = (version, model_dir)
         return version, model_dir
 
+    def _ledger_model_id(self) -> str:
+        """This book's own alpha-ledger model_id, from its CONFIG: the tournament id,
+        else the @production-resolved id; ``""`` when the book has none.
+
+        ONE definition for the record site (``_record_alpha_prediction``) and the
+        recovery scope (``_recover_ledger_identity``), so the identity a book records
+        under and the identity it recovers by cannot drift apart (#2357). A book whose
+        only identity is on its signals has no config-level id: it records under the
+        signal's id but recovers nothing after a lost registry, the safe direction.
+        """
+        return self._config.tournament_model_id or self._config.production_model_id or ""
+
     def _recover_ledger_identity(self, contract_id: str) -> dict[str, Any] | None:
         """Recover settlement identity from the crash-durable PG ledger (ADR-021).
 
@@ -5825,14 +5844,20 @@ class LiveTrader:
         settlement ``_meta`` lacks ``model_version`` and both ledger back-fill +
         scoreboard silently drop the event. The ``alpha_event_ledger`` persisted
         the identity crash-durably to Postgres at decision time; recover it by
-        ``contract_id``. Fail-soft: never raises into the settle path.
+        ``contract_id``, scoped to THIS book's model (``_ledger_model_id``). A book
+        with no identity recovers nothing: recovering "the newest open row of any
+        model" is how the ensemble book borrowed paper-weather's rows (#2357).
+        Fail-soft: never raises into the settle path.
         """
         try:
+            own = self._ledger_model_id()
+            if not own:
+                return None
             if self._alpha_ledger is None:
                 from sibyl.learning.alpha_event_ledger import AlphaEventLedger
 
                 self._alpha_ledger = AlphaEventLedger()
-            return self._alpha_ledger.lookup_open_identity(contract_id)  # type: ignore[no-any-return]
+            return self._alpha_ledger.lookup_open_identity(contract_id, model_id=own)  # type: ignore[no-any-return]
         except Exception:
             logger.debug(
                 "alpha ledger: identity recovery failed for %s", contract_id, exc_info=True
@@ -6858,11 +6883,10 @@ class LiveTrader:
             # arms the validator-outcome/flywheel bridge — crypto/nfl set it), then
             # the @production-resolved id (scoreboard-scoped; sports paper configs
             # use model_dir="@production" with NO [tournament] block, so this is
-            # their only source), then any id the signal itself carries.
-            model_id = (
-                self._config.tournament_model_id
-                or self._config.production_model_id
-                or ((signal.metadata or {}).get("model_id") if signal.metadata else None)
+            # their only source), then any id the signal itself carries. The first
+            # two are the book's own identity, shared with recovery (#2357).
+            model_id = self._ledger_model_id() or (
+                (signal.metadata or {}).get("model_id") if signal.metadata else None
             )
             if not model_id:
                 return None
