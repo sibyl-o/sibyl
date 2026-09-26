@@ -393,9 +393,16 @@ def _make_signal(
 
 
 class TestKillSwitchProperties:
-    """Property tests for the KillSwitch risk gate."""
+    """Property tests for the KillSwitch risk gate.
 
-    @settings(max_examples=200)
+    No hypothesis deadline (#2370): these properties are arithmetic, not timing. The
+    first example of each test pays one-time setup, which under a loaded CPU ran
+    253-698 ms against the default 200 ms deadline and failed as FlakyFailure
+    ("falsified on the first call but not on a subsequent one"), on trees that did not
+    touch the kill switch.
+    """
+
+    @settings(max_examples=200, deadline=None)
     @given(initial_equity=st.integers(min_value=1000, max_value=10_000_000))
     def test_always_blocks_when_tripped(self, initial_equity: int) -> None:
         """Once triggered, KillSwitch.is_triggered is always True until reset."""
@@ -403,7 +410,7 @@ class TestKillSwitchProperties:
         ks.manual_trigger(reason="test")
         assert ks.is_triggered is True
 
-    @settings(max_examples=200)
+    @settings(max_examples=200, deadline=None)
     @given(
         initial_equity=st.integers(min_value=10000, max_value=10_000_000),
         loss_pct=st.floats(min_value=0.0, max_value=0.99),
@@ -422,7 +429,7 @@ class TestKillSwitchProperties:
         else:
             assert not ks.is_triggered, f"Should not trigger at {loss_pct:.1%} loss (threshold 10%)"
 
-    @settings(max_examples=200)
+    @settings(max_examples=200, deadline=None)
     @given(initial_equity=st.integers(min_value=10000, max_value=10_000_000))
     def test_reset_clears_triggered(self, initial_equity: int) -> None:
         """After reset(), is_triggered is False."""
@@ -432,7 +439,7 @@ class TestKillSwitchProperties:
         ks.reset()
         assert not ks.is_triggered
 
-    @settings(max_examples=200)
+    @settings(max_examples=200, deadline=None)
     @given(
         initial=st.integers(min_value=10000, max_value=10_000_000),
         current=st.integers(min_value=0, max_value=10_000_000),
