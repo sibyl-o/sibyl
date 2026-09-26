@@ -131,7 +131,10 @@ def test_the_family_matrix_is_the_same_for_any_row_order(order) -> None:
 
 
 def _window() -> dict[str, datetime]:
-    return {"window_start": datetime(2026, 5, 1, tzinfo=UTC), "window_end": datetime.fromisoformat(AS_OF)}
+    return {
+        "window_start": datetime(2026, 5, 1, tzinfo=UTC),
+        "window_end": datetime.fromisoformat(AS_OF),
+    }
 
 
 @pytest.mark.parametrize("order", ORDERS)
