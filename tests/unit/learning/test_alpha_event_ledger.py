@@ -117,10 +117,12 @@ class FakeDb:
 
     @staticmethod
     def _row_open_for(q: str, row: dict[str, Any]) -> bool:
-        """Mirror the ledger's open_clause: an open row always matches; a row the
-        forecast sweep settled (settle_reason='forecast') matches ONLY when the query
-        carries the upgrade variant (non-forecast settles upgrade, forecast never
-        overwrites — the panel's cross-book-race landmine, re-key 2026-07-01)."""
+        """Mirror the ledger's open_clause: an open row always matches; a row the settle
+        sweep settled observe-only matches ONLY when the query carries the upgrade variant
+        (non-forecast settles upgrade, forecast never overwrites — the panel's
+        cross-book-race landmine, re-key 2026-07-01). The variant is the ledger's own
+        `_SWEEP_SETTLED_UPGRADEABLE` fragment (#2353), whose SQL is pinned on a real
+        database in tests/integration/test_upgrade_clause_pg.py; this evaluates it."""
         if "settled_at IS NULL" not in q:
             # The ledger dropped its open-row gate altogether. PG would then
             # rewrite ALREADY-SETTLED rows — retro-costing settled history, the
@@ -131,7 +133,38 @@ class FakeDb:
             return True
         if row.get("settled_at") is None:
             return True
-        return "OR settle_reason = 'forecast'" in q and row.get("settle_reason") == "forecast"
+        import sibyl.learning.alpha_event_ledger as ledger_mod
+
+        fragment = ledger_mod._SWEEP_SETTLED_UPGRADEABLE
+        if fragment not in q:
+            return False
+        # The reasons are read from the fragment itself, so the two cannot drift.
+        return (
+            row.get("settle_reason") in set(re.findall(r"'(\w+)'", fragment))
+            and row.get("gross_pnl_cents") == 0
+            and row.get("cost_cents") is None
+        )
+
+    @staticmethod
+    def _apply_settle(q: str, row: dict[str, Any], settle: dict[str, Any]) -> None:
+        """Mirror the ledger's SET clause, read from the query text (#2353 round 1): a
+        settle without a scalar keeps the row's, and one without a reason keeps only a
+        reason in the query's CASE list. A query without the COALESCE writes the params
+        as they are, as PG would."""
+        new = dict(settle)
+        if new["realized_value"] is None and "realized_value=COALESCE(%s, realized_value)" in q:
+            new["realized_value"] = row.get("realized_value")
+        if new["settle_reason"] is None:
+            m = re.search(
+                r"settle_reason=COALESCE\(%s, CASE WHEN settle_reason IN \(([^)]*)\) "
+                r"THEN settle_reason END\)",
+                q,
+            )
+            if m is not None:
+                kept = set(re.findall(r"'(\w+)'", m.group(1)))
+                old = row.get("settle_reason")
+                new["settle_reason"] = old if old in kept else None
+        row.update(new)
 
     def execute_returning(
         self, query: str, params: tuple[Any, ...] | None = None
@@ -148,7 +181,7 @@ class FakeDb:
                 pid = params[_n]
                 row = self.rows.get(pid)
                 if row is not None and self._row_open_for(q, row):
-                    row.update(settle)
+                    self._apply_settle(q, row, settle)
                     return (pid,)
                 return None
             if "WHERE model_id=%s" in q:
@@ -161,7 +194,7 @@ class FakeDb:
                         and row["contract_id"] == contract_id
                         and row["predicted_at"] == predicted_at
                     ):
-                        row.update(settle)
+                        self._apply_settle(q, row, settle)
                         return (row["prediction_id"],)
                 return None
             raise AssertionError(f"unexpected UPDATE: {q}")
@@ -1537,6 +1570,37 @@ def test_position_settle_upgrades_forecast_settled_row():
     assert ledger.mark_settled(_event(0, 20), settle_reason="forecast") is False
     assert db.rows[pid]["settle_reason"] == "expiry"
     assert db.rows[pid]["realized_pnl_cents"] == 4400
+
+
+@pytest.mark.parametrize("sweep_reason", ["venue_determination", "venue_determined_unfinalized"])
+def test_position_settle_upgrades_a_row_the_weather_sweep_settled_from_the_venue(sweep_reason):
+    # #2353: since #2313 the weather sweep settles as the VENUE's reason, not 'forecast'.
+    # The clause admitted only 'forecast', so the executed P&L of a position settling
+    # after that sweep matched no row and was dropped (7/7 ensemble settles on gmk since
+    # 09-24). The SQL is pinned on a real database in test_upgrade_clause_pg.py.
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _make_signal(metadata={})
+    mint_signal_provenance(sig, model_id="weather_v2", model_version=2)
+    ledger.record_prediction(sig)
+    pid = sig.metadata["prediction_id"]
+
+    def _event(pnl, hour):
+        return SettlementEvent(
+            contract_id=sig.contract_id,
+            predicted_prob=0.62,
+            outcome=True,
+            realized_pnl_cents=pnl,
+            side=Side.YES,
+            domain="weather",
+            settled_at=datetime(2026, 9, 24, hour, 0, tzinfo=UTC),
+            prediction_id=pid,
+        )
+
+    assert ledger.mark_settled(_event(0, 13), settle_reason=sweep_reason) is True
+    assert ledger.mark_settled(_event(4400, 14), settle_reason="venue_determination") is True
+    assert db.rows[pid]["realized_pnl_cents"] == 4400
+    assert db.rows[pid]["settle_reason"] == "venue_determination"
 
 
 def test_mark_settled_forecasts_settles_all_open_rows_for_contract():

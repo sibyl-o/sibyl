@@ -66,6 +66,7 @@ from sibyl.learning.prob_convention import (
     PROB_CONVENTION_KEY,
     ProbConvention,
 )
+from sibyl.reality.determination_store import INHERITED_SETTLE_REASONS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sibyl.learning.settlement_bus import SettlementEvent
@@ -186,6 +187,36 @@ def _resolve_prob_convention(
 # it did not incur). Single source of truth for both; drift-locked by test.
 FORECAST_SETTLE_REASONS: frozenset[str] = frozenset(
     {"forecast", "reconciler_cache", "reconciler_api"}
+)
+
+# The settle reasons that mean "copied from the venue", rendered for SQL from their one
+# definition. Sorted: a frozenset's string order varies per process, the SQL text should not.
+_VENUE_REASONS_SQL = ", ".join(f"'{r}'" for r in sorted(INHERITED_SETTLE_REASONS))
+
+# A settled row a genuine POSITION settle may upgrade (#2353): the settle sweep's own
+# observe-only write. The sweep settles as 'forecast' and, since #2313, weather's as the
+# venue's reason; it always writes gross 0 and cost NULL. A position settle writes the
+# executed gross (and, when its fills are known, a cost), so a row a first book's
+# position already settled is never re-upgraded by a second book. 'reconciler_*'
+# back-fills stay out, as before. One fragment, so the SQL and its test double agree.
+_SWEEP_SETTLED_UPGRADEABLE = (
+    f"(settle_reason IN ('forecast', {_VENUE_REASONS_SQL}) "
+    "AND gross_pnl_cents = 0 AND cost_cents IS NULL)"
+)
+
+# The settle write, shared by both UPDATEs so they cannot drift (#2353 round 1).
+# - settle_reason: THIS settle's reason. A settle that names none (the position path of
+#   every domain but weather) keeps a VENUE label on a row it upgrades, because the
+#   verdict there is still the venue's, and writes NULL over anything else, as before: an
+#   executed row must never keep 'forecast', the "never traded, no fee" label.
+# - realized_value: THIS settle's scalar. One that carries none keeps the scalar the
+#   sweep already recorded (the observed truth) rather than erasing it.
+_SETTLE_SET = (
+    "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
+    "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
+    f"settle_reason=COALESCE(%s, CASE WHEN settle_reason IN ({_VENUE_REASONS_SQL}) "
+    "THEN settle_reason END), "
+    "time_to_resolution_hours=%s, realized_value=COALESCE(%s, realized_value) "
 )
 
 # Domains routed to Kalshi, i.e. the ones whose ledger rows a Kalshi fee may
@@ -1207,17 +1238,21 @@ class AlphaEventLedger:
 
         prediction_id = getattr(event, "prediction_id", None)
 
-        # A row the forecast sweep already settled (settle_reason='forecast',
-        # pnl zeroed) is UPGRADEABLE by a genuine position settle — the sweep is
-        # observe-only and must never permanently block real executed PnL from
-        # landing (panel landmine: cross-book race — a domain-scoped sweep can
-        # forecast-settle a contract another book holds as a position; first-
-        # writer-wins would zero the executed row forever). Forecast-flavored
-        # events never upgrade (defense-in-depth; the ledger is main-channel-only
-        # so measurement publishes shouldn't reach here at all).
+        # A row the settle sweep already settled observe-only (see
+        # `_SWEEP_SETTLED_UPGRADEABLE`) is UPGRADEABLE by a genuine position settle — the
+        # sweep must never permanently block real executed PnL from landing (panel
+        # landmine: cross-book race — a domain-scoped sweep can settle a contract another
+        # book holds as a position; first-writer-wins would zero the executed row
+        # forever). The clause admitted only 'forecast', and since #2313 the weather
+        # sweep settles as the venue's reason, so such positions matched NO row and were
+        # dropped as UNMATCHED (#2353). How the upgraded row's reason and scalar are
+        # written: see `_SETTLE_SET`. Observe-only settles never upgrade: 'forecast' and
+        # the 'reconciler_*' back-fills (all of FORECAST_SETTLE_REASONS) are no position,
+        # so they may only settle an OPEN row. The outer parentheses are load-bearing:
+        # without them the OR would reach every sweep-settled row in the table.
         open_clause = (
-            "AND (settled_at IS NULL OR settle_reason = 'forecast') "
-            if reason != "forecast"
+            f"AND (settled_at IS NULL OR {_SWEEP_SETTLED_UPGRADEABLE}) "
+            if reason not in FORECAST_SETTLE_REASONS
             else "AND settled_at IS NULL "
         )
 
@@ -1225,10 +1260,10 @@ class AlphaEventLedger:
         if prediction_id:
             row = db.execute_returning(
                 "UPDATE alpha_event_ledger SET "
-                "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
-                "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
-                "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
-                "WHERE prediction_id=%s " + open_clause + "RETURNING prediction_id",
+                + _SETTLE_SET
+                + "WHERE prediction_id=%s "
+                + open_clause
+                + "RETURNING prediction_id",
                 (*settle_fields, prediction_id),
             )
             if row is not None:
@@ -1240,10 +1275,8 @@ class AlphaEventLedger:
         if model_id and model_version is not None and opened_at is not None:
             row = db.execute_returning(
                 "UPDATE alpha_event_ledger SET "
-                "outcome=%s, settled_price_cents=%s, gross_pnl_cents=%s, "
-                "cost_cents=%s, realized_pnl_cents=%s, settled_at=%s, "
-                "settle_reason=%s, time_to_resolution_hours=%s, realized_value=%s "
-                "WHERE model_id=%s AND model_version=%s AND contract_id=%s "
+                + _SETTLE_SET
+                + "WHERE model_id=%s AND model_version=%s AND contract_id=%s "
                 "AND predicted_at=%s " + open_clause + "RETURNING prediction_id",
                 (
                     *settle_fields,
