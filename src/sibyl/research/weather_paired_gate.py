@@ -664,9 +664,12 @@ def _finite(v: float | None) -> float | None:
     """A bound as the verdict archive can store it. A round whose replicates are mostly
     degenerate has an infinite critical value and a bound of -inf (C1). Python's
     ``json.dumps`` writes that as ``-Infinity``, which PostgreSQL's ``jsonb`` rejects, and
-    the verdict row is then lost. So a non-finite ``lb`` or ``crit`` is recorded as None;
-    the round's ``code`` still says why it failed. (``mean`` needs no guard: it averages
-    gains that :func:`parse_paired` has already required to be finite Briers.)"""
+    the verdict row is then lost. So a non-finite ``lb`` or ``crit`` is recorded as None.
+    The round's ``code`` still says it failed its bound, but a None ``lb`` does not say
+    which of two causes it was: an infinite bound, or a zero-se θ that has no bound at
+    all. The detail string names it; the structured record does not. (``mean`` needs no
+    guard: it averages gains that :func:`parse_paired` has already required to be finite
+    Briers.)"""
     return v if v is not None and math.isfinite(v) else None
 
 
