@@ -208,6 +208,79 @@ def test_a_strict_read_never_reads_unknown_as_no_halt():
     assert H.was_halted_during(unparseable, **loose) is False
 
 
+_IN = "2026-06-15T00:00:00"  # inside the window below
+
+
+@pytest.mark.parametrize(
+    ("row", "match"),
+    [
+        ({"payload": {"halted_at": _IN}, "created_at": _dt(_IN)}, "no readable span"),
+        (
+            {"payload": {"halted_at": _IN, "expires_at": "soon"}, "created_at": _dt(_IN)},
+            "no readable span",
+        ),
+        (
+            {"payload": {"expires_at": "2026-06-15T06:00:00"}, "created_at": None},
+            "no readable span",
+        ),
+        ({"payload": None, "created_at": _dt(_IN)}, "no readable span"),
+        ({"payload": '["halted"]', "created_at": _dt(_IN)}, "is a list, not a JSON object"),
+        ({"payload": ["halted"], "created_at": _dt(_IN)}, "is a list, not a JSON object"),
+        ({"payload": '"halted"', "created_at": _dt(_IN)}, "is a str, not a JSON object"),
+    ],
+    ids=[
+        "no-expires-at",
+        "unparseable-expires-at",
+        "no-start-at-all",
+        "no-payload",
+        "json-list",
+        "jsonb-array",
+        "json-string",
+    ],
+)
+def test_a_strict_read_raises_on_a_halt_row_it_cannot_interpret(row: dict, match: str):
+    """S2' round-3 verify: a halt_started row whose span cannot be read used to be "no
+    overlap", i.e. "no halt"; a payload that is not an object raised AttributeError. Both
+    are an unreadable history for a strict caller."""
+    start, end = _dt("2026-06-10T00:00:00"), _dt("2026-06-20T00:00:00")
+    kw = {"domain": "weather", "start": start, "end": end}
+    with pytest.raises(H.HaltHistoryUnreadable, match=match):
+        H.was_halted_during(_FakeEventDb([row]), strict=True, **kw)
+    if isinstance(row["payload"], dict | None):
+        # The default read is unchanged: an unreadable span is still no overlap.
+        assert H.was_halted_during(_FakeEventDb([row]), **kw) is False
+
+
+def test_a_strict_read_is_order_free():
+    """The halt query has no ORDER BY. A readable halt that overlaps answers True whatever
+    order the rows come in; an unreadable row raises only when no readable one overlaps."""
+    start, end = _dt("2026-06-10T00:00:00"), _dt("2026-06-20T00:00:00")
+    kw = {"domain": "weather", "start": start, "end": end, "strict": True}
+    garbage = {"payload": {"halted_at": _IN}, "created_at": _dt(_IN)}
+    halt = _halt_row(_IN, "2026-06-15T06:00:00")
+    outside = _halt_row("2026-05-01T00:00:00", "2026-05-01T06:00:00")
+    assert H.was_halted_during(_FakeEventDb([garbage, halt]), **kw) is True
+    assert H.was_halted_during(_FakeEventDb([halt, garbage]), **kw) is True
+    for rows in ([garbage, outside], [outside, garbage]):
+        with pytest.raises(H.HaltHistoryUnreadable, match="no readable span"):
+            H.was_halted_during(_FakeEventDb(rows), **kw)
+
+
+def test_control_a_strict_read_keeps_the_created_at_fallback():
+    """CONTROL (must pass before and after): the documented fallback is kept. An unreadable
+    halted_at with a readable created_at is a readable span, and a readable non-overlapping
+    halt is still no halt."""
+    start, end = _dt("2026-06-10T00:00:00"), _dt("2026-06-20T00:00:00")
+    kw = {"domain": "weather", "start": start, "end": end, "strict": True}
+    fallback = {
+        "payload": {"halted_at": "garbage", "expires_at": "2026-06-15T06:00:00"},
+        "created_at": _dt(_IN),
+    }
+    assert H.was_halted_during(_FakeEventDb([fallback]), **kw) is True
+    outside = _halt_row("2026-05-01T00:00:00", "2026-05-01T06:00:00")
+    assert H.was_halted_during(_FakeEventDb([outside]), **kw) is False
+
+
 def test_set_and_clear_halt_publish_audit_events(monkeypatch):
     published: list[dict] = []
 

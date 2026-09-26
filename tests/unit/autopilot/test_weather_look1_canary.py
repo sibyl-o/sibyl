@@ -8,8 +8,9 @@ reads a paper_active's FAIL:
   bound, or a data-quality halt inside look-1's window) is archived to
   ``research_verdicts`` under a per-trial key, so the FIRST record wins; a pre-look-1
   verdict (a halt included) is not a decision and is never archived;
-- a look-1 FAIL retires the shadow to ``deprecated`` (the ADR-026 precedent "a look-1
-  FAIL revokes"), whether or not the archive write succeeded.
+- the canary acts ONCE, at the first record (INSERTED): a look-1 FAIL retires the shadow
+  to ``deprecated`` (the ADR-026 precedent "a look-1 FAIL revokes") then, or when its
+  write is not confirmed (FAILED); a later recompute (DUPLICATE) is held.
 
 Driven through the real ``canary_check`` with an injected live verdict and archive
 writer. Each non-control test fails at 49b508576 (S2' round 1), where a weather shadow's
@@ -179,6 +180,7 @@ def test_a_look1_fail_retires_the_shadow_and_is_archived(
     assert result["decision"] == "shadow_revoked", result
     assert spy.calls == [("weather_blend_x", "deprecated")]
     assert result["live_confirmation"]["verdict"] == lc.FAIL_SUPERIORITY
+    assert result["archive_status"] == V.INSERTED  # the revoke says which record it acted on
     (row,) = archive.rows.values()
     assert row["outcome"] == "FAIL" and row["reason_code"] == lc.FAIL_SUPERIORITY
     assert row["reason_detail"]["event_set_sha256"] == SHA_A
@@ -298,10 +300,10 @@ def test_a_failed_archive_write_changes_no_decision(
         r.levelno == logging.ERROR and "FAILED to archive the look-1 decision" in r.getMessage()
         for r in caplog.records
     )
-    if decision == "hold":
-        # The canary's OWN hold, not the interlock's: an unarchived PASS is not acted on
-        # at all (once RSI S3 lifts the interlock, falling through would advance it).
-        assert result["archive_status"] == V.FAILED, result
+    # A hold is the canary's OWN, not the interlock's: an unarchived PASS is not acted on
+    # at all (once RSI S3 lifts the interlock, falling through would advance it). A revoke
+    # records that its write was not confirmed.
+    assert result["archive_status"] == V.FAILED, result
 
 
 def _db_resolution_raises(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -353,30 +355,50 @@ def test_a_fault_setting_up_the_archive_changes_no_decision(
         r.levelno == logging.ERROR and "FAILED to archive the look-1 decision" in r.getMessage()
         for r in caplog.records
     )
-    if decision == "hold":
-        # The canary's OWN hold, not the interlock's: an unarchived PASS is not acted on
-        # at all (once RSI S3 lifts the interlock, falling through would advance it).
-        assert result["archive_status"] == V.FAILED, result
+    # A hold is the canary's OWN (not the interlock's); a revoke records the unconfirmed write.
+    assert result["archive_status"] == V.FAILED, result
     if archive is not None:
         assert archive.calls == []
 
 
-def test_a_dry_run_retires_nothing_and_archives_nothing(
-    registry: ModelRegistry, tmp_path: Path
-) -> None:
-    _weather_shadow(registry, tmp_path)
-    spy, archive = _Spy(registry), _Archive()
+def _dry_canary(registry: ModelRegistry, tmp_path: Path, fn: _Look1Fn, archive: _Archive) -> Any:
     cfg = dataclasses.replace(_cfg(tmp_path, "mandatory"), dry_run=True)
-    result = canary_check(
+    return canary_check(
         "weather",
         cfg,
         registry,
         metric_lookup=_beats("weather_blend_x"),
-        live_confirmation_fn=_Look1Fn(lc.FAIL_SUPERIORITY),
+        live_confirmation_fn=fn,
         _write_verdict=archive,
     )
-    assert result["decision"] == "shadow_revoked"
-    assert spy.calls == [] and archive.calls == []
+
+
+@pytest.mark.parametrize("archived_first", [False, True], ids=["fresh", "over-an-archived-pass"])
+def test_a_dry_run_writes_nothing_and_never_claims_the_first_record(
+    registry: ModelRegistry, tmp_path: Path, archived_first: bool
+) -> None:
+    """Round-3 verify: a dry run writes nothing, so it cannot know whether its look-1 FAIL
+    would be the first record. It used to report as if it were (INSERTED), so over an
+    already-archived look-1 it reported a revoke that a real run would not make. It now
+    says the status is unknown, and what a real run does in each case."""
+    _weather_shadow(registry, tmp_path)
+    archive = _Archive()
+    if archived_first:
+        _canary(registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03), archive)
+    spy, n_calls = _Spy(registry), len(archive.calls)
+    result = _dry_canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY, sha=SHA_B), archive)
+    assert result["decision"] == "shadow_revoked"  # the first-record path, previewed
+    assert result["archive_status"] == rl._LOOK1_DRY_RUN != V.INSERTED, result
+    assert result["reason"].startswith("[dry run]")
+    assert "unknown in a dry run" in result["reason"]
+    assert "only if it is the first record" in result["reason"]
+    assert "holds over an existing one" in result["reason"]
+    assert spy.calls == [] and len(archive.calls) == n_calls
+    assert registry.get("weather_blend_x").status == "shadow_production"
+    if archived_first:
+        # CONTROL: a REAL run over the same archive holds. The dry run could not know.
+        real = _canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY, sha=SHA_B), archive)
+        assert real["decision"] == "hold" and real["archive_status"] == V.DUPLICATE, real
 
 
 def test_the_canary_clock_is_the_live_reads_clock(registry: ModelRegistry, tmp_path: Path) -> None:
@@ -540,3 +562,234 @@ def test_control_a_multi_look_domain_is_untouched(registry: ModelRegistry, tmp_p
         _write_verdict=archive,
     )
     assert result["decision"] == "hold" and spy.calls == [] and archive.calls == [], result
+
+
+# ── round-3 verify pins (N6, N7, N10, N11, N19): each one's mutant survived round 3 ─────
+
+
+@pytest.mark.parametrize("s3", [False, True], ids=["interlock-on", "s3-simulated"])
+@pytest.mark.parametrize(
+    ("later", "later_outcome"),
+    [
+        (_Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03, sha=SHA_B), "PASS"),
+        (_Look1Fn(lc.INSUFFICIENT, ci_low=None, sha=SHA_B), "INSUFFICIENT"),
+    ],
+    ids=["later-pass", "later-undefined-bound"],
+)
+def test_a_later_non_fail_recompute_is_held_too(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    s3: bool,
+    later: _Look1Fn,
+    later_outcome: str,
+) -> None:
+    """N7: a DUPLICATE is held whatever the recompute reads, not only a FAIL. The first
+    record is a halted look-1. Today the serving interlock would also hold a later PASS;
+    with it lifted (RSI S3, simulated) that PASS, falling through, would advance the θ."""
+    from sibyl.domains.weather import serving
+
+    if s3:
+        monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", True)
+    _weather_shadow(registry, tmp_path)
+    archive = _Archive()
+    _canary(registry, tmp_path, _Look1Fn(lc.INSUFFICIENT_DATA_QUALITY_HALT), archive)
+    assert registry.get("weather_blend_x").status == "shadow_production"
+    spy = _Spy(registry)
+    result = _canary(registry, tmp_path, later, archive)
+    assert [c["outcome"] for c in archive.calls][-1] == later_outcome
+    assert result["decision"] == "hold" and result["archive_status"] == V.DUPLICATE, result
+    assert spy.calls == [], result
+
+
+def test_control_the_s3_simulation_is_live(
+    registry: ModelRegistry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CONTROL for N7's s3-simulated case: with the interlock lifted, a FIRST-record PASS
+    does advance, so that case's hold is the canary's act-once, not a dead simulation."""
+    from sibyl.domains.weather import serving
+
+    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", True)
+    _weather_shadow(registry, tmp_path)
+    result = _canary(registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03), _Archive())
+    assert result["decision"] == "paper_active_advanced", result
+
+
+def _returns(value: Any) -> Any:
+    return lambda db, **kw: value
+
+
+@pytest.mark.parametrize(
+    "writer",
+    [_returns(7), _returns(None), _returns(V.VerdictWrite("MAYBE"))],
+    ids=["an-int-id", "none", "an-unknown-status"],
+)
+@pytest.mark.parametrize(
+    ("verdict", "ci_low", "decision", "writes"),
+    [
+        (lc.FAIL_SUPERIORITY, -0.01, "shadow_revoked", [("weather_blend_x", "deprecated")]),
+        (lc.PASS_SUPERIORITY, 0.03, "hold", []),
+    ],
+    ids=["fail-revokes", "pass-holds"],
+)
+def test_a_write_result_off_the_contract_is_failed(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    writer: Any,
+    verdict: str,
+    ci_low: float,
+    decision: str,
+    writes: list[tuple[str, str]],
+) -> None:
+    """N10: only the writer's three statuses are believed. Anything else (record_verdict's
+    int, a None, an unknown status) is FAILED, never read as the first record."""
+    _weather_shadow(registry, tmp_path)
+    spy = _Spy(registry)
+    result = _canary(registry, tmp_path, _Look1Fn(verdict, ci_low=ci_low), writer)
+    assert result["decision"] == decision and spy.calls == writes, result
+    assert result["archive_status"] == V.FAILED, result
+
+
+def _raises(exc: type[Exception]) -> Any:
+    def write(db: Any, **kw: Any) -> Any:
+        raise exc("archive fault")
+
+    return write
+
+
+@pytest.mark.parametrize(
+    "exc", [TypeError, ValueError, KeyError, AttributeError, RuntimeError, OSError]
+)
+@pytest.mark.parametrize(
+    ("verdict", "ci_low", "decision", "writes"),
+    [
+        (lc.FAIL_SUPERIORITY, -0.01, "shadow_revoked", [("weather_blend_x", "deprecated")]),
+        (lc.PASS_SUPERIORITY, 0.03, "hold", []),
+    ],
+    ids=["fail-still-revokes", "pass-holds"],
+)
+def test_any_fault_in_the_archive_step_is_failed(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    exc: type[Exception],
+    verdict: str,
+    ci_low: float,
+    decision: str,
+    writes: list[tuple[str, str]],
+) -> None:
+    """N11: every exception class the archive step can raise is FAILED, not only
+    RuntimeError and ImportError. A narrowed ``except`` would let one escape the canary,
+    and a look-1 FAIL would not revoke (round-2 panel [CODE] C)."""
+    _weather_shadow(registry, tmp_path)
+    spy = _Spy(registry)
+    result = _canary(registry, tmp_path, _Look1Fn(verdict, ci_low=ci_low), _raises(exc))
+    assert result["decision"] == decision and spy.calls == writes, result
+    assert result["archive_status"] == V.FAILED, result
+
+
+def test_the_archive_steps_own_log_is_an_error_naming_the_exception(
+    registry: ModelRegistry, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """N6: the archive step's log, the one carrying the traceback, is at ERROR, and names
+    the exception in its message (e.g. the writer's own "invalid outcome")."""
+    _weather_shadow(registry, tmp_path)
+
+    def write(db: Any, **kw: Any) -> Any:
+        raise ValueError("invalid outcome 'MAYBE'")
+
+    with caplog.at_level(logging.INFO, logger="sibyl.autopilot.retrain_loop"):
+        _canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY), write)
+    hits = [r for r in caplog.records if "archiving the look-1 decision" in r.getMessage()]
+    assert hits, [r.getMessage() for r in caplog.records]
+    for r in hits:
+        assert r.levelno == logging.ERROR and r.exc_info, (r.levelname, r.getMessage())
+        assert "ValueError: invalid outcome 'MAYBE'" in r.getMessage()
+
+
+def test_the_canary_clock_reaches_a_paper_actives_live_read_too(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """N19: the paper_active graduate-or-demote read gets the canary's ``now`` as well."""
+    registry.register(_entry("weather_v2", "weather", 2, tmp_path, status="production"))
+    registry.register(
+        _entry("weather_pa", "weather", 1, tmp_path, status="paper_active", age_weeks=5)
+    )
+    fn = _Look1Fn(lc.INSUFFICIENT, look1=False, ci_low=None)
+    at = datetime(2026, 11, 10, 7, 0, tzinfo=UTC)
+    _canary(registry, tmp_path, fn, _Archive(), now=at)
+    assert [kw["challenger_id"] for kw in fn.seen] == ["weather_pa"]
+    assert all(kw["now"] == at for kw in fn.seen), [kw.get("now") for kw in fn.seen]
+
+
+# ── the known limits, pinned as documented behaviour (round-3 adjudication [DOC]) ─────
+
+
+def test_a_fail_whose_write_is_not_confirmed_revokes_even_over_an_earlier_pass(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """Known limit 1, the one exception to "act once": FAILED means the write is not
+    confirmed, so whether a first record exists is unknown, and a FAIL never waits on the
+    archive. Here the first record is a PASS; a drifted recompute reads FAIL while the
+    archive is down: the θ is revoked. Conservative (it never serves), not "once"."""
+    _weather_shadow(registry, tmp_path)
+    archive = _Archive()
+    _canary(registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03), archive)
+    archive.fail = True
+    result = _canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY, sha=SHA_B), archive)
+    assert result["decision"] == "shadow_revoked" and result["archive_status"] == V.FAILED
+    assert registry.get("weather_blend_x").status == "deprecated"
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "PASS"  # the archive's first record still says PASS
+
+
+def test_a_revoke_that_fails_after_its_record_commits_is_never_retried(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Known limit 2, the residual window: ANY failure after the archive commits and before
+    the revoke succeeds (here ``registry.promote`` raising) leaves a FAIL first record with
+    the θ still in shadow_production. The next run is DUPLICATE: held, at WARNING. The
+    operator retires it by hand; a shadow is never served meanwhile."""
+    _weather_shadow(registry, tmp_path)
+    archive = _Archive()
+    real = registry.promote
+
+    def outage(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("registry backend unavailable")
+
+    monkeypatch.setattr(registry, "promote", outage)
+    with pytest.raises(RuntimeError, match="registry backend unavailable"):
+        _canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY), archive)
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "FAIL"
+    monkeypatch.setattr(registry, "promote", real)
+    spy = _Spy(registry)
+    with caplog.at_level(logging.INFO, logger="sibyl.autopilot.retrain_loop"):
+        result = _canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY), archive)
+    assert result["decision"] == "hold" and result["archive_status"] == V.DUPLICATE, result
+    assert spy.calls == [] and registry.get("weather_blend_x").status == "shadow_production"
+    assert any(
+        r.levelno == logging.WARNING and "already archived" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_a_fail_revoked_with_no_record_leaves_the_next_trial_a_clean_archive(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """Known limit 3: a FAIL revoked while its write FAILED leaves NO record. If the same
+    θ is later shadowed again and its recompute reads PASS, that PASS is the first archived
+    record (the one M4 keys on); until RSI S3 the interlock holds it."""
+    _weather_shadow(registry, tmp_path)
+    archive = _Archive(fail=True)
+    first = _canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY), archive)
+    assert first["decision"] == "shadow_revoked" and archive.rows == {}
+    registry.promote("weather_blend_x", "shadow_production")
+    archive.fail = False
+    spy = _Spy(registry)
+    later = _canary(registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03), archive)
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "PASS"
+    assert later["decision"] == "hold" and spy.calls == [], later

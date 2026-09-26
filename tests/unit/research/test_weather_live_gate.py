@@ -738,17 +738,19 @@ def test_the_frozen_bar_decides_never_the_live_config(
     assert out.n_matched == n_events and out.verdict == verdict
 
 
+@pytest.mark.parametrize("superiority_n", [100, 40], ids=["above-min-n", "below-min-n"])
 @pytest.mark.parametrize("gains", [TIE, WINNERS], ids=["tie", "winners"])
 def test_a_single_look_trial_not_frozen_at_superiority_is_refused(
-    market_theta, halts, monkeypatch, gains: list[float]
+    market_theta, halts, monkeypatch, gains: list[float], superiority_n: int
 ) -> None:
     """Round-2 verify P6: with a frozen superiority_n above min_n, look-1 would be judged
     on non-inferiority, so a TIE would be a final PASS. Refused (INSUFFICIENT, naming
-    both numbers) and never decided, whatever the evidence."""
-    db = _live_db(_events(gains), market_theta, superiority_n=100)
+    both numbers) and never decided, whatever the evidence. Below min_n (round-3 N16) the
+    trial was frozen on a bar look-1 never uses: refused the same way."""
+    db = _live_db(_events(gains), market_theta, superiority_n=superiority_n)
     out = _live(db, market_theta, monkeypatch)
     assert out.verdict == lc.INSUFFICIENT and not out.passed
-    assert "superiority_n=100" in out.reason and "min_n=60" in out.reason
+    assert f"superiority_n={superiority_n}" in out.reason and "min_n=60" in out.reason
 
 
 def test_an_unparseable_registration_is_insufficient_never_a_judgement(
@@ -950,7 +952,9 @@ def test_a_pass_first_record_is_never_revoked_after_a_retroactive_edit_end_to_en
 
 class _HaltDb(_LiveDb):
     """_LiveDb that also answers the REAL was_halted_during's sibyl_events query: one halt
-    inside look-1's window ("row"), a query error ("raise"), or an empty trail."""
+    inside look-1's window ("row"), a query error ("raise"), a halt row with no readable
+    span ("no-span": no expires_at), a payload that is not a JSON object ("non-object"),
+    or an empty trail."""
 
     halt_mode = "none"
 
@@ -958,8 +962,8 @@ class _HaltDb(_LiveDb):
         if "FROM sibyl_events" in query:
             if self.halt_mode == "raise":
                 raise RuntimeError("canceling statement due to statement timeout")
+            t0 = FLIP + timedelta(days=10)
             if self.halt_mode == "row":
-                t0 = FLIP + timedelta(days=10)
                 return [
                     {
                         "payload": {
@@ -970,22 +974,80 @@ class _HaltDb(_LiveDb):
                         "created_at": t0,
                     }
                 ]
+            if self.halt_mode == "no-span":
+                return [
+                    {"payload": {"env": "paper", "halted_at": t0.isoformat()}, "created_at": t0}
+                ]
+            if self.halt_mode == "non-object":
+                return [{"payload": '["paper", "halted"]', "created_at": t0}]
             return []
         return super().fetch_all_dicts(query, params)
 
 
+@pytest.mark.parametrize("halt_mode", ["raise", "no-span", "non-object"])
 def test_an_unreadable_halt_history_is_a_read_fault_never_a_decision(
-    market_theta, monkeypatch
+    market_theta, monkeypatch, halt_mode: str
 ) -> None:
-    """C4 (P2), at the gate: the REAL halt read, its query erroring. Strictly, that is not
-    "no halt": INSUFFICIENT with the read fault, carrying NO comparison (so no look-1)."""
+    """C4 (P2), at the gate: the REAL halt read, its query erroring, or (round 3) a halt row
+    it cannot interpret. Strictly, none is "no halt": INSUFFICIENT with the read fault,
+    carrying NO comparison (so no look-1). Before round 4 a row with no readable span read
+    as "no halt", and a non-object payload raised AttributeError out of the gate."""
     base = _events(TIE)
     db = _HaltDb(cohort=base.cohort, captures=base.captures)
     db.prereg = _prereg(market_theta[0], market_theta[1])
-    db.halt_mode = "raise"
+    db.halt_mode = halt_mode
     out = _live(db, market_theta, monkeypatch)
     assert out.verdict == lc.INSUFFICIENT and not out.passed
     assert "halt history unreadable" in out.reason and out.paired == {}
+
+
+@pytest.mark.parametrize("halt_mode", ["no-span", "non-object"])
+def test_a_halt_row_the_read_cannot_interpret_never_decides_end_to_end(
+    market_theta, monkeypatch, tmp_path: Path, halt_mode: str
+) -> None:
+    """Round-3 verify, through the canary: a TIE's look-1 with an uninterpretable halt row
+    in its window. "no-span" used to read as "no halt", so the FAIL was archived as the
+    first record and revoked the θ; now it is a read fault: nothing archived, nothing done,
+    retried next run."""
+    from ..autopilot.test_weather_look1_canary import _Archive
+
+    base = _events(TIE)
+    db = _HaltDb(cohort=base.cohort, captures=base.captures)
+    db.prereg = _prereg(market_theta[0], market_theta[1])
+    db.halt_mode = halt_mode
+    archive = _Archive()
+    result = _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, archive, db=db, real_halt_read=True
+    )
+    assert result["decision"] != "shadow_revoked", result
+    assert archive.calls == []
+    # CONTROL: the same TIE with a readable, empty halt trail is decided (a FAIL, revoked).
+    db.halt_mode = "none"
+    control = _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, archive, db=db, real_halt_read=True
+    )
+    assert control["decision"] == "shadow_revoked", control
+    assert [c["outcome"] for c in archive.calls] == ["FAIL"]
+
+
+def test_a_mixed_case_weather_call_still_reads_its_halts_strictly(
+    market_theta, halts, monkeypatch
+) -> None:
+    """Round-3 verify N14: the strict read follows the NORMALISED domain, so a caller
+    passing "Weather" gets the single-look read, not the fail-open one."""
+    from sibyl.research import weather_predictor as wp
+
+    name, version, reg = market_theta
+    monkeypatch.setattr(wp, "scoring_registry", lambda: reg)
+    out = lc.live_confirmation(
+        _live_db(_events(TIE), market_theta),
+        domain="Weather",
+        challenger_id=name,
+        challenger_version=version,
+        now=AS_OF,
+    )
+    assert out.verdict == lc.FAIL_SUPERIORITY  # the weather branch decided it
+    assert [(h["domain"], h["strict"]) for h in halts] == [("weather", True)]
 
 
 def test_a_transient_halt_read_error_never_revokes_end_to_end(

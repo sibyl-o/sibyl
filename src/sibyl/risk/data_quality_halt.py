@@ -237,6 +237,16 @@ def _to_utc(value: Any) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
+def _halt_span(payload: dict[str, Any], created_at: Any) -> tuple[datetime, datetime] | None:
+    """A halt_started event's active span ``[halted_at, expires_at]`` (falling back to the
+    row's ``created_at`` for the start), or None when either end cannot be read."""
+    h_start = _to_utc(payload.get("halted_at")) or _to_utc(created_at)
+    h_end = _to_utc(payload.get("expires_at"))
+    if h_start is None or h_end is None:
+        return None
+    return h_start, h_end
+
+
 def _halt_started_overlaps(
     payload: dict[str, Any], created_at: Any, start: datetime, end: datetime
 ) -> bool:
@@ -245,13 +255,13 @@ def _halt_started_overlaps(
     The span is ``[halted_at, expires_at]`` (falling back to the row's ``created_at``
     for the start). Using ``expires_at`` as the span end is deliberately CONSERVATIVE
     — a halt cleared early still counts as having tainted the window, which is the
-    safe direction for a promotion gate.
+    safe direction for a promotion gate. A span that cannot be read is no overlap here;
+    a strict read raises on it instead (``was_halted_during``).
     """
-    h_start = _to_utc(payload.get("halted_at")) or _to_utc(created_at)
-    h_end = _to_utc(payload.get("expires_at"))
-    if h_start is None or h_end is None:
+    span = _halt_span(payload, created_at)
+    if span is None:
         return False
-    return h_start <= end and h_end >= start
+    return span[0] <= end and span[1] >= start
 
 
 class HaltHistoryUnreadable(RuntimeError):
@@ -286,9 +296,15 @@ def was_halted_during(
     ``strict=True`` (the single-look live gate: its decision is FINAL, so a missed veto
     cannot be corrected by a later look) turns every way this read cannot KNOW into
     :class:`HaltHistoryUnreadable` instead of False: no DB handle, a query error, and a
-    halt row whose payload cannot be parsed. An empty trail is still False (no evidence of
-    a halt is not an unreadable history). The default stays fail-open.
+    halt row whose payload cannot be parsed, is not a JSON object, or has no readable span
+    (no start, from ``halted_at`` or ``created_at``, or no ``expires_at``). A readable halt
+    that overlaps still answers True, whatever order the rows come back in (the query has
+    no ORDER BY); an unreadable row raises only when no readable one overlaps. An empty
+    trail is still False (no evidence of a halt is not an unreadable history). The default
+    stays fail-open.
     """
+    # No window is not a read fault, strict or not: the live gate asks only with one (at
+    # look-1 its window is always set).
     if start is None or end is None:
         return False
     if db is None:
@@ -310,16 +326,16 @@ def was_halted_during(
             ) from exc
         logger.warning("was_halted_during: sibyl_events query failed (fail-open)", exc_info=True)
         return False
+    unreadable: str | None = None  # strict only: the first row this read could not interpret
     for r in rows or []:
         payload = r.get("payload") or {}
         if isinstance(payload, str):  # defensive: JSONB normally arrives as a dict
             try:
                 payload = json.loads(payload)
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError):
                 if strict:
-                    raise HaltHistoryUnreadable(
-                        f"unparseable halt_started payload for {domain}"
-                    ) from exc
+                    unreadable = unreadable or f"unparseable halt_started payload for {domain}"
+                    continue
                 # A real halt row we can't parse would be silently treated as
                 # non-overlapping (a missed veto) — surface it rather than hide it.
                 logger.warning(
@@ -328,6 +344,21 @@ def was_halted_during(
                     domain,
                 )
                 payload = {}
+        if strict:
+            if not isinstance(payload, dict):
+                unreadable = unreadable or (
+                    f"halt_started payload for {domain} is a {type(payload).__name__}, "
+                    "not a JSON object"
+                )
+                continue
+            if _halt_span(payload, r.get("created_at")) is None:
+                unreadable = unreadable or (
+                    f"halt_started row for {domain} has no readable span (a start from "
+                    "halted_at or created_at, and an expires_at)"
+                )
+                continue
         if _halt_started_overlaps(payload, r.get("created_at"), start, end):
             return True
+    if unreadable is not None:
+        raise HaltHistoryUnreadable(unreadable)
     return False

@@ -284,6 +284,24 @@ def test_a_non_finite_value_is_a_failed_write_never_a_rejected_row(caplog, bad, 
     assert _write(_FakeDb(), **{column: {"x": 0.5}}).status == INSERTED
 
 
+def _regime(**inputs: float) -> RegimeVerdict:
+    return RegimeVerdict(
+        label="risk_on", reason="ok", asof=date(2026, 9, 1), inputs=inputs, inputs_hash="h"
+    )
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_a_non_finite_regime_input_is_a_failed_write_too(caplog, bad):
+    """Round-3 verify N1: the regime's inputs are the third JSON column, serialised the
+    same way (``allow_nan=False``), so a NaN there is FAILED before the DB too."""
+    db = _FakeDb()
+    with caplog.at_level(logging.ERROR, logger="sibyl.research.verdicts"):
+        assert _write(db, regime=_regime(VIXCLS=bad)).status == FAILED
+    assert db.calls == []
+    # CONTROL: a finite input is written.
+    assert _write(_FakeDb(), regime=_regime(VIXCLS=30.0)).status == INSERTED
+
+
 def test_record_verdict_keeps_its_int_or_none_contract():
     assert _record(_FakeDb(returns=(7,))) == 7
     assert _record(_FakeDb(returns=None)) is None

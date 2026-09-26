@@ -454,6 +454,31 @@ def test_live_confirmation_passes_when_no_halt_overlap(monkeypatch):
     assert lc.passed is True
 
 
+def test_a_multi_look_domains_halt_read_stays_fail_open(monkeypatch):
+    """S2' round-3 verify N12: only a single-look domain (weather) reads its halt history
+    strictly. Equities re-looks, so its read keeps the default fail-open ``strict=False``;
+    the stubs above swallow the kwarg, so this records it."""
+    db = FakeDb()
+    cfg = _prereg_passing_challenger(db)
+    monkeypatch.setattr(
+        lc_mod,
+        "_live_settled_window",
+        lambda *a, **k: (datetime(2026, 3, 6, tzinfo=UTC), datetime(2026, 3, 27, tzinfo=UTC)),
+    )
+    asked: list[dict] = []
+
+    def was_halted_during(db, *, domain, start, end, env, strict=False):
+        asked.append({"domain": domain, "strict": strict})
+        return False
+
+    monkeypatch.setattr(lc_mod, "was_halted_during", was_halted_during)
+    lc = live_confirmation(
+        db, domain="equities", challenger_id="eq_v8", challenger_version=8, config=cfg
+    )
+    assert asked == [{"domain": "equities", "strict": False}]
+    assert lc.verdict == PASS_NON_INFERIORITY
+
+
 def test_live_confirmation_skips_veto_when_no_window(monkeypatch):
     db = FakeDb()
     cfg = _prereg_passing_challenger(db)
