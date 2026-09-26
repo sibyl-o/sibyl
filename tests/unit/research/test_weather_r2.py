@@ -239,16 +239,21 @@ def test_without_a_patch_the_conftest_guard_leaves_it_unmeasured(tmp_path, monke
     )
 
 
-def test_f3_the_default_runner_is_refused_under_pytest(monkeypatch):
+def test_f3_the_default_runner_is_refused_under_pytest(monkeypatch, tmp_path):
     """F3: a test that removes the environment guard still cannot reach the real command
     (CI runs on gmk, where the command's container is production). Only an injected
-    runner measures."""
+    runner measures.
+
+    Inert on ANY tree: ``repo_root`` is an empty directory, so there is no command to
+    run. A pre-F3 ``measure_r2`` bound its default runner at definition time, where no
+    patch reaches it (there, pointed at the checkout, this test ran the real read-only
+    command). The patch catches a default runner resolved at call time."""
     monkeypatch.delenv(W.DISABLE_ENV, raising=False)
 
     def never(*a: Any, **k: Any) -> Any:
         raise AssertionError("the default runner ran under pytest")
 
     monkeypatch.setattr(W.subprocess, "run", never)
-    m = W.measure_r2(REPO)
+    m = W.measure_r2(tmp_path)
     assert m.status is None and "refused under pytest" in m.detail
     assert W.measure_r2(REPO, run=_Run(out=_clean_r2())).status == "PASS", "control"
