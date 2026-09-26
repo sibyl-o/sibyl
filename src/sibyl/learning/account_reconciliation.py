@@ -45,7 +45,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import datetime
 from enum import StrEnum
 
 from sibyl.learning.paper_ledger import LedgerEvent, apply_ledger_event
@@ -63,9 +63,14 @@ def restatement_key(settle_key: str) -> str:
     return f"{settle_key}{RESTATEMENT_KEY_SUFFIX}"
 
 
-def bankroll_reseed_key(book: str, day: date) -> str:
-    """The idempotency key of ``book``'s bankroll re-seed on ``day``."""
-    return f"{book}:bankroll_reseed:{day.isoformat()}"
+def bankroll_reseed_key(book: str, action: str) -> str:
+    """The idempotency key of ``book``'s bankroll re-seed for the operator ``action``.
+
+    It names the ACTION, never a date. A date in the key let a re-plan on another day
+    mint a second key, and so a second deposit row for one deposit the checkpoint booked
+    once (#2358 round 1, E2).
+    """
+    return f"{book}:bankroll_reseed:{action}"
 
 
 class SettleClass(StrEnum):

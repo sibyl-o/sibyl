@@ -31,11 +31,9 @@ sha256. A refused or aborted apply is re-planned, never forced; every step is ke
 re-plan after a partial apply resumes where it stopped.
 
 Usage (on gmk; ``set -a; . /etc/sibyl/env; set +a`` first, for the DB):
-  scripts/restate_paper_books_from_venue.py --bankroll 100000 --reseed-day 2026-09-27 \\
-      --plan-out /tmp/restate_plan.json
+  scripts/restate_paper_books_from_venue.py --bankroll 100000 --plan-out /tmp/restate_plan.json
   systemctl --user stop sibyl-paper-weather sibyl-paper-weather-ensemble
-  scripts/restate_paper_books_from_venue.py --bankroll 100000 --reseed-day 2026-09-27 \\
-      --apply --plan /tmp/restate_plan.json
+  scripts/restate_paper_books_from_venue.py --bankroll 100000 --apply --plan /tmp/restate_plan.json
 """
 
 from __future__ import annotations
@@ -49,7 +47,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -58,6 +56,7 @@ sys.path.insert(0, str(_REPO / "src"))
 
 from sibyl.civil import civil_day  # noqa: E402
 from sibyl.learning.account_reconciliation import (  # noqa: E402
+    BANKROLL_CONTRACT_ID,
     Reconciliation,
     SettleClass,
     bankroll_reseed_event,
@@ -84,6 +83,9 @@ VENUE_DOMAIN = "weather"
 #: Unit states in which the book's process is not running.
 STOPPED_STATES = frozenset({"inactive", "failed"})
 PLAN_VERSION = 1
+#: The operator action the bankroll re-seed belongs to. Its key names this, never a
+#: date, so re-planning the same action can never mint a second deposit (round 1, E2).
+RESEED_ACTION = "restate-2358"
 
 
 @dataclass(frozen=True)
@@ -295,6 +297,13 @@ class PgStore:
             for ev in rows:
                 cur.execute(_INSERT_SQL, _row(ev))
                 inserted += cur.rowcount or 0
+            # Every row is pending (the plan excluded the keys the ledger holds), so each
+            # must insert. Raising here, inside the transaction, rolls the batch back.
+            if inserted != len(rows):
+                raise Refused(
+                    f"{domain}: {inserted} of {len(rows)} restatement rows inserted; "
+                    "rolled back, re-plan"
+                )
         return inserted
 
     def rebaseline(
@@ -384,7 +393,6 @@ class BookPlan:
     checkpoint_path: Path
     checkpoint_sha256: str
     risk: RiskSettings
-    reseed_day: date
     rec: Reconciliation
     gap_before: Gap
     gap_after_restatement: Gap
@@ -439,7 +447,6 @@ def plan_book(
     store: Store,
     config_reader: ConfigReader,
     bankroll_cents: int,
-    reseed_day: date,
     batch_id: str,
 ) -> BookPlan:
     """Everything the dry run reports and the apply needs. Writes nothing."""
@@ -521,7 +528,7 @@ def plan_book(
     if rec.stranded and not rebaseline_needed:
         refusals.append(f"the ledger holds open lots on a FINAL verdict: {', '.join(rec.stranded)}")
 
-    key = bankroll_reseed_key(book.ledger_domain, reseed_day)
+    key = bankroll_reseed_key(book.ledger_domain, RESEED_ACTION)
     restated_equity = restated.total_equity_cents
     deposit: int | None = (
         None if key in restated.applied_adjustment_keys else bankroll_cents - restated_equity
@@ -531,6 +538,19 @@ def plan_book(
             refusals.append(
                 f"the ledger's {key} row holds {rs.amount_cents}, this plan deposits {deposit}"
             )
+    # The R3 identity (initial equity == config bankroll + the ledger's re-seeds) must be
+    # reconcilable after the action. A re-seed this action did not write, or a checkpoint
+    # re-seeded before it, is history this action cannot account for: refuse, never guess.
+    foreign = sorted(rs.key for rs in rec.reseeds if rs.key != key)
+    if foreign:
+        refusals.append(
+            f"the ledger holds bankroll re-seed row(s) this action did not write: {foreign}"
+        )
+    if deposit is not None and checkpoint._initial_equity_cents != bankroll_cents:  # noqa: SLF001
+        refusals.append(
+            f"the checkpoint's initial equity is {checkpoint._initial_equity_cents}, "  # noqa: SLF001
+            f"not the bankroll {bankroll_cents}: it was re-seeded outside this action"
+        )
     after_deposit = restated_equity + (deposit or 0)
     if deposit is not None and after_deposit != bankroll_cents:
         refusals.append(f"the re-seed would leave equity {after_deposit}, not {bankroll_cents}")
@@ -548,7 +568,6 @@ def plan_book(
         checkpoint_path=path,
         checkpoint_sha256=sha,
         risk=risk,
-        reseed_day=reseed_day,
         rec=rec,
         gap_before=gap_before,
         gap_after_restatement=gap_after,
@@ -806,11 +825,23 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
 
     # 5. the invariant the design rests on: the ledger folds to the checkpoint
     written = PnLTracker.from_checkpoint(p.checkpoint_path)
-    g = gap(
-        fold_to_tracker(store.load_events(b.ledger_domain), written._initial_equity_cents), written
-    )  # noqa: SLF001
+    events = store.load_events(b.ledger_domain)
+    g = gap(fold_to_tracker(events, written._initial_equity_cents), written)  # noqa: SLF001
     if not g.zero:
         raise Refused(f"{b.name}: after the action the ledger does not fold to the checkpoint: {g}")
+    # ... and R3's identity holds: the checkpoint's initial equity is the config bankroll
+    # plus every re-seed the ledger records. A second deposit row, which the fold cannot
+    # see (its realized P&L is NULL), breaks it (round 1, E2).
+    reseeded = sum(
+        e.price_cents
+        for e in events
+        if e.event_type == "adjustment" and e.contract_id == BANKROLL_CONTRACT_ID
+    )
+    if written._initial_equity_cents != p.risk.bankroll_cents + reseeded:  # noqa: SLF001
+        raise Refused(
+            f"{b.name}: the checkpoint's initial equity {written._initial_equity_cents} is not "  # noqa: SLF001
+            f"the bankroll {p.risk.bankroll_cents} plus the ledger's re-seeds {reseeded}"
+        )
 
     host.start(b.unit)
 
@@ -841,9 +872,6 @@ def run(
         "--bankroll", type=int, required=True, help="each book's equity after the action, in cents"
     )
     ap.add_argument(
-        "--reseed-day", type=date.fromisoformat, required=True, help="the re-seed key's date"
-    )
-    ap.add_argument(
         "--book", action="append", choices=[b.name for b in books], help="default: every book"
     )
     ap.add_argument("--plan-out", type=Path, help="dry run: write the plan file here")
@@ -872,7 +900,6 @@ def run(
             store=store,
             config_reader=config_reader,
             bankroll_cents=args.bankroll,
-            reseed_day=args.reseed_day,
             batch_id=batch,
         )
         plans.append(p)

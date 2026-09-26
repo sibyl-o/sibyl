@@ -14,7 +14,7 @@ import json
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +41,6 @@ R = _load()
 
 T0 = datetime(2026, 9, 26, 12, tzinfo=UTC)
 NOW = datetime(2026, 9, 27, 14, tzinfo=UTC)
-DAY = date(2026, 9, 27)
 BANKROLL = 100_000
 C, C2, C3, J = (
     "KXHIGHNY-26SEP25-B80.5",
@@ -181,7 +180,7 @@ class World:
     def run(self, *args: str) -> tuple[int, str]:
         out: list[str] = []
         rc = R.run(
-            ["--bankroll", str(BANKROLL), "--reseed-day", DAY.isoformat(), *args],
+            ["--bankroll", str(BANKROLL), *args],
             repo_root=self.root,
             host=self.host,
             store=self.store,
@@ -302,7 +301,7 @@ def test_the_dry_run_writes_nothing_and_reports_the_plan(tmp_path) -> None:
     assert "restatement: 1 settle(s), sum -1000c (1 pending, 0 already in the ledger)" in text
     assert "equal, no re-baseline" in text
     # restated equity 100,000 + 1,100 - 1,000 = 100,100, against a 1,680,701 peak: trips
-    assert "re-seed weather_ensemble:bankroll_reseed:2026-09-27 -100c -> 100000c" in text
+    assert "re-seed weather_ensemble:bankroll_reseed:restate-2358 -100c -> 100000c" in text
     assert "RESTATED ONLY (no re-seed): equity 100100c" in text and "trips at 15.00%: YES" in text
     assert "daily -0.99% (trips at -10.00%: no)" in text  # day_start 101,100
     assert "live_trader.py:2187-2188" in text
@@ -322,6 +321,7 @@ def _assert_clean_end_state(w: World, book) -> PnLTracker:
     assert raw["kill_switch"]["day_start_equity_cents"] == BANKROLL
     assert raw["kill_switch"]["current_day"] == "2026-09-27@KALSHI_ET"
     assert raw["drawdown"]["peak_equity_cents"] == BANKROLL
+    assert type(raw["initial_equity_cents"]) is int and type(raw["cash_cents"]) is int
     assert raw["day_start_equity_cents"] == BANKROLL  # the tracker's own day, too
     folded = fold_to_tracker(w.store.load_events(book.ledger_domain), ck._initial_equity_cents)  # noqa: SLF001
     assert folded._cash_cents == ck._cash_cents  # noqa: SLF001
@@ -339,7 +339,7 @@ def test_apply_restates_both_stores_reseeds_and_rebases(tmp_path) -> None:
     ck = _assert_clean_end_state(w, book)
     keys = [e.idempotency_key for e in w.store.logs["weather_ensemble"]]
     assert "weather_ensemble:s1:venue_restatement" in keys
-    assert "weather_ensemble:bankroll_reseed:2026-09-27" in keys
+    assert "weather_ensemble:bankroll_reseed:restate-2358" in keys
     assert ck.realized_pnl_cents == 700 + 400 - 1_000  # true P&L, not the deposit
     assert ck._initial_equity_cents == BANKROLL - 100  # noqa: SLF001  # the withdrawal of 100
     audit = next(e for e in w.store.logs["weather_ensemble"] if e.contract_id == "_BANKROLL_")
@@ -640,7 +640,7 @@ def test_a_ledger_reseed_row_with_another_amount_refuses(tmp_path) -> None:
     w.store.logs[book.ledger_domain].append(
         bankroll_reseed_event(
             domain=book.ledger_domain,
-            key=f"{book.ledger_domain}:bankroll_reseed:{DAY.isoformat()}",
+            key=f"{book.ledger_domain}:bankroll_reseed:{R.RESEED_ACTION}",
             amount_cents=-99,
             occurred_at=T0,
         )
@@ -663,15 +663,27 @@ class _RecordingDb:
     """A cursor/transaction double that records every statement and answers the
     FOR UPDATE select with ``locked``."""
 
-    def __init__(self, locked: list[tuple] | None = None) -> None:
+    def __init__(self, locked: list[tuple] | None = None, insert_rowcount: int = 1) -> None:
         self.statements: list[tuple[str, Any]] = []
         self.locked = locked or []
         self.rowcount = 0
+        self.insert_rowcount = insert_rowcount
+        self.outcomes: list[str] = []
+        self.fetched: list[str] = []
         self._result: list[tuple] = []
 
     @contextmanager
     def transaction(self):
-        yield self
+        try:
+            yield self
+        except BaseException:
+            self.outcomes.append("rolled back")
+            raise
+        self.outcomes.append("committed")
+
+    def fetch_all(self, sql: str, params: Any = None) -> list[tuple]:
+        self.fetched.append(" ".join(sql.split()))
+        return []
 
     def cursor(self):
         return self
@@ -686,7 +698,9 @@ class _RecordingDb:
         flat = " ".join(sql.split())
         self.statements.append((flat, params))
         self._result = self.locked if "FOR UPDATE" in flat else []
-        self.rowcount = 1
+        self.rowcount = (
+            self.insert_rowcount if flat.startswith("INSERT INTO paper_ledger_events") else 1
+        )
 
     def fetchall(self) -> list[tuple]:
         return self._result
@@ -739,3 +753,309 @@ def test_the_batch_reason_names_the_unreconciled_settles_it_absorbs(tmp_path) ->
         "1 of 3 settles unreconciled (1 with no lot in the log, 0 recording other P&L "
         "than the fold), 2026-09-26..2026-09-26"
     ) in text
+
+
+# ── round 1 fold (#2358): the double deposit, the insert count, and the pins ────────
+
+ACTION_KEY = f"weather_ensemble:bankroll_reseed:{R.RESEED_ACTION}"
+
+
+def _bankroll_rows(w: World, book) -> list[tuple[str, int]]:
+    return [
+        (e.idempotency_key, e.price_cents)
+        for e in w.store.logs[book.ledger_domain]
+        if e.contract_id == "_BANKROLL_"
+    ]
+
+
+def test_a_kill_between_the_audit_row_and_the_final_save_books_one_deposit(
+    tmp_path, monkeypatch
+) -> None:
+    """E2 (round 1). The audit row landed; the final checkpoint save did not. A re-plan and
+    re-apply must book the deposit ONCE. The key names the action, never a day, so the
+    second apply's audit row IS the first one."""
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    first_plan = plan(w)
+    real = R._cas_save
+    calls = {"n": 0}
+
+    def dies_on_the_final_save(*a: Any, **k: Any) -> str:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise KeyboardInterrupt("killed between the audit row and the final save")
+        return real(*a, **k)
+
+    monkeypatch.setattr(R, "_cas_save", dies_on_the_final_save)
+    with pytest.raises(KeyboardInterrupt):
+        w.run("--apply", "--plan", str(first_plan))
+    monkeypatch.setattr(R, "_cas_save", real)
+    assert _bankroll_rows(w, book) == [(ACTION_KEY, -100)]
+    assert w.host.started == []
+
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert _bankroll_rows(w, book) == [(ACTION_KEY, -100)]
+    ck = _assert_clean_end_state(w, book)
+    assert ck._initial_equity_cents == BANKROLL - 100  # noqa: SLF001
+    assert _drive_healer(w, book, monkeypatch) == []
+
+
+class _DoublingStore(FakeStore):
+    """Writes every audit row twice, under two keys. The fold cannot see the second (its
+    realized P&L is NULL); only R3's identity can."""
+
+    def append_event(self, ev: LedgerEvent) -> int:
+        again = replace(ev, idempotency_key=f"{ev.idempotency_key}:again")
+        return self._insert(ev) + self._insert(again)
+
+
+def test_a_second_deposit_row_is_refused_by_the_identity_before_the_unit_starts(
+    tmp_path, monkeypatch
+) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    approved = plan(w)
+    w.store = _DoublingStore(w.store.logs, FINAL)
+    rc, text = w.run("--apply", "--plan", str(approved))
+    assert rc == 2 and "plus the ledger's re-seeds -200" in text
+    assert w.host.started == []
+    assert _drive_healer(w, book, monkeypatch) == [], "the healer cannot see it; the identity can"
+
+
+def test_a_bankroll_row_this_action_did_not_write_refuses(tmp_path) -> None:
+    from sibyl.learning.account_reconciliation import bankroll_reseed_event
+
+    w = world(tmp_path)
+    (book,) = w.books
+    w.store.logs[book.ledger_domain].append(
+        bankroll_reseed_event(
+            domain=book.ledger_domain,
+            key=f"{book.ledger_domain}:bankroll_reseed:2026-09-27",
+            amount_cents=5_000,
+            occurred_at=T0,
+        )
+    )
+    rc, text = w.run()
+    assert rc == 1 and "did not write" in text and "bankroll_reseed:2026-09-27" in text
+
+
+def test_a_checkpoint_reseeded_outside_this_action_refuses(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    t = PnLTracker.from_checkpoint(w.ckpt(book))
+    t.record_bankroll_reseed(5_000, key="some:earlier:reseed")
+    _write_checkpoint(w.ckpt(book), t)
+    rc, text = w.run()
+    assert rc == 1 and "re-seeded outside this action" in text
+
+
+ROW_S1 = LedgerEvent(
+    domain="weather_ensemble",
+    event_type="adjustment",
+    contract_id=C,
+    side="",
+    quantity=0,
+    price_cents=0,
+    occurred_at=T0,
+    idempotency_key="s1:venue_restatement",
+    realized_pnl_cents=-1_000,
+)
+FP_S1 = {"s1": (C, 100, 700)}
+
+
+@pytest.mark.parametrize(("rowcount", "outcome"), [(0, "rolled back"), (1, "committed")])
+def test_a_restatement_insert_short_of_the_plan_rolls_back(rowcount, outcome) -> None:
+    """R2 (round 1): every pending row must insert, checked INSIDE the transaction."""
+    db = _RecordingDb(locked=[("s1", C, 100, 700)], insert_rowcount=rowcount)
+    if rowcount == 0:
+        with pytest.raises(R.Refused, match="0 of 1 restatement rows inserted"):
+            R.PgStore(db).append_restatements("weather_ensemble", [ROW_S1], FP_S1)
+    else:
+        assert R.PgStore(db).append_restatements("weather_ensemble", [ROW_S1], FP_S1) == 1
+    assert db.outcomes == [outcome]
+
+
+def test_a_gap_in_any_one_term_is_not_zero() -> None:
+    """V08: the cash term included."""
+    assert not R.Gap(1, 0, (), ()).zero
+    assert not R.Gap(0, 1, (), ()).zero
+    assert not R.Gap(0, 0, (("C", 1),), ()).zero
+    assert not R.Gap(0, 0, (), (("C", 1),)).zero
+    assert R.Gap(0, 0, (), ()).zero
+
+
+def test_the_restatement_insert_writes_realized_pnl_into_its_column() -> None:
+    """V10: pairs the INSERT's column list with its parameters."""
+    db = _RecordingDb(locked=[("s1", C, 100, 700)])
+    R.PgStore(db).append_restatements("weather_ensemble", [ROW_S1], FP_S1)
+    ((sql, params),) = [
+        (s, p) for s, p in db.statements if s.startswith("INSERT INTO paper_ledger_events")
+    ]
+    columns = [c.strip() for c in sql.split("(", 1)[1].split(")", 1)[0].split(",")]
+    assert dict(zip(columns, params, strict=True))["realized_pnl_cents"] == -1_000
+
+
+def test_the_insert_conflict_target_is_the_ledgers_unique_key() -> None:
+    """V11: the conflict target must BE the table's unique key (migration 028), or a
+    re-run inserts a second copy instead of doing nothing."""
+    import re
+
+    migration = (
+        Path(__file__).resolve().parents[3] / "migrations/versions/028_paper_ledger_events.py"
+    ).read_text()
+    unique = re.search(r"UNIQUE \(([^)]*)\)", migration)
+    target = re.search(r"ON CONFLICT \(([^)]*)\)", R._INSERT_SQL)
+    assert unique and target
+    assert [c.strip() for c in target.group(1).split(",")] == [
+        c.strip() for c in unique.group(1).split(",")
+    ]
+
+
+def test_the_money_the_apply_writes_stays_integer(tmp_path) -> None:
+    """V12: no float enters the checkpoint's money."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    raw = json.loads(w.ckpt(book).read_text())
+    for field_name in ("initial_equity_cents", "cash_cents", "realized_pnl_cents"):
+        assert type(raw[field_name]) is int, (field_name, raw[field_name])
+
+
+@pytest.mark.parametrize("state", ["activating", "reloading", "deactivating", "", "unknown"])
+def test_apply_refuses_every_state_but_stopped(tmp_path, state) -> None:
+    """V15: not just 'active'."""
+    w = world(tmp_path)
+    (book,) = w.books
+    approved = plan(w)
+    w.host.state = state
+    before = sha(w.ckpt(book))
+    rc, text = w.run("--apply", "--plan", str(approved))
+    assert rc == 2 and "stop it first" in text
+    _untouched(w, book, before)
+
+
+class _FingerprintStore(FakeStore):
+    def __init__(self, *a: Any, **k: Any) -> None:
+        super().__init__(*a, **k)
+        self.fingerprints: list[dict[str, Any]] = []
+
+    def append_restatements(self, domain, rows, fingerprints) -> int:
+        self.fingerprints.append(dict(fingerprints))
+        return super().append_restatements(domain, rows, fingerprints)
+
+
+def test_every_restated_settle_is_locked_and_fingerprinted(tmp_path) -> None:
+    """V16: both settles disagree here, so both must be locked."""
+    both = {C: False, C2: True}
+    w = world(tmp_path, final=both)
+    w.store = _FingerprintStore(w.store.logs, both)
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    (fingerprints,) = w.store.fingerprints
+    assert set(fingerprints) == {"weather_ensemble:s1", "weather_ensemble:s2"}
+
+
+def test_the_ledger_is_read_in_append_order() -> None:
+    """V19: the replay is the fold, and the fold is in seq order."""
+    db = _RecordingDb()
+    R.PgStore(db).load_events("weather")
+    (sql,) = db.fetched
+    assert sql.endswith("ORDER BY seq ASC")
+
+
+class _RacingStore(FakeStore):
+    """Another writer (the halt scrubber's clear_halt) rewrites the checkpoint mid-apply:
+    right after the ledger restatement, or right after the deposit's audit row."""
+
+    def __init__(self, logs, final, *, ckpt: Path, at: str) -> None:
+        super().__init__(logs, final)
+        self.ckpt, self.at = ckpt, at
+
+    def _race(self) -> None:
+        raw = json.loads(self.ckpt.read_text())
+        raw["kill_switch"]["triggered"] = True
+        self.ckpt.write_text(json.dumps(raw, indent=2))
+
+    def append_restatements(self, domain, rows, fingerprints) -> int:
+        n = super().append_restatements(domain, rows, fingerprints)
+        if self.at == "restate":
+            self._race()
+        return n
+
+    def append_event(self, ev: LedgerEvent) -> int:
+        n = super().append_event(ev)
+        if self.at == "deposit":
+            self._race()
+        return n
+
+
+@pytest.mark.parametrize("at", ["restate", "deposit"])
+def test_another_writer_during_the_apply_makes_it_refuse(tmp_path, at) -> None:
+    """V01 (the CAS on the first save) and V02 (on the final save), driven through the apply."""
+    w = world(tmp_path)
+    (book,) = w.books
+    approved = plan(w)
+    w.store = _RacingStore(w.store.logs, FINAL, ckpt=w.ckpt(book), at=at)
+    rc, text = w.run("--apply", "--plan", str(approved))
+    assert rc == 2 and "changed since it was read" in text
+    assert json.loads(w.ckpt(book).read_text())["kill_switch"]["triggered"] is True
+    assert w.host.started == []
+
+
+def test_the_deposit_and_the_rebased_kill_switch_land_in_one_write(tmp_path, monkeypatch) -> None:
+    """V06: no checkpoint the apply writes holds the deposit beside the OLD kill-switch
+    scale; the boot guard would read that pair as a loss and trip (factory.py:2745)."""
+    import os
+
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    approved = plan(w)
+    written: list[dict[str, Any]] = []
+    real_replace = os.replace
+
+    def spy(src: Any, dst: Any) -> None:
+        if Path(dst) == w.ckpt(book):
+            written.append(json.loads(Path(src).read_text()))
+        real_replace(src, dst)
+
+    monkeypatch.setattr(R.os, "replace", spy)
+    rc, text = w.run("--apply", "--plan", str(approved))
+    assert rc == 0, text
+    with_deposit = [c for c in written if ACTION_KEY in c.get("applied_adjustment_keys", [])]
+    assert with_deposit
+    for c in with_deposit:
+        ks = c["kill_switch"]
+        assert ks["current_equity_cents"] == ks["peak_equity_cents"] == BANKROLL
+
+
+def test_the_post_apply_check_reads_the_file_it_wrote(tmp_path, monkeypatch) -> None:
+    """V07: when the file on disk is not the tracker in memory, the check sees the disk."""
+    w = world(tmp_path)
+    (book,) = w.books
+    approved = plan(w)
+    real_save = PnLTracker.save_checkpoint
+
+    def off_by_one_on_the_final_save(self: PnLTracker, path: Any, **kw: Any) -> None:
+        real_save(self, path, **kw)
+        if (kw.get("kill_switch_state") or {}).get("peak_equity_cents") == BANKROLL:
+            raw = json.loads(Path(path).read_text())
+            raw["cash_cents"] += 1
+            Path(path).write_text(json.dumps(raw, indent=2))
+
+    monkeypatch.setattr(PnLTracker, "save_checkpoint", off_by_one_on_the_final_save)
+    rc, text = w.run("--apply", "--plan", str(approved))
+    assert rc == 2 and "does not fold to the checkpoint" in text
+    assert w.host.started == []
+
+
+def test_a_rerun_whose_equity_moved_off_the_bankroll_refuses(tmp_path) -> None:
+    """V18: the deposit is already applied, so nothing moves equity back to the bankroll."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    raw = json.loads(w.ckpt(book).read_text())
+    raw["unrealized_pnl_cents"] = 250
+    w.ckpt(book).write_text(json.dumps(raw, indent=2))
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 2 and "equity after the re-seed is 100250" in text

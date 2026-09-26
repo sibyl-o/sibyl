@@ -109,6 +109,20 @@ class TestClasses:
         assert rec.records[0].klass is SettleClass.AGREE
         assert rec.restatements == ()
 
+    def test_a_reversal_that_pays_the_book_restates_upward(self) -> None:
+        """YES 10@30 booked as NO (-300); the venue said YES (+700): restate +1,000. A
+        restatement is venue - booked, not a penalty; an abs() in it survived every other test."""
+        ev = [fill(C, "yes", 30, 10, "f1"), settle(C, False, -300, "s1")]
+        rec = run(ev, verdicts(final={C: True}))
+        r = rec.records[0]
+        assert (r.klass, r.booked_cents, r.venue_cents, r.restatement_cents) == (
+            SettleClass.DISAGREE,
+            -300,
+            700,
+            1_000,
+        )
+        assert rec.restatement_cents == 1_000 and rec.restatements[0].amount_cents == 1_000
+
     def test_a_no_position_is_priced_from_its_own_side(self) -> None:
         """NO 10 @ 40c: booked NO pays +600; the venue said YES, so -400. Restate -1,000."""
         rec = run(
@@ -297,7 +311,7 @@ class TestTwoStoreInvariant:
             assert checkpoint.record_adjustment(r.amount_cents, key=r.key)
             events.append(r.ledger_event(domain=BOOK, occurred_at=T0))
         d = 100_000 - checkpoint.total_equity_cents
-        key = bankroll_reseed_key(BOOK, T0.date())
+        key = bankroll_reseed_key(BOOK, "restate-2358")
         checkpoint.record_bankroll_reseed(d, key=key)
         amount = d if reseed_amount_override is None else reseed_amount_override
         events.append(
@@ -320,7 +334,7 @@ class TestTwoStoreInvariant:
         assert again.pending == ()
         assert again.plan_rows() == run(list(self.EVENTS), self.V).plan_rows()
         assert [(r.key, r.amount_cents) for r in again.reseeds] == [
-            ("weather:bankroll_reseed:2026-09-20", d)
+            ("weather:bankroll_reseed:restate-2358", d)
         ]
 
     def test_the_r3_identity_config_bankroll_plus_reseeds_is_the_checkpoints_initial(self) -> None:
@@ -444,3 +458,24 @@ def test_golden_strict_finality_withholds_the_determined_only_settles() -> None:
     assert got[("weather_ensemble", "pre")][5][SettleClass.NOT_FINAL] == 5
     assert got[("weather", "pre")][2] == 29
     assert got[("weather_ensemble", "pre")][2] == 29
+
+
+#: The engine's restatement on e2's inputs: (restatements, their sum, upward ones, their sum).
+GOLDEN_RESTATEMENT = {
+    (True, "weather"): (31, -106_600, 3, 10_100),
+    (True, "weather_ensemble"): (32, -1_975_700, 4, 134_500),
+    (False, "weather"): (29, -103_400, 3, 10_100),
+    (False, "weather_ensemble"): (29, -1_871_800, 4, 134_500),
+}
+
+
+@pytest.mark.parametrize("determined_counts", [True, False], ids=["e2-rule", "final-only"])
+def test_golden_restatement_amounts_including_the_upward_ones(determined_counts) -> None:
+    events, final, determined = _golden_inputs()
+    v = _golden_verdicts(final, determined, determined_counts=determined_counts)
+    for book, es in events.items():
+        rec = reconcile_book(book, es, v, asked=traded_contracts(es), initial_equity_cents=100_000)
+        upward = [r.amount_cents for r in rec.restatements if r.amount_cents > 0]
+        assert (len(rec.restatements), rec.restatement_cents, len(upward), sum(upward)) == (
+            GOLDEN_RESTATEMENT[(determined_counts, book)]
+        )
