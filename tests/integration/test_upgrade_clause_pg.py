@@ -175,29 +175,36 @@ def test_the_upgraded_row_takes_the_position_settles_reason(db, model_id, positi
     assert _state(db, pid)["settle_reason"] == position_reason
 
 
+@pytest.mark.parametrize("by_pid", [True, False], ids=["prediction_id", "natural_key"])
 @pytest.mark.parametrize("sweep_reason", INHERITED)
-def test_a_reasonless_upgrade_keeps_the_venue_label(db, model_id, sweep_reason):
+def test_a_reasonless_upgrade_keeps_the_venue_label(db, model_id, sweep_reason, by_pid):
     """RED on main (round 1, C1). A position settle that names no reason (every settler but
     weather's) still settles on the venue's verdict the sweep copied. Writing NULL over the
     label would make the determination-agreement check read a venue copy as a verdict we
-    DERIVED."""
+    DERIVED. Both UPDATEs share the SET clause; both are driven (round 2, T5)."""
     pid, cid = _open_row(db, model_id)
     _sweep(db, model_id, cid, sweep_reason)
-    assert AlphaEventLedger(db=db).mark_settled(_position_event(pid, model_id, cid))
+    assert AlphaEventLedger(db=db).mark_settled(
+        _position_event(pid if by_pid else None, model_id, cid)
+    )
     after = _state(db, pid)
     assert after["gross"] == -324
     assert after["settle_reason"] == sweep_reason
 
 
+@pytest.mark.parametrize("by_pid", [True, False], ids=["prediction_id", "natural_key"])
 @pytest.mark.parametrize("sweep_reason", ["forecast", "venue_determination"])
-def test_a_scalarless_upgrade_keeps_the_scalar_the_sweep_recorded(db, model_id, sweep_reason):
+def test_a_scalarless_upgrade_keeps_the_scalar_the_sweep_recorded(
+    db, model_id, sweep_reason, by_pid
+):
     """RED on main (round 1, C1b). The sweep records the observed scalar; a position event
-    carries none, and must not erase it."""
+    carries none, and must not erase it. Both UPDATE paths (round 2, T5)."""
     pid, cid = _open_row(db, model_id)
     _sweep(db, model_id, cid, sweep_reason)
     assert _state(db, pid)["realized_value"] == 79.0
     assert AlphaEventLedger(db=db).mark_settled(
-        _position_event(pid, model_id, cid), settle_reason="venue_determination"
+        _position_event(pid if by_pid else None, model_id, cid),
+        settle_reason="venue_determination",
     )
     after = _state(db, pid)
     assert after["gross"] == -324
@@ -225,6 +232,22 @@ def test_an_observe_only_settle_never_upgrades(db, model_id, reason, sweep_reaso
 
 
 # ── CONTROLS: pass before and after ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("sweep_reason", ["forecast", *INHERITED])
+def test_control_the_sweep_writes_zero_gross_and_null_cost(db, model_id, sweep_reason):
+    """The upgrade fragment's premise (round 2, T6): the sweep writes gross 0, NOT NULL, and
+    cost NULL. `gross_pnl_cents = 0` is NULL, not true, on a NULL gross, so a sweep that
+    wrote NULL would make every sweep-settled row un-upgradeable. Measured on gmk
+    2026-09-26 10:42:45Z: 0 NULL-gross rows among forecast/venue-settled rows."""
+    pid, cid = _open_row(db, model_id)
+    _sweep(db, model_id, cid, sweep_reason)
+    after = _state(db, pid)
+    assert after["gross"] == 0
+    assert after["realized"] == 0
+    assert after["cost"] is None
+    assert after["settle_reason"] == sweep_reason
+    assert after["settled_at"] == SWEPT_AT
 
 
 @pytest.mark.parametrize("domain", ["weather", "nfl"])
@@ -265,6 +288,9 @@ def test_control_a_row_a_position_already_settled_is_not_re_upgraded(
     )
     assert _state(db, pid)["gross"] == first_gross
     assert _state(db, pid)["settle_reason"] == first_reason
+    # A scalarless settle of an OPEN row leaves the scalar NULL: the COALESCE falls back to
+    # the row's own value, never to a literal (round 2, T4).
+    assert _state(db, pid)["realized_value"] is None
     before = _raw(db, pid)
     second = _position_event(
         pid, model_id, cid, pnl=17, at=datetime(2026, 9, 24, 15, 0, tzinfo=UTC)
