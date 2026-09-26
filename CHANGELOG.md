@@ -28,31 +28,40 @@ single source of truth going forward.
     domains can anchor, so v1.1 as written could not ship at all.
   - **Weather anchors only when R1–R4 all pass.** At the 2026-09-26 look, R1 and R2 pass.
   - **M1** (tau): the newest bar-v3 weekly run judged ≥1 family θ (`judged.method` is
-    `maxstat` or `bonferroni`), and no active family θ has zero scored rounds after its 2nd
-    eligible run. A θ within its first 2 eligible runs is named "not yet judged".
-  - **M2** (proposed, no ruling yet): the family matrix covers K/K digests, judged by
-    `maxstat`, on ≥N₂ paired events. N₂ is 10 (proposed) or 30 (the revert).
+    `maxstat` or `bonferroni`).
+    - No family θ has zero scored rounds after its 2nd eligible run, counting only runs
+      while it is registered and active. A θ retired before it ever scored is not a FAIL.
+    - A θ within its first 2 eligible runs is named "not yet judged".
+    - A registered family digest missing from the run record is an M1 FAIL naming it.
+  - **M2** (tau's revised ruling): the family matrix covers K/K digests, judged by
+    `maxstat`, on ≥10 paired events. This is not a relaxation: measured at 5.77 cells per
+    event (never fewer than 5), 10 events carry ≥50 cells against the old 30 rows.
   - **M3** (tau): the run's K equals the registry's family trial count, ≥12.
   - **M4** (operator: no serving): a bar-v3 auto-promotion confirmed at S2′'s look-1
     (first archived record, DRIFT-checked). RSI S3 serving is not required.
   - **M5** (tau): the release domain only. Every ledger-level check folds (accounting,
     cost_accounting, stale_open). Only the scalar-basis `crps` series' series-level checks
-    are left out, while that metric is VOID.
+    are left out, while that metric is VOID (R2d not PASS, or the metric names no scalar).
+  - **Anti-rot** (tau): a later v1.1.x cut re-verifies R1–R4 and M5 on every domain an
+    earlier v1.1.x shipped on.
   - **M6:** the release is 1.1.1.
   - **Relaxations:** the amendment names four, each with its decider and restore condition:
     - R3 leg (a) for paper;
     - M4 without serving;
     - M5 without the `crps` series;
-    - the M2 floor, which is proposed.
+    - M5 narrowed to the release domain.
   - **Versioning:** no v1.1.0 is cut, and later domains ship as v1.1.x, as
     `docs/RELEASE.md` now records.
-  - **R3** for a paper-only domain (tau): leg (b) plus positions-on-finalized plus the
-    all-history cash identity.
+  - **R3** for a paper-only domain (tau; the check itself is PENDING): leg (b) plus
+    positions-on-finalized plus the all-history cash identity. The identity proves the
+    deposit accounting and ledger/checkpoint agreement; only leg (b) proves settles.
     - PASS needs ≥60 settles on ≥7 dates in the window, with zero unrestated DISAGREE,
       UNRECONCILED or NO_VERDICT.
     - It reads the live log only, and the overall result is the worse book's.
     - Leg (a), the venue's statement, is a named NOT APPLICABLE limit, re-armed by a live
       book.
+  - Open for the operator: whether a fix-only release after v1.1.1 takes the next patch
+    number.
   - The `docs/ROADMAP.md` v1.1 exit is restated to match.
   - **The scorecard's re-binding is PENDING** (its own PR). Until then
     `just release-check-v11` still reads the old bindings.
