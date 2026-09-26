@@ -12,6 +12,7 @@ import hashlib
 import importlib.util
 import json
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -649,3 +650,73 @@ def test_a_config_writing_another_checkpoint_refuses(tmp_path) -> None:
     w.checkpoint_override = "data/paper_state_weather_v1.json"
     rc, text = w.run()
     assert rc == 1 and "not the declared" in text and "paper_state_weather_v1.json" in text
+
+
+# ── the PG adapter, on a recording handle (never a database) ──────────────────────
+
+
+class _RecordingDb:
+    """A cursor/transaction double that records every statement and answers the
+    FOR UPDATE select with ``locked``."""
+
+    def __init__(self, locked: list[tuple] | None = None) -> None:
+        self.statements: list[tuple[str, Any]] = []
+        self.locked = locked or []
+        self.rowcount = 0
+        self._result: list[tuple] = []
+
+    @contextmanager
+    def transaction(self):
+        yield self
+
+    def cursor(self):
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql: str, params: Any = None) -> None:
+        flat = " ".join(sql.split())
+        self.statements.append((flat, params))
+        self._result = self.locked if "FOR UPDATE" in flat else []
+        self.rowcount = 1
+
+    def fetchall(self) -> list[tuple]:
+        return self._result
+
+
+def test_the_rebaseline_quarantines_under_the_plans_batch_id_and_reason() -> None:
+    db = _RecordingDb()
+    seed = [fill("weather", C3, "yes", 50, 4, "seed|C3|0")]
+    R.PgStore(db).rebaseline("weather", seed, reason="the gap, see #2376", batch_id="b-2358")
+    quarantine = [
+        p for s, p in db.statements if s.startswith("INSERT INTO paper_ledger_reseed_quarantine")
+    ]
+    assert quarantine and quarantine[0][:2] == ("b-2358", "the gap, see #2376")
+
+
+def test_the_ledger_write_locks_first_and_refuses_changed_settles() -> None:
+    fp = {"s1": (C, 100, 700)}
+    row = LedgerEvent(
+        domain="weather_ensemble",
+        event_type="adjustment",
+        contract_id=C,
+        side="",
+        quantity=0,
+        price_cents=0,
+        occurred_at=T0,
+        idempotency_key="s1:venue_restatement",
+        realized_pnl_cents=-1_000,
+    )
+    changed = _RecordingDb(locked=[("s1", C, 100, 650)])
+    with pytest.raises(R.Refused, match="no longer match"):
+        R.PgStore(changed).append_restatements("weather_ensemble", [row], fp)
+    assert changed.statements[0][0] == "SET LOCAL lock_timeout = '5s'"
+    assert not any(s.startswith("INSERT INTO paper_ledger_events") for s, _ in changed.statements)
+
+    same = _RecordingDb(locked=[("s1", C, 100, 700)])
+    assert R.PgStore(same).append_restatements("weather_ensemble", [row], fp) == 1
+    assert "FOR UPDATE" in same.statements[1][0]
