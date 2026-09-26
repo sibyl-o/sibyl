@@ -258,6 +258,27 @@ def test_float_round_off_is_still_zero_se():
     assert "zero se: excluded from the max" in ident.detail
 
 
+def _indep_t(mm: float, m: float, s_rep: float) -> float:
+    """One replicate entry's studentized shift, in plain Python: a zero-se entry is scored
+    by the sign of its shift (C1), never dropped."""
+    if s_rep > G.ZERO_SE_TOL:
+        return (mm - m) / s_rep
+    return math.inf if mm - m > G.ZERO_SE_TOL else -math.inf if mm - m < -G.ZERO_SE_TOL else 0.0
+
+
+def _indep_crit(ts: list[float], q: float) -> float:
+    """The ``q`` quantile (linear; the UPPER order statistic when a bracket is infinite),
+    floored at 0 (C1b), in plain Python."""
+    v = sorted(ts)
+    pos = q * (len(v) - 1)
+    lo, hi = math.floor(pos), math.ceil(pos)
+    if not (math.isfinite(v[lo]) and math.isfinite(v[hi])):
+        c = v[hi]
+    else:
+        c = float(np.quantile(np.asarray(ts), q, method="linear"))
+    return max(c, 0.0)
+
+
 def _indep_bootstrap_t_lb(gains: list[float], round_at: str, tail: float) -> float:
     """F4's bound, recomputed here in plain Python (no call to the module's statistic):
     the per-θ studentized bootstrap-t on the round's resample."""
@@ -274,10 +295,14 @@ def _indep_bootstrap_t_lb(gains: list[float], round_at: str, tail: float) -> flo
         xs = [g[i] for i in row]
         mm = sum(xs) / n
         s_rep = math.sqrt(sum((x - mm) ** 2 for x in xs) / (n - 1)) / math.sqrt(n)
-        if s_rep > G.ZERO_SE_TOL:
-            ts.append((mm - m) / s_rep)
-    c = float(np.quantile(np.asarray(ts), 1 - tail, method="linear"))
-    return m - c * se
+        ts.append(_indep_t(mm, m, s_rep))
+    return m - _indep_crit(ts, 1 - tail) * se
+
+
+def _bonferroni_12(gains: list[float]) -> float:
+    """G-B5: every fallback reason's bound is the bootstrap-t at alpha / K (K = 12), never
+    the uncorrected alpha nor a percentile."""
+    return _indep_bootstrap_t_lb(gains, "2026-10-05T07:30:00+00:00", SPEC.alpha / 12)
 
 
 def test_a_matrix_short_of_k_falls_back_to_bonferroni_over_k():
@@ -304,6 +329,7 @@ def test_a_matrix_of_k_rows_that_misses_a_family_digest_falls_back():
         family_tag=FAMILY, round_at="2026-10-05T07:30:00+00:00", family_digests=frozenset(fam),
     )  # fmt: skip
     assert b.method == "bonferroni" and "lacks 1 of the family's 12 digests" in b.detail
+    assert b.lb == pytest.approx(_bonferroni_12(fam["d00"]), rel=1e-12)  # G-B5: the VALUE
     control = _bound(fam["d00"], _matrix(fam))
     assert control.method == "maxstat"
 
@@ -314,18 +340,21 @@ def test_a_matrix_that_disagrees_with_the_paired_record_falls_back():
     m["b_ch"]["d00"][4] -= 0.001
     b = _bound(fam["d00"], m)
     assert b.method == "bonferroni" and "disagrees with the paired record" in b.detail
+    assert b.lb == pytest.approx(_bonferroni_12(fam["d00"]), rel=1e-12)  # G-B5: the VALUE
 
 
 def test_a_matrix_over_other_events_falls_back():
     fam = _family(20, seed=3, lift=0.06)
     b = _bound(fam["d00"], _matrix(fam, start=100))
     assert b.method == "bonferroni" and "events are not this round's" in b.detail
+    assert b.lb == pytest.approx(_bonferroni_12(fam["d00"]), rel=1e-12)  # G-B5: the VALUE
 
 
 def test_a_matrix_without_this_digest_falls_back():
     fam = _family(20, seed=3, lift=0.06)
     b = _bound(fam["d00"], _matrix(fam), digest="dzz")
     assert b.method == "bonferroni" and "no row for this digest" in b.detail
+    assert b.lb == pytest.approx(_bonferroni_12(fam["d00"]), rel=1e-12)  # G-B5: the VALUE
 
 
 # ── G1 and G3: the streak ───────────────────────────────────────────────────────────
@@ -568,12 +597,15 @@ def test_the_snapshot_moves_with_its_inputs():
 
 def _v3_tour(tmp_path, monkeypatch, gains_by_theta, *, r2: str | None = "PASS",
              rounds: int = 3, drift: float = 0.001, n_cells: int = 5,
-             weeks: dict[Any, set[int]] | None = None) -> tuple[Any, ...]:  # fmt: skip
+             weeks: dict[Any, set[int]] | None = None,
+             override: dict[tuple[Any, int], list[float]] | None = None) -> tuple[Any, ...]:  # fmt: skip
     """A WeatherTournament with the baseline and one registered θ per entry of
     ``gains_by_theta`` ((a, b) -> 25 per-event gains), scored weekly after registration.
     Every round carries each θ's paired record and ONE family matrix over all of them;
     ``trials_registry`` and ``r2_verdict`` are attached as the round script attaches
-    them. Each round's gains move by ``drift``, so the round ICs differ (an ic_ir)."""
+    them. Each round's gains move by ``drift``, so the round ICs differ (an ic_ir).
+    ``override[(theta, week)]`` replaces that θ's gains in that week (its paired record
+    and its matrix row alike)."""
     from sibyl.research.tournament import RoundResult
 
     from .test_weather_challenger import BASE, REG, _register, _setup
@@ -589,6 +621,7 @@ def _v3_tour(tmp_path, monkeypatch, gains_by_theta, *, r2: str | None = "PASS",
         b_ch: dict[str, list[float]] = {}
         for theta, gains in gains_by_theta.items():
             spec = specs[theta]
+            gains = (override or {}).get((theta, i), gains)
             row = [0.5 - g - drift * i for g in gains]
             b_ch[spec.predictor_digest] = row
             if weeks is not None and i not in weeks.get(theta, set(range(rounds))):
@@ -1144,11 +1177,9 @@ def _indep_maxstat(fam: dict[str, list[float]], round_at: str) -> tuple[float, d
             xs = [g[i] for i in row]
             mm = sum(xs) / n
             s_rep = math.sqrt(sum((x - mm) ** 2 for x in xs) / (n - 1)) / math.sqrt(n)
-            if s_rep > G.ZERO_SE_TOL:
-                best = max(best, (mm - mean[d]) / s_rep)
-        if math.isfinite(best):
-            ts.append(best)
-    c = float(np.quantile(np.asarray(ts), 1 - SPEC.alpha, method="linear"))
+            best = max(best, _indep_t(mm, mean[d], s_rep))
+        ts.append(best)
+    c = _indep_crit(ts, 1 - SPEC.alpha)
     return c, {d: mean[d] - c * se[d] for d in gains}
 
 
@@ -1495,3 +1526,287 @@ def test_t8_the_weekly_main_hands_the_gate_its_r2_registry_and_matrix(tmp_path, 
     (rnd,) = call["rounds"]
     assert rnd.round_at == AS_OF and rnd.paired is not None
     assert rnd.matrix is not None and set(rnd.matrix["b_ch"]) == {spec.predictor_digest}
+
+
+# ── round 2, batch 1 (tau's adjudication 2026-09-26): C1, C2, C4 and the verified survivors ──
+
+
+@pytest.mark.parametrize(
+    ("gains", "k"),
+    [([0.025] * 9 + [0.0], 1), ([0.025] * 9 + [0.0], 12), ([0.021] * 29 + [0.0], 12)],
+    ids=["n10-K1", "n10-K12", "n30-K12"],
+)
+@pytest.mark.parametrize("path", ["maxstat", "bonferroni"])
+def test_c1_a_minority_event_shape_never_passes_on_either_path(gains, k, path):
+    """C1, the measured fail-open: the replicates that miss the minority event are
+    constant (se* = 0) and above the mean. DROPPED, they left only t* <= 0, and the bound
+    collapsed onto the mean (0.0225 > delta: passed). Scored by sign, they are +inf, in
+    about a third of the replicates, so c is +inf here and nothing passes."""
+    mean = sum(gains) / len(gains)
+    assert mean > SPEC.delta, "precondition: the mean alone would pass"
+    if path == "maxstat":
+        # The family: the same shape shifted by a constant per θ, which leaves every
+        # studentized replicate unchanged (T3), so the max over θ cannot hide the shape.
+        fam = {f"d{j:02d}": [g + 1e-4 * j for g in gains] for j in range(k)}
+        b = _bound(gains, _matrix(fam), k=k)
+    else:
+        b = _bound(gains, None, k=k)
+    assert b.method == path and b.passed is False and b.code == G.PAIRED_LB_BELOW_DELTA
+    assert b.lb is not None and b.mean is not None and b.lb <= b.mean
+
+
+@pytest.mark.parametrize("path", ["maxstat", "bonferroni"])
+def test_c1b_the_critical_value_is_floored_at_zero(monkeypatch, path):
+    """The invariant LB <= the observed mean: a negative critical value counts as 0."""
+    monkeypatch.setattr(G, "_quantile", lambda values, q: -1.0)
+    fam = _family(20, seed=3, lift=0.06)
+    b = _bound(fam["d00"], _matrix(fam) if path == "maxstat" else None)
+    assert b.method == path and b.mean is not None
+    assert b.lb == pytest.approx(b.mean, abs=1e-15)
+    if path == "maxstat":
+        assert b.crit == 0.0
+
+
+def test_c1_a_zero_se_entry_is_scored_by_its_sign_never_dropped():
+    """+inf above the mean, -inf below, 0 within ZERO_SE_TOL of it; a non-zero se is
+    studentized as before."""
+    m = 0.2
+    # Each tolerance pinned from both sides: 1e-13 inside it is 0, 2e-12 outside is ±inf.
+    rep_mean = np.array([0.3, 0.1, m, m + 1e-13, m - 1e-13, m + 2e-12, m - 2e-12, 0.25])
+    rep_se = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05])
+    z = G._studentized(rep_mean, rep_se, m)
+    assert z.tolist()[:7] == [math.inf, -math.inf, 0.0, 0.0, 0.0, math.inf, -math.inf]
+    assert z[7] == pytest.approx(1.0)
+
+
+def test_c1_the_quantile_takes_the_upper_order_statistic_at_an_infinite_bracket():
+    """Linear interpolation between infinities is NaN; the upper order statistic is the
+    conservative critical value. All-finite values are unchanged (numpy's linear)."""
+    assert G._quantile(np.array([0.0, 1.0, math.inf, math.inf]), 0.95) == math.inf
+    assert G._quantile(np.array([-math.inf, 1.0, 2.0, 3.0]), 0.2) == 1.0
+    finite = np.array([0.0, 1.0, 2.0, 5.0])
+    assert G._quantile(finite, 0.95) == float(np.quantile(finite, 0.95, method="linear"))
+
+
+def test_c1_a_discrete_shape_matches_the_independent_computation():
+    """The sign-scored statistic against the plain-Python reference, where the degenerate
+    replicates sit BELOW the mean (a missed high minority event, about a third of them):
+    kept at -inf they hold the upper quantile's position; dropped, they moved it. The
+    bound stays finite, so this pins the quantile, not the +inf case."""
+    gains = [0.0] * 11 + [0.3]
+    b = _bound(gains, None, k=12)
+    assert b.lb is not None and math.isfinite(b.lb)
+    assert b.lb == pytest.approx(_indep_bootstrap_t_lb(gains, AT, SPEC.alpha / 12), rel=1e-12)
+
+
+AT = "2026-10-05T07:30:00+00:00"
+
+
+def test_c4_no_replicate_is_a_refusal_not_an_index_error():
+    g = np.asarray(_gains(20, 0.1, 0.05, 1))
+    empty = np.zeros((0, 20), dtype=np.int64)
+    assert G.own_bootstrap_t_lb(g, empty, 0.05) is None
+    m = G.parse_matrix(_matrix(_family(20, seed=3)))
+    assert m is not None
+    bounds, crit, n_live = G.maxstat_bounds(m, empty, SPEC)
+    assert set(bounds.values()) == {None} and n_live == 0 and math.isnan(crit)
+
+
+def test_c2_g2_judges_only_the_dated_events():
+    """C2: G2 is computed on the events G4 and G5 keep, those with a target date. Here 20
+    undated events with gains of -0.4 would sink the mean; and 9 dated events are too
+    few, however many undated ones pad them."""
+    undated = [[f"XX:{i}", 0.5, 0.9, 5] for i in range(20)]
+    at = T0.isoformat() + "+00:00"
+    dated = _events(PASS[:12])
+    counted, stop, _ = _streak([G.RoundInput(at, 0.9, {"events": dated + undated})])
+    assert stop is None and len(counted) == 1
+    assert counted[0].bound.n_events == 12
+    assert {e.key for e in counted[0].events} == {e[0] for e in dated}
+    _, stop2, _ = _streak([G.RoundInput(at, 0.9, {"events": _events(PASS[:9]) + undated})])
+    assert stop2 == G.ROUND_TOO_SMALL
+
+
+def test_c2_the_family_matrix_is_restricted_to_the_same_dated_events():
+    """An undated event in both the paired record and the matrix: the max-stat path is
+    kept, on the dated events only, with the bound of the round without it."""
+    fam = _family(20, seed=3, lift=0.06)
+    m = _matrix(fam)
+    m["events"].append(["XX:u", 0.5, 5])
+    for row in m["b_ch"].values():
+        row.append(0.4)
+    paired = _paired(fam["d00"])
+    paired["events"].append(["XX:u", 0.5, 0.4, 5])
+    r = G.RoundInput(AT, 0.9, paired, m)
+    counted, stop, _ = G.paired_streak([r], digest="d00", k=12, spec=SPEC, family_tag=FAMILY,
+                                       streak_required=3, spaced=_spaced)  # fmt: skip
+    assert stop is None and counted[0].bound.method == "maxstat"
+    assert counted[0].bound.lb == _bound(fam["d00"], _matrix(fam)).lb
+
+
+@pytest.mark.parametrize(
+    ("value", "usable"), [(-1e-9, False), (0.0, True), (1.0, True), (1.0 + 1e-9, False)]
+)
+def test_g_ra_a_brier_outside_zero_one_is_unusable(value, usable):
+    """G-Ra: both bounds, both sides of each, in the paired record and the matrix."""
+    assert (G.parse_paired({"events": [[_key(0), 0.5, value, 5]]}) is not None) is usable
+    assert (G.parse_paired({"events": [[_key(0), value, 0.5, 5]]}) is not None) is usable
+    assert (
+        G.parse_matrix({"events": [[_key(0), value, 5]], "b_ch": {"d": [0.5]}}) is not None
+    ) is usable
+    assert (
+        G.parse_matrix({"events": [[_key(0), 0.5, 5]], "b_ch": {"d": [value]}}) is not None
+    ) is usable
+
+
+def test_g_sd_an_unscored_newest_round_does_not_count_even_with_a_passing_record():
+    counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS, ic=None)])
+    assert counted == () and stop == G.PAIRED_STREAK_INCOMPLETE
+
+
+def test_g_sd_a_scored_newest_round_without_a_paired_record_ends_the_streak():
+    counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, None, paired=None)])
+    assert counted == () and stop == G.PAIRED_MISSING
+
+
+def test_t2b_a_spec_change_beyond_delta_moves_the_seed():
+    """The seed hashes spec.digest(), every field: not only delta."""
+    keys = [_key(i) for i in range(20)]
+    base = G.bootstrap_seed(FAMILY, AT, keys, SPEC)
+    for change in ({"alpha": 0.1}, {"n_boot": SPEC.n_boot + 1}, {"version": SPEC.version + "x"}):
+        assert G.bootstrap_seed(FAMILY, AT, keys, dataclasses.replace(SPEC, **change)) != base, (
+            change
+        )
+
+
+def test_t6e_a_fail_class_blocker_never_blocks_the_passer(tmp_path, monkeypatch):
+    """Grok's T6 variant: the θ with the higher bound reached the paired gate and FAILED
+    (its oldest week fails G2, so its streak is short: STREAK_BELOW_REQUIRED, a
+    judgement). The passer is promoted."""
+    from sibyl.research.tournament import ReasonCode
+
+    gains = {(0.5, 0.5): _good25(shift=0.05), (0.25, 0.25): _good25()}
+    low = [0.0 + 0.002 * j for j in range(25)]
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains, override={((0.5, 0.5), 0): low})
+    hi, ok = specs[(0.5, 0.5)], specs[(0.25, 0.25)]
+    v_hi, v_ok = t._paired_verdict(hi.name, T_SPEC()), t._paired_verdict(ok.name, T_SPEC())
+    assert v_hi.code == ReasonCode.STREAK_BELOW_REQUIRED.value and v_ok.passed
+    assert G.STREAK_BELOW_REQUIRED not in G.INSUFFICIENT_CODES, "precondition: a FAIL class"
+    assert v_hi.streak[0].bound.lb > v_ok.streak[0].bound.lb, (
+        "precondition: the failer ranks higher"
+    )
+    calls = _promote_calls(monkeypatch, reg)
+    decisions = _decide(t, reg)
+    assert decisions[hi.name].reason.code == ReasonCode.STREAK_BELOW_REQUIRED
+    assert calls == [(ok.name, "shadow_production")] and decisions[ok.name].promoted is True
+
+
+def _weekly_main(tmp_path, monkeypatch, runner: Any, *, gates_pass: bool) -> tuple[Any, ...]:
+    """T8's harness: the REAL weekly main() on a v3 tournament, with R2 measured through
+    the real measure_r2 and classifier on ``runner`` (no database, no command), and the
+    base strict gates opened. ``gates_pass`` also stubs G1-G5 of the pure module to pass,
+    so R2 ALONE decides whether the gate passes, and a PASS can reach a promotion."""
+    import sys
+    from unittest.mock import MagicMock
+
+    from sibyl.models.registry import ModelRegistry
+    from sibyl.research import queue as rq
+    from sibyl.research import tournament_registry as tr
+    from sibyl.research import weather_r2 as W
+    from sibyl.research.tournament import ChallengerSpec, Reason, ReasonCode, Tournament
+
+    from .test_weather_challenger import BASE, EV_A, EV_B, REG, _round_script, _scorer
+    from .test_weather_venue_fitness import AS_OF, _db_of
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
+    monkeypatch.delenv(W.DISABLE_ENV, raising=False)
+    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    from sibyl.research import weather_predictor as wp
+
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG)
+    _scorer(monkeypatch, _db_of(EV_A, EV_B))
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    t = tr._FACTORIES["weather"]()
+    t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
+    spec = wp.register_weather_challenger(
+        t, ModelRegistry(backend="json"), a=0.5, b=0.5, models_root=tmp_path / "models",
+        theta_list_sha=wp.FAMILY_THETAS_V1_SHA,
+    )  # fmt: skip
+    real_measure = W.measure_r2
+    monkeypatch.setattr(W, "measure_r2", lambda root, **kw: real_measure(root, run=runner))
+    monkeypatch.setattr(Tournament, "is_auto_promotable",
+                        lambda self, e, **kw: (True, Reason(ReasonCode.STRICT_GATES_PASS)))  # fmt: skip
+    promoted: list[tuple[str, str]] = []
+    real_promote = ModelRegistry.promote
+
+    def promote(self: Any, model_id: str, to_status: str = "production") -> Any:
+        promoted.append((model_id, to_status))
+        return real_promote(self, model_id, to_status=to_status)
+
+    monkeypatch.setattr(ModelRegistry, "promote", promote)
+    if gates_pass:
+        ev = G.PairedEvent(_key(0), 0.5, 0.1, 5)
+        sr = G.StreakRound(
+            AS_OF, (ev,), G.RoundBound(True, None, "maxstat", 30, 1, mean=0.4, lb=0.3)
+        )
+        monkeypatch.setattr(G, "paired_streak", lambda rounds, **kw: ((sr, sr, sr), None, ""))
+        monkeypatch.setattr(G, "evidence_floor", lambda streak, spec: ((ev,), None, "stub floor"))
+        monkeypatch.setattr(G, "climatology_floor", lambda events: (None, "stub climatology"))
+    seen: list[dict[str, Any]] = []
+    real_assess = G.assess
+
+    def spy(rounds: Any, **kw: Any) -> Any:
+        seen.append({"rounds": list(rounds), **kw})
+        return real_assess(rounds, **kw)
+
+    monkeypatch.setattr(G, "assess", spy)
+    monkeypatch.setattr(
+        sys, "argv",
+        ["tournament_round.py", "--domain", "weather", "--all-active", "--as-of", AS_OF],
+    )  # fmt: skip
+    monkeypatch.setattr(tr, "_INSTANCES", {})
+    assert _round_script().main() == 0
+    (call,) = [c for c in seen if c["digest"] == spec.predictor_digest]
+    return call, spec, promoted
+
+
+def test_t_d_the_weekly_round_judges_with_the_bars_streak_and_one_round_never_promotes(
+    tmp_path, monkeypatch
+):
+    """T-d: the weekly weather path hands the gate the bar's streak (3), not 1. One scored
+    round, whatever it holds, never promotes."""
+    from ..scripts.test_release_criteria_r_rows import _clean_r2
+    from .test_weather_r2 import _Run
+
+    call, spec, promoted = _weekly_main(
+        tmp_path, monkeypatch, _Run(out=_clean_r2()), gates_pass=False
+    )
+    assert call["streak_required"] == 3 == T_SPEC_STREAK()
+    assert len(call["rounds"]) == 1 and promoted == []
+
+
+def T_SPEC_STREAK() -> int:
+    from sibyl.research.tournament import WEATHER_PROMOTION_BAR
+
+    return WEATHER_PROMOTION_BAR.streak_required
+
+
+@pytest.mark.parametrize("r2", ["PASS", "FAIL", "UNMEASURED"])
+def test_t_s10_the_gate_receives_the_measured_r2_and_only_a_pass_promotes(
+    tmp_path, monkeypatch, r2
+):
+    """T-S10: G1-G5 are stubbed to pass, so R2 alone decides. The gate receives what the
+    runner measured (a FAIL capture, a failed query), never a hard-coded PASS, and only
+    the PASS control promotes (to shadow)."""
+    from ..scripts.test_release_criteria_r_rows import PROD_R2, _clean_r2
+    from .test_weather_r2 import _Run
+
+    runner = {
+        "PASS": _Run(out=_clean_r2()),
+        "FAIL": _Run(out=PROD_R2),
+        "UNMEASURED": _Run(rc=2, err="psql: error: connection refused\n"),
+    }[r2]
+    call, spec, promoted = _weekly_main(tmp_path, monkeypatch, runner, gates_pass=True)
+    assert call["r2_verdict"] == (None if r2 == "UNMEASURED" else r2)
+    assert promoted == ([(spec.name, "shadow_production")] if r2 == "PASS" else [])

@@ -236,6 +236,22 @@ def parse_matrix(raw: Any) -> FamilyMatrix | None:
     return FamilyMatrix(tuple(evs), rows)
 
 
+def _dated_matrix(matrix: FamilyMatrix | None) -> FamilyMatrix | None:
+    """The matrix restricted to its events with a target date (C2), every row with it;
+    None when none is left (the gate then falls back to Bonferroni over K)."""
+    if matrix is None:
+        return None
+    keep = [i for i, e in enumerate(matrix.events) if parse_target_date(e[0]) is not None]
+    if len(keep) == len(matrix.events):
+        return matrix
+    if not keep:
+        return None
+    return FamilyMatrix(
+        tuple(matrix.events[i] for i in keep),
+        {d: tuple(row[i] for i in keep) for d, row in matrix.b_ch.items()},
+    )
+
+
 def parse_target_date(event_key: str) -> date | None:
     """``WX:DAILY_HIGH:2026-09-22:NY`` -> 2026-09-22; None for any other shape (the same
     rule as ``weather_fitness._parse_event_key``, which this module may not import:
@@ -283,7 +299,25 @@ def bootstrap_indices(seed: int, n_events: int, n_boot: int) -> np.ndarray:
 
 
 def _quantile(values: np.ndarray, q: float) -> float:
-    return float(np.quantile(values, q, method="linear"))
+    """The ``q`` quantile, linear between order statistics. When a bracketing order
+    statistic is infinite (a degenerate replicate scored by sign, C1), linear
+    interpolation would give NaN, so the UPPER one is taken instead: conservative for the
+    upper critical value it feeds (a larger ``c``, a lower bound)."""
+    if np.isfinite(values).all():
+        return float(np.quantile(values, q, method="linear"))
+    return float(np.quantile(values, q, method="higher"))
+
+
+def _studentized(rep_mean: np.ndarray, rep_se: np.ndarray, mean: np.ndarray | float) -> np.ndarray:
+    """``(m* - m) / se*`` per replicate entry. An entry whose own se is zero (a resample
+    whose draws are all equal) is scored by the SIGN of ``m* - m`` (C1): ``+inf`` above
+    the mean, ``-inf`` below, 0 at it. Never dropped: dropping them kept only the
+    replicates below the mean when a minority event was missed, and the lower bound
+    collapsed onto the mean."""
+    diff = rep_mean - mean
+    ok = rep_se > ZERO_SE_TOL
+    by_sign = np.where(diff > ZERO_SE_TOL, np.inf, np.where(diff < -ZERO_SE_TOL, -np.inf, 0.0))
+    return np.where(ok, diff / np.where(ok, rep_se, 1.0), by_sign)
 
 
 @dataclass(frozen=True)
@@ -407,20 +441,21 @@ def round_lower_bound(
 def own_bootstrap_t_lb(gains: np.ndarray, idx: np.ndarray, tail: float) -> float | None:
     """One θ's studentized bootstrap-t lower bound at tail probability ``tail``: ``m -
     c * se`` with ``c`` the ``1 - tail`` quantile of ``(m*_b - m) / se*_b``, each replicate
-    studentized by its own se, and ``se`` the plug-in. None when the plug-in se is zero
-    (the θ cannot pass) or no replicate has a non-zero se. The Bonferroni fallback's
-    statistic (F4), the single-θ form of :func:`maxstat_bounds`."""
+    studentized by its own se (a zero-se replicate scored by sign, :func:`_studentized`),
+    ``c`` floored at 0 so the bound never exceeds the observed mean, and ``se`` the
+    plug-in. None when the plug-in se is zero (the θ cannot pass) or there is no
+    replicate (C4). The Bonferroni fallback's statistic (F4), the single-θ form of
+    :func:`maxstat_bounds`."""
     n = gains.shape[0]
     se = float(gains.std(ddof=1)) / math.sqrt(n)
     if se <= ZERO_SE_TOL:
         return None
     sample = gains[idx]
-    rep_se = sample.std(axis=1, ddof=1) / math.sqrt(n)
-    ok = rep_se > ZERO_SE_TOL
-    if not ok.any():
+    if sample.shape[0] == 0:
         return None
-    tstar = (sample.mean(axis=1)[ok] - gains.mean()) / rep_se[ok]
-    return float(gains.mean() - _quantile(tstar, 1.0 - tail) * se)
+    mean = float(gains.mean())
+    tstar = _studentized(sample.mean(axis=1), sample.std(axis=1, ddof=1) / math.sqrt(n), mean)
+    return float(mean - max(_quantile(tstar, 1.0 - tail), 0.0) * se)
 
 
 def maxstat_bounds(
@@ -442,8 +477,11 @@ def maxstat_bounds(
     5.4% on the same simulated rounds (DESIGN §3, the measurement tables).
 
     A θ whose plug-in se is at most :data:`ZERO_SE_TOL` is excluded from the max and has
-    no bound (None). So is a replicate entry whose own se is (a resample drawing one event
-    only); a replicate with no finite entry at all is dropped.
+    no bound (None). A replicate ENTRY whose own se is zero (its draws all equal) is
+    scored by the sign of its mean shift and never dropped (C1, :func:`_studentized`);
+    ``c`` is floored at 0, so no bound exceeds its θ's observed mean. No replicate at all
+    (C4) gives every θ None. (The rates above were measured on continuous gains, where no
+    entry is degenerate; the null-family premise test re-measures them after C1.)
     """
     n = idx.shape[1]
     digests = sorted(matrix.b_ch)
@@ -452,15 +490,12 @@ def maxstat_bounds(
     means = gains.mean(axis=0)
     se = gains.std(axis=0, ddof=1) / math.sqrt(n)
     live = se > ZERO_SE_TOL
-    if not live.any():
+    if not live.any() or idx.shape[0] == 0:
         return {d: None for d in digests}, math.nan, 0
     sample = gains[idx][:, :, live]  # n_boot x n x live θ, every θ on the SAME indices
-    rep_se = sample.std(axis=1, ddof=1) / math.sqrt(n)
-    ok = rep_se > ZERO_SE_TOL
-    z = np.where(ok, (sample.mean(axis=1) - means[live]) / np.where(ok, rep_se, 1.0), -np.inf)
+    z = _studentized(sample.mean(axis=1), sample.std(axis=1, ddof=1) / math.sqrt(n), means[live])
     tstar = z.max(axis=1)
-    tstar = tstar[np.isfinite(tstar)]
-    crit = _quantile(tstar, 1.0 - spec.alpha)
+    crit = max(_quantile(tstar, 1.0 - spec.alpha), 0.0)
     bounds: dict[str, float | None] = {
         d: (float(means[i] - crit * se[i]) if live[i] else None) for i, d in enumerate(digests)
     }
@@ -530,8 +565,11 @@ def paired_streak(
         events = parse_paired(r.paired)
         if events is None:
             return tuple(counted), PAIRED_MISSING, f"no usable paired record at {r.round_at}"
+        # C2: G2 judges the same events G4 and G5 keep, those with a target date. The
+        # producer writes no other today; the gate does not rely on it.
+        events = tuple(e for e in events if parse_target_date(e.key) is not None)
         bound = round_lower_bound(
-            events, parse_matrix(r.matrix), digest=digest, k=k, spec=spec,
+            events, _dated_matrix(parse_matrix(r.matrix)), digest=digest, k=k, spec=spec,
             family_tag=family_tag, round_at=r.round_at, family_digests=family_digests,
         )  # fmt: skip
         if not bound.passed:
