@@ -246,7 +246,8 @@ def _warn_weather_not_served(domain: str, model_id: str, to_status: str) -> None
         return
     from sibyl.domains.weather import serving
 
-    if serving.SERVES_REGISTRY_PRODUCTION:
+    # The interlock's reading: only a literal True is the capability.
+    if serving.SERVES_REGISTRY_PRODUCTION is True:
         return
     message = (
         f"WARNING: promoting weather model {model_id} to {to_status}: "

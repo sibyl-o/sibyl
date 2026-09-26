@@ -1376,11 +1376,18 @@ def _weather_serving_interlock(domain: str) -> str | None:
     """
     if (domain or "").lower() != "weather":
         return None
-    from sibyl.domains.weather import serving
+    # FAIL-CLOSED: a capability that cannot be read is not a capability. Any fault in
+    # reading it (an import, a missing attribute) holds instead of proceeding.
+    try:
+        from sibyl.domains.weather import serving
 
-    if serving.SERVES_REGISTRY_PRODUCTION:
-        return None
-    return f"WEATHER SERVING INTERLOCK (RSI S3 not deployed): {serving.NOT_SERVED_CONSEQUENCE}"
+        if serving.SERVES_REGISTRY_PRODUCTION is True:
+            return None
+        return f"WEATHER SERVING INTERLOCK (RSI S3 not deployed): {serving.NOT_SERVED_CONSEQUENCE}"
+    except Exception as exc:  # noqa: BLE001 — every fault holds
+        return (
+            f"WEATHER SERVING INTERLOCK (capability unreadable, held): {type(exc).__name__}: {exc}"
+        )
 
 
 def _pre_register_shadow_trial(

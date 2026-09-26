@@ -722,8 +722,13 @@ def live_confirmation(
     challenger_version: int,
     config: LiveGateConfig | None = None,
     outcomes_path: str | None = None,
+    now: datetime | None = None,
 ) -> LiveConfirmation:
     """Layer-1 live-settled confirmation for a shadow→live recommendation.
+
+    ``now`` is the evaluation instant, the END of weather's measured window
+    ``[registered_at, now)`` (default: the wall clock). Injectable so a test can put the
+    window where its evidence is; no other domain reads it.
 
     Reads the challenger's FROZEN pre-registration (incumbent + metric + thresholds),
     runs the paired challenger-vs-incumbent comparison over identical live-settled
@@ -1064,7 +1069,7 @@ def live_confirmation(
             )
         from sibyl.research.weather_live_gate import weather_live_comparison
 
-        weather_window = (since_dt, datetime.now(UTC))
+        weather_window = (since_dt, now if now is not None else datetime.now(UTC))
         try:
             measured = weather_live_comparison(
                 db,

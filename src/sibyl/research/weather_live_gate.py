@@ -40,9 +40,22 @@ asks for superiority, ``delta_ci_low > margin``. Two floors come before it, and 
 either the verdict is INSUFFICIENT, never FAIL: ``min_n`` events, and
 ``PAIRED_GATE_V1.min_dates`` distinct target dates.
 
+What is frozen, and where. The pre-registration freezes ``min_n``, ``superiority_n``,
+``epsilon_degradation``, ``margin`` and the incumbent at the flip, and the decision reads
+THOSE (``PreRegistration.gate_config``), never the live config. The statistic's own
+constants (``delta`` context, ``alpha``, ``n_boot``, the seed rule, ``min_dates``) are
+``PAIRED_GATE_V1``, whose digest travels in every comparison's ``verdict_inputs`` and is
+bound into RSI PR-3b's pinned bar-v3 digest: an in-place edit of V1 trips that pin, and a
+change is a new spec version, never a silent move of an open trial's bar.
+
+The incumbent is the family's parent, fixed at the flip: a θ transforms ``weather_v2``'s
+recorded cells, so a trial frozen with any other incumbent is refused (fail-closed), never
+paired on cells that are not its incumbent's.
+
 Deterministic: the same ledger and the same ``as_of`` give the same verdict. Fail-closed:
-every reason this cannot measure is returned as a string (INSUFFICIENT with that reason),
-never raised into the sweep.
+every reason this cannot MEASURE is returned as a string (INSUFFICIENT with that reason).
+An unexpected fault after the reads (inside the bootstrap, say) raises out of here, and
+``live_confirmation``'s weather branch converts any raise to INSUFFICIENT with its reason.
 """
 
 from __future__ import annotations
@@ -77,7 +90,10 @@ def weather_live_comparison(
 
     Returns a :class:`~sibyl.monitoring.scoreboard_pairs.PairedComparison` whose
     ``delta_ci_low`` is PR-3b's lower bound (``None`` when the bound is undefined or not
-    finite: never a pass). ``sufficient`` is False below the date floor.
+    finite: never a pass). ``sufficient`` says only that a bound exists and the DATE floor
+    holds. The EVENT floor is not judged here: ``decide_live_confirmation`` compares
+    ``n_matched`` with the FROZEN ``min_n`` itself (``low_sample`` carries ``n < min_n``
+    for the record, computed with the ``min_n`` passed in).
     """
     from sibyl.monitoring.scoreboard_pairs import PairedComparison
     from sibyl.research import weather_fitness as wf
@@ -176,10 +192,19 @@ def weather_live_comparison(
         incumbent_version=int(incumbent_version),
         match_key=("event_key", "predicted_at"),
         n_matched=n,
+        # Structurally 0: θ and the incumbent are scored on the SAME cells, so no pair
+        # can be dropped for one side's universe. The events the tournament's rule leaves
+        # out (unquoted priced cells, pre-registration passes) are left out for BOTH sides
+        # alike; they are counted in `verdict_inputs`, never as a mismatch, and so can
+        # never trip the frozen `max_mismatch_frac`.
         n_dropped_universe_mismatch=0,
         mean_delta=mean,
         delta_ci_low=lb,
         delta_ci_high=None,
+        # The date floor is held TWICE on purpose, in `low_sample` and in `sufficient`:
+        # `decide_live_confirmation` reads both, so dropping either alone still holds;
+        # dropping both lets a sample short of `min_dates` decide
+        # (`test_the_target_date_floor` is the red for that).
         low_sample=n < min_n or below_dates,
         sufficient=lb is not None and not below_dates,
         min_n=int(min_n),

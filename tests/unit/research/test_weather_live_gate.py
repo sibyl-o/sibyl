@@ -9,8 +9,13 @@ the incumbent on exactly those cells, with PR-3b's own bootstrap-t lower bound.
 Everything runs through the real population loader (``load_weather_fitness_rows``), the
 real event filter and pairing (``_challenger_events``, ``_paired_entry``), the real
 statistic (``own_bootstrap_t_lb``) and the real decision rule, on the scorer's own fake
-database (``test_weather_venue_fitness._FakeDB``). Each non-control test fails at
-a0876d413 (RSI PR-3b's head), where the module does not exist and weather is deferred.
+database (``test_weather_venue_fitness._FakeDB``) made to honour the cohort statement's
+window (:class:`_WindowedDB`): the base fake returns every row whatever window it is
+asked about, so a gate that asked about the wrong window still saw its evidence (S2'
+round 1: the end-to-end tests ran on an inverted window, flip 10-01 to a wall-clock
+as_of of 09-26, and passed). The end-to-end tests pin the evaluation instant
+(``now=AS_OF``). Each non-control test fails at a0876d413 (RSI PR-3b's head), where the
+module does not exist and weather is deferred.
 
 The fixture events are two-leg ladders, the YES leg quoted at 80c, so for the pure
 market θ (a, b) = (0, 1) every event's gain is exactly ``(1 - p_yes)^2 - 0.04``, and a
@@ -37,14 +42,40 @@ from .test_weather_venue_fitness import _FakeDB
 CITIES = ("NY", "CHI", "DEN", "LAX", "MIA")
 #: The trial's frozen registration: the shadow_production flip.
 FLIP = datetime(2026, 10, 1, 0, 0, tzinfo=UTC)
+#: The evaluation instant every test measures at: 40 days after the flip.
+AS_OF = FLIP + timedelta(days=40)
 FIRST_DAY = date(2026, 10, 2)
 MID_YES = 80  # cents: the market's YES mid on every fixture event
 MARKET = (0.0, 1.0)  # the committed pure-market θ (FAMILY_GRID_V1's (w, s) = (1, 1))
 
 
+class _WindowedDB(_FakeDB):
+    """The scorer's fake, answering the cohort statement over the window it is ASKED
+    about, as the SQL does: rows settled in ``[window_start, window_end)`` and predicted
+    at or after the scorer's epoch, for the baseline cohort's strategy only."""
+
+    def fetch_all_dicts(self, query, params=None):  # noqa: ANN001, ANN201
+        rows = super().fetch_all_dicts(query, params)
+        if query is wf._COHORT_SQL:
+            strategy, start, end, epoch = params
+            assert strategy == wf.COHORT_STRATEGY, strategy
+            rows = [
+                r for r in rows if start <= r["settled_at"] < end and r["predicted_at"] >= epoch
+            ]
+        return rows
+
+
 def _p_yes_for_gain(gain: float) -> float:
     """The incumbent's P(YES) that gives the market θ exactly ``gain`` on one event."""
     return 1.0 - math.sqrt(gain + (1.0 - MID_YES / 100) ** 2)
+
+
+def _merge(*dbs: _FakeDB, **kw: Any) -> _WindowedDB:
+    return _WindowedDB(
+        cohort=[r for db in dbs for r in db.cohort],
+        captures={t: v for db in dbs for t, v in db.captures.items()},
+        **kw,
+    )
 
 
 def _events(
@@ -53,12 +84,13 @@ def _events(
     n_dates: int | None = None,
     at: datetime | None = None,
     first_day: date = FIRST_DAY,
-) -> _FakeDB:
+) -> _WindowedDB:
     """One two-leg event per gain: city-major over consecutive target dates from
     ``FIRST_DAY`` (5 cities a date, so ``len(gains)`` events span ceil(n/5) dates), or
     over exactly ``n_dates`` dates when given. Each pass is at 12:00Z on its target date,
-    before every fixture city's forecast cutoff, unless ``at`` pins them all."""
-    db = _FakeDB(cohort=[])
+    before every fixture city's forecast cutoff, unless ``at`` pins them all; each event
+    settles at 14:00Z the day after its target date."""
+    db = _WindowedDB(cohort=[])
     per_date = len(CITIES)
     for i, gain in enumerate(gains):
         d_idx = (i % n_dates) if n_dates else (i // per_date)
@@ -67,6 +99,7 @@ def _events(
         day = first_day + timedelta(days=d_idx)
         event = f"WX:DAILY_HIGH:{day.isoformat()}:{city}"
         stamp = at or datetime(day.year, day.month, day.day, 12, 0, tzinfo=UTC)
+        settled = datetime(day.year, day.month, day.day, 14, 0, tzinfo=UTC) + timedelta(days=1)
         prefix = f"KXHIGH{city}-26{day.strftime('%b').upper()}{day.day:02d}"
         p = _p_yes_for_gain(gain)
         for leg, prob, mid, verdict in (
@@ -83,6 +116,7 @@ def _events(
                     "side": "yes",
                     "quote_bid_cents": mid - 1,
                     "quote_ask_cents": mid + 1,
+                    "settled_at": settled,
                 }
             )
             db.captures[cid] = [verdict]
@@ -107,7 +141,7 @@ def _compare(db: _FakeDB, theta: tuple[str, int, Any], *, min_n: int = 60, **kw:
         "incumbent_id": "weather_v2",
         "incumbent_version": 2,
         "registered_at": FLIP,
-        "as_of": FLIP + timedelta(days=40),
+        "as_of": AS_OF,
         "min_n": min_n,
         "registry": reg,
     }
@@ -199,6 +233,50 @@ def test_the_target_date_floor(market_theta, n_dates: int, expected: str) -> Non
     assert _decide(pc, min_n=10).verdict == expected
 
 
+def test_superiority_is_strictly_above_the_margin(market_theta) -> None:
+    """The frozen margin is 0.02: a bound AT it is not superiority, the next float up is."""
+    import dataclasses
+
+    pc = _compare(_events([0.20 + 0.01 * (i % 10) for i in range(60)]), market_theta)
+    at_margin = dataclasses.replace(pc, delta_ci_low=0.02)
+    above = dataclasses.replace(pc, delta_ci_low=math.nextafter(0.02, 1.0))
+    assert _decide(at_margin).verdict == lc.FAIL_SUPERIORITY
+    assert _decide(above).verdict == lc.PASS_SUPERIORITY
+
+
+def test_a_theta_that_errors_on_one_event_is_not_scored_on_the_rest(
+    market_theta, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Skipping the event θ cannot price would score θ on the events it chose to answer."""
+    from sibyl.research import weather_predictor as wp
+
+    real = wf._paired_entry
+    failed: list[str] = []
+
+    def _fails_once(predictor, key, rows):  # noqa: ANN001, ANN202
+        if not failed:
+            failed.append(key)
+            raise wp.PredictorOutputError("θ returned no probability for this event")
+        return real(predictor, key, rows)
+
+    monkeypatch.setattr(wf, "_paired_entry", _fails_once)
+    out = _compare(_events([0.20 + 0.01 * (i % 10) for i in range(61)]), market_theta)
+    assert failed and isinstance(out, str) and out.startswith("FAIL-CLOSED predictor output")
+
+
+def test_unquoted_events_are_left_out_never_counted_as_a_mismatch(market_theta) -> None:
+    """The tournament's rule leaves out an event whose priced cell has no quote, for both
+    sides alike: the gate records it, and the frozen mismatch cap never sees it."""
+    good = _events([0.25] * 5)
+    unquoted = _events([0.25] * 5, first_day=date(2026, 10, 20))
+    for r in unquoted.cohort:
+        if r["contract_id"].endswith("-B60.5"):
+            r["quote_bid_cents"] = r["quote_ask_cents"] = None
+    pc = _compare(_merge(good, unquoted), market_theta, min_n=2)
+    assert pc.n_matched == 5 and pc.verdict_inputs["excluded_unquoted"] == 5
+    assert pc.n_dropped_universe_mismatch == 0
+
+
 def test_it_is_deterministic(market_theta) -> None:
     gains = [0.20 + 0.01 * (i % 10) for i in range(60)]
     assert (
@@ -216,15 +294,32 @@ def test_events_predicted_at_or_before_the_flip_never_count(market_theta) -> Non
     after = _events([0.25] * 5)
     at = _events([0.0] * 5, at=FLIP, first_day=date(2026, 10, 10))
     before = _events([0.0] * 5, at=FLIP - timedelta(hours=1), first_day=date(2026, 10, 11))
-    merged = _FakeDB(
-        cohort=after.cohort + at.cohort + before.cohort,
-        captures={**after.captures, **at.captures, **before.captures},
-    )
-    pc = _compare(merged, market_theta, min_n=2)
+    pc = _compare(_merge(after, at, before), market_theta, min_n=2)
     assert pc.n_matched == 5
     assert pc.verdict_inputs["excluded_at_registration"] == 5
     assert pc.verdict_inputs["excluded_pre_registration"] == 5
     assert pc.mean_delta == pytest.approx(0.25)
+
+
+def test_the_cohort_is_read_over_the_trials_window_only(market_theta) -> None:
+    """``[registered_at, as_of)`` by ``settled_at``: an event that settles after the
+    evaluation instant is not evidence yet, however it was predicted."""
+    inside = _events([0.25] * 5)
+    late = _events([0.0] * 5, first_day=AS_OF.date())  # settles the day after AS_OF
+    db = _merge(inside, late)
+    pc = _compare(db, market_theta, min_n=2)
+    assert db.cohort_params == (wf.COHORT_STRATEGY, FLIP, AS_OF, wf.WEATHER_FITNESS_EPOCH_UTC)
+    assert pc.n_matched == 5 and pc.mean_delta == pytest.approx(0.25)
+
+
+@pytest.mark.parametrize(("age_h", "n"), [(1, 0), (25, 60)])
+def test_a_label_determined_but_not_final_waits_its_24_hours(market_theta, age_h, n) -> None:
+    """The settler's finality policy, on the evaluation instant's clock: a venue result
+    captured only as DETERMINED counts once it is 24 h old at ``as_of``, not before."""
+    base = _events([0.20 + 0.01 * (i % 10) for i in range(60)])
+    since = {t: AS_OF - timedelta(hours=age_h) for t in base.captures}
+    pc = _compare(_merge(base, determined_since=since), market_theta)
+    assert pc.n_matched == n
 
 
 # ── which θ: refused unless the running code serves the registered one ───────────
@@ -283,18 +378,17 @@ def test_the_population_equals_the_tournaments_round(market_theta) -> None:
     name, _version, reg = market_theta
     gains = [0.20 + 0.01 * (i % 10) for i in range(20)]
     db = _events(gains)
-    as_of = FLIP + timedelta(days=40)
     predictor = wp.canonical_predictor(*MARKET)
     rnd = wf.score_round_for_weather_challenger(
         challenger_name=name,
         predictor=predictor,
         predictor_digest=wp.predictor_digest(predictor),
         registered_at=FLIP.isoformat(),
-        as_of=as_of.isoformat(),
+        as_of=AS_OF.isoformat(),
         window_days=40,
         db=db,
     )
-    pc = _compare(db, market_theta, as_of=as_of, min_n=2)
+    pc = _compare(db, market_theta, min_n=2)
     round_pairs = {e[0]: (e[1], e[2]) for e in rnd.paired["events"]}
     assert pc.n_matched == len(round_pairs) == 20
     gate_gain = {k: b - c for k, (b, c) in round_pairs.items()}
@@ -302,11 +396,56 @@ def test_the_population_equals_the_tournaments_round(market_theta) -> None:
     assert pc.verdict_inputs["event_set_sha256"] == pg.event_set_sha256(list(round_pairs))
 
 
+def test_with_a_rest_cell_the_population_still_equals_the_round(market_theta) -> None:
+    """Each event also has a leg the venue captured and the cohort never priced, so the
+    tournament builds a REST cell for it. The gate scores the same cells: the same
+    events and the same mean gain, to the last bit."""
+    from sibyl.research import weather_predictor as wp
+
+    name, _version, _reg = market_theta
+    db = _WindowedDB(cohort=[])
+    for i in range(20):
+        day = FIRST_DAY + timedelta(days=i // 5)
+        city = CITIES[i % 5]
+        prefix = f"KXHIGH{city}-26{day.strftime('%b').upper()}{day.day:02d}"
+        stamp = datetime(day.year, day.month, day.day, 12, 0, tzinfo=UTC)
+        p = 0.3 + 0.02 * (i % 5)
+        for leg, prob, mid, verdict in (("B60.5", p, 70, "yes"), ("T61", 0.9 - p, 20, "no")):
+            db.cohort.append(
+                {
+                    "contract_id": f"{prefix}-{leg}",
+                    "event_ticker": f"WX:DAILY_HIGH:{day.isoformat()}:{city}",
+                    "predicted_at": stamp,
+                    "predicted_prob": prob,
+                    "side": "yes",
+                    "quote_bid_cents": mid - 1,
+                    "quote_ask_cents": mid + 1,
+                    "settled_at": stamp + timedelta(days=1),
+                }
+            )
+            db.captures[f"{prefix}-{leg}"] = [verdict]
+        db.captures[f"{prefix}-B58.5"] = ["no"]  # captured, never priced: the rest cell
+    predictor = wp.canonical_predictor(*MARKET)
+    rnd = wf.score_round_for_weather_challenger(
+        challenger_name=name,
+        predictor=predictor,
+        predictor_digest=wp.predictor_digest(predictor),
+        registered_at=FLIP.isoformat(),
+        as_of=AS_OF.isoformat(),
+        window_days=40,
+        db=db,
+    )
+    pc = _compare(db, market_theta, min_n=2)
+    pairs = {e[0]: (e[1], e[2]) for e in rnd.paired["events"]}
+    assert pc.n_matched == len(pairs) == 20
+    assert pc.mean_delta == pytest.approx(sum(b - c for b, c in pairs.values()) / 20, abs=1e-12)
+
+
 # ── live_confirmation end to end: pre-registration → weather branch → verdict ─────
 
 
-class _LiveDb(_FakeDB):
-    """The scorer's fake plus the frozen pre-registration row."""
+class _LiveDb(_WindowedDB):
+    """The windowed fake plus the frozen pre-registration row."""
 
     prereg: dict[str, Any] | None = None
 
@@ -335,26 +474,34 @@ def _prereg(name: str, version: int, **over: Any) -> dict[str, Any]:
 
 
 @pytest.fixture
-def halts(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, Any]]:
-    """Records every halt window asked about; answers "no halt"."""
-    asked: list[tuple[Any, Any]] = []
+def halts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Records every halt check asked (domain, window, env); answers "no halt"."""
+    asked: list[dict[str, Any]] = []
 
     def _was_halted(db, *, domain, start, end, env):  # noqa: ANN001
-        asked.append((start, end))
+        asked.append({"domain": domain, "start": start, "end": end, "env": env})
         return False
 
     monkeypatch.setattr(lc, "was_halted_during", _was_halted)
     return asked
 
 
-def _live(db: _LiveDb, theta: tuple[str, int, Any], monkeypatch) -> lc.LiveConfirmation:
+def _live(db: _LiveDb, theta: tuple[str, int, Any], monkeypatch, **kw: Any) -> lc.LiveConfirmation:
+    """``live_confirmation`` for the θ, evaluated at ``AS_OF`` unless ``now`` is given."""
     from sibyl.research import weather_predictor as wp
 
     name, version, reg = theta
     monkeypatch.setattr(wp, "scoring_registry", lambda: reg)
     return lc.live_confirmation(
-        db, domain="weather", challenger_id=name, challenger_version=version
-    )
+        db, domain="weather", challenger_id=name, challenger_version=version,
+        **{"now": AS_OF, **kw},
+    )  # fmt: skip
+
+
+def _live_db(base: _FakeDB, theta: tuple[str, int, Any], **over: Any) -> _LiveDb:
+    db = _LiveDb(cohort=base.cohort, captures=base.captures, determined_since=base.determined_since)
+    db.prereg = _prereg(theta[0], theta[1], **over)
+    return db
 
 
 def test_weather_is_live_gated_with_its_own_metric() -> None:
@@ -372,8 +519,9 @@ def test_live_confirmation_confirms_a_winning_weather_shadow(
     out = _live(db, market_theta, monkeypatch)
     assert out.verdict == lc.PASS_SUPERIORITY and out.passed
     assert out.n_matched == 60
-    # The halt check saw the window the gate measured, starting AT the flip.
-    assert len(halts) == 1 and halts[0][0] == FLIP
+    # The halt check was asked about weather's own halts, in the measured env, over
+    # exactly the window the gate measured: from the flip to the evaluation instant.
+    assert halts == [{"domain": "weather", "start": FLIP, "end": AS_OF, "env": "paper"}]
 
 
 def test_live_confirmation_holds_on_a_halt_in_the_measured_window(
@@ -402,6 +550,95 @@ def test_a_refused_theta_is_insufficient_with_its_reason(market_theta, halts, mo
     out = _live(db, market_theta, monkeypatch)
     assert out.verdict == lc.INSUFFICIENT and not out.passed
     assert "is not the family's parent" in out.reason
+
+
+def test_live_confirmation_refuses_a_tie(market_theta, halts, monkeypatch) -> None:
+    """A θ with n >= min_n that does not beat the incumbent is FAIL, end to end."""
+    db = _live_db(_events([0.01 * ((i % 5) - 2) for i in range(60)]), market_theta)
+    out = _live(db, market_theta, monkeypatch)
+    assert out.verdict == lc.FAIL_SUPERIORITY and not out.passed and out.n_matched == 60
+
+
+def test_a_fault_in_the_weather_read_is_insufficient_never_a_pass(
+    market_theta, halts, monkeypatch
+) -> None:
+    """The gate lets an unexpected fault raise; the branch turns it into INSUFFICIENT."""
+
+    def _boom(*_a: Any, **_k: Any) -> float:
+        raise RuntimeError("bootstrap exploded")
+
+    monkeypatch.setattr(pg, "own_bootstrap_t_lb", _boom)
+    winners = [0.20 + 0.01 * (i % 10) for i in range(60)]
+    with pytest.raises(RuntimeError, match="bootstrap exploded"):
+        _compare(_events(winners), market_theta)
+    out = _live(_live_db(_events(winners), market_theta), market_theta, monkeypatch)
+    assert out.verdict == lc.INSUFFICIENT and not out.passed
+    assert "weather live read raised: RuntimeError: bootstrap exploded" in out.reason
+
+
+@pytest.mark.parametrize("offset_h", [0, -48])
+def test_winners_predicted_at_or_before_the_flip_never_reach_the_verdict(
+    market_theta, halts, monkeypatch, offset_h: int
+) -> None:
+    """60 winning events, every one predicted AT the flip or two days before it, settled
+    after it: none is post-flip evidence."""
+    winners = [0.20 + 0.01 * (i % 10) for i in range(60)]
+    base = _events(winners, at=FLIP + timedelta(hours=offset_h))
+    out = _live(_live_db(base, market_theta), market_theta, monkeypatch)
+    assert out.verdict == lc.INSUFFICIENT and not out.passed and out.n_matched == 0
+
+
+@pytest.mark.parametrize(("age_h", "verdict"), [(1, lc.INSUFFICIENT), (25, lc.PASS_SUPERIORITY)])
+def test_live_confirmation_waits_for_final_labels(
+    market_theta, halts, monkeypatch, age_h: int, verdict: str
+) -> None:
+    """The evaluation instant is the finality clock: labels DETERMINED 1 h before it do
+    not score yet; 25 h before it they do."""
+    base = _events([0.20 + 0.01 * (i % 10) for i in range(60)])
+    since = {t: AS_OF - timedelta(hours=age_h) for t in base.captures}
+    out = _live(
+        _live_db(_merge(base, determined_since=since), market_theta), market_theta, monkeypatch
+    )
+    assert out.verdict == verdict
+
+
+@pytest.mark.parametrize(
+    ("live", "n_events", "n_dates", "verdict"),
+    [
+        # A lax live config cannot pass what the frozen 60/60/0.02 holds (35 events)...
+        ((10, 10, 0.0), 35, 7, lc.INSUFFICIENT),
+        # ...and a strict one cannot hold what the frozen bar passes.
+        ((999, 999, 0.5), 60, 12, lc.PASS_SUPERIORITY),
+    ],
+)
+def test_the_frozen_bar_decides_never_the_live_config(
+    market_theta,
+    halts,
+    monkeypatch,
+    live: tuple[int, int, float],
+    n_events: int,
+    n_dates: int,
+    verdict: str,
+) -> None:
+    min_n, superiority_n, margin = live
+    config = lc.LiveGateConfig(
+        min_n=min_n, superiority_n=superiority_n, epsilon_degradation=0.02, margin=margin
+    )
+    base = _events([0.20 + 0.01 * (i % 7) for i in range(n_events)], n_dates=n_dates)
+    out = _live(_live_db(base, market_theta), market_theta, monkeypatch, config=config)
+    assert out.n_matched == n_events and out.verdict == verdict
+
+
+def test_an_unparseable_registration_is_insufficient_never_a_judgement(
+    market_theta, halts, monkeypatch
+) -> None:
+    """No flip instant, no post-flip window: a refusal with its reason, never FAIL (which
+    would retire a paper_active θ) and never a window reaching back before the flip."""
+    winners = _events([0.20 + 0.01 * (i % 10) for i in range(60)], at=FLIP - timedelta(days=2))
+    db = _live_db(winners, market_theta, registered_at="not-a-timestamp")
+    out = _live(db, market_theta, monkeypatch)
+    assert out.verdict == lc.INSUFFICIENT and not out.passed
+    assert "'not-a-timestamp' is unparseable" in out.reason
 
 
 def test_control_no_pre_registration_is_still_insufficient(

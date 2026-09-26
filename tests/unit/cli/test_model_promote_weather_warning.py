@@ -50,13 +50,32 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ModelRegistry:
 
 @pytest.mark.parametrize("to_status", ["production", "paper_active"])
 def test_a_manual_weather_serving_promote_warns_and_proceeds(
-    registry: ModelRegistry, caplog: pytest.LogCaptureFixture, to_status: str
+    registry: ModelRegistry,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    to_status: str,
 ) -> None:
+    from sibyl.cli import models_cli
+
+    printed: list[str] = []
+    monkeypatch.setattr(models_cli.console, "print", lambda *a, **_k: printed.append(str(a[0])))
     with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
         model_promote_impl("weather_blend_x", to_status)
     warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert any(CONSEQUENCE in m and "Proceeding because the operator asked" in m for m in warned)
+    # The operator reads the console, not the log.
+    assert any(CONSEQUENCE in p and p.startswith("[bold red]") for p in printed), printed
     assert registry.get("weather_blend_x").status == to_status
+
+
+def test_a_capability_that_is_not_literally_true_still_warns(
+    registry: ModelRegistry, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The warning reads the capability as the autopilot's interlock does."""
+    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", "False")
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.models_cli"):
+        model_promote_impl("weather_blend_x", "production")
+    assert any(CONSEQUENCE in r.getMessage() for r in caplog.records)
 
 
 def test_control_no_warning_for_a_non_serving_tier_or_another_domain(

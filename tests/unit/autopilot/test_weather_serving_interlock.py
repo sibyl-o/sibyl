@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+import sibyl.autopilot.live_confirmation as lc
 import sibyl.autopilot.retrain_loop as rl
 from sibyl.autopilot.retrain_loop import canary_check, run_once
 from sibyl.domains.weather import serving
@@ -160,6 +161,140 @@ def test_with_the_capability_on_the_same_live_pass_advances(
     )
     assert result["decision"] == "paper_active_advanced", result
     assert registry.get("weather_blend_x").status == "paper_active"
+
+
+class _VerdictFn:
+    """A live_confirmation_fn returning one fixed weather verdict (passed iff a PASS)."""
+
+    def __init__(self, verdict: str) -> None:
+        self.verdict = verdict
+
+    def __call__(self, **kw) -> lc.LiveConfirmation:  # noqa: ANN003
+        return lc.LiveConfirmation(
+            domain=kw["domain"],
+            challenger_id=kw["challenger_id"],
+            challenger_version=kw["challenger_version"],
+            incumbent_id="weather_v2",
+            incumbent_version=2,
+            metric_kind="weather_event_brier",
+            verdict=self.verdict,
+            stage="superiority",
+            passed=self.verdict in lc._PASSING_VERDICTS,
+            pre_registered=True,
+            n_matched=60,
+            n_dropped_universe_mismatch=0,
+            mismatch_frac=0.0,
+            mean_delta=0.0,
+            delta_ci_low=-0.01,
+            delta_ci_high=0.01,
+            low_sample=False,
+            min_n=60,
+            superiority_n=60,
+            reason=f"stub {self.verdict}",
+        )
+
+
+def _unimportable(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    import sibyl.domains.weather as weather_pkg
+
+    monkeypatch.delattr(weather_pkg, "serving")
+    monkeypatch.setitem(sys.modules, "sibyl.domains.weather.serving", None)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        lambda mp: mp.delattr(serving, "NOT_SERVED_CONSEQUENCE"),
+        lambda mp: mp.delattr(serving, "SERVES_REGISTRY_PRODUCTION"),
+        _unimportable,
+    ],
+    ids=["consequence-missing", "capability-missing", "module-unimportable"],
+)
+@pytest.mark.parametrize("mode", ["mandatory", "advisory"])
+def test_a_capability_that_cannot_be_read_holds(
+    registry: ModelRegistry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault, mode: str
+) -> None:
+    """Fail-closed: a fault READING the capability is not the capability. The strongest
+    push to write (a paper_active with a live PASS and a canary win) holds, with the
+    fault in its reason, and nothing is written."""
+    _weather(registry, tmp_path, tier="paper_active")
+    spy = _Spy(registry)
+    fault(monkeypatch)
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, mode),
+        registry,
+        metric_lookup=_beats("weather_blend_x"),
+        live_confirmation_fn=_RecordingLiveFn(),
+    )
+    assert result["decision"] == "hold", result
+    assert spy.calls == []
+    assert "WEATHER SERVING INTERLOCK (capability unreadable, held)" in result["reason"]
+
+
+@pytest.mark.parametrize("value", ["False", 1, None])
+def test_only_a_literal_true_capability_lifts_the_hold(
+    registry: ModelRegistry, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: object
+) -> None:
+    """A truthy value that is not ``True`` (a string read from somewhere, a count) is not
+    the capability RSI S3 declares."""
+    monkeypatch.setattr(serving, "SERVES_REGISTRY_PRODUCTION", value)
+    assert rl._weather_serving_interlock("weather").startswith(INTERLOCK)
+    _weather(registry, tmp_path, tier="shadow_production")
+    spy = _Spy(registry)
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, "mandatory"),
+        registry,
+        metric_lookup=_beats("weather_blend_x"),
+        live_confirmation_fn=_RecordingLiveFn(),
+    )
+    assert result["decision"] == "hold" and spy.calls == [], result
+
+
+@pytest.mark.parametrize("tier", ["paper_active", "shadow_production"])
+@pytest.mark.parametrize("verdict", [lc.INSUFFICIENT, None], ids=["insufficient", "no-verdict"])
+def test_in_advisory_mode_a_canary_win_without_a_live_pass_still_holds(
+    registry: ModelRegistry, tmp_path: Path, tier: str, verdict: str | None
+) -> None:
+    """Advisory mode lets a canary win promote whatever the live verdict says; weather
+    inherits mandatory from [defaults], but the interlock must not lean on that."""
+    _weather(registry, tmp_path, tier=tier)
+    spy = _Spy(registry)
+    fn = _VerdictFn(verdict) if verdict else (lambda **kw: None)
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, "advisory"),
+        registry,
+        metric_lookup=_beats("weather_blend_x"),
+        live_confirmation_fn=fn,
+    )
+    assert result["decision"] == "hold", result
+    assert spy.to("production") == [] and spy.to("paper_active") == []
+    assert INTERLOCK in result["reason"]
+
+
+@pytest.mark.parametrize("mode", ["mandatory", "advisory"])
+def test_a_weather_paper_active_that_fails_its_live_gate_is_retired(
+    registry: ModelRegistry, tmp_path: Path, mode: str
+) -> None:
+    """The one automatic weather write the interlock leaves open: a FAIL retires a
+    paper_active θ (a demotion out of a serving tier, never into one). Exactly one
+    write, to ``deprecated``."""
+    _weather(registry, tmp_path, tier="paper_active")
+    spy = _Spy(registry)
+    result = canary_check(
+        "weather",
+        _cfg(tmp_path, mode),
+        registry,
+        metric_lookup=_beats("weather_blend_x"),
+        live_confirmation_fn=_VerdictFn(lc.FAIL_SUPERIORITY),
+    )
+    assert result["decision"] == "paper_active_demoted", result
+    assert spy.calls == [("weather_blend_x", "deprecated")]
+    assert registry.get_production("weather").model_id == "weather_v2"
 
 
 def test_control_another_domain_is_untouched(registry: ModelRegistry, tmp_path: Path) -> None:

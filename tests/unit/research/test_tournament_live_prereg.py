@@ -281,3 +281,38 @@ def test_a_repeated_weather_flip_keeps_the_first_frozen_bar(tmp_path, monkeypatc
     assert prereg is not None
     assert (prereg.min_n, prereg.superiority_n, prereg.margin) == (60, 60, 0.02)
     assert prereg.metric_kind == "weather_event_brier" and prereg.incumbent_id == "weather_v2"
+
+
+def test_the_family_flip_pre_registers_only_the_theta_it_promotes(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """Through the real weather path: two θ clear PR-3b's paired gate, the run promotes
+    one (D3) and freezes exactly that θ's trial, with the weather bar and the family's
+    parent as the incumbent. The unselected passer gets no trial."""
+    from .test_weather_paired_gate import _good25, _v3_tour
+
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25(shift=0.03)}
+    _wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    hi, lo = specs[(0.25, 0.25)], specs[(0.5, 0.5)]
+    db = FakePreregDb()
+    decisions = {
+        d.challenger_name: d
+        for d in t.auto_promote_eligible(
+            t.compute_leaderboard(), reg, _verdict_db=object(), _prereg_db=db
+        )
+    }
+    assert decisions[hi.name].promoted is True and decisions[lo.name].promoted is False
+    assert reg.get("weather_v2") is None  # this world never registers the parent...
+    assert db.rows == [
+        (
+            hi.name,
+            int(reg.get(hi.name).version),
+            "weather",
+            "weather_event_brier",
+            60,
+            60,
+            0.02,
+            0.02,
+            0.5,
+            "weather_v2",
+            1,  # ...so its frozen version is the documented fallback
+        )
+    ]
