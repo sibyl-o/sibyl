@@ -50,14 +50,17 @@ import re
 import shutil
 import signal
 import tempfile
+import urllib.parse
 from datetime import UTC, datetime
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 
-# httpx logs every request URL (and httpcore every connection event) at INFO. A process
-# that imports this server and configures INFO logging would otherwise print one line per
-# leg call; no key belongs in a URL (#2361), and this keeps it that way for any that might.
+# A BEST-EFFORT belt, not the invariant. httpx logs each request line, URL included, at
+# INFO (httpcore's connection events are DEBUG), so a process that imports this server
+# with INFO logging would print one line per leg call. The invariant is that no key is in a
+# URL (header auth) and none reaches an error string (`_redact`), #2361; this only keeps
+# the per-request noise down, and a caller can still turn the loggers back up.
 for _noisy in ("httpx", "httpcore"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
 
@@ -246,6 +249,19 @@ def _exc_str(exc: BaseException) -> str:
     which produced the historical blank '[ERROR] ... request failed: ' messages."""
     msg = str(exc).strip()
     return f"{type(exc).__name__}: {msg}" if msg else type(exc).__name__
+
+
+def _redact(text: str, secret: str) -> str:
+    """``text`` with every occurrence of ``secret`` (raw and URL-encoded) removed.
+
+    Applied to every error string a leg returns that could quote a request or a provider's
+    reply, so "the key is never in an error string" holds by construction, not by what a
+    provider or an exception happens to echo (#2361)."""
+    if not secret:
+        return text
+    for form in {secret, urllib.parse.quote(secret, safe="")}:
+        text = text.replace(form, "[REDACTED]")
+    return text
 
 
 def _error_payload_message(data) -> str | None:
@@ -645,17 +661,21 @@ async def _gemini_respond(
             )
         data = resp.json()
     except Exception as exc:  # noqa: BLE001
-        return f"[ERROR] Gemini ({model}) request failed: {_exc_str(exc)}"
+        return _redact(f"[ERROR] Gemini ({model}) request failed: {_exc_str(exc)}", api_key)
     if isinstance(data, dict) and data.get("error"):
-        return f"[ERROR] Gemini ({model}): {data['error'].get('message', data['error'])}"
+        return _redact(
+            f"[ERROR] Gemini ({model}): {data['error'].get('message', data['error'])}", api_key
+        )
     try:
         cand = data["candidates"][0]
         text = "".join(
             p.get("text", "") for p in cand.get("content", {}).get("parts", []) if "text" in p
         )
-        return text or f"[ERROR] Gemini ({model}) no text (finishReason={cand.get('finishReason')})"
+        return text or _redact(
+            f"[ERROR] Gemini ({model}) no text (finishReason={cand.get('finishReason')})", api_key
+        )
     except (KeyError, IndexError):
-        return f"[ERROR] Unexpected Gemini response: {str(data)[:400]}"
+        return _redact(f"[ERROR] Unexpected Gemini response: {str(data)[:400]}", api_key)
 
 
 async def _openai_respond(

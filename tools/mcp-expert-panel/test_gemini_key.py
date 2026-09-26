@@ -1,24 +1,34 @@
-"""The Gemini API key never travels in a URL, so no HTTP log or error text can carry it (#2361).
+"""The Gemini API key never travels in a URL and never reaches an error string (#2361).
 
-`_gemini_respond` sent the key as `params={"key": …}`. httpx logs every request URL at
-INFO, so a caller that configures INFO logging (a script importing the server) printed
-`…:generateContent?key=<the key>` on every Gemini call. The key now goes in the
-`x-goog-api-key` header, and the server holds httpx/httpcore at WARNING from import.
+`_gemini_respond` sent the key as `params={"key": …}`, and `check_frontier_models` built
+`f"{url}?key={key}"`. httpx logs every request line, URL included, at INFO, so a caller
+configuring INFO logging (a script importing the server) printed
+`…:generateContent?key=<the key>` on every Gemini call. Both now send the key in the
+`x-goog-api-key` header, and every error string `_gemini_respond` returns passes through
+`_redact`. Holding httpx/httpcore at WARNING from import is a best-effort belt on top.
 
-Network-free: the requests go through httpx.MockTransport.
+Network-free: server requests go through httpx.MockTransport; the model listing's
+`urllib.request.urlopen` is stood in for.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import pathlib
+import subprocess
+import sys
+import urllib.request
 
+import check_frontier_models as cfm
 import httpx
 import pytest
 import server
 
 # Deliberately NOT shaped like a Google key (AIza + 35 chars), so no secret scanner flags it.
 KEY = "fake-gemini-key-for-test-2361"
+HERE = pathlib.Path(__file__).resolve().parent
 
 
 def _install(monkeypatch, handler):
@@ -45,7 +55,9 @@ def _respond() -> str:
     return asyncio.run(server._gemini_respond("sys", "hi", model="gemini-test", effort=""))
 
 
-def test_the_key_travels_in_the_header_never_in_the_url(monkeypatch):
+def test_the_key_travels_exactly_once_and_only_in_its_header(monkeypatch):
+    """Counted across the URL, every header value and the body: exactly one occurrence, and
+    it is the `x-goog-api-key` header. Catches the key sent in BOTH header and URL."""
     seen: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -55,9 +67,10 @@ def test_the_key_travels_in_the_header_never_in_the_url(monkeypatch):
     _install(monkeypatch, handler)
     assert _respond() == "fine"
     (request,) = seen
-    assert KEY not in str(request.url)
-    assert "key" not in request.url.params
+    carriers = [str(request.url), *request.headers.values(), request.content.decode()]
+    assert sum(c.count(KEY) for c in carriers) == 1
     assert request.headers["x-goog-api-key"] == KEY
+    assert "key" not in request.url.params
 
 
 def test_no_log_record_carries_the_key_even_with_httpx_forced_to_info(monkeypatch, caplog):
@@ -72,22 +85,83 @@ def test_no_log_record_carries_the_key_even_with_httpx_forced_to_info(monkeypatc
     assert not [r for r in caplog.records if KEY in r.getMessage()]
 
 
-def test_an_error_that_quotes_the_url_carries_no_key(monkeypatch):
-    """httpx errors can embed the request URL (an HTTPStatusError's text does). With the
-    key in the header, the error text the leg returns cannot carry it."""
+def _error_json(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(400, json={"error": {"message": f"API key not valid: {KEY}"}})
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError(f"cannot reach {request.url}", request=request)
 
+def _unexpected(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json={"echo": {"key": KEY}})
+
+
+def _transport_error(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError(f"refused while sending key={KEY}", request=request)
+
+
+def _no_text(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(
+        200, json={"candidates": [{"content": {"parts": []}, "finishReason": f"BLOCKED {KEY}"}]}
+    )
+
+
+@pytest.mark.parametrize(
+    ("handler", "source"),
+    [
+        pytest.param(_error_json, lambda: json.dumps(_error_json(None).json()), id="error-json"),
+        pytest.param(_unexpected, lambda: json.dumps(_unexpected(None).json()), id="unexpected"),
+        pytest.param(_transport_error, lambda: f"refused while sending key={KEY}", id="transport"),
+        pytest.param(_no_text, lambda: json.dumps(_no_text(None).json()), id="no-text"),
+    ],
+)
+def test_no_error_string_carries_the_key_whatever_its_source_echoes(monkeypatch, handler, source):
+    """Every error branch, each with SOURCE text containing the key (a provider error message,
+    an unexpected body, a transport exception, a finishReason). `_redact` removes it by
+    construction, whatever the source echoes."""
+    assert KEY in source(), "precondition: the source this branch quotes carries the key"
     _install(monkeypatch, handler)
     out = _respond()
-    assert out.startswith("[ERROR] Gemini")
-    assert "generateContent" in out  # precondition: the URL IS quoted in the error
+    assert out.startswith("[ERROR]"), out
     assert KEY not in out
+    assert "[REDACTED]" in out
 
 
-def test_the_server_holds_httpx_and_httpcore_at_warning():
-    """The belt: an importing process that configures INFO logging does not get httpx's
-    per-request INFO lines at all (the #2354 pattern)."""
-    for name in ("httpx", "httpcore"):
-        assert logging.getLogger(name).level == logging.WARNING, name
+def test_the_logging_belt_is_set_at_import_in_a_fresh_interpreter():
+    """A subprocess that ONLY imports server.py: the belt is placed at import time, not by
+    some other test or fixture in this process (order-independent)."""
+    code = (
+        "import logging, server; "
+        "print(logging.getLogger('httpx').level, logging.getLogger('httpcore').level)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=HERE, capture_output=True, text=True, check=True
+    )
+    assert out.stdout.split() == [str(logging.WARNING), str(logging.WARNING)]
+
+
+class _FakeResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return None
+
+    def read(self) -> bytes:
+        return json.dumps({"models": []}).encode()
+
+
+def test_the_model_listing_sends_the_key_in_its_header_never_its_url(monkeypatch):
+    """check_frontier_models' Gemini request, driven from its own provider table."""
+    (gemini,) = [p for p in cfm._PROVIDERS if p[0] == "gemini"]
+    _name, _env, url, auth = gemini[:4]
+    sent: list[urllib.request.Request] = []
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(req)
+        return _FakeResponse()
+
+    monkeypatch.setattr(cfm.urllib.request, "urlopen", fake_urlopen)
+    assert cfm._fetch_models(url, KEY, auth) == []
+    (req,) = sent
+    assert "key=" not in req.full_url and KEY not in req.full_url
+    headers = dict(req.header_items())
+    assert headers.get("X-goog-api-key") == KEY
+    assert sum(v.count(KEY) for v in [req.full_url, *headers.values()]) == 1
