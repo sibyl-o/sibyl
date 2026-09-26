@@ -680,8 +680,8 @@ def plan_book(
                     f"{len(stranded) + len(ledger_stranded)} open position(s) sit on a FINAL "
                     f"venue verdict ({', '.join((*stranded, *ledger_stranded))}); the action is "
                     "in flight, so they do not refuse it. When the book runs after completion "
-                    "they settle on the venue's verdict and move equity off the bankroll by "
-                    f"{move:+d}c"
+                    "they settle on the venue's verdict; the checkpoint's positions among them "
+                    f"move equity off the bankroll by {move:+d}c"
                 )
             else:
                 if stranded:

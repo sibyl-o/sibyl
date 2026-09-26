@@ -1165,7 +1165,7 @@ def test_a_position_on_a_final_verdict_mid_action_is_a_warning_never_a_start(
     rc, text = w.run()
     assert rc == 0, text
     assert "IN FLIGHT" in text and "WARNING:" in text and "FINAL venue verdict" in text
-    assert "move equity off the bankroll by +200c" in text, text
+    assert "move equity off the bankroll by +200c" in text, text  # C3 is the checkpoint's
     assert "settle them" not in text and "Let the book" not in text
     rc, text = w.run("--apply", "--plan", str(plan(w)))
     assert rc == 0, text
@@ -1346,3 +1346,153 @@ def test_a_row_under_the_action_key_that_is_not_a_top_up_is_foreign(tmp_path) ->
     )
     rc, text = w.run()
     assert rc == 1 and "did not write" in text and f"{ACTION_KEY}:other" in text
+
+
+# ── round 4: no unit runs while the action is in flight, nothing undoes it ────────────
+
+
+def _cas_refuses_after_the_ledger_write(w: World, book, monkeypatch) -> None:
+    """Round 3's F1 trigger, no kill needed: the ledger restatement lands, then another
+    writer (``clear_halt``, say) rewrites the checkpoint, so CAS#1 refuses."""
+    real = w.store.append_restatements
+
+    def lands_then_the_file_moves(domain, rows, fps) -> int:
+        n = real(domain, rows, fps)
+        w.ckpt(book).write_text(w.ckpt(book).read_text() + "\n")
+        return n
+
+    monkeypatch.setattr(w.store, "append_restatements", lands_then_the_file_moves)
+
+
+def test_f1_a_refusal_after_the_ledger_write_is_resumed_never_healed_away(
+    tmp_path, monkeypatch, caplog
+) -> None:
+    """Round 3, F1, end to end. Before round 4, the refusal text told the operator to
+    start the unit; the REAL boot healer then rebuilt the ledger from the unrestated
+    checkpoint and quarantined the restatement; the re-plan restated nothing, the deposit
+    swallowed the restatement, and --verify PASSED on a wrong book."""
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    p = plan(w)
+    _cas_refuses_after_the_ledger_write(w, book, monkeypatch)
+    rc, text = w.run("--apply", "--plan", str(p))
+    assert rc == 2 and "changed since it was read" in text, text
+    assert f"DO NOT start {book.unit}" in text, "a refusal after a write never invites a start"
+    assert w.host.started == []
+    monkeypatch.undo()
+
+    # the book is (wrongly) started anyway: the healer must not undo the action
+    with caplog.at_level(logging.DEBUG, logger="sibyl.cli.factory"):
+        assert _drive_healer(w, book, monkeypatch) == []
+    assert any(
+        "REFUSED" in r.getMessage() and "venue_restatement" in r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.ERROR
+    )
+
+    rc, text = w.run()
+    assert rc == 0, text
+    assert "IN FLIGHT" in text and "(0 pending, 1 already in the ledger)" in text
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert _bankroll_rows(w, book) == [(ACTION_KEY, -100)], "the uninterrupted apply's deposit"
+    ck = _assert_clean_end_state(w, book)
+    assert "weather_ensemble:s1:venue_restatement" in ck.applied_adjustment_keys
+
+
+def test_f2_a_second_re_baseline_carries_the_actions_deposit_row(tmp_path, monkeypatch) -> None:
+    """Round 3, F2. Killed after the deposit's audit row (S4), and then the ledger gains a
+    row the checkpoint lacks, so the re-plan re-baselines AGAIN. Before round 4 that
+    re-baseline quarantined the deposit row (the seed carried no _BANKROLL_ rows), booked
+    it anyway, and refused at the identity after three writes: STUCK. Now the action's
+    own row is carried through the re-seed, and book_rows is read from the simulated
+    post-re-baseline log."""
+    w = world(tmp_path, gap_book=True, peak=1_680_701)
+    (book,) = w.books
+    key = f"{book.ledger_domain}:bankroll_reseed:{R.RESEED_ACTION}"
+    _kill_after_the_audit_row(w, monkeypatch)
+    (deposit,) = _bankroll_rows(w, book)
+    assert deposit[0] == key and len(w.store.quarantine) == 1
+    w.store.logs[book.ledger_domain].append(
+        fill(book.ledger_domain, C3, "yes", 50, 1, f"{book.ledger_domain}:stray")
+    )
+    rc, text = w.run()
+    assert rc == 0, text
+    assert "IN FLIGHT" in text and "RE-BASELINE" in text and "(booked from the ledger)" in text
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert _bankroll_rows(w, book) == [deposit], "carried through the second re-seed, once"
+    assert len(w.store.quarantine) == 2, "a resume can make two batches; the runbook quotes both"
+    _assert_clean_end_state(w, book)
+
+
+def test_m2_a_heal_after_the_action_keeps_the_bankroll_row(tmp_path, monkeypatch) -> None:
+    """Round 3, M2. Any later boot heal (a drift the action did not cause) re-seeds the
+    book. Before round 4 the seed held no _BANKROLL_ rows, so R3's identity failed for
+    good. The REAL healer's seed now carries the row, unchanged."""
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.store.logs[book.ledger_domain].append(_drift_row(book, "x:operator_adjustment"))
+    calls = _drive_healer(w, book, monkeypatch)
+    assert calls, "vacuous: the drift did not reach the healer"
+    (args, _kw), *_ = calls
+    seed = args[1]
+    carried = [(e.idempotency_key, e.price_cents) for e in seed if e.contract_id == "_BANKROLL_"]
+    assert carried == [(ACTION_KEY, -100)]
+
+
+def test_an_in_flight_refusal_ends_with_do_not_start(tmp_path, monkeypatch) -> None:
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    _kill_after_the_audit_row(w, monkeypatch)
+    from sibyl.learning.account_reconciliation import bankroll_reseed_event
+
+    w.store.logs[book.ledger_domain].append(
+        bankroll_reseed_event(
+            domain=book.ledger_domain, key="someone:else", amount_cents=5, occurred_at=T0
+        )
+    )
+    rc, text = w.run()
+    assert rc == 1 and "did not write" in text
+    assert text.rstrip().endswith(
+        f"DO NOT start {book.unit}: this action is in flight. Fix the cause and re-run --apply."
+    ), text
+    assert "settle them" not in text
+
+
+def test_a_complete_book_whose_unit_runs_is_skipped_not_refused(tmp_path) -> None:
+    """Round 3: a two-book resume after one book finished refused that book for being
+    active. A complete, active book has nothing to do: it is reported and skipped, and
+    never started twice."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.host.state = "active"
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert f"COMPLETE {book.name}: {book.unit} already active, nothing to do" in text
+    assert w.host.started == [book.unit]
+
+
+def test_verify_reports_an_unreadable_book_as_a_fail_line(tmp_path, monkeypatch) -> None:
+    """Round 3: a ReconciliationError escaped --verify, so no FAIL line and the later
+    books went unverified. Now it is that book's FAIL line."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.host.state = "active"
+    real = w.store.venue_verdicts
+
+    def lookup_failed(tickers):
+        return replace(real(tickers), lookup_failed=True)
+
+    monkeypatch.setattr(w.store, "venue_verdicts", lookup_failed)
+    rc, text = w.run("--verify")
+    assert rc == 1 and f"VERIFY {book.name}: FAIL: could not verify" in text, text
+
+
+def test_verify_takes_no_plan(tmp_path) -> None:
+    w = world(tmp_path)
+    with pytest.raises(SystemExit):
+        w.run("--verify", "--plan", str(tmp_path / "plan.json"))

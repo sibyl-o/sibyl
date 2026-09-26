@@ -547,22 +547,21 @@ def _seal_ambient_pg_writers(request, monkeypatch):
         seal(ChatActions, method, unavailable=True)
 
     # #2358 round 4: the boot's in-flight-action check READS the ledger of every paper
-    # book it boots (`load_events(..., raise_on_error=True)`, its only caller). On the
-    # ambient pool that is whatever database the host points at: on a gmk CI runner,
-    # production. A unit test booting `paper_state_weather_v2.json` would then read
-    # production's weather ledger and refuse to boot once the restatement has run.
-    # Sealed to the empty ledger unless the test injects a db (or patches
-    # load_events). Only that strict read is sealed; every other reader is unchanged.
+    # book it boots (`paper_ledger.checkpoint_keyed_keys`). On the ambient pool that is
+    # whatever database the host points at: on a gmk CI runner, production. A unit test
+    # booting `paper_state_weather_v2.json` would then read production's weather ledger
+    # and refuse to boot once the restatement has run. Sealed to "no such rows" unless
+    # the test injects a db (or patches the reader).
     from sibyl.learning import paper_ledger as _paper_ledger
 
-    real_load_events = _paper_ledger.load_events
+    real_keyed_keys = _paper_ledger.checkpoint_keyed_keys
 
-    def sealed_load_events(domain, *, account="paper", db=None, raise_on_error=False):
-        if raise_on_error and (db is None or is_ambient_test_proxy(db)):
-            return []
-        return real_load_events(domain, account=account, db=db, raise_on_error=raise_on_error)
+    def sealed_keyed_keys(domain, *, account="paper", db=None):
+        if db is None or is_ambient_test_proxy(db):
+            return set()
+        return real_keyed_keys(domain, account=account, db=db)
 
-    monkeypatch.setattr(_paper_ledger, "load_events", sealed_load_events)
+    monkeypatch.setattr(_paper_ledger, "checkpoint_keyed_keys", sealed_keyed_keys)
 
 
 # ---------------------------------------------------------------------------

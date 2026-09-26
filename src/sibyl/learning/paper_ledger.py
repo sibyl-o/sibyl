@@ -70,6 +70,7 @@ __all__ = [
     "InFlightAction",
     "is_checkpoint_keyed",
     "in_flight_keys",
+    "checkpoint_keyed_keys",
     "seed_realized_baseline",
     "seed_genesis_marker",
     "fold_with_synthetic_fees",
@@ -142,6 +143,36 @@ def in_flight_keys(log: Sequence[LedgerEvent], tracker: PnLTracker) -> list[str]
     """
     booked = tracker.applied_adjustment_keys
     return sorted({ev.idempotency_key for ev in log if is_checkpoint_keyed(ev)} - set(booked))
+
+
+def checkpoint_keyed_keys(
+    domain: str, *, account: str = "paper", db: object | None = None
+) -> set[str]:
+    """The keys of a book's checkpoint-keyed rows (:func:`is_checkpoint_keyed`), read by a
+    targeted query rather than the whole log. RAISES on a database error: the boot's
+    in-flight-action check must tell an unreadable ledger from an empty one.
+
+    The suffix is matched with ``right()``, never ``LIKE``: ``_`` is a LIKE wildcard and
+    the suffix contains one.
+    """
+    if db is None:
+        from sibyl.db import get_db
+
+        db = get_db()
+    with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        cur.execute(
+            "SELECT idempotency_key FROM paper_ledger_events "
+            "WHERE domain = %s AND account = %s AND event_type = 'adjustment' "
+            "AND (contract_id = %s OR right(idempotency_key, %s) = %s)",
+            (
+                domain,
+                account,
+                BANKROLL_CONTRACT_ID,
+                len(RESTATEMENT_KEY_SUFFIX),
+                RESTATEMENT_KEY_SUFFIX,
+            ),
+        )
+        return {row[0] for row in cur.fetchall()}
 
 
 def domain_from_checkpoint_path(checkpoint_path: str | None) -> str | None:
@@ -863,17 +894,9 @@ def reseed_events(
 
 
 def load_events(
-    domain: str,
-    *,
-    account: str = "paper",
-    db: object | None = None,
-    raise_on_error: bool = False,
+    domain: str, *, account: str = "paper", db: object | None = None
 ) -> list[LedgerEvent]:
-    """Load all events for an account in append (``seq``) order. ``[]`` on error.
-
-    ``raise_on_error`` re-raises instead, for a caller that must tell an unreadable
-    ledger from an empty one (the boot's in-flight-action check, #2358 round 4).
-    """
+    """Load all events for an account in append (``seq``) order. ``[]`` on error."""
     try:
         if db is None:
             from sibyl.db import get_db
@@ -893,8 +916,6 @@ def load_events(
             )
             rows = cur.fetchall()
     except Exception:
-        if raise_on_error:
-            raise
         logger.debug("paper_ledger load failed (shadow, fail-soft)", exc_info=True)
         return []
     out: list[LedgerEvent] = []
