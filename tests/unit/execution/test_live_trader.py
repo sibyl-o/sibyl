@@ -3433,16 +3433,33 @@ class TestWeatherForecastSettlement:
         assert captured[0].realized_value == 91.4
 
     def test_explicit_non_resolvable_domain_never_falls_through_to_plugins(self):
-        # A book whose process domain IS resolvable-as-crypto must sweep NOTHING via
-        # this path (crypto has its own Kalshi-public sweep) even when a resolvable
-        # plugin happens to be registered — explicit domain wins, no fall-through.
-        trader, settled, _ = self._rekey_trader([], domain="weather")
-        trader._process_ledger_domain = lambda: "crypto"  # type: ignore[method-assign]
+        # A book that DECLARES a non-resolvable ledger_domain (crypto, which has its own
+        # Kalshi-public sweep) must sweep NOTHING via this path even when a resolvable
+        # plugin is registered: the declared domain wins, no fall-through. (#2346: a
+        # DERIVED checkpoint name that is not a market falls back to the plugins; see
+        # test_forecast_settle_domains.py.) A weather row IS offered, so a sweep that ran
+        # would call the settler. With no rows, the old form of this test passed whether
+        # or not a sweep ran.
+        cid = "KXHIGHDEN-26JUN30-T89"
+        rows = [
+            {
+                "contract_id": cid,
+                "prediction_id": "p1",
+                "model_id": "weather_v2",
+                "model_version": 2,
+                "regime_id": "1",
+                "predicted_prob": 0.9,
+            }
+        ]
+        trader, settled, _ = self._rekey_trader(rows, domain="weather")
+        del trader._process_ledger_domain  # the real resolution, not the fixture's stub
+        trader._config.ledger_domain = "crypto"
         trader._domain_registry = type("R", (), {"_plugins": {"weather": object()}})()
         called = {"n": 0}
         trader._contract_settler = lambda cids: called.__setitem__("n", called["n"] + 1) or []
         trader._settle_signal_forecasts()
-        assert called["n"] == 0
+        assert called["n"] == 0 and settled == []
+        assert trader._signal_settle_skips.get("no_resolvable_domain") == 1
 
     def test_multi_model_rows_settle_per_identity(self):
         # One contract, TWO cohort identities (production + challenger) → each

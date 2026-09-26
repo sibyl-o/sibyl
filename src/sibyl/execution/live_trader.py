@@ -4962,13 +4962,27 @@ class LiveTrader:
         nfl's missing ``checkpoint_path`` both made ``_process_ledger_domain`` return
         None → the sweep silently starved every cycle while recording (which has a
         per-contract fallback) kept minting rows. Intersected with
-        ``_RESULT_RESOLVABLE_DOMAINS`` — an explicitly non-resolvable book (crypto,
-        which settles via its own Kalshi-public path) sweeps nothing, never "falls
-        through" to other domains.
+        ``_RESULT_RESOLVABLE_DOMAINS`` — a book that DECLARES a non-resolvable
+        ``ledger_domain`` (crypto, which settles via its own Kalshi-public path) sweeps
+        nothing, never "falls through" to other domains.
+
+        A DERIVED name that is not a resolvable market falls back to the plugins
+        (#2346). The checkpoint stem names the BOOK, which is not always a market:
+        ``paper_weather_ensemble_state.json`` derives ``weather_ensemble``, the
+        ensemble's paper-ledger identity (its fills and settlements are filed under it
+        on purpose, see ``_shadow_ledger_settlement``). Intersected with the resolvable
+        set, that name swept nothing, so the ensemble never ran its own sweep and its
+        positions settled only through sibyl-paper-weather's. Only the sweep's MARKET
+        leg changes here; ``_process_ledger_domain`` still names the book. A real
+        market stem is unaffected: the crypto book's plugins are crypto, which the
+        resolvable set excludes.
         """
-        explicit = self._process_ledger_domain()
-        if explicit:
-            return {explicit} & _RESULT_RESOLVABLE_DOMAINS
+        declared = getattr(self._config, "ledger_domain", "")
+        if declared:
+            return {declared} & _RESULT_RESOLVABLE_DOMAINS
+        derived = self._process_ledger_domain()
+        if derived in _RESULT_RESOLVABLE_DOMAINS:
+            return {derived}
         registry = self._domain_registry
         plugins = getattr(registry, "_plugins", None) if registry is not None else None
         if isinstance(plugins, dict):
