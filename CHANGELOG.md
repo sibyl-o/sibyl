@@ -19,6 +19,27 @@ single source of truth going forward.
 
 ### Changed
 
+- **v1.1 ships per anchored domain, and v1.1.1 is weather** (ADR-026, Amendment
+  2026-09-26; operator decision). The M-criteria bound to options and mlb are
+  re-bound to weather. Neither of those domains can anchor, so v1.1 as written could not
+  ship at all.
+  - **M1:** the bar-v3 weekly verdict, where ≥1 θ was judged (`judged.method` is
+    max-stat or Bonferroni).
+  - **M2:** the family matrix covers K/K digests on ≥10 paired events.
+  - **M3:** the verdict's K equals the registry's family count.
+  - **M4:** a bar-v3 auto-promotion confirmed at S2′'s look-1 (first archived record,
+    DRIFT-checked). RSI S3 serving is not required.
+  - **M5:** scalar-basis (CRPS) series are not folded while R2d is not PASS.
+  - **M6:** the release is 1.1.1.
+  - **Versioning:** no v1.1.0 is cut, and later domains ship as v1.1.x, as
+    `docs/RELEASE.md` now records.
+  - **R3** for a paper-only domain is leg (b) plus positions-on-finalized plus the
+    all-history cash identity. Leg (a), the venue's statement, is a named NOT APPLICABLE
+    limit, re-armed by a live book.
+  - The `docs/ROADMAP.md` v1.1 exit is restated to match.
+  - The scorecard's re-binding follows in its own PR. Until then `just release-check-v11`
+    still reads the old bindings.
+
 - **`just release-check-v11` now scores ADR-026's R1–R4 reality-contact
   preconditions (#2318).** One row per criterion per domain, an `ANCHOR` row
   (v1.1 needs R1–R4 PASS on at least one domain), then M1–M9 as consequences:

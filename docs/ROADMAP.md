@@ -244,17 +244,21 @@ body of v1.1.
   pre-registered disposition is CONTINUATION / C-d, and the way forward is a §9
   amendment authorizing a successor campaign, which does not wait on the look.
 
-**Exit (revised — the July arc reframed it):** v1.1 exits when the flywheel's
-*measurement* is trustworthy — i.e. the pre-registered **2026-08-19** decision
-produces at least one honest, multiple-testing-aware verdict on a real strategy/
-model series — **and** the flywheel has produced ≥1 merit-based auto-promotion
-end-to-end on prod. The scorer is now leak-honest (integrity block) and the
-generative loop closes (flywheel-finish); what remains is the *evidence* only Aug-19
-can supply. You cannot promote a DL expert (v1.3+) on a `$0`-by-construction
-measurement — this rung is the foundation everything above it stands on.
-Mechanical form of this exit: **ADR-026** (`docs/adr/026-v1.1-readiness.md`) —
-R1–R4 on at least one anchored domain (the 2026-09-17 amendment) plus the nine
-M-criteria, runnable as `just release-check-v11`.
+**Exit (restated 2026-09-26 — ADR-026's third amendment, operator decision):** the v1.1 line
+ships **per anchored domain**. v1.1.x exits when its bound domain's measurement is
+trustworthy — anchored to what the venue settles (R1–R4), with the pre-registered
+machinery having rendered at least one honest, multiple-testing-corrected verdict on a
+real model series — **and** that machinery has produced ≥1 gate-made promotion confirmed on
+forward evidence. **v1.1.1 is weather**; later domains ship as v1.1.x (x ≥ 2) as an
+amendment binds each; no v1.1.0 is cut. You cannot promote a DL expert (v1.3+) on a
+`$0`-by-construction measurement — this rung is the foundation everything above it stands on.
+Mechanical form: **ADR-026** (`docs/adr/026-v1.1-readiness.md`, Amendment 2026-09-26),
+runnable as `just release-check-v11`.
+*History (superseded):* the July-arc exit bound the first leg to the pre-registered
+**2026-08-19** options decision look and the second to an mlb/sports promotion. Neither
+domain can anchor (R1–R4 NOT INSTRUMENTED, no look artifact on gmk, no mlb production model
+since 2026-08-08), so the exit is re-bound here rather than quietly re-read, as ADR-026's
+own revisit trigger requires.
 
 ### v1.2 — Make the §5 gate honest · blast: substrate (keystone, right-sized) — ✅ SHIPPED 2026-06-17
 - ✅ **Diversity measure** — `evaluate_adr005_preconditions` now requires the
