@@ -72,6 +72,7 @@ _NO_JUDGEMENT = {
     "paired_gate_absent",
     # RSI PR-3b (D4): evidence the paired gate could not judge, and NOT_SELECTED.
     "paired_missing",
+    "paired_streak_incomplete",
     "round_too_small",
     "family_count_unreadable",
     "evidence_floor_unmet",
@@ -1316,7 +1317,7 @@ def test_reasoncode_existing_values_frozen():
 
 #: RSI PR-3b's codes: the paired gate module's code strings, and NOT_SELECTED (D3).
 _PR3B_REASON_CODES = {
-    "PAIRED_MISSING", "ROUND_TOO_SMALL", "PAIRED_LB_BELOW_DELTA", "FAMILY_COUNT_UNREADABLE",
+    "PAIRED_MISSING", "PAIRED_STREAK_INCOMPLETE", "ROUND_TOO_SMALL", "PAIRED_LB_BELOW_DELTA", "FAMILY_COUNT_UNREADABLE",
     "EVIDENCE_FLOOR_UNMET", "EVENT_RECORDS_DISAGREE", "CLIMATOLOGY_FLOOR", "R2_NOT_PASS",
     "R2_UNMEASURED", "NOT_SELECTED", "PAIRED_GATE_PASS",
 }  # fmt: skip

@@ -258,6 +258,28 @@ def test_float_round_off_is_still_zero_se():
     assert "zero se: excluded from the max" in ident.detail
 
 
+def _indep_bootstrap_t_lb(gains: list[float], round_at: str, tail: float) -> float:
+    """F4's bound, recomputed here in plain Python (no call to the module's statistic):
+    the per-θ studentized bootstrap-t on the round's resample."""
+    events = G.parse_paired(_paired(gains))
+    assert events is not None
+    g = [e.gain for e in events]
+    n = len(g)
+    keys = [e.key for e in events]
+    idx = G.bootstrap_indices(G.bootstrap_seed(FAMILY, round_at, keys, SPEC), n, SPEC.n_boot)
+    m = sum(g) / n
+    se = math.sqrt(sum((x - m) ** 2 for x in g) / (n - 1)) / math.sqrt(n)
+    ts = []
+    for row in idx.tolist():
+        xs = [g[i] for i in row]
+        mm = sum(xs) / n
+        s_rep = math.sqrt(sum((x - mm) ** 2 for x in xs) / (n - 1)) / math.sqrt(n)
+        if s_rep > G.ZERO_SE_TOL:
+            ts.append((mm - m) / s_rep)
+    c = float(np.quantile(np.asarray(ts), 1 - tail, method="linear"))
+    return m - c * se
+
+
 def test_a_matrix_short_of_k_falls_back_to_bonferroni_over_k():
     """K counts retired θ too: 11 rows against K=12 is not the family, so the bound is
     Bonferroni with the divisor 12, named in the reason."""
@@ -265,7 +287,9 @@ def test_a_matrix_short_of_k_falls_back_to_bonferroni_over_k():
     short = {d: g for d, g in fam.items() if d != "d11"}
     b = _bound(fam["d00"], _matrix(short), k=12)
     assert b.method == "bonferroni" and "covers 11 of K=12" in b.detail
-    assert b.lb == _own_quantile(fam["d00"], "2026-10-05T07:30:00+00:00", SPEC.alpha / 12)
+    assert b.lb == pytest.approx(
+        _indep_bootstrap_t_lb(fam["d00"], "2026-10-05T07:30:00+00:00", SPEC.alpha / 12), rel=1e-12
+    )
 
 
 def test_a_matrix_of_k_rows_that_misses_a_family_digest_falls_back():
@@ -332,7 +356,10 @@ def test_three_spaced_disjoint_passes_are_a_streak():
 def test_two_passes_are_not_a_streak():
     v = G.assess([_week(0, PASS), _week(1, PASS)], digest="d00", k=1, r2_verdict="PASS",
                  spec=SPEC, family_tag=FAMILY, streak_required=3, spaced=_spaced)  # fmt: skip
-    assert v.code == G.STREAK_BELOW_REQUIRED and len(v.streak) == 2
+    # F5: every counted round passed and the rounds ran out: still accumulating, no
+    # judgement (INSUFFICIENT), never "tried and failed".
+    assert v.code == G.PAIRED_STREAK_INCOMPLETE and len(v.streak) == 2
+    assert G.PAIRED_STREAK_INCOMPLETE in G.INSUFFICIENT_CODES
 
 
 def test_a_failing_middle_round_ends_the_streak():
@@ -360,7 +387,7 @@ def test_an_unpaired_round_behind_a_pass_is_the_verdict_not_a_short_streak():
 
 def test_an_unscored_round_ends_the_streak():
     counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS, ic=None), _week(2, PASS)])
-    assert len(counted) == 1 and stop == G.STREAK_BELOW_REQUIRED
+    assert len(counted) == 1 and stop == G.PAIRED_STREAK_INCOMPLETE
 
 
 def test_two_passes_within_six_days_count_once():
@@ -518,10 +545,12 @@ def test_r2_is_asked_last():
 
 
 def test_a_challenger_worse_than_climatology_fails():
+    # Gains 0.05-0.074 on b_base 0.95: they pass G2 (non-zero se), and b_ch about 0.89
+    # is far above climatology's 0.16.
     rounds = [
-        _week(i, None, paired={"events": [[_key(25 * i + j), 0.95, 0.9, 5] for j in range(25)]})
+        _week(i, None, paired={"events": [[_key(25 * i + j), 0.95, 0.9 - 0.001 * j, 5] for j in range(25)]})
         for i in range(3)
-    ]
+    ]  # fmt: skip
     assert _assess(rounds).code == G.CLIMATOLOGY_FLOOR
 
 

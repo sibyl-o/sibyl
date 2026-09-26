@@ -249,7 +249,7 @@ Runner = Callable[..., Any]
 
 
 def measure_r2(
-    repo_root: Path, *, run: Runner = subprocess.run, timeout: float = 300
+    repo_root: Path, *, run: Runner | None = None, timeout: float = 300
 ) -> R2Measurement:
     """Run the committed R2 SQL through the shared command and classify the output.
 
@@ -260,6 +260,17 @@ def measure_r2(
     """
     if os.environ.get(DISABLE_ENV) == "off":
         return R2Measurement(None, f"not measured: {DISABLE_ENV}=off", None, None)
+    if run is None:
+        # F3: under pytest the DEFAULT runner never runs, whatever the environment says.
+        # CI runs on gmk, where the command's container is production; a test that
+        # removes DISABLE_ENV must inject its own runner. PYTEST_CURRENT_TEST is set in
+        # os.environ, so a process a test spawns inherits the refusal too.
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return R2Measurement(
+                None, "not measured: the default runner is refused under pytest (inject one)",
+                None, None,
+            )  # fmt: skip
+        run = subprocess.run
     try:
         cmd = (repo_root / R2_PSQL_FILE).read_text().rstrip("\n")
     except OSError as exc:

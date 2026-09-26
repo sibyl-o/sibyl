@@ -51,6 +51,9 @@ ROUND_TOO_SMALL = "round_too_small"
 PAIRED_LB_BELOW_DELTA = "paired_lb_below_delta"
 FAMILY_COUNT_UNREADABLE = "family_count_unreadable"
 STREAK_BELOW_REQUIRED = "streak_below_required"
+#: The streak is still accumulating: every counted round passed, and the walk ran out of
+#: rounds, or reached an unscored one, before three. No judgement: INSUFFICIENT (F5).
+PAIRED_STREAK_INCOMPLETE = "paired_streak_incomplete"
 EVIDENCE_FLOOR_UNMET = "evidence_floor_unmet"
 EVENT_RECORDS_DISAGREE = "event_records_disagree"
 CLIMATOLOGY_FLOOR = "climatology_floor"
@@ -63,6 +66,7 @@ PAIRED_GATE_PASS = "paired_gate_pass"
 INSUFFICIENT_CODES = frozenset(
     {
         PAIRED_MISSING,
+        PAIRED_STREAK_INCOMPLETE,
         ROUND_TOO_SMALL,
         FAMILY_COUNT_UNREADABLE,
         EVIDENCE_FLOOR_UNMET,
@@ -262,7 +266,7 @@ def bootstrap_seed(
     return int(hashlib.sha256(text.encode()).hexdigest()[:16], 16)
 
 
-@functools.lru_cache(maxsize=64)
+@functools.lru_cache(maxsize=8)
 def bootstrap_indices(seed: int, n_events: int, n_boot: int) -> np.ndarray:
     """``n_boot`` x ``n_events`` event indices, resampled with replacement.
 
@@ -345,8 +349,9 @@ def round_lower_bound(
 
     THE FALLBACK. When the matrix is missing, holds fewer than K digests or not every one
     of ``family_digests`` (the registry's, when the caller has them), or does not
-    reproduce this θ's paired record on the same events, the bound is Bonferroni over K:
-    the ``alpha / K`` quantile of this θ's own replicate means. The reason names it.
+    reproduce this θ's paired record on the same events, the bound is Bonferroni over K
+    on this θ's own studentized bootstrap-t (:func:`own_bootstrap_t_lb` at ``alpha / K``;
+    F4: the percentile tail at alpha / K under-covers at small n). The reason names it.
     """
     n = len(events)
     if n < spec.min_events_per_round:
@@ -367,7 +372,13 @@ def round_lower_bound(
     n_digests = None if matrix is None else len(matrix.b_ch)
     problem = _matrix_problem(matrix, events, digest, k, family_digests)
     if problem is not None:
-        lb = _quantile(own[idx].mean(axis=1), spec.alpha / k)
+        lb = own_bootstrap_t_lb(own, idx, spec.alpha / k)
+        if lb is None:
+            return RoundBound(
+                False, PAIRED_LB_BELOW_DELTA, "bonferroni", n, k, mean=mean,
+                n_digests=n_digests,
+                detail=f"Bonferroni over K={k} ({problem}): zero se, cannot pass",
+            )  # fmt: skip
         passed = lb > spec.delta
         return RoundBound(
             passed, None if passed else PAIRED_LB_BELOW_DELTA, "bonferroni", n, k,
@@ -391,6 +402,25 @@ def round_lower_bound(
             f"c {crit:.3f}, LB {lb_t:.4f} vs delta {spec.delta}"
         ),
     )  # fmt: skip
+
+
+def own_bootstrap_t_lb(gains: np.ndarray, idx: np.ndarray, tail: float) -> float | None:
+    """One θ's studentized bootstrap-t lower bound at tail probability ``tail``: ``m -
+    c * se`` with ``c`` the ``1 - tail`` quantile of ``(m*_b - m) / se*_b``, each replicate
+    studentized by its own se, and ``se`` the plug-in. None when the plug-in se is zero
+    (the θ cannot pass) or no replicate has a non-zero se. The Bonferroni fallback's
+    statistic (F4), the single-θ form of :func:`maxstat_bounds`."""
+    n = gains.shape[0]
+    se = float(gains.std(ddof=1)) / math.sqrt(n)
+    if se <= ZERO_SE_TOL:
+        return None
+    sample = gains[idx]
+    rep_se = sample.std(axis=1, ddof=1) / math.sqrt(n)
+    ok = rep_se > ZERO_SE_TOL
+    if not ok.any():
+        return None
+    tstar = (sample.mean(axis=1)[ok] - gains.mean()) / rep_se[ok]
+    return float(gains.mean() - _quantile(tstar, 1.0 - tail) * se)
 
 
 def maxstat_bounds(
@@ -483,19 +513,20 @@ def paired_streak(
 
     A round that is unscored, has no paired record (G1), is too small or has no K (G2),
     or fails its bound (G2) ENDS the streak: a failed week is never skipped over. A
-    passing round too close to the last counted one, or sharing any event with it, is
-    not fresh evidence: it is skipped, neither counted nor breaking (the base streak's
-    spacing rule, extended to the events). Returns the counted rounds (newest first),
-    the code that stopped the walk (None if the rounds ran out or the streak completed),
-    and a detail string.
+    passing round too close to the last counted one, or sharing any event with ANY
+    counted round (F1), is not fresh evidence: it is skipped, neither counted nor
+    breaking (the base streak's spacing rule, extended to the events). Returns the counted
+    rounds (newest first), the code that stopped the walk (None if the rounds ran out or
+    the streak completed), and a detail string.
     """
     ordered = sorted(rounds, key=lambda r: r.round_at, reverse=True)
     counted: list[StreakRound] = []
+    counted_keys: set[str] = set()  # F1: disjoint from EVERY counted round, not the last
     for r in ordered:
         if len(counted) >= streak_required:
             break
         if r.ic is None:
-            return tuple(counted), STREAK_BELOW_REQUIRED, f"unscored round at {r.round_at}"
+            return tuple(counted), PAIRED_STREAK_INCOMPLETE, f"unscored round at {r.round_at}"
         events = parse_paired(r.paired)
         if events is None:
             return tuple(counted), PAIRED_MISSING, f"no usable paired record at {r.round_at}"
@@ -510,9 +541,10 @@ def paired_streak(
             last = counted[-1]
             if not spaced(last.round_at, r.round_at):
                 continue
-            if {e.key for e in last.events} & {e.key for e in events}:
+            if counted_keys & {e.key for e in events}:
                 continue
         counted.append(StreakRound(r.round_at, events, bound))
+        counted_keys |= {e.key for e in events}
     return tuple(counted), None, ""
 
 
@@ -616,11 +648,19 @@ def assess(
     }
     if len(streak) < streak_required:
         # No judgement (INSUFFICIENT), or the newest round itself failed its bound: that
-        # code is the verdict. A streak cut short by a later judged failure is a short
-        # streak.
+        # code is the verdict. Rounds that ran out while every counted one passed are a
+        # streak still accumulating (F5): INSUFFICIENT, never "tried and failed". Only a
+        # streak BROKEN by a judged failure is a short streak, FAIL.
         if stop in INSUFFICIENT_CODES or (stop == PAIRED_LB_BELOW_DELTA and not streak):
             assert stop is not None
             return GateVerdict(False, stop, why, streak, snapshot)
+        if stop is None:
+            return GateVerdict(
+                False, PAIRED_STREAK_INCOMPLETE,
+                f"paired streak {len(streak)} of {streak_required}: the rounds ran out, "
+                "every one passing",
+                streak, snapshot,
+            )  # fmt: skip
         return GateVerdict(
             False, STREAK_BELOW_REQUIRED,
             f"paired streak {len(streak)} < {streak_required}" + (f" ({why})" if why else ""),

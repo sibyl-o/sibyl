@@ -400,6 +400,9 @@ class ReasonCode(StrEnum):
     #: RSI PR-3b's paired gate (``weather_paired_gate``). Each value is that module's
     #: code string, pinned by a test, so the pure module needs no import of this one.
     PAIRED_MISSING = "paired_missing"
+    #: A paired streak still accumulating (F5): every counted round passed, fewer than the
+    #: bar's. INSUFFICIENT; a streak BROKEN by a failing round stays STREAK_BELOW_REQUIRED.
+    PAIRED_STREAK_INCOMPLETE = "paired_streak_incomplete"
     ROUND_TOO_SMALL = "round_too_small"
     PAIRED_LB_BELOW_DELTA = "paired_lb_below_delta"
     FAMILY_COUNT_UNREADABLE = "family_count_unreadable"
@@ -3101,6 +3104,7 @@ class WeatherTournament(Tournament):
             ReasonCode.NO_BASELINE_BAR,
             ReasonCode.PAIRED_GATE_ABSENT,
             ReasonCode.PAIRED_MISSING,
+            ReasonCode.PAIRED_STREAK_INCOMPLETE,
             ReasonCode.ROUND_TOO_SMALL,
             ReasonCode.FAMILY_COUNT_UNREADABLE,
             ReasonCode.EVIDENCE_FLOOR_UNMET,

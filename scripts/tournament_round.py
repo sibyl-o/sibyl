@@ -604,6 +604,14 @@ def complete_pending_tickets(
     return tally
 
 
+def _drop_stale_matrix(tournament: Any, as_of: str) -> None:
+    """F2: a round whose matrix could not be built must not keep an EARLIER run's matrix
+    for the same ``as_of`` (a re-run on other data would be judged on stale rows). With no
+    matrix the gate falls back to Bonferroni over K, the fail-closed direction."""
+    if tournament.state.family_matrices.pop(as_of, None) is not None:
+        tournament.state.save(tournament.state_path)
+
+
 def record_family_matrix(
     *, tournament: Any, as_of: str, window_days: int | None, db: Any = None
 ) -> str:
@@ -642,6 +650,7 @@ def record_family_matrix(
         db=db,
     )
     if isinstance(matrix, str):
+        _drop_stale_matrix(tournament, as_of)
         return f"no matrix: {matrix}"
     tournament.state.family_matrices[as_of] = matrix
     tournament.state.save(tournament.state_path)
@@ -898,6 +907,10 @@ def main() -> int:
         except Exception as exc:  # noqa: BLE001 — no matrix is the fail-closed direction
             note = f"FAILED {type(exc).__name__}: {exc}"
             logger.warning("weather family matrix failed: %s", exc)
+            try:
+                _drop_stale_matrix(tournament, as_of)
+            except Exception:  # noqa: BLE001 — the round's scores stand
+                logger.exception("weather family matrix: the stale one could not be dropped")
         print(f"[tour-round] weather family matrix: {note}")
 
     n_scored = sum(1 for o in outcomes if not o.skipped and o.ic is not None)
