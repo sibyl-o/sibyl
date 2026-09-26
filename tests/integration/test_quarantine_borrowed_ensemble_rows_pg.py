@@ -7,13 +7,21 @@ The unit fakes match SQL by string; only a server shows what the `ANY(%s)` bindi
 SAFETY: a LOCAL `*_test` database with no live crypto ledger, fresh model_ids, cleanup after.
 Every move a test makes happens BEFORE the script's transaction (a move during it would wait
 on the FOR UPDATE lock). The lock tests use a SECOND connection: a NOWAIT probe during the
-in-transaction re-plan, and a holder that takes a row lock before the run.
+in-transaction re-plan, and a holder that takes a row lock before the run. Three run the REAL
+main() in a subprocess (the timeout, the lock order, a real deadlock), whose connections get
+lock_timeout=60000 from PGOPTIONS so that no ambient bound stands in for the script's own.
 """
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import json
+import os
+import subprocess
 import sys
+import threading
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -98,10 +106,10 @@ def other_model(db, model):
         _drop(db, mid)
 
 
-def _row(db, model: str, cid: str, gross: int, *, hour: int) -> str:
+def _row(db, model: str, cid: str, gross: int, *, hour: int, pid: str | None = None) -> str:
     """A fully populated settled row whose realized differs from its gross (a cost), so a
     write that touches ANY column besides the two flags shows up in the full-row diff."""
-    pid = str(uuid.uuid4())
+    pid = pid or str(uuid.uuid4())
     db.execute(
         "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
         "strategy, contract_id, predicted_prob, predicted_at, settled_at, outcome, "
@@ -228,6 +236,110 @@ def _probe_locks(db, pids, out: dict[str, str]) -> None:
             conn.rollback()
     finally:
         conn.close()
+
+
+#: The REAL main(["--apply"]) in its own interpreter, with `run` bound to a test's evidence
+#: (main() looks `run` up in the module globals at call time). Its own connections are opened
+#: there, so PGOPTIONS reaches them, and the test's connections can watch it wait. ELAPSED
+#: (the main() call only) goes to stderr last.
+_RUNNER = """
+import functools, importlib.util, json, sys, time
+script, evidence_json, model_id, reason = sys.argv[1:5]
+spec = importlib.util.spec_from_file_location("quarantine_borrowed_subprocess", script)
+M = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = M
+spec.loader.exec_module(M)
+ev = tuple(tuple(x) for x in json.loads(evidence_json))
+M.run = functools.partial(M.run, evidence=ev, domain="weather", model_id=model_id, reason=reason)
+t0 = time.monotonic()
+rc = M.main(["--apply"])
+print(f"ELAPSED={time.monotonic() - t0:.3f}", file=sys.stderr, flush=True)
+sys.exit(rc)
+"""
+
+
+def _spawn(evidence, model: str) -> subprocess.Popen:
+    """The apply in a subprocess under `lock_timeout=60000` from PGOPTIONS: a bound far above
+    the script's own, so no ambient bound (a harness's, a role's) can stand in for the
+    script's SET LOCAL."""
+    env = {**os.environ, "PGOPTIONS": "-c lock_timeout=60000"}
+    ev = json.dumps([list(t) for t in evidence])
+    return subprocess.Popen(
+        [sys.executable, "-c", _RUNNER, str(SCRIPT), ev, model, REASON],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def _finish(proc: subprocess.Popen, timeout: float = 90.0) -> tuple[int, str, str, float]:
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+        pytest.fail(f"the apply hung > {timeout}s\n{out}\n{err}")
+    elapsed = float("nan")
+    for line in err.splitlines():
+        if line.startswith("ELAPSED="):
+            elapsed = float(line.split("=", 1)[1])
+    return proc.returncode, out, err, elapsed
+
+
+def _hold(db, pid: str):
+    """A second connection holding `pid`'s row lock (its transaction left open)."""
+    conn = _connect(db)
+    with conn.cursor() as cur:
+        cur.execute("SELECT 1 FROM alpha_event_ledger WHERE prediction_id = %s FOR UPDATE", (pid,))
+    return conn
+
+
+def _backend_pid(conn) -> int:
+    with conn.cursor() as cur:
+        cur.execute("SELECT pg_backend_pid()")
+        return cur.fetchone()[0]
+
+
+def _wait_blocked_by(db, holder_pid: int, timeout: float = 15.0) -> tuple[int, str]:
+    """Poll until some backend waits on a lock the holder owns: (its pid, its query)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        row = db.fetch_one(
+            "SELECT pid, query FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))",
+            (holder_pid,),
+        )
+        if row:
+            return row[0], row[1]
+        time.sleep(0.05)
+    return 0, ""
+
+
+def _ordered_evidence(db, model):
+    """Three evidence rows whose HEAP order is the REVERSE of the lock read's order (the text
+    order of prediction_id, under the database's collation). Returns (the pids in lock order,
+    the evidence). An unlucky heap placement is retried; never getting one fails the test as
+    inconclusive rather than passing it."""
+    for _attempt in range(8):
+        pids = [str(uuid.uuid4()) for _ in range(3)]
+        asc = [r[0] for r in db.fetch_all("SELECT p FROM unnest(%s::text[]) p ORDER BY p", (pids,))]
+        evidence = []
+        for i, pid in enumerate(reversed(asc)):
+            cid, gross = _cid(), (1111, -2222, 3333)[i]
+            _row(db, model, cid, gross, hour=14 + i, pid=pid)
+            evidence.append((pid, cid, gross))
+        heap = [
+            r[0]
+            for r in db.fetch_all(
+                "SELECT prediction_id::text FROM alpha_event_ledger "
+                "WHERE prediction_id::text = ANY(%s) ORDER BY ctid",
+                (pids,),
+            )
+        ]
+        if heap == list(reversed(asc)):
+            return asc, tuple(evidence)
+        db.execute("DELETE FROM alpha_event_ledger WHERE prediction_id::text = ANY(%s)", (pids,))
+    pytest.fail("inconclusive: the heap order never came out as the reverse of the lock order")
 
 
 def test_dry_run_writes_nothing(db, model):
@@ -463,47 +575,118 @@ def test_the_locked_replan_holds_a_row_lock_on_every_evidence_row(db, model, mon
     assert (seen[bystander], seen[twin]) == ("free", "free")
 
 
-def test_a_row_another_writer_holds_refuses_within_the_timeout(db, model, monkeypatch, capsys):
-    """K3, through the real main(): a second connection holds one evidence row's lock. The
-    apply gives up after LOCK_TIMEOUT, exits 1 with the message, and writes nothing. The
-    holder lets go after 15 s, so a run with NO bound gets the lock and writes (and fails
-    here) instead of hanging."""
-    import functools
-    import threading
-    import time
-
+def test_a_row_another_writer_holds_refuses_within_the_timeout(db, model):
+    """K3, through the real main() in a subprocess whose connections carry lock_timeout=60000
+    (PGOPTIONS), so only the script's own SET LOCAL can make it give up within seconds: an
+    ambient bound of a few seconds would otherwise pass a run that sets none. A second
+    connection holds the LAST evidence row in lock order. The apply gives up after
+    LOCK_TIMEOUT, exits 1 with the message, writes nothing, and releases every lock it took.
+    The holder lets go after 20 s, so a run with no bound of its own gets the lock and writes
+    (and fails here) instead of hanging."""
     evidence, bystander, twin = _setup(db, model)
     pids = [p for p, _c, _g in evidence]
-    before = _snapshot(db, [*pids, bystander, twin])
-    monkeypatch.setattr(
-        M,
-        "run",
-        functools.partial(
-            M.run, evidence=evidence, domain="weather", model_id=model, reason=REASON
-        ),
-    )
-    holder = _connect(db)
-    release = threading.Timer(15.0, holder.rollback)
+    held = max(pids)
+    watch = [*pids, bystander, twin]
+    before = {p: (_json(db, p), _xmin(db, p)) for p in watch}
+    holder = _hold(db, held)
+    release = threading.Timer(20.0, holder.rollback)
+    release.start()
     try:
-        with holder.cursor() as cur:
-            cur.execute(
-                "SELECT 1 FROM alpha_event_ledger WHERE prediction_id = %s FOR UPDATE",
-                (pids[1],),
-            )
-        release.start()
-        t0 = time.monotonic()
-        rc = M.main(["--apply"])
-        elapsed = time.monotonic() - t0
+        rc, out, err, elapsed = _finish(_spawn(evidence, model))
     finally:
         release.cancel()
         holder.rollback()
         holder.close()
-    err = capsys.readouterr().err
-    assert rc == 1
-    assert "could not lock the evidence rows within 5s (SQLSTATE 55P03)" in err
-    assert "nothing written, re-run the dry run" in err
-    assert 4.0 <= elapsed < 12.0
-    assert _snapshot(db, [*pids, bystander, twin]) == before
+    assert rc == 1, (rc, out, err)
+    assert "could not lock the evidence rows within 5s (SQLSTATE 55P03)" in err, err
+    assert "nothing written, re-run the dry run" in err, err
+    assert "APPLIED" not in out, out
+    assert 4.5 <= elapsed < 12.0, elapsed
+    assert {p: (_json(db, p), _xmin(db, p)) for p in watch} == before
+    seen: dict[str, str] = {}
+    _probe_locks(db, pids, seen)
+    assert set(seen.values()) == {"free"}, seen
+
+
+def test_the_rows_are_locked_in_prediction_id_order(db, model):
+    """The lock ORDER, behaviourally (a literal pin on ORDER BY is not a behaviour). The rows'
+    heap order is the REVERSE of the lock read's order, and a second connection holds the
+    MIDDLE row. While the apply waits on it, the FIRST row in lock order is already locked and
+    the LAST is still free; a read without ORDER BY takes them in heap order, the opposite."""
+    asc, evidence = _ordered_evidence(db, model)
+    first, middle, last = asc
+    before = _snapshot(db, asc)
+    holder = _hold(db, middle)
+    holder_pid = _backend_pid(holder)
+    release = threading.Timer(20.0, holder.rollback)
+    release.start()
+    proc = None
+    try:
+        proc = _spawn(evidence, model)
+        waiter, query = _wait_blocked_by(db, holder_pid)
+        assert waiter, "the apply never waited on the held row"
+        seen: dict[str, str] = {}
+        _probe_locks(db, [first, last], seen)
+        rc, _out, err, _elapsed = _finish(proc)
+    finally:
+        release.cancel()
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+        holder.rollback()
+        holder.close()
+    assert "FOR UPDATE" in query, query
+    assert (seen[first], seen[last]) == ("locked", "free"), seen
+    assert rc == 1 and "could not lock the evidence rows within 5s (SQLSTATE 55P03)" in err, err
+    assert _snapshot(db, asc) == before
+
+
+def test_a_real_deadlock_is_refused_as_40P01_and_writes_nothing(db, model):
+    """A REAL deadlock (the unit fake only raises the code): a second connection holds the
+    LAST row in lock order; once the apply waits on it, that connection asks for the FIRST,
+    which the apply holds. Postgres breaks the cycle after deadlock_timeout (1 s), well before
+    the script's 5 s bound: the apply exits 1 with SQLSTATE 40P01, writes nothing, and its
+    rollback lets the other connection through."""
+    asc, evidence = _ordered_evidence(db, model)
+    first, _middle, last = asc
+    before = _snapshot(db, asc)
+    holder = _hold(db, last)
+    holder_pid = _backend_pid(holder)
+    got: dict[str, Any] = {}
+
+    def holder_asks_for_first() -> None:
+        try:
+            with holder.cursor() as cur:
+                cur.execute(
+                    "SELECT 1 FROM alpha_event_ledger WHERE prediction_id = %s FOR UPDATE",
+                    (first,),
+                )
+            got["holder"] = "granted"
+        except Exception as exc:  # noqa: BLE001 — recorded, and asserted on below
+            got["holder"] = f"{type(exc).__name__}: {getattr(exc, 'pgcode', None)}"
+
+    proc = None
+    asker = None
+    try:
+        proc = _spawn(evidence, model)
+        waiter, _query = _wait_blocked_by(db, holder_pid)
+        assert waiter, "the apply never waited on the held row"
+        asker = threading.Thread(target=holder_asks_for_first)
+        asker.start()
+        rc, out, err, elapsed = _finish(proc)
+        asker.join(30)
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+        with contextlib.suppress(Exception):
+            holder.rollback()
+        holder.close()
+    assert rc == 1, (rc, out, err, got)
+    assert "could not lock the evidence rows within 5s (SQLSTATE 40P01)" in err, (err, got)
+    assert got.get("holder") == "granted", got
+    assert elapsed < 4.0, elapsed
+    assert _snapshot(db, asc) == before
 
 
 def test_another_quarantine_that_changes_after_the_report_refuses(db, model, monkeypatch):

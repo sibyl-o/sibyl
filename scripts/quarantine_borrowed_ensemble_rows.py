@@ -23,12 +23,16 @@ row already quarantined with THIS reason is skipped (the script is idempotent). 
 carries ANY other quarantine state (another reason, flagged or not; a flag without a reason)
 is reported and never written.
 
-``--apply`` re-plans INSIDE its transaction, on the rows locked ``FOR UPDATE`` (in
-prediction_id order, waiting at most ``LOCK_TIMEOUT``), and refuses before the first UPDATE
-if the plan differs in ANY way from the report the operator read: a row moved, gained or lost
-a quarantine state, or the set to write changed. A lock it cannot take in time (another
-writer holds a row, or a deadlock) refuses the same way. Each UPDATE also re-asserts the
-fingerprint and an empty quarantine state, and must touch exactly one row.
+``--apply`` prints the same report first, then re-plans INSIDE its write transaction, on the
+rows locked ``FOR UPDATE`` (in the text order of prediction_id, waiting at most
+``LOCK_TIMEOUT`` for EACH row's lock), and refuses before the first UPDATE if that plan
+differs in ANY way from the report the SAME run just printed: a row moved, gained or lost a
+quarantine state, or the set to write changed. Both reads belong to one ``--apply``
+invocation; the dry run an operator reviewed earlier is not an input, so a change between
+that dry run and ``--apply`` shows up in the apply's own report, not as a refusal. A lock it
+cannot take in time (another writer holds a row: SQLSTATE 55P03) or a deadlock (40P01)
+refuses the same way. Each UPDATE also re-asserts the fingerprint and an empty quarantine
+state, and must touch exactly one row.
 
 Evidence: measured read-only on gmk 2026-09-26 10:30:25Z. Source:
 ``.claude/handoff/2026-09-26/identity-miss-2357/`` (``borrowed_vs_venue.out``,
@@ -88,11 +92,13 @@ SELECT prediction_id::text, contract_id, domain, model_id, gross_pnl_cents,
 
 # The same read, taken INSIDE the write transaction with the rows locked, so the plan the
 # writes follow is the state they are written over. The rows are locked in ONE fixed order,
-# so two concurrent runs take their locks in the same sequence.
+# so two concurrent runs take their locks in the same sequence. That order is the TEXT order
+# of prediction_id: ORDER BY binds to the output column `prediction_id::text`, not the uuid.
 _LOCK_SQL = _CHECK_SQL.rstrip() + "\n ORDER BY prediction_id\n   FOR UPDATE\n"
 
 #: How long the write transaction waits for an evidence row's lock before it refuses. A
 #: concurrent holder makes the apply fail fast and roll back instead of hanging the operator.
+#: Postgres applies it to EACH lock acquisition, not to the whole read.
 LOCK_TIMEOUT = "5s"
 
 # `set_config(..., true)` is SET LOCAL: the bound applies to this transaction only.
@@ -205,9 +211,10 @@ def run(
                     f"{LOCK_TIMEOUT} (SQLSTATE {code}); nothing written, re-run the dry run"
                 ) from exc
             locked = plan(cur.fetchall(), evidence, domain=domain, model_id=model_id, reason=reason)
-            # The WHOLE plan, not only the set to write: the operator approved the report, so
-            # any row whose state differs now (moved, or gained or lost a quarantine state)
-            # makes that report false.
+            # The WHOLE plan, not only the set to write: this run printed its report above,
+            # before the transaction, so any row whose state differs now (moved, or gained or
+            # lost a quarantine state) makes that report false. The operator's earlier dry run
+            # is a different run and not an input here.
             if locked != p:
                 now = {k: locked[k] for k in p if locked[k] != p[k]}
                 raise RuntimeError(
