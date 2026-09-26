@@ -127,22 +127,49 @@ class TestDerivationPathIndependence:
 #: round constructed exactly this and the suite stayed green.
 _DYNAMIC_IMPORTERS = {"import_module", "__import__", "find_spec", "load_module"}
 
+#: What a relative import resolves to when it cannot be resolved: no package to
+#: resolve it against, or more dots than the package has levels. Refused like a
+#: computed module name.
+_UNRESOLVED_RELATIVE = "<relative import that cannot be resolved against its package>"
 
-def _every_import(path: Path) -> set[str]:
+
+def _package_of(path: Path) -> str | None:
+    """The package ``path``'s relative imports resolve against; None outside ``src/``."""
+    try:
+        name = _module_name(path)
+    except ValueError:
+        return None
+    return name if path.name == "__init__.py" else name.rpartition(".")[0]
+
+
+def _every_import(path: Path, package: str | None = None) -> set[str]:
     """Every module this file names as an import, at ANY nesting level.
 
     Covers three shapes: `import x`, `from x import y`, and a call to a dynamic
-    importer with a constant string argument.
+    importer with a constant string argument. A RELATIVE `from` is resolved against
+    ``package`` (default: the file's own) the way the interpreter resolves it, so
+    `from ..learning import x` in ``sibyl.reality`` is ``sibyl.learning``, not a
+    top-level ``learning`` that no ``sibyl.`` prefix matches.
     """
     import ast
+    import importlib.util
 
+    package = package if package is not None else _package_of(path)
     names: set[str] = set()
     for node in ast.walk(ast.parse(path.read_text())):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names.add(node.module)
-            names.update(f"{node.module}.{alias.name}" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module
+            if node.level:
+                relative = "." * node.level + (module or "")
+                try:
+                    module = importlib.util.resolve_name(relative, package)
+                except ImportError:
+                    names.add(_UNRESOLVED_RELATIVE)
+                    continue
+            names.add(module)
+            names.update(f"{module}.{alias.name}" for alias in node.names)
         elif isinstance(node, ast.Call):
             func = node.func
             called = (
@@ -163,12 +190,17 @@ def _every_import(path: Path) -> set[str]:
     return names
 
 
-def _settle_path_imports(path: Path) -> list[str]:
+def _settle_path_imports(path: Path, package: str | None = None) -> list[str]:
     """What ``path`` imports, at any nesting level, that sits on the settle path."""
-    return sorted(m for m in _every_import(path) if m.startswith(FORBIDDEN_PREFIXES))
+    return sorted(m for m in _every_import(path, package) if m.startswith(FORBIDDEN_PREFIXES))
 
 
-def _unexpected_sibyl_imports(path: Path) -> list[str]:
+def _unreadable_imports(path: Path, package: str | None = None) -> list[str]:
+    """The imports of ``path`` no static guard can resolve: each is a ``<…>`` marker."""
+    return sorted(m for m in _every_import(path, package) if m.startswith("<"))
+
+
+def _unexpected_sibyl_imports(path: Path, package: str | None = None) -> list[str]:
     """``path``'s ``sibyl`` imports beyond storage (``sibyl.db``) and this package.
 
     ``sibyl.db`` is the storage layer: the place the row lands, not a value on its
@@ -176,7 +208,7 @@ def _unexpected_sibyl_imports(path: Path) -> list[str]:
     """
     return sorted(
         m
-        for m in _every_import(path)
+        for m in _every_import(path, package)
         if m.split(".")[0] == "sibyl"
         and not (m == "sibyl.db" or m.startswith(("sibyl.db.", "sibyl.reality")))
     )
@@ -187,7 +219,8 @@ class TestNoLazyImportDodge:
 
     ``def f(): from sibyl.domains.weather.parser import ...`` leaves the module's
     import closure clean and reaches the settle path at call time. An AST walk sees
-    a function-level import exactly as it sees a top-level one. Docstrings are not
+    a function-level import exactly as it sees a top-level one, and it reads a
+    relative import as the absolute name it resolves to. Docstrings are not
     imports, so this can name the forbidden modules in prose without tripping.
     """
 
@@ -195,11 +228,11 @@ class TestNoLazyImportDodge:
     def test_no_settle_path_import_at_any_nesting_level(self, path):
         offenders = _settle_path_imports(path)
         assert offenders == [], f"{path.name} imports {offenders}"
-        # A dynamic import whose target cannot be read statically is refused
-        # outright: "we cannot tell what this imports" is not a pass.
-        assert not any("non-constant" in m for m in _every_import(path)), (
-            f"{path.name} imports by a computed module name, which no static guard can resolve"
-        )
+        # An import whose target cannot be read statically is refused outright (a
+        # computed module name, or a relative import that does not resolve): "we
+        # cannot tell what this imports" is not a pass.
+        unreadable = _unreadable_imports(path)
+        assert unreadable == [], f"{path.name}: {unreadable}, which no static guard can resolve"
 
     @pytest.mark.parametrize("path", REALITY_MODULES, ids=_IDS)
     def test_the_only_sibyl_imports_are_storage_and_this_package(self, path):
@@ -253,3 +286,81 @@ class TestNoLazyImportDodge:
         )
         imported = _every_import(probe)
         assert any("non-constant" in m for m in imported)
+        assert _unreadable_imports(probe) == ["<dynamic import with a non-constant module name>"]
+
+    @pytest.mark.parametrize("nested", [False, True], ids=["top", "in-function"])
+    @pytest.mark.parametrize(
+        "relative, absolute",
+        [
+            ("from ..learning import ledger", "from sibyl.learning import ledger"),
+            ("from .. import learning", "from sibyl import learning"),
+            (
+                "from .kalshi_determination import x",
+                "from sibyl.reality.kalshi_determination import x",
+            ),
+            ("from . import determination_store", "from sibyl.reality import determination_store"),
+        ],
+        ids=["level2-module", "level2-no-module", "level1-module", "level1-no-module"],
+    )
+    def test_a_relative_import_is_read_as_its_absolute_spelling(
+        self, tmp_path, relative, absolute, nested
+    ):
+        # The property the prefix checks need: what they conclude about the absolute
+        # spelling, they conclude about the relative one. Resolved in the package
+        # these modules live in, by the interpreter's own rule.
+        def read(line: str, name: str) -> set[str]:
+            probe = tmp_path / name
+            probe.write_text(f"def f():\n    {line}\n" if nested else f"{line}\n")
+            return _every_import(probe, "sibyl.reality")
+
+        assert read(relative, "relative.py") == read(absolute, "absolute.py")
+
+    @pytest.mark.parametrize(
+        "line",
+        ["from ..learning import alpha_event_ledger", "from .. import learning"],
+        ids=["dotdot-module", "dotdot-no-module"],
+    )
+    def test_a_relative_import_of_the_settle_path_is_caught(self, tmp_path, line):
+        # The dodge before the resolver: the first shape read as a top-level
+        # `learning` and the second as nothing at all (the `from` names no module),
+        # so no `sibyl.` prefix matched, and inside a function the import closure
+        # never ran it either.
+        probe = tmp_path / "probe.py"
+        probe.write_text(f"def f():\n    {line}\n")
+        assert "sibyl.learning" in _settle_path_imports(probe, "sibyl.reality")
+        assert "sibyl.learning" in _unexpected_sibyl_imports(probe, "sibyl.reality")
+
+    def test_control_a_relative_import_inside_the_package_is_allowed(self, tmp_path):
+        probe = tmp_path / "probe.py"
+        probe.write_text("from . import determination_store\nfrom .kalshi_determination import x\n")
+        assert _settle_path_imports(probe, "sibyl.reality") == []
+        assert _unexpected_sibyl_imports(probe, "sibyl.reality") == []
+
+    @pytest.mark.parametrize(
+        "line, package",
+        [("from ... import anything", "sibyl.reality"), ("from . import anything", None)],
+        ids=["above-the-top-level-package", "no-package"],
+    )
+    def test_a_relative_import_that_cannot_be_resolved_is_refused(self, tmp_path, line, package):
+        probe = tmp_path / "probe.py"
+        probe.write_text(f"{line}\n")
+        assert _every_import(probe, package) == {_UNRESOLVED_RELATIVE}
+        assert _unreadable_imports(probe, package) == [_UNRESOLVED_RELATIVE]
+
+    def test_by_default_a_file_resolves_against_its_own_package(self, tmp_path, monkeypatch):
+        # The real checks pass no package, so the file's own is looked up. Without
+        # that lookup every relative import in a real module would read as
+        # unresolvable, and the resolver above would guard nothing.
+        probe = tmp_path / "probe.py"
+        probe.write_text("def f():\n    from ..learning import alpha_event_ledger\n")
+        monkeypatch.setattr(sys.modules[__name__], "_package_of", lambda path: "sibyl.reality")
+        assert "sibyl.learning" in _settle_path_imports(probe)
+
+    def test_a_module_s_relative_imports_resolve_against_its_own_package(self, tmp_path):
+        # A module resolves against its PARENT package, a package's __init__ against
+        # itself. One level off and `from ..learning` reads as sibyl.reality.learning,
+        # which no forbidden prefix matches.
+        assert _package_of(REALITY / "kalshi_determination.py") == "sibyl.reality"
+        assert _package_of(REALITY / "__init__.py") == "sibyl.reality"
+        assert _package_of(REALITY / "sub" / "newcomer.py") == "sibyl.reality.sub"
+        assert _package_of(tmp_path / "probe.py") is None
