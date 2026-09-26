@@ -106,9 +106,12 @@ def test_the_duplicate_round_at_is_named_in_a_warning(tmp_path, monkeypatch, cap
     _rerun(t, spec, newest, _good25(), week=2)
     with caplog.at_level(logging.WARNING, logger="sibyl.research.tournament"):
         _verdict(t, reg, spec, monkeypatch)
-    warned = [r.getMessage() for r in caplog.records
-              if r.levelno == logging.WARNING and newest in r.getMessage()]  # fmt: skip
-    assert len(warned) == 1 and spec.name in warned[0], [r.getMessage() for r in caplog.records]
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    # ONE warning per duplicated (challenger, round_at) per run, however many consumers
+    # read the rounds: one for the θ, one for the baseline (whose round was re-run too).
+    for name in (spec.name, "weather_v2_baseline"):
+        mine = [m for m in msgs if newest in m and f"{name} has more than one record" in m]
+        assert len(mine) == 1, msgs
 
 
 def test_no_duplicate_no_warning_control(tmp_path, monkeypatch, caplog):
@@ -204,3 +207,112 @@ def test_as_of_utc_refuses_an_unparsed_stamp():
 
     with pytest.raises(ValueError, match="not an ISO-8601 timestamp"):
         _round_script()._as_of_utc("2026-13-45")
+
+
+# ── Round 2 (tau's panel, 2026-09-26): the dedupe is ONE rule at the persistence seam ──
+#
+# Round 1 deduped inside _paired_verdict only, but every consumer reads rounds_for, which
+# returned EVERY record: the leaderboard's mean_ic / std_ic / ic_ir / n_rounds, the DSR's n,
+# and the lead streak. One manual re-run counted a round TWICE. Now WeatherTournament keeps
+# the last record of each round (keyed on the UTC instant) wherever rounds are read, and
+# record_round stores round_at as UTC.
+
+
+def _board(t: Any) -> dict[str, dict[str, Any]]:
+    """Every leaderboard statistic, per challenger, except the wall-clock stamp."""
+    import dataclasses
+
+    return {
+        e.challenger_name: {k: v for k, v in dataclasses.asdict(e).items() if k != "last_updated"}
+        for e in t.compute_leaderboard()
+    }
+
+
+@pytest.mark.parametrize(
+    ("stale", "rerun"),
+    [("fail", "pass"), ("pass", "fail"), ("pass", "pass")],
+    ids=["stale-fail-then-rerun-pass", "stale-pass-then-rerun-fail", "exact-duplicate"],
+)
+def test_a_rerun_leaves_every_leaderboard_statistic_as_if_it_were_the_only_record(
+    tmp_path, monkeypatch, stale, rerun
+):
+    """mean_ic, std_ic, ic_ir, n_rounds, the DSR and the lead streak, for the θ AND the
+    baseline, all equal the history that holds only the re-run."""
+    gains = {"pass": _good25(), "fail": BAD25}
+    _, t, reg, specs = _v3_tour(tmp_path / "a", monkeypatch, {THETA: _good25()},
+                                override={(THETA, 2): gains[stale]})  # fmt: skip
+    (spec,) = specs.values()
+    _rerun(t, spec, max(t.state.family_matrices), gains[rerun], week=2)
+    _, t2, _, _ = _v3_tour(tmp_path / "b", monkeypatch, {THETA: _good25()},
+                           override={(THETA, 2): gains[rerun]})  # fmt: skip
+    a, b = _board(t), _board(t2)
+    assert a == b
+    assert a[spec.name]["n_rounds"] == 3, "one round, counted once"
+
+
+def test_mixed_offset_stored_records_dedupe_and_sort_in_utc(tmp_path, monkeypatch):
+    """LEGACY records, written before record_round normalised: the same instant under
+    another offset is the same round, and the last-recorded one wins. rounds_for hands
+    every consumer UTC round_at strings, so string order is time order."""
+    _, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {THETA: _good25()})
+    (spec,) = specs.values()
+    newest = max(t.state.family_matrices)  # 2026-10-05T17:00:00+00:00
+    legacy = dict(next(r for r in reversed(t.state.rounds)
+                       if r["challenger_name"] == spec.name and r["round_at"] == newest))  # fmt: skip
+    legacy["round_at"] = "2026-10-05T13:00:00-04:00"  # the same instant, stored raw
+    t.state.rounds.append(legacy)  # bypasses record_round, as an old state file would
+    ats = [r.round_at for r in t.rounds_for(spec.name)]
+    assert ats == sorted(ats) and len(ats) == len(set(ats)) == 3
+    assert all(a.endswith("+00:00") for a in ats) and newest in ats
+    _, t2, _, _ = _v3_tour(tmp_path / "b", monkeypatch, {THETA: _good25()})
+    assert _board(t) == _board(t2)
+
+
+def test_record_round_stores_utc_and_refuses_an_unparsable_stamp(tmp_path, monkeypatch):
+    _, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {THETA: _good25()}, rounds=1)
+    before = len(t.state.rounds)
+    t.record_round(RoundResult("weather_v2_baseline", "2026-10-12T03:30:00-04:00", 0.5, 25, 125,
+                               pred_std=0.2))  # fmt: skip
+    assert t.state.rounds[before]["round_at"] == "2026-10-12T07:30:00+00:00"
+    with pytest.raises(ValueError, match="round_at"):
+        t.record_round(RoundResult("weather_v2_baseline", "2026-13-45", 0.5, 25, 125, pred_std=0.2))
+    assert len(t.state.rounds) == before + 1, "a refused stamp stores nothing"
+
+
+def test_every_weather_consumer_sees_one_record_for_a_duplicated_round(tmp_path, monkeypatch):
+    """Override coverage, consumer by consumer: the baseline bar (_measured_baseline_ic),
+    the posterior floor's round history, the paired walk's inputs, and the base lead
+    streak (which reads state.rounds RAW, so it relies on record_round storing UTC)."""
+    from sibyl.research import tournament_posteriors as tp
+
+    seen: dict[str, list[Any]] = {"posterior": [], "walk": []}
+    monkeypatch.setattr(tp, "posterior_confidence",
+                        lambda domain, ref, rounds, **kw: (seen["posterior"].append(list(rounds)),
+                                                          (True, 1.0, "spy"))[1])  # fmt: skip
+    real_assess = G.assess
+    monkeypatch.setattr(G, "assess",
+                        lambda rounds, **kw: (seen["walk"].append([r.round_at for r in rounds]),
+                                              real_assess(rounds, **kw))[1])  # fmt: skip
+
+    def probe(t: Any, name: str) -> dict[str, Any]:
+        seen["posterior"].clear()
+        seen["walk"].clear()
+        entry = next(e for e in t.compute_leaderboard() if e.challenger_name == name)
+        t._posterior_floor(entry, 0.5, 1)
+        t._paired_verdict(name, G.PAIRED_GATE_V1)
+        return {
+            "baseline_bar": t._measured_baseline_ic(),
+            "posterior_rounds": seen["posterior"][-1],
+            "walk_rounds": sorted(seen["walk"][-1]),
+            "lead_streak": {
+                n: t._consecutive_lead_streak(n) for n in (name, "weather_v2_baseline")
+            },
+        }
+
+    _, t, _, specs = _v3_tour(tmp_path / "a", monkeypatch, {THETA: _good25()})
+    (spec,) = specs.values()
+    _rerun(t, spec, max(t.state.family_matrices), _good25(), week=2)
+    _, t2, _, specs2 = _v3_tour(tmp_path / "b", monkeypatch, {THETA: _good25()})
+    a, b = probe(t, spec.name), probe(t2, next(iter(specs2.values())).name)
+    assert a == b
+    assert len(a["walk_rounds"]) == len(a["posterior_rounds"]) == 3

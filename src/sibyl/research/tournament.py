@@ -1086,12 +1086,15 @@ class Tournament:
         )
 
     def rounds_for(self, challenger_name: str) -> list[RoundResult]:
-        rounds = [
+        return [r for r in self._recorded_rounds(challenger_name) if self._round_counts(r)]
+
+    def _recorded_rounds(self, challenger_name: str) -> list[RoundResult]:
+        """Every stored record of the challenger, in recorded order, before any filter."""
+        return [
             RoundResult(**{k: r[k] for k in r if k in RoundResult.__dataclass_fields__})
             for r in self.state.rounds
             if r["challenger_name"] == challenger_name
         ]
-        return [r for r in rounds if self._round_counts(r)]
 
     def _round_counts(self, result: RoundResult) -> bool:
         """Whether a recorded round is evidence about its challenger at all.
@@ -2939,6 +2942,16 @@ def _parse_utc(value: Any) -> datetime | None:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
 
 
+def _utc_round_at(value: Any) -> str | None:
+    """A weather round_at as it is stored and compared: the UTC isoformat of the instant
+    (naive means UTC), the same format as ``datetime.now(UTC).isoformat()``, or None if
+    unparseable. Round_at strings are ordered and matched as STRINGS (the paired walk's
+    sort, family-matrix keys, the base lead streak's grouping), so one instant must have
+    one spelling."""
+    dt = _parse_utc(value)
+    return None if dt is None else dt.astimezone(UTC).isoformat()
+
+
 def _latch_override_message(name: str) -> str:
     return (
         f"{name} may not override is_auto_promotable: it is the weather paired gate "
@@ -3378,12 +3391,58 @@ class WeatherTournament(Tournament):
         )
 
     def record_round(self, result: RoundResult) -> None:
-        """Refuse a predictor challenger's round that would not count (see
+        """Store round_at as UTC (:func:`_utc_round_at`), refusing a stamp that does not
+        parse. Then refuse a predictor challenger's round that would not count (see
         :meth:`_round_counts`), rather than store evidence the gates must then ignore."""
+        at = _utc_round_at(result.round_at)
+        if at is None:
+            raise ValueError(
+                f"round_at {result.round_at!r} is not an ISO-8601 timestamp: weather stores "
+                "round_at as UTC, and an unparsed stamp would sort and match as a string"
+            )
+        result = replace(result, round_at=at)
         why = self._not_evidence(result)
         if why is not None:
             raise ValueError(why)
         super().record_round(result)
+
+    def rounds_for(self, challenger_name: str) -> list[RoundResult]:
+        """ONE record per round: the LAST-recorded of each round_at, keyed on the UTC
+        instant, with round_at handed out as UTC. Every weather consumer reads here: the
+        leaderboard (mean_ic, std_ic, ic_ir, n_rounds, the DSR's n), the baseline bar
+        (_measured_baseline_ic), the posterior floor, and the paired walk.
+
+        A re-run of one --as-of (late settlements, a correction) APPENDS a second record
+        at the same round_at. Without this, a round counted twice, and the paired walk
+        met the stale twin first, so a correction that failed climatology was skipped as
+        "not spaced" and the stale streak promoted.
+
+        The ONE reader that bypasses this is the base lead streak
+        (:meth:`_consecutive_lead_streak`), which groups ``state.rounds`` by the RAW
+        round_at string, last-recorded wins. For weather that is the same rule only
+        because :meth:`record_round` stores UTC (measured on gmk 2026-09-26: 16 weather
+        records, all UTC, no duplicate). A test pins it.
+        """
+        latest: dict[str, RoundResult] = {}
+        dupes: set[str] = set()
+        for r in self._recorded_rounds(challenger_name):
+            at = _utc_round_at(r.round_at) or r.round_at  # a legacy unparsed stamp keys on itself
+            if at in latest:
+                dupes.add(at)
+            latest[at] = replace(r, round_at=at)
+        # Every consumer calls this, so warn ONCE per (challenger, round_at) per instance,
+        # not once per call.
+        warned: set[tuple[str, str]] = self.__dict__.setdefault("_rerun_warned", set())
+        fresh = sorted(at for at in dupes if (challenger_name, at) not in warned)
+        if fresh:
+            warned.update((challenger_name, at) for at in fresh)
+            logger.warning(
+                "tournament[weather]: %s has more than one record at round_at %s (a re-run); "
+                "every consumer reads the LAST-recorded record of each",
+                challenger_name,
+                ", ".join(fresh),
+            )
+        return [r for r in latest.values() if self._round_counts(r)]
 
     def _round_counts(self, result: RoundResult) -> bool:
         return self._not_evidence(result) is None
@@ -3550,28 +3609,12 @@ class WeatherTournament(Tournament):
                 f"{name!r} has no registered predictor: no paired evidence",
             )
         k, family_digests = self._family_evidence()
-        # A re-run of one --as-of (late settlements, a correction) APPENDS a second record
-        # at the same round_at, and overwrites that round's family matrix. The walk sorts
-        # by round_at with a stable sort, so it met the FIRST-recorded, stale twin first.
-        # A passing re-run 0 s later was then skipped as "not spaced", and a correction that
-        # failed G5 was ignored. Keep the LAST-recorded record of each round_at, the base
-        # streak's tie rule (_consecutive_lead_streak's rounds_by_at), and say so.
-        latest: dict[str, RoundResult] = {}
-        dupes: set[str] = set()
-        for r in self.rounds_for(name):
-            if r.round_at in latest:
-                dupes.add(r.round_at)
-            latest[r.round_at] = r
-        if dupes:
-            logger.warning(
-                "tournament[weather]: %s has more than one record at round_at %s (a re-run); "
-                "the paired gate judges the LAST-recorded record of each",
-                name,
-                ", ".join(sorted(dupes)),
-            )
+        # rounds_for hands out ONE record per round, round_at as UTC: the matrices are
+        # matched on the same UTC key.
+        matrices = {(_utc_round_at(at) or at): m for at, m in self.state.family_matrices.items()}
         rounds = [
-            pg.RoundInput(r.round_at, r.ic, r.paired, self.state.family_matrices.get(r.round_at))
-            for r in latest.values()
+            pg.RoundInput(r.round_at, r.ic, r.paired, matrices.get(r.round_at))
+            for r in self.rounds_for(name)
         ]
         return pg.assess(
             rounds,
