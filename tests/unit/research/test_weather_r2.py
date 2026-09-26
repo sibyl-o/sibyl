@@ -435,3 +435,17 @@ def test_p_r3_a_measurement_that_raises_clears_a_stale_verdict(tmp_path, monkeyp
     )
     assert _round_script().main() == 0
     assert tr.get_tournament("weather") is t and t.r2_verdict is None
+
+
+@pytest.mark.parametrize("value", ["2", None], ids=["two", "missing"])
+def test_p_w12_an_unexpected_r2b_bad_is_never_pass(value):
+    """P-W12 (latent): only R2b_bad == "0" parses; "2" or a missing key is unparseable,
+    never PASS."""
+    parsed = W.parse_r2_csv(_clean_r2())
+    assert W.classify_r2(parsed)[0] == "PASS", "control"
+    if value is None:
+        del parsed["R2b_bad"]
+    else:
+        parsed["R2b_bad"] = value
+    status, detail, ok = W.classify_r2(parsed)
+    assert status != "PASS" and ok is False and "R2b-columns" in detail

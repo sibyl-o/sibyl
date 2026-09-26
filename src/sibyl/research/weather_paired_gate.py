@@ -299,10 +299,11 @@ def bootstrap_indices(seed: int, n_events: int, n_boot: int) -> np.ndarray:
 
 
 def _quantile(values: np.ndarray, q: float) -> float:
-    """The ``q`` quantile, linear between order statistics. When a bracketing order
-    statistic is infinite (a degenerate replicate scored by sign, C1), linear
-    interpolation would give NaN, so the UPPER one is taken instead: conservative for the
-    upper critical value it feeds (a larger ``c``, a lower bound)."""
+    """The ``q`` quantile: linear between order statistics when every value is finite.
+    When ANY value is infinite (a degenerate replicate scored by sign, C1), the UPPER
+    bracketing order statistic is taken, even where the bracket itself is finite: linear
+    interpolation through an infinite bracket would give NaN, and the upper one is
+    conservative for the upper critical value it feeds (a larger ``c``, a lower bound)."""
     if np.isfinite(values).all():
         return float(np.quantile(values, q, method="linear"))
     return float(np.quantile(values, q, method="higher"))

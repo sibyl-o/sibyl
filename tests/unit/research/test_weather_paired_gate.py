@@ -267,15 +267,13 @@ def _indep_t(mm: float, m: float, s_rep: float) -> float:
 
 
 def _indep_crit(ts: list[float], q: float) -> float:
-    """The ``q`` quantile (linear; the UPPER order statistic when a bracket is infinite),
-    floored at 0 (C1b), in plain Python."""
+    """The ``q`` quantile (linear when every value is finite; the UPPER bracketing order
+    statistic when ANY value is infinite), floored at 0 (C1b), in plain Python."""
     v = sorted(ts)
-    pos = q * (len(v) - 1)
-    lo, hi = math.floor(pos), math.ceil(pos)
-    if not (math.isfinite(v[lo]) and math.isfinite(v[hi])):
-        c = v[hi]
-    else:
+    if all(math.isfinite(x) for x in v):
         c = float(np.quantile(np.asarray(ts), q, method="linear"))
+    else:
+        c = v[math.ceil(q * (len(v) - 1))]
     return max(c, 0.0)
 
 
@@ -2114,3 +2112,66 @@ def test_m4_the_max_counts_only_the_live_theta():
     bounds, _, n_live = G.maxstat_bounds(m, idx, SPEC)
     assert n_live == 12 and bounds["identity"] is None
     assert "over 12 of 13" in _bound(fam["d00"], _matrix(fam), k=13).detail
+
+
+# ── round 3 (tau's adjudication): the verifier's constructed survivors ──────────────
+
+
+def test_b_q3_an_infinite_upper_neighbour_at_a_fraction_below_one_half():
+    """B-Q3: the real quantile positions (0.05, 0.025, 0.337 of 10,000 replicates) have
+    fractions below 0.5, where ``nearest`` would round DOWN to the finite statistic."""
+    assert G._quantile(np.array([0.0, 1.0, 2.0, math.inf]), 0.7) == math.inf  # pos 2.1
+
+
+def test_b_q9_any_infinite_value_takes_the_upper_statistic_even_at_a_finite_bracket():
+    """B-Q9: the rule is ANY value infinite, not the bracket: here the bracket (1, 2) is
+    finite, one value elsewhere is -inf, and the answer is the upper statistic (2), not
+    the linear 1.5."""
+    assert G._quantile(np.array([-math.inf, 1.0, 2.0, 3.0]), 0.5) == 2.0
+    assert _indep_crit([-math.inf, 1.0, 2.0, 3.0], 0.5) == 2.0, "the reference agrees"
+
+
+def test_b_s11_a_round_off_constant_replicate_is_scored_by_sign():
+    """B-S11: a replicate whose draws are equal up to round-off (se* about 5e-18) is
+    degenerate, scored by the sign of its shift, never studentized into a huge finite t."""
+    z = G._studentized(np.array([0.3, 0.2]), np.array([5e-18, 5e-18]), 0.2)
+    assert z.tolist() == [math.inf, 0.0]
+
+
+def test_e9_a_plug_in_se_exactly_at_the_tolerance_is_zero_on_the_bonferroni_path(monkeypatch):
+    """E-9 (not equivalent, tau's verify): ``se <= tol`` refuses at EQUALITY. The tolerance
+    is set to this θ's plug-in se, computed exactly as the module computes it."""
+    gains = np.asarray(_gains(20, 0.1, 0.05, 1))
+    se = float(gains.std(ddof=1)) / math.sqrt(len(gains))
+    idx = G.bootstrap_indices(1, 20, 200)
+    assert G.own_bootstrap_t_lb(gains, idx, 0.05) is not None, (
+        "control: se is above the default tolerance"
+    )
+    monkeypatch.setattr(G, "ZERO_SE_TOL", se)
+    assert G.own_bootstrap_t_lb(gains, idx, 0.05) is None
+
+
+def test_g_m3a_a_plug_in_se_exactly_at_the_tolerance_is_not_live(monkeypatch):
+    """G-M3a (not equivalent): ``live = se > tol`` excludes a θ at EQUALITY, its se
+    computed exactly as maxstat_bounds computes it (the column of the gain matrix)."""
+    fam = _family(20, seed=3, lift=0.06)
+    m = G.parse_matrix(_matrix(fam))
+    assert m is not None
+    digests = sorted(m.b_ch)
+    base = np.asarray([e[1] for e in m.events], dtype=np.float64)
+    gains = base[:, None] - np.asarray([m.b_ch[d] for d in digests], dtype=np.float64).T
+    se = gains.std(axis=0, ddof=1) / math.sqrt(20)
+    idx = G.bootstrap_indices(1, 20, 200)
+    assert G.maxstat_bounds(m, idx, SPEC)[0]["d00"] is not None, "control"
+    monkeypatch.setattr(G, "ZERO_SE_TOL", float(se[digests.index("d00")]))
+    assert G.maxstat_bounds(m, idx, SPEC)[0]["d00"] is None
+
+
+def test_g_sb_disjointness_is_against_every_counted_round_at_streak_four():
+    """G-Sb (latent at streak 3): at streak_required=4 the fourth candidate repeats the
+    events of the FIRST counted round only (not the last two), so it is skipped: 3."""
+    rounds = [_week(3, PASS, start=0), _week(2, PASS, start=30), _week(1, PASS, start=60),
+              _week(0, PASS, start=0)]  # fmt: skip
+    counted, stop, _ = G.paired_streak(rounds, digest="d00", k=1, spec=SPEC, family_tag=FAMILY,
+                                       streak_required=4, spaced=_spaced)  # fmt: skip
+    assert [c.round_at for c in counted] == [r.round_at for r in rounds[:3]] and stop is None
