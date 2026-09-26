@@ -218,11 +218,18 @@ class FakeDb:
         if q.startswith("SELECT prediction_id, model_id, model_version, regime_id"):
             assert "FROM alpha_event_ledger" in q
             assert "settled_at IS NULL" in q
-            (contract_id,) = params
+            # As PG would: one param per placeholder, else the driver raises.
+            assert q.count("%s") == len(params), (q, params)
+            contract_id = params[0]
+            # Scoped to the caller's model only when the SQL says so (#2357), so a
+            # query that drops the predicate behaves as it would on PG.
+            scoped = "model_id = %s" in q
             open_rows = [
                 r
                 for r in self.rows.values()
-                if r["contract_id"] == contract_id and r.get("settled_at") is None
+                if r["contract_id"] == contract_id
+                and r.get("settled_at") is None
+                and (not scoped or r["model_id"] == params[1])
             ]
             # ORDER BY predicted_at DESC LIMIT 1 (newest open row first).
             open_rows.sort(key=lambda r: r.get("predicted_at") or "", reverse=True)
@@ -824,6 +831,81 @@ def test_mark_settled_unmatched_settlement_is_counted_not_inserted():
     assert ledger.unmatched_settlements == 1
 
 
+def _identityless(ev: SettlementEvent, **keep: Any) -> SettlementEvent:
+    """The event with every identity field cleared except those in ``keep``."""
+    cleared = {"prediction_id": None, "model_id": None, "model_version": None}
+    cleared.update(keep)
+    return replace(ev, **cleared)
+
+
+def test_a_settlement_with_no_identity_is_counted_as_by_design_not_as_a_miss(caplog):
+    """#2357: a book with no ledger identity (the weather-ensemble book) settles with no
+    prediction_id and no model_id. There is no row it could match: counted apart, at
+    INFO, and NOT in `unmatched_settlements`, the scoreboard's genuine-miss signal."""
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    ev = _identityless(_settlement_for(_stamped_signal(), pnl=250))
+    with caplog.at_level("DEBUG", logger="sibyl.learning.alpha_event_ledger"):
+        assert ledger.mark_settled(ev) is False
+    assert ledger.unmatched_no_identity == 1
+    assert ledger.unmatched_settlements == 0
+    assert len(db.rows) == 0
+    (rec,) = [r for r in caplog.records if "no ledger identity" in r.getMessage()]
+    assert rec.levelname == "INFO"
+    # The distinctive words, not only the substring used to find the record.
+    assert "(no prediction_id, no model_id); not matched, by design" in rec.getMessage()
+    assert rec.getMessage().endswith("no_identity=1")
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
+
+
+@pytest.mark.parametrize(
+    "keep",
+    [
+        pytest.param({"model_id": "nfl_v3"}, id="model_id-only"),
+        pytest.param({"prediction_id": "p-lost"}, id="prediction_id-only"),
+    ],
+)
+def test_control_a_settlement_with_any_identity_is_still_a_genuine_miss(caplog, keep):
+    """Either identity field alone means the book HAS an identity it failed to match
+    (a lost registry, a closed row): a WARNING, counted in `unmatched_settlements`."""
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    ev = _identityless(_settlement_for(_stamped_signal(), pnl=250), **keep)
+    with caplog.at_level("DEBUG", logger="sibyl.learning.alpha_event_ledger"):
+        assert ledger.mark_settled(ev) is False
+    assert ledger.unmatched_settlements == 1
+    assert ledger.unmatched_no_identity == 0
+    assert [r for r in caplog.records if r.levelname == "WARNING" and "UNMATCHED" in r.getMessage()]
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param({"prediction_id": "", "model_id": ""}, id="empty-strings"),
+        pytest.param({"model_version": 3}, id="a-version-alone"),
+    ],
+)
+def test_no_identity_means_no_prediction_id_and_no_model_id_whatever_else(fields):
+    """The condition is exactly `not prediction_id and not model_id`: empty strings are no
+    identity (an `is None` test would miss them), and a model_version alone does not make
+    one (nothing can be matched on a version)."""
+    ledger = AlphaEventLedger(db=FakeDb())
+    ev = _identityless(_settlement_for(_stamped_signal(), pnl=250), **fields)
+    assert ledger.mark_settled(ev) is False
+    assert ledger.unmatched_no_identity == 1
+    assert ledger.unmatched_settlements == 0
+
+
+def test_the_no_identity_counter_counts_each_settlement():
+    ledger = AlphaEventLedger(db=FakeDb())
+    base = _identityless(_settlement_for(_stamped_signal(), pnl=250))
+    for i in range(3):
+        # A different settle instant per event, so the replay dedup does not drop them.
+        ev = replace(base, settled_at=datetime(2026, 9, 26, 12, i, tzinfo=UTC))
+        assert ledger.mark_settled(ev) is False
+    assert ledger.unmatched_no_identity == 3
+
+
 def test_unmatched_settlement_never_inserts_even_across_restart():
     # A fresh ledger (empty seen-set, e.g. after a restart) still refuses to
     # insert a phantom for an unmatched settlement — the canonical ledger holds
@@ -846,7 +928,7 @@ def test_lookup_open_identity_returns_open_row_identity():
     sig = _stamped_signal()
     pid = ledger.record_prediction(sig)
 
-    recovered = ledger.lookup_open_identity(sig.contract_id)
+    recovered = ledger.lookup_open_identity(sig.contract_id, model_id="nfl_v3")
     assert recovered is not None
     assert recovered["prediction_id"] == pid
     assert recovered["model_id"] == "nfl_v3"
@@ -862,17 +944,62 @@ def test_lookup_open_identity_none_after_settled():
     sig = _stamped_signal()
     ledger.record_prediction(sig)
     assert ledger.mark_settled(_settlement_for(sig, pnl=400)) is True
-    assert ledger.lookup_open_identity(sig.contract_id) is None
+    assert ledger.lookup_open_identity(sig.contract_id, model_id="nfl_v3") is None
 
 
 def test_lookup_open_identity_none_when_no_row():
     db = FakeDb()
     ledger = AlphaEventLedger(db=db)
-    assert ledger.lookup_open_identity("KXNFLGAME-26-NOPE") is None
+    assert ledger.lookup_open_identity("KXNFLGAME-26-NOPE", model_id="nfl_v3") is None
 
 
-def test_lookup_open_identity_fail_soft_on_db_error():
-    # Fail-soft: a DB error → None (never raises into the settle path).
+def test_lookup_open_identity_never_returns_another_models_row():
+    """#2357: ONE book's open row (model nfl_v3) on a contract. A caller asking under
+    another model id gets nothing; only the row's own model recovers it. On gmk the
+    ensemble book, which minted no identity, recovered "the newest open row of any
+    model" (paper-weather's) and wrote its own P&L onto it (26 rows). The lookup is
+    scoped to the caller."""
+    db = FakeDb()
+    ledger = AlphaEventLedger(db=db)
+    sig = _stamped_signal()
+    ledger.record_prediction(sig)
+    assert ledger.lookup_open_identity(sig.contract_id, model_id="weather_ensemble") is None
+    assert ledger.lookup_open_identity(sig.contract_id, model_id="nfl_v3") is not None
+
+
+def test_lookup_open_identity_requires_the_callers_model():
+    """No default: "any model" is exactly the borrowing path, so omitting the scope is
+    a TypeError, and an empty scope recovers nothing without asking the database."""
+    import inspect
+
+    param = inspect.signature(AlphaEventLedger.lookup_open_identity).parameters["model_id"]
+    assert param.kind is inspect.Parameter.KEYWORD_ONLY
+    assert param.default is inspect.Parameter.empty
+
+    class _CountingDb:
+        # Records, never raises: the lookup's own fail-soft `except` would swallow a
+        # raise here and the test would pass whether or not it queried.
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        def fetch_all_dicts(self, query, params=None):
+            self.queries.append(query)
+            return []
+
+    db = _CountingDb()
+    ledger = AlphaEventLedger(db=db)  # type: ignore[arg-type]
+    assert ledger.lookup_open_identity("KXHIGHDEN-26SEP23-B80.5", model_id="") is None
+    assert db.queries == []
+
+
+@pytest.mark.parametrize(
+    "error",
+    [RuntimeError("PG down"), ValueError("bad row"), Exception("anything")],
+    ids=["RuntimeError", "ValueError", "Exception"],
+)
+def test_lookup_open_identity_fail_soft_on_db_error(error):
+    # Fail-soft: ANY DB error → None (never raises into the settle path), not only a
+    # RuntimeError.
     class _RaisingDb:
         def execute(self, query, params=None):  # pragma: no cover - unused
             raise AssertionError
@@ -881,10 +1008,10 @@ def test_lookup_open_identity_fail_soft_on_db_error():
             raise AssertionError
 
         def fetch_all_dicts(self, query, params=None):
-            raise RuntimeError("PG down")
+            raise error
 
     ledger = AlphaEventLedger(db=_RaisingDb())
-    assert ledger.lookup_open_identity("KXNFLGAME-26-KC") is None
+    assert ledger.lookup_open_identity("KXNFLGAME-26-KC", model_id="nfl_v3") is None
 
 
 # ── SettlementEvent round-trip (the field-strip trap) ──────────────────────

@@ -221,11 +221,15 @@ class _FakeLedgerDb:
         if q.startswith("SELECT prediction_id, model_id, model_version, regime_id"):
             assert "FROM alpha_event_ledger" in q
             assert "settled_at IS NULL" in q
-            (contract_id,) = params
+            assert q.count("%s") == len(params), (q, params)  # as the PG driver would
+            contract_id = params[0]
+            scoped = "model_id = %s" in q  # the caller's own model (#2357)
             open_rows = [
                 r
                 for r in self.rows
-                if r.get("contract_id") == contract_id and r.get("settled_at") is None
+                if r.get("contract_id") == contract_id
+                and r.get("settled_at") is None
+                and (not scoped or r.get("model_id") == params[1])
             ]
             open_rows.sort(key=lambda r: r.get("predicted_at") or "", reverse=True)
             return [
@@ -558,8 +562,10 @@ def test_recover_ledger_identity_returns_open_row_identity():
     recorder._record_alpha_prediction(sig)
     assert len(db.rows) == 1
 
-    # A fresh trader (post-restart) recovers identity off the durable PG row.
+    # A fresh trader (post-restart, SAME book config) recovers identity off the
+    # durable PG row: its own model's row (#2357).
     lt = LiveTrader.__new__(LiveTrader)
+    lt._config = recorder._config
     lt._alpha_ledger = AlphaEventLedger(db=db)
     recovered = lt._recover_ledger_identity(sig.contract_id)
     assert recovered is not None
@@ -578,6 +584,7 @@ def test_recover_ledger_identity_lazily_constructs_ledger():
     recorder._record_alpha_prediction(sig)
 
     lt = LiveTrader.__new__(LiveTrader)
+    lt._config = recorder._config
     lt._alpha_ledger = None  # nothing recorded in THIS (restarted) process yet
 
     # Patch AlphaEventLedger() (no-arg) construction to use our in-memory db.
@@ -595,21 +602,26 @@ def test_recover_ledger_identity_lazily_constructs_ledger():
 
 
 def test_settlement_event_recovers_identity_when_registry_lost():
-    """The end-to-end crash scenario (ADR-021 task #51).
+    """The crash scenario (ADR-021 task #51), recovery half.
 
     An open ledger row exists (recorded at decision time, durable in PG), but
     the in-memory ``_signal_registry`` entry is GONE (ungraceful restart). The
     settlement-construction merge logic must recover model identity from the
     ledger so the constructed ``SettlementEvent`` carries model_id + version —
     without it BOTH the ledger back-fill and the scoreboard silently drop it.
+
+    NOT end-to-end: the merge below is a COPY of ``_settle_expired``'s, driven by
+    hand; only the record and ``_recover_ledger_identity`` are the real code. The
+    real merge is driven in ``test_ledger_identity_scope.py``.
     """
     db = _FakeLedgerDb()
     recorder = _make_trader(db)
     sig = _sig("KXBTC-26JUN0508-B62000", created=datetime(2026, 6, 5, 9, 0, tzinfo=UTC))
     recorder._record_alpha_prediction(sig)
 
-    # --- post-restart trader: registry lost ---
+    # --- post-restart trader (same book config): registry lost ---
     lt = LiveTrader.__new__(LiveTrader)
+    lt._config = recorder._config
     lt._alpha_ledger = AlphaEventLedger(db=db)
     lt._signal_registry = {}  # the bug: every in-flight entry is gone
     contract_id = sig.contract_id
@@ -645,6 +657,71 @@ def test_settlement_event_recovers_identity_when_registry_lost():
     assert ev.model_id == "crypto_v16b"
     assert ev.model_version == 1
     assert ev.prediction_id
+
+
+@pytest.mark.parametrize(
+    ("tournament", "production", "expected"),
+    [
+        pytest.param("t_model", "", "t_model", id="tournament"),
+        pytest.param("", "p_model", "p_model", id="production"),
+        pytest.param("t_model", "p_model", "t_model", id="both-tournament-wins"),
+        pytest.param("", "", "", id="none"),
+    ],
+)
+def test_a_book_records_and_recovers_under_one_identity(tournament, production, expected):
+    """#2357 drift pin: the id a book RECORDS a prediction under is the id it RECOVERS by,
+    for every config shape (one `_ledger_model_id` feeds both). A book with no
+    config-level id still records under a signal-carried id, but a lost registry
+    recovers nothing: there is no own identity to scope the lookup by."""
+    db = _FakeLedgerDb()
+    cache = {m: (1, f"models/{m}") for m in ("t_model", "p_model", "sig_model")}
+    lt = _make_trader(
+        db, tournament_model_id=tournament, production_model_id=production, model_cache=cache
+    )
+    sig = _sig("KXCPIYOY-26OCT-T3.0", domain="economics")
+    sig.metadata = {"model_id": "sig_model"}
+    lt._record_alpha_prediction(sig)
+    assert [r["model_id"] for r in db.rows] == [expected or "sig_model"]
+
+    asked: list[str] = []
+    real_lookup = lt._alpha_ledger.lookup_open_identity
+
+    def _spy(contract_id: str, *, model_id: str) -> Any:
+        asked.append(model_id)
+        return real_lookup(contract_id, model_id=model_id)
+
+    lt._alpha_ledger.lookup_open_identity = _spy  # type: ignore[method-assign]
+    recovered = lt._recover_ledger_identity(sig.contract_id)
+    if expected:
+        assert asked == [expected]
+        assert recovered is not None and recovered["model_id"] == expected
+    else:
+        assert asked == []
+        assert recovered is None
+
+
+def test_record_and_recovery_both_read_the_one_helper(monkeypatch):
+    """#2357 B1: the record site and the recovery scope CALL `_ledger_model_id()`, rather
+    than each restating its body. The helper is patched to an id no config field holds;
+    both sides must follow it (a copy of the body would record under the tournament id)."""
+    monkeypatch.setattr(LiveTrader, "_ledger_model_id", lambda self: "helper_model")
+    db = _FakeLedgerDb()
+    cache = {m: (1, f"models/{m}") for m in ("t_model", "helper_model", "sig_model")}
+    lt = _make_trader(db, tournament_model_id="t_model", model_cache=cache)
+    sig = _sig("KXCPIYOY-26OCT-T3.0", domain="economics")
+    sig.metadata = {"model_id": "sig_model"}
+    lt._record_alpha_prediction(sig)
+    assert [r["model_id"] for r in db.rows] == ["helper_model"]
+
+    asked: list[str] = []
+
+    def _spy(contract_id: str, *, model_id: str) -> Any:
+        asked.append(model_id)
+        return None
+
+    lt._alpha_ledger.lookup_open_identity = _spy  # type: ignore[method-assign]
+    lt._recover_ledger_identity(sig.contract_id)
+    assert asked == ["helper_model"]
 
 
 # ── ADR-021 #24 end-to-end: ensemble side='no' records P(YES), not P(bet side) ──

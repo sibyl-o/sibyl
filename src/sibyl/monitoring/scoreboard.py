@@ -495,6 +495,22 @@ def compute_scoreboard(
     )
 
 
+#: The settlement ledger's health counters (#2357), persisted in the binary and scalar
+#: sidecar records so they reach a reader that outlives the process. The CRPS record
+#: already persists the whole health dict; these two persist only these three named
+#: integers (a bounded, JSON-native addition to every line).
+LEDGER_HEALTH_KEYS = (
+    "ledger_skipped_missing_identity",
+    "ledger_unmatched_settlements",
+    "ledger_unmatched_no_identity",
+)
+
+
+def _ledger_health_fields(health: dict[str, Any]) -> dict[str, Any]:
+    """The ledger counters from a result's health, ``None`` when no ledger was wired."""
+    return {k: health.get(k) for k in LEDGER_HEALTH_KEYS}
+
+
 def sidecar_record(result: ScoreboardResult) -> dict[str, Any]:
     """The portal-parseable JSONL line for ``data/<domain>/rolling_ic.jsonl``.
 
@@ -540,6 +556,7 @@ def sidecar_record(result: ScoreboardResult) -> dict[str, Any]:
         "metric_kind": result.metric_kind,
         "model_id": result.model_id,
         "model_version": result.model_version,
+        **_ledger_health_fields(result.health),
     }
 
 
@@ -1128,6 +1145,7 @@ def scalar_bracket_sidecar_record(result: ScalarBracketResult) -> dict[str, Any]
         "rank_ic": None,  # not meaningful for a scalar partition (see docstring)
         "model_id": result.model_id,
         "model_version": result.model_version,
+        **_ledger_health_fields(result.health),
     }
 
 
@@ -2293,6 +2311,12 @@ class ScoreboardSubscriber:
             result.health["ledger_unmatched_settlements"] = getattr(
                 self._ledger, "unmatched_settlements", None
             )
+            # Settlements with no identity at all (no prediction_id, no model_id), counted
+            # apart from the genuine misses above (#2357), so the split is observable here
+            # and not only in a log line.
+            result.health["ledger_unmatched_no_identity"] = getattr(
+                self._ledger, "unmatched_no_identity", None
+            )
 
         self._persist_series(db, result)
         self._write_sidecar(result)
@@ -2547,6 +2571,12 @@ class ScoreboardSubscriber:
             result.health["ledger_unmatched_settlements"] = getattr(
                 self._ledger, "unmatched_settlements", None
             )
+            # Settlements with no identity at all (no prediction_id, no model_id), counted
+            # apart from the genuine misses above (#2357), so the split is observable here
+            # and not only in a log line.
+            result.health["ledger_unmatched_no_identity"] = getattr(
+                self._ledger, "unmatched_no_identity", None
+            )
 
         self._persist_scalar_series(db, result)
         self._append_sidecar(result.domain, scalar_bracket_sidecar_record(result))
@@ -2761,6 +2791,12 @@ class ScoreboardSubscriber:
             )
             result.health["ledger_unmatched_settlements"] = getattr(
                 self._ledger, "unmatched_settlements", None
+            )
+            # Settlements with no identity at all (no prediction_id, no model_id), counted
+            # apart from the genuine misses above (#2357), so the split is observable here
+            # and not only in a log line.
+            result.health["ledger_unmatched_no_identity"] = getattr(
+                self._ledger, "unmatched_no_identity", None
             )
 
         self._persist_crps_series(db, result)
