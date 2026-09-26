@@ -436,6 +436,7 @@ def test_a_gap_book_is_rebaselined_in_one_recorded_batch(tmp_path) -> None:
     # the checkpoint took -123 that the ledger never saw: fold - checkpoint = +123
     assert "equal cash/realized shift (fold-checkpoint) 123c" in reason
     assert "see #2376 and the 0701 backup" in reason
+    assert "0 of 2 settles unreconciled" in reason
     _assert_clean_end_state(w, book)
     # the audit row lands AFTER the re-baseline, so it survives in the live log
     assert any(e.contract_id == "_BANKROLL_" for e in w.store.logs["weather"])
@@ -723,3 +724,18 @@ def test_the_ledger_write_locks_first_and_refuses_changed_settles() -> None:
     same = _RecordingDb(locked=[("s1", C, 100, 700)])
     assert R.PgStore(same).append_restatements("weather_ensemble", [row], fp) == 1
     assert "FOR UPDATE" in same.statements[1][0]
+
+
+def test_the_batch_reason_names_the_unreconciled_settles_it_absorbs(tmp_path) -> None:
+    """P1 condition 1: a settle the log cannot reproduce goes into the batch, named."""
+    w = world(tmp_path, gap_book=True)
+    # booked 500c on a contract the log holds no lot for: the fold books nothing
+    w.store.logs["weather"].insert(
+        0, settle("weather", "KXHIGHNY-26JUL01-B80.5", True, 500, "old:s")
+    )
+    rc, text = w.run()
+    assert rc == 0, text
+    assert (
+        "1 of 3 settles unreconciled (1 with no lot in the log, 0 recording other P&L "
+        "than the fold), 2026-09-26..2026-09-26"
+    ) in text

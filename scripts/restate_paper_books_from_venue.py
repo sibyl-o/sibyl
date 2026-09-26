@@ -59,6 +59,7 @@ sys.path.insert(0, str(_REPO / "src"))
 from sibyl.civil import civil_day  # noqa: E402
 from sibyl.learning.account_reconciliation import (  # noqa: E402
     Reconciliation,
+    SettleClass,
     bankroll_reseed_event,
     bankroll_reseed_key,
     reconcile_book,
@@ -502,7 +503,7 @@ def plan_book(
             )
             if not gap(fold_to_tracker(seed, restated._initial_equity_cents), restated).zero:  # noqa: SLF001
                 refusals.append("a re-seed of the restated checkpoint does not fold back to it")
-            reason = rebaseline_reason(book, gap_after, verdicts)
+            reason = rebaseline_reason(book, gap_after, verdicts, rec)
 
     stranded = tuple(
         cid
@@ -586,8 +587,20 @@ def keys_a_save_would_drop(tracker: PnLTracker, raw: dict[str, Any]) -> set[str]
         return set(raw) - set(json.loads(trial.read_text()))
 
 
-def rebaseline_reason(book: Book, g: Gap, verdicts: VenueVerdicts) -> str:
+def rebaseline_reason(book: Book, g: Gap, verdicts: VenueVerdicts, rec: Reconciliation) -> str:
     """The quarantine batch's reason: what the batch absorbed, measured (P1 condition 1)."""
+    unrec = [r for r in rec.records if r.klass is SettleClass.UNRECONCILED]
+    if unrec:
+        no_lot = sum(r.booked_cents is None for r in unrec)
+        first = min(r.occurred_at for r in unrec).date()
+        last = max(r.occurred_at for r in unrec).date()
+        span = f"{first}..{last}"
+        unrec_text = (
+            f"{len(unrec)} of {len(rec.records)} settles unreconciled ({no_lot} with no lot in "
+            f"the log, {len(unrec) - no_lot} recording other P&L than the fold), {span}"
+        )
+    else:
+        unrec_text = f"0 of {len(rec.records)} settles unreconciled"
     lots = []
     for cid, cost in g.log_only_open:
         v = verdicts.decided.get(cid)
@@ -603,7 +616,8 @@ def rebaseline_reason(book: Book, g: Gap, verdicts: VenueVerdicts) -> str:
         f"dreal={g.realized_cents}c; open in the log only: {', '.join(lots) or 'none'}; "
         f"open in the checkpoint only: "
         f"{', '.join(c for c, _ in g.checkpoint_only_open) or 'none'}; "
-        f"equal cash/realized shift (fold-checkpoint) {shift}c. {book.rebaseline_note}"
+        f"equal cash/realized shift (fold-checkpoint) {shift}c; {unrec_text}. "
+        f"{book.rebaseline_note}"
     )
 
 
