@@ -295,6 +295,8 @@ class RoundBound:
     lb: float | None = None
     crit: float | None = None
     detail: str = ""
+    #: The family matrix's coverage: how many digests it held (None without one).
+    n_digests: int | None = None
 
 
 def _matrix_problem(
@@ -365,13 +367,14 @@ def round_lower_bound(
     )
     own = np.asarray([e.gain for e in events], dtype=np.float64)
     mean = float(own.mean())
+    n_digests = None if matrix is None else len(matrix.b_ch)
     problem = _matrix_problem(matrix, events, digest, k, family_digests)
     if problem is not None:
         lb = _quantile(own[idx].mean(axis=1), spec.alpha / k)
         passed = lb > spec.delta
         return RoundBound(
             passed, None if passed else PAIRED_LB_BELOW_DELTA, "bonferroni", n, k,
-            mean=mean, lb=lb,
+            mean=mean, lb=lb, n_digests=n_digests,
             detail=f"Bonferroni over K={k} ({problem}): LB {lb:.4f} vs delta {spec.delta}",
         )  # fmt: skip
     assert matrix is not None  # _matrix_problem returned None
@@ -385,7 +388,7 @@ def round_lower_bound(
     t = digests.index(digest)
     if not live[t]:
         return RoundBound(
-            False, PAIRED_LB_BELOW_DELTA, "maxstat", n, k, mean=mean,
+            False, PAIRED_LB_BELOW_DELTA, "maxstat", n, k, mean=mean, n_digests=n_digests,
             detail="zero bootstrap se: excluded from the max, and cannot pass",
         )  # fmt: skip
     tstar = ((boot[:, live] - means[live]) / se[live]).max(axis=1)
@@ -394,7 +397,7 @@ def round_lower_bound(
     passed = lb > spec.delta
     return RoundBound(
         passed, None if passed else PAIRED_LB_BELOW_DELTA, "maxstat", n, k,
-        mean=mean, lb=lb, crit=crit,
+        mean=mean, lb=lb, crit=crit, n_digests=n_digests,
         detail=(
             f"max-stat over {int(live.sum())} of {len(digests)} θ (K={k}): c {crit:.3f}, "
             f"LB {lb:.4f} vs delta {spec.delta}"
@@ -572,6 +575,7 @@ def assess(
                 "event_set_sha256": event_set_sha256([e.key for e in s.events])[:16],
                 "n_events": s.bound.n_events,
                 "method": s.bound.method,
+                "coverage": [s.bound.n_digests, k],
                 "lb": s.bound.lb,
                 "crit": s.bound.crit,
             }

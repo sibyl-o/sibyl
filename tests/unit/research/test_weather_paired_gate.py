@@ -645,6 +645,7 @@ def test_k_from_the_registry_counts_retired_theta_and_sets_the_divisor(tmp_path,
     verdict = t._paired_verdict(specs[(0.5, 0.5)].name, T_SPEC())
     assert verdict.snapshot["k"] == 3
     assert {s["method"] for s in verdict.snapshot["streak"]} == {"bonferroni"}
+    assert [s["coverage"] for s in verdict.snapshot["streak"]] == [[2, 3]] * 3
     assert verdict.code == ReasonCode.PAIRED_GATE_PASS.value  # the gains clear even α/3
 
 
@@ -696,6 +697,7 @@ def test_the_archived_verdict_carries_the_paired_snapshot(tmp_path, monkeypatch)
     assert snap["k"] == 1 and snap["r2_verdict"] == "PASS" and snap["selected"] == spec.name
     assert snap["code"] == "paired_gate_pass" and len(snap["streak"]) == 3
     assert all(len(s["event_set_sha256"]) == 16 for s in snap["streak"])
+    assert [s["coverage"] for s in snap["streak"]] == [[1, 1]] * 3, "digests present / K"
     base_row = next(r for r in rows if r["subject_id"] != spec.name)
     assert "paired_gate" not in base_row["reason_detail"], "the baseline never reached it"
     rows.clear()
