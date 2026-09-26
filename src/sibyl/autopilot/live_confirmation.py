@@ -1218,6 +1218,10 @@ def live_confirmation(
             ),
             pre_registered=True,
             n_matched=pc.n_matched,
+            # The comparison rides along (audit), so a single-look domain's canary can
+            # tell a halt inside LOOK-1's window (a final non-decision, archived) from
+            # one before look-1 is reached.
+            paired=pc.to_dict(),
         )
 
     lc = decide_live_confirmation(pc, gate_cfg, pre_registered=True)

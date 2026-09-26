@@ -2020,15 +2020,21 @@ def _attribution_proxy_metric(
     return metrics.get(canary_metric)
 
 
+#: The archived reason for a data-quality halt inside look-1's window: a FINAL non-decision.
+LOOK1_HALT_REASON_CODE = "halted_in_look1_window"
+
+
 def _look1_outcome(lc: Any) -> str | None:
     """``PASS`` / ``FAIL`` / ``INSUFFICIENT`` when ``lc`` is a single-look domain's LOOK-1
-    decision, else ``None`` (before look-1, a refusal, or a data-quality halt).
+    decision, else ``None`` (before look-1, or a refusal).
 
     The gate records whether look-1 was reached (``verdict_inputs.look1_reached``). At
-    look-1 both floors hold, so an ``insufficient`` verdict there has exactly one cause:
-    the bound is undefined or not finite, a final non-pass.
+    look-1 both floors hold, so an INSUFFICIENT there is FINAL, for one of two causes:
+    the bound is undefined or not finite, or a data-quality halt overlaps look-1's
+    window. Both are archived: an unarchived halt would let a later edit of the halt
+    evidence produce a PASS or FAIL that became the "first" record, a second look.
     """
-    from sibyl.autopilot.live_confirmation import INSUFFICIENT
+    from sibyl.autopilot.live_confirmation import INSUFFICIENT, INSUFFICIENT_DATA_QUALITY_HALT
 
     inputs = (getattr(lc, "paired", None) or {}).get("verdict_inputs") or {}
     if inputs.get("look1_reached") is not True:
@@ -2037,6 +2043,8 @@ def _look1_outcome(lc: Any) -> str | None:
         return "PASS"
     if str(lc.verdict).startswith("fail"):
         return "FAIL"
+    if lc.verdict == INSUFFICIENT_DATA_QUALITY_HALT:
+        return "INSUFFICIENT"
     if lc.verdict == INSUFFICIENT and lc.delta_ci_low is None:
         return "INSUFFICIENT"
     return None
@@ -2056,10 +2064,12 @@ def _archive_look1(
     """
     if _record is None:
         from sibyl.research.verdicts import record_verdict as _record  # noqa: N806
+    from sibyl.autopilot.live_confirmation import INSUFFICIENT_DATA_QUALITY_HALT
 
     paired = getattr(lc, "paired", None) or {}
     inputs = paired.get("verdict_inputs") or {}
     window = inputs.get("window") or [None, None]
+    halted = lc.verdict == INSUFFICIENT_DATA_QUALITY_HALT
     try:
         _record(
             db,
@@ -2070,7 +2080,7 @@ def _archive_look1(
             definition={"challenger_id": entry.model_id, "metric_kind": lc.metric_kind},
             outcome=outcome,
             stage="live_look1",
-            reason_code=str(lc.verdict),
+            reason_code=LOOK1_HALT_REASON_CODE if halted else str(lc.verdict),
             reason_detail={
                 "reason": lc.reason,
                 "event_set_sha256": inputs.get("event_set_sha256"),

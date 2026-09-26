@@ -204,4 +204,5 @@ Tag `ref/weather-provenance-2026-08-31` preserves the closed #2046 design: `quot
 | `data/bias_correction.py` | `BiasCorrector` -- per-city/4-season bias model, JSON save/load, backward compat for 2-season files |
 | `data/staleness.py` | `is_stale()`, `latest_available_run()`, `hours_since_fetch()` -- GFS run cycle awareness |
 | `bayesian_expert.py` | `WeatherBayesianExpert` -- conjugate normal-normal updating, per-city/variable posterior tracking |
+| `serving.py` | `SERVES_REGISTRY_PRODUCTION` (False until RSI S3) + `NOT_SERVED_CONSEQUENCE` -- whether the weather book serves the registry's serving tiers. It does not: it loads its pinned `model_dir` (weather_v2), so `autopilot.retrain_loop._weather_serving_interlock` HOLDS every automatic weather serving-tier write and `sibyl model promote` warns. Only a literal `True` lifts the hold; a fault reading it holds too. |
 | `bayesian/` | R scripts (`train_weather.R`, `export_posterior.R`) |

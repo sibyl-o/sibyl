@@ -732,6 +732,79 @@ def test_only_a_halt_inside_look1s_window_taints_it(
     assert out.verdict == verdict
 
 
+def _canary_on_the_real_gate(
+    market_theta, monkeypatch, tmp_path: Path, archive: Any, *, halt_at: datetime | None
+) -> dict[str, Any]:
+    """One canary pass for the θ as a weather shadow, its live verdict from the REAL gate
+    on 60 winners (look-1 at LOOK1), with a data-quality halt at ``halt_at`` (or none)."""
+    from sibyl.autopilot import retrain_loop as rl
+    from sibyl.models.registry import ModelRegistry
+
+    from ..autopilot.test_canary_mandatory_no_live_gate import _beats, _cfg, _entry
+
+    name, version, _reg = market_theta
+    reg = ModelRegistry(path=tmp_path / "canary_registry.json", backend="json")
+    if reg.get("weather_v2") is None:
+        reg.register(_entry("weather_v2", "weather", 2, tmp_path, status="production"))
+        reg.register(
+            _entry(name, "weather", version, tmp_path, status="shadow_production", age_weeks=5)
+        )
+    monkeypatch.setattr(
+        lc,
+        "was_halted_during",
+        lambda db, *, domain, start, end, env: halt_at is not None and start <= halt_at < end,
+    )
+    db = _live_db(_events(WINNERS), market_theta)
+    return rl.canary_check(
+        "weather",
+        _cfg(tmp_path, "mandatory"),
+        reg,
+        metric_lookup=_beats(name),
+        live_confirmation_fn=lambda **_kw: _live(db, market_theta, monkeypatch),
+        _record_verdict=archive,
+    )
+
+
+@pytest.mark.parametrize(
+    ("halt_at", "outcome", "reason_code"),
+    [
+        (FLIP + timedelta(days=10), "INSUFFICIENT", "halted_in_look1_window"),
+        (FLIP + timedelta(days=20), "PASS", lc.PASS_SUPERIORITY),
+    ],
+    ids=["halt-inside-look1", "control-halt-after-look1"],
+)
+def test_the_canary_archives_the_real_look1_with_its_halt_scope(
+    market_theta, monkeypatch, tmp_path: Path, halt_at: datetime, outcome: str, reason_code: str
+) -> None:
+    """Gate to canary to archive, end to end: a halt inside look-1's window is archived as
+    look-1's FINAL INSUFFICIENT; one after it has no effect on the look-1 record."""
+    from ..autopilot.test_weather_look1_canary import _Archive
+
+    archive = _Archive()
+    result = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, archive, halt_at=halt_at)
+    assert result["decision"] == "hold", result
+    (row,) = archive.rows.values()
+    assert (row["outcome"], row["reason_code"]) == (outcome, reason_code)
+    assert row["evidence_end"] == LOOK1.isoformat()
+
+
+def test_dropping_the_halt_after_the_archive_cannot_redecide_end_to_end(
+    market_theta, monkeypatch, tmp_path: Path
+) -> None:
+    """The halt evidence disappears after the canary archived the tainted look-1: the real
+    gate now reads PASS, and the first record still stands."""
+    from ..autopilot.test_weather_look1_canary import _Archive
+
+    archive = _Archive()
+    _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, archive, halt_at=FLIP + timedelta(days=10)
+    )
+    _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, archive, halt_at=None)
+    assert [c["outcome"] for c in archive.calls] == ["INSUFFICIENT", "PASS"]
+    (row,) = archive.rows.values()
+    assert (row["outcome"], row["reason_code"]) == ("INSUFFICIENT", "halted_in_look1_window")
+
+
 def test_control_no_pre_registration_is_still_insufficient(
     market_theta, halts, monkeypatch
 ) -> None:

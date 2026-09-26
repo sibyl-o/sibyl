@@ -4,9 +4,10 @@ Weather's live verdict is decided once, at look-1 (``research.weather_live_gate`
 canary reads it for a weather shadow before the soak floor and the canary metric, as it
 reads a paper_active's FAIL:
 
-- a look-1 decision (PASS, FAIL, or look-1's own undefined-bound INSUFFICIENT) is
-  archived to ``research_verdicts`` under a per-trial key, so the FIRST record wins; a
-  pre-look-1 INSUFFICIENT or a data-quality halt is not a decision and is never archived;
+- a look-1 decision (PASS, FAIL, or look-1's own FINAL INSUFFICIENT: an undefined
+  bound, or a data-quality halt inside look-1's window) is archived to
+  ``research_verdicts`` under a per-trial key, so the FIRST record wins; a pre-look-1
+  verdict (a halt included) is not a decision and is never archived;
 - a look-1 FAIL retires the shadow to ``deprecated`` (the ADR-026 precedent "a look-1
   FAIL revokes"), whether or not the archive write succeeded.
 
@@ -203,18 +204,46 @@ def test_look1s_undefined_bound_is_archived_as_its_final_insufficient(
     "fn",
     [
         _Look1Fn(lc.INSUFFICIENT, look1=False, ci_low=None),
-        _Look1Fn(lc.INSUFFICIENT_DATA_QUALITY_HALT),
+        _Look1Fn(lc.INSUFFICIENT_DATA_QUALITY_HALT, look1=False),
     ],
-    ids=["before-look1", "a-halt-at-look1"],
+    ids=["before-look1", "a-halt-before-look1"],
 )
 def test_no_decision_no_record(registry: ModelRegistry, tmp_path: Path, fn: _Look1Fn) -> None:
-    """A pre-look-1 INSUFFICIENT must never become the first record (it would win
-    forever); a data-quality halt is a refusal, not a decision."""
+    """A pre-look-1 verdict must never become the first record: it would win forever."""
     _weather_shadow(registry, tmp_path)
     spy, archive = _Spy(registry), _Archive()
     result = _canary(registry, tmp_path, fn, archive)
     assert result["decision"] == "hold" and spy.calls == [], result
     assert archive.calls == []
+
+
+def test_a_halt_inside_look1s_window_is_archived_as_final(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """A tainted look-1 is a FINAL non-decision: one row, INSUFFICIENT, and no retirement
+    (it is not a FAIL)."""
+    _weather_shadow(registry, tmp_path)
+    spy, archive = _Spy(registry), _Archive()
+    result = _canary(registry, tmp_path, _Look1Fn(lc.INSUFFICIENT_DATA_QUALITY_HALT), archive)
+    assert result["decision"] == "hold" and spy.calls == [], result
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "INSUFFICIENT"
+    assert row["reason_code"] == rl.LOOK1_HALT_REASON_CODE == "halted_in_look1_window"
+
+
+def test_dropping_the_halt_later_cannot_become_a_second_look(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """The halt evidence is later edited away: the recompute now reads PASS on another
+    sample, but the tainted look-1 is already the first record, and it stands."""
+    _weather_shadow(registry, tmp_path)
+    archive = _Archive()
+    _canary(registry, tmp_path, _Look1Fn(lc.INSUFFICIENT_DATA_QUALITY_HALT), archive)
+    _canary(registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03, sha=SHA_B), archive)
+    assert len(archive.calls) == 2
+    (row,) = archive.rows.values()
+    assert row["outcome"] == "INSUFFICIENT" and row["reason_code"] == "halted_in_look1_window"
+    assert row["reason_detail"]["event_set_sha256"] == SHA_A
 
 
 def test_the_first_look1_record_wins(registry: ModelRegistry, tmp_path: Path) -> None:
