@@ -25,9 +25,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 from sibyl.domains.nfl.plugin import NFL_FEATURE_GROUPS
 from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
@@ -42,6 +45,7 @@ from sibyl.trading.strategy import TradingStrategy
 
 from .test_live_trader_crypto_full_ladder import _md
 from .test_weather_baseline_aliveness import (
+    BOOK,
     CONTRACTS,
     MODEL_ID,
     _CapturingDb,
@@ -53,6 +57,27 @@ from .test_weather_baseline_aliveness import (
     _rows,
     _throwaway_kalshi_pem,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_database(monkeypatch):
+    """HERMETIC BY CONSTRUCTION (#2373 round 2). Composing a book builds a ``PgEventBus``
+    (it connects for LISTEN/NOTIFY), and a trip consults ``LessonsStore`` through
+    ``sibyl.db``. Unsealed, both opened a real libpq connection to whatever host the
+    environment names (the round-1 verifier's run reached the local dev DB and was stopped
+    only by the db-name check). Here every attempt raises before a socket opens: a new
+    connection, and a borrow from a pool some earlier test in this worker created. Every
+    path that reaches them is fail-soft, so they run as they do in CI without PG."""
+    import psycopg2
+
+    import sibyl.db as sibyl_db
+
+    def refuse(*args: Any, **kwargs: Any):
+        raise psycopg2.OperationalError("no database in the #2373 trip tests")
+
+    monkeypatch.setattr(psycopg2, "connect", refuse)
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "_fresh_connection", refuse)
+
 
 # --------------------------------------------------------------------------------------
 # The live weather composition
@@ -69,7 +94,13 @@ class _Seams:
         self.checks: list[tuple[str, str, str]] = []  # (contract, side, layer)
 
 
-def _compose_book(tmp_path: Path, monkeypatch, *, checkpoint: Path | None = None):
+def _compose_book(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    checkpoint: Path | None = None,
+    enforce_kill_switch: bool = True,
+):
     import httpx
 
     monkeypatch.setenv("KALSHI_KEY_ID", "aliveness-test-key")
@@ -92,6 +123,7 @@ def _compose_book(tmp_path: Path, monkeypatch, *, checkpoint: Path | None = None
 
     cfg = _config(tmp_path, tournament_model_id=MODEL_ID)
     cfg.risk.enforce_feature_health = False
+    cfg.risk.enforce_kill_switch = enforce_kill_switch
     if checkpoint is not None:
         cfg.trader.checkpoint_path = str(checkpoint)
     trader = create_live_trader(cfg, strategy="directional", domain="weather", paper=True)
@@ -184,6 +216,104 @@ def test_a_book_restored_tripped_still_observes_and_places_no_order(tmp_path, mo
     _cycle(trader)
     assert trader._risk_manager.kill_switch.is_triggered
     _assert_observed_and_placed_nothing(db, seams)
+
+
+def test_with_layer_1_overridden_a_tripped_book_still_places_no_order(tmp_path, monkeypatch):
+    """#2373 round 2, CODE 1 (the verifier's override scenario). With the operator override
+    (enforce_kill_switch=False) Layer 1 does not run, so the ladder APPROVES. The trip break
+    this loop used to have was the only barrier on the tick chain (base: 0 orders; round 1:
+    4). The direct trip gate after check_signal restores it, and the book still observes."""
+    trader, db, seams = _compose_book(tmp_path, monkeypatch, enforce_kill_switch=False)
+    _cycle(trader, trip="test #2373 override")
+    assert trader._risk_manager.kill_switch.is_triggered
+    assert {r["contract_id"] for r in _observations(db)} == set(CONTRACTS)
+    assert seams.checks and {layer for _, _, layer in seams.checks} == {"all_passed"}, (
+        "vacuous: the override did not take Layer 1 out"
+    )
+    assert {r["contract_id"] for r in _decisions(db)} == {c for c, _, _ in seams.checks}
+    assert seams.placed == [], f"a tripped book placed orders under the override: {seams.placed}"
+    assert seams.venue_writes == []
+
+
+def _price_feed_of(trader, kind):
+    feeds = [trader._price_feed]
+    while feeds:
+        f = feeds.pop()
+        if isinstance(f, kind):
+            return f
+        feeds.extend(getattr(f, "_feeds", ()))
+    raise AssertionError(f"no {kind.__name__} composed")
+
+
+def _stale_book_fills(tmp_path, monkeypatch, *, trip: bool) -> list[tuple[str, str, int, int]]:
+    """The round-1 verifier's scenario. A YES order rests at the SYNTHETIC ask (below the
+    venue's). Then the venue goes one-sided on the contract, its quote ages out, and the
+    authenticated price feed skips it (three failures), so only the loop's own paper
+    price sync can move the book. Returns the fills of the cycle after that."""
+    from datetime import timedelta
+
+    from sibyl.execution.price_feed import KalshiPriceFeed
+    from sibyl.execution.quote_feed import KalshiQuoteFeed
+
+    trader, _db, _seams = _compose_book(tmp_path, monkeypatch)
+    client = trader._client
+    quotes = _price_feed_of(trader, KalshiQuoteFeed)
+    prices = _price_feed_of(trader, KalshiPriceFeed)
+    cid = CONTRACTS[3]
+    bid, ask = BOOK[cid]
+    fills: list[tuple[str, str, int, int]] = []
+
+    async def go() -> None:
+        await trader.start()
+        try:
+            quotes._last_sweep_at = None
+            await trader._poll_cycle()  # installs the fresh kalshi_live quotes
+            market = client._markets[cid]
+            synthetic_ask = market.mid_price_cents + market.half_spread_cents
+            assert synthetic_ask < ask, "not the scenario: the synthetic ask must undercut"
+            rest = Signal(
+                contract_id=cid,
+                side=Side.YES,
+                quantity=2,
+                price_cents=synthetic_ask,
+                edge_cents=5,
+                model_prob=0.5,
+                confidence=0.5,
+                strategy="rest",
+                domain="weather",
+            ).to_order()
+            assert (await client.place_order(rest)).is_active, "the order must REST"
+            if trip:
+                trader._risk_manager.kill_switch.manual_trigger("test #2373 stale book")
+            monkeypatch.setitem(BOOK, cid, (bid, 0))  # the venue goes one-sided
+            market.quote_updated_at = datetime.now(UTC) - timedelta(seconds=1000)
+            prices._failures[cid] = 3
+            before = len(client._fills)
+            quotes._last_sweep_at = None
+            await trader._poll_cycle()
+            fills.extend(
+                (f.contract_id, f.side.value, f.price_cents, f.quantity)
+                for f in client._fills[before:]
+            )
+        finally:
+            await trader.stop()
+
+    asyncio.run(go())
+    return fills
+
+
+def test_a_tripped_book_does_not_sweep_fill_a_resting_order_against_a_stale_book(
+    tmp_path, monkeypatch
+):
+    """#2373 round 2, CODE 2. The loop's paper price sync (set_price) re-sweeps resting
+    orders; against a stale synthetic book it FILLED the resting YES while tripped (round 1:
+    YES 2@49; base, whose trip break skipped the sync: none). Skipped while tripped."""
+    assert _stale_book_fills(tmp_path, monkeypatch, trip=True) == []
+
+
+def test_control_untripped_the_same_book_does_fill_the_resting_order(tmp_path, monkeypatch):
+    """The control that makes the red above mean something: untripped, the same sync fills."""
+    assert _stale_book_fills(tmp_path, monkeypatch, trip=False) != []
 
 
 # --------------------------------------------------------------------------------------
@@ -322,6 +452,20 @@ def test_an_exit_under_a_trip_is_refused_on_both_chains_and_places_no_order():
     assert layers, "vacuous: no exit reached the risk ladder"
     assert set(layers) == {"kill_switch"}, layers
     m["executor"].submit_signal.assert_not_awaited()
+
+
+def test_a_trip_skips_the_stale_maker_requote_and_still_evicts():
+    """#2373 round 2 (M8 survived round 1). The requote cancels a stale maker order and
+    RE-SUBMITS it without check_signal, an order path Layer 1 never sees, so its trip gate
+    is the only one. Under a trip it must not run; untripped it does. Eviction of old
+    tracked orders is bookkeeping and runs either way."""
+    trader, m = _ladder_trader([CID_A])
+    _run(trader)
+    assert m["executor"].sweep_stale_orders.await_count == 1, "the control: untripped, it runs"
+    trader._risk_manager.kill_switch.manual_trigger("test #2373 requote")
+    _run(trader, cycles=2)
+    assert m["executor"].sweep_stale_orders.await_count == 1, "a tripped book requoted"
+    assert m["executor"].evict_stale_tracked.call_count == 3
 
 
 def _two_per_contract(cid: str) -> list[Signal]:

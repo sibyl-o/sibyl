@@ -12,6 +12,22 @@ from sibyl.risk.kill_switch import (
 )
 
 
+@pytest.fixture
+def no_database(monkeypatch):
+    """A trip consults LessonsStore through sibyl.db (fail-soft). The #2373 tests below seal
+    it, so they never open a connection to whatever host the environment names: a new
+    connection and a borrow from an existing pool both raise before a socket opens."""
+    import psycopg2
+
+    import sibyl.db as sibyl_db
+
+    def refuse(*args, **kwargs):
+        raise psycopg2.OperationalError("no database in the #2373 kill-switch tests")
+
+    monkeypatch.setattr(psycopg2, "connect", refuse)
+    monkeypatch.setattr(sibyl_db.SibylDatabase, "_fresh_connection", refuse)
+
+
 class TestKillSwitchInit:
     """Kill switch initialization and defaults."""
 
@@ -158,7 +174,7 @@ class TestConsecutiveErrors:
         event = ks.record_error()  # Back to 1
         assert event is None
 
-    def test_a_success_while_tripped_keeps_the_trip_count(self):
+    def test_a_success_while_tripped_keeps_the_trip_count(self, no_database):
         """#2373: while triggered, a success leaves the error count alone, as an error does.
         The per-contract loop now runs under a trip and records a success per contract, so
         without this a consecutive_errors trip's count would be zeroed in the checkpoint."""
@@ -174,6 +190,21 @@ class TestConsecutiveErrors:
         ks.record_error()
         ks.record_success()
         assert ks.snapshot_state()["consecutive_errors"] == 0, "untripped, a success still resets"
+
+    def test_a_success_under_a_restored_trip_keeps_the_count(self, no_database):
+        """#2373 round 2 (M3): the guard keys on the TRIP, not on its event. A trip restored
+        from a checkpoint carries no event, and a guard keyed on the event let a success
+        zero its count."""
+        config = KillSwitchConfig(max_consecutive_errors=3)
+        before = KillSwitch(initial_equity_cents=100_000, config=config)
+        for _ in range(3):
+            before.record_error()
+        ks = KillSwitch(initial_equity_cents=100_000, config=config)
+        ks.restore_state(before.snapshot_state())
+        assert ks.is_triggered and ks.trigger_event is None, "not the restored-trip shape"
+        assert ks.snapshot_state()["consecutive_errors"] == 3
+        ks.record_success()
+        assert ks.snapshot_state()["consecutive_errors"] == 3
 
     def test_consecutive_errors_trigger(self):
         """10 consecutive errors triggers kill switch."""

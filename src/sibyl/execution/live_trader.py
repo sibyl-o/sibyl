@@ -341,6 +341,14 @@ from sibyl.learning.alpha_event_ledger import (  # noqa: E402
 _UNSET = object()
 
 
+class _NoTripReported:
+    """No kill-switch trip has had its first refusal reported yet (#2373). A type of its
+    own, compared by identity: distinct from a restored trip's key, which is None."""
+
+
+_NO_TRIP_REPORTED = _NoTripReported()
+
+
 def _wx_generation_source() -> Any:
     """The weather ladder-cache module, as a patchable seam for tests."""
     from sibyl.domains.weather import ladder_cache
@@ -1214,8 +1222,9 @@ class LiveTrader:
         # #2373: a trip no longer stops the loop, so Layer 1 refuses every signal every
         # cycle. The first kill-switch refusal of a trip is reported in full; the rest
         # are counted. The key is the trip event's triggered_at (None for a trip
-        # restored from a checkpoint, which carries no event); _UNSET until the first.
-        self._kill_switch_breach_reported: Any = _UNSET
+        # restored from a checkpoint, which carries no event); _NO_TRIP_REPORTED until
+        # the first.
+        self._kill_switch_breach_reported: datetime | None | _NoTripReported = _NO_TRIP_REPORTED
         self._kill_switch_breaches_counted = 0
         self._cycle_kill_switch_breaches_counted = 0
         self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
@@ -2225,8 +2234,16 @@ class LiveTrader:
                     )
                     continue
                 # Sync paper client with real orderbook prices so fills
-                # happen at realistic market levels, not BS-implied
-                if ob is not None and hasattr(self._client, "set_price"):
+                # happen at realistic market levels, not BS-implied.
+                # #2373: NOT while tripped. set_price re-sweeps resting orders, and a
+                # contract the Kalshi feed skipped carries a stale synthetic book, so the
+                # sync could fill a resting order the trip was meant to freeze. Before
+                # #2373 the trip's break skipped this; observation does not need it.
+                if (
+                    ob is not None
+                    and hasattr(self._client, "set_price")
+                    and not self._risk_manager.kill_switch.is_triggered
+                ):
                     bid = ob.best_bid_cents
                     ask = ob.best_ask_cents
                     real_mid = (bid + ask) // 2 if bid is not None and ask is not None else 0
@@ -2847,6 +2864,19 @@ class LiveTrader:
             # Risk check (includes liquidity gate via order book)
             # Reuse positions fetched above to avoid TOCTOU race
             result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
+            # #2373: a DIRECT trip gate, independent of Layer 1's enforce flag. With the
+            # operator override (enforce_kill_switch=False) Layer 1 does not run, and the
+            # trip break this loop used to have was the only barrier on this chain. So a
+            # tripped book still observes (it got here), and its approval becomes a refusal.
+            if result.approved and self._risk_manager.kill_switch.is_triggered:
+                result = RiskCheckResult(
+                    approved=False,
+                    signal=signal,
+                    reason="Kill switch active (direct trip gate; Layer 1 not enforced)",
+                    layer="kill_switch",
+                    original_quantity=signal.quantity,
+                    kill_switch_active=True,
+                )
 
             # Cache state-bound rejections so the next cycle short-circuits.
             # Excluded layers (kill_switch, liquidity) per the rationale above.
@@ -5790,16 +5820,22 @@ class LiveTrader:
         event's ``triggered_at``, so a new trip reports again. A trip restored from a
         checkpoint has no event and is keyed None. Only a refusal while the switch IS
         triggered is counted: the data-quality halt also refuses with layer
-        ``kill_switch`` but is not a trip, and stays reported every time. The audit row,
-        the trades.jsonl signal line and ``_cycle_signals`` are written by the caller
-        for every signal, as before.
+        ``kill_switch`` but is not a trip, and stays reported every time. (While the
+        switch is triggered no data-quality refusal can arise: Layer 1 returns the trip's
+        refusal before it reads the halt, and with Layer 1 not enforced the direct trip
+        gate in ``_handle_market_data`` is the refusal. So every kill_switch-layer refusal
+        counted here is the trip's.) The audit row, the trades.jsonl signal line and
+        ``_cycle_signals`` are written by the caller for every signal, as before.
+
+        The counts are of SUPPRESSED refusals only: a trip's first refusal is reported,
+        not counted.
         """
         kill_switch = self._risk_manager.kill_switch
         if result.layer == "kill_switch" and kill_switch.is_triggered:
             event = kill_switch.trigger_event
             trip = event.triggered_at if event is not None else None
-            # _UNSET (nothing reported yet) equals no key, not even a restored trip's None
-            if self._kill_switch_breach_reported == trip:
+            reported = self._kill_switch_breach_reported
+            if reported is not _NO_TRIP_REPORTED and reported == trip:
                 self._kill_switch_breaches_counted += 1
                 self._cycle_kill_switch_breaches_counted += 1
                 return
@@ -7461,7 +7497,8 @@ class LiveTrader:
             "signals_approved": self._signals_approved,
             "signals_blocked": self._signals_blocked,
             "signals_blocked_band": self._signals_blocked_band,
-            # #2373: kill-switch refusals counted instead of logged, since start.
+            # #2373: kill-switch refusals counted instead of logged, since start (each
+            # trip's first refusal is logged, not counted).
             "kill_switch_breaches_counted": self._kill_switch_breaches_counted,
             # #2365: startup loads of this book's registry that found it unreadable.
             "signal_registry_corrupt_loads": signal_registry_store.LOAD_COUNTS["corrupt"],
