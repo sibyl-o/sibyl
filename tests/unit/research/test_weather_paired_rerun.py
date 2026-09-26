@@ -316,3 +316,21 @@ def test_every_weather_consumer_sees_one_record_for_a_duplicated_round(tmp_path,
     a, b = probe(t, spec.name), probe(t2, next(iter(specs2.values())).name)
     assert a == b
     assert len(a["walk_rounds"]) == len(a["posterior_rounds"]) == 3
+
+
+def test_a_legacy_matrix_key_under_another_offset_still_matches_its_round(tmp_path, monkeypatch):
+    """A family matrix stored under a non-UTC spelling of its round's instant (a state file
+    written before --as-of was normalised) is still that round's matrix. The walk uses
+    the max-stat on it, never the Bonferroni fallback a missing matrix forces."""
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw))
+    _, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {THETA: _good25()})
+    (spec,) = specs.values()
+    newest = max(t.state.family_matrices)
+    assert newest == "2026-10-05T17:00:00+00:00"
+    t.state.family_matrices["2026-10-05T13:00:00-04:00"] = t.state.family_matrices.pop(newest)
+    _decide(t, reg)
+    pg = next(r for r in rows if r["subject_id"] == spec.name)["reason_detail"]["paired_gate"]
+    assert [s["method"] for s in pg["streak"]] == ["maxstat"] * 3
