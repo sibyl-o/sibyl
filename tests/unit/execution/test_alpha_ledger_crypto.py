@@ -700,6 +700,30 @@ def test_a_book_records_and_recovers_under_one_identity(tournament, production, 
         assert recovered is None
 
 
+def test_record_and_recovery_both_read_the_one_helper(monkeypatch):
+    """#2357 B1: the record site and the recovery scope CALL `_ledger_model_id()`, rather
+    than each restating its body. The helper is patched to an id no config field holds;
+    both sides must follow it (a copy of the body would record under the tournament id)."""
+    monkeypatch.setattr(LiveTrader, "_ledger_model_id", lambda self: "helper_model")
+    db = _FakeLedgerDb()
+    cache = {m: (1, f"models/{m}") for m in ("t_model", "helper_model", "sig_model")}
+    lt = _make_trader(db, tournament_model_id="t_model", model_cache=cache)
+    sig = _sig("KXCPIYOY-26OCT-T3.0", domain="economics")
+    sig.metadata = {"model_id": "sig_model"}
+    lt._record_alpha_prediction(sig)
+    assert [r["model_id"] for r in db.rows] == ["helper_model"]
+
+    asked: list[str] = []
+
+    def _spy(contract_id: str, *, model_id: str) -> Any:
+        asked.append(model_id)
+        return None
+
+    lt._alpha_ledger.lookup_open_identity = _spy  # type: ignore[method-assign]
+    lt._recover_ledger_identity(sig.contract_id)
+    assert asked == ["helper_model"]
+
+
 # ── ADR-021 #24 end-to-end: ensemble side='no' records P(YES), not P(bet side) ──
 
 

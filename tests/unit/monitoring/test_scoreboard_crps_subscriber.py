@@ -243,17 +243,19 @@ def test_crps_branch_persists_a_crps_series_row(tmp_path):
 
 
 def test_crps_health_exports_the_ledger_miss_split(tmp_path):
-    """#2357: the CRPS series health carries BOTH ledger counters: genuine misses and the
-    settlements that carried no identity at all."""
+    """#2357: the PERSISTED CRPS line's health carries all three ledger counters: skipped
+    predictions, genuine misses, and the settlements that carried no identity at all. Three
+    distinct values, so a key that read the wrong counter could not pass."""
     from types import SimpleNamespace
 
     db = WeatherLedgerFakeDb()
     cfg = ScoreboardConfig(crps_domains=("weather",), data_root=tmp_path)
     counters = SimpleNamespace(
-        skipped_missing_identity=0, unmatched_settlements=2, unmatched_no_identity=5
+        skipped_missing_identity=1, unmatched_settlements=2, unmatched_no_identity=5
     )
     _drive(db, cfg, health_ledger=counters)
     rec = json.loads((tmp_path / "weather" / "rolling_ic.jsonl").read_text().splitlines()[-1])
+    assert rec["health"]["ledger_skipped_missing_identity"] == 1
     assert rec["health"]["ledger_unmatched_settlements"] == 2
     assert rec["health"]["ledger_unmatched_no_identity"] == 5
 

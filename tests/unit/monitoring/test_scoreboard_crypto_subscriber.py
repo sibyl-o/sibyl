@@ -288,21 +288,26 @@ def test_crypto_two_events_writes_rps_series_and_sidecar(tmp_path):
 
 
 def test_crypto_health_exports_the_ledger_miss_split(tmp_path):
-    """#2357: the scalar (RPS) series health carries BOTH ledger counters."""
+    """#2357: the PERSISTED scalar (RPS) sidecar line carries all three ledger counters
+    (C2b: the in-memory result alone reaches no reader that outlives the process). Three
+    distinct values, so a key that read the wrong counter could not pass."""
+    import json
     from types import SimpleNamespace
 
     db = ScalarLedgerFakeDb()
     cfg = ScoreboardConfig(bootstrap_n=200, data_root=tmp_path)
     counters = SimpleNamespace(
-        skipped_missing_identity=0, unmatched_settlements=3, unmatched_no_identity=7
+        skipped_missing_identity=4, unmatched_settlements=3, unmatched_no_identity=7
     )
     _ledger, scoreboard = _run(
         db, cfg, ["KXBTC-26JUN0508", "KXBTC-26JUN0512"], health_ledger=counters
     )
     assert scoreboard.last_scalar_result is not None
-    health = scoreboard.last_scalar_result.health
-    assert health["ledger_unmatched_settlements"] == 3
-    assert health["ledger_unmatched_no_identity"] == 7
+    rec = json.loads((tmp_path / "crypto" / "rolling_ic.jsonl").read_text().splitlines()[-1])
+    assert rec["metric_kind"] == "rps"
+    assert rec["ledger_skipped_missing_identity"] == 4
+    assert rec["ledger_unmatched_settlements"] == 3
+    assert rec["ledger_unmatched_no_identity"] == 7
 
 
 def test_crypto_batch_by_event_dedup_skips_redundant_recompute(tmp_path):

@@ -28,6 +28,7 @@ from sibyl.learning.settlement_bus import SettlementEvent
 from sibyl.markets.base import Side
 from sibyl.monitoring.scoreboard import (
     _LEDGER_SELECT,
+    LEDGER_HEALTH_KEYS,
     ScoreboardConfig,
     ScoreboardSubscriber,
     _dedupe_earliest_per_contract,
@@ -768,10 +769,21 @@ def test_scoreboard_surfaces_ledger_health_counters(tmp_path):
 
     assert scoreboard.last_result is not None
     health = scoreboard.last_result.health
-    assert health["ledger_skipped_missing_identity"] == 1
-    assert health["ledger_unmatched_settlements"] == 0
-    assert health["ledger_unmatched_no_identity"] == 2
     assert "scoreboard_skipped_no_identity" in health
+    # The counters must reach the PERSISTED sidecar line, the reader that outlives the
+    # process (#2357 C2b), not only the in-memory result.
+    import json
+
+    lines = (tmp_path / "nfl" / "rolling_ic.jsonl").read_text().splitlines()
+    persisted = json.loads(lines[-1])
+    assert {k: persisted[k] for k in LEDGER_HEALTH_KEYS} == {
+        "ledger_skipped_missing_identity": 1,
+        "ledger_unmatched_settlements": 0,
+        "ledger_unmatched_no_identity": 2,
+    }
+    assert {k: health[k] for k in LEDGER_HEALTH_KEYS} == {
+        k: persisted[k] for k in LEDGER_HEALTH_KEYS
+    }
 
 
 def test_scoreboard_write_failure_is_fail_soft(tmp_path):

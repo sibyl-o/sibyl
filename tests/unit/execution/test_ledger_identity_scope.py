@@ -145,6 +145,26 @@ def test_the_registrys_own_model_id_beats_the_stamp(tmp_path, monkeypatch):
     assert event.model_id == "sig_model"
 
 
+def test_the_metadatas_model_id_beats_the_registry_entrys_top_level_one(tmp_path, monkeypatch):
+    """#2357 T8, BOTH present: the entry's metadata `model_id` wins over its top-level one.
+
+    The metadata's is what `mint_signal_provenance` stamped at RECORD time, i.e. the ledger
+    row's own identity; the top-level one is the tournament id copied in for the rec
+    publisher. And `model_version` comes ONLY from the metadata, so the natural key's
+    (model_id, model_version) pair must come from that one source, or an event could carry
+    one model's id with another model's version."""
+    sig_data = {
+        "domain": "weather",
+        "side": "yes",
+        "model_prob": 0.6,
+        "model_id": "sig_model",
+        "metadata": {"model_id": "meta_model", "model_version": 3, "prediction_id": "p-1"},
+    }
+    event, ledger = _settle_one(WEATHER, sig_data, tmp_path, monkeypatch, tournament="t_model")
+    assert (event.model_id, event.model_version, event.prediction_id) == ("meta_model", 3, "p-1")
+    assert ledger.asked == []  # a version in memory: nothing to recover
+
+
 def test_control_a_non_ledger_domain_event_is_not_stamped(tmp_path, monkeypatch):
     """Only the ledger reads a stamped id; every other domain's event is left as it was
     (model_id None when neither the registry nor the signal carried one)."""

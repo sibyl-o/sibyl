@@ -852,6 +852,9 @@ def test_a_settlement_with_no_identity_is_counted_as_by_design_not_as_a_miss(cap
     assert len(db.rows) == 0
     (rec,) = [r for r in caplog.records if "no ledger identity" in r.getMessage()]
     assert rec.levelname == "INFO"
+    # The distinctive words, not only the substring used to find the record.
+    assert "(no prediction_id, no model_id); not matched, by design" in rec.getMessage()
+    assert rec.getMessage().endswith("no_identity=1")
     assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
