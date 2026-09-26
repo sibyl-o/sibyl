@@ -1038,6 +1038,8 @@ class TestStats:
             "signals_approved",
             "signals_blocked",
             "signals_blocked_band",
+            # #2365: startup loads that found this book's registry unreadable.
+            "signal_registry_corrupt_loads",
             "api_errors",
             # Shadow health, surfaced so a dead shadow leg is visible to a probe
             # rather than only to whoever greps journald.

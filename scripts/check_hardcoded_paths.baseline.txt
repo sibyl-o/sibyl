@@ -15,7 +15,6 @@ src/sibyl/learning/lessons_vector.py::/home/sibyl/sibyl/data/lessons_vector.lanc
 src/sibyl/learning/playbook_vector.py::/home/sibyl/sibyl/data/playbooks_vector.lance
 src/sibyl/learning/trajectory_index.py::/home/sibyl/sibyl/data/trajectories_vector.lance
 src/sibyl/mcp/server.py::/home/sibyl/sibyl/.venv/bin/sibyl-mcp
-src/sibyl/mcp/server.py::/home/sibyl/sibyl/data/signal_registry.json
 src/sibyl/monitoring/portal_routes.py::/home/sibyl/claude-routines/logs
 src/sibyl/monitoring/portal_routes.py::/home/sibyl/gh-runner/_diag
 src/sibyl/monitoring/portal_routes.py::/home/sibyl/gh-runner/_diag/

@@ -2882,20 +2882,12 @@ def _restore_checkpoint(
     except FileNotFoundError:
         logger.info("No checkpoint at %s, starting fresh", trader_config.checkpoint_path)
 
-    # Load signal registry for settlement pairing
-    import json
+    # Load signal registry for settlement pairing: this book's OWN file only (#2365).
+    # The retired shared <dir>/signal_registry.json is never read; an unreadable own
+    # file is renamed aside, logged at ERROR and counted, and the book starts empty.
+    from sibyl.execution.signal_registry_store import load_registry
 
-    reg_path = Path(trader_config.checkpoint_path).parent / "signal_registry.json"
-    if reg_path.is_file():
-        try:
-            signal_registry = json.loads(reg_path.read_text())
-            logger.info(
-                "Loaded signal registry (%d entries) from %s",
-                len(signal_registry),
-                reg_path,
-            )
-        except Exception:
-            logger.warning("Failed to load signal registry", exc_info=True)
+    signal_registry = load_registry(trader_config.checkpoint_path)
 
     return pnl_tracker, signal_registry
 
