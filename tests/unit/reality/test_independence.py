@@ -168,7 +168,13 @@ def _every_import(path: Path, package: str | None = None) -> set[str]:
                 except ImportError:
                     names.add(_UNRESOLVED_RELATIVE)
                     continue
-            names.add(module)
+            # A `from` binds only the names it imports. Its base runs but is not
+            # bound, and a bare top-level base (`sibyl` in `from sibyl import db`, or
+            # `from .. import db` here) matches no forbidden prefix: what that
+            # package's __init__ imports is the closure test's to check. `import
+            # sibyl` BINDS the package and still records it.
+            if "." in module:
+                names.add(module)
             names.update(f"{module}.{alias.name}" for alias in node.names)
         elif isinstance(node, ast.Call):
             func = node.func
@@ -198,6 +204,40 @@ def _settle_path_imports(path: Path, package: str | None = None) -> list[str]:
 def _unreadable_imports(path: Path, package: str | None = None) -> list[str]:
     """The imports of ``path`` no static guard can resolve: each is a ``<…>`` marker."""
     return sorted(m for m in _every_import(path, package) if m.startswith("<"))
+
+
+#: Builtins that import, or run code that imports, past any static reading.
+_REFUSED_BUILTINS = {"__import__", "exec", "eval", "compile"}
+
+
+def _dynamic_import_constructs(path: Path) -> list[str]:
+    """Each construct in ``path`` that can import past a static reading.
+
+    sibyl.reality has no use for any of them, so they are refused OUTRIGHT, whatever
+    their argument (a panel round built each one past the name-based check in
+    `_every_import`): any import of ``importlib`` (so an aliased or relative
+    ``import_module`` never arises); the builtins ``__import__``, ``exec``, ``eval`` and
+    ``compile`` named anywhere (called, aliased or passed on); and ``__import__``
+    reached as an attribute (``builtins.__import__``) or by name in a string
+    (``getattr(…, "__import__")``). ``re.compile`` is an attribute, not the builtin.
+    """
+    import ast
+
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if isinstance(node, ast.Import):
+            found.update(
+                f"import {a.name}" for a in node.names if a.name.split(".")[0] == "importlib"
+            )
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "importlib":
+            found.add(f"from {node.module} import")
+        elif isinstance(node, ast.Name) and node.id in _REFUSED_BUILTINS:
+            found.add(f"the builtin {node.id}")
+        elif isinstance(node, ast.Attribute) and node.attr == "__import__":
+            found.add("__import__ as an attribute")
+        elif isinstance(node, ast.Constant) and node.value == "__import__":
+            found.add("__import__ named in a string")
+    return sorted(found)
 
 
 def _unexpected_sibyl_imports(path: Path, package: str | None = None) -> list[str]:
@@ -364,3 +404,70 @@ class TestNoLazyImportDodge:
         assert _package_of(REALITY / "__init__.py") == "sibyl.reality"
         assert _package_of(REALITY / "sub" / "newcomer.py") == "sibyl.reality.sub"
         assert _package_of(tmp_path / "probe.py") is None
+
+    def test_control_the_storage_layer_reached_through_its_package_is_allowed(self, tmp_path):
+        # `from .. import db` (and `from sibyl import db`) reach sibyl.db, the
+        # permitted storage layer, through the bare package, which they do not bind.
+        probe = tmp_path / "probe.py"
+        probe.write_text("from .. import db\nfrom sibyl import db as storage\n")
+        assert _unexpected_sibyl_imports(probe, "sibyl.reality") == []
+        assert _settle_path_imports(probe, "sibyl.reality") == []
+
+    def test_the_package_bound_by_import_sibyl_is_still_refused(self, tmp_path):
+        # `import sibyl` BINDS the package, so sibyl.learning is one attribute chain
+        # away in any process that has already loaded it.
+        probe = tmp_path / "probe.py"
+        probe.write_text("def f():\n    import sibyl\n    return sibyl.learning\n")
+        assert _unexpected_sibyl_imports(probe, "sibyl.reality") == ["sibyl"]
+
+
+class TestNoDynamicImportAtAll:
+    """Imports no static reading can follow are refused outright in sibyl.reality.
+
+    The name-based check in `_every_import` reads `import_module("x")` with a constant
+    name. It cannot follow an aliased importer, a relative name handed to one,
+    `__import__` through an alias or an attribute, or an import written as a string
+    for exec/eval/compile. sibyl.reality has no use for any of them, so the rule is
+    their absence, not a reading of them.
+    """
+
+    @pytest.mark.parametrize("path", REALITY_MODULES, ids=_IDS)
+    def test_no_module_in_the_package_imports_past_a_static_reading(self, path):
+        constructs = _dynamic_import_constructs(path)
+        assert constructs == [], f"{path.name}: {constructs}; sibyl.reality has no use for them"
+
+    @pytest.mark.parametrize(
+        "body, construct",
+        [
+            (["from importlib import import_module as im", "im('sibyl.learning')"],
+             "from importlib import"),
+            (["import importlib", "importlib.import_module('..learning', package=__package__)"],
+             "import importlib"),
+            (["import importlib.util", "importlib.util.find_spec('sibyl.learning')"],
+             "import importlib.util"),
+            (["imp = __import__", "imp('sibyl.learning')"], "the builtin __import__"),
+            (["import builtins", "builtins.__import__('sibyl.learning')"], "__import__ as an attribute"),
+            (["getattr(__builtins__, '__import__')('sibyl.learning')"], "__import__ named in a string"),
+            (["exec('import sibyl.learning')"], "the builtin exec"),
+            (["eval(\"__import__('sibyl.learning')\")"], "the builtin eval"),
+            (["compile('import sibyl.learning', '<s>', 'exec')"], "the builtin compile"),
+        ],
+        ids=["aliased-importer", "relative-name", "importlib-util", "aliased-__import__",
+             "builtins-attribute", "getattr-string", "exec", "eval", "compile"],
+    )  # fmt: skip
+    @pytest.mark.parametrize("nested", [True, False], ids=["in-function", "top"])
+    def test_each_dynamic_import_shape_is_refused(self, tmp_path, body, construct, nested):
+        probe = tmp_path / "probe.py"
+        lines = [f"    {line}" for line in body] if nested else body
+        probe.write_text(("def f():\n" if nested else "") + "\n".join(lines) + "\n")
+        assert construct in _dynamic_import_constructs(probe)
+
+    def test_control_ordinary_code_is_not_a_dynamic_import(self, tmp_path):
+        # `re.compile` is an attribute, not the builtin; getattr of any other name is
+        # ordinary (kalshi_determination.py reads `getattr(resp, "status_code", None)`).
+        probe = tmp_path / "probe.py"
+        probe.write_text(
+            "import re\nPAT = re.compile('x')\n\n"
+            "def f(resp):\n    return getattr(resp, 'status_code', None)\n"
+        )
+        assert _dynamic_import_constructs(probe) == []
