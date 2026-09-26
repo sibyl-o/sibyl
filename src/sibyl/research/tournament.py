@@ -3550,9 +3550,28 @@ class WeatherTournament(Tournament):
                 f"{name!r} has no registered predictor: no paired evidence",
             )
         k, family_digests = self._family_evidence()
+        # A re-run of one --as-of (late settlements, a correction) APPENDS a second record
+        # at the same round_at, and overwrites that round's family matrix. The walk sorts
+        # by round_at with a stable sort, so it met the FIRST-recorded, stale twin first.
+        # A passing re-run 0 s later was then skipped as "not spaced", and a correction that
+        # failed G5 was ignored. Keep the LAST-recorded record of each round_at, the base
+        # streak's tie rule (_consecutive_lead_streak's rounds_by_at), and say so.
+        latest: dict[str, RoundResult] = {}
+        dupes: set[str] = set()
+        for r in self.rounds_for(name):
+            if r.round_at in latest:
+                dupes.add(r.round_at)
+            latest[r.round_at] = r
+        if dupes:
+            logger.warning(
+                "tournament[weather]: %s has more than one record at round_at %s (a re-run); "
+                "the paired gate judges the LAST-recorded record of each",
+                name,
+                ", ".join(sorted(dupes)),
+            )
         rounds = [
             pg.RoundInput(r.round_at, r.ic, r.paired, self.state.family_matrices.get(r.round_at))
-            for r in self.rounds_for(name)
+            for r in latest.values()
         ]
         return pg.assess(
             rounds,

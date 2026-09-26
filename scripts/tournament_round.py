@@ -348,6 +348,17 @@ def _utc(value: Any) -> datetime | None:
     return ts.astimezone(UTC) if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
+def _as_of_utc(value: str) -> str:
+    """``--as-of`` as it is STORED: the UTC isoformat of the instant, in the same format as
+    a timer run's ``_now_iso()``. Every round_at, and the family-matrix key, is then UTC.
+    The paired gate orders rounds by the round_at STRING, and a raw offset broke that:
+    ``03:30-04:00`` (07:30Z) sorted older than a ``06:42+00:00`` timer round."""
+    ts = _utc(value)
+    if ts is None:  # main() rejects this at parse time; never store an unparsed stamp
+        raise ValueError(f"--as-of {value!r} is not an ISO-8601 timestamp")
+    return ts.isoformat()
+
+
 def _not_forward_reason(spec: Any, as_of: str) -> str | None:
     """Why a PREDICTOR challenger's round at ``as_of`` must not be scored, or None.
 
@@ -817,7 +828,7 @@ def main() -> int:
         )
         return 1
 
-    as_of = args.as_of or _now_iso()
+    as_of = _as_of_utc(args.as_of) if args.as_of else _now_iso()
 
     # RSI PR-5: register the committed weather family BEFORE scoring. A θ registered
     # now falls after as_of, so this round skips it as not yet forward. The same
