@@ -128,6 +128,19 @@ INHERITED_SETTLE_REASONS = frozenset({"venue_determination", "venue_determined_u
 # to compare.
 UNLABELLED_COPY_EPOCH = datetime(2026, 9, 23, 23, 53, tzinfo=UTC)
 
+
+def _settled_after_epoch(value: Any) -> bool:
+    """True only for a datetime settled strictly after `UNLABELLED_COPY_EPOCH`.
+
+    A NAIVE datetime is read as UTC (the column is UTC; comparing naive with aware would
+    raise and take the whole check with it). Anything that is not a datetime (a string,
+    None) cannot be placed and is not counted.
+    """
+    if not isinstance(value, datetime):
+        return False
+    return (value if value.tzinfo else value.replace(tzinfo=UTC)) > UNLABELLED_COPY_EPOCH
+
+
 EXIT_PASS = 0
 EXIT_SCRIPT_ERROR = 1
 EXIT_FAIL = 2
@@ -483,9 +496,7 @@ def evaluate_agreement(
         report.unlabelled_copies_after_epoch = sum(
             1
             for row in ledger_rows
-            if not row.get("settle_reason")
-            and isinstance(row.get("settled_at"), datetime)
-            and row["settled_at"] > UNLABELLED_COPY_EPOCH
+            if not row.get("settle_reason") and _settled_after_epoch(row.get("settled_at"))
         )
 
     # Group captures by the key we asked the venue with. This is the JOIN, and it
@@ -849,7 +860,7 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         + ("  [UNMEASURABLE]" if report.settlement_age_unmeasurable else ""),
         f"    venue-settled, ledger open: {report.venue_settled_ledger_open} (informational)",
         f"    unlabelled venue copies   : {report.unlabelled_copies_after_epoch} "
-        f"(settle_reason NULL after {UNLABELLED_COPY_EPOCH.isoformat()}; informational"
+        f"(settle_reason NULL/empty after {UNLABELLED_COPY_EPOCH.isoformat()}; informational"
         + (", WARN)" if report.unlabelled_copies_after_epoch else ")"),
     ]
     if report.mismatch_examples:
@@ -926,7 +937,7 @@ def main(argv: list[str] | None = None) -> int:
         # read this count, so these rows cannot flip it; they only pad the AGREEs.
         report.reasons.append(
             f"WARN: {report.unlabelled_copies_after_epoch} weather row(s) settled after "
-            f"{UNLABELLED_COPY_EPOCH.isoformat()} carry settle_reason NULL. Since #2313 "
+            f"{UNLABELLED_COPY_EPOCH.isoformat()} carry settle_reason NULL/empty. Since #2313 "
             "the weather settler only copies the venue, so each is a venue copy the "
             "position path did not label (#2349), compared here as a derived verdict: "
             "an AGREE the venue gave itself. A provable backfill labels them"

@@ -4531,7 +4531,9 @@ class LiveTrader:
             # leaves it None and its rows keep NULL, unchanged.
             contract_id, favorable = _settlement_item[0], _settlement_item[1]
             realized_value = _settlement_item[2] if len(_settlement_item) > 2 else None
-            settle_reason = str(_settlement_item[3]) if len(_settlement_item) > 3 else None
+            # A 4th element of None is "no reason", never the string "None".
+            _reason = _settlement_item[3] if len(_settlement_item) > 3 else None
+            settle_reason = None if _reason is None else str(_reason)
             # Futures settle to a PRICE, not a binary 0/100¢ payout. record_settlement
             # deliberately rejects BUY/SELL, so the binary settle path below would leave
             # the tracker position open (drift at expiry) while the client drops it at a

@@ -1212,6 +1212,25 @@ class TestUnlabelledVenueCopiesAreCountedNotFailed:
         report = mod.evaluate_agreement(rows, dets, domain="economics", now=LATER_NOW)
         assert report.unlabelled_copies_after_epoch == 0
 
+    @pytest.mark.parametrize("settled_at", ["2026-09-25T12:00:00Z", None], ids=["string", "none"])
+    def test_a_settled_at_that_is_not_a_datetime_is_not_counted_and_never_crashes(self, settled_at):
+        # r1 (M2): the tripwire must never be the thing that takes the check down.
+        mod = _mod()
+        rows, dets = _two_armed(_settled("C", True, LATER_NOW - timedelta(hours=3)))
+        rows.append(_settled("D", True, settled_at))
+        report = mod.evaluate_agreement(rows, dets, domain="weather", now=LATER_NOW)
+        assert report.unlabelled_copies_after_epoch == 1  # C only
+
+    @pytest.mark.parametrize(
+        ("naive", "after"),
+        [(datetime(2026, 9, 23, 23, 54), True), (datetime(2026, 9, 23, 23, 52), False)],
+        ids=["naive-after", "naive-before"],
+    )
+    def test_a_naive_settled_at_is_read_as_utc(self, naive, after):
+        # r1 (Kimi): the column is UTC; a naive value compared with the aware epoch would
+        # raise. It is read as UTC, so the boundary holds for it too.
+        assert _mod()._settled_after_epoch(naive) is after
+
     def test_main_warns_prints_the_count_and_keeps_the_exit_code(
         self, monkeypatch, capsys, tmp_path
     ):
@@ -1228,7 +1247,7 @@ class TestUnlabelledVenueCopiesAreCountedNotFailed:
         assert "WARN: 1 weather row(s) settled after 2026-09-23T23:53:00+00:00" in out
         assert (
             "unlabelled venue copies   : 1 "
-            "(settle_reason NULL after 2026-09-23T23:53:00+00:00; informational, WARN)"
+            "(settle_reason NULL/empty after 2026-09-23T23:53:00+00:00; informational, WARN)"
         ) in out
         assert json.loads(out_json.read_text())["unlabelled_copies_after_epoch"] == 1
 

@@ -169,6 +169,45 @@ def test_control_a_settler_that_names_no_reason_still_writes_null(result, tmp_pa
     assert update["settle_reason"] is None
 
 
+def test_a_4_tuple_whose_reason_is_none_writes_null_not_the_string_none(tmp_path, monkeypatch):
+    """r1 (M1): a settler that returns a 4-tuple with no reason means "no reason"; a blind
+    str() would stamp the row with the literal string 'None'."""
+    update = _the_one_update(
+        _settle(lambda ids: [(HELD, False, 79.0, None)], tmp_path, monkeypatch)
+    )
+    assert update["settle_reason"] is None
+
+
+def test_a_venue_stamped_traded_row_is_still_a_fee_paying_executed_row():
+    """r1 (M4, reachable). After this change every venue-settled TRADED weather row carries
+    `venue_determination`. A reason in FORECAST_SETTLE_REASONS means "never traded, no
+    fee": adding a venue reason there would stop its fee being derived AND drop it from
+    measurement_health's executed/costed cohort, silently."""
+    from sibyl.learning.alpha_event_ledger import FORECAST_SETTLE_REASONS
+    from sibyl.monitoring import measurement_health
+    from sibyl.reality.determination_store import INHERITED_SETTLE_REASONS
+
+    assert FORECAST_SETTLE_REASONS.isdisjoint(INHERITED_SETTLE_REASONS)
+    for reason in INHERITED_SETTLE_REASONS:
+        assert f"'{reason}'" not in measurement_health._COST_ACCOUNTING_SELECT, reason
+    event = SettlementEvent(
+        contract_id=HELD,
+        predicted_prob=0.6,
+        outcome=False,
+        realized_pnl_cents=-324,
+        side="yes",
+        domain="weather",
+        settled_at=NOW,
+        entry_price_cents=9,
+        quantity=36,
+        settle_reason="venue_determination",
+    )
+    fee = AlphaEventLedger(db=_LedgerDb())._derive_cost_cents(  # type: ignore[arg-type]
+        event, quantity=36, settle_reason="venue_determination"
+    )
+    assert fee is not None and fee > 0
+
+
 def _agreement_mod() -> Any:
     name = "check_determination_agreement"
     if name in sys.modules:
@@ -241,3 +280,7 @@ def test_the_reason_survives_the_cross_process_bus():
     bare = _serialize_settlement(SettlementEvent(**{**event.__dict__, "settle_reason": None}))
     assert "settle_reason" not in bare
     assert _deserialize_settlement(bare).settle_reason is None
+    # r1 (M3): an EMPTY reason is a value, not an absence: it round-trips as itself.
+    empty = _serialize_settlement(SettlementEvent(**{**event.__dict__, "settle_reason": ""}))
+    assert empty["settle_reason"] == ""
+    assert _deserialize_settlement(empty).settle_reason == ""
