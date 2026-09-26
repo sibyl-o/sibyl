@@ -2286,3 +2286,59 @@ def test_an_older_round_that_stops_the_walk_before_g2_keeps_the_newest_judged(ol
     assert len(v.streak) == 1 and v.code in {G.PAIRED_STREAK_INCOMPLETE, G.PAIRED_MISSING}
     assert v.snapshot["judged"]["round_at"] == rounds[2].round_at
     assert v.snapshot["judged"]["passed"] is True
+
+
+# ── F1: a non-finite bound never reaches the archive ─────────────────────────────────
+#
+# A round whose replicates are mostly degenerate (C1 scores them ±inf by sign) has an
+# infinite critical value, so its bound is -inf. Before F1 only PASSING rounds reached
+# the snapshot, and a passing bound is finite. F1 records the failing newest round too.
+# Python's json.dumps writes -Infinity, which PostgreSQL's jsonb rejects ("invalid input
+# syntax for type json", measured on PG 16.11). record_verdict then logs a WARNING and
+# returns None: the row is lost. The snapshot must be storable: allow_nan=False is PG's
+# grammar.
+
+# Nine events share one gain and one differs: a resample draws only the nine with
+# probability 0.9**10 ≈ 0.35 > alpha, so the upper quantile of T* is +inf.
+DEGENERATE = [0.1] * 9 + [0.0]
+
+
+def test_the_degenerate_fixture_really_has_a_non_finite_bound():
+    """The premise of the two tests below, pinned: this round's bound is -inf."""
+    b = _bound(DEGENERATE, None, k=1)
+    assert b.method == "bonferroni" and not b.passed and b.lb is not None
+    assert math.isinf(b.lb) and b.lb < 0
+
+
+def test_a_non_finite_bound_is_recorded_as_none_and_the_snapshot_is_storable():
+    import json
+
+    rounds = [_week(0, _good(25), start=0), _week(1, _good(25), start=25),
+              _week(2, DEGENERATE, start=50)]  # fmt: skip
+    v = _assess(rounds)
+    j = v.snapshot["judged"]
+    assert j["code"] == G.PAIRED_LB_BELOW_DELTA and j["passed"] is False
+    assert j["lb"] is None and j["method"] == "bonferroni"
+    json.dumps(v.snapshot, allow_nan=False)  # raises on -Infinity: PG's jsonb would too
+
+
+def test_the_archived_verdict_is_storable_when_the_bound_is_not_finite(tmp_path, monkeypatch):
+    """Through the real archive path, on the family matrix (max-stat: crit is +inf too)."""
+    import json
+
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw))
+    theta = (0.5, 0.5)
+    wp, t, reg, specs = _v3_tour(
+        tmp_path, monkeypatch, {theta: _good25()},
+        override={(theta, 2): [0.1] * 24 + [0.0]},
+    )  # fmt: skip
+    (spec,) = specs.values()
+    _decide(t, reg)
+    row = next(r for r in rows if r["subject_id"] == spec.name)
+    j = row["reason_detail"]["paired_gate"]["judged"]
+    assert j["method"] == "maxstat" and j["code"] == G.PAIRED_LB_BELOW_DELTA
+    assert j["lb"] is None and j["crit"] is None
+    json.dumps(row["reason_detail"], allow_nan=False)

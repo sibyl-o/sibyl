@@ -660,6 +660,15 @@ def r2_permits(verdict: str | None) -> tuple[str | None, str]:
     return R2_NOT_PASS, f"R2/weather {verdict}"
 
 
+def _finite(v: float | None) -> float | None:
+    """A number as the verdict archive can store it. A round whose replicates are mostly
+    degenerate has an infinite critical value and a bound of -inf (C1). Python's
+    ``json.dumps`` writes that as ``-Infinity``, which PostgreSQL's ``jsonb`` rejects, and
+    the verdict row is then lost. So a non-finite number is recorded as None; the round's
+    ``code`` still says why it failed."""
+    return v if v is not None and math.isfinite(v) else None
+
+
 def _round_record(s: StreakRound, k: int | None) -> dict[str, Any]:
     """One judged round in the D6 snapshot: its identity, size, coverage and bound."""
     return {
@@ -668,8 +677,8 @@ def _round_record(s: StreakRound, k: int | None) -> dict[str, Any]:
         "n_events": s.bound.n_events,
         "method": s.bound.method,
         "coverage": [s.bound.n_digests, k],
-        "lb": s.bound.lb,
-        "crit": s.bound.crit,
+        "lb": _finite(s.bound.lb),
+        "crit": _finite(s.bound.crit),
     }
 
 
@@ -707,7 +716,11 @@ def assess(
         "judged": None
         if newest is None
         else _round_record(newest, k)
-        | {"passed": newest.bound.passed, "code": newest.bound.code, "mean": newest.bound.mean},
+        | {
+            "passed": newest.bound.passed,
+            "code": newest.bound.code,
+            "mean": _finite(newest.bound.mean),
+        },
     }
     if len(streak) < streak_required:
         # No judgement (INSUFFICIENT), or the newest round itself failed its bound: that
