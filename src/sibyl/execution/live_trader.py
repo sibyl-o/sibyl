@@ -60,6 +60,7 @@ if TYPE_CHECKING:
 
 import structlog.contextvars
 
+from sibyl.execution import signal_registry_store
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.learning.alpha_event_ledger import (
     KALSHI_FEE_DOMAINS,
@@ -1882,14 +1883,14 @@ class LiveTrader:
         except Exception:
             logger.warning("Failed to save checkpoint on shutdown", exc_info=True)
 
-        # Save signal registry for settlement pairing across restarts
-        if self._config.checkpoint_path and self._signal_registry:
-            import json
-            from pathlib import Path
-
-            reg_path = Path(self._config.checkpoint_path).parent / "signal_registry.json"
+        # Save signal registry for settlement pairing across restarts: this book's OWN
+        # file, written atomically (#2365). Saved even when empty, so a stale earlier
+        # file is never reloaded.
+        if self._config.checkpoint_path:
             try:
-                reg_path.write_text(json.dumps(self._signal_registry, default=str))
+                reg_path = signal_registry_store.save_registry(
+                    self._config.checkpoint_path, self._signal_registry
+                )
                 logger.info(
                     "Saved signal registry (%d entries) to %s", len(self._signal_registry), reg_path
                 )
@@ -2372,7 +2373,8 @@ class LiveTrader:
         cycle_avg_edge = sum(cycle_edges) / len(cycle_edges) if cycle_edges else 0.0
         logger.info(
             "cycle_summary: signals=%d approved=%d blocked=%d band_blocked=%d "
-            "quote_blocked=%d max_quote_age=%s avg_edge=%.1f",
+            "quote_blocked=%d max_quote_age=%s avg_edge=%.1f registry_corrupt=%d "
+            "registry_aside_failed=%d",
             len(self._cycle_signals),
             cycle_approved,
             cycle_blocked,
@@ -2384,6 +2386,10 @@ class LiveTrader:
                 else "n/a"
             ),
             cycle_avg_edge,
+            # #2365: this book's registry was unreadable at startup (renamed aside), and
+            # whether that rename-aside itself failed.
+            signal_registry_store.LOAD_COUNTS["corrupt"],
+            signal_registry_store.LOAD_COUNTS["aside_failed"],
         )
 
         # ADR-023 P1b: end-of-cycle single-writer full-ladder recording. The SOLE
@@ -7421,6 +7427,9 @@ class LiveTrader:
             "signals_approved": self._signals_approved,
             "signals_blocked": self._signals_blocked,
             "signals_blocked_band": self._signals_blocked_band,
+            # #2365: startup loads of this book's registry that found it unreadable.
+            "signal_registry_corrupt_loads": signal_registry_store.LOAD_COUNTS["corrupt"],
+            "signal_registry_aside_failures": signal_registry_store.LOAD_COUNTS["aside_failed"],
             "api_errors": self._api_errors,
             # Shadow health. None = no shadow attached; "" = contract OK. Recorded
             # here for a consumer that does not exist yet (see the field's comment) —

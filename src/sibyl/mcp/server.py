@@ -21,7 +21,6 @@ The bearer token and OpenClaw key are read from the systemd EnvironmentFile
 
 from __future__ import annotations
 
-import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -724,60 +723,36 @@ async def sibyl_list_routes() -> Any:
 # ─── COMPUTED TOOLS (compose dashboard endpoints + on-disk state) ───────
 
 
-_SIGNAL_REGISTRY_PATH = Path(
-    os.environ.get(
-        "SIBYL_SIGNAL_REGISTRY",
-        "/home/sibyl/sibyl/data/signal_registry.json",
-    )
-)
-
-
 @mcp.tool()
 async def sibyl_signal_explain(contract_id: str) -> Any:
     """Per-expert breakdown + edge calc for a single contract.
 
-    Reads the live signal_registry.json maintained by the paper trader.
+    Searches every book's signal registry (one file per book,
+    ``<checkpoint filename>.signal_registry.json``, #2365), never the retired shared
+    ``signal_registry.json``. The directory is ``SIBYL_SIGNAL_REGISTRY_DIR``, else the
+    repo root's ``data/`` (found by its ``pyproject.toml``), searched two levels down.
     Each row has model_prob, edge_cents, side, contributing_strategies,
-    individual_edges, individual_confidences, vote_agreement, trace_id —
-    everything needed to answer "why did Sibyl size into X" without
-    crawling logs.
+    individual_edges, individual_confidences, vote_agreement, trace_id: everything
+    needed to answer "why did Sibyl size into X" without crawling logs.
 
-    Returns ``{"contract_id": ..., "found": bool, "signal": {...},
-    "registry_mtime": iso, "registry_age_seconds": float}``. ``found=False``
-    means the contract isn't in the latest registry snapshot — usually
-    because the trader hasn't seen it yet, it expired, or the registry
-    is stale.
+    Returns ``{"contract_id": ..., "found": bool, "signal": {...} (the first book
+    holding it), "book": <registry file>, "registry_mtime": iso,
+    "registry_age_seconds": float, "books": {<registry file>: signal, ...},
+    "unreadable": [<registry file>, ...], "registry_dir": <how it was chosen>}``, each
+    registry file relative to the directory. ``found=False`` with an ``error`` means
+    there was nothing to search (no directory, or no book file in it). Without one, no
+    book's latest registry snapshot holds the contract: the trader hasn't seen it yet,
+    it expired, or the registries are stale (they are written at shutdown).
 
     Args:
         contract_id: e.g. "KXBTC-26MAR2917-B70000".
     """
+    from sibyl.execution.signal_registry_store import explain_contract, resolve_registry_dir
+
     if not contract_id or not isinstance(contract_id, str):
         raise ValueError("contract_id must be a non-empty string")
-    if not _SIGNAL_REGISTRY_PATH.is_file():
-        return {
-            "contract_id": contract_id,
-            "found": False,
-            "error": f"signal_registry not found at {_SIGNAL_REGISTRY_PATH}",
-        }
-    stat = _SIGNAL_REGISTRY_PATH.stat()
-    mtime = datetime.fromtimestamp(stat.st_mtime, tz=UTC)
-    age_seconds = (datetime.now(UTC) - mtime).total_seconds()
-    try:
-        registry = json.loads(_SIGNAL_REGISTRY_PATH.read_text())
-    except json.JSONDecodeError as exc:
-        return {
-            "contract_id": contract_id,
-            "found": False,
-            "error": f"signal_registry is not valid JSON: {exc}",
-        }
-    signal = registry.get(contract_id)
-    return {
-        "contract_id": contract_id,
-        "found": signal is not None,
-        "signal": signal,
-        "registry_mtime": mtime.isoformat(),
-        "registry_age_seconds": round(age_seconds, 1),
-    }
+    directory, how = resolve_registry_dir()
+    return {**explain_contract(directory, contract_id), "registry_dir": how}
 
 
 @mcp.tool()
