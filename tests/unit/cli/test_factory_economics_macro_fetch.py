@@ -38,6 +38,15 @@ pytestmark = pytest.mark.enable_socket
 OBSERVATIONS = [{"date": "2026-09-01", "value": "4.33"}, {"date": "2026-09-02", "value": "4.30"}]
 #: A FAKE key literal: never a real one. Distinctive, so any log that carries it is found.
 FAKE_KEY = "FAKEFREDKEY0000000000000000000000"
+#: A FAKE key whose URL form DIFFERS from its raw form: httpx percent-encodes + / & %.
+SPECIAL_KEY = "FAKE+KEY/01&23%45"
+
+
+def _as_httpx_encodes_it(key: str) -> str:
+    """The key's form inside a REAL httpx request URL, read off the URL httpx builds
+    (not recomputed here, so the test cannot share the code under test's encoding)."""
+    url = str(httpx.Request("GET", "http://x/", params={"api_key": key, "z": "1"}).url)
+    return url.split("api_key=", 1)[1].split("&z=", 1)[0]
 
 
 class _FredStub:
@@ -237,31 +246,89 @@ def test_real_fred_http_errors_log_no_fred_key(tmp_path, monkeypatch, caplog):
     assert plugin.macro is None
 
 
-def test_one_series_that_cannot_be_saved_never_costs_the_others(
-    fred, tmp_path, monkeypatch, caplog
+def test_scrub_secret_removes_the_key_raw_and_as_httpx_encodes_it():
+    """r2 (M1-M3): the percent-encoded branch. A key with + / & % appears in an httpx URL
+    ENCODED, so scrubbing only the raw form leaves it; quote() without safe="" leaves the
+    '/' raw and misses it too; and every occurrence goes, not just the first."""
+    encoded = _as_httpx_encodes_it(SPECIAL_KEY)
+    assert encoded != SPECIAL_KEY, "the URL form must differ, or this test pins nothing"
+    url = str(httpx.Request("GET", "http://x/fred", params={"api_key": SPECIAL_KEY}).url)
+    text = f"first {url} again {url} raw {SPECIAL_KEY} raw again {SPECIAL_KEY}"
+    scrubbed = macro_mod.scrub_secret(text, SPECIAL_KEY)
+    assert SPECIAL_KEY not in scrubbed and encoded not in scrubbed, scrubbed
+    assert scrubbed.count("<redacted>") == 4
+
+
+def test_real_fred_http_errors_log_neither_form_of_a_key_httpx_encodes(
+    tmp_path, monkeypatch, caplog
 ):
-    """r1 [CODE]: a save failure AFTER a successful fetch is not a failed FETCH, and it
-    must not stop the series after it. The FIRST series fails, so every later one must
-    survive it; the failed one is still used this run."""
+    """The same key through the REAL request path and the REAL log path: the stub answers
+    429, then 500 per series. No record carries the key raw OR encoded."""
+    encoded = _as_httpx_encodes_it(SPECIAL_KEY)
+    stub = _FredStub(OBSERVATIONS, statuses=[429] + [500] * (len(macro_mod.MACRO_SERIES) + 1))
+    monkeypatch.setattr(macro_mod, "FRED_BASE", stub.base_url)
+    monkeypatch.setenv("FRED_API_KEY", SPECIAL_KEY)
+    try:
+        with caplog.at_level(logging.DEBUG):
+            plugin = _wire(tmp_path)
+    finally:
+        stub.close()
+    assert SPECIAL_KEY not in caplog.text and encoded not in caplog.text
+    assert any("FRED fetch failed for" in r.getMessage() for r in caplog.records)
+    assert plugin.macro is None
+
+
+class _PointThatCannotBeBuilt:
+    """A fetched point whose timestamp cannot be read: the per-series BUILD raises."""
+
+    @property
+    def timestamp(self) -> Any:
+        raise ValueError("unreadable point")
+
+    value = 0.0
+
+
+@pytest.mark.parametrize("step", ["save", "build"])
+def test_one_series_that_cannot_be_saved_or_built_never_costs_the_others(
+    fred, tmp_path, monkeypatch, caplog, step
+):
+    """r1 [CODE] + r2 (M4): a per-series failure AFTER a successful fetch (a SAVE that
+    raises OSError, a BUILD that raises ValueError) is not a failed FETCH, and it must not
+    stop the series after it. The FIRST series fails, so every later one must survive it.
+    A series that fails only to SAVE is still used this run; one that cannot be BUILT is not."""
     first = macro_mod.MACRO_SERIES[0]
-    real_save = CryptoDataStore.save_macro
+    if step == "save":
+        real_save = CryptoDataStore.save_macro
 
-    def save_macro(self: Any, series_id: str, points: Any) -> int:
-        if series_id == first:
-            raise OSError("disk full")
-        return real_save(self, series_id, points)
+        def save_macro(self: Any, series_id: str, points: Any) -> int:
+            if series_id == first:
+                raise OSError("disk full")
+            return real_save(self, series_id, points)
 
-    monkeypatch.setattr(CryptoDataStore, "save_macro", save_macro)
+        monkeypatch.setattr(CryptoDataStore, "save_macro", save_macro)
+        expected_error, first_used = "OSError: disk full", True
+    else:
+        real_fetch_all = macro_mod.MacroFetcher.fetch_all
+
+        async def fetch_all(self: Any, *a: Any, **k: Any) -> Any:
+            fetched = await real_fetch_all(self, *a, **k)
+            fetched[first] = [_PointThatCannotBeBuilt()]
+            return fetched
+
+        monkeypatch.setattr(macro_mod.MacroFetcher, "fetch_all", fetch_all)
+        expected_error, first_used = "ValueError: unreadable point", False
     with caplog.at_level(logging.WARNING):
         plugin = _wire(tmp_path)
-    assert plugin.macro is not None and set(plugin.macro) == set(macro_mod.MACRO_SERIES)
+    assert plugin.macro is not None
+    expected_series = set(macro_mod.MACRO_SERIES) - (set() if first_used else {first})
+    assert set(plugin.macro) == expected_series
     store = CryptoDataStore(str(tmp_path))
     assert store.load_macro(first).empty
     for series_id in macro_mod.MACRO_SERIES[1:]:
         assert list(store.load_macro(series_id)["value"]) == [4.33, 4.30], series_id
     messages = [r.getMessage() for r in caplog.records]
-    assert any(first in m and "OSError: disk full" in m for m in messages)
-    assert not any("FAILED" in m for m in messages), "a save failure read as a failed fetch"
+    assert any(first in m and expected_error in m for m in messages)
+    assert not any("FAILED" in m for m in messages), "a per-series failure read as a failed fetch"
 
 
 # ── CONTROLS: these pass before and after the fix ────────────────────────────────────
