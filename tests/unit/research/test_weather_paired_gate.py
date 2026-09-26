@@ -692,8 +692,13 @@ def test_a_degenerate_round_set_is_uncomputable_under_v3_and_a_fail_under_v2(tmp
     assert WeatherTournament._outcome_for(_decide(t, reg)[spec.name]) == "INSUFFICIENT"
     t.PROMOTION_BAR = WEATHER_PROMOTION_BAR_V2
     t.AUTO_PROMOTE_STREAK_REQUIRED = t.promotion_streak_required = 4
-    _, v2 = t.is_auto_promotable(entry)
-    assert v2.code != ReasonCode.DSR_UNCOMPUTABLE
+    # Under v2 the base asks its own four-round lead streak first, so give the entry one:
+    # only then does the v2 decision reach the DSR, and D1 must not rewrite it there.
+    led = dataclasses.replace(entry, consecutive_lead_rounds=4)
+    _, v2_base = Tournament.is_auto_promotable(t, led)
+    assert v2_base.code == ReasonCode.DSR_BELOW_FLOOR, "precondition: v2 reaches the DSR"
+    _, v2 = t.is_auto_promotable(led)
+    assert v2.code == ReasonCode.DSR_BELOW_FLOOR
 
 
 def test_the_archived_verdict_carries_the_paired_snapshot(tmp_path, monkeypatch):
@@ -705,6 +710,8 @@ def test_the_archived_verdict_carries_the_paired_snapshot(tmp_path, monkeypatch)
     monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw))
     wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
     (spec,) = specs.values()
+    t.r2_meta = {"status": "PASS", "sql_blob": "abc1234", "look": "2026-09-26 08:00:00",
+                 "classifier": "r2-weather-classifier-v1", "detail": "R2 pass"}  # fmt: skip
     _decide(t, reg)
     snap = next(r for r in rows if r["subject_id"] == spec.name)["reason_detail"]["paired_gate"]
     assert snap["k"] == 1 and snap["r2_verdict"] == "PASS" and snap["selected"] == spec.name
@@ -712,7 +719,7 @@ def test_the_archived_verdict_carries_the_paired_snapshot(tmp_path, monkeypatch)
     assert all(len(s["event_set_sha256"]) == 16 for s in snap["streak"])
     assert [s["coverage"] for s in snap["streak"]] == [[1, 1]] * 3, "digests present / K"
     assert {s["method"] for s in snap["streak"]} == {"maxstat"}, "the round's matrix was used"
-    assert snap["r2"] == t.r2_meta
+    assert snap["r2"] == t.r2_meta and snap["r2"]["sql_blob"] == "abc1234"
     base_row = next(r for r in rows if r["subject_id"] != spec.name)
     assert "paired_gate" not in base_row["reason_detail"], "the baseline never reached it"
     rows.clear()
