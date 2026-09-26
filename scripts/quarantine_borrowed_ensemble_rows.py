@@ -19,8 +19,14 @@ the OPERATOR, after #2357's fix is deployed so no new borrow can appear.
 It refuses (exit 1, nothing written) unless every row in ``EVIDENCE`` still matches its
 measured fingerprint: the same contract, domain ``weather``, model ``weather_v2``, and the
 borrowed gross. A row that moved since the measurement is not this script's to touch. A
-row already quarantined with THIS reason is skipped (the script is idempotent). One
-quarantined for ANOTHER reason is reported and never overwritten.
+row already quarantined with THIS reason is skipped (the script is idempotent). A row that
+carries ANY other quarantine state (another reason, flagged or not; a flag without a reason)
+is reported and never written.
+
+``--apply`` re-plans INSIDE its transaction, on the rows locked ``FOR UPDATE``, and refuses
+before the first UPDATE if anything moved or the set to write changed since the report. Each
+UPDATE also re-asserts the fingerprint and an empty quarantine state, and must touch exactly
+one row.
 
 Evidence: measured read-only on gmk 2026-09-26 10:30:25Z. Source:
 ``.claude/handoff/2026-09-26/identity-miss-2357/`` (``borrowed_vs_venue.out``,
@@ -78,14 +84,19 @@ SELECT prediction_id::text, contract_id, domain, model_id, gross_pnl_cents,
  WHERE prediction_id::text = ANY(%s)
 """
 
-# Every fingerprint is re-asserted IN the UPDATE, so a row that moved between the check and
-# the write is not touched (rowcount 0 → the whole transaction rolls back).
+# The same read, taken INSIDE the write transaction with the rows locked, so the plan the
+# writes follow is the state they are written over.
+_LOCK_SQL = _CHECK_SQL.rstrip() + "\n   FOR UPDATE\n"
+
+# Every fingerprint and an EMPTY quarantine state are re-asserted IN the UPDATE, so a row that
+# moved, or gained any quarantine state, is not touched (rowcount 0 → the whole transaction
+# rolls back).
 _QUARANTINE_SQL = """
 UPDATE alpha_event_ledger
    SET quarantined = TRUE, quarantine_reason = %s
  WHERE prediction_id::text = %s
    AND contract_id = %s AND domain = %s AND model_id = %s AND gross_pnl_cents = %s
-   AND NOT COALESCE(quarantined, FALSE)
+   AND NOT COALESCE(quarantined, FALSE) AND quarantine_reason IS NULL
 """
 
 
@@ -120,12 +131,14 @@ def plan(
         ]
         if moved:
             out["broken"].append((pid, "; ".join(moved)))
-        elif not r_quar:
+        elif not r_quar and r_reason is None:
             out["quarantine"].append((pid, cid, gross))
-        elif r_reason == reason:
+        elif r_quar and r_reason == reason:
             out["already"].append(pid)
         else:
-            out["other_reason"].append((pid, r_reason))
+            # Any other state is not ours to decide: another reason (flagged or not), a flag
+            # without a reason, or our reason on an unflagged (released) row.
+            out["other_reason"].append((pid, f"quarantined={bool(r_quar)} reason={r_reason!r}"))
     return out
 
 
@@ -138,8 +151,10 @@ def run(
     model_id: str = MODEL_ID,
     reason: str = REASON,
 ) -> int:
-    rows = db.fetch_all(_CHECK_SQL, ([pid for pid, _c, _g in evidence],))
+    pids = [pid for pid, _c, _g in evidence]
+    rows = db.fetch_all(_CHECK_SQL, (pids,))
     p = plan(rows, evidence, domain=domain, model_id=model_id, reason=reason)
+    state = {str(r[0]): (bool(r[5]), r[6]) for r in rows}
     net = sum(g for _p, _c, g in evidence)
     print(f"evidence rows: {len(evidence)} (net borrowed gross {net} cents)")
     print(f"  to quarantine        : {len(p['quarantine'])}")
@@ -147,9 +162,10 @@ def run(
     print(f"  other quarantine     : {len(p['other_reason'])} (left untouched)")
     print(f"  BROKEN               : {len(p['broken'])}")
     for pid, cid, gross in p["quarantine"]:
-        print(f"    quarantine {pid} {cid} gross={gross}")
+        quar, why = state[pid]
+        print(f"    quarantine {pid} {cid} gross={gross} (quarantined={quar}, reason={why!r})")
     for pid, why in p["other_reason"]:
-        print(f"    other      {pid} reason={why!r}")
+        print(f"    other      {pid} {why}")
     for pid, why in p["broken"]:
         print(f"    BROKEN     {pid}: {why}")
     if p["broken"]:
@@ -161,7 +177,21 @@ def run(
     written = 0
     with db.transaction() as conn:
         with conn.cursor() as cur:
-            for pid, cid, gross in p["quarantine"]:
+            # Re-plan on the rows as locked by THIS transaction: "any BROKEN row refuses the
+            # whole run" must hold at write time, not only at check time.
+            cur.execute(_LOCK_SQL, (pids,))
+            locked = plan(cur.fetchall(), evidence, domain=domain, model_id=model_id, reason=reason)
+            if locked["broken"]:
+                raise RuntimeError(
+                    f"refused at write time: {len(locked['broken'])} row(s) moved since the "
+                    f"check: {locked['broken']}"
+                )
+            if locked["quarantine"] != p["quarantine"]:
+                raise RuntimeError(
+                    "refused at write time: the rows to quarantine changed since the report; "
+                    "re-run the dry run"
+                )
+            for pid, cid, gross in locked["quarantine"]:
                 cur.execute(_QUARANTINE_SQL, (reason, pid, cid, domain, model_id, gross))
                 if cur.rowcount != 1:
                     raise RuntimeError(f"quarantine touched {cur.rowcount} rows for {pid!r}")
