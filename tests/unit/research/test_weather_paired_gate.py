@@ -376,7 +376,7 @@ FAIL = [0.0 + 0.001 * i for i in range(30)]
 
 
 def test_three_spaced_disjoint_passes_are_a_streak():
-    counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS)])
+    counted, stop, _, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS)])
     assert len(counted) == 3 and stop is None
 
 
@@ -390,15 +390,15 @@ def test_two_passes_are_not_a_streak():
 
 
 def test_a_failing_middle_round_ends_the_streak():
-    counted, stop, _ = _streak([_week(0, PASS), _week(1, FAIL), _week(2, PASS)])
+    counted, stop, _, _ = _streak([_week(0, PASS), _week(1, FAIL), _week(2, PASS)])
     assert len(counted) == 1 and stop == G.PAIRED_LB_BELOW_DELTA
 
 
 def test_an_unpaired_scored_round_is_no_evidence_and_ends_the_streak():
     """G1: the seam a hand-injected round passes through (it passes _round_counts)."""
-    counted, stop, _ = _streak([_week(0, PASS), _week(1, None, paired=None), _week(2, PASS)])
+    counted, stop, _, _ = _streak([_week(0, PASS), _week(1, None, paired=None), _week(2, PASS)])
     assert len(counted) == 1 and stop == G.PAIRED_MISSING
-    control, stop2, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS)])
+    control, stop2, _, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS)])
     assert len(control) == 3 and stop2 is None
 
 
@@ -413,14 +413,14 @@ def test_an_unpaired_round_behind_a_pass_is_the_verdict_not_a_short_streak():
 
 
 def test_an_unscored_round_ends_the_streak():
-    counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS, ic=None), _week(2, PASS)])
+    counted, stop, _, _ = _streak([_week(0, PASS), _week(1, PASS, ic=None), _week(2, PASS)])
     assert len(counted) == 1 and stop == G.PAIRED_STREAK_INCOMPLETE
 
 
 def test_two_passes_within_six_days_count_once():
     close = G.RoundInput((T0 + timedelta(days=14, hours=-30)).isoformat() + "+00:00", 0.9,
                          _paired(PASS, start=500))  # fmt: skip
-    counted, _, _ = _streak([_week(0, PASS), _week(1, PASS), close])
+    counted, _, _, _ = _streak([_week(0, PASS), _week(1, PASS), close])
     # Newest first: the close round counts, week 1 sits 5.75 days before it and is
     # skipped, and week 0 counts.
     assert [c.round_at for c in counted] == [close.round_at, _week(0, PASS).round_at]
@@ -428,10 +428,10 @@ def test_two_passes_within_six_days_count_once():
 
 def test_a_round_sharing_an_event_with_the_previous_streak_round_does_not_extend_it():
     overlap = _week(1, PASS, start=30 * 2 + 29)  # its first event is week 2's last
-    counted, _, _ = _streak([_week(0, PASS), overlap, _week(2, PASS)])
+    counted, _, _, _ = _streak([_week(0, PASS), overlap, _week(2, PASS)])
     assert [c.round_at for c in counted] == [_week(2, PASS).round_at, _week(0, PASS).round_at]
     disjoint = _week(1, PASS, start=30 * 2 + 30)
-    control, _, _ = _streak([_week(0, PASS), disjoint, _week(2, PASS)])
+    control, _, _, _ = _streak([_week(0, PASS), disjoint, _week(2, PASS)])
     assert len(control) == 3
 
 
@@ -1118,7 +1118,7 @@ def test_f1_a_round_sharing_an_event_with_an_older_counted_round_is_skipped():
     """F1: G3's disjointness is against EVERY counted round, not only the last one.
     Newest first: week 2 (events 0-29) counts, week 1 (60-89) counts, and week 0 repeats
     week 2's events, so it is skipped although it is disjoint from week 1."""
-    counted, stop, _ = _streak([_week(0, PASS, start=0), _week(1, PASS, start=60),
+    counted, stop, _, _ = _streak([_week(0, PASS, start=0), _week(1, PASS, start=60),
                                 _week(2, PASS, start=0)])  # fmt: skip
     assert [c.round_at for c in counted] == [_week(2, PASS).round_at, _week(1, PASS).round_at]
     assert stop is None
@@ -1127,10 +1127,10 @@ def test_f1_a_round_sharing_an_event_with_an_older_counted_round_is_skipped():
 def test_f1_a_round_sharing_an_event_with_only_the_newest_counted_round_is_skipped():
     """The other side: week 0 (59-88) shares event 59 with week 1 (30-59), the round
     counted LAST, and nothing with week 2 (0-29), the round counted first."""
-    counted, _, _ = _streak([_week(0, PASS, start=59), _week(1, PASS, start=30),
+    counted, _, _, _ = _streak([_week(0, PASS, start=59), _week(1, PASS, start=30),
                              _week(2, PASS, start=0)])  # fmt: skip
     assert len(counted) == 2
-    control, _, _ = _streak([_week(0, PASS, start=60), _week(1, PASS, start=30),
+    control, _, _, _ = _streak([_week(0, PASS, start=60), _week(1, PASS, start=30),
                              _week(2, PASS, start=0)])  # fmt: skip
     assert len(control) == 3
 
@@ -1626,11 +1626,11 @@ def test_c2_g2_judges_only_the_dated_events():
     undated = [[f"XX:{i}", 0.5, 0.9, 5] for i in range(20)]
     at = T0.isoformat() + "+00:00"
     dated = _events(PASS[:12])
-    counted, stop, _ = _streak([G.RoundInput(at, 0.9, {"events": dated + undated})])
+    counted, stop, _, _ = _streak([G.RoundInput(at, 0.9, {"events": dated + undated})])
     assert stop is None and len(counted) == 1
     assert counted[0].bound.n_events == 12
     assert {e.key for e in counted[0].events} == {e[0] for e in dated}
-    _, stop2, _ = _streak([G.RoundInput(at, 0.9, {"events": _events(PASS[:9]) + undated})])
+    _, stop2, _, _ = _streak([G.RoundInput(at, 0.9, {"events": _events(PASS[:9]) + undated})])
     assert stop2 == G.ROUND_TOO_SMALL
 
 
@@ -1645,7 +1645,7 @@ def test_c2_the_family_matrix_is_restricted_to_the_same_dated_events():
     paired = _paired(fam["d00"])
     paired["events"].append(["XX:u", 0.5, 0.4, 5])
     r = G.RoundInput(AT, 0.9, paired, m)
-    counted, stop, _ = G.paired_streak([r], digest="d00", k=12, spec=SPEC, family_tag=FAMILY,
+    counted, stop, _, _ = G.paired_streak([r], digest="d00", k=12, spec=SPEC, family_tag=FAMILY,
                                        streak_required=3, spaced=_spaced)  # fmt: skip
     assert stop is None and counted[0].bound.method == "maxstat"
     assert counted[0].bound.lb == _bound(fam["d00"], _matrix(fam)).lb
@@ -1667,12 +1667,12 @@ def test_g_ra_a_brier_outside_zero_one_is_unusable(value, usable):
 
 
 def test_g_sd_an_unscored_newest_round_does_not_count_even_with_a_passing_record():
-    counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS, ic=None)])
+    counted, stop, _, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, PASS, ic=None)])
     assert counted == () and stop == G.PAIRED_STREAK_INCOMPLETE
 
 
 def test_g_sd_a_scored_newest_round_without_a_paired_record_ends_the_streak():
-    counted, stop, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, None, paired=None)])
+    counted, stop, _, _ = _streak([_week(0, PASS), _week(1, PASS), _week(2, None, paired=None)])
     assert counted == () and stop == G.PAIRED_MISSING
 
 
@@ -1757,7 +1757,7 @@ def _weekly_main(tmp_path, monkeypatch, runner: Any, *, gates_pass: bool) -> tup
         sr = G.StreakRound(
             AS_OF, (ev,), G.RoundBound(True, None, "maxstat", 30, 1, mean=0.4, lb=0.3)
         )
-        monkeypatch.setattr(G, "paired_streak", lambda rounds, **kw: ((sr, sr, sr), None, ""))
+        monkeypatch.setattr(G, "paired_streak", lambda rounds, **kw: ((sr, sr, sr), None, "", sr))
         monkeypatch.setattr(G, "evidence_floor", lambda streak, spec: ((ev,), None, "stub floor"))
         monkeypatch.setattr(G, "climatology_floor", lambda events: (None, "stub climatology"))
     seen: list[dict[str, Any]] = []
@@ -1989,7 +1989,7 @@ def test_g_sa_a_round_sharing_any_one_key_of_a_counted_round_is_skipped(shared):
     Week 0 shares ONE key (not the last) with week 2, the round counted first."""
     wk2, wk1 = _week(2, PASS, start=0), _week(1, PASS, start=60)
     wk0 = _keyed_week(0, [_key(shared)] + [_key(200 + j) for j in range(29)])
-    counted, stop, _ = _streak([wk0, wk1, wk2])
+    counted, stop, _, _ = _streak([wk0, wk1, wk2])
     assert [c.round_at for c in counted] == [wk2.round_at, wk1.round_at] and stop is None
     control = _keyed_week(0, [_key(300 + j) for j in range(30)])
     assert len(_streak([control, wk1, wk2])[0]) == 3
@@ -2004,7 +2004,7 @@ def test_g_sc_a_skipped_round_adds_nothing_to_the_union():
     skipped = _keyed_week(9, [_key(100 + j) for j in range(30)], at=close_at)
     wk1 = _keyed_week(1, [_key(100 + j) for j in range(30)])
     rounds = [_week(0, PASS, start=200), wk1, skipped, _week(2, PASS, start=0)]
-    counted, stop, _ = _streak(rounds)
+    counted, stop, _, _ = _streak(rounds)
     assert close_at not in [c.round_at for c in counted]
     assert len(counted) == 3 and stop is None and wk1.round_at in [c.round_at for c in counted]
 
@@ -2172,6 +2172,117 @@ def test_g_sb_disjointness_is_against_every_counted_round_at_streak_four():
     events of the FIRST counted round only (not the last two), so it is skipped: 3."""
     rounds = [_week(3, PASS, start=0), _week(2, PASS, start=30), _week(1, PASS, start=60),
               _week(0, PASS, start=0)]  # fmt: skip
-    counted, stop, _ = G.paired_streak(rounds, digest="d00", k=1, spec=SPEC, family_tag=FAMILY,
+    counted, stop, _, _ = G.paired_streak(rounds, digest="d00", k=1, spec=SPEC, family_tag=FAMILY,
                                        streak_required=4, spaced=_spaced)  # fmt: skip
     assert [c.round_at for c in counted] == [r.round_at for r in rounds[:3]] and stop is None
+
+
+# ── F1: the newest round, as G2 judged it (v1.1.1 M1/M2 read it) ─────────────────────
+#
+# The D6 snapshot's ``streak`` lists the COUNTED rounds, which all passed. A newest round
+# that FAILED its bound, or was too small, left its bound only in the verdict's detail
+# string, so an archived FAIL verdict carried no structured record of the round that
+# decided it. ADR-026's v1.1.1 M1 ("≥1 θ was judged") and M2 ("K/K coverage on ≥10
+# events") read ``judged`` from the Oct 5 round's archived rows.
+
+_JUDGED_KEYS = {
+    "round_at", "event_set_sha256", "n_events", "coverage", "method", "passed", "code",
+    "mean", "lb", "crit",
+}  # fmt: skip
+
+
+def _keys_of(r: G.RoundInput) -> list[str]:
+    return [e[0] for e in r.paired["events"]]
+
+
+def test_a_failing_newest_round_is_recorded_structured():
+    rounds = [_week(0, _good(25), start=0), _week(1, _good(25), start=25),
+              _week(2, FAIL[:25], start=50)]  # fmt: skip
+    v = _assess(rounds)
+    assert v.code == G.PAIRED_LB_BELOW_DELTA and v.snapshot["streak"] == []
+    j = v.snapshot["judged"]
+    assert set(j) == _JUDGED_KEYS
+    assert j["round_at"] == rounds[2].round_at
+    assert j["event_set_sha256"] == G.event_set_sha256(_keys_of(rounds[2]))[:16]
+    assert j["n_events"] == 25 and j["passed"] is False and j["code"] == G.PAIRED_LB_BELOW_DELTA
+    assert j["method"] == "bonferroni" and j["coverage"] == [None, 1] and j["crit"] is None
+    assert j["lb"] is not None and j["lb"] < SPEC.delta
+    assert j["mean"] == pytest.approx(sum(FAIL[:25]) / 25)
+
+
+def test_a_passing_newest_round_is_judged_and_matches_its_streak_entry():
+    v = _assess(_good_rounds())
+    j, newest = v.snapshot["judged"], v.snapshot["streak"][0]
+    assert j["passed"] is True and j["code"] is None
+    assert {k: j[k] for k in newest} == newest, "the same round, the same record"
+    assert j["round_at"] == max(r.round_at for r in _good_rounds())
+
+
+def test_judged_is_the_newest_round_even_when_an_older_one_stops_the_walk():
+    rounds = [_week(0, FAIL[:25], start=0), _week(1, _good(25), start=25),
+              _week(2, _good(25), start=50)]  # fmt: skip
+    v = _assess(rounds)
+    assert len(v.streak) == 2
+    assert v.snapshot["judged"]["round_at"] == rounds[2].round_at
+    assert v.snapshot["judged"]["passed"] is True
+
+
+def test_a_too_small_newest_round_is_judged_without_a_bound():
+    rounds = [_week(0, _good(25), start=0), _week(1, _good(25), start=25),
+              _week(2, _good(9), start=50)]  # fmt: skip
+    v = _assess(rounds)
+    j = v.snapshot["judged"]
+    assert v.code == G.ROUND_TOO_SMALL
+    assert j["code"] == G.ROUND_TOO_SMALL and j["method"] == "none" and j["n_events"] == 9
+    assert j["lb"] is None and j["passed"] is False
+
+
+@pytest.mark.parametrize("newest", ["unscored", "unpaired"])
+def test_a_newest_round_g2_never_reached_has_no_judged_record(newest):
+    last = (_week(2, _good(25), start=50, ic=None) if newest == "unscored"
+            else _week(2, None, paired=None))  # fmt: skip
+    v = _assess([_week(0, _good(25), start=0), _week(1, _good(25), start=25), last])
+    assert v.snapshot["judged"] is None
+    assert v.code in {G.PAIRED_STREAK_INCOMPLETE, G.PAIRED_MISSING}
+
+
+def test_judged_moves_with_its_round():
+    a = _assess(_good_rounds()).snapshot["judged"]
+    b = _assess(_good_rounds(start=500)).snapshot["judged"]
+    assert a["event_set_sha256"] != b["event_set_sha256"]
+
+
+def test_the_archived_verdict_carries_the_judged_round(tmp_path, monkeypatch):
+    """Through the real archive path: a θ whose NEWEST week fails its family-corrected
+    bound is archived with that round's structured record, not only a detail string."""
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw))
+    theta = (0.5, 0.5)
+    wp, t, reg, specs = _v3_tour(
+        tmp_path, monkeypatch, {theta: _good25()},
+        override={(theta, 2): [0.001 * j for j in range(25)]},
+    )  # fmt: skip
+    (spec,) = specs.values()
+    _decide(t, reg)
+    snap = next(r for r in rows if r["subject_id"] == spec.name)["reason_detail"]["paired_gate"]
+    assert snap["code"] == G.PAIRED_LB_BELOW_DELTA and snap["streak"] == []
+    j = snap["judged"]
+    newest = max(t.state.family_matrices)
+    assert j["round_at"] == newest and j["code"] == G.PAIRED_LB_BELOW_DELTA
+    assert j["method"] == "maxstat" and j["coverage"] == [1, 1] and j["n_events"] == 25
+    assert j["lb"] < SPEC.delta and j["crit"] is not None and j["passed"] is False
+
+
+@pytest.mark.parametrize("older", ["unscored", "unpaired"])
+def test_an_older_round_that_stops_the_walk_before_g2_keeps_the_newest_judged(older):
+    """The walk's early returns (an unscored or unpaired round) still carry the newest
+    round's record, when that round is not the newest one."""
+    stop = (_week(1, _good(25), start=25, ic=None) if older == "unscored"
+            else _week(1, None, paired=None))  # fmt: skip
+    rounds = [_week(0, _good(25), start=0), stop, _week(2, _good(25), start=50)]
+    v = _assess(rounds)
+    assert len(v.streak) == 1 and v.code in {G.PAIRED_STREAK_INCOMPLETE, G.PAIRED_MISSING}
+    assert v.snapshot["judged"]["round_at"] == rounds[2].round_at
+    assert v.snapshot["judged"]["passed"] is True

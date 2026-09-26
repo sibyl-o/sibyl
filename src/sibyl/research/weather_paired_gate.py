@@ -544,7 +544,7 @@ def paired_streak(
     streak_required: int,
     spaced: Callable[[str, str], bool],
     family_digests: frozenset[str] | None = None,
-) -> tuple[tuple[StreakRound, ...], str | None, str]:
+) -> tuple[tuple[StreakRound, ...], str | None, str, StreakRound | None]:
     """G1-G3. Walk the θ's rounds newest-first and count the passing streak.
 
     A round that is unscored, has no paired record (G1), is too small or has no K (G2),
@@ -553,19 +553,31 @@ def paired_streak(
     counted round (F1), is not fresh evidence: it is skipped, neither counted nor
     breaking (the base streak's spacing rule, extended to the events). Returns the counted
     rounds (newest first), the code that stopped the walk (None if the rounds ran out or
-    the streak completed), and a detail string.
+    the streak completed), a detail string, and the NEWEST round as G2 judged it, passed
+    or failed (None when G2 never reached it: that round is unscored or has no usable
+    paired record). A failed round is never counted, so without the fourth value its
+    bound would survive only in the detail string.
     """
     ordered = sorted(rounds, key=lambda r: r.round_at, reverse=True)
     counted: list[StreakRound] = []
     counted_keys: set[str] = set()  # F1: disjoint from EVERY counted round, not the last
+    # The newest round as G2 judged it. Only the first iteration (the newest round) can
+    # set it: that iteration either returns before G2 or reaches G2 and sets it.
+    judged: StreakRound | None = None
     for r in ordered:
         if len(counted) >= streak_required:
             break
         if r.ic is None:
-            return tuple(counted), PAIRED_STREAK_INCOMPLETE, f"unscored round at {r.round_at}"
+            return (
+                tuple(counted), PAIRED_STREAK_INCOMPLETE, f"unscored round at {r.round_at}",
+                judged,
+            )  # fmt: skip
         events = parse_paired(r.paired)
         if events is None:
-            return tuple(counted), PAIRED_MISSING, f"no usable paired record at {r.round_at}"
+            return (
+                tuple(counted), PAIRED_MISSING, f"no usable paired record at {r.round_at}",
+                judged,
+            )  # fmt: skip
         # C2: G2 judges the same events G4 and G5 keep, those with a target date. The
         # producer writes no other today; the gate does not rely on it.
         events = tuple(e for e in events if parse_target_date(e.key) is not None)
@@ -573,9 +585,11 @@ def paired_streak(
             events, _dated_matrix(parse_matrix(r.matrix)), digest=digest, k=k, spec=spec,
             family_tag=family_tag, round_at=r.round_at, family_digests=family_digests,
         )  # fmt: skip
+        if judged is None:
+            judged = StreakRound(r.round_at, events, bound)
         if not bound.passed:
             assert bound.code is not None
-            return tuple(counted), bound.code, f"{r.round_at}: {bound.detail}"
+            return tuple(counted), bound.code, f"{r.round_at}: {bound.detail}", judged
         if counted:
             last = counted[-1]
             if not spaced(last.round_at, r.round_at):
@@ -584,7 +598,7 @@ def paired_streak(
                 continue
         counted.append(StreakRound(r.round_at, events, bound))
         counted_keys |= {e.key for e in events}
-    return tuple(counted), None, ""
+    return tuple(counted), None, "", judged
 
 
 def evidence_floor(
@@ -646,6 +660,19 @@ def r2_permits(verdict: str | None) -> tuple[str | None, str]:
     return R2_NOT_PASS, f"R2/weather {verdict}"
 
 
+def _round_record(s: StreakRound, k: int | None) -> dict[str, Any]:
+    """One judged round in the D6 snapshot: its identity, size, coverage and bound."""
+    return {
+        "round_at": s.round_at,
+        "event_set_sha256": event_set_sha256([e.key for e in s.events])[:16],
+        "n_events": s.bound.n_events,
+        "method": s.bound.method,
+        "coverage": [s.bound.n_digests, k],
+        "lb": s.bound.lb,
+        "crit": s.bound.crit,
+    }
+
+
 def assess(
     rounds: Sequence[RoundInput],
     *,
@@ -662,8 +689,12 @@ def assess(
 
     The snapshot (D6) records K, the event-set hash of every streak round, the method
     and bound of each, and the R2 verdict, so an archived verdict can be re-adjudicated.
+    ``judged`` is the NEWEST round as G2 judged it, passed or failed, or None when G2
+    never reached it. A failed round is never in ``streak``, so without ``judged`` a FAIL
+    verdict's own round would have no structured record. ADR-026's v1.1.1 M1 and M2 read
+    it.
     """
-    streak, stop, why = paired_streak(
+    streak, stop, why, newest = paired_streak(
         rounds, digest=digest, k=k, spec=spec, family_tag=family_tag,
         streak_required=streak_required, spaced=spaced, family_digests=family_digests,
     )  # fmt: skip
@@ -672,18 +703,11 @@ def assess(
         "spec_digest": spec.digest(),
         "k": k,
         "r2_verdict": r2_verdict,
-        "streak": [
-            {
-                "round_at": s.round_at,
-                "event_set_sha256": event_set_sha256([e.key for e in s.events])[:16],
-                "n_events": s.bound.n_events,
-                "method": s.bound.method,
-                "coverage": [s.bound.n_digests, k],
-                "lb": s.bound.lb,
-                "crit": s.bound.crit,
-            }
-            for s in streak
-        ],
+        "streak": [_round_record(s, k) for s in streak],
+        "judged": None
+        if newest is None
+        else _round_record(newest, k)
+        | {"passed": newest.bound.passed, "code": newest.bound.code, "mean": newest.bound.mean},
     }
     if len(streak) < streak_required:
         # No judgement (INSUFFICIENT), or the newest round itself failed its bound: that
