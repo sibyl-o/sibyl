@@ -30,10 +30,23 @@ re-checks their fingerprints; each checkpoint write is a compare-and-swap on the
 sha256. A refused or aborted apply is re-planned, never forced; every step is keyed, so a
 re-plan after a partial apply resumes where it stopped.
 
+The bankroll re-seed is keyed by the ACTION (``<book>:bankroll_reseed:restate-2358``), and it
+resumes. A deposit row the ledger holds but the checkpoint never booked is booked at the
+row's own amount; drift since then is closed by a counted top-up row (``...:topup-<n>``), and
+only while the action is incomplete. A COMPLETE action (the deposit booked, the identity
+holding) is a no-op: the apply writes nothing, checks what was written, and starts the unit.
+A settle that disagrees only after completion is reported as outstanding, never restated
+here: the book has traded since, and a top-up then would erase real P&L.
+
+``--verify`` is READ-ONLY, the positive post-start check: fold == checkpoint, the identity,
+the deposit booked, every live-log restatement applied, and the unit active.
+
 Usage (on gmk; ``set -a; . /etc/sibyl/env; set +a`` first, for the DB):
   scripts/restate_paper_books_from_venue.py --bankroll 100000 --plan-out /tmp/restate_plan.json
   systemctl --user stop sibyl-paper-weather sibyl-paper-weather-ensemble
   scripts/restate_paper_books_from_venue.py --bankroll 100000 --apply --plan /tmp/restate_plan.json
+  systemctl --user enable --now sibyl-paper-weather sibyl-paper-weather-ensemble
+  scripts/restate_paper_books_from_venue.py --bankroll 100000 --verify
 """
 
 from __future__ import annotations
@@ -402,7 +415,17 @@ class BookPlan:
     equity_now_cents: int
     restated_equity_cents: int
     deposit_key: str
-    deposit_cents: int | None  # None: this key is already applied to the checkpoint
+    #: The action's deposit is booked in the checkpoint and the identity holds: the apply
+    #: writes nothing (a re-plan after a completed action is a no-op, round 2).
+    complete: bool
+    #: This action's ledger rows the checkpoint has not booked: the apply books them at
+    #: the ROW's amount, never re-sized (round 2, STUCK-K4).
+    book_rows: tuple[tuple[str, int], ...]
+    #: The rows this apply writes: the deposit, or a top-up closing drift while incomplete.
+    new_rows: tuple[tuple[str, int], ...]
+    projected_equity_cents: int
+    #: A complete action: settles that now disagree and that it did not restate.
+    outstanding: tuple[str, ...]
     trip_now: TripView
     trip_restated_only: TripView
     stranded_checkpoint: tuple[str, ...]
@@ -419,9 +442,16 @@ class BookPlan:
             "rebaseline_needed": self.rebaseline_needed,
             "batch_id": self.batch_id,
             "deposit_key": self.deposit_key,
-            "deposit_cents": self.deposit_cents,
+            "complete": self.complete,
+            "book_rows": [list(r) for r in self.book_rows],
+            "new_rows": [list(r) for r in self.new_rows],
             "bankroll_cents": self.risk.bankroll_cents,
         }
+
+
+def _is_this_actions(key: str, action_key: str) -> bool:
+    """Is ``key`` one of this action's re-seed rows: its deposit, or a derived top-up."""
+    return key == action_key or key.startswith(f"{action_key}:topup-")
 
 
 def _sha256(path: Path) -> str:
@@ -498,9 +528,11 @@ def plan_book(
 
     rebaseline_needed = not gap_after.zero
     reason = ""
+    # Refusals about STARTING the epoch; a completed action has started it already.
+    epoch_refusals: list[str] = []
     if rebaseline_needed:
         if not book.rebaseline_ledger:
-            refusals.append(
+            epoch_refusals.append(
                 f"the {book.ledger_domain} ledger does not fold to its checkpoint after the "
                 f"restatement ({gap_after}); this book is not declared for a re-baseline"
             )
@@ -509,7 +541,9 @@ def plan_book(
                 book.ledger_domain, restated, datetime.now(UTC), account=ACCOUNT
             )
             if not gap(fold_to_tracker(seed, restated._initial_equity_cents), restated).zero:  # noqa: SLF001
-                refusals.append("a re-seed of the restated checkpoint does not fold back to it")
+                epoch_refusals.append(
+                    "a re-seed of the restated checkpoint does not fold back to it"
+                )
             reason = rebaseline_reason(book, gap_after, verdicts, rec)
 
     stranded = tuple(
@@ -520,40 +554,72 @@ def plan_book(
         and cid not in verdicts.contradictory
     )
     if stranded:
-        refusals.append(
+        epoch_refusals.append(
             f"{len(stranded)} open position(s) sit on a FINAL venue verdict "
             f"({', '.join(stranded)}); "
             "the new epoch would start stranded. Let the book settle them, then re-plan."
         )
     if rec.stranded and not rebaseline_needed:
-        refusals.append(f"the ledger holds open lots on a FINAL verdict: {', '.join(rec.stranded)}")
+        epoch_refusals.append(
+            f"the ledger holds open lots on a FINAL verdict: {', '.join(rec.stranded)}"
+        )
 
+    # THE DEPOSIT, RESUMABLE (round 2). This action's rows are its key and derived top-ups.
+    # A row the ledger holds but the checkpoint never took (a kill between the two) is
+    # BOOKED at the row's amount, never re-sized; any drift since is closed by a top-up
+    # row, and only while the action is incomplete. Once the checkpoint has taken the
+    # deposit and the identity holds, the action is COMPLETE and a re-plan writes
+    # nothing: the book has traded since, and a top-up then would erase real P&L.
     key = bankroll_reseed_key(book.ledger_domain, RESEED_ACTION)
     restated_equity = restated.total_equity_cents
-    deposit: int | None = (
-        None if key in restated.applied_adjustment_keys else bankroll_cents - restated_equity
-    )
-    for rs in rec.reseeds:
-        if rs.key == key and deposit is not None and rs.amount_cents != deposit:
-            refusals.append(
-                f"the ledger's {key} row holds {rs.amount_cents}, this plan deposits {deposit}"
-            )
+    applied = restated.applied_adjustment_keys
+    ours = [rs for rs in rec.reseeds if _is_this_actions(rs.key, key)]
+    ledger_keys = {rs.key for rs in ours}
     # The R3 identity (initial equity == config bankroll + the ledger's re-seeds) must be
     # reconcilable after the action. A re-seed this action did not write, or a checkpoint
-    # re-seeded before it, is history this action cannot account for: refuse, never guess.
-    foreign = sorted(rs.key for rs in rec.reseeds if rs.key != key)
+    # re-seeded outside it, is history this action cannot account for: refuse, never guess.
+    foreign = sorted(rs.key for rs in rec.reseeds if not _is_this_actions(rs.key, key))
     if foreign:
         refusals.append(
             f"the ledger holds bankroll re-seed row(s) this action did not write: {foreign}"
         )
-    if deposit is not None and checkpoint._initial_equity_cents != bankroll_cents:  # noqa: SLF001
+    lost = sorted(k for k in applied if _is_this_actions(k, key) and k not in ledger_keys)
+    if lost:
+        refusals.append(f"the checkpoint booked re-seed(s) the ledger does not hold: {lost}")
+    initial = checkpoint._initial_equity_cents  # noqa: SLF001
+    booked = sum(rs.amount_cents for rs in ours if rs.key in applied)
+    if initial != bankroll_cents + booked:
         refusals.append(
-            f"the checkpoint's initial equity is {checkpoint._initial_equity_cents}, "  # noqa: SLF001
-            f"not the bankroll {bankroll_cents}: it was re-seeded outside this action"
+            f"the checkpoint's initial equity is {initial}, not the bankroll {bankroll_cents} "
+            f"plus this action's booked re-seeds {booked}: it was re-seeded outside this action"
         )
-    after_deposit = restated_equity + (deposit or 0)
-    if deposit is not None and after_deposit != bankroll_cents:
-        refusals.append(f"the re-seed would leave equity {after_deposit}, not {bankroll_cents}")
+    complete = (
+        key in applied
+        and not foreign
+        and not lost
+        and initial == bankroll_cents + sum(rs.amount_cents for rs in rec.reseeds)
+    )
+    book_rows: tuple[tuple[str, int], ...] = ()
+    new_rows: tuple[tuple[str, int], ...] = ()
+    outstanding: tuple[str, ...] = ()
+    if complete:
+        projected = checkpoint.total_equity_cents
+        outstanding = tuple(r.settle_key for r in rec.pending)
+    else:
+        refusals.extend(epoch_refusals)
+        book_rows = tuple((rs.key, rs.amount_cents) for rs in ours if rs.key not in applied)
+        after_booking = restated_equity + sum(a for _, a in book_rows)
+        remainder = bankroll_cents - after_booking
+        if key not in ledger_keys:
+            new_rows = ((key, remainder),)
+        elif remainder:
+            n = 1 + sum(1 for rs in ours if rs.key != key)
+            new_rows = ((f"{key}:topup-{n}", remainder),)
+        projected = after_booking + sum(a for _, a in new_rows)
+        # the SAME check the apply makes before the rebase: no dry run says "none" for an
+        # apply that will refuse
+        if projected != bankroll_cents:
+            refusals.append(f"the re-seed would leave equity {projected}, not {bankroll_cents}")
 
     # a fresh load: a save appends to the tracker's pnl_history
     dropped = keys_a_save_would_drop(PnLTracker.from_checkpoint(path), raw)
@@ -577,7 +643,11 @@ def plan_book(
         equity_now_cents=checkpoint.total_equity_cents,
         restated_equity_cents=restated_equity,
         deposit_key=key,
-        deposit_cents=deposit,
+        complete=complete,
+        book_rows=book_rows,
+        new_rows=new_rows,
+        projected_equity_cents=projected,
+        outstanding=outstanding,
         trip_now=trip_view(ks_snap, checkpoint.total_equity_cents, risk),
         trip_restated_only=trip_view(ks_snap, restated_equity, risk),
         stranded_checkpoint=stranded,
@@ -670,18 +740,37 @@ def report(p: BookPlan) -> str:
     ]
     if p.rebaseline_needed:
         lines.append(f"  quarantine reason: {p.rebaseline_reason}")
-    dep = "already applied" if p.deposit_cents is None else f"{p.deposit_cents:+d}c"
+    if p.complete:
+        dep = f"{p.deposit_key} COMPLETE (booked), nothing to write"
+    else:
+        steps = [f"{k} {a:+d}c (booked from the ledger)" for k, a in p.book_rows]
+        steps += [f"{k} {a:+d}c" for k, a in p.new_rows]
+        dep = ", ".join(steps) or "nothing to write"
     lines += [
         f"equity: now {p.equity_now_cents}c -> restated {p.restated_equity_cents}c -> "
-        f"re-seed {p.deposit_key} {dep} -> {p.risk.bankroll_cents}c",
+        f"re-seed {dep} -> {p.projected_equity_cents}c",
         _trip_line("kill switch NOW", p.trip_now, p.risk),
         _trip_line("RESTATED ONLY (no re-seed)", p.trip_restated_only, p.risk),
     ]
     if p.trip_restated_only.trips_drawdown or p.trip_restated_only.trips_daily_loss:
         lines.append(f"  {TRIP_STOPS}")
+    if p.complete:
+        lines.append(
+            "after the action: ACTION COMPLETE, nothing to write. --apply starts the unit "
+            "only after checking fold == checkpoint and the identity"
+        )
+        if p.outstanding:
+            lines.append(
+                f"  outstanding: {len(p.outstanding)} settle(s) now disagree that this completed "
+                f"action did not restate ({', '.join(p.outstanding[:5])}); a new operator "
+                "action, not this one"
+            )
+    else:
+        lines.append(
+            f"after the action: equity = peak = day_start = {p.projected_equity_cents}c; "
+            "drawdown 0, daily 0: no trip"
+        )
     lines += [
-        f"after the action: equity = peak = day_start = {p.risk.bankroll_cents}c; "
-        "drawdown 0, daily 0: no trip",
         "stranded (checkpoint open on a FINAL verdict): "
         + (", ".join(p.stranded_checkpoint) or "none"),
         "REFUSALS: " + ("; ".join(p.refusals) if p.refusals else "none"),
@@ -751,6 +840,14 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
         raise Refused(f"{b.unit} is {state!r}; stop it first")
     if p.refusals:
         raise Refused(f"{b.name}: the plan refuses: {'; '.join(p.refusals)}")
+    if p.complete:
+        # A completed action (a kill after its last write, say) writes NOTHING: it checks
+        # what it wrote, then starts the unit.
+        problems = post_action_problems(p.book, p.checkpoint_path, store, p.risk.bankroll_cents)
+        if problems:
+            raise Refused(f"{b.name}: the action is complete but {'; '.join(problems)}")
+        host.start(b.unit)
+        return
 
     # 1. ledger restatement, under a lock on the settles it restates; each settle row
     #    must still be exactly the row the plan priced (contract, encoded outcome, P&L)
@@ -791,16 +888,18 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
     # 4. bankroll re-seed: the audit row, then the checkpoint, with the kill switch and
     #    drawdown monitor rebased in the SAME write (else the boot guard reads the old
     #    equity scale as a loss: factory.py:2745, 'would_loosen')
-    if p.deposit_cents is not None:
+    #    Rows the ledger already holds are booked at THEIR amount (the audit row landed,
+    #    the checkpoint did not); only the plan's new row (the deposit, or a top-up) is
+    #    written, and always before the checkpoint takes it.
+    for k, amount in p.book_rows:
+        tracker.record_bankroll_reseed(amount, key=k)
+    for k, amount in p.new_rows:
         store.append_event(
             bankroll_reseed_event(
-                domain=b.ledger_domain,
-                key=p.deposit_key,
-                amount_cents=p.deposit_cents,
-                occurred_at=now,
+                domain=b.ledger_domain, key=k, amount_cents=amount, occurred_at=now
             )
         )
-        tracker.record_bankroll_reseed(p.deposit_cents, key=p.deposit_key)
+        tracker.record_bankroll_reseed(amount, key=k)
     equity = tracker.total_equity_cents
     if equity != p.risk.bankroll_cents:
         raise Refused(
@@ -823,27 +922,90 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> None:
         tracked=aux.get("tracked_orders"),
     )
 
-    # 5. the invariant the design rests on: the ledger folds to the checkpoint
-    written = PnLTracker.from_checkpoint(p.checkpoint_path)
-    events = store.load_events(b.ledger_domain)
+    # 5. the invariants the design rests on, read back from what was WRITTEN
+    problems = post_action_problems(p.book, p.checkpoint_path, store, p.risk.bankroll_cents)
+    if problems:
+        raise Refused(f"{b.name}: after the action {'; '.join(problems)}")
+
+    host.start(b.unit)
+
+
+def post_action_problems(
+    book: Book, checkpoint_path: Path, store: Store, bankroll_cents: int
+) -> list[str]:
+    """What is wrong with a book after the action, read from the checkpoint FILE and
+    the ledger; empty when nothing is. Shared by the apply's last step and ``--verify``.
+
+    * the ledger folds to the checkpoint (the boot healer's condition, and stricter);
+    * R3's identity: the checkpoint's initial equity is the config bankroll plus EVERY
+      re-seed row the ledger records. A second deposit row, which the fold cannot see
+      (its realized P&L is NULL), breaks it (round 1, E2);
+    * this action's deposit is booked in the checkpoint.
+    """
+    problems: list[str] = []
+    written = PnLTracker.from_checkpoint(checkpoint_path)
+    events = store.load_events(book.ledger_domain)
     g = gap(fold_to_tracker(events, written._initial_equity_cents), written)  # noqa: SLF001
     if not g.zero:
-        raise Refused(f"{b.name}: after the action the ledger does not fold to the checkpoint: {g}")
-    # ... and R3's identity holds: the checkpoint's initial equity is the config bankroll
-    # plus every re-seed the ledger records. A second deposit row, which the fold cannot
-    # see (its realized P&L is NULL), breaks it (round 1, E2).
+        problems.append(f"the ledger does not fold to the checkpoint: {g}")
     reseeded = sum(
         e.price_cents
         for e in events
         if e.event_type == "adjustment" and e.contract_id == BANKROLL_CONTRACT_ID
     )
-    if written._initial_equity_cents != p.risk.bankroll_cents + reseeded:  # noqa: SLF001
-        raise Refused(
-            f"{b.name}: the checkpoint's initial equity {written._initial_equity_cents} is not "  # noqa: SLF001
-            f"the bankroll {p.risk.bankroll_cents} plus the ledger's re-seeds {reseeded}"
+    initial = written._initial_equity_cents  # noqa: SLF001
+    if initial != bankroll_cents + reseeded:
+        problems.append(
+            f"the checkpoint's initial equity {initial} is not the bankroll "
+            f"{bankroll_cents} plus the ledger's re-seeds {reseeded}"
         )
+    key = bankroll_reseed_key(book.ledger_domain, RESEED_ACTION)
+    if key not in written.applied_adjustment_keys:
+        problems.append(f"the checkpoint has not booked {key}")
+    return problems
 
-    host.start(b.unit)
+
+def verify_book(
+    book: Book,
+    *,
+    repo_root: Path,
+    host: Host,
+    store: Store,
+    config_reader: ConfigReader,
+    bankroll_cents: int,
+) -> list[str]:
+    """``--verify``, READ-ONLY: is the action complete and the book running?
+
+    The POSITIVE post-start check. A journal grep for the healer is only a silence check:
+    the healer runs only when ``SIBYL_PAPER_LEDGER_SHADOW=1``, returns before logging for
+    a checkpoint whose name yields no ledger domain (paper-weather's), and logs its
+    fail-soft path at DEBUG. This reads the facts instead: the post-action invariants,
+    every restatement in the live log applied, and the unit active.
+    """
+    path = repo_root / config_reader(book.config).checkpoint_path
+    problems = post_action_problems(book, path, store, bankroll_cents)
+    events = store.load_events(book.ledger_domain)
+    asked = sorted(
+        set(traded_contracts(events)) | PnLTracker.from_checkpoint(path).open_position_ids
+    )
+    rec = reconcile_book(
+        book.ledger_domain,
+        events,
+        store.venue_verdicts(asked),
+        asked=asked,
+        initial_equity_cents=PnLTracker.from_checkpoint(path)._initial_equity_cents,  # noqa: SLF001
+    )
+    applied = PnLTracker.from_checkpoint(path).applied_adjustment_keys
+    unapplied = [r.key for r in rec.restatements if r.key not in applied]
+    if rec.pending or unapplied:
+        problems.append(
+            f"{len(rec.pending)} restatement(s) missing from the ledger, {len(unapplied)} from "
+            "the checkpoint"
+        )
+    state = host.is_active(book.unit)
+    if state != "active":
+        problems.append(f"{book.unit} is {state!r}, not active")
+    return problems
 
 
 # ── the plan file and main ────────────────────────────────────────────────────────
@@ -877,11 +1039,28 @@ def run(
     ap.add_argument("--plan-out", type=Path, help="dry run: write the plan file here")
     ap.add_argument("--apply", action="store_true", help="carry out --plan (units must be stopped)")
     ap.add_argument("--plan", type=Path, help="the approved plan file (required with --apply)")
+    ap.add_argument(
+        "--verify",
+        action="store_true",
+        help="READ-ONLY: check the action is complete and the units are running",
+    )
     args = ap.parse_args(argv)
     if args.apply and not args.plan:
         ap.error("--apply requires --plan")
+    if args.verify and (args.apply or args.plan_out):
+        ap.error("--verify is read-only; it takes neither --apply nor --plan-out")
 
     selected = [b for b in books if not args.book or b.name in args.book]
+    if args.verify:
+        failed = 0
+        for b in selected:
+            problems = verify_book(
+                b, repo_root=repo_root, host=host, store=store,
+                config_reader=config_reader, bankroll_cents=args.bankroll,
+            )  # fmt: skip
+            failed += bool(problems)
+            out(f"VERIFY {b.name}: " + ("PASS" if not problems else "FAIL: " + "; ".join(problems)))
+        return 1 if failed else 0
     approved: dict[str, Any] = {}
     if args.apply:
         doc = json.loads(args.plan.read_text())

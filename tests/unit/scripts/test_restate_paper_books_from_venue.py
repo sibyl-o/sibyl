@@ -119,7 +119,9 @@ class FakeStore:
         determined: dict[str, bool] | None = None,
     ) -> None:
         self.logs = {k: list(v) for k, v in logs.items()}
-        self.final, self.determined = final, determined or {}
+        # COPIES: a test that finalizes a verdict mid-test (store.final[C2] = True) must not
+        # rewrite the module-level FINAL every later test starts from.
+        self.final, self.determined = dict(final), dict(determined or {})
         self.quarantine: list[tuple[str, str, int]] = []  # (batch_id, reason, rows)
         self.writes = 0
         self.fail_rebaseline_once = False
@@ -526,17 +528,21 @@ def test_the_checkpoint_write_is_a_compare_and_swap(tmp_path) -> None:
 # ── re-runs ───────────────────────────────────────────────────────────────────────
 
 
-def test_a_rerun_after_a_complete_apply_changes_nothing_but_the_rebase(tmp_path) -> None:
+def test_a_rerun_after_a_complete_apply_writes_nothing(tmp_path) -> None:
+    """Round 2: a completed action is a NO-OP. The re-plan says so, and the apply writes
+    nothing (no ledger row, no checkpoint byte) before starting the unit."""
     w = world(tmp_path, peak=1_680_701)
     (book,) = w.books
     assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
     rows = list(w.store.logs["weather_ensemble"])
+    before = sha(w.ckpt(book))
     rc, text = w.run("--plan-out", str(tmp_path / "plan2.json"))
     assert rc == 0, text
-    assert "(0 pending, 1 already in the ledger)" in text and "already applied" in text
+    assert "COMPLETE (booked), nothing to write" in text and "ACTION COMPLETE" in text
     assert w.run("--apply", "--plan", str(tmp_path / "plan2.json"))[0] == 0
     assert w.store.logs["weather_ensemble"] == rows
-    assert PnLTracker.from_checkpoint(w.ckpt(book)).total_equity_cents == BANKROLL
+    assert sha(w.ckpt(book)) == before
+    assert w.host.started == [book.unit, book.unit]
 
 
 def test_a_crash_mid_apply_resumes_by_replanning_and_books_nothing_twice(tmp_path) -> None:
@@ -632,21 +638,22 @@ def test_a_restated_equity_far_below_the_days_start_trips_the_daily_loss(tmp_pat
     assert "(trips at -10.00%: YES)" in text
 
 
-def test_a_ledger_reseed_row_with_another_amount_refuses(tmp_path) -> None:
+def test_a_ledger_row_of_another_amount_is_booked_as_it_stands_and_topped_up(tmp_path) -> None:
+    """Round 2: the row is the record. It is booked at ITS amount, never re-sized, and a
+    top-up row closes the difference: -99 booked, then -1."""
     from sibyl.learning.account_reconciliation import bankroll_reseed_event
 
     w = world(tmp_path)
     (book,) = w.books
     w.store.logs[book.ledger_domain].append(
         bankroll_reseed_event(
-            domain=book.ledger_domain,
-            key=f"{book.ledger_domain}:bankroll_reseed:{R.RESEED_ACTION}",
-            amount_cents=-99,
-            occurred_at=T0,
+            domain=book.ledger_domain, key=ACTION_KEY, amount_cents=-99, occurred_at=T0
         )
     )
-    rc, text = w.run()
-    assert rc == 1 and "row holds -99, this plan deposits -100" in text
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert _bankroll_rows(w, book) == [(ACTION_KEY, -99), (f"{ACTION_KEY}:topup-1", -1)]
+    _assert_clean_end_state(w, book)
 
 
 def test_a_config_writing_another_checkpoint_refuses(tmp_path) -> None:
@@ -1049,13 +1056,252 @@ def test_the_post_apply_check_reads_the_file_it_wrote(tmp_path, monkeypatch) -> 
     assert w.host.started == []
 
 
-def test_a_rerun_whose_equity_moved_off_the_bankroll_refuses(tmp_path) -> None:
-    """V18: the deposit is already applied, so nothing moves equity back to the bankroll."""
+def test_a_complete_action_whose_equity_moved_since_is_still_a_no_op(tmp_path) -> None:
+    """Round 2, probe iii: the deposit is booked, then equity moved (the book traded, or a
+    late verdict). The plan must not promise an apply that will refuse, and must not top
+    up: that would erase real P&L. It writes nothing."""
     w = world(tmp_path)
     (book,) = w.books
     assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
     raw = json.loads(w.ckpt(book).read_text())
     raw["unrealized_pnl_cents"] = 250
     w.ckpt(book).write_text(json.dumps(raw, indent=2))
+    before, writes = sha(w.ckpt(book)), w.store.writes
+    rc, text = w.run("--plan-out", str(tmp_path / "p2.json"))
+    assert rc == 0 and "REFUSALS: none" in text and "ACTION COMPLETE" in text
+    assert "equity = peak = day_start" not in text, "no promise the apply will not keep"
+    assert w.run("--apply", "--plan", str(tmp_path / "p2.json"))[0] == 0
+    assert sha(w.ckpt(book)) == before and w.store.writes == writes
+
+
+def test_the_apply_refuses_an_equity_the_plan_did_not_project(tmp_path, monkeypatch) -> None:
+    """V18: the apply re-checks equity == bankroll before the rebase, whatever the plan said."""
+    w = world(tmp_path)
+    (book,) = w.books
+    approved = plan(w)
+    real = PnLTracker.record_bankroll_reseed
+
+    def one_cent_short(self: PnLTracker, amount_cents: int, *, key: str) -> bool:
+        return real(self, amount_cents - 1, key=key)
+
+    monkeypatch.setattr(PnLTracker, "record_bankroll_reseed", one_cent_short)
+    rc, text = w.run("--apply", "--plan", str(approved))
+    assert rc == 2 and "equity after the re-seed is 99999" in text
+    assert w.host.started == []
+
+
+# ── round 2 (#2358): the deposit resumes, a completed action is a no-op, --verify ──
+
+
+class _Kill(KeyboardInterrupt):
+    """A kill AFTER a step's write landed (the round-2 probes' shape)."""
+
+
+def _kill_after_the_audit_row(w: World, monkeypatch) -> None:
+    approved = plan(w)
+    real = w.store.append_event
+
+    def lands_then_dies(ev: LedgerEvent) -> int:
+        real(ev)
+        raise _Kill("killed after the audit row")
+
+    monkeypatch.setattr(w.store, "append_event", lands_then_dies)
+    with pytest.raises(_Kill):
+        w.run("--apply", "--plan", str(approved))
+    monkeypatch.setattr(w.store, "append_event", real)
+
+
+def test_a_late_verdict_after_a_kill_is_resumed_with_a_top_up(tmp_path, monkeypatch) -> None:
+    """STUCK-K4 (i). The audit row (-100) landed; the checkpoint never took it; then C2's
+    verdict finalized, a new DISAGREE (-500). Every re-plan used to refuse. Now the row is
+    booked as it stands and a top-up closes the rest."""
+    w = world(tmp_path, final={C: False}, determined={C2: True}, peak=1_680_701)
+    (book,) = w.books
+    _kill_after_the_audit_row(w, monkeypatch)
+    w.store.final[C2] = True
     rc, text = w.run("--apply", "--plan", str(plan(w)))
-    assert rc == 2 and "equity after the re-seed is 100250" in text
+    assert rc == 0, text
+    assert _bankroll_rows(w, book) == [(ACTION_KEY, -100), (f"{ACTION_KEY}:topup-1", 500)]
+    _assert_clean_end_state(w, book)
+    assert _drive_healer(w, book, monkeypatch) == []
+
+
+def test_a_position_settled_after_a_kill_is_resumed_with_a_top_up(tmp_path, monkeypatch) -> None:
+    """STUCK-K4 (ii), the path the stranded refusal itself prescribes: C3 finalizes, the
+    plan refuses, the book settles C3 (+200), and the re-plan resumes."""
+    w = world(tmp_path, determined={C3: True}, peak=1_680_701)
+    (book,) = w.books
+    _kill_after_the_audit_row(w, monkeypatch)
+    w.store.final[C3] = True
+    rc, text = w.run()
+    assert rc == 1 and "FINAL venue verdict" in text
+    ck = PnLTracker.from_checkpoint(w.ckpt(book))
+    aux = ck.auxiliary_state
+    ck.settle_contract(C3, True)
+    ck.save_checkpoint(
+        w.ckpt(book),
+        kill_switch_state=aux.get("kill_switch"),
+        drawdown_state=aux.get("drawdown"),
+        tracked_orders=aux.get("tracked_orders"),
+    )
+    w.store.logs[book.ledger_domain].append(
+        settle(book.ledger_domain, C3, True, 200, f"{book.ledger_domain}:s3")
+    )
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert _bankroll_rows(w, book) == [(ACTION_KEY, -100), (f"{ACTION_KEY}:topup-1", -200)]
+    _assert_clean_end_state(w, book)
+
+
+def test_a_late_disagreement_after_a_completed_action_is_reported_not_restated(
+    tmp_path, monkeypatch
+) -> None:
+    """Probe iii with a kill before the start: every write landed, then C2 finalized. The
+    action is complete; the new disagreement is reported as outstanding (a new action's
+    job), and nothing is written."""
+    w = world(tmp_path, final={C: False}, determined={C2: True}, peak=1_680_701)
+    (book,) = w.books
+    approved = plan(w)
+
+    def dies(unit: str) -> None:
+        raise _Kill("killed before the start")
+
+    monkeypatch.setattr(w.host, "start", dies)
+    with pytest.raises(_Kill):
+        w.run("--apply", "--plan", str(approved))
+    monkeypatch.undo()
+    w.store.final[C2] = True
+    before, writes = sha(w.ckpt(book)), w.store.writes
+    rc, text = w.run("--plan-out", str(tmp_path / "p2.json"))
+    assert rc == 0 and "ACTION COMPLETE" in text and "outstanding: 1 settle(s)" in text
+    assert w.run("--apply", "--plan", str(tmp_path / "p2.json"))[0] == 0
+    assert sha(w.ckpt(book)) == before and w.store.writes == writes
+    assert w.host.started == [book.unit]
+
+
+class _LosingAuditStore(FakeStore):
+    """Acknowledges the audit row and writes nothing."""
+
+    def append_event(self, ev: LedgerEvent) -> int:
+        return 1
+
+
+@pytest.mark.parametrize(
+    ("final", "store_cls", "reseeds"),
+    [
+        ({C: False, C2: True}, "_DoublingStore", 800),  # D = +400, doubled
+        ({C: False, C2: True}, "_LosingAuditStore", 0),  # D = +400, lost
+        (FINAL, "_DoublingStore", -200),  # D = -100, doubled
+        (FINAL, "_LosingAuditStore", 0),  # D = -100, lost
+    ],
+    ids=["doubled+D", "lost+D", "doubled-D", "lost-D"],
+)
+def test_the_identity_refuses_a_deposit_row_off_in_either_direction(
+    tmp_path, final, store_cls, reseeds
+) -> None:
+    """X10a: `!=`, not `>` or `<`. paper-weather's deposit is POSITIVE (+136,080), the
+    ensemble's negative; a row doubled or lost must refuse in both signs."""
+    w = world(tmp_path, final=final)
+    (book,) = w.books
+    approved = plan(w)
+    w.store = globals()[store_cls](w.store.logs, final)
+    rc, text = w.run("--apply", "--plan", str(approved))
+    assert rc == 2 and f"plus the ledger's re-seeds {reseeds}" in text
+    assert w.host.started == []
+
+
+def test_a_checkpoint_booking_a_deposit_the_ledger_lost_refuses(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.store.logs[book.ledger_domain] = [
+        e for e in w.store.logs[book.ledger_domain] if e.contract_id != "_BANKROLL_"
+    ]
+    rc, text = w.run()
+    assert rc == 1 and "the ledger does not hold" in text
+
+
+def test_verify_passes_after_the_action_and_writes_nothing(tmp_path) -> None:
+    w = world(tmp_path)
+    (book,) = w.books
+    rc, text = w.run("--verify")
+    assert rc == 1 and "has not booked" in text, "before the action"
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.host.state = "active"
+    before, writes = sha(w.ckpt(book)), w.store.writes
+    rc, text = w.run("--verify")
+    assert rc == 0 and f"VERIFY {book.name}: PASS" in text
+    assert sha(w.ckpt(book)) == before and w.store.writes == writes
+
+
+@pytest.mark.parametrize("fault", ["unit-inactive", "doubled-row", "unrestated"])
+def test_verify_fails_on_each_fact_it_checks(tmp_path, fault) -> None:
+    from sibyl.learning.account_reconciliation import bankroll_reseed_event
+
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.host.state = "inactive" if fault == "unit-inactive" else "active"
+    if fault == "doubled-row":
+        w.store.logs[book.ledger_domain].append(
+            bankroll_reseed_event(
+                domain=book.ledger_domain, key=f"{ACTION_KEY}:x", amount_cents=-100, occurred_at=T0
+            )
+        )
+    if fault == "unrestated":
+        w.store.final[C2] = True  # a settle the action did not restate now disagrees
+    rc, text = w.run("--verify")
+    assert rc == 1 and f"VERIFY {book.name}: FAIL" in text
+
+
+def _mark(w: World, book, cents: int) -> None:
+    """The book's equity moves (a new mark), as it does while the unit runs."""
+    raw = json.loads(w.ckpt(book).read_text())
+    raw["unrealized_pnl_cents"] += cents
+    w.ckpt(book).write_text(json.dumps(raw, indent=2))
+
+
+def test_two_kills_with_drift_between_them_number_their_top_ups(tmp_path, monkeypatch) -> None:
+    """The top-up key is derived and COUNTED: a second one is topup-2, never a second
+    write under topup-1 (which ON CONFLICT would silently drop)."""
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    _kill_after_the_audit_row(w, monkeypatch)  # the deposit row (-100) lands
+    _mark(w, book, 250)
+    _kill_after_the_audit_row(w, monkeypatch)  # the -250 top-up lands; the checkpoint again not
+    _mark(w, book, 40)
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert _bankroll_rows(w, book) == [
+        (ACTION_KEY, -100),
+        (f"{ACTION_KEY}:topup-1", -250),
+        (f"{ACTION_KEY}:topup-2", -40),
+    ]
+    _assert_clean_end_state(w, book)
+
+
+def test_a_complete_action_whose_ledger_drifted_does_not_start_the_unit(tmp_path) -> None:
+    """The no-op apply still checks what the action wrote before starting anything."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.store.logs[book.ledger_domain].append(fill(book.ledger_domain, C, "yes", 10, 1, "stray"))
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 2 and "the action is complete but" in text and "does not fold" in text
+    assert w.host.started == [book.unit], "only the first apply started it"
+
+
+def test_a_row_under_the_action_key_that_is_not_a_top_up_is_foreign(tmp_path) -> None:
+    """Only the deposit and COUNTED top-ups are this action's rows; anything else under
+    its key is history it did not write, refused rather than booked."""
+    from sibyl.learning.account_reconciliation import bankroll_reseed_event
+
+    w = world(tmp_path)
+    (book,) = w.books
+    w.store.logs[book.ledger_domain].append(
+        bankroll_reseed_event(
+            domain=book.ledger_domain, key=f"{ACTION_KEY}:other", amount_cents=7, occurred_at=T0
+        )
+    )
+    rc, text = w.run()
+    assert rc == 1 and "did not write" in text and f"{ACTION_KEY}:other" in text
