@@ -692,10 +692,10 @@ def score_round_for_weather_challenger(
     if problem is not None:
         return _unscored(f"UNREGISTERED (not scored): {problem}")
     if family[challenger_name].status == "deprecated":
-        # Retired by pruning (RSI PR-5). Pruning retires the row BEFORE it deactivates
+        # Retired (RSI PR-5). A deactivation retires the row BEFORE it deactivates
         # the entry, so an entry can be active with its row retired if the state save
         # failed in between. A retired θ is never evidence again.
-        return _unscored(f"RETIRED (not scored): {challenger_name!r} was retired by pruning")
+        return _unscored(f"RETIRED (not scored): {challenger_name!r} was retired")
 
     loaded = _round_population(as_of, window_days, db)
     if isinstance(loaded, str):
