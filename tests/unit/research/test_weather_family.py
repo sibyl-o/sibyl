@@ -374,20 +374,45 @@ def _board_golden(cls: Any, base_name: str, state_path: Path) -> dict[str, Any]:
     }
 
 
+class _V2Bar(WeatherTournament):
+    """RSI PR-3a's bar, which names no paired gate: every decision as before PR-3b."""
+
+    PROMOTION_BAR = T.WEATHER_PROMOTION_BAR_V2
+
+
 def test_must_survive_other_domains_boards_and_decisions_are_byte_identical(tmp_path, monkeypatch):
     """MUST SURVIVE. The DSR, the leaderboard and the promotion decisions of equities,
     crypto, nfl and a weather roster with NO predictor are exactly what they were at
-    1b72cfcf8. The weather deflation override may not touch any of them."""
+    1b72cfcf8. The weather deflation override may not touch any of them. The weather
+    roster runs under v2 (RSI PR-3b keys every change on the bar naming a paired gate);
+    under v3 it is pinned by the test below."""
     monkeypatch.setattr(V, "record_verdict", lambda db, **kw: None)
     got = {
         "equities": _board_golden(EquityTournament, "equities_v7_baseline", tmp_path / "e.json"),
         "crypto": _board_golden(CryptoTournament, "crypto_v16b_baseline", tmp_path / "c.json"),
         "nfl": _board_golden(NFLTournament, "nfl_lf4_baseline", tmp_path / "n.json"),
-        "weather_no_predictor": _board_golden(
-            WeatherTournament, "weather_v2_baseline", tmp_path / "w.json"
-        ),
+        "weather_no_predictor": _board_golden(_V2Bar, "weather_v2_baseline", tmp_path / "w.json"),
     }
     assert json.dumps(got, indent=1, sort_keys=True) + "\n" == BOARD_GOLDEN.read_text()
+
+
+def test_under_v3_the_same_roster_moves_only_the_latched_decision(tmp_path, monkeypatch):
+    """The same weather roster under v3: the board is the golden's, and so is every
+    decision but one. The golden's one latched pass (``chal_a``) now reaches the paired
+    gate, which has no paired evidence for an entry with no predictor."""
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: None)
+    want = json.loads(BOARD_GOLDEN.read_text())["weather_no_predictor"]
+    got = json.loads(
+        json.dumps(_board_golden(WeatherTournament, "weather_v2_baseline", tmp_path / "w.json"))
+    )
+    assert got["board"] == want["board"]
+    latch = "strict gates pass; weather shadow promotion requires the paired gate (RSI PR-3b)"
+    moved = [
+        [n, m, p, "'chal_a' has no registered predictor: no paired evidence" if r == latch else r]
+        for n, m, p, r in want["decisions"]
+    ]
+    assert [d[0] for d in want["decisions"] if d[3] == latch] == ["chal_a"]
+    assert got["decisions"] == moved
 
 
 # ── 10: retiring keeps the row, and K does not move ───────────────────────────────

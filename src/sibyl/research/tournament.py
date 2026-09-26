@@ -39,6 +39,7 @@ if TYPE_CHECKING:  # import-time cost stays out of the trading path
     from sibyl.autopilot.equities_gate import BarResolution
     from sibyl.models.registry import ModelRegistry
 
+from sibyl.research.weather_paired_gate import PAIRED_GATE_V1, PairedGateSpec
 from sibyl.trading.festina._stats import rank_correlation
 
 logger = logging.getLogger(__name__)
@@ -180,16 +181,19 @@ def _validate_domain_token(domain: str) -> str:
     return domain
 
 
-#: Weather's state file for the event-weighted scoring epoch (RSI PR-3a,
-#: ``weather-venue-bar-v2``). Two earlier files are kept as history, NOT read:
+#: Weather's state file for the paired-gate epoch (RSI PR-3b, ``weather-venue-bar-v3``).
+#: Three earlier files are kept as history, NOT read:
 #: ``tournament_state_weather.json`` holds 16 rounds scored against our own settler's
-#: labels (IC 0.650-0.756, 2026-08-03..09-21), and any round in
-#: ``tournament_state_weather_venue_v1.json`` was scored on the cell-mean rule.
+#: labels (IC 0.650-0.756, 2026-08-03..09-21); any round in
+#: ``tournament_state_weather_venue_v1.json`` was scored on the cell-mean rule; and
+#: ``tournament_state_weather_venue_v2.json`` holds the event-rule rounds judged under v2.
 #: ``_measured_baseline_ic`` and ``aggregate_rounds`` average every round of a
-#: challenger in the state, so reading either would set the bar from a discredited
-#: label source or average two scoring rules into one mean. The baseline is re-seeded
-#: into this file at deploy (``seed_tournament_challengers.py --domain weather``).
-WEATHER_VENUE_STATE_PATH = Path("data/research/tournament_state_weather_venue_v2.json")
+#: challenger in the state, so reading an older file would set the bar from a
+#: discredited label source, average two scoring rules into one mean, or judge v2's
+#: rounds (which carry no family matrix) under v3's gates. The baseline is re-seeded
+#: into this file at deploy (``seed_tournament_challengers.py --domain weather``); the
+#: family re-enters it free, because its budget is counted from the registry.
+WEATHER_VENUE_STATE_PATH = Path("data/research/tournament_state_weather_venue_v3.json")
 
 
 @dataclass(frozen=True)
@@ -282,8 +286,52 @@ WEATHER_PROMOTION_BAR_V2 = PromotionBar(
     paired_gate="absent: shadow promotion refused until RSI PR-3b",
 )
 
+#: The paired gate's thresholds (``weather_paired_gate.PAIRED_GATE_V1``) under the bar
+#: that names them, looked up by the digest the bar's ``paired_gate`` text carries.
+#: A bar that names none (v1, v2) keeps the ``PAIRED_GATE_ABSENT`` latch.
+_PAIRED_GATE_SPECS: dict[str, PairedGateSpec] = {PAIRED_GATE_V1.digest(): PAIRED_GATE_V1}
+
+#: weather-venue-bar-v3 (RSI PR-3b): the paired, event-level gate replaces the latch.
+#: The streak is 3 rounds of the PAIRED gate (G3), not the base lead over every other
+#: challenger, which at most one of twelve correlated θ can hold in a round (D2).
+#: ``PromotionBar``'s schema is unchanged, so v1's and v2's digests are too: the whole
+#: ``PairedGateSpec`` enters v3's identity through its digest in ``paired_gate``. The
+#: text also says what the base gates do NOT guard (FOLD 10).
+WEATHER_PROMOTION_BAR_V3 = PromotionBar(
+    version="weather-venue-bar-v3",
+    ic_delta=0.02,
+    streak_required=3,
+    dsr_floor=0.6,
+    min_pred_std=0.05,
+    fallback_baseline_ic=None,
+    basis=(
+        "ic = 1 - event-weighted mean cell Brier vs venue verdict; n_observations = events; "
+        "bar = mean ic of the single venue-scored baseline; dsr_floor NON-DISCRIMINATING on "
+        "the 1-Brier basis (measured 2026-09-25T20:31:08Z: the identity passes at 0.9534); "
+        "mean_ic gate unpaired, binds on matched rounds only"
+    ),
+    edge_claim="beats_incumbent_only: not evidence of edge over the venue",
+    anchor=(
+        "not M4-countable: ADR-026 'The four preconditions (R1-R4)' voids it until weather "
+        "R2 PASS; R2 is measured by docs/adr/026-r2-weather.sql (scorecard row: #2318)"
+    ),
+    paired_gate=(
+        f"{PAIRED_GATE_V1.version}:{PAIRED_GATE_V1.digest()}: the paired, K-corrected lower "
+        "bound (G2) is the ONLY edge and multiplicity guard; shadow promotion only"
+    ),
+)
+
 #: The weather bar in force.
-WEATHER_PROMOTION_BAR = WEATHER_PROMOTION_BAR_V2
+WEATHER_PROMOTION_BAR = WEATHER_PROMOTION_BAR_V3
+
+
+def paired_gate_spec(bar: PromotionBar) -> PairedGateSpec | None:
+    """The paired gate ``bar`` names, or None when it names none (the latch holds)."""
+    head = bar.paired_gate.split(":", 2)
+    if len(head) < 2:
+        return None
+    spec = _PAIRED_GATE_SPECS.get(head[1])
+    return spec if spec is not None and spec.version == head[0] else None
 
 
 def default_state_path(domain: str) -> Path:
@@ -349,6 +397,24 @@ class ReasonCode(StrEnum):
     #: that makes a pass meaningful does not exist yet (weather: the paired,
     #: event-level gate of RSI PR-3b). Archived INSUFFICIENT, never PASS or FAIL.
     PAIRED_GATE_ABSENT = "paired_gate_absent"
+    #: RSI PR-3b's paired gate (``weather_paired_gate``). Each value is that module's
+    #: code string, pinned by a test, so the pure module needs no import of this one.
+    PAIRED_MISSING = "paired_missing"
+    #: A paired streak still accumulating (F5): every counted round passed, fewer than the
+    #: bar's. INSUFFICIENT; a streak BROKEN by a failing round stays STREAK_BELOW_REQUIRED.
+    PAIRED_STREAK_INCOMPLETE = "paired_streak_incomplete"
+    ROUND_TOO_SMALL = "round_too_small"
+    PAIRED_LB_BELOW_DELTA = "paired_lb_below_delta"
+    FAMILY_COUNT_UNREADABLE = "family_count_unreadable"
+    EVIDENCE_FLOOR_UNMET = "evidence_floor_unmet"
+    EVENT_RECORDS_DISAGREE = "event_records_disagree"
+    CLIMATOLOGY_FLOOR = "climatology_floor"
+    R2_NOT_PASS = "r2_not_pass"
+    R2_UNMEASURED = "r2_unmeasured"
+    #: Every gate passed, and another passer of the same run was promoted instead:
+    #: at most one weather promotion per run (D3). INSUFFICIENT.
+    NOT_SELECTED = "not_selected"
+    PAIRED_GATE_PASS = "paired_gate_pass"
     BACKTEST_GATE_HOLD = "backtest_gate_hold"
     BACKTEST_GATE_PASS = "backtest_gate_pass"
     BACKTEST_GATE_ERROR = "backtest_gate_error"
@@ -632,6 +698,10 @@ class TournamentState:
     # un-promotability ratchet); ``Tournament._effective_n_trials`` now corrects
     # for the concurrent active roster instead.
     cumulative_trials: int = 0
+    #: RSI PR-3b: the weather family matrix of each round, by ``round_at`` (FOLD 6;
+    #: ``weather_paired_gate.FamilyMatrix``). Written only when non-empty, so every
+    #: other domain's state file stays byte-identical.
+    family_matrices: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path) -> TournamentState:
@@ -644,14 +714,18 @@ class TournamentState:
             last_updated=raw.get("last_updated", datetime.now(UTC).isoformat()),
             schema_version=raw.get("schema_version", 1),
             cumulative_trials=raw.get("cumulative_trials", 0),
+            family_matrices=raw.get("family_matrices", {}),
         )
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.last_updated = datetime.now(UTC).isoformat()
+        payload = asdict(self)
+        if not payload["family_matrices"]:
+            del payload["family_matrices"]
         # Atomic write via rename
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(asdict(self), indent=2, default=str))
+        tmp.write_text(json.dumps(payload, indent=2, default=str))
         tmp.rename(path)
 
 
@@ -1856,6 +1930,7 @@ class Tournament:
                             "deflated_sharpe": getattr(entry, "deflated_sharpe", None),
                             "streak": getattr(entry, "streak", None),
                             "n_rounds": getattr(entry, "n_rounds", None),
+                            **self._verdict_detail(decision),
                         },
                         bar=self._verdict_bar(),
                         n_observations=getattr(entry, "n_observations", None),
@@ -2113,6 +2188,24 @@ class Tournament:
             logger.debug("verdict archive: regime unavailable", exc_info=True)
             return None
 
+    def _candidate_n_active(self, leaderboard: list[LeaderboardEntry]) -> int:
+        """The Šidák count ``auto_promote_eligible`` hands the strict gate: the entries
+        that could actually be promoted (see ``_promotable_active_count``; the
+        leaderboard includes the bar), through ``_effective_n_trials``."""
+        n_candidates = sum(
+            1
+            for e in leaderboard
+            if not self._is_baseline(
+                e.challenger_name, self.state.challengers.get(e.challenger_name)
+            )
+        )
+        return self._effective_n_trials(max(n_candidates, 1))
+
+    def _verdict_detail(self, decision: AutoPromoteDecision) -> dict[str, Any]:
+        """Extra ``reason_detail`` keys for one archived verdict. None here, so every
+        domain's archive rows are as before; weather adds its paired-gate snapshot (D6)."""
+        return {}
+
     def auto_promote_eligible(
         self,
         leaderboard: list[LeaderboardEntry],
@@ -2157,16 +2250,7 @@ class Tournament:
             if ic_delta_required is not None
             else self.AUTO_PROMOTE_IC_DELTA_REQUIRED
         )
-        # Count only entries that could actually be promoted (see
-        # _promotable_active_count) — the leaderboard includes the bar.
-        n_candidates = sum(
-            1
-            for e in leaderboard
-            if not self._is_baseline(
-                e.challenger_name, self.state.challengers.get(e.challenger_name)
-            )
-        )
-        effective_n_active = self._effective_n_trials(max(n_candidates, 1))
+        effective_n_active = self._candidate_n_active(leaderboard)
         for entry in leaderboard:
             # STRUCTURAL refusal, before any arithmetic. The bar is not a
             # candidate for itself, and saying so by ROLE — rather than relying
@@ -2851,8 +2935,8 @@ def _parse_utc(value: Any) -> datetime | None:
 
 def _latch_override_message(name: str) -> str:
     return (
-        f"{name} may not override is_auto_promotable: the weather latch "
-        "(PAIRED_GATE_ABSENT) holds until RSI PR-3b's paired gate exists"
+        f"{name} may not override is_auto_promotable: it is the weather paired gate "
+        "(RSI PR-3b), and the PAIRED_GATE_ABSENT latch under a bar without one"
     )
 
 
@@ -2918,8 +3002,22 @@ def _refuse_hook_overrides(cls: type) -> None:
                 )
             raise TypeError(
                 f"{cls.__name__} may not override {hook}: it is one of the weather "
-                "promotion bar's guards, final until RSI PR-3b"
+                "promotion bar's guards, and final"
             )
+
+
+@dataclass
+class _GateRun:
+    """One ``WeatherTournament.auto_promote_eligible`` run: each candidate's gate
+    result, the paired gate's verdicts, and the one selection (D3)."""
+
+    results: dict[str, tuple[bool, str]] = field(default_factory=dict)
+    verdicts: dict[str, Any] = field(default_factory=dict)
+    selected: str | None = None
+    #: The Šidák count this run judged with, and the leaderboard it was computed for,
+    #: so the base loop reuses it rather than reading the family count a second time.
+    n_active: int | None = None
+    board_id: int | None = None
 
 
 class WeatherTournament(Tournament):
@@ -2945,12 +3043,19 @@ class WeatherTournament(Tournament):
     the event rule (Brier 0.2015; 2026-09-24 23:15:31Z). Until the baseline challenger
     has scored a round there is no bar, and the decision is ``NO_BASELINE_BAR``.
 
-    NOTHING PROMOTES YET. The strict gate compares an all-time mean over unpaired
-    weekly rounds, with no floor on the events behind it, against the baseline's. A
-    challenger that clears all of it is still refused, ``PAIRED_GATE_ABSENT``, until
-    the paired event-level gate of RSI PR-3b replaces this latch. Since RSI PR-4 a
-    challenger with a registered predictor IS scored, so this latch is now what keeps
-    PR-4 from shipping an unpaired winner.
+    THE PAIRED GATE (RSI PR-3b, bar v3). The base strict gates compare an all-time
+    mean over unpaired weekly rounds against the baseline's, and on the 1-Brier basis
+    their DSR floor passes even the identity θ. So a pass of theirs is only a
+    precondition. The decision is :func:`sibyl.research.weather_paired_gate.assess`:
+    - per round, the family-corrected lower bound of the paired, per-event gain over
+      the incumbent (K from the registry);
+    - a streak of three such rounds, spaced, with disjoint events;
+    - an evidence floor on target dates, climatology, and the scorecard's R2 PASS.
+    It reads the persisted rounds, the family matrix of each round
+    (``state.family_matrices``), ``trials_registry`` and ``r2_verdict``, all attached by
+    the round script. At most one promotion per run (:meth:`auto_promote_eligible`), and
+    shadow only: production stays operator-gated. A bar that names no paired gate (v1,
+    v2) keeps the ``PAIRED_GATE_ABSENT`` latch.
 
     EXECUTABLE CHALLENGERS ONLY (RSI PR-4). :meth:`register_challenger` refuses a
     non-baseline spec without a predictor, and it stamps ``registered_at`` itself. A
@@ -2965,12 +3070,12 @@ class WeatherTournament(Tournament):
     and still prunes any other entry that meets the base criteria. A family θ is
     retired only by a direct call to :meth:`deactivate_challenger`.
 
-    ``NO_MEAN_IC``, ``NO_BASELINE_BAR`` and ``PAIRED_GATE_ABSENT`` are archived
-    INSUFFICIENT, never FAIL: no judgement was rendered, and the archive's reader
-    serves FAIL rows to the synthesizer as "already tried and failed". Every
-    verdict's ``bar`` names the bar version and digest beside the thresholds in force,
-    every idempotency key carries the digest, and an unscored challenger writes ONE
-    ``no_mean_ic`` row per bar version rather than one per round.
+    ``NO_MEAN_IC``, ``NO_BASELINE_BAR``, ``PAIRED_GATE_ABSENT`` and the paired gate's
+    no-judgement codes are archived INSUFFICIENT, never FAIL: no judgement was rendered,
+    and the archive's reader serves FAIL rows to the synthesizer as "already tried and
+    failed". Every verdict's ``bar`` names the bar version and digest beside the
+    thresholds in force, every idempotency key carries the digest, and an unscored
+    challenger writes ONE ``no_mean_ic`` row per bar version rather than one per round.
 
     The old claim that weather_v2 "calibrates well" did not survive measurement: on
     the pre-#2289 record-only cohort it scored Brier 0.2549 against 0.1162 for the
@@ -2987,12 +3092,28 @@ class WeatherTournament(Tournament):
     AUTO_PROMOTE_DSR_FLOOR = WEATHER_PROMOTION_BAR.dsr_floor
     AUTO_PROMOTE_MIN_PRED_STD = WEATHER_PROMOTION_BAR.min_pred_std
 
-    #: Decisions that render no judgement on the challenger: never scored, no bar
-    #: to compare against, or every gate passed without the one that makes a pass
-    #: meaningful. INSUFFICIENT, never FAIL. A real loss (``MEAN_IC_BELOW_BAR``,
-    #: a short streak, a low DSR) is NOT here and stays FAIL.
+    #: Decisions that render no judgement on the challenger: never scored, no bar to
+    #: compare against, every gate passed without the one that makes a pass meaningful,
+    #: evidence the paired gate could not judge, or a passer another passer outranked
+    #: (D4). INSUFFICIENT, never FAIL. A real loss (``MEAN_IC_BELOW_BAR``, a short
+    #: streak, a low DSR, ``PAIRED_LB_BELOW_DELTA``, ``CLIMATOLOGY_FLOOR``) is NOT here
+    #: and stays FAIL. ``PAIRED_GATE_ABSENT`` stays for verdicts archived under v1 and v2.
     _INSUFFICIENT_CODES = frozenset(
-        {ReasonCode.NO_MEAN_IC, ReasonCode.NO_BASELINE_BAR, ReasonCode.PAIRED_GATE_ABSENT}
+        {
+            ReasonCode.NO_MEAN_IC,
+            ReasonCode.NO_BASELINE_BAR,
+            ReasonCode.PAIRED_GATE_ABSENT,
+            ReasonCode.PAIRED_MISSING,
+            ReasonCode.PAIRED_STREAK_INCOMPLETE,
+            ReasonCode.ROUND_TOO_SMALL,
+            ReasonCode.FAMILY_COUNT_UNREADABLE,
+            ReasonCode.EVIDENCE_FLOOR_UNMET,
+            ReasonCode.EVENT_RECORDS_DISAGREE,
+            ReasonCode.R2_NOT_PASS,
+            ReasonCode.R2_UNMEASURED,
+            ReasonCode.NOT_SELECTED,
+            ReasonCode.DSR_UNCOMPUTABLE,
+        }
     )
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -3064,6 +3185,14 @@ class WeatherTournament(Tournament):
         #: The registry the weather deflation reads the family's DURABLE trial count
         #: from (RSI PR-5). The round script attaches it; None means "unread".
         self.trials_registry: Any = None
+        #: The scorecard's ``R2/weather`` status for this run (RSI PR-3b, G6), measured
+        #: and attached by the round script. None means not measured: no promotion.
+        self.r2_verdict: str | None = None
+        #: That measurement's provenance for the archived verdict (D6): the SQL blob,
+        #: the look time and the classifier version (``weather_r2.R2Measurement.meta``).
+        self.r2_meta: dict[str, Any] | None = None
+        #: One :meth:`auto_promote_eligible` run's gate results and selection (D3).
+        self._gate_run: _GateRun | None = None
 
     # ---- RSI PR-5: the deflation counts every θ the family ever tried ---
 
@@ -3325,13 +3454,18 @@ class WeatherTournament(Tournament):
         min_pred_std: float | None = None,
         n_active: int | None = None,
     ) -> tuple[bool, str]:
-        """The base strict gates on the registered bar, then THE LATCH.
+        """The base strict gates on the registered bar, then the PAIRED GATE (RSI PR-3b).
 
-        A pass is refused with ``PAIRED_GATE_ABSENT``: the gates above compare an
-        all-time mean over unpaired rounds with no event-count floor, and RSI PR-3b's
-        paired event-level gate is what replaces this refusal. Keyed on the pass
-        itself rather than on its reason code, so a future base-class pass path
-        cannot slip past under a different label.
+        - The base gates stay, conjunctive: they can only tighten. They are NOT the
+          guards (FOLD 10). Their LEAD streak is not asked (D2): the streak is the
+          paired gate's own, G3.
+        - A degenerate round set (no ``ic_ir``: every round's ic equal) is
+          ``DSR_UNCOMPUTABLE``, INSUFFICIENT, where the base serves a FAIL (D1).
+        - Then :func:`~sibyl.research.weather_paired_gate.assess`, G1-G6.
+        - Under a bar that names no paired gate (v1, v2), a pass is refused
+          ``PAIRED_GATE_ABSENT``: the latch, keyed on the pass itself.
+        - Inside :meth:`auto_promote_eligible`, a passer other than the run's one
+          selection is ``NOT_SELECTED`` (D3).
         """
         WeatherTournament._refuse_off_bar(
             self,
@@ -3340,13 +3474,171 @@ class WeatherTournament(Tournament):
             ic_delta_required=ic_delta_required,
             min_pred_std=min_pred_std,
         )
-        ok, reason = super().is_auto_promotable(entry, n_active=n_active)
-        if ok:
+        run = self._gate_run
+        if run is not None and entry.challenger_name in run.results:
+            ok, reason = run.results[entry.challenger_name]
+        else:
+            ok, reason, _ = self._gate_result(entry, n_active=n_active)
+        if ok and run is not None and run.selected != entry.challenger_name:
             return False, Reason(
-                ReasonCode.PAIRED_GATE_ABSENT,
-                "strict gates pass; weather shadow promotion requires the paired gate (RSI PR-3b)",
+                ReasonCode.NOT_SELECTED,
+                f"every gate passed; this run promotes {run.selected!r}, the passer with "
+                "the highest corrected lower bound in its latest round (one per run)",
             )
         return ok, reason
+
+    def _gate_result(
+        self, entry: LeaderboardEntry, *, n_active: int | None
+    ) -> tuple[bool, str, Any]:
+        """``(ok, reason, verdict)`` for one entry: the base gates without their lead
+        streak, D1, then the paired gate. ``verdict`` is the paired gate's, or None when
+        it was not reached.
+
+        Every PR-3b behaviour is keyed on the bar naming a paired gate. Under a bar that
+        names none (v1, v2) the decision is exactly what it was before PR-3b: the base
+        gates with their lead streak, and the latch on any pass."""
+        spec = paired_gate_spec(self.PROMOTION_BAR)
+        ok, reason = super().is_auto_promotable(
+            entry, streak_required=None if spec is None else 0, n_active=n_active
+        )
+        if not ok:
+            if (
+                spec is not None
+                and getattr(reason, "code", None) == ReasonCode.DSR_BELOW_FLOOR
+                and entry.ic_ir is None
+            ):
+                return (
+                    False,
+                    Reason(
+                        ReasonCode.DSR_UNCOMPUTABLE,
+                        "no ic_ir (every round's ic is equal), so the DSR was computed from a "
+                        "substituted 0.0: uncomputable, not low",
+                    ),
+                    None,
+                )
+            return ok, reason, None
+        if spec is None:
+            return (
+                False,
+                Reason(
+                    ReasonCode.PAIRED_GATE_ABSENT,
+                    "strict gates pass; weather shadow promotion requires the paired gate "
+                    "(RSI PR-3b)",
+                ),
+                None,
+            )
+        verdict = self._paired_verdict(entry.challenger_name, spec)
+        return verdict.passed, Reason(ReasonCode(verdict.code), verdict.detail), verdict
+
+    def _paired_verdict(self, name: str, spec: PairedGateSpec) -> Any:
+        """G1-G6 for one challenger on what the tournament persisted (the pure module
+        does no I/O; the registry is read here, once)."""
+        from sibyl.research import weather_paired_gate as pg
+        from sibyl.research import weather_predictor as wp
+
+        digest = (self.state.challengers.get(name) or {}).get("predictor_digest")
+        if not digest:
+            return pg.GateVerdict(
+                False,
+                pg.PAIRED_MISSING,
+                f"{name!r} has no registered predictor: no paired evidence",
+            )
+        k, family_digests = self._family_evidence()
+        rounds = [
+            pg.RoundInput(r.round_at, r.ic, r.paired, self.state.family_matrices.get(r.round_at))
+            for r in self.rounds_for(name)
+        ]
+        return pg.assess(
+            rounds,
+            digest=digest,
+            k=k,
+            r2_verdict=self.r2_verdict,
+            spec=spec,
+            family_tag=wp.FAMILY_TAG,
+            streak_required=self.PROMOTION_BAR.streak_required,
+            spaced=self._rounds_are_spaced,
+            family_digests=family_digests,
+        )
+
+    def _family_evidence(self) -> tuple[int | None, frozenset[str] | None]:
+        """K and the family's digests, from ONE read of ``trials_registry``. ``(None,
+        None)`` when there is no registry or it cannot be read: G2 then refuses,
+        ``FAMILY_COUNT_UNREADABLE``."""
+        from sibyl.research import weather_predictor as wp
+
+        if self.trials_registry is None:
+            return None, None
+        try:
+            rows = wp._family_rows(self.trials_registry)
+        except Exception:  # noqa: BLE001 — an unreadable family fails CLOSED in G2
+            logger.exception("tournament[weather]: the family is unreadable for the paired gate")
+            return None, None
+        digests = frozenset(
+            h for h in ((e.metrics or {}).get("config_hash") for e in rows.values()) if h
+        )
+        return wp._trials(rows.values()), digests
+
+    def auto_promote_eligible(
+        self, leaderboard: list[LeaderboardEntry], registry: Any, **kwargs: Any
+    ) -> list[AutoPromoteDecision]:
+        """At most ONE weather promotion per run (D3), then the base loop.
+
+        Every candidate is judged first, once. Of the passers, the one with the highest
+        corrected lower bound in its latest streak round is the run's selection, ties
+        broken by the lower predictor digest, so the choice is deterministic. The base
+        loop then promotes it, and :meth:`is_auto_promotable` answers every other passer
+        ``NOT_SELECTED``. Twelve correlated θ can clear the gate together; promoting all
+        of them would be one finding shipped twelve times.
+        """
+        n_active = self._candidate_n_active(leaderboard)
+        run = _GateRun(n_active=n_active, board_id=id(leaderboard))
+        for e in leaderboard:
+            if self._is_baseline(e.challenger_name, self.state.challengers.get(e.challenger_name)):
+                continue
+            ok, reason, verdict = self._gate_result(e, n_active=n_active)
+            run.results[e.challenger_name] = (ok, reason)
+            if verdict is not None:
+                run.verdicts[e.challenger_name] = verdict
+
+        def rank(name: str) -> tuple[float, str]:
+            streak = run.verdicts[name].streak
+            lb = streak[0].bound.lb if streak and streak[0].bound.lb is not None else -math.inf
+            digest = (self.state.challengers.get(name) or {}).get("predictor_digest") or name
+            return (-lb, digest)
+
+        passers = [name for name, (ok, _) in run.results.items() if ok]
+        run.selected = min(passers, key=rank) if passers else None
+        self._gate_run = run
+        try:
+            return super().auto_promote_eligible(leaderboard, registry, **kwargs)
+        finally:
+            self._gate_run = None
+
+    def _candidate_n_active(self, leaderboard: list[LeaderboardEntry]) -> int:
+        """The base count, computed ONCE per :meth:`auto_promote_eligible` run: the base
+        loop reuses the run's, for the same leaderboard."""
+        run = self._gate_run
+        if run is not None and run.n_active is not None and run.board_id == id(leaderboard):
+            return run.n_active
+        return super()._candidate_n_active(leaderboard)
+
+    def _verdict_detail(self, decision: AutoPromoteDecision) -> dict[str, Any]:
+        """The paired gate's snapshot on every weather verdict that reached it (D6): K,
+        each streak round's event-set hash, method and bound, and the R2 verdict."""
+        run = self._gate_run
+        if run is None:
+            return {}
+        verdict = run.verdicts.get(decision.challenger_name)
+        if verdict is None:
+            return {}
+        return {
+            "paired_gate": {
+                **verdict.snapshot,
+                "code": verdict.code,
+                "selected": run.selected,
+                "r2": self.r2_meta,
+            }
+        }
 
     def _is_promotion_eligible(
         self,

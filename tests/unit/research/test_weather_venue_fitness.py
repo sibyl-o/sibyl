@@ -723,20 +723,21 @@ def test_legacy_jsonl_rounds_do_not_set_the_weather_bar(tmp_path, monkeypatch):
         )
     )
     t = WeatherTournament()
-    assert t.state_path.name == "tournament_state_weather_venue_v2.json"
+    assert t.state_path.name == "tournament_state_weather_venue_v3.json"
     assert t._measured_baseline_ic() is None
 
 
-def test_cell_mean_rounds_in_the_v1_file_do_not_set_the_v2_bar(tmp_path, monkeypatch):
-    """NEW STATE EPOCH (RSI PR-3a) — fails on the v1 path. Any round in the v1 file was
-    scored on the cell-mean rule; ``_measured_baseline_ic`` and ``aggregate_rounds``
-    average every round in the state, so reading it would average two scoring rules
-    into one bar. Resolved through the registry, as the weekly round and the seed
-    script resolve it."""
+@pytest.mark.parametrize("old", ["v1", "v2"])
+def test_rounds_in_an_older_epoch_file_do_not_set_the_bar(tmp_path, monkeypatch, old):
+    """NEW STATE EPOCH (RSI PR-3a, then PR-3b). Any round in the v1 file was scored on the
+    cell-mean rule, and the v2 file's rounds were judged under v2 and carry no family
+    matrix. ``_measured_baseline_ic`` and ``aggregate_rounds`` average every round in the
+    state, so reading either would mix them into v3's bar. Resolved through the
+    registry, as the weekly round and the seed script resolve it."""
     from sibyl.research import tournament_registry as tr
 
     monkeypatch.chdir(tmp_path)
-    v1 = tmp_path / "data" / "research" / "tournament_state_weather_venue_v1.json"
+    v1 = tmp_path / "data" / "research" / f"tournament_state_weather_venue_{old}.json"
     v1.parent.mkdir(parents=True)
     v1.write_text(
         json.dumps(
@@ -762,16 +763,16 @@ def test_cell_mean_rounds_in_the_v1_file_do_not_set_the_v2_bar(tmp_path, monkeyp
     tr.reset_registry()
     try:
         t = tr.get_tournament("weather")
-        assert t.state_path == Path("data/research/tournament_state_weather_venue_v2.json")
+        assert t.state_path == Path("data/research/tournament_state_weather_venue_v3.json")
         assert t._measured_baseline_ic() is None
-        assert t.state.challengers == {}, "the baseline is re-seeded into v2, not inherited"
+        assert t.state.challengers == {}, "the baseline is re-seeded into v3, not inherited"
     finally:
         tr.reset_registry()
 
 
 def test_state_path_goldens_only_weather_moves(tmp_path, monkeypatch):
     """Goldens for every domain's state file, from ``default_state_path`` AND from the
-    registry's instances: weather moves to the v2 epoch, and no other domain moves."""
+    registry's instances: weather moves to the v3 epoch, and no other domain moves."""
     from sibyl.research import tournament_registry as tr
     from sibyl.research.tournament import default_state_path
 
@@ -781,7 +782,7 @@ def test_state_path_goldens_only_weather_moves(tmp_path, monkeypatch):
         "nfl": "data/research/tournament_state_nfl.json",
         "mlb": "data/research/tournament_state_mlb.json",
         "nhl": "data/research/tournament_state_nhl.json",
-        "weather": "data/research/tournament_state_weather_venue_v2.json",
+        "weather": "data/research/tournament_state_weather_venue_v3.json",
         "economics": "data/research/tournament_state_economics.json",
         "futures": "data/research/tournament_state_futures.json",
         "commodity": "data/research/tournament_state_commodity.json",

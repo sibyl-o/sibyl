@@ -604,6 +604,59 @@ def complete_pending_tickets(
     return tally
 
 
+def _drop_stale_matrix(tournament: Any, as_of: str) -> None:
+    """F2: a round whose matrix could not be built must not keep an EARLIER run's matrix
+    for the same ``as_of`` (a re-run on other data would be judged on stale rows). With no
+    matrix the gate falls back to Bonferroni over K, the fail-closed direction."""
+    if tournament.state.family_matrices.pop(as_of, None) is not None:
+        tournament.state.save(tournament.state_path)
+
+
+def record_family_matrix(
+    *, tournament: Any, as_of: str, window_days: int | None, db: Any = None
+) -> str:
+    """RSI PR-3b (FOLD 6), weather only: ONE family matrix for the round, persisted in the
+    state under ``as_of`` (the ``round_at`` of every round just scored), for the paired
+    gate's joint bootstrap. Returns a one-line note for the run's output.
+
+    The events are those a challenger registered at the LATEST roster registration is
+    scored on, so every event is forward of every roster θ. The θ are every family
+    registry row the committed list reproduces, retired ones included. A failure here
+    records no matrix: the gate then falls back to Bonferroni over K, the fail-closed
+    direction, and the round's scores stand.
+    """
+    from sibyl.research import weather_fitness as wf
+    from sibyl.research import weather_predictor as wp
+
+    stamps = [
+        (at, spec.registered_at)
+        for spec in tournament.list_challengers(active_only=True)
+        if getattr(spec, "predictor", None) is not None
+        and (at := _utc(getattr(spec, "registered_at", None))) is not None
+    ]
+    if not stamps:
+        return "no family θ on the roster"
+    latest = max(stamps)[1]
+    registry = getattr(tournament, "trials_registry", None)
+    if registry is None:
+        from sibyl.models.registry import ModelRegistry
+
+        registry = ModelRegistry()
+    matrix = wf.score_family_round(
+        predictors=wp.family_predictors(registry),
+        registered_at=latest,
+        as_of=as_of,
+        window_days=window_days or 30,
+        db=db,
+    )
+    if isinstance(matrix, str):
+        _drop_stale_matrix(tournament, as_of)
+        return f"no matrix: {matrix}"
+    tournament.state.family_matrices[as_of] = matrix
+    tournament.state.save(tournament.state_path)
+    return f"{len(matrix['b_ch'])} θ x {len(matrix['events'])} events"
+
+
 def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
     """Compute the leaderboard and run auto_promote_eligible. Returns a summary."""
     # RSI PR-5, weather only: the leaderboard's DSR reads the family's durable trial
@@ -843,6 +896,23 @@ def main() -> int:
             dry_run=args.dry_run,
         )
 
+    # RSI PR-3b: the round's family matrix, before the prune and the promote step read
+    # the state. Its own try: a failure costs the matrix (the gate then falls back to
+    # Bonferroni over K), never the round.
+    if args.domain == "weather" and not args.dry_run:
+        try:
+            note = record_family_matrix(
+                tournament=tournament, as_of=as_of, window_days=args.window_days
+            )
+        except Exception as exc:  # noqa: BLE001 — no matrix is the fail-closed direction
+            note = f"FAILED {type(exc).__name__}: {exc}"
+            logger.warning("weather family matrix failed: %s", exc)
+            try:
+                _drop_stale_matrix(tournament, as_of)
+            except Exception:  # noqa: BLE001 — the round's scores stand
+                logger.exception("weather family matrix: the stale one could not be dropped")
+        print(f"[tour-round] weather family matrix: {note}")
+
     n_scored = sum(1 for o in outcomes if not o.skipped and o.ic is not None)
     n_skipped = sum(1 for o in outcomes if o.skipped)
     skip_reasons: dict[str, int] = {}
@@ -891,6 +961,22 @@ def main() -> int:
                 print(f"[tour-round] PRUNED underperformer challenger={name}")
         except Exception as exc:  # noqa: BLE001 — pruning must never break scoring
             logger.warning("prune_underperformers failed: %s", exc)
+
+    # RSI PR-3b (G6): the scorecard's R2/weather, measured once per round at promotion
+    # time, through the scorecard's own SQL and command. Unmeasured (None) refuses.
+    if args.domain == "weather" and not args.dry_run and not args.skip_promote:
+        from pathlib import Path  # main binds Path locally (the family step imports it)
+
+        from sibyl.research.weather_r2 import measure_r2
+
+        try:
+            r2 = measure_r2(Path(__file__).resolve().parents[1])
+            tournament.r2_verdict, tournament.r2_meta = r2.status, r2.meta()
+            print(f"[tour-round] weather R2: {r2.status or 'UNMEASURED'} ({r2.detail[:160]})")
+        except Exception as exc:  # noqa: BLE001 — unmeasured is the fail-closed direction
+            tournament.r2_verdict = None
+            tournament.r2_meta = {"status": None, "detail": f"{type(exc).__name__}: {exc}"}
+            print(f"[tour-round] weather R2: UNMEASURED ({type(exc).__name__}: {exc})")
 
     promote_summary: dict[str, Any] = {"n_entries": 0, "n_promoted": 0}
     if not args.skip_promote:

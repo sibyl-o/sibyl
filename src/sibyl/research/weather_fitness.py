@@ -133,6 +133,7 @@ import hashlib
 import logging
 import math
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any, Protocol
@@ -621,6 +622,106 @@ def score_round_for_weather_venue(
     )
 
 
+def _challenger_events(
+    pop: FitnessPopulation, registered: datetime
+) -> tuple[list[tuple[str, list[FitnessRow]]], int, int]:
+    """The events a challenger registered at ``registered`` is scored on, and how many it
+    is not: predicted before its registration (not forward of θ), or with a PRICED cell
+    that has no quote (the family needs a mid there; the incumbent's price is never
+    substituted). Both depend only on the cohort's records, so every θ registered at the
+    same time sees the same events: the family matrix (:func:`score_family_round`) reads
+    this same function."""
+    by_event: dict[str, list[FitnessRow]] = {}
+    for r in pop.rows:
+        by_event.setdefault(r.event_key, []).append(r)
+    pre_registration = unquoted = 0
+    events: list[tuple[str, list[FitnessRow]]] = []
+    for key, rows in by_event.items():
+        # Every cell of an event is one pass and shares its predicted_at.
+        if rows[0].predicted_at < registered:
+            pre_registration += 1
+        elif any(r.mid_yes is None for r in rows if not r.is_rest):
+            unquoted += 1
+        else:
+            events.append((key, rows))
+    return events, pre_registration, unquoted
+
+
+def _paired_entry(
+    predictor: Any, key: str, rows: list[FitnessRow]
+) -> tuple[list[Any], list[float], list[Any]]:
+    """One event's paired record ``[event, baseline Brier, challenger Brier, cells]``,
+    with θ's cell probabilities and the cells. R2b leaves exactly one YES cell per event,
+    so the cell count is all a climatology floor needs to score a constant forecast on
+    these same events (RSI PR-3b). Raises ``PredictorOutputError`` as ``predict_event``
+    does. The challenger's round and the family matrix both build their rows here."""
+    from sibyl.research import weather_predictor as wp
+
+    cells = [wp.Cell(r.p_yes, r.mid_yes, r.is_rest) for r in rows]
+    p = wp.predict_event(predictor, cells)
+    entry = [
+        key,
+        _brier([(r.p_yes, r.label) for r in rows]),
+        _brier([(q, r.label) for q, r in zip(p, rows, strict=True)]),
+        len(rows),
+    ]
+    return entry, p, cells
+
+
+def score_family_round(
+    *,
+    predictors: Mapping[str, Any],
+    registered_at: str,
+    as_of: str,
+    window_days: int = 30,
+    db: _DbLike | None = None,
+) -> dict[str, Any] | str:
+    """The round's family matrix (RSI PR-3b, FOLD 6), or why there is none.
+
+    ONE population load, and every θ of ``predictors`` (digest -> predictor: every
+    family registry row the committed list can reproduce, retired ones included, since
+    the family is a deterministic transform of recorded inputs) predicted on the same
+    events. Those are the events a challenger registered at ``registered_at`` is scored
+    on (:func:`_challenger_events`): the round script passes the LATEST registration on
+    the roster, so every event is forward of every roster θ. Each row is built by
+    :func:`_paired_entry`, the function a challenger's own ``paired`` record is built
+    by, so a θ's row equals its record whenever their event sets agree. When they do not
+    (a θ registered earlier sees more events), the gate falls back to Bonferroni for it.
+
+    A predictor whose digest does not reproduce, or that fails on an event, gets no row:
+    the matrix then covers fewer than K θ, and the gate falls back too (fail-closed).
+    Returns ``{"events": [[key, b_base, n_cells], ...], "b_ch": {digest: [b, ...]}}``.
+    """
+    from sibyl.research import weather_predictor as wp
+    from sibyl.research.tournament import _parse_utc
+
+    registered = _parse_utc(registered_at)
+    if registered is None:
+        return f"no registration time: registered_at={registered_at!r}"
+    loaded = _round_population(as_of, window_days, db)
+    if isinstance(loaded, str):
+        return loaded
+    pop, window, _ = loaded
+    events, _, _ = _challenger_events(pop, registered)
+    if len(events) < 2:
+        return f"{window} n_events={len(events)} (insufficient)"
+    b_ch: dict[str, list[float]] = {}
+    for digest, predictor in sorted(predictors.items()):
+        try:
+            if wp.predictor_digest(predictor) != digest:
+                logger.error("family matrix: %s does not reproduce its digest", digest[:16])
+                continue
+            b_ch[digest] = [_paired_entry(predictor, key, rows)[0][2] for key, rows in events]
+        except (wp.PredictorOutputError, ValueError) as exc:
+            logger.error("family matrix: %s has no row: %s", digest[:16], exc)
+    return {
+        "events": [
+            [key, _brier([(r.p_yes, r.label) for r in rows]), len(rows)] for key, rows in events
+        ],
+        "b_ch": b_ch,
+    }
+
+
 def score_round_for_weather_challenger(
     *,
     challenger_name: str,
@@ -702,19 +803,7 @@ def score_round_for_weather_challenger(
         return _unscored(loaded)
     pop, window, excluded = loaded
 
-    by_event: dict[str, list[FitnessRow]] = {}
-    for r in pop.rows:
-        by_event.setdefault(r.event_key, []).append(r)
-    pre_registration = unquoted = 0
-    events: list[tuple[str, list[FitnessRow]]] = []
-    for key, rows in by_event.items():
-        # Every cell of an event is one pass and shares its predicted_at.
-        if rows[0].predicted_at < registered:
-            pre_registration += 1
-        elif any(r.mid_yes is None for r in rows if not r.is_rest):
-            unquoted += 1
-        else:
-            events.append((key, rows))
+    events, pre_registration, unquoted = _challenger_events(pop, registered)
 
     head = (
         f"label=venue_determination scored={challenger_name} predictor={digest[:16]} "
@@ -731,22 +820,11 @@ def score_round_for_weather_challenger(
     contracts: list[str] = []
     rest_cells = clipped = 0
     for key, rows in events:
-        cells = [wp.Cell(r.p_yes, r.mid_yes, r.is_rest) for r in rows]
         try:
-            p = wp.predict_event(predictor, cells)
+            entry, p, cells = _paired_entry(predictor, key, rows)
         except wp.PredictorOutputError as exc:
             return _unscored(f"FAIL-CLOSED predictor output: {exc}")
-        # [event, baseline Brier, challenger Brier, cells]. R2b leaves exactly one YES
-        # cell per event, so the cell count is all a climatology floor needs to score
-        # a constant forecast on these same events (RSI PR-3b).
-        paired.append(
-            [
-                key,
-                _brier([(r.p_yes, r.label) for r in rows]),
-                _brier([(q, r.label) for q, r in zip(p, rows, strict=True)]),
-                len(rows),
-            ]
-        )
+        paired.append(entry)
         probs.extend(p)
         contracts.extend(r.contract_id for r in rows)
         rest_cells += sum(1 for c in cells if c.is_rest)

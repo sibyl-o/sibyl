@@ -799,9 +799,10 @@ class TestWeatherAllActiveRound:
     """RSI PR-3a through the path the weekly timer runs (``--domain weather --all-active
     --window-days 7``), with the fake database of tests/unit/research/
     test_weather_venue_fitness.py behind the REAL registry scorer: the deploy re-seed
-    lands in the v2 state file, the round is scored on events, and it persists there."""
+    lands in the epoch's state file (v3 since RSI PR-3b), the round is scored on events, and
+    it persists there."""
 
-    def test_weather_round_scores_events_into_the_v2_state(self, capsys, monkeypatch, tmp_path):
+    def test_weather_round_scores_events_into_the_v3_state(self, capsys, monkeypatch, tmp_path):
         import sibyl.db as sibyl_db
         from sibyl.research.tournament import WeatherTournament
         from sibyl.research.tournament_registry import reset_registry
@@ -841,14 +842,17 @@ class TestWeatherAllActiveRound:
             rc = mod.main()
         finally:
             reset_registry()
-        v2 = "data/research/tournament_state_weather_venue_v2.json"
-        assert seeded == f"seeded:weather=weather_v2_baseline@{v2}"
+        v3 = "data/research/tournament_state_weather_venue_v3.json"
+        assert seeded == f"seeded:weather=weather_v2_baseline@{v3}"
         assert rc == 0
         # 1 - (5 * (1/6)^2 + (5/6)^2) / 6 = 1 - 5/36 = 0.8611 for each event.
         ok = [ln for ln in capsys.readouterr().out.splitlines() if ln.startswith("[tour-round] OK")]
         assert ok == ["[tour-round] OK challenger=weather_v2_baseline ic=+0.8611 n=2"]
-        assert (tmp_path / v2).exists()
-        assert not (tmp_path / "data/research/tournament_state_weather_venue_v1.json").exists()
+        assert (tmp_path / v3).exists()
+        for old in ("v1", "v2"):
+            assert not (
+                tmp_path / f"data/research/tournament_state_weather_venue_{old}.json"
+            ).exists()
         rounds = WeatherTournament().rounds_for("weather_v2_baseline")
         assert [(r.n_observations, r.n_tickers) for r in rounds] == [(2, 12)]
         assert "n_events=2 n_legs=12 " in rounds[0].notes

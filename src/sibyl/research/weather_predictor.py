@@ -434,6 +434,24 @@ def family_trial_count(registry: ModelRegistry) -> int:
     return _trials(registry.list_all(domain="weather"))
 
 
+def family_predictors(registry: ModelRegistry) -> dict[str, dict[str, Any]]:
+    """Digest -> predictor for every family registry row the committed list reproduces,
+    retired rows included: the θ the family matrix predicts on each round's events (RSI
+    PR-3b, FOLD 6). No file is read: θ comes from :data:`FAMILY_THETAS_V1`. A row outside
+    the committed list (written around the door) has no predictor here, so the matrix
+    misses it and the paired gate falls back to Bonferroni over K."""
+    committed = {}
+    for a, b in FAMILY_THETAS_V1:
+        predictor = canonical_predictor(a, b)
+        committed[predictor_digest(predictor)] = predictor
+    out: dict[str, dict[str, Any]] = {}
+    for e in _family_rows(registry).values():
+        digest = (e.metrics or {}).get("config_hash")
+        if digest in committed:
+            out[digest] = committed[digest]
+    return out
+
+
 def _params_record(name: str, predictor: dict[str, Any], digest: str, written_at: str) -> str:
     return (
         json.dumps(

@@ -32,7 +32,7 @@ import sibyl.research.verdicts as V
 from sibyl.models.registry import ModelEntry, ModelRegistry, _scan_model_dir
 from sibyl.research import weather_fitness as wf
 from sibyl.research.tournament import (
-    WEATHER_PROMOTION_BAR,
+    WEATHER_PROMOTION_BAR_V2,
     ChallengerSpec,
     EquityTournament,
     ReasonCode,
@@ -839,8 +839,9 @@ def test_other_models_in_the_registry_do_not_spend_the_budget(tmp_path, monkeypa
 
 
 def test_must_survive_a_gate_clearing_challenger_is_still_latched(tmp_path, monkeypatch, archive):
-    """MUST SURVIVE: PR-4 makes a challenger scoreable, not promotable. The latch
-    (RSI PR-2) holds until PR-3b's paired gate replaces it."""
+    """MUST SURVIVE: PR-4 makes a challenger scoreable, not promotable. Under v2 the latch
+    (RSI PR-2) refused it; under v3 the paired gate does: these rounds carry no paired
+    record, so they are no evidence (G1, PAIRED_MISSING). Either way nothing moves."""
     wp, t, reg = _setup(tmp_path, monkeypatch)
     spec = _register(wp, t, reg, tmp_path, 0.5, 0.5)
     for i, ic in enumerate([0.75, 0.76, 0.74, 0.75]):
@@ -856,7 +857,7 @@ def test_must_survive_a_gate_clearing_challenger_is_still_latched(tmp_path, monk
     )
     decisions = t.auto_promote_eligible(t.compute_leaderboard(), reg, _verdict_db=object())
     d = next(x for x in decisions if x.challenger_name == spec.name)
-    assert d.promoted is False and d.reason.code == ReasonCode.PAIRED_GATE_ABSENT
+    assert d.promoted is False and d.reason.code == ReasonCode.PAIRED_MISSING
     assert reg.get(spec.name).status == "experimental"
 
 
@@ -901,7 +902,8 @@ BASELINE_GOLDEN = (
 )
 #: PR-4 adds two RoundResult fields; on the baseline's round both stay None.
 PR4_ROUND_FIELDS = ("predictor_digest", "paired")
-#: ``weather-venue-bar-v2``'s digest at b748d5a68. PR-4 registers no new bar.
+#: ``weather-venue-bar-v2``'s digest at b748d5a68. PR-4 registered no new bar; PR-3b
+#: registers v3 and leaves v2 byte-for-byte.
 BAR_DIGEST_AT_PR3A = "d21713fb6c196f80"
 
 
@@ -919,7 +921,7 @@ def test_must_survive_the_baseline_round_is_byte_identical():
     added = {k: d.pop(k) for k in PR4_ROUND_FIELDS if k in d}
     assert json.dumps(d, sort_keys=True) == BASELINE_GOLDEN
     assert all(v is None for v in added.values())
-    assert WEATHER_PROMOTION_BAR.digest() == BAR_DIGEST_AT_PR3A
+    assert WEATHER_PROMOTION_BAR_V2.digest() == BAR_DIGEST_AT_PR3A
 
 
 # ── the weekly round path, end to end ─────────────────────────────────────────────
