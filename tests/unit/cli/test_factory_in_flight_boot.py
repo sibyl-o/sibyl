@@ -54,9 +54,12 @@ def _ledger(monkeypatch, keys: set[str], seen: list | None = None) -> None:
     monkeypatch.setattr(pl, "checkpoint_keyed_keys", keyed)
 
 
-def _checkpoint(path: Path, *, booked: tuple[tuple[str, int], ...] = ()) -> PnLTracker:
+def _checkpoint(
+    path: Path, *, booked: tuple[tuple[str, int], ...] = (), flat: bool = False
+) -> PnLTracker:
     t = PnLTracker(initial_equity_cents=BANKROLL)
-    t.record_fill("KXHIGHNY-26SEP29-B80.5", Side.YES, 40, 5)
+    if not flat:
+        t.record_fill("KXHIGHNY-26SEP29-B80.5", Side.YES, 40, 5)
     for key, amount in booked:
         if key.endswith(":venue_restatement"):
             t.record_adjustment(amount, key=key)
@@ -124,16 +127,28 @@ def test_a_lost_checkpoint_refuses_to_boot_over_the_actions_rows(tmp_path, monke
         _boot(tmp_path, "paper_weather_ensemble_state.json")  # no file at that path
 
 
-def test_paper_weather_is_checked_under_its_ledger_domain(tmp_path, monkeypatch):
+def test_a_flat_paper_weather_is_checked_under_the_domain_it_boots_for(tmp_path, monkeypatch):
     """paper-weather's checkpoint name yields no ledger book (the healer skips it for that
-    reason), so a stem-only check never saw its rows. The check falls back to the domain
-    the factory boots the book for."""
+    reason), so a stem-only check never saw its rows. A FLAT book has no open position to
+    resolve from either: the check falls back to the domain the factory boots it for."""
+    name = "paper_state_weather_v2.json"
+    _checkpoint(tmp_path / name, flat=True)
+    seen: list = []
+    _ledger(monkeypatch, {"weather:bankroll_reseed:restate-2358"}, seen)
+    with pytest.raises(InFlightActionRefusesBoot):
+        _boot(tmp_path, name, domain="weather")
+    assert seen == [("weather", "paper")]
+
+
+def test_paper_weather_with_a_position_resolves_from_the_position(tmp_path, monkeypatch):
+    """With an open position the book resolves from its ticker, as the producers tag it,
+    even with no domain passed."""
     name = "paper_state_weather_v2.json"
     _checkpoint(tmp_path / name)
     seen: list = []
     _ledger(monkeypatch, {"weather:bankroll_reseed:restate-2358"}, seen)
     with pytest.raises(InFlightActionRefusesBoot):
-        _boot(tmp_path, name, domain="weather")
+        _boot(tmp_path, name, domain=None)
     assert seen == [("weather", "paper")]
 
 

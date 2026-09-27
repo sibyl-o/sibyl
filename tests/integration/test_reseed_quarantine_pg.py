@@ -30,6 +30,7 @@ from sibyl.learning.paper_ledger import (
     LedgerEvent,
     append_event,
     idempotency_key,
+    list_quarantine_batches,
     load_events,
     reseed_count_for_book,
     reseed_events,
@@ -365,3 +366,55 @@ def test_shared_columns_have_the_SAME_TYPE_in_both_tables(sibyl_db):
         f"quarantine: {mismatched}. A reseed would narrow or reject these values at "
         "exactly the moment the original rows are being destroyed."
     )
+
+
+def _adjustment(book: str, key: str, *, contract: str = "C", price: int = 0, realized=None):
+    return LedgerEvent(
+        domain=book,
+        event_type="adjustment",
+        contract_id=contract,
+        side="",
+        quantity=0,
+        price_cents=price,
+        occurred_at=datetime.now(UTC),
+        idempotency_key=key,
+        realized_pnl_cents=realized,
+    )
+
+
+def test_the_in_flight_read_RUNS_against_postgres_and_never_uses_like(sibyl_db, book):
+    """#2358 round 4: the boot check's targeted read. The decoy differs from the suffix
+    only where the suffix has an underscore, the one character LIKE treats as a wildcard."""
+    from sibyl.learning.paper_ledger import BANKROLL_CONTRACT_ID, checkpoint_keyed_keys
+
+    restated = f"{book}:s1:venue_restatement"
+    deposit = f"{book}:bankroll_reseed:restate-2358"
+    for ev in (
+        _adjustment(book, restated, realized=-1_000),
+        _adjustment(book, deposit, contract=BANKROLL_CONTRACT_ID, price=-100),
+        _adjustment(book, f"{book}:s2:venueXrestatement", realized=-5),  # the LIKE decoy
+        _adjustment(book, f"{book}:operator", realized=-7),
+        _fill(book, "C", 1, 40),
+    ):
+        append_event(ev, db=sibyl_db)
+    assert checkpoint_keyed_keys(book, db=sibyl_db) == {restated, deposit}
+
+
+def test_reseed_events_refuses_to_drop_a_bankroll_row_in_postgres(sibyl_db, book):
+    """#2358 round 4: the primitive's guard runs inside the real transaction and moves
+    nothing when it refuses."""
+    from sibyl.learning.paper_ledger import BANKROLL_CONTRACT_ID
+
+    deposit = _adjustment(
+        book, f"{book}:bankroll_reseed:restate-2358", contract=BANKROLL_CONTRACT_ID, price=-100
+    )
+    append_event(deposit, db=sibyl_db)
+    append_event(_fill(book, "C", 1, 40), db=sibyl_db)
+    before = load_events(book, db=sibyl_db)
+    with pytest.raises(RuntimeError, match="would drop bankroll re-seed row"):
+        reseed_events(book, [_fill(book, "D", 2, 30)], reason="boot_drift", db=sibyl_db)
+    assert load_events(book, db=sibyl_db) == before
+    assert list_quarantine_batches(book, db=sibyl_db) == []
+    reseed_events(book, [_fill(book, "D", 2, 30), deposit], reason="boot_drift", db=sibyl_db)
+    keys = {e.idempotency_key for e in load_events(book, db=sibyl_db)}
+    assert deposit.idempotency_key in keys
