@@ -568,7 +568,13 @@ class KillSwitch:
         flakiness. A single success proves connectivity is restored. Transient
         error bursts are expected in production (e.g., rate limits, timeouts)
         and should not accumulate toward the kill switch threshold.
+
+        #2373: a no-op while triggered, mirroring ``record_error``. The per-contract
+        loop now runs under a trip and records a success per contract, which would
+        otherwise zero a ``consecutive_errors`` trip's count in the checkpoint.
         """
+        if self._triggered:
+            return
         self._consecutive_errors = 0
 
     def manual_trigger(

@@ -80,7 +80,7 @@ from sibyl.monitoring.ledger_divergence import (
 from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
-from sibyl.risk.risk_manager import RiskManager
+from sibyl.risk.risk_manager import RiskCheckResult, RiskManager
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import TradingStrategy
 
@@ -339,6 +339,14 @@ from sibyl.learning.alpha_event_ledger import (  # noqa: E402
 # Cache sentinel: distinguishes "not yet resolved" from a resolved None (a contract
 # whose game start genuinely can't be determined) so a None result is still cached.
 _UNSET = object()
+
+
+class _NoTripReported:
+    """No kill-switch trip has had its first refusal reported yet (#2373). A type of its
+    own, compared by identity: distinct from a restored trip's key, which is None."""
+
+
+_NO_TRIP_REPORTED = _NoTripReported()
 
 
 def _wx_generation_source() -> Any:
@@ -1211,6 +1219,14 @@ class LiveTrader:
         # Max quote age (seconds) observed on signals THIS cycle — surfaced in
         # cycle_summary so a stalling quote sweep is visible in the journal.
         self._cycle_max_quote_age_s: float | None = None
+        # #2373: a trip no longer stops the loop, so Layer 1 refuses every signal every
+        # cycle. The first kill-switch refusal of a trip is reported in full; the rest
+        # are counted. The key is the trip event's triggered_at (None for a trip
+        # restored from a checkpoint, which carries no event); _NO_TRIP_REPORTED until
+        # the first.
+        self._kill_switch_breach_reported: datetime | None | _NoTripReported = _NO_TRIP_REPORTED
+        self._kill_switch_breaches_counted = 0
+        self._cycle_kill_switch_breaches_counted = 0
         self._foreign_contracts_blocked = 0  # ADR-013 cross-domain guard
         self._api_errors = 0
         # Producer-side game-start guard (MLB lookahead-contamination PR-C,
@@ -2069,6 +2085,7 @@ class LiveTrader:
         self._cycles += 1
         self._cycle_signals: list[dict] = []
         self._cycle_max_quote_age_s = None
+        self._cycle_kill_switch_breaches_counted = 0
         self._market_prices: dict[str, int] = {}
         # ADR-023 P1b: reset the per-cycle crypto scalar-bracket event set. The
         # end-of-cycle single-writer pass records the FULL ladder of every event
@@ -2180,11 +2197,13 @@ class LiveTrader:
         # if a fill landed but no later iteration consumed it, which is
         # the desired behavior.
 
+        # #2373: a tripped kill switch does NOT end this loop. A trip stops ORDERS, and
+        # Layer 1 of check_signal refuses every one of them (entries and exits alike);
+        # it never stops OBSERVATION. A paper book under a trip still reads market
+        # data, prices, records its decision rows and the weather_baseline cohort, and
+        # marks to market. Breaking here once silenced a tripped paper-weather book.
         for contract_id in contracts:
             if not self._running:
-                break
-
-            if self._risk_manager.kill_switch.is_triggered:
                 break
 
             # Re-fetch positions mid-cycle ONLY when an actual fill has
@@ -2215,8 +2234,16 @@ class LiveTrader:
                     )
                     continue
                 # Sync paper client with real orderbook prices so fills
-                # happen at realistic market levels, not BS-implied
-                if ob is not None and hasattr(self._client, "set_price"):
+                # happen at realistic market levels, not BS-implied.
+                # #2373: NOT while tripped. set_price re-sweeps resting orders, and a
+                # contract the Kalshi feed skipped carries a stale synthetic book, so the
+                # sync could fill a resting order the trip was meant to freeze. Before
+                # #2373 the trip's break skipped this; observation does not need it.
+                if (
+                    ob is not None
+                    and hasattr(self._client, "set_price")
+                    and not self._risk_manager.kill_switch.is_triggered
+                ):
                     bid = ob.best_bid_cents
                     ask = ob.best_ask_cents
                     real_mid = (bid + ask) // 2 if bid is not None and ask is not None else 0
@@ -2374,7 +2401,7 @@ class LiveTrader:
         logger.info(
             "cycle_summary: signals=%d approved=%d blocked=%d band_blocked=%d "
             "quote_blocked=%d max_quote_age=%s avg_edge=%.1f registry_corrupt=%d "
-            "registry_aside_failed=%d",
+            "registry_aside_failed=%d kill_switch_breaches_counted=%d",
             len(self._cycle_signals),
             cycle_approved,
             cycle_blocked,
@@ -2390,6 +2417,9 @@ class LiveTrader:
             # whether that rename-aside itself failed.
             signal_registry_store.LOAD_COUNTS["corrupt"],
             signal_registry_store.LOAD_COUNTS["aside_failed"],
+            # #2373: kill-switch refusals counted instead of logged (see
+            # _report_risk_breach).
+            self._cycle_kill_switch_breaches_counted,
         )
 
         # ADR-023 P1b: end-of-cycle single-writer full-ladder recording. The SOLE
@@ -2607,12 +2637,7 @@ class LiveTrader:
                         "reason": result.reason,
                     }
                 )
-                if self._trade_logger:
-                    self._trade_logger.log_risk_breach(result)
-                if self._alert_manager:
-                    self._alert_manager.alert_risk_breach(
-                        result.layer, result.reason, signal.contract_id
-                    )
+                self._report_risk_breach(result, signal.contract_id)
 
     async def _handle_market_data(
         self,
@@ -2771,8 +2796,10 @@ class LiveTrader:
             # ``_signal_rejection_cooldown_s`` seconds, skip the re-check —
             # the underlying state hasn't moved enough to flip the verdict
             # and re-running just adds noise to trades.jsonl + the audit
-            # trail. ``kill_switch`` is excluded because the trader is
-            # already halted globally; ``liquidity`` is excluded because
+            # trail. ``kill_switch`` is excluded because a trip is not per-contract
+            # state and a cached refusal would outlive a reset; since #2373 the loop
+            # runs under a trip and ``_report_risk_breach`` counts the repeated
+            # refusals instead. ``liquidity`` is excluded because
             # order books move fast enough that a 5-min cache is too long.
             _now = time.monotonic()
             _cooldown_hit: str | None = None
@@ -2837,6 +2864,19 @@ class LiveTrader:
             # Risk check (includes liquidity gate via order book)
             # Reuse positions fetched above to avoid TOCTOU race
             result = self._risk_manager.check_signal(signal, positions=positions, orderbook=ob)
+            # #2373: a DIRECT trip gate, independent of Layer 1's enforce flag. With the
+            # operator override (enforce_kill_switch=False) Layer 1 does not run, and the
+            # trip break this loop used to have was the only barrier on this chain. So a
+            # tripped book still observes (it got here), and its approval becomes a refusal.
+            if result.approved and self._risk_manager.kill_switch.is_triggered:
+                result = RiskCheckResult(
+                    approved=False,
+                    signal=signal,
+                    reason="Kill switch active (direct trip gate)",
+                    layer="kill_switch",
+                    original_quantity=signal.quantity,
+                    kill_switch_active=True,
+                )
 
             # Cache state-bound rejections so the next cycle short-circuits.
             # Excluded layers (kill_switch, liquidity) per the rationale above.
@@ -3013,12 +3053,7 @@ class LiveTrader:
                         "reason": result.reason,
                     }
                 )
-                if self._trade_logger:
-                    self._trade_logger.log_risk_breach(result)
-                if self._alert_manager:
-                    self._alert_manager.alert_risk_breach(
-                        result.layer, result.reason, signal.contract_id
-                    )
+                self._report_risk_breach(result, signal.contract_id)
 
     # ------------------------------------------------------------------
     # Tournament rec publisher (LiveTraderConfig.tournament_variant)
@@ -5775,6 +5810,41 @@ class LiveTrader:
                 dropped[:5],
             )
 
+    def _report_risk_breach(self, result: RiskCheckResult, contract_id: str) -> None:
+        """Log and alert a refused signal: every refusal, except under a kill-switch trip.
+
+        #2373: a trip no longer stops the per-contract loop, so Layer 1 refuses every
+        signal on every cycle for as long as the trip lasts (days, when no reset reaches
+        the book, #2374). The first refusal of each trip is logged and alerted in full;
+        the rest are counted into the cycle summary. The trip is identified by its
+        event's ``triggered_at``, so a new trip reports again. A trip restored from a
+        checkpoint has no event and is keyed None. Only a refusal while the switch IS
+        triggered is counted: the data-quality halt also refuses with layer
+        ``kill_switch`` but is not a trip, and stays reported every time. (While the
+        switch is triggered no data-quality refusal can arise: Layer 1 returns the trip's
+        refusal before it reads the halt, and with Layer 1 not enforced the direct trip
+        gate in ``_handle_market_data`` is the refusal. So every kill_switch-layer refusal
+        counted here is the trip's.) The audit row, the trades.jsonl signal line and
+        ``_cycle_signals`` are written by the caller for every signal, as before.
+
+        The counts are of SUPPRESSED refusals only: a trip's first refusal is reported,
+        not counted.
+        """
+        kill_switch = self._risk_manager.kill_switch
+        if result.layer == "kill_switch" and kill_switch.is_triggered:
+            event = kill_switch.trigger_event
+            trip = event.triggered_at if event is not None else None
+            reported = self._kill_switch_breach_reported
+            if reported is not _NO_TRIP_REPORTED and reported == trip:
+                self._kill_switch_breaches_counted += 1
+                self._cycle_kill_switch_breaches_counted += 1
+                return
+            self._kill_switch_breach_reported = trip
+        if self._trade_logger:
+            self._trade_logger.log_risk_breach(result)
+        if self._alert_manager:
+            self._alert_manager.alert_risk_breach(result.layer, result.reason, contract_id)
+
     async def _handle_kill_switch(self, event) -> None:
         """Handle kill switch activation: log, alert, cancel orders."""
         # Audit: log kill switch activation
@@ -7427,6 +7497,9 @@ class LiveTrader:
             "signals_approved": self._signals_approved,
             "signals_blocked": self._signals_blocked,
             "signals_blocked_band": self._signals_blocked_band,
+            # #2373: kill-switch refusals counted instead of logged, since start (each
+            # trip's first refusal is logged, not counted).
+            "kill_switch_breaches_counted": self._kill_switch_breaches_counted,
             # #2365: startup loads of this book's registry that found it unreadable.
             "signal_registry_corrupt_loads": signal_registry_store.LOAD_COUNTS["corrupt"],
             "signal_registry_aside_failures": signal_registry_store.LOAD_COUNTS["aside_failed"],
