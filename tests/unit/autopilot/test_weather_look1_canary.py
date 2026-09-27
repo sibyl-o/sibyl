@@ -20,6 +20,7 @@ FAIL is only held and nothing is archived.
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -374,20 +375,24 @@ def _dry_canary(registry: ModelRegistry, tmp_path: Path, fn: _Look1Fn, archive: 
 
 
 @pytest.mark.parametrize("archived_first", [False, True], ids=["fresh", "over-an-archived-pass"])
-def test_a_dry_run_writes_nothing_and_never_claims_the_first_record(
+def test_a_dry_run_writes_no_registry_or_archive_row_and_never_claims_the_first_record(
     registry: ModelRegistry, tmp_path: Path, archived_first: bool
 ) -> None:
-    """Round-3 verify: a dry run writes nothing, so it cannot know whether its look-1 FAIL
-    would be the first record. It used to report as if it were (INSERTED), so over an
-    already-archived look-1 it reported a revoke that a real run would not make. It now
-    says the status is unknown, and what a real run does in each case."""
+    """Round-3 verify: a dry run writes neither the registry nor the verdict archive, so it
+    cannot know whether its look-1 FAIL would be the first record. It used to report as if
+    it were (INSERTED), so over an already-archived look-1 it reported a revoke that a real
+    run would not make. It now says the status is unknown, and what a real run does in
+    each case. Its AUDIT line is still appended (#2388 round 1: "writes nothing" was false)."""
     _weather_shadow(registry, tmp_path)
     archive = _Archive()
     if archived_first:
         _canary(registry, tmp_path, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03), archive)
     spy, n_calls = _Spy(registry), len(archive.calls)
     result = _dry_canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY, sha=SHA_B), archive)
-    assert result["decision"] == "shadow_revoked"  # the first-record path, previewed
+    # S2' round-4 verify: the DECISION says it is a dry run, and conditional. The CLI table
+    # cuts the reason at 80 characters and the dashboard lists decisions, so a bare
+    # "shadow_revoked" read as a real revoke.
+    assert result["decision"] == rl.LOOK1_DRY_RUN_REVOKE == "dry_run_revoke_if_first_record"
     assert result["archive_status"] == rl._LOOK1_DRY_RUN != V.INSERTED, result
     assert result["reason"].startswith("[dry run]")
     assert "unknown in a dry run" in result["reason"]
@@ -395,10 +400,67 @@ def test_a_dry_run_writes_nothing_and_never_claims_the_first_record(
     assert "holds over an existing one" in result["reason"]
     assert spy.calls == [] and len(archive.calls) == n_calls
     assert registry.get("weather_blend_x").status == "shadow_production"
+    audit = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert audit[-1]["event"] == "autopilot_canary"
+    assert audit[-1]["decision"] == rl.LOOK1_DRY_RUN_REVOKE, audit[-1]
     if archived_first:
         # CONTROL: a REAL run over the same archive holds. The dry run could not know.
         real = _canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY, sha=SHA_B), archive)
         assert real["decision"] == "hold" and real["archive_status"] == V.DUPLICATE, real
+
+
+@pytest.mark.parametrize(
+    ("fn", "look1"),
+    [
+        (_Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03), "PASS"),
+        (_Look1Fn(lc.INSUFFICIENT, ci_low=None), "INSUFFICIENT"),
+        (_Look1Fn(lc.INSUFFICIENT_DATA_QUALITY_HALT), "INSUFFICIENT"),
+    ],
+    ids=["pass", "undefined-bound", "halted"],
+)
+@pytest.mark.parametrize("age_weeks", [5, 1], ids=["past-the-soak-floor", "inside-the-soak-floor"])
+def test_a_dry_runs_non_fail_look1_says_its_archive_status_is_unknown(
+    registry: ModelRegistry, tmp_path: Path, fn: _Look1Fn, look1: str, age_weeks: float
+) -> None:
+    """S2' round-4 verify: a dry-run look-1 PASS (or final INSUFFICIENT) falls through to the
+    rest of the canary, the first-record path, previewed. It used to carry neither the
+    archive status nor the note; whichever later exit it reaches now carries both, and its
+    reason opens with them (the CLI table shows 80 characters)."""
+    _weather_shadow(registry, tmp_path, age_weeks=age_weeks)
+    spy, archive = _Spy(registry), _Archive()
+    result = _dry_canary(registry, tmp_path, fn, archive)
+    assert result["decision"] == "hold", result
+    assert result["archive_status"] == rl._LOOK1_DRY_RUN, result
+    assert result["reason"][:80].startswith(f"[dry run; look-1 {look1}] ")
+    assert result["reason"].endswith(rl._LOOK1_DRY_RUN_NOTE)
+    assert spy.calls == [] and archive.calls == []
+
+
+@pytest.mark.parametrize(
+    ("dry_run", "fn"),
+    [
+        (True, _Look1Fn(lc.INSUFFICIENT, look1=False, ci_low=None)),
+        (False, _Look1Fn(lc.PASS_SUPERIORITY, ci_low=0.03)),
+    ],
+    ids=["dry-run-before-look1", "real-run-pass"],
+)
+def test_control_no_dry_run_note_without_a_dry_run_look1(
+    registry: ModelRegistry, tmp_path: Path, dry_run: bool, fn: _Look1Fn
+) -> None:
+    """CONTROL: the note is for a dry run's look-1 decision only. A dry run before look-1
+    has no decision to preview, and a real run's PASS was archived (INSERTED)."""
+    _weather_shadow(registry, tmp_path)
+    cfg = dataclasses.replace(_cfg(tmp_path, "mandatory"), dry_run=dry_run)
+    result = canary_check(
+        "weather",
+        cfg,
+        registry,
+        metric_lookup=_beats("weather_blend_x"),
+        live_confirmation_fn=fn,
+        _write_verdict=_Archive(),
+    )
+    assert result["decision"] == "hold", result
+    assert "archive_status" not in result and not result["reason"].startswith("[dry run")
 
 
 def test_the_canary_clock_is_the_live_reads_clock(registry: ModelRegistry, tmp_path: Path) -> None:
