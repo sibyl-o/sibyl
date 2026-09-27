@@ -468,6 +468,33 @@ def test_m9_another_amendments_accepted_line_does_not_count(tmp_path: Path) -> N
     assert _m(tmp_path, "check_m9", adr=adr)[0] == "FAIL"
 
 
+def test_m9_a_later_amendments_line_never_stands_in_for_a_missing_one(tmp_path: Path) -> None:
+    """The binding section has NO status line; a later amendment's Accepted must not be
+    read as its own."""
+    adr = ("**Status:** Accepted\n\n## Amendment 2026-09-26 — x\n\ntext\n\n"
+           "## Amendment 2026-12-01 — y\n\n**Amendment status:** Accepted\n")  # fmt: skip
+    status, detail = _m(tmp_path, "check_m9", adr=adr)
+    assert status == "FAIL" and "has no '**Amendment status:**' line" in detail
+
+
+def test_the_probe_is_heads_blob_not_the_working_copy(tmp_path: Path) -> None:
+    """A scratch repo whose probe file is edited after its commit: the scorecard pipes the
+    COMMITTED bytes, never the working copy."""
+    root = _repo(tmp_path, changelog="## [Unreleased]\n- a\n", version="1.1.2-dev", tag=None,
+                 adr=_ADR_OK.format(s="Proposed"))  # fmt: skip
+    probe = root / "scripts" / "check_v111_weather.py"
+    probe.write_text("print('committed')\n")
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    git = ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "add", "-A"], check=True, env=env, timeout=30)
+    subprocess.run([*git, "commit", "-qm", "probe"], check=True, env=env, timeout=30)
+    probe.write_text("print('EDITED, uncommitted')\n")
+    script = root / "scripts" / "verify_release_criteria.sh"
+    proc = _sourced(tmp_path, "check_m1", cwd=root, script=script, probe=_probe_json())
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "probe.stdin").read_text() == "print('committed')\n"
+
+
 def test_m9_fails_on_this_branchs_adr_until_the_operator_accepts(tmp_path: Path) -> None:
     proc = _sourced(tmp_path, "check_m9\n" + _PRINT_ROWS)
     status, detail = _rows(proc.stdout)["M9"]

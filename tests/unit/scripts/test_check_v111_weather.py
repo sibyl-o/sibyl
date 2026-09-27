@@ -156,6 +156,13 @@ def test_m1_a_retired_row_with_no_retirement_time_is_counted_strictly_and_named(
     assert "retirement time unknown (clock run to as_of): r" in out["m1"]["detail"]
 
 
+def test_m1_passes_on_a_bonferroni_judgement_alone():
+    """A Bonferroni fallback (an incomplete matrix) is still a multiple-testing-corrected
+    judgement for M1; M2 is where max-stat is required."""
+    out = P.classify(_facts([_member("a", judged=_judged(method="bonferroni"))]))
+    assert out["m1"]["status"] == "PASS" and out["m2"]["status"] == "FAIL"
+
+
 @pytest.mark.parametrize("method", ["none", None])
 def test_m1_fails_when_no_theta_was_judged_by_a_bound(method):
     """A judged record with method 'none' (ROUND_TOO_SMALL, FAMILY_COUNT_UNREADABLE) is

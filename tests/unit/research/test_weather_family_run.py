@@ -124,6 +124,21 @@ def test_a_retired_thetas_clock_stops_at_its_retirement(tmp_path, monkeypatch):
     assert member["eligible_runs"] == 2
 
 
+def test_a_run_at_the_registration_instant_is_not_eligible(tmp_path, monkeypatch):
+    """Eligible means registered < round_at: a run at the very instant of registration is
+    not after it. B's registration is moved onto the first run's instant, so 2 of the 3
+    runs count."""
+    rows = _capture(monkeypatch)
+    wp, t, reg, specs = _tour(tmp_path, monkeypatch, {A: _good25(), B: _good25()},
+                              weeks={B: set()})  # fmt: skip
+    first = min(r["round_at"] for r in t.state.rounds)
+    t.state.challengers[specs[B].name]["registered_at"] = first
+    _decide(t, reg)
+    (run,) = _runs(rows)
+    member = {m["name"]: m for m in run["reason_detail"]["family"]}[specs[B].name]
+    assert member["registered_at"] == first and member["eligible_runs"] == 2
+
+
 def test_a_promotion_is_pass_and_no_promotion_is_insufficient_never_fail(tmp_path, monkeypatch):
     rows = _capture(monkeypatch)
     _, t, reg, _ = _tour(tmp_path / "p", monkeypatch)
