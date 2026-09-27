@@ -529,3 +529,46 @@ def test_a_book_that_settles_down_is_graded_on_the_stable_read(tmp_path):
         "does not fold" in x for x in results[0].reasons
     )
     assert results[1].state is R.State.PASS
+
+
+def test_a_not_final_settle_whose_ticker_names_no_day_is_a_named_fail():
+    """No target day, no bound: it can never be shown to be within the venue's time."""
+    b = passing()
+    cid = "KXWEIRD-NODATE"
+    b.events.append(fill(cid, "yes", 40, 1, "f-nd", LOOK - timedelta(days=1)))
+    b.events.append(settle(cid, True, 60, "s-nd", LOOK - timedelta(hours=6)))
+    b.decided[cid] = True
+    b.unfinalized[cid] = LOOK - timedelta(hours=6)
+    r = b.grade()
+    assert r.state is R.State.FAIL
+    (f,) = r.failing
+    assert "names no day" in f["why"]
+
+
+@pytest.mark.parametrize("why", ["determined only", "contradicted"])
+def test_a_position_on_a_market_not_finally_decided_is_not_stranded(why):
+    b = passing()
+    cid = _ticker(LOOK - timedelta(days=1), 88)
+    b.events.append(fill(cid, "yes", 40, 1, "f-open", LOOK - timedelta(days=1)))
+    b.decided[cid] = False
+    if why == "determined only":
+        b.unfinalized[cid] = LOOK - timedelta(hours=10)
+    else:
+        b.contradictory.add(cid)
+    r = b.grade()
+    assert r.stranded == [] and r.state is R.State.PASS, r.reasons
+
+
+def test_the_production_reader_reads_the_ledger_strictly():
+    """tau's ruling 5, at the seam the scorecard runs: a failed query raises out of the
+    reader (and the book is a named FAIL), never an empty book."""
+    from contextlib import contextmanager
+
+    class _Broken:
+        @contextmanager
+        def transaction(self):
+            raise ConnectionError("PG down")
+            yield  # pragma: no cover
+
+    with pytest.raises(ConnectionError):
+        R.PgReader(_Broken()).events("weather")
