@@ -29,13 +29,13 @@ single source of truth going forward.
   - **Weather anchors only when R1–R4 all pass.** At the 2026-09-26 look, R1 and R2 pass.
   - **M1** (tau): the newest bar-v3 weekly run judged ≥1 family θ (`judged.method` is
     `maxstat` or `bonferroni`).
-    - No family θ has zero scored rounds after its 2nd eligible run, counting only runs
-      while it is registered and active. A θ retired before it ever scored is not a FAIL.
-    - A θ within its first 2 eligible runs is named "not yet judged".
+    - No family θ registered and active for 2 or more completed eligible runs has zero
+      scored rounds. A θ retired before it ever scored is not a FAIL.
+    - A θ active for fewer than 2 completed eligible runs is named "not yet judged".
     - A registered family digest missing from the run record is an M1 FAIL naming it.
-  - **M2** (tau's revised ruling): the family matrix covers K/K digests, judged by
-    `maxstat`, on ≥10 paired events. This is not a relaxation: measured at 5.77 cells per
-    event (never fewer than 5), 10 events carry ≥50 cells against the old 30 rows.
+  - **M2** (tau; relaxation (e)): the family matrix covers K/K digests, judged by
+    `maxstat`, on ≥10 paired events. G2's unit is the event, so 10 events are 10 units of
+    evidence against the old ~30 rows; an event's cells are not independent.
   - **M3** (tau): the run's K equals the registry's family trial count, ≥12.
   - **M4** (operator: no serving): a bar-v3 auto-promotion confirmed at S2′'s look-1
     (first archived record, DRIFT-checked). RSI S3 serving is not required.
@@ -45,11 +45,12 @@ single source of truth going forward.
   - **Anti-rot** (tau): a later v1.1.x cut re-verifies R1–R4 and M5 on every domain an
     earlier v1.1.x shipped on.
   - **M6:** the release is 1.1.1.
-  - **Relaxations:** the amendment names four, each with its decider and restore condition:
+  - **Relaxations:** the amendment names five, each with its decider and restore condition:
     - R3 leg (a) for paper;
     - M4 without serving;
     - M5 without the `crps` series;
-    - M5 narrowed to the release domain.
+    - M5 narrowed to the release domain;
+    - M2's floor at 10 events.
   - **Versioning:** no v1.1.0 is cut, and later domains ship as v1.1.x, as
     `docs/RELEASE.md` now records.
   - **R3** for a paper-only domain (tau; the check itself is PENDING): leg (b) plus
