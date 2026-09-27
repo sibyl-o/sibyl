@@ -1,6 +1,6 @@
 # OCaml & R Expansion Audit (2026-06-20)
 
-**How produced:** Two adversarial multi-agent workflows (71 subagents total) mapping the OCaml↔Python and R/Stan↔Python alpha boundaries, generating directions through 6 alpha lenses each, then adversarially killing "rewrite-for-no-edge" ideas. OCaml: 22 candidates → 5 kept, 17 killed. R: 23 candidates → 9 kept, 14 killed. Full raw outputs were in `/tmp/.../tasks/{w60hcyanz,wo0pl22gj}.output` (ephemeral — this memory + `docs/ocaml_r_expansion_audit.md` are the durable record). Execution todolist + PR-per-chunk plan lives in `docs/ocaml_r_expansion_audit.md`.
+**How produced:** Two adversarial multi-agent workflows (71 subagents total) mapping the OCaml↔Python and R/Stan↔Python alpha boundaries, generating directions through 6 alpha lenses each, then adversarially killing "rewrite-for-no-edge" ideas. OCaml: 22 candidates → 5 kept, 17 killed. R: 23 candidates → 9 kept, 14 killed. Full raw outputs were in `/tmp/.../tasks/{w60hcyanz,wo0pl22gj}.output` (ephemeral — this memory + `docs/audits/ocaml_r_expansion_audit.md` are the durable record). Execution todolist + PR-per-chunk plan lives in `docs/audits/ocaml_r_expansion_audit.md`.
 
 ## THE META-FINDING (both workflows converged here)
 

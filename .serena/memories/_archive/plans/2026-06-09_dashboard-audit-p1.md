@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans for the Bucket B PRs. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Ship all 15 P1 findings from `docs/dashboard_audit_2026-06-09.md` — 7 via the auto-dev dispatch queue, 5 as direct PRs, the rest as gmk operator actions.
+**Goal:** Ship all 15 P1 findings from `docs/audits/dashboard_audit_2026-06-09.md` — 7 via the auto-dev dispatch queue, 5 as direct PRs, the rest as gmk operator actions.
 
-**Architecture:** Each finding already carries a verified root cause + file:line + self-contained TODO in `docs/dashboard_audit_2026-06-09.md` (referenced below as **F#N** = "finding N" in that doc's numbering). Bucket A items go verbatim-ish into `sibyl dispatch enqueue` briefs (worker = claude_resilient → `just pre-push` → PR, PR-only, no auto-merge beyond safe paths). Bucket B items are riskier (money data, trading hot path, cross front/back contracts) and are authored directly in session worktrees. Bucket C is gmk state (systemd, PG registry, PG purge) that no PR can change.
+**Architecture:** Each finding already carries a verified root cause + file:line + self-contained TODO in `docs/audits/dashboard_audit_2026-06-09.md` (referenced below as **F#N** = "finding N" in that doc's numbering). Bucket A items go verbatim-ish into `sibyl dispatch enqueue` briefs (worker = claude_resilient → `just pre-push` → PR, PR-only, no auto-merge beyond safe paths). Bucket B items are riskier (money data, trading hot path, cross front/back contracts) and are authored directly in session worktrees. Bucket C is gmk state (systemd, PG registry, PG purge) that no PR can change.
 
 **Tech stack:** FastAPI dashboard (`src/sibyl/monitoring/`), vanilla-JS portal (`static/portal/`), systemd units (`deploy/`), PG (chat_actions / model_registry / sibyl_events), dispatch queue (`sibyl dispatch`).
 

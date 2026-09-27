@@ -3,7 +3,7 @@
 Scope: performance/responsiveness, data-visualization, and HCI/UX of the Ops Portal
 (`sibyl.oldham.io`, FastAPI `ops_dashboard.py` + `portal_routes.py` on gmk:8271 behind a
 Cloudflare Tunnel + Access). **Out of scope** (covered elsewhere): correctness/wiring bugs
-(`docs/dashboard_audit_2026-06-09.md`); the Grafana-vs-custom-portal question
+(`docs/audits/dashboard_audit_2026-06-09.md`); the Grafana-vs-custom-portal question
 (`docs/research/ops_dashboard_redesign_research.md`).
 
 All findings below survived adversarial verification at `file:line`. Refuted sub-claims were

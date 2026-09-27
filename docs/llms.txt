@@ -14,14 +14,14 @@ Regenerate with `python scripts/build_llms_txt.py`. ⚠ marks files that describ
 ## Top-level Reference
 
 - ⚠ [CLAUDE.md — Sibyl: Prediction Market Trading System](CLAUDE.md): Project-wide AI coding instructions: module map (60+ modules), key ABCs, exchange auth env var names (Kalshi/Polymarket/Kraken/IBKR/Public.com), ADR strategy summary (ADR-002–005,012), equities model version policy, DB schema notes, parallel-session worktree guards, and dev workflow rules.
-- [Dashboard Audit — 2026-06-09](docs/dashboard_audit_2026-06-09.md): Full-surface audit of https://sibyl.oldham.io (all 20 pages: screenshots + DOM text dumps + code root-cause + read-only gmk diagnostics).
-- [Sibyl Ops Portal — Performance, Data-Viz & HCI Audit (2026-06-20)](docs/dashboard_perf_dataviz_hci_audit_2026-06-20.md): Scope: performance/responsiveness, data-visualization, and HCI/UX of the Ops Portal
-- [Dashboard visual audit — what else needs work (2026-06-21)](docs/dashboard_visual_audit_2026-06-21.md): Source: live gmk Playwright capture (21 pages: screenshots + text + console/network) → 8-agent adversarial workflow (75 findings, 37 verified: 30 confirmed/7 partial/0 refuted).
+- [Dashboard Audit — 2026-06-09](docs/audits/dashboard_audit_2026-06-09.md): Full-surface audit of https://sibyl.oldham.io (all 20 pages: screenshots + DOM text dumps + code root-cause + read-only gmk diagnostics).
+- [Sibyl Ops Portal — Performance, Data-Viz & HCI Audit (2026-06-20)](docs/audits/dashboard_perf_dataviz_hci_audit_2026-06-20.md): Scope: performance/responsiveness, data-visualization, and HCI/UX of the Ops Portal
+- [Dashboard visual audit — what else needs work (2026-06-21)](docs/audits/dashboard_visual_audit_2026-06-21.md): Source: live gmk Playwright capture (21 pages: screenshots + text + console/network) → 8-agent adversarial workflow (75 findings, 37 verified: 30 confirmed/7 partial/0 refuted).
 - [Deferred Graduations Ledger — Sibyl](docs/deferred_graduations.md): Compiled:** 2026-07-30, from three finder sweeps (severity downgrades; observe/soak gates; ADR promises) run against `sibyl-slack-fixes` @ `5309b0d7`, spot-verified against the main checkout @ `ecc...
 - [Equities challenger training (feature_additions keystone)](docs/equities_challenger_training.md): Status (2026-06-10):** slice 1 shipped — `src/sibyl/domains/equities/challenger_trainer.py`. Slices 2–3 deferred (below).
-- [OCaml & R Expansion Audit + Execution Todolist (2026-06-20)](docs/ocaml_r_expansion_audit.md): Question that started this:** "How else can I expand the use of OCaml / R — across any domain — to
+- [OCaml & R Expansion Audit + Execution Todolist (2026-06-20)](docs/audits/ocaml_r_expansion_audit.md): Question that started this:** "How else can I expand the use of OCaml / R — across any domain — to
 - [Sibyl Roadmap](docs/ROADMAP.md): Forward-looking plan for v1.x → v2.0 → v3.0. Living document — update the
-- [Sports pane — time/date/season-awareness adversarial audit (2026-06-20)](docs/sports_pane_time_awareness_audit_2026-06-20.md): Workflow w9gu2ubuq: 5 grounded investigators + adversarial verification (9 confirmed / 2 partial), checked against code + LIVE gmk DB/snapshot.
+- [Sports pane — time/date/season-awareness adversarial audit (2026-06-20)](docs/audits/sports_pane_time_awareness_audit_2026-06-20.md): Workflow w9gu2ubuq: 5 grounded investigators + adversarial verification (9 confirmed / 2 partial), checked against code + LIVE gmk DB/snapshot.
 - [Wiring backlog — built & tested, not plugged into a run path](docs/wiring_backlog.md): Auto-found by `scripts/audit_wiring.py` + 17-agent adversarial verification (2026-06-20).
 - [Wiring backlog — ranked by *realizable* system-performance improvement](docs/wiring_todo_ranked.md): Companion to `docs/wiring_backlog.md` (the raw DARK_FORGOTTEN list) and the
 

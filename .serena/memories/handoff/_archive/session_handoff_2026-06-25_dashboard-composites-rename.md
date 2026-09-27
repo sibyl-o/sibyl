@@ -1,6 +1,6 @@
 # Session handoff 2026-06-25 — Dashboard boot-composites + Waves 1-4 + architect→synthesis rename
 
-3 PRs merged to main + deployed to gmk + visually verified. Origin: `docs/dashboard_visual_audit_2026-06-21.md` (75-finding visual audit).
+3 PRs merged to main + deployed to gmk + visually verified. Origin: `docs/audits/dashboard_visual_audit_2026-06-21.md` (75-finding visual audit).
 
 ## PR #1062 (squash `f4ea71bae8`) — the remediation, ~36 commits
 - **3 boot-composite endpoints** (mirror `/api/portal/tomorrow`, added in `portal_routes.build_router()` before `return router`): `/api/portal/live`, `/api/portal/festina`, `/api/portal/chatops/overview`. Each fans the per-page boot XHR (was 13-14 cold fetches) into ONE in-process response with per-section `try/except → {error: _safe_error(exc)}` soft-fail (never 500s). Client: `bootComposite()` → dispatch each section; on total failure OR a per-section `error` key, fall back to the individual `loadXxx()`; **every individual loader is KEPT** for the 30s poll + WS/kill-switch refreshes.
