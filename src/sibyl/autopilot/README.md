@@ -76,8 +76,9 @@ an AND of two layers: `promote = Layer0 ∧ live_confirmation(...)`.
   `SINGLE_LOOK_DOMAINS`). The canary acts on a look-1 decision at first sight, and ONCE: it
   archives it to `research_verdicts` (first record per trial wins), and a look-1 FAIL
   whose record is the first, or whose write is not confirmed, retires the shadow
-  (`shadow_revoked`); a later recompute is held. A dry run writes nothing, so it cannot
-  know whether its decision is the first record: its FAIL is reported as
+  (`shadow_revoked`); a later recompute is held. A dry run writes neither the registry nor
+  the verdict archive (its audit line is still appended), so it cannot know whether its
+  decision is the first record: its FAIL is reported as
   `dry_run_revoke_if_first_record`, and any other look-1 decision's result carries
   `archive_status: UNKNOWN_DRY_RUN` and says so. Until RSI S3 its serving-tier writes are HELD by
   `_weather_serving_interlock` (a PASS is archived, the registry does not move). For every other domain `_compute_live_confirmation` returns

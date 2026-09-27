@@ -301,9 +301,15 @@ def was_halted_during(
     that overlaps still answers True, whatever order the rows come back in (the query has
     no ORDER BY); an unreadable row raises only when no readable one overlaps. An empty
     trail is still False (no evidence of a halt is not an unreadable history). The default
-    stays fail-open, with one case it does not handle: a payload that is, or decodes to, a
-    non-empty value other than a JSON object raises AttributeError there. That predates
-    S2'; it never reads as "no halt", and a test pins it, so changing it is deliberate.
+    stays fail-open, except on a payload it cannot read as an object. Exactly:
+    - a stored payload that is falsy (None, "", [], {}, 0, False) reads as an empty
+      object: no span, so no halt (fail-open);
+    - an unparseable string fails open, with a WARNING;
+    - a stored truthy non-object (a non-empty list, a nonzero number, True), and a string
+      that decodes to anything but an object (null, [], 0, false, "", a list, a number,
+      true, a string), raise AttributeError.
+    That predates S2'. The raise is never read as "no halt", and a test pins every case,
+    so changing it is deliberate.
     """
     # No window is not a read fault, strict or not: the live gate asks only with one (at
     # look-1 its window is always set).

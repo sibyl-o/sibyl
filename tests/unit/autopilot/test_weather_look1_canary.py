@@ -20,6 +20,7 @@ FAIL is only held and nothing is archived.
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -374,13 +375,14 @@ def _dry_canary(registry: ModelRegistry, tmp_path: Path, fn: _Look1Fn, archive: 
 
 
 @pytest.mark.parametrize("archived_first", [False, True], ids=["fresh", "over-an-archived-pass"])
-def test_a_dry_run_writes_nothing_and_never_claims_the_first_record(
+def test_a_dry_run_writes_no_registry_or_archive_row_and_never_claims_the_first_record(
     registry: ModelRegistry, tmp_path: Path, archived_first: bool
 ) -> None:
-    """Round-3 verify: a dry run writes nothing, so it cannot know whether its look-1 FAIL
-    would be the first record. It used to report as if it were (INSERTED), so over an
-    already-archived look-1 it reported a revoke that a real run would not make. It now
-    says the status is unknown, and what a real run does in each case."""
+    """Round-3 verify: a dry run writes neither the registry nor the verdict archive, so it
+    cannot know whether its look-1 FAIL would be the first record. It used to report as if
+    it were (INSERTED), so over an already-archived look-1 it reported a revoke that a real
+    run would not make. It now says the status is unknown, and what a real run does in
+    each case. Its AUDIT line is still appended (#2388 round 1: "writes nothing" was false)."""
     _weather_shadow(registry, tmp_path)
     archive = _Archive()
     if archived_first:
@@ -398,6 +400,9 @@ def test_a_dry_run_writes_nothing_and_never_claims_the_first_record(
     assert "holds over an existing one" in result["reason"]
     assert spy.calls == [] and len(archive.calls) == n_calls
     assert registry.get("weather_blend_x").status == "shadow_production"
+    audit = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    assert audit[-1]["event"] == "autopilot_canary"
+    assert audit[-1]["decision"] == rl.LOOK1_DRY_RUN_REVOKE, audit[-1]
     if archived_first:
         # CONTROL: a REAL run over the same archive holds. The dry run could not know.
         real = _canary(registry, tmp_path, _Look1Fn(lc.FAIL_SUPERIORITY, sha=SHA_B), archive)

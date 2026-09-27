@@ -2060,14 +2060,16 @@ def _look1_outcome(lc: Any) -> str | None:
 #: ``research.verdicts.write_verdict``'s statuses. Mirrored, not imported, so a failing
 #: import of the archive can never reach the canary's decision (pinned equal by a test).
 _LOOK1_INSERTED, _LOOK1_DUPLICATE, _LOOK1_FAILED = "INSERTED", "DUPLICATE", "FAILED"
-#: Not a writer status: a dry run writes nothing, so it cannot know whether its look-1
-#: decision would be the FIRST record. Its report says so; it never claims INSERTED.
+#: Not a writer status: a dry run writes neither the registry nor the verdict archive (its
+#: audit line is still appended), so it cannot know whether its look-1 decision would be
+#: the FIRST record. Its report says so; it never claims INSERTED.
 _LOOK1_DRY_RUN = "UNKNOWN_DRY_RUN"
 #: A dry run's look-1 FAIL: its decision says it is a dry run, and conditional, so no reader
 #: of the decision alone (the CLI table, the dashboard's audit feed) takes it for a revoke.
 LOOK1_DRY_RUN_REVOKE = "dry_run_revoke_if_first_record"
 _LOOK1_DRY_RUN_NOTE = (
-    "the archive status is unknown in a dry run (nothing is written); a real run acts on "
+    "the archive status is unknown in a dry run (it writes neither the registry nor the "
+    "verdict archive); a real run acts on "
     "this look-1 decision only if it is the first record (a FAIL also revokes when its "
     "write is not confirmed), and holds over an existing one"
 )
@@ -2258,7 +2260,8 @@ def canary_check(
     (``shadow_revoked``; the ADR-026 precedent "a look-1 FAIL revokes") then, or when its
     write is not confirmed (FAILED: a FAIL never waits on the archive, even if an earlier
     record exists). A later recompute (DUPLICATE) is held, whatever it reads. A dry run
-    writes nothing, so its report cannot know which applies, and says so.
+    writes neither the registry nor the verdict archive (its audit line is still
+    appended), so its report cannot know which applies, and says so.
 
     An EMPTY production slot is filled by the canary only under ``advisory``
     (with a WARNING: no comparison, no live verdict). Under ``mandatory`` the
@@ -2286,8 +2289,11 @@ def canary_check(
         "paper_active_advanced", "paper_active_demoted", "shadow_revoked", and a dry run's
         look-1 FAIL, ``LOOK1_DRY_RUN_REVOKE``), ``shadow_id`` (the SOURCE model —
         paper_active when one exists), ``source_tier``, ``shadow_age_weeks``, ``reason``,
-        (when the live gate ran) ``live_confirmation`` + ``live_gate_mode``, and (for a
-        look-1 decision) ``archive_status``.
+        (when the live gate ran) ``live_confirmation`` + ``live_gate_mode``, and
+        ``archive_status`` on these exits only: a look-1 revoke (INSERTED, FAILED, or
+        UNKNOWN_DRY_RUN), a look-1 hold (DUPLICATE, or FAILED on a non-FAIL), and any exit a
+        dry run's look-1 PASS or INSUFFICIENT falls through to (UNKNOWN_DRY_RUN). A REAL run's
+        look-1 PASS or INSUFFICIENT that falls through (INSERTED) carries none.
     """
     if domain not in _VALID_DOMAINS:
         msg = f"Unknown domain '{domain}'"
@@ -2372,8 +2378,8 @@ def canary_check(
             if look1 is not None:
                 # The archive says whether THIS is the first look-1 record, without ever
                 # reading the archive (spec §6.1). The DB is resolved inside its try. A
-                # dry run writes nothing, so that is unknown: it previews the first-record
-                # path, and its report says so.
+                # dry run writes no archive row, so that is unknown: it previews the
+                # first-record path, and its report says so.
                 status = (
                     _LOOK1_DRY_RUN
                     if config.dry_run
