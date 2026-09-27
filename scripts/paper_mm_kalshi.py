@@ -35,6 +35,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger("paper_mm_kalshi")
 
+
+def _sd_notify(state: str) -> None:
+    """Best-effort systemd notification: a no-op outside systemd, never fatal."""
+    try:
+        import sdnotify
+
+        sdnotify.SystemdNotifier().notify(state)
+    except Exception:  # noqa: BLE001 - a notification must never stop the book
+        pass
+
 # Kalshi fee model
 KALSHI_TAKER_RATE = 0.07
 
@@ -662,6 +672,9 @@ class PaperMMTrader:
                     self.display_status(result)
                 except Exception:
                     logger.exception("Evaluation cycle failed")
+                # The unit's WatchdogSec needs this: without it systemd killed the book every
+                # 2h (#1886). A failed cycle is a live loop; only a hung one goes quiet.
+                _sd_notify("WATCHDOG=1")
 
                 if once:
                     break

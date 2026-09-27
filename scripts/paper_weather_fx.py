@@ -36,6 +36,16 @@ logger = logging.getLogger("paper_weather_fx")
 console = Console()
 
 
+def _sd_notify(state: str) -> None:
+    """Best-effort systemd notification: a no-op outside systemd, never fatal."""
+    try:
+        import sdnotify
+
+        sdnotify.SystemdNotifier().notify(state)
+    except Exception:  # noqa: BLE001 - a notification must never stop the runner
+        pass
+
+
 class ForecastExPaperTrader:
     """Paper trade weather contracts on ForecastEx using GFS model."""
 
@@ -359,6 +369,9 @@ class ForecastExPaperTrader:
                 self.evaluate()
             except Exception:
                 logger.exception("Evaluation cycle failed")
+            # The unit's WatchdogSec needs this, or systemd kills the runner every period
+            # (#1886). A failed cycle is a live loop; only a hung one goes quiet.
+            _sd_notify("WATCHDOG=1")
 
             if once:
                 break
