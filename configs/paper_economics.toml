@@ -41,7 +41,9 @@ log_dir = "logs/trading"
 enabled = true
 # ADR-021 PR3 (record-only): registry-resolved via factory._resolve_model_dir →
 # get_production("economics").path = economics_bayesian_v3 (V3 distributional, MCMC
-# treedepth=14/adapt_delta=0.97). The @production sentinel ALSO makes the alpha-ledger
+# treedepth=14/adapt_delta=0.97). #2389: from #1154 (2026-06-29) until that fix the
+# economics branch passed this RAW, so the book loaded NO Bayesian expert while its ledger
+# rows claimed economics_bayesian_v3. The @production sentinel ALSO makes the alpha-ledger
 # model identity resolve (production_model_id) — an explicit path resolves to "" and
 # records ZERO rows. Mirrors the sports paper configs (#1050).
 model_dir = "@production"

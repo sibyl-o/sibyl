@@ -1,0 +1,167 @@
+"""#2389: a domain resolves a registry sentinel before its model sees it, and a refusal
+refuses to BOOT.
+
+On 7ae3149cd the economics branch of ``create_domain_plugin`` passed ``model_dir`` RAW.
+``configs/paper_economics.toml`` has said ``"@production"`` since #1154 (2026-06-29), so
+the model looked for ``@production/bayesian/posterior.json`` under the cwd, found
+nothing, and priced rule-based only, without a log line. Attribution resolved the same
+sentinel, so every ledger row claimed ``economics_bayesian_v3`` v3 (gmk, 2026-09-27:
+4,428 of 4,428 non-backtest economics rows; the journal since 09-21, 8 starts, holds 0
+"Loaded economics Bayesian expert").
+
+And ``create_domain_registry`` caught every ``ValueError`` from ``create_domain_plugin``
+as "Unknown domain, skipping": a sentinel that resolves to nothing, and the ADR-011 live
+belt, left the book running WITHOUT the domain instead of refusing to start.
+
+Everything here goes through the real factory and the real plugins; only the registry is
+faked, and every path is under ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from sibyl.cli.factory import create_domain_plugin, create_domain_registry
+from sibyl.config.schema import DomainConfig, RiskConfig, SibylConfig, TraderConfig
+
+#: Every domain ``create_domain_plugin`` builds.
+DOMAINS = ("nfl", "crypto", "economics", "mlb", "nhl", "weather", "equities", "futures")
+
+
+@dataclass
+class _Entry:
+    model_id: str
+    path: str
+
+
+class _Registry:
+    def __init__(self, production: _Entry | None) -> None:
+        self._production = production
+        self.asked: list[str] = []
+
+    def get_production(self, domain: str) -> _Entry | None:
+        self.asked.append(domain)
+        return self._production
+
+    def get_paper_active(self, domain: str) -> _Entry | None:  # noqa: ARG002
+        return None
+
+
+def _registry_serves(monkeypatch: pytest.MonkeyPatch, production: _Entry | None) -> _Registry:
+    registry = _Registry(production)
+    monkeypatch.setattr("sibyl.models.registry.ModelRegistry", lambda *a, **k: registry)
+    return registry
+
+
+def _registry_is_never_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(*_a: Any, **_k: Any) -> None:
+        raise AssertionError("the registry must not be consulted")
+
+    monkeypatch.setattr("sibyl.models.registry.ModelRegistry", boom)
+
+
+def _cfg(domain: str, model_dir: str) -> SibylConfig:
+    return SibylConfig(
+        risk=RiskConfig(bankroll_cents=50_000),
+        domains={domain: DomainConfig(enabled=True, model_dir=model_dir)},
+        trader=TraderConfig(mode="paper", contract_ids=[]),
+    )
+
+
+def _weather_is_e2s(domain: str) -> Any:
+    # Weather still passes model_dir raw: RSI S3's B3, owned by the e2 lane. STRICT, so
+    # the day weather resolves the sentinel this marker fails and must be removed.
+    if domain != "weather":
+        return domain
+    return pytest.param(
+        domain, marks=pytest.mark.xfail(strict=True, reason="RSI S3 B3 (e2): weather is raw")
+    )
+
+
+# ── RED on 7ae3149cd ─────────────────────────────────────────────────────────────────
+
+
+def test_the_economics_book_loads_the_registrys_bayesian_expert(tmp_path, monkeypatch):
+    """The symptom, driven to the model: ``@production`` must load the production
+    artifact's posterior, not look for a directory named ``@production``."""
+    artifact = tmp_path / "models" / "economics_bayesian_v3"
+    (artifact / "bayesian").mkdir(parents=True)
+    (artifact / "bayesian" / "posterior.json").write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    _registry_serves(monkeypatch, _Entry("economics_bayesian_v3", str(artifact)))
+    from sibyl.domains.economics.bayesian_expert import EconomicsBayesianExpert
+
+    loaded: list[Path] = []
+    expert = SimpleNamespace(is_fitted=True, feature_names=[])
+
+    def load(cls: Any, path: Any) -> Any:  # noqa: ARG001
+        loaded.append(Path(path))
+        return expert
+
+    monkeypatch.setattr(EconomicsBayesianExpert, "load", classmethod(load))
+    model = create_domain_plugin("economics", _cfg("economics", "@production")).get_model()
+    assert loaded == [artifact / "bayesian"]
+    assert model._bayesian_expert is expert  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("domain", [_weather_is_e2s(d) for d in DOMAINS])
+def test_no_domain_hands_a_sentinel_to_its_plugin_unresolved(domain, tmp_path, monkeypatch):
+    """The class, not the instance: whichever branch a domain takes, its plugin holds
+    the path the registry resolved, never the sentinel."""
+    artifact = tmp_path / "models" / f"{domain}_production"
+    artifact.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    registry = _registry_serves(monkeypatch, _Entry(f"{domain}_production", str(artifact)))
+    plugin = create_domain_plugin(domain, _cfg(domain, "@production"))
+    assert plugin._model_dir == str(artifact)  # type: ignore[attr-defined]
+    assert set(registry.asked) == {domain}, "the domain's OWN production model"
+
+
+@pytest.mark.parametrize("domain", [_weather_is_e2s(d) for d in DOMAINS])
+def test_a_sentinel_that_resolves_to_nothing_refuses_to_boot(domain, tmp_path, monkeypatch):
+    """Through ``create_domain_registry``, the boot path: a loud refusal, never a book
+    running without its domain behind an "Unknown domain" warning."""
+    monkeypatch.chdir(tmp_path)
+    _registry_serves(monkeypatch, None)
+    with pytest.raises(ValueError, match="no production model is registered"):
+        create_domain_registry(_cfg(domain, "@production"), [domain])
+
+
+def test_a_live_config_following_the_registry_refuses_to_boot(monkeypatch):
+    """ADR-011's runtime belt, driven through the boot path. Its own tests call
+    ``create_domain_plugin`` directly, where the refusal does fire."""
+    _registry_is_never_read(monkeypatch)
+    live = SimpleNamespace(
+        paper_mode=False,
+        domains={"crypto": SimpleNamespace(model_dir="@production", extra={}, enabled=True)},
+    )
+    with pytest.raises(ValueError, match="must not follow the registry"):
+        create_domain_registry(live, ["crypto"])  # type: ignore[arg-type]
+
+
+# ── CONTROLS (pass on 7ae3149cd too) ───────────────────────────────────────────────────
+
+
+def test_control_an_unknown_domain_is_still_skipped(caplog):
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+        registry = create_domain_registry(_cfg("nfl", "/tmp/x"), ["politics"])
+    assert "politics" not in registry._plugins
+    assert "Unknown domain 'politics', skipping" in caplog.text
+
+
+@pytest.mark.parametrize("domain", DOMAINS)
+def test_control_a_pinned_path_is_passed_through_and_the_registry_never_read(
+    domain, tmp_path, monkeypatch
+):
+    """Every book pinned to a path today keeps it, byte for byte, without a registry
+    read (the equities LIVE path is pinned, ADR-011)."""
+    monkeypatch.chdir(tmp_path)
+    _registry_is_never_read(monkeypatch)
+    plugin = create_domain_plugin(domain, _cfg(domain, "models/pinned_v1"))
+    assert plugin._model_dir == "models/pinned_v1"  # type: ignore[attr-defined]
