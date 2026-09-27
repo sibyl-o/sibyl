@@ -39,7 +39,9 @@ def _probe_json(m1=("PASS", "run x: 1 of 12 judged"), m2=("PASS", "m2 ok"), m3=(
     )
 
 
-def _stub_bin(tmp_path: Path, *, probe: str = "", mh: str = "", probe_rc: int = 0) -> Path:
+def _stub_bin(
+    tmp_path: Path, *, probe: str = "", mh: str = "", probe_rc: int = 0, mh_rc: int = 0
+) -> Path:
     """A fake ssh that answers the v1.1.1 probe and measurement-health, logging argv
     and the probe's stdin; gh/uv fail fast so a run is hermetic."""
     bindir = tmp_path / "bin"
@@ -52,7 +54,7 @@ def _stub_bin(tmp_path: Path, *, probe: str = "", mh: str = "", probe_rc: int = 
         f'printf "%s\\n" "$*" >> "{t}/ssh_calls.log"\n'
         'case "$*" in\n'
         f'  *v111-weather*) cat > "{t}/probe.stdin"; cat "{t}/probe.out"; exit {probe_rc} ;;\n'
-        f'  *measurement-health*) cat "{t}/mh.out"; exit 0 ;;\n'
+        f'  *measurement-health*) cat "{t}/mh.out"; exit {mh_rc} ;;\n'
         "esac\n"
         "exit 0\n"
     )
@@ -519,6 +521,27 @@ def test_the_probe_is_heads_blob_not_the_working_copy(tmp_path: Path) -> None:
     proc = _sourced(tmp_path, "check_m1", cwd=root, script=script, probe=_probe_json())
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / "probe.stdin").read_text() == "print('committed')\n"
+
+
+def test_r3_m9_an_empty_quote_is_no_quote(tmp_path: Path) -> None:
+    status, detail = _m(tmp_path, "check_m9", adr=_ADR_OK.format(s='Accepted 2026-10-01 "".'))
+    assert status == "FAIL" and "quotes no operator words" in detail
+
+
+@pytest.mark.parametrize(
+    ("rc", "text"),
+    [(255, "unreachable (ssh rc 255)"), (7, "fetch failed (rc 7)")],
+    ids=["ssh-255", "curl-or-remote-7"],
+)
+def test_r3_m5_an_unreachable_or_failed_fetch_is_skip(tmp_path: Path, rc, text) -> None:
+    """tau (#1627): the unreachable-host rule reaches M5 too. A fetch that fails is SKIP
+    naming the cause, even when valid JSON came back."""
+    anchor = "\n".join(f'r_put {c} weather PASS "stub"' for c in ("R1", "R2", "R3", "R4"))
+    snippet = (f"{anchor}\nr_put R2d weather PASS stub\nevaluate_anchor\n"
+               "GATES=(); STATUSES=(); DETAILS=()\ncheck_m5\n" + _PRINT_ROWS)  # fmt: skip
+    proc = _sourced(tmp_path, snippet, mh=_mh(_CLEAN), mh_rc=rc)
+    status, detail = _rows(proc.stdout)["M5"]
+    assert status == "SKIP" and text in detail, (status, detail)
 
 
 def test_f20_m9_needs_the_operators_words_quoted_not_a_bare_accepted(tmp_path: Path) -> None:

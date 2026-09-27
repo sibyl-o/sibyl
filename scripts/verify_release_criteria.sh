@@ -768,12 +768,25 @@ check_m5() {
     local raw="" lines kind d s x top="" degraded="" domains=() v cur a found r
     local dom="$RELEASE_DOMAIN" void_why drop=false scalars=()
     local folds=("$dom" ${V11_EARLIER_DOMAINS[@]+"${V11_EARLIER_DOMAINS[@]}"})
-    local parts="" missing="" unknown="" worst=-1 wname="" jq_failed=0
+    local parts="" missing="" unknown="" worst=-1 wname="" jq_failed=0 fetch_rc=0 fetch_err=""
     void_why=$(m5_scalar_void_reason)
     [ -n "$void_why" ] && drop=true
     # With the domain unanchored M5 is VOID whether or not gmk is reachable (as
     # M1–M4 are under --no-remote): the fetch below only feeds its diagnostic.
-    [ "$USE_REMOTE" = 1 ] && raw=$(remote_portal_get /api/portal/measurement-health "$M5_TIMEOUT")
+    if [ "$USE_REMOTE" = 1 ]; then
+        raw=$(remote_portal_get /api/portal/measurement-health "$M5_TIMEOUT")
+        fetch_rc=$?
+        # A failed fetch is never read, whatever it printed (tau, round 3; #1627):
+        # ssh's own 255 is an unreachable host, anything else a failed fetch.
+        if [ "$fetch_rc" -ne 0 ]; then
+            raw=""
+            if [ "$fetch_rc" = 255 ]; then
+                fetch_err="$REMOTE_HOST unreachable (ssh rc 255) — measurement-health was not read"
+            else
+                fetch_err="$REMOTE_HOST measurement-health fetch failed (rc $fetch_rc)"
+            fi
+        fi
+    fi
     lines=$(printf '%s' "$raw" | jq -r --argjson drop "$drop" --arg sdom "$M5_SCALAR_DOMAIN" \
         --argjson kinds "$M5_SCALAR_METRIC_KINDS" --argjson series_level "$M5_SERIES_LEVEL_CHECKS" '
         def rank: {"pass": 0, "info": 1, "warn": 2, "fail": 3}[.] // -1;
@@ -800,7 +813,7 @@ check_m5() {
             ( ($r.unscored_ledger_domains // [])[] | "entry\t\(.domain // "?")\tinfo" )
           end' 2>/dev/null) || {
         # jq stopped mid-report: its partial output is never read (tau's F17).
-        lines=""; top=""; jq_failed=1
+        lines=""; top=""; raw=""; jq_failed=1
     }
     while IFS=$'\t' read -r kind d s x; do
         case "$kind" in
@@ -829,6 +842,8 @@ check_m5() {
     if ! domain_anchored "$dom"; then
         if [ "$USE_REMOTE" = 0 ]; then
             r="SKIP — measurement-health check skipped (--no-remote)"
+        elif [ -n "$fetch_err" ]; then
+            r="SKIP — $fetch_err"
         elif [ -z "$top" ]; then
             r="SKIP — $REMOTE_HOST measurement-health unreachable/unparseable"
         elif [ -n "$missing$unknown" ]; then
@@ -841,6 +856,8 @@ check_m5() {
         M_VOIDS+=("M5 VOID: $dom not anchored")
     elif [ "$USE_REMOTE" = 0 ]; then
         record M5 SKIP "measurement-health check skipped (--no-remote)"
+    elif [ -n "$fetch_err" ]; then
+        record M5 SKIP "$fetch_err"
     elif [ "$jq_failed" = 1 ]; then
         record M5 SKIP "$REMOTE_HOST measurement-health unreachable/unparseable (jq stopped mid-report; its partial output is not read)"
     elif [ -z "$top" ]; then
@@ -954,7 +971,7 @@ check_m9() {
         f && /^\*\*Amendment status:\*\*/ {print; exit}' "$M9_ADR")
     am="${am#"**Amendment status:** "}"
     case "$am" in
-        Accepted*\"*\"*) record M9 PASS "ADR-026 status: $st; Amendment $RELEASE_AMENDMENT (v$RELEASE's binding): ${am:0:120}" ;;
+        Accepted*\"?*\"*) record M9 PASS "ADR-026 status: $st; Amendment $RELEASE_AMENDMENT (v$RELEASE's binding): ${am:0:120}" ;;
         Accepted*) record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) reads Accepted and quotes no operator words: '${am:0:60}'" ;;
         "") record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) has no '**Amendment status:**' line" ;;
         *) record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) is not accepted: '${am:0:60}' — it flips only when the operator accepts the reviewed text, quoted" ;;
