@@ -3802,6 +3802,29 @@ class WeatherTournament(Tournament):
                 for r in self.rounds_for(name)
                 if (ts := _parse_utc(r.round_at)) is not None
             }
+            if as_of is None or as_of not in baseline_runs:
+                # The eligible-run clock is the baseline's round instants; a run with no
+                # baseline round would be uncounted. Refuse the record: M1 then reads the
+                # newest weekly run's record as MISSING, never a stale count (tau's F5).
+                logger.error(
+                    "tournament[%s]: family_run for run %s REFUSED: the run has no baseline "
+                    "round in the state, so its eligible runs cannot be counted",
+                    self.domain,
+                    self.run_as_of,
+                )
+                return
+
+            def scored(name: str) -> int:
+                # A round with no ic (FAIL-CLOSED, UNREGISTERED, insufficient) is recorded
+                # but not scored (tau's F1), and a round after this run is not this run's.
+                return sum(
+                    1
+                    for r in self.rounds_for(name)
+                    if r.ic is not None
+                    and (ts := _parse_utc(r.round_at)) is not None
+                    and ts <= as_of
+                )
+
             members = []
             for model_id, entry in sorted(rows.items()):
                 digest = (entry.metrics or {}).get("config_hash")
@@ -3829,9 +3852,7 @@ class WeatherTournament(Tournament):
                         else getattr(getattr(d.reason, "code", None), "value", None)
                         or str(d.reason),
                         "judged": None if verdict is None else verdict.snapshot.get("judged"),
-                        "n_scored_rounds": len(self.rounds_for(name))
-                        if name in self.state.challengers
-                        else 0,
+                        "n_scored_rounds": scored(name) if name in self.state.challengers else 0,
                         "registered_at": registered_at,
                         "deactivated_at": spec.get("deactivated_at"),
                         "eligible_runs": sum(

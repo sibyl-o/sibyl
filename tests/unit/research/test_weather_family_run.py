@@ -139,6 +139,68 @@ def test_a_run_at_the_registration_instant_is_not_eligible(tmp_path, monkeypatch
     assert member["registered_at"] == first and member["eligible_runs"] == 2
 
 
+def _unscored_rounds(t, name: str) -> None:
+    """What production records for a θ its scorer cannot score: an ic=None round every
+    week (score_round_for_weather_challenger's _unscored; tournament_round records every
+    active challenger's result whatever its ic)."""
+    from sibyl.research.tournament import RoundResult
+
+    ats = sorted({r["round_at"] for r in t.state.rounds})
+    for at in ats:
+        t.record_round(RoundResult(name, at, None, 0, 0, notes="FAIL-CLOSED (test)"))
+
+
+def test_f1_an_unscored_round_is_not_a_scored_round(tmp_path, monkeypatch):
+    """tau's F1: n_scored_rounds counted every recorded round, and production records an
+    ic=None round weekly for a θ that fails closed, so the never-scored θ M1(ii) exists
+    for had n_scored_rounds = 3. Only a round with an ic counts."""
+    rows = _capture(monkeypatch)
+    wp, t, reg, specs = _tour(tmp_path, monkeypatch, {A: _good25(), B: _good25()},
+                              weeks={B: set()})  # fmt: skip
+    _unscored_rounds(t, specs[B].name)
+    assert [r.ic for r in t.rounds_for(specs[B].name)] == [None, None, None]
+    _decide(t, reg)
+    (run,) = _runs(rows)
+    member = {m["name"]: m for m in run["reason_detail"]["family"]}[specs[B].name]
+    assert member["n_scored_rounds"] == 0 and member["eligible_runs"] == 3
+
+
+def test_f11_rounds_after_the_runs_as_of_are_not_counted(tmp_path, monkeypatch):
+    """The record describes the run AT run_as_of: a later round (a backdated re-run) is
+    neither an eligible run nor a scored round of it."""
+    rows = _capture(monkeypatch)
+    wp, t, reg, specs = _tour(tmp_path, monkeypatch, {A: _good25(), B: _good25()},
+                              weeks={B: set()})  # fmt: skip
+    ats = sorted({r["round_at"] for r in t.state.rounds})
+    t.run_as_of = ats[1]  # the second of three runs
+    _decide(t, reg)
+    (run,) = _runs(rows)
+    by = {m["name"]: m for m in run["reason_detail"]["family"]}
+    assert by[specs[B].name]["eligible_runs"] == 2
+    assert by[specs[A].name]["n_scored_rounds"] == 2
+
+
+def test_f5_a_run_with_no_baseline_round_writes_no_record_and_says_why(
+    tmp_path, monkeypatch, caplog
+):
+    """The eligible-run clock is the baseline's round instants. A run whose baseline round
+    is missing would be uncounted, so the record is refused at ERROR: M1 then reads the
+    newest weekly run's record as missing (F2), never a stale count."""
+    from datetime import datetime, timedelta
+
+    rows = _capture(monkeypatch)
+    wp, t, reg, specs = _tour(tmp_path, monkeypatch, {A: _good25()})
+    t.run_as_of = (
+        datetime.fromisoformat(max(t.state.family_matrices)) + timedelta(hours=1)
+    ).isoformat()
+    with caplog.at_level(logging.ERROR, logger="sibyl.research.tournament"):
+        _decide(t, reg)
+    assert _runs(rows) == []
+    assert any(
+        "no baseline round" in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR
+    )
+
+
 def test_a_promotion_is_pass_and_no_promotion_is_insufficient_never_fail(tmp_path, monkeypatch):
     rows = _capture(monkeypatch)
     _, t, reg, _ = _tour(tmp_path / "p", monkeypatch)
