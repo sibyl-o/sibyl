@@ -25,15 +25,19 @@ Each ADR captures one significant, hard-to-reverse decision and the reasoning be
 | [018](018-volatility-strategy-suite.md) | Volatility Strategy Suite | 2026-06-14 | Proposed |
 | [019](019-v2-ga-readiness.md) | v2 GA Readiness Criteria | 2026-06-15 | Proposed |
 | [020](020-equities-live-routing-path.md) | Minimal Defensible Equities Live-Routing Path | 2026-06-20 | Proposed |
-| [021](021-measurement-first-flywheel.md) | Measurement-First Flywheel (Honest Re-Labeling + Phase 0) | 2026-06-28 | Proposed |
+| [021](021-measurement-first-flywheel.md) | Measurement-First Flywheel (Honest Re-Labeling + Phase 0) | 2026-06-28 | Accepted |
 | [022](022-csp-executor-fold.md) | Fold the OCaml dx-paper CSP loop into a Python executor | 2026-06-29 | Accepted |
 | [023](023-flywheel-fast-domain-honesty-layer.md) | Fast-Domain Flywheel — Falsification Bar & Honesty Layer | 2026-07-08 | Accepted |
 | [024](024-nfl-gate-rebaseline.md) | NFL Promotion-Gate Rebaseline — LF-v4 Replaces Leakage-Inflated v4 | 2026-07-11 | Accepted (executed, ratified post-hoc) |
 | [025](025-mlb-nhl-leakage-rebaseline.md) | MLB + NHL Leakage Removal & Gate Rebaseline | 2026-07-11 | Accepted (executed, ratified post-hoc; §4 codified 2026-07-16) |
-| [026](026-v1.1-readiness.md) | v1.1 Readiness Criteria | 2026-07-17 | Proposed |
+| [026](026-v1.1-readiness.md) | v1.1 Readiness Criteria | 2026-07-17 | Accepted (2026-07-24); amended 2026-09-17 (R1–R4 reality-contact preconditions; M1–M9 become consequences), 2026-09-23 (R2 redefined) and 2026-09-26 (v1.1 ships per anchored domain, v1.1.1 = weather; accepted 2026-09-27, #2391) |
 | [027](027-satellite-mandate-alpha-over-preservation.md) | Satellite Mandate — Alpha Over Capital Preservation | 2026-07-31 | Accepted |
+| [028](028-equities-cross-section-rebaseline.md) | Equities Cross-Section Repair & v7 Gate Rebaseline | 2026-08-04 | Accepted (executed 2026-08-04, ratified post-hoc) |
+| [029](029-civil-day-basis.md) | A civil day must name its calendar | 2026-09-07 | Accepted |
+| [030](030-claude-md-as-pointer-file.md) | `CLAUDE.md` is a pointer file; facts have one owner; a claim quotes its oracle or carries a tag | 2026-09-10 | Accepted (PR #2168) |
+| [031](031-assert-against-reality.md) | Assert against reality, not only against ourselves | 2026-09-17 | Accepted |
 
-**Next free number: 028.** (014 was skipped — never assigned to a file.)
+**Next free number: 032.** (014 was skipped — never assigned to a file.)
 
 ## Numbering convention
 

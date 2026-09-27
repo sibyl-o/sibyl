@@ -34,7 +34,7 @@ A domain-agnostic prediction-market trading system, 7 domains (NFL, Crypto, Econ
 - **Intended** state: config + source control (`configs/*.toml`, `deploy/`, `/etc/sibyl/env` on gmk). Read the file's bytes; a call graph, a filename or a directory grep is not the file.
 - **Observed** state: a timestamped `systemctl show -p …`, `sibyl model list`, SQL, or existing `sibyl doctor …` probe result, quoted. Never infer CURRENT state from a doc or a memory — a committed snapshot is history.
 - **Historical** state: immutable logs (`docs/SESSION_LOG.md`, `WORKLOG.md`, PG append-only tables, git).
-- **Derived** views: generated files (the Stats anchors below; `docs/MODULE_MAP.md` once #2169 lands) stamped with generator + SHA. A generated artifact is a view, never a new authority.
+- **Derived** views: generated files (the Stats anchors below; `docs/MODULE_MAP.md`, since #2169) stamped with generator + SHA. A generated artifact is a view, never a new authority.
 
 ## Provenance or flag — no third state
 
@@ -92,7 +92,7 @@ uv run pytest tests/unit/risk/ -o "addopts=" -q  # one subsystem
 - **One git worktree per session; the primary checkout is git-read-only** (PreToolUse guard). Helpers: `sibyl <tag>` alias, `scripts/new-claude-session.sh <tag>`, `scripts/end-claude-session.sh <tag> [--pr]`. Use `git -C <literal-worktree-path> …`. Escape vars are per-command, never exported. Detail: `docs/parallel-sessions.md`.
 - Simple commit messages; **no AI attribution headers**. Multi-line or backtick bodies go through a file (`-F` / `--body-file`) — inline backticks become command substitution.
 - Run `gh pr create` from inside the worktree (or `--head`). After every push, verify with `gh api repos/<owner>/<repo>/git/ref/heads/<branch>` — a push piped into `tail` has masked a hung push.
-- `just pre-push` before every push (local CI mirror, ~2 min). The `pre-push` git hook runs the fast ruff subset; CI runs everything. Known Mac false-positive: `test_rsi_a9_c4.py` patches Linux-only `os.sched_getaffinity`.
+- `just pre-push` before every push (local CI mirror, ~2 min). The `pre-push` git hook runs the fast ruff subset; CI runs everything.
 - Panel-review every PR against the head SHA that will merge; persist raw legs to a file before adjudicating; the panel inherits the prompt's premise, so hand it the oracle output, not your reading of it.
 
 ## Deploy gotchas (non-obvious, fleet-wide)
@@ -109,11 +109,11 @@ torch comes from the `pytorch-rocm` index on linux; **several DL modules still c
 
 - `deploy/`: 500 systemd units (237 system + 263 user), post-receive hook, 3 bootstraps. See `deploy/README.md`.
 
-- ~1348 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 255 OCaml + 500 deploy units, ~478K LOC src, 69 alembic migrations
+- ~1354 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 255 OCaml + 500 deploy units, ~482K LOC src, 69 alembic migrations
 
 ## Documentation sync
 
-Keep current when code changes: `CLAUDE.md` itself (pointers + rules only), `docs/MODULE_NOTES.md` (hand-maintained per-package notes), `docs/MODULE_MAP.md` (generated, never hand-edit — `just module-map-fix` once #2169 lands), `docs/superpowers/plans/` (the LIVE implementation plans — Serena's `plans/` is the archived legacy), `docs/OPERATING_CONTEXT.md`, `docs/KEY_CLASSES.md`, `docs/SESSION_LOG.md`, `WORKLOG.md` + `TODOS.md`, `MEMORY.md` (auto-memory index; offload cold detail, never `@import`), Serena core memories, `README.md`, `models/README.md` (against `sibyl model list`), `research/README.md`, `.serena/project.yml`, the threshold-based directory READMEs. The full list with per-target rules: `docs/OPERATING_CONTEXT.md` §Documentation Sync. Stats anchors and `r_strategies/README.md` roster tables are generated. A `Stop` hook reminds you; `/sync` audits.
+Keep current when code changes: `CLAUDE.md` itself (pointers + rules only), `docs/MODULE_NOTES.md` (hand-maintained per-package notes), `docs/MODULE_MAP.md` (generated, never hand-edit — `just module-map-fix`; `just module-map` checks), `docs/superpowers/plans/` (the LIVE implementation plans — Serena's `plans/` is the archived legacy), `docs/OPERATING_CONTEXT.md`, `docs/KEY_CLASSES.md`, `docs/SESSION_LOG.md`, `WORKLOG.md` + `TODOS.md`, `MEMORY.md` (auto-memory index; offload cold detail, never `@import`), Serena core memories, `README.md`, `models/README.md` (against `sibyl model list`), `research/README.md`, `.serena/project.yml`, the threshold-based directory READMEs. The full list with per-target rules: `docs/OPERATING_CONTEXT.md` §Documentation Sync. Stats anchors and `r_strategies/README.md` roster tables are generated. A `Stop` hook reminds you; `/sync` audits.
 
 ## Memory discipline
 

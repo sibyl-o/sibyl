@@ -10,7 +10,7 @@ Commands:
 - `status`: Check paper trading status
   ```bash
   systemctl --user status sibyl-paper 2>/dev/null || echo "Not running as service"
-  uv run sibyl monitor --paper
+  uv run sibyl paper status
   ```
 - `stop`: Stop paper trading
   ```bash

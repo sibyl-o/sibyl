@@ -235,7 +235,7 @@ class MLBOpportunityScanner:
         # vs a 50% "model" rendered +2400-4900% EV and a fake +48¢ K↔M edge.
         # Emit the row for visibility but drop the probability to None so the
         # derived edge/EV metrics stay None and the Sports page renders Mdl /
-        # edges / EV as em-dash. See docs/dashboard_audit_2026-06-09.md finding #6.
+        # edges / EV as em-dash. See docs/audits/dashboard_audit_2026-06-09.md finding #6.
         if full.get("model_type") == "uniform_prior":
             model_prob = None
         elif model_prob is None or model_prob <= 0 or model_prob >= 1:

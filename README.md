@@ -579,7 +579,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 
 | Metric | Value |
 |--------|-------|
-| Python source | ~1348 files, ~478K LOC |
+| Python source | ~1354 files, ~482K LOC |
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 255 files (131 lib + 124 test, ~25K + ~26K LOC) |
@@ -594,7 +594,7 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
 | Latest release | **v1.0.0** (2026-06-15) — v1.0 GA cut per ADR-006 (all 12 mechanical criteria met) |
 
-See [CLAUDE.md](CLAUDE.md) for the complete module map, key classes, and implementation details.
+See [docs/MODULE_MAP.md](docs/MODULE_MAP.md) (generated) for the module map, [docs/MODULE_NOTES.md](docs/MODULE_NOTES.md) for per-package notes, and [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for key classes; [CLAUDE.md](CLAUDE.md) holds pointers and the rules that must fire (ADR-030).
 
 ## CLI Reference
 
@@ -651,4 +651,4 @@ cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1680 Alcotest c
 just pre-push                                    # Local mirror of CI gates (~2 min)
 ```
 
-See [CLAUDE.md](CLAUDE.md) for the complete module map, [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog, [RUNBOOK.md](RUNBOOK.md) for operations, and [TODOS.md](TODOS.md) for the active work queue.
+See [docs/MODULE_MAP.md](docs/MODULE_MAP.md) for the module map, [docs/KEY_CLASSES.md](docs/KEY_CLASSES.md) for the full class catalog, [RUNBOOK.md](RUNBOOK.md) for operations, and [TODOS.md](TODOS.md) for the active work queue.

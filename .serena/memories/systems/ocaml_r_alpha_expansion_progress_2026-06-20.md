@@ -1,7 +1,7 @@
 # OCaml/R Expansion Audit — Execution Progress (2026-06-20)
 
 Companion to `mem:systems/ocaml_r_alpha_expansion_audit_2026-06-20` (findings) and
-`docs/ocaml_r_expansion_audit.md` (#1029, the plan). PR-per-chunk; each verified base
+`docs/audits/ocaml_r_expansion_audit.md` (#1029, the plan). PR-per-chunk; each verified base
 truth before coding, TDD, full gating (`just pre-push` / `dune test`).
 
 ## DONE — 6 code PRs + 1 docs, all merge-ready (open)

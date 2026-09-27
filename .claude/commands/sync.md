@@ -41,7 +41,7 @@ echo "=== Deploy units ===" && find deploy -name '*.service' -o -name '*.timer' 
   `uv run sibyl model list` (reads the active `SIBYL_REGISTRY_BACKEND`).
 - Counts drift fast — treat them as a **snapshot**. Only rewrite a stat in a doc if it moved
   materially; don't churn CLAUDE.md every sync over a ±1 file delta.
-- **Generated stat lines** — CLAUDE.md's deploy/ module-map row + `~N Python src …` bullet,
+- **Generated stat lines** — CLAUDE.md's Stats-section `deploy/` bullet + `~N Python src …` bullet,
   README's Stats-table Python/R/OCaml/migrations/Systemd rows + Deployment prose — are owned
   by `scripts/sync_stats.py`: run `just stats` to detect drift, `just stats-fix` to repair;
   never hand-edit those lines. Test-count lines are NOT generated and are hand-maintained.
@@ -52,19 +52,35 @@ echo "=== Deploy units ===" && find deploy -name '*.service' -o -name '*.timer' 
 
 Read `CLAUDE.md` and compare each section against the codebase:
 
-- **Module map** — each row's module still exists + description matches; any new
-  `src/sibyl/` module not listed?
-- **Key ABCs & Hierarchies** — CLAUDE.md keeps only the two non-derivable enforced-order
-  bullets (RiskManager ladder, PredictionQualityGate chokepoint) since #1560 trimmed the
+- **Module map** — CLAUDE.md has none since the 2026-09-09 cut (#2168). The package index
+  is `docs/MODULE_MAP.md`, GENERATED: `just module-map` (`scripts/gen_module_map.py --check`)
+  reports drift, `just module-map-fix` repairs it, never hand-edit. The hand-maintained
+  per-package notes are `docs/MODULE_NOTES.md`: each row's package still exists + the note
+  matches; any new `src/sibyl/` package without a row?
+- **Enforced orderings and fail-closed gates** (formerly Key ABCs & Hierarchies) — CLAUDE.md
+  keeps three non-derivable bullets (RiskManager ladder, PredictionQualityGate chokepoint,
+  the ADR-012 deep-hedger deploy gate) since #1560 trimmed the
   per-ABC subclass lists out to `docs/KEY_CLASSES.md` (Layer 7 owns verifying those lists
   against real subclasses now — cross-check there, not here).
 - **Exchange auth** — since #1560, CLAUDE.md only points at `.claude/rules/exchanges.md`
   (path-scoped, loads on `src/sibyl/exchanges/**`/`markets/**`) — check env-var names there
   against each exchange's `auth.py`, not in CLAUDE.md itself.
-- **Stats** — file/LOC/test counts + model versions from Layer 1.
-- **Trained models** — read `models/*/metadata.json` for each production model; update
-  accuracy/IC/feature count.
-- **Dependencies** — cross-check core/ML/DL/optional vs `pyproject.toml`.
+- **Stats** — only the two GENERATED lines (Layer 1's `scripts/sync_stats.py`); CLAUDE.md
+  carries no test counts or model versions.
+- **Trained models** — CLAUDE.md carries only the equities policy numbers (gate bar 0.0563 /
+  IR 1.88 vs v7's 0.0474 / 1.331, ADR-028); per-model facts live in `models/README.md`
+  (Layer 8, against `sibyl model list`) and `.serena/project.yml`'s `initial_prompt` (Layer 9).
+- **Dependencies** — CLAUDE.md keeps only the facts `pyproject.toml` will not tell you (the
+  linux `pytorch-rocm` torch index, the private `_get_device()` copies, XGBoost GPU's silent
+  CPU fallback on ROCm): check them against `pyproject.toml` and
+  `rg -l 'def _get_device' src/sibyl/`. The full list lives in `docs/OPERATING_CONTEXT.md`
+  §Dependencies.
+- **`docs/OPERATING_CONTEXT.md`** — everything the 2026-09-09 cut moved out of CLAUDE.md
+  (strategic direction, equities version policy, DB notes, dev setup, doc-sync list): check
+  it against this sync's merges like CLAUDE.md itself; only fix stale facts.
+- **`docs/superpowers/plans/`** — the LIVE implementation plans (Serena's `_archive/plans/`
+  is the legacy, Layer 6): spot-check the plans behind this sync's merged PRs for `- [ ]`
+  steps whose PR has merged.
 
 **Lockstep check (meta):** CLAUDE.md has a "Documentation Sync" list of targets to keep
 current. Diff it against this command's layers — if CLAUDE.md names a target `/sync` doesn't

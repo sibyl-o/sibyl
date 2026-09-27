@@ -1515,7 +1515,7 @@
   //   start ≤ now < start + duration           → live
   //   now ≥ start + duration, or past closes_at → done
   // Duration is per-domain (MLB/NHL ~4h, mirroring the scanners; NFL ~3.5h).
-  // See docs/dashboard_audit_2026-06-09.md finding #7.
+  // See docs/audits/dashboard_audit_2026-06-09.md finding #7.
   // ────────────────────────────────────────────────────────────────
   function startMsOf(op) {
     if (op.starts_at_ms != null) return op.starts_at_ms;

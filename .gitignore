@@ -397,3 +397,7 @@ data/research/wave3b_first_look_latch.json
 # pytest-cov data file — a local run artifact, never a repo file
 .coverage
 .coverage.*
+
+# Session handoff notes are local working files; the few kept on purpose are tracked
+# already (a tracked file stays tracked). To add a new one deliberately: git add -f <path>.
+.claude/handoff/
