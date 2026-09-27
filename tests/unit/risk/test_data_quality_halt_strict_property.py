@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import random
 from collections import Counter
 from datetime import UTC, datetime, timedelta, timezone
@@ -307,10 +308,18 @@ def test_each_unreadable_category_raises_alone_and_is_true_beside_an_overlap() -
 
 
 @pytest.mark.parametrize("seed", range(2))
-def test_the_default_read_fails_open_and_is_order_free_without_non_objects(seed: int) -> None:
+def test_the_default_read_fails_open_and_is_order_free_without_non_objects(
+    seed: int, caplog: pytest.LogCaptureFixture
+) -> None:
     """Every other domain's read: with no non-object payload, True iff a readable row
     overlaps, in every order. An unreadable span, unparseable JSON or a missing start is
-    "no halt" there (fail-open), never a raise."""
+    "no halt" there (fail-open), never a raise.
+
+    The default read WARNs once per unparseable row, i.e. once per permutation here (over
+    a million records per run). Captured, that ran past the 60 s pytest-timeout under load
+    in the full suite, so the module's logger is raised above WARNING for this test. The
+    WARNING itself is not what this test pins."""
+    caplog.set_level(logging.ERROR, logger="sibyl.risk.data_quality_halt")
     tally: Counter = Counter()
     for rows in _sets(100 + seed, tuple(c for c in CATS if c != U_NONOBJ)):
         want = str(R_OVER in [c for c, _ in rows])
