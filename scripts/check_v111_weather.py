@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 #: The bar every M1-M3 row must carry: WEATHER_PROMOTION_BAR_V3's digest, pinned as a
@@ -52,20 +53,90 @@ NEVER_SCORED_FAIL_AT_RUNS = 2
 #: clock at its ``deactivated_at``; a retired row without one (retired straight in the
 #: registry) counts to the run's as_of, the strict direction, and is named.
 RETIRED_STATUS = "deprecated"
+#: (ii) is PRESENT tense (tau, 2026-09-27, ruling F4): "No family θ that … has zero scored
+#: rounds". A non-retired θ that scores later clears it; the latch is about RETIREMENT,
+#: since a retired θ can never score again. Making it permanent would change the accepted
+#: text and FAIL M1 forever after two thin weeks.
 JUDGED_METHODS = ("maxstat", "bonferroni")
+#: The newest record must be the newest weekly run's (tau's ruling F2). With no readable
+#: weekly round, a record older than a week plus a day's slack is missing.
+WEEKLY_RUN_FALLBACK = timedelta(days=8)
+READ_ONLY_GUC = "-c default_transaction_read_only=on"
 
 _ROW_SQL = """
 SELECT reason_detail, bar, decided_at, idempotency_key
 FROM research_verdicts
 WHERE domain = 'weather' AND subject_kind = 'family_run' AND stage = 'weekly_run'
+  AND written_by = 'auto:tournament'
   AND bar->>'bar_digest' = %s
-ORDER BY decided_at DESC, verdict_id DESC
+ORDER BY (reason_detail->>'as_of')::timestamptz DESC, verdict_id DESC
 LIMIT 1
 """
 
 
 def _r(status: str, detail: str) -> dict[str, str]:
     return {"status": status, "detail": detail}
+
+
+def _utc(v: Any) -> datetime | None:
+    if not isinstance(v, str):
+        return None
+    try:
+        ts = datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    return ts.astimezone(UTC) if ts.tzinfo else ts.replace(tzinfo=UTC)
+
+
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _shape_problem(detail: Any) -> str | None:
+    """Why a family_run record's reason_detail is not the writer's shape, or None."""
+    if not isinstance(detail, dict):
+        return "reason_detail is not an object"
+    if _utc(detail.get("as_of")) is None:
+        return f"as_of {detail.get('as_of')!r} is not an ISO timestamp"
+    if not _is_int(detail.get("k")):
+        return f"k {detail.get('k')!r} is not an integer"
+    family = detail.get("family")
+    if not isinstance(family, list):
+        return "family is not a list"
+    for i, m in enumerate(family):
+        if not isinstance(m, dict):
+            return f"family[{i}] is not an object"
+        for field in ("n_scored_rounds", "eligible_runs"):
+            if not _is_int(m.get(field)):
+                return f"family[{i}] ({m.get('name')}) {field} {m.get(field)!r} is not an integer"
+        j = m.get("judged")
+        if j is None:
+            continue
+        if not isinstance(j, dict):
+            return f"family[{i}] ({m.get('name')}) judged is not an object"
+        if not isinstance(j.get("method"), str) or _utc(j.get("round_at")) is None:
+            return f"family[{i}] ({m.get('name')}) judged has no method or round_at"
+        cov = j.get("coverage")
+        if not _is_int(j.get("n_events")) or not isinstance(cov, list) or len(cov) != 2:
+            return f"family[{i}] ({m.get('name')}) judged n_events/coverage malformed"
+    return None
+
+
+def _stale(as_of: datetime, newest_weekly: Any, now: Any) -> str | None | bool:
+    """Why the record is not the newest weekly run's; None when it is; False when there
+    is no reference to tell."""
+    weekly = _utc(newest_weekly)
+    if weekly is not None:
+        if as_of < weekly:
+            return f"the newest weekly round is {weekly.isoformat()}"
+        return None
+    current = _utc(now)
+    if current is None:
+        return False
+    if as_of < current - WEEKLY_RUN_FALLBACK:
+        days = WEEKLY_RUN_FALLBACK.days
+        return f"no weekly round readable, and the record is older than {days} days"
+    return None
 
 
 def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
@@ -81,13 +152,32 @@ def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
             "the 2nd scored round, Mon 2026-10-12)"
         )
         return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
-    detail = row.get("reason_detail") or {}
-    members = detail.get("family") or []
-    as_of = detail.get("as_of")
-    k_row = detail.get("k")
-    judged = [m for m in members if (m.get("judged") or {}).get("method") in JUDGED_METHODS]
+    detail = row.get("reason_detail")
+    problem = _shape_problem(detail)
+    if problem is not None:
+        why = f"corrupt family_run record: {problem}"
+        return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
+    as_of = detail["as_of"]
+    run_at = _utc(as_of)
+    assert run_at is not None  # _shape_problem checked it
+    stale = _stale(run_at, facts.get("newest_weekly_run"), facts.get("now"))
+    if stale is False:
+        why = (
+            "cannot tell whether the record is the newest weekly run's: no weekly round "
+            "and no clock"
+        )
+        return {m: _r("SKIP", why) for m in ("m1", "m2", "m3")}
+    if stale:
+        why = f"record missing for the newest weekly run: the newest record is {as_of}, and {stale}"
+        return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
+    members = detail["family"]
+    k_row = detail["k"]
+    by_method = [m for m in members if (m.get("judged") or {}).get("method") in JUDGED_METHODS]
+    # N1: a judgement counts only if it is of THIS run's round.
+    judged = [m for m in by_method if _utc(m["judged"]["round_at"]) == run_at]
+    earlier = [m for m in by_method if m not in judged]
     return {
-        "m1": _m1(as_of, members, judged, registry),
+        "m1": _m1(as_of, members, judged, registry, earlier),
         "m2": _m2(as_of, judged, k_row),
         "m3": _m3(as_of, k_row, facts.get("k_registry")),
     }
@@ -102,7 +192,12 @@ def _m1(
     members: list[dict[str, Any]],
     judged: list[dict[str, Any]],
     registry: dict[str, str],
+    earlier: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
+    if not registry:
+        return _r(
+            "FAIL", f"run {as_of}: no registered family θ (the registry's weather family is empty)"
+        )
     missing = sorted(set(registry) - {m.get("digest") for m in members})
     never = [m for m in members if m.get("n_scored_rounds") == 0]
     late = [m for m in never if (m.get("eligible_runs") or 0) >= NEVER_SCORED_FAIL_AT_RUNS]
@@ -118,6 +213,8 @@ def _m1(
         )
     if unknown:
         note += f"; retirement time unknown (clock run to as_of): {_names(unknown)}"
+    if earlier:
+        note += f"; judged in an earlier run: {_names(earlier)}"
     if missing:
         return _r(
             "FAIL",
@@ -186,10 +283,34 @@ def _m3(as_of: Any, k_row: Any, k_registry: Any) -> dict[str, str]:
     )
 
 
+def _newest_weekly_run() -> str | None:
+    """The newest weekly baseline round instant in the weather tournament's state, or
+    None when it cannot be read (the classifier then falls back to the clock)."""
+    try:
+        from sibyl.research.tournament import _parse_utc
+        from sibyl.research.tournament_registry import get_tournament_or_none
+
+        t = get_tournament_or_none("weather")
+        if t is None:
+            return None
+        instants = [
+            ts
+            for name, spec in t.state.challengers.items()
+            if t._is_baseline(name, spec)
+            for r in t.rounds_for(name)
+            if (ts := _parse_utc(r.round_at)) is not None
+        ]
+        return max(instants).isoformat() if instants else None
+    except Exception:  # noqa: BLE001 — unreadable is None; the clock fallback applies
+        return None
+
+
 def gather() -> dict[str, Any]:
     """The facts, read-only. Any failure is ``{"error": ...}``, never a raise."""
     try:
-        os.environ.setdefault("PGOPTIONS", "-c default_transaction_read_only=on")
+        opts = os.environ.get("PGOPTIONS", "")
+        if READ_ONLY_GUC not in opts:  # APPEND: never trust a preset value to be read-only
+            os.environ["PGOPTIONS"] = f"{opts} {READ_ONLY_GUC}".strip()
         from sibyl.db import SibylDatabase
         from sibyl.models.registry import ModelRegistry
         from sibyl.research import weather_predictor as wp
@@ -217,6 +338,8 @@ def gather() -> dict[str, Any]:
                 for mid, e in family.items()
             },  # fmt: skip
             "k_registry": wp.family_trial_count(registry),
+            "newest_weekly_run": _newest_weekly_run(),
+            "now": datetime.now(UTC).isoformat(),
         }
     except Exception as exc:  # noqa: BLE001 — a probe that cannot read is SKIP, never FAIL
         return {"error": f"{type(exc).__name__}: {exc}"}

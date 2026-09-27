@@ -39,20 +39,29 @@ def _member(name: str, *, digest: str | None = None, status: str = "experimental
             "deactivated_at": deactivated_at}  # fmt: skip
 
 
-def _judged(
-    method: str = "maxstat", n: int = 25, coverage: list[int] | None = None
-) -> dict[str, Any]:
-    return {"method": method, "n_events": n, "coverage": coverage or [12, 12]}
+AS_OF = "2026-10-12T06:42:05+00:00"
+
+
+def _judged(method: str = "maxstat", n: int = 25, coverage: list[int] | None = None,
+            round_at: str = AS_OF) -> dict[str, Any]:  # fmt: skip
+    """The shape the paired gate writes (weather_paired_gate._round_record): judged in
+    the record's own run unless ``round_at`` says otherwise."""
+    return {"round_at": round_at, "method": method, "n_events": n,
+            "coverage": coverage or [12, 12]}  # fmt: skip
 
 
 def _facts(members: list[dict[str, Any]], *, k: int = 12, k_registry: int | None = 12,
-           registry: dict[str, str] | None = None) -> dict[str, Any]:  # fmt: skip
+           registry: dict[str, str] | None = None, as_of: str = AS_OF,
+           newest_weekly_run: str | None = AS_OF,
+           now: str | None = "2026-10-12T07:00:00+00:00") -> dict[str, Any]:  # fmt: skip
     return {
-        "row": {"reason_detail": {"as_of": "2026-10-12T06:42:05+00:00", "k": k, "family": members}},
+        "row": {"reason_detail": {"as_of": as_of, "k": k, "family": members}},
         "registry": registry
         if registry is not None
         else {m["digest"]: m["status"] for m in members},
         "k_registry": k_registry,
+        "newest_weekly_run": newest_weekly_run,
+        "now": now,
     }
 
 
@@ -245,7 +254,8 @@ def test_the_classifier_reads_a_row_the_tournament_actually_wrote(tmp_path, monk
         (e.metrics or {}).get("config_hash"): e.status for e in wp._family_rows(reg).values()
     }
     out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
-                      "registry": registry, "k_registry": wp.family_trial_count(reg)})  # fmt: skip
+                      "registry": registry, "k_registry": wp.family_trial_count(reg),
+                      "newest_weekly_run": run["reason_detail"]["as_of"]})  # fmt: skip
     assert out["m1"]["status"] == "PASS", out
     assert out["m2"]["status"] == "PASS", out
     assert out["m3"]["status"] == "FAIL" and "≥12" in out["m3"]["detail"]
@@ -277,12 +287,41 @@ def test_a_live_never_scored_theta_in_a_real_run_fails_m1_and_a_retired_one_does
         (e.metrics or {}).get("config_hash"): e.status for e in wp._family_rows(reg).values()
     }
     out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
-                      "registry": registry, "k_registry": wp.family_trial_count(reg)})  # fmt: skip
+                      "registry": registry, "k_registry": wp.family_trial_count(reg),
+                      "newest_weekly_run": run["reason_detail"]["as_of"]})  # fmt: skip
     detail = out["m1"]["detail"]
     assert out["m1"]["status"] == "FAIL", out["m1"]
     failed, _, pending = detail.partition("; not yet judged")
     assert specs[B].name in failed and specs[C].name not in failed, detail
     assert specs[C].name in pending, "retired before any eligible run: not yet judged"
+
+
+def test_f1_a_theta_that_fails_closed_every_week_fails_m1(tmp_path, monkeypatch):
+    """The defect class M1(ii) exists for, in the shape production records it: an ic=None
+    round each week. Through the real writer and the real classifier: FAIL, naming it."""
+    import sibyl.research.verdicts as V
+    from sibyl.research import weather_predictor as wp
+    from sibyl.research.tournament import RoundResult
+
+    from ..research.test_weather_paired_gate import _decide, _good25, _v3_tour
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    A, B = (0.5, 0.5), (0.25, 0.75)
+    _, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {A: _good25(), B: _good25()},
+                                weeks={B: set()})  # fmt: skip
+    for at in sorted({r["round_at"] for r in t.state.rounds}):
+        t.record_round(RoundResult(specs[B].name, at, None, 0, 0, notes="FAIL-CLOSED"))
+    t.run_as_of = max(t.state.family_matrices)
+    _decide(t, reg)
+    (run,) = [r for r in rows if r["subject_kind"] == "family_run"]
+    registry = {
+        (e.metrics or {}).get("config_hash"): e.status for e in wp._family_rows(reg).values()
+    }
+    out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
+                      "registry": registry, "k_registry": wp.family_trial_count(reg),
+                      "newest_weekly_run": run["reason_detail"]["as_of"]})  # fmt: skip
+    assert out["m1"]["status"] == "FAIL" and specs[B].name in out["m1"]["detail"], out["m1"]
 
 
 def test_a_theta_retired_after_two_unscored_runs_still_fails_m1(tmp_path, monkeypatch):
@@ -312,11 +351,179 @@ def test_a_theta_retired_after_two_unscored_runs_still_fails_m1(tmp_path, monkey
         (e.metrics or {}).get("config_hash"): e.status for e in wp._family_rows(reg).values()
     }
     out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
-                      "registry": registry, "k_registry": wp.family_trial_count(reg)})  # fmt: skip
+                      "registry": registry, "k_registry": wp.family_trial_count(reg),
+                      "newest_weekly_run": run["reason_detail"]["as_of"]})  # fmt: skip
     assert out["m1"]["status"] == "FAIL" and specs[C].name in out["m1"]["detail"], out["m1"]
 
 
 # ── gather ───────────────────────────────────────────────────────────────────────────
+
+
+# ── PR-A round 1 (tau's adjudication, 2026-09-27) ────────────────────────────────────
+
+
+def test_f2_a_record_older_than_the_newest_weekly_run_fails_as_missing():
+    """The newest record must BE the newest weekly run's. A failed or skipped write leaves
+    an older record standing; reading it as current would pass on last week's verdict."""
+    late = _facts([_member("a", judged=_judged())], newest_weekly_run="2026-10-19T06:42:07+00:00")
+    out = P.classify(late)
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert "record missing for the newest weekly run" in out[m]["detail"]
+    assert P.classify(_facts([_member("a", judged=_judged())]))["m1"]["status"] == "PASS"
+
+
+def test_f2_the_same_instant_in_another_offset_is_the_same_run():
+    facts = _facts([_member("a", judged=_judged())], newest_weekly_run="2026-10-12T02:42:05-04:00")
+    assert P.classify(facts)["m1"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("now", "status"),
+    [("2026-10-20T06:42:04+00:00", "PASS"), ("2026-10-20T06:42:06+00:00", "FAIL")],
+    ids=["within-8d", "past-8d"],
+)
+def test_f2_with_no_readable_weekly_round_the_record_must_be_under_eight_days_old(now, status):
+    """Fallback when the baseline's rounds cannot be read: a weekly run plus a day's slack."""
+    facts = _facts([_member("a", judged=_judged())], newest_weekly_run=None, now=now)
+    out = P.classify(facts)
+    assert out["m1"]["status"] == status, out["m1"]
+    if status == "FAIL":
+        assert "record missing for the newest weekly run" in out["m1"]["detail"]
+
+
+def test_f2_no_freshness_reference_at_all_is_skip():
+    facts = _facts([_member("a", judged=_judged())], newest_weekly_run=None, now=None)
+    assert {P.classify(facts)[m]["status"] for m in ("m1", "m2", "m3")} == {"SKIP"}
+
+
+def test_n1_a_judgement_from_an_earlier_run_is_not_this_runs():
+    """judged is G2's judgement of the θ's newest RECORDED round. A θ whose scorer raised
+    this run keeps last week's; it was not judged in this run."""
+    old = _judged(round_at="2026-10-05T06:42:03+00:00")
+    out = P.classify(_facts([_member("a", judged=old)]))
+    assert out["m1"]["status"] == "FAIL" and "judged in an earlier run: a" in out["m1"]["detail"]
+    assert out["m2"]["status"] == "FAIL"
+    same = _judged(round_at="2026-10-12T02:42:05-04:00")  # the run's instant, another offset
+    assert P.classify(_facts([_member("a", judged=same)]))["m1"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("n_scored_rounds", None),
+        ("n_scored_rounds", "0"),
+        ("n_scored_rounds", True),
+        ("eligible_runs", None),
+        ("eligible_runs", 2.0),
+        ("n_scored_rounds", "absent"),
+    ],  # fmt: skip
+)
+def test_f3_a_missing_or_non_int_count_is_a_named_fail(field, value):
+    member = _member("z", scored=0, eligible=3)
+    if value == "absent":
+        del member[field]
+    else:
+        member[field] = value
+    out = P.classify(_facts([_member("a", judged=_judged()), member]))
+    assert out["m1"]["status"] == "FAIL" and "corrupt family_run record" in out["m1"]["detail"]
+    assert field in out["m1"]["detail"]
+
+
+def test_f6_an_empty_registered_family_fails_m1():
+    out = P.classify(_facts([_member("a", judged=_judged())], registry={}))
+    assert out["m1"]["status"] == "FAIL" and "no registered family θ" in out["m1"]["detail"]
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [
+        lambda d: d.update(family="not a list"),
+        lambda d: d.update(family=["not a dict"]),
+        lambda d: d["family"][0].update(judged=["a", "list"]),
+        lambda d: d["family"][0]["judged"].update(n_events="25"),
+        lambda d: d["family"][0]["judged"].update(coverage=[12]),
+        lambda d: d.update(k="12"),
+        lambda d: d.update(as_of="yesterday"),
+    ],
+    ids=[
+        "family-str",
+        "member-str",
+        "judged-list",
+        "n_events-str",
+        "coverage-short",
+        "k-str",
+        "as_of-unparsed",
+    ],  # fmt: skip
+)
+def test_f9_a_corrupt_record_is_a_named_fail_never_a_raise(mangle):
+    facts = _facts([_member("a", judged=_judged())])
+    mangle(facts["row"]["reason_detail"])
+    out = P.classify(facts)
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "corrupt family_run record" in out[m]["detail"]
+
+
+def test_f4_a_theta_that_scores_after_two_empty_runs_clears_ii():
+    """tau's ruling (2026-09-27): (ii) is present tense, and its latch is about
+    RETIREMENT. A non-retired θ that scores later clears (ii); only retirement latches."""
+    out = P.classify(_facts([_member("a", judged=_judged()), _member("z", scored=1, eligible=4)]))
+    assert out["m1"]["status"] == "PASS"
+
+
+class _Db:
+    def __init__(self, rows):
+        self.rows, self.sql = rows, []
+
+    def fetch_all(self, sql, params=()):
+        self.sql.append((sql, params))
+        return self.rows if "family_run" in sql else []
+
+
+def _stub_reads(monkeypatch, rows, *, newest=AS_OF):
+    import sibyl.db as sdb
+    from sibyl.models import registry as mr
+    from sibyl.research import weather_predictor as wp
+
+    db = _Db(rows)
+    monkeypatch.setattr(sdb.SibylDatabase, "from_env", classmethod(lambda cls: db))
+    monkeypatch.setattr(mr, "ModelRegistry", lambda *a, **k: object())
+    row = type("E", (), {"metrics": {"config_hash": "d-a"}, "status": "experimental"})()
+    monkeypatch.setattr(wp, "_family_rows", lambda reg: {"a": row})
+    monkeypatch.setattr(wp, "family_trial_count", lambda reg: 12)
+    monkeypatch.setattr(P, "_newest_weekly_run", lambda: newest)
+    return db
+
+
+def test_f10_gather_reads_a_real_shaped_row_and_takes_the_sqls_first(monkeypatch):
+    """A driver returns tuples, maybe jsonb as TEXT, in the SQL's order: gather takes the
+    first row as the newest run and never re-sorts."""
+    import json
+
+    newest = {"as_of": AS_OF, "k": 12, "family": [_member("a", judged=_judged())]}
+    older = {"as_of": "2026-10-05T06:42:03+00:00", "k": 12, "family": []}
+    bar = {"bar_digest": P.PINNED_BAR_DIGEST}
+    rows = [(json.dumps(newest), json.dumps(bar), "2026-10-12 06:50:00+00", "k1"),
+            (older, bar, "2026-10-13 09:00:00+00", "k2")]  # fmt: skip
+    db = _stub_reads(monkeypatch, rows)
+    facts = P.gather()
+    assert facts["row"]["reason_detail"] == newest and facts["row"]["bar"] == bar
+    assert facts["newest_weekly_run"] == AS_OF and facts["now"]
+    assert P.classify(facts)["m1"]["status"] == "PASS"
+    sql = db.sql[0][0]
+    assert "ORDER BY (reason_detail->>'as_of')::timestamptz DESC" in sql
+    assert "written_by = 'auto:tournament'" in sql
+
+
+def test_f7_gather_appends_the_read_only_guc_to_a_preset_pgoptions(monkeypatch):
+    import os
+
+    monkeypatch.setenv("PGOPTIONS", "-c statement_timeout=5000")
+    _stub_reads(monkeypatch, [])
+    P.gather()
+    assert (
+        os.environ["PGOPTIONS"] == "-c statement_timeout=5000 -c default_transaction_read_only=on"
+    )
 
 
 def test_gather_reads_read_only_and_turns_any_fault_into_an_error(monkeypatch):
