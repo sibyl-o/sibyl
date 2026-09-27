@@ -157,3 +157,32 @@ def test_a_ping_that_fails_never_stops_the_loop(mm, monkeypatch):
     monkeypatch.setitem(sys.modules, "sdnotify", SimpleNamespace(SystemdNotifier=broken))
     _drive(mm, "async", [{}, {}], monkeypatch)
     assert mm._running is False
+
+
+@pytest.mark.parametrize("which", ["mm", "fx"])
+def test_a_loop_that_keeps_failing_stops_pinging_so_systemd_restarts_it(
+    which, mm, fx, pings, monkeypatch, caplog
+):
+    """A ping after a failed cycle must not let a loop fail fast forever while reporting
+    itself alive: after MAX_FAILED_CYCLES_BEFORE_RESTART failures in a row the pings stop
+    (loudly, one ERROR), and systemd restarts the process after WatchdogSec."""
+    trader = mm if which == "mm" else fx
+    module = sys.modules[type(trader).__module__]
+    monkeypatch.setattr(module, "MAX_FAILED_CYCLES_BEFORE_RESTART", 3)
+    with caplog.at_level("ERROR"):
+        _drive(
+            trader, "async" if which == "mm" else "sync", [RuntimeError("down")] * 5, monkeypatch
+        )
+    assert pings == ["WATCHDOG=1"] * 2
+    assert sum("no longer pinging the watchdog" in r.getMessage() for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("which", ["mm", "fx"])
+def test_one_good_cycle_resets_the_failure_count(which, mm, fx, pings, monkeypatch):
+    trader = mm if which == "mm" else fx
+    module = sys.modules[type(trader).__module__]
+    monkeypatch.setattr(module, "MAX_FAILED_CYCLES_BEFORE_RESTART", 3)
+    down = RuntimeError("down")
+    ok = {} if which == "mm" else None
+    _drive(trader, "async" if which == "mm" else "sync", [down, down, ok, down, down], monkeypatch)
+    assert pings == ["WATCHDOG=1"] * 5

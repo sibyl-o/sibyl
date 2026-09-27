@@ -46,6 +46,12 @@ def _sd_notify(state: str) -> None:
         pass
 
 
+#: Failed cycles in a row after which the loop stops pinging its watchdog, so systemd
+#: restarts the runner rather than a loop that fails fast forever reporting itself alive.
+#: One successful cycle resets the count.
+MAX_FAILED_CYCLES_BEFORE_RESTART = 30
+
+
 class ForecastExPaperTrader:
     """Paper trade weather contracts on ForecastEx using GFS model."""
 
@@ -364,14 +370,24 @@ class ForecastExPaperTrader:
             self._poll_interval,
         )
 
+        failed_in_a_row = 0
         while self._running:
             try:
                 self.evaluate()
+                failed_in_a_row = 0
             except Exception:
+                failed_in_a_row += 1
                 logger.exception("Evaluation cycle failed")
             # The unit's WatchdogSec needs this, or systemd kills the runner every period
-            # (#1886). A failed cycle is a live loop; only a hung one goes quiet.
-            _sd_notify("WATCHDOG=1")
+            # (#1886). A failed cycle is a live loop and pings; a hung one goes quiet, and so
+            # does one that has failed MAX_FAILED_CYCLES_BEFORE_RESTART in a row.
+            if failed_in_a_row < MAX_FAILED_CYCLES_BEFORE_RESTART:
+                _sd_notify("WATCHDOG=1")
+            elif failed_in_a_row == MAX_FAILED_CYCLES_BEFORE_RESTART:
+                logger.error(
+                    "%d evaluation cycles failed in a row: no longer pinging the watchdog, "
+                    "so systemd restarts this runner", failed_in_a_row,
+                )
 
             if once:
                 break
