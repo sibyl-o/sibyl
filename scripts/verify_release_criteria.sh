@@ -25,8 +25,8 @@
 #      diagnostic. M7 re-runs the ADR-006 invariant class (C8/C10/C11) unchanged —
 #      those rows print under their C-labels. The bindings the amendment released
 #      (M1/options, M2/options, M4/mlb) print one uncounted line each.
-# Expected RED today: weather is not anchored (R3 and R4 have no instrument), and
-# the amendment's status line reads Proposed (M9).
+# Expected RED today: weather is not anchored (R3 and R4 have no instrument), so
+# its M-rows read VOID; the first weekly run that can judge (M1–M3) is 2026-10-12.
 #
 # Usage:
 #   scripts/verify_release_criteria.sh [--v11 [--release X.Y.Z]] [--remote HOST | --no-remote] [--full] [--at-cut]
@@ -593,7 +593,8 @@ check_c12() {
 # registry's family, then classifies M1, M2 and M3 and prints ONE JSON line.
 # HEAD's blob is piped into gmk's venv, as R2 pipes its SQL, so the classifier
 # that runs is the committed one, never a stale copy on gmk; its tests pin the
-# bar digest, the M2 floor (30, tau 2026-09-26) and the M1 rules. The probe
+# bar digest, the M2 floor (10 paired events, ADR relaxation (e), tau's corrected
+# ruling 2026-09-27) and the M1 rules. The probe
 # turns any read failure into SKIP, never FAIL (#2378). The probe runs once and
 # feeds all three rows.
 V111_PROBE="scripts/check_v111_weather.py"
@@ -612,8 +613,18 @@ v111_probe() {
         V111_ERR="$V111_PROBE is not in HEAD — no committed probe to run"
         return
     fi
+    # PIPESTATUS inside the substitution: a failed `git show` or a non-zero ssh is a
+    # failed probe, whatever the pipe happened to print (tau's F18).
     out=$(git show "HEAD:$V111_PROBE" \
-        | remote_with_env "cd $REMOTE_REPO && PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python - v111-weather")
+        | remote_with_env "cd $REMOTE_REPO && PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python - v111-weather"
+        printf '\n__V111_RC__ %s %s\n' "${PIPESTATUS[0]}" "${PIPESTATUS[1]}")
+    local rcs
+    rcs=$(printf '%s\n' "$out" | sed -n 's/^__V111_RC__ //p' | tail -1)
+    out=$(printf '%s\n' "$out" | grep -v '^__V111_RC__ ')
+    if [ "$rcs" != "0 0" ]; then
+        V111_ERR="the v1.1.1 weather probe pipeline failed (git show, ssh rc: ${rcs:-unknown})"
+        return
+    fi
     V111_JSON=$(printf '%s\n' "$out" \
         | jq -c -R 'fromjson? | select(type == "object" and has("m1") and has("m2") and has("m3"))' 2>/dev/null \
         | tail -1)
@@ -638,15 +649,23 @@ v111_row() {
 }
 
 # --- M1: a pre-registered verdict rendered (exit leg 1) --------------------------
-# Rule (tau, 2026-09-26): the newest bar-v3 weekly run judged ≥1 family θ
-# (judged.method maxstat or bonferroni); no active family θ has zero scored
-# rounds after its 2nd eligible run; and the run record lists every registered
-# family digest (a missing one FAILs, named).
+# Rules (tau, 2026-09-26/27; ADR-026 Amendment 2026-09-26, M1), read from the
+# record of the NEWEST weekly run (a record older than it is missing: FAIL):
+#   (i)   ≥1 family θ judged IN THAT RUN (judged.method maxstat or bonferroni,
+#         judged.round_at = the run's as_of);
+#   (ii)  no family θ registered and active for ≥2 completed eligible runs has
+#         zero scored rounds (a round with an ic). The defect latches across a
+#         later retirement; a θ retired, never scored, before completing 2 is
+#         "not yet judged";
+#   (iii) the record lists every registered family digest (a missing one FAILs,
+#         named), and an empty registered family FAILs.
 check_m1() { v111_row m1 M1; }
 
 # --- M2: the verdict's inputs accrued --------------------------------------------
-# A judged record with coverage [K,K], method maxstat, and n_events ≥ 30 (the
-# floor stays 30, tau 2026-09-26; G2 itself judges from 10).
+# A judged record of THIS run with coverage [K,K], method maxstat, and n_events
+# ≥ 10: G2's own per-round floor. The floor is ADR relaxation (e) (tau's
+# corrected ruling 2026-09-27: the unit is the event, and 30 would block M2 in
+# most weeks).
 check_m2() { v111_row m2 M2; }
 
 # --- M3: the multiplicity correction counts every trial --------------------------
@@ -720,7 +739,9 @@ m5_status() {
 # one SCALAR_BASIS line; empty when it names none or names something else.
 m5_scalar_basis() {
     local v b
-    v=$(sed -n -E 's/^SCALAR_BASIS: str \| None = "?([A-Za-z_]+)"?$/\1/p' "$M5_SCALAR_BASIS_FILE" 2>/dev/null | head -1)
+    # HEAD's blob, as the probe is: a dirty working copy never re-folds crps (F19).
+    v=$(git show "HEAD:$M5_SCALAR_BASIS_FILE" 2>/dev/null \
+        | sed -n -E 's/^SCALAR_BASIS: str \| None = "?([A-Za-z_]+)"?$/\1/p' | head -1)
     for b in "${M5_SCALAR_BASES[@]}"; do
         [ "$v" = "$b" ] && { printf '%s' "$v"; return; }
     done
@@ -741,7 +762,7 @@ check_m5() {
     local raw="" lines kind d s x top="" degraded="" domains=() v cur a found r
     local dom="$RELEASE_DOMAIN" void_why drop=false scalars=()
     local folds=("$dom" ${V11_EARLIER_DOMAINS[@]+"${V11_EARLIER_DOMAINS[@]}"})
-    local parts="" missing="" unknown="" worst=-1 wname=""
+    local parts="" missing="" unknown="" worst=-1 wname="" jq_failed=0
     void_why=$(m5_scalar_void_reason)
     [ -n "$void_why" ] && drop=true
     # With the domain unanchored M5 is VOID whether or not gmk is reachable (as
@@ -760,7 +781,9 @@ check_m5() {
                    and ((.checks | type) == "array")
                 then
                   ([.checks[] | select(.name as $n | $series_level | index($n) | not)
-                    | (.status // "?")] | worst) as $folded
+                    | (.status // "?")]) as $kept
+                  | (if ($kept | length) == 0 then (.status // "?") else ($kept | worst) end)
+                    as $folded
                   | "entry\t\(.domain)\t\($folded)",
                     "scalar\t\(.metric_kind)\t\(.status // "?")\t\([.checks[]
                       | select(.name as $n | $series_level | index($n))
@@ -769,7 +792,10 @@ check_m5() {
             ( [($r.coverage // [])[], ($r.bracket_coherence // [])[]][]
               | "entry\t\(.domain // "?")\t\(.status // "?")" ),
             ( ($r.unscored_ledger_domains // [])[] | "entry\t\(.domain // "?")\tinfo" )
-          end' 2>/dev/null)
+          end' 2>/dev/null) || {
+        # jq stopped mid-report: its partial output is never read (tau's F17).
+        lines=""; top=""; jq_failed=1
+    }
     while IFS=$'\t' read -r kind d s x; do
         case "$kind" in
             top) top="$d"; degraded="$s" ;;
@@ -809,6 +835,8 @@ check_m5() {
         M_VOIDS+=("M5 VOID: $dom not anchored")
     elif [ "$USE_REMOTE" = 0 ]; then
         record M5 SKIP "measurement-health check skipped (--no-remote)"
+    elif [ "$jq_failed" = 1 ]; then
+        record M5 SKIP "$REMOTE_HOST measurement-health unreachable/unparseable (jq stopped mid-report; its partial output is not read)"
     elif [ -z "$top" ]; then
         record M5 SKIP "$REMOTE_HOST measurement-health unreachable/unparseable"
     elif [ "$degraded" = true ]; then
@@ -904,9 +932,10 @@ check_m8() {
 
 # --- M9: ADR-026 accepted, and the release's binding amendment accepted ---------
 # The ADR's own status line, and the "**Amendment status:**" line inside the
-# release's binding amendment (V11_RELEASES' date names it). That line reads
-# Proposed until the operator accepts the reviewed text, and the acceptance is
-# quoted there, so the author's own line cannot pass M9.
+# release's binding amendment (V11_RELEASES' date names it). It must read
+# Accepted AND quote the operator's words (a double-quoted phrase), since the
+# amendment requires the acceptance to be quoted (tau's F20). A bare "Accepted"
+# FAILs. The author still writes the line; the quote is what M9 can check.
 M9_ADR="docs/adr/026-v1.1-readiness.md"
 check_m9() {
     local st am head="## Amendment $RELEASE_AMENDMENT"
@@ -919,7 +948,8 @@ check_m9() {
         f && /^\*\*Amendment status:\*\*/ {print; exit}' "$M9_ADR")
     am="${am#"**Amendment status:** "}"
     case "$am" in
-        Accepted*) record M9 PASS "ADR-026 status: $st; Amendment $RELEASE_AMENDMENT (v$RELEASE's binding): ${am:0:120}" ;;
+        Accepted*\"*\"*) record M9 PASS "ADR-026 status: $st; Amendment $RELEASE_AMENDMENT (v$RELEASE's binding): ${am:0:120}" ;;
+        Accepted*) record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) reads Accepted and quotes no operator words: '${am:0:60}'" ;;
         "") record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) has no '**Amendment status:**' line" ;;
         *) record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) is not accepted: '${am:0:60}' — it flips only when the operator accepts the reviewed text, quoted" ;;
     esac

@@ -39,7 +39,7 @@ def _probe_json(m1=("PASS", "run x: 1 of 12 judged"), m2=("PASS", "m2 ok"), m3=(
     )
 
 
-def _stub_bin(tmp_path: Path, *, probe: str = "", mh: str = "") -> Path:
+def _stub_bin(tmp_path: Path, *, probe: str = "", mh: str = "", probe_rc: int = 0) -> Path:
     """A fake ssh that answers the v1.1.1 probe and measurement-health, logging argv
     and the probe's stdin; gh/uv fail fast so a run is hermetic."""
     bindir = tmp_path / "bin"
@@ -51,7 +51,7 @@ def _stub_bin(tmp_path: Path, *, probe: str = "", mh: str = "") -> Path:
         "#!/usr/bin/env bash\n"
         f'printf "%s\\n" "$*" >> "{t}/ssh_calls.log"\n'
         'case "$*" in\n'
-        f'  *v111-weather*) cat > "{t}/probe.stdin"; cat "{t}/probe.out"; exit 0 ;;\n'
+        f'  *v111-weather*) cat > "{t}/probe.stdin"; cat "{t}/probe.out"; exit {probe_rc} ;;\n'
         f'  *measurement-health*) cat "{t}/mh.out"; exit 0 ;;\n'
         "esac\n"
         "exit 0\n"
@@ -360,9 +360,33 @@ def test_the_real_metric_names_no_scalar_today(tmp_path: Path) -> None:
     assert proc.stdout.strip() == "[]"
 
 
+def _basis_repo(tmp_path: Path, committed: str, working: str | None = None) -> Path:
+    """A scratch repo whose weather_crps.py declares ``committed`` at HEAD, and optionally
+    ``working`` in the working tree only."""
+    root = _repo(tmp_path, changelog="## [Unreleased]\n- a\n", version="1.1.2-dev", tag=None,
+                 adr=_ADR_OK.format(s="Proposed"))  # fmt: skip
+    decl = root / "src" / "sibyl" / "monitoring" / "weather_crps.py"
+    decl.parent.mkdir(parents=True)
+    decl.write_text(f"SCALAR_BASIS: str | None = {committed}\n")
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    git = ["git", "-C", str(root), "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "add", "-A"], check=True, env=env, timeout=30)
+    subprocess.run([*git, "commit", "-qm", "decl"], check=True, env=env, timeout=30)
+    if working is not None:
+        decl.write_text(f"SCALAR_BASIS: str | None = {working}\n")
+    return root
+
+
+def _basis(tmp_path: Path, root: Path) -> str:
+    script = root / "scripts" / "verify_release_criteria.sh"
+    proc = _sourced(tmp_path, 'printf "[%s]" "$(m5_scalar_basis)"', cwd=root, script=script)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
 def test_the_scorecard_reads_the_declaration_the_module_defines(tmp_path: Path) -> None:
     """Parity: the scorecard's allowed bases are the module's, and a named basis in the
-    module's one-line form is read back."""
+    module's one-line form is read back, from HEAD."""
     from sibyl.monitoring import weather_crps
 
     proc = _sourced(
@@ -372,18 +396,20 @@ def test_the_scorecard_reads_the_declaration_the_module_defines(tmp_path: Path) 
     assert tuple(bases) == weather_crps.SCALAR_BASES
     src = (_REPO / path).read_text()
     assert len(re.findall(r"^SCALAR_BASIS: str \| None = ", src, re.M)) == 1
-    fake = tmp_path / "decl.py"
-    for basis in weather_crps.SCALAR_BASES:
-        fake.write_text(src.replace("SCALAR_BASIS: str | None = None",
-                                    f'SCALAR_BASIS: str | None = "{basis}"'))  # fmt: skip
-        out = _sourced(
-            tmp_path, f'M5_SCALAR_BASIS_FILE="{fake}"; printf "[%s]" "$(m5_scalar_basis)"'
+    for i, basis in enumerate(weather_crps.SCALAR_BASES):
+        assert (
+            _basis(tmp_path / f"n{i}", _basis_repo(tmp_path / f"n{i}", f'"{basis}"'))
+            == f"[{basis}]"
         )
-        assert out.stdout == f"[{basis}]"
-    fake.write_text(src.replace("SCALAR_BASIS: str | None = None",
-                                'SCALAR_BASIS: str | None = "our_raw_value"'))  # fmt: skip
-    out = _sourced(tmp_path, f'M5_SCALAR_BASIS_FILE="{fake}"; printf "[%s]" "$(m5_scalar_basis)"')
-    assert out.stdout == "[]", "a basis outside SCALAR_BASES names nothing"
+    assert _basis(tmp_path / "x", _basis_repo(tmp_path / "x", '"our_raw_value"')) == "[]", (
+        "a basis outside SCALAR_BASES names nothing"
+    )
+
+
+def test_f19_the_basis_is_read_from_head_not_the_working_tree(tmp_path: Path) -> None:
+    """A dirty working copy naming a basis does not re-fold crps; HEAD's None stands."""
+    root = _basis_repo(tmp_path, "None", working='"venue_expiration_value"')
+    assert _basis(tmp_path, root) == "[]"
 
 
 # --------------------------------------------------------------------------
@@ -493,6 +519,67 @@ def test_the_probe_is_heads_blob_not_the_working_copy(tmp_path: Path) -> None:
     proc = _sourced(tmp_path, "check_m1", cwd=root, script=script, probe=_probe_json())
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / "probe.stdin").read_text() == "print('committed')\n"
+
+
+def test_f20_m9_needs_the_operators_words_quoted_not_a_bare_accepted(tmp_path: Path) -> None:
+    status, detail = _m(tmp_path / "bare", "check_m9", adr=_ADR_OK.format(s="Accepted 2026-10-01."))
+    assert status == "FAIL" and "quotes no operator words" in detail
+    quoted = _ADR_OK.format(s='Accepted 2026-10-01. The operator selected "Accept as written".')
+    assert _m(tmp_path / "quoted", "check_m9", adr=quoted)[0] == "PASS"
+
+
+def _m5_two(tmp_path: Path, mh: str, *, earlier_status: str | None) -> dict:
+    """check_m5 scoring a hypothetical v1.1.2 on nfl, whose earlier release shipped on
+    weather: anti-rot folds weather's health too."""
+    anchor = "\n".join(f'r_put {c} {d} PASS "stub"' for d in ("weather", "nfl")
+                       for c in ("R1", "R2", "R3", "R4"))  # fmt: skip
+    table = 'V11_RELEASES=("1.1.1:weather:2026-09-26" "1.1.2:nfl:2026-12-01")\nRELEASE=1.1.2; resolve_release\n'
+    proc = _sourced(tmp_path, f"{table}{anchor}\nr_put R2d weather PASS stub\n"
+                    "evaluate_anchor\nGATES=(); STATUSES=(); DETAILS=()\ncheck_m5\n" + _PRINT_ROWS,
+                    mh=mh)  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    return _rows(proc.stdout)
+
+
+def _mh_two(weather: str | None) -> str:
+    series = [{"domain": "nfl", "status": "pass"}]
+    if weather is not None:
+        series.append({"domain": "weather", "status": weather})
+    return json.dumps({"status": "pass", "series": series, "coverage": [], "bracket_coherence": [],
+                       "unscored_ledger_domains": [], "degraded": False})  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("weather", "status"),
+    [("fail", "FAIL"), (None, "SKIP"), ("pass", "PASS")],
+    ids=["earlier-domain-fails", "earlier-domain-missing", "clean"],
+)
+def test_f15_m5_folds_every_earlier_releases_domain(tmp_path: Path, weather, status) -> None:
+    rows = _m5_two(tmp_path, _mh_two(weather), earlier_status=weather)
+    assert rows["M5"][0] == status, rows["M5"]
+    if weather == "fail":
+        assert "weather=fail" in rows["M5"][1]
+
+
+def test_f16_a_void_crps_series_with_no_checks_left_folds_its_own_status(tmp_path: Path) -> None:
+    rows = _m5(tmp_path, _mh({}, crps_status="fail"), r2d="FAIL", basis=None)
+    assert rows["M5"][0] == "FAIL", rows["M5"]
+
+
+def test_f17_a_report_jq_cannot_finish_is_skip_never_a_partial_pass(tmp_path: Path) -> None:
+    mh = json.loads(_mh(_CLEAN | {"cardinality": "fail"}, crps_status="fail"))
+    crps = next(s for s in mh["series"] if s.get("metric_kind") == "crps")
+    crps["checks"].append(7)  # a check that is not an object: jq errors mid-report
+    rows = _m5(tmp_path, json.dumps(mh), r2d="FAIL", basis=None)
+    assert rows["M5"][0] == "SKIP" and "unparseable" in rows["M5"][1], rows["M5"]
+
+
+def test_f18_a_probe_pipeline_that_fails_is_skip_whatever_it_printed(tmp_path: Path) -> None:
+    proc = _sourced(tmp_path, "check_m1; check_m2; check_m3\n" + _PRINT_ROWS,
+                    probe=_probe_json(), probe_rc=42)  # fmt: skip
+    rows = _rows(proc.stdout)
+    for m in ("M1", "M2", "M3"):
+        assert rows[m][0] == "SKIP" and "pipeline failed" in rows[m][1], rows[m]
 
 
 def test_m9_passes_on_the_real_adr_the_operator_accepted(tmp_path: Path) -> None:
