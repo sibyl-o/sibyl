@@ -50,6 +50,7 @@ from enum import StrEnum
 
 from sibyl.learning.paper_ledger import (
     BANKROLL_CONTRACT_ID,
+    BANKROLL_RESEED_KEY_MARK,
     RESTATEMENT_KEY_SUFFIX,
     LedgerEvent,
     apply_ledger_event,
@@ -74,7 +75,7 @@ def bankroll_reseed_key(book: str, action: str) -> str:
     mint a second key, and so a second deposit row for one deposit the checkpoint booked
     once (#2358 round 1, E2).
     """
-    return f"{book}:bankroll_reseed:{action}"
+    return f"{book}{BANKROLL_RESEED_KEY_MARK}{action}"
 
 
 class SettleClass(StrEnum):

@@ -70,7 +70,9 @@ __all__ = [
     "InFlightAction",
     "is_checkpoint_keyed",
     "in_flight_keys",
+    "checkpoint_in_flight",
     "checkpoint_keyed_keys",
+    "BANKROLL_RESEED_KEY_MARK",
     "seed_realized_baseline",
     "seed_genesis_marker",
     "fold_with_synthetic_fees",
@@ -100,6 +102,8 @@ class LedgerEvent:
 BANKROLL_CONTRACT_ID = "_BANKROLL_"
 #: Suffix that turns a settlement's idempotency key into its restatement's key (#2358).
 RESTATEMENT_KEY_SUFFIX = ":venue_restatement"
+#: The mark every bankroll re-seed key carries: ``<book>:bankroll_reseed:<action>`` (#2358).
+BANKROLL_RESEED_KEY_MARK = ":bankroll_reseed:"
 
 
 class InFlightAction(RuntimeError):
@@ -143,6 +147,29 @@ def in_flight_keys(log: Sequence[LedgerEvent], tracker: PnLTracker) -> list[str]
     """
     booked = tracker.applied_adjustment_keys
     return sorted({ev.idempotency_key for ev in log if is_checkpoint_keyed(ev)} - set(booked))
+
+
+def checkpoint_in_flight(tracker: PnLTracker) -> list[str]:
+    """The CHECKPOINT side of an action in flight: the booked restatement keys, when the
+    checkpoint has booked restatements (the action's first checkpoint write) and no bankroll
+    re-seed yet. Empty otherwise. No database read.
+
+    The ledger side (:func:`in_flight_keys`) sees an action whose LEDGER is ahead of the
+    checkpoint (S1, S4). Once the checkpoint has caught up (S2, after CAS#1) or the ledger
+    was re-baselined (S3, paper-weather after P1), every keyed row is booked and the
+    ledger side is blind, but the checkpoint still says so: restatements, no deposit.
+    The action's re-seed row is always booked at completion (a 0c one when no deposit is
+    needed), so it is the completion marker.
+
+    Per BOOK, not per action: once this action's re-seed is booked, a LATER restatement
+    action's first checkpoint write would not be seen here (no worse than without it; a
+    per-action marker would need a key written before the action's first write).
+    """
+    booked = tracker.applied_adjustment_keys
+    restated = sorted(k for k in booked if k.endswith(RESTATEMENT_KEY_SUFFIX))
+    if restated and not any(BANKROLL_RESEED_KEY_MARK in k for k in booked):
+        return restated
+    return []
 
 
 def checkpoint_keyed_keys(

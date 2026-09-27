@@ -42,11 +42,20 @@ here: the book has traded since, and a top-up then would erase real P&L.
 the deposit booked, every live-log restatement applied, and the unit active.
 
 Usage (on gmk; ``set -a; . /etc/sibyl/env; set +a`` first, for the DB):
+  systemctl --user disable --now sibyl-paper-weather sibyl-paper-weather-ensemble
+  systemctl --user stop sibyl-halt-scrubber.timer
   scripts/restate_paper_books_from_venue.py --bankroll 100000 --plan-out /tmp/restate_plan.json
-  systemctl --user stop sibyl-paper-weather sibyl-paper-weather-ensemble
   scripts/restate_paper_books_from_venue.py --bankroll 100000 --apply --plan /tmp/restate_plan.json
   systemctl --user enable --now sibyl-paper-weather sibyl-paper-weather-ensemble
+  systemctl --user start sibyl-halt-scrubber.timer
   scripts/restate_paper_books_from_venue.py --bankroll 100000 --verify
+
+``disable --now``, not ``stop``: a stopped but enabled unit starts again on a reboot. To
+resume one book alone, add ``--book <name>`` to both the dry run and the apply. A plan that
+says IN FLIGHT means: never start that unit until ``--apply`` finishes the action. Its boot
+refuses, except while the ledger is unreadable before the action's first checkpoint write.
+If a checkpoint is lost or reset after the action, restore it from backup; never delete the
+ledger's ``_BANKROLL_`` rows.
 """
 
 from __future__ import annotations
@@ -529,6 +538,12 @@ def plan_book(
         )
 
     path = repo_root / book.checkpoint
+    if not path.exists():
+        raise Refused(
+            f"{book.name}: {book.checkpoint} does not exist. If the checkpoint was lost or reset "
+            "after this action completed, restore it from backup (the book's boot refuses until "
+            "then); never delete the ledger's _BANKROLL_ rows. No plan can be made without it."
+        )
     sha = _sha256(path)
     raw = json.loads(path.read_text())
     checkpoint = PnLTracker.from_checkpoint(path)
@@ -675,9 +690,10 @@ def plan_book(
                 # would be to run the book, which must not happen now. Since #2313 it
                 # settles on the venue's verdict when the book runs after completion.
                 move = _stranded_equity_move(path, rec, verdicts, stranded)
+                on_final = sorted({*stranded, *ledger_stranded})
                 warnings.append(
-                    f"{len(stranded) + len(ledger_stranded)} open position(s) sit on a FINAL "
-                    f"venue verdict ({', '.join((*stranded, *ledger_stranded))}); the action is "
+                    f"{len(on_final)} open position(s) sit on a FINAL "
+                    f"venue verdict ({', '.join(on_final)}); the action is "
                     "in flight, so they do not refuse it. When the book runs after completion "
                     "they settle on the venue's verdict; the checkpoint's positions among them "
                     f"move equity off the bankroll by {move:+d}c"
@@ -881,7 +897,8 @@ def report(p: BookPlan) -> str:
     if p.in_flight:
         lines.append(
             "IN FLIGHT: this action has written and is not complete. The unit must stay "
-            "stopped (it refuses to boot) until --apply finishes it"
+            "stopped until --apply finishes it (its boot refuses; the one exception is an "
+            "unreadable ledger before the action's first checkpoint write)"
         )
     lines += [
         "stranded (checkpoint open on a FINAL verdict): "
@@ -960,7 +977,9 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> str:
     """
     b = p.book
     state = host.is_active(b.unit)
-    if p.complete and not p.refusals and state == "active":
+    if p.complete and state not in STOPPED_STATES:
+        # never "stop it first" for a COMPLETE book (round 4, A5): its problems, if any, are
+        # printed by the caller as a WARNING, and --verify is where they are judged
         return "complete-active"
     if state not in STOPPED_STATES:
         raise Refused(f"{b.unit} is {state!r}; stop it first")
@@ -1250,15 +1269,19 @@ def run(
     plans = []
     for b in selected:
         batch = approved.get(b.name, {}).get("batch_id") or new_batch_id()
-        p = plan_book(
-            b,
-            repo_root=repo_root,
-            host=host,
-            store=store,
-            config_reader=config_reader,
-            bankroll_cents=args.bankroll,
-            batch_id=batch,
-        )
+        try:
+            p = plan_book(
+                b,
+                repo_root=repo_root,
+                host=host,
+                store=store,
+                config_reader=config_reader,
+                bankroll_cents=args.bankroll,
+                batch_id=batch,
+            )
+        except Refused as exc:
+            out(f"REFUSED {b.name}: {exc}")
+            return 2
         plans.append(p)
         out(report(p))
 
@@ -1284,10 +1307,16 @@ def run(
                 "applied": f"APPLIED {p.book.name}",
                 "complete": f"COMPLETE {p.book.name}: nothing written; checked, started "
                 f"{p.book.unit}",
-                "complete-active": f"COMPLETE {p.book.name}: {p.book.unit} already active, "
+                "complete-active": f"COMPLETE {p.book.name}: {p.book.unit} already running, "
                 "nothing to do (run --verify)",
             }[status]
         )
+        if status == "complete-active" and p.refusals:
+            out(
+                f"WARNING {p.book.name}: the action is complete but "
+                + "; ".join(p.refusals)
+                + ". The unit was left running; run --verify, which judges these."
+            )
     return 0
 
 

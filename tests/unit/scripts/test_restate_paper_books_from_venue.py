@@ -1165,6 +1165,8 @@ def test_a_position_on_a_final_verdict_mid_action_is_a_warning_never_a_start(
     rc, text = w.run()
     assert rc == 0, text
     assert "IN FLIGHT" in text and "WARNING:" in text and "FINAL venue verdict" in text
+    # C3 is open in the checkpoint AND the ledger: one position, counted once (round 4, A11)
+    assert f"1 open position(s) sit on a FINAL venue verdict ({C3})" in text, text
     assert "move equity off the bankroll by +200c" in text, text  # C3 is the checkpoint's
     assert "settle them" not in text and "Let the book" not in text
     rc, text = w.run("--apply", "--plan", str(plan(w)))
@@ -1471,7 +1473,7 @@ def test_a_complete_book_whose_unit_runs_is_skipped_not_refused(tmp_path) -> Non
     w.host.state = "active"
     rc, text = w.run("--apply", "--plan", str(plan(w)))
     assert rc == 0, text
-    assert f"COMPLETE {book.name}: {book.unit} already active, nothing to do" in text
+    assert f"COMPLETE {book.name}: {book.unit} already running, nothing to do" in text
     assert w.host.started == [book.unit]
 
 
@@ -1496,3 +1498,53 @@ def test_verify_takes_no_plan(tmp_path) -> None:
     w = world(tmp_path)
     with pytest.raises(SystemExit):
         w.run("--verify", "--plan", str(tmp_path / "plan.json"))
+
+
+def test_a_complete_running_book_with_problems_is_skipped_with_a_warning(tmp_path) -> None:
+    """Round 4, A5: a complete book whose unit runs is never told to stop, whatever its
+    post-action problems. Told to, the operator stopped it, the plan then refused it, and
+    the script never started it again, blocking the other book of a two-book resume. Its
+    problems are printed as a WARNING, for --verify to judge."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.host.state = "active"
+    w.store.logs[book.ledger_domain].append(fill(book.ledger_domain, C, "yes", 10, 1, "stray"))
+    out = w.root / "plan-drifted.json"
+    assert w.run("--plan-out", str(out))[0] == 1
+    rc, text = w.run("--apply", "--plan", str(out))
+    assert rc == 0, text
+    assert f"COMPLETE {book.name}: {book.unit} already running, nothing to do" in text
+    assert f"WARNING {book.name}: the action is complete but" in text and "does not fold" in text
+    assert "stop it first" not in text
+    assert w.host.started == [book.unit]
+
+
+def test_a_missing_checkpoint_is_a_clean_refusal_naming_the_remedy(tmp_path) -> None:
+    """Round 4, A9: the dry run raised FileNotFoundError on a lost checkpoint. It is a
+    REFUSED line that names the remedy."""
+    w = world(tmp_path)
+    (book,) = w.books
+    w.ckpt(book).unlink()
+    rc, text = w.run()
+    assert rc == 2, text
+    assert f"REFUSED {book.name}:" in text and "does not exist" in text
+    assert "restore it from backup" in text and "never delete the ledger's _BANKROLL_ rows" in text
+
+
+def test_verify_at_s1_names_the_action_in_flight(tmp_path, monkeypatch) -> None:
+    """Round 4, A15: at S1 the ledger holds a restatement the checkpoint has not booked;
+    --verify says so in words (the `unapplied = []` mutant survived round 4)."""
+    w = world(tmp_path, peak=1_680_701)
+    (book,) = w.books
+    p = plan(w)
+    _cas_refuses_after_the_ledger_write(w, book, monkeypatch)
+    assert w.run("--apply", "--plan", str(p))[0] == 2
+    monkeypatch.undo()
+    w.host.state = "active"
+    rc, text = w.run("--verify")
+    assert rc == 1, text
+    assert (
+        "1 restatement(s) in the ledger the checkpoint has not booked (the action is in flight)"
+        in text
+    )
