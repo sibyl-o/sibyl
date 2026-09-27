@@ -9,7 +9,8 @@
 #      (no auto-commit — the existing `claude-worktree-guard` subagent hook
 #      handles that for subagent worktrees; top-level sessions should be
 #      explicit about what they commit). A detached HEAD (a paused rebase, a
-#      checkout of a commit) refuses too, exit 1: it names no branch to push.
+#      checkout of a commit) refuses too, exit 1: it names no branch to push. So
+#      does an unborn branch (no commit yet). Both refuse before origin is asked.
 #   2. Push the branch to origin if it carries unpushed work (so the work is
 #      preserved even if you trash the worktree). What origin holds is read from
 #      origin itself, once (`git ls-remote` of this branch and of main), never from
@@ -23,7 +24,7 @@
 #      cannot be asked, it refuses, exit 1.
 #      Limit: origin is read once. If it changes between that read and the local
 #      branch delete in step 4 (seconds), the delete follows the earlier state.
-#   --pr opens a draft PR, unless the branch's PR already merged or closed at (or
+#   --pr opens a draft PR against main, unless the branch's PR already merged or closed at (or
 #      after) this tip, or GitHub cannot say: then it skips, with the reason.
 #   3. `git worktree remove` to clean up.
 #   4. Delete the local branch once its work is safe: on origin, in a merged PR,
@@ -157,6 +158,13 @@ else
         echo "  or git switch <branch>), then re-run." >&2
         exit 1
     fi
+    # An unborn branch (`git switch --orphan`, no commit yet) is named, so it is not
+    # detached, but it has nothing to push or count: every count below would die on HEAD.
+    if ! git rev-parse --verify --quiet HEAD >/dev/null; then
+        echo "ERROR: '$branch' has no commits yet (an unborn branch)." >&2
+        echo "  Nothing pushed or removed. Commit, or switch to a branch with commits, then re-run." >&2
+        exit 1
+    fi
     # #2347. Every push and delete decision below reads ORIGIN, once: the tips of this
     # branch and of main, from one `git ls-remote`, and never a local tracking ref.
     # Those can be stale in either direction: fetch.prune is unset, so a squash-merged
@@ -286,7 +294,9 @@ else
             else
                 pr_body=$(git log "$main_tip..HEAD" --pretty='- %s')
                 echo "  opening draft PR for $branch..."
-                if ! gh pr create --draft --title "$tag" --body "$pr_body" 2>&1; then
+                # --base main, explicitly: without it gh chooses the base itself, and the
+                # branch's config can steer that choice away from main (r6 panel).
+                if ! gh pr create --draft --base main --title "$tag" --body "$pr_body" 2>&1; then
                     echo "  WARNING: gh pr create failed (perhaps a PR already exists)" >&2
                 fi
             fi

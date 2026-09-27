@@ -885,16 +885,23 @@ def _detached_with_work(f: Fixture, how: str) -> tuple[str, str]:
     tip = f.commit("c.txt")
     if how == "checkout":
         _git(f.env, f.wt, "checkout", "-q", "--detach", base)
+        assert _git(f.env, f.wt, "branch", "--show-current") == "", "precondition: detached"
     else:
-        editor = f.bin / "seq-editor"
-        editor.write_text('#!/bin/sh\n{ echo break; cat "$1"; } > "$1.new" && mv "$1.new" "$1"\n')
-        editor.chmod(0o755)
-        subprocess.run(["git", "rebase", "-i", base], cwd=f.wt, capture_output=True,
-                       env={**f.env, "GIT_SEQUENCE_EDITOR": str(editor)})  # fmt: skip
-        assert "rebase in progress" in _git(f.env, f.wt, "status"), "precondition: paused"
-    assert _git(f.env, f.wt, "branch", "--show-current") == "", "precondition: detached"
+        _pause_a_rebase_at_break(f, base)
     assert _git(f.env, f.wt, "rev-parse", "HEAD") == base
     return base, tip
+
+
+def _pause_a_rebase_at_break(f: Fixture, onto: str) -> None:
+    """A real `git rebase -i <onto>`, its todo list opened with `break`: it stops before
+    its first pick, HEAD detached at ``onto``, the rebase's state in the worktree's git dir."""
+    editor = f.bin / "seq-editor"
+    editor.write_text('#!/bin/sh\n{ echo break; cat "$1"; } > "$1.new" && mv "$1.new" "$1"\n')
+    editor.chmod(0o755)
+    subprocess.run(["git", "rebase", "-i", onto], cwd=f.wt, capture_output=True,
+                   env={**f.env, "GIT_SEQUENCE_EDITOR": str(editor)})  # fmt: skip
+    assert "rebase in progress" in _git(f.env, f.wt, "status"), "precondition: paused"
+    assert _git(f.env, f.wt, "branch", "--show-current") == "", "precondition: detached"
 
 
 @pytest.mark.parametrize("how", ["checkout", "rebase-break"])
@@ -936,6 +943,87 @@ def test_a_detached_head_at_the_branch_tip_refuses_before_any_gh_call(tmp_path):
     assert f.wt.exists() and f.local_branch()
 
 
+# ── round 7: an empty session's paused rebase; no origin query before a refusal ───────
+
+
+def _record_origin_queries(f: Fixture) -> Path:
+    """From here on, log every conversation with origin, through the remote's own pack
+    commands: `ls-remote` and `fetch` run upload-pack, a push runs receive-pack."""
+    log = f.tmp / "origin-queries.log"
+    for pack in ("upload-pack", "receive-pack"):
+        wrapper = f.bin / f"logged-{pack}"
+        wrapper.write_text(f'#!/bin/sh\necho {pack} >> "{log}"\nexec git {pack} "$@"\n')
+        wrapper.chmod(0o755)
+        _git(f.env, f.main, "config", f"remote.origin.{pack.replace('-', '')}", str(wrapper))
+    return log
+
+
+def _queries(log: Path) -> list[str]:
+    return log.read_text().split() if log.exists() else []
+
+
+def test_control_the_origin_recorder_hears_a_normal_teardown(tmp_path):
+    """MUST SURVIVE. The recorder is not vacuous: the one `ls-remote`, then the push."""
+    f = Fixture(tmp_path, session=True)
+    tip = f.commit("a.txt")
+    log = _record_origin_queries(f)
+    p = f.run()
+    assert p.returncode == 0, p.stderr
+    assert _queries(log) == ["upload-pack", "receive-pack"]
+    assert f.on_origin() == tip
+    f.ended(p)
+
+
+@pytest.mark.parametrize("how", ["checkout", "rebase-break"])
+def test_a_detached_head_asks_origin_nothing(tmp_path, how):
+    """r6 panel LOW: the detached refusal comes before the `ls-remote`, pinned by what
+    origin actually hears (a guard moved below the query would still refuse, with the
+    same message)."""
+    f = Fixture(tmp_path, session=True)
+    _detached_with_work(f, how)
+    log = _record_origin_queries(f)
+    p = f.run()
+    assert p.returncode == 1 and "HEAD is detached" in p.stderr
+    assert _queries(log) == [] and f.gh_calls() == []
+
+
+@pytest.mark.parametrize("layout", ["session", "no-upstream"])
+def test_an_otherwise_empty_session_paused_in_a_rebase_is_kept(tmp_path, layout):
+    """r6 panel (Grok, GLM): does the empty-session path ("no commits beyond origin/main":
+    the ref deleted, the worktree removed) run before the detached guard, which sits in the
+    `else` arm? No: the only removal is after the guard, so a real `rebase -i` paused at
+    `break` in a session with nothing beyond origin's main refuses, and the worktree, the
+    rebase and the ref are kept. A PIN (it passes on 99503ab3e); the sweep's
+    guard-removed mutant is what makes it one."""
+    f = Fixture(tmp_path, session=layout == "session")
+    base = _git(f.env, f.origin, "rev-parse", "main")
+    _pause_a_rebase_at_break(f, base)
+    log = _record_origin_queries(f)
+    p = f.run()
+    assert p.returncode == 1 and "HEAD is detached" in p.stderr
+    assert f.wt.exists() and "rebase in progress" in _git(f.env, f.wt, "status")
+    assert _git(f.env, f.main, "rev-parse", BRANCH) == base
+    assert _queries(log) == [] and f.gh_calls() == []
+
+
+def test_an_unborn_branch_refuses_with_its_own_reason_before_asking_origin(tmp_path):
+    """r6 panel LOW. A branch with no commit yet (`git switch --orphan`) is NOT detached:
+    `git branch --show-current` names it. On 99503ab3e the script asked origin, then died
+    on `git rev-list <main>..HEAD` with git's "ambiguous argument" (rc 128). It now
+    refuses, exit 1, with its own reason, before asking origin; nothing is removed.
+
+    RED on 99503ab3e."""
+    f = Fixture(tmp_path, session=True)
+    _git(f.env, f.wt, "switch", "-q", "--orphan", "unborn")
+    assert _git(f.env, f.wt, "branch", "--show-current") == "unborn", "precondition"
+    log = _record_origin_queries(f)
+    p = f.run()
+    assert p.returncode == 1, (p.returncode, p.stderr)
+    assert "'unborn' has no commits yet" in p.stderr and "detached" not in p.stderr
+    assert _queries(log) == [] and f.gh_calls() == []
+    assert f.wt.exists() and f.local_branch()
+
+
 @pytest.mark.parametrize("layout", ["session", "no-upstream"])
 def test_pr_flag_counts_against_origin_s_live_main(tmp_path, layout):
     """P1. E1a with --pr: the session's commits reached origin's main and it was rewound,
@@ -955,7 +1043,7 @@ def test_pr_flag_counts_against_origin_s_live_main(tmp_path, layout):
     assert "no commits ahead" not in p.stdout
     assert f.on_origin() == tip
     assert f.gh("create") == [
-        ["pr", "create", "--draft", "--title", TAG, "--body", "- c.txt\n- a.txt"]
+        ["pr", "create", "--draft", "--base", "main", "--title", TAG, "--body", "- c.txt\n- a.txt"]
     ]
     f.ended(p)
 
@@ -973,7 +1061,9 @@ def test_pr_flag_fetches_origin_s_main_when_the_clone_lacks_it(tmp_path):
     assert p.returncode == 0, p.stderr
     assert f.has_commit(m), "origin's main tip was fetched"
     assert f.on_origin() == tip
-    assert f.gh("create") == [["pr", "create", "--draft", "--title", TAG, "--body", "- a.txt"]]
+    assert f.gh("create") == [
+        ["pr", "create", "--draft", "--base", "main", "--title", TAG, "--body", "- a.txt"]
+    ]
     f.ended(p)
 
 
@@ -1011,7 +1101,7 @@ def test_control_pr_flag_on_a_live_branch_with_work_past_a_closed_pr_creates(tmp
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip
     assert f.gh("create") == [
-        ["pr", "create", "--draft", "--title", TAG, "--body", "- b.txt\n- a.txt"]
+        ["pr", "create", "--draft", "--base", "main", "--title", TAG, "--body", "- b.txt\n- a.txt"]
     ]
     f.ended(p)
 
@@ -1050,7 +1140,9 @@ def test_work_only_in_the_local_main_is_still_pushed(tmp_path, flags):
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip
     if flags:
-        assert f.gh("create") == [["pr", "create", "--draft", "--title", TAG, "--body", "- a.txt"]]
+        assert f.gh("create") == [
+            ["pr", "create", "--draft", "--base", "main", "--title", TAG, "--body", "- a.txt"]
+        ]
     f.ended(p)
 
 
@@ -1197,7 +1289,9 @@ def test_control_pr_flag_on_unlanded_work_still_creates(tmp_path):
     p = f.run("--pr")
     assert p.returncode == 0, p.stderr
     assert f.on_origin() == tip
-    assert f.gh("create") == [["pr", "create", "--draft", "--title", TAG, "--body", "- a.txt"]]
+    assert f.gh("create") == [
+        ["pr", "create", "--draft", "--base", "main", "--title", TAG, "--body", "- a.txt"]
+    ]
     f.ended(p)
 
 
