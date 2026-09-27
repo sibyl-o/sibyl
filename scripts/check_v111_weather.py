@@ -570,10 +570,20 @@ def _one_m4(p: dict[str, Any]) -> tuple[str, str]:
     if not isinstance(redo, dict) or redo.get("error") or "event_set_sha256" not in redo:
         why = redo.get("error") if isinstance(redo, dict) else None
         return "SKIP", f"{name}: look-1 PASS, but the recompute could not run: {why}"
-    archived = look1.get("reason_detail") or {}
+    archived = look1.get("reason_detail")
+    if not isinstance(archived, dict) or not isinstance(archived.get("window"), list):
+        return (
+            "FAIL",
+            f"{name}: corrupt look-1 record (reason_detail/window not the canary's shape)",
+        )
     a_sha, b_sha = archived.get("event_set_sha256"), redo.get("event_set_sha256")
-    a_win, b_win = list(archived.get("window") or []), list(redo.get("window") or [])
-    if redo.get("look1_reached") is not True or a_sha != b_sha or a_win != b_win:
+    a_win, b_win = list(archived["window"]), list(redo.get("window") or [])
+    # The windows are instants: a DB session in another time zone prints another
+    # offset for the same frozen registration, so strings never decide DRIFT.
+    same_window = len(a_win) == len(b_win) == 2 and all(
+        _utc(a) is not None and _utc(a) == _utc(b) for a, b in zip(a_win, b_win, strict=True)
+    )
+    if redo.get("look1_reached") is not True or a_sha != b_sha or not same_window:
         return "FAIL", (
             f"{name}: DRIFT — the ledger no longer reproduces the archived look-1 "
             f"(sha {str(a_sha)[:16]}→{str(b_sha)[:16]}, window {a_win}→{b_win}, "
@@ -598,7 +608,11 @@ def classify_m4(facts: dict[str, Any] | None) -> dict[str, str]:
             "no bar-v3 paired-gate promotion yet (pending; earliest ~2026-11-02: three passing "
             "rounds, then 60 post-flip events on ≥7 target dates)",
         )
-    results = [_one_m4(p) for p in promotions]
+    # A θ archived as promoted more than once (a re-run) is one promotion.
+    seen: dict[Any, dict[str, Any]] = {}
+    for p in promotions:
+        seen.setdefault(p.get("model_id"), p)
+    results = [_one_m4(p) for p in seen.values()]
     for status in ("PASS", "SKIP"):
         hits = [d for s, d in results if s == status]
         if hits:

@@ -144,6 +144,35 @@ def test_drift_names_the_sha_move():
     assert f"sha {SHA[:16]}→{'b' * 16}" in out["detail"]
 
 
+def test_the_same_window_in_another_offset_is_not_drift():
+    """The archived window and the recompute's both come from the trial's frozen
+    registered_at, but a DB session in another time zone prints another offset: the
+    instants are compared, never the strings (the N1 lesson)."""
+    other = ["2026-10-19T02:42:05-04:00", "2026-11-02T01:42:05-05:00"]
+    assert _m4(_promo(recompute=_recompute(window=other)))["status"] == "PASS"
+    later = ["2026-10-19T02:42:05-04:00", "2026-11-02T02:42:05-05:00"]  # one hour later
+    assert _m4(_promo(recompute=_recompute(window=later)))["status"] == "FAIL"
+
+
+@pytest.mark.parametrize(
+    "look1",
+    [
+        _look1() | {"reason_detail": ["not", "a", "dict"]},
+        _look1() | {"reason_detail": {"window": "x", "event_set_sha256": SHA}},
+    ],  # fmt: skip
+    ids=["detail-list", "window-str"],
+)
+def test_a_corrupt_look1_record_is_a_named_fail_never_a_raise(look1):
+    out = _m4(_promo(look1=look1))
+    assert out["status"] == "FAIL" and "corrupt look-1 record" in out["detail"], out
+
+
+def test_a_promotion_archived_twice_counts_once():
+    out = _m4(_promo(look1=_look1("fail_superiority", "FAIL"), recompute=None),
+              _promo(look1=_look1("fail_superiority", "FAIL"), recompute=None))  # fmt: skip
+    assert out["detail"].count("weather_blend_x") == 1, out
+
+
 def test_a_recompute_that_cannot_run_is_skip():
     out = _m4(_promo(recompute={"error": "FAIL-CLOSED registry unreadable"}))
     assert out["status"] == "SKIP" and "registry unreadable" in out["detail"]
