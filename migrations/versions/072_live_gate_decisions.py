@@ -1,0 +1,162 @@
+"""live_gate_decisions + model_registry_transitions: the single-look gate's own records.
+
+Revision ID: 072
+Revises: 071
+Create Date: 2026-09-27
+
+WHY
+---
+RSI S3 (`.claude/handoff/2026-09-26/rsi-consumer/S3_DESIGN_v3_2_1.md`). Weather decides
+once, at look-1 (RSI S2'). S2's canary recomputed look-1 on every run and acted on the
+archive write's own status. That meant:
+- a look-1 PASS that the soak or the interlock held on its FIRST sighting could never
+  advance, since every later run was DUPLICATE (B1);
+- a write that committed but was reported otherwise (`execute_returning` retries after
+  a commit, N13) could hold a first FAIL forever.
+
+S3's actuator reads the FIRST DURABLE decision on every run and acts on it. That record
+cannot live in `research_verdicts`: that archive's spec (§6.1.1) says it is "never used to
+compute ... live verdicts". So the gate path owns a store of its own.
+
+WHAT THIS ADDS
+--------------
+- `live_gate_decisions`: one row per trial key (`live_look1:<metric_kind>:<model>:v<n>`,
+  the S2' idempotency key), UNIQUE, so the first durable write wins. Written only by the
+  canary, in ONE transaction with its `research_verdicts` archive copy.
+- `model_registry_transitions`: one row per conditional tier transition that
+  `ModelRegistry.transition()` makes, in the same transaction as the status change. It is
+  the durable record of, e.g., when a θ entered paper_active; `model_registry` itself
+  keeps no status-change timestamp.
+- Both are append-only by trigger (UPDATE, DELETE and TRUNCATE raise), as in 063.
+- Two partial UNIQUE indexes on `model_registry`, the backstop for
+  `transition(require_tier_empty=True)`, since `FOR UPDATE` on an empty tier locks nothing:
+  - at most one `paper_active` row per domain. Measured on gmk 2026-09-27T14:16:43Z,
+    read-only: 0 paper_active rows in any domain.
+  - at most one WEATHER `shadow_production` row. Weather held 0 then. NOT global:
+    hedging holds 3 legitimate per-underlying shadows (deep_hedger_btc/eth/spy).
+"""
+
+from __future__ import annotations
+
+from alembic import op
+
+revision: str = "072"
+down_revision: str | None = "071"
+branch_labels = None
+depends_on = None
+
+_TABLES = ("live_gate_decisions", "model_registry_transitions")
+
+
+def upgrade() -> None:
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS live_gate_decisions (
+            decision_id      BIGSERIAL PRIMARY KEY,
+            decision_key     TEXT NOT NULL,
+            domain           TEXT NOT NULL,
+            model_id         TEXT NOT NULL,
+            model_version    INTEGER NOT NULL,
+            metric_kind      TEXT NOT NULL,
+            outcome          TEXT NOT NULL
+                CHECK (outcome IN ('PASS', 'FAIL', 'INSUFFICIENT')),
+            reason_code      TEXT NOT NULL,
+            event_set_sha256 TEXT,
+            window_start     TIMESTAMPTZ,
+            window_end       TIMESTAMPTZ,
+            detail           JSONB,
+            decided_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+            written_by       TEXT NOT NULL,
+            CONSTRAINT live_gate_decisions_key UNIQUE (decision_key)
+        )
+        """
+    )
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS ix_live_gate_decisions_model
+            ON live_gate_decisions (domain, model_id, model_version)
+        """
+    )
+    op.execute(
+        """
+        CREATE TABLE IF NOT EXISTS model_registry_transitions (
+            transition_id BIGSERIAL PRIMARY KEY,
+            model_id      TEXT NOT NULL,
+            model_version INTEGER NOT NULL,
+            domain        TEXT NOT NULL,
+            from_status   TEXT NOT NULL,
+            to_status     TEXT NOT NULL,
+            at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+            written_by    TEXT NOT NULL,
+            reason        TEXT
+        )
+        """
+    )
+    op.execute(
+        """
+        CREATE INDEX IF NOT EXISTS ix_model_registry_transitions_model
+            ON model_registry_transitions (model_id, model_version, at DESC)
+        """
+    )
+    for table in _TABLES:
+        op.execute(
+            f"""
+            CREATE OR REPLACE FUNCTION {table}_append_only()
+            RETURNS TRIGGER AS $$
+            BEGIN
+                RAISE EXCEPTION '{table} is append-only: % rejected.', TG_OP;
+            END;
+            $$ LANGUAGE plpgsql
+            """
+        )
+        # DROP-then-CREATE: CREATE TRIGGER has no IF NOT EXISTS, so a re-run on a
+        # partially-applied database would otherwise abort here.
+        op.execute(f"DROP TRIGGER IF EXISTS {table}_no_mutate ON {table}")
+        op.execute(
+            f"""
+            CREATE TRIGGER {table}_no_mutate
+                BEFORE UPDATE OR DELETE ON {table}
+                FOR EACH ROW EXECUTE FUNCTION {table}_append_only()
+            """
+        )
+        # A FOR EACH ROW trigger does not fire on TRUNCATE; this statement-level one does.
+        op.execute(f"DROP TRIGGER IF EXISTS {table}_no_truncate ON {table}")
+        # SAFETY: this statement DESTROYS NO DATA. The word TRUNCATE is the trigger's
+        # event (`BEFORE TRUNCATE`): it BLOCKS truncation; its function only RAISEs.
+        op.execute(
+            f"""
+            CREATE TRIGGER {table}_no_truncate
+                BEFORE TRUNCATE ON {table}
+                FOR EACH STATEMENT EXECUTE FUNCTION {table}_append_only()
+            """
+        )
+    op.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_model_registry_domain_paper_active
+            ON model_registry (domain) WHERE status = 'paper_active'
+        """
+    )
+    op.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_model_registry_weather_shadow
+            ON model_registry (domain)
+            WHERE status = 'shadow_production' AND domain = 'weather'
+        """
+    )
+
+
+def downgrade() -> None:
+    # SAFETY: 072's own additive objects only, created empty (the two indexes carry no
+    # data). Nothing earlier depends on them.
+    op.execute("DROP INDEX IF EXISTS idx_model_registry_weather_shadow")
+    # SAFETY: as above.
+    op.execute("DROP INDEX IF EXISTS idx_model_registry_domain_paper_active")
+    for table in _TABLES:
+        # SAFETY: 072's own tables; the triggers and functions go with them.
+        op.execute(f"DROP TRIGGER IF EXISTS {table}_no_truncate ON {table}")
+        # SAFETY: as above.
+        op.execute(f"DROP TRIGGER IF EXISTS {table}_no_mutate ON {table}")
+        # SAFETY: 072's own append-only table (the store / the transition log).
+        op.execute(f"DROP TABLE IF EXISTS {table} CASCADE")
+        # SAFETY: as above.
+        op.execute(f"DROP FUNCTION IF EXISTS {table}_append_only()")

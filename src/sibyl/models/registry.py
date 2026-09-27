@@ -126,6 +126,29 @@ VALID_STATUSES = {
 }
 
 
+@dataclass(frozen=True)
+class TransitionRecord:
+    """One conditional tier transition :meth:`ModelRegistry.transition` made (the
+    ``model_registry_transitions`` row, migration 072)."""
+
+    model_id: str
+    model_version: int
+    domain: str
+    from_status: str
+    to_status: str
+    at: str
+    written_by: str
+    reason: str | None = None
+
+
+class _NotDone(Exception):
+    """A transition's precondition does not hold: nothing is written (rolled back)."""
+
+
+#: PostgreSQL's unique_violation: a partial unique index caught a concurrent claimant.
+_UNIQUE_VIOLATION = "23505"
+
+
 class ModelRegistry:
     """Model registry with JSON or PostgreSQL backend.
 
@@ -294,6 +317,106 @@ class ModelRegistry:
 
         entry.status = to_status
         self._save_json()
+
+    def transition(
+        self,
+        model_id: str,
+        *,
+        version: int,
+        expected: str,
+        to: str,
+        require_tier_empty: bool = False,
+        by: str,
+        reason: str | None = None,
+    ) -> bool:
+        """Move ``model_id`` from ``expected`` to ``to``, CONDITIONALLY, and record it.
+
+        RSI S3 (design v3.2.1 §7, F7). Unlike :meth:`promote`, this never touches another
+        row: it deprecates no holder. It writes only when, in ONE transaction:
+
+        - the row is still ``expected`` AND still ``version``. ``register()``'s upsert can
+          rewrite both, so the version from the caller's decision is bound;
+        - with ``require_tier_empty``, no row of the domain holds ``to``.
+
+        The transition log row (``model_registry_transitions``) is written in the same
+        transaction. It is the durable record of, e.g., when a θ entered paper_active.
+
+        Returns True when written, and False when a precondition does not hold (the
+        source moved, the tier is occupied) or a partial unique index caught a
+        concurrent claimant (a WARNING). Anything else, e.g. the database being down,
+        RAISES: "not done" is an answer, an outage is not.
+        """
+        if to not in VALID_STATUSES:
+            msg = f"Invalid status '{to}'. Valid: {VALID_STATUSES}"
+            raise ValueError(msg)
+        if self._backend == "pg":
+            return self._pg_transition(
+                model_id,
+                version=int(version),
+                expected=expected,
+                to=to,
+                require_tier_empty=require_tier_empty,
+                by=by,
+                reason=reason,
+            )
+        entry = self._entries.get(model_id)
+        if entry is None or entry.status != expected or int(entry.version) != int(version):
+            return False
+        if require_tier_empty and any(
+            e.domain == entry.domain and e.status == to and e.model_id != model_id
+            for e in self._entries.values()
+        ):
+            return False
+        entry.status = to
+        self._save_json()
+        with self._transitions_path().open("a", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    asdict(
+                        TransitionRecord(
+                            model_id=model_id,
+                            model_version=int(version),
+                            domain=entry.domain,
+                            from_status=expected,
+                            to_status=to,
+                            at=datetime.now(UTC).isoformat(),
+                            written_by=by,
+                            reason=reason,
+                        )
+                    )
+                )
+                + "\n"
+            )
+        return True
+
+    def transitions(self, model_id: str, model_version: int) -> list[TransitionRecord]:
+        """Every recorded transition of ``model_id`` at ``model_version``, oldest first."""
+        if self._backend == "pg":
+            rows = self._get_db().fetch_all_dicts(
+                "SELECT model_id, model_version, domain, from_status, to_status, at, "
+                "written_by, reason FROM model_registry_transitions "
+                "WHERE model_id = %s AND model_version = %s ORDER BY at, transition_id",
+                (model_id, int(model_version)),
+            )
+            return [
+                TransitionRecord(
+                    **{**r, "model_version": int(r["model_version"]), "at": str(r["at"])}
+                )
+                for r in rows or []
+            ]
+        path = self._transitions_path()
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text().splitlines():
+            if line.strip():
+                rec = TransitionRecord(**json.loads(line))
+                if rec.model_id == model_id and rec.model_version == int(model_version):
+                    out.append(rec)
+        return out
+
+    def _transitions_path(self) -> Path:
+        return self._path.with_name(self._path.stem + ".transitions.jsonl")
 
     def deprecate(self, model_id: str) -> None:
         """Mark a model as deprecated."""
@@ -649,6 +772,72 @@ class ModelRegistry:
                     "UPDATE model_registry SET status = %s WHERE model_id = %s",
                     (to_status, model_id),
                 )
+
+    def _pg_transition(
+        self,
+        model_id: str,
+        *,
+        version: int,
+        expected: str,
+        to: str,
+        require_tier_empty: bool,
+        by: str,
+        reason: str | None,
+    ) -> bool:
+        db = self._get_db()
+        try:
+            with db.transaction() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT domain FROM model_registry "
+                        "WHERE model_id = %s AND status = %s AND version = %s FOR UPDATE",
+                        (model_id, expected, version),
+                    )
+                    row = cur.fetchone()
+                    if row is None:
+                        raise _NotDone(f"{model_id} v{version} is not {expected}")
+                    domain = row[0]
+                    if require_tier_empty:
+                        # FOR UPDATE locks nothing on an EMPTY tier: the partial unique
+                        # index (072) is the backstop against a concurrent claimant.
+                        cur.execute(
+                            "SELECT model_id FROM model_registry "
+                            "WHERE domain = %s AND status = %s AND model_id <> %s FOR UPDATE",
+                            (domain, to, model_id),
+                        )
+                        holder = cur.fetchone()
+                        if holder is not None:
+                            raise _NotDone(f"{domain} {to} is held by {holder[0]}")
+                    cur.execute(
+                        "UPDATE model_registry SET status = %s "
+                        "WHERE model_id = %s AND status = %s AND version = %s",
+                        (to, model_id, expected, version),
+                    )
+                    if cur.rowcount != 1:
+                        raise _NotDone(f"{model_id} v{version} moved during the transition")
+                    cur.execute(
+                        "INSERT INTO model_registry_transitions (model_id, model_version, "
+                        "domain, from_status, to_status, written_by, reason) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                        (model_id, version, domain, expected, to, by, reason),
+                    )
+        except _NotDone as why:
+            logger.info("registry transition %s -> %s not done: %s", expected, to, why)
+            return False
+        except Exception as exc:
+            if getattr(exc, "pgcode", None) == _UNIQUE_VIOLATION:
+                logger.warning(
+                    "registry transition %s v%s %s -> %s lost to a concurrent claimant "
+                    "(unique index): %s",
+                    model_id,
+                    version,
+                    expected,
+                    to,
+                    exc,
+                )
+                return False
+            raise
+        return True
 
     def _pg_set_status(self, model_id: str, status: str) -> None:
         db = self._get_db()

@@ -1,0 +1,259 @@
+"""RSI S3a-1: ``ModelRegistry.transition``, a CONDITIONAL tier move with a durable log.
+
+S3 design v3.2.1 §7 (F7). Unlike ``promote``, it touches no other row, and it writes only
+when the row is still ``expected`` at ``version`` and, with ``require_tier_empty``, the
+target tier is empty. A precondition that does not hold, or a partial unique index
+catching a concurrent claimant, is False; an outage raises.
+
+The JSON backend is tested end to end. The PG backend runs against ``_PgRegistry``,
+which executes the SQL ``_pg_transition`` issues against in-memory tables: the
+conditional UPDATE's rowcount, the partial unique indexes of migration 072 (pgcode 23505),
+rollback on an exception, and an outage.
+"""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sibyl.models.registry import ModelEntry, ModelRegistry
+
+
+def _entry(model_id: str, status: str, *, domain: str = "weather", version: int = 1) -> ModelEntry:
+    return ModelEntry(
+        model_id=model_id,
+        domain=domain,
+        version=version,
+        path=f"models/{model_id}",
+        status=status,
+        trained_at="2026-09-28T06:42:00+00:00",
+        registered_at="2026-09-28T06:42:00+00:00",
+        n_features=2,
+        features=["incumbent_p_yes", "yes_mid"],
+    )
+
+
+@pytest.fixture
+def reg(tmp_path: Path) -> ModelRegistry:
+    r = ModelRegistry(path=tmp_path / "registry.json", backend="json")
+    r.register(_entry("weather_v2", "production", version=2))
+    r.register(_entry("theta_a", "shadow_production"))
+    r.register(_entry("theta_b", "experimental"))
+    return r
+
+
+def _move(reg: ModelRegistry, model_id: str, **kw: Any) -> bool:
+    return reg.transition(model_id, **{"version": 1, "by": "auto:canary", **kw})
+
+
+# ── the JSON backend ────────────────────────────────────────────────────────────────
+
+
+def test_edge_a_moves_a_shadow_into_an_empty_paper_active_and_logs_it(reg: ModelRegistry) -> None:
+    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                 require_tier_empty=True, reason="look-1 PASS")  # fmt: skip
+    assert reg.get("theta_a").status == "paper_active"
+    (t,) = reg.transitions("theta_a", 1)
+    assert (t.from_status, t.to_status, t.written_by, t.reason, t.domain) == (
+        "shadow_production", "paper_active", "auto:canary", "look-1 PASS", "weather",
+    )  # fmt: skip
+    assert t.at  # the durable entry time graduation reads
+    assert reg.get("weather_v2").status == "production"  # nothing else touched
+
+
+@pytest.mark.parametrize(
+    ("kw", "why"),
+    [
+        ({"expected": "experimental"}, "the source moved"),
+        ({"expected": "shadow_production", "version": 2}, "another version"),
+    ],
+)
+def test_a_precondition_that_does_not_hold_writes_nothing(reg: ModelRegistry, kw, why) -> None:  # noqa: ANN001
+    assert _move(reg, "theta_a", to="deprecated", **kw) is False, why
+    assert reg.get("theta_a").status == "shadow_production"
+    assert reg.transitions("theta_a", 1) == []
+
+
+def test_an_occupied_tier_refuses_when_it_must_be_empty(reg: ModelRegistry) -> None:
+    reg.register(_entry("theta_c", "paper_active"))
+    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                 require_tier_empty=True) is False  # fmt: skip
+    assert (reg.get("theta_a").status, reg.get("theta_c").status) == (
+        "shadow_production", "paper_active",
+    )  # fmt: skip
+
+
+def test_unlike_promote_it_never_deprecates_a_holder(reg: ModelRegistry) -> None:
+    """CONTROL on the difference: promote() sweeps the tier's holder; transition() without
+    require_tier_empty moves only its own row."""
+    reg.register(_entry("theta_c", "paper_active"))
+    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active")
+    assert reg.get("theta_c").status == "paper_active"
+
+
+def test_an_unknown_status_raises(reg: ModelRegistry) -> None:
+    with pytest.raises(ValueError, match="Invalid status"):
+        _move(reg, "theta_a", expected="shadow_production", to="served")
+
+
+def test_the_log_is_per_model_and_version(reg: ModelRegistry) -> None:
+    _move(reg, "theta_a", expected="shadow_production", to="deprecated", reason="look-1 FAIL")
+    _move(reg, "theta_b", expected="experimental", to="deprecated")
+    assert [t.to_status for t in reg.transitions("theta_a", 1)] == ["deprecated"]
+    assert reg.transitions("theta_a", 2) == []
+    # a fresh registry object over the same files reads the same log
+    again = ModelRegistry(path=reg._path, backend="json")
+    assert [t.reason for t in again.transitions("theta_a", 1)] == ["look-1 FAIL"]
+
+
+# ── the PG backend (the SQL, against in-memory tables) ──────────────────────────────
+
+
+class _UniqueViolation(Exception):
+    pgcode = "23505"
+
+
+class _Outage(Exception):
+    pgcode = None
+
+
+class _PgDb:
+    def __init__(self, rows: dict[str, dict[str, Any]]) -> None:
+        self.rows = rows
+        self.log: list[tuple[Any, ...]] = []
+        #: a concurrent claimant commits into the target tier just before our UPDATE.
+        self.race: tuple[str, str] | None = None
+        self.down = False
+
+    @contextmanager
+    def transaction(self) -> Any:
+        if self.down:
+            raise _Outage("could not connect to server")
+        rows = {k: dict(v) for k, v in self.rows.items()}
+        log = list(self.log)
+        conn = _PgConn(self, rows, log)
+        yield conn  # an exception propagates: nothing below runs (rolled back)
+        self.rows, self.log = rows, log
+
+
+class _PgConn:
+    def __init__(self, db: _PgDb, rows: dict[str, dict[str, Any]], log: list) -> None:
+        self.db, self.rows, self.log = db, rows, log
+
+    @contextmanager
+    def cursor(self) -> Any:
+        yield _PgCursor(self)
+
+
+class _PgCursor:
+    def __init__(self, conn: _PgConn) -> None:
+        self.c, self._one, self.rowcount = conn, None, 0
+
+    def execute(self, query: str, params: Any = None) -> None:
+        q = " ".join(query.split())
+        rows = self.c.rows
+        if q.startswith("SELECT domain FROM model_registry"):
+            mid, status, version = params
+            r = rows.get(mid)
+            ok = r is not None and r["status"] == status and r["version"] == version
+            self._one = (r["domain"],) if ok else None
+        elif q.startswith("SELECT model_id FROM model_registry"):
+            domain, status, mid = params
+            hit = [
+                m
+                for m, r in rows.items()
+                if r["domain"] == domain and r["status"] == status and m != mid
+            ]
+            self._one = (hit[0],) if hit else None
+        elif q.startswith("UPDATE model_registry"):
+            to, mid, expected, version = params
+            if self.c.db.race is not None:  # the claimant lands between our check and write
+                claimant, status = self.c.db.race
+                rows[claimant]["status"] = status
+            r = rows[mid]
+            if r["status"] != expected or r["version"] != version:
+                self.rowcount = 0
+                return
+            clash = to in ("paper_active",) or (
+                to == "shadow_production" and r["domain"] == "weather"
+            )
+            if clash and any(
+                x["domain"] == r["domain"] and x["status"] == to
+                for m, x in rows.items()
+                if m != mid
+            ):
+                raise _UniqueViolation("duplicate key value violates unique constraint")
+            r["status"], self.rowcount = to, 1
+        elif q.startswith("INSERT INTO model_registry_transitions"):
+            self.c.log.append(params)
+        else:
+            raise AssertionError(f"unexpected SQL: {q[:80]}")
+
+    def fetchone(self) -> Any:
+        return self._one
+
+
+def _pg(rows: dict[str, dict[str, Any]]) -> tuple[ModelRegistry, _PgDb]:
+    db = _PgDb(rows)
+    return ModelRegistry(backend="pg", db=db), db
+
+
+def _rows() -> dict[str, dict[str, Any]]:
+    return {
+        "weather_v2": {"domain": "weather", "status": "production", "version": 2},
+        "theta_a": {"domain": "weather", "status": "shadow_production", "version": 1},
+        "theta_b": {"domain": "weather", "status": "experimental", "version": 1},
+    }
+
+
+def test_pg_a_transition_updates_and_logs_in_one_transaction() -> None:
+    reg, db = _pg(_rows())
+    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                 require_tier_empty=True, reason="look-1 PASS")  # fmt: skip
+    assert db.rows["theta_a"]["status"] == "paper_active"
+    assert db.log == [("theta_a", 1, "weather", "shadow_production", "paper_active",
+                       "auto:canary", "look-1 PASS")]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [{"expected": "experimental"}, {"expected": "shadow_production", "version": 2}],
+    ids=["status-moved", "version-rewritten"],
+)
+def test_pg_a_precondition_that_does_not_hold_rolls_back(kw) -> None:  # noqa: ANN001
+    reg, db = _pg(_rows())
+    assert _move(reg, "theta_a", to="deprecated", **kw) is False
+    assert db.rows["theta_a"]["status"] == "shadow_production" and db.log == []
+
+
+def test_pg_an_occupied_tier_rolls_back() -> None:
+    rows = _rows()
+    rows["theta_c"] = {"domain": "weather", "status": "paper_active", "version": 1}
+    reg, db = _pg(rows)
+    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                 require_tier_empty=True) is False  # fmt: skip
+    assert db.rows["theta_a"]["status"] == "shadow_production" and db.log == []
+
+
+def test_pg_two_writers_one_wins_the_other_is_false(caplog: pytest.LogCaptureFixture) -> None:
+    """The two-writer red (F7). The tier was empty when checked, and a concurrent claimant
+    commits into it before our UPDATE. FOR UPDATE on an empty tier locks nothing; the
+    partial unique index (072) raises unique_violation: False with a WARNING, rolled back,
+    never an exception."""
+    reg, db = _pg(_rows())
+    db.race = ("theta_b", "paper_active")
+    with caplog.at_level("WARNING", logger="sibyl.models.registry"):
+        assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                     require_tier_empty=True) is False  # fmt: skip
+    assert db.rows["theta_a"]["status"] == "shadow_production" and db.log == []
+    assert any("concurrent claimant" in r.getMessage() for r in caplog.records)
+
+
+def test_pg_an_outage_raises_it_is_not_a_no() -> None:
+    reg, db = _pg(_rows())
+    db.down = True
+    with pytest.raises(_Outage):
+        _move(reg, "theta_a", expected="shadow_production", to="deprecated")

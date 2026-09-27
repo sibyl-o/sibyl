@@ -1,0 +1,159 @@
+"""RSI S3a-1: the fenced backfill of ``live_gate_decisions`` from S2's archived look-1 rows.
+
+S3 design v3.2.1 §2 (F9): it refuses unless the canary service is ``inactive``, and fails
+closed when that cannot be read; it copies decided_at (never now()), the window, the
+sha, and a metric_kind parsed from the key; it refuses a row it cannot map; and it
+writes nothing in a dry run.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "backfill_live_gate_decisions.py"
+
+
+def _load() -> Any:
+    spec = importlib.util.spec_from_file_location("backfill_live_gate_decisions", _SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+B = _load()
+
+KEY = "live_look1:weather_event_brier_look1:weather_blend_x:v1"
+
+
+def _archived(**over: Any) -> dict[str, Any]:
+    row = {
+        "idempotency_key": KEY,
+        "subject_id": "weather_blend_x",
+        "subject_version": 1,
+        "domain": "weather",
+        "outcome": "PASS",
+        "reason_code": "pass_superiority",
+        "reason_detail": json.dumps({"event_set_sha256": "a" * 64, "delta_ci_low": 0.03}),
+        "bar": {"min_n": 60, "superiority_n": 60},
+        "evidence_start": "2026-10-19T06:30:00+00:00",
+        "evidence_end": "2026-11-02T06:30:00+00:00",
+        "n_observations": 60,
+        "decided_at": "2026-11-02T07:00:03+00:00",
+    }
+    row.update(over)
+    return row
+
+
+class _Db:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.store: dict[str, tuple[Any, ...]] = {}
+        self.reads = 0
+
+    def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+        assert "stage = 'live_look1'" in query and "ORDER BY decided_at" in query
+        self.reads += 1
+        return self.rows
+
+    @contextmanager
+    def transaction(self) -> Any:
+        staged: dict[str, tuple[Any, ...]] = {}
+        yield _Conn(staged, self.store)
+        self.store.update(staged)
+
+
+class _Conn:
+    def __init__(self, staged: dict, committed: dict) -> None:
+        self.staged, self.committed = staged, committed
+
+    @contextmanager
+    def cursor(self) -> Any:
+        yield self
+
+    def execute(self, query: str, params: Any = None) -> None:
+        assert (
+            "INSERT INTO live_gate_decisions" in query
+            and "ON CONFLICT (decision_key) DO NOTHING" in query
+        )
+        if params[0] not in self.committed and params[0] not in self.staged:
+            self.staged[params[0]] = params
+
+
+_COLS = ("decision_key", "domain", "model_id", "model_version", "metric_kind", "outcome",
+         "reason_code", "event_set_sha256", "window_start", "window_end", "detail",
+         "decided_at", "written_by")  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["active", "activating", "deactivating", "failed", "unknown: FileNotFoundError: systemctl"],
+)
+def test_the_fence_refuses_unless_the_canary_service_is_inactive(state: str) -> None:
+    db = _Db([_archived()])
+    assert B.main(["--apply"], _db=db, _state=state) == 2
+    assert db.reads == 0 and db.store == {}
+
+
+def test_without_systemctl_the_fence_fails_closed() -> None:
+    def no_systemctl(*a: Any, **k: Any) -> Any:
+        raise FileNotFoundError("systemctl")
+
+    assert B.canary_service_state(run=no_systemctl).startswith("unknown:")
+
+    def says(out: str) -> Any:
+        return lambda *a, **k: subprocess.CompletedProcess(a, 3, stdout=out + "\n")
+
+    assert B.canary_service_state(run=says("inactive")) == "inactive"
+    assert B.canary_service_state(run=says("active")) == "active"
+
+
+def test_a_dry_run_writes_nothing() -> None:
+    db = _Db([_archived()])
+    assert B.main([], _db=db, _state="inactive") == 0
+    assert db.store == {}
+
+
+def test_apply_copies_the_archived_decision_exactly() -> None:
+    db = _Db([_archived()])
+    assert B.main(["--apply"], _db=db, _state="inactive") == 0
+    row = dict(zip(_COLS, db.store[KEY], strict=True))
+    assert row["metric_kind"] == "weather_event_brier_look1"  # parsed from the key
+    assert (row["model_id"], row["model_version"], row["outcome"]) == ("weather_blend_x", 1, "PASS")
+    assert row["decided_at"] == "2026-11-02T07:00:03+00:00"  # copied, never now()
+    assert (row["window_start"], row["window_end"]) == (
+        "2026-10-19T06:30:00+00:00",
+        "2026-11-02T06:30:00+00:00",
+    )
+    assert row["event_set_sha256"] == "a" * 64
+    detail = json.loads(row["detail"])
+    assert detail["bar"] == {"min_n": 60, "superiority_n": 60} and detail["n_observations"] == 60
+    assert row["written_by"] == "backfill:072"
+
+
+def test_it_is_idempotent_and_never_replaces_a_first_decision() -> None:
+    db = _Db([_archived()])
+    B.main(["--apply"], _db=db, _state="inactive")
+    first = db.store[KEY]
+    db.rows = [_archived(outcome="FAIL", reason_code="fail_superiority")]
+    B.main(["--apply"], _db=db, _state="inactive")
+    assert db.store[KEY] == first
+
+
+@pytest.mark.parametrize(
+    ("over", "why"),
+    [
+        ({"idempotency_key": "live_look1:no_version"}, "not a look-1 decision key"),
+        ({"outcome": "ABANDONED"}, "not a look-1 outcome"),
+        ({"subject_id": "another_model"}, "disagrees"),
+    ],
+)
+def test_a_row_it_cannot_map_is_refused_and_listed(over: dict[str, Any], why: str) -> None:
+    inserts, refused = B.plan([_archived(**over)])
+    assert inserts == [] and len(refused) == 1 and why in refused[0]["why"]
