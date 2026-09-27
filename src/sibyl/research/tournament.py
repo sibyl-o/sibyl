@@ -882,6 +882,13 @@ class Tournament:
     # hand-set ``True`` outlive the number it vouched for.
     _STATIC_BASELINE_RELIABLE: bool = False
 
+    #: Whether the promote loop's own status read FAILS OPEN (a ``registry.get`` that
+    #: raises is treated as registered, and the candidate is promoted). True here: every
+    #: domain keeps that behaviour (``test_registry_get_raising_fails_open``).
+    #: ``WeatherTournament`` sets it False (RSI S3-pre round 2): for weather a read that
+    #: fails withholds (``REGISTRY_UNREADABLE``), loudly.
+    _STATUS_READ_FAILS_OPEN: bool = True
+
     @_InstanceOnlyFlag
     def STATIC_BASELINE_RELIABLE(self) -> bool:  # noqa: N802 — long-standing public name
         return self._STATIC_BASELINE_RELIABLE
@@ -2477,7 +2484,29 @@ class Tournament:
                     current = registry.get(model_id)
                     current_status = getattr(current, "status", None)
                     registered = current is not None
-                except Exception:  # noqa: BLE001 — guard must never block on infra
+                except Exception as exc:  # noqa: BLE001 — guard must never block on infra
+                    if not self._STATUS_READ_FAILS_OPEN:
+                        logger.warning(
+                            "auto-promote: %s's registry status could not be read (%s: %s); "
+                            "it is not promoted (the %s status read fails closed)",
+                            model_id,
+                            type(exc).__name__,
+                            exc,
+                            self.domain,
+                        )
+                        decisions.append(
+                            AutoPromoteDecision(
+                                challenger_name=entry.challenger_name,
+                                model_id=model_id,
+                                promoted=False,
+                                reason=Reason(
+                                    ReasonCode.REGISTRY_UNREADABLE,
+                                    f"{model_id}'s registry status could not be read "
+                                    f"({type(exc).__name__}); no promotion on an unknown",
+                                ),
+                            )
+                        )
+                        continue
                     current_status = None
                     registered = True
             if current_status == "shadow_production":
@@ -3147,6 +3176,9 @@ class WeatherTournament(Tournament):
     AUTO_PROMOTE_STREAK_REQUIRED = WEATHER_PROMOTION_BAR.streak_required
     AUTO_PROMOTE_DSR_FLOOR = WEATHER_PROMOTION_BAR.dsr_floor
     AUTO_PROMOTE_MIN_PRED_STD = WEATHER_PROMOTION_BAR.min_pred_std
+    # RSI S3-pre round 2: the base loop's own status read (after the withholding below)
+    # fails CLOSED for weather too.
+    _STATUS_READ_FAILS_OPEN = False
 
     #: Decisions that render no judgement on the challenger: never scored, no bar to
     #: compare against, every gate passed without the one that makes a pass meaningful,
@@ -3759,9 +3791,10 @@ class WeatherTournament(Tournament):
         - THE FREEZE (F1). While the weather shadow tier holds a θ, its single
           pre-registered look-1 is in flight. ``promote`` deprecates the tier's holder, so
           promoting another θ would sweep it and abandon the trial with no recorded
-          decision: optional stopping at the family level. Every passer is withheld
-          (``SHADOW_OCCUPIED``) until the canary empties the tier: a look-1 decision,
-          or ``LOOK1_MAX_WAIT`` (RSI S3a).
+          decision: optional stopping at the family level. Every OTHER passer is withheld
+          (``SHADOW_OCCUPIED``) until the canary empties the tier (a look-1 decision, or
+          ``LOOK1_MAX_WAIT`` in RSI S3a). The holder itself passes through, to the base
+          loop's idempotent skip.
         - FAIL-CLOSED (F3). A tier or a passer's status that cannot be read withholds
           (``REGISTRY_UNREADABLE``, a WARNING) and never promotes. The base loop's own read
           fails open, by design, for every other domain.
@@ -3792,7 +3825,13 @@ class WeatherTournament(Tournament):
                 f"the weather shadow tier holds {holder.model_id} v{holder.version}, a "
                 "look-1 trial in flight; no θ enters shadow until the canary empties it",
             )
-            return dict.fromkeys(passers, occupied)
+            # tau's ruling: promote into shadow only when the tier is EMPTY or already
+            # holds the selected θ. The holder itself passes through, and the base loop
+            # answers it "already shadow_production (idempotent skip)", as for every
+            # domain; every other passer is withheld.
+            return {
+                name: occupied for name in passers if self.model_id_for(name) != holder.model_id
+            }
         withheld: dict[str, Reason] = {}
         for name in passers:
             model_id = self.model_id_for(name)
