@@ -3802,15 +3802,42 @@ class WeatherTournament(Tournament):
                 for r in self.rounds_for(name)
                 if (ts := _parse_utc(r.round_at)) is not None
             }
+            key = (
+                f"weekly_run:{self.domain}:{bar.digest()[:16]}:{self.run_as_of}:"
+                f"{datetime.now(UTC).isoformat()}"
+            )
             if as_of is None or as_of not in baseline_runs:
                 # The eligible-run clock is the baseline's round instants; a run with no
-                # baseline round would be uncounted. Refuse the record: M1 then reads the
-                # newest weekly run's record as MISSING, never a stale count (tau's F5).
+                # baseline round would be uncounted, so its family record is refused. The
+                # REFUSAL is recorded as a tombstone under this run's as_of (tau, round 3):
+                # the probe then reads the refusal and FAILs, never the previous run's
+                # record as current.
                 logger.error(
                     "tournament[%s]: family_run for run %s REFUSED: the run has no baseline "
                     "round in the state, so its eligible runs cannot be counted",
                     self.domain,
                     self.run_as_of,
+                )
+                record_verdict(
+                    db,
+                    subject_kind="family_run",
+                    subject_id=wp.FAMILY_TAG,
+                    domain=self.domain,
+                    definition={"family_tag": wp.FAMILY_TAG, "family_version": wp.FAMILY_VERSION},
+                    outcome="INSUFFICIENT",
+                    stage="weekly_run",
+                    reason_code="refused:no_baseline_round",
+                    reason_detail={
+                        "as_of": self.run_as_of,
+                        "refused": "no_baseline_round",
+                        "detail": "the run has no baseline round in the tournament state",
+                    },
+                    bar=self._verdict_bar(),
+                    n_observations=0,
+                    idempotency_key=key,
+                    source="tournament",
+                    written_by="auto:tournament",
+                    write_trigger="tournament.py:weekly_run",
                 )
                 return
 
@@ -3882,10 +3909,7 @@ class WeatherTournament(Tournament):
                 },
                 bar=self._verdict_bar(),
                 n_observations=len(members),
-                idempotency_key=(
-                    f"weekly_run:{self.domain}:{bar.digest()[:16]}:{self.run_as_of}:"
-                    f"{datetime.now(UTC).isoformat()}"
-                ),
+                idempotency_key=key,
                 source="tournament",
                 written_by="auto:tournament",
                 write_trigger="tournament.py:weekly_run",

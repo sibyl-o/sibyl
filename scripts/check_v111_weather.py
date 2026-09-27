@@ -23,7 +23,7 @@ import json
 import os
 import sys
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 #: The bar every M1-M3 row must carry: WEATHER_PROMOTION_BAR_V3's digest, pinned as a
 #: literal so a bar change fails a test (tests/unit/scripts/test_check_v111_weather.py)
@@ -61,15 +61,29 @@ JUDGED_METHODS = ("maxstat", "bonferroni")
 #: The newest record must be the newest weekly run's (tau's ruling F2). With no readable
 #: weekly round, a record older than a week plus a day's slack is missing.
 WEEKLY_RUN_FALLBACK = timedelta(days=8)
+#: A record dated more than this ahead of the probe's clock is corrupt (tau, round 3).
+FUTURE_SLACK = timedelta(hours=1)
 READ_ONLY_GUC = "-c default_transaction_read_only=on"
 
-_ROW_SQL = """
+#: A strict ISO-8601 shape: a row whose as_of fails it sorts LAST instead of aborting the
+#: read on a failed cast (tau, round 3). Residual: a shape-valid impossible date (Feb 30)
+#: still fails the cast, and the read errors: SKIP, never PASS.
+_AS_OF_SHAPE = (
+    "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
+    "T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$"
+)
+
+_ROW_SQL = f"""
 SELECT reason_detail, bar, decided_at, idempotency_key
 FROM research_verdicts
 WHERE domain = 'weather' AND subject_kind = 'family_run' AND stage = 'weekly_run'
   AND written_by = 'auto:tournament'
   AND bar->>'bar_digest' = %s
-ORDER BY (reason_detail->>'as_of')::timestamptz DESC, verdict_id DESC
+ORDER BY CASE
+    WHEN reason_detail->>'as_of' ~ '{_AS_OF_SHAPE}'
+    THEN (reason_detail->>'as_of')::timestamptz
+    ELSE '-infinity'::timestamptz
+  END DESC, verdict_id DESC
 LIMIT 1
 """
 
@@ -88,7 +102,7 @@ def _utc(v: Any) -> datetime | None:
     return ts.astimezone(UTC) if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
-def _is_int(v: Any) -> bool:
+def _is_int(v: Any) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
@@ -106,9 +120,14 @@ def _shape_problem(detail: Any) -> str | None:
     for i, m in enumerate(family):
         if not isinstance(m, dict):
             return f"family[{i}] is not an object"
+        if not isinstance(m.get("name"), str):
+            return f"family[{i}] name {m.get('name')!r} is not a string"
+        if m.get("digest") is not None and not isinstance(m.get("digest"), str):
+            return f"family[{i}] ({m['name']}) digest {m.get('digest')!r} is not a string"
         for field in ("n_scored_rounds", "eligible_runs"):
-            if not _is_int(m.get(field)):
-                return f"family[{i}] ({m.get('name')}) {field} {m.get(field)!r} is not an integer"
+            v = m.get(field)
+            if not _is_int(v) or v < 0:
+                return f"family[{i}] ({m['name']}) {field} {v!r} is not a non-negative integer"
         j = m.get("judged")
         if j is None:
             continue
@@ -119,23 +138,24 @@ def _shape_problem(detail: Any) -> str | None:
         cov = j.get("coverage")
         if not _is_int(j.get("n_events")) or not isinstance(cov, list) or len(cov) != 2:
             return f"family[{i}] ({m.get('name')}) judged n_events/coverage malformed"
+        if not all(c is None or (_is_int(c) and c >= 0) for c in cov):
+            return f"family[{i}] ({m.get('name')}) judged coverage {cov!r} is not two counts"
     return None
 
 
 def _stale(as_of: datetime, newest_weekly: Any, now: Any) -> str | None | bool:
     """Why the record is not the newest weekly run's; None when it is; False when there
-    is no reference to tell."""
+    is no reference to tell. Two limits (tau, rounds 2-3): the record must not be older
+    than the newest weekly baseline round, AND, always, not older than the clock minus
+    WEEKLY_RUN_FALLBACK, since a stalled timer leaves an old weekly round readable."""
     weekly = _utc(newest_weekly)
-    if weekly is not None:
-        if as_of < weekly:
-            return f"the newest weekly round is {weekly.isoformat()}"
-        return None
     current = _utc(now)
-    if current is None:
+    if weekly is None and current is None:
         return False
-    if as_of < current - WEEKLY_RUN_FALLBACK:
-        days = WEEKLY_RUN_FALLBACK.days
-        return f"no weekly round readable, and the record is older than {days} days"
+    if current is not None and as_of < current - WEEKLY_RUN_FALLBACK:
+        return f"weekly runs stopped (newest record {as_of.isoformat()})"
+    if weekly is not None and as_of < weekly:
+        return f"the newest weekly round is {weekly.isoformat()}"
     return None
 
 
@@ -153,6 +173,12 @@ def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
         )
         return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
     detail = row.get("reason_detail")
+    if isinstance(detail, dict) and detail.get("refused"):
+        why = (
+            f"run {detail.get('as_of')} refused: {str(detail.get('refused')).replace('_', ' ')} "
+            f"({detail.get('detail')})"
+        )
+        return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
     problem = _shape_problem(detail)
     if problem is not None:
         why = f"corrupt family_run record: {problem}"
@@ -160,6 +186,12 @@ def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
     as_of = detail["as_of"]
     run_at = _utc(as_of)
     assert run_at is not None  # _shape_problem checked it
+    clock = _utc(facts.get("now"))
+    if clock is not None and run_at > clock + FUTURE_SLACK:
+        why = (
+            f"corrupt family_run record: as_of {as_of} is in the future (clock {clock.isoformat()})"
+        )
+        return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
     stale = _stale(run_at, facts.get("newest_weekly_run"), facts.get("now"))
     if stale is False:
         why = (
@@ -283,6 +315,11 @@ def _m3(as_of: Any, k_row: Any, k_registry: Any) -> dict[str, str]:
     )
 
 
+def _now() -> datetime:
+    """The probe's clock (one seam, so a test can pin it)."""
+    return datetime.now(UTC)
+
+
 def _newest_weekly_run() -> str | None:
     """The newest weekly baseline round instant in the weather tournament's state, or
     None when it cannot be read (the classifier then falls back to the clock)."""
@@ -339,7 +376,7 @@ def gather() -> dict[str, Any]:
             },  # fmt: skip
             "k_registry": wp.family_trial_count(registry),
             "newest_weekly_run": _newest_weekly_run(),
-            "now": datetime.now(UTC).isoformat(),
+            "now": _now().isoformat(),
         }
     except Exception as exc:  # noqa: BLE001 — a probe that cannot read is SKIP, never FAIL
         return {"error": f"{type(exc).__name__}: {exc}"}

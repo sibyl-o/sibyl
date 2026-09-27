@@ -180,12 +180,13 @@ def test_f11_rounds_after_the_runs_as_of_are_not_counted(tmp_path, monkeypatch):
     assert by[specs[A].name]["n_scored_rounds"] == 2
 
 
-def test_f5_a_run_with_no_baseline_round_writes_no_record_and_says_why(
+def test_f5_a_run_with_no_baseline_round_records_a_refusal_and_says_why(
     tmp_path, monkeypatch, caplog
 ):
     """The eligible-run clock is the baseline's round instants. A run whose baseline round
-    is missing would be uncounted, so the record is refused at ERROR: M1 then reads the
-    newest weekly run's record as missing (F2), never a stale count."""
+    is missing would be uncounted, so its family record is refused at ERROR, and the
+    refusal itself is RECORDED as a tombstone (round 3): the probe then reads the refusal,
+    never the previous run's record as current."""
     from datetime import datetime, timedelta
 
     rows = _capture(monkeypatch)
@@ -195,7 +196,12 @@ def test_f5_a_run_with_no_baseline_round_writes_no_record_and_says_why(
     ).isoformat()
     with caplog.at_level(logging.ERROR, logger="sibyl.research.tournament"):
         _decide(t, reg)
-    assert _runs(rows) == []
+    (tomb,) = _runs(rows)
+    assert tomb["outcome"] == "INSUFFICIENT" and tomb["reason_code"] == "refused:no_baseline_round"
+    assert tomb["reason_detail"]["as_of"] == t.run_as_of
+    assert tomb["reason_detail"]["refused"] == "no_baseline_round"
+    assert tomb["written_by"] == "auto:tournament" and tomb["stage"] == "weekly_run"
+    assert "family" not in tomb["reason_detail"]
     assert any(
         "no baseline round" in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR
     )

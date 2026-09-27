@@ -473,6 +473,113 @@ def test_f4_a_theta_that_scores_after_two_empty_runs_clears_ii():
     assert out["m1"]["status"] == "PASS"
 
 
+# ── PR-A round 3 (tau, 2026-09-27) ───────────────────────────────────────────────────
+
+
+def test_r3_a_refused_run_fails_as_refused_never_reads_the_previous_run(tmp_path, monkeypatch):
+    """The verify's F2×F5 composition, through the real writer: run 2 is recorded; run 3
+    is refused (no baseline round) and writes a tombstone. The newest record by as_of is
+    the tombstone, and M1-M3 FAIL naming the refusal, never run 2's PASS."""
+    from datetime import datetime, timedelta
+
+    import sibyl.research.verdicts as V
+    from sibyl.research import weather_predictor as wp
+
+    from ..research.test_weather_paired_gate import _decide, _good25, _v3_tour
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    _, t, reg, _ = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    newest = max(t.state.family_matrices)
+    t.run_as_of = newest
+    _decide(t, reg)
+    t.run_as_of = (datetime.fromisoformat(newest) + timedelta(days=7)).isoformat()  # no baseline
+    _decide(t, reg)
+    runs = [r for r in rows if r["subject_kind"] == "family_run"]
+    assert len(runs) == 2
+    latest = max(runs, key=lambda r: datetime.fromisoformat(r["reason_detail"]["as_of"]))
+    registry = {
+        (e.metrics or {}).get("config_hash"): e.status for e in wp._family_rows(reg).values()
+    }
+    now = (datetime.fromisoformat(newest) + timedelta(days=7, hours=1)).isoformat()
+    out = P.classify({"row": {"reason_detail": latest["reason_detail"], "bar": latest["bar"]},
+                      "registry": registry, "k_registry": wp.family_trial_count(reg),
+                      "newest_weekly_run": newest, "now": now})  # fmt: skip
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "refused" in out[m]["detail"], out[m]
+        assert "no baseline round" in out[m]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("now", "status"),
+    [("2026-10-20T06:42:04+00:00", "PASS"), ("2026-10-20T06:42:06+00:00", "FAIL")],
+    ids=["under-8d", "over-8d"],
+)
+def test_r3_a_stalled_timer_fails_even_with_an_old_readable_weekly_round(now, status):
+    """The absolute age limit applies ALWAYS: the newest weekly round readable but as old
+    as the record (the timer stopped) is no alibi after 8 days."""
+    out = P.classify(_facts([_member("a", judged=_judged())], newest_weekly_run=AS_OF, now=now))
+    assert out["m1"]["status"] == status, out["m1"]
+    if status == "FAIL":
+        assert "weekly runs stopped (newest record " in out["m1"]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("now", "status"),
+    [("2026-10-12T05:42:06+00:00", "PASS"), ("2026-10-12T05:42:04+00:00", "FAIL")],
+    ids=["within-1h", "over-1h-ahead"],
+)
+def test_r3_a_future_as_of_is_corrupt(now, status):
+    out = P.classify(_facts([_member("a", judged=_judged())], now=now))
+    assert out["m1"]["status"] == status, out["m1"]
+    if status == "FAIL":
+        assert "corrupt family_run record" in out["m1"]["detail"]
+        assert "future" in out["m1"]["detail"]
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [
+        lambda d: d["family"][0].update(n_scored_rounds=-1),
+        lambda d: d["family"][0].update(eligible_runs=-3),
+        lambda d: d["family"][0]["judged"].update(coverage=[12.0, 12.0]),
+        lambda d: d["family"][0]["judged"].update(coverage=[True, 12]),
+        lambda d: d["family"][0].update(digest=["a", "list"]),
+        lambda d: d["family"][0].update(name=7),
+    ],
+    ids=[
+        "negative-scored",
+        "negative-eligible",
+        "float-coverage",
+        "bool-coverage",
+        "list-digest",
+        "int-name",
+    ],  # fmt: skip
+)
+def test_r3_stricter_shapes_are_named_corrupt_fails_never_a_raise(mangle):
+    facts = _facts([_member("a", judged=_judged())])
+    mangle(facts["row"]["reason_detail"])
+    out = P.classify(facts)
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "corrupt family_run record" in out[m]["detail"]
+
+
+def test_r3_newest_weekly_run_reads_a_real_tournament(tmp_path, monkeypatch):
+    """Not a stub: the real function over a real WeatherTournament's state."""
+    from sibyl.research import tournament_registry as tr
+
+    from ..research.test_weather_paired_gate import _good25, _v3_tour
+
+    _, t, _, _ = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    monkeypatch.setattr(tr, "get_tournament_or_none", lambda d: t)
+    base = [
+        r["round_at"]
+        for r in t.state.rounds
+        if t._is_baseline(r["challenger_name"], t.state.challengers[r["challenger_name"]])
+    ]
+    assert P._newest_weekly_run() == max(base)
+
+
 class _Db:
     def __init__(self, rows):
         self.rows, self.sql = rows, []
@@ -494,6 +601,9 @@ def _stub_reads(monkeypatch, rows, *, newest=AS_OF):
     monkeypatch.setattr(wp, "_family_rows", lambda reg: {"a": row})
     monkeypatch.setattr(wp, "family_trial_count", lambda reg: 12)
     monkeypatch.setattr(P, "_newest_weekly_run", lambda: newest)
+    from datetime import datetime, timedelta
+
+    monkeypatch.setattr(P, "_now", lambda: datetime.fromisoformat(AS_OF) + timedelta(hours=1))
     return db
 
 
@@ -513,7 +623,11 @@ def test_f10_gather_reads_a_real_shaped_row_and_takes_the_sqls_first(monkeypatch
     assert facts["newest_weekly_run"] == AS_OF and facts["now"]
     assert P.classify(facts)["m1"]["status"] == "PASS"
     sql = db.sql[0][0]
-    assert "ORDER BY (reason_detail->>'as_of')::timestamptz DESC" in sql
+    # Ordered by the run's as_of; a malformed as_of sorts last instead of aborting the read
+    # (round 3). The cast's real behaviour is pinned against Postgres in
+    # tests/integration/test_check_v111_weather_pg.py.
+    assert "ORDER BY CASE" in sql and "THEN (reason_detail->>'as_of')::timestamptz" in sql
+    assert "ELSE '-infinity'::timestamptz" in sql
     assert "written_by = 'auto:tournament'" in sql
 
 
