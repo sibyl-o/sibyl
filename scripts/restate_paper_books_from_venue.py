@@ -54,8 +54,11 @@ Usage (on gmk; ``set -a; . /etc/sibyl/env; set +a`` first, for the DB):
 resume one book alone, add ``--book <name>`` to both the dry run and the apply. A plan that
 says IN FLIGHT means: never start that unit until ``--apply`` finishes the action. Its boot
 refuses, except while the ledger is unreadable before the action's first checkpoint write.
-If a checkpoint is lost or reset after the action, restore it from backup; never delete the
-ledger's ``_BANKROLL_`` rows.
+If a checkpoint is lost or reset after the action: restore the NEWEST checkpoint taken after the
+action completed, never a pre-action backup once the book has traded (e.g.
+``data/paper_state_weather_v2.json.bak-wx-cleanup-20260701``); if none exists, stop and run
+``--verify`` before anything else. Never delete the ledger's ``_BANKROLL_`` rows. (This script
+writes no backup of its own.)
 """
 
 from __future__ import annotations
@@ -106,6 +109,8 @@ ACCOUNT = "paper"
 VENUE_DOMAIN = "weather"
 #: Unit states in which the book's process is not running.
 STOPPED_STATES = frozenset({"inactive", "failed"})
+#: Unit states in which the book's process is running, or about to (round 6).
+RUNNING_STATES = frozenset({"active", "activating", "reloading"})
 #: 2 since round 4: the plan identity carries ``in_flight``.
 PLAN_VERSION = 2
 #: The operator action the bankroll re-seed belongs to. Its key names this, never a
@@ -160,6 +165,20 @@ TRIP_STOPS = (
     "continue, and open positions are still marked from the paper book (:2282-2287), but "
     "the kill switch's own equity stays frozen (kill_switch.py:442-443). No automatic reset "
     "reaches this book (#2374)."
+)
+
+
+#: What to do about a checkpoint lost or reset after the action (round 6). A PRE-action backup
+#: restored after the book traded passes every check (the dry run, the apply, --verify) while
+#: the restatement is booked as a bankroll withdrawal and a real post-action settle is
+#: quarantined; so the remedy names which checkpoint, and the one backup not to use. This
+#: script writes no backup of its own.
+LOST_CHECKPOINT_REMEDY = (
+    "If the checkpoint was lost or reset after this action completed, restore the NEWEST "
+    "checkpoint taken after the action completed; never a pre-action backup once the book has "
+    "traded (e.g. data/paper_state_weather_v2.json.bak-wx-cleanup-20260701). If no such "
+    "checkpoint exists, stop and run --verify before anything else. Never delete the ledger's "
+    "_BANKROLL_ rows."
 )
 
 
@@ -540,9 +559,8 @@ def plan_book(
     path = repo_root / book.checkpoint
     if not path.exists():
         raise Refused(
-            f"{book.name}: {book.checkpoint} does not exist. If the checkpoint was lost or reset "
-            "after this action completed, restore it from backup (the book's boot refuses until "
-            "then); never delete the ledger's _BANKROLL_ rows. No plan can be made without it."
+            f"{book.name}: {book.checkpoint} does not exist. No plan can be made without it; "
+            f"the book's boot refuses until it is back. {LOST_CHECKPOINT_REMEDY}"
         )
     sha = _sha256(path)
     raw = json.loads(path.read_text())
@@ -977,10 +995,17 @@ def apply_book(p: BookPlan, *, host: Host, store: Store, now: datetime) -> str:
     """
     b = p.book
     state = host.is_active(b.unit)
-    if p.complete and state not in STOPPED_STATES:
+    if p.complete and state in RUNNING_STATES:
         # never "stop it first" for a COMPLETE book (round 4, A5): its problems, if any, are
         # printed by the caller as a WARNING, and --verify is where they are judged
         return "complete-active"
+    if p.complete and state not in STOPPED_STATES:
+        # neither running nor stopped (deactivating, unknown, unreadable): say what it IS,
+        # and still never ask for a stop (round 6)
+        raise Refused(
+            f"{b.unit} is {state!r}, neither running nor stopped. The action is complete, so "
+            "nothing will be written: let the unit settle (systemctl --user status) and re-run."
+        )
     if state not in STOPPED_STATES:
         raise Refused(f"{b.unit} is {state!r}; stop it first")
     if p.refusals:
@@ -1249,6 +1274,8 @@ def run(
             except Exception as exc:  # noqa: BLE001 — read-only; report it, verify the next
                 # a ReconciliationError (the venue lookup failed, ...) or an unreadable store
                 problems, outstanding = [f"could not verify: {type(exc).__name__}: {exc}"], []
+                if isinstance(exc, FileNotFoundError):
+                    problems.append(LOST_CHECKPOINT_REMEDY)
             failed += bool(problems)
             out(f"VERIFY {b.name}: " + ("PASS" if not problems else "FAIL: " + "; ".join(problems)))
             if outstanding:
@@ -1313,7 +1340,7 @@ def run(
         )
         if status == "complete-active" and p.refusals:
             out(
-                f"WARNING {p.book.name}: the action is complete but "
+                f"WARNING {p.book.name}: "
                 + "; ".join(p.refusals)
                 + ". The unit was left running; run --verify, which judges these."
             )

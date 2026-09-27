@@ -2724,8 +2724,12 @@ def _refuse_boot_while_an_action_is_in_flight(
     remedy = (
         "Resume or finish the restatement action "
         "(scripts/restate_paper_books_from_venue.py); do not force-start. If the "
-        "checkpoint was lost or reset AFTER the action completed, restore it from backup; "
-        "never delete the ledger's _BANKROLL_ rows."
+        "checkpoint was lost or reset AFTER the action completed, restore the NEWEST "
+        "checkpoint taken after the action completed; never a pre-action backup once the "
+        "book has traded (e.g. data/paper_state_weather_v2.json.bak-wx-cleanup-20260701): "
+        "every check would read green while the restatement is booked as a bankroll "
+        "withdrawal. If no such checkpoint exists, stop and run the script's --verify "
+        "before anything else. Never delete the ledger's _BANKROLL_ rows."
     )
     restated = checkpoint_in_flight(pnl_tracker)
     if restated:

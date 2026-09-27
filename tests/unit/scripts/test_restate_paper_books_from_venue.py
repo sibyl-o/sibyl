@@ -1500,7 +1500,8 @@ def test_verify_takes_no_plan(tmp_path) -> None:
         w.run("--verify", "--plan", str(tmp_path / "plan.json"))
 
 
-def test_a_complete_running_book_with_problems_is_skipped_with_a_warning(tmp_path) -> None:
+@pytest.mark.parametrize("state", ["active", "activating", "reloading"])
+def test_a_complete_running_book_with_problems_is_skipped_with_a_warning(tmp_path, state) -> None:
     """Round 4, A5: a complete book whose unit runs is never told to stop, whatever its
     post-action problems. Told to, the operator stopped it, the plan then refused it, and
     the script never started it again, blocking the other book of a two-book resume. Its
@@ -1508,7 +1509,7 @@ def test_a_complete_running_book_with_problems_is_skipped_with_a_warning(tmp_pat
     w = world(tmp_path)
     (book,) = w.books
     assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
-    w.host.state = "active"
+    w.host.state = state
     w.store.logs[book.ledger_domain].append(fill(book.ledger_domain, C, "yes", 10, 1, "stray"))
     out = w.root / "plan-drifted.json"
     assert w.run("--plan-out", str(out))[0] == 1
@@ -1516,7 +1517,23 @@ def test_a_complete_running_book_with_problems_is_skipped_with_a_warning(tmp_pat
     assert rc == 0, text
     assert f"COMPLETE {book.name}: {book.unit} already running, nothing to do" in text
     assert f"WARNING {book.name}: the action is complete but" in text and "does not fold" in text
+    assert "the action is complete but the action is complete" not in text, "round 6: doubled"
     assert "stop it first" not in text
+    assert w.host.started == [book.unit]
+
+
+@pytest.mark.parametrize("state", ["deactivating", "unknown", ""])
+def test_a_complete_book_neither_running_nor_stopped_is_reported_as_it_is(tmp_path, state):
+    """Round 6: a state that is neither running nor stopped is named, never read as
+    'already running', and a complete book is still never asked to stop."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.host.state = state
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 2, text
+    assert f"{book.unit} is {state!r}, neither running nor stopped" in text
+    assert "already running" not in text and "stop it first" not in text
     assert w.host.started == [book.unit]
 
 
@@ -1529,7 +1546,11 @@ def test_a_missing_checkpoint_is_a_clean_refusal_naming_the_remedy(tmp_path) -> 
     rc, text = w.run()
     assert rc == 2, text
     assert f"REFUSED {book.name}:" in text and "does not exist" in text
-    assert "restore it from backup" in text and "never delete the ledger's _BANKROLL_ rows" in text
+    assert "restore the NEWEST checkpoint taken after the action completed" in text
+    assert "never a pre-action backup once the book has traded" in text
+    assert "data/paper_state_weather_v2.json.bak-wx-cleanup-20260701" in text
+    assert "stop and run --verify before anything else" in text
+    assert "Never delete the ledger's _BANKROLL_ rows" in text
 
 
 def test_verify_at_s1_names_the_action_in_flight(tmp_path, monkeypatch) -> None:
@@ -1548,3 +1569,14 @@ def test_verify_at_s1_names_the_action_in_flight(tmp_path, monkeypatch) -> None:
         "1 restatement(s) in the ledger the checkpoint has not booked (the action is in flight)"
         in text
     )
+
+
+def test_verify_on_a_missing_checkpoint_carries_the_remedy(tmp_path) -> None:
+    """Round 6: --verify's FAIL line for a lost checkpoint names which checkpoint to restore."""
+    w = world(tmp_path)
+    (book,) = w.books
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    w.ckpt(book).unlink()
+    rc, text = w.run("--verify")
+    assert rc == 1 and "could not verify: FileNotFoundError" in text
+    assert "restore the NEWEST checkpoint taken after the action completed" in text

@@ -206,8 +206,10 @@ def test_a_lost_checkpoint_refuses_to_boot_over_the_actions_rows(tmp_path, monke
     with pytest.raises(InFlightActionRefusesBoot) as exc:
         _boot(tmp_path, ENS)  # no file at that path
     msg = str(exc.value)
-    assert "(its checkpoint is missing)" in msg and "restore it from backup" in msg
-    assert "never delete the ledger's _BANKROLL_ rows" in msg
+    assert "(its checkpoint is missing)" in msg
+    assert "restore the NEWEST checkpoint taken after the action completed" in msg
+    assert "never a pre-action backup once the book has traded" in msg
+    assert "Never delete the ledger's _BANKROLL_ rows" in msg
 
 
 def test_a_flat_paper_weather_is_checked_under_the_domain_it_boots_for(tmp_path, monkeypatch):
