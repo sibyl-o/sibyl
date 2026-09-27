@@ -65,8 +65,23 @@ single source of truth going forward.
   - Open for the operator: whether a fix-only release after v1.1.1 takes the next patch
     number.
   - The `docs/ROADMAP.md` v1.1 exit is restated to match.
-  - **The scorecard's re-binding is PENDING** (its own PR). Until then
-    `just release-check-v11` still reads the old bindings.
+  - The scorecard's re-binding is the entry below.
+
+- **`just release-check-v11` scores v1.1.1 on weather** (ADR-026 Amendment 2026-09-26).
+  - **One release table** (`V11_RELEASES`), pinned to the ADR's binding table; `--release`
+    picks a release.
+  - **ANCHOR:** the release's domain, plus every earlier release's domain (anti-rot),
+    R1–R4 PASS.
+  - **M1–M3** read weather through one read-only gmk probe (`scripts/check_v111_weather.py`,
+    piped from HEAD's blob). It reads a new per-run `family_run` record that each weekly
+    bar-v3 run archives.
+  - **M5:** the release's domain. While the `crps` metric is VOID (R2d not PASS, or the
+    metric names no scalar: `SCALAR_BASIS` in `weather_crps.py`), only its series-level
+    checks are left out.
+  - **M6/M9:** the release's version, and the binding amendment's status line.
+  - **M4** stays SKIP until its reader lands.
+  - The released bindings (`M1/options`, `M2/options`, `M4/mlb`) print uncounted and no
+    longer run.
 
 - **`just release-check-v11` now scores ADR-026's R1–R4 reality-contact
   preconditions (#2318).** One row per criterion per domain, an `ANCHOR` row
