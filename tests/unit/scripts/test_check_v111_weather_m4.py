@@ -108,6 +108,18 @@ def test_a_first_look1_that_is_not_pass_superiority_fails(code, outcome):
     assert out["status"] == "FAIL" and code in out["detail"], out
 
 
+def test_a_record_whose_outcome_and_code_disagree_is_not_a_confirmation():
+    """The canary never writes pass_superiority with a non-PASS outcome; a record that
+    does is not the canary's confirmation, whatever its code says."""
+    out = _m4(_promo(look1=_look1("pass_superiority", "FAIL"), recompute=None))
+    assert out["status"] == "FAIL" and "pass_superiority (FAIL)" in out["detail"]
+
+
+def test_a_confirmed_promotion_outranks_an_unverifiable_one():
+    out = _m4(_promo("weather_blend_a", recompute={"error": "x"}), _promo("weather_blend_b"))
+    assert out["status"] == "PASS" and "weather_blend_b" in out["detail"]
+
+
 def test_pass_superiority_that_the_ledger_reproduces_passes():
     out = _m4(_promo())
     assert out["status"] == "PASS" and "weather_blend_x" in out["detail"]
@@ -217,7 +229,9 @@ def test_gather_m4_reads_promotion_trial_and_first_look1_then_recomputes(monkeyp
         assert clause in promo_sql, clause
     assert db.calls[0][1] == (P.PINNED_BAR_DIGEST,)
     look1_sql = next(sql for sql, _ in db.calls if "idempotency_key = %s" in sql)
-    assert "written_by = 'auto:canary'" in look1_sql and "ORDER BY decided_at" in look1_sql
+    # The FIRST record: oldest first, never newest.
+    assert "written_by = 'auto:canary'" in look1_sql
+    assert "ORDER BY decided_at, verdict_id" in look1_sql and "DESC" not in look1_sql
 
 
 def test_gather_m4_recomputes_only_a_pass(monkeypatch):
