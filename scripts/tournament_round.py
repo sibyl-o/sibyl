@@ -348,6 +348,17 @@ def _utc(value: Any) -> datetime | None:
     return ts.astimezone(UTC) if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
+def _as_of_utc(value: str) -> str:
+    """``--as-of`` as it is STORED: the UTC isoformat of the instant, in the same format as
+    a timer run's ``_now_iso()``. Every round_at, and the family-matrix key, is then UTC.
+    The paired gate orders rounds by the round_at STRING, and a raw offset broke that:
+    ``03:30-04:00`` (07:30Z) sorted older than a ``06:42+00:00`` timer round."""
+    ts = _utc(value)
+    if ts is None:  # main() rejects this at parse time; never store an unparsed stamp
+        raise ValueError(f"--as-of {value!r} is not an ISO-8601 timestamp")
+    return ts.isoformat()
+
+
 def _not_forward_reason(spec: Any, as_of: str) -> str | None:
     """Why a PREDICTOR challenger's round at ``as_of`` must not be scored, or None.
 
@@ -607,8 +618,17 @@ def complete_pending_tickets(
 def _drop_stale_matrix(tournament: Any, as_of: str) -> None:
     """F2: a round whose matrix could not be built must not keep an EARLIER run's matrix
     for the same ``as_of`` (a re-run on other data would be judged on stale rows). With no
-    matrix the gate falls back to Bonferroni over K, the fail-closed direction."""
-    if tournament.state.family_matrices.pop(as_of, None) is not None:
+    matrix the gate falls back to Bonferroni over K, the fail-closed direction.
+
+    Only weather records matrices, and the walk matches a matrix to its round on the UTC
+    INSTANT, so the drop does too: a legacy key stored under another offset (a state
+    written before --as-of was normalised) is the same round's matrix and goes with it."""
+    target = _utc(as_of)
+    matrices = tournament.state.family_matrices
+    stale = [k for k in matrices if k == as_of or (target is not None and _utc(k) == target)]
+    for k in stale:
+        del matrices[k]
+    if stale:
         tournament.state.save(tournament.state_path)
 
 
@@ -817,7 +837,13 @@ def main() -> int:
         )
         return 1
 
-    as_of = args.as_of or _now_iso()
+    # Weather stores round_at as UTC (its paired gate orders rounds by the string). Every
+    # other domain's --as-of is stored exactly as typed, as before: normalising it moved
+    # an equities re-run of a date-only round onto a second key (round 3, [CODE] 1).
+    if args.as_of and args.domain == "weather":
+        as_of = _as_of_utc(args.as_of)
+    else:
+        as_of = args.as_of or _now_iso()
 
     # RSI PR-5: register the committed weather family BEFORE scoring. A θ registered
     # now falls after as_of, so this round skips it as not yet forward. The same

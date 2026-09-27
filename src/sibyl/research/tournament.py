@@ -1097,12 +1097,15 @@ class Tournament:
         )
 
     def rounds_for(self, challenger_name: str) -> list[RoundResult]:
-        rounds = [
+        return [r for r in self._recorded_rounds(challenger_name) if self._round_counts(r)]
+
+    def _recorded_rounds(self, challenger_name: str) -> list[RoundResult]:
+        """Every stored record of the challenger, in recorded order, before any filter."""
+        return [
             RoundResult(**{k: r[k] for k in r if k in RoundResult.__dataclass_fields__})
             for r in self.state.rounds
             if r["challenger_name"] == challenger_name
         ]
-        return [r for r in rounds if self._round_counts(r)]
 
     def _round_counts(self, result: RoundResult) -> bool:
         """Whether a recorded round is evidence about its challenger at all.
@@ -1296,13 +1299,19 @@ class Tournament:
         # 7 in one direction and 6 in the other.
         return abs((newer - older).total_seconds()) >= cls.MIN_ROUND_SPACING_DAYS * 86400
 
-    def _consecutive_lead_streak(self, challenger_name: str) -> int:
-        """How many of the most-recent rounds did this challenger lead by ≥promotion_ic_delta?"""
-        # Walk rounds chronologically newest-first per round_at timestamp.
+    def _lead_cohorts(self) -> dict[str, dict[str, RoundResult]]:
+        """Every recorded round grouped by ``round_at``, the last-recorded record of each
+        challenger winning: the lead streak's input."""
         rounds_by_at: dict[str, dict[str, RoundResult]] = {}
         for raw in self.state.rounds:
             r = RoundResult(**{k: raw[k] for k in raw if k in RoundResult.__dataclass_fields__})
             rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
+        return rounds_by_at
+
+    def _consecutive_lead_streak(self, challenger_name: str) -> int:
+        """How many of the most-recent rounds did this challenger lead by ≥promotion_ic_delta?"""
+        # Walk rounds chronologically newest-first per round_at timestamp.
+        rounds_by_at = self._lead_cohorts()
         sorted_ats = sorted(rounds_by_at.keys(), reverse=True)
         streak = 0
         last_counted_at: str | None = None
@@ -2956,6 +2965,16 @@ def _parse_utc(value: Any) -> datetime | None:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
 
 
+def _utc_round_at(value: Any) -> str | None:
+    """A weather round_at as it is stored and compared: the UTC isoformat of the instant
+    (naive means UTC), the same format as ``datetime.now(UTC).isoformat()``, or None if
+    unparseable. Round_at strings are ordered and matched as STRINGS (the paired walk's
+    sort, family-matrix keys, the base lead streak's grouping), so one instant must have
+    one spelling."""
+    dt = _parse_utc(value)
+    return None if dt is None else dt.astimezone(UTC).isoformat()
+
+
 def _latch_override_message(name: str) -> str:
     return (
         f"{name} may not override is_auto_promotable: it is the weather paired gate "
@@ -3395,12 +3414,77 @@ class WeatherTournament(Tournament):
         )
 
     def record_round(self, result: RoundResult) -> None:
-        """Refuse a predictor challenger's round that would not count (see
+        """Store round_at as UTC (:func:`_utc_round_at`), refusing a stamp that does not
+        parse. Then refuse a predictor challenger's round that would not count (see
         :meth:`_round_counts`), rather than store evidence the gates must then ignore."""
+        at = _utc_round_at(result.round_at)
+        if at is None:
+            raise ValueError(
+                f"round_at {result.round_at!r} is not an ISO-8601 timestamp: weather stores "
+                "round_at as UTC, and an unparsed stamp would sort and match as a string"
+            )
+        result = replace(result, round_at=at)
         why = self._not_evidence(result)
         if why is not None:
             raise ValueError(why)
         super().record_round(result)
+
+    def rounds_for(self, challenger_name: str) -> list[RoundResult]:
+        """ONE record per round: the LAST-recorded of each round_at, keyed on the UTC
+        instant, with round_at handed out as UTC. The tournament's weather consumers read
+        here: the leaderboard (mean_ic, std_ic, ic_ir, n_rounds, the DSR's n), the baseline
+        bar (_measured_baseline_ic), the posterior floor, and the paired walk. One reader
+        outside the class does not: ``scripts/cross_domain_tournament_digest.py`` reads the
+        state file's ``rounds`` raw, into an LLM prompt only (no gate or verdict).
+
+        A re-run of one --as-of (late settlements, a correction) APPENDS a second record
+        at the same round_at. Without this, a round counted twice, and the paired walk
+        met the stale twin first, so a correction that failed climatology was skipped as
+        "not spaced" and the stale streak promoted.
+
+        The lead streak reads the same records through :meth:`_lead_cohorts`, so legacy
+        storage under mixed offsets groups by instant there too.
+
+        ORDER: this does not sort. A surviving record keeps the position of the FIRST
+        record at its instant (recorded order). The paired walk and the lead streak sort
+        by round_at themselves.
+        """
+        return [r for r in self._latest_records(challenger_name) if self._round_counts(r)]
+
+    def _latest_records(self, challenger_name: str) -> list[RoundResult]:
+        """The last-recorded record of each UTC instant, round_at handed out as UTC,
+        BEFORE the evidence filter. Warns once per (challenger, round_at) re-run."""
+        latest: dict[str, RoundResult] = {}
+        dupes: set[str] = set()
+        for r in self._recorded_rounds(challenger_name):
+            at = _utc_round_at(r.round_at) or r.round_at  # a legacy unparsed stamp keys on itself
+            if at in latest:
+                dupes.add(at)
+            latest[at] = replace(r, round_at=at)
+        # Every consumer calls this, so warn ONCE per (challenger, round_at) per instance,
+        # not once per call.
+        warned: set[tuple[str, str]] = self.__dict__.setdefault("_rerun_warned", set())
+        fresh = sorted(at for at in dupes if (challenger_name, at) not in warned)
+        if fresh:
+            warned.update((challenger_name, at) for at in fresh)
+            logger.warning(
+                "tournament[weather]: %s has more than one record at round_at %s (a re-run); "
+                "every consumer reads the LAST-recorded record of each",
+                challenger_name,
+                ", ".join(fresh),
+            )
+        return list(latest.values())
+
+    def _lead_cohorts(self) -> dict[str, dict[str, RoundResult]]:
+        """The base grouping, on each challenger's deduped records: keyed on the UTC
+        instant, last-recorded wins, unfiltered as the base is. The base groups the RAW
+        round_at string, so a round stored under two offsets split into two cohorts
+        (round 3 [CODE] 2)."""
+        cohorts: dict[str, dict[str, RoundResult]] = {}
+        for name in dict.fromkeys(raw["challenger_name"] for raw in self.state.rounds):
+            for r in self._latest_records(name):
+                cohorts.setdefault(r.round_at, {})[name] = r
+        return cohorts
 
     def _round_counts(self, result: RoundResult) -> bool:
         return self._not_evidence(result) is None
@@ -3567,8 +3651,11 @@ class WeatherTournament(Tournament):
                 f"{name!r} has no registered predictor: no paired evidence",
             )
         k, family_digests = self._family_evidence()
+        # rounds_for hands out ONE record per round, round_at as UTC: the matrices are
+        # matched on the same UTC key.
+        matrices = {(_utc_round_at(at) or at): m for at, m in self.state.family_matrices.items()}
         rounds = [
-            pg.RoundInput(r.round_at, r.ic, r.paired, self.state.family_matrices.get(r.round_at))
+            pg.RoundInput(r.round_at, r.ic, r.paired, matrices.get(r.round_at))
             for r in self.rounds_for(name)
         ]
         return pg.assess(
