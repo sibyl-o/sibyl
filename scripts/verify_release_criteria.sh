@@ -621,6 +621,12 @@ v111_probe() {
     local rcs
     rcs=$(printf '%s\n' "$out" | sed -n 's/^__V111_RC__ //p' | tail -1)
     out=$(printf '%s\n' "$out" | grep -v '^__V111_RC__ ')
+    if [ "${rcs#* }" = 255 ]; then
+        # ssh's own failure: the host was not reached (on the self-hosted runner, the
+        # sibyl user's key was never authorized for self-ssh, #1627). SKIP, naming it.
+        V111_ERR="$REMOTE_HOST unreachable (ssh rc 255) — the v1.1.1 weather probe did not run"
+        return
+    fi
     if [ "$rcs" != "0 0" ]; then
         V111_ERR="the v1.1.1 weather probe pipeline failed (git show, ssh rc: ${rcs:-unknown})"
         return

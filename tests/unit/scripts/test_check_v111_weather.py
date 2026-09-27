@@ -439,6 +439,7 @@ def test_f6_an_empty_registered_family_fails_m1():
     "mangle",
     [
         lambda d: d.update(family="not a list"),
+        lambda d: d.update(family=7),
         lambda d: d.update(family=["not a dict"]),
         lambda d: d["family"][0].update(judged=["a", "list"]),
         lambda d: d["family"][0]["judged"].update(n_events="25"),
@@ -448,6 +449,7 @@ def test_f6_an_empty_registered_family_fails_m1():
     ],
     ids=[
         "family-str",
+        "family-int",
         "member-str",
         "judged-list",
         "n_events-str",

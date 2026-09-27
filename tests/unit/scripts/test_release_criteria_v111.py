@@ -574,6 +574,26 @@ def test_f17_a_report_jq_cannot_finish_is_skip_never_a_partial_pass(tmp_path: Pa
     assert rows["M5"][0] == "SKIP" and "unparseable" in rows["M5"][1], rows["M5"]
 
 
+@pytest.mark.parametrize(
+    ("probe", "rc", "text"),
+    [
+        ("", 255, "unreachable (ssh rc 255)"),
+        (_probe_json(), 255, "unreachable (ssh rc 255)"),
+        ("", 1, "pipeline failed"),
+    ],  # fmt: skip
+    ids=["255-empty", "255-with-output", "rc1-empty"],
+)
+def test_an_unreachable_host_is_skip_naming_the_cause(tmp_path: Path, probe, rc, text) -> None:
+    """tau (2026-09-27, #1627): the self-hosted runner could not ssh to itself (publickey,
+    rc 255), and run_remote's 2>/dev/null hid it. An unreachable host is SKIP, naming
+    the cause: never FAIL, never PASS."""
+    proc = _sourced(tmp_path, "check_m1; check_m2; check_m3\n" + _PRINT_ROWS,
+                    probe=probe, probe_rc=rc)  # fmt: skip
+    rows = _rows(proc.stdout)
+    for m in ("M1", "M2", "M3"):
+        assert rows[m][0] == "SKIP" and text in rows[m][1], rows[m]
+
+
 def test_f18_a_probe_pipeline_that_fails_is_skip_whatever_it_printed(tmp_path: Path) -> None:
     proc = _sourced(tmp_path, "check_m1; check_m2; check_m3\n" + _PRINT_ROWS,
                     probe=_probe_json(), probe_rc=42)  # fmt: skip
