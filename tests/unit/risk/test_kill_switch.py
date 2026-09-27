@@ -11,21 +11,23 @@ from sibyl.risk.kill_switch import (
     format_trigger_metric,
 )
 
+from ..pg_seal import seal_database
 
-@pytest.fixture
+
+@pytest.fixture(autouse=True)
 def no_database(monkeypatch):
-    """A trip consults LessonsStore through sibyl.db (fail-soft). The #2373 tests below seal
-    it, so they never open a connection to whatever host the environment names: a new
-    connection and a borrow from an existing pool both raise before a socket opens."""
-    import psycopg2
+    """Every test here is sealed off the database (#2373 round 3). A trip consults
+    ``LessonsStore`` through ``sibyl.db`` (fail-soft); unsealed, this file's tests made 32
+    real connection attempts (the round-2 verify's count). Measured: no test may reach
+    libpq."""
+    seal = seal_database(monkeypatch)
+    yield seal
+    assert seal.reached_libpq == 0, "a connection attempt got past the seal to libpq"
 
-    import sibyl.db as sibyl_db
 
-    def refuse(*args, **kwargs):
-        raise psycopg2.OperationalError("no database in the #2373 kill-switch tests")
-
-    monkeypatch.setattr(psycopg2, "connect", refuse)
-    monkeypatch.setattr(sibyl_db.SibylDatabase, "_fresh_connection", refuse)
+def test_every_test_in_this_module_is_sealed(request):
+    """The seal must be AUTOUSE: a test that forgot to ask for it would reach a database."""
+    assert "no_database" in request.fixturenames
 
 
 class TestKillSwitchInit:
@@ -174,7 +176,7 @@ class TestConsecutiveErrors:
         event = ks.record_error()  # Back to 1
         assert event is None
 
-    def test_a_success_while_tripped_keeps_the_trip_count(self, no_database):
+    def test_a_success_while_tripped_keeps_the_trip_count(self):
         """#2373: while triggered, a success leaves the error count alone, as an error does.
         The per-contract loop now runs under a trip and records a success per contract, so
         without this a consecutive_errors trip's count would be zeroed in the checkpoint."""
@@ -191,7 +193,7 @@ class TestConsecutiveErrors:
         ks.record_success()
         assert ks.snapshot_state()["consecutive_errors"] == 0, "untripped, a success still resets"
 
-    def test_a_success_under_a_restored_trip_keeps_the_count(self, no_database):
+    def test_a_success_under_a_restored_trip_keeps_the_count(self):
         """#2373 round 2 (M3): the guard keys on the TRIP, not on its event. A trip restored
         from a checkpoint carries no event, and a guard keyed on the event let a success
         zero its count."""

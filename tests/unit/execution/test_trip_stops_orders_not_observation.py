@@ -43,6 +43,7 @@ from sibyl.risk.risk_manager import RiskManager, RiskManagerConfig
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import TradingStrategy
 
+from ..pg_seal import seal_database
 from .test_live_trader_crypto_full_ladder import _md
 from .test_weather_baseline_aliveness import (
     BOOK,
@@ -60,23 +61,20 @@ from .test_weather_baseline_aliveness import (
 
 
 @pytest.fixture(autouse=True)
-def _no_database(monkeypatch):
-    """HERMETIC BY CONSTRUCTION (#2373 round 2). Composing a book builds a ``PgEventBus``
+def no_database(monkeypatch):
+    """HERMETIC BY CONSTRUCTION (#2373 rounds 2-3). Composing a book builds a ``PgEventBus``
     (it connects for LISTEN/NOTIFY), and a trip consults ``LessonsStore`` through
     ``sibyl.db``. Unsealed, both opened a real libpq connection to whatever host the
-    environment names (the round-1 verifier's run reached the local dev DB and was stopped
-    only by the db-name check). Here every attempt raises before a socket opens: a new
-    connection, and a borrow from a pool some earlier test in this worker created. Every
-    path that reaches them is fail-soft, so they run as they do in CI without PG."""
-    import psycopg2
+    environment names. Sealed here (``tests/unit/pg_seal.py``), and measured: no test may
+    reach libpq."""
+    seal = seal_database(monkeypatch)
+    yield seal
+    assert seal.reached_libpq == 0, "a connection attempt got past the seal to libpq"
 
-    import sibyl.db as sibyl_db
 
-    def refuse(*args: Any, **kwargs: Any):
-        raise psycopg2.OperationalError("no database in the #2373 trip tests")
-
-    monkeypatch.setattr(psycopg2, "connect", refuse)
-    monkeypatch.setattr(sibyl_db.SibylDatabase, "_fresh_connection", refuse)
+def test_every_test_in_this_module_is_sealed(request):
+    """The seal must be AUTOUSE: a test that forgot to ask for it would reach a database."""
+    assert "no_database" in request.fixturenames
 
 
 # --------------------------------------------------------------------------------------
@@ -235,6 +233,15 @@ def test_with_layer_1_overridden_a_tripped_book_still_places_no_order(tmp_path, 
     assert seams.venue_writes == []
 
 
+def test_control_with_layer_1_overridden_an_untripped_book_places_orders(tmp_path, monkeypatch):
+    """#2373 round 3 (N2c survived round 2): the direct gate keys on the TRIP, never on the
+    override flag. Overridden and untripped, the book trades as on base."""
+    trader, _db, seams = _compose_book(tmp_path, monkeypatch, enforce_kill_switch=False)
+    _cycle(trader)
+    assert not trader._risk_manager.kill_switch.is_triggered
+    assert seams.placed, "an overridden, untripped book must still place its orders"
+
+
 def _price_feed_of(trader, kind):
     feeds = [trader._price_feed]
     while feeds:
@@ -312,8 +319,9 @@ def test_a_tripped_book_does_not_sweep_fill_a_resting_order_against_a_stale_book
 
 
 def test_control_untripped_the_same_book_does_fill_the_resting_order(tmp_path, monkeypatch):
-    """The control that makes the red above mean something: untripped, the same sync fills."""
-    assert _stale_book_fills(tmp_path, monkeypatch, trip=False) != []
+    """The control that makes the red above mean something: untripped, the same sync fills
+    the resting order, exactly (the fill the round-1 head made while tripped)."""
+    assert _stale_book_fills(tmp_path, monkeypatch, trip=False) == [(CONTRACTS[3], "yes", 49, 2)]
 
 
 # --------------------------------------------------------------------------------------
@@ -348,6 +356,7 @@ def _ladder_trader(
     held: list[Position] | None = None,
     enforce_feature_health: bool = False,
     enforce_data_quality_halt: bool = False,
+    enforce_kill_switch: bool = True,
 ):
     """A LiveTrader with a REAL RiskManager (so Layer 1 runs) and a stub strategy.
     ``tick(cid)`` and ``cycle()`` return the signals the strategy emits."""
@@ -374,6 +383,7 @@ def _ladder_trader(
         config=RiskManagerConfig(
             enforce_feature_health=enforce_feature_health,
             enforce_data_quality_halt=enforce_data_quality_halt,
+            enforce_kill_switch=enforce_kill_switch,
         ),
     )
 
@@ -549,3 +559,61 @@ def test_a_data_quality_halt_is_still_reported_every_time(monkeypatch):
     assert set(_layers(m["audit"])) == {"kill_switch"}
     assert m["trade_logger"].log_risk_breach.call_count == 3
     assert m["alert_manager"].alert_risk_breach.call_count == 3
+
+
+def _reasons(audit: MagicMock) -> list[str]:
+    return [c.args[1].reason for c in audit.log_risk_check.call_args_list]
+
+
+def test_the_direct_gate_refuses_as_the_kill_switch_and_is_never_cached(caplog):
+    """#2373 round 3 (N6 survived round 2). Under the override (Layer 1 not enforced) the
+    direct gate's refusal is a KILL-SWITCH refusal:
+    * its layer is ``kill_switch``, so the first is reported and the rest are counted;
+    * it stays out of the 5-minute rejection cache, so it cannot outlive a reset: the cycle
+      after the reset trades.
+    Relabelled to any other layer, it would be cached and the post-reset signal skipped."""
+    trader, m = _ladder_trader([CID_A], tick=lambda cid: [_signal(cid)], enforce_kill_switch=False)
+    ks = trader._risk_manager.kill_switch
+    ks.manual_trigger("test #2373 override")
+    with caplog.at_level(logging.INFO, logger="sibyl.execution.live_trader"):
+        _run(trader, cycles=3)
+    assert set(_layers(m["audit"])) == {"kill_switch"}
+    assert set(_reasons(m["audit"])) == {"Kill switch active (direct trip gate)"}
+    assert trader._signal_rejection_cache == {}, "a trip's refusal must never be cached"
+    assert m["trade_logger"].log_risk_breach.call_count == 1
+    assert m["alert_manager"].alert_risk_breach.call_count == 1
+    assert trader.stats["kill_switch_breaches_counted"] == 2
+    m["executor"].submit_signal.assert_not_awaited()
+    ks.reset()
+    _run(trader)
+    m["executor"].submit_signal.assert_awaited_once()
+
+
+def test_control_with_layer_1_overridden_an_untripped_ladder_submits():
+    """The ladder form of the untripped override control (N2c)."""
+    trader, m = _ladder_trader([CID_A], tick=lambda cid: [_signal(cid)], enforce_kill_switch=False)
+    _run(trader)
+    m["executor"].submit_signal.assert_awaited_once()
+
+
+def test_while_tripped_no_data_quality_refusal_can_arise(monkeypatch):
+    """The invariant _report_risk_breach's docstring rests on (#2373 round 3, item 5).
+    Enforced, Layer 1 returns the TRIP's refusal before it reads the data-quality halt.
+    Overridden, Layer 1 does not run at all, and the direct gate is the refusal."""
+    monkeypatch.setattr("sibyl.risk.data_quality_halt.is_halted", lambda *a, **k: True)
+    enforced, m1 = _ladder_trader(
+        [CID_A], cycle=lambda: [_signal(CID_A)], enforce_data_quality_halt=True
+    )
+    enforced._risk_manager.kill_switch.manual_trigger("the trip")
+    _run(enforced)
+    assert _reasons(m1["audit"]) == ["Kill switch active: manual: the trip"]
+
+    overridden, m2 = _ladder_trader(
+        [CID_A],
+        tick=lambda cid: [_signal(cid)],
+        enforce_data_quality_halt=True,
+        enforce_kill_switch=False,
+    )
+    overridden._risk_manager.kill_switch.manual_trigger("the trip")
+    _run(overridden)
+    assert _reasons(m2["audit"]) == ["Kill switch active (direct trip gate)"]

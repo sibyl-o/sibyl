@@ -2872,7 +2872,7 @@ class LiveTrader:
                 result = RiskCheckResult(
                     approved=False,
                     signal=signal,
-                    reason="Kill switch active (direct trip gate; Layer 1 not enforced)",
+                    reason="Kill switch active (direct trip gate)",
                     layer="kill_switch",
                     original_quantity=signal.quantity,
                     kill_switch_active=True,
