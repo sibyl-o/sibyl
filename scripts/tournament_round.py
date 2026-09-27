@@ -618,8 +618,17 @@ def complete_pending_tickets(
 def _drop_stale_matrix(tournament: Any, as_of: str) -> None:
     """F2: a round whose matrix could not be built must not keep an EARLIER run's matrix
     for the same ``as_of`` (a re-run on other data would be judged on stale rows). With no
-    matrix the gate falls back to Bonferroni over K, the fail-closed direction."""
-    if tournament.state.family_matrices.pop(as_of, None) is not None:
+    matrix the gate falls back to Bonferroni over K, the fail-closed direction.
+
+    Only weather records matrices, and the walk matches a matrix to its round on the UTC
+    INSTANT, so the drop does too: a legacy key stored under another offset (a state
+    written before --as-of was normalised) is the same round's matrix and goes with it."""
+    target = _utc(as_of)
+    matrices = tournament.state.family_matrices
+    stale = [k for k in matrices if k == as_of or (target is not None and _utc(k) == target)]
+    for k in stale:
+        del matrices[k]
+    if stale:
         tournament.state.save(tournament.state_path)
 
 
@@ -828,7 +837,13 @@ def main() -> int:
         )
         return 1
 
-    as_of = _as_of_utc(args.as_of) if args.as_of else _now_iso()
+    # Weather stores round_at as UTC (its paired gate orders rounds by the string). Every
+    # other domain's --as-of is stored exactly as typed, as before: normalising it moved
+    # an equities re-run of a date-only round onto a second key (round 3, [CODE] 1).
+    if args.as_of and args.domain == "weather":
+        as_of = _as_of_utc(args.as_of)
+    else:
+        as_of = args.as_of or _now_iso()
 
     # RSI PR-5: register the committed weather family BEFORE scoring. A θ registered
     # now falls after as_of, so this round skips it as not yet forward. The same

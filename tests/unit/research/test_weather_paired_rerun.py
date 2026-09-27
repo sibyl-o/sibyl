@@ -200,6 +200,42 @@ def test_the_weekly_main_stores_an_offset_as_of_as_utc(tmp_path, monkeypatch):
     assert theta_ats == {AS_OF_UTC}
 
 
+@pytest.mark.parametrize(
+    ("domain", "typed", "stored"),
+    [
+        ("equities", "2026-09-29", "2026-09-29"),
+        ("equities", "2026-09-29T02:36:00-04:00", "2026-09-29T02:36:00-04:00"),
+        ("crypto", "2026-09-29T06:41:58Z", "2026-09-29T06:41:58Z"),
+        ("weather", AS_OF_EDT, AS_OF_UTC),
+    ],
+)
+def test_only_weather_normalises_the_as_of(monkeypatch, domain, typed, stored):
+    """Round 3 [CODE] 1: normalising --as-of for EVERY domain moved a production-domain
+    decision (an equities re-run of a date-only round stored a second, differently keyed
+    round, and the strict gate's streak fell from 5 to 1). Only weather stores UTC; every
+    other domain's --as-of is scored and stored exactly as typed, as before."""
+    import sys
+    from unittest.mock import MagicMock
+
+    from sibyl.research import tournament_registry as tr
+
+    from .test_weather_challenger import _round_script
+
+    mod = _round_script()
+    seen: list[str] = []
+    # main() imports these from the registry at call time.
+    monkeypatch.setattr(tr, "get_tournament_or_none", lambda d: MagicMock(domain=d))
+    monkeypatch.setattr(tr, "get_scorer_or_none", lambda d: MagicMock())
+    monkeypatch.setattr(mod, "score_active_challengers",
+                        lambda **kw: seen.append(kw["as_of"]) or [])  # fmt: skip
+    monkeypatch.setattr(mod, "complete_pending_tickets", lambda **kw: {})
+    monkeypatch.setattr(mod, "record_family_matrix", lambda **kw: "stub")
+    monkeypatch.setattr(sys, "argv", ["tournament_round.py", "--domain", domain, "--all-active",
+                                      "--as-of", typed, "--skip-promote"])  # fmt: skip
+    assert mod.main() == 0
+    assert seen == [stored]
+
+
 def test_as_of_utc_refuses_an_unparsed_stamp():
     """main() rejects a bad --as-of at parse time. The helper also refuses, so a caller
     that skips that check can never store an unparsed stamp as a round_at."""
@@ -334,3 +370,67 @@ def test_a_legacy_matrix_key_under_another_offset_still_matches_its_round(tmp_pa
     _decide(t, reg)
     pg = next(r for r in rows if r["subject_id"] == spec.name)["reason_detail"]["paired_gate"]
     assert [s["method"] for s in pg["streak"]] == ["maxstat"] * 3
+
+
+def test_a_failed_rerun_drops_a_legacy_offset_keyed_stale_matrix(tmp_path, monkeypatch):
+    """Round 3 [CODE] 3: a re-run whose matrix cannot be built must drop the EARLIER
+    run's matrix for the same instant, whatever offset its key was stored under. Popping
+    only the exact UTC string left a legacy "-04:00" key in place, which the walk then
+    matched to the round and judged by max-stat on stale rows (the base dropped it:
+    Bonferroni)."""
+    import sibyl.research.verdicts as V
+    from sibyl.research import weather_fitness as wf
+
+    from .test_weather_challenger import _round_script
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw))
+    _, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {THETA: _good25()})
+    (spec,) = specs.values()
+    newest = max(t.state.family_matrices)
+    t.state.family_matrices["2026-10-05T13:00:00-04:00"] = t.state.family_matrices.pop(newest)
+    monkeypatch.setattr(wf, "score_family_round", lambda **kw: "n_events=1 (insufficient)")
+    note = _round_script().record_family_matrix(tournament=t, as_of=newest, window_days=7)
+    assert note.startswith("no matrix")
+    assert all(k not in t.state.family_matrices for k in (newest, "2026-10-05T13:00:00-04:00"))
+    _decide(t, reg)
+    pg = next(r for r in rows if r["subject_id"] == spec.name)["reason_detail"]["paired_gate"]
+    # The streak is listed newest first (weather_paired_gate.paired_streak).
+    assert [s["method"] for s in pg["streak"]] == ["bonferroni", "maxstat", "maxstat"]
+
+
+def test_dropping_a_stale_matrix_never_touches_another_instant(tmp_path, monkeypatch):
+    from .test_weather_challenger import _round_script
+
+    _, t, _, _ = _v3_tour(tmp_path, monkeypatch, {THETA: _good25()})
+    keys = sorted(t.state.family_matrices)
+    _round_script()._drop_stale_matrix(t, "2026-10-05T17:00:01+00:00")  # one second off
+    assert sorted(t.state.family_matrices) == keys
+
+
+def test_the_lead_streak_groups_legacy_mixed_offset_rounds_by_instant(tmp_path, monkeypatch):
+    """Round 3 [CODE] 2: the lead streak grouped state.rounds by the RAW round_at string.
+    Legacy storage with one round under a -04:00 spelling split that round into two
+    cohorts (the θ alone in one, the baseline alone in the other), so the streak broke
+    there while the deduped state had none. It now reads the deduped records. The
+    control: the base grouping on the same legacy state gives a different streak."""
+    from sibyl.research.tournament import Tournament
+
+    _, canon, _, specs = _v3_tour(tmp_path / "a", monkeypatch, {THETA: _good25()})
+    (spec,) = specs.values()
+    _, legacy, _, _ = _v3_tour(tmp_path / "b", monkeypatch, {THETA: _good25()})
+    newest = max(r["round_at"] for r in legacy.state.rounds)
+    assert newest == "2026-10-05T17:00:00+00:00"
+    for raw in legacy.state.rounds:  # a state written before round_at was stored as UTC
+        if raw["round_at"] == newest and raw["challenger_name"] == spec.name:
+            raw["round_at"] = "2026-10-05T13:00:00-04:00"
+    want = canon._consecutive_lead_streak(spec.name)
+    assert want > 0, "the fixture's θ must lead, or the comparison proves nothing"
+    assert legacy._consecutive_lead_streak(spec.name) == want
+    board = {e.challenger_name: e for e in legacy.compute_leaderboard()}
+    canon_board = {e.challenger_name: e for e in canon.compute_leaderboard()}
+    assert (
+        board[spec.name].consecutive_lead_rounds == canon_board[spec.name].consecutive_lead_rounds
+    )
+    assert Tournament._lead_cohorts(legacy) != Tournament._lead_cohorts(canon)
+    assert Tournament._consecutive_lead_streak.__get__(legacy)(spec.name) == want  # dispatch

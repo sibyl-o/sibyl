@@ -1288,13 +1288,19 @@ class Tournament:
         # 7 in one direction and 6 in the other.
         return abs((newer - older).total_seconds()) >= cls.MIN_ROUND_SPACING_DAYS * 86400
 
-    def _consecutive_lead_streak(self, challenger_name: str) -> int:
-        """How many of the most-recent rounds did this challenger lead by ≥promotion_ic_delta?"""
-        # Walk rounds chronologically newest-first per round_at timestamp.
+    def _lead_cohorts(self) -> dict[str, dict[str, RoundResult]]:
+        """Every recorded round grouped by ``round_at``, the last-recorded record of each
+        challenger winning: the lead streak's input."""
         rounds_by_at: dict[str, dict[str, RoundResult]] = {}
         for raw in self.state.rounds:
             r = RoundResult(**{k: raw[k] for k in raw if k in RoundResult.__dataclass_fields__})
             rounds_by_at.setdefault(r.round_at, {})[r.challenger_name] = r
+        return rounds_by_at
+
+    def _consecutive_lead_streak(self, challenger_name: str) -> int:
+        """How many of the most-recent rounds did this challenger lead by ≥promotion_ic_delta?"""
+        # Walk rounds chronologically newest-first per round_at timestamp.
+        rounds_by_at = self._lead_cohorts()
         sorted_ats = sorted(rounds_by_at.keys(), reverse=True)
         streak = 0
         last_counted_at: str | None = None
@@ -3408,21 +3414,29 @@ class WeatherTournament(Tournament):
 
     def rounds_for(self, challenger_name: str) -> list[RoundResult]:
         """ONE record per round: the LAST-recorded of each round_at, keyed on the UTC
-        instant, with round_at handed out as UTC. Every weather consumer reads here: the
-        leaderboard (mean_ic, std_ic, ic_ir, n_rounds, the DSR's n), the baseline bar
-        (_measured_baseline_ic), the posterior floor, and the paired walk.
+        instant, with round_at handed out as UTC. The tournament's weather consumers read
+        here: the leaderboard (mean_ic, std_ic, ic_ir, n_rounds, the DSR's n), the baseline
+        bar (_measured_baseline_ic), the posterior floor, and the paired walk. One reader
+        outside the class does not: ``scripts/cross_domain_tournament_digest.py`` reads the
+        state file's ``rounds`` raw, into an LLM prompt only (no gate or verdict).
 
         A re-run of one --as-of (late settlements, a correction) APPENDS a second record
         at the same round_at. Without this, a round counted twice, and the paired walk
         met the stale twin first, so a correction that failed climatology was skipped as
         "not spaced" and the stale streak promoted.
 
-        The ONE reader that bypasses this is the base lead streak
-        (:meth:`_consecutive_lead_streak`), which groups ``state.rounds`` by the RAW
-        round_at string, last-recorded wins. For weather that is the same rule only
-        because :meth:`record_round` stores UTC (measured on gmk 2026-09-26: 16 weather
-        records, all UTC, no duplicate). A test pins it.
+        The lead streak reads the same records through :meth:`_lead_cohorts`, so legacy
+        storage under mixed offsets groups by instant there too.
+
+        ORDER: this does not sort. A surviving record keeps the position of the FIRST
+        record at its instant (recorded order). The paired walk and the lead streak sort
+        by round_at themselves.
         """
+        return [r for r in self._latest_records(challenger_name) if self._round_counts(r)]
+
+    def _latest_records(self, challenger_name: str) -> list[RoundResult]:
+        """The last-recorded record of each UTC instant, round_at handed out as UTC,
+        BEFORE the evidence filter. Warns once per (challenger, round_at) re-run."""
         latest: dict[str, RoundResult] = {}
         dupes: set[str] = set()
         for r in self._recorded_rounds(challenger_name):
@@ -3442,7 +3456,18 @@ class WeatherTournament(Tournament):
                 challenger_name,
                 ", ".join(fresh),
             )
-        return [r for r in latest.values() if self._round_counts(r)]
+        return list(latest.values())
+
+    def _lead_cohorts(self) -> dict[str, dict[str, RoundResult]]:
+        """The base grouping, on each challenger's deduped records: keyed on the UTC
+        instant, last-recorded wins, unfiltered as the base is. The base groups the RAW
+        round_at string, so a round stored under two offsets split into two cohorts
+        (round 3 [CODE] 2)."""
+        cohorts: dict[str, dict[str, RoundResult]] = {}
+        for name in dict.fromkeys(raw["challenger_name"] for raw in self.state.rounds):
+            for r in self._latest_records(name):
+                cohorts.setdefault(r.round_at, {})[name] = r
+        return cohorts
 
     def _round_counts(self, result: RoundResult) -> bool:
         return self._not_evidence(result) is None
