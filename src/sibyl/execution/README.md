@@ -183,6 +183,7 @@ Designed as a daily scheduled task (cron 6am ET). Supports alert dispatch and co
 | File | Purpose |
 |------|---------|
 | `live_trader.py` | `LiveTrader`: main async loop, systemd watchdog, SIGTERM/SIGUSR1, trace ID |
+| `signal_registry_store.py` | Each book's signal registry (the signal that opened each position, for pairing its settlement) persisted to ITS OWN file, `<checkpoint filename>.signal_registry.json` (#2365). Until then 12 books in gmk's `data/` shared one `signal_registry.json`: last writer won, then concurrent shutdowns corrupted it. Writes are atomic and durable (a per-writer temp, fsync, `os.replace`, directory fsync). An unreadable file is renamed aside under an `O_EXCL`-reserved name, logged at ERROR and counted in `LOAD_COUNTS` (in `LiveTrader.stats`); the book always starts. `explain_signal` is the whole MCP `sibyl_signal_explain` tool (#2368): it searches every book's file two levels deep, never the retired shared name and never through a link. |
 | `trade_executor.py` | `TradeExecutor`: order submission, retry, batch, cost model, maker positioning, stale sweep |
 | `dual_executor.py` | `DualExchangeExecutor`: routes signals to Kalshi/Polymarket by metadata |
 | `arb_orchestrator.py` | `ArbOrchestrator`: cross-exchange scan-execute-monitor loop |

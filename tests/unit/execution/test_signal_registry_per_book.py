@@ -20,7 +20,9 @@ which is the window the 09-24 concurrent shutdowns hit.
 
 from __future__ import annotations
 
+import ast
 import json
+import logging
 import os
 import stat
 import tempfile
@@ -573,3 +575,233 @@ async def test_a_shutdown_with_an_empty_registry_clears_the_books_file(tmp_path)
     await _stop_book(a, A_REG)
     await _stop_book(a, {})
     assert _restore(a) == {}
+
+
+# ── #2368: round 2's surviving mutants, the panel's code items, and the MCP tool ──────
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    st = path.stat()
+    return (st.st_dev, st.st_ino)
+
+
+def test_the_fsynced_directory_is_the_registry_files_own(tmp_path, monkeypatch):
+    """K2c/K2d: the directory fsynced after the replace IS ``path.parent``, by identity:
+    not its parent, and not the cwd."""
+    a = tmp_path / "book" / "sub" / "paper_mlb_state.json"
+    a.parent.mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    synced: list[tuple[int, int]] = []
+    real = os.fsync
+
+    def fsync(fd: int) -> None:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            synced.append((st.st_dev, st.st_ino))
+        real(fd)
+
+    monkeypatch.setattr(store.os, "fsync", fsync)
+    store.save_registry(a, A_REG)
+    assert synced == [_identity(a.parent)]
+
+
+@pytest.mark.parametrize("fails", ["open", "fsync", "close"])
+def test_a_directory_that_cannot_be_synced_is_logged_and_the_save_stands(
+    tmp_path, monkeypatch, caplog, fails
+):
+    """K2g, and the panel's close item: the new file is already in place, so failing to
+    open, fsync or close its directory is ONE warning, never raised. A raise would report
+    a committed save as failed."""
+    a = tmp_path / "paper_mlb_state.json"
+    real_open, real_fsync, real_close = os.open, os.fsync, os.close
+
+    def is_dir(fd: int) -> bool:
+        return stat.S_ISDIR(os.fstat(fd).st_mode)
+
+    def open_(path: Any, flags: int, *args: Any, **kw: Any) -> int:
+        if fails == "open" and Path(path) == tmp_path:
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, flags, *args, **kw)
+
+    def fsync(fd: int) -> None:
+        if fails == "fsync" and is_dir(fd):
+            raise OSError(5, "Input/output error")
+        real_fsync(fd)
+
+    def close(fd: int) -> None:
+        directory = is_dir(fd)
+        real_close(fd)
+        if fails == "close" and directory:
+            raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(store.os, "open", open_)
+    monkeypatch.setattr(store.os, "fsync", fsync)
+    monkeypatch.setattr(store.os, "close", close)
+    with caplog.at_level(logging.DEBUG, logger=store.__name__):
+        path = store.save_registry(a, A_REG)
+    assert json.loads(path.read_text()) == A_REG
+    assert [(r.levelname, f"could not {fails}" in r.getMessage()) for r in caplog.records] == [
+        ("WARNING", True)
+    ]
+
+
+def test_an_unreadable_directory_is_logged_at_error(tmp_path, monkeypatch, caplog):
+    """K4g: the level the docstring promises; an alert filtering at ERROR would miss a
+    WARNING."""
+    a = tmp_path / "paper_mlb_state.json"
+    real = Path.is_file
+
+    def is_file(self: Path) -> bool:
+        if self.name.endswith(".signal_registry.json"):
+            raise PermissionError(13, "Permission denied")
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    with caplog.at_level(logging.DEBUG, logger=store.__name__):
+        assert store.load_registry(a) == {}
+    assert [(r.levelname, "cannot be checked" in r.getMessage()) for r in caplog.records] == [
+        ("ERROR", True)
+    ]
+
+
+def test_the_search_takes_two_directories_and_not_a_third(tmp_path):
+    """K7k: the bound's off-by-one. Depth 2 is searched; depth 3 is not."""
+    for rel in ("top.json", "d1/one.json", "d1/d2/two.json", "d1/d2/d3/three.json"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / (rel + store.SUFFIX)).write_text("{}")
+    assert {p.relative_to(tmp_path).as_posix() for p in store.book_registry_files(tmp_path)} == {
+        "top.json.signal_registry.json",
+        "d1/one.json.signal_registry.json",
+        "d1/d2/two.json.signal_registry.json",
+    }
+
+
+def test_the_search_never_follows_a_link(tmp_path):
+    """The panel's MEDIUM (OpenAI): a link NAMED like a book's registry is an alias, not a
+    book, whatever it points at: the retired shared file, or another book's file. A book's
+    writer never makes one (``os.replace`` replaces a link with a regular file). A linked
+    directory is not descended either. gmk, 2026-09-27T02:00:54Z: 0 registry-shaped links
+    under data/, 15 regular registry files, 1 directory link (a dashboard-audit
+    baseline)."""
+    cid = next(iter(A_REG))
+    data = tmp_path / "data"
+    store.save_registry(data / "paper_mlb_state.json", A_REG)
+    (data / "signal_registry.json").write_text(json.dumps({cid: {"side": "SHARED"}}))
+    book = data / "tournament" / "b"
+    book.mkdir(parents=True)
+    (book / "state.json.signal_registry.json").symlink_to(data / "signal_registry.json")
+    (book / "alias.json.signal_registry.json").symlink_to(_own(data / "paper_mlb_state.json"))
+    outside = tmp_path / "outside"
+    store.save_registry(outside / "x.json", {cid: {"side": "OUTSIDE"}})
+    (data / "linked").symlink_to(outside, target_is_directory=True)
+    own = _own(data / "paper_mlb_state.json").name
+    assert [p.relative_to(data).as_posix() for p in store.book_registry_files(data)] == [own]
+    out = store.explain_contract(data, cid)
+    assert out["books"] == {own: A_REG[cid]} and out["unreadable"] == []
+
+
+def test_a_file_swapped_for_a_link_after_the_listing_is_unreadable_not_followed(
+    tmp_path, monkeypatch
+):
+    """The listing's check and the read are two moments: the read itself refuses a link
+    (``O_NOFOLLOW``), so a swap in between is reported, never followed."""
+    cid = next(iter(A_REG))
+    store.save_registry(tmp_path / "paper_mlb_state.json", A_REG)
+    (tmp_path / "signal_registry.json").write_text(json.dumps({cid: {"side": "SHARED"}}))
+    own = _own(tmp_path / "paper_mlb_state.json")
+    real = store.book_registry_files
+
+    def listed_then_swapped(directory: Any) -> list[Path]:
+        files = real(directory)
+        own.unlink()
+        own.symlink_to(tmp_path / "signal_registry.json")
+        return files
+
+    monkeypatch.setattr(store, "book_registry_files", listed_then_swapped)
+    out = store.explain_contract(tmp_path, cid)
+    assert out["found"] is False and out["books"] == {} and out["unreadable"] == [own.name]
+
+
+def test_the_reported_mtime_is_the_read_files_even_if_it_moves_after(tmp_path, monkeypatch):
+    """The panel's LOW race (GLM, Kimi): the path was stat()ed AFTER the read, so a
+    rename-aside in between raised out of the MCP tool. The mtime comes from the
+    descriptor that was read."""
+    a = tmp_path / "paper_mlb_state.json"
+    store.save_registry(a, A_REG)
+    own = _own(a)
+    os.utime(own, (1_700_000_000, 1_700_000_000))
+    real = json.loads
+
+    def loads_then_moved(text: Any, *args: Any, **kw: Any) -> Any:
+        out = real(text, *args, **kw)
+        if own.exists():
+            own.rename(own.with_name(own.name + ".corrupt-20260927T000000Z"))
+        return out
+
+    monkeypatch.setattr(store.json, "loads", loads_then_moved)
+    out = store.explain_contract(tmp_path, next(iter(A_REG)))
+    assert out["found"] is True
+    assert out["registry_mtime"] == datetime.fromtimestamp(1_700_000_000, tz=UTC).isoformat()
+
+
+def _fake_repo(root: Path) -> Path:
+    """A repo root (its marker) with this module's path inside it."""
+    mod = root / "src" / "sibyl" / "execution" / "signal_registry_store.py"
+    mod.parent.mkdir(parents=True)
+    mod.write_text("")
+    (root / "pyproject.toml").write_text("")
+    return mod
+
+
+def test_the_explain_tool_reads_the_env_override(tmp_path, monkeypatch):
+    """R-X3/R-X6/K7u, in CI: the tool's whole behaviour is ``store.explain_signal`` (the
+    wrapper needs the ``mcp`` extra, which no CI job installs). The override is read from
+    the PROCESS environment, and the answer says how the directory was chosen."""
+    cid = next(iter(A_REG))
+    chosen = tmp_path / "chosen"
+    store.save_registry(chosen / "paper_mlb_state.json", A_REG)
+    monkeypatch.setenv(store.REGISTRY_DIR_ENV, str(chosen))
+    out = store.explain_signal(cid)
+    assert out["found"] is True and out["signal"] == A_REG[cid]
+    assert out["registry_dir"] == f"{store.REGISTRY_DIR_ENV}={chosen}"
+
+
+def test_the_explain_tool_falls_back_to_the_repo_data_dir_never_the_cwd(tmp_path, monkeypatch):
+    """R-X4: without the override, ``<repo root>/data``, wherever the process runs."""
+    cid = next(iter(A_REG))
+    repo = tmp_path / "repo"
+    mod = _fake_repo(repo)
+    store.save_registry(repo / "data" / "paper_mlb_state.json", A_REG)
+    cwd = tmp_path / "cwd"
+    store.save_registry(cwd / "data" / "paper_mlb_state.json", {cid: {"side": "CWD"}})
+    monkeypatch.chdir(cwd)
+    out = store.explain_signal(cid, env={}, start=mod)
+    assert out["found"] is True and out["signal"] == A_REG[cid]
+    assert out["registry_dir"] == f"the repo root {repo.resolve()} (pyproject.toml) + data/"
+
+
+@pytest.mark.parametrize("bad", ["", None, 7])
+def test_the_explain_tool_refuses_a_missing_contract_id(bad):
+    with pytest.raises(ValueError, match="non-empty string"):
+        store.explain_signal(bad)
+
+
+def test_the_mcp_tool_is_one_call_to_the_store():
+    """CI cannot import the wrapper (``mcp`` is openclaw-only), so its SOURCE is pinned:
+    still registered as a tool, and a body that is exactly the store call. Everything
+    it does is then the store's, tested above."""
+    server = Path(__file__).resolve().parents[3] / "src" / "sibyl" / "mcp" / "server.py"
+    (fn,) = (
+        n
+        for n in ast.walk(ast.parse(server.read_text()))
+        if isinstance(n, ast.AsyncFunctionDef) and n.name == "sibyl_signal_explain"
+    )
+    assert [ast.unparse(d) for d in fn.decorator_list] == ["mcp.tool()"]
+    assert ast.unparse(fn.args) == "contract_id: str"
+    body = fn.body
+    if isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        body = body[1:]
+    assert [ast.unparse(s) for s in body] == [
+        "from sibyl.execution.signal_registry_store import explain_signal",
+        "return explain_signal(contract_id)",
+    ]

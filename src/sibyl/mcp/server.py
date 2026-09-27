@@ -730,8 +730,8 @@ async def sibyl_signal_explain(contract_id: str) -> Any:
     Searches every book's signal registry (one file per book,
     ``<checkpoint filename>.signal_registry.json``, #2365), never the retired shared
     ``signal_registry.json``. The directory is ``SIBYL_SIGNAL_REGISTRY_DIR``, else the
-    repo root's ``data/`` (found by its ``pyproject.toml``), searched two levels down.
-    Each row has model_prob, edge_cents, side, contributing_strategies,
+    repo root's ``data/`` (found by its ``pyproject.toml``), searched two levels down;
+    a link is never followed. Each row has model_prob, edge_cents, side, contributing_strategies,
     individual_edges, individual_confidences, vote_agreement, trace_id: everything
     needed to answer "why did Sibyl size into X" without crawling logs.
 
@@ -744,15 +744,15 @@ async def sibyl_signal_explain(contract_id: str) -> Any:
     book's latest registry snapshot holds the contract: the trader hasn't seen it yet,
     it expired, or the registries are stale (they are written at shutdown).
 
+    The whole tool is ``signal_registry_store.explain_signal``, which CI tests; this
+    wrapper stays one call to it (#2368 pins that shape, since CI cannot import ``mcp``).
+
     Args:
         contract_id: e.g. "KXBTC-26MAR2917-B70000".
     """
-    from sibyl.execution.signal_registry_store import explain_contract, resolve_registry_dir
+    from sibyl.execution.signal_registry_store import explain_signal
 
-    if not contract_id or not isinstance(contract_id, str):
-        raise ValueError("contract_id must be a non-empty string")
-    directory, how = resolve_registry_dir()
-    return {**explain_contract(directory, contract_id), "registry_dir": how}
+    return explain_signal(contract_id)
 
 
 @mcp.tool()

@@ -20,8 +20,9 @@ which was 12 books in gmk's ``data/`` (2026-09-26).
   - a temp file unique to this writer, in the same directory;
   - an explicit mode (0644, or the previous file's);
   - fsync the file, then ``os.replace``, then fsync the directory.
-  A reader sees the old file or the new one, never a torn one, and a power loss cannot
-  drop the rename.
+  A reader sees the old file or the new one, never a torn one. Once the directory fsync
+  succeeds, a power loss cannot drop the rename; a directory that cannot be synced is
+  logged at WARNING, and the save stands.
 - **A file that cannot be read or parsed** is renamed aside under a name reserved with
   ``O_EXCL`` (so nothing is ever overwritten), logged at ERROR and counted in
   :data:`LOAD_COUNTS`.
@@ -31,6 +32,8 @@ which was 12 books in gmk's ``data/`` (2026-09-26).
 - **The retired shared file** (:data:`LEGACY_SHARED_NAME`) is never read or written
   again, and every load and search refuses it by name. It is left in place for the
   operator to archive.
+- **The MCP read** (:func:`explain_signal`, the whole of ``sibyl_signal_explain``) never
+  follows a link: a link named like a book's file is an alias, not a book (#2368).
 """
 
 from __future__ import annotations
@@ -102,9 +105,10 @@ def save_registry(checkpoint_path: str | os.PathLike[str], registry: dict[str, A
     """Write ``registry`` to the book's own file, atomically and durably, and return its
     path.
 
-    An empty registry is written too, so a stale earlier file is never reloaded. On any
-    failure the previous file is left intact and the temp file is removed; the error is
-    raised to the caller.
+    An empty registry is written too, so a stale earlier file is never reloaded. A
+    failure BEFORE the replace leaves the previous file intact, removes the temp file and
+    is raised to the caller. After it, the new file stands: a directory that cannot be
+    opened, fsynced or closed is logged (:func:`_fsync_dir`), not raised.
     """
     path = _refuse_legacy(registry_path(checkpoint_path))
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -130,7 +134,8 @@ def save_registry(checkpoint_path: str | os.PathLike[str], registry: dict[str, A
 
 def _fsync_dir(directory: Path) -> None:
     """Make the rename itself durable. The file is already in place; a directory that
-    cannot be fsynced is logged, not raised, so the save is not reported as failed."""
+    cannot be opened, fsynced or closed is logged at WARNING, not raised, so the save is
+    not reported as failed."""
     try:
         dfd = os.open(directory, os.O_RDONLY)
     except OSError:
@@ -141,7 +146,10 @@ def _fsync_dir(directory: Path) -> None:
     except OSError:
         logger.warning("signal registry: could not fsync %s", directory, exc_info=True)
     finally:
-        os.close(dfd)
+        try:
+            os.close(dfd)
+        except OSError:
+            logger.warning("signal registry: could not close %s", directory, exc_info=True)
 
 
 def load_registry(checkpoint_path: str | os.PathLike[str]) -> dict[str, Any]:
@@ -244,24 +252,39 @@ def resolve_registry_dir(
 def book_registry_files(directory: str | os.PathLike[str]) -> list[Path]:
     """Every book's registry file in ``directory`` or up to :data:`MAX_SEARCH_DEPTH`
     directories below it (books live in subdirectories too), sorted. Never the retired shared
-    file, a renamed-aside file or a temp file (:func:`is_book_registry`)."""
+    file, a renamed-aside file or a temp file (:func:`is_book_registry`), and never a link:
+    a linked file is an alias of some other file, not a book's, and a linked directory is
+    not descended."""
     root = Path(directory)
     found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         depth = len(Path(dirpath).relative_to(root).parts)
         if depth >= MAX_SEARCH_DEPTH:
             dirnames.clear()
         else:
             dirnames[:] = [d for d in dirnames if not d.startswith(".")]
-        found += [Path(dirpath) / f for f in filenames if is_book_registry(Path(f))]
+        found += [
+            Path(dirpath) / f
+            for f in filenames
+            if is_book_registry(Path(f)) and not os.path.islink(os.path.join(dirpath, f))
+        ]
     return sorted(found)
+
+
+def _read_without_following(path: Path) -> tuple[Any, os.stat_result]:
+    """``path``'s parsed JSON and the stat of the very file that was read. The open refuses
+    a link (``O_NOFOLLOW``), so a file swapped for one after a listing is reported
+    unreadable, never followed; and the stat cannot race a later rename-aside."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as fh:
+        st = os.fstat(fh.fileno())
+        return json.loads(fh.read()), st
 
 
 def explain_contract(directory: str | os.PathLike[str] | None, contract_id: str) -> dict[str, Any]:
     """Every book's registration of ``contract_id`` under ``directory`` (the MCP
     ``sibyl_signal_explain`` tool's read), keyed by each file's path relative to it. The
-    retired shared file is never read, an unreadable book file is reported, and a
-    missing directory says so."""
+    retired shared file is never read, a link is never followed, an unreadable book file
+    is reported, and a missing directory says so."""
     if directory is None:
         return {"contract_id": contract_id, "found": False,
                 "error": "no signal registry directory to search"}  # fmt: skip
@@ -275,27 +298,44 @@ def explain_contract(directory: str | os.PathLike[str] | None, contract_id: str)
                 "error": f"no book signal registry under {root}"}  # fmt: skip
     books: dict[str, Any] = {}
     unreadable: list[str] = []
-    first: Path | None = None
+    first: tuple[str, os.stat_result] | None = None
     for path in files:
         key = str(path.relative_to(root))
         try:
-            registry = json.loads(path.read_text())
+            registry, st = _read_without_following(path)
         except (ValueError, OSError):
             unreadable.append(key)
             continue
         if isinstance(registry, dict) and contract_id in registry:
             books[key] = registry[contract_id]
-            first = first or path
+            first = first or (key, st)
     out: dict[str, Any] = {
         "contract_id": contract_id,
         "found": first is not None,
-        "signal": books[str(first.relative_to(root))] if first is not None else None,
+        "signal": books[first[0]] if first is not None else None,
         "books": books,
         "unreadable": unreadable,
     }
     if first is not None:
-        mtime = datetime.fromtimestamp(first.stat().st_mtime, tz=UTC)
-        out["book"] = str(first.relative_to(root))
+        mtime = datetime.fromtimestamp(first[1].st_mtime, tz=UTC)
+        out["book"] = first[0]
         out["registry_mtime"] = mtime.isoformat()
         out["registry_age_seconds"] = round((datetime.now(UTC) - mtime).total_seconds(), 1)
     return out
+
+
+def explain_signal(
+    contract_id: str,
+    env: Mapping[str, str] | None = None,
+    start: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """The MCP ``sibyl_signal_explain`` tool, whole. The server's wrapper is one call to
+    this, so CI (which does not install the ``mcp`` extra) tests everything the tool does.
+
+    The directory is :func:`resolve_registry_dir`'s (``env`` and ``start`` default to the
+    process environment and this module), and the answer says how it was chosen, under
+    ``registry_dir``."""
+    if not contract_id or not isinstance(contract_id, str):
+        raise ValueError("contract_id must be a non-empty string")
+    directory, how = resolve_registry_dir(env, start)
+    return {**explain_contract(directory, contract_id), "registry_dir": how}
