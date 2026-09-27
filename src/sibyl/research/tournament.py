@@ -3801,7 +3801,11 @@ class WeatherTournament(Tournament):
                 digest = (entry.metrics or {}).get("config_hash")
                 name = by_digest.get(digest, model_id)
                 spec = self.state.challengers.get(name) or {}
-                registered = _parse_utc(spec.get("registered_at"))
+                # A row with no tournament entry (its registration failed after the row
+                # was written) can never score; its clock runs from the ROW's time, so
+                # M1 names it instead of reading "not yet judged" forever.
+                registered_at = spec.get("registered_at") or entry.registered_at or None
+                registered = _parse_utc(registered_at)
                 d = decided.get(name)
                 verdict = run.verdicts.get(name)
                 members.append(
@@ -3819,7 +3823,7 @@ class WeatherTournament(Tournament):
                         "n_scored_rounds": len(self.rounds_for(name))
                         if name in self.state.challengers
                         else 0,
-                        "registered_at": spec.get("registered_at"),
+                        "registered_at": registered_at,
                         "eligible_runs": sum(
                             1
                             for ts in baseline_runs

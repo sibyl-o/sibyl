@@ -31,7 +31,7 @@ def _probe() -> Any:
 P = _probe()
 
 
-def _member(name: str, *, digest: str | None = None, status: str = "active", scored: int = 3,
+def _member(name: str, *, digest: str | None = None, status: str = "experimental", scored: int = 3,
             eligible: int = 3, judged: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
     return {"name": name, "digest": digest or f"d-{name}", "status": status,
             "n_scored_rounds": scored, "eligible_runs": eligible, "judged": judged}  # fmt: skip
@@ -93,23 +93,45 @@ def test_m1_passes_with_one_judged_theta():
 
 def test_m1_fails_when_a_registry_digest_is_missing_from_the_run():
     members = [_member("a", judged=_judged())]
-    out = P.classify(_facts(members, registry={"d-a": "active", "d-ghost": "active"}))
+    out = P.classify(_facts(members, registry={"d-a": "experimental", "d-ghost": "experimental"}))
     assert out["m1"]["status"] == "FAIL" and "d-ghost" in out["m1"]["detail"]
 
 
-@pytest.mark.parametrize(("eligible", "status"), [(2, "PASS"), (3, "FAIL")])
-def test_m1_names_a_never_scored_theta_and_fails_it_after_two_eligible_runs(eligible, status):
-    """Both sides of the grace boundary: at 2 eligible runs it is 'not yet judged' and
-    named; at 3 it is a named FAIL."""
+@pytest.mark.parametrize(
+    ("eligible", "scored", "status", "text"),
+    [
+        (1, 0, "PASS", "not yet judged"),
+        (2, 0, "FAIL", "never scored in ≥2"),
+        (2, 1, "PASS", None),
+        (0, 0, "PASS", "not yet judged"),
+    ],  # fmt: skip
+    ids=["1-run-pending", "2-runs-unscored-fails", "2-runs-scored-ok", "0-runs-pending"],
+)
+def test_m1_the_never_scored_boundary_is_two_completed_eligible_runs(eligible, scored, status,
+                                                                     text):  # fmt: skip
+    """tau's pins, two-sided: 1 run → not yet judged; 2 runs with 0 scored → FAIL; 2 runs
+    with 1 scored → no FAIL."""
     out = P.classify(
-        _facts([_member("a", judged=_judged()), _member("z", scored=0, eligible=eligible)])
+        _facts([_member("a", judged=_judged()), _member("z", scored=scored, eligible=eligible)])
     )
-    assert out["m1"]["status"] == status and "z" in out["m1"]["detail"]
+    assert out["m1"]["status"] == status, out["m1"]
+    if text:
+        assert text in out["m1"]["detail"] and "z" in out["m1"]["detail"]
+    else:
+        assert "z" not in out["m1"]["detail"].split("judged (")[0]
+
+
+@pytest.mark.parametrize("status", ["experimental", "shadow_production", "production"])
+def test_m1_counts_a_never_scored_theta_in_any_live_status(status):
+    """Live = not retired: a registered θ, or one already promoted."""
+    out = P.classify(_facts([_member("a", judged=_judged()),
+                             _member("z", status=status, scored=0, eligible=3)]))  # fmt: skip
+    assert out["m1"]["status"] == "FAIL" and "z" in out["m1"]["detail"]
 
 
 def test_m1_ignores_a_retired_never_scored_theta():
     out = P.classify(_facts([_member("a", judged=_judged()),
-                             _member("r", status="retired", scored=0, eligible=9)]))  # fmt: skip
+                             _member("r", status="deprecated", scored=0, eligible=9)]))  # fmt: skip
     assert out["m1"]["status"] == "PASS" and "r," not in out["m1"]["detail"]
 
 
@@ -128,6 +150,14 @@ def test_m1_fails_when_no_theta_was_judged_by_a_bound(method):
 def test_m2_passes_on_kk_coverage_by_maxstat_on_ten_events():
     out = P.classify(_facts([_member("a", judged=_judged(n=10))]))
     assert out["m2"]["status"] == "PASS"
+
+
+def test_m2s_floor_is_g2s_own_per_round_floor():
+    """tau's revised ruling (2026-09-27): N₂ = 10 paired events, G2's pre-registered
+    per-round floor."""
+    from sibyl.research.weather_paired_gate import PAIRED_GATE_V1
+
+    assert P.M2_MIN_EVENTS == PAIRED_GATE_V1.min_events_per_round == 10
 
 
 @pytest.mark.parametrize(
@@ -191,6 +221,38 @@ def test_the_classifier_reads_a_row_the_tournament_actually_wrote(tmp_path, monk
     assert out["m1"]["status"] == "PASS", out
     assert out["m2"]["status"] == "PASS", out
     assert out["m3"]["status"] == "FAIL" and "≥12" in out["m3"]["detail"]
+
+
+def test_a_live_never_scored_theta_in_a_real_run_fails_m1_and_a_retired_one_does_not(
+    tmp_path, monkeypatch
+):
+    """Through the REAL writer and the real retire path: B is registered and live but
+    never scores (3 eligible runs), C never scores and is retired. M1 FAILs naming B,
+    and C is not counted: tau's clock counts only runs while a θ is registered and
+    active, and a θ retired before scoring is not a FAIL. Family rows are registered
+    ``experimental`` and retired ``deprecated``; no row is ever ``active``."""
+    import sibyl.research.verdicts as V
+    from sibyl.research import weather_predictor as wp
+
+    from ..research.test_weather_paired_gate import _decide, _good25, _v3_tour
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    A, B, C = (0.5, 0.5), (0.25, 0.75), (2 / 3, 1 / 3)
+    _, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {A: _good25(), B: _good25(), C: _good25()},
+                                weeks={B: set(), C: set()})  # fmt: skip
+    t.deactivate_challenger(specs[C].name, reason="test: retired", registry=reg)
+    t.run_as_of = max(t.state.family_matrices)
+    _decide(t, reg)
+    (run,) = [r for r in rows if r["subject_kind"] == "family_run"]
+    registry = {
+        (e.metrics or {}).get("config_hash"): e.status for e in wp._family_rows(reg).values()
+    }
+    out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
+                      "registry": registry, "k_registry": wp.family_trial_count(reg)})  # fmt: skip
+    detail = out["m1"]["detail"]
+    assert out["m1"]["status"] == "FAIL", out["m1"]
+    assert specs[B].name in detail and specs[C].name not in detail, detail
 
 
 # ── gather ───────────────────────────────────────────────────────────────────────────

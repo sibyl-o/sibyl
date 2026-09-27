@@ -7,39 +7,39 @@
 # project venv); no working-tree writes, no temp files.
 #
 # --v11 switches to the ADR-026 v1.1 readiness scorecard
-# (docs/adr/026-v1.1-readiness.md). Since the 2026-09-17 amendment (R2 redefined
-# 2026-09-23, #2317) that is, in order:
+# (docs/adr/026-v1.1-readiness.md). Since Amendment 2026-09-26 the v1.1 line
+# ships PER ANCHORED DOMAIN: each v1.1.x release is bound to one domain
+# (V11_RELEASES; v1.1.1 = weather), and --release picks one (default: the newest).
+# In order:
 #   1. R1–R4, the reality-contact preconditions, one row per criterion per
 #      domain (`R1/weather`, … plus `R2d/weather`). These are INPUTS to the
-#      ANCHOR row and are not tallied themselves: v1.1 ships on ONE anchored
-#      domain, so a red R-row on a domain nobody anchors on must not block.
-#   2. ANCHOR — PASS when at least one domain has R1–R4 all PASS.
-#   3. The nine M-criteria, demoted to CONSEQUENCES. "No M-criterion may be
-#      evaluated for a domain until that domain's R-criteria pass": an M-row
-#      bound to an unanchored domain reads VOID, never FAIL, and keeps its
-#      measurement only as a labelled diagnostic. M7 re-runs the ADR-006
-#      invariant class (C8/C10/C11) unchanged — those rows print under their
-#      C-labels.
-# Expected RED today: no domain is anchored (R3 and R4 have no instrument
-# anywhere). Operator-judgment halves that cannot be mechanized print a
-# "MANUAL:" marker in the row detail (e.g. M4's promotion-provenance
-# attestation).
+#      ANCHOR row and are not tallied themselves.
+#   2. ANCHOR — PASS when the release's domain has R1–R4 all PASS, and so does
+#      every domain an earlier v1.1.x shipped on (anti-rot). Another anchored
+#      domain does not satisfy it.
+#   3. The nine M-criteria, as CONSEQUENCES. M1–M5 read the release's domain
+#      (for weather: M1–M3 from one read-only probe, M4 not built yet, M5 on the
+#      weather entries). "No M-criterion may be evaluated for a domain until that
+#      domain's R-criteria pass": while the release's domain is not anchored those
+#      rows read VOID, never FAIL, and keep their measurement only as a labelled
+#      diagnostic. M7 re-runs the ADR-006 invariant class (C8/C10/C11) unchanged —
+#      those rows print under their C-labels. The bindings the amendment released
+#      (M1/options, M2/options, M4/mlb) print one uncounted line each.
+# Expected RED today: weather is not anchored (R3 and R4 have no instrument), and
+# the amendment's status line reads Proposed (M9).
 #
 # Usage:
-#   scripts/verify_release_criteria.sh [--v11] [--remote HOST | --no-remote] [--full] [--at-cut]
+#   scripts/verify_release_criteria.sh [--v11 [--release X.Y.Z]] [--remote HOST | --no-remote] [--full] [--at-cut]
 #   just release-check [flags]        # v1.0 scorecard
 #   just release-check-v11 [flags]    # v1.1 scorecard
 #
 # Flags:
 #   --v11          run the ADR-026 v1.1 M-criteria instead of the v1.0 C-criteria
+#   --release V    (--v11) the v1.1.x release to score (default: the newest in V11_RELEASES)
 #   --remote HOST  host for the production-side checks (default: gmk)
-#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: R1/R2, M1/M2/M4/M5) → SKIP rows
+#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: R1/R2, M1–M3, M5) → SKIP rows
 #   --full         C11 runs the local integration suite instead of the CI proxy
 #   --at-cut       C1/M6 strict (version must equal the tag); default WARNs on -dev
-#
-# Env knobs (v11):
-#   M4_BASELINE    market (default) = mlb_20260712 look-1; forward = ADR-025 §4
-#                  forward gate for a subsequent gate-passing promotion
 #
 # Statuses:
 #   PASS — criterion verified green (a documented waiver counts: C8)
@@ -54,10 +54,12 @@
 #          this domain, or R1 coverage is below its threshold. Never a PASS.
 #   VOID — (--v11) an M-row bound to an unanchored domain: listed and counted
 #          in the M tally, never a FAIL — and never a PASS, so any VOID M-row
-#          holds the verdict at NOT READY. v1.1 "ships when, and only when, all
-#          nine M-criteria below pass" (ADR-026 Decision) and the amendment
-#          demotes them without withdrawing them. On `R2d/<domain>` VOID means
-#          that domain's scalar metrics (CRPS) are void; it does not gate R2.
+#          holds the verdict at NOT READY. v1.1.x "ships when, and only when, its
+#          bound domain is anchored ... and all nine M-criteria, evaluated on its
+#          bound domain, pass" (ADR-026 Amendment 2026-09-26). On `R2d/<domain>`
+#          VOID means that domain's scalar metrics (CRPS) are void; it does not
+#          gate R2. On an uncounted per-domain M-row (`M5/nfl`, `M1/options`,
+#          `M5/weather_crps`) it means listed, not gating.
 #
 # Exit codes: 0 = READY · 1 = NOT READY: at least one counted FAIL, or (--v11)
 # a VOID M-row · 2 = INCOMPLETE: no FAIL and no VOID, but SKIPs prevented a
@@ -68,6 +70,8 @@
 # per domain with PGOPTIONS default_transaction_read_only=on. R2 pipes THIS
 # checkout's committed docs/adr/026-r2-weather.sql (HEAD's blob, byte for byte)
 # into psql inside sibyl-db-1 after SET default_transaction_read_only = on.
+# M1–M3 (weather) pipe HEAD's scripts/check_v111_weather.py into gmk's venv, with
+# PGOPTIONS default_transaction_read_only=on.
 #
 # Deliberate deviations from the ADR-006 table (kept in sync with the amended
 # table cells in the ADR):
@@ -113,6 +117,7 @@ USE_REMOTE=1
 FULL=0
 AT_CUT=0
 V11=0
+RELEASE=""
 REPO="sibyl-o/sibyl"
 REMOTE_REPO="/home/sibyl/sibyl"
 
@@ -123,6 +128,7 @@ usage() { awk 'NR<2{next} /^set -uo/{exit} {sub(/^# ?/,""); print}' "$0"; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --v11) V11=1; shift ;;
+        --release) RELEASE="${2:?--release needs a version}"; shift 2 ;;
         --remote) REMOTE_HOST="${2:?--remote needs a host}"; shift 2 ;;
         --no-remote) USE_REMOTE=0; shift ;;
         --full) FULL=1; shift ;;
@@ -133,6 +139,39 @@ while [ $# -gt 0 ]; do
 done
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
+
+# ADR-026 Amendment 2026-09-26: the v1.1 line ships per anchored domain.
+# release:domain:binding-amendment-date, oldest first. ONE table: the ADR's
+# binding table is pinned to it by tests/unit/scripts/test_release_criteria_v111.py.
+# A later domain is appended here by the amendment that binds it.
+V11_RELEASES=("1.1.1:weather:2026-09-26")
+RELEASE_DOMAIN=""
+RELEASE_AMENDMENT=""
+V11_EARLIER_DOMAINS=()
+resolve_release() {
+    local e r d a found=0 earlier=() known=""
+    [ -n "$RELEASE" ] || RELEASE="${V11_RELEASES[${#V11_RELEASES[@]}-1]%%:*}"
+    for e in "${V11_RELEASES[@]}"; do
+        IFS=: read -r r d a <<<"$e"
+        known="$known${known:+, }$r"
+        if [ "$r" = "$RELEASE" ]; then
+            RELEASE_DOMAIN="$d"; RELEASE_AMENDMENT="$a"; found=1
+            break
+        fi
+        earlier+=("$d")
+    done
+    if [ "$found" = 0 ]; then
+        echo "unknown --release $RELEASE (ADR-026 binds: $known)" >&2
+        return 64
+    fi
+    V11_EARLIER_DOMAINS=(${earlier[@]+"${earlier[@]}"})
+}
+if [ "$V11" = 1 ]; then
+    resolve_release || exit 64
+elif [ -n "$RELEASE" ]; then
+    echo "--release needs --v11" >&2
+    exit 64
+fi
 
 GATES=()
 STATUSES=()
@@ -542,240 +581,133 @@ check_c12() {
 }
 
 # ==== ADR-026 v1.1 M-criteria (docs/adr/026-v1.1-readiness.md) ===============
-# Same status vocabulary + exit codes as the C-criteria. RED today is the
-# honest state: M1 is calendar-gated on the first pre-registered look
-# (2026-08-19) and M4 on its n>=100 live window — mirrors ADR-006 C5's soak.
+# Same status vocabulary + exit codes as the C-criteria. Since Amendment
+# 2026-09-26 the v1.1 line ships per anchored domain (V11_RELEASES): M1–M5 read
+# the release's domain, and v1.1.1 is weather. RED today is the honest state:
+# weather is not anchored (R3/R4), so its M-rows read VOID; and the first
+# weekly run that can judge (M1–M3) is Mon 2026-10-12.
 
-# --- M1: pre-registered decision-look verdict rendered (exit leg 1) ----------
-# The authority for what the verdict MEANS is the locked protocol
-# (docs/preregistration/2026-08-19-decision-protocol.md §§3-5); this check only
-# verifies the artifact exists and was produced by the pre-registered machinery
-# (scripts/generate_decision_look.py). Guards: look_date >= 2026-08-19 (first
-# authorized look) and generated_at >= look_date (§1 look-cutoff: the artifact
-# is generated AFTER the look date's accrual — a July dry-run stamped with an
-# August look_date can never green-stamp this gate).
-check_m1() {
+# --- M1–M3 (weather): one read-only probe on gmk --------------------------------
+# scripts/check_v111_weather.py reads the newest family_run record (one per
+# weekly bar-v3 run, stage weekly_run) under the PINNED bar digest, and the
+# registry's family, then classifies M1, M2 and M3 and prints ONE JSON line.
+# HEAD's blob is piped into gmk's venv, as R2 pipes its SQL, so the classifier
+# that runs is the committed one, never a stale copy on gmk; its tests pin the
+# bar digest, the M2 floor (30, tau 2026-09-26) and the M1 rules. The probe
+# turns any read failure into SKIP, never FAIL (#2378). The probe runs once and
+# feeds all three rows.
+V111_PROBE="scripts/check_v111_weather.py"
+V111_JSON=""
+V111_ERR=""
+V111_RAN=0
+v111_probe() {
+    [ "$V111_RAN" = 1 ] && return
+    V111_RAN=1
+    local out
     if [ "$USE_REMOTE" = 0 ]; then
-        record M1 SKIP "decision-look artifact check skipped (--no-remote)"
+        V111_ERR="v1.1.1 weather probe skipped (--no-remote)"
         return
     fi
-    local latest blob verdict look_date gen_date fam
-    latest=$(remote_with_env \
-        "ls -1 $REMOTE_REPO/data/research/decision_look_*.json 2>/dev/null | sort | tail -1")
-    if [ -z "$latest" ]; then
-        record M1 FAIL "no decision-look artifact on $REMOTE_HOST ($REMOTE_REPO/data/research/decision_look_*.json) — first pre-registered look 2026-08-19"
+    if ! git rev-parse -q --verify "HEAD:$V111_PROBE" >/dev/null 2>&1; then
+        V111_ERR="$V111_PROBE is not in HEAD — no committed probe to run"
         return
     fi
-    blob=$(remote_with_env "cat '$latest'")
-    # The artifact EXISTS (we listed it), so an unparseable blob is a corrupt
-    # release-gate input — FAIL, never SKIP. SKIP is reserved for "couldn't
-    # reach gmk" (--no-remote / empty listing above); a SKIP here would drop
-    # out of the exit-code tally and let a corrupt artifact green-stamp v1.1.
-    if ! printf '%s' "$blob" | jq -e . >/dev/null 2>&1; then
-        record M1 FAIL "artifact $latest is not valid JSON — corrupt/truncated"
+    out=$(git show "HEAD:$V111_PROBE" \
+        | remote_with_env "cd $REMOTE_REPO && PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python - v111-weather")
+    V111_JSON=$(printf '%s\n' "$out" \
+        | jq -c -R 'fromjson? | select(type == "object" and has("m1") and has("m2") and has("m3"))' 2>/dev/null \
+        | tail -1)
+    [ -n "$V111_JSON" ] || V111_ERR="$REMOTE_HOST v1.1.1 weather probe produced no parseable result (ssh/env/venv?)"
+}
+
+# Record one of M1–M3 from the probe. The probe's own SKIP (it could not read)
+# stays SKIP; a status outside PASS/FAIL/SKIP is SKIP, its text never shown.
+v111_row() {
+    local key="$1" id="$2" status detail
+    v111_probe
+    if [ -n "$V111_ERR" ]; then
+        record "$id" SKIP "$V111_ERR"
         return
     fi
-    verdict=$(printf '%s' "$blob" | jq -r '.verdict // empty' 2>/dev/null)
-    look_date=$(printf '%s' "$blob" | jq -r '.look_date // empty' 2>/dev/null | cut -c1-10)
-    gen_date=$(printf '%s' "$blob" | jq -r '.generated_at // empty' 2>/dev/null | cut -c1-10)
-    fam=$(printf '%s' "$blob" | jq -r '.m_family_a // 0' 2>/dev/null)
-    case "$verdict" in
-        VALIDATED|FALSIFIED|CONTINUATION) : ;;
-        "") record M1 FAIL "artifact $latest has no verdict field — not a rendered §5 look"; return ;;
-        *)  record M1 FAIL "artifact $latest has unknown verdict '$verdict' (not a §5 branch)"; return ;;
+    status=$(printf '%s' "$V111_JSON" | jq -r --arg k "$key" '.[$k].status // empty' 2>/dev/null)
+    detail=$(printf '%s' "$V111_JSON" | jq -j --arg k "$key" '.[$k].detail // empty' 2>/dev/null | tr '\n\t' '  ')
+    case "$status" in
+        PASS|FAIL|SKIP) record "$id" "$status" "$detail" ;;
+        *) record "$id" SKIP "unrecognised $id status from the v1.1.1 probe (${#status} chars, not shown)" ;;
     esac
-    # look_date drives the calendar gate — a malformed value must FAIL, not
-    # coerce into a lexicographic comparison with an undefined result. Both
-    # dates are cut to YYYY-MM-DD (above) so a same-day generated_at carrying a
-    # time component is not mis-ordered before the date-only look_date.
-    if ! printf '%s' "$look_date" | grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'; then
-        record M1 FAIL "artifact look_date='$look_date' is not YYYY-MM-DD — cannot verify the look date"
-    elif [[ "$look_date" < "2026-08-19" ]]; then
-        record M1 FAIL "artifact look_date=$look_date predates the first authorized look (2026-08-19)"
-    elif [ -z "$gen_date" ]; then
-        record M1 FAIL "artifact has no generated_at — cannot verify it is not a pre-look dry-run (§1 look-cutoff)"
-    elif [[ "$gen_date" < "$look_date" ]]; then
-        record M1 FAIL "artifact generated $gen_date BEFORE its look date $look_date (pre-look dry-run; §1 look-cutoff)"
-    elif [ "${fam:-0}" -lt 1 ]; then
-        record M1 FAIL "artifact has empty Family A (m_family_a=$fam) — no series was actually judged"
-    else
-        record M1 PASS "look $look_date verdict=$verdict (m_family_a=$fam, generated $gen_date) — an honest §5 verdict; CONTINUATION qualifies (ADR-026 clarification 1)"
-    fi
 }
 
-# --- M2: verdict-family series non-starved -----------------------------------
-# Floor = 30 daily rows (protocol §4 evaluability / ADR-023 invariant 5).
-# PASS needs control_1n >= 30 AND >=1 non-control member >= 30 — the minimum
-# for ANY evaluable paired test; detail reports full family accrual.
-check_m2() {
-    if [ "$USE_REMOTE" = 0 ]; then
-        record M2 SKIP "sleeve-returns accrual check skipped (--no-remote)"
-        return
-    fi
-    local listing dir ctl members ready
-    dir="$REMOTE_REPO/data/research/options_sleeve_returns"
-    listing=$(remote_with_env \
-        "cd '$dir' 2>/dev/null && for f in *.jsonl; do [ -f \"\$f\" ] && printf '%s %s\n' \"\$f\" \"\$(grep -c . \"\$f\")\"; done")
-    if [ -z "$listing" ]; then
-        record M2 SKIP "$REMOTE_HOST returns dir unreadable/empty ($dir)"
-        return
-    fi
-    # RESERVED names (sleeves/manifest.py) are comparators, never Family-A
-    # members — excluding them means a long benchmark_putwrite history can't
-    # satisfy the ">=1 member at floor" clause on its own.
-    # WHY THE SUCCESSOR IS NOT SELECTED HERE YET.
-    #
-    # Wave 3's control_1n is frozen at 6 rows and cannot recover (its
-    # date-INTERSECTION semantics froze when one member's NAV went non-positive
-    # on 2026-07-16), so §9 amendment #1 (2026-08-16) authorized a Wave-3b
-    # successor whose control writes a DISTINCT file. M2 will eventually have to
-    # read that file, or it would sit at 6/30 forever while a healthy successor
-    # accrued beside it.
-    #
-    # An earlier revision of this check selected the successor by FILE
-    # PRESENCE. A 7-leg panel review (#1871) proved, by running this scorecard
-    # against a stubbed listing, that presence-selection is both forgeable and
-    # a regression:
-    #   * 30 arbitrary lines in control_1n_w3b.jsonl plus ANY invented member
-    #     filename produced M2 PASS — the member never had to be a real arm.
-    #   * `[ -n "$w3b" ]` is TRUE for the string "0" and the remote loop does
-    #     emit zero-count files, so a 0-row successor SUPPRESSED a Wave-3
-    #     control that would otherwise have passed — strictly worse than the
-    #     bug the re-point set out to fix.
-    #
-    # The correct selector is a FILED CAMPAIGN RECORD (frozen membership +
-    # first look date), which is what §9 amendment #2 creates — and that
-    # amendment is blocked on having a producer that trades at all (see
-    # docs/audits/2026-08-17-dx-paper-deep-dive-and-producer-plan.md: 9 of 11
-    # arms have never placed an order). Selecting a campaign that cannot yet
-    # exist buys nothing and carries a forgeable green, so the selector lands
-    # WITH the amendment, validated against the roster it freezes.
-    #
-    # What IS fixed here: control_1n_w3b is excluded from the member count. A
-    # control is a yardstick, never a Family-A member, and counting it as one
-    # would let the control satisfy M2's own ">=1 member" clause by itself.
-    # M2 reads Wave 3's control. The successor's control is deliberately NOT
-    # selected here yet — see the note below.
-    ctl=$(printf '%s\n' "$listing" | awk '$1 == "control_1n.jsonl" {print $2}')
-    members=$(printf '%s\n' "$listing" \
-        | grep -Evc '^(control_1n|control_1n_w3b|benchmark_putwrite)\.jsonl ')
-    ready=$(printf '%s\n' "$listing" \
-        | awk '$1 != "control_1n.jsonl" && $1 != "control_1n_w3b.jsonl" \
-               && $1 != "benchmark_putwrite.jsonl" && $2 >= 30' | grep -c .)
-    if [ "${ctl:-0}" -ge 30 ] && [ "$ready" -ge 1 ]; then
-        record M2 PASS "wave-3 control_1n=$ctl rows; $ready/$members member series at the 30-row floor"
-    else
-        record M2 FAIL "accruing on wave-3 (control_1n, FROZEN): control=${ctl:-0}/30 rows; members at floor: $ready/$members"
-    fi
-}
+# --- M1: a pre-registered verdict rendered (exit leg 1) --------------------------
+# Rule (tau, 2026-09-26): the newest bar-v3 weekly run judged ≥1 family θ
+# (judged.method maxstat or bonferroni); no active family θ has zero scored
+# rounds after its 2nd eligible run; and the run record lists every registered
+# family digest (a missing one FAILs, named).
+check_m1() { v111_row m1 M1; }
 
-# --- M3: DSR n_trials is the cumulative append-only counter -------------------
-# The Gate-2 DSR must deflate by the global PG strategy_trials count (migration
-# 051; counted at registration, never decremented), not the active-challenger
-# roster. Repo-side invariant greps — cited code: strategy_trials.py::
-# current_n_trials -> strategy_tournament.py::global_deflated_sharpe ->
-# generate_decision_look.py. Works under --no-remote.
-check_m3() {
-    local missing=""
-    [ -f migrations/versions/051_strategy_trials.py ] || missing="$missing migration-051"
-    grep -q 'def current_n_trials' src/sibyl/research/strategy_trials.py 2>/dev/null \
-        || missing="$missing strategy_trials.current_n_trials"
-    grep -q 'from sibyl.research.strategy_trials import current_n_trials' \
-        src/sibyl/research/strategy_tournament.py 2>/dev/null \
-        || missing="$missing global_deflated_sharpe-wiring"
-    grep -q 'strategy_trials' scripts/generate_decision_look.py 2>/dev/null \
-        || missing="$missing decision-look-threading"
-    if [ -z "$missing" ]; then
-        record M3 PASS "cumulative n_trials wired: migration 051 + current_n_trials -> global_deflated_sharpe -> generate_decision_look"
-    else
-        record M3 FAIL "cumulative n_trials chain broken:$missing"
-    fi
-}
+# --- M2: the verdict's inputs accrued --------------------------------------------
+# A judged record with coverage [K,K], method maxstat, and n_events ≥ 30 (the
+# floor stays 30, tau 2026-09-26; G2 itself judges from 10).
+check_m2() { v111_row m2 M2; }
 
-# --- M4: merit-based auto-promotion validated end-to-end (exit leg 2) ---------
-# Runs the runbook §1 invocation READ-ONLY (no --json, so the watch timer's
-# sidecar is never clobbered). Either-clause (ADR-026 clarification 2):
-# mlb_20260712 look-1 PASS, or M4_BASELINE=forward for a subsequent
-# gate-passing promotion under the ADR-025 §4 forward gate.
-# The promotion-provenance half (auto-promoted by the sports_promotion gate,
-# not hand-forced) is operator judgment -> printed as a MANUAL marker.
-#
-# NO MODEL IN PRODUCTION is a known state, not an infrastructure fault. Without
-# --candidate the script resolves the registry's production model, and with none it
-# exits 1 printing exactly this line, on STDERR
-# (check_mlb_live_secondary._resolve_candidate). ADR-026 counts even INSUFFICIENT_N /
-# ACCUMULATING as "pending, not met" (FAIL), and a revoked candidate (ADR-025 §4
-# codification, item 3: "production falls back to the market-follower baseline")
-# leaves M4 further from met.
-# run_remote discards stderr, so the script's command alone has its stderr captured
-# to a remote temp file, then printed AFTER its stdout with every line tagged
-# M4_STDERR_TAG. A tagged line can never match the VERDICT parser, so VERDICT is
-# read from the script's STDOUT only, and the no-production match is against the
-# exact TAGGED line. The temp file can hold a secret (a DB traceback can print its
-# DSN), so a trap removes it on EXIT and on HUP/INT/TERM too: a hung-up ssh skips
-# the plain rm at the end. The trap is set BEFORE mktemp, so no signal can land
-# between the file's creation and its trap (an early `rm -f ""` is harmless). The env-sourcing link keeps its own 2>/dev/null, so a
-# broken env file cannot print its lines into $out. $out is only PARSED (a VERDICT
-# line, this exact line), never echoed into a reason. The LAST stdout VERDICT line
-# is the verdict.
-M4_NO_PRODUCTION="no production model in registry for domain=mlb"
-M4_STDERR_TAG="STDERR: "
-M4_BASELINE="${M4_BASELINE:-market}"
+# --- M3: the multiplicity correction counts every trial --------------------------
+# The run's K equals the registry's family trial count (retired included), ≥ 12,
+# under the pinned bar, whose paired_gate names the maxstat_bootstrap_t_joint
+# spec. For weather this replaces the four greps for the options decision look's
+# DSR counter (tau's ruling: M3 → weather's K chain).
+check_m3() { v111_row m3 M3; }
+
+# --- M4: a gate-made promotion confirmed forward (exit leg 2) --------------------
+# The weather M4 reader is not built yet: a bar-v3 paired_gate_pass promotion,
+# its frozen promotion_trial_registry row, the FIRST archived live_look1 record
+# reading pass_superiority, and a DRIFT recompute through S2′'s stateless
+# comparison. Until it lands M4 is SKIP (and VOID while weather is unanchored).
 check_m4() {
-    if [ "$USE_REMOTE" = 0 ]; then
-        record M4 SKIP "live-secondary check skipped (--no-remote)"
-        return
-    fi
-    local cmd out verdict manual
-    manual="MANUAL: attest promotion provenance (sports_promotion.promoted journal / registry history)"
-    case "$M4_BASELINE" in
-        market)  cmd="cd $REMOTE_REPO && .venv/bin/python scripts/check_mlb_live_secondary.py --baseline market --n-target 100 --tolerance 0.01 --brier-ceiling 0.25" ;;
-        forward) cmd="cd $REMOTE_REPO && .venv/bin/python scripts/check_mlb_live_secondary.py --baseline forward" ;;
-        *) record M4 SKIP "unknown M4_BASELINE='$M4_BASELINE' (market|forward)"; return ;;
-    esac
-    out=$(remote_with_env "trap 'rm -f \"\$e\"' EXIT HUP INT TERM; e=\$(mktemp) || exit 1; ($cmd) 2>\"\$e\"; sed 's/^/$M4_STDERR_TAG/' \"\$e\"; rm -f \"\$e\"")
-    verdict=$(printf '%s\n' "$out" | sed -n 's/^[[:space:]]*VERDICT: //p' | tail -1)
-    case "$verdict" in
-        PASS)
-            record M4 PASS "live-secondary VERDICT: PASS (baseline=$M4_BASELINE) — exit leg 2 satisfied; $manual" ;;
-        FAIL)
-            record M4 FAIL "live-secondary VERDICT: FAIL (baseline=$M4_BASELINE) — pre-declared action: revoke; criterion needs the NEXT gate-passing promotion (ADR-025 §4 forward gate; M4_BASELINE=forward)" ;;
-        INSUFFICIENT_N|ACCUMULATING)
-            record M4 FAIL "pending: VERDICT: $verdict (baseline=$M4_BASELINE) — live window still accruing (runbook §1: expected late Jul–Aug)" ;;
-        "")
-            if printf '%s\n' "$out" | grep -qxF "$M4_STDERR_TAG$M4_NO_PRODUCTION"; then
-                record M4 FAIL "no MLB model in production (baseline=$M4_BASELINE; check_mlb_live_secondary: '$M4_NO_PRODUCTION') — M4 needs the NEXT gate-passing promotion to PASS its live check; once one exists, run with M4_BASELINE=forward (ADR-025 §4 forward gate)"
-            else
-                record M4 SKIP "$REMOTE_HOST check_mlb_live_secondary produced no VERDICT line (ssh/env/DB?)"
-            fi ;;
-        *)
-            # Never the text itself: an unrecognized line is unknown content.
-            record M4 SKIP "unrecognized live-secondary verdict (${#verdict} chars, not shown) — cannot map to a gate state" ;;
-    esac
+    record M4 SKIP "the weather M4 reader (bar-v3 promotion → first archived look-1 pass_superiority → DRIFT recompute) is not built yet — ADR-026 Amendment 2026-09-26, M4 PENDING"
 }
 
-# --- M5: measurement-health invariants not failing, on the anchored domains ------
-# ADR-021 observe-only invariants (cardinality/re-emission/accounting/freshness/
-# stale_open) over model_performance_series vs the ledger. Evaluated over the
-# ANCHORED domains only: "No M-criterion may be evaluated for a domain until
-# that domain's R-criteria pass", and v1.1 needs R1–R4 on at least ONE domain,
-# not all of them (ADR-026 amendment §Scope). Binding M5 to the report's
-# all-domain headline would make READY need every domain anchored — the
-# reading §Scope rejects (tau's clarification of the READY ruling, 2026-09-24).
+# The bindings Amendment 2026-09-26 released for v1.1.1. Their checks (the
+# options decision look, its sleeve series, mlb_20260712's live-secondary check)
+# no longer run; one uncounted line each keeps the release visible, never a verdict.
+V11_RELEASED_BINDINGS=("M1/options" "M2/options" "M4/mlb")
+record_released_bindings() {
+    local b
+    for b in "${V11_RELEASED_BINDINGS[@]}"; do
+        record "$b" VOID "released: not bound in v$RELEASE (ADR-026 Amendment 2026-09-26 re-binds M1–M5 to $RELEASE_DOMAIN); not run, not counted"
+    done
+}
+
+# --- M5: measurement health on the release's domain ------------------------------
+# ADR-021 observe-only invariants over model_performance_series vs the ledger,
+# folded over the RELEASE's domain (tau's ruling, 2026-09-26) plus, for anti-rot,
+# every domain an earlier v1.1.x shipped on (tau, 2026-09-27): per domain, the
+# worst of its series[], coverage[] and bracket_coherence[] statuses, and `info`
+# for an unscored_ledger_domains[] entry — the fold the report's own .status
+# makes (measurement_health.py), restricted to those domains. producer_liveness carries
+# no domain and does not gate. M5 is VOID while the release's domain is not
+# anchored ("No M-criterion may be evaluated for a domain until that domain's
+# R-criteria pass"). A degraded report, no entry for the domain, or a status
+# outside pass/info/warn/fail → SKIP: the report cannot attest it. warn is a
+# non-blocking WARN; only fail FAILs. Every domain the report names also gets an
+# uncounted M5/<domain> row, so a failure elsewhere is listed, never dropped and
+# never gating.
 #
-# Per domain: the worst of its series[], coverage[] and bracket_coherence[]
-# statuses and `info` for an unscored_ledger_domains[] entry — the fold the
-# report's own .status makes (measurement_health.py), restricted to one domain.
-# producer_liveness carries no domain and does not gate. No anchored domain →
-# VOID. A degraded report (one of its reads failed), an anchored domain with no
-# entry, or a status outside pass/info/warn/fail → SKIP: the report cannot
-# attest that domain. warn is a non-blocking WARN; only fail FAILs. Every domain
-# the report names also gets an uncounted M5/<domain> row, so an unanchored
-# domain's failure is listed, never dropped and never gating.
+# A SCALAR-BASIS series (weather: crps) is VOID under Amendment 2026-09-23
+# unless BOTH (1) R2d passes for the domain AND (2) the metric names the scalar
+# its code reads (SCALAR_BASIS in weather_crps.py). While it is VOID, only its
+# SERIES-level checks (cardinality, freshness, maturity) are left out; every
+# other check on it, the ledger-level ones included (accounting, cost_accounting,
+# stale_open, reemission), folds. The exclusion is a named list, so a check
+# added later folds by default. A scalar series with no readable checks[] folds
+# whole. The left-out checks print on an uncounted M5/<domain>_<kind> row.
 #
 # The endpoint takes ~4–5 s to build (measured 2026-09-24T22:37Z). The portal
 # helper's 5 s curl limit made M5 a coin-flip SKIP, so it gets 60 s.
 M5_TIMEOUT=60
+M5_SCALAR_METRIC_KINDS='["crps"]'
+M5_SERIES_LEVEL_CHECKS='["cardinality","freshness","maturity"]'
+M5_SCALAR_DOMAIN="weather"
+M5_SCALAR_BASIS_FILE="src/sibyl/monitoring/weather_crps.py"
+M5_SCALAR_BASES=(venue_expiration_value realized_value_venue_rounded)
 
 m5_rank() {
     case "$1" in pass) echo 0 ;; info) echo 1 ;; warn) echo 2 ;; fail) echo 3 ;; *) echo -1 ;; esac
@@ -784,23 +716,64 @@ m5_status() {
     case "$1" in pass|info) echo PASS ;; warn) echo WARN ;; fail) echo FAIL ;; *) echo SKIP ;; esac
 }
 
+# The scalar the metric names (condition (2)), read as text from its module's
+# one SCALAR_BASIS line; empty when it names none or names something else.
+m5_scalar_basis() {
+    local v b
+    v=$(sed -n -E 's/^SCALAR_BASIS: str \| None = "?([A-Za-z_]+)"?$/\1/p' "$M5_SCALAR_BASIS_FILE" 2>/dev/null | head -1)
+    for b in "${M5_SCALAR_BASES[@]}"; do
+        [ "$v" = "$b" ] && { printf '%s' "$v"; return; }
+    done
+}
+
+# Why weather's scalar-basis series is VOID; empty = it is not, and folds whole.
+# Weather is the only domain with a scalar metric today; its declaration lives in
+# M5_SCALAR_BASIS_FILE.
+m5_scalar_void_reason() {
+    local r2d why=""
+    r2d=$(r_get R2d "$M5_SCALAR_DOMAIN")
+    [ "$r2d" = PASS ] || why="R2d/$M5_SCALAR_DOMAIN ${r2d:-not measured}"
+    [ -n "$(m5_scalar_basis)" ] || why="$why${why:+; }the metric names no scalar (SCALAR_BASIS, $M5_SCALAR_BASIS_FILE)"
+    printf '%s' "$why"
+}
+
 check_m5() {
-    local raw="" lines kind d s top="" degraded="" domains=() v cur a worst=-1 wname="" r
-    local parts="" missing="" unknown="" found
-    # With no anchored domain M5 is VOID whether or not gmk is reachable (as
-    # M1/M2/M4 are under --no-remote): the fetch below only feeds its diagnostic.
+    local raw="" lines kind d s x top="" degraded="" domains=() v cur a found r
+    local dom="$RELEASE_DOMAIN" void_why drop=false scalars=()
+    local folds=("$dom" ${V11_EARLIER_DOMAINS[@]+"${V11_EARLIER_DOMAINS[@]}"})
+    local parts="" missing="" unknown="" worst=-1 wname=""
+    void_why=$(m5_scalar_void_reason)
+    [ -n "$void_why" ] && drop=true
+    # With the domain unanchored M5 is VOID whether or not gmk is reachable (as
+    # M1–M4 are under --no-remote): the fetch below only feeds its diagnostic.
     [ "$USE_REMOTE" = 1 ] && raw=$(remote_portal_get /api/portal/measurement-health "$M5_TIMEOUT")
-    lines=$(printf '%s' "$raw" | jq -r '
+    lines=$(printf '%s' "$raw" | jq -r --argjson drop "$drop" --arg sdom "$M5_SCALAR_DOMAIN" \
+        --argjson kinds "$M5_SCALAR_METRIC_KINDS" --argjson series_level "$M5_SERIES_LEVEL_CHECKS" '
+        def rank: {"pass": 0, "info": 1, "warn": 2, "fail": 3}[.] // -1;
+        def worst: (map(select(rank < 0)) | first) // (max_by(rank) // "pass");
         (.report // .) as $r
         | if ($r | type) != "object" or ($r.status | type) != "string" then empty else
             "top\t\($r.status)\t\($r.degraded == true)",
-            ( [($r.series // [])[], ($r.coverage // [])[], ($r.bracket_coherence // [])[]][]
+            ( ($r.series // [])[]
+              | if $drop and ((.domain // "" | tostring | ascii_downcase) == $sdom)
+                   and ((.metric_kind as $k | $kinds | index($k)) != null)
+                   and ((.checks | type) == "array")
+                then
+                  ([.checks[] | select(.name as $n | $series_level | index($n) | not)
+                    | (.status // "?")] | worst) as $folded
+                  | "entry\t\(.domain)\t\($folded)",
+                    "scalar\t\(.metric_kind)\t\(.status // "?")\t\([.checks[]
+                      | select(.name as $n | $series_level | index($n))
+                      | "\(.name)=\(.status // "?")"] | join(", "))"
+                else "entry\t\(.domain // "?")\t\(.status // "?")" end ),
+            ( [($r.coverage // [])[], ($r.bracket_coherence // [])[]][]
               | "entry\t\(.domain // "?")\t\(.status // "?")" ),
             ( ($r.unscored_ledger_domains // [])[] | "entry\t\(.domain // "?")\tinfo" )
           end' 2>/dev/null)
-    while IFS=$'\t' read -r kind d s; do
+    while IFS=$'\t' read -r kind d s x; do
         case "$kind" in
             top) top="$d"; degraded="$s" ;;
+            scalar) scalars+=("$d"$'\t'"$s"$'\t'"$x") ;;
             entry)
                 d=$(printf '%s' "$d" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_' '_')
                 v="M5W_$d"; cur="${!v:-}"
@@ -814,69 +787,78 @@ check_m5() {
                 ;;
         esac
     done <<<"$lines"
-    if [ "${#ANCHORED[@]}" -eq 0 ]; then
+    for a in "${folds[@]}"; do
+        v="M5W_$a"; s="${!v:-}"
+        if [ -z "$s" ]; then missing="$missing${missing:+, }$a"; continue; fi
+        if [ "${s#\?}" != "$s" ]; then unknown="$unknown${unknown:+, }$a=${s#\?}"; continue; fi
+        parts="$parts${parts:+, }$a=$s"
+        [ "$(m5_rank "$s")" -gt "$worst" ] && { worst=$(m5_rank "$s"); wname="$s"; }
+    done
+    if ! domain_anchored "$dom"; then
         if [ "$USE_REMOTE" = 0 ]; then
             r="SKIP — measurement-health check skipped (--no-remote)"
-        elif [ -n "$top" ]; then
-            r="$(m5_status "$top") — all-domain headline status=$top"
-        else
+        elif [ -z "$top" ]; then
             r="SKIP — $REMOTE_HOST measurement-health unreachable/unparseable"
+        elif [ -n "$missing$unknown" ]; then
+            r="SKIP — no usable measurement-health entry for: $missing$unknown"
+        else
+            r="$(m5_status "$wname") — $parts"
         fi
-        record M5 VOID "no anchored domain — M5 is evaluated over the anchored domains only (ADR-026 §Scope). Diagnostic only, not a verdict: $r"
-        M_VOIDS+=("M5 VOID: no anchored domain")
+        v="RBLOCK_$dom"
+        record M5 VOID "bound to $dom, which is not anchored (${!v:-R-criteria not evaluated}) — not counted (ADR-026: void, not fail). Diagnostic only, not a verdict: $r"
+        M_VOIDS+=("M5 VOID: $dom not anchored")
     elif [ "$USE_REMOTE" = 0 ]; then
         record M5 SKIP "measurement-health check skipped (--no-remote)"
     elif [ -z "$top" ]; then
         record M5 SKIP "$REMOTE_HOST measurement-health unreachable/unparseable"
+    elif [ "$degraded" = true ]; then
+        record M5 SKIP "measurement-health report is degraded (a read failed) — it cannot attest ${folds[*]}"
+    elif [ -n "$missing" ]; then
+        record M5 SKIP "no measurement-health entry for $missing — nothing attests it"
+    elif [ -n "$unknown" ]; then
+        record M5 SKIP "unrecognised measurement-health status on $unknown"
     else
-        for a in "${ANCHORED[@]}"; do
-            v="M5W_$a"; s="${!v:-}"
-            if [ -z "$s" ]; then missing="$missing${missing:+, }$a"; continue; fi
-            if [ "${s#\?}" != "$s" ]; then unknown="$unknown${unknown:+, }$a=${s#\?}"; continue; fi
-            parts="$parts${parts:+, }$a=$s"
-            [ "$(m5_rank "$s")" -gt "$worst" ] && { worst=$(m5_rank "$s"); wname="$s"; }
-        done
-        if [ "$degraded" = true ]; then
-            record M5 SKIP "measurement-health report is degraded (a read failed) — it cannot attest the anchored domains (${ANCHORED[*]})"
-        elif [ -n "$missing" ]; then
-            record M5 SKIP "no measurement-health entry for anchored domain(s): $missing — nothing attests them"
-        elif [ -n "$unknown" ]; then
-            record M5 SKIP "unrecognised measurement-health status on anchored domain(s): $unknown"
-        else
-            case "$wname" in
-                fail) record M5 FAIL "anchored domains: $parts — a verdict on a series failing its own accounting is not honest" ;;
-                warn) record M5 WARN "anchored domains: $parts (non-blocking; inspect /api/portal/measurement-health)" ;;
-                *)    record M5 PASS "anchored domains: $parts (no failing invariant)" ;;
-            esac
-        fi
+        case "$wname" in
+            fail) record M5 FAIL "$parts — a verdict on a series failing its own accounting is not honest" ;;
+            warn) record M5 WARN "$parts (non-blocking; inspect /api/portal/measurement-health)" ;;
+            *)    record M5 PASS "$parts (no failing invariant)" ;;
+        esac
     fi
     for d in ${domains[@]+"${domains[@]}"}; do
         v="M5W_$d"; s="${!v:-}"; s="${s#\?}"
-        if domain_anchored "$d"; then
-            record "M5/$d" "$(m5_status "$s")" "measured $s — aggregated into M5"
+        found=0; for a in "${folds[@]}"; do [ "$a" = "$d" ] && found=1; done
+        if [ "$found" = 0 ]; then
+            record "M5/$d" VOID "measured $s — not gating: M5 is bound to ${folds[*]} in v$RELEASE (ADR-026 Amendment 2026-09-26)"
+        elif domain_anchored "$d"; then
+            record "M5/$d" "$(m5_status "$s")" "measured $s — folded into M5"
         else
             v="RBLOCK_$d"
             record "M5/$d" VOID "measured $s — not gating: $d is not anchored (${!v:-no R-criteria for it})"
         fi
     done
+    for x in ${scalars[@]+"${scalars[@]}"}; do
+        IFS=$'\t' read -r kind s a <<<"$x"
+        kind=$(printf '%s' "$kind" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9_' '_')
+        record "M5/${M5_SCALAR_DOMAIN}_$kind" VOID "reported $s; its series-level checks are not folded while $kind is VOID ($void_why; Amendment 2026-09-23): ${a:-none reported}. Every other check on it folds into M5/$M5_SCALAR_DOMAIN"
+    done
 }
 
-# --- M6: CHANGELOG + version/tag discipline for 1.1.0 --------------------------
-# Mirrors C1+C6 for the 1.1.0 cut: pre-cut '[Unreleased]' non-empty and <=1
-# '## [1.1.0]' heading (release.sh preconditions); post-cut the dated heading.
+# --- M6: CHANGELOG + version/tag discipline for the release ---------------------
+# Mirrors C1+C6 for the v1.1.x cut: pre-cut '[Unreleased]' non-empty and <=1
+# '## [X.Y.Z]' heading (release.sh preconditions); post-cut the dated heading.
 # Version half follows C1's convention (-dev WARNs pre-cut, strict at --at-cut).
 check_m6() {
-    local headings dated unrel ver tag cl_ok cl_detail
-    headings=$(grep -c '^## \[1\.1\.0\]' CHANGELOG.md)
-    dated=$(grep -cE '^## \[1\.1\.0\] — 20[0-9]{2}-' CHANGELOG.md)
+    local headings dated unrel ver tag cl_ok cl_detail rv="${RELEASE//./\\.}"
+    headings=$(grep -c "^## \[$rv\]" CHANGELOG.md)
+    dated=$(grep -cE "^## \[$rv\] — 20[0-9]{2}-" CHANGELOG.md)
     unrel=$(awk '/^## \[Unreleased\]/{f=1; next} /^## \[/{f=0} f' CHANGELOG.md \
         | grep -cEv '^[[:space:]]*$|^-+$')
     if [ "${dated:-0}" -ge 1 ]; then
-        cl_ok=1; cl_detail="dated [1.1.0] entry present (post-cut form)"
+        cl_ok=1; cl_detail="dated [$RELEASE] entry present (post-cut form)"
     elif [ "${headings:-0}" -gt 1 ]; then
-        cl_ok=0; cl_detail="$headings '## [1.1.0]' headings — release.sh promote/extract would corrupt (dedupe first)"
+        cl_ok=0; cl_detail="$headings '## [$RELEASE]' headings — release.sh promote/extract would corrupt (dedupe first)"
     elif [ "${unrel:-0}" -gt 0 ]; then
-        cl_ok=1; cl_detail="[Unreleased] non-empty ($unrel content lines); ≤1 [1.1.0] heading (release.sh-safe)"
+        cl_ok=1; cl_detail="[Unreleased] non-empty ($unrel content lines); ≤1 [$RELEASE] heading (release.sh-safe)"
     else
         cl_ok=0; cl_detail="[Unreleased] empty — release.sh refuses to promote it"
     fi
@@ -884,14 +866,14 @@ check_m6() {
     tag=$(git describe --tags --abbrev=0 2>/dev/null || echo ""); tag="${tag#v}"
     if [ "$cl_ok" = 0 ]; then
         record M6 FAIL "$cl_detail"
-    elif [ "$ver" = "1.1.0" ] && [ "$tag" = "1.1.0" ]; then
-        record M6 PASS "$cl_detail; pyproject 1.1.0 == tag v1.1.0"
+    elif [ "$ver" = "$RELEASE" ] && [ "$tag" = "$RELEASE" ]; then
+        record M6 PASS "$cl_detail; pyproject $RELEASE == tag v$RELEASE"
     elif [ "$AT_CUT" = 1 ]; then
-        record M6 FAIL "$cl_detail; pyproject $ver vs tag v$tag (strict --at-cut; release.sh bumps to 1.1.0)"
+        record M6 FAIL "$cl_detail; pyproject $ver vs tag v$tag (strict --at-cut; release.sh bumps to $RELEASE)"
     else
         case "$ver" in
             *-dev) record M6 WARN "$cl_detail; pyproject $ver (satisfied at cut by release.sh, RELEASE.md §6)" ;;
-            *)     record M6 FAIL "$cl_detail; pyproject $ver != 1.1.0 and not a -dev version" ;;
+            *)     record M6 FAIL "$cl_detail; pyproject $ver != $RELEASE and not a -dev version" ;;
         esac
     fi
 }
@@ -920,13 +902,27 @@ check_m8() {
     fi
 }
 
-# --- M9: ADR-026 accepted -------------------------------------------------------
+# --- M9: ADR-026 accepted, and the release's binding amendment accepted ---------
+# The ADR's own status line, and the "**Amendment status:**" line inside the
+# release's binding amendment (V11_RELEASES' date names it). That line reads
+# Proposed until the operator accepts the reviewed text, and the acceptance is
+# quoted there, so the author's own line cannot pass M9.
+M9_ADR="docs/adr/026-v1.1-readiness.md"
 check_m9() {
-    if grep -qE '^\*\*Status:\*\* (Accepted|Met)' docs/adr/026-v1.1-readiness.md 2>/dev/null; then
-        record M9 PASS "ADR-026 status: $(grep -m1 -oE '^\*\*Status:\*\* \w+' docs/adr/026-v1.1-readiness.md | awk '{print $2}')"
-    else
+    local st am head="## Amendment $RELEASE_AMENDMENT"
+    if ! grep -qE '^\*\*Status:\*\* (Accepted|Met)' "$M9_ADR" 2>/dev/null; then
         record M9 FAIL "ADR-026 status line not Accepted/Met (accept — with the re-deferral table — before the cut)"
+        return
     fi
+    st=$(grep -m1 -oE '^\*\*Status:\*\* \w+' "$M9_ADR" | awk '{print $2}')
+    am=$(awk -v h="$head" 'index($0, h) == 1 {f = 1; next} f && /^## / {exit}
+        f && /^\*\*Amendment status:\*\*/ {print; exit}' "$M9_ADR")
+    am="${am#"**Amendment status:** "}"
+    case "$am" in
+        Accepted*) record M9 PASS "ADR-026 status: $st; Amendment $RELEASE_AMENDMENT (v$RELEASE's binding): ${am:0:120}" ;;
+        "") record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) has no '**Amendment status:**' line" ;;
+        *) record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) is not accepted: '${am:0:60}' — it flips only when the operator accepts the reviewed text, quoted" ;;
+    esac
 }
 
 # ==== ADR-026 R-criteria: reality-contact preconditions =======================
@@ -935,11 +931,10 @@ check_m9() {
 # INSTRUMENTED rather than silently counted". The per-domain rows below are
 # inputs to ANCHOR; print_scorecard does not tally them (see the header).
 #
-# Weather first (the ADR's recommended first domain), then cli/__init__.py's
-# VALID_DOMAINS, then `options`: the Family-A sleeves M1–M3 measure
-# (scripts/generate_decision_look.py scores rows with domain == "options"). It is
-# not a ledger domain, but it is the domain those M-rows are bound to, so its R
-# status has to be on the card.
+# Weather first (v1.1.1's domain), then cli/__init__.py's VALID_DOMAINS, then
+# `options`: the Family-A sleeves the pre-amendment M1/M2 measured. It is not a
+# ledger domain and Amendment 2026-09-26 released its binding, but its R status
+# stays on the card, reported NOT INSTRUMENTED rather than silently dropped.
 R_DOMAINS=(weather nfl crypto economics mlb nhl equities futures options)
 
 # Per-(criterion, domain) status + detail, kept in plain variables (no
@@ -1320,7 +1315,7 @@ emit_r_rows() {
     done
 }
 
-# --- ANCHOR: at least one domain with R1–R4 all PASS ----------------------------
+# --- ANCHOR: the release's domain (and every earlier release's) R1–R4 PASS -------
 ANCHORED=()
 evaluate_anchor() {
     local d c s blockers all_pass only_skip same first i found
@@ -1354,12 +1349,24 @@ evaluate_anchor() {
     for i in "${!groups[@]}"; do
         summary="$summary${summary:+; }${members[i]}: ${groups[i]}"
     done
-    if [ "${#ANCHORED[@]}" -gt 0 ]; then
-        record ANCHOR PASS "anchored (R1–R4 PASS): ${ANCHORED[*]}${summary:+ — not anchored: $summary}"
-    elif [ "${#could[@]}" -gt 0 ]; then
-        record ANCHOR SKIP "no domain verified anchored; unverifiable (only SKIPs block): ${could[*]} — $summary"
+    # The rule (Amendment 2026-09-26): the release's domain, and every domain an
+    # earlier v1.1.x shipped on, R1–R4 PASS. Any other anchored domain is
+    # reported, never counted.
+    local need=("$RELEASE_DOMAIN" ${V11_EARLIER_DOMAINS[@]+"${V11_EARLIER_DOMAINS[@]}"})
+    local blocked=() unverifiable=() rot="" anchored="${ANCHORED[*]:-none}"
+    for d in "${need[@]}"; do
+        domain_anchored "$d" && continue
+        found=0; for i in ${could[@]+"${could[@]}"}; do [ "$i" = "$d" ] && found=1; done
+        if [ "$found" = 1 ]; then unverifiable+=("$d"); else blocked+=("$d"); fi
+        [ "$d" != "$RELEASE_DOMAIN" ] && rot="$rot${rot:+, }$d"
+    done
+    local rule="v$RELEASE needs R1–R4 PASS on $RELEASE_DOMAIN${V11_EARLIER_DOMAINS[*]:+ and on every earlier v1.1.x domain (${V11_EARLIER_DOMAINS[*]})} (ADR-026 Amendment 2026-09-26)"
+    if [ "${#blocked[@]}" -eq 0 ] && [ "${#unverifiable[@]}" -eq 0 ]; then
+        record ANCHOR PASS "v$RELEASE's domain $RELEASE_DOMAIN is anchored — anchored (R1–R4 PASS): $anchored${summary:+ — not anchored: $summary}"
+    elif [ "${#blocked[@]}" -gt 0 ]; then
+        record ANCHOR FAIL "$rule — not anchored: $summary${rot:+ — anti-rot: lost its anchoring since an earlier v1.1.x shipped on it: $rot} — anchored (R1–R4 PASS): $anchored"
     else
-        record ANCHOR FAIL "no domain has R1–R4 PASS — $summary (v1.1 needs ≥1 anchored domain; ADR-026 amendment 2026-09-17)"
+        record ANCHOR SKIP "$rule — unverifiable (only SKIPs block): ${unverifiable[*]} — $summary"
     fi
 }
 
@@ -1373,19 +1380,18 @@ domain_anchored() {
 # The domain each M-criterion's measurement is about. "No M-criterion may be
 # evaluated for a domain until that domain's R-criteria pass" (ADR-026
 # amendment 2026-09-17) — a criterion is bound when it reads a domain's data.
-#   M1/M2 → options: the Family-A decision look (M1) and its sleeve-return
-#     series (M2) — generate_decision_look.py scores `domain == "options"` rows
-#     only.
-#   M4 → mlb: mlb_20260712's live-secondary check (check_mlb_live_secondary.py
-#     defaults to --domain mlb and M4 never overrides it).
-#   M5 → the anchored domains, evaluated inside check_m5 (see there).
-#   M3, M6, M7 (C8/C10/C11), M8, M9 → none: M3 is four code greps and the rest
-#     are release hygiene. None reads a domain's data, so they never go VOID
-#     and gate as before (tau's adjudication 2026-09-24).
+# Amendment 2026-09-26 binds M1–M5 to the release's domain:
+#   M1–M3 → the release's domain: the weekly family run and the registry's
+#     family (check_v111_weather.py). M3 is the weather K chain now, not code
+#     greps, so it is bound too (tau's ruling).
+#   M4 → the release's domain (its reader is not built yet).
+#   M5 → the release's domain, handled inside check_m5, so its uncounted
+#     per-domain rows keep their own labels.
+#   M6, M7 (C8/C10/C11), M8, M9 → none: release hygiene reads no domain's
+#     data, so they never go VOID and gate as before.
 m_bound_domain() {
     case "$1" in
-        M1|M2) printf 'options' ;;
-        M4) printf 'mlb' ;;
+        M1|M2|M3|M4) printf '%s' "$RELEASE_DOMAIN" ;;
     esac
 }
 
@@ -1450,7 +1456,7 @@ print_scorecard() {
     done
     echo "$rule"
     if [ "$V11" = 1 ]; then
-        echo "R: anchored domains: ${ANCHORED[*]:-none} — v1.1 needs R1–R4 PASS on ≥1 domain (ADR-026 amendment 2026-09-17)"
+        echo "R: anchored domains: ${ANCHORED[*]:-none} — v$RELEASE needs R1–R4 PASS on $RELEASE_DOMAIN${V11_EARLIER_DOMAINS[*]:+ and on ${V11_EARLIER_DOMAINS[*]}} (ADR-026 Amendment 2026-09-26)"
         echo "M: $mp PASS · $mw WARN · $mf FAIL · $ms SKIP · $mv VOID (VOID = bound to an unanchored domain: listed, never a FAIL, never a PASS)"
     fi
     if [ "$fails" -gt 0 ] || [ "${#M_VOIDS[@]}" -gt 0 ]; then
@@ -1458,11 +1464,11 @@ print_scorecard() {
         if [ "${#M_VOIDS[@]}" -gt 0 ]; then
             local joined="" v
             for v in "${M_VOIDS[@]}"; do joined="$joined${joined:+; }$v"; done
-            why="$why, ${#M_VOIDS[@]} M-criteria VOID ($joined) — v1.1 needs all nine M-criteria to pass"
+            why="$why, ${#M_VOIDS[@]} M-criteria VOID ($joined) — v$RELEASE needs all nine M-criteria to pass on $RELEASE_DOMAIN"
         fi
         echo "VERDICT: NOT READY — $why"
         if [ "${#M_VOIDS[@]}" -gt 0 ]; then
-            echo "REMEDY: M1/M2 are bound to options and M4 to mlb (M1 and M4 are the ROADMAP exit legs); counting them on an anchored domain instead requires an ADR-026 amendment (operator decision)"
+            echo "REMEDY: M1–M5 are bound to $RELEASE_DOMAIN for v$RELEASE (ADR-026 Amendment 2026-09-26); they count once $RELEASE_DOMAIN is anchored (R1–R4 PASS). Shipping on another domain is a later v1.1.x, bound by its own amendment"
         fi
         return 1
     elif [ "$skips" -gt 0 ]; then
@@ -1480,12 +1486,13 @@ main() {
         check_r1; check_r2; check_r3_r4
         emit_r_rows
         evaluate_anchor
-        section "M — consequences: an M-row bound to an unanchored domain reads VOID (never FAIL, never PASS)"
+        section "M — consequences, bound to v$RELEASE's domain ($RELEASE_DOMAIN): VOID while it is not anchored (never FAIL, never PASS)"
         M_SECTION_START=${#GATES[@]}
         run_m M1 check_m1; run_m M2 check_m2; run_m M3 check_m3
         run_m M4 check_m4; run_m M5 check_m5; run_m M6 check_m6
         run_m M7 check_m7; run_m M8 check_m8; run_m M9 check_m9
-        TITLE="ADR-026 v1.1 readiness scorecard"
+        record_released_bindings
+        TITLE="ADR-026 v$RELEASE ($RELEASE_DOMAIN) readiness scorecard"
     else
         check_c1; check_c2; check_c3; check_c4; check_c5; check_c6
         check_c7; check_c8; check_c9; check_c10; check_c11; check_c12

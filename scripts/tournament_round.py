@@ -1008,8 +1008,10 @@ def main() -> int:
     if not args.skip_promote:
         # ADR-026 M1: the weekly run's identity, for the family-run record the weather
         # tournament archives after its decisions. Only a tournament that declares the
-        # attribute receives it.
-        if hasattr(tournament, "run_as_of"):
+        # attribute receives it, and only in the all-active (weekly) run: gmk's daily
+        # ticket-mode unit also reaches this promote step, scores no round, and must
+        # not append a record every day.
+        if args.all_active and hasattr(tournament, "run_as_of"):
             tournament.run_as_of = as_of
         promote_summary = maybe_auto_promote(tournament, dry_run=args.dry_run)
         if promote_summary["n_promoted"]:

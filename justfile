@@ -284,11 +284,12 @@ safe-merge *ARGS:
 release-check *ARGS:
     ./scripts/verify_release_criteria.sh {{ARGS}}
 
-# ADR-026 v1.1 readiness scorecard: R1–R4 per domain + ANCHOR, then the nine
-# M-criteria as consequences (VOID on an unanchored domain). Same flags as
-# release-check; expected RED until a domain anchors (R3/R4 have no instrument
-# yet). Examples:
-#   just release-check-v11             # full run (ssh's to gmk read-only for R1/R2, M1/M2/M4/M5)
+# ADR-026 v1.1 readiness scorecard, per release (v1.1.1 = weather, Amendment
+# 2026-09-26): R1–R4 per domain + ANCHOR on the release's domain, then the nine
+# M-criteria as consequences (VOID while that domain is unanchored). Same flags as
+# release-check, plus --release X.Y.Z (default: the newest); expected RED until
+# weather anchors (R3/R4 have no instrument yet). Examples:
+#   just release-check-v11             # full run (ssh's to gmk read-only for R1/R2, M1–M3, M5)
 #   just release-check-v11 --no-remote # local-only; gmk-side gates → SKIP
 release-check-v11 *ARGS:
     ./scripts/verify_release_criteria.sh --v11 {{ARGS}}

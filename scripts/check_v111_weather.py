@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """ADR-026 v1.1.1 (weather): the facts behind M1, M2 and M3, read-only, as one JSON line.
 
-The scorecard (``scripts/verify_release_criteria.sh --v11``) pipes THIS file, from its
-own checkout, into gmk's venv (``python - < scripts/check_v111_weather.py``), so the
-classifier that runs is the scorecard's, never a stale copy on gmk. It reads, with
-``default_transaction_read_only=on``:
+The scorecard (``scripts/verify_release_criteria.sh --v11``) pipes THIS file, as its
+checkout's HEAD blob, into gmk's venv (``git show HEAD:scripts/check_v111_weather.py |
+ssh gmk ... python -``), so the classifier that runs is the committed one, never a stale
+copy on gmk. It reads, with ``default_transaction_read_only=on``:
 
 - the newest ``family_run`` row (``research_verdicts``, stage ``weekly_run``) under the
   PINNED bar-v3 digest. The weekly weather run archives one per run (ADR-026 M1);
@@ -30,12 +30,24 @@ from typing import Any
 PINNED_BAR_VERSION = "weather-venue-bar-v3"
 PINNED_BAR_DIGEST = "046a5e7c3cbda2db"
 
-#: G2's per-round floor and the pre-registered family budget.
-MIN_EVENTS = 10
+#: M2's floor: paired events in the judged round. tau's revised ruling (2026-09-27):
+#: 10, G2's own pre-registered per-round floor. Not a relaxation of the old 30 rows: a
+#: weather event carries 5-6 cells (measured 5.77 on gmk, never fewer than 5), so 10
+#: events carry at least 50.
+M2_MIN_EVENTS = 10
+#: The pre-registered family budget.
 MIN_K = 12
-#: A never-scored active θ is "not yet judged" through its 2nd eligible run, and a
-#: named M1 FAIL after it (tau's ruling, 2026-09-26).
-NEVER_SCORED_GRACE_RUNS = 2
+#: tau's rule (2026-09-26, worded 2026-09-27): no family θ that has been registered and
+#: active for 2 or more completed eligible runs has zero scored rounds; one active for
+#: fewer is "not yet judged". An eligible run is a baseline round after the θ's
+#: registration, the current run included (the record is written after it). The round
+#: script registers the family AFTER stamping the run's as_of, so the registering run is
+#: never eligible and the first eligible run is the next week's, which scores.
+NEVER_SCORED_FAIL_AT_RUNS = 2
+#: The registry status a retired family θ carries. Family rows are registered
+#: ``experimental`` and retired ``deprecated`` (WeatherTournament.deactivate_challenger);
+#: no family row is ever ``active``, so "live" means "not retired".
+RETIRED_STATUS = "deprecated"
 JUDGED_METHODS = ("maxstat", "bonferroni")
 
 _ROW_SQL = """
@@ -88,13 +100,15 @@ def _m1(
     registry: dict[str, str],
 ) -> dict[str, str]:
     missing = sorted(set(registry) - {m.get("digest") for m in members})
-    never = [m for m in members if m.get("status") == "active" and m.get("n_scored_rounds") == 0]
-    late = [m for m in never if (m.get("eligible_runs") or 0) > NEVER_SCORED_GRACE_RUNS]
+    never = [
+        m for m in members if m.get("status") != RETIRED_STATUS and m.get("n_scored_rounds") == 0
+    ]
+    late = [m for m in never if (m.get("eligible_runs") or 0) >= NEVER_SCORED_FAIL_AT_RUNS]
     pending = [m for m in never if m not in late]
     note = ""
     if pending:
         note = (
-            f"; not yet judged (never scored, ≤{NEVER_SCORED_GRACE_RUNS} eligible runs): "
+            f"; not yet judged (never scored, <{NEVER_SCORED_FAIL_AT_RUNS} eligible runs): "
             f"{_names(pending)}"
         )
     if missing:
@@ -106,7 +120,7 @@ def _m1(
     if late:
         return _r(
             "FAIL",
-            f"run {as_of}: family θ never scored after {NEVER_SCORED_GRACE_RUNS} eligible "
+            f"run {as_of}: family θ never scored in ≥{NEVER_SCORED_FAIL_AT_RUNS} eligible "
             f"runs (a pipeline defect): {_names(late)}{note}",
         )
     if not judged:
@@ -129,13 +143,13 @@ def _m2(as_of: Any, judged: list[dict[str, Any]], k: Any) -> dict[str, str]:
         for m in judged
         if m["judged"].get("coverage") == [k, k]
         and m["judged"].get("method") == "maxstat"
-        and (m["judged"].get("n_events") or 0) >= MIN_EVENTS
+        and (m["judged"].get("n_events") or 0) >= M2_MIN_EVENTS
     ]
     if good:
         return _r(
             "PASS",
             f"run {as_of}: {_names(good)} judged by max-stat on K/K = {k}/{k} coverage and "
-            f"≥{MIN_EVENTS} events",
+            f"≥{M2_MIN_EVENTS} events",
         )
     why = "; ".join(
         f"{m.get('name')}: coverage {m['judged'].get('coverage')}, method "
@@ -144,7 +158,7 @@ def _m2(as_of: Any, judged: list[dict[str, Any]], k: Any) -> dict[str, str]:
     )
     return _r(
         "FAIL",
-        f"run {as_of}: no judged θ with coverage [K,K]={k}, max-stat and ≥{MIN_EVENTS} "
+        f"run {as_of}: no judged θ with coverage [K,K]={k}, max-stat and ≥{M2_MIN_EVENTS} "
         f"events ({why})",
     )
 

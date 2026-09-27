@@ -76,9 +76,30 @@ def test_a_v3_run_archives_one_row_listing_the_registrys_family(tmp_path, monkey
     assert unscored["eligible_runs"] == 3, "three runs fell after its registration"
     retired = by_name[specs[C].name]
     assert not retired["on_leaderboard"] and retired["decision"] is None
-    assert retired["status"] != "active"
+    # The statuses the probe keys on: registered rows are experimental, retired ones
+    # deprecated (scripts/check_v111_weather.py RETIRED_STATUS).
+    assert unscored["status"] == "experimental" and retired["status"] == "deprecated"
     assert run["bar"]["bar_version"] == "weather-venue-bar-v3"
     json.dumps(run["reason_detail"], allow_nan=False)
+
+
+def test_a_registry_row_with_no_tournament_entry_counts_runs_from_its_registry_time(
+    tmp_path, monkeypatch
+):
+    """``register_weather_challenger`` writes the registry row FIRST. If the tournament
+    registration then fails, the row exists with no challenger: it can never score, and
+    with no registration time it would read "not yet judged" forever, so M1 could pass
+    over it. Its clock runs from the ROW's registration time instead."""
+    rows = _capture(monkeypatch)
+    wp, t, reg, specs = _tour(tmp_path, monkeypatch, {A: _good25(), B: _good25()},
+                              weeks={B: set()})  # fmt: skip
+    t.state.challengers.pop(specs[B].name)  # the half-registered θ
+    _decide(t, reg)
+    (run,) = _runs(rows)
+    orphan = {m["name"]: m for m in run["reason_detail"]["family"]}[specs[B].name]
+    assert orphan["challenger"] is None and orphan["n_scored_rounds"] == 0
+    assert orphan["registered_at"] is not None
+    assert orphan["eligible_runs"] == 3
 
 
 def test_a_promotion_is_pass_and_no_promotion_is_insufficient_never_fail(tmp_path, monkeypatch):
@@ -173,8 +194,19 @@ def test_the_write_comes_after_every_decision_is_final(tmp_path, monkeypatch):
     assert "promote" in events and events[-1] == "family_run"
 
 
-def test_the_round_script_attaches_its_as_of(tmp_path, monkeypatch):
-    """maybe_auto_promote receives a tournament whose run_as_of is the run's as_of."""
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [(["--all-active"], "AS_OF"), (["--max-tickets", "0"], None)],
+    ids=["weekly-all-active", "daily-ticket-mode"],
+)
+def test_the_round_script_attaches_its_as_of_on_the_weekly_run_only(
+    tmp_path, monkeypatch, mode, expected
+):
+    """maybe_auto_promote receives a tournament whose run_as_of is the run's as_of in the
+    weekly all-active run, and None in ticket mode. gmk also runs a DAILY ticket-mode
+    unit (sibyl-tournament-weather.service) whose promote step reads the same state and
+    scores no round: it must not append a family_run row every day, because M1's record
+    is one per weekly run."""
     from .test_weather_challenger import _round_script
 
     mod = _round_script()
@@ -203,7 +235,7 @@ def test_the_round_script_attaches_its_as_of(tmp_path, monkeypatch):
     t = tr._FACTORIES["weather"]()
     t.register_challenger(ChallengerSpec(name=BASE, parent_model_id="weather_v2"))
     monkeypatch.setattr(sys, "argv",
-                        ["tournament_round.py", "--domain", "weather", "--all-active", "--as-of", AS_OF])  # fmt: skip
+                        ["tournament_round.py", "--domain", "weather", *mode, "--as-of", AS_OF])  # fmt: skip
     monkeypatch.setattr(tr, "_INSTANCES", {})
     assert mod.main() == 0
-    assert seen == [AS_OF]
+    assert seen == [AS_OF if expected == "AS_OF" else None]
