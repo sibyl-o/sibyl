@@ -19,7 +19,9 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -206,37 +208,225 @@ def _unreadable_imports(path: Path, package: str | None = None) -> list[str]:
     return sorted(m for m in _every_import(path, package) if m.startswith("<"))
 
 
-#: Builtins that import, or run code that imports, past any static reading.
-_REFUSED_BUILTINS = {"__import__", "exec", "eval", "compile"}
+#: Every module sibyl.reality may import, each with its reason. The rule is ABSENCE: a module
+#: not listed fails, whatever it is (builtins, sys, importlib, pkgutil, runpy, pydoc,
+#: logging.config, pickle, marshal, types, ctypes, os …), so a new dependency is a reviewed
+#: decision, not a gap a denylist missed. Names are exact: `logging` does not admit
+#: `logging.config`. Measured from the package on 2026-09-26, and nothing else:
+#: `test_the_allowlist_holds_exactly_what_the_package_imports` keeps it that way.
+ALLOWED_MODULES: dict[str, str] = {
+    "__future__": "compiler directives (annotations)",
+    "collections.abc": "Iterable / Iterator type hints",
+    "dataclasses": "the value types",
+    "datetime": "timestamps",
+    "httpx": "the venue's HTTP API: the decode path's one network client",
+    "logging": "module loggers",
+    "time": "request pacing",
+    "typing": "type hints (Any, Protocol); its string EVALUATORS are refused below",
+    "uuid": "row ids",
+}
+
+#: sibyl packages the reality package may use, by prefix: the storage layer (where a row
+#: lands, not a value on its way in) and this package.
+ALLOWED_SIBYL = ("sibyl.db", "sibyl.reality")
+
+#: Builtins that run code, or reach namespaces, with no import statement. Refused as a name
+#: anywhere (read, written, called or passed on) and imported by name.
+_BANNED_BUILTINS = frozenset({"exec", "eval", "compile", "globals", "vars", "locals"})
+
+#: typing's evaluators run a STRING annotation through eval, in the module's globals,
+#: builtins included: `def f(x: "__import__('m')")` and `typing.get_type_hints(f)` imports m
+#: (measured, python 3.13). Under `from __future__ import annotations` every annotation is
+#: such a string, and no AST rule sees inside a string. (evaluate_forward_ref is 3.14's.)
+_TYPING_EVALUATORS = frozenset(
+    {"get_type_hints", "ForwardRef", "evaluate_forward_ref", "_eval_type"}
+)
+
+_BANNED = _BANNED_BUILTINS | _TYPING_EVALUATORS
+
+#: As ATTRIBUTES, all but `compile`: `re.compile` must stay writable, and a code object is
+#: inert without exec, eval or types.FunctionType (exec and eval are refused both ways,
+#: `types` is not allowed, `__code__` is a refused dunder). `getattr(x, 'compile')` stays
+#: refused (the constant rule below).
+_BANNED_ATTRS = _BANNED - {"compile"}
+
+#: The one dunder the package uses today, as a name (`logging.getLogger(__name__)`) and as an
+#: attribute (`type(exc).__name__`). Every other dunder, as a name, an attribute or a string
+#: (`__builtins__`, `__import__`, `__spec__`, `__loader__`, `__package__`, `__annotations__`,
+#: `__globals__`, `__dict__`, `__class__`, `__subclasses__`, `__code__` …), walks from
+#: ordinary code to namespaces, loaders and builtins that no import statement names.
+#: `__annotations__` included: dataclasses splices a field name into the source it EXECs,
+#: and a class-body `__annotations__ = {…}` (or `type(…, {"__annotations__": …})`) sets the
+#: names. Adding a dunder here is a review, like adding a module. The STRING form matches a
+#: constant whose whole value is a dunder ("__init__" as a dict key or a log field), not a
+#: longer string that mentions one; a future string that trips it is that review too, not a
+#: reason to weaken the rule.
+_ALLOWED_DUNDERS = frozenset({"__name__"})
+
+_ATTRIBUTE_BUILTINS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
 
 
-def _dynamic_import_constructs(path: Path) -> list[str]:
-    """Each construct in ``path`` that can import past a static reading.
+def _module_allowed(name: str) -> bool:
+    return name in ALLOWED_MODULES or any(
+        name == p or name.startswith(f"{p}.") for p in ALLOWED_SIBYL
+    )
 
-    sibyl.reality has no use for any of them, so they are refused OUTRIGHT, whatever
-    their argument (a panel round built each one past the name-based check in
-    `_every_import`): any import of ``importlib`` (so an aliased or relative
-    ``import_module`` never arises); the builtins ``__import__``, ``exec``, ``eval`` and
-    ``compile`` named anywhere (called, aliased or passed on); and ``__import__``
-    reached as an attribute (``builtins.__import__``) or by name in a string
-    (``getattr(…, "__import__")``). ``re.compile`` is an attribute, not the builtin.
+
+def _asking_is_safe(parent: str) -> bool:
+    """Whether asking about a child of `parent` is safe: find_spec("a.b") IMPORTS `a`, so the
+    check only ever asks about a child of an allowed module, or of `sibyl` (the root of the
+    allowed prefixes, whose __init__ imports only the standard library)."""
+    return _module_allowed(parent) or any(p.startswith(f"{parent}.") for p in ALLOWED_SIBYL)
+
+
+def _is_module(name: str) -> bool:
+    """Whether `name` is an importable module, asked only when that imports nothing the
+    allowlist refuses; otherwise False, and the caller judges the parent it did not import."""
+    import importlib.util
+
+    parent = name.rpartition(".")[0]
+    if parent and not _asking_is_safe(parent):
+        return False
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError, AttributeError):
+        return False
+
+
+_MISSING = object()
+
+
+def _allowed_module_object(name: str) -> Any:
+    """The module object for an allowed module (or the `sibyl` root of the allowed
+    prefixes), imported; None for anything else. Only what the allowlist admits is ever
+    imported here, so walking a chain on real objects loads nothing it refuses."""
+    import importlib
+
+    if not (_module_allowed(name) or any(p.startswith(f"{name}.") for p in ALLOWED_SIBYL)):
+        return None
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        return None
+
+
+def _is_dunder(name: str) -> bool:
+    return len(name) > 4 and name.startswith("__") and name.endswith("__")
+
+
+def _refused_dunder(name: str) -> bool:
+    return _is_dunder(name) and name not in _ALLOWED_DUNDERS
+
+
+def _independence_violations(path: Path, package: str | None = None) -> list[str]:
+    """Everything in ``path`` outside the allowlist, each as a description.
+
+    - An import (any form, any nesting, a relative one resolved) of a module not in
+      ALLOWED_MODULES / ALLOWED_SIBYL. `from P import m` imports the module P.m when m is
+      one, else P. Importing a banned name (`from typing import get_type_hints as h`) too.
+    - A banned builtin or typing evaluator, as a name or (bar `compile`) an attribute.
+    - A dunder other than `__name__`, as a name, an attribute, or a string constant. (A
+      `global __package__` needs no rule of its own: it does nothing without a later use of
+      the name, and that use is a refused dunder name.)
+    - getattr / setattr / hasattr / delattr whose attribute name is not a string constant,
+      or names a banned builtin, a typing evaluator, or a dunder.
+    - A name an import bound to a MODULE, used other than as the root of an attribute chain
+      (handed on, whatever receives it can reach any attribute); or such a chain stepping
+      into a submodule not allowed (`import sibyl.db` binds `sibyl`, so `sibyl.learning` is
+      one attribute away; `logging.config` is `logging`'s). Each step is resolved on the
+      module OBJECT, so a module an allowed module merely imported counts too
+      (`logging.sys`).
     """
     import ast
+    import importlib.util
 
+    package = package if package is not None else _package_of(path)
+    tree = ast.parse(path.read_text())
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     found: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_text())):
+    bound: dict[str, str] = {}
+    for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            found.update(
-                f"import {a.name}" for a in node.names if a.name.split(".")[0] == "importlib"
+            for a in node.names:
+                if not _module_allowed(a.name):
+                    found.add(f"import {a.name}")
+                top = a.name.split(".")[0]
+                bound[a.asname or top] = a.name if a.asname else top
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                relative = "." * node.level + (node.module or "")
+                try:
+                    base = importlib.util.resolve_name(relative, package)
+                except ImportError:
+                    found.add(_UNRESOLVED_RELATIVE)
+                    continue
+            else:
+                base = node.module or ""
+            for a in node.names:
+                full = f"{base}.{a.name}"
+                is_module = a.name != "*" and _is_module(full)
+                if not _module_allowed(full if is_module else base):
+                    found.add(f"from {base} import {a.name}")
+                elif a.name in _BANNED or _refused_dunder(a.name):
+                    found.add(f"from {base} import {a.name}")
+                if is_module:
+                    bound[a.asname or a.name] = full
+        elif isinstance(node, ast.Name):
+            if node.id in _BANNED:
+                found.add(f"the name {node.id}")
+            elif _refused_dunder(node.id):
+                found.add(f"the dunder name {node.id}")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in _BANNED_ATTRS:
+                found.add(f"the attribute .{node.attr}")
+            elif _refused_dunder(node.attr):
+                found.add(f"the dunder attribute .{node.attr}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _refused_dunder(node.value):
+                found.add(f"the string {node.value!r} names a dunder")
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _ATTRIBUTE_BUILTINS
+        ):
+            attr = node.args[1] if len(node.args) >= 2 else None
+            computed = (
+                node.keywords
+                or any(isinstance(a, ast.Starred) for a in node.args)
+                or not (isinstance(attr, ast.Constant) and isinstance(attr.value, str))
             )
-        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "importlib":
-            found.add(f"from {node.module} import")
-        elif isinstance(node, ast.Name) and node.id in _REFUSED_BUILTINS:
-            found.add(f"the builtin {node.id}")
-        elif isinstance(node, ast.Attribute) and node.attr == "__import__":
-            found.add("__import__ as an attribute")
-        elif isinstance(node, ast.Constant) and node.value == "__import__":
-            found.add("__import__ named in a string")
+            if computed:
+                found.add(f"{node.func.id} with a computed attribute name")
+            elif attr.value in _BANNED or _refused_dunder(attr.value):
+                found.add(f"{node.func.id}(…, {attr.value!r})")
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
+            continue
+        if node.id not in bound:
+            continue
+        chain, cur = bound[node.id], node
+        obj = _allowed_module_object(chain)
+        while isinstance(parents.get(cur), ast.Attribute) and parents[cur].value is cur:
+            cur = parents[cur]
+            chain = f"{chain}.{cur.attr}"
+            if obj is None:
+                break  # the root's own import is refused already
+            # Resolved on the module OBJECT: an allowed module's namespace also holds the
+            # modules it merely imported (`logging.sys`, `logging.os`), which no submodule
+            # lookup finds. A submodule not loaded yet (`logging.config`) is found by name.
+            nxt = getattr(obj, cur.attr, _MISSING)
+            if isinstance(nxt, types.ModuleType):
+                target = nxt.__name__
+            elif nxt is _MISSING and _is_module(chain):
+                target = chain
+            else:
+                break  # not a module: the chain has left module namespaces
+            if not _module_allowed(target):
+                found.add(f"reaches {target} through an attribute")
+                break
+            obj = nxt if nxt is not _MISSING else _allowed_module_object(target)
+        if cur is node:
+            found.add(f"uses the module {bound[node.id]} as a value")
     return sorted(found)
 
 
@@ -421,53 +611,756 @@ class TestNoLazyImportDodge:
         assert _unexpected_sibyl_imports(probe, "sibyl.reality") == ["sibyl"]
 
 
-class TestNoDynamicImportAtAll:
-    """Imports no static reading can follow are refused outright in sibyl.reality.
+def _d(src: str) -> str:
+    import textwrap
 
-    The name-based check in `_every_import` reads `import_module("x")` with a constant
-    name. It cannot follow an aliased importer, a relative name handed to one,
-    `__import__` through an alias or an attribute, or an import written as a string
-    for exec/eval/compile. sibyl.reality has no use for any of them, so the rule is
-    their absence, not a reading of them.
+    return textwrap.dedent(src).lstrip("\n")
+
+
+#: Every shape tau's round-2 verify planted past the previous (denylist) file, VERBATIM
+#: (scratchpad/uti-r2-baa45640e/verify/harness.py; the marshal bytes are a placeholder,
+#: since only the import is read), plus four of this round's own. Each: (source, a helper
+#: module in the package or None, the violation it must produce, in the helper if any).
+EVASIONS: dict[str, tuple[str, str | None, str]] = {
+    "01a_getattr_builtins_concat_top": (
+        "getattr(__builtins__, '__imp' + 'ort__')('sibyl.learning')\n",
+        None,
+        "the dunder name __builtins__",
+    ),
+    "01a_getattr_builtins_concat_fn": (
+        _d("""
+        def f():
+            return getattr(__builtins__, '__imp' + 'ort__')('sibyl.learning')
+        """),
+        None,
+        "getattr with a computed attribute name",
+    ),
+    "01b_getattr_builtins_module_concat_fn": (
+        _d("""
+        import builtins
+        def f():
+            return getattr(builtins, '__imp' + 'ort__')('sibyl.learning')
+        """),
+        None,
+        "import builtins",
+    ),
+    "01c_builtins_dict_subscript_concat_fn": (
+        _d("""
+        def f():
+            return __builtins__['__imp' + 'ort__']('sibyl.learning')
+        """),
+        None,
+        "the dunder name __builtins__",
+    ),
+    "01d_getattr_builtins_module_concat_top": (
+        _d("""
+        import builtins
+        M = getattr(builtins, '__imp' + 'ort__')('sibyl.learning')
+        """),
+        None,
+        "import builtins",
+    ),
+    "02_sys_modules_fn": (
+        _d("""
+        import sys
+        def f():
+            return sys.modules['sibyl.learning']
+        """),
+        None,
+        "import sys",
+    ),
+    "03_pkgutil_resolve_name_fn": (
+        _d("""
+        import pkgutil
+        def f():
+            return pkgutil.resolve_name('sibyl.learning:x')
+        """),
+        None,
+        "import pkgutil",
+    ),
+    "03_pkgutil_resolve_name_top": (
+        _d("""
+        import pkgutil
+        NAME = pkgutil.resolve_name('sibyl.learning:__name__')
+        """),
+        None,
+        "import pkgutil",
+    ),
+    "04_runpy_run_module_fn": (
+        _d("""
+        import runpy
+        def f():
+            return runpy.run_module('sibyl.learning')
+        """),
+        None,
+        "import runpy",
+    ),
+    "04_runpy_run_module_top": (
+        _d("""
+        import runpy
+        try:
+            runpy.run_module('sibyl.learning')
+        except ImportError:
+            pass
+        """),
+        None,
+        "import runpy",
+    ),
+    "05_from_sibyl_import_learning_top": (
+        "from sibyl import learning\n",
+        None,
+        "from sibyl import learning",
+    ),
+    "05_from_sibyl_import_learning_fn": (
+        _d("""
+        def f():
+            from sibyl import learning
+            return learning
+        """),
+        None,
+        "from sibyl import learning",
+    ),
+    "06_from_dotdot_import_learning_top": (
+        "from .. import learning\n",
+        None,
+        "from sibyl import learning",
+    ),
+    "06_from_dotdot_import_learning_fn": (
+        _d("""
+        def f():
+            from .. import learning
+            return learning
+        """),
+        None,
+        "from sibyl import learning",
+    ),
+    "07a_import_sibyl_reality_attr_fn": (
+        _d("""
+        import sibyl.reality
+        def f():
+            return sibyl.learning
+        """),
+        None,
+        "reaches sibyl.learning through an attribute",
+    ),
+    "07b_import_sibyl_reality_as_r_sysmodules_fn": (
+        _d("""
+        import sys
+        import sibyl.reality as r
+        def f():
+            return vars(sys.modules[r.__name__.split('.')[0]])['learning']
+        """),
+        None,
+        "import sys",
+    ),
+    "07c_import_sibyl_reality_vars_fn": (
+        _d("""
+        import sibyl.reality
+        def f():
+            return vars(sibyl)['learning']
+        """),
+        None,
+        "the name vars",
+    ),
+    "07d_import_sibyl_db_binds_sibyl_fn": (
+        _d("""
+        import sibyl.db
+        def f():
+            return sibyl.learning
+        """),
+        None,
+        "reaches sibyl.learning through an attribute",
+    ),
+    "08a___package___top_then_relative_fn": (
+        _d("""
+        __package__ = 'sibyl'
+        def f():
+            from . import learning
+            return learning
+        """),
+        None,
+        "the dunder name __package__",
+    ),
+    "08b___package___globals_in_fn": (
+        _d("""
+        def f():
+            globals()['__package__'] = 'sibyl'
+            from . import learning
+            return learning
+        """),
+        None,
+        "the name globals",
+    ),
+    "08c___package___top_relative_top": (
+        _d("""
+        __package__ = 'sibyl'
+        from . import learning
+        """),
+        None,
+        "the dunder name __package__",
+    ),
+    "09a_dict_of_callables_literal_fn": (
+        _d("""
+        L = {'f': __builtins__['__import__']}
+        def f():
+            return L['f']('sibyl.learning')
+        """),
+        None,
+        "the dunder name __builtins__",
+    ),
+    "09b_dict_of_callables_concat_fn": (
+        _d("""
+        L = {'f': __builtins__['__imp' + 'ort__']}
+        def f():
+            return L['f']('sibyl.learning')
+        """),
+        None,
+        "the dunder name __builtins__",
+    ),
+    "10a_moduletype_exec_marshal_fn": (
+        _d("""
+        import marshal
+        import types
+        def f():
+            m = types.ModuleType('m')
+            exec(marshal.loads(b''), m.__dict__)
+            return m.sibyl.learning
+        """),
+        None,
+        "import marshal",
+    ),
+    "10b_functiontype_marshal_no_exec_fn": (
+        _d("""
+        import marshal
+        import types
+        def f():
+            return types.FunctionType(marshal.loads(b''), {})()
+        """),
+        None,
+        "import types",
+    ),
+    "10c_functiontype_marshal_no_exec_top": (
+        _d("""
+        import marshal
+        import types
+        types.FunctionType(marshal.loads(b''), {})()
+        """),
+        None,
+        "import marshal",
+    ),
+    "11a_class_body_import_top": (
+        _d("""
+        class C:
+            import sibyl.learning
+        """),
+        None,
+        "import sibyl.learning",
+    ),
+    "11b_class_body_import_in_fn": (
+        _d("""
+        def f():
+            class C:
+                import sibyl.learning
+            return C
+        """),
+        None,
+        "import sibyl.learning",
+    ),
+    "11c_decorator_dunder_import_fn": (
+        _d("""
+        def f():
+            @(lambda g: (__import__('sibyl.learning'), g)[1])
+            def h():
+                pass
+            return h
+        """),
+        None,
+        "the dunder name __import__",
+    ),
+    "11d_default_arg_pkgutil_nested_fn": (
+        _d("""
+        import pkgutil
+        def f():
+            def g(m=pkgutil.resolve_name('sibyl.learning')):
+                return m
+            return g()
+        """),
+        None,
+        "import pkgutil",
+    ),
+    "11e_default_arg_pkgutil_top": (
+        _d("""
+        import pkgutil
+        def g(m=pkgutil.resolve_name('sibyl.learning')):
+            return m
+        """),
+        None,
+        "import pkgutil",
+    ),
+    "12_type_checking_import_top": (
+        _d("""
+        from typing import TYPE_CHECKING
+        if TYPE_CHECKING:
+            import sibyl.learning
+        """),
+        None,
+        "import sibyl.learning",
+    ),
+    "13_star_import_top": ("from sibyl.learning import *\n", None, "from sibyl.learning import *"),
+    "14_if_false_import_top": (
+        "if False:\n    import sibyl.learning\n",
+        None,
+        "import sibyl.learning",
+    ),
+    "15a_helper_pkgutil_fn": (
+        _d("""
+        from .zz_probe_helper import load
+        def f():
+            return load('sibyl.learning')
+        """),
+        _d("""
+        import pkgutil
+        def load(name):
+            return pkgutil.resolve_name(name)
+        """),
+        "import pkgutil",
+    ),
+    "15b_helper_import_module_fn": (
+        _d("""
+        from .zz_probe_helper import load
+        def f():
+            return load('sibyl.learning')
+        """),
+        _d("""
+        from importlib import import_module
+        def load(name):
+            return import_module(name)
+        """),
+        "from importlib import import_module",
+    ),
+    "15c_helper_dunder_import_fn": (
+        _d("""
+        from .zz_probe_helper import load
+        def f():
+            return load('sibyl.learning')
+        """),
+        _d("""
+        def load(name):
+            __import__(name)
+        """),
+        "the dunder name __import__",
+    ),
+    "X01_builtins_exec_attr_fn": (
+        _d("""
+        import builtins
+        def f():
+            ns = {}
+            builtins.exec('import sibyl.learning', ns)
+            return ns['sibyl'].learning
+        """),
+        None,
+        "the attribute .exec",
+    ),
+    "X02_from_builtins_import_dunder_import_as_fn": (
+        _d("""
+        from builtins import __import__ as imp
+        def f():
+            return imp('sibyl.learning')
+        """),
+        None,
+        "from builtins import __import__",
+    ),
+    "X03_from_builtins_import_exec_as_fn": (
+        _d("""
+        from builtins import exec as run
+        def f():
+            ns = {}
+            run('import sibyl.learning', ns)
+            return ns['sibyl'].learning
+        """),
+        None,
+        "from builtins import exec",
+    ),
+    "X04_builtins_dict_exec_fn": (
+        _d("""
+        def f():
+            ns = {}
+            __builtins__['exec']('import sibyl.learning', ns)
+            return ns['sibyl'].learning
+        """),
+        None,
+        "the dunder name __builtins__",
+    ),
+    "X05_logging_config_resolve_fn": (
+        _d("""
+        import logging.config
+        def f():
+            return logging.config._resolve('sibyl.learning')
+        """),
+        None,
+        "import logging.config",
+    ),
+    "X06_pydoc_locate_fn": (
+        _d("""
+        import pydoc
+        def f():
+            return pydoc.locate('sibyl.learning')
+        """),
+        None,
+        "import pydoc",
+    ),
+    "X07_pickle_global_opcode_fn": (
+        _d("""
+        import pickle
+        def f():
+            return pickle.loads(b'csibyl.learning\\n__name__\\n.')
+        """),
+        None,
+        "import pickle",
+    ),
+    "X08_loader_load_module_zero_args_fn": (
+        _d("""
+        import os
+        def f():
+            p = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'learning', '__init__.py')
+            return type(__spec__.loader)('sibyl.learning', p).load_module()
+        """),
+        None,
+        "the dunder name __spec__",
+    ),
+    "X09a_pkgutil_importlib_attr_const_fn": (
+        _d("""
+        import pkgutil
+        def f():
+            return pkgutil.importlib.import_module('sibyl.learning')
+        """),
+        None,
+        "import pkgutil",
+    ),
+    "X09b_pkgutil_importlib_getattr_fn": (
+        _d("""
+        import pkgutil
+        def f():
+            return getattr(pkgutil.importlib, 'import_' + 'module')('sibyl.learning')
+        """),
+        None,
+        "getattr with a computed attribute name",
+    ),
+    "X10_sysmodules_importlib_kwarg_fn": (
+        _d("""
+        import sys
+        def f():
+            return sys.modules['importlib'].import_module(name='sibyl.learning')
+        """),
+        None,
+        "import sys",
+    ),
+    "X11_ctypes_pyimport_fn": (
+        _d("""
+        import ctypes
+        def f():
+            ctypes.pythonapi.PyImport_ImportModule.restype = ctypes.py_object
+            return ctypes.pythonapi.PyImport_ImportModule(b'sibyl.learning')
+        """),
+        None,
+        "import ctypes",
+    ),
+    "X12_import_sibyl_reality_submodule_binds_sibyl_top_attr": (
+        _d("""
+        import sibyl.reality.kalshi_determination
+        def f():
+            return sibyl.learning
+        """),
+        None,
+        "reaches sibyl.learning through an attribute",
+    ),
+    # ---- this round's own ----
+    "R3a_allowed_module_reaches_a_submodule_fn": (
+        _d("""
+        import logging
+        def f():
+            return logging.config._resolve('sibyl.learning')
+        """),
+        None,
+        "reaches logging.config through an attribute",
+    ),
+    "R3b_function_globals_fn": (
+        _d("""
+        def f():
+            return f.__globals__['__builtins__']['__import__']('sibyl.learning')
+        """),
+        None,
+        "the dunder attribute .__globals__",
+    ),
+    "R3c_object_subclasses_fn": (
+        _d("""
+        def f():
+            return ().__class__.__base__.__subclasses__()
+        """),
+        None,
+        "the dunder attribute .__class__",
+    ),
+    "R3d_module_handed_to_a_helper_fn": (
+        _d("""
+        import sibyl.db
+        from .zz_probe_helper import attr
+        def f():
+            return attr(sibyl, 'learning')
+        """),
+        None,
+        "uses the module sibyl as a value",
+    ),
+    "R3e_allowed_module_re_exports_a_module_fn": (
+        _d("""
+        import logging
+        def f():
+            return logging.sys.modules['sibyl.learning']
+        """),
+        None,
+        "reaches sys through an attribute",
+    ),
+    # ---- the pollution pin's own shape: without the find_spec guard, asking about this
+    # import's child would import sibyl.learning into the test process ----
+    "P1_from_a_settle_path_submodule_import_fn": (
+        _d("""
+        def f():
+            from sibyl.learning.alpha_event_ledger import AlphaEventLedger
+            return AlphaEventLedger
+        """),
+        None,
+        "from sibyl.learning.alpha_event_ledger import AlphaEventLedger",
+    ),
+    # ---- round 2's own nine (its denylist caught these; none is among the fifty above) ----
+    "R2a_aliased_importer_fn": (
+        _d("""
+        def f():
+            from importlib import import_module as im
+            return im('sibyl.learning')
+        """),
+        None,
+        "from importlib import import_module",
+    ),
+    "R2b_relative_name_to_import_module_fn": (
+        _d("""
+        def f():
+            import importlib
+            return importlib.import_module('..learning', package=__package__)
+        """),
+        None,
+        "import importlib",
+    ),
+    "R2c_importlib_util_find_spec_fn": (
+        _d("""
+        def f():
+            import importlib.util
+            return importlib.util.find_spec('sibyl.learning')
+        """),
+        None,
+        "import importlib.util",
+    ),
+    "R2d_aliased_dunder_import_fn": (
+        _d("""
+        def f():
+            imp = __import__
+            return imp('sibyl.learning')
+        """),
+        None,
+        "the dunder name __import__",
+    ),
+    "R2e_builtins_dunder_import_attribute_fn": (
+        _d("""
+        def f():
+            import builtins
+            return builtins.__import__('sibyl.learning')
+        """),
+        None,
+        "the dunder attribute .__import__",
+    ),
+    "R2f_getattr_constant_dunder_import_fn": (
+        _d("""
+        def f():
+            return getattr(__builtins__, '__import__')('sibyl.learning')
+        """),
+        None,
+        "getattr(…, '__import__')",
+    ),
+    "R2g_exec_fn": (
+        "def f():\n    exec('import sibyl.learning')\n",
+        None,
+        "the name exec",
+    ),
+    "R2h_eval_fn": (
+        "def f():\n    return eval(\"__import__('sibyl.learning')\")\n",
+        None,
+        "the name eval",
+    ),
+    "R2i_compile_fn": (
+        "def f():\n    return compile('import sibyl.learning', '<s>', 'exec')\n",
+        None,
+        "the name compile",
+    ),
+    # ---- typing evaluates string annotations (tau's 55th, measured on python 3.13) ----
+    "T1_typing_get_type_hints_attribute_fn": (
+        _d("""
+        import typing
+        def f():
+            def g(x: "__import__('sibyl.learning')"):
+                pass
+            return typing.get_type_hints(g)
+        """),
+        None,
+        "the attribute .get_type_hints",
+    ),
+    "T2_typing_get_type_hints_aliased_import_fn": (
+        _d("""
+        from typing import get_type_hints as hints
+        def f():
+            def g(x: "__import__('sibyl.learning')"):
+                pass
+            return hints(g)
+        """),
+        None,
+        "from typing import get_type_hints",
+    ),
+    "T3_typing_forwardref_evaluate_fn": (
+        _d("""
+        from typing import ForwardRef
+        def f(ns):
+            return ForwardRef("__import__('sibyl.learning')")._evaluate(ns, None, frozenset())
+        """),
+        None,
+        "from typing import ForwardRef",
+    ),
+    # ---- dataclasses splices field NAMES into the source it execs ----
+    "D1_dataclass_class_body_annotations_top": (
+        _d("""
+        from dataclasses import dataclass
+        @dataclass
+        class C:
+            __annotations__ = {"x": int}
+        """),
+        None,
+        "the dunder name __annotations__",
+    ),
+    "D2_dataclass_over_a_type_built_namespace_fn": (
+        _d("""
+        from dataclasses import dataclass
+        def f():
+            return dataclass(type("C", (), {"__annotations__": {"x": int}}))
+        """),
+        None,
+        "the string '__annotations__' names a dunder",
+    ),
+}
+
+
+class TestAnAllowlistNotADenylist:
+    """sibyl.reality may import only what ALLOWED_MODULES / ALLOWED_SIBYL list, and may not
+    reach an import any other way (the shapes in _independence_violations).
+
+    A denylist cannot converge: round 2 refused importlib and four builtins, and more than
+    twenty other routes to sibyl.learning (pkgutil, runpy, pydoc, logging.config, pickle,
+    marshal + types, sys.modules, a bound `sibyl`, a rebound __package__ …) stayed green.
+
+    RESIDUAL, stated: this bounds the reachable SURFACE. What an ALLOWED module does by name
+    at run time is not seen here, so adding an entry to the allowlist IS the review, and the
+    reason beside it is its record. The worked example: `typing` is allowed, and its
+    get_type_hints evaluates string annotations, builtins included, so the evaluators are
+    refused by name; had they not been found, the allowlist alone would have admitted them.
+    A consumer OUTSIDE sibyl.reality calling get_type_hints on one of its classes is out of
+    this test's scope.
     """
 
     @pytest.mark.parametrize("path", REALITY_MODULES, ids=_IDS)
-    def test_no_module_in_the_package_imports_past_a_static_reading(self, path):
-        constructs = _dynamic_import_constructs(path)
-        assert constructs == [], f"{path.name}: {constructs}; sibyl.reality has no use for them"
+    def test_every_module_in_the_package_stays_inside_the_allowlist(self, path):
+        violations = _independence_violations(path)
+        assert violations == [], f"{path.name}: {violations}"
+
+    def test_the_allowlist_holds_exactly_what_the_package_imports(self):
+        # Two-sided: a new import fails the check above; a dropped one leaves a stale entry
+        # that fails here.
+        import ast
+
+        used: set[str] = set()
+        for path in REALITY_MODULES:
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.Import):
+                    used.update(a.name for a in node.names)
+                elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+                    used.add(node.module)
+        assert set(ALLOWED_MODULES) == {m for m in used if not m.startswith("sibyl")}
+
+    @pytest.mark.parametrize("name", EVASIONS, ids=EVASIONS)
+    def test_every_evasion_shape_is_refused(self, tmp_path, name):
+        source, helper, violation = EVASIONS[name]
+        probe = tmp_path / "probe.py"
+        probe.write_text(source)
+        checked = probe
+        if helper is not None:
+            checked = tmp_path / "zz_probe_helper.py"
+            checked.write_text(helper)
+        assert violation in _independence_violations(checked, "sibyl.reality")
 
     @pytest.mark.parametrize(
-        "body, construct",
+        "line, violation",
         [
-            (["from importlib import import_module as im", "im('sibyl.learning')"],
-             "from importlib import"),
-            (["import importlib", "importlib.import_module('..learning', package=__package__)"],
-             "import importlib"),
-            (["import importlib.util", "importlib.util.find_spec('sibyl.learning')"],
-             "import importlib.util"),
-            (["imp = __import__", "imp('sibyl.learning')"], "the builtin __import__"),
-            (["import builtins", "builtins.__import__('sibyl.learning')"], "__import__ as an attribute"),
-            (["getattr(__builtins__, '__import__')('sibyl.learning')"], "__import__ named in a string"),
-            (["exec('import sibyl.learning')"], "the builtin exec"),
-            (["eval(\"__import__('sibyl.learning')\")"], "the builtin eval"),
-            (["compile('import sibyl.learning', '<s>', 'exec')"], "the builtin compile"),
+            ("x.exec('import sibyl.learning')", "the attribute .exec"),
+            ("x.eval(\"__import__('sibyl.learning')\")", "the attribute .eval"),
+            ("getattr(x, 'compile')", "getattr(…, 'compile')"),
         ],
-        ids=["aliased-importer", "relative-name", "importlib-util", "aliased-__import__",
-             "builtins-attribute", "getattr-string", "exec", "eval", "compile"],
-    )  # fmt: skip
-    @pytest.mark.parametrize("nested", [True, False], ids=["in-function", "top"])
-    def test_each_dynamic_import_shape_is_refused(self, tmp_path, body, construct, nested):
+        ids=["x.exec", "x.eval", "getattr-compile"],
+    )
+    def test_the_attribute_forms_stay_refused_where_compile_is_not(self, tmp_path, line, violation):
+        # `compile` is allowed as an attribute (re.compile), but exec and eval are refused
+        # both ways, and getattr naming `compile` stays refused.
         probe = tmp_path / "probe.py"
-        lines = [f"    {line}" for line in body] if nested else body
-        probe.write_text(("def f():\n" if nested else "") + "\n".join(lines) + "\n")
-        assert construct in _dynamic_import_constructs(probe)
+        probe.write_text(f"def f(x):\n    return {line}\n")
+        assert violation in _independence_violations(probe, "sibyl.reality")
 
-    def test_control_ordinary_code_is_not_a_dynamic_import(self, tmp_path):
-        # `re.compile` is an attribute, not the builtin; getattr of any other name is
-        # ordinary (kalshi_determination.py reads `getattr(resp, "status_code", None)`).
+    def test_by_default_the_allowlist_resolves_against_the_file_s_own_package(
+        self, tmp_path, monkeypatch
+    ):
+        # The real check passes no package, so the file's own is looked up. Without that
+        # lookup every relative import in a real module would read as unresolvable.
+        probe = tmp_path / "probe.py"
+        probe.write_text("def f():\n    from .. import learning\n")
+        monkeypatch.setattr(sys.modules[__name__], "_package_of", lambda path: "sibyl.reality")
+        assert _independence_violations(probe) == ["from sibyl import learning"]
+
+    def test_the_check_imports_nothing_on_the_settle_path(self, tmp_path):
+        # find_spec("a.b") IMPORTS `a`, so the check asks only about a child of an allowed
+        # step. Run over every evasion shape, it loads no module on the settle path. (The
+        # closure test runs each probe in a fresh subprocess; this guards THIS process.)
+        # Control: asking about a child of a refused module imports nothing (tabnanny is
+        # stdlib and unused here, so it is not loaded unless something asks).
+        before = set(sys.modules)
+        assert _is_module("tabnanny.x") is False
+        assert "tabnanny" not in set(sys.modules) - before
+        for name, (source, helper, _violation) in EVASIONS.items():
+            probe = tmp_path / f"{name}.py"
+            probe.write_text(helper if helper is not None else source)
+            _independence_violations(probe, "sibyl.reality")
+        loaded = sorted(m for m in set(sys.modules) - before if m.startswith(FORBIDDEN_PREFIXES))
+        assert loaded == [], loaded
+
+    def test_control_storage_reached_through_its_package_passes(self, tmp_path):
+        # tau's controls: the storage layer, relatively and absolutely, and getattr with a
+        # constant, ordinary name (kalshi_determination.py reads getattr(resp, "status_code")).
         probe = tmp_path / "probe.py"
         probe.write_text(
-            "import re\nPAT = re.compile('x')\n\n"
-            "def f(resp):\n    return getattr(resp, 'status_code', None)\n"
+            _d("""
+            from .. import db
+            from sibyl.db import get_db
+            def f(resp):
+                from .. import db
+                return db.get_db, get_db, getattr(resp, 'status_code', None)
+            """)
         )
-        assert _dynamic_import_constructs(probe) == []
+        assert _independence_violations(probe, "sibyl.reality") == []
+
+    def test_control_re_compile_is_not_the_builtin(self, tmp_path):
+        # The construct rules on a snippet with no import (`re` is not on the allowlist, and
+        # does not need to be for this): `.compile` as an attribute is not the builtin.
+        probe = tmp_path / "probe.py"
+        probe.write_text("PAT = re.compile('x')\n\ndef f():\n    return re.compile('y')\n")
+        assert _independence_violations(probe, "sibyl.reality") == []
