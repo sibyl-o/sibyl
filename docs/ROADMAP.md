@@ -248,7 +248,7 @@ body of v1.1.
   pre-registered disposition is CONTINUATION / C-d, and the way forward is a §9
   amendment authorizing a successor campaign, which does not wait on the look.
 
-**Exit (restated 2026-09-26 by ADR-026's Amendment 2026-09-26, which is Proposed):**
+**Exit (restated 2026-09-26 by ADR-026's Amendment 2026-09-26, which is Accepted 2026-09-27):**
 - **Versioning (operator decision).** The v1.1 line ships **per anchored domain**.
   - **v1.1.1 is weather.**
   - Later domains ship as v1.1.x (x ≥ 2), as an amendment binds each.
@@ -357,7 +357,7 @@ v3 = real money. Two halves, both required:
 ## Now / Next / Later
 
 - **Now** — v1.1, in its *measurement* phase, re-bound on 2026-09-26 to one anchored
-  domain: **v1.1.1 = weather** (ADR-026 Amendment 2026-09-26, Proposed).
+  domain: **v1.1.1 = weather** (ADR-026 Amendment 2026-09-26, Accepted 2026-09-27).
   - **Shipped:** the integrity block + flywheel-finish (June); the honest-measurement
     substrate (July: ADR-021 scoreboard/ledger + ADR-023 fast-domain honesty layer).
   - **The gating events:**

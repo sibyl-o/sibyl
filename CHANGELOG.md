@@ -20,7 +20,7 @@ single source of truth going forward.
 ### Changed
 
 - **v1.1 ships per anchored domain, and v1.1.1 is weather** (ADR-026, Amendment
-  2026-09-26, **Proposed**).
+  2026-09-26, **Accepted 2026-09-27**).
   - **Who decided:** the operator rebound v1.1 to weather and set the versioning. The
     per-criterion rulings are the operator's or tau's (the PM session), as the amendment
     attributes each.

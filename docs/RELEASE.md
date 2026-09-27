@@ -13,7 +13,7 @@ not public API contracts.
 
 - **The v1.1 line is the exception** (operator decision, 2026-09-26: "Weather = 1.1.1; amend
   RELEASE.md". Mechanics: `docs/adr/026-v1.1-readiness.md`, Amendment 2026-09-26, which is
-  Proposed).
+  Accepted 2026-09-27).
   - v1.1 is released **per anchored domain**, and its patch number names a *domain
     release*, not a bug-fix release.
   - **v1.1.1 = weather.** Each later domain ships as the next v1.1.x, once an amendment of
