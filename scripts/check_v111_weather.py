@@ -31,9 +31,9 @@ PINNED_BAR_VERSION = "weather-venue-bar-v3"
 PINNED_BAR_DIGEST = "046a5e7c3cbda2db"
 
 #: M2's floor: paired events in the judged round. tau's revised ruling (2026-09-27):
-#: 10, G2's own pre-registered per-round floor. Not a relaxation of the old 30 rows: a
-#: weather event carries 5-6 cells (measured 5.77 on gmk, never fewer than 5), so 10
-#: events carry at least 50.
+#: 10, G2's own pre-registered per-round floor. It IS a relaxation of the old ~30 rows
+#: (ADR-026 relaxation (e)): G2's unit is the event, and an event's 5-6 cells are a
+#: partition, not independent observations.
 M2_MIN_EVENTS = 10
 #: The pre-registered family budget.
 MIN_K = 12
