@@ -242,7 +242,19 @@ _TYPING_EVALUATORS = frozenset(
     {"get_type_hints", "ForwardRef", "evaluate_forward_ref", "_eval_type"}
 )
 
-_BANNED = _BANNED_BUILTINS | _TYPING_EVALUATORS
+#: Frame introspection reaches builtins and globals with no getattr, no dunder NAME and no
+#: import (round-3 adjudication F6: `_g().gi_frame.f_builtins['__imp' + 'ort__']`,
+#: `logging.currentframe().f_builtins[…]`).
+_FRAME_INTROSPECTION = frozenset(
+    {"gi_frame", "cr_frame", "ag_frame", "f_builtins", "f_globals", "f_locals", "f_back",
+     "tb_frame", "currentframe", "_getframe"}
+)  # fmt: skip
+
+#: dataclasses EXECs source with field NAMES spliced in (F4). make_dataclass names them from
+#: data; today it validates identifiers, so it is refused as the route, not as a known hole.
+_CLASS_BUILDERS = frozenset({"make_dataclass"})
+
+_BANNED = _BANNED_BUILTINS | _TYPING_EVALUATORS | _FRAME_INTROSPECTION | _CLASS_BUILDERS
 
 #: As ATTRIBUTES, all but `compile`: `re.compile` must stay writable, and a code object is
 #: inert without exec, eval or types.FunctionType (exec and eval are refused both ways,
@@ -263,7 +275,11 @@ _BANNED_ATTRS = _BANNED - {"compile"}
 #: reason to weaken the rule.
 _ALLOWED_DUNDERS = frozenset({"__name__"})
 
-_ATTRIBUTE_BUILTINS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
+#: Builtins allowed only as the direct callee of a call: aliased (`g = getattr`) or handed on
+#: (`sorted(xs, key=getattr)`), every rule about their arguments is blind (F1). `type` too:
+#: with one argument it reads a class; with three it BUILDS one from a namespace (F4).
+_CALL_ONLY_BUILTINS = frozenset({"getattr", "setattr", "hasattr", "delattr", "type"})
+_ATTRIBUTE_BUILTINS = _CALL_ONLY_BUILTINS - {"type"}
 
 
 def _module_allowed(name: str) -> bool:
@@ -272,11 +288,18 @@ def _module_allowed(name: str) -> bool:
     )
 
 
+def _is_allowed_parent(name: str) -> bool:
+    """A package some allowed entry sits under: `collections` for `collections.abc`, `sibyl`
+    for `sibyl.db`. `import collections.abc` binds `collections`, so its namespace must be
+    resolvable too, or no step under it is ever examined (F3: `collections._sys`)."""
+    return any(p.startswith(f"{name}.") for p in (*ALLOWED_MODULES, *ALLOWED_SIBYL))
+
+
 def _asking_is_safe(parent: str) -> bool:
     """Whether asking about a child of `parent` is safe: find_spec("a.b") IMPORTS `a`, so the
-    check only ever asks about a child of an allowed module, or of `sibyl` (the root of the
-    allowed prefixes, whose __init__ imports only the standard library)."""
-    return _module_allowed(parent) or any(p.startswith(f"{parent}.") for p in ALLOWED_SIBYL)
+    check only ever asks about a child of an allowed module or of an allowed module's parent
+    package (`collections`, and `sibyl`, whose __init__ imports only the standard library)."""
+    return _module_allowed(parent) or _is_allowed_parent(parent)
 
 
 def _is_module(name: str) -> bool:
@@ -297,17 +320,51 @@ _MISSING = object()
 
 
 def _allowed_module_object(name: str) -> Any:
-    """The module object for an allowed module (or the `sibyl` root of the allowed
-    prefixes), imported; None for anything else. Only what the allowlist admits is ever
-    imported here, so walking a chain on real objects loads nothing it refuses."""
+    """The module object for an allowed module or an allowed module's parent package,
+    imported; None for anything else. Only what the allowlist admits (and the packages
+    importing it imports anyway) is ever imported here, so walking a chain on real objects
+    loads nothing it refuses."""
     import importlib
 
-    if not (_module_allowed(name) or any(p.startswith(f"{name}.") for p in ALLOWED_SIBYL)):
+    if not (_module_allowed(name) or _is_allowed_parent(name)):
         return None
     try:
         return importlib.import_module(name)
     except ImportError:
         return None
+
+
+def _from_import_target(base: str, name: str) -> str | None:
+    """The module `from base import name` binds, or None when it binds no module. Resolved on
+    base's module OBJECT first: an allowed module's namespace also holds modules it merely
+    imported (`from dataclasses import sys` binds sys, F2), which no submodule lookup finds.
+    Then as a submodule not loaded yet (`from collections import abc`)."""
+    obj = _allowed_module_object(base)
+    if obj is not None:
+        value = getattr(obj, name, _MISSING)
+        if isinstance(value, types.ModuleType):
+            return value.__name__
+        if value is not _MISSING:
+            return None
+    full = f"{base}.{name}"
+    return full if _is_module(full) else None
+
+
+def _is_type_call(func: Any) -> bool:
+    import ast
+
+    return isinstance(func, ast.Name) and func.id == "type"
+
+
+def _builds_a_class(call: Any) -> bool:
+    """`type(name, bases, ns)`, or `type(x)(name, bases, ns)` (the metaclass read by one call,
+    then called with three): a class built from a namespace dict whose keys no rule sees (a
+    computed "__annot" + "ations__", then dataclass(): F4). `type(x)` alone reads a class."""
+    import ast
+
+    if _is_type_call(call.func):
+        return len(call.args) != 1 or bool(call.keywords)
+    return isinstance(call.func, ast.Call) and _is_type_call(call.func.func) and len(call.args) == 3
 
 
 def _is_dunder(name: str) -> bool:
@@ -329,13 +386,20 @@ def _independence_violations(path: Path, package: str | None = None) -> list[str
       `global __package__` needs no rule of its own: it does nothing without a later use of
       the name, and that use is a refused dunder name.)
     - getattr / setattr / hasattr / delattr whose attribute name is not a string constant,
-      or names a banned builtin, a typing evaluator, or a dunder.
+      or names a banned builtin, a typing evaluator, or a dunder; and any of them, or
+      `type`, used other than as the direct callee of a call (aliased, or handed on).
+    - `type()` called to build a class (three arguments, or `type(x)(name, bases, ns)`), and
+      make_dataclass: dataclasses execs source with field names spliced in.
+    - frame introspection (gi_frame, f_builtins, currentframe, _getframe …), as a name, an
+      attribute, an import or a getattr constant.
+    - `from P import *`, anywhere.
     - A name an import bound to a MODULE, used other than as the root of an attribute chain
       (handed on, whatever receives it can reach any attribute); or such a chain stepping
       into a submodule not allowed (`import sibyl.db` binds `sibyl`, so `sibyl.learning` is
       one attribute away; `logging.config` is `logging`'s). Each step is resolved on the
       module OBJECT, so a module an allowed module merely imported counts too
-      (`logging.sys`).
+      (`logging.sys`), and so does a from-import of one (`from dataclasses import sys`); an
+      allowed entry's parent package resolves too (`collections._sys`).
     """
     import ast
     import importlib.util
@@ -363,19 +427,28 @@ def _independence_violations(path: Path, package: str | None = None) -> list[str
             else:
                 base = node.module or ""
             for a in node.names:
-                full = f"{base}.{a.name}"
-                is_module = a.name != "*" and _is_module(full)
-                if not _module_allowed(full if is_module else base):
+                if a.name == "*":
+                    # Binds every public name, modules included, and names nothing a rule
+                    # could follow (`from uuid import *` binds os and sys: uuid has no
+                    # __all__, F5). Refused wherever it points.
+                    found.add(f"from {base} import *")
+                    continue
+                target = _from_import_target(base, a.name)
+                if not _module_allowed(target if target is not None else base):
                     found.add(f"from {base} import {a.name}")
                 elif a.name in _BANNED or _refused_dunder(a.name):
                     found.add(f"from {base} import {a.name}")
-                if is_module:
-                    bound[a.asname or a.name] = full
+                if target is not None:
+                    bound[a.asname or a.name] = target
         elif isinstance(node, ast.Name):
             if node.id in _BANNED:
                 found.add(f"the name {node.id}")
             elif _refused_dunder(node.id):
                 found.add(f"the dunder name {node.id}")
+            elif node.id in _CALL_ONLY_BUILTINS and not (
+                isinstance(parents.get(node), ast.Call) and parents[node].func is node
+            ):
+                found.add(f"the builtin {node.id} used other than as a direct call")
         elif isinstance(node, ast.Attribute):
             if node.attr in _BANNED_ATTRS:
                 found.add(f"the attribute .{node.attr}")
@@ -399,6 +472,8 @@ def _independence_violations(path: Path, package: str | None = None) -> list[str
                 found.add(f"{node.func.id} with a computed attribute name")
             elif attr.value in _BANNED or _refused_dunder(attr.value):
                 found.add(f"{node.func.id}(…, {attr.value!r})")
+        elif isinstance(node, ast.Call) and _builds_a_class(node):
+            found.add("type() called to build a class")
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load)):
             continue
@@ -1251,24 +1326,210 @@ EVASIONS: dict[str, tuple[str, str | None, str]] = {
         None,
         "the string '__annotations__' names a dunder",
     ),
+    # ---- round 3's panel and adjudication (.claude/handoff/2026-09-24/
+    # adjudication_test_independence_r3.md), VERBATIM from its shapes/ ----
+    # F1: an aliased attribute builtin, then concatenated dunder strings.
+    "G1_aliased_getattr_typing_cast_globals_fn": (
+        _d("""
+        import typing
+
+        def bypass():
+            my_get = getattr
+            # typing.cast is a function, not a module, so the "used as value" rule allows this:
+            globs = my_get(typing.cast, "__global" + "s__")
+            bltns = globs["__builtin" + "s__"]
+
+            # Depending on execution context, __builtins__ is a dict or a module
+            if type(bltns) is dict:
+                imp = bltns["__imp" + "ort__"]
+            else:
+                imp = my_get(bltns, "__imp" + "ort__")
+
+            return imp("sibyl.learning")
+        """),
+        None,
+        "the builtin getattr used other than as a direct call",
+    ),
+    "O1_aliased_getattr_function_builtins_fn": (
+        _d("""
+        def f():
+            attr = getattr
+            return attr(f, "__built" + "ins__")["__imp" + "ort__"]("sibyl.learning")
+        """),
+        None,
+        "the builtin getattr used other than as a direct call",
+    ),
+    "GLM1_aliased_getattr_logging_globals_fn": (
+        _d("""
+        import logging
+
+        get = getattr                        # 'getattr' is not in _BANNED; no rule fires
+        ns = get(logging.getLogger, '__glob' + 'als__')   # func.id == 'get' -> the
+                                                           # ATTRIBUTE_BUILTINS branch is skipped
+        sysmod = ns['sys']                   # logging's globals hold sys (your own R3e finding)
+        im = sysmod.modules['importlib'].import_module
+        def f():
+            return im('sibyl.learning')      # loads the settle path
+        """),
+        None,
+        "the builtin getattr used other than as a direct call",
+    ),
+    "K1b_aliased_getattr_dict_subscript_fn": (
+        _d("""
+        g = getattr
+
+        def h():
+            return None
+
+        def load():
+            ns = g(h, "__glo" + "bals__")
+            b = ns["__buil" + "tins__"]
+            imp = b["__imp" + "ort__"]
+            return imp("sibyl.learning")
+        """),
+        None,
+        "the builtin getattr used other than as a direct call",
+    ),
+    "R4a_getattr_handed_on_as_a_key_fn": (
+        "def f(xs):\n    return sorted(xs, key=getattr)\n",
+        None,
+        "the builtin getattr used other than as a direct call",
+    ),
+    # F2: a from-import of a module an allowed module merely imported.
+    "O2_from_dataclasses_import_sys_fn": (
+        _d("""
+        from dataclasses import sys as s
+
+        def f():
+            load = s.modules["importlib"].import_module
+            return load("sibyl.learning")
+        """),
+        None,
+        "from dataclasses import sys",
+    ),
+    # F3: a dotted allowlist entry whose root was never resolved.
+    "K2_collections_abc_root_fn": (
+        _d("""
+        import collections.abc
+
+        def load():
+            imp = collections._sys.modules["importlib"].import_module
+            return imp("sibyl.learning")
+        """),
+        None,
+        "reaches sys through an attribute",
+    ),
+    # F4: dataclasses exec through a class built by a 3-argument type().
+    "K3b_type_computed_annotations_dataclass_fn": (
+        _d("""
+        from dataclasses import dataclass, field
+
+        def f():
+            name = "a__=__import__('sibyl.learning'),*,b"
+            ns = {"__annot" + "ations__": {name: int}, name: field(init=False, repr=False, compare=False)}
+            try:
+                dataclass(type("C", (), ns))
+            except TypeError:
+                pass
+        """),
+        None,
+        "type() called to build a class",
+    ),
+    "R4b_type_of_type_builds_a_class_fn": (
+        _d("""
+        from dataclasses import dataclass
+        def f(ns):
+            return dataclass(type(int)("C", (), ns))
+        """),
+        None,
+        "type() called to build a class",
+    ),
+    "R4c_type_aliased_then_called_with_three_fn": (
+        _d("""
+        from dataclasses import dataclass
+        def f(ns):
+            t = type
+            return dataclass(t("C", (), ns))
+        """),
+        None,
+        "the builtin type used other than as a direct call",
+    ),
+    "K3a_make_dataclass_field_name_fn": (
+        _d("""
+        from dataclasses import make_dataclass
+
+        def f():
+            return make_dataclass("C", [("a__=__import__('sibyl.learning'),*,b", int)])
+        """),
+        None,
+        "from dataclasses import make_dataclass",
+    ),
+    # F5: a star import from an allowed module with no __all__ (uuid binds os and sys).
+    "D2b_star_import_uuid_sys_fn": (
+        _d("""
+        from uuid import *
+
+        def f():
+            load = sys.modules["importlib"].import_module
+            return load("sibyl.learning")
+        """),
+        None,
+        "from uuid import *",
+    ),
+    # F6: frame introspection, raised by no leg.
+    "ADJ1_generator_frame_f_builtins_fn": (
+        _d("""
+        def _g():
+            yield
+
+
+        def f():
+            b = _g().gi_frame.f_builtins
+            return b["__imp" + "ort__"]("sibyl.learning")
+        """),
+        None,
+        "the attribute .gi_frame",
+    ),
+    "ADJ2_logging_currentframe_f_builtins_fn": (
+        _d("""
+        import logging
+
+
+        def f():
+            return logging.currentframe().f_builtins["__imp" + "ort__"]("sibyl.learning")
+        """),
+        None,
+        "the attribute .currentframe",
+    ),
 }
 
 
 class TestAnAllowlistNotADenylist:
-    """sibyl.reality may import only what ALLOWED_MODULES / ALLOWED_SIBYL list, and may not
-    reach an import any other way (the shapes in _independence_violations).
+    """sibyl.reality may import only what ALLOWED_MODULES / ALLOWED_SIBYL list.
 
-    A denylist cannot converge: round 2 refused importlib and four builtins, and more than
-    twenty other routes to sibyl.learning (pkgutil, runpy, pydoc, logging.config, pickle,
-    marshal + types, sys.modules, a bound `sibyl`, a rebound __package__ …) stayed green.
+    WHAT THIS BOUNDS, AND WHAT IT DOES NOT (round 4). The AST check bounds ACCIDENTAL
+    coupling: an import of the settle path in any form, a module reached through an allowed
+    one, and the known constructs that reach namespaces or builtins with no import statement
+    (the rules in _independence_violations). Over those constructs it is still a denylist,
+    and three rounds showed it does not converge: each round's panel found classes the last
+    had not named (round 3's adjudication, seven). So:
+    - the RUNTIME tripwire (tests/unit/reality/conftest.py) covers every path reality's own
+      tests EXERCISE: an import of sibyl.learning or sibyl.research while one runs fails
+      it, whatever construct reached the import;
+    - deliberate evasion outside both is caught by review.
 
-    RESIDUAL, stated: this bounds the reachable SURFACE. What an ALLOWED module does by name
-    at run time is not seen here, so adding an entry to the allowlist IS the review, and the
-    reason beside it is its record. The worked example: `typing` is allowed, and its
-    get_type_hints evaluates string annotations, builtins included, so the evaluators are
-    refused by name; had they not been found, the allowlist alone would have admitted them.
-    A consumer OUTSIDE sibyl.reality calling get_type_hints on one of its classes is out of
-    this test's scope.
+    Known RESIDUAL classes, blind to this check (the tripwire catches them only on a path a
+    test exercises):
+    - builtins that import a module named by a string at run time: `help("m")` (pydoc
+      imports m), `breakpoint()` (PYTHONBREAKPOINT names the hook's module);
+    - a class built from a `type` obtained indirectly (`t = type(int); t(name, bases, ns)`),
+      then passed to dataclass();
+    - anything an ALLOWED module does by name at run time: adding an allowlist entry IS the
+      review, and the reason beside it is its record (the worked example: typing's string
+      evaluators are refused by name; the allowlist alone would have admitted them);
+    - a consumer OUTSIDE sibyl.reality (get_type_hints on one of its classes).
+    False positives fail closed: a parameter that shadows a module name, `super().__init__()`,
+    `__all__`, an aliased `type` in an isinstance check.
     """
 
     @pytest.mark.parametrize("path", REALITY_MODULES, ids=_IDS)
@@ -1342,6 +1603,36 @@ class TestAnAllowlistNotADenylist:
             _independence_violations(probe, "sibyl.reality")
         loaded = sorted(m for m in set(sys.modules) - before if m.startswith(FORBIDDEN_PREFIXES))
         assert loaded == [], loaded
+
+    def test_a_parameter_that_shadows_a_module_fails_closed(self, tmp_path):
+        """Round 3 F8, VERBATIM (OpenAI #3): the check ignores lexical scope, so a parameter
+        named like an imported module reads as that module used as a value. It fails CLOSED:
+        red on legitimate code, never green on bad code. Rename the parameter."""
+        probe = tmp_path / "probe.py"
+        probe.write_text(
+            "import datetime\n\ndef normalize(datetime: datetime.datetime):\n    return datetime\n"
+        )
+        violations = _independence_violations(probe, "sibyl.reality")
+        assert "uses the module datetime as a value" in violations
+
+    def test_control_a_submodule_of_an_allowed_parent_imports_either_way(self, tmp_path):
+        """Round 3's FP2 (Kimi LOW): `from collections import abc` was refused while
+        `import collections.abc` passed. With the parent resolved, both pass."""
+        probe = tmp_path / "probe.py"
+        probe.write_text(
+            _d("""
+            import collections.abc
+            from collections import abc
+            def f(x):
+                return isinstance(x, (abc.Mapping, collections.abc.Sequence))
+            """)
+        )
+        assert _independence_violations(probe, "sibyl.reality") == []
+
+    def test_control_type_and_getattr_as_direct_calls_pass(self, tmp_path):
+        probe = tmp_path / "probe.py"
+        probe.write_text("def f(exc):\n    return type(exc), getattr(exc, 'args', None)\n")
+        assert _independence_violations(probe, "sibyl.reality") == []
 
     def test_control_storage_reached_through_its_package_passes(self, tmp_path):
         # tau's controls: the storage layer, relatively and absolutely, and getattr with a

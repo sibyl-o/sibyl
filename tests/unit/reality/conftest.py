@@ -1,0 +1,110 @@
+"""A RUNTIME tripwire for sibyl.reality's independence from the settle path.
+
+While a test under tests/unit/reality runs, LOADING sibyl.learning or sibyl.research (or
+any submodule) fails that test, whatever construct reached the import. The AST check in
+test_independence.py bounds accidental coupling by the constructs it names, and three
+rounds showed that list does not converge; this covers every path reality's own tests
+exercise, named or not.
+
+- Modules another test already imported are HIDDEN for the test's duration (removed from
+  sys.modules and from the `sibyl` package's attributes, restored after), so an import of
+  them has to go through the import system.
+- A sys.meta_path finder, first in line, answers for those names with a spec whose loader
+  refuses to load. `importlib.util.find_spec` still answers (the AST check asks it whether
+  a name is a module), but loading raises RealityTripwire. That is a BaseException, so an
+  `except ImportError` or `except Exception` fallback does not swallow it directly, and
+  every attempt is RECORDED, so one swallowed anyway still fails the test at teardown
+  (pydoc's `help("m")` catches BaseException around its import and re-raises it as an
+  ordinary Exception, which a caller's `except Exception` then swallows).
+
+Scoped out: nothing. No test under tests/unit/reality loads either package (measured when
+this landed: the whole directory passes with the tripwire on). A test that must is marked
+`@pytest.mark.reality_tripwire_exempt("<why>")`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.abc
+import importlib.util
+import sys
+from collections.abc import Iterator
+from typing import Any
+
+import pytest
+
+FORBIDDEN = ("sibyl.learning", "sibyl.research")
+
+
+class RealityTripwire(BaseException):
+    """sibyl.learning or sibyl.research was loaded while a sibyl.reality test ran."""
+
+
+def forbidden(name: str) -> bool:
+    return any(name == p or name.startswith(f"{p}.") for p in FORBIDDEN)
+
+
+class Tripwire(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """The finder, and the loader of the specs it hands out: `tripped` lists every forbidden
+    module something tried to load, in order."""
+
+    def __init__(self) -> None:
+        self.tripped: list[str] = []
+
+    def find_spec(self, fullname: str, path: Any, target: Any = None) -> Any:
+        if not forbidden(fullname):
+            return None
+        return importlib.util.spec_from_loader(fullname, self)
+
+    def create_module(self, spec: Any) -> Any:
+        self.tripped.append(spec.name)
+        raise RealityTripwire(
+            f"{spec.name} loaded while a sibyl.reality test ran "
+            "(the runtime tripwire, tests/unit/reality/conftest.py)"
+        )
+
+    def exec_module(self, module: Any) -> None:  # pragma: no cover - create_module raises
+        raise RealityTripwire(module.__name__)
+
+
+def assert_untripped(wire: Tripwire) -> None:
+    assert wire.tripped == [], (
+        f"the runtime tripwire fired: {wire.tripped} was loaded while this sibyl.reality "
+        "test ran, even if something caught the RealityTripwire it raised"
+    )
+
+
+@contextlib.contextmanager
+def tripwire(monkeypatch: pytest.MonkeyPatch) -> Iterator[Tripwire]:
+    """Hide what is loaded, refuse what is asked for; yields the Tripwire, whose record the
+    caller checks. `monkeypatch` restores what was hidden when it is undone."""
+    import sibyl
+
+    for name in [m for m in sys.modules if forbidden(m)]:
+        monkeypatch.delitem(sys.modules, name)
+    for attr in ("learning", "research"):
+        monkeypatch.delattr(sibyl, attr, raising=False)
+    wire = Tripwire()
+    sys.meta_path.insert(0, wire)
+    try:
+        yield wire
+    finally:
+        sys.meta_path.remove(wire)
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line(
+        "markers",
+        "reality_tripwire_exempt(reason): this sibyl.reality test may load sibyl.learning or "
+        "sibyl.research (the runtime tripwire, tests/unit/reality/conftest.py)",
+    )
+
+
+@pytest.fixture(autouse=True)
+def reality_tripwire(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
+    if request.node.get_closest_marker("reality_tripwire_exempt") is not None:
+        yield None
+        return
+    with tripwire(monkeypatch) as wire:
+        yield wire
+    assert_untripped(wire)
