@@ -495,10 +495,13 @@ def test_the_probe_is_heads_blob_not_the_working_copy(tmp_path: Path) -> None:
     assert (tmp_path / "probe.stdin").read_text() == "print('committed')\n"
 
 
-def test_m9_fails_on_this_branchs_adr_until_the_operator_accepts(tmp_path: Path) -> None:
+def test_m9_passes_on_the_real_adr_the_operator_accepted(tmp_path: Path) -> None:
+    """The operator accepted Amendment 2026-09-26 on 2026-09-27 (#2391): the real ADR's
+    status line reads Accepted, quoting the operator, so M9 passes on it."""
     proc = _sourced(tmp_path, "check_m9\n" + _PRINT_ROWS)
     status, detail = _rows(proc.stdout)["M9"]
-    assert status == "FAIL" and "is not accepted: 'Proposed 2026-09-26" in detail
+    assert status == "PASS", detail
+    assert "Amendment 2026-09-26 (v1.1.1's binding): Accepted 2026-09-27" in detail
 
 
 # --------------------------------------------------------------------------
