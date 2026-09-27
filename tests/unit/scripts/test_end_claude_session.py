@@ -13,6 +13,8 @@ re-created the merged branch. It now asks GitHub first:
 - a branch on origin is counted against origin's tip of it, one not on origin against
   origin's main; a tip the clone lacks is fetched first, or it refuses;
 - a push origin refuses (a diverged branch) exits 1 before the teardown;
+- a detached HEAD (a paused rebase, a checkout of a commit) refuses before anything is
+  asked, and ``--pr`` counts against origin's live main too;
 - ``--pr`` asks GitHub even for a live branch, and opens nothing for a landed PR;
 - when GitHub or origin cannot be asked, it refuses (exit 1) rather than guesses.
 
@@ -571,6 +573,7 @@ def test_an_unreachable_origin_refuses_rather_than_reading_gone(tmp_path):
     p = f.run()
     assert p.returncode == 1
     assert "cannot tell whether origin still has" in p.stderr
+    assert "nowhere.git" in p.stderr, "git's own reason is shown (it names the remote)"
     assert f.wt.exists() and f.local_branch() and f.gh_calls() == []
 
 
@@ -794,6 +797,7 @@ def test_an_unreachable_origin_refuses_with_no_upstream_too(tmp_path):
     p = f.run()
     assert p.returncode == 1
     assert "cannot tell whether origin still has" in p.stderr
+    assert "nowhere.git" in p.stderr, "git's own reason is shown (it names the remote)"
     assert f.wt.exists() and f.local_branch() and f.gh_calls() == []
 
 
@@ -867,6 +871,110 @@ def test_origin_s_main_tip_that_cannot_be_fetched_refuses(tmp_path):
     assert "cannot fetch origin's tip of refs/heads/main" in p.stderr
     assert not f.has_commit(m), "the fetch really failed"
     assert f.wt.exists() and f.local_branch() and f.on_origin() is None
+
+
+# ── a detached HEAD, and --pr against origin's live main (round 6) ───────────────────
+
+
+def _detached_with_work(f: Fixture, how: str) -> tuple[str, str]:
+    """Two commits on the branch, then HEAD detached at the base (== origin's main): by a
+    checkout of a commit, or by an interactive rebase paused at `break` before its first
+    pick. Returns (base, the branch's tip)."""
+    base = _git(f.env, f.origin, "rev-parse", "main")
+    f.commit("a.txt")
+    tip = f.commit("c.txt")
+    if how == "checkout":
+        _git(f.env, f.wt, "checkout", "-q", "--detach", base)
+    else:
+        editor = f.bin / "seq-editor"
+        editor.write_text('#!/bin/sh\n{ echo break; cat "$1"; } > "$1.new" && mv "$1.new" "$1"\n')
+        editor.chmod(0o755)
+        subprocess.run(["git", "rebase", "-i", base], cwd=f.wt, capture_output=True,
+                       env={**f.env, "GIT_SEQUENCE_EDITOR": str(editor)})  # fmt: skip
+        assert "rebase in progress" in _git(f.env, f.wt, "status"), "precondition: paused"
+    assert _git(f.env, f.wt, "branch", "--show-current") == "", "precondition: detached"
+    assert _git(f.env, f.wt, "rev-parse", "HEAD") == base
+    return base, tip
+
+
+@pytest.mark.parametrize("how", ["checkout", "rebase-break"])
+@pytest.mark.parametrize("layout", ["session", "no-upstream"])
+def test_a_detached_head_refuses_and_removes_nothing(tmp_path, layout, how):
+    """X3/X4. The branch holds two commits origin never had, and HEAD is detached at a
+    commit origin's main already has. With no branch name, the teardown measured the
+    detached HEAD ("no commits beyond origin/main"), removed the worktree (a paused
+    rebase lost its state) and then failed at `git branch -D ''`. It now refuses before
+    asking anyone: exit 1, nothing pushed, the worktree, the ref and the rebase kept.
+
+    RED on a0c4de2a3 in every layout and both ways."""
+    f = Fixture(tmp_path, session=layout == "session")
+    _base, tip = _detached_with_work(f, how)
+    p = f.run()
+    assert p.returncode == 1
+    assert "HEAD is detached" in p.stderr
+    assert f.wt.exists() and _git(f.env, f.main, "rev-parse", BRANCH) == tip
+    assert f.on_origin() is None and f.gh_calls() == []
+    if how == "rebase-break":
+        assert "rebase in progress" in _git(f.env, f.wt, "status"), "the paused rebase survives"
+
+
+def test_a_detached_head_at_the_branch_tip_refuses_before_any_gh_call(tmp_path):
+    """X1. HEAD detached at the branch's own tip (which has work beyond main). It was
+    refused, but for the wrong reason: after `gh pr list --head ''` (an empty branch name)
+    and a push git rejects ("not currently on a branch"). Now the refusal is the detached
+    HEAD's own, and neither gh nor origin is asked.
+
+    RED on a0c4de2a3: gh was called with an empty --head."""
+    f = Fixture(tmp_path)
+    f.commit("a.txt")
+    tip = f.commit("c.txt")
+    _git(f.env, f.wt, "checkout", "-q", "--detach", tip)
+    p = f.run()
+    assert p.returncode == 1
+    assert "HEAD is detached" in p.stderr
+    assert f.gh_calls() == [], "no gh pr list --head ''"
+    assert f.wt.exists() and f.local_branch()
+
+
+@pytest.mark.parametrize("layout", ["session", "no-upstream"])
+def test_pr_flag_counts_against_origin_s_live_main(tmp_path, layout):
+    """P1. E1a with --pr: the session's commits reached origin's main and it was rewound,
+    so the LOCAL origin/main still holds the tip. The push arm (round 5) pushes; --pr read
+    the local ref, found "no commits ahead of origin/main" and skipped the PR. Counted
+    against origin's live main, the two commits are ahead: the PR is opened with both.
+
+    RED on a0c4de2a3 in both layouts."""
+    f = Fixture(tmp_path, session=layout == "session")
+    base = _git(f.env, f.origin, "rev-parse", "main")
+    f.commit("a.txt")
+    tip = f.commit("c.txt")
+    _git(f.env, f.wt, "push", "origin", "HEAD:main")
+    _git(f.env, f.origin, "update-ref", "refs/heads/main", base)
+    p = f.run("--pr")
+    assert p.returncode == 0, p.stderr
+    assert "no commits ahead" not in p.stdout
+    assert f.on_origin() == tip
+    assert f.gh("create") == [
+        ["pr", "create", "--draft", "--title", TAG, "--body", "- c.txt\n- a.txt"]
+    ]
+    f.ended(p)
+
+
+def test_pr_flag_fetches_origin_s_main_when_the_clone_lacks_it(tmp_path):
+    """--pr on a branch already on origin (so the push arm never needed main), while origin's
+    main moved to M, a commit only origin has. --pr fetches M before counting against it:
+    the PR is opened, where counting against a missing object would end the run."""
+    f = Fixture(tmp_path)
+    tip = f.commit("a.txt")
+    _git(f.env, f.wt, "push", "-u", "origin", BRANCH)
+    m = _git(f.env, f.origin, "commit-tree", "main^{tree}", "-p", "main", "-m", "m")
+    _git(f.env, f.origin, "update-ref", "refs/heads/main", m)
+    p = f.run("--pr")
+    assert p.returncode == 0, p.stderr
+    assert f.has_commit(m), "origin's main tip was fetched"
+    assert f.on_origin() == tip
+    assert f.gh("create") == [["pr", "create", "--draft", "--title", TAG, "--body", "- a.txt"]]
+    f.ended(p)
 
 
 # ── --pr on a live branch ───────────────────────────────────────────────────────────

@@ -8,7 +8,8 @@
 #   1. If the worktree has uncommitted changes, abort with instructions
 #      (no auto-commit — the existing `claude-worktree-guard` subagent hook
 #      handles that for subagent worktrees; top-level sessions should be
-#      explicit about what they commit).
+#      explicit about what they commit). A detached HEAD (a paused rebase, a
+#      checkout of a commit) refuses too, exit 1: it names no branch to push.
 #   2. Push the branch to origin if it carries unpushed work (so the work is
 #      preserved even if you trash the worktree). What origin holds is read from
 #      origin itself, once (`git ls-remote` of this branch and of main), never from
@@ -147,6 +148,15 @@ else
 
     # Push branch if it has unpushed commits — preserves the work
     branch=$(git branch --show-current)
+    # A detached HEAD (a paused `rebase -i`, a `git checkout <sha>`) names no branch: there
+    # is nothing to push or delete by name, and removing the worktree would lose a paused
+    # rebase's state while the branch still holds its commits. Refuse before asking anyone.
+    if [[ -z "$branch" ]]; then
+        echo "ERROR: HEAD is detached (a rebase or a checkout of a commit in progress?)." >&2
+        echo "  Nothing pushed or removed. Finish or abort it (git rebase --continue / --abort," >&2
+        echo "  or git switch <branch>), then re-run." >&2
+        exit 1
+    fi
     # #2347. Every push and delete decision below reads ORIGIN, once: the tips of this
     # branch and of main, from one `git ls-remote`, and never a local tracking ref.
     # Those can be stale in either direction: fetch.prune is unset, so a squash-merged
@@ -157,10 +167,15 @@ else
     # origin cannot be asked, refuse: a network error is not "gone". The FULL refs, and
     # only a line naming a ref EXACTLY counts: ls-remote matches a pattern against a
     # ref's tail, so refs/heads/x/<branch> would otherwise pass for this branch.
+    # stderr is kept (2>&1): on a failure it is git's own reason; on success any warning line
+    # is ignored below, since only a line naming a ref exactly counts.
     ls_rc=0
-    remote_refs=$(git ls-remote --heads origin "refs/heads/$branch" refs/heads/main 2>/dev/null) || ls_rc=$?
+    remote_refs=$(git ls-remote --heads origin "refs/heads/$branch" refs/heads/main 2>&1) || ls_rc=$?
     if [[ $ls_rc -ne 0 ]]; then
-        echo "ERROR: cannot tell whether origin still has '$branch' (git ls-remote exit $ls_rc)." >&2
+        echo "ERROR: cannot tell whether origin still has '$branch' (git ls-remote exit $ls_rc):" >&2
+        while IFS= read -r line; do
+            echo "    $line" >&2
+        done <<< "$remote_refs"
         echo "  Not pushing and not removing the worktree. Check the remote, then re-run." >&2
         exit 1
     fi
@@ -242,7 +257,13 @@ else
     # cannot say, if no commits are ahead of main, or if a PR already exists for this
     # branch (gh exits non-zero — caught and reported).
     if [[ $open_pr -eq 1 ]]; then
-        commits_vs_main=$(git rev-list --count "origin/main..HEAD" 2>/dev/null || echo 0)
+        # Against origin's LIVE main, like everything above: a stale local origin/main would
+        # misstate what the PR carries, or skip it as having nothing ahead.
+        commits_vs_main=0
+        if [[ -n "$main_tip" ]]; then
+            fetch_origin_tip "$main_tip" refs/heads/main
+            commits_vs_main=$(git rev-list --count "$main_tip..HEAD")
+        fi
         if [[ "$commits_vs_main" -eq 0 ]]; then
             echo "  --pr: no commits ahead of origin/main; skipping PR"
         elif ! command -v gh >/dev/null 2>&1; then
@@ -263,7 +284,7 @@ else
             elif [[ "$pr_landed" == UNKNOWN ]]; then
                 echo "  WARNING: --pr: cannot tell whether this branch's PR already landed (see above); skipping" >&2
             else
-                pr_body=$(git log "origin/main..HEAD" --pretty='- %s')
+                pr_body=$(git log "$main_tip..HEAD" --pretty='- %s')
                 echo "  opening draft PR for $branch..."
                 if ! gh pr create --draft --title "$tag" --body "$pr_body" 2>&1; then
                     echo "  WARNING: gh pr create failed (perhaps a PR already exists)" >&2

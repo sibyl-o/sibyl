@@ -7,7 +7,8 @@ Usage:
 - `/end-session --keep-branch` — keep the local branch after pushing (default deletes it; work stays on origin)
 
 This wraps `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]`, which:
-1. **Aborts if the worktree is dirty** (no auto-commit — you decide what to commit).
+1. **Aborts if the worktree is dirty** (no auto-commit — you decide what to commit), or if HEAD is detached (a
+   paused rebase, a checkout of a commit): finish or abort that first.
 2. Pushes unpushed commits to `origin` (so the work is durable even after teardown). What `origin` holds is read
    from `origin` itself, once (`git ls-remote` of the full `refs/heads/<branch>` and `refs/heads/main`), never from a
    local tracking ref: those can be stale in either direction (`fetch.prune` is unset; a force-push back, a branch

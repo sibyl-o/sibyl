@@ -107,6 +107,10 @@ beyond `origin`'s main is then checked with `gh` (#2347):
 - **`origin` or gh cannot be asked:** the script refuses with exit 1 and changes nothing.
 - **no commits beyond `origin/main`:** neither gh nor a push is needed.
 
+A detached HEAD (a paused `rebase -i`, a `git checkout <sha>`) names no branch, so the
+script refuses with exit 1 before asking `origin` or gh, and removes nothing: finish or
+abort the rebase (or `git switch` back to the branch), then re-run.
+
 `--pr` asks gh as well, even for a live branch. It skips when the PR already
 merged or closed at or after the tip, or when gh cannot say.
 
