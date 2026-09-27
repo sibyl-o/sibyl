@@ -24,6 +24,10 @@
 > replay divergence voids the replay (fresh persisting run, +~35h); verdict
 > FAIL → amendment/redesign; canary HALT → pre-registered stop.
 >
+> *(Superseded 2026-09-26. v1.1 is re-bound to weather: see §v1.1's Exit and ADR-026
+> Amendment 2026-09-26. This 08-16 distance read, and the cut estimates in this block,
+> v1.2's included, are kept as history.)*
+>
 > **v1.1 distance — measurement-bound, not code-bound.** M1 ✓ MET+closed
 > (mlb_20260712 look-1, the system's first completed pre-registered verdict).
 > M5 SKIP, M6 WARN (mechanical CHANGELOG/tag work at cut time). The two FAILs:
@@ -244,17 +248,38 @@ body of v1.1.
   pre-registered disposition is CONTINUATION / C-d, and the way forward is a §9
   amendment authorizing a successor campaign, which does not wait on the look.
 
-**Exit (revised — the July arc reframed it):** v1.1 exits when the flywheel's
-*measurement* is trustworthy — i.e. the pre-registered **2026-08-19** decision
-produces at least one honest, multiple-testing-aware verdict on a real strategy/
-model series — **and** the flywheel has produced ≥1 merit-based auto-promotion
-end-to-end on prod. The scorer is now leak-honest (integrity block) and the
-generative loop closes (flywheel-finish); what remains is the *evidence* only Aug-19
-can supply. You cannot promote a DL expert (v1.3+) on a `$0`-by-construction
-measurement — this rung is the foundation everything above it stands on.
-Mechanical form of this exit: **ADR-026** (`docs/adr/026-v1.1-readiness.md`) —
-R1–R4 on at least one anchored domain (the 2026-09-17 amendment) plus the nine
-M-criteria, runnable as `just release-check-v11`.
+**Exit (restated 2026-09-26 by ADR-026's Amendment 2026-09-26, which is Accepted 2026-09-27):**
+- **Versioning (operator decision).** The v1.1 line ships **per anchored domain**.
+  - **v1.1.1 is weather.**
+  - Later domains ship as v1.1.x (x ≥ 2), as an amendment binds each.
+  - No v1.1.0 is cut.
+- **The exit**, word for word as the amendment states it:
+
+> v1.1.x exits when its bound domain's measurement is trustworthy — it is anchored to what the venue settles (R1–R4),
+> and its pre-registered machinery has rendered at least one honest, multiple-testing-corrected verdict on a real model
+> series — **and** that machinery has produced ≥1 gate-made promotion confirmed on forward evidence. For v1.1.1 the
+> domain is weather.
+
+You cannot promote a DL expert (v1.3+) on a `$0`-by-construction measurement — this rung is
+the foundation everything above it stands on.
+- **Mechanical form:** **ADR-026** (`docs/adr/026-v1.1-readiness.md`, Amendment 2026-09-26).
+- **PENDING (scorecard PR-A):** re-binding `just release-check-v11` to weather. Until that
+  merges, the command scores the pre-amendment bindings.
+
+*History (superseded 2026-09-26).* The July-arc exit, quoted verbatim:
+
+> v1.1 exits when the flywheel's *measurement* is trustworthy — i.e. the
+> pre-registered **2026-08-19** decision produces at least one honest,
+> multiple-testing-aware verdict on a real strategy/model series — **and** the
+> flywheel has produced ≥1 merit-based auto-promotion end-to-end on prod.
+
+- It bound the first leg to the options decision look, and the second to an mlb/sports
+  promotion.
+- Neither domain can anchor:
+  - both are R1–R4 NOT INSTRUMENTED;
+  - there is no look artifact on gmk;
+  - mlb has had no production model since 2026-08-08.
+- So the exit is re-bound, not quietly re-read, as ADR-026's own revisit trigger requires.
 
 ### v1.2 — Make the §5 gate honest · blast: substrate (keystone, right-sized) — ✅ SHIPPED 2026-06-17
 - ✅ **Diversity measure** — `evaluate_adr005_preconditions` now requires the
@@ -331,12 +356,16 @@ v3 = real money. Two halves, both required:
 
 ## Now / Next / Later
 
-- **Now** — v1.1, in its *measurement* phase. The integrity block + flywheel-finish
-  shipped (June); the honest-measurement substrate shipped (July: ADR-021 scoreboard/
-  ledger + ADR-023 fast-domain honesty layer). What's live is *accrual* — the series
-  are filling toward the 30-obs floor. The gating event is the **2026-08-19**
-  pre-registered decision: the first multiple-testing-aware read on whether anything
-  has real edge. Nothing downstream is trustworthy to promote until it lands.
+- **Now** — v1.1, in its *measurement* phase, re-bound on 2026-09-26 to one anchored
+  domain: **v1.1.1 = weather** (ADR-026 Amendment 2026-09-26, Accepted 2026-09-27).
+  - **Shipped:** the integrity block + flywheel-finish (June); the honest-measurement
+    substrate (July: ADR-021 scoreboard/ledger + ADR-023 fast-domain honesty layer).
+  - **The gating events:**
+    - weather anchoring (R3 after #2358's restatement; R4, whose fixtures are not yet designed);
+    - the bar-v3 weekly rounds. M1–M3 can first pass Mon 2026-10-12. M4 can first pass
+      ~2026-11-02 at best, if the Oct 19 flip runs on S2′ code (#2379, merged 2026-09-26).
+  - Nothing downstream is trustworthy to promote until they land.
+  - *(Superseded 2026-09-26: the 2026-08-19 options decision look as the gating event.)*
 - **Next** — (a) **recalibrate the v17 DL cohort** (NOT decorrelate — the
   2026-07-12 diagnostic proved the cohort has real rank signal, AUC up to 0.61,
   destroyed by a broken probability scale; see v1.2/v1.4). First step: find why the
