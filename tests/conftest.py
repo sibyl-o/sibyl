@@ -546,6 +546,23 @@ def _seal_ambient_pg_writers(request, monkeypatch):
     for method in ("request", "request_alert", "record_auto_executed", "record_promotion_approval"):
         seal(ChatActions, method, unavailable=True)
 
+    # #2358 round 4: the boot's in-flight-action check READS the ledger of every paper
+    # book it boots (`paper_ledger.checkpoint_keyed_keys`). On the ambient pool that is
+    # whatever database the host points at: on a gmk CI runner, production. A unit test
+    # booting `paper_state_weather_v2.json` would then read production's weather ledger
+    # and refuse to boot once the restatement has run. Sealed to "no such rows" unless
+    # the test injects a db (or patches the reader).
+    from sibyl.learning import paper_ledger as _paper_ledger
+
+    real_keyed_keys = _paper_ledger.checkpoint_keyed_keys
+
+    def sealed_keyed_keys(domain, *, account="paper", db=None):
+        if db is None or is_ambient_test_proxy(db):
+            return set()
+        return real_keyed_keys(domain, account=account, db=db)
+
+    monkeypatch.setattr(_paper_ledger, "checkpoint_keyed_keys", sealed_keyed_keys)
+
 
 # ---------------------------------------------------------------------------
 # #2328 — no test may write the real autopilot audit trail

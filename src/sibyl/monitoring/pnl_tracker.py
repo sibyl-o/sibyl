@@ -160,6 +160,10 @@ class PnLTracker:
         # Auxiliary state (populated by from_checkpoint for factory handoff)
         self._auxiliary: dict = {"kill_switch": None, "drawdown": None}
 
+        # Keys of the keyed adjustments / bankroll re-seeds already applied
+        # (record_adjustment(key=...), record_bankroll_reseed). Persisted.
+        self._applied_adjustment_keys: set[str] = set()
+
     # ------------------------------------------------------------------
     # Core API
     # ------------------------------------------------------------------
@@ -367,7 +371,7 @@ class PnLTracker:
                     total += ((100 - price) - entry_price) * lot_qty
         self._unrealized_pnl_cents = total
 
-    def record_adjustment(self, realized_pnl_cents: int) -> None:
+    def record_adjustment(self, realized_pnl_cents: int, *, key: str | None = None) -> bool:
         """Book a realized-P&L adjustment that has no per-lot fill detail.
 
         For books that realize P&L without a FIFO fill stream the tracker can
@@ -377,9 +381,48 @@ class PnLTracker:
         (``cash + open_cost_basis - realized == initial``) is preserved: the
         realized gain is also cash in hand, and there is no open basis to
         change.
+
+        ``key`` makes the adjustment idempotent: a key this tracker has already
+        applied books nothing and returns False. The applied keys are persisted in
+        the checkpoint, so an operator tool that restates a checkpoint (#2358) can be
+        re-run after a partial apply without booking any adjustment twice. It is the
+        checkpoint's half of a two-store idempotency whose ledger half is the
+        ``(domain, account, idempotency_key)`` unique constraint.
         """
+        if key is not None:
+            if key in self._applied_adjustment_keys:
+                return False
+            self._applied_adjustment_keys.add(key)
         self._cash_cents += realized_pnl_cents
         self._realized_pnl_cents += realized_pnl_cents
+        return True
+
+    def record_bankroll_reseed(self, amount_cents: int, *, key: str) -> bool:
+        """Deposit (``amount_cents > 0``) or withdraw (``< 0``) bankroll. Not P&L.
+
+        Moves the initial equity and cash by the same amount and leaves realized
+        alone, so realized stays the book's true trading P&L and the accounting
+        invariant (``cash + open_cost_basis - realized == initial``) is untouched.
+        Equity moves by the amount, because equity is initial + realized +
+        unrealized. This is the re-seed an operator applies to a paper book (#2358,
+        ruling A2): an operator action, never a trading path.
+
+        Keyed like :meth:`record_adjustment`: a key already applied moves nothing and
+        returns False. The ledger's record of it is an ``adjustment`` row with no
+        realized P&L, which the fold ignores, so a fold from the NEW initial equity
+        reproduces this tracker.
+        """
+        if key in self._applied_adjustment_keys:
+            return False
+        self._applied_adjustment_keys.add(key)
+        self._initial_equity_cents += amount_cents
+        self._cash_cents += amount_cents
+        return True
+
+    @property
+    def applied_adjustment_keys(self) -> frozenset[str]:
+        """The keys of every keyed adjustment and bankroll re-seed applied to this book."""
+        return frozenset(self._applied_adjustment_keys)
 
     def record_mtm(self, daily_pnl_cents: int) -> None:
         """Book a daily mark-to-market variation (futures, ADR-013 A2).
@@ -741,6 +784,27 @@ class PnLTracker:
         )
         return self._realized_pnl_cents - realized_before
 
+    def preview_settlement(self, contract_id: str, market_outcome_yes: bool) -> int | None:
+        """What :meth:`settle_contract` WOULD book for this outcome, changing nothing.
+
+        The realized P&L of settling the open position now: ``100 × qty`` to the
+        winning side minus the exact FIFO cost basis, ``0`` for a directional
+        (BUY/SELL) position, which :meth:`record_settlement` refuses to book, and
+        None when no position is open. Used to price a settle on the venue's
+        verdict (``sibyl.learning.account_reconciliation``, #2358, R3).
+        """
+        pos = self._positions.get(contract_id)
+        if pos is None or pos.quantity <= 0:
+            return None
+        total_cost = sum(price * qty for price, qty in pos.fills_fifo)
+        total_qty = sum(qty for _, qty in pos.fills_fifo)
+        if total_qty <= 0:
+            return None
+        if pos.side in (Side.BUY, Side.SELL):
+            return 0
+        favorable = market_outcome_yes if pos.side == Side.YES else not market_outcome_yes
+        return (100 * total_qty if favorable else 0) - total_cost
+
     # ------------------------------------------------------------------
     # Summary
     # ------------------------------------------------------------------
@@ -831,6 +895,10 @@ class PnLTracker:
             state["tracked_orders"] = tracked_orders
         if signal_settle_skips:
             state["signal_settle_skips"] = dict(signal_settle_skips)
+        # Only when non-empty, so a book that never took a keyed adjustment writes
+        # exactly the keys it always has.
+        if self._applied_adjustment_keys:
+            state["applied_adjustment_keys"] = sorted(self._applied_adjustment_keys)
 
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -878,6 +946,8 @@ class PnLTracker:
         tracker._winning_trades = state["winning_trades"]
         # Optional — absent in checkpoints written before MEDIUM-4.
         tracker._cumulative_fees_cents = state.get("cumulative_fees_cents", 0)
+        # Optional — absent unless a keyed adjustment was ever applied (#2358).
+        tracker._applied_adjustment_keys = set(state.get("applied_adjustment_keys", []))
 
         for cid, pos_data in state.get("positions", {}).items():
             tracker._positions[cid] = _PositionState(

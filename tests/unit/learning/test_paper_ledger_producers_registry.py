@@ -37,6 +37,13 @@ _ALLOWED_PRODUCERS = {
     # the canonical checkpoint — not a new money tally):
     "scripts/paper_ledger_reseed.py",  # operator tool: re-baseline a drifted shadow log
     "src/sibyl/cli/factory.py",  # boot-time shadow self-heal (_shadow_reseed_on_boot)
+    # #2358 operator action: writes each restatement as a keyed `adjustment`, the
+    # bankroll re-seed's audit row (realized NULL, so no money in the fold), and
+    # re-baselines paper-weather through reseed_events. It inserts directly rather
+    # than through append_events_atomic, because that writer is fail-soft and opens
+    # its own transaction, while the restatement insert must share one with the
+    # FOR UPDATE lock on the settles it restates, and must raise on failure.
+    "scripts/restate_paper_books_from_venue.py",
     # The module that DEFINES append_event/reseed_events is not itself a
     # producer, but the grep matches its def/usage — allow it.
     "src/sibyl/learning/paper_ledger.py",

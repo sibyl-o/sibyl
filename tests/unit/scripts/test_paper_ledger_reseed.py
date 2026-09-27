@@ -18,6 +18,8 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from sibyl.markets.base import Side
 from sibyl.monitoring.pnl_tracker import PnLTracker
 
@@ -105,6 +107,18 @@ class _Cur:
                 }
             )
             self.rowcount = 1
+        elif s.startswith("SELECT idempotency_key FROM paper_ledger_events"):
+            # reseed_events' round-4 guard (#2358): the book's _BANKROLL_ rows, which a
+            # re-seed must carry. Modelled, or the guard would fire against the double.
+            domain, account, contract_id = params
+            self._result = [
+                (r["idem"],)
+                for r in self._store
+                if r["domain"] == domain
+                and r["account"] == account
+                and r["event_type"] == "adjustment"
+                and r["contract_id"] == contract_id
+            ]
         elif s.startswith("SELECT") and "FROM paper_ledger_events" in s:
             domain, account = params
             rows = sorted(
@@ -298,3 +312,48 @@ def test_reseed_one_book_refuses_inconsistent_checkpoint(tmp_path: Path):
     assert res["verify_ok"] is False
     assert abs(res["cash_delta_cents"]) == 100
     assert db._store == []  # refused ⇒ NO prod-DB write
+
+
+def test_reseed_events_refuses_to_drop_a_bankroll_reseed_row():
+    """#2358 round 4: R3's identity (initial equity == bankroll + the _BANKROLL_ rows) is
+    invisible to the fold, so a re-seed that drops such a row breaks it for good. The
+    primitive refuses, before it moves anything, whatever built the seed; a seed that
+    carries the row is written as usual."""
+    from sibyl.learning.paper_ledger import (
+        BANKROLL_CONTRACT_ID,
+        LedgerEvent,
+        load_events,
+        reseed_events,
+    )
+
+    row = {
+        "seq": 1,
+        "domain": "weather_ensemble",
+        "account": "paper",
+        "event_type": "adjustment",
+        "contract_id": BANKROLL_CONTRACT_ID,
+        "side": "",
+        "quantity": 0,
+        "price_cents": -100,
+        "fee_cents": 0,
+        "multiplier": 1,
+        "realized": None,
+        "occurred_at": TS,
+        "trace_id": None,
+        "idem": "weather_ensemble:bankroll_reseed:restate-2358",
+    }
+    store = [dict(row)]
+    db = _FakeDB(store)
+    seed_without = [LedgerEvent("weather_ensemble", "fill", "KX", "yes", 1, 40, TS, "seed|KX|0")]
+    with pytest.raises(RuntimeError, match="would drop bankroll re-seed row"):
+        reseed_events("weather_ensemble", seed_without, db=db)
+    assert store == [row], "nothing moved"
+
+    carried = LedgerEvent(
+        "weather_ensemble", "adjustment", BANKROLL_CONTRACT_ID, "", 0, -100, TS, row["idem"]
+    )
+    assert reseed_events("weather_ensemble", [*seed_without, carried], db=db) == 2
+    assert {e.idempotency_key for e in load_events("weather_ensemble", db=db)} == {
+        "seed|KX|0",
+        row["idem"],
+    }

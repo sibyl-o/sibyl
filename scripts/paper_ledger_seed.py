@@ -33,6 +33,7 @@ import argparse
 import json
 import logging
 import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -59,19 +60,27 @@ def build_seed_events(
     occurred_at: datetime,
     *,
     account: str = "paper",
+    log: Sequence[Any],
 ) -> tuple[list[Any], dict[str, Any]]:
     """Build the events that reproduce a book's checkpoint — PURE (reads the
     state file only; no DB, no writes). Shared by the empty-log seed
     (:func:`seed_one_book`) and the drifted-log reseed
     (``paper_ledger_reseed.py``) so both emit IDENTICAL events.
 
+    ``log`` is the book's current live log, which the seed would replace (#2358
+    round 4): ``seed_events_from_tracker`` carries its booked bankroll re-seed rows
+    forward and refuses to seed over an operator action in flight.
+
     Returns ``(events, meta)``. ``meta['action']`` is ``build`` (success),
-    ``error`` (unreadable/corrupt), or ``skip`` (unrecognised shape). On a
+    ``error`` (unreadable/corrupt), ``skip`` (unrecognised shape) or ``refused``
+    (an operator action is in flight: the log holds checkpoint-keyed rows the
+    checkpoint has not booked; ``meta['reason']`` names them). On a
     tracker checkpoint ``meta['tracker']`` is the loaded :class:`PnLTracker`
     (for the caller's fold-verify); on a realized residual ``meta['realized_cents']``
     is set; ``meta['genesis']`` is True for a zero-state book.
     """
     from sibyl.learning.paper_ledger import (
+        InFlightAction,
         seed_events_from_tracker,
         seed_genesis_marker,
         seed_realized_baseline,
@@ -100,7 +109,12 @@ def build_seed_events(
             tracker = PnLTracker.from_checkpoint(state_path)
         except Exception as exc:  # noqa: BLE001 — a corrupt book shouldn't abort the sweep
             return [], {"action": "error", "reason": f"load: {exc}"}
-        events = seed_events_from_tracker(domain, tracker, occurred_at, account=account)
+        try:
+            events = seed_events_from_tracker(
+                domain, tracker, occurred_at, account=account, log=log
+            )
+        except InFlightAction as exc:
+            return [], {"action": "refused", "reason": str(exc)}
         meta["kind"] = "tracker"
         meta["tracker"] = tracker
     else:
@@ -151,7 +165,7 @@ def seed_one_book(
         result["reason"] = f"log already has {len(existing)} events"
         return result
 
-    events, meta = build_seed_events(state_path, domain, occurred_at, account=account)
+    events, meta = build_seed_events(state_path, domain, occurred_at, account=account, log=existing)
     if meta["action"] != "build":
         result["action"] = "error" if meta["action"] == "error" else "skipped"
         result["reason"] = meta.get("reason", "")

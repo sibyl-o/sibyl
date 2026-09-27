@@ -65,6 +65,14 @@ __all__ = [
     "fold_realized_matches",
     "reconcile_on_boot",
     "seed_events_from_tracker",
+    "BANKROLL_CONTRACT_ID",
+    "RESTATEMENT_KEY_SUFFIX",
+    "InFlightAction",
+    "is_checkpoint_keyed",
+    "in_flight_keys",
+    "checkpoint_in_flight",
+    "checkpoint_keyed_keys",
+    "BANKROLL_RESEED_KEY_MARK",
     "seed_realized_baseline",
     "seed_genesis_marker",
     "fold_with_synthetic_fees",
@@ -88,6 +96,110 @@ class LedgerEvent:
     multiplier: int = 1
     realized_pnl_cents: int | None = None
     trace_id: str | None = None
+
+
+#: The contract id of a bankroll re-seed's audit row (#2358). Not a market.
+BANKROLL_CONTRACT_ID = "_BANKROLL_"
+#: Suffix that turns a settlement's idempotency key into its restatement's key (#2358).
+RESTATEMENT_KEY_SUFFIX = ":venue_restatement"
+#: The mark every bankroll re-seed key carries: ``<book>:bankroll_reseed:<action>`` (#2358).
+BANKROLL_RESEED_KEY_MARK = ":bankroll_reseed:"
+
+
+class InFlightAction(RuntimeError):
+    """The log holds an operator action's rows that the checkpoint has not booked.
+
+    Raised instead of building a seed that would quarantine them: a re-seed from a
+    checkpoint that never took an action's rows UNDOES the action (#2358 round 3,
+    F1: the boot healer rebuilt a restated ledger from the unrestated checkpoint,
+    and the re-plan then found nothing to restate).
+    """
+
+    def __init__(self, keys: Sequence[str]) -> None:
+        self.keys = tuple(keys)
+        super().__init__(
+            f"{len(self.keys)} checkpoint-keyed row(s) in the log are not booked in the "
+            f"checkpoint (an operator action is in flight): {', '.join(self.keys)}"
+        )
+
+
+def is_checkpoint_keyed(ev: LedgerEvent) -> bool:
+    """A row the checkpoint books BY KEY (``PnLTracker.applied_adjustment_keys``).
+
+    Two kinds, both written by the #2358 restatement: a settle's restatement (an
+    ``adjustment`` keyed ``<settle key>:venue_restatement``) and a bankroll re-seed's
+    audit row (an ``adjustment`` on ``_BANKROLL_``). No other producer keys an
+    adjustment into the checkpoint.
+    """
+    return ev.event_type == "adjustment" and (
+        ev.contract_id == BANKROLL_CONTRACT_ID
+        or ev.idempotency_key.endswith(RESTATEMENT_KEY_SUFFIX)
+    )
+
+
+def in_flight_keys(log: Sequence[LedgerEvent], tracker: PnLTracker) -> list[str]:
+    """The checkpoint-keyed rows of ``log`` that ``tracker`` has NOT booked, sorted.
+
+    Empty means no operator action is in flight. Non-empty means the ledger is ahead
+    of the checkpoint by an action's rows (a kill or a refusal between the ledger
+    write and the checkpoint write): nothing may re-seed over them and no book may
+    run on that checkpoint until the action is resumed or finished.
+    """
+    booked = tracker.applied_adjustment_keys
+    return sorted({ev.idempotency_key for ev in log if is_checkpoint_keyed(ev)} - set(booked))
+
+
+def checkpoint_in_flight(tracker: PnLTracker) -> list[str]:
+    """The CHECKPOINT side of an action in flight: the booked restatement keys, when the
+    checkpoint has booked restatements (the action's first checkpoint write) and no bankroll
+    re-seed yet. Empty otherwise. No database read.
+
+    The ledger side (:func:`in_flight_keys`) sees an action whose LEDGER is ahead of the
+    checkpoint (S1, S4). Once the checkpoint has caught up (S2, after CAS#1) or the ledger
+    was re-baselined (S3, paper-weather after P1), every keyed row is booked and the
+    ledger side is blind, but the checkpoint still says so: restatements, no deposit.
+    The action's re-seed row is always booked at completion (a 0c one when no deposit is
+    needed), so it is the completion marker.
+
+    Per BOOK, not per action: once this action's re-seed is booked, a LATER restatement
+    action's first checkpoint write would not be seen here (no worse than without it; a
+    per-action marker would need a key written before the action's first write).
+    """
+    booked = tracker.applied_adjustment_keys
+    restated = sorted(k for k in booked if k.endswith(RESTATEMENT_KEY_SUFFIX))
+    if restated and not any(BANKROLL_RESEED_KEY_MARK in k for k in booked):
+        return restated
+    return []
+
+
+def checkpoint_keyed_keys(
+    domain: str, *, account: str = "paper", db: object | None = None
+) -> set[str]:
+    """The keys of a book's checkpoint-keyed rows (:func:`is_checkpoint_keyed`), read by a
+    targeted query rather than the whole log. RAISES on a database error: the boot's
+    in-flight-action check must tell an unreadable ledger from an empty one.
+
+    The suffix is matched with ``right()``, never ``LIKE``: ``_`` is a LIKE wildcard and
+    the suffix contains one.
+    """
+    if db is None:
+        from sibyl.db import get_db
+
+        db = get_db()
+    with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        cur.execute(
+            "SELECT idempotency_key FROM paper_ledger_events "
+            "WHERE domain = %s AND account = %s AND event_type = 'adjustment' "
+            "AND (contract_id = %s OR right(idempotency_key, %s) = %s)",
+            (
+                domain,
+                account,
+                BANKROLL_CONTRACT_ID,
+                len(RESTATEMENT_KEY_SUFFIX),
+                RESTATEMENT_KEY_SUFFIX,
+            ),
+        )
+        return {row[0] for row in cur.fetchall()}
 
 
 def domain_from_checkpoint_path(checkpoint_path: str | None) -> str | None:
@@ -640,9 +752,14 @@ def reseed_events(
     account: str = "paper",
     reason: str = "unspecified",
     db: object | None = None,
+    batch_id: str | None = None,
 ) -> int:
     """Atomically replace a book's log: DELETE all ``(domain, account)`` rows
     then INSERT ``events``, in ONE transaction. Returns rows inserted.
+
+    ``batch_id`` names the quarantine batch; a fresh one is generated when omitted.
+    A caller that must cite the batch afterwards passes its own (the #2358
+    restatement records it as paper-weather's R3 epoch).
 
     The empty-log seed path (:func:`seed_events_from_tracker` via
     ``paper_ledger_seed.py``) deliberately refuses a NON-empty log to avoid
@@ -672,12 +789,30 @@ def reseed_events(
     """
     import uuid
 
-    batch_id = uuid.uuid4().hex
+    batch_id = batch_id or uuid.uuid4().hex
     if db is None:
         from sibyl.db import get_db
 
         db = get_db()
     with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        # A BANKROLL RE-SEED ROW IS PERMANENT (#2358 round 4). R3's identity is the
+        # checkpoint's initial equity == the config bankroll + the book's _BANKROLL_
+        # rows, and the fold cannot see those rows (no realized P&L). So a re-seed that
+        # drops one breaks the identity for good. seed_events_from_tracker carries them
+        # forward; this refuses a seed built any other way, before anything moves.
+        cur.execute(
+            "SELECT idempotency_key FROM paper_ledger_events "
+            "WHERE domain = %s AND account = %s AND event_type = 'adjustment' "
+            "AND contract_id = %s",
+            (domain, account, BANKROLL_CONTRACT_ID),
+        )
+        kept = {e.idempotency_key for e in events}
+        dropped = sorted(row[0] for row in cur.fetchall() if row[0] not in kept)
+        if dropped:
+            raise RuntimeError(
+                f"reseed of {domain}/{account} would drop bankroll re-seed row(s) {dropped}; "
+                "refusing (build the seed with seed_events_from_tracker, which carries them)"
+            )
         # PRESERVE FIRST, in the same transaction — if the copy fails the DELETE
         # never happens, which is the correct direction for a destructive op.
         #
@@ -854,39 +989,50 @@ def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnL
     # buried the one live flip that mattered (2026-07-11 crypto incident).
     tracker = PnLTracker(initial_equity_cents=initial_equity_cents, log_flips=False)
     for ev in events:
-        if ev.event_type == "fill":
-            try:
-                side = Side(ev.side)
-            except ValueError:
-                logger.debug("fold: unknown side %r on %s, skipping", ev.side, ev.contract_id)
-                continue
-            tracker.record_fill(
-                ev.contract_id, side, ev.price_cents, ev.quantity, fee_cents=ev.fee_cents
-            )
-        elif ev.event_type == "settlement":
-            # #2018 NOTE — do NOT "skip zero-valued settlements" here. It looks
-            # safe and is not: `price_cents == 0` is MEANINGFUL, it encodes
-            # "resolved NO" (see the line below). An all-zero settlement is
-            # therefore ambiguous between a NO resolution and a genuine no-op,
-            # and skipping it silently drops real money from the fold. Tried and
-            # reverted 2026-08-29; `test_fold_settlement_no_side_loss_matches_live`
-            # is the test that catches it.
-            market_outcome_yes = ev.price_cents >= 100
-            # No-op when the position isn't folded in (settle_contract returns
-            # None on missing/closed position) — keeps the fold robust to a
-            # settlement whose opening fills predate the log's seed.
-            tracker.settle_contract(ev.contract_id, market_outcome_yes)
-        elif ev.event_type == "adjustment":
-            # Realized P&L with no per-lot fill detail (equities notional book,
-            # ADR-013 phase 3). Books realized + cash directly.
-            if ev.realized_pnl_cents is not None:
-                tracker.record_adjustment(ev.realized_pnl_cents)
-        elif ev.event_type == "mtm":
-            # Futures daily mark-to-market variation (ADR-013 A2). The producer
-            # records the per-session daily P&L delta in realized_pnl_cents.
-            if ev.realized_pnl_cents is not None:
-                tracker.record_mtm(ev.realized_pnl_cents)
+        apply_ledger_event(tracker, ev)
     return tracker
+
+
+def apply_ledger_event(tracker: PnLTracker, ev: LedgerEvent) -> None:
+    """Apply ONE ledger event to ``tracker``, exactly as :func:`fold_to_tracker` does.
+
+    The fold's per-event dispatch, factored out so a replay that must stop at each
+    event (``sibyl.learning.account_reconciliation``, #2358 / R3) goes through the
+    same code and cannot drift from the fold.
+    """
+    if ev.event_type == "fill":
+        try:
+            side = Side(ev.side)
+        except ValueError:
+            logger.debug("fold: unknown side %r on %s, skipping", ev.side, ev.contract_id)
+            return
+        tracker.record_fill(
+            ev.contract_id, side, ev.price_cents, ev.quantity, fee_cents=ev.fee_cents
+        )
+    elif ev.event_type == "settlement":
+        # #2018 NOTE — do NOT "skip zero-valued settlements" here. It looks
+        # safe and is not: `price_cents == 0` is MEANINGFUL, it encodes
+        # "resolved NO" (see the line below). An all-zero settlement is
+        # therefore ambiguous between a NO resolution and a genuine no-op,
+        # and skipping it silently drops real money from the fold. Tried and
+        # reverted 2026-08-29; `test_fold_settlement_no_side_loss_matches_live`
+        # is the test that catches it.
+        market_outcome_yes = ev.price_cents >= 100
+        # No-op when the position isn't folded in (settle_contract returns
+        # None on missing/closed position) — keeps the fold robust to a
+        # settlement whose opening fills predate the log's seed.
+        tracker.settle_contract(ev.contract_id, market_outcome_yes)
+    elif ev.event_type == "adjustment":
+        # Realized P&L with no per-lot fill detail (equities notional book,
+        # ADR-013 phase 3). Books realized + cash directly. A row with no
+        # realized P&L moves nothing (the bankroll re-seed's audit row, #2358).
+        if ev.realized_pnl_cents is not None:
+            tracker.record_adjustment(ev.realized_pnl_cents)
+    elif ev.event_type == "mtm":
+        # Futures daily mark-to-market variation (ADR-013 A2). The producer
+        # records the per-session daily P&L delta in realized_pnl_cents.
+        if ev.realized_pnl_cents is not None:
+            tracker.record_mtm(ev.realized_pnl_cents)
 
 
 def fold_with_synthetic_fees(
@@ -990,8 +1136,29 @@ def seed_events_from_tracker(
     occurred_at: datetime,
     *,
     account: str = "paper",
+    log: Sequence[LedgerEvent],
+    carry_unbooked: frozenset[str] = frozenset(),
 ) -> list[LedgerEvent]:
     """Build the events that reproduce a tracker's CURRENT state at soak start.
+
+    ``log`` is the book's CURRENT live log, which this seed will replace. It is
+    required (#2358 round 4) because two kinds of row in it must not be lost:
+
+    * **An in-flight operator action** (:func:`in_flight_keys`: checkpoint-keyed rows
+      the checkpoint has not booked) raises :class:`InFlightAction`. A seed built
+      from that checkpoint would quarantine the action's rows and so undo it.
+    * **A bankroll re-seed's audit rows** (``_BANKROLL_`` adjustments the checkpoint
+      HAS booked) are carried forward unchanged (same key, amount and time). They
+      carry no realized P&L, so the fold (and every caller's fold-back check) is
+      unchanged, and R3's identity (initial equity == bankroll + the re-seed rows)
+      survives every later heal. A restatement row is never carried: it is bound
+      to its settle, which the re-seed moves to the quarantine, and its P&L is
+      already inside the realized baseline below.
+
+    ``carry_unbooked`` names ``_BANKROLL_`` rows to carry although the checkpoint has
+    not booked them yet. Only the restatement's own re-baseline passes it, for ITS
+    action's rows, which it books right after; the boot healer and the operator
+    re-seed never do.
 
     The JSON checkpoint retains only *open* FIFO lots (closed lots are gone), so
     this emits those open lots as ``fill`` events PLUS one ``adjustment`` that
@@ -1005,6 +1172,26 @@ def seed_events_from_tracker(
     forward activity (closes after the seed) is then validated against this
     baseline by the live producers.
     """
+    unbooked_rows = {
+        ev.idempotency_key: ev
+        for ev in log
+        if is_checkpoint_keyed(ev) and ev.idempotency_key not in tracker.applied_adjustment_keys
+    }
+    stray = sorted(k for k in carry_unbooked if k not in unbooked_rows)
+    not_bankroll = sorted(
+        k
+        for k in carry_unbooked
+        if k in unbooked_rows and unbooked_rows[k].contract_id != BANKROLL_CONTRACT_ID
+    )
+    if stray or not_bankroll:
+        raise ValueError(
+            "carry_unbooked names only unbooked _BANKROLL_ rows of the log; "
+            f"not in the log unbooked: {stray}; not a _BANKROLL_ row: {not_bankroll}"
+        )
+    in_flight = sorted(k for k in unbooked_rows if k not in carry_unbooked)
+    if in_flight:
+        raise InFlightAction(in_flight)
+
     events: list[LedgerEvent] = []
     for cid, pos in tracker._positions.items():  # noqa: SLF001 — same-package seed
         if pos.quantity <= 0:
@@ -1025,6 +1212,14 @@ def seed_events_from_tracker(
             )
     events.extend(
         seed_realized_baseline(domain, tracker.realized_pnl_cents, occurred_at, account=account)
+    )
+    carried = set(tracker.applied_adjustment_keys) | carry_unbooked
+    events.extend(
+        replace(ev, domain=domain, account=account)
+        for ev in log
+        if ev.event_type == "adjustment"
+        and ev.contract_id == BANKROLL_CONTRACT_ID
+        and ev.idempotency_key in carried
     )
     return events
 
