@@ -194,13 +194,16 @@ class CycleSniperStrategy(TradingStrategy):
                 quantity=quantity,
                 price_cents=entry.price_cents,
                 edge_cents=int(total_edge),
-                model_prob=prob,
+                # SIDE-RELATIVE, as the settle bus and the ensemble read it; the P(YES) rides in
+                # `forecast_prob`, which the ledger records (#2165).
+                model_prob=entry.side_prob(prob),
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
                 metadata={
                     "cycle_bonus_cents": cycle_bonus,
                     "base_edge_cents": base_edge,
                     "city": city,
+                    "forecast_prob": float(prob),
                 },
             )
         ]

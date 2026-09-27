@@ -113,10 +113,11 @@ def _signal(
 def _blended(
     strike: float, *, hrrr_high: float, gfs_high: float, base_prob: float = 0.0
 ) -> float | None:
-    """The strategy's blended probability for one leg, read off the emitted signal."""
+    """The strategy's blended P(YES) for one leg, read off the emitted signal."""
     signal = _signal(strike, hrrr_high=hrrr_high, gfs_high=gfs_high, base_prob=base_prob)
-    # `model_prob` is a top-level Signal field, not a metadata key.
-    return None if signal is None else float(signal.model_prob)
+    # `forecast_prob`, not `model_prob`: model_prob is SIDE-RELATIVE, so on a NO leg it is
+    # 1 - P(YES) (#2165).
+    return None if signal is None else float(signal.metadata["forecast_prob"])
 
 
 def test_an_interval_is_not_priced_as_an_exceedance() -> None:
@@ -209,7 +210,9 @@ def test_a_certain_dead_cell_still_trades_on_the_order_floor(
     signal = _signal(70.5, hrrr_high=95.0, gfs_high=75.0, base_prob=0.0)
     assert signal is not None, "a certain-dead cell against a 50c bid must still be sold"
     assert signal.side is Side.NO
-    assert signal.model_prob == 0.0, f"the Signal must carry the belief, got {signal.model_prob}"
+    belief = signal.metadata["forecast_prob"]
+    assert belief == 0.0, f"the Signal must carry the belief, got {belief}"
+    assert signal.model_prob == 1.0, "side-relative: a certain-dead cell is a certain NO"
     # The order: NO costs 100 - bid = 50c, and its edge is taken against the FLOORED
     # probability (1c), because that is what sized it — not against the belief (0c, 50c
     # edge) and not against the mid (51c), which no order can capture.
@@ -228,6 +231,7 @@ def test_a_certain_live_cell_still_trades_on_the_order_ceiling(
     signal = _signal(77.0, hrrr_high=95.0, gfs_high=75.0, base_prob=1.0)
     assert signal is not None, "a certain-live cell against a 52c ask must still be bought"
     assert signal.side is Side.YES
+    assert signal.metadata["forecast_prob"] == 1.0
     assert signal.model_prob == 1.0
     assert signal.price_cents == 52
     assert signal.edge_cents == 47, f"recorded edge is not the executed one: {signal.edge_cents}"

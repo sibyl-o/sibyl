@@ -278,7 +278,9 @@ class CrossCityPairTrader(TradingStrategy):
             # paper client requires `price_cents >= 100 - bid`.
             price_cents=entry.price_cents,
             edge_cents=total_edge_cents,
-            model_prob=model_prob,
+            # SIDE-RELATIVE, as the settle bus and the ensemble read it; the P(YES) rides in
+            # `forecast_prob`, which the ledger records (#2165).
+            model_prob=entry.side_prob(model_prob),
             confidence=prediction.get("confidence", 0.5),
             strategy=self.name,
             domain="weather",
@@ -297,6 +299,7 @@ class CrossCityPairTrader(TradingStrategy):
                 "base_edge_cents": base_edge_cents,
                 "used_spatial_bump": used_spatial_bump,
                 "market_mid_cents": market_price_cents,
+                "forecast_prob": float(model_prob),
             },
         )
 
