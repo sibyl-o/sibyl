@@ -85,14 +85,36 @@ $ scripts/new-claude-session.sh review claude/some-pr   # off another claude bra
 $ scripts/end-claude-session.sh dashboard
   pushing 3 unpushed commit(s) to origin/claude/dashboard-2026-05-14...
   ✓ worktree removed: /Users/dro/rice/sibyl-dashboard
-  (branch claude/dashboard-2026-05-14 preserved — delete with: git branch -D ...)
+  ✓ local branch 'claude/dashboard-2026-05-14' deleted (still on origin until PR merges)
   ✓ deregistered from ~/.claude/plans/active-sessions.json
 ═══ session 'dashboard' ended ═══
 ```
 
-The branch is **not** deleted — it stays on `origin` for PR review or
-later reopening. To fully remove: `git branch -D claude/dashboard-...` +
-`git push origin --delete claude/dashboard-...`.
+The remote branch stays on `origin` for PR review; the local ref is deleted
+(`--keep-branch` keeps it). What `origin` holds is read from `origin` itself, once:
+one `git ls-remote` of the full `refs/heads/<branch>` and `refs/heads/main`, never
+a local tracking ref. Those can be stale in either direction: `fetch.prune` is
+unset, so a ref outlives a squash-merged branch; a force-push back, a branch
+re-created elsewhere, or a rewound main leaves one AHEAD of `origin`. And a new
+session's `@{u}` is `origin/main`, which says nothing about the branch. A tip this
+clone lacks is fetched first, and the script refuses if it cannot be. A branch on
+`origin` is pushed if it has commits `origin`'s lacks; a refused push (a diverged
+branch) exits 1 before the teardown. A branch not on `origin` that has commits
+beyond `origin`'s main is then checked with `gh` (#2347):
+- **its PR merged or closed at or after the tip:** nothing is pushed, because a squash merge deletes the remote branch
+  and a push would re-create it. A merged branch's local ref is deleted; a closed one's is kept (its work is nowhere
+  else).
+- **`origin` or gh cannot be asked:** the script refuses with exit 1 and changes nothing.
+- **no commits beyond `origin/main`:** neither gh nor a push is needed.
+
+A detached HEAD (a paused `rebase -i`, a `git checkout <sha>`) names no branch, so the
+script refuses with exit 1 before asking `origin` or gh, and removes nothing: finish or
+abort the rebase (or `git switch` back to the branch), then re-run. An unborn branch
+(`git switch --orphan`, no commit yet) refuses the same way, with its own reason.
+
+`--pr` asks gh as well, even for a live branch, and always opens the PR against
+`main` (`--base main`). It skips when the PR already merged or closed at or after the
+tip, or when gh cannot say.
 
 ### Check who's running
 
@@ -319,8 +341,10 @@ Everything else is dead weight. The scripts now enforce that:
 | PR merged on GitHub | — | — | **auto-removed** (`delete_branch_on_merge` enabled) |
 
 `end-claude-session.sh` deletes the local branch by default after a successful
-push — the work is on origin, the local ref is dead weight. Pass `--keep-branch`
-if you need to reopen the same session later without re-cloning.
+push — the work is on origin, the local ref is dead weight — and when the branch's
+PR merged (nothing is pushed, #2347) or it has no commits beyond `origin/main`. A
+branch whose PR was closed unmerged is kept. Pass `--keep-branch` if you need to
+reopen the same session later without re-cloning.
 
 The remote branch stays alive only as long as its PR is open. The Sibyl repo
 has GitHub's "Automatically delete head branches" enabled (verify with

@@ -7,11 +7,25 @@ Usage:
 - `/end-session --keep-branch` — keep the local branch after pushing (default deletes it; work stays on origin)
 
 This wraps `scripts/end-claude-session.sh <tag> [--pr] [--keep-branch]`, which:
-1. **Aborts if the worktree is dirty** (no auto-commit — you decide what to commit).
-2. Pushes unpushed commits to `origin` (so the work is durable even after teardown).
-3. Optionally opens a draft PR (`--pr`).
+1. **Aborts if the worktree is dirty** (no auto-commit — you decide what to commit), if HEAD is detached (a
+   paused rebase, a checkout of a commit), or if the branch has no commit yet (unborn): finish or abort that
+   first. The last two refuse before `origin` is asked.
+2. Pushes unpushed commits to `origin` (so the work is durable even after teardown). What `origin` holds is read
+   from `origin` itself, once (`git ls-remote` of the full `refs/heads/<branch>` and `refs/heads/main`), never from a
+   local tracking ref: those can be stale in either direction (`fetch.prune` is unset; a force-push back, a branch
+   re-created elsewhere, or a rewound main), and a new session's `@{u}` is `origin/main` anyway. A tip this clone
+   lacks is fetched first, and if it cannot be, the script refuses. A branch on `origin` is pushed if it has commits
+   `origin`'s lacks; a refused push (a diverged branch) exits 1 before the teardown. A branch not on `origin` that has
+   commits beyond `origin`'s main asks GitHub (`gh`, required there) whether its PR already merged or closed: a
+   squash merge deletes the remote branch, and pushing again would re-create it (#2347). If `origin` or gh cannot
+   be asked, it refuses with exit 1 and leaves the worktree in place.
+3. Optionally opens a draft PR against `main` (`--pr`). It skips, with the reason, when there are no commits beyond `origin/main`,
+   when the branch's PR already merged or closed at or after the tip (it asks gh even when the branch is live), or
+   when gh cannot say.
 4. `git worktree remove`s the worktree (it `cd`s to the main checkout first).
-5. Deletes the local branch unless `--keep-branch` (the remote ref lives until its PR merges).
+5. Deletes the local branch unless `--keep-branch`, once its work is safe: on origin (the remote ref lives until
+   its PR merges), in a merged PR, or no commits beyond `origin/main`. A branch whose remote branch is gone and whose
+   PR was closed unmerged is kept: its work is nowhere else.
 6. **Deregisters the session from `~/.claude/plans/active-sessions.json`** — the Sibyl-specific bit.
 
 ## Relationship to `/finishing-a-development-branch`
