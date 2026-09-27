@@ -485,9 +485,14 @@ class TestPromoteIdempotency:
         assert "idempotent skip" in decisions[0].reason
         registry.promote.assert_not_called()
 
-    def test_other_status_still_promotes(self, tournament):
+    @pytest.mark.parametrize("status", ["experimental", "paper_active", "production"])
+    def test_other_status_still_promotes(self, tournament, status):
+        """CONTROL for RSI S3-pre: only WeatherTournament skips a challenger already in
+        paper_active or production (test_weather_paired_gate). The base loop, which every
+        other domain runs, is unchanged by it: it still promotes from any status but
+        shadow_production."""
         registry = MagicMock()
-        registry.get.return_value = MagicMock(status="experimental")
+        registry.get.return_value = MagicMock(status=status)
 
         decisions = tournament.auto_promote_eligible([_entry()], registry)
 

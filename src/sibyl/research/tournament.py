@@ -414,6 +414,17 @@ class ReasonCode(StrEnum):
     #: Every gate passed, and another passer of the same run was promoted instead:
     #: at most one weather promotion per run (D3). INSUFFICIENT.
     NOT_SELECTED = "not_selected"
+    #: RSI S3-pre, weather only (tau's freeze ruling on the S3 design, v3.1 F1-F3). Every
+    #: code below is decided BEFORE the ranking and is INSUFFICIENT: no judgement on the
+    #: challenger. The shadow tier holds a θ whose single pre-registered look-1 is in
+    #: flight; no new θ enters shadow until the canary empties the tier.
+    SHADOW_OCCUPIED = "shadow_occupied"
+    #: The registry could not be read (the shadow tier, or a passer's status): no
+    #: promotion on an unknown (fail-closed).
+    REGISTRY_UNREADABLE = "registry_unreadable"
+    #: The passer is not ``experimental`` (paper_active, production, deprecated, ...):
+    #: an auto-promote to shadow_production moves only an experimental θ.
+    NOT_EXPERIMENTAL = "not_experimental"
     PAIRED_GATE_PASS = "paired_gate_pass"
     BACKTEST_GATE_HOLD = "backtest_gate_hold"
     BACKTEST_GATE_PASS = "backtest_gate_pass"
@@ -3056,6 +3067,9 @@ class _GateRun:
     results: dict[str, tuple[bool, str]] = field(default_factory=dict)
     verdicts: dict[str, Any] = field(default_factory=dict)
     selected: str | None = None
+    #: Passers this run may not promote to shadow, and why (RSI S3-pre): decided
+    #: before the ranking, so a withheld passer is never the selection.
+    withheld: dict[str, Any] = field(default_factory=dict)
     #: The Šidák count this run judged with, and the leaderboard it was computed for,
     #: so the base loop reuses it rather than reading the family count a second time.
     n_active: int | None = None
@@ -3155,6 +3169,9 @@ class WeatherTournament(Tournament):
             ReasonCode.R2_UNMEASURED,
             ReasonCode.NOT_SELECTED,
             ReasonCode.DSR_UNCOMPUTABLE,
+            ReasonCode.SHADOW_OCCUPIED,
+            ReasonCode.REGISTRY_UNREADABLE,
+            ReasonCode.NOT_EXPERIMENTAL,
         }
     )
 
@@ -3586,6 +3603,8 @@ class WeatherTournament(Tournament):
             ok, reason = run.results[entry.challenger_name]
         else:
             ok, reason, _ = self._gate_result(entry, n_active=n_active)
+        if ok and run is not None and entry.challenger_name in run.withheld:
+            return False, run.withheld[entry.challenger_name]
         if ok and run is not None and run.selected != entry.challenger_name:
             return False, Reason(
                 ReasonCode.NOT_SELECTED,
@@ -3699,6 +3718,11 @@ class WeatherTournament(Tournament):
         loop then promotes it, and :meth:`is_auto_promotable` answers every other passer
         ``NOT_SELECTED``. Twelve correlated θ can clear the gate together; promoting all
         of them would be one finding shipped twelve times.
+
+        Before the ranking, :meth:`_withheld_from_shadow` withholds every passer this run
+        may not promote (RSI S3-pre): all of them while the shadow tier holds a θ (the
+        freeze), any whose registry read fails (fail-closed), and any not
+        ``experimental``. The ranking sees only what is left.
         """
         n_active = self._candidate_n_active(leaderboard)
         run = _GateRun(n_active=n_active, board_id=id(leaderboard))
@@ -3717,12 +3741,85 @@ class WeatherTournament(Tournament):
             return (-lb, digest)
 
         passers = [name for name, (ok, _) in run.results.items() if ok]
-        run.selected = min(passers, key=rank) if passers else None
+        run.withheld = self._withheld_from_shadow(passers, registry)
+        eligible = [name for name in passers if name not in run.withheld]
+        run.selected = min(eligible, key=rank) if eligible else None
         self._gate_run = run
         try:
             return super().auto_promote_eligible(leaderboard, registry, **kwargs)
         finally:
             self._gate_run = None
+
+    def _withheld_from_shadow(self, passers: list[str], registry: Any) -> dict[str, Reason]:
+        """Which passers this run may NOT promote to shadow_production, and why. RSI S3-pre
+        (tau's rulings on the S3 design, v3.1 F1-F3), weather only; the base loop, which
+        every other domain runs, is unchanged. Decided BEFORE the ranking (F2), so a
+        withheld passer is never the run's one selection.
+
+        - THE FREEZE (F1). While the weather shadow tier holds a θ, its single
+          pre-registered look-1 is in flight. ``promote`` deprecates the tier's holder, so
+          promoting another θ would sweep it and abandon the trial with no recorded
+          decision: optional stopping at the family level. Every passer is withheld
+          (``SHADOW_OCCUPIED``) until the canary empties the tier: a look-1 decision,
+          or ``LOOK1_MAX_WAIT`` (RSI S3a).
+        - FAIL-CLOSED (F3). A tier or a passer's status that cannot be read withholds
+          (``REGISTRY_UNREADABLE``, a WARNING) and never promotes. The base loop's own read
+          fails open, by design, for every other domain.
+        - Only an ``experimental`` passer moves (N1, F16): never one already in
+          paper_active or production, and never a deprecated one (``NOT_EXPERIMENTAL``).
+          An unregistered passer (no row) is left to the base loop, which hard-fails it.
+        """
+        if not passers:
+            return {}
+        try:
+            holder = registry.get_shadow_production("weather")
+        except Exception as exc:  # noqa: BLE001 — an unknown tier never promotes
+            logger.warning(
+                "weather auto-promote: the shadow tier could not be read (%s: %s); "
+                "no θ is promoted this run",
+                type(exc).__name__,
+                exc,
+            )
+            unreadable = Reason(
+                ReasonCode.REGISTRY_UNREADABLE,
+                f"the weather shadow tier could not be read ({type(exc).__name__}); "
+                "no promotion on an unknown",
+            )
+            return dict.fromkeys(passers, unreadable)
+        if holder is not None:
+            occupied = Reason(
+                ReasonCode.SHADOW_OCCUPIED,
+                f"the weather shadow tier holds {holder.model_id} v{holder.version}, a "
+                "look-1 trial in flight; no θ enters shadow until the canary empties it",
+            )
+            return dict.fromkeys(passers, occupied)
+        withheld: dict[str, Reason] = {}
+        for name in passers:
+            model_id = self.model_id_for(name)
+            try:
+                row = registry.get(model_id)
+            except Exception as exc:  # noqa: BLE001 — an unknown status never promotes
+                logger.warning(
+                    "weather auto-promote: %s's registry status could not be read "
+                    "(%s: %s); it is not promoted this run",
+                    model_id,
+                    type(exc).__name__,
+                    exc,
+                )
+                withheld[name] = Reason(
+                    ReasonCode.REGISTRY_UNREADABLE,
+                    f"{model_id}'s registry status could not be read "
+                    f"({type(exc).__name__}); no promotion on an unknown",
+                )
+                continue
+            status = getattr(row, "status", None) if row is not None else None
+            if row is not None and status != "experimental":
+                withheld[name] = Reason(
+                    ReasonCode.NOT_EXPERIMENTAL,
+                    f"{model_id} is {status}; an auto-promote to shadow_production moves "
+                    "only an experimental θ",
+                )
+        return withheld
 
     def _candidate_n_active(self, leaderboard: list[LeaderboardEntry]) -> int:
         """The base count, computed ONCE per :meth:`auto_promote_eligible` run: the base
