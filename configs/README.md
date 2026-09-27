@@ -19,7 +19,7 @@ Paper trading configuration profiles for local development and testing. Each TOM
   ├── paper_mlb.toml           MLB game-level, $1K bankroll
   ├── paper_nhl.toml           NHL game-level, $1K bankroll
   ├── paper_weather_v1.toml    Weather v1 (bias-corrected GFS), $5K bankroll
-  ├── paper_weather_v2.toml    Weather v2 (ensemble + strategies), $1K bankroll
+  ├── paper_weather.toml       Weather v2 directional book (a byte copy of gmk's /etc/sibyl/paper_weather.toml), $1K bankroll
   ├── paper_equities.toml      Equities (Claude analyst + LightGBM), $25K bankroll
   ├── paper_all_domains.toml   All 7 domains, $5K bankroll, multi-domain
   └── paper_copy_trader.toml   Copy trader (Polymarket wallet mirroring), $100 bankroll
@@ -52,7 +52,7 @@ Paper trading configuration profiles for local development and testing. Each TOM
 | `paper_mlb` | mlb | $1,000 | 5% | 0.15 | 30s | manual list |
 | `paper_nhl` | nhl | $1,000 | 5% | 0.15 | 30s | manual list |
 | `paper_weather_v1` | weather (v1) | $5,000 | 5% | 0.10 | 300s | auto-generated |
-| `paper_weather_v2` | weather (v2) | $1,000 | 10% | 0.15 | 300s | auto-generated |
+| `paper_weather` | weather (v2) | $1,000 | 10% | 0.15 | 300s | auto-generated |
 | `paper_equities` | equities | $25,000 | 5% | 0.10 | 86400s (daily) | universe scan |
 | `paper_all_domains` | all 7 | $5,000 | 5% | 0.12 | 30s | mixed |
 
