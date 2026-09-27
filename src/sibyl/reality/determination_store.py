@@ -562,6 +562,16 @@ def venue_verdicts(
 #: that never shows `finalized` cannot hold a position open forever.
 UNFINALIZED_MAX_WAIT = timedelta(hours=24)
 
+#: The latest a weather market's venue verdict may still become FINAL, measured from the END
+#: (UTC) of the market's TARGET DAY, the day the ticker names. tau's ruling 2026-09-27, one
+#: constant shared by R3's NOT_FINAL cut (``scripts/check_r3.py``) and sibyl-26's B4
+#: re-capture (the venue may hold an expiration for a revision). Why 10 days, not the
+#: venue's "one week" plus a day: in sibyl-26's archive research 17 of 3,414 weather events
+#: settled more than 24 h late, the longest 211 h (~8.8 days) after the target day's end,
+#: and a 192 h bound would fail real venue behaviour. REVISIT: re-measure and restate this
+#: if any finalization lands later than 9 days after the target day's end.
+VENUE_SETTLEMENT_BOUND = timedelta(days=10)
+
 #: The settle reasons a settler writes for a verdict copied from the venue. Both mean
 #: "inherited"; the second says the copy was taken before the venue finalized it.
 SETTLE_REASON_FINAL = "venue_determination"

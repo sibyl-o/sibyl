@@ -1,0 +1,1368 @@
+"""ADR-026 R4, weather: every branch of the venue's settlement rules, THROUGH THE SCORER.
+
+R4 asks for "a fixture driving a synthetic observation and the venue's expected action
+THROUGH THE SCORER" for each branch of ``rules_primary``, including branches that have
+never fired. The branches B0-B13, the venue text behind each, and our code path per
+branch are in the R4 weather research of 2026-09-27 (its §2 and §3.2; issues #2393,
+#2394, #2395, #2396, #2397 were filed from it).
+
+WHAT "THROUGH THE SCORER" MEANS HERE. Each fixture drives the real functions, through the
+seams the suite already has, never a new double of them:
+
+* decode: ``sibyl.reality.kalshi_determination.fetch_determination`` over the venue's own
+  body, via the stub client of ``test_kalshi_determination``;
+* store: ``venue_verdicts`` / ``settleable``, fed the decoded ``venue_result`` through the
+  row-dict seams below (the status FILTER itself is SQL and is pinned against Postgres in
+  ``tests/integration/test_remediate_weather_from_venue.py``);
+* settler: ``_make_weather_settler`` via ``TestWeatherSettler._db`` / ``_patch_fetch``;
+* scorer: ``score_round_for_weather_venue`` via ``_FakeDB`` / ``_row`` / ``_db_of``;
+* agreement: ``evaluate_agreement`` via the agreement suite's ``_row`` / ``_det``;
+* sweep: ``LiveTrader._settle_signal_forecasts`` / ``_settle_expired`` /
+  ``_capture_venue_determinations`` via the capture suite's ``_weather_trader``.
+
+THE VENUE'S OWN BYTES. Every real event here was fetched from Kalshi's public API on
+2026-09-27 and is committed whole under ``fixtures/`` with its URL, capture time and the
+sha256 of the body; :class:`TestTheFixturesAreTheVenuesBytes` re-derives every sha256, so
+an edited fixture fails. A SYNTHETIC case (B1, B4, B6, B7, B8, B11b, B13) is built in the
+test from a copy of a real payload, and names each field it changes and why. Nothing here
+invents a ladder: a fixture that does not model the source cannot catch a convention bug.
+
+HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B5, B7, B10, B12, B13, the scorer half
+of B11) has tests that pass today and pin today's behaviour, each with a CONTROL showing
+the test can tell the difference. An unhandled one (B3 #2393, B4 #2395, B6 #2394, B8
+#2396, B9 #2397) is ``xfail(strict=True, raises=AssertionError)`` asserting the REQUIRED
+behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
+deliberate: only the asserted requirement may fail; a crash, or a broken precondition
+(raised as ``_PreconditionError``), is a real failure, never an expected one.
+
+B6 has no unit-level test: the review statuses are dropped by the FILTERs of
+``_VERDICTS_FOR_TICKERS`` before any row dict exists, so the row-dict seams cannot express
+a ``disputed`` capture without inventing the fix's column. Its test runs against real
+Postgres in ``tests/integration/test_r4_weather_b6_review_pg.py``, outside the unit suite.
+"""
+
+from __future__ import annotations
+
+import copy
+import csv
+import hashlib
+import io
+import json
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as dtime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import sibyl.execution.live_trader as lt
+import sibyl.reality.kalshi_determination as fetch_mod
+from sibyl.cli import factory as factory_mod
+from sibyl.exchanges.kalshi.schemas import parse_market_listing
+from sibyl.reality import determination_store as ds
+from sibyl.reality.kalshi_determination import VenueDetermination, fetch_determination
+from sibyl.research import weather_fitness as wf
+from unit.cli import test_factory_settlers as settler_seam
+from unit.execution import test_venue_determination_capture as sweep_seam
+from unit.reality import test_kalshi_determination as decode_seam
+from unit.research import test_weather_venue_fitness as scorer_seam
+from unit.scripts import test_check_determination_agreement as agreement_seam
+
+FIXTURES = Path(__file__).parent / "fixtures"
+LAG_CSV = FIXTURES / "kxhigh_settlement_lag.csv"
+EVENT_FIXTURES = (
+    "kxhigh_26sep26",
+    "kxhighmia_24nov05",
+    "kxhighmia_26apr11",
+    "kxhighden_25aug16",
+    "kxhighchi_26jul15",
+    "kxhighchi_26sep27_unsettled",
+    "kxhighchi_26aug13_26aug14",
+)
+AS_OF = "2026-09-28T00:00:00+00:00"
+# One probability per leg of a six-leg ladder, in ticker order. Sums to 1: a full pass.
+LADDER_PRICES = (0.10, 0.40, 0.20, 0.10, 0.15, 0.05)
+_MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+
+
+class _PreconditionError(RuntimeError):
+    """A broken PRECONDITION of an xfail test. Not an AssertionError, so it can never be
+    counted as the expected failure: ``raises=AssertionError`` lets it through as red."""
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise _PreconditionError(message)
+
+
+# ── the venue's bytes ─────────────────────────────────────────────────────────────
+
+
+def _fixture(name: str) -> dict[str, Any]:
+    return json.loads((FIXTURES / f"{name}.json").read_text())
+
+
+def _listing(name: str, role: str) -> dict[str, dict[str, Any]]:
+    """``{ticker: market}`` of one committed event listing, each market verbatim."""
+    markets = _fixture(name)["responses"][role]["response"]["markets"]
+    return {m["ticker"]: m for m in markets}
+
+
+def _day26(city: str) -> dict[str, dict[str, Any]]:
+    return _listing("kxhigh_26sep26", f"live_event_KXHIGH{city}")
+
+
+def _venue_body_bytes(entry: dict[str, Any]) -> bytes:
+    """The exact bytes the venue sent: it serializes canonically (see a fixture's
+    ``_serialization``), so the committed parse reproduces them."""
+    body = json.dumps(entry["response"], separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+    return body.encode() + entry["body_trailer"].encode()
+
+
+def _ts(value: str) -> datetime:
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _target_date(event_ticker: str) -> date:
+    """``KXHIGHCHI-26SEP26`` -> 2026-09-26: the day the ticker names."""
+    code = event_ticker.split("-")[1]
+    return date(2000 + int(code[:2]), _MONTHS.index(code[2:5]) + 1, int(code[5:7]))
+
+
+def _day_end(event_ticker: str) -> datetime:
+    """The target day's UTC end: the settler's 24h anchor and VENUE_SETTLEMENT_BOUND's."""
+    return datetime.combine(_target_date(event_ticker), dtime.min, tzinfo=UTC) + timedelta(days=1)
+
+
+def _copy(market: dict[str, Any], **changes: Any) -> dict[str, Any]:
+    out = copy.deepcopy(market)
+    out.update(changes)
+    return out
+
+
+# ── decode (the stub client of test_kalshi_determination) ─────────────────────────
+
+
+def _decode(market: dict[str, Any]) -> VenueDetermination:
+    client = decode_seam._Client([decode_seam._Response(200, {"market": market})])
+    return fetch_determination(client, market["ticker"], throttle_s=0.0)
+
+
+def _final_captures(markets: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
+    """``{ticker: [venue_result]}`` for markets decoded as usable FINALIZED captures, the
+    shape the settler's and the scorer's seams take. The value is what the real decode
+    path stored, not what the fixture says."""
+    out: dict[str, list[str]] = {}
+    for ticker, market in markets.items():
+        det = _decode(market)
+        _require(det.is_usable, f"{ticker} did not decode as a usable capture")
+        _require((det.venue_status or "").lower() == "finalized", f"{ticker} is not finalized")
+        out[ticker] = [str(det.venue_result)]
+    return out
+
+
+class _RecordingDb:
+    """Records the store's INSERTs; the store under test is the real one."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
+        self.calls.append((query, params or ()))
+
+    def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+        raise AssertionError("nothing here reads through the recording db")
+
+
+# ── settler (TestWeatherSettler's seam) ───────────────────────────────────────────
+
+
+def _settler(
+    monkeypatch: pytest.MonkeyPatch,
+    verdicts: dict[str, list[str]],
+    *,
+    now: datetime,
+    observations: dict[tuple[str, str], Any] | None = None,
+    determined_since: dict[str, datetime] | None = None,
+) -> Any:
+    obs: dict[tuple[str, str], Any] = defaultdict(lambda: None)
+    obs.update(observations or {})
+    settler_seam.TestWeatherSettler._patch_fetch(monkeypatch, obs)
+    return factory_mod._make_weather_settler(
+        settler_seam.TestWeatherSettler._db(verdicts, determined_since=determined_since),
+        now_fn=lambda: now,
+    )
+
+
+def _venue_settlements(markets: dict[str, dict[str, Any]]) -> list[tuple[Any, ...]]:
+    """What the settler must emit for a binary ladder: the venue's own verdict per cell."""
+    return sorted(
+        (t, m["result"] == "yes", None, ds.SETTLE_REASON_FINAL) for t, m in markets.items()
+    )
+
+
+# ── scorer (test_weather_venue_fitness's seam) ────────────────────────────────────
+
+
+def _event(
+    markets: dict[str, dict[str, Any]],
+    *,
+    captures: dict[str, list[str]] | None = None,
+    priced: tuple[str, ...] | None = None,
+    quotes: dict[str, tuple[int, int]] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """One real event as ``_db_of`` takes it: a single pre-cutoff pass over ``priced`` (all
+    legs by default) at LADDER_PRICES, and the venue's decoded captures."""
+    tickers = sorted(markets)
+    event_ticker = markets[tickers[0]]["event_ticker"]
+    target = _target_date(event_ticker)
+    city = event_ticker.split("-")[0].removeprefix("KXHIGH")
+    # 12:00Z is before 10:00 local in every one of these zones (EDT 14Z ... PST 18Z).
+    at = datetime.combine(target, dtime(12, 0), tzinfo=UTC)
+    prices = dict(zip(tickers, LADDER_PRICES, strict=True))
+    quotes = quotes or {}
+    cohort = [
+        scorer_seam._row(
+            t,
+            prices[t],
+            event=f"WX:DAILY_HIGH:{target.isoformat()}:{city}",
+            at=at,
+            bid=quotes[t][0] if t in quotes else None,
+            ask=quotes[t][1] if t in quotes else None,
+        )
+        for t in (priced if priced is not None else tickers)
+    ]
+    return cohort, (_final_captures(markets) if captures is None else captures)
+
+
+def _brier(markets: dict[str, dict[str, Any]], labels: dict[str, bool] | None = None) -> float:
+    """The test's OWN arithmetic for one fully priced event: mean over legs of (p - y)^2."""
+    tickers = sorted(markets)
+    labels = labels or {t: markets[t]["result"] == "yes" for t in tickers}
+    prices = dict(zip(tickers, LADDER_PRICES, strict=True))
+    return sum((prices[t] - labels[t]) ** 2 for t in tickers) / len(tickers)
+
+
+def _score(db: Any, *, as_of: str = AS_OF) -> Any:
+    return wf.score_round_for_weather_venue(
+        challenger_name="weather_v2_baseline", as_of=as_of, db=db
+    )
+
+
+@dataclass
+class _RestatedDB(scorer_seam._FakeDB):
+    """``_FakeDB`` plus FINALIZED captures beside a ticker's DETERMINED ones, the row the
+    real query returns for a market captured in both states. ``_FakeDB`` alone models one
+    state per ticker."""
+
+    finalized_too: dict[str, list[str]] = field(default_factory=dict)
+
+    def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+        rows = super().fetch_all_dicts(query, params)
+        if query is ds._VERDICTS_FOR_TICKERS:
+            for row in rows:
+                if row["ticker"] in self.finalized_too:
+                    row["final_verdicts"] = sorted(self.finalized_too[row["ticker"]])
+        return rows
+
+
+# ── the sweep (test_venue_determination_capture's seam) ───────────────────────────
+
+
+def _unsettled_copy(market: dict[str, Any]) -> dict[str, Any]:
+    """A copy of a real settled market in the venue's UNSETTLED shape. The fields changed,
+    and why: ``result`` and ``expiration_value`` become ``''`` and ``settlement_ts`` /
+    ``settlement_value_dollars`` are removed, because that is how the venue answers for a
+    market it has not settled (``kxhighchi_26sep27_unsettled.json``, captured live);
+    ``status`` becomes ``'closed'`` because trading has ended. The live capture shows
+    ``'active'`` BEFORE the close; what the venue reports during a post-close hold is not
+    observable in the archive [UNVERIFIED], and the decode path treats both alike."""
+    held = {
+        k: v
+        for k, v in copy.deepcopy(market).items()
+        if k not in ("settlement_ts", "settlement_value_dollars")
+    }
+    held.update(status="closed", result="", expiration_value="")
+    return held
+
+
+@dataclass
+class _Sweeps:
+    trader: Any
+    #: (sweep instant, tickers fetched) per capture pass.
+    batches: list[tuple[datetime, tuple[str, ...]]]
+    #: ticker -> (sweep instant, outcome) of its first ledger settle.
+    settled: dict[str, tuple[datetime, bool]]
+
+
+def _run_sweeps(
+    monkeypatch: pytest.MonkeyPatch, markets: dict[str, dict[str, Any]], hours: list[float]
+) -> _Sweeps:
+    """One record-only row per market, swept at ``day_end + h`` for each ``h``.
+
+    The venue answers with the REAL market once its own ``settlement_ts`` has passed, and
+    with :func:`_unsettled_copy` before. Each answer goes through the real decode and the
+    real ``DeterminationStore.record_many`` (terminality included); the settler is the real
+    one, and reads a usable finalized capture only after the capture path has fetched it.
+    That adapter is the only piece of the store modelled here: ``TestWeatherSettler._db``
+    over the finalized results captured so far."""
+    import sibyl.reality.determination_store as store_mod
+
+    event_ticker = next(iter(markets.values()))["event_ticker"]
+    day_end = _day_end(event_ticker)
+    clock = [day_end]
+    verdicts: dict[str, list[str]] = {}
+    batches: list[tuple[datetime, tuple[str, ...]]] = []
+
+    def _answer(ticker: str) -> dict[str, Any]:
+        market = markets[ticker]
+        if clock[0] >= _ts(market["settlement_ts"]):
+            return copy.deepcopy(market)
+        return _unsettled_copy(market)
+
+    def _fetch(tickers: Any, **_kw: Any) -> Any:
+        batch = tuple(sorted(tickers))
+        batches.append((clock[0], batch))
+        for ticker in batch:
+            det = _decode(_answer(ticker))
+            if det.is_usable and (det.venue_status or "").lower() == "finalized":
+                verdicts[ticker] = sorted(
+                    {*verdicts.get(ticker, []), str(det.venue_result).lower()}
+                )
+            yield det
+
+    class _Store(store_mod.DeterminationStore):
+        def __init__(self, db: Any = None) -> None:
+            super().__init__(_RecordingDb())
+
+    monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
+    monkeypatch.setattr(store_mod, "DeterminationStore", _Store)
+    monkeypatch.setattr(lt, "_DETERMINATION_RECAPTURE_S", 0.0)
+    sweep_seam.TestBackfill._patch_backfill(monkeypatch, [])
+
+    settler_seam.TestWeatherSettler._patch_fetch(monkeypatch, defaultdict(lambda: None))
+    settle = factory_mod._make_weather_settler(
+        settler_seam.TestWeatherSettler._db(verdicts), now_fn=lambda: clock[0]
+    )
+    rows = [sweep_seam._row(t) for t in sorted(markets)]
+    events: list[Any] = []
+    trader = sweep_seam._weather_trader(rows, events, settler=settle)
+    settled: dict[str, tuple[datetime, bool]] = {}
+    for h in hours:
+        clock[0] = day_end + timedelta(hours=h)
+        seen = len(events)
+        trader._settle_signal_forecasts()
+        for e in events[seen:]:
+            if e[0] == "settle":
+                settled.setdefault(e[1], (clock[0], bool(e[2])))
+        # A settled row leaves the open set, as it does in the ledger.
+        rows[:] = [r for r in rows if r["contract_id"] not in settled]
+    return _Sweeps(trader=trader, batches=batches, settled=settled)
+
+
+# ══ provenance ═══════════════════════════════════════════════════════════════════
+
+
+class TestTheFixturesAreTheVenuesBytes:
+    @pytest.mark.parametrize("name", EVENT_FIXTURES)
+    def test_every_committed_response_reproduces_its_sha256(self, name: str) -> None:
+        fixture = _fixture(name)
+        stamps = []
+        for role, entry in fixture["responses"].items():
+            digest = hashlib.sha256(_venue_body_bytes(entry)).hexdigest()
+            assert digest == entry["sha256_of_response"], f"{name}/{role} is not the venue's body"
+            assert entry["url"].startswith("https://api.elections.kalshi.com/trade-api/v2/")
+            stamps.append(_ts(entry["fetched_at"]))
+        captured = _ts(fixture["_captured_at"])
+        assert captured.utcoffset() == timedelta(0), "_captured_at must be UTC"
+        assert captured == min(stamps)
+
+    def test_control_one_changed_field_breaks_the_hash(self) -> None:
+        entry = _fixture("kxhighmia_26apr11")["responses"]["archive_event"]
+        entry["response"]["markets"][0]["result"] = "yes"
+        assert hashlib.sha256(_venue_body_bytes(entry)).hexdigest() != entry["sha256_of_response"]
+
+    def test_the_per_ticker_archive_record_is_the_listing_record(self) -> None:
+        for name, roles in (
+            ("kxhighmia_24nov05", ("archive_ticker",)),
+            ("kxhighmia_26apr11", ("archive_ticker", "archive_ticker_2")),
+        ):
+            listing = _listing(name, "archive_event")
+            for role in roles:
+                market = _fixture(name)["responses"][role]["response"]["market"]
+                assert market == listing[market["ticker"]], f"{name}/{role}"
+
+    def test_the_archive_serves_a_july_event_the_live_endpoint_404s(self) -> None:
+        """KXHIGHCHI-26JUL15 settled before the archive cutoff (2026-07-29): the live event
+        listing is empty and the live per-ticker endpoint answers 404, while the archive
+        returns the whole ladder. Our decode path reads only the live endpoint, so today it
+        records a fetch error for a market whose verdict the venue still publishes."""
+        responses = _fixture("kxhighchi_26jul15")["responses"]
+        archived = _listing("kxhighchi_26jul15", "archive_event")
+        assert len(archived) == 6
+        assert {m["status"] for m in archived.values()} == {"finalized"}
+        assert sorted(m["result"] for m in archived.values()) == ["no"] * 5 + ["yes"]
+        assert responses["live_event"]["response"]["markets"] == []
+        live = responses["live_ticker"]
+        assert live["http_status"] == 404
+        assert live["url"].rsplit("/", 1)[1] in archived
+        det = fetch_determination(
+            decode_seam._Client([decode_seam._Response(404, live["response"])]),
+            live["url"].rsplit("/", 1)[1],
+            throttle_s=0.0,
+        )
+        assert det.source_url == live["url"]
+        assert det.fetch_error == "HTTP 404"
+        assert det.is_usable is False
+
+
+# ══ the archive bound (VENUE_SETTLEMENT_BOUND) ═════════════════════════════════════
+
+
+def _lag_rows() -> list[dict[str, str]]:
+    body = "".join(
+        line for line in LAG_CSV.read_text().splitlines(keepends=True) if not line.startswith("#")
+    )
+    return list(csv.DictReader(io.StringIO(body)))
+
+
+class TestTheArchiveBound:
+    """Every KX-era daily-high event the venue has settled, walked from its archive and
+    live listings on 2026-09-27 (the CSV's header carries the URLs, counts and page
+    hashes). The bound must hold for every one, and the measurement itself is pinned, so a
+    re-fetch that moves the tail shows up here rather than in production."""
+
+    def test_the_bound_is_ten_days_from_the_target_days_utc_end(self) -> None:
+        assert ds.VENUE_SETTLEMENT_BOUND == timedelta(days=10)
+        assert ds.VENUE_SETTLEMENT_BOUND > ds.UNFINALIZED_MAX_WAIT
+
+    def test_each_row_is_re_derivable_from_its_own_columns(self) -> None:
+        # The lag is not trusted as written: it is recomputed from the venue's timestamp and
+        # the ticker's date, so a hand-edited lag, date or anchor fails here.
+        for row in _lag_rows():
+            assert row["target_date"] == _target_date(row["event_ticker"]).isoformat()
+            lag = (_ts(row["latest_settlement_ts"]) - _day_end(row["event_ticker"])) / timedelta(
+                hours=1
+            )
+            assert f"{lag:.2f}" == row["lag_hours"], row["event_ticker"]
+
+    def test_no_archived_event_finalized_past_the_bound(self) -> None:
+        bound_h = ds.VENUE_SETTLEMENT_BOUND / timedelta(hours=1)
+        late = [
+            (r["event_ticker"], float(r["lag_hours"]))
+            for r in _lag_rows()
+            if float(r["lag_hours"]) >= bound_h
+        ]
+        assert late == []
+
+    def test_the_revisit_trigger_has_not_fired(self) -> None:
+        # The constant's own REVISIT line: a finalization later than 9 days after the
+        # target day's end means re-measure and restate the bound.
+        trigger_h = (ds.VENUE_SETTLEMENT_BOUND - timedelta(days=1)) / timedelta(hours=1)
+        assert max(float(r["lag_hours"]) for r in _lag_rows()) < trigger_h
+
+    def test_the_measurement_itself_is_pinned(self) -> None:
+        rows = _lag_rows()
+        lags = sorted(((float(r["lag_hours"]), r["event_ticker"]) for r in rows), reverse=True)
+        assert len(rows) == 3415
+        assert lags[:3] == [
+            (211.11, "KXHIGHMIA-26APR11"),
+            (160.27, "KXHIGHMIA-24NOV05"),
+            (61.62, "KXHIGHDEN-25AUG16"),
+        ]
+        assert sum(1 for lag, _ in lags if lag > 24) == 17
+
+    def test_the_committed_events_agree_with_the_walk(self) -> None:
+        """Two captures of the same venue facts, a minute apart, must agree: the per-event
+        fixtures' own settlement_ts against the walk's row for that event."""
+        by_event = {r["event_ticker"]: r for r in _lag_rows()}
+        for name, role in (
+            ("kxhighmia_26apr11", "archive_event"),
+            ("kxhighmia_24nov05", "archive_event"),
+            ("kxhighden_25aug16", "archive_event"),
+            ("kxhighchi_26jul15", "archive_event"),
+        ):
+            markets = _listing(name, role)
+            event_ticker = next(iter(markets.values()))["event_ticker"]
+            latest = max(_ts(m["settlement_ts"]) for m in markets.values())
+            assert _ts(by_event[event_ticker]["latest_settlement_ts"]) == latest
+
+    def test_the_walk_is_the_partition_the_scorer_assumes(self) -> None:
+        """Reality contact for three branches at once: exactly one YES per event except the
+        one fair-price event (B3), no fractional settlement value ever (B1 has not fired),
+        and no operator outside between/greater/less (B13); N is a null strike_type on the
+        earliest events."""
+        rows = _lag_rows()
+        odd = {
+            r["event_ticker"]: (r["n_yes"], r["n_scalar"])
+            for r in rows
+            if (r["n_yes"], r["n_scalar"]) != ("1", "0")
+        }
+        assert odd == {"KXHIGHMIA-26APR11": ("0", "2")}
+        assert {r["n_markets"] for r in rows} == {"6"}
+        assert sum(int(r["n_ev_fractional"]) for r in rows) == 0
+        assert sum(int(r["n_ev_numeric"]) for r in rows) == 16183
+        assert set("".join(r["strike_types"] for r in rows)) <= set("BGLN")
+
+
+# ══ B0: normal resolution, ties at a cell edge ═══════════════════════════════════
+
+
+class TestB0RoutineResolutionOnACellEdge:
+    """Handled by construction: nothing on the label path reads geometry. All five
+    2026-09-26 events settled ON an edge (CHI 68.00 on B68.5's floor, MIA 88.00 on B87.5's
+    cap, ...), so the venue's inclusive ``between`` decided every one of them."""
+
+    CITIES = ("CHI", "DEN", "LAX", "MIA", "NY")
+
+    def test_the_fixture_holds_real_edge_cases(self) -> None:
+        # Not a property of our code: a guard that the fixture still models the branch.
+        for city in self.CITIES:
+            markets = _day26(city)
+            (yes,) = [m for m in markets.values() if m["result"] == "yes"]
+            value = float(yes["expiration_value"])
+            edges = {yes.get("floor_strike"), yes.get("cap_strike")}
+            if city != "NY":
+                assert value in edges, f"{city}: {value} is not on an edge of {yes['ticker']}"
+
+    def test_decode_transcribes_every_cell_verbatim(self) -> None:
+        for city in self.CITIES:
+            for ticker, market in _day26(city).items():
+                det = _decode(market)
+                assert det.is_usable
+                assert (det.venue_result, det.venue_status) == (market["result"], "finalized")
+                assert det.venue_expiration_value == market["expiration_value"]
+
+    def test_the_settler_copies_the_venue_even_when_our_observation_reads_another_cell(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """CONTROL built in: an NWS reading of 66.0F (KORD) lies in B66.5 by geometry. The
+        settler still settles B68.5 YES and B66.5 NO, and carries 66.0 only as the scalar."""
+        markets = _day26("CHI")
+        settle = _settler(
+            monkeypatch,
+            _final_captures(markets),
+            now=datetime(2026, 9, 27, 12, 30, tzinfo=UTC),
+            observations={
+                ("CHI", "2026-09-26"): SimpleNamespace(
+                    observed_high_f=66.0, observed_low_f=55.0, precipitation_in=0.0, snowfall_in=0.0
+                )
+            },
+        )
+        out = {c: (o, v, r) for c, o, v, r in settle(set(markets))}
+        assert out["KXHIGHCHI-26SEP26-B68.5"] == (True, 66.0, ds.SETTLE_REASON_FINAL)
+        assert out["KXHIGHCHI-26SEP26-B66.5"] == (False, 66.0, ds.SETTLE_REASON_FINAL)
+        assert sum(1 for o, _, _ in out.values() if o) == 1
+
+    def test_the_scorer_labels_every_event_with_the_venue_verdict(self) -> None:
+        db = scorer_seam._db_of(*(_event(_day26(c)) for c in self.CITIES))
+        r = _score(db)
+        assert r.n_observations == 5
+        assert r.ic == pytest.approx(1 - sum(_brier(_day26(c)) for c in self.CITIES) / 5)
+        assert "event_" not in r.notes, "no routine event may be excluded"
+
+    def test_control_the_score_moves_with_the_captured_verdict(self) -> None:
+        """The same CHI ladder with the capture a geometry misread would give (B66.5 YES,
+        B68.5 NO) scores differently: the test above is not vacuous."""
+        chi = _day26("CHI")
+        misread = {t: ["no"] for t in chi} | {"KXHIGHCHI-26SEP26-B66.5": ["yes"]}
+        real = _score(scorer_seam._db_of(_event(chi), _event(_day26("DEN"))))
+        moved = _score(scorer_seam._db_of(_event(chi, captures=misread), _event(_day26("DEN"))))
+        assert real.ic != pytest.approx(moved.ic)
+
+    def test_the_agreement_check_judges_copies_and_derivations_of_the_edge(self) -> None:
+        mod = agreement_seam._mod()
+        chi = _day26("CHI")
+        dets = [agreement_seam._det(t, m["result"]) for t, m in chi.items()]
+        copies = [
+            agreement_seam._row(
+                t,
+                m["result"] == "yes",
+                settle_reason=ds.SETTLE_REASON_FINAL,
+                prediction_id=f"c-{t}",
+            )
+            for t, m in chi.items()
+        ]
+        derived = [
+            agreement_seam._row("KXHIGHCHI-26SEP26-B68.5", True, prediction_id="d1"),
+            agreement_seam._row("KXHIGHCHI-26SEP26-B66.5", False, prediction_id="d2"),
+        ]
+        _, report = agreement_seam._evaluate(copies + derived, dets)
+        assert report.state_counts == {mod.INHERITED: 6, mod.AGREE: 2}
+        assert report.verdict == mod.PASS
+        # CONTROL: a derivation that read the edge as B66.5 disagrees and fails.
+        derived[1] = agreement_seam._row("KXHIGHCHI-26SEP26-B66.5", True, prediction_id="d2")
+        _, report = agreement_seam._evaluate(copies + derived, dets)
+        assert report.verdict == mod.FAIL
+        assert report.mismatches == 1
+
+
+# ══ B1: a fractional value, so zero cells YES ════════════════════════════════════
+
+
+def _b1_ladder() -> dict[str, dict[str, Any]]:
+    """A COPY of the real KXHIGHCHI-26SEP26 ladder. Fields changed, and why: every cell's
+    ``expiration_value`` ``'68.00'`` -> ``'67.50'`` (a value strictly between B66.5
+    [66, 67] and B68.5 [68, 69], which by the terms' inclusive operators lies in no cell);
+    B68.5's ``result`` ``'yes'`` -> ``'no'`` and ``settlement_value_dollars`` ``'1.0000'``
+    -> ``'0.0000'`` (the venue writes the two together). Unobserved: 0 of 16,183 numeric
+    values in the archive walk are fractional."""
+    out = {}
+    for ticker, market in _day26("CHI").items():
+        changed: dict[str, Any] = {"expiration_value": "67.50"}
+        if ticker.endswith("-B68.5"):
+            changed |= {"result": "no", "settlement_value_dollars": "0.0000"}
+        out[ticker] = _copy(market, **changed)
+    return out
+
+
+class TestB1AFractionalValueSettlesNoCellYes:
+    def test_decode_keeps_the_fractional_value_verbatim(self) -> None:
+        for market in _b1_ladder().values():
+            det = _decode(market)
+            assert (det.venue_expiration_value, det.venue_result, det.is_usable) == (
+                "67.50",
+                "no",
+                True,
+            )
+
+    def test_the_settler_settles_every_cell_no(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        ladder = _b1_ladder()
+        settle = _settler(
+            monkeypatch, _final_captures(ladder), now=datetime(2026, 9, 27, 12, 30, tzinfo=UTC)
+        )
+        assert sorted(settle(set(ladder))) == _venue_settlements(ladder)
+        assert not any(outcome for _, outcome, _, _ in _venue_settlements(ladder))
+
+    def test_the_scorer_excludes_it_and_scores_the_rest_unchanged(self) -> None:
+        others = (_event(_day26("DEN")), _event(_day26("LAX")))
+        with_b1 = _score(scorer_seam._db_of(_event(_b1_ladder()), *others))
+        without = _score(scorer_seam._db_of(*others))
+        assert "event_not_exactly_one_yes=6" in with_b1.notes
+        assert with_b1.n_observations == 2
+        assert with_b1.ic == pytest.approx(without.ic), "the excluded event moved the score"
+
+    def test_control_one_yes_cell_makes_it_scoreable_again(self) -> None:
+        r = _score(
+            scorer_seam._db_of(_event(_day26("CHI")), _event(_day26("DEN")), _event(_day26("LAX")))
+        )
+        assert r.n_observations == 3
+        assert "event_not_exactly_one_yes" not in r.notes
+
+
+# ══ B2: the fallback source, told in prose ═══════════════════════════════════════
+
+
+class TestB2FallbackSource:
+    """KXHIGHMIA-24NOV05: B84.5 settled YES on NWS hourly data, and the venue wrote why in
+    ``expiration_value``. The verdict is a plain yes/no, so it flows like B0; the prose
+    must arrive byte-identical at both entry points, for the day a scalar reader meets it."""
+
+    YES = "KXHIGHMIA-24NOV05-B84.5"
+
+    @staticmethod
+    def MARKETS() -> dict[str, dict[str, Any]]:  # noqa: N802 - read as a constant
+        return _listing("kxhighmia_24nov05", "archive_event")
+
+    def test_both_entry_points_keep_the_prose_verbatim_and_the_verdict_usable(self) -> None:
+        market = self.MARKETS()[self.YES]
+        assert market["expiration_value"].startswith("84. Although the Daily Climate Report")
+        det = _decode(market)
+        assert det.venue_expiration_value == market["expiration_value"]
+        assert (det.venue_result, det.is_usable, det.scalar_anomaly) == ("yes", True, None)
+        assert parse_market_listing(market)["expiration_value"] == market["expiration_value"]
+
+    def test_an_empty_scalar_beside_it_is_still_a_verdict(self) -> None:
+        for ticker, market in self.MARKETS().items():
+            if ticker != self.YES:
+                det = _decode(market)
+                assert (det.venue_expiration_value, det.venue_result, det.is_usable) == (
+                    "",
+                    "no",
+                    True,
+                )
+
+    def test_the_settler_copies_the_verdict(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        markets = self.MARKETS()
+        settle = _settler(
+            monkeypatch, _final_captures(markets), now=datetime(2024, 11, 12, 17, 0, tzinfo=UTC)
+        )
+        assert sorted(settle(set(markets))) == _venue_settlements(markets)
+
+    def test_the_scorer_scores_it_like_any_event(self) -> None:
+        # The fake does not apply the cohort's epoch filter (SQL): this pins the label path.
+        markets = self.MARKETS()
+        r = _score(scorer_seam._db_of(_event(markets), _event(_day26("CHI"))))
+        assert r.n_observations == 2
+        assert r.ic == pytest.approx(1 - (_brier(markets) + _brier(_day26("CHI"))) / 2)
+
+    def test_control_the_prose_verdict_is_what_the_score_follows(self) -> None:
+        markets = self.MARKETS()
+        flipped = {t: ["no"] for t in markets} | {"KXHIGHMIA-24NOV05-B82.5": ["yes"]}
+        a = _score(scorer_seam._db_of(_event(markets), _event(_day26("CHI"))))
+        b = _score(scorer_seam._db_of(_event(markets, captures=flipped), _event(_day26("CHI"))))
+        assert a.ic != pytest.approx(b.ic)
+
+
+# ══ B3: no data -> the last fair price (result "scalar") ═════════════════════════
+
+
+class TestB3LastFairPrice:
+    """KXHIGHMIA-26APR11: B80.5 and B78.5 settled ``result='scalar'`` at 0.99 / 0.01, four
+    cells ``no``, none ``yes``, 211.11 h after the target day ended. UNHANDLED (#2393).
+
+    "Whether or not the scalar legs were captured" (the ruling) has two halves. Captured:
+    the scorer must name the exclusion ``venue_fractional_settle`` (below). Not captured:
+    that state arises only because the late verdict was never fetched, and a scorer
+    cannot name what it never saw; ``TestB4HoldForRevision`` requires the capture to reach
+    these legs at +211 h, which removes the state. Today it is ``event_undecided`` when
+    the pass priced the scalar legs and ``event_not_exactly_one_yes`` when it did not."""
+
+    AFTER = datetime(2026, 4, 20, 20, 0, tzinfo=UTC)  # after the last settlement_ts
+    SCALAR = ("KXHIGHMIA-26APR11-B78.5", "KXHIGHMIA-26APR11-B80.5")
+
+    @staticmethod
+    def _markets() -> dict[str, dict[str, Any]]:
+        return _listing("kxhighmia_26apr11", "archive_event")
+
+    def test_decode_records_the_venues_word_for_every_cell(self) -> None:
+        for ticker, market in self._markets().items():
+            det = _decode(market)
+            assert det.is_usable, ticker
+            if ticker in self.SCALAR:
+                assert (det.venue_result, det.venue_expiration_value) == ("scalar", "")
+            else:
+                assert (det.venue_result, det.venue_expiration_value) == ("no", "No")
+
+    def test_control_the_four_no_cells_settle_no(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        markets = self._markets()
+        settle = _settler(monkeypatch, _final_captures(markets), now=self.AFTER)
+        binary = {t: m for t, m in markets.items() if t not in self.SCALAR}
+        out = settle(set(markets))
+        assert sorted(item for item in out if item[0] in binary) == _venue_settlements(binary)
+
+    def test_control_the_event_is_never_scored_as_a_one_yes_partition(self) -> None:
+        # Holds today and after #2393: whatever the reason, this event is not a Brier label.
+        others = (_event(_day26("CHI")), _event(_day26("DEN")))
+        with_b3 = _score(scorer_seam._db_of(_event(self._markets()), *others))
+        without = _score(scorer_seam._db_of(*others))
+        assert with_b3.n_observations == 2
+        assert with_b3.ic == pytest.approx(without.ic)
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="#2393: a last-fair-price event is excluded under ONE named class, "
+        "venue_fractional_settle, not as a generic unreadable/undecided event",
+    )
+    def test_the_scorer_names_a_fractional_settle(self) -> None:
+        r = _score(
+            scorer_seam._db_of(
+                _event(self._markets()), _event(_day26("CHI")), _event(_day26("DEN"))
+            )
+        )
+        _require(r.n_observations == 2, f"the two clean events must still score: {r.notes}")
+        assert "venue_fractional_settle=" in r.notes, r.notes
+        assert "event_unreadable" not in r.notes, r.notes
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="#2393: a held position on a result='scalar' cell is booked at the venue's "
+        "settlement value, not left open with a warning every cycle",
+    )
+    def test_a_held_position_on_a_scalar_cell_does_not_stay_open(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        held = "KXHIGHMIA-26APR11-B80.5"
+        trader = sweep_seam._bare_trader()
+        trader._contract_settler = _settler(
+            monkeypatch, _final_captures(self._markets()), now=self.AFTER
+        )
+        trader._pnl_tracker.open_position_ids = {held}
+        trader._pnl_tracker.settle_contract.return_value = None
+        trader._settle_expired()
+        assert held in trader._settled_contract_ids, "the position is still open"
+        # Not binary: 0.99 is neither a win nor a loss. How the price is booked is the
+        # fix's to choose; a bare settle_contract(cid, True/False) is not it.
+        binary = [
+            c
+            for c in trader._pnl_tracker.settle_contract.call_args_list
+            if c.args in ((held, True), (held, False)) and not c.kwargs
+        ]
+        assert binary == []
+
+    def test_control_a_held_position_on_a_no_cell_settles(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        held = "KXHIGHMIA-26APR11-T76"
+        trader = sweep_seam._bare_trader()
+        trader._contract_settler = _settler(
+            monkeypatch, _final_captures(self._markets()), now=self.AFTER
+        )
+        trader._pnl_tracker.open_position_ids = {held}
+        trader._pnl_tracker.settle_contract.return_value = None
+        trader._settle_expired()
+        assert held in trader._settled_contract_ids
+        trader._pnl_tracker.settle_contract.assert_called_once_with(held, False)
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="#2393: check_determination_agreement surfaces a 'scalar' capture as a named "
+        "state; today the unsettled scalar cells are outside its denominator",
+    )
+    def test_the_agreement_check_surfaces_the_scalar_capture(self) -> None:
+        markets = self._markets()
+        dets = [agreement_seam._det(t, m["result"]) for t, m in markets.items()]
+        rows = [
+            agreement_seam._row(
+                t, False, settle_reason=ds.SETTLE_REASON_FINAL, prediction_id=f"p-{t}"
+            )
+            for t, m in markets.items()
+            if m["result"] == "no"
+        ]
+        _, report = agreement_seam._evaluate(rows, dets)
+        assert "scalar" in json.dumps(report.to_dict(), default=str)
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="#2393: the agreement check's orphan count sees a 'scalar' capture; its query "
+        "admits only venue_result IN ('yes', 'no')",
+    )
+    def test_the_orphan_query_counts_a_scalar_capture(self) -> None:
+        # A text-level pin, and only because the orphan count is SQL: a fake that ignores
+        # the query text cannot fail it. It turns red when any query of the script names
+        # the value the venue writes.
+        mod = agreement_seam._mod()
+        queries = {k: v for k, v in vars(mod).items() if k.endswith("_SQL") and isinstance(v, str)}
+        _require("_VENUE_SETTLED_SQL" in queries, "the orphan query moved")
+        assert any("'scalar'" in q for q in queries.values())
+
+
+# ══ B4: the venue holds its verdict for a revision (up to a week) ════════════════
+
+
+class TestB4HoldForRevision:
+    """Real late events swept on the real sweep, with the venue answering "not settled"
+    until each market's own settlement_ts. UNHANDLED (#2395): today a record-only row
+    stops being pending 24 h after the target day, dead-letters after three sweeps, and is
+    never captured again, so a verdict at +61.62 h (KXHIGHDEN-25AUG16) or +211.11 h
+    (KXHIGHMIA-26APR11) is never read."""
+
+    DEN = ("kxhighden_25aug16", [12, 16.5, 25, 26, 27, 40, 62, 63])
+    MIA = ("kxhighmia_26apr11", [12, 25, 26, 27, 100, 212, 213])
+
+    def test_the_held_copy_has_the_venues_unsettled_shape(self) -> None:
+        """Checked live against live: the same series a day apart, settled and not. (An
+        archive record also omits keys the live one carries as null, e.g. ``cap_strike`` on
+        a ``greater`` tail, so a live/archive key comparison would measure the endpoint.)"""
+        unsettled = next(
+            iter(_listing("kxhighchi_26sep27_unsettled", "live_event_unsettled").values())
+        )
+        settled = _day26("CHI")["KXHIGHCHI-26SEP26-B68.5"]
+        assert set(settled) - set(unsettled) == {"settlement_ts", "settlement_value_dollars"}
+        assert set(_unsettled_copy(settled)) == set(unsettled), "the copy is not the venue's shape"
+        assert (unsettled["result"], unsettled["expiration_value"]) == ("", "")
+        for market in _listing("kxhighden_25aug16", "archive_event").values():
+            assert _decode(_unsettled_copy(market)).is_usable is False
+
+    def test_control_cells_the_venue_settles_inside_the_window_settle(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        name, hours = self.DEN
+        markets = _listing(name, "archive_event")
+        run = _run_sweeps(monkeypatch, markets, hours)
+        early = {"KXHIGHDEN-25AUG16-B87.5", "KXHIGHDEN-25AUG16-T85"}
+        day_end = _day_end("KXHIGHDEN-25AUG16")
+        assert {
+            t for t, m in markets.items() if _ts(m["settlement_ts"]) - day_end < timedelta(hours=24)
+        } == early
+        assert {t: v for t, v in run.settled.items() if t in early} == {
+            t: (day_end + timedelta(hours=16.5), False) for t in early
+        }
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            pytest.param(DEN, id="KXHIGHDEN-25AUG16-at-61.62h"),
+            pytest.param(MIA, id="KXHIGHMIA-26APR11-at-211.11h-scalar"),
+        ],
+    )
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="#2395: a record-only row is not dead-lettered and stays capturable past 24h, "
+        "up to VENUE_SETTLEMENT_BOUND (with #2393 for the scalar legs of KXHIGHMIA-26APR11)",
+    )
+    def test_a_verdict_published_after_24h_is_still_captured_and_used(
+        self, monkeypatch: pytest.MonkeyPatch, case: tuple[str, list[float]]
+    ) -> None:
+        name, hours = case
+        markets = _listing(name, "archive_event")
+        day_end = _day_end(next(iter(markets.values()))["event_ticker"])
+        late = {
+            t for t, m in markets.items() if _ts(m["settlement_ts"]) - day_end > timedelta(hours=24)
+        }
+        _require(bool(late), "the fixture lost its late cells")
+        _require(
+            max(_ts(m["settlement_ts"]) for m in markets.values()) - day_end
+            < ds.VENUE_SETTLEMENT_BOUND,
+            "the case is past the bound",
+        )
+        run = _run_sweeps(monkeypatch, markets, hours)
+        dead = run.trader._forecast_dead_letter.get("weather", set())
+        assert late & dead == set(), f"dead-lettered: {sorted(late & dead)}"
+        for ticker in sorted(late):
+            settled_at = _ts(markets[ticker]["settlement_ts"])
+            assert any(at >= settled_at and ticker in batch for at, batch in run.batches), (
+                f"{ticker} never re-asked"
+            )
+            if markets[ticker]["result"] in ("yes", "no"):
+                assert run.settled.get(ticker, (None, None))[1] is (
+                    markets[ticker]["result"] == "yes"
+                ), ticker
+
+    def test_past_the_bound_nothing_pends_forever(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The other side, and it holds today and after #2395: a row the venue never rules
+        on is not PENDING past VENUE_SETTLEMENT_BOUND, so it cannot livelock the sweep."""
+        ticker = "KXHIGHDEN-25AUG16-B89.5"
+        now = _day_end(ticker.rsplit("-", 1)[0]) + ds.VENUE_SETTLEMENT_BOUND + timedelta(hours=1)
+        batch = _settler(monkeypatch, {}, now=now)({ticker})
+        assert list(batch) == []
+        assert batch.pending == set()
+
+
+# ══ B5: a data revision after expiration does not move the verdict ═══════════════
+
+
+class TestB5RevisionAfterExpiration:
+    """The terms: "Revisions to the Underlying made after Expiration will not be accounted
+    for". A re-capture after a revision finds the venue's verdict unchanged."""
+
+    def test_a_repeated_finalized_verdict_is_one_label(self) -> None:
+        chi = _day26("CHI")
+        caps = _final_captures(chi)
+        caps["KXHIGHCHI-26SEP26-B68.5"] = ["yes", "yes"]  # the later re-capture, same answer
+        r = _score(scorer_seam._db_of(_event(chi, captures=caps), _event(_day26("DEN"))))
+        assert r.n_observations == 2
+        assert r.ic == pytest.approx(1 - (_brier(chi) + _brier(_day26("DEN"))) / 2)
+
+    def test_control_a_finalized_verdict_that_changed_is_contradictory(self) -> None:
+        # What a venue that DID restate after finalization would look like: refused, never
+        # resolved by recency (determination_store: finalized captures that disagree).
+        chi = _day26("CHI")
+        caps = _final_captures(chi)
+        caps["KXHIGHCHI-26SEP26-B68.5"] = ["yes", "no"]
+        r = _score(
+            scorer_seam._db_of(
+                _event(chi, captures=caps), _event(_day26("DEN")), _event(_day26("LAX"))
+            )
+        )
+        assert "event_contradictory=6" in r.notes
+
+
+# ══ B7: determined -> finalized ══════════════════════════════════════════════════
+
+
+def _b7_determined() -> dict[str, dict[str, Any]]:
+    """COPIES of the real KXHIGHLAX-26SEP26 ladder as a ``determined`` capture that the
+    venue then restated. Fields changed, and why: ``status`` ``'finalized'`` ->
+    ``'determined'`` on every cell (the state the venue reports before finalizing: LAX-26SEP26
+    was observed ``determined`` at 14:20:12Z and ``finalized`` at 14:28:18Z on 2026-09-27);
+    ``result`` swapped between B81.5 (``yes`` -> ``no``) and B79.5 (``no`` -> ``yes``), so
+    the determined verdict is a different one-YES partition. The observed LAX change kept
+    its results; a restatement is the case that can change a label."""
+    out = {}
+    for ticker, market in _day26("LAX").items():
+        changed: dict[str, Any] = {"status": "determined"}
+        if ticker.endswith("-B81.5"):
+            changed["result"] = "no"
+        if ticker.endswith("-B79.5"):
+            changed["result"] = "yes"
+        out[ticker] = _copy(market, **changed)
+    return out
+
+
+class TestB7DeterminedThenFinalized:
+    T0 = datetime(2026, 9, 27, 9, 0, tzinfo=UTC)  # the determined capture
+
+    def _db(self, *, finalized: bool) -> _RestatedDB:
+        determined = _b7_determined()
+        caps = {}
+        for ticker, market in determined.items():
+            det = _decode(market)
+            _require(det.venue_status == "determined" and det.is_usable, ticker)
+            caps[ticker] = [str(det.venue_result)]
+        cohort, _ = _event(_day26("LAX"))
+        den_cohort, den_caps = _event(_day26("DEN"))
+        return _RestatedDB(
+            cohort=cohort + den_cohort,
+            captures=caps | den_caps,
+            determined_since=dict.fromkeys(caps, self.T0),
+            finalized_too=_final_captures(_day26("LAX")) if finalized else {},
+        )
+
+    def test_a_determined_verdict_is_no_label_inside_the_cap(self) -> None:
+        r = _score(self._db(finalized=False), as_of=(self.T0 + timedelta(hours=1)).isoformat())
+        assert "event_undecided=6" in r.notes
+
+    def test_past_the_cap_it_labels_under_the_fallback_and_says_so(self) -> None:
+        r = _score(self._db(finalized=False), as_of=(self.T0 + timedelta(hours=25)).isoformat())
+        labels = {
+            t: v == ["yes"] for t, v in self._db(finalized=False).captures.items() if "LAX" in t
+        }
+        assert r.n_observations == 2
+        assert "unfinalized_labels=6" in r.notes
+        assert r.ic == pytest.approx(
+            1 - (_brier(_day26("LAX"), labels) + _brier(_day26("DEN"))) / 2
+        )
+
+    def test_a_replay_after_finalization_reads_the_final_verdict(self) -> None:
+        """The same round (same as_of) replayed once the finalized capture exists scores the
+        venue's final verdict: rounds are not point-in-time reproducible, because the verdict
+        query has no fetched_at bound. Documented, so pinned."""
+        as_of = (self.T0 + timedelta(hours=25)).isoformat()
+        live = _score(self._db(finalized=False), as_of=as_of)
+        replay = _score(self._db(finalized=True), as_of=as_of)
+        assert "unfinalized_labels=0" in replay.notes
+        assert replay.ic == pytest.approx(1 - (_brier(_day26("LAX")) + _brier(_day26("DEN"))) / 2)
+        assert live.ic != pytest.approx(replay.ic), "CONTROL: the restatement must move the label"
+
+
+# ══ B8: a venue change after finalization ════════════════════════════════════════
+
+
+class _ShiftedClock:
+    """``live_trader``'s ``time`` module with ``monotonic`` moved forward; nothing else."""
+
+    def __init__(self) -> None:
+        import time
+
+        self._time = time
+        self.offset = 0.0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._time, name)
+
+    def monotonic(self) -> float:
+        return self._time.monotonic() + self.offset
+
+
+class TestB8AfterFinalization:
+    TICKER = "KXHIGHCHI-26SEP26-B68.5"
+
+    def _capture(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[Any, dict[str, Any], list[tuple[str, ...]], _ShiftedClock]:
+        import sibyl.reality.determination_store as store_mod
+
+        venue = {"market": _day26("CHI")[self.TICKER]}
+        batches: list[tuple[str, ...]] = []
+
+        def _fetch(tickers: Any, **_kw: Any) -> Any:
+            batch = tuple(sorted(tickers))
+            batches.append(batch)
+            for ticker in batch:
+                yield _decode(venue["market"])
+
+        class _Store(store_mod.DeterminationStore):
+            def __init__(self, db: Any = None) -> None:
+                super().__init__(_RecordingDb())
+
+        clock = _ShiftedClock()
+        monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
+        monkeypatch.setattr(store_mod, "DeterminationStore", _Store)
+        monkeypatch.setattr(lt, "time", clock)
+        sweep_seam.TestBackfill._patch_backfill(monkeypatch, [])
+        return sweep_seam._bare_trader(), venue, batches, clock
+
+    def test_control_a_finalized_capture_is_taken_and_retired(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        trader, _, batches, _ = self._capture(monkeypatch)
+        trader._capture_venue_determinations("weather", {self.TICKER})
+        assert batches == [(self.TICKER,)]
+        assert self.TICKER in trader._determination_terminal
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="#2396: a post-finalization venue change is never re-asked (a finalized "
+        "ticker is terminal in-process and excluded from the backfill)",
+    )
+    def test_a_finalized_market_is_asked_again_later(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A COPY of the real finalized B68.5 as the venue might later publish it. Fields
+        changed: ``result`` ``'yes'`` -> ``'no'`` and ``settlement_value_dollars``
+        ``'1.0000'`` -> ``'0.0000'``. Whether the API ever does this after finalization
+        (Rule 5.17(g)(3) "expiration value adjustment") is unverified; a re-ask policy is
+        what would let us see it. The gap is 30 days, so any interval up to that passes."""
+        trader, venue, batches, clock = self._capture(monkeypatch)
+        trader._capture_venue_determinations("weather", {self.TICKER})
+        _require(batches == [(self.TICKER,)], "the first capture did not happen")
+        venue["market"] = _copy(venue["market"], result="no", settlement_value_dollars="0.0000")
+        clock.offset = timedelta(days=30).total_seconds()
+        trader._capture_venue_determinations("weather", {self.TICKER})
+        assert len(batches) == 2, "the venue was never asked again after it finalized"
+
+
+# ══ B9: the named source / station is substituted ════════════════════════════════
+
+
+class TestB9SourceSubstitution:
+    """It fired once, for all five series: 26AUG13 settles on NWS CLI at Chicago Midway,
+    26AUG14 on The Weather Company at CLIMDW. The label is copied, so the scorer does not
+    care; the SUBSTITUTION is invisible, because nothing captures the named source."""
+
+    PAIR = "kxhighchi_26aug13_26aug14"
+
+    def test_the_label_path_is_unaffected(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        nws = _listing(self.PAIR, "live_event_nws_era")
+        twc = _listing(self.PAIR, "live_event_twc_era")
+        for markets, now in (
+            (nws, datetime(2026, 8, 14, 13, tzinfo=UTC)),
+            (twc, datetime(2026, 8, 15, 18, tzinfo=UTC)),
+        ):
+            assert sorted(
+                _settler(monkeypatch, _final_captures(markets), now=now)(set(markets))
+            ) == _venue_settlements(markets)
+        r = _score(scorer_seam._db_of(_event(nws), _event(twc)))
+        assert r.n_observations == 2
+        assert r.ic == pytest.approx(1 - (_brier(nws) + _brier(twc)) / 2)
+
+    def test_the_stations_the_venue_names_today(self) -> None:
+        """The set a tripwire would pin, read off every committed TWC-era payload, and the
+        CONTROL that the NWS-era payload names none of them: a check keyed on this set fires
+        on exactly the substitution that happened."""
+        expected = {"CLIMDW", "CLIDEN", "CLILAX", "CLIMIA", "CLINYC"}
+        twc = [m for c in TestB0RoutineResolutionOnACellEdge.CITIES for m in _day26(c).values()]
+        twc += list(_listing(self.PAIR, "live_event_twc_era").values())
+        named = {s for m in twc for s in re.findall(r"\((CLI[A-Z]{3})\)", m["rules_primary"])}
+        assert named == expected
+        assert all("The Weather Company" in m["rules_primary"] for m in twc)
+        for m in _listing(self.PAIR, "live_event_nws_era").values():
+            assert not re.search(r"\(CLI[A-Z]{3}\)", m["rules_primary"])
+            assert "Chicago Midway" in m["rules_primary"]
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="#2397: the capture records the source/station the venue names "
+        "(rules_primary/settlement_sources), so a substitution is visible",
+    )
+    def test_the_capture_records_the_named_station(self) -> None:
+        for role, named in (
+            ("live_event_nws_era", "Chicago Midway"),
+            ("live_event_twc_era", "CLIMDW"),
+        ):
+            market = _listing(self.PAIR, role)[
+                f"KXHIGHCHI-{'26AUG13' if 'nws' in role else '26AUG14'}-B80.5"
+            ]
+            _require(named in market["rules_primary"], f"the fixture no longer names {named}")
+            db = _RecordingDb()
+            ds.DeterminationStore(db).record(_decode(market), domain="weather")
+            stored = " ".join(str(p) for p in db.calls[0][1])
+            assert named in stored, f"the stored capture does not say it settles on {named}"
+
+
+# ══ B10: a halt, and the stale quote it can leave ════════════════════════════════
+
+
+class TestB10Halt:
+    """Label-neutral: nothing reads market status for a halt, and the label is the venue's.
+    What a halt can leave is a STALE two-sided quote at the pass; the cohort row carries no
+    market status, so nothing detects it, and the market line uses it as the mid."""
+
+    STALE = {"KXHIGHCHI-26SEP26-B68.5": (8, 12)}  # a pre-observation price on the YES cell
+
+    @staticmethod
+    def _quotes(markets: dict[str, dict[str, Any]]) -> dict[str, tuple[int, int]]:
+        return {t: (1, 3) if m["result"] == "no" else (96, 98) for t, m in markets.items()}
+
+    def test_the_stale_mid_is_used_and_the_model_score_is_untouched(self) -> None:
+        chi, den = _day26("CHI"), _day26("DEN")
+        quoted = _score(
+            scorer_seam._db_of(
+                _event(chi, quotes=self._quotes(chi) | self.STALE),
+                _event(den, quotes=self._quotes(den)),
+            )
+        )
+        unquoted = _score(scorer_seam._db_of(_event(chi), _event(den)))
+        assert quoted.ic == pytest.approx(unquoted.ic)
+        chi_market = (
+            sum(
+                (
+                    (0.10 if t in self.STALE else (0.02 if m["result"] == "no" else 0.97))
+                    - (m["result"] == "yes")
+                )
+                ** 2
+                for t, m in chi.items()
+            )
+            / 6
+        )
+        den_market = (
+            sum(
+                ((0.02 if m["result"] == "no" else 0.97) - (m["result"] == "yes")) ** 2
+                for m in den.values()
+            )
+            / 6
+        )
+        assert f"market_brier={(chi_market + den_market) / 2:.4f} n_quoted_events=2" in quoted.notes
+
+    def test_control_without_the_quote_the_event_leaves_the_market_line(self) -> None:
+        chi, den = _day26("CHI"), _day26("DEN")
+        gap = {t: q for t, q in self._quotes(chi).items() if t not in self.STALE}
+        r = _score(
+            scorer_seam._db_of(_event(chi, quotes=gap), _event(den, quotes=self._quotes(den)))
+        )
+        den_market = (
+            sum(
+                ((0.02 if m["result"] == "no" else 0.97) - (m["result"] == "yes")) ** 2
+                for m in den.values()
+            )
+            / 6
+        )
+        assert f"market_brier={den_market:.4f} n_quoted_events=1" in r.notes
+
+
+# ══ B11: void / cancelled / removed ══════════════════════════════════════════════
+
+
+class TestB11VoidOrRemoved:
+    """The venue's ``result`` has no ``void``. A removed market answers 404 (the committed
+    body, identical for every ticker: the JUL15 and APR11 404s have one sha256), and an
+    unobserved "finalized with no result" is the other shape. The scorer half is handled:
+    neither is ever a label. Positions on a removed market are not built here (no issue)."""
+
+    CHI = "KXHIGHCHI-26SEP26-B68.5"
+
+    @staticmethod
+    def _404() -> dict[str, Any]:
+        return _fixture("kxhighmia_26apr11")["responses"]["live_ticker"]
+
+    def test_the_404_body_names_no_ticker(self) -> None:
+        a, b = self._404(), _fixture("kxhighchi_26jul15")["responses"]["live_ticker"]
+        assert a["sha256_of_response"] == b["sha256_of_response"]
+        assert a["response"] == {"error": {"code": "not_found", "message": "not found"}}
+
+    def test_a_404_is_a_recorded_failure_never_a_verdict(self) -> None:
+        det = fetch_determination(
+            decode_seam._Client([decode_seam._Response(404, self._404()["response"])]),
+            self.CHI,
+            throttle_s=0.0,
+        )
+        assert (det.fetch_error, det.venue_result, det.is_usable) == ("HTTP 404", None, False)
+
+    def test_finalized_with_no_result_is_not_a_verdict(self) -> None:
+        # A COPY of the real B68.5 with one field changed: result 'yes' -> ''. Unobserved
+        # (0 of 20,490 archived markets); the shape a cancellation might take [UNVERIFIED].
+        det = _decode(_copy(_day26("CHI")[self.CHI], result=""))
+        assert (det.venue_status, det.venue_result, det.is_usable) == ("finalized", "", False)
+
+    @pytest.mark.parametrize("shape", ["404", "finalized-no-result"])
+    def test_the_scorer_never_labels_the_event(self, shape: str) -> None:
+        chi = _day26("CHI")
+        caps = {t: v for t, v in _final_captures(chi).items() if t != self.CHI}
+        db = scorer_seam._db_of(
+            _event(chi, captures=caps), _event(_day26("DEN")), _event(_day26("LAX"))
+        )
+        db.also_captured = {self.CHI}  # a capture row with no usable verdict, either shape
+        r = _score(db)
+        assert "event_undecided=6" in r.notes
+        assert r.n_observations == 2
+
+    def test_control_the_same_leg_with_its_verdict_is_scored(self) -> None:
+        r = _score(
+            scorer_seam._db_of(_event(_day26("CHI")), _event(_day26("DEN")), _event(_day26("LAX")))
+        )
+        assert r.n_observations == 3
+
+    def test_the_settler_never_settles_a_removed_market(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # No usable capture is no verdict: pending inside the 24h window, dropped after it,
+        # never settled either way.
+        inside = _settler(monkeypatch, {}, now=datetime(2026, 9, 27, 12, 30, tzinfo=UTC))(
+            {self.CHI}
+        )
+        after = _settler(monkeypatch, {}, now=datetime(2026, 9, 28, 1, 0, tzinfo=UTC))({self.CHI})
+        assert (list(inside), inside.pending) == ([], {self.CHI})
+        assert (list(after), after.pending) == ([], set())
+
+
+# ══ B12: early expiration ════════════════════════════════════════════════════════
+
+
+class TestB12EarlyExpiration:
+    """Timing only. A verdict that arrives before the station-local day has closed still
+    waits for the close (Chicago CDT: 2026-09-27T05:00Z, plus the 60-minute margin)."""
+
+    @pytest.mark.parametrize(
+        ("now", "settles"),
+        [
+            (datetime(2026, 9, 27, 5, 30, tzinfo=UTC), False),
+            (datetime(2026, 9, 27, 6, 0, tzinfo=UTC), True),
+        ],
+        ids=["before-the-local-close-pends", "control-after-it-settles"],
+    )
+    def test_a_verdict_before_the_local_close_pends(
+        self, monkeypatch: pytest.MonkeyPatch, now: datetime, settles: bool
+    ) -> None:
+        ticker = "KXHIGHCHI-26SEP26-B68.5"
+        batch = _settler(monkeypatch, _final_captures({ticker: _day26("CHI")[ticker]}), now=now)(
+            {ticker}
+        )
+        if settles:
+            assert list(batch) == [(ticker, True, None, ds.SETTLE_REASON_FINAL)]
+        else:
+            assert (list(batch), batch.pending) == ([], {ticker})
+
+
+# ══ B13: an operator the ladder does not use ═════════════════════════════════════
+
+
+def _b13_overlap() -> dict[str, dict[str, Any]]:
+    """A COPY of the real CHI-26SEP26 ladder with T73 rewritten as an ``at least 68`` tail,
+    an operator the terms define and the weather ladders never use. Fields changed:
+    ``strike_type`` ``'greater'`` -> ``'greater_or_equal'``, ``floor_strike`` 73 -> 68,
+    ``result`` ``'no'`` -> ``'yes'`` and ``settlement_value_dollars`` -> ``'1.0000'``
+    (68.00 >= 68, so by the terms the venue settles it YES beside B68.5)."""
+    ladder = copy.deepcopy(_day26("CHI"))
+    ladder["KXHIGHCHI-26SEP26-T73"].update(
+        strike_type="greater_or_equal",
+        floor_strike=68,
+        result="yes",
+        settlement_value_dollars="1.0000",
+    )
+    return ladder
+
+
+class TestB13OperatorSet:
+    def test_an_overlapping_operator_breaks_the_partition_and_is_excluded(self) -> None:
+        r = _score(
+            scorer_seam._db_of(_event(_b13_overlap()), _event(_day26("DEN")), _event(_day26("LAX")))
+        )
+        assert "event_not_exactly_one_yes=6" in r.notes
+        assert r.n_observations == 2
+
+    def test_control_the_real_ladder_is_scored(self) -> None:
+        r = _score(
+            scorer_seam._db_of(_event(_day26("CHI")), _event(_day26("DEN")), _event(_day26("LAX")))
+        )
+        assert r.n_observations == 3
+
+    def test_every_committed_ladder_uses_only_between_greater_less(self) -> None:
+        # The archive-wide half is TestTheArchiveBound.test_the_walk_is_the_partition...
+        for name in EVENT_FIXTURES:
+            for role, entry in _fixture(name)["responses"].items():
+                for m in entry["response"].get("markets") or []:
+                    assert m.get("strike_type") in {"between", "greater", "less"}, (
+                        name,
+                        role,
+                        m["ticker"],
+                    )

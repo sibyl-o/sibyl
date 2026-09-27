@@ -497,10 +497,13 @@ def test_a_contradictory_leg_excludes_its_event():
 
 
 def test_an_unreadable_leg_excludes_its_event():
+    # "scalar" is the venue's own non-binary result: its enum is yes/no/scalar/'' and has
+    # no "void" (this test used one). KXHIGHMIA-26APR11 settled two cells "scalar" at the
+    # last fair price; see tests/unit/reality/test_r4_weather_settlement_branches.py (B3).
     db = _FakeDB(
         cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)],
         captures={
-            "KXHIGHNY-26SEP22-B67.5": ["void"],
+            "KXHIGHNY-26SEP22-B67.5": ["scalar"],
             "KXHIGHNY-26SEP22-B69.5": ["yes"],
         },
     )
