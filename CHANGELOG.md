@@ -30,8 +30,9 @@ single source of truth going forward.
   - **M1** (tau): the newest bar-v3 weekly run judged ≥1 family θ (`judged.method` is
     `maxstat` or `bonferroni`).
     - No family θ registered and active for 2 or more completed eligible runs has zero
-      scored rounds. A θ retired before it ever scored is not a FAIL.
-    - A θ active for fewer than 2 completed eligible runs is named "not yet judged".
+      scored rounds. The defect latches: such a θ FAILs even if later retired.
+    - A θ active for fewer than 2 completed eligible runs is named "not yet judged", as is
+      one retired, never scored, before completing 2.
     - A registered family digest missing from the run record is an M1 FAIL naming it.
   - **M2** (tau; relaxation (e)): the family matrix covers K/K digests, judged by
     `maxstat`, on ≥10 paired events. G2's unit is the event, so 10 events are 10 units of
@@ -50,7 +51,7 @@ single source of truth going forward.
     - M4 without serving;
     - M5 without the `crps` series;
     - M5 narrowed to the release domain;
-    - M2's floor at 10 events.
+    - M2's floor at 10 paired events.
   - **Versioning:** no v1.1.0 is cut, and later domains ship as v1.1.x, as
     `docs/RELEASE.md` now records.
   - **R3** for a paper-only domain (tau; the check itself is PENDING): leg (b) plus
