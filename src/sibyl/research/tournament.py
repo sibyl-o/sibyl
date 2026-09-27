@@ -3325,6 +3325,12 @@ class WeatherTournament(Tournament):
                     "Nothing changed; it stays active."
                 )
             reg.deprecate(name)
+            # ADR-026 M1 (tau, 2026-09-27): a θ's eligible-run clock stops at its
+            # retirement, so the family-run record needs WHEN. The base flips `active`
+            # and records no time.
+            from sibyl.research import weather_predictor as wp
+
+            self.state.challengers[name]["deactivated_at"] = wp._utcnow().isoformat()
         super().deactivate_challenger(name, reason=reason, registry=registry, _db=_db)
 
     # ---- DESIGN D7: the challenger family is never auto-pruned ----------
@@ -3806,6 +3812,9 @@ class WeatherTournament(Tournament):
                 # M1 names it instead of reading "not yet judged" forever.
                 registered_at = spec.get("registered_at") or entry.registered_at or None
                 registered = _parse_utc(registered_at)
+                # The clock counts runs while the θ is ACTIVE: it stops at retirement.
+                retired = _parse_utc(spec.get("deactivated_at"))
+                until = as_of if retired is None or as_of is None else min(as_of, retired)
                 d = decided.get(name)
                 verdict = run.verdicts.get(name)
                 members.append(
@@ -3824,12 +3833,13 @@ class WeatherTournament(Tournament):
                         if name in self.state.challengers
                         else 0,
                         "registered_at": registered_at,
+                        "deactivated_at": spec.get("deactivated_at"),
                         "eligible_runs": sum(
                             1
                             for ts in baseline_runs
                             if registered is not None
-                            and as_of is not None
-                            and registered < ts <= as_of
+                            and until is not None
+                            and registered < ts <= until
                         ),
                     }
                 )

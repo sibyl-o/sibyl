@@ -32,9 +32,11 @@ P = _probe()
 
 
 def _member(name: str, *, digest: str | None = None, status: str = "experimental", scored: int = 3,
-            eligible: int = 3, judged: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+            eligible: int = 3, judged: dict[str, Any] | None = None,
+            deactivated_at: str | None = None) -> dict[str, Any]:  # fmt: skip
     return {"name": name, "digest": digest or f"d-{name}", "status": status,
-            "n_scored_rounds": scored, "eligible_runs": eligible, "judged": judged}  # fmt: skip
+            "n_scored_rounds": scored, "eligible_runs": eligible, "judged": judged,
+            "deactivated_at": deactivated_at}  # fmt: skip
 
 
 def _judged(
@@ -129,10 +131,29 @@ def test_m1_counts_a_never_scored_theta_in_any_live_status(status):
     assert out["m1"]["status"] == "FAIL" and "z" in out["m1"]["detail"]
 
 
-def test_m1_ignores_a_retired_never_scored_theta():
+RETIRED_AT = "2026-10-06T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    ("eligible", "status"),
+    [(1, "PASS"), (2, "FAIL"), (9, "FAIL")],
+    ids=["before-2", "at-2", "long"],
+)
+def test_m1_a_retired_never_scored_theta_latches_once_it_completed_two_runs(eligible, status):
+    """tau (2026-09-27): retirement is not an escape hatch. Retired BEFORE completing 2
+    eligible runs, never scored: not yet judged. Completed 2 or more with zero scored:
+    FAIL, retired or not (the writer stops its clock at retirement)."""
     out = P.classify(_facts([_member("a", judged=_judged()),
-                             _member("r", status="deprecated", scored=0, eligible=9)]))  # fmt: skip
-    assert out["m1"]["status"] == "PASS" and "r," not in out["m1"]["detail"]
+                             _member("r", status="deprecated", scored=0, eligible=eligible,
+                                     deactivated_at=RETIRED_AT)]))  # fmt: skip
+    assert out["m1"]["status"] == status and "r" in out["m1"]["detail"], out["m1"]
+
+
+def test_m1_a_retired_row_with_no_retirement_time_is_counted_strictly_and_named():
+    out = P.classify(_facts([_member("a", judged=_judged()),
+                             _member("r", status="deprecated", scored=0, eligible=3)]))  # fmt: skip
+    assert out["m1"]["status"] == "FAIL"
+    assert "retirement time unknown (clock run to as_of): r" in out["m1"]["detail"]
 
 
 @pytest.mark.parametrize("method", ["none", None])
@@ -252,7 +273,40 @@ def test_a_live_never_scored_theta_in_a_real_run_fails_m1_and_a_retired_one_does
                       "registry": registry, "k_registry": wp.family_trial_count(reg)})  # fmt: skip
     detail = out["m1"]["detail"]
     assert out["m1"]["status"] == "FAIL", out["m1"]
-    assert specs[B].name in detail and specs[C].name not in detail, detail
+    failed, _, pending = detail.partition("; not yet judged")
+    assert specs[B].name in failed and specs[C].name not in failed, detail
+    assert specs[C].name in pending, "retired before any eligible run: not yet judged"
+
+
+def test_a_theta_retired_after_two_unscored_runs_still_fails_m1(tmp_path, monkeypatch):
+    """The latch through the real writer: C never scores and is retired only AFTER the
+    tour's runs, so its clock covers them. M1 FAILs naming C."""
+    from datetime import timedelta
+
+    import sibyl.research.verdicts as V
+    from sibyl.research import weather_predictor as wp
+
+    from ..research.test_weather_challenger import REG
+    from ..research.test_weather_paired_gate import _decide, _good25, _v3_tour
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    A, C = (0.5, 0.5), (2 / 3, 1 / 3)
+    _, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {A: _good25(), C: _good25()},
+                                weeks={C: set()})  # fmt: skip
+    monkeypatch.setattr(wp, "_utcnow", lambda: REG + timedelta(days=60))  # after every run
+    t.deactivate_challenger(specs[C].name, reason="test: retired late", registry=reg)
+    t.run_as_of = max(t.state.family_matrices)
+    _decide(t, reg)
+    (run,) = [r for r in rows if r["subject_kind"] == "family_run"]
+    member = {m["name"]: m for m in run["reason_detail"]["family"]}[specs[C].name]
+    assert member["status"] == "deprecated" and member["eligible_runs"] == 3
+    registry = {
+        (e.metrics or {}).get("config_hash"): e.status for e in wp._family_rows(reg).values()
+    }
+    out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
+                      "registry": registry, "k_registry": wp.family_trial_count(reg)})  # fmt: skip
+    assert out["m1"]["status"] == "FAIL" and specs[C].name in out["m1"]["detail"], out["m1"]
 
 
 # ── gather ───────────────────────────────────────────────────────────────────────────

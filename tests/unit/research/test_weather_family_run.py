@@ -102,6 +102,28 @@ def test_a_registry_row_with_no_tournament_entry_counts_runs_from_its_registry_t
     assert orphan["eligible_runs"] == 3
 
 
+def test_a_retired_thetas_clock_stops_at_its_retirement(tmp_path, monkeypatch):
+    """tau (2026-09-27): the eligible-run clock counts runs while the θ is active. The
+    tournament stamps the retirement time (the base records none); runs after it are
+    not counted. The tour's runs fall at REG + 1, 8 and 15 days."""
+    from datetime import timedelta
+
+    from .test_weather_challenger import REG
+
+    rows = _capture(monkeypatch)
+    wp, t, reg, specs = _tour(tmp_path, monkeypatch, {A: _good25(), B: _good25()},
+                              weeks={B: set()})  # fmt: skip
+    retired_at = REG + timedelta(days=9)  # after the 2nd run, before the 3rd
+    monkeypatch.setattr(wp, "_utcnow", lambda: retired_at)
+    t.deactivate_challenger(specs[B].name, reason="test: retired", registry=reg)
+    assert t.state.challengers[specs[B].name]["deactivated_at"] == retired_at.isoformat()
+    _decide(t, reg)
+    (run,) = _runs(rows)
+    member = {m["name"]: m for m in run["reason_detail"]["family"]}[specs[B].name]
+    assert member["deactivated_at"] == retired_at.isoformat()
+    assert member["eligible_runs"] == 2
+
+
 def test_a_promotion_is_pass_and_no_promotion_is_insufficient_never_fail(tmp_path, monkeypatch):
     rows = _capture(monkeypatch)
     _, t, reg, _ = _tour(tmp_path / "p", monkeypatch)

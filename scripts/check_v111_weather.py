@@ -47,6 +47,10 @@ NEVER_SCORED_FAIL_AT_RUNS = 2
 #: The registry status a retired family θ carries. Family rows are registered
 #: ``experimental`` and retired ``deprecated`` (WeatherTournament.deactivate_challenger);
 #: no family row is ever ``active``, so "live" means "not retired".
+#: The defect LATCHES (tau, 2026-09-27): a θ that completed 2 or more eligible runs with
+#: zero scored rounds FAILs even if it was later retired. The writer stops a retired θ's
+#: clock at its ``deactivated_at``; a retired row without one (retired straight in the
+#: registry) counts to the run's as_of, the strict direction, and is named.
 RETIRED_STATUS = "deprecated"
 JUDGED_METHODS = ("maxstat", "bonferroni")
 
@@ -100,17 +104,20 @@ def _m1(
     registry: dict[str, str],
 ) -> dict[str, str]:
     missing = sorted(set(registry) - {m.get("digest") for m in members})
-    never = [
-        m for m in members if m.get("status") != RETIRED_STATUS and m.get("n_scored_rounds") == 0
-    ]
+    never = [m for m in members if m.get("n_scored_rounds") == 0]
     late = [m for m in never if (m.get("eligible_runs") or 0) >= NEVER_SCORED_FAIL_AT_RUNS]
     pending = [m for m in never if m not in late]
+    unknown = [
+        m for m in never if m.get("status") == RETIRED_STATUS and not m.get("deactivated_at")
+    ]
     note = ""
     if pending:
         note = (
             f"; not yet judged (never scored, <{NEVER_SCORED_FAIL_AT_RUNS} eligible runs): "
             f"{_names(pending)}"
         )
+    if unknown:
+        note += f"; retirement time unknown (clock run to as_of): {_names(unknown)}"
     if missing:
         return _r(
             "FAIL",
@@ -121,7 +128,7 @@ def _m1(
         return _r(
             "FAIL",
             f"run {as_of}: family θ never scored in ≥{NEVER_SCORED_FAIL_AT_RUNS} eligible "
-            f"runs (a pipeline defect): {_names(late)}{note}",
+            f"runs (a pipeline defect; it latches, retired or not): {_names(late)}{note}",
         )
     if not judged:
         methods = "/".join(JUDGED_METHODS)
