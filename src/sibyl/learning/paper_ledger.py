@@ -42,6 +42,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from sibyl.markets.base import Side
 from sibyl.monitoring.pnl_tracker import PnLTracker
@@ -60,6 +61,7 @@ __all__ = [
     "restore_quarantined_batch",
     "RESEED_REASON_OPERATOR",
     "load_events",
+    "load_events_strict",
     "fold_to_tracker",
     "fold_matches_tracker",
     "fold_realized_matches",
@@ -920,51 +922,70 @@ def reseed_events(
     return inserted
 
 
+_EVENTS_SQL = """
+    SELECT domain, account, event_type, contract_id, side, quantity,
+           price_cents, fee_cents, multiplier, realized_pnl_cents,
+           occurred_at, trace_id, idempotency_key
+    FROM paper_ledger_events
+    WHERE domain = %s AND account = %s
+    ORDER BY seq ASC
+"""
+
+
+def _decode_events(rows: Sequence[Sequence[Any]]) -> list[LedgerEvent]:
+    """THE parser of a ``paper_ledger_events`` row (the columns of ``_EVENTS_SQL``)."""
+    return [
+        LedgerEvent(
+            domain=r[0],
+            account=r[1],
+            event_type=r[2],
+            contract_id=r[3],
+            side=r[4],
+            quantity=r[5],
+            price_cents=r[6],
+            fee_cents=r[7],
+            multiplier=r[8],
+            realized_pnl_cents=r[9],
+            occurred_at=r[10],
+            trace_id=r[11],
+            idempotency_key=r[12],
+        )
+        for r in rows
+    ]
+
+
+def _fetch_event_rows(domain: str, account: str, db: object | None) -> list[Any]:
+    if db is None:
+        from sibyl.db import get_db
+
+        db = get_db()
+    with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
+        cur.execute(_EVENTS_SQL, (domain, account))
+        return list(cur.fetchall())
+
+
 def load_events(
     domain: str, *, account: str = "paper", db: object | None = None
 ) -> list[LedgerEvent]:
     """Load all events for an account in append (``seq``) order. ``[]`` on error."""
     try:
-        if db is None:
-            from sibyl.db import get_db
-
-            db = get_db()
-        with db.transaction() as conn, conn.cursor() as cur:  # type: ignore[attr-defined]
-            cur.execute(
-                """
-                SELECT domain, account, event_type, contract_id, side, quantity,
-                       price_cents, fee_cents, multiplier, realized_pnl_cents,
-                       occurred_at, trace_id, idempotency_key
-                FROM paper_ledger_events
-                WHERE domain = %s AND account = %s
-                ORDER BY seq ASC
-                """,
-                (domain, account),
-            )
-            rows = cur.fetchall()
+        rows = _fetch_event_rows(domain, account, db)
     except Exception:
         logger.debug("paper_ledger load failed (shadow, fail-soft)", exc_info=True)
         return []
-    out: list[LedgerEvent] = []
-    for r in rows:
-        out.append(
-            LedgerEvent(
-                domain=r[0],
-                account=r[1],
-                event_type=r[2],
-                contract_id=r[3],
-                side=r[4],
-                quantity=r[5],
-                price_cents=r[6],
-                fee_cents=r[7],
-                multiplier=r[8],
-                realized_pnl_cents=r[9],
-                occurred_at=r[10],
-                trace_id=r[11],
-                idempotency_key=r[12],
-            )
-        )
-    return out
+    return _decode_events(rows)
+
+
+def load_events_strict(
+    domain: str, *, account: str = "paper", db: object | None = None
+) -> list[LedgerEvent]:
+    """:func:`load_events` for a CHECKER: a failed query RAISES, never ``[]``.
+
+    A fail-soft ``[]`` reads as an empty book, and an empty book is a clean one to every
+    comparison built on it. The R3 check (``scripts/check_r3.py``) grades a book from
+    this; the same query, the same parser, only the failure differs.
+    """
+    return _decode_events(_fetch_event_rows(domain, account, db))
 
 
 def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnLTracker:

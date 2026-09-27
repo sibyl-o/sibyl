@@ -1,0 +1,531 @@
+"""R3/weather (``scripts/check_r3.py``): ADR-026 §"R3 for a domain traded only on paper".
+
+The fixtures are the ledger's own row shapes: a fill, then a settlement whose
+``price_cents`` encodes the outcome (100 = YES) and whose ``realized_pnl_cents`` is what the
+book booked, priced by the #2358 engine on the venue's verdict. Nothing reaches a database.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from sibyl.learning.account_reconciliation import (
+    BANKROLL_CONTRACT_ID,
+    restatement_key,
+)
+from sibyl.learning.paper_ledger import LedgerEvent, fold_to_tracker
+from sibyl.monitoring.pnl_tracker import PnLTracker
+from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND, VenueVerdicts
+
+_REPO = Path(__file__).resolve().parents[3]
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("check_r3", _REPO / "scripts/check_r3.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["check_r3"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+R = _load()
+DOM = "weather_ensemble"
+BANKROLL = 100_000
+LOOK = datetime(2026, 9, 27, 12, tzinfo=UTC)
+
+
+def _ticker(target: datetime, n: int) -> str:
+    return f"KXHIGHNY-{target.strftime('%y%b%d').upper()}-B{60 + 2 * n}.5"
+
+
+def fill(cid: str, side: str, px: int, q: int, key: str, at: datetime) -> LedgerEvent:
+    return LedgerEvent(
+        domain=DOM,
+        event_type="fill",
+        contract_id=cid,
+        side=side,
+        quantity=q,
+        price_cents=px,
+        occurred_at=at,
+        idempotency_key=key,
+    )
+
+
+def settle(cid: str, yes: bool, rpnl: int, key: str, at: datetime) -> LedgerEvent:
+    return LedgerEvent(
+        domain=DOM,
+        event_type="settlement",
+        contract_id=cid,
+        side="",
+        quantity=0,
+        price_cents=100 if yes else 0,
+        occurred_at=at,
+        idempotency_key=key,
+        realized_pnl_cents=rpnl,
+    )
+
+
+class Book:
+    """A ledger and the venue's verdicts, built one settle at a time."""
+
+    def __init__(self) -> None:
+        self.events: list[LedgerEvent] = []
+        self.decided: dict[str, bool] = {}
+        self.unfinalized: dict[str, datetime] = {}
+        self.contradictory: set[str] = set()
+        self.unreadable: set[str] = set()
+        self._n = 0
+
+    def agreeing(self, settled_at: datetime, *, yes: bool = True) -> str:
+        """A YES lot of 1 @ 40, settled on the venue's own verdict."""
+        self._n += 1
+        cid = _ticker(settled_at - timedelta(days=1), self._n)
+        self.events.append(fill(cid, "yes", 40, 1, f"f{self._n}", settled_at - timedelta(hours=20)))
+        self.events.append(settle(cid, yes, 60 if yes else -40, f"s{self._n}", settled_at))
+        self.decided[cid] = yes
+        return cid
+
+    def settles_on(self, dates: int, per_date: int, *, last: datetime | None = None) -> None:
+        last = last or LOOK - timedelta(hours=2)
+        for d in range(dates):
+            for _ in range(per_date):
+                self.agreeing(last - timedelta(days=d))
+
+    def verdicts(self) -> VenueVerdicts:
+        return VenueVerdicts(
+            decided=dict(self.decided),
+            contradictory=frozenset(self.contradictory),
+            unreadable=frozenset(self.unreadable),
+            unfinalized=dict(self.unfinalized),
+        )
+
+    def checkpoint(self) -> PnLTracker:
+        """The checkpoint the ledger folds to (the identity holds)."""
+        return fold_to_tracker(list(self.events), BANKROLL)
+
+    def grade(self, *, checkpoint: PnLTracker | None = None, look: datetime = LOOK):
+        return R.grade_book(
+            "ens",
+            ledger_domain=DOM,
+            events=self.events,
+            verdicts=self.verdicts(),
+            checkpoint=checkpoint or self.checkpoint(),
+            bankroll_cents=BANKROLL,
+            look=look,
+        )
+
+
+def passing() -> Book:
+    b = Book()
+    b.settles_on(dates=7, per_date=9)  # 63 settles on 7 dates
+    return b
+
+
+# ── the floor and the controls ────────────────────────────────────────────────────────────
+
+
+def test_control_sixty_agreeing_settles_on_seven_dates_pass():
+    b = Book()
+    b.settles_on(dates=6, per_date=9)
+    b.settles_on(dates=1, per_date=6, last=LOOK - timedelta(days=6, hours=2))  # 60 on 7 dates
+    r = b.grade()
+    assert r.state is R.State.PASS, r.reasons
+    assert r.counts["reconciled"] == 60 and r.settle_dates == 7
+
+
+def test_fifty_nine_settles_are_insufficient():
+    b = Book()
+    b.settles_on(dates=6, per_date=9)
+    b.settles_on(dates=1, per_date=5, last=LOOK - timedelta(days=6, hours=2))
+    r = b.grade()
+    assert r.state is R.State.INSUFFICIENT
+    assert "below the floor: 59 reconciled settle(s) on 7 date(s)" in r.reasons[0]
+
+
+def test_sixty_settles_on_six_dates_are_insufficient():
+    b = Book()
+    b.settles_on(dates=6, per_date=10)
+    r = b.grade()
+    assert r.state is R.State.INSUFFICIENT and "on 6 date(s)" in r.reasons[0]
+
+
+def test_a_non_discriminating_settle_is_reported_and_never_counts():
+    """No open lot at the settle: either verdict books the same, so it is no evidence."""
+    b = Book()
+    b.settles_on(dates=7, per_date=8)
+    b.settles_on(dates=1, per_date=3)  # 59 agreeing
+    cid = _ticker(LOOK - timedelta(days=2), 99)
+    b.events.append(settle(cid, True, 0, "s-nolot", LOOK - timedelta(hours=3)))
+    b.decided[cid] = True
+    r = b.grade()
+    assert r.counts["non_discriminating"] == 1 and r.counts["reconciled"] == 59
+    assert r.state is R.State.INSUFFICIENT
+
+
+# ── leg (b): the settles R3 fails ─────────────────────────────────────────────────────────
+
+
+def test_red_1_a_settle_booked_on_the_wrong_verdict_fails_named():
+    """KXHIGHCHI-26SEP18-B74.5's shape: YES booked as winning, the venue says NO."""
+    b = passing()
+    cid = b.agreeing(LOOK - timedelta(hours=5), yes=True)
+    b.decided[cid] = False
+    r = b.grade()
+    assert r.state is R.State.FAIL
+    (f,) = r.failing
+    assert (f["ticker"], f["class"], f["booked_cents"], f["venue_cents"]) == (
+        cid,
+        "disagree",
+        60,
+        -40,
+    )
+
+
+def test_a_disagreement_restated_exactly_is_reconciled():
+    b = passing()
+    cid = b.agreeing(LOOK - timedelta(hours=5), yes=True)
+    b.decided[cid] = False
+    key = next(
+        e.idempotency_key for e in b.events if e.event_type == "settlement" and e.contract_id == cid
+    )
+    b.events.append(
+        LedgerEvent(
+            domain=DOM,
+            event_type="adjustment",
+            contract_id=cid,
+            side="",
+            quantity=0,
+            price_cents=0,
+            occurred_at=LOOK - timedelta(hours=4),
+            idempotency_key=restatement_key(key),
+            realized_pnl_cents=-100,
+        )
+    )
+    r = b.grade()
+    assert r.state is R.State.PASS, r.reasons
+    assert r.counts["restated"] == 1
+
+
+@pytest.mark.parametrize("off", [-1, 1])
+def test_a_restatement_off_by_a_cent_fails(off):
+    b = passing()
+    cid = b.agreeing(LOOK - timedelta(hours=5), yes=True)
+    b.decided[cid] = False
+    key = next(
+        e.idempotency_key for e in b.events if e.event_type == "settlement" and e.contract_id == cid
+    )
+    b.events.append(
+        LedgerEvent(
+            domain=DOM,
+            event_type="adjustment",
+            contract_id=cid,
+            side="",
+            quantity=0,
+            price_cents=0,
+            occurred_at=LOOK - timedelta(hours=4),
+            idempotency_key=restatement_key(key),
+            realized_pnl_cents=-100 + off,
+        )
+    )
+    r = b.grade()
+    assert r.state is R.State.FAIL and "the reconciliation refused" in r.reasons[0]
+
+
+def test_red_2_a_payoff_defect_on_the_right_verdict_fails():
+    """The verdict is right, but the book booked half the quantity: UNRECONCILED, the class
+    no event-shaped check sees."""
+    b = passing()
+    b._n += 1
+    cid = _ticker(LOOK - timedelta(days=1), b._n)
+    b.events.append(fill(cid, "yes", 40, 2, "f-half", LOOK - timedelta(hours=20)))
+    b.events.append(settle(cid, True, 60, "s-half", LOOK - timedelta(hours=3)))  # 2 lots: 120
+    b.decided[cid] = True
+    r = b.grade(checkpoint=fold_to_tracker(list(b.events), BANKROLL))
+    assert r.state is R.State.FAIL
+    assert any(f["ticker"] == cid and f["class"] == "unreconciled" for f in r.failing)
+
+
+@pytest.mark.parametrize("gap", ["no_verdict", "contradicted", "unreadable"])
+def test_red_3_a_settle_the_venue_cannot_grade_fails_and_is_counted(gap):
+    b = passing()
+    cid = b.agreeing(LOOK - timedelta(hours=5))
+    del b.decided[cid]
+    if gap == "contradicted":
+        b.decided[cid] = True
+        b.contradictory.add(cid)
+    elif gap == "unreadable":
+        b.unreadable.add(cid)
+    r = b.grade()
+    assert r.state is R.State.FAIL
+    assert [f["ticker"] for f in r.failing] == [cid]
+    assert r.counts[gap] == 1
+
+
+def test_not_final_counts_neither_way_until_the_venues_bound():
+    b = passing()
+    cid = b.agreeing(LOOK - timedelta(hours=5))
+    b.unfinalized[cid] = LOOK - timedelta(hours=5)
+    r = b.grade()
+    assert r.state is R.State.PASS, r.reasons
+    assert r.counts["not_final"] == 1 and r.counts["reconciled"] == 63
+
+
+def test_not_final_past_the_venues_bound_is_a_named_fail():
+    """tau's ruling: VENUE_SETTLEMENT_BOUND (10 days) after the target day's UTC end."""
+    b = passing()
+    settled = LOOK - timedelta(days=12)
+    cid = b.agreeing(settled)
+    b.unfinalized[cid] = settled
+    target_end = settled.replace(hour=0) - timedelta(days=1) + timedelta(days=1)
+    assert LOOK > target_end + VENUE_SETTLEMENT_BOUND
+    r = b.grade()
+    assert r.state is R.State.FAIL
+    (f,) = r.failing
+    assert f["ticker"] == cid and "past the venue's settlement bound" in f["why"]
+
+
+def test_the_not_final_bound_is_measured_from_the_target_days_end():
+    """One day inside the bound passes; one day past it fails."""
+    for days_after_end, state in ((9, R.State.PASS), (11, R.State.FAIL)):
+        b = passing()
+        target = (LOOK - timedelta(days=days_after_end + 1)).replace(hour=0)
+        b._n += 1
+        cid = _ticker(target, b._n)
+        b.events.append(fill(cid, "yes", 40, 1, "f-nf", LOOK - timedelta(days=5)))
+        b.events.append(settle(cid, True, 60, "s-nf", LOOK - timedelta(days=4)))
+        b.decided[cid] = True
+        b.unfinalized[cid] = LOOK - timedelta(days=4)
+        assert b.grade().state is state, days_after_end
+
+
+def test_a_pre_window_disagreement_is_outside_r3_the_named_limit():
+    """R3 grades the window; a wrong settle before it is the restatement's job (ADR-026:
+    'What R3 cannot see'). Pinned so the window cannot silently widen or vanish."""
+    b = passing()
+    cid = b.agreeing(LOOK - R.WINDOW - timedelta(hours=1), yes=True)
+    b.decided[cid] = False
+    assert b.grade().state is R.State.PASS
+
+
+def test_red_7_a_fifo_flip_is_replayed_like_the_tracker():
+    b = passing()
+    cid = _ticker(LOOK - timedelta(days=1), 99)
+    b.events.append(fill(cid, "yes", 40, 3, "f-flip-1", LOOK - timedelta(hours=10)))
+    b.events.append(fill(cid, "no", 55, 5, "f-flip-2", LOOK - timedelta(hours=9)))
+    b.events.append(settle(cid, False, 90, "s-flip", LOOK - timedelta(hours=3)))
+    b.decided[cid] = False
+    r = b.grade()
+    assert r.state is R.State.PASS, r.reasons
+    assert r.counts["reconciled"] == 64
+
+
+# ── positions, identities, freshness ─────────────────────────────────────────────────────
+
+
+def test_red_6_a_position_held_on_a_finalized_market_fails():
+    b = passing()
+    cid = _ticker(LOOK - timedelta(days=2), 77)
+    b.events.append(fill(cid, "yes", 40, 1, "f-held", LOOK - timedelta(days=2)))
+    b.decided[cid] = False  # final, and still held
+    r = b.grade()
+    assert r.state is R.State.FAIL and r.stranded == [cid]
+
+
+def test_the_bankroll_identity_fails_when_the_checkpoint_was_reseeded_outside_the_ledger():
+    b = passing()
+    ck = b.checkpoint()
+    ck.record_bankroll_reseed(-100, key="elsewhere")
+    r = b.grade(checkpoint=ck)
+    assert r.state is R.State.FAIL
+    assert any(
+        "not the bankroll 100000 plus the ledger's bankroll re-seeds 0" in x for x in r.reasons
+    )
+
+
+def test_the_bankroll_identity_holds_with_the_actions_reseed_row():
+    b = passing()
+    b.events.append(
+        LedgerEvent(
+            domain=DOM,
+            event_type="adjustment",
+            contract_id=BANKROLL_CONTRACT_ID,
+            side="",
+            quantity=0,
+            price_cents=-100,
+            occurred_at=LOOK - timedelta(days=20),
+            idempotency_key=f"{DOM}:bankroll_reseed:restate-2358",
+        )
+    )
+    ck = b.checkpoint()
+    ck.record_bankroll_reseed(-100, key=f"{DOM}:bankroll_reseed:restate-2358")
+    r = b.grade(checkpoint=ck)
+    assert r.state is R.State.PASS, r.reasons
+    assert r.identity["bankroll_reseeded_cents"] == -100
+
+
+def test_a_ledger_that_does_not_fold_to_the_checkpoint_fails():
+    b = passing()
+    ck = b.checkpoint()
+    ck.record_adjustment(-5)
+    r = b.grade(checkpoint=ck)
+    assert r.state is R.State.FAIL and any("does not fold" in x for x in r.reasons)
+
+
+@pytest.mark.parametrize(("hours", "state"), [(71, R.State.PASS), (73, R.State.INSUFFICIENT)])
+def test_a_stale_settler_is_insufficient(hours, state):
+    b = Book()
+    b.settles_on(dates=7, per_date=9, last=LOOK - timedelta(hours=hours))
+    r = b.grade()
+    assert r.state is state, r.reasons
+    if state is R.State.INSUFFICIENT:
+        assert any(x.startswith("settler stale (newest settle ") for x in r.reasons)
+
+
+def test_a_live_log_with_no_settle_is_insufficient():
+    """Right after a re-baseline: the epoch starts empty."""
+    r = Book().grade()
+    assert r.state is R.State.INSUFFICIENT and "no settle in the live log" in r.reasons
+
+
+def test_the_overall_state_is_the_worse_book():
+    ok = R.BookResult("a", R.State.PASS)
+    short = R.BookResult("b", R.State.INSUFFICIENT)
+    bad = R.BookResult("c", R.State.FAIL)
+    assert R.overall([ok, short]) is R.State.INSUFFICIENT
+    assert R.overall([bad, ok]) is R.State.FAIL
+    assert R.overall([ok, ok]) is R.State.PASS
+    assert R.overall([]) is R.State.FAIL, "no book graded is never a PASS"
+
+
+# ── the I/O layer ────────────────────────────────────────────────────────────────────────
+
+
+class FakeReader:
+    def __init__(self, books: dict[str, Book], *, fail: set[str] = frozenset(), writes: int = 0):
+        self.books, self.fail, self.writes = books, set(fail), writes
+
+    def events(self, ledger_domain: str) -> list[LedgerEvent]:
+        if ledger_domain in self.fail:
+            raise ConnectionError("the query failed")
+        evs = list(self.books[ledger_domain].events)
+        if self.writes:
+            self.writes -= 1
+            self.books[ledger_domain].agreeing(LOOK - timedelta(hours=1))  # the book wrote
+        return evs
+
+    def verdicts(self, tickers):
+        merged = Book()
+        for b in self.books.values():
+            merged.decided.update(b.decided)
+        return merged.verdicts()
+
+
+def _world(tmp_path: Path, books: dict[str, Book]):
+    configs = {}
+    for spec in R.BOOKS:
+        b = books[spec.ledger_domain]
+        path = tmp_path / f"{spec.ledger_domain}.json"
+        b.checkpoint().save_checkpoint(path)
+        configs[spec.config] = R.BookConfig(str(path), BANKROLL)
+    return configs
+
+
+def _two_passing() -> dict[str, Book]:
+    return {"weather": passing(), "weather_ensemble": passing()}
+
+
+def test_run_grades_both_books_and_writes_the_report(tmp_path):
+    books = _two_passing()
+    configs = _world(tmp_path, books)
+    out: list[str] = []
+    rc = R.run(
+        ["--json", str(tmp_path / "r3.json")],
+        reader_factory=lambda: FakeReader(books),
+        repo_root=tmp_path,
+        config_reader=configs.__getitem__,
+        now=lambda: LOOK,
+        out=out.append,
+    )
+    assert rc == 0, out
+    doc = json.loads((tmp_path / "r3.json").read_text())
+    assert doc["state"] == "PASS" and [b["book"] for b in doc["books"]] == [
+        "paper-weather",
+        "paper-weather-ensemble",
+    ]
+    assert doc["leg_a"].startswith("NOT APPLICABLE (paper)")
+    assert any("leg (a): NOT APPLICABLE (paper)" in line for line in out)
+
+
+def test_a_failed_ledger_read_is_a_fail_never_a_pass_on_an_empty_book(tmp_path):
+    """tau's ruling 5: a failed query is a FAIL. A fail-soft [] would grade an empty book."""
+    books = _two_passing()
+    configs = _world(tmp_path, books)
+    out: list[str] = []
+    rc = R.run(
+        [],
+        reader_factory=lambda: FakeReader(books, fail={"weather"}),
+        repo_root=tmp_path,
+        config_reader=configs.__getitem__,
+        now=lambda: LOOK,
+        out=out.append,
+    )
+    assert rc == 2
+    assert any("paper-weather: FAIL" in x and "could not be resolved or read" in x for x in out)
+
+
+def test_an_unresolvable_book_is_a_named_fail(tmp_path):
+    books = _two_passing()
+    configs = _world(tmp_path, books)
+    del configs["/etc/sibyl/paper_weather_ensemble.toml"]
+    out: list[str] = []
+    rc = R.run(
+        [],
+        reader_factory=lambda: FakeReader(books),
+        repo_root=tmp_path,
+        config_reader=configs.__getitem__,
+        now=lambda: LOOK,
+        out=out.append,
+    )
+    assert rc == 2 and any("paper-weather-ensemble: FAIL" in x for x in out)
+
+
+def test_a_book_writing_through_every_read_is_insufficient(tmp_path):
+    books = _two_passing()
+    configs = _world(tmp_path, books)
+    out: list[str] = []
+    rc = R.run(
+        [],
+        reader_factory=lambda: FakeReader(books, writes=99),
+        repo_root=tmp_path,
+        config_reader=configs.__getitem__,
+        now=lambda: LOOK,
+        out=out.append,
+        pause=lambda: None,
+    )
+    assert rc == 3 and any("changed during each of 3 reads" in x for x in out)
+
+
+def test_a_book_that_settles_down_is_graded_on_the_stable_read(tmp_path):
+    books = _two_passing()
+    configs = _world(tmp_path, books)
+    reader = FakeReader(books, writes=1)
+    results = R.check(
+        R.BOOKS,
+        reader=reader,
+        repo_root=tmp_path,
+        config_reader=configs.__getitem__,
+        look=LOOK,
+        pause=lambda: None,
+    )
+    # the first read of paper-weather saw a write; the retry is stable. The checkpoint was
+    # saved before the write, so the stable pair does not fold: graded, not skipped.
+    assert results[0].state is R.State.FAIL and any(
+        "does not fold" in x for x in results[0].reasons
+    )
+    assert results[1].state is R.State.PASS
