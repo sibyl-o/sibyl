@@ -179,9 +179,11 @@ def test_only_a_driver_error_fails_open(tmp_path, monkeypatch):
         _boot(tmp_path, ENS)
 
 
-def test_a_live_book_is_not_checked(tmp_path, monkeypatch):
-    """Round 4, A4: the design scopes the check to paper books."""
-    _checkpoint(tmp_path / ENS, booked=((RESTATEMENT, -1_000),))
+@pytest.mark.parametrize("checkpoint", ["present", "lost"])
+def test_a_live_book_is_not_checked(tmp_path, monkeypatch, checkpoint):
+    """Round 4, A4: the design scopes the check to paper books, on both boot paths."""
+    if checkpoint == "present":
+        _checkpoint(tmp_path / ENS, booked=((RESTATEMENT, -1_000),))
     seen: list = []
     _ledger(monkeypatch, {RESTATEMENT, DEPOSIT}, seen)
     _boot(tmp_path, ENS, paper=False)
