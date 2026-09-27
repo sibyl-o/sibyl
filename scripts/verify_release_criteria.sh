@@ -18,8 +18,7 @@
 #      every domain an earlier v1.1.x shipped on (anti-rot). Another anchored
 #      domain does not satisfy it.
 #   3. The nine M-criteria, as CONSEQUENCES. M1–M5 read the release's domain
-#      (for weather: M1–M3 from one read-only probe, M4 not built yet, M5 on the
-#      weather entries). "No M-criterion may be evaluated for a domain until that
+#      (for weather: M1–M4 from one read-only probe, M5 on the weather entries). "No M-criterion may be evaluated for a domain until that
 #      domain's R-criteria pass": while the release's domain is not anchored those
 #      rows read VOID, never FAIL, and keep their measurement only as a labelled
 #      diagnostic. M7 re-runs the ADR-006 invariant class (C8/C10/C11) unchanged —
@@ -37,7 +36,7 @@
 #   --v11          run the ADR-026 v1.1 M-criteria instead of the v1.0 C-criteria
 #   --release V    (--v11) the v1.1.x release to score (default: the newest in V11_RELEASES)
 #   --remote HOST  host for the production-side checks (default: gmk; `local`: this host, no ssh)
-#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: R1/R2, M1–M3, M5) → SKIP rows
+#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: R1/R2, M1–M4, M5) → SKIP rows
 #   --full         C11 runs the local integration suite instead of the CI proxy
 #   --at-cut       C1/M6 strict (version must equal the tag); default WARNs on -dev
 #
@@ -70,7 +69,7 @@
 # per domain with PGOPTIONS default_transaction_read_only=on. R2 pipes THIS
 # checkout's committed docs/adr/026-r2-weather.sql (HEAD's blob, byte for byte)
 # into psql inside sibyl-db-1 after SET default_transaction_read_only = on.
-# M1–M3 (weather) pipe HEAD's scripts/check_v111_weather.py into gmk's venv, with
+# M1–M4 (weather) pipe HEAD's scripts/check_v111_weather.py into gmk's venv, with
 # PGOPTIONS default_transaction_read_only=on.
 #
 # Deliberate deviations from the ADR-006 table (kept in sync with the amended
@@ -700,7 +699,7 @@ v111_probe() {
         return
     fi
     V111_JSON=$(printf '%s\n' "$out" \
-        | jq -c -R 'fromjson? | select(type == "object" and has("m1") and has("m2") and has("m3"))' 2>/dev/null \
+        | jq -c -R 'fromjson? | select(type == "object" and has("m1") and has("m2") and has("m3") and has("m4"))' 2>/dev/null \
         | tail -1)
     [ -n "$V111_JSON" ] || V111_ERR="$REMOTE_HOST v1.1.1 weather probe produced no parseable result ($REMOTE_VIA/env/venv?)"
 }
@@ -750,13 +749,13 @@ check_m2() { v111_row m2 M2; }
 check_m3() { v111_row m3 M3; }
 
 # --- M4: a gate-made promotion confirmed forward (exit leg 2) --------------------
-# The weather M4 reader is not built yet: a bar-v3 paired_gate_pass promotion,
-# its frozen promotion_trial_registry row, the FIRST archived live_look1 record
-# reading pass_superiority, and a DRIFT recompute through S2′'s stateless
-# comparison. Until it lands M4 is SKIP (and VOID while weather is unanchored).
-check_m4() {
-    record M4 SKIP "the weather M4 reader (bar-v3 promotion → first archived look-1 pass_superiority → DRIFT recompute) is not built yet — ADR-026 Amendment 2026-09-26, M4 PENDING"
-}
+# From the same probe: a bar-v3 promotion (outcome PASS, paired_gate.code
+# paired_gate_pass, written by auto:tournament), its trial frozen at the flip
+# (metric weather_event_brier_look1), and its FIRST archived look-1 record reading
+# pass_superiority; then look-1 recomputed from the ledger by S2′'s stateless
+# weather_live_comparison must reproduce the archived window and event set. A
+# mismatch is DRIFT (FAIL), never a re-decision. ONE confirmed promotion meets it.
+check_m4() { v111_row m4 M4; }
 
 # The bindings Amendment 2026-09-26 released for v1.1.1. Their checks (the
 # options decision look, its sleeve series, mlb_20260712's live-secondary check)

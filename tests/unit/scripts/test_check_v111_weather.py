@@ -90,7 +90,8 @@ def test_a_read_failure_is_skip_never_fail():
 
 def test_no_run_record_yet_is_fail_pending_naming_the_first_run():
     out = P.classify({"row": None, "registry": {}, "k_registry": 12})
-    assert {v["status"] for v in out.values()} == {"FAIL"}
+    assert {out[m]["status"] for m in ("m1", "m2", "m3")} == {"FAIL"}
+    assert out["m4"]["status"] == "SKIP", "no M4 facts were read"
     assert "2026-10-12" in out["m1"]["detail"]
 
 

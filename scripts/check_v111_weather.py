@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ADR-026 v1.1.1 (weather): the facts behind M1, M2 and M3, read-only, as one JSON line.
+"""ADR-026 v1.1.1 (weather): the facts behind M1-M4, read-only, as one JSON line.
 
 The scorecard (``scripts/verify_release_criteria.sh --v11``) pipes THIS file, as its
 checkout's HEAD blob, into gmk's venv (``git show HEAD:scripts/check_v111_weather.py |
@@ -10,9 +10,15 @@ copy on gmk. It reads, with ``default_transaction_read_only=on``:
   bar-v3 digest, the newest run picked in Python (:func:`pick_run`). The weekly weather
   run archives one per run (ADR-026 M1);
 - the registry's weather family: each digest, its status, and K (the family trial
-  count, retired rows included).
+  count, retired rows included);
+- for M4, each bar-v3 paired-gate promotion (the ``auto_promote`` PASS rows the
+  tournament writes), its trial frozen at the flip (``promotion_trial_registry``), and
+  its FIRST archived look-1 record (the canary writes it once per trial). For a look-1
+  PASS it recomputes look-1 from the ledger with S2′'s stateless
+  ``weather_live_comparison`` and compares the window and the event set: a mismatch is
+  DRIFT, never a re-decision.
 
-It prints ``{"m1": {...}, "m2": {...}, "m3": {...}, "facts": {...}}``. Each criterion
+It prints ``{"m1": {...}, "m2": {...}, "m3": {...}, "m4": {...}, "facts": {...}}``. Each criterion
 carries a status (PASS / FAIL / SKIP) and a detail. A read that fails is SKIP, never
 FAIL: a probe that could not complete has found nothing (#2378). The pure
 :func:`classify` is what the tests drive.
@@ -75,6 +81,15 @@ REFUSED_PREFIX = "refused:"
 #: which element may be None; a None anywhere else is not the writer's record.
 _COVERAGE_NONE_OK = {"none": (True, True), "bonferroni": (True, False)}
 
+#: M4 (ADR-026 Amendment 2026-09-26): S2′'s look-1 metric and the only look-1 verdict
+#: that confirms (weather_live_gate.WEATHER_LIVE_METRIC_KIND; live_confirmation.
+#: PASS_SUPERIORITY). Pinned as literals and compared with the modules by a test.
+M4_METRIC = "weather_event_brier_look1"
+LOOK1_PASS = "pass_superiority"
+#: The paired gate's stable code on a bar-v3 promotion. The ``reason_code`` column holds
+#: the gate's display text; the code is in ``reason_detail.paired_gate.code``.
+PAIRED_GATE_PASS = "paired_gate_pass"
+
 #: Every WHERE-matched row, with NO cast (tau, round 4). The order and each row's validity
 #: are decided in Python (:func:`pick_run`): a cast in SQL either aborts the read on a bad
 #: value or, guarded, sorts the bad row away behind an older valid one. The row carries
@@ -89,6 +104,37 @@ WHERE domain = 'weather' AND subject_kind = 'family_run' AND stage = 'weekly_run
   AND bar->>'bar_digest' = %s
 ORDER BY verdict_id DESC
 """
+
+
+_PROMOTIONS_SQL = f"""
+SELECT subject_id, reason_detail->>'model_id', decided_at
+FROM research_verdicts
+WHERE domain = 'weather' AND stage = 'auto_promote' AND outcome = 'PASS'
+  AND written_by = 'auto:tournament'
+  AND reason_detail->'paired_gate'->>'code' = '{PAIRED_GATE_PASS}'
+  AND bar->>'bar_digest' = %s
+ORDER BY decided_at, verdict_id
+"""
+
+_TRIAL_SQL = f"""
+SELECT model_version, registered_at, min_n, incumbent_id, incumbent_version
+FROM promotion_trial_registry
+WHERE model_id = %s AND domain = 'weather' AND metric_kind = '{M4_METRIC}'
+ORDER BY model_version DESC
+"""
+
+_LOOK1_SQL = """
+SELECT outcome, reason_code, reason_detail, decided_at
+FROM research_verdicts
+WHERE idempotency_key = %s AND written_by = 'auto:canary'
+ORDER BY decided_at, verdict_id
+LIMIT 1
+"""
+
+
+def look1_key(model_id: str, version: int) -> str:
+    """The canary's per-trial key for the first look-1 record (retrain_loop._archive_look1)."""
+    return f"live_look1:{M4_METRIC}:{model_id}:v{int(version)}"
 
 
 def _r(status: str, detail: str) -> dict[str, str]:
@@ -216,10 +262,17 @@ def _refusal(row: dict[str, Any], detail: Any) -> str | None:
 
 
 def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """M1, M2 and M3 from the probe's facts. Pure: no I/O."""
+    """M1-M4 from the probe's facts. Pure: no I/O. M4 is attached HERE, once, so no
+    M1-M3 branch can drop it: the scorecard keeps only a probe line carrying all four,
+    and two PR-B restacks each brought in early returns without it."""
     if facts.get("error"):
         why = f"the v1.1.1 weather probe could not read: {facts['error']}"
-        return {m: _r("SKIP", why) for m in ("m1", "m2", "m3")}
+        return {m: _r("SKIP", why) for m in ("m1", "m2", "m3", "m4")}
+    return {**_classify_m123(facts), "m4": classify_m4(facts.get("m4"))}
+
+
+def _classify_m123(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """M1, M2 and M3 from the probe's facts, past the read error. Pure: no I/O."""
     corrupt = facts.get("corrupt_row")
     if corrupt:
         newer = corrupt.get("newer_than")
@@ -498,6 +551,118 @@ def read_run(db: Any, digest: str = PINNED_BAR_DIGEST) -> dict[str, Any]:
     return pick_run(list(db.fetch_all(_ROWS_SQL, (digest,))))
 
 
+def _one_m4(p: dict[str, Any]) -> tuple[str, str]:
+    """One promotion's M4 status and detail."""
+    name = p.get("model_id")
+    trial = p.get("trial")
+    if not trial:
+        return "FAIL", f"{name}: promoted, but no frozen {M4_METRIC} trial"
+    look1 = p.get("look1")
+    if not look1:
+        return "FAIL", f"{name}: look-1 not archived yet (pending, not met)"
+    code = look1.get("reason_code")
+    if look1.get("outcome") != "PASS" or code != LOOK1_PASS:
+        return "FAIL", (
+            f"{name}: the first look-1 record reads {code} ({look1.get('outcome')}); the θ "
+            "is revoked, and M4 waits for the next promotion"
+        )
+    redo = p.get("recompute")
+    if not isinstance(redo, dict) or redo.get("error") or "event_set_sha256" not in redo:
+        why = redo.get("error") if isinstance(redo, dict) else None
+        return "SKIP", f"{name}: look-1 PASS, but the recompute could not run: {why}"
+    archived = look1.get("reason_detail") or {}
+    a_sha, b_sha = archived.get("event_set_sha256"), redo.get("event_set_sha256")
+    a_win, b_win = list(archived.get("window") or []), list(redo.get("window") or [])
+    if redo.get("look1_reached") is not True or a_sha != b_sha or a_win != b_win:
+        return "FAIL", (
+            f"{name}: DRIFT — the ledger no longer reproduces the archived look-1 "
+            f"(sha {str(a_sha)[:16]}→{str(b_sha)[:16]}, window {a_win}→{b_win}, "
+            f"look-1 reached {redo.get('look1_reached')}); not met, never a re-decision"
+        )
+    return "PASS", (
+        f"{name}: look-1 {LOOK1_PASS} (first record), reproduced from the ledger "
+        f"(window {a_win}, sha {str(a_sha)[:16]})"
+    )
+
+
+def classify_m4(facts: dict[str, Any] | None) -> dict[str, str]:
+    """M4 from the promotion facts. ONE confirmed promotion meets it. Pure: no I/O."""
+    if not facts:
+        return _r("SKIP", "the M4 facts were not read")
+    if facts.get("error"):
+        return _r("SKIP", f"the M4 reads failed: {facts['error']}")
+    promotions = facts.get("promotions") or []
+    if not promotions:
+        return _r(
+            "FAIL",
+            "no bar-v3 paired-gate promotion yet (pending; earliest ~2026-11-02: three passing "
+            "rounds, then 60 post-flip events on ≥7 target dates)",
+        )
+    results = [_one_m4(p) for p in promotions]
+    for status in ("PASS", "SKIP"):
+        hits = [d for s, d in results if s == status]
+        if hits:
+            return _r(status, "; ".join(hits))
+    return _r("FAIL", "; ".join(d for _, d in results))
+
+
+def _as_dict(v: Any) -> Any:
+    return json.loads(v) if isinstance(v, str) else v
+
+
+def gather_m4(db: Any, *, registry: Any = None) -> dict[str, Any]:
+    """The M4 facts, read-only, or ``{"error": ...}``. The recompute runs only for a
+    look-1 PASS (anything else decides M4 by itself), and its refusal or fault is that
+    promotion's ``{"error": ...}``, never a raise."""
+    try:
+        promotions = []
+        for subject, model_id, promoted_at in db.fetch_all(_PROMOTIONS_SQL, (PINNED_BAR_DIGEST,)):
+            name = model_id or subject
+            p: dict[str, Any] = {"model_id": name, "promoted_at": str(promoted_at),
+                                 "trial": None, "look1": None, "recompute": None}  # fmt: skip
+            trials = db.fetch_all(_TRIAL_SQL, (name,))
+            if trials:
+                version, registered_at, min_n, inc_id, inc_version = trials[0]
+                p["trial"] = {"model_version": int(version), "registered_at": registered_at,
+                              "min_n": int(min_n), "incumbent_id": inc_id,
+                              "incumbent_version": int(inc_version)}  # fmt: skip
+                rows = db.fetch_all(_LOOK1_SQL, (look1_key(name, version),))
+                if rows:
+                    outcome, code, detail, decided_at = rows[0]
+                    p["look1"] = {"outcome": outcome, "reason_code": code,
+                                  "reason_detail": _as_dict(detail) or {},
+                                  "decided_at": str(decided_at)}  # fmt: skip
+            if p["look1"] and p["look1"]["outcome"] == "PASS":
+                p["recompute"] = _recompute(db, name, p["trial"], registry, datetime.now(UTC))
+            promotions.append(p)
+        return {"promotions": promotions}
+    except Exception as exc:  # noqa: BLE001 — a probe that cannot read is SKIP, never FAIL
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _recompute(db: Any, name: str, trial: dict[str, Any], registry: Any, now: Any) -> Any:
+    try:
+        from sibyl.research import weather_live_gate as wlg
+
+        out = wlg.weather_live_comparison(
+            db,
+            challenger_id=name,
+            challenger_version=trial["model_version"],
+            incumbent_id=trial["incumbent_id"],
+            incumbent_version=trial["incumbent_version"],
+            registered_at=trial["registered_at"],
+            as_of=now,
+            min_n=trial["min_n"],
+            registry=registry,
+        )
+        if isinstance(out, str):
+            return {"error": out}
+        inputs = out.verdict_inputs or {}
+        return {k: inputs.get(k) for k in ("window", "event_set_sha256", "look1_reached")}
+    except Exception as exc:  # noqa: BLE001 — cannot confirm is SKIP, never FAIL
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 def gather() -> dict[str, Any]:
     """The facts, read-only. Any failure is ``{"error": ...}``, never a raise."""
     try:
@@ -513,6 +678,7 @@ def gather() -> dict[str, Any]:
         registry = ModelRegistry()
         family = wp._family_rows(registry)
         return {
+            "m4": gather_m4(db),
             **run,
             "registry": {
                 (e.metrics or {}).get("config_hash") or f"row:{mid}": e.status
