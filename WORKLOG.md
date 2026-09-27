@@ -42,7 +42,7 @@ mid-June" or "when did the equities rebaseline happen".
 
 ## 2026-09-21 → 2026-09-27
 
-**areas:** math/stats, risk, exchanges, ci, infra, docs, research (weather RSI), reality (venue settlement), ledger (prob_convention)
+**areas:** math/stats, risk, exchanges, ci, infra, ops, docs, research (weather RSI), reality (venue settlement), ledger (prob_convention)
 
 **shipped:**
 - **The doc-only convergence arc, 7 PRs merged:** #2209, #2310, #2308 (earlier in the arc), then #2211 option pricing limits + the no-arbitrage envelope's slack pinned by value rather than shared by reference, #2307 the POT tail-risk estimator refusing impossible fits instead of returning a fail-open `0.0` into `CVaRGate.check()` (`max(0.0, nan)` is `0.0` in CPython), #2210 contract units preserved through accounting and hedging (a 100-share option had booked 100c instead of 10,000c), #2311 untracking dune's root `_build` tree.
@@ -64,6 +64,28 @@ mid-June" or "when did the equities rebaseline happen".
   - #2335: the autopilot audit trail stays out of the checkout under test (closes #2328).
   - #2339 and #2342.
   - **The weather RSI chain PR-2 → PR-5:** #2331 (a pre-registered, latched bar), #2334 (scoring by event), #2343 (an executable challenger behind one registration door and an advisory-locked budget), and #2344 (the hash-committed 12-θ family).
+  - Late 09-25 (23:41Z): #2350, the sports cohort shadow daemons produce again (one event loop per daemon, P(YES) per contract).
+- **09-26 morning (UTC), the 09-25 queue drained:**
+  - #2351: a held weather position is asked about too, so it settles (the #2345 circular dependency).
+  - #2352: the committed weather family is exempt from auto-prune (DESIGN D7).
+  - #2356: the weather-ensemble book runs its own forecast sweep (#2346).
+  - #2355: a position settled on the venue's verdict records `settle_reason`.
+  - #2360: a position settle may upgrade another book's venue-sweep settle (#2353).
+  - #2367: ledger identity recovery is scoped to the settling book's own model (#2357).
+  - #2369: each book persists its signal registry to its own file, atomically (#2365).
+  - #2354 (the FRED fallback in one event loop, key never logged), #2364 (the Gemini key in a header, never a URL), and #2371 (no hypothesis deadline on the kill-switch property tests).
+- **09-26/27, the weather RSI gate and its live check:**
+  - #2372, RSI PR-3b: the paired, event-level weather promotion gate, bar `weather-venue-bar-v3` (`research/weather_paired_gate.py`, `research/weather_r2.py`). G2 is a family-corrected bootstrap-t lower bound on the per-event Brier gain, with Bonferroni over K as the fail-closed fallback. A pass reaches `shadow_production` only.
+  - #2381: the gate's events are sorted by key, so a bound no longer depends on the ledger's row order.
+  - #2383 (RSI F1): the archived verdict records the round G2 judged, pass or fail, and a non-finite bound no longer loses the row.
+  - #2379 (RSI S2'): the weather live gate confirms a promoted θ at look-1 on post-flip cohort cells against `weather_v2`. Weather joins `LIVE_GATE_DOMAINS`, and a serving interlock holds automatic weather serving-tier writes until S3.
+  - #2388: S2' follow-up. A dry run's look-1 says it is a dry run (`UNKNOWN_DRY_RUN`), and the strict halt read is pinned as a property.
+- **09-26/27, release line:** #2377 (C10 reads the drift checker's `--json` report, so a checker that could not run is SKIP, never drift), and #2391 (the ADR-026 amendment: v1.1 ships per anchored domain, and v1.1.1 is weather).
+- **09-27, ledger and ops:**
+  - #2387: an operator script quarantines the 26 rows the ensemble book borrowed (#2357(c)). Dry run by default; not yet run with `--apply`.
+  - #2386 (walk-dup): one weather round is one record for every consumer, and `--as-of` is stored as UTC.
+  - #2392 (#2373): a tripped kill switch stops orders, never observation.
+  - #2398 (#2347): `end-claude-session.sh` never re-creates a squash-merged branch on origin.
 
 **decisions:**
 - **Doc-only convergence rule (operator, carried from the prior session):** re-round each PR; merge when a round yields no finding that changes executable behaviour. It terminated — but rounds 1–3 found subject-matter defects while rounds 4–7 found test-structure defects, and a 60-second local mutation sweep out-yielded a six-leg panel 3:0 at round 4. **Standing change for the next arc: sweep first, panel second.**
@@ -78,6 +100,11 @@ mid-June" or "when did the equities rebaseline happen".
   - the family is EXEMPT from auto-prune.
 - **Base-gate measurements behind those decisions:** the DSR is vacuous on 1−Brier (the identity θ scores 0.953), and `mean_ic ≥ bar + 0.02` is unpaired, so the PR-3b paired LB is the only real guard.
 - **Operating model from 09-25:** tau acts as PM with two dev sessions (sibyl-0c, sibyl-e2). The PM never authors critical-path PRs. Verification runs in private detached worktrees, pushes are serialised, and each dev holds at most 2 items in progress.
+- **09-27, ADR-026 amendment ACCEPTED by the operator** (#2391; "Accept as written (Recommended)" on the text at d09e10a07). v1.1 is rebound to weather (decision 1), and weather ships as v1.1.1 with RELEASE.md amended (decision 2). It names five relaxations, each with its decider, cost and restore condition: (a) R3's venue-statement leg is not applicable for a paper book; (b) M4 needs no serving, so a look-1 PASS is enough (decision 3); (c) M5 does not fold the VOID `crps` series; (d) M5 reads the release's domain only; (e) M2's floor is 10 paired events per judged round. Schedule: M1–M3 at Mon 2026-10-12 at the earliest, M4 at ~2026-11-02 best case. Still open: whether a fix-only release after v1.1.1 takes the next patch number.
+- **09-27, RSI S3 design v3.2.1 accepted** (v3.2 accepted by tau, plus tau's two conditions on retiring a θ that has no pre-registration). S3a must be live before ~Nov 2.
+- **09-27, operator:** the six legacy per-domain daily tournament timers were disabled on gmk (`sibyl-tournament-weather.timer`, then `sibyl-tournament-{crypto,economics,mlb,nfl,nhl}.timer`). These are the ticket-mode round-runners #667 removed from the repo in June, which re-score and double-count rounds. 9 issues were closed after a read-only triage of 108 open issues. Approved: restart `sibyl-paper-economics` when #2389 merges.
+- **Deadline:** PR-A (the v1.1.1 scorecard) must merge before Mon 2026-10-12 02:30 EDT.
+- TODOS.md: no items were checked off since the 09-25 sync (`git diff 02643c6d4..HEAD -- TODOS.md` is empty), so this week has no `(closes TODOS …)` cross-links.
 
 **incidents:**
 - **594 dune build artifacts reached `main` via `git add -A`** from an OCaml worktree where `dune build` had just run (#2211). #2212 carried 319 of its own, #2303 carried 102. The damage was visible an hour before it was understood: #2212 went DIRTY the instant #2211 landed and the ENTIRE conflict was these files — first diagnosed as a source conflict between two OCaml PRs. Untracking them made the same merge resolve with zero conflicts. **Lesson: never `git add -A` in a worktree where a build has run; in #2212's worktree `git status --short | wc -l` showed 321 status lines for a two-file edit (its 319 artifacts + the 2 files), on screen, every time.**
@@ -95,13 +122,16 @@ mid-June" or "when did the equities rebaseline happen".
 - **09-25: a rebase with ZERO conflicts was broken.** #2343 renamed a local next to a line PR-5 added, which would have raised UnboundLocalError on every registered challenger. Caught by running the suite on the rebased tree.
 - **09-25: #2343 went CI-red on mypy and the module map**, both hidden by the Mac's always-red `just pre-push`.
 - **09-25: two panels missed that pruning uses the criteria they had ruled unfit for promotion.**
+- **09-26: PR-3b round 2 found a fail-open in the new gate (C1).** A bootstrap replicate whose draws were all equal was DROPPED. On a minority-event shape those were exactly the replicates above the mean, so the lower bound collapsed toward the mean. Fixed before merge: such a replicate is scored by the sign of its shift. Lesson: a "degenerate" case that is filtered out is a decision about the statistic, and it needs its own pin.
+- **09-26: the v1.1 scorecard read "C10 FAIL portal API drift" at a `main` with no drift.** It ran in a worktree venv made by a plain `uv run`, with no dashboard extra; `create_app` raised, the checker exited 1, and `check_c10` read any non-zero exit as drift. Fixed by #2377: a check that could not run is SKIP.
+- **09-26/27: two order-dependence bugs in the new weather gate:** the bound depended on the ledger's row order (#2381), and a same-`round_at` re-run let a stale 3-streak promote while the correction was skipped as "not spaced" (#2386, measured through the real decision seam).
+- **09-27: the kill-switch trip had been silencing observation.** The per-contract loop broke on a trip, so a tripped paper-weather book stopped recording the cohort S2' reads. Fixed by #2392; the remaining trip-path gaps (five trip paths never `cancel_all`) are #2385.
+- **09-27: #2347 round 5 regressed before merge.** On a detached HEAD it removed a worktree that had unpushed commits. The end-to-end verify caught it, and round 6 refuses first.
 
-**state (09-25 close-out):**
-- `main` at `516b700c5`; gmk is still at 86742bab7 with the migration-first deploy runbook pending.
-- Parked on pushed branches (no PR yet): #2345 (`claude/held-capture-2026-09-25`) and #2338 (`claude/nfl-cohort-loop-2026-09-25`).
-- Next: the #2345 panel, then the family prune-exemption PR, then PR-3b (DESIGN rev 3).
-- Cleanup: worktrees 182 → 33, local branches 274 → 95, 34 draft PRs closed. #2347 filed (`end-claude-session.sh` re-creates squash-merged branches).
-- Equities v7 frozen production; no domain live-routed.
+**state (09-27 close-out):**
+- `main` at `0558c40eb` (#2398). Per the PM log, gmk HEAD was asserted at 0558c40eb after deploy (18:15:29Z) [UNVERIFIED here: no ssh in this sync]. The session stopped on budget (operator at 95% of the weekly quota).
+- Queued: PR-A (before Oct 12) → PR-B; the #2358 restatement r6 → CI → the operator's `--apply`; S3-pre r2 → S3a-1/S3a-2; #2366, #2368, #2389; the #2387 quarantine run (operator).
+- Equities v7 frozen production; no domain live-routed. The weather serving interlock holds every automatic weather serving-tier write until RSI S3.
 
 ## 2026-09-14 → 2026-09-20
 

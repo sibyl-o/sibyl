@@ -11,7 +11,7 @@ paths:
 ## CLI Commands
 ```bash
 uv run sibyl train nfl --seasons 2022,2023,2024 --val-season 2025
-uv run sibyl train crypto --target outcome
+uv run sibyl train crypto --target-mode outcome
 uv run sibyl train mlb --seasons 2023,2024 --val-season 2025
 uv run sibyl train nhl --seasons 2023,2024 --val-season 2025
 uv run sibyl train weather
@@ -43,5 +43,5 @@ uv run sibyl train economics
   `uv run sibyl model export-json`. Do **not** read that file to check whether a
   train run registered — it is absent locally and on gmk, so reading it audits
   nothing silently. Query the CLI instead.
-- CLI: `uv run sibyl model list`, `uv run sibyl model info <name>`
+- CLI: `uv run sibyl model list`, `uv run sibyl model show <model_id>`
 - Lifecycle: experimental -> production -> deprecated
