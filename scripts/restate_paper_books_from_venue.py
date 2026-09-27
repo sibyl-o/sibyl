@@ -79,7 +79,7 @@ from typing import Any, Protocol
 _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO / "src"))
 
-from sibyl.civil import civil_day  # noqa: E402
+from sibyl.civil import Basis, civil_day  # noqa: E402
 from sibyl.learning.account_reconciliation import (  # noqa: E402
     BANKROLL_CONTRACT_ID,
     Reconciliation,
@@ -823,8 +823,9 @@ def rebaseline_reason(book: Book, g: Gap, verdicts: VenueVerdicts, rec: Reconcil
     unrec = [r for r in rec.records if r.klass is SettleClass.UNRECONCILED]
     if unrec:
         no_lot = sum(r.booked_cents is None for r in unrec)
-        first = min(r.occurred_at for r in unrec).date()
-        last = max(r.occurred_at for r in unrec).date()
+        # A label for the reason text only; the day is a declared UTC choice (ADR-029).
+        first = civil_day(min(r.occurred_at for r in unrec), Basis.INTERNAL_UTC)
+        last = civil_day(max(r.occurred_at for r in unrec), Basis.INTERNAL_UTC)
         span = f"{first}..{last}"
         unrec_text = (
             f"{len(unrec)} of {len(rec.records)} settles unreconciled ({no_lot} with no lot in "
