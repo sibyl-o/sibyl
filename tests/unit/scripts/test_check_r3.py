@@ -572,3 +572,28 @@ def test_the_production_reader_reads_the_ledger_strictly():
 
     with pytest.raises(ConnectionError):
         R.PgReader(_Broken()).events("weather")
+
+
+def test_the_floor_counts_the_dates_of_reconciled_settles_only():
+    """60 reconciled settles on 6 dates, plus a no-lot settle on a 7th: still 6 dates."""
+    b = Book()
+    b.settles_on(dates=6, per_date=10)
+    cid = _ticker(LOOK - timedelta(days=8), 97)
+    b.events.append(settle(cid, True, 0, "s-nolot-7th", LOOK - timedelta(days=6, hours=5)))
+    b.decided[cid] = True
+    r = b.grade()
+    assert r.state is R.State.INSUFFICIENT and r.settle_dates == 6
+
+
+def test_a_checkpoint_position_on_a_finalized_market_fails_even_when_the_ledger_holds_another():
+    """The fold identity compares cash and realized, not WHICH lots are open: a checkpoint
+    holding X where the ledger holds Y at the same cost passes it. The positions leg reads
+    the checkpoint's own open positions, so X on a finalized market still fails."""
+    b = passing()
+    x = _ticker(LOOK - timedelta(days=2), 81)
+    y = _ticker(LOOK - timedelta(days=2), 82)
+    ck_events = [*b.events, fill(x, "yes", 40, 1, "f-x", LOOK - timedelta(days=2))]
+    b.events.append(fill(y, "yes", 40, 1, "f-y", LOOK - timedelta(days=2)))
+    b.decided[x] = False  # X final; Y undecided
+    r = b.grade(checkpoint=fold_to_tracker(ck_events, BANKROLL))
+    assert r.state is R.State.FAIL and r.stranded == [x]
