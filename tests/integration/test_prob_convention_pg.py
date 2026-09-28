@@ -11,6 +11,7 @@ The unit tests prove the writer. These prove what the writer cannot:
 
 from __future__ import annotations
 
+import itertools
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -62,13 +63,21 @@ def model_id(db):
         db.execute("DELETE FROM model_registry WHERE model_id = %s", (mid,))
 
 
+#: Each insert's own strike. The natural key is UNIQUE (model_id, model_version,
+#: contract_id, predicted_at) (migration 039) and every insert shares one predicted_at, so
+#: the contract must differ per insert: a strike drawn from 90 values collided 1 time in 90
+#: per pair (#2386's CI run 36335456443). A counter cannot repeat within a process, and
+#: each test has its own model_id. Still a well-formed B-strike weather ticker.
+_STRIKES = itertools.count(1)
+
+
 def _insert(db, model_id: str, **cols: Any) -> str:
     pid = str(uuid.uuid4())
     extra_cols = "".join(f", {c}" for c in cols)
     extra_vals = "".join(", %s" for _ in cols)
     db.execute(
         _INSERT.format(extra_cols=extra_cols, extra_vals=extra_vals),
-        (pid, model_id, 1, f"KXHIGHNY-26AUG27-B{uuid.uuid4().int % 90}.5",
+        (pid, model_id, 1, f"KXHIGHNY-26AUG27-B{next(_STRIKES)}.5",
          datetime(2026, 8, 26, 12, 0, tzinfo=UTC), *cols.values()),
     )  # fmt: skip
     return pid
@@ -161,3 +170,14 @@ def test_the_column_default_is_unknown_and_never_p_yes(db):
         "WHERE table_name = 'alpha_event_ledger' AND column_name = 'prob_convention'"
     )
     assert default == "'unknown'::text"
+
+
+def test_any_number_of_inserts_under_one_model_never_collide(db, model_id):
+    """The flake, made deterministic: every `_insert` shares one predicted_at, so the
+    natural key (model_id, model_version, contract_id, predicted_at) differs only by the
+    contract. 91 inserts into 90 strikes collide by pigeonhole (UniqueViolation on
+    alpha_event_ledger_natural_key); with a strike per insert all 91 land."""
+    pids = [_insert(db, model_id) for _ in range(91)]
+    assert len(set(pids)) == 91
+    n = db.fetch_one("SELECT count(*) FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+    assert n[0] == 91
