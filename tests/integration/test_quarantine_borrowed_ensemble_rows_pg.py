@@ -213,13 +213,18 @@ def _connect(db, **settings: str):
     """A SECOND connection, outside the script's pool. Its lock and statement bounds are set
     explicitly (overridable per test), so no ambient bound decides how long it may wait."""
     import psycopg2
+    from psycopg2 import sql
 
     conn = psycopg2.connect(db.dsn, password=db.config.password)
     bounds = {"lock_timeout": "30s", "statement_timeout": "60s", **settings}
-    with conn.cursor() as cur:
-        for name, value in bounds.items():
-            cur.execute(f"SET {name} = %s", (value,))
-    conn.commit()
+    try:
+        with conn.cursor() as cur:
+            for name, value in bounds.items():
+                cur.execute(sql.SQL("SET {} = %s").format(sql.Identifier(name)), (value,))
+        conn.commit()
+    except BaseException:
+        conn.close()  # a SET that fails must not leak the connection
+        raise
     return conn
 
 
@@ -266,6 +271,15 @@ rc = M.main(["--apply"])
 print(f"ELAPSED={time.monotonic() - t0:.3f}", file=sys.stderr, flush=True)
 sys.exit(rc)
 """
+
+
+#: For the probes that read the lock ORDER: the apply's lock read gets a sequential scan in
+#: heap order, never an index, bitmap or index-only scan (which could hand rows back already
+#: sorted, so a read without ORDER BY would pass) or a parallel one (no fixed order at all).
+SEQ_SCAN_ONLY = (
+    "-c enable_indexscan=off -c enable_bitmapscan=off -c enable_indexonlyscan=off "
+    "-c max_parallel_workers_per_gather=0"
+)
 
 
 def _spawn(
@@ -340,47 +354,57 @@ def _lock_order(db, pids) -> list[str]:
 def _ordered_evidence(db, model):
     """Three evidence rows written by ONE multi-row INSERT in the REVERSE of the lock read's
     order, and their heap order (ctid) asserted to be that reverse before any run. Returns
-    (the pids in lock order, the evidence). A placement that did not come out that way is
-    retried; never getting one fails the test as inconclusive rather than passing it."""
+    (the pids in lock order, the evidence). Each attempt is its own transaction, committed
+    only when the placement came out that way and rolled back otherwise (or on any error),
+    so a failed attempt leaves nothing behind. Never getting one fails the test as
+    inconclusive rather than passing it."""
     for _attempt in range(8):
         pids = [str(uuid.uuid4()) for _ in range(3)]
         asc = _lock_order(db, pids)
         evidence = [(pid, _cid(), (1111, -2222, 3333)[i]) for i, pid in enumerate(reversed(asc))]
-        db.execute(
-            "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
-            "strategy, contract_id, predicted_prob, predicted_at, settled_at, outcome, "
-            "settled_price_cents, gross_pnl_cents, cost_cents, realized_pnl_cents, "
-            "settle_reason, realized_value) VALUES "
-            + ", ".join(
-                "(%s, %s, 1, 'weather', 'weather_baseline', %s, 0.4, %s, %s, FALSE, 0, "
-                "%s, 88, %s, 'venue_determination', 71.5)"
-                for _ in evidence
-            ),
-            tuple(
-                value
-                for i, (pid, cid, gross) in enumerate(evidence)
-                for value in (
-                    pid,
-                    model,
-                    cid,
-                    datetime(2026, 9, 20, 14 + i, 0, tzinfo=UTC),
-                    datetime(2026, 9, 21, 5, 2, 51, tzinfo=UTC),
-                    gross,
-                    gross - 88,
+        conn = _connect(db)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, "
+                    "domain, strategy, contract_id, predicted_prob, predicted_at, settled_at, "
+                    "outcome, settled_price_cents, gross_pnl_cents, cost_cents, "
+                    "realized_pnl_cents, settle_reason, realized_value) VALUES "
+                    + ", ".join(
+                        "(%s, %s, 1, 'weather', 'weather_baseline', %s, 0.4, %s, %s, FALSE, 0, "
+                        "%s, 88, %s, 'venue_determination', 71.5)"
+                        for _ in evidence
+                    ),
+                    tuple(
+                        value
+                        for i, (pid, cid, gross) in enumerate(evidence)
+                        for value in (
+                            pid,
+                            model,
+                            cid,
+                            datetime(2026, 9, 20, 14 + i, 0, tzinfo=UTC),
+                            datetime(2026, 9, 21, 5, 2, 51, tzinfo=UTC),
+                            gross,
+                            gross - 88,
+                        )
+                    ),
                 )
-            ),
-        )
-        heap = [
-            r[0]
-            for r in db.fetch_all(
-                "SELECT prediction_id::text FROM alpha_event_ledger "
-                "WHERE prediction_id::text = ANY(%s) ORDER BY ctid",
-                (pids,),
-            )
-        ]
-        if heap == list(reversed(asc)):
-            return asc, tuple(evidence)
-        db.execute("DELETE FROM alpha_event_ledger WHERE prediction_id::text = ANY(%s)", (pids,))
+                cur.execute(
+                    "SELECT prediction_id::text FROM alpha_event_ledger "
+                    "WHERE prediction_id::text = ANY(%s) ORDER BY ctid",
+                    (pids,),
+                )
+                heap = [r[0] for r in cur.fetchall()]
+            if heap == list(reversed(asc)):
+                conn.commit()
+                return asc, tuple(evidence)
+            conn.rollback()
+        except BaseException:
+            with contextlib.suppress(Exception):  # never mask the error that got us here
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
     pytest.fail("inconclusive: the heap order never came out as the reverse of the lock order")
 
 
@@ -639,6 +663,9 @@ def test_a_row_another_writer_holds_refuses_within_the_timeout(db, model):
         release.cancel()
         holder.rollback()
         holder.close()
+    # FIRST, and on timing alone: a run with no bound of its own waits out the holder's 20 s
+    # release (and then writes), whatever it prints. NaN (no ELAPSED line) fails here too.
+    assert elapsed < 20.0, f"the apply waited {elapsed} s: no lock bound of its own gave up"
     assert rc == 1, (rc, out, err)
     assert "could not lock the evidence rows within 5s (SQLSTATE 55P03)" in err, err
     assert "nothing written, re-run the dry run" in err, err
@@ -665,7 +692,7 @@ def test_the_rows_are_locked_in_prediction_id_order(db, model):
     proc = None
     try:
         # A 60 s bound in place of 5 s: the probe below cannot race the apply giving up.
-        proc = _spawn(evidence, model, lock_timeout="60s")
+        proc = _spawn(evidence, model, lock_timeout="60s", pgoptions=SEQ_SCAN_ONLY)
         waiter, query = _wait_blocked_by(db, holder_pid)
         assert waiter, "the apply never waited on the held row"
         seen: dict[str, str] = {}
@@ -688,21 +715,24 @@ def test_a_real_deadlock_is_refused_as_40P01_and_writes_nothing(db, model):
     """A REAL deadlock (the unit fake only raises the code): a second connection holds the
     LAST row in lock order; once the apply waits on it, that connection asks for the FIRST,
     which the apply holds. The victim is made deterministic: Postgres checks a wait for a
-    deadlock ONCE, after that backend's deadlock_timeout, and the apply's is 3 s against the
-    holder's 60 s. So the apply finds the cycle first (3 s leaves ample margin for the holder's
-    request to land before that single check), exits 1 with SQLSTATE 40P01, writes nothing,
-    and its rollback lets the holder through. The apply's lock bound is raised to 60 s so the
-    5 s bound cannot pre-empt the deadlock."""
+    deadlock ONCE, after that backend's deadlock_timeout, and the apply's is 10 s against the
+    holder's 60 s. So the apply finds the cycle first (10 s is the margin for the holder's
+    request to land before that single check; the measured spawn-to-request latency is in
+    every failure message), exits 1 with SQLSTATE 40P01, writes nothing, and its rollback
+    lets the holder through. The apply's lock bound is raised to 60 s so the 5 s bound
+    cannot pre-empt the deadlock, and its lock read is a sequential scan (SEQ_SCAN_ONLY)."""
     asc, evidence = _ordered_evidence(db, model)
     first, _middle, last = asc
     before = _snapshot(db, asc)
     holder = _hold(db, last, deadlock_timeout="60s")
     holder_pid = _backend_pid(holder)
     got: dict[str, Any] = {}
+    t: dict[str, float] = {}
 
     def holder_asks_for_first() -> None:
         try:
             with holder.cursor() as cur:
+                t["asked"] = time.monotonic()
                 cur.execute(
                     "SELECT 1 FROM alpha_event_ledger WHERE prediction_id = %s FOR UPDATE",
                     (first,),
@@ -714,7 +744,13 @@ def test_a_real_deadlock_is_refused_as_40P01_and_writes_nothing(db, model):
     proc = None
     asker = None
     try:
-        proc = _spawn(evidence, model, lock_timeout="60s", pgoptions="-c deadlock_timeout=3s")
+        t["spawned"] = time.monotonic()
+        proc = _spawn(
+            evidence,
+            model,
+            lock_timeout="60s",
+            pgoptions=f"-c deadlock_timeout=10s {SEQ_SCAN_ONLY}",
+        )
         waiter, _query = _wait_blocked_by(db, holder_pid)
         assert waiter, "the apply never waited on the held row"
         asker = threading.Thread(target=holder_asks_for_first)
@@ -728,10 +764,12 @@ def test_a_real_deadlock_is_refused_as_40P01_and_writes_nothing(db, model):
         with contextlib.suppress(Exception):
             holder.rollback()
         holder.close()
-    assert rc == 1, (rc, out, err, got)
-    assert "could not lock the evidence rows within 60s (SQLSTATE 40P01)" in err, (err, got)
-    assert got.get("holder") == "granted", got
-    assert elapsed < 20.0, elapsed  # ~3 s (its deadlock_timeout), never the 60 s bounds
+    latency = t.get("asked", float("nan")) - t["spawned"]
+    why = f"spawn->asker latency {latency:.3f} s against the apply's 10 s deadlock_timeout"
+    assert rc == 1, (rc, out, err, got, why)
+    assert "could not lock the evidence rows within 60s (SQLSTATE 40P01)" in err, (err, got, why)
+    assert got.get("holder") == "granted", (got, why)
+    assert elapsed < 40.0, (elapsed, why)  # ~10 s (its deadlock_timeout), never the 60 s bounds
     assert _snapshot(db, asc) == before
 
 
