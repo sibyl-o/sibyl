@@ -65,6 +65,7 @@ from typing import Any, Protocol
 _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO / "src"))
 
+from sibyl.civil import Basis, civil_day  # noqa: E402
 from sibyl.learning.account_reconciliation import (  # noqa: E402
     ReconciliationError,
     SettleClass,
@@ -250,7 +251,8 @@ def grade_book(
     if failing:
         fails.append(f"{len(failing)} settle(s) in the window fail (listed)")
 
-    dates = {r.occurred_at.astimezone(UTC).date() for r in reconciled}
+    # R2's convention: distinct UTC calendar dates of the settles (ADR-029: the basis named)
+    dates = {civil_day(r.occurred_at, Basis.INTERNAL_UTC) for r in reconciled}
     if len(reconciled) < FLOOR_SETTLES or len(dates) < FLOOR_DATES:
         insufficient.append(
             f"below the floor: {len(reconciled)} reconciled settle(s) on {len(dates)} date(s); "
