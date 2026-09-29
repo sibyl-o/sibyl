@@ -1,21 +1,15 @@
-"""ADR-026 v1.1.1 probe: the family_run read, through REAL Postgres (PR-A round 3).
+"""ADR-026 v1.1.1 probe: the family_run read, through REAL Postgres (PR-A rounds 3-4).
 
-The probe orders family_run records by their as_of. A cast of a malformed as_of must not
-abort the whole read (that would SKIP M1-M3 with the bad row unnamed). The ORDER BY
-guards the cast: a malformed as_of sorts last, and the classifier names it when it is
-the only record. A fake DB cannot execute the cast, so this runs the probe's own SQL on
-Postgres.
+The probe reads every family_run row with its as_of as TEXT and orders them in Python
+(round 4): a cast in SQL either aborted the whole read on a malformed as_of (round 2) or,
+guarded, sorted the bad row behind an older valid one, so the previous run's record read
+as current (round 3; GLM F-1). A fake DB cannot run the SQL, so this runs the probe's own
+read (:func:`read_run`) on Postgres, then its classifier.
 
-Nothing is left behind: research_verdicts is append-only, so every row is inserted and
-read inside ONE transaction on one borrowed connection, and ``get_connection`` rolls it
-back on exit.
-
-The malformed values are ones Postgres itself REJECTS (measured 2026-09-27: the round-2
-plain cast raised DatetimeFieldOverflow on "2026-13-45T00:00:00+00:00"). "yesterday" is not
-one: Postgres accepts it as a special timestamp input.
-
-Known residual: an as_of that passes the date regex but is not a real date (e.g. Feb 30)
-still fails the cast, so the read errors and the probe reports SKIP, never PASS.
+Isolation: every test writes under its OWN bar digest and reads with it, so a real
+family_run row in the database can neither be read nor make a test skip. Nothing is
+left behind: research_verdicts is append-only, so every row is inserted and read inside
+ONE transaction on one borrowed connection, and ``get_connection`` rolls it back.
 """
 
 from __future__ import annotations
@@ -65,6 +59,17 @@ def sibyl_db():
     database.close()
 
 
+class _Cursor:
+    """The probe's ``db.fetch_all`` over one cursor, inside the test's transaction."""
+
+    def __init__(self, cur: Any) -> None:
+        self.cur = cur
+
+    def fetch_all(self, sql: str, params: tuple = ()) -> list[Any]:
+        self.cur.execute(sql, params)
+        return self.cur.fetchall()
+
+
 def _member() -> dict[str, Any]:
     return {"name": "a", "digest": "d-a", "status": "experimental", "n_scored_rounds": 3,
             "eligible_runs": 3,
@@ -78,7 +83,8 @@ def _detail(as_of: str) -> dict[str, Any]:
     return {"as_of": as_of, "k": 12, "family": [m]}
 
 
-def _insert(cur: Any, detail: dict[str, Any], *, written_by: str = "auto:tournament") -> None:
+def _insert(cur: Any, digest: str, detail: dict[str, Any], *,
+            written_by: str = "auto:tournament") -> int:  # fmt: skip
     from psycopg2.extras import Json
 
     cur.execute(
@@ -86,56 +92,82 @@ def _insert(cur: Any, detail: dict[str, Any], *, written_by: str = "auto:tournam
         "outcome, stage, reason_code, reason_detail, bar, idempotency_key, source, written_by, "
         "write_trigger) VALUES ('family_run', 'weather_logit_blend', %s, 'weather', "
         "'INSUFFICIENT', 'weekly_run', 'no_promotion', %s, %s, %s, 'tournament', %s, "
-        "'test_check_v111_weather_pg')",
+        "'test_check_v111_weather_pg') RETURNING verdict_id",
         (
             "f" * 64,
             Json(detail),
-            Json({"bar_digest": P.PINNED_BAR_DIGEST}),
+            Json({"bar_digest": digest}),
             f"test:{uuid.uuid4()}",
             written_by,
         ),  # fmt: skip
     )
+    return cur.fetchone()[0]
 
 
-def _read(cur: Any) -> list[Any]:
-    cur.execute(P._ROW_SQL, (P.PINNED_BAR_DIGEST,))
-    return cur.fetchall()
+def _classify(run: dict[str, Any], now: str) -> dict[str, Any]:
+    return P.classify({**run, "registry": {"d-a": "experimental"}, "k_registry": 12,
+                       "newest_weekly_run": None, "now": now})  # fmt: skip
 
 
-def test_the_run_is_ordered_by_as_of_and_a_malformed_one_never_aborts_the_read(sibyl_db):
+def _run(sibyl_db: Any, writes: list[tuple[dict[str, Any], str]]) -> tuple[dict, list[int]]:
+    """Insert ``writes`` (detail, written_by) in order under a fresh digest, read them
+    back through the probe's own SQL, then roll everything back."""
     assert os.environ.get("DB_NAME") == "sibyl_gmk_test", "run only against sibyl_gmk_test"
+    digest = f"test-{uuid.uuid4().hex[:16]}"
     with sibyl_db.get_connection() as conn:
         cur = conn.cursor()
-        # Written in this order: the NEWEST run first, so written-order and as_of-order
-        # disagree; then an older run; then two malformed as_of values.
-        _insert(cur, _detail("2026-10-12T06:42:05+00:00"))
-        _insert(cur, _detail("2026-10-05T06:42:03+00:00"))
-        _insert(cur, _detail("not-a-date"))
-        _insert(cur, _detail("2026-13-45T00:00:00+00:00"))
-        _insert(cur, _detail("2026-10-19T06:42:00+00:00"), written_by="pytest")  # not the writer
-        rows = _read(cur)
+        ids = [_insert(cur, digest, d, written_by=w) for d, w in writes]
+        run = P.read_run(_Cursor(cur), digest)
         conn.rollback()
-    assert len(rows) == 1
-    assert rows[0][0]["as_of"] == "2026-10-12T06:42:05+00:00"
+    return run, ids
 
 
-def test_a_malformed_as_of_that_is_the_only_record_is_read_and_named(sibyl_db):
-    assert os.environ.get("DB_NAME") == "sibyl_gmk_test", "run only against sibyl_gmk_test"
-    with sibyl_db.get_connection() as conn:
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT count(*) FROM research_verdicts WHERE domain = 'weather' "
-            "AND subject_kind = 'family_run' AND stage = 'weekly_run' "
-            "AND written_by = 'auto:tournament' AND bar->>'bar_digest' = %s",
-            (P.PINNED_BAR_DIGEST,),
-        )
-        if cur.fetchone()[0]:
-            pytest.skip("the test DB already holds real family_run rows; this case needs none")
-        _insert(cur, _detail("not-a-date"))
-        rows = _read(cur)
-        conn.rollback()
-    (row,) = rows
-    out = P.classify({"row": {"reason_detail": row[0], "bar": row[1]}, "registry": {"d-a": "x"},
-                      "k_registry": 12, "newest_weekly_run": None,
-                      "now": "2026-10-12T07:00:00+00:00"})  # fmt: skip
-    assert out["m1"]["status"] == "FAIL" and "corrupt family_run record" in out["m1"]["detail"]
+W = "auto:tournament"
+
+
+def test_the_newest_run_by_as_of_is_read_whatever_the_write_order(sibyl_db):
+    """Written newest-first, then an older run, then a non-writer's newer row: the run
+    read is the newest by as_of among the writer's rows."""
+    run, ids = _run(sibyl_db, [
+        (_detail("2026-10-12T06:42:05+00:00"), W),
+        (_detail("2026-10-05T06:42:03+00:00"), W),
+        (_detail("2026-10-19T06:42:00+00:00"), "pytest"),  # not the writer
+    ])  # fmt: skip
+    assert run["corrupt_row"] is None
+    assert run["row"]["verdict_id"] == ids[0]
+    assert run["row"]["reason_detail"]["as_of"] == "2026-10-12T06:42:05+00:00"
+    assert _classify(run, "2026-10-12T07:00:00+00:00")["m1"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize("bad", ["not-a-date", "2026-13-45T00:00:00+00:00",
+                                 "2026-02-30T00:00:00+00:00"])  # fmt: skip
+def test_a_malformed_newest_write_fails_naming_it_never_the_previous_run(sibyl_db, bad):
+    """GLM F-1, through Postgres: run N-1 is valid and fresh, run N's as_of is malformed.
+    The round-3 SQL sorted N to -infinity and read N-1 (PASS). Now N is named."""
+    run, ids = _run(sibyl_db, [(_detail("2026-10-05T06:42:03+00:00"), W), (_detail(bad), W)])
+    out = _classify(run, "2026-10-05T07:00:00+00:00")
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert f"verdict {ids[1]}" in out[m]["detail"] and bad in out[m]["detail"]
+        assert f"verdict {ids[0]}" in out[m]["detail"]
+
+
+@pytest.mark.parametrize("bad", ["2026-02-30T00:00:00+00:00", "9999-12-31T23:59:59-05:00"],
+                         ids=["feb-30", "overflow"])  # fmt: skip
+def test_an_impossible_date_as_the_only_row_is_a_named_fail_not_a_skip(sibyl_db, bad):
+    """Round 3's residual: a shape-valid impossible date failed the cast, so the read
+    errored (SKIP). With no cast it is read and named."""
+    run, ids = _run(sibyl_db, [(_detail(bad), W)])
+    assert run["row"] is None and run["corrupt_row"]["verdict_id"] == ids[0]
+    out = _classify(run, "2026-10-12T07:00:00+00:00")
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "corrupt family_run record" in out[m]["detail"]
+        assert f"verdict {ids[0]}" in out[m]["detail"]
+
+
+def test_an_older_malformed_row_is_history(sibyl_db):
+    """Control: a malformed row written BEFORE the newest valid run is not this run's."""
+    run, ids = _run(sibyl_db, [(_detail("not-a-date"), W),
+                               (_detail("2026-10-12T06:42:05+00:00"), W)])  # fmt: skip
+    assert run["corrupt_row"] is None and run["row"]["verdict_id"] == ids[1]
+    assert _classify(run, "2026-10-12T07:00:00+00:00")["m1"]["status"] == "PASS"

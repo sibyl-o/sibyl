@@ -6,8 +6,9 @@ checkout's HEAD blob, into gmk's venv (``git show HEAD:scripts/check_v111_weathe
 ssh gmk ... python -``), so the classifier that runs is the committed one, never a stale
 copy on gmk. It reads, with ``default_transaction_read_only=on``:
 
-- the newest ``family_run`` row (``research_verdicts``, stage ``weekly_run``) under the
-  PINNED bar-v3 digest. The weekly weather run archives one per run (ADR-026 M1);
+- the ``family_run`` rows (``research_verdicts``, stage ``weekly_run``) under the PINNED
+  bar-v3 digest, the newest run picked in Python (:func:`pick_run`). The weekly weather
+  run archives one per run (ADR-026 M1);
 - the registry's weather family: each digest, its status, and K (the family trial
   count, retired rows included).
 
@@ -58,33 +59,33 @@ RETIRED_STATUS = "deprecated"
 #: since a retired θ can never score again. Making it permanent would change the accepted
 #: text and FAIL M1 forever after two thin weeks.
 JUDGED_METHODS = ("maxstat", "bonferroni")
-#: The newest record must be the newest weekly run's (tau's ruling F2). With no readable
-#: weekly round, a record older than a week plus a day's slack is missing.
+#: The newest record must be the newest weekly run's (tau's ruling F2): no older than the
+#: newest weekly baseline round, AND, always (round 3), no older than the clock minus a
+#: week plus a day's slack, since a stalled timer leaves an old weekly round readable.
 WEEKLY_RUN_FALLBACK = timedelta(days=8)
 #: A record dated more than this ahead of the probe's clock is corrupt (tau, round 3).
 FUTURE_SLACK = timedelta(hours=1)
 READ_ONLY_GUC = "-c default_transaction_read_only=on"
+#: The writer's refusal tombstone carries this reason_code prefix (tau, round 4): any
+#: code under it, e.g. ``refused:no_baseline_round``, reads as a refused run.
+REFUSED_PREFIX = "refused:"
+#: judged.coverage is ``[n_digests, k]`` (weather_paired_gate._round_record). n_digests is
+#: None when the round had no family matrix (methods "none" and "bonferroni"); k is None
+#: only when K was unreadable (method "none"). "maxstat" always has both. Per method,
+#: which element may be None; a None anywhere else is not the writer's record.
+_COVERAGE_NONE_OK = {"none": (True, True), "bonferroni": (True, False)}
 
-#: A strict ISO-8601 shape: a row whose as_of fails it sorts LAST instead of aborting the
-#: read on a failed cast (tau, round 3). Residual: a shape-valid impossible date (Feb 30)
-#: still fails the cast, and the read errors: SKIP, never PASS.
-_AS_OF_SHAPE = (
-    "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
-    "T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]([.][0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?$"
-)
-
-_ROW_SQL = f"""
-SELECT reason_detail, bar, decided_at, idempotency_key
+#: Every WHERE-matched row, with as_of as TEXT and NO cast (tau, round 4). The order is
+#: decided in Python by the one parser (:func:`pick_run`): a cast in SQL either aborts the
+#: read on a bad value or, guarded, sorts the bad row away behind an older valid one.
+_ROWS_SQL = """
+SELECT verdict_id, reason_detail->>'as_of', reason_code, reason_detail, bar, decided_at,
+       idempotency_key
 FROM research_verdicts
 WHERE domain = 'weather' AND subject_kind = 'family_run' AND stage = 'weekly_run'
   AND written_by = 'auto:tournament'
   AND bar->>'bar_digest' = %s
-ORDER BY CASE
-    WHEN reason_detail->>'as_of' ~ '{_AS_OF_SHAPE}'
-    THEN (reason_detail->>'as_of')::timestamptz
-    ELSE '-infinity'::timestamptz
-  END DESC, verdict_id DESC
-LIMIT 1
+ORDER BY verdict_id DESC
 """
 
 
@@ -93,13 +94,16 @@ def _r(status: str, detail: str) -> dict[str, str]:
 
 
 def _utc(v: Any) -> datetime | None:
+    """The one timestamp parser: an aware UTC instant, or None for anything that is not
+    one. Never raises: a date past the calendar's edge after its offset ("9999-12-31T23:59:59
+    -05:00") overflows, and that is None too (tau, round 4)."""
     if not isinstance(v, str):
         return None
     try:
         ts = datetime.fromisoformat(v)
-    except ValueError:
+        return ts.astimezone(UTC) if ts.tzinfo else ts.replace(tzinfo=UTC)
+    except (ValueError, OverflowError):
         return None
-    return ts.astimezone(UTC) if ts.tzinfo else ts.replace(tzinfo=UTC)
 
 
 def _is_int(v: Any) -> TypeGuard[int]:
@@ -112,8 +116,8 @@ def _shape_problem(detail: Any) -> str | None:
         return "reason_detail is not an object"
     if _utc(detail.get("as_of")) is None:
         return f"as_of {detail.get('as_of')!r} is not an ISO timestamp"
-    if not _is_int(detail.get("k")):
-        return f"k {detail.get('k')!r} is not an integer"
+    if not _is_int(detail.get("k")) or detail["k"] < 0:
+        return f"k {detail.get('k')!r} is not a non-negative integer"
     family = detail.get("family")
     if not isinstance(family, list):
         return "family is not a list"
@@ -136,27 +140,56 @@ def _shape_problem(detail: Any) -> str | None:
         if not isinstance(j.get("method"), str) or _utc(j.get("round_at")) is None:
             return f"family[{i}] ({m.get('name')}) judged has no method or round_at"
         cov = j.get("coverage")
-        if not _is_int(j.get("n_events")) or not isinstance(cov, list) or len(cov) != 2:
+        n_events = j.get("n_events")
+        if not _is_int(n_events) or n_events < 0 or not isinstance(cov, list) or len(cov) != 2:
             return f"family[{i}] ({m.get('name')}) judged n_events/coverage malformed"
-        if not all(c is None or (_is_int(c) and c >= 0) for c in cov):
-            return f"family[{i}] ({m.get('name')}) judged coverage {cov!r} is not two counts"
+        none_ok = _COVERAGE_NONE_OK.get(j["method"], (False, False))
+        pairs = zip(cov, none_ok, strict=True)
+        if not all((c is None and ok) or (_is_int(c) and c >= 0) for c, ok in pairs):
+            return (
+                f"family[{i}] ({m.get('name')}) judged coverage {cov!r} is not the writer's "
+                f"for method {j['method']!r}"
+            )
     return None
 
 
-def _stale(as_of: datetime, newest_weekly: Any, now: Any) -> str | None | bool:
-    """Why the record is not the newest weekly run's; None when it is; False when there
-    is no reference to tell. Two limits (tau, rounds 2-3): the record must not be older
-    than the newest weekly baseline round, AND, always, not older than the clock minus
-    WEEKLY_RUN_FALLBACK, since a stalled timer leaves an old weekly round readable."""
-    weekly = _utc(newest_weekly)
-    current = _utc(now)
-    if weekly is None and current is None:
-        return False
-    if current is not None and as_of < current - WEEKLY_RUN_FALLBACK:
+def _stale(as_of: datetime, newest_weekly: Any, current: datetime) -> str | None:
+    """Why the record is not the newest weekly run's, or None when it is. Two limits (tau,
+    rounds 2-3): ALWAYS no older than the clock minus WEEKLY_RUN_FALLBACK, since a stalled
+    timer leaves an old weekly round readable; and no older than the newest weekly
+    baseline round, when that can be read."""
+    if as_of < current - WEEKLY_RUN_FALLBACK:
         return f"weekly runs stopped (newest record {as_of.isoformat()})"
+    weekly = _utc(newest_weekly)
     if weekly is not None and as_of < weekly:
-        return f"the newest weekly round is {weekly.isoformat()}"
+        return (
+            f"record missing for the newest weekly run: the newest record is "
+            f"{as_of.isoformat()}, and the newest weekly round is {weekly.isoformat()}"
+        )
     return None
+
+
+def _refusal(row: dict[str, Any], detail: Any) -> str | None:
+    """Why the row is the writer's refusal tombstone, or None when it is a run's record.
+
+    A ``refused:`` reason_code, or a ``refused`` key of ANY value, is a tombstone (tau,
+    round 4): an empty or null ``refused`` beside a PASS-shaped family must never read as
+    a run. Every code under the prefix flows through with no probe change."""
+    code = row.get("reason_code")
+    by_code = (
+        code[len(REFUSED_PREFIX) :]
+        if isinstance(code, str) and code.startswith(REFUSED_PREFIX)
+        else None
+    )
+    by_key = isinstance(detail, dict) and "refused" in detail
+    if by_code is None and not by_key:
+        return None
+    d = detail if isinstance(detail, dict) else {}
+    reason = by_code or d.get("refused")
+    return (
+        f"run {d.get('as_of')} refused: "
+        f"{str(reason or 'no reason recorded').replace('_', ' ')} ({d.get('detail')})"
+    )
 
 
 def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
@@ -164,6 +197,20 @@ def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
     if facts.get("error"):
         why = f"the v1.1.1 weather probe could not read: {facts['error']}"
         return {m: _r("SKIP", why) for m in ("m1", "m2", "m3")}
+    corrupt = facts.get("corrupt_row")
+    if corrupt:
+        newer = corrupt.get("newer_than")
+        why = (
+            f"corrupt family_run record: verdict {corrupt.get('verdict_id')} has as_of "
+            f"{corrupt.get('as_of')!r}, which is not a timestamp"
+            + (
+                ""
+                if newer is None
+                else f"; it was written after the newest readable record (verdict {newer}), "
+                "which cannot stand in for it"
+            )
+        )
+        return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
     row = facts.get("row")
     registry = facts.get("registry") or {}
     if row is None:
@@ -173,12 +220,9 @@ def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
         )
         return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
     detail = row.get("reason_detail")
-    if isinstance(detail, dict) and detail.get("refused"):
-        why = (
-            f"run {detail.get('as_of')} refused: {str(detail.get('refused')).replace('_', ' ')} "
-            f"({detail.get('detail')})"
-        )
-        return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
+    refused = _refusal(row, detail)
+    if refused is not None:
+        return {m: _r("FAIL", refused) for m in ("m1", "m2", "m3")}
     problem = _shape_problem(detail)
     if problem is not None:
         why = f"corrupt family_run record: {problem}"
@@ -187,21 +231,22 @@ def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
     run_at = _utc(as_of)
     assert run_at is not None  # _shape_problem checked it
     clock = _utc(facts.get("now"))
-    if clock is not None and run_at > clock + FUTURE_SLACK:
+    if clock is None:
+        # gather() always supplies one; without it both age guards would be skipped, so
+        # the classifier refuses (tau, round 4).
+        why = (
+            f"no readable clock (now={facts.get('now')!r}): the record's age cannot be "
+            f"checked, so run {as_of} is not judged"
+        )
+        return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
+    if run_at > clock + FUTURE_SLACK:
         why = (
             f"corrupt family_run record: as_of {as_of} is in the future (clock {clock.isoformat()})"
         )
         return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
-    stale = _stale(run_at, facts.get("newest_weekly_run"), facts.get("now"))
-    if stale is False:
-        why = (
-            "cannot tell whether the record is the newest weekly run's: no weekly round "
-            "and no clock"
-        )
-        return {m: _r("SKIP", why) for m in ("m1", "m2", "m3")}
-    if stale:
-        why = f"record missing for the newest weekly run: the newest record is {as_of}, and {stale}"
-        return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
+    stale = _stale(run_at, facts.get("newest_weekly_run"), clock)
+    if stale is not None:
+        return {m: _r("FAIL", stale) for m in ("m1", "m2", "m3")}
     members = detail["family"]
     k_row = detail["k"]
     by_method = [m for m in members if (m.get("judged") or {}).get("method") in JUDGED_METHODS]
@@ -342,6 +387,52 @@ def _newest_weekly_run() -> str | None:
         return None
 
 
+def pick_run(rows: list[Any]) -> dict[str, Any]:
+    """The record M1-M3 read, from every WHERE-matched row (tau, round 4). Pure.
+
+    Rows are ordered HERE, by the one parser :func:`_utc`: the newest as_of, then the
+    newest verdict_id (a later write of the same run). A row whose as_of does not parse
+    and that was written AFTER the chosen row (a larger verdict_id), or when no row
+    parses at all, is returned as ``corrupt_row``: the newest write is unreadable, and an
+    older record must not stand in for it. A malformed row written before the chosen one
+    is history, and is ignored."""
+    valid: list[tuple[datetime, Any, dict[str, Any]]] = []
+    bad: list[tuple[Any, Any]] = []
+    for verdict_id, as_of_text, reason_code, detail, bar, decided_at, key in rows:
+        row = {
+            "verdict_id": verdict_id,
+            "reason_code": reason_code,
+            # a driver may return jsonb as text
+            "reason_detail": json.loads(detail) if isinstance(detail, str) else detail,
+            "bar": json.loads(bar) if isinstance(bar, str) else bar,
+            "decided_at": str(decided_at),
+            "key": key,
+        }
+        ts = _utc(as_of_text)
+        if ts is None:
+            bad.append((verdict_id, as_of_text))
+        else:
+            valid.append((ts, verdict_id, row))
+    chosen = max(valid, key=lambda v: (v[0], v[1])) if valid else None
+    newer = [b for b in bad if chosen is None or b[0] > chosen[1]]
+    corrupt = None
+    if newer:
+        verdict_id, as_of_text = max(newer, key=lambda b: b[0])
+        corrupt = {
+            "verdict_id": verdict_id,
+            "as_of": as_of_text,
+            "newer_than": None if chosen is None else chosen[1],
+        }
+    return {"row": None if chosen is None else chosen[2], "corrupt_row": corrupt}
+
+
+def read_run(db: Any, digest: str = PINNED_BAR_DIGEST) -> dict[str, Any]:
+    """Read every family_run row under ``digest`` and pick the run (:func:`pick_run`).
+    The digest is a parameter only so the real-Postgres test can read rows it inserted
+    under its own digest, isolated from any real record."""
+    return pick_run(list(db.fetch_all(_ROWS_SQL, (digest,))))
+
+
 def gather() -> dict[str, Any]:
     """The facts, read-only. Any failure is ``{"error": ...}``, never a raise."""
     try:
@@ -353,23 +444,11 @@ def gather() -> dict[str, Any]:
         from sibyl.research import weather_predictor as wp
 
         db = SibylDatabase.from_env()
-        rows = db.fetch_all(_ROW_SQL, (PINNED_BAR_DIGEST,))
-        row = None
-        if rows:
-            reason_detail, bar, decided_at, key = rows[0]  # the SELECT's column order
-            row = {
-                "reason_detail": reason_detail,
-                "bar": bar,
-                "decided_at": str(decided_at),
-                "key": key,
-            }
-            for k in ("reason_detail", "bar"):
-                if isinstance(row[k], str):  # a driver that returns jsonb as text
-                    row[k] = json.loads(row[k])
+        run = read_run(db)
         registry = ModelRegistry()
         family = wp._family_rows(registry)
         return {
-            "row": row,
+            **run,
             "registry": {
                 (e.metrics or {}).get("config_hash") or f"row:{mid}": e.status
                 for mid, e in family.items()

@@ -255,7 +255,8 @@ def test_the_classifier_reads_a_row_the_tournament_actually_wrote(tmp_path, monk
     }
     out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
                       "registry": registry, "k_registry": wp.family_trial_count(reg),
-                      "newest_weekly_run": run["reason_detail"]["as_of"]})  # fmt: skip
+                      "newest_weekly_run": run["reason_detail"]["as_of"],
+                      "now": run["reason_detail"]["as_of"]})  # fmt: skip
     assert out["m1"]["status"] == "PASS", out
     assert out["m2"]["status"] == "PASS", out
     assert out["m3"]["status"] == "FAIL" and "≥12" in out["m3"]["detail"]
@@ -288,7 +289,8 @@ def test_a_live_never_scored_theta_in_a_real_run_fails_m1_and_a_retired_one_does
     }
     out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
                       "registry": registry, "k_registry": wp.family_trial_count(reg),
-                      "newest_weekly_run": run["reason_detail"]["as_of"]})  # fmt: skip
+                      "newest_weekly_run": run["reason_detail"]["as_of"],
+                      "now": run["reason_detail"]["as_of"]})  # fmt: skip
     detail = out["m1"]["detail"]
     assert out["m1"]["status"] == "FAIL", out["m1"]
     failed, _, pending = detail.partition("; not yet judged")
@@ -320,7 +322,8 @@ def test_f1_a_theta_that_fails_closed_every_week_fails_m1(tmp_path, monkeypatch)
     }
     out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
                       "registry": registry, "k_registry": wp.family_trial_count(reg),
-                      "newest_weekly_run": run["reason_detail"]["as_of"]})  # fmt: skip
+                      "newest_weekly_run": run["reason_detail"]["as_of"],
+                      "now": run["reason_detail"]["as_of"]})  # fmt: skip
     assert out["m1"]["status"] == "FAIL" and specs[B].name in out["m1"]["detail"], out["m1"]
 
 
@@ -352,7 +355,8 @@ def test_a_theta_retired_after_two_unscored_runs_still_fails_m1(tmp_path, monkey
     }
     out = P.classify({"row": {"reason_detail": run["reason_detail"], "bar": run["bar"]},
                       "registry": registry, "k_registry": wp.family_trial_count(reg),
-                      "newest_weekly_run": run["reason_detail"]["as_of"]})  # fmt: skip
+                      "newest_weekly_run": run["reason_detail"]["as_of"],
+                      "now": run["reason_detail"]["as_of"]})  # fmt: skip
     assert out["m1"]["status"] == "FAIL" and specs[C].name in out["m1"]["detail"], out["m1"]
 
 
@@ -389,12 +393,15 @@ def test_f2_with_no_readable_weekly_round_the_record_must_be_under_eight_days_ol
     out = P.classify(facts)
     assert out["m1"]["status"] == status, out["m1"]
     if status == "FAIL":
-        assert "record missing for the newest weekly run" in out["m1"]["detail"]
+        assert out["m1"]["detail"].startswith("weekly runs stopped (newest record ")
 
 
-def test_f2_no_freshness_reference_at_all_is_skip():
+def test_f2_no_freshness_reference_at_all_is_a_named_fail():
+    """Round 4 (ruling 3): no clock is a named FAIL, no longer SKIP."""
     facts = _facts([_member("a", judged=_judged())], newest_weekly_run=None, now=None)
-    assert {P.classify(facts)[m]["status"] for m in ("m1", "m2", "m3")} == {"SKIP"}
+    out = P.classify(facts)
+    assert {out[m]["status"] for m in ("m1", "m2", "m3")} == {"FAIL"}
+    assert "no readable clock" in out["m1"]["detail"]
 
 
 def test_n1_a_judgement_from_an_earlier_run_is_not_this_runs():
@@ -607,28 +614,24 @@ def _stub_reads(monkeypatch, rows, *, newest=AS_OF):
     return db
 
 
-def test_f10_gather_reads_a_real_shaped_row_and_takes_the_sqls_first(monkeypatch):
-    """A driver returns tuples, maybe jsonb as TEXT, in the SQL's order: gather takes the
-    first row as the newest run and never re-sorts."""
+def test_f10_gather_reads_real_shaped_rows_and_picks_the_newest_run(monkeypatch):
+    """A driver returns tuples, maybe jsonb as TEXT. gather picks the newest run by as_of
+    in Python (round 4), not by the order the rows arrive in."""
     import json
 
     newest = {"as_of": AS_OF, "k": 12, "family": [_member("a", judged=_judged())]}
     older = {"as_of": "2026-10-05T06:42:03+00:00", "k": 12, "family": []}
     bar = {"bar_digest": P.PINNED_BAR_DIGEST}
-    rows = [(json.dumps(newest), json.dumps(bar), "2026-10-12 06:50:00+00", "k1"),
-            (older, bar, "2026-10-13 09:00:00+00", "k2")]  # fmt: skip
+    rows = [(12, older["as_of"], "no_promotion", older, bar, "2026-10-13 09:00:00+00", "k2"),
+            (10, AS_OF, "no_promotion", json.dumps(newest), json.dumps(bar),
+             "2026-10-12 06:50:00+00", "k1")]  # fmt: skip
     db = _stub_reads(monkeypatch, rows)
     facts = P.gather()
     assert facts["row"]["reason_detail"] == newest and facts["row"]["bar"] == bar
+    assert facts["row"]["verdict_id"] == 10 and facts["corrupt_row"] is None
     assert facts["newest_weekly_run"] == AS_OF and facts["now"]
     assert P.classify(facts)["m1"]["status"] == "PASS"
-    sql = db.sql[0][0]
-    # Ordered by the run's as_of; a malformed as_of sorts last instead of aborting the read
-    # (round 3). The cast's real behaviour is pinned against Postgres in
-    # tests/integration/test_check_v111_weather_pg.py.
-    assert "ORDER BY CASE" in sql and "THEN (reason_detail->>'as_of')::timestamptz" in sql
-    assert "ELSE '-infinity'::timestamptz" in sql
-    assert "written_by = 'auto:tournament'" in sql
+    assert "written_by = 'auto:tournament'" in db.sql[0][0]
 
 
 def test_f7_gather_appends_the_read_only_guc_to_a_preset_pgoptions(monkeypatch):
@@ -656,3 +659,230 @@ def test_gather_reads_read_only_and_turns_any_fault_into_an_error(monkeypatch):
     import os
 
     assert os.environ["PGOPTIONS"] == "-c default_transaction_read_only=on"
+
+
+# ── PR-A round 4 (tau's rulings on the round-3 delta panel, 2026-09-29) ──────────────
+
+
+def _db_row(verdict_id: int, detail: Any, *, as_of: Any = None, code: str = "no_promotion"):
+    """One row as the probe's SQL returns it: verdict_id, as_of as TEXT, reason_code,
+    reason_detail, bar, decided_at, idempotency_key."""
+    as_text = as_of if as_of is not None else (detail or {}).get("as_of")
+    return (verdict_id, as_text, code, detail, {"bar_digest": P.PINNED_BAR_DIGEST},
+            "2026-10-12 06:50:00+00", f"k{verdict_id}")  # fmt: skip
+
+
+def _good_detail(as_of: str = AS_OF) -> dict[str, Any]:
+    return {"as_of": as_of, "k": 12, "family": [_member("a", judged=_judged(round_at=as_of))]}
+
+
+def test_r4_the_sql_casts_nothing_and_the_order_is_decided_in_python(monkeypatch):
+    """Ruling 1: no cast in SQL (a cast either aborts the read or, guarded, sorts a
+    malformed row away). The WHERE-matched rows come back with as_of as text."""
+    db = _stub_reads(monkeypatch, [_db_row(10, _good_detail())])
+    P.gather()
+    sql = db.sql[0][0]
+    assert "::" not in sql and "ORDER BY" in sql and "LIMIT" not in sql
+    assert "reason_detail->>'as_of'" in sql and "verdict_id" in sql and "reason_code" in sql
+    assert "written_by = 'auto:tournament'" in sql
+
+
+@pytest.mark.parametrize("newest", [AS_OF, None], ids=["weekly-readable", "weekly-unreadable"])
+def test_r4_a_malformed_newest_write_is_a_named_fail_never_the_previous_run(monkeypatch, newest):
+    """GLM F-1 / OpenAI #1: run N wrote a malformed as_of, run N-1's record is valid and
+    fresh. Reading N-1 would PASS on last week's verdict; the probe names N instead."""
+    prev = _good_detail("2026-10-12T06:42:05+00:00")
+    rows = [_db_row(11, {"as_of": "not-a-date", "k": 12, "family": []}), _db_row(10, prev)]
+    _stub_reads(monkeypatch, rows, newest=newest)
+    out = P.classify(P.gather())
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert "corrupt family_run record" in out[m]["detail"]
+        assert "verdict 11" in out[m]["detail"] and "not-a-date" in out[m]["detail"]
+        assert "verdict 10" in out[m]["detail"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["2026-02-30T00:00:00+00:00", "9999-12-31T23:59:59-05:00", None],
+    ids=["feb-30", "overflow", "no-as_of"],
+)
+def test_r4_an_unparseable_only_row_is_a_named_fail_never_a_skip(monkeypatch, bad):
+    detail = {"as_of": bad, "k": 12, "family": [_member("a", judged=_judged())]}
+    _stub_reads(monkeypatch, [_db_row(10, detail, as_of=bad or "")])
+    out = P.classify(P.gather())
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert "corrupt family_run record" in out[m]["detail"] and "verdict 10" in out[m]["detail"]
+
+
+def test_r4_an_older_malformed_row_is_history_and_the_newest_valid_run_stands(monkeypatch):
+    """Control: a malformed row written BEFORE the newest valid record is not this run."""
+    rows = [_db_row(11, _good_detail()), _db_row(9, {"as_of": "not-a-date"})]
+    _stub_reads(monkeypatch, rows)
+    assert P.classify(P.gather())["m1"]["status"] == "PASS"
+
+
+def test_r4_python_orders_by_as_of_then_verdict_id(monkeypatch):
+    """The newest run by as_of wins over a later write of an older run; on one as_of
+    the later write wins."""
+    older = _good_detail("2026-10-05T06:42:03+00:00")
+    newest = _good_detail()
+    rerun = _good_detail("2026-10-12T02:42:05-04:00")  # the same instant, another offset
+    picked = P.pick_run([_db_row(12, older), _db_row(10, newest)])
+    assert picked["row"]["verdict_id"] == 10 and picked["corrupt_row"] is None
+    assert P.pick_run([_db_row(10, newest), _db_row(11, rerun)])["row"]["verdict_id"] == 11
+    assert P.pick_run([]) == {"row": None, "corrupt_row": None}
+
+
+def _two(second: dict[str, Any]) -> dict[str, Any]:
+    """A valid member ALONGSIDE the one under test: corruption must never hide behind a
+    good member (OpenAI #3)."""
+    return _facts([_member("a", judged=_judged()), second])
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        _member("b", judged=_judged(n=-1)),
+        _member("b", judged=_judged(coverage=[None, None])),
+        _member("b", judged=_judged(coverage=[None, 12])),
+        _member("b", judged=_judged(coverage=[12, None])),
+        _member("b", judged=_judged(method="bonferroni", coverage=[12, None])),
+        _member("b", judged=_judged(method="bonferroni", coverage=[None, -1])),
+        _member("b", judged=_judged(method="unknown", coverage=[None, 12])),
+    ],
+    ids=[
+        "negative-n_events",
+        "maxstat-none-none",
+        "maxstat-none-k",
+        "maxstat-n-none",
+        "bonferroni-k-none",
+        "bonferroni-negative-k",
+        "unknown-method-none",
+    ],  # fmt: skip
+)
+def test_r4_a_corrupt_member_beside_a_valid_one_is_a_named_fail(member):
+    out = P.classify(_two(member))
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "corrupt family_run record" in out[m]["detail"]
+        assert "family[1] (b)" in out[m]["detail"], out[m]
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        _member("b", judged=_judged(method="bonferroni", coverage=[None, 12])),
+        _member("b", judged=_judged(method="none", coverage=[None, None])),
+        _member("b", judged=_judged(method="none", coverage=[None, 12])),
+        _member("b", judged=_judged(n=0, method="none", coverage=[None, 12])),
+    ],
+    ids=["bonferroni-no-matrix", "none-k-unreadable", "none-too-small", "none-zero-events"],
+)
+def test_r4_the_writers_own_none_coverage_is_not_corrupt(member):
+    """weather_paired_gate._round_record writes coverage [n_digests, k]: n_digests is None
+    with no family matrix (methods "none" and "bonferroni"), k is None only when K was
+    unreadable (method "none"). Those are the writer's records."""
+    out = P.classify(_two(member))
+    assert out["m1"]["status"] == "PASS" and out["m2"]["status"] == "PASS", out
+
+
+def test_r4_a_negative_k_is_a_named_corrupt_fail():
+    out = P.classify(_facts([_member("a", judged=_judged())], k=-1, k_registry=-1))
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "corrupt family_run record" in out[m]["detail"]
+
+
+@pytest.mark.parametrize("where", ["as_of", "round_at"], ids=["record-as_of", "judged-round_at"])
+def test_r4_an_overflowing_timestamp_is_a_named_corrupt_fail_never_a_raise(where):
+    huge = "9999-12-31T23:59:59-05:00"
+    facts = _facts([_member("a", judged=_judged(round_at=huge if where == "round_at" else AS_OF))],
+                   as_of=huge if where == "as_of" else AS_OF)  # fmt: skip
+    out = P.classify(facts)
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "corrupt family_run record" in out[m]["detail"]
+
+
+@pytest.mark.parametrize("now", [None, "not-a-clock", "0001-01-01T00:00:00+01:00"])
+def test_r4_no_readable_clock_is_a_named_fail(now):
+    """Ruling 3: a classifier contract. gather() always supplies now, but classify must
+    not skip both age guards without one."""
+    out = P.classify(_facts([_member("a", judged=_judged())], now=now))
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "no readable clock" in out[m]["detail"], out[m]
+
+
+_PASS_FAMILY = [_member("a", judged=_judged())]
+
+
+@pytest.mark.parametrize("code", ["refused:no_baseline_round", "refused:no_baseline_challenger"])
+def test_r4_a_tombstone_is_a_fail_for_either_refusal_code(code):
+    """Ruling 4: sibyl-0c's round refusal writes the second code; it flows through with no
+    probe change."""
+    reason = code.split(":", 1)[1]
+    facts = _facts(_PASS_FAMILY)
+    facts["row"] = {"reason_code": code,
+                    "reason_detail": {"as_of": AS_OF, "refused": reason, "detail": "why"}}  # fmt: skip
+    out = P.classify(facts)
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert f"refused: {reason.replace('_', ' ')}" in out[m]["detail"]
+
+
+@pytest.mark.parametrize(
+    ("code", "extra"),
+    [
+        ("no_promotion", {"refused": ""}),
+        ("no_promotion", {"refused": None}),
+        ("refused:no_baseline_round", {}),
+        ("refused:", {}),
+    ],
+    ids=["empty-refused-key", "null-refused-key", "code-only", "bare-prefix"],
+)
+def test_r4_a_tombstone_never_keys_on_truthiness(code, extra):
+    """The verify's H1: refused='' beside a PASS-shaped family passed. A refused key of any
+    value, or a refused: code, is a tombstone."""
+    facts = _facts(_PASS_FAMILY)
+    facts["row"] = {"reason_code": code,
+                    "reason_detail": {"as_of": AS_OF, "k": 12, "family": _PASS_FAMILY} | extra}  # fmt: skip
+    out = P.classify(facts)
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "refused" in out[m]["detail"], out[m]
+
+
+def test_r4_a_real_run_is_not_a_tombstone():
+    """Control: the writer's normal codes never read as a refusal."""
+    for code in ("no_promotion", "promoted:weather_blend_x"):
+        facts = _facts(_PASS_FAMILY)
+        facts["row"]["reason_code"] = code
+        assert P.classify(facts)["m1"]["status"] == "PASS", code
+
+
+def _plus(ts: str, **delta: Any) -> str:
+    from datetime import datetime, timedelta
+
+    return (datetime.fromisoformat(ts) + timedelta(**delta)).isoformat()
+
+
+@pytest.mark.parametrize(
+    ("now", "status"),
+    [(_plus(AS_OF, days=8), "PASS"), (_plus(AS_OF, days=8, microseconds=1), "FAIL")],
+    ids=["exactly-8d", "8d-plus-1us"],
+)
+def test_r4_the_age_limit_is_strict_at_the_instant(now, status):
+    out = P.classify(_facts(_PASS_FAMILY, now=now))
+    assert out["m1"]["status"] == status, out["m1"]
+    if status == "FAIL":
+        assert out["m1"]["detail"].startswith("weekly runs stopped (newest record ")
+
+
+@pytest.mark.parametrize(
+    ("now", "status"),
+    [(_plus(AS_OF, hours=-1), "PASS"), (_plus(AS_OF, hours=-1, microseconds=-1), "FAIL")],
+    ids=["exactly-1h-ahead", "1h-plus-1us-ahead"],
+)
+def test_r4_the_future_slack_is_strict_at_the_instant(now, status):
+    out = P.classify(_facts(_PASS_FAMILY, now=now))
+    assert out["m1"]["status"] == status, out["m1"]
+    if status == "FAIL":
+        assert "is in the future" in out["m1"]["detail"]
