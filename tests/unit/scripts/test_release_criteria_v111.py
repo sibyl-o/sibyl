@@ -704,3 +704,33 @@ def test_r4_m5_a_failed_fetch_names_the_host_and_prints_nothing_from_its_output(
     status, detail = rows["M5"]
     assert status == "SKIP" and detail.startswith("fakehost "), (status, detail)
     assert not [g for g in rows if g.startswith("M5/")], rows
+
+
+# ── PR-A round 5 (tau's rulings on the round-4 delta panel, 2026-09-29) ──────────────
+
+
+@pytest.mark.parametrize(
+    ("line", "status"),
+    [
+        ('Accepted 2026-10-01 "​".', "FAIL"),
+        ('Accepted 2026-10-01 " ​ ".', "FAIL"),
+        ('Accepted 2026-10-01 "—".', "FAIL"),
+        ('Accepted 2026-10-01 "...".', "FAIL"),
+        ('Accepted 2026-10-01 "​" then "Accept as written".', "PASS"),
+        ('Accepted 2026-10-01 "OK".', "PASS"),
+    ],
+    ids=[
+        "zero-width-space",
+        "spaced-zero-width",
+        "dash-only",
+        "dots-only",
+        "zws-then-phrase",
+        "two-letters",
+    ],  # fmt: skip
+)
+def test_r5_m9_the_quote_pair_holds_an_alphanumeric(tmp_path: Path, line, status):
+    """Ruling 5: a quote pair that holds no letter or digit quotes no operator words."""
+    got = _m(tmp_path, "check_m9", adr=_ADR_OK.format(s=line))
+    assert got[0] == status, got
+    if status == "FAIL":
+        assert "quotes no operator words" in got[1]

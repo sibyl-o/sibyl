@@ -961,16 +961,16 @@ check_m8() {
 # FAILs. The author still writes the line; the quote is what M9 can check.
 M9_ADR="docs/adr/026-v1.1-readiness.md"
 
-# True when some quote pair, taken IN ORDER, holds a character that is neither a space
-# nor a quote (tau, round 4): " ", a tab, "" "" and """ quote no words, and the text
-# between two pairs is not inside either.
+# True when some quote pair, taken IN ORDER, holds a letter or digit (tau, rounds 4-5):
+# " ", a tab, a zero-width space, "—", "" "" and """ quote no words, and the text between
+# two pairs is not inside either.
 m9_quotes_words() {
     local rest="$1" quoted
     while [[ "$rest" == *\"*\"* ]]; do
         rest="${rest#*\"}"
         quoted="${rest%%\"*}"
         rest="${rest#*\"}"
-        [[ "$quoted" == *[![:space:]]* ]] && return 0
+        [[ "$quoted" == *[[:alnum:]]* ]] && return 0
     done
     return 1
 }
