@@ -194,9 +194,10 @@ def _validate_domain_token(domain: str) -> str:
 #: challenger into a new file: the v3 file started empty, and its first weekly round
 #: (as_of 2026-09-28T06:51Z) ran without one and exited 0, with no bar to judge against
 #: (``NO_BASELINE_BAR``), until the baseline was seeded by hand at 23:00Z that day. The
-#: weekly round now REFUSES, rc 1, on a state with no
-#: active baseline (``scripts/tournament_round.py``); the remedy is
-#: ``scripts/seed_tournament_challengers.py --domain weather``. The family re-enters the
+#: weekly round now REFUSES, rc 1, on a state with no ACTIVE baseline
+#: (``scripts/tournament_round.py``, ``baseline_refusal``); the remedy is
+#: ``scripts/seed_tournament_challengers.py --domain weather``, or reactivating the
+#: inactive one the refusal names. The family re-enters the
 #: file free, because its budget is counted from the registry.
 WEATHER_VENUE_STATE_PATH = Path("data/research/tournament_state_weather_venue_v3.json")
 
@@ -1445,6 +1446,18 @@ class Tournament:
         # method exists to close. Blank is MISSING DATA, not an assertion.
         return name.endswith(_BASELINE_NAME_SUFFIX)
 
+    #: The bar comes from an artifact outside the tournament (equities: the model's
+    #: metadata), not from a constructor constant or a measured baseline. The round script
+    #: never refuses such a domain for want of a baseline: it scores, prune and promotion
+    #: stay off while the artifact is unreadable, and seeding a baseline would REPLACE the
+    #: gate bar with the incumbent's own score (_baseline_reference_ic prefers a measured
+    #: baseline).
+    BAR_IS_EXTERNAL: bool = False
+    #: Every run must score an ACTIVE baseline: weather's weekly family record counts runs
+    #: by the baseline's round instants, so a run with no baseline round is uncounted even
+    #: while an inactive baseline's past rounds still set a bar.
+    REQUIRES_ACTIVE_BASELINE: bool = False
+
     def baseline_names(self) -> list[str]:
         """Every roster entry that IS the bar (:meth:`_is_baseline`), active or not, sorted."""
         return sorted(
@@ -1539,6 +1552,12 @@ class Tournament:
         """
         measured = self._measured_baseline_ic()
         return measured if measured is not None else self.baseline_ic
+
+    def baseline_reference_ic(self) -> float | None:
+        """The effective bar now (:meth:`_baseline_reference_ic`): the measured mean over
+        every baseline entry's rounds, active or not, else the static bar; None when
+        there is no bar."""
+        return self._baseline_reference_ic()
 
     def _is_promotion_eligible(
         self,
@@ -2857,6 +2876,7 @@ class EquityTournament(Tournament):
     #: a different WorkingDirectory would silently find no metadata, refuse
     #: every bar, and go quiet — fail-closed, but dead on arrival with no signal.
     BAR_METADATA_PATH = Path(__file__).resolve().parents[3] / "models/equities_v7/metadata.json"
+    BAR_IS_EXTERNAL = True
 
     def __init__(
         self,
@@ -3309,6 +3329,7 @@ class WeatherTournament(Tournament):
     """
 
     PROMOTION_BAR: PromotionBar = WEATHER_PROMOTION_BAR
+    REQUIRES_ACTIVE_BASELINE = True
     # Taken FROM the bar, not inherited: a later edit to the base class's
     # constants must not move a registered weather threshold.
     AUTO_PROMOTE_IC_DELTA_REQUIRED = WEATHER_PROMOTION_BAR.ic_delta

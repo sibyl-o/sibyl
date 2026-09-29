@@ -5,9 +5,10 @@ nothing carried the baseline challenger over. The first v3 round (as_of
 2026-09-28T06:51Z on gmk) had no ``weather_v2_baseline``, so every decision was
 ``NO_BASELINE_BAR``, and it exited 0. The baseline was seeded by hand at 23:00Z.
 
-Now a round whose tournament has no static bar and no ACTIVE baseline entry refuses
-before anything is registered, scored or written, with rc 1, naming the challenger to
-seed. The weekly run records the refusal through the family_run writer, so the v1.1.1
+Now a round refuses before anything is registered, scored or written, rc 1, naming the
+fix (``baseline_refusal``, round 2): (a) any domain whose bar is not external, when there
+is no bar and this run cannot make one; (b) weather, also when its baseline is inactive.
+Equities' external bar keeps its old behaviour. The weekly run records the refusal through the family_run writer, so the v1.1.1
 probe (``scripts/check_v111_weather.py``) FAILs M1-M3 on this run instead of reading the
 previous week's record as current. The refusal never depends on that write.
 """
@@ -26,7 +27,13 @@ from unittest.mock import MagicMock
 import pytest
 
 import sibyl.research.verdicts as V
-from sibyl.research.tournament import CryptoTournament, EquityTournament, WeatherTournament
+from sibyl.research.tournament import (
+    ChallengerSpec,
+    CryptoTournament,
+    EquityTournament,
+    RoundResult,
+    WeatherTournament,
+)
 
 from ..research.test_weather_challenger import BASE, EV_A, EV_B, REG, _round_script, _scorer
 from ..research.test_weather_venue_fitness import AS_OF, _db_of
@@ -69,14 +76,15 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
-    monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
+    queue = MagicMock()
+    monkeypatch.setattr(rq, "ResearchQueue", queue)
     monkeypatch.setattr(wp, "_utcnow", lambda: REG)
     _scorer(monkeypatch, _db_of(EV_A, EV_B))
     rows: list[dict[str, Any]] = []
     monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
     monkeypatch.setattr(retrain_loop, "_resolve_registry_db", lambda registry, db=None: object())
     monkeypatch.setattr(tr, "_INSTANCES", {})
-    return {"rows": rows, "tr": tr}
+    return {"rows": rows, "tr": tr, "queue": queue}
 
 
 def _main(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> int:
@@ -88,8 +96,38 @@ def _main(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> int:
     return mod.main()
 
 
-def _refusals(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [r for r in rows if r["reason_code"] == "refused:no_baseline_challenger"]
+def _refusals(
+    rows: list[dict[str, Any]], code: str = "refused:no_baseline_challenger"
+) -> list[dict[str, Any]]:
+    return [r for r in rows if r["reason_code"] == code]
+
+
+def _baseline(t: Any, name: str, *, rounds: int = 0, active: bool = True) -> None:
+    """Put a baseline entry on ``t``'s roster with ``rounds`` scored weekly rounds."""
+    t.register_challenger(ChallengerSpec(name=name, parent_model_id="incumbent"))
+    for i in range(rounds):
+        at = f"2026-09-{7 + 7 * i:02d}T06:42:00+00:00"
+        t.record_round(RoundResult(name, at, 0.80, 25, 125, pred_std=0.2))
+    t.state.challengers[name]["active"] = active
+    t.state.save(t.state_path)
+
+
+def _probe_reads(*written: tuple[str, dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
+    """Rows as the probe's SQL returns them, one per (reason_code, detail, bar), in write
+    order; jsonb as a text-returning driver gives it. Then the REAL pick_run and classify."""
+    rows = [
+        (i, d["as_of"], code, json.dumps(d), json.dumps(bar), "2026-09-24", f"k{i}")
+        for i, (code, d, bar) in enumerate(written, start=1)
+    ]
+    picked = PROBE.pick_run(rows)
+    assert picked["corrupt_row"] is None, picked
+    return PROBE.classify(
+        {**picked, "registry": {}, "k_registry": 12,
+         "newest_weekly_run": "2026-09-17T00:00:00+00:00", "now": "2026-09-24T01:00:00+00:00"}
+    )  # fmt: skip
+
+
+LAST_WEEK = {"as_of": "2026-09-17T00:00:00+00:00", "k": 12, "selected": None, "family": []}
 
 
 def _files(root: Path) -> dict[str, bytes]:
@@ -117,8 +155,9 @@ def test_a_weekly_round_with_no_baseline_refuses_naming_it(tmp_path, monkeypatch
 
 def test_the_refusal_tombstone_fails_the_probe_naming_the_challenger(tmp_path, monkeypatch, env):
     """Through the real probe: the tombstone is the family_run writer's own row, under
-    this run's as_of and the pinned bar-v3 digest, and the probe's classify FAILs M1-M3
-    naming the missing challenger, never last week's record."""
+    this run's as_of and the pinned bar-v3 digest. The probe's pick_run takes it as a
+    VALID row (a canonical as_of, so not a malformed-row FAIL) over last week's record,
+    and classify FAILs M1-M3 naming the refusal and the missing challenger."""
     assert _main(monkeypatch, _gmk_argv(tmp_path)) == 1
     (tomb,) = _refusals(env["rows"])
     # the probe's WHERE clause, row for row
@@ -137,13 +176,9 @@ def test_the_refusal_tombstone_fails_the_probe_naming_the_challenger(tmp_path, m
         BASE,
         V3,
     )
-    last_week = {"as_of": "2026-09-17T00:00:00+00:00", "k": 12, "selected": None, "family": []}
-    newest = max([last_week, detail], key=lambda d: d["as_of"])
-    out = PROBE.classify(
-        {"row": {"reason_detail": newest, "bar": tomb["bar"]}, "registry": {},
-         "k_registry": 12, "newest_weekly_run": "2026-09-17T00:00:00+00:00",
-         "now": "2026-09-24T01:00:00+00:00"}
-    )  # fmt: skip
+    out = _probe_reads(
+        ("no_promotion", LAST_WEEK, tomb["bar"]), (tomb["reason_code"], detail, tomb["bar"])
+    )
     for m in ("m1", "m2", "m3"):
         assert out[m]["status"] == "FAIL", out[m]
         assert "refused: no baseline challenger" in out[m]["detail"]
@@ -183,26 +218,34 @@ def test_control_a_role_baseline_counts_and_a_role_candidate_does_not(tmp_path):
             lambda p: EquityTournament(
                 state_path=p / "e.json", bar_metadata_path=p / "no_metadata.json"
             ),
-            True,
+            False,
         ),
+        (lambda p: CryptoTournament(state_path=p / "c.json", baseline_ic=None), True),
         (lambda p: WeatherTournament(state_path=p / "w.json"), True),
     ],
-    ids=["crypto-static-bar", "equities-resolved-bar", "equities-unresolved-bar", "weather"],
+    ids=[
+        "crypto-static-bar",
+        "equities-resolved-bar",
+        "equities-unresolved-external-bar",
+        "crypto-built-with-no-bar",
+        "weather",
+    ],
 )
 def test_scope_only_a_tournament_with_no_bar_refuses(tmp_path, make, refuses):
-    """Scoped to NO_BASELINE_BAR: no static bar AND no active baseline. gmk's equities
-    state holds no baseline (2026-09-29) and its bar resolves from the metadata, so
-    scoping by the seed table would fail its weekly round."""
+    """With no baseline on the roster, (a) refuses exactly when there is no bar: a static
+    bar is one, and an EXTERNAL bar never refuses, resolved or not (equities keeps its old
+    behaviour). gmk's equities state holds no baseline (2026-09-29), so scoping by the
+    seed table would have failed its weekly round."""
     t = make(tmp_path)
     assert t.baseline_names() == []
     assert (_round_script().baseline_refusal(t, t.domain) is not None) is refuses
 
 
-def test_an_inactive_baseline_refuses_as_inactive_and_writes_nothing(
+def test_an_inactive_baseline_that_never_scored_refuses_as_no_bar(
     tmp_path, monkeypatch, env, capsys
 ):
-    """An inactive baseline is never scored, so there is still no bar. The seed script
-    would say already-seeded, so the refusal says INACTIVE and names it."""
+    """(a): an inactive baseline with no scored round gives no bar, and no run scores it.
+    The seed script would say already-seeded, so the refusal says INACTIVE and names it."""
     SEED.seed_domain("weather")
     t = WeatherTournament(state_path=tmp_path / V3)
     t.state.challengers[BASE]["active"] = False
@@ -210,10 +253,88 @@ def test_an_inactive_baseline_refuses_as_inactive_and_writes_nothing(
     before = (tmp_path / V3).read_bytes()
     assert _main(monkeypatch, _gmk_argv(tmp_path)) == 1
     err = capsys.readouterr().err
-    assert f"the baseline challenger {BASE} in {V3} is INACTIVE" in err
+    assert f"the baseline challenger {BASE} in {V3} is INACTIVE and has no scored round" in err
     assert (tmp_path / V3).read_bytes() == before
     (tomb,) = _refusals(env["rows"])
     assert tomb["reason_detail"]["inactive"] == [BASE]
+    assert tomb["reason_detail"]["challenger"] == BASE
+
+
+def test_weather_refuses_an_inactive_baseline_even_when_its_rounds_set_a_bar(
+    tmp_path, monkeypatch, env, capsys
+):
+    """(b), weather only: the inactive baseline's past rounds still set a bar (0.80), so
+    (a) does not fire, but this run would score no baseline round and its weekly record
+    could not count it. Refused as inactive_baseline_challenger, recorded, and the probe
+    FAILs on it."""
+    t = WeatherTournament(state_path=tmp_path / V3)
+    _baseline(t, BASE, rounds=2, active=False)
+    before = (tmp_path / V3).read_bytes()
+    assert _main(monkeypatch, _gmk_argv(tmp_path)) == 1
+    err = capsys.readouterr().err
+    assert f"the baseline challenger {BASE} in {V3} is INACTIVE: its past rounds" in err
+    assert t.baseline_reference_ic() == pytest.approx(0.80)
+    assert (tmp_path / V3).read_bytes() == before
+    assert _refusals(env["rows"]) == []
+    (tomb,) = _refusals(env["rows"], "refused:inactive_baseline_challenger")
+    detail = tomb["reason_detail"]
+    assert (detail["refused"], detail["challenger"], detail["inactive"]) == (
+        "inactive_baseline_challenger",
+        BASE,
+        [BASE],
+    )
+    out = _probe_reads(
+        ("no_promotion", LAST_WEEK, tomb["bar"]), (tomb["reason_code"], detail, tomb["bar"])
+    )
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL"
+        assert "refused: inactive baseline challenger" in out[m]["detail"]
+
+
+def test_an_inactive_scored_baseline_is_a_bar_where_no_active_one_is_required(tmp_path):
+    """The round-1 flaw (OpenAI leg, tau's verify): an inactive baseline's rounds DO set a
+    bar (_measured_baseline_ic reads every baseline entry), so (a) must not say "no bar".
+    Crypto built with no static bar, and equities with an unreadable metadata bar, each
+    with only an inactive scored baseline, proceed."""
+    mod = _round_script()
+    crypto = CryptoTournament(state_path=tmp_path / "c.json", baseline_ic=None)
+    _baseline(crypto, "crypto_v16b_baseline", rounds=2, active=False)
+    assert mod.baseline_refusal(crypto, "crypto") is None
+    assert crypto.baseline_reference_ic() == pytest.approx(0.80)
+    equities = EquityTournament(
+        state_path=tmp_path / "e.json", bar_metadata_path=tmp_path / "no_metadata.json"
+    )
+    _baseline(equities, "equities_v7_baseline", rounds=2, active=False)
+    assert mod.baseline_refusal(equities, "equities") is None
+
+
+def test_two_baselines_are_an_ambiguous_bar(tmp_path):
+    """Two baseline entries: _measured_baseline_ic refuses to pick one, so a tournament
+    with no static bar has none even though one is active, and no run changes that. It
+    refuses, naming both. A static-bar domain falls back to its bar and proceeds."""
+    mod = _round_script()
+    t = WeatherTournament(state_path=tmp_path / "w.json")
+    _baseline(t, BASE)
+    _baseline(t, "weather_v3_baseline", rounds=1)
+    refusal = mod.baseline_refusal(t, "weather")
+    assert refusal is not None and refusal["refused"] == "no_baseline_challenger"
+    assert (
+        f"2 baseline challengers in {t.state_path} ({BASE}, weather_v3_baseline)"
+        in (refusal["detail"])
+    )
+    crypto = CryptoTournament(state_path=tmp_path / "c.json")
+    _baseline(crypto, "crypto_v16b_baseline")
+    _baseline(crypto, "crypto_v17_baseline", rounds=1)
+    assert mod.baseline_refusal(crypto, "crypto") is None
+
+
+def test_one_active_baseline_with_no_round_yet_proceeds(tmp_path):
+    """A freshly seeded baseline has no round, so no bar YET, but this run scores it
+    before the promote step: (a) does not fire."""
+    t = WeatherTournament(state_path=tmp_path / "w.json")
+    _baseline(t, BASE)
+    assert _round_script().baseline_refusal(t, "weather") is None
+    assert t.baseline_reference_ic() is None
 
 
 # ── what the refusal writes, and when ───────────────────────────────────────────────
@@ -227,13 +348,37 @@ def test_dry_run_refuses_and_writes_nothing(tmp_path, monkeypatch, env, capsys):
     assert _files(tmp_path) == before
 
 
-def test_ticket_mode_refuses_without_a_weekly_record(tmp_path, monkeypatch, env, capsys):
-    """M1's record is one per WEEKLY run (PR-A): a ticket-mode run refuses, rc 1, and
-    appends no family_run row."""
-    argv = ["--domain", "weather", "--max-tickets", "0", "--as-of", AS_OF]
-    assert _main(monkeypatch, argv) == 1
+@pytest.mark.parametrize(
+    "limit", [[], ["--max-tickets", "3"], ["--max-tickets", "0"]], ids=["default", "3", "0"]
+)
+@pytest.mark.parametrize(
+    "flag", [[], ["--skip-promote"], ["--dry-run"]], ids=["plain", "skip", "dry"]
+)
+def test_ticket_mode_refuses_before_a_pending_ticket_is_claimed(
+    tmp_path, monkeypatch, env, capsys, limit, flag
+):
+    """M1's record is one per WEEKLY run (PR-A). A ticket-mode run on a state with no bar
+    refuses, rc 1, with a ticket PENDING, whatever its limit and flags: no queue is
+    opened (so nothing is claimed), nothing is scored, pruned or promoted, and no
+    family_run row is appended."""
+    mod = _round_script()
+    env["queue"].return_value.claim_next.return_value = MagicMock(challenger_name="wx_pending")
+    calls: list[str] = []
+    for fn in (
+        "run",
+        "score_active_challengers",
+        "record_family_matrix",
+        "maybe_auto_promote",
+        "complete_pending_tickets",
+    ):
+        monkeypatch.setattr(mod, fn, lambda *a, _fn=fn, **k: calls.append(_fn))
+    monkeypatch.setattr(
+        WeatherTournament, "prune_underperformers", lambda self, **k: calls.append("prune") or []
+    )
+    assert _main(monkeypatch, ["--domain", "weather", *limit, *flag, "--as-of", AS_OF]) == 1
     assert "REFUSED domain=weather" in capsys.readouterr().err
-    assert env["rows"] == []
+    env["queue"].assert_not_called()
+    assert calls == [] and env["rows"] == []
 
 
 @pytest.mark.parametrize("outage", ["registry", "write-raises", "write-returns-nothing", "no-db"])
@@ -319,17 +464,40 @@ def test_the_tombstone_as_of_is_the_weekly_writers_own_string(tmp_path, monkeypa
     assert seen == [written]
 
 
-def test_an_equities_round_with_no_bar_refuses_and_records_nothing(
-    tmp_path, monkeypatch, env, capsys
+def test_an_unreadable_external_bar_keeps_its_old_behaviour(
+    tmp_path, monkeypatch, env, capsys, caplog
 ):
-    """Equities is in scope only when its metadata bar does not resolve and no baseline
-    is on its roster: the same no-bar state. It has no family_run record, so it refuses,
-    rc 1, names its seed, and writes nothing (it never crashes for want of a writer)."""
-    monkeypatch.setattr(EquityTournament, "BAR_METADATA_PATH", tmp_path / "no_metadata.json")
-    assert _main(monkeypatch, ["--domain", "equities", "--all-active", "--as-of", AS_OF]) == 1
+    """tau, round 2: equities' bar is external (models/equities_v7/metadata.json). With
+    the file unreadable and no baseline, the round still runs, rc 0 (prune and promotion
+    stay off), its ERROR names the file, and nothing advises seeding a baseline: a
+    measured baseline would replace the 0.0563 gate bar with v7's own score."""
+    missing = tmp_path / "no_metadata.json"
+    monkeypatch.setattr(EquityTournament, "BAR_METADATA_PATH", missing)
+    with caplog.at_level(logging.ERROR):
+        assert _main(monkeypatch, ["--domain", "equities", "--all-active", "--as-of", AS_OF]) == 0
     out = capsys.readouterr()
-    assert "[tour-round] REFUSED domain=equities:" in out.err
-    assert "(expected equities_v7_baseline)" in out.err
+    logged = [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("equities bar unresolved" in m and str(missing) in m for m in logged), logged
+    said = "\n".join([out.out, out.err, *logged])
+    assert "REFUSED" not in said
+    assert "seed_tournament_challengers" not in said and "equities_v7_baseline" not in said
+    assert [r for r in env["rows"] if r["reason_code"].startswith("refused:")] == []
+
+
+def test_a_domain_built_with_no_bar_refuses_generically(tmp_path, monkeypatch, env, capsys):
+    """(a) is generic: any domain whose bar is not external. Crypto has a static bar in
+    production; built without one and with no baseline, it refuses rc 1 naming
+    crypto_v16b_baseline, and records nothing (it keeps no family_run record) without
+    crashing for want of a writer."""
+    monkeypatch.setitem(
+        env["tr"]._FACTORIES,
+        "crypto",
+        lambda: CryptoTournament(state_path=tmp_path / "c.json", baseline_ic=None),
+    )
+    assert _main(monkeypatch, ["--domain", "crypto", "--all-active", "--as-of", AS_OF]) == 1
+    out = capsys.readouterr()
+    assert "[tour-round] REFUSED domain=crypto: no baseline challenger in" in out.err
+    assert "(expected crypto_v16b_baseline)" in out.err
     assert json.loads(out.out.strip().splitlines()[-1])["recorded"] is False
     assert env["rows"] == []
 

@@ -723,34 +723,64 @@ def _expected_baseline_name(domain: str) -> str | None:
 def baseline_refusal(tournament: Any, domain: str) -> dict[str, Any] | None:
     """Why this round must not run for want of a baseline challenger, or None.
 
-    Only a tournament whose bar can come from nowhere else refuses: no static bar
-    (``baseline_ic is None``) AND no ACTIVE baseline entry, the state in which every
-    decision is ``NO_BASELINE_BAR``. On gmk (2026-09-29) that is weather alone. Equities'
-    state holds no baseline, but its bar resolves from the model's metadata, so it runs.
-    An inactive baseline is named: it is never scored, and the seed script, finding its
-    name taken, would add nothing.
+    Two conditions, stated apart (tau, round 2):
+
+    (a) Any domain whose bar is not EXTERNAL refuses when there is no bar now
+        (``baseline_reference_ic()`` is None) and this run cannot make one. A run makes
+        the bar only by scoring the roster's ONE baseline entry, and only an active entry
+        is scored. So: no baseline; one inactive baseline that never scored; or two or
+        more, whose bar is ambiguous and refused. A static bar is a bar, so crypto, NFL,
+        MLB, NHL and economics never refuse here; weather has none.
+    (b) A tournament that REQUIRES_ACTIVE_BASELINE (weather) also refuses an INACTIVE
+        baseline whose past rounds still set a bar: this run would score no baseline
+        round, so its weekly record could not count it.
+
+    An EXTERNAL bar (equities' metadata) never refuses and is never told to seed: it
+    scores, prune and promotion stay off while the metadata is unreadable (its
+    constructor's ERROR names the file), and a seeded baseline would replace the gate bar.
     """
-    if tournament.baseline_ic is not None or tournament.active_baseline_names():
+    if tournament.BAR_IS_EXTERNAL:
         return None
-    inactive = tournament.baseline_names()
-    expected = _expected_baseline_name(domain)
+    names = tournament.baseline_names()
+    active = tournament.active_baseline_names()
+    inactive = [n for n in names if n not in active]
     where = str(tournament.state_path)
-    if inactive:
+    challenger: str | None = None
+    if tournament.baseline_reference_ic() is None and not (len(names) == 1 and active):
+        refused = "no_baseline_challenger"
+        if len(names) > 1:
+            detail = (
+                f"{len(names)} baseline challengers in {where} ({', '.join(names)}), so the "
+                "bar is ambiguous and none is used: no bar exists; keep exactly one"
+            )
+        elif names:
+            challenger = names[0]
+            detail = (
+                f"the baseline challenger {challenger} in {where} is INACTIVE and has no "
+                "scored round, so no bar exists; reactivate it (the seed script reports it "
+                "as already seeded and adds nothing)"
+            )
+        else:
+            challenger = _expected_baseline_name(domain)
+            named = f" (expected {challenger})" if challenger else ""
+            detail = (
+                f"no baseline challenger in {where}{named}, so no bar exists; run "
+                f"scripts/seed_tournament_challengers.py --domain {domain}"
+            )
+    elif tournament.REQUIRES_ACTIVE_BASELINE and not active:
+        refused = "inactive_baseline_challenger"
+        challenger = ", ".join(inactive)
         detail = (
-            f"the baseline challenger {', '.join(inactive)} in {where} is INACTIVE, so no "
-            "round scores it and no bar exists; reactivate it (the seed script reports it "
-            "as already seeded and adds nothing)"
+            f"the baseline challenger {challenger} in {where} is INACTIVE: its past rounds "
+            "still set a bar, but this run scores no baseline round, so the weekly record "
+            "could not count it; reactivate it"
         )
     else:
-        named = f" (expected {expected})" if expected else ""
-        detail = (
-            f"no baseline challenger in {where}{named}, so no bar exists; run "
-            f"scripts/seed_tournament_challengers.py --domain {domain}"
-        )
+        return None
     return {
-        "refused": "no_baseline_challenger",
+        "refused": refused,
         "detail": detail,
-        "challenger": expected,
+        "challenger": challenger,
         "inactive": inactive,
         "state_path": where,
     }
@@ -926,9 +956,10 @@ def main() -> int:
     else:
         as_of = args.as_of or _now_iso()
 
-    # A state with no bar to judge against refuses before anything is registered, scored
-    # or written: the round would otherwise exit 0 with every decision NO_BASELINE_BAR,
-    # as weather's first v3 round did (2026-09-28). The weekly run records the refusal
+    # A state with no bar that this run cannot make, or (weather) no active baseline,
+    # refuses before anything is registered, scored or written (baseline_refusal). Weather's
+    # first v3 round (2026-09-28) instead exited 0 with every decision NO_BASELINE_BAR.
+    # The weekly run records the refusal
     # through the family_run writer, so the v1.1.1 probe FAILs on THIS run instead of
     # reading last week's record as current. The refusal never depends on that write.
     refusal = baseline_refusal(tournament, args.domain)
