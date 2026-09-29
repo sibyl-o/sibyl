@@ -18,6 +18,7 @@ import importlib.util
 import json
 import logging
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
@@ -283,6 +284,39 @@ def test_a_recorded_refusal_reports_recorded(tmp_path, monkeypatch, env, capsys)
         "recorded": True,
         "dry_run": False,
     }
+
+
+@pytest.mark.parametrize(
+    "as_of", ["2026-09-23T20:00:00-04:00", None], ids=["offset-as-of", "timer-clock"]
+)
+def test_the_tombstone_as_of_is_the_weekly_writers_own_string(tmp_path, monkeypatch, env, as_of):
+    """PR-A round 5: the probe accepts a family_run as_of only as the writer's canonical
+    output (parsed, UTC, ``.isoformat()`` equal to the string), else a malformed-row FAIL.
+    The refusal writes the round's own as_of: canonical from the clock (the timer, no
+    --as-of) and from an offset --as-of, and the SAME string a seeded run's weekly writer
+    receives as ``run_as_of``."""
+    mod = _round_script()
+    argv = ["--domain", "weather", "--all-active", "--window-days", "7"]
+    argv += ["--as-of", as_of] if as_of else []
+    assert _main(monkeypatch, argv) == 1
+    (tomb,) = _refusals(env["rows"])
+    written = tomb["reason_detail"]["as_of"]
+    assert isinstance(written, str)
+    assert datetime.fromisoformat(written).astimezone(UTC).isoformat() == written
+    if as_of is None:
+        return
+    assert written == "2026-09-24T00:00:00+00:00"
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        mod,
+        "maybe_auto_promote",
+        lambda tournament, dry_run: (
+            seen.append(tournament.run_as_of) or {"n_entries": 0, "n_promoted": 0}
+        ),
+    )
+    SEED.seed_domain("weather")
+    assert _main(monkeypatch, argv) == 0
+    assert seen == [written]
 
 
 def test_an_equities_round_with_no_bar_refuses_and_records_nothing(
