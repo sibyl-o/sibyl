@@ -285,6 +285,36 @@ def test_a_recorded_refusal_reports_recorded(tmp_path, monkeypatch, env, capsys)
     }
 
 
+def test_an_equities_round_with_no_bar_refuses_and_records_nothing(
+    tmp_path, monkeypatch, env, capsys
+):
+    """Equities is in scope only when its metadata bar does not resolve and no baseline
+    is on its roster: the same no-bar state. It has no family_run record, so it refuses,
+    rc 1, names its seed, and writes nothing (it never crashes for want of a writer)."""
+    monkeypatch.setattr(EquityTournament, "BAR_METADATA_PATH", tmp_path / "no_metadata.json")
+    assert _main(monkeypatch, ["--domain", "equities", "--all-active", "--as-of", AS_OF]) == 1
+    out = capsys.readouterr()
+    assert "[tour-round] REFUSED domain=equities:" in out.err
+    assert "(expected equities_v7_baseline)" in out.err
+    assert json.loads(out.out.strip().splitlines()[-1])["recorded"] is False
+    assert env["rows"] == []
+
+
+def test_a_bar_with_no_paired_gate_records_no_tombstone(tmp_path, monkeypatch, env, caplog):
+    """A v1/v2 bar keeps no family_run record, so its refusal writes none (the probe reads
+    bar-v3 rows only)."""
+    from sibyl.research.tournament import WEATHER_PROMOTION_BAR_V2
+
+    t = WeatherTournament(state_path=tmp_path / "w.json")
+    monkeypatch.setattr(t, "PROMOTION_BAR", WEATHER_PROMOTION_BAR_V2)
+    with caplog.at_level(logging.ERROR):
+        recorded = t.record_refused_run(
+            as_of=AS_OF, refused="no_baseline_challenger", detail="d", registry=object()
+        )
+    assert recorded is False and env["rows"] == []
+    assert any("keeps no family_run record" in r.getMessage() for r in caplog.records)
+
+
 # ── the name is best-effort ─────────────────────────────────────────────────────────
 
 
