@@ -229,13 +229,44 @@ def test_pg_a_precondition_that_does_not_hold_rolls_back(kw) -> None:  # noqa: A
     assert db.rows["theta_a"]["status"] == "shadow_production" and db.log == []
 
 
-def test_pg_an_occupied_tier_rolls_back() -> None:
+def test_pg_an_occupied_tier_rolls_back(caplog: pytest.LogCaptureFixture) -> None:
+    """The holder check refuses, not the index: a tier held BEFORE the check is not a lost
+    race, so no concurrent-claimant WARNING."""
     rows = _rows()
     rows["theta_c"] = {"domain": "weather", "status": "paper_active", "version": 1}
     reg, db = _pg(rows)
-    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
-                 require_tier_empty=True) is False  # fmt: skip
+    with caplog.at_level("INFO", logger="sibyl.models.registry"):
+        assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                     require_tier_empty=True) is False  # fmt: skip
     assert db.rows["theta_a"]["status"] == "shadow_production" and db.log == []
+    assert any("held by theta_c" in r.getMessage() for r in caplog.records)
+    assert not any("concurrent claimant" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("holder", "mover", "to"),
+    [
+        (
+            ("crypto_s1", "crypto", "shadow_production"),
+            ("crypto_s2", "experimental"),
+            "shadow_production",
+        ),
+        (("weather_v2", "weather", "production"), ("theta_a", "shadow_production"), "production"),
+    ],
+    ids=["crypto-shadow", "weather-production"],
+)
+def test_pg_require_tier_empty_guards_a_tier_no_index_backs(holder, mover, to) -> None:  # noqa: ANN001
+    """072 indexes only paper_active and the WEATHER shadow tier. On any other tier the
+    holder check is the only thing between ``require_tier_empty`` and a second holder."""
+    rows = _rows()
+    hid, domain, status = holder
+    rows[hid] = {"domain": domain, "status": status, "version": rows.get(hid, {}).get("version", 1)}
+    mid, expected = mover
+    rows[mid] = {"domain": domain, "status": expected, "version": 1}
+    reg, db = _pg(rows)
+    assert _move(reg, mid, expected=expected, to=to, require_tier_empty=True) is False
+    assert (db.rows[mid]["status"], db.rows[hid]["status"]) == (expected, status)
+    assert db.log == []
 
 
 def test_pg_two_writers_one_wins_the_other_is_false(caplog: pytest.LogCaptureFixture) -> None:

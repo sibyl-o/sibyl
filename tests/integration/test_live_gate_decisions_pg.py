@@ -143,13 +143,15 @@ def sdb() -> Any:
         admin.close()
 
 
-def _register(sdb: Any, model_id: str, status: str, *, version: int = 1) -> None:
+def _register(
+    sdb: Any, model_id: str, status: str, *, version: int = 1, domain: str = "weather"
+) -> None:
     from sibyl.models.registry import ModelEntry, ModelRegistry
 
     ModelRegistry(backend="pg", db=sdb).register(
         ModelEntry(
             model_id=model_id,
-            domain="weather",
+            domain=domain,
             version=version,
             path=f"models/{model_id}",
             status=status,
@@ -296,6 +298,20 @@ def test_require_tier_empty_refuses_a_held_tier_on_real_pg(sdb: Any) -> None:
                           require_tier_empty=True, by="auto:canary") is False  # fmt: skip
     assert (reg.get(a).status, reg.get(holder).status) == ("shadow_production", "paper_active")
     assert reg.transitions(a, 1) == []
+
+
+def test_require_tier_empty_holds_where_no_index_backs_it_on_real_pg(sdb: Any) -> None:
+    """072 indexes paper_active and the WEATHER shadow tier only (hedging holds 3 shadows).
+    On crypto's shadow tier the holder check alone keeps ``require_tier_empty`` true."""
+    from sibyl.models.registry import ModelRegistry
+
+    reg = ModelRegistry(backend="pg", db=sdb)
+    holder, b = _uid("crypto_hold"), _uid("crypto_b")
+    _register(sdb, holder, "shadow_production", domain="crypto")
+    _register(sdb, b, "experimental", domain="crypto")
+    assert reg.transition(b, version=1, expected="experimental", to="shadow_production",
+                          require_tier_empty=True, by="t") is False  # fmt: skip
+    assert (reg.get(b).status, reg.get(holder).status) == ("experimental", "shadow_production")
 
 
 def test_a_true_two_connection_race_has_one_winner_and_one_false(sdb: Any) -> None:
