@@ -519,6 +519,23 @@ class UnknownDomainError(ValueError):
     resolves to nothing, the ADR-011 live belt) refuses the boot (#2389)."""
 
 
+class RegistryUnavailableError(RuntimeError):
+    """A domain follows the registry and the registry could not be READ (the database
+    down, a file unreadable). It refuses the boot naming the domain and the cause, never
+    as the backend's raw text (#2389)."""
+
+
+def _registry_read_errors() -> tuple[type[BaseException], ...]:
+    """What a registry read raises when the registry itself is unavailable: the pg
+    backend's ``psycopg2.Error`` (``OperationalError`` for a database that is down), an
+    ``OSError`` or a ``RuntimeError``."""
+    try:
+        import psycopg2
+    except ImportError:  # pragma: no cover - psycopg2 is a core dependency
+        return (OSError, RuntimeError)
+    return (OSError, RuntimeError, psycopg2.Error)
+
+
 def _resolve_registry_model(domain: str, model_dir: str) -> tuple[Any, str]:
     """Resolve a registry sentinel to ``(entry, tier)`` — the shared core of
     ``_resolve_model_dir`` (artifact path) and ``_resolve_production_model_id``
@@ -539,16 +556,22 @@ def _resolve_registry_model(domain: str, model_dir: str) -> tuple[Any, str]:
     """
     from sibyl.models.registry import ModelRegistry
 
-    registry = ModelRegistry()
     tier = "production"
-    if model_dir == "@paper_active":
-        entry = registry.get_paper_active(domain)
-        if entry is not None and entry.path:
-            tier = "paper_active"
+    try:
+        registry = ModelRegistry()
+        if model_dir == "@paper_active":
+            entry = registry.get_paper_active(domain)
+            if entry is not None and entry.path:
+                tier = "paper_active"
+            else:
+                entry = registry.get_production(domain)
         else:
             entry = registry.get_production(domain)
-    else:
-        entry = registry.get_production(domain)
+    except _registry_read_errors() as exc:
+        raise RegistryUnavailableError(
+            f"config model_dir='{model_dir}' for domain '{domain}' follows the registry, "
+            f"but the registry could not be read: {type(exc).__name__}: {exc}"
+        ) from exc
     if entry is None or not entry.path:
         tiers = "paper_active or production" if model_dir == "@paper_active" else "production"
         msg = (
@@ -570,11 +593,22 @@ def _resolve_model_dir(domain: str, model_dir: str) -> str:
     is returned unchanged.
 
     Raises ValueError if a sentinel is used but nothing resolves for the
-    domain — a loud misconfiguration beats silently loading nothing.
+    domain, or it resolves to an artifact that is not on disk — a loud
+    misconfiguration beats silently loading nothing (the economics model,
+    for one, prices rule-based without a word when its posterior is
+    missing). Raises RegistryUnavailableError if the registry cannot be read.
     """
     if model_dir not in _REGISTRY_MODEL_DIR_SENTINELS:
         return model_dir
     entry, tier = _resolve_registry_model(domain, model_dir)
+    if not Path(entry.path).exists():
+        # Relative artifact paths are read against the cwd, which is the model's own
+        # base: the units run from the repo root.
+        raise ValueError(
+            f"config model_dir='{model_dir}' for domain '{domain}' follows the registry to "
+            f"{tier} {entry.model_id}, but its artifact {entry.path!s} is not on disk "
+            f"(cwd {Path.cwd()})"
+        )
     logger.info(
         "factory: %s model_dir=%s follows registry → %s %s (%s)",
         domain,

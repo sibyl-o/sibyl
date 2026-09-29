@@ -133,16 +133,99 @@ def test_a_sentinel_that_resolves_to_nothing_refuses_to_boot(domain, tmp_path, m
         create_domain_registry(_cfg(domain, "@production"), [domain])
 
 
-def test_a_live_config_following_the_registry_refuses_to_boot(monkeypatch):
-    """ADR-011's runtime belt, driven through the boot path. Its own tests call
-    ``create_domain_plugin`` directly, where the refusal does fire."""
+@pytest.mark.parametrize("domain", DOMAINS)
+def test_a_live_config_following_the_registry_refuses_to_boot(domain, monkeypatch):
+    """ADR-011's runtime belt, driven through the boot path, for every domain. Its own
+    tests call ``create_domain_plugin`` directly, where the refusal does fire."""
     _registry_is_never_read(monkeypatch)
     live = SimpleNamespace(
         paper_mode=False,
-        domains={"crypto": SimpleNamespace(model_dir="@production", extra={}, enabled=True)},
+        domains={domain: SimpleNamespace(model_dir="@production", extra={}, enabled=True)},
     )
-    with pytest.raises(ValueError, match="must not follow the registry"):
-        create_domain_registry(live, ["crypto"])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match=f"domain '{domain}' model_dir='@production'"):
+        create_domain_registry(live, [domain])  # type: ignore[arg-type]
+
+
+# ── the review's round-1 fold ────────────────────────────────────────────────────────
+
+#: Every domain whose branch resolves the sentinel (weather is still raw: RSI S3 B3, e2).
+RESOLVING = tuple(d for d in DOMAINS if d != "weather")
+
+
+def _outage(exc: BaseException, where: str) -> Any:
+    """A registry class whose constructor, or whose production read, raises ``exc``."""
+
+    class _Down:
+        def __init__(self, *_a: Any, **_k: Any) -> None:
+            if where == "constructor":
+                raise exc
+
+        def get_production(self, domain: str) -> None:  # noqa: ARG002
+            raise exc
+
+        def get_paper_active(self, domain: str) -> None:  # noqa: ARG002
+            raise exc
+
+    return _Down
+
+
+def _operational_error() -> BaseException:
+    import psycopg2
+
+    return psycopg2.OperationalError("could not connect to server: Connection refused")
+
+
+@pytest.mark.parametrize("where", ["constructor", "get_production"])
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: OSError(2, "No such file or directory"),
+        lambda: RuntimeError("registry backend unavailable"),
+        _operational_error,
+    ],
+    ids=["OSError", "RuntimeError", "OperationalError"],
+)
+@pytest.mark.parametrize("domain", RESOLVING)
+def test_a_registry_outage_refuses_to_boot_by_name(domain, make, where, tmp_path, monkeypatch):
+    """The registry cannot be read: the boot refuses NAMING the domain and the cause, not
+    with the backend's raw text."""
+    from sibyl.cli.factory import RegistryUnavailableError
+
+    monkeypatch.chdir(tmp_path)
+    exc = make()
+    monkeypatch.setattr("sibyl.models.registry.ModelRegistry", _outage(exc, where))
+    with pytest.raises(RegistryUnavailableError) as raised:
+        create_domain_registry(_cfg(domain, "@production"), [domain])
+    assert f"domain '{domain}'" in str(raised.value)
+    assert f"{type(exc).__name__}: " in str(raised.value)
+    assert raised.value.__cause__ is exc
+
+
+@pytest.mark.parametrize("domain", RESOLVING)
+def test_a_production_artifact_missing_on_disk_refuses_to_boot(domain, tmp_path, monkeypatch):
+    """The registry names a path that is not there: refuse by name, never hand the model
+    a directory it will quietly fail to load."""
+    monkeypatch.chdir(tmp_path)
+    _registry_serves(monkeypatch, _Entry(f"{domain}_gone", "models/gone"))
+    with pytest.raises(ValueError, match=rf"{domain}_gone, but its artifact models/gone is not"):
+        create_domain_registry(_cfg(domain, "@production"), [domain])
+
+
+@pytest.mark.parametrize("domain", ["equities", "futures"])
+def test_control_a_domain_without_a_config_gets_no_model_dir_and_no_registry_read(
+    domain, tmp_path, monkeypatch
+):
+    """equities and futures build a plugin even with no ``[domains.<name>]`` table: its
+    model_dir is "" and the registry is never consulted."""
+    monkeypatch.chdir(tmp_path)
+    _registry_is_never_read(monkeypatch)
+    cfg = SibylConfig(
+        risk=RiskConfig(bankroll_cents=50_000),
+        domains={},
+        trader=TraderConfig(mode="paper", contract_ids=[]),
+    )
+    plugin = create_domain_plugin(domain, cfg)
+    assert plugin._model_dir == ""  # type: ignore[attr-defined]
 
 
 # ── CONTROLS (pass on 7ae3149cd too) ───────────────────────────────────────────────────
