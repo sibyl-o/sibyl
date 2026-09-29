@@ -81,6 +81,10 @@ _NO_JUDGEMENT = {
     "r2_unmeasured",
     "not_selected",
     "dsr_uncomputable",
+    # RSI S3-pre (the freeze, fail-closed reads, experimental only): withheld before ranking.
+    "shadow_occupied",
+    "registry_unreadable",
+    "not_experimental",
 }
 
 
@@ -1334,10 +1338,10 @@ _PRE_PR_REASON_CODES = {
 
 
 def test_reasoncode_existing_values_frozen():
-    """CONTROL. PR-2 and PR-3b add codes; they move none."""
+    """CONTROL. PR-2, PR-3b and S3-pre add codes; they move none."""
     assert {n: ReasonCode[n].value for n in _PRE_PR_REASON_CODES} == _PRE_PR_REASON_CODES
     assert {c.name for c in ReasonCode} - set(_PRE_PR_REASON_CODES) <= {
-        "PAIRED_GATE_ABSENT", *_PR3B_REASON_CODES,
+        "PAIRED_GATE_ABSENT", *_PR3B_REASON_CODES, *_S3PRE_REASON_CODES,
     }  # fmt: skip
 
 
@@ -1347,6 +1351,9 @@ _PR3B_REASON_CODES = {
     "EVIDENCE_FLOOR_UNMET", "EVENT_RECORDS_DISAGREE", "CLIMATOLOGY_FLOOR", "R2_NOT_PASS",
     "R2_UNMEASURED", "NOT_SELECTED", "PAIRED_GATE_PASS",
 }  # fmt: skip
+
+#: RSI S3-pre's codes: a passer withheld from shadow before the ranking.
+_S3PRE_REASON_CODES = {"SHADOW_OCCUPIED", "REGISTRY_UNREADABLE", "NOT_EXPERIMENTAL"}
 
 
 def test_every_paired_gate_code_is_a_reason_code():

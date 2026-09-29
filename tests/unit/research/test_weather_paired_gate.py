@@ -659,6 +659,169 @@ def test_a_v3_pass_promotes_to_shadow_and_never_to_production(tmp_path, monkeypa
     assert reg.get_production("weather") is None
 
 
+# ── RSI S3-pre: the freeze, fail-closed reads, experimental only (S3 design v3.1 F1-F3) ─
+
+
+class _Unreadable:
+    """The real registry, except that one read raises (a PG blip on a Monday)."""
+
+    def __init__(self, reg: Any, broken: str) -> None:
+        self._reg, self._broken = reg, broken
+
+    def __getattr__(self, name: str) -> Any:
+        if name == self._broken:
+
+            def _raise(*a: Any, **k: Any) -> Any:
+                raise RuntimeError("connection reset")
+
+            return _raise
+        return getattr(self._reg, name)
+
+
+def test_a_passer_never_sweeps_the_theta_in_flight_in_shadow(tmp_path, monkeypatch):
+    """F1 (EXP3's shape). θ_A holds the weather shadow tier: its single look-1 is in
+    flight. θ_B clears every gate. On the old code θ_B was promoted, and promote()
+    deprecated θ_A: its pre-registered trial abandoned with no recorded decision. The
+    FREEZE withholds θ_B, and θ_A stays. θ_A itself (a passer too) keeps the base loop's
+    idempotent-skip record (round 2: "empty OR already holds the selected θ")."""
+    from sibyl.research.tournament import ReasonCode, WeatherTournament
+
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25(shift=0.03)}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    held, passer = specs[(0.5, 0.5)], specs[(0.25, 0.25)]
+    reg.promote(held.name, "shadow_production")
+    decisions = _decide(t, reg)
+    assert not any(d.promoted for d in decisions.values()), decisions
+    assert decisions[passer.name].reason.code == ReasonCode.SHADOW_OCCUPIED
+    assert WeatherTournament._outcome_for(decisions[passer.name]) == "INSUFFICIENT"
+    assert held.name in str(decisions[passer.name].reason)
+    assert decisions[held.name].reason == "already shadow_production (idempotent skip)"
+    assert reg.get(held.name).status == "shadow_production"
+    assert reg.get(passer.name).status == "experimental"
+
+
+@pytest.mark.parametrize("tier", ["paper_active", "production", "deprecated"])
+def test_a_passer_not_experimental_is_never_moved(tmp_path, monkeypatch, tier: str):
+    """N1 and F16. A θ that reached paper_active (Edge A) or production, and still passes
+    the Monday round, was "promoted" back to shadow every week, emptying the tier it held.
+    A deprecated θ is never resurrected either."""
+    from sibyl.research.tournament import ReasonCode
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    reg.promote(spec.name, tier)
+    d = _decide(t, reg)[spec.name]
+    assert d.promoted is False and d.reason.code == ReasonCode.NOT_EXPERIMENTAL, d.reason
+    assert reg.get(spec.name).status == tier
+
+
+def test_a_served_top_passer_does_not_block_the_next(tmp_path, monkeypatch):
+    """F2. The filter runs BEFORE the ranking. θ_hi (the higher bound) is in paper_active;
+    θ_lo is experimental and the shadow tier is empty. On the old code θ_hi was the run's
+    one selection (and was re-shadowed), and θ_lo was NOT_SELECTED. Now θ_hi is withheld
+    and θ_lo is promoted."""
+    from sibyl.research.tournament import ReasonCode
+
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25(shift=0.03)}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    hi, lo = specs[(0.25, 0.25)], specs[(0.5, 0.5)]
+    reg.promote(hi.name, "paper_active")
+    decisions = _decide(t, reg)
+    assert decisions[lo.name].promoted is True, decisions[lo.name].reason
+    assert decisions[hi.name].reason.code == ReasonCode.NOT_EXPERIMENTAL
+    assert reg.get(hi.name).status == "paper_active"
+    assert reg.get(lo.name).status == "shadow_production"
+
+
+class _SecondGetRaises:
+    """The real registry, except that the SECOND ``get`` of one model raises: the hook's
+    read succeeds, and the base loop's own read, after the ranking, does not."""
+
+    def __init__(self, reg: Any, model_id: str) -> None:
+        self._reg, self._model_id, self._n = reg, model_id, 0
+
+    def get(self, model_id: str) -> Any:
+        if model_id == self._model_id:
+            self._n += 1
+            if self._n >= 2:
+                raise RuntimeError("connection reset")
+        return self._reg.get(model_id)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._reg, name)
+
+
+def test_the_base_loops_own_status_read_fails_closed_for_weather(tmp_path, monkeypatch, caplog):
+    """Round 2 [CODE] HIGH. The hook reads the passer's status; the base loop then reads it
+    AGAIN. That second read failed OPEN (registered, promoted, silently). For weather it
+    now withholds, REGISTRY_UNREADABLE, with a WARNING. Every other domain keeps the
+    fail-open read (test_auto_promote.test_registry_get_raising_fails_open)."""
+    import logging
+
+    from sibyl.research.tournament import ReasonCode, WeatherTournament
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    with caplog.at_level(logging.WARNING, logger="sibyl.research.tournament"):
+        d = _decide(t, _SecondGetRaises(reg, spec.name))[spec.name]
+    assert d.promoted is False and d.reason.code == ReasonCode.REGISTRY_UNREADABLE, d.reason
+    assert WeatherTournament._outcome_for(d) == "INSUFFICIENT"
+    assert reg.get(spec.name).status == "experimental"
+    assert any("fails closed" in r.getMessage() for r in caplog.records)
+
+
+class _OneUnreadable:
+    """The real registry, except that every ``get`` of one model raises."""
+
+    def __init__(self, reg: Any, model_id: str) -> None:
+        self._reg, self._model_id = reg, model_id
+
+    def get(self, model_id: str) -> Any:
+        if model_id == self._model_id:
+            raise RuntimeError("connection reset")
+        return self._reg.get(model_id)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._reg, name)
+
+
+def test_one_unreadable_passer_neither_blocks_the_healthy_one_nor_gets_through(
+    tmp_path, monkeypatch
+):
+    """Round 2 [TEST]: per-passer REGISTRY_UNREADABLE. θ_hi (the higher bound, so the one
+    selection on a fail-open read) cannot be read; θ_lo can. θ_hi is withheld, and θ_lo
+    is promoted."""
+    from sibyl.research.tournament import ReasonCode
+
+    gains = {(0.5, 0.5): _good25(), (0.25, 0.25): _good25(shift=0.03)}
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, gains)
+    hi, lo = specs[(0.25, 0.25)], specs[(0.5, 0.5)]
+    decisions = _decide(t, _OneUnreadable(reg, hi.name))
+    assert decisions[lo.name].promoted is True, decisions[lo.name].reason
+    assert decisions[hi.name].reason.code == ReasonCode.REGISTRY_UNREADABLE
+    assert reg.get(hi.name).status == "experimental"
+    assert reg.get(lo.name).status == "shadow_production"
+
+
+@pytest.mark.parametrize("broken", ["get", "get_shadow_production"])
+def test_an_unreadable_registry_promotes_nothing(tmp_path, monkeypatch, caplog, broken: str):
+    """F3 (EXP4's shape). The base loop's status read fails OPEN (it promotes when get()
+    raises; pinned for every domain in test_auto_promote). For weather a read that fails,
+    of the passer's status or of the shadow tier, withholds, loudly."""
+    import logging
+
+    from sibyl.research.tournament import ReasonCode
+
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    with caplog.at_level(logging.WARNING, logger="sibyl.research.tournament"):
+        d = _decide(t, _Unreadable(reg, broken))[spec.name]
+    assert d.promoted is False and d.reason.code == ReasonCode.REGISTRY_UNREADABLE, d.reason
+    assert reg.get(spec.name).status == "experimental"
+    assert any(r.levelno == logging.WARNING and "could not be read" in r.getMessage()
+               for r in caplog.records)  # fmt: skip
+
+
 def test_one_promotion_per_run_the_higher_bound_wins(tmp_path, monkeypatch):
     """D3: two passers, exactly one promote(), to the higher corrected lower bound; the
     other is NOT_SELECTED, archived INSUFFICIENT."""
