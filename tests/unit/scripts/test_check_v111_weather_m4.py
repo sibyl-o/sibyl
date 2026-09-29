@@ -237,6 +237,11 @@ _REFUSED = {"as_of": _RUN, "refused": "no_baseline_round", "detail": "no baselin
         (_detail(), "2026-10-19T06:42:07+00:00", "2026-10-19T07:00:00+00:00", {},
          "record missing for the newest weekly run"),
         (_detail(), _RUN, "2026-10-12T07:00:00+00:00", {}, "1 of 1 family θ judged"),
+        (None, None, None,
+         {"corrupt_row": {"verdict_id": 12, "as_of": None, "newer_than": 10,
+                          "why": "has a reason_detail that is not a JSON object (a JSON string)"}},
+         "verdict 12 has a reason_detail that is not a JSON object"),
+        (_detail(), None, "2026-10-12T07:00:00+00:00", {}, "clock-only 8-day check"),
     ],
 )  # fmt: skip
 def test_every_classify_branch_carries_m4(detail, newest, now, extra, branch):
