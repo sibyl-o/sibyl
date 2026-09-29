@@ -49,15 +49,24 @@ EXEMPT: dict[frozenset[str], str] = {
 
 
 def _canonical(value: str) -> str:
-    """One spelling per file: `normpath`, then the runtime root made repo-relative.
+    """One spelling per file: the path the process opens, from the runtime root.
+
+    A relative value is joined to the root BEFORE it is normalised, so `../outside.json`
+    and `/home/sibyl/outside.json` are one file; an absolute value stands alone. A leading
+    `//` is one `/` (Linux), though `normpath` keeps it. A result under the root is then
+    made repo-relative, so `data/x.json` and `/home/sibyl/sibyl/data/x.json` match.
 
     `~` is NOT expanded, because no reader of either key expands it: live_trader opens
     `Path(checkpoint_path)` and the OCaml engine's `Checkpoint.load ~path` reads the string
     raw, so `~/x.json` names a directory literally called `~`. Not modelled: the two DX
     units whose WorkingDirectory is /home/sibyl/sibyl/ocaml read a relative path against
-    ocaml/, not the repo root.
+    ocaml/, not the repo root (the review's verify: no tracked config run from ocaml/
+    names a relative path).
     """
-    return posixpath.normpath(value).removeprefix(RUNTIME_ROOT)
+    path = posixpath.normpath(posixpath.join(RUNTIME_ROOT, value))
+    if path.startswith("//"):
+        path = "/" + path.lstrip("/")
+    return path.removeprefix(RUNTIME_ROOT)
 
 
 def _tracked_tomls(root: Path) -> list[str]:
@@ -190,6 +199,8 @@ _SPELLINGS = [
     "data/../data/x.json",
     "/home/sibyl/sibyl/data/x.json",
     "/home/sibyl/sibyl/./data/../data/x.json",
+    "//home/sibyl/sibyl/data/x.json",
+    "../sibyl/data/x.json",  # out of the root and back in
 ]
 
 
@@ -206,6 +217,28 @@ def test_one_file_spelled_two_ways_is_one_file(tmp_path, spelling, key_a, key_b)
         },
     )
     assert _shared(_owners(root)) == {"data/x.json": ["configs/a.toml", "configs/b.toml"]}
+
+
+@pytest.mark.parametrize("absolute", ["/home/sibyl/outside.json", "//home/sibyl/outside.json"])
+@pytest.mark.parametrize("relative_first", [True, False], ids=["relative-a", "relative-b"])
+def test_a_relative_path_out_of_the_root_is_the_absolute_file_it_names(
+    tmp_path, absolute, relative_first
+):
+    # `../outside.json`, read from /home/sibyl/sibyl, IS /home/sibyl/outside.json: the
+    # relative value is joined to the root before it is normalised, whichever config holds it.
+    spellings = ["../outside.json", absolute]
+    if not relative_first:
+        spellings.reverse()
+    root = _repo(
+        tmp_path,
+        {
+            "configs/a.toml": f'[trader]\ncheckpoint_path = "{spellings[0]}"\n',
+            "configs/b.toml": f'[book]\nstate_path = "{spellings[1]}"\n',
+        },
+    )
+    assert _shared(_owners(root)) == {
+        "/home/sibyl/outside.json": ["configs/a.toml", "configs/b.toml"]
+    }
 
 
 @pytest.mark.parametrize(
