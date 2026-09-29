@@ -652,3 +652,55 @@ def test_the_released_bindings_print_uncounted_and_do_not_run(tmp_path: Path) ->
     assert "ADR-026 v1.1.1 (weather) readiness scorecard" in proc.stdout
     assert "REMEDY: M1–M5 are bound to weather for v1.1.1" in proc.stdout
     assert re.search(r"^M: \d+ PASS · \d+ WARN · \d+ FAIL · \d+ SKIP · 5 VOID", proc.stdout, re.M)
+
+
+# ── PR-A round 4 (tau's rulings on the round-3 delta panel, 2026-09-29) ──────────────
+
+
+@pytest.mark.parametrize(
+    ("line", "status"),
+    [
+        ('Accepted 2026-10-01 " ".', "FAIL"),
+        ('Accepted 2026-10-01 "   ".', "FAIL"),
+        ('Accepted 2026-10-01 "\t".', "FAIL"),
+        ('Accepted 2026-10-01 "" "".', "FAIL"),
+        ('Accepted 2026-10-01 """.', "FAIL"),
+        # the text BETWEEN two empty pairs is not inside a quote pair
+        ('Accepted 2026-10-01 "" words "".', "FAIL"),
+        ('Accepted 2026-10-01. The operator selected "Accept as written".', "PASS"),
+        ('Accepted 2026-10-01 "" then "Accept as written".', "PASS"),
+    ],
+    ids=[
+        "space",
+        "spaces",
+        "tab",
+        "two-empty",
+        "three-quotes",
+        "text-between-pairs",
+        "phrase",
+        "empty-then-phrase",
+    ],  # fmt: skip
+)
+def test_r4_m9_needs_one_quote_pair_holding_a_visible_character(tmp_path: Path, line, status):
+    """Ruling 5: one quote pair, in order, containing at least one character that is
+    neither space nor a quote."""
+    got = _m(tmp_path, "check_m9", adr=_ADR_OK.format(s=line))
+    assert got[0] == status, got
+    if status == "FAIL":
+        assert "quotes no operator words" in got[1]
+
+
+@pytest.mark.parametrize("rc", [255, 7], ids=["ssh-255", "curl-or-remote-7"])
+def test_r4_m5_a_failed_fetch_names_the_host_and_prints_nothing_from_its_output(
+    tmp_path: Path, rc
+) -> None:
+    """Ruling 7: the SKIP names the host, and a failed fetch's output never becomes a row
+    (the report below is valid JSON listing every domain)."""
+    anchor = "\n".join(f'r_put {c} weather PASS "stub"' for c in ("R1", "R2", "R3", "R4"))
+    snippet = (f"{anchor}\nr_put R2d weather PASS stub\nevaluate_anchor\n"
+               "GATES=(); STATUSES=(); DETAILS=()\ncheck_m5\n" + _PRINT_ROWS)  # fmt: skip
+    proc = _sourced(tmp_path, snippet, mh=_mh(_CLEAN), mh_rc=rc)
+    rows = _rows(proc.stdout)
+    status, detail = rows["M5"]
+    assert status == "SKIP" and detail.startswith("fakehost "), (status, detail)
+    assert not [g for g in rows if g.startswith("M5/")], rows

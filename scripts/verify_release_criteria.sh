@@ -960,6 +960,21 @@ check_m8() {
 # amendment requires the acceptance to be quoted (tau's F20). A bare "Accepted"
 # FAILs. The author still writes the line; the quote is what M9 can check.
 M9_ADR="docs/adr/026-v1.1-readiness.md"
+
+# True when some quote pair, taken IN ORDER, holds a character that is neither a space
+# nor a quote (tau, round 4): " ", a tab, "" "" and """ quote no words, and the text
+# between two pairs is not inside either.
+m9_quotes_words() {
+    local rest="$1" quoted
+    while [[ "$rest" == *\"*\"* ]]; do
+        rest="${rest#*\"}"
+        quoted="${rest%%\"*}"
+        rest="${rest#*\"}"
+        [[ "$quoted" == *[![:space:]]* ]] && return 0
+    done
+    return 1
+}
+
 check_m9() {
     local st am head="## Amendment $RELEASE_AMENDMENT"
     if ! grep -qE '^\*\*Status:\*\* (Accepted|Met)' "$M9_ADR" 2>/dev/null; then
@@ -971,8 +986,13 @@ check_m9() {
         f && /^\*\*Amendment status:\*\*/ {print; exit}' "$M9_ADR")
     am="${am#"**Amendment status:** "}"
     case "$am" in
-        Accepted*\"?*\"*) record M9 PASS "ADR-026 status: $st; Amendment $RELEASE_AMENDMENT (v$RELEASE's binding): ${am:0:120}" ;;
-        Accepted*) record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) reads Accepted and quotes no operator words: '${am:0:60}'" ;;
+        Accepted*)
+            if m9_quotes_words "$am"; then
+                record M9 PASS "ADR-026 status: $st; Amendment $RELEASE_AMENDMENT (v$RELEASE's binding): ${am:0:120}"
+            else
+                record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) reads Accepted and quotes no operator words: '${am:0:60}'"
+            fi
+            ;;
         "") record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) has no '**Amendment status:**' line" ;;
         *) record M9 FAIL "ADR-026 status: $st, but Amendment $RELEASE_AMENDMENT (v$RELEASE's binding) is not accepted: '${am:0:60}' — it flips only when the operator accepts the reviewed text, quoted" ;;
     esac
