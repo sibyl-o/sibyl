@@ -232,6 +232,46 @@ def test_a_probe_line_without_m4_is_not_the_probes_answer(tmp_path: Path) -> Non
     assert rows["M4"][0] == "SKIP" and "no parseable result" in rows["M4"][1]
 
 
+_E2E_RUN = "2026-10-12T06:42:05+00:00"
+
+
+@pytest.mark.parametrize(
+    ("facts", "text"),
+    [
+        ({"row": {"reason_detail": {"as_of": _E2E_RUN, "refused": "no_baseline_round",
+                                    "detail": "no baseline round"}, "bar": {}}},
+         "refused: no baseline round"),
+        ({"row": None,
+          "corrupt_row": {"verdict_id": 11, "as_of": "not-a-date", "newer_than": 10}},
+         "corrupt family_run record: verdict 11"),
+    ],
+    ids=["refused-run", "corrupt-newest-write"],
+)  # fmt: skip
+def test_a_failed_run_reaches_the_scorecard_as_fail_through_the_real_probe(
+    tmp_path: Path, monkeypatch, capsys, facts, text
+) -> None:
+    """The REAL probe's output for a refused run, and for a corrupt newest write, fed to
+    the shell: M1-M3 FAIL naming it and M4 is the probe's own. A probe line missing m4
+    would read as "no parseable result" and SKIP all four (the PR-B restacks onto PR-A
+    rounds 3 and 4)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "check_v111_weather_e2e", _REPO / "scripts" / "check_v111_weather.py"
+    )
+    assert spec is not None and spec.loader is not None
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    facts = {**facts, "registry": {}, "k_registry": 12, "newest_weekly_run": _E2E_RUN,
+             "now": _E2E_RUN, "m4": {"promotions": []}}  # fmt: skip
+    monkeypatch.setattr(probe, "gather", lambda: facts)
+    assert probe.main() == 0
+    rows = _m123(tmp_path, capsys.readouterr().out)
+    for m in ("M1", "M2", "M3"):
+        assert rows[m][0] == "FAIL" and text in rows[m][1], rows[m]
+    assert rows["M4"] == ("FAIL", probe.classify_m4(facts["m4"])["detail"])
+
+
 def test_the_probe_runs_once_read_only_from_heads_blob(tmp_path: Path) -> None:
     _m123(tmp_path, _probe_json())
     calls = (tmp_path / "ssh_calls.log").read_text().splitlines()

@@ -202,6 +202,55 @@ def test_classify_carries_m4():
     assert P.classify({"error": "x"})["m4"]["status"] == "SKIP"
 
 
+_RUN = "2026-10-12T06:42:05+00:00"
+
+
+def _detail(as_of: str = _RUN) -> dict[str, Any]:
+    return {"as_of": as_of, "k": 12,
+            "family": [{"name": "a", "digest": "d-a", "status": "experimental",
+                        "n_scored_rounds": 2, "eligible_runs": 2,
+                        "judged": {"round_at": as_of, "method": "maxstat", "n_events": 25,
+                                   "coverage": [12, 12]}}]}  # fmt: skip
+
+
+_REFUSED = {"as_of": _RUN, "refused": "no_baseline_round", "detail": "no baseline round"}
+
+
+# Every return of classify() past its read-error branch, one case each. The scorecard
+# keeps only a probe line that has m1, m2, m3 AND m4, so a branch that drops m4 turns
+# its M1-M3 verdict into a SKIP of all four ("produced no parseable result"). classify
+# attaches M4 once, outside the M1-M3 branches; these cases hold it to that.
+@pytest.mark.parametrize(
+    ("detail", "newest", "now", "extra", "branch"),
+    [
+        (None, None, None, {}, "no family_run record"),
+        (None, None, None,
+         {"corrupt_row": {"verdict_id": 11, "as_of": "not-a-date", "newer_than": 10}},
+         "verdict 11 has as_of 'not-a-date'"),
+        (_REFUSED, _RUN, _RUN, {}, "refused: no baseline round"),
+        (_detail(), _RUN, _RUN, {"code": "refused:no_baseline_challenger"},
+         "refused: no baseline challenger"),
+        ({"as_of": "x"}, _RUN, _RUN, {}, "is not an ISO timestamp"),
+        (_detail(), None, None, {}, "no readable clock"),
+        (_detail(), None, "2026-10-01T00:00:00+00:00", {}, "is in the future"),
+        (_detail(), None, "2026-10-30T00:00:00+00:00", {}, "weekly runs stopped"),
+        (_detail(), "2026-10-19T06:42:07+00:00", "2026-10-19T07:00:00+00:00", {},
+         "record missing for the newest weekly run"),
+        (_detail(), _RUN, "2026-10-12T07:00:00+00:00", {}, "1 of 1 family θ judged"),
+    ],
+)  # fmt: skip
+def test_every_classify_branch_carries_m4(detail, newest, now, extra, branch):
+    m4_facts = {"promotions": [_promo()]}
+    extra = dict(extra)
+    code = extra.pop("code", None)
+    row = None if detail is None else {"reason_detail": detail, "bar": {}, "reason_code": code}
+    out = P.classify({"row": row, "registry": {"d-a": "experimental"}, "k_registry": 12,
+                      "newest_weekly_run": newest, "now": now, "m4": m4_facts, **extra})  # fmt: skip
+    assert branch in out["m1"]["detail"], out["m1"]  # the case reached its own branch
+    assert set(out) == {"m1", "m2", "m3", "m4"}, branch
+    assert out["m4"] == P.classify_m4(m4_facts), branch
+
+
 # ── gather: the reads, and the recompute only where it can decide ────────────────────
 
 
