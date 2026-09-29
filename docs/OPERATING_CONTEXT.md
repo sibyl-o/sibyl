@@ -253,7 +253,7 @@ Full rationale, guard internals, escape-var detail, recovery patterns: **`docs/p
 ## Documentation Sync
 
 When making code changes, keep these in sync:
-- **Stats lines are GENERATED — don't hand-edit them.** The numeric Stats in `CLAUDE.md` (the module-map `deploy/` row + the `~N Python src …` bullet) and `README.md` (Stats table + Deployment line) are regenerated from the live repo by `just stats-fix` (`scripts/sync_stats.py --apply`). Run it on `/sync` + the weekly hygiene sweep; `just stats` (`--check`) reports drift and fails on a missing stat anchor (a doc reformat that orphans a rule — guarded by `tests/unit/scripts/test_sync_stats.py`).
+- **Stats lines are GENERATED — don't hand-edit them.** The numeric Stats in `CLAUDE.md` (the Stats-section `deploy/` bullet + the `~N Python src …` bullet) and `README.md` (Stats table + Deployment line) are regenerated from the live repo by `just stats-fix` (`scripts/sync_stats.py --apply`). Run it on `/sync` + the weekly hygiene sweep; `just stats` (`--check`) reports drift and fails on a missing stat anchor (a doc reformat that orphans a rule — guarded by `tests/unit/scripts/test_sync_stats.py`).
 - **`r_strategies/README.md`'s sleeve-roster tables are GENERATED — don't hand-edit them.** Theme-grouped `| File | Edge | Specialist package |` tables between `<!-- BEGIN/END GENERATED ROSTER -->` markers are regenerated from `r_strategies/roster.toml`'s `edge`/`pkg` fields by `just rstrat-roster-fix` (`scripts/sync_rstrat_roster.py --apply`). Edit the TOML, then run the fix — `just rstrat-roster` (`--check`) reports drift. `CONTRACT.md`'s per-wave tables stay separately hand-maintained (a different axis: shipping history, not theme).
 - `MEMORY.md` (auto-memory index) — one-line pointer per memory file, updated per session; cold detail offloads to Serena `handoff/_archive/` per the offload convention (never `@import`)
 - `CLAUDE.md` — since the 2026-09-09 cut it holds only pointers + the rules that must fire; the curated module notes live in `docs/MODULE_NOTES.md` (the generated package index is `docs/MODULE_MAP.md`) and everything else that used to be inline lives in THIS file (`docs/OPERATING_CONTEXT.md`) — keep both current. Three sections were trimmed to lazy-loading by #1560 and now live elsewhere — keep THOSE in sync too: exchange auth (env vars, per-venue gotchas) → `.claude/rules/exchanges.md` (path-scoped, loads on `src/sibyl/exchanges/**`/`markets/**`); dashboard operative knobs → `src/sibyl/monitoring/CLAUDE.md`; domain-plugin how-to → the `add-domain-plugin` skill
@@ -278,7 +278,7 @@ A `Stop` hook automatically reminds you to check at session end. Run `/sync` for
 
 ---
 
-**Deliberate post-extraction edits (everything else is byte-identical to `origin/main` `CLAUDE.md`, 2026-09-09):**
+**Deliberate edits made at extraction (the rest was byte-identical to `origin/main` `CLAUDE.md`, 2026-09-09, when extracted; the file has been maintained by hand since, and `git log -- docs/OPERATING_CONTEXT.md` is the change record):**
 
 1. Title line replaced by this file's title + provenance header; the Module Map section body replaced by a one-line pointer to `docs/MODULE_NOTES.md`.
 2. Database Notes → System tables: pool size corrected from the stale "max 5" to the measured `max_connections = 16` + the `from_env()` second-pool fact.

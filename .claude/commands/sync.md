@@ -24,16 +24,17 @@ main session: they share state and concurrent writes corrupt it. Stats (Layer 1)
 Fresh counts — the source of truth for the doc layers below.
 
 ```bash
-echo "=== Python src ==="   && find src -name '*.py' | wc -l
-echo "=== Python tests ===" && find tests -name '*.py' | wc -l
+# Python src files + LOC, OCaml, R, deploy units, alembic migrations — the counters `just stats` checks
+uv run python scripts/sync_stats.py --json
+# Everything else: ask git, never `find` — a `find` walks into .claude/worktrees/ and the
+# other worktrees (1360 R files against a true 85; see `count_r_files` in scripts/sync_stats.py).
+echo "=== Python tests ===" && git ls-files 'tests/*.py' | wc -l
+echo "=== Integration ===" && git ls-files 'tests/integration/*.py' | wc -l
 echo "=== Test count ==="   && uv run pytest --co -q 2>/dev/null | tail -1
-echo "=== OCaml ==="        && find ocaml/lib ocaml/test -name '*.ml' 2>/dev/null | wc -l
-echo "=== R scripts ==="    && find . -name '*.R' -not -path './.venv/*' -not -path './renv/*' | wc -l
-echo "=== SQL ==="          && find . -name '*.sql' -not -path './.venv/*' -not -path './docs/*' | wc -l
-echo "=== Stan ==="         && find . -name '*.stan' | wc -l
-echo "=== Src LOC ==="      && find src -name '*.py' -exec cat {} + | wc -l
+echo "=== R scripts ==="    && git ls-files '*.R' ':(exclude)renv/' | wc -l
+echo "=== SQL ==="          && git ls-files '*.sql' ':(exclude)docs/' | wc -l
+echo "=== Stan ==="         && git ls-files '*.stan' | wc -l
 echo "=== Research items ===" && python3 -c "import json; d=json.load(open('research/index.json')); print(sum(len(json.load(open(f'research/categories/{v}'))) for v in d['categories'].values()))"
-echo "=== Deploy units ===" && find deploy -name '*.service' -o -name '*.timer' | wc -l
 ```
 
 - **Models**: do NOT parse `models/registry.json` — it is gitignored and regenerated under

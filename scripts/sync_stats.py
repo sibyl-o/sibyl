@@ -178,7 +178,7 @@ def compute_stats() -> dict[str, int]:
 def _rules_for(rel_path: str) -> list[tuple[re.Pattern[str], object]]:
     if rel_path == "CLAUDE.md":
         return [
-            # Module-map row:  | `deploy/` | 423 systemd units (228 system + 195 user), ...
+            # Stats `deploy/` bullet:  - `deploy/`: 423 systemd units (228 system + 195 user), ...
             (
                 re.compile(r"\d+ systemd units \(\d+ system \+ \d+ user\)"),
                 lambda m, s: (

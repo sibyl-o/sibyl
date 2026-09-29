@@ -4,7 +4,7 @@ Local model artifacts for Sibyl's prediction models — **53 directories on disk
 
 **Retention policy:** see [`CLEANUP_POLICY.md`](CLEANUP_POLICY.md) for the per-status taxonomy and the `_archive/` convention (`_archive/` is gitignored per-box cold storage as of 2026-06-04).
 
-> **How to read this file.** *Status* (production / shadow / candidate / experimental / deprecated) is owned by the PG registry; the canonical production/shadow set below is taken from `CLAUDE.md`. *Metrics* (IC, AUC, features, …) are read directly from each model dir's committed JSON artifacts (`metrics.json` / `metadata.json`). A dev-box checkout has an empty local registry, so trust the artifact files for numbers and PG (`sibyl model list` on gmk) for live status.
+> **How to read this file.** *Status* (production / shadow / candidate / experimental / deprecated) is owned by the PG registry; the canonical production/shadow set below is taken from that registry via `sibyl model list` (`CLAUDE.md` no longer lists it). *Metrics* (IC, AUC, features, …) are read directly from each model dir's committed JSON artifacts (`metrics.json` / `metadata.json`). A dev-box checkout has an empty local registry, so trust the artifact files for numbers and PG (`sibyl model list` on gmk) for live status.
 
 ## Production Roster — one per domain
 

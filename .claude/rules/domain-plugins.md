@@ -14,9 +14,9 @@ Contract ID -> DomainRegistry -> ContractParser.can_handle() -> DomainPlugin
 
 ## Adding a New Domain
 1. Create `src/sibyl/domains/<name>/`
-2. `plugin.py` — `<Name>DomainPlugin(DomainPlugin)` with `name`, `can_handle()`, `get_model()`, `get_parser()`
-3. `parser.py` — `<Name>ContractParser(ContractParser)` with `can_handle(contract_id)` regex
-4. `model.py` — `<Name>PredictionModel(PredictionModel)` with `predict()` returning cents (1-99)
+2. `plugin.py` — `<Name>DomainPlugin(DomainPlugin)` with `name`, `get_model()`, `get_parser()`
+3. `parser.py` — `<Name>ContractParser(ContractParser)` with `can_handle(contract_id)` regex + `parse(contract_id)`
+4. `model.py` — `<Name>PredictionModel(PredictionModel)` overriding `predict_full()`, which returns a dict with at minimum `probability` and `confidence` (both 0.0-1.0); the base `predict()` extracts the probability
 5. `__init__.py` — register plugin
 6. `cli/factory.py:create_domain_plugin()` — add `elif domain == "<name>"`
 7. `tests/unit/domains/<name>/` — tests
@@ -39,8 +39,8 @@ deliberately NOT a plugin (no `plugin.py`, no `cli/factory.py` entry — see its
 
 ## Key ABCs (in `src/sibyl/domains/base.py`)
 - `DomainPlugin` — abstract base, line ~127
-- `PredictionModel` — `predict(contract_id, market_data) -> PredictionResult`
-- `ContractParser` — `can_handle(contract_id) -> bool`, `parse(contract_id) -> ContractInfo`
+- `PredictionModel` — `predict(contract_id, metadata: ContractMetadata, **context) -> float` (probability 0.0-1.0; delegates to the abstract `predict_full(contract_id, metadata, **context) -> dict[str, Any]`)
+- `ContractParser` — `can_handle(contract_id) -> bool`, `parse(contract_id) -> ContractMetadata | None`
 
 ## Bayesian Experts
 All 7 domains have optional `BayesianExpert` subclass for R/Stan posterior integration.

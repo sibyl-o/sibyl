@@ -1,8 +1,9 @@
 # CLAUDE.md — Sibyl: Prediction Market Trading System
 
 > Cut to pointers + rules-that-must-fire on 2026-09-09 (was 332 lines / 75 KB). Everything
-> removed lives in `docs/OPERATING_CONTEXT.md` and `docs/MODULE_NOTES.md` as byte-identical extracts
-> of the old file (the deliberate post-extraction edits are footer-declared in each file) — read on
+> removed lives in `docs/OPERATING_CONTEXT.md` and `docs/MODULE_NOTES.md`, extracted byte-for-byte
+> from the old file at 7f315a455 (the deliberate extraction-time edits are footer-declared in each
+> file) and maintained by hand since, with `git log` as the change record — read on
 > demand, never auto-loaded. Rationale: `docs/process/2026-09-09-context-proposal/proposal_bootstrap_out_of_dev_hell.md`.
 
 ## Serena
@@ -109,7 +110,7 @@ torch comes from the `pytorch-rocm` index on linux; **several DL modules still c
 
 - `deploy/`: 500 systemd units (237 system + 263 user), post-receive hook, 3 bootstraps. See `deploy/README.md`.
 
-- ~1354 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 255 OCaml + 500 deploy units, ~482K LOC src, 69 alembic migrations
+- ~1355 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 255 OCaml + 500 deploy units, ~483K LOC src, 69 alembic migrations
 
 ## Documentation sync
 

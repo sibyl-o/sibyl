@@ -1,14 +1,14 @@
 # Tests
 
-Test suite for Sibyl. 2013 `.py` files under `tests/` (1906 `test_*.py`; snapshot 2026-09-25) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
+Test suite for Sibyl. 2045 `.py` files under `tests/` (1937 `test_*.py`; snapshot 2026-09-28, b0329803a) across the core trading stack (domains/risk/trading/cli/monitoring/execution/research/chat_ops/learning).
 
 ## Stats
 
 ```
- 37,446 Unit Tests      ████████████████████████████████████████  97%
-  1,025 Integration     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
+ 38,551 Unit Tests      ████████████████████████████████████████  97%
+  1,096 Integration     █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3%
   ─────────────────────────────────────────────────────────────────
- 38,471 Total Tests     1906 `test_*.py` (2013 .py total) — collected, CI green
+ 39,647 Total Tests     1937 `test_*.py` (2045 .py total) — collected 2026-09-28 at b0329803a
 ```
 
 > These counts are NOT covered by `just stats` — `scripts/sync_stats.py` syncs only
@@ -24,7 +24,7 @@ the module table, which is recursive).
 
 ```
   tests/
-  ├── integration/                    64 files — require external services (opt-in, `-m integration`)
+  ├── integration/                    68 files — require external services (opt-in, `-m integration`)
   │   ├── conftest.py                 DB + crypto-data fixtures + shared factories
   │   ├── _fakes.py                   Shared fake clients/brokers
   │   ├── broker/               1     IBKR probe state machine
@@ -38,16 +38,16 @@ the module table, which is recursive).
   │   ├── risk/                 1     Kill-switch recovery
   │   ├── scripts/              1     Session-guard regression
   │   ├── settlement/           5     Scoreboard (equities/crypto/pairs) + settlement-stream health
-  │   └── test_*.py            46     Money path · festina pipeline+smoke · learning-loop E2E ·
+  │   └── test_*.py            50     Money path · festina pipeline+smoke · learning-loop E2E ·
   │                                   kill-switch-investigator E2E · migrations 042-044 ·
   │                                   MCP contract · deribit/options/v17-cohort · schema ·
   │                                   temporal safety · risk cascade · deployment configs
   │
-  └── unit/                        1829 files — self-contained, no external deps
-      ├── scripts/            223     Script-level guards, audits, sync/roster tooling
-      ├── monitoring/         196     PnL, alerts, calibration, portal routes, incidents, scoreboard
+  └── unit/                        1856 files — self-contained, no external deps
+      ├── scripts/            229     Script-level guards, audits, sync/roster tooling
+      ├── monitoring/         197     PnL, alerts, calibration, portal routes, incidents, scoreboard
       │   └── opportunities/    9
-      ├── learning/           118     Calibration, drift, stacking, alpha ledger, playbooks
+      ├── learning/           121     Calibration, drift, stacking, alpha ledger, playbooks
       ├── domains/              2     (registry + routing health) + the 8 plugin dirs below + nfl_props/
       │   ├── crypto/         123     Model, parser, features, cross-exchange, v18 density
       │   │   ├── data/        11     Fetchers (derivatives, IV, macro, fear & greed)
@@ -56,7 +56,7 @@ the module table, which is recursive).
       │   │   ├── data/         5 · dl_experts/ 4 · festina/ 4
       │   ├── mlb/             42     Model, trainer, sub-extractors, DB, API
       │   ├── weather/         52     Model, parser, fetcher, ladder cache, ForecastEx scanner
-      │   ├── shared/          37     CPCV, Glicko-2, target permutation, TailGAN, Hawkes
+      │   ├── shared/          38     CPCV, Glicko-2, target permutation, TailGAN, Hawkes
       │   ├── nhl/             23     + features/ 11 (sub-extractors)
       │   ├── economics/       22     Model, parser, features, plugin, bayesian, backtest
       │   │   ├── data/         6 · llm/ 2
@@ -66,15 +66,15 @@ the module table, which is recursive).
       ├── trading/             95     Strategies, Kelly, allocators, regime tactics
       │   ├── hedging/         18 · festina/ 19 · basis/ 11 · futures/ 11
       │   ├── crypto_rv_overlay/ 9 · sleeves/ 32
-      ├── execution/           90     Live trader, executor, arb, microprice, robustness
+      ├── execution/           95     Live trader, executor, arb, microprice, robustness
       │   └── csp_executor/    13
-      ├── research/            77     Registry, scout, tournament, digest
+      ├── research/            82     Registry, scout, tournament, digest
       │   └── rsi_experiment/  21     A6/A7/A9 collector/derivation/corpus/seam/stats/artifacts suites + canary-instrument + harness/conftest-timeout
-      ├── cli/                 52     Factory, CLI sub-modules, soak tests
-      ├── risk/                40     6-layer risk hierarchy + Greeks/multi-leg limits
+      ├── cli/                 55     Factory, CLI sub-modules, soak tests
+      ├── risk/                41     6-layer risk hierarchy + Greeks/multi-leg limits
       ├── exchanges/           31     kalshi · polymarket · alpaca · kraken · ibkr ·
       │                               ironbeam · public · tradier · bybit
-      ├── autopilot/ 23 · optim/ 16 · positions/ 16 · markets/ 15 · ipc/ 13
+      ├── autopilot/ 25 · optim/ 16 · positions/ 16 · markets/ 15 · ipc/ 13
       ├── backtesting/ 12 · supervisor/ 11 · architect/ 10 · deploy/ 13 · dispatch/ 15
       ├── config/ 8 · models/ 7 · chat_ops/ 7 · ingestion/ 6 · doctor/ 8 · agents/ 4
       ├── llm/ 4 · security/ 4 · integrations/ 3 · pricing/ 3 · auditing/ 6 · ci/ 2 · reality/ 4
@@ -198,22 +198,22 @@ in `integration/_fakes.py`. The factory functions require no external services.
 
 | Module | Test Files | Approx. `def test_` |
 |--------|:----------:|:-----------------:|
-| monitoring | 205 | ~4120 |
+| monitoring | 206 | ~4140 |
 | trading | 195 | ~3430 |
 | domains/crypto | 142 | ~2790 |
 | domains/equities | 139 | ~2730 |
-| learning | 118 | ~2390 |
-| execution | 103 | ~2230 |
-| risk | 40 | ~1000 |
+| learning | 121 | ~2440 |
+| execution | 108 | ~2330 |
+| risk | 41 | ~1020 |
 | domains/weather | 52 | ~830 |
 | domains/mlb | 42 | ~820 |
 | domains/nhl | 34 | ~750 |
 | domains/nfl | 37 | ~750 |
 | domains/economics | 30 | ~570 |
-| Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 692 | ~12470 |
+| Other (scripts, research, cli, exchanges, autopilot, optim, positions, doctor, etc.) | 709 | ~13000 |
 
-> Basis: `test_*.py` files under `tests/unit/` only — 1829 files (snapshot 2026-09-25, 516b700c5); raw `def test_` counts drift with it
-> (integration tests, conftest and fixture modules sit outside the table; the 37,446
+> Basis: `test_*.py` files under `tests/unit/` only — 1856 files (snapshot 2026-09-28, b0329803a); raw `def test_` counts drift with it
+> (integration tests, conftest and fixture modules sit outside the table; the 38,551
 > *collected* unit count is higher because it expands `@pytest.mark.parametrize`).
 > File counts are **recursive** per module. Named rows are exact; Other is the computed
 > residual, so the rows sum to the unit total by construction.
