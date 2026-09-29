@@ -1061,3 +1061,12 @@ def test_r5_a_bonferroni_only_family_through_m2_alone():
     assert out["status"] == "FAIL" and "coverage [None, 12]" in out["detail"], out
     full = P.classify(_facts([member]))
     assert full["m1"]["status"] == "PASS" and full["m2"]["status"] == "FAIL", full
+
+
+@pytest.mark.parametrize("as_of", ["2026-10-12T06:42:05Z", "2026-10-12T07:42:05+00:60"])
+def test_r5_the_classifier_itself_refuses_a_non_canonical_as_of(as_of):
+    """The classifier's own contract, whatever row it is handed (pick_run filters first)."""
+    facts = _facts([_member("a", judged=_judged(round_at=as_of))], as_of=as_of)
+    out = P.classify(facts)
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "canonical" in out[m]["detail"], out[m]
