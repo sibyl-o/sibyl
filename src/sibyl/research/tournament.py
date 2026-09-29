@@ -190,9 +190,14 @@ def _validate_domain_token(domain: str) -> str:
 #: ``_measured_baseline_ic`` and ``aggregate_rounds`` average every round of a
 #: challenger in the state, so reading an older file would set the bar from a
 #: discredited label source, average two scoring rules into one mean, or judge v2's
-#: rounds (which carry no family matrix) under v3's gates. The baseline is re-seeded
-#: into this file at deploy (``seed_tournament_challengers.py --domain weather``); the
-#: family re-enters it free, because its budget is counted from the registry.
+#: rounds (which carry no family matrix) under v3's gates. NOTHING carries the baseline
+#: challenger into a new file: the v3 file started empty, and its first weekly round
+#: (as_of 2026-09-28T06:51Z) ran without one and exited 0, with no bar to judge against
+#: (``NO_BASELINE_BAR``), until the baseline was seeded by hand at 23:00Z that day. The
+#: weekly round now REFUSES, rc 1, on a state with no
+#: active baseline (``scripts/tournament_round.py``); the remedy is
+#: ``scripts/seed_tournament_challengers.py --domain weather``. The family re-enters the
+#: file free, because its budget is counted from the registry.
 WEATHER_VENUE_STATE_PATH = Path("data/research/tournament_state_weather_venue_v3.json")
 
 
@@ -1439,6 +1444,21 @@ class Tournament:
         # `ic_delta_required <= 0` it is promotable — the precise hole this
         # method exists to close. Blank is MISSING DATA, not an assertion.
         return name.endswith(_BASELINE_NAME_SUFFIX)
+
+    def baseline_names(self) -> list[str]:
+        """Every roster entry that IS the bar (:meth:`_is_baseline`), active or not, sorted."""
+        return sorted(
+            name for name, spec in self.state.challengers.items() if self._is_baseline(name, spec)
+        )
+
+    def active_baseline_names(self) -> list[str]:
+        """The ACTIVE baseline entries, sorted: the ones a round scores, so the only ones
+        that can give a new state its measured bar."""
+        return [
+            name
+            for name in self.baseline_names()
+            if self.state.challengers[name].get("active", True)
+        ]
 
     def _promotable_active_count(self) -> int:
         """Active challengers that could actually be promoted — the honest
@@ -3920,6 +3940,97 @@ class WeatherTournament(Tournament):
         )
         return decisions
 
+    def _weekly_run_key(self, as_of: str) -> str:
+        """A weekly run record's idempotency key. It carries the wall clock, so a re-run
+        APPENDS and a reader takes the newest."""
+        return (
+            f"weekly_run:{self.domain}:{self.PROMOTION_BAR.digest()[:16]}:{as_of}:"
+            f"{datetime.now(UTC).isoformat()}"
+        )
+
+    def _write_refused_run(
+        self, db: Any, *, as_of: str, refused: str, detail: str, **extra: Any
+    ) -> bool:
+        """ONE refusal tombstone for the run at ``as_of``, in the ``family_run`` record's
+        own shape. ``reason_detail.refused`` is what the v1.1.1 probe
+        (``scripts/check_v111_weather.py``) FAILs M1-M3 on, whatever the reason. True
+        when the archive returned a row."""
+        from sibyl.research import weather_predictor as wp
+        from sibyl.research.verdicts import record_verdict
+
+        row_id = record_verdict(
+            db,
+            subject_kind="family_run",
+            subject_id=wp.FAMILY_TAG,
+            domain=self.domain,
+            definition={"family_tag": wp.FAMILY_TAG, "family_version": wp.FAMILY_VERSION},
+            outcome="INSUFFICIENT",
+            stage="weekly_run",
+            reason_code=f"refused:{refused}",
+            reason_detail={"as_of": as_of, "refused": refused, "detail": detail, **extra},
+            bar=self._verdict_bar(),
+            n_observations=0,
+            idempotency_key=self._weekly_run_key(as_of),
+            source="tournament",
+            written_by="auto:tournament",
+            write_trigger="tournament.py:weekly_run",
+        )
+        return row_id is not None
+
+    def record_refused_run(
+        self,
+        *,
+        as_of: str,
+        refused: str,
+        detail: str,
+        registry: Any,
+        _db: Any = None,
+        **extra: Any,
+    ) -> bool:
+        """Record a weekly run the round script REFUSED before the tournament ran (no
+        active baseline challenger), through the same writer as the ``family_run``
+        record. Without it, the newest record would be the previous week's, still inside
+        the probe's age limit, and M1 could PASS on it (tau, 2026-09-29).
+
+        Never raises: the refusal must not depend on this write. A fault, a bar with no
+        paired gate, or no archive DB is logged at ERROR and returns False.
+        """
+        try:
+            if paired_gate_spec(self.PROMOTION_BAR) is None:
+                logger.error(
+                    "tournament[%s]: refused run %s NOT recorded: bar %s keeps no family_run "
+                    "record",
+                    self.domain,
+                    as_of,
+                    self.PROMOTION_BAR.version,
+                )
+                return False
+            db = self._archive_db(_db, registry, 1, "family_run refusal")
+            if db is None:
+                logger.error(
+                    "tournament[%s]: refused run %s NOT recorded: no archive DB",
+                    self.domain,
+                    as_of,
+                )
+                return False
+            if self._write_refused_run(db, as_of=as_of, refused=refused, detail=detail, **extra):
+                return True
+            logger.error(
+                "tournament[%s]: refused run %s NOT recorded (record_verdict returned "
+                "nothing; its own log says why)",
+                self.domain,
+                as_of,
+            )
+            return False
+        except Exception:  # noqa: BLE001 — the refusal stands without its record
+            logger.error(
+                "tournament[%s]: refused run %s NOT recorded: the write failed",
+                self.domain,
+                as_of,
+                exc_info=True,
+            )
+            return False
+
     def _record_family_run(
         self,
         run: _GateRun,
@@ -3971,10 +4082,7 @@ class WeatherTournament(Tournament):
                 for r in self.rounds_for(name)
                 if (ts := _parse_utc(r.round_at)) is not None
             }
-            key = (
-                f"weekly_run:{self.domain}:{bar.digest()[:16]}:{self.run_as_of}:"
-                f"{datetime.now(UTC).isoformat()}"
-            )
+            key = self._weekly_run_key(self.run_as_of)
             if as_of is None or as_of not in baseline_runs:
                 # The eligible-run clock is the baseline's round instants; a run with no
                 # baseline round would be uncounted, so its family record is refused. The
@@ -3991,26 +4099,11 @@ class WeatherTournament(Tournament):
                     self.domain,
                     self.run_as_of,
                 )
-                record_verdict(
+                self._write_refused_run(
                     db,
-                    subject_kind="family_run",
-                    subject_id=wp.FAMILY_TAG,
-                    domain=self.domain,
-                    definition={"family_tag": wp.FAMILY_TAG, "family_version": wp.FAMILY_VERSION},
-                    outcome="INSUFFICIENT",
-                    stage="weekly_run",
-                    reason_code="refused:no_baseline_round",
-                    reason_detail={
-                        "as_of": self.run_as_of,
-                        "refused": "no_baseline_round",
-                        "detail": "the run has no baseline round in the tournament state",
-                    },
-                    bar=self._verdict_bar(),
-                    n_observations=0,
-                    idempotency_key=key,
-                    source="tournament",
-                    written_by="auto:tournament",
-                    write_trigger="tournament.py:weekly_run",
+                    as_of=self.run_as_of,
+                    refused="no_baseline_round",
+                    detail="the run has no baseline round in the tournament state",
                 )
                 return
 
