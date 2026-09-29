@@ -195,3 +195,29 @@ def test_an_older_non_object_row_never_poisons_a_later_read(sibyl_db, scalar):
     run, ids = _run(sibyl_db, [(scalar, W), (_detail("2026-10-12T06:42:05+00:00"), W)])
     assert run["corrupt_row"] is None and run["row"]["verdict_id"] == ids[1]
     assert _classify(run, "2026-10-12T07:00:00+00:00")["m1"]["status"] == "PASS"
+
+
+# ── round 6 (tau): a jsonb STRING whose text is a record is a string, never a record ────
+
+
+def test_a_jsonb_string_holding_a_record_as_the_newest_write_is_named(sibyl_db):
+    """OpenAI's repro, through Postgres: Json(json.dumps(record)) stores a jsonb STRING.
+    psycopg2 returns its text; round 5 decoded it again, chose it and PASSed. The row
+    carries jsonb_typeof = string, so it is malformed and, as the newest write, named."""
+    import json
+
+    forged = json.dumps(_detail("2026-10-12T06:42:05+00:00"))
+    run, ids = _run(sibyl_db, [(_detail("2026-10-05T06:42:03+00:00"), W), (forged, W)])
+    out = _classify(run, "2026-10-12T07:00:00+00:00")
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert f"verdict {ids[1]}" in out[m]["detail"] and "a JSON string" in out[m]["detail"]
+
+
+def test_an_older_jsonb_string_holding_a_record_is_ignored(sibyl_db):
+    import json
+
+    forged = json.dumps(_detail("2026-10-05T06:42:03+00:00"))
+    run, ids = _run(sibyl_db, [(forged, W), (_detail("2026-10-12T06:42:05+00:00"), W)])
+    assert run["corrupt_row"] is None and run["row"]["verdict_id"] == ids[1]
+    assert _classify(run, "2026-10-12T07:00:00+00:00")["m1"]["status"] == "PASS"

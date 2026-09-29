@@ -622,8 +622,8 @@ def test_f10_gather_reads_real_shaped_rows_and_picks_the_newest_run(monkeypatch)
     newest = {"as_of": AS_OF, "k": 12, "family": [_member("a", judged=_judged())]}
     older = {"as_of": "2026-10-05T06:42:03+00:00", "k": 12, "family": []}
     bar = {"bar_digest": P.PINNED_BAR_DIGEST}
-    rows = [(12, older["as_of"], "no_promotion", older, bar, "2026-10-13 09:00:00+00", "k2"),
-            (10, AS_OF, "no_promotion", json.dumps(newest), json.dumps(bar),
+    rows = [(12, "no_promotion", "object", older, bar, "2026-10-13 09:00:00+00", "k2"),
+            (10, "no_promotion", "object", json.dumps(newest), bar,
              "2026-10-12 06:50:00+00", "k1")]  # fmt: skip
     db = _stub_reads(monkeypatch, rows)
     facts = P.gather()
@@ -664,11 +664,24 @@ def test_gather_reads_read_only_and_turns_any_fault_into_an_error(monkeypatch):
 # ── PR-A round 4 (tau's rulings on the round-3 delta panel, 2026-09-29) ──────────────
 
 
-def _db_row(verdict_id: int, detail: Any, *, as_of: Any = None, code: str = "no_promotion"):
-    """One row as the probe's SQL returns it: verdict_id, as_of as TEXT, reason_code,
-    reason_detail, bar, decided_at, idempotency_key."""
-    as_text = as_of if as_of is not None else (detail or {}).get("as_of")
-    return (verdict_id, as_text, code, detail, {"bar_digest": P.PINNED_BAR_DIGEST},
+_AUTO: Any = object()
+
+
+def _jsonb_typeof(v: Any) -> str:
+    """What Postgres' jsonb_typeof reports for the value a decoding driver returns."""
+    for kinds, name in (((dict,), "object"), ((list,), "array"), ((bool,), "boolean"),
+                        ((int, float), "number"), ((str,), "string")):  # fmt: skip
+        if isinstance(v, kinds):
+            return name
+    return "null"
+
+
+def _db_row(verdict_id: int, detail: Any, *, typeof: Any = _AUTO, code: str = "no_promotion"):
+    """One row as the probe's SQL returns it: verdict_id, reason_code,
+    jsonb_typeof(reason_detail), reason_detail, bar, decided_at, idempotency_key. The type
+    is the database's, from the value (round 6), unless a case sets it."""
+    kind = _jsonb_typeof(detail) if typeof is _AUTO else typeof
+    return (verdict_id, code, kind, detail, {"bar_digest": P.PINNED_BAR_DIGEST},
             "2026-10-12 06:50:00+00", f"k{verdict_id}")  # fmt: skip
 
 
@@ -683,7 +696,9 @@ def test_r4_the_sql_casts_nothing_and_the_order_is_decided_in_python(monkeypatch
     P.gather()
     sql = db.sql[0][0]
     assert "::" not in sql and "ORDER BY" in sql and "LIMIT" not in sql
-    assert "reason_detail->>'as_of'" in sql and "verdict_id" in sql and "reason_code" in sql
+    assert "verdict_id" in sql and "reason_code" in sql
+    # round 6: the database's JSON type travels with the row; no as_of is read in SQL
+    assert "jsonb_typeof(reason_detail)" in sql and "->>'as_of'" not in sql
     assert "written_by = 'auto:tournament'" in sql
 
 
@@ -709,7 +724,7 @@ def test_r4_a_malformed_newest_write_is_a_named_fail_never_the_previous_run(monk
 )
 def test_r4_an_unparseable_only_row_is_a_named_fail_never_a_skip(monkeypatch, bad):
     detail = {"as_of": bad, "k": 12, "family": [_member("a", judged=_judged())]}
-    _stub_reads(monkeypatch, [_db_row(10, detail, as_of=bad or "")])
+    _stub_reads(monkeypatch, [_db_row(10, detail)])
     out = P.classify(P.gather())
     for m in ("m1", "m2", "m3"):
         assert out[m]["status"] == "FAIL", out[m]
@@ -921,8 +936,7 @@ def test_r5_a_non_canonical_newest_as_of_is_a_named_fail(monkeypatch, as_of):
     """Ruling 1: a row's as_of is valid only as the writer's own output, a str whose UTC
     isoformat() is itself. Anything else is malformed: here the newest write, named."""
     newest = {"as_of": as_of, "k": 12, "family": [_member("a", judged=_judged(round_at=AS_OF))]}
-    text = as_of if isinstance(as_of, str) else str(as_of)
-    rows = [_db_row(11, newest, as_of=text), _db_row(10, _good_detail(_PREV))]
+    rows = [_db_row(11, newest), _db_row(10, _good_detail(_PREV))]
     _stub_reads(monkeypatch, rows)
     out = P.classify(P.gather())
     for m in ("m1", "m2", "m3"):
@@ -951,16 +965,27 @@ def test_r5_every_writer_as_of_is_canonical(monkeypatch, stamp):
     assert picked["corrupt_row"] is None and picked["row"]["verdict_id"] == 11
 
 
-@pytest.mark.parametrize(
-    "detail",
-    ["broken", [1, 2], 7, None, "{not json"],
-    ids=["jsonb-string", "jsonb-array", "jsonb-number", "sql-null", "undecodable-text"],
-)
-def test_r5_a_non_object_newest_reason_detail_is_a_named_fail_never_a_skip(monkeypatch, detail):
-    """Ruling 2: decoded per row. A non-object or undecodable reason_detail is a malformed
-    row under the same newer/older rule, never a whole-read SKIP."""
-    rows = [(11, None, "no_promotion", detail, {"bar_digest": P.PINNED_BAR_DIGEST},
-             "2026-10-12 06:50:00+00", "k11"), _db_row(10, _good_detail(_PREV))]  # fmt: skip
+_NON_OBJECTS = [
+    ("string", "broken"),
+    ("array", [1, 2]),
+    ("number", 7),
+    ("null", None),
+    (None, None),
+    ("object", "{not json"),
+    ("object", [1, 2]),
+]
+_NON_OBJECT_IDS = ["jsonb-string", "jsonb-array", "jsonb-number", "jsonb-null", "sql-null",
+                   "typed-object-undecodable-text", "typed-object-not-a-dict"]  # fmt: skip
+
+
+@pytest.mark.parametrize(("typeof", "detail"), _NON_OBJECTS, ids=_NON_OBJECT_IDS)
+def test_r5_a_non_object_newest_reason_detail_is_a_named_fail_never_a_skip(
+    monkeypatch, typeof, detail
+):
+    """Ruling 2: judged per row. A reason_detail the database does not type as an object,
+    or one it types so but that is not read as one, is a malformed row under the same
+    newer/older rule, never a whole-read SKIP."""
+    rows = [_db_row(11, detail, typeof=typeof), _db_row(10, _good_detail(_PREV))]
     _stub_reads(monkeypatch, rows)
     out = P.classify(P.gather())
     for m in ("m1", "m2", "m3"):
@@ -968,12 +993,9 @@ def test_r5_a_non_object_newest_reason_detail_is_a_named_fail_never_a_skip(monke
         assert "verdict 11" in out[m]["detail"] and "not a JSON object" in out[m]["detail"]
 
 
-@pytest.mark.parametrize("detail", ["broken", [1, 2], "{not json"],
-                         ids=["jsonb-string", "jsonb-array", "undecodable-text"])  # fmt: skip
-def test_r5_an_older_non_object_row_never_poisons_a_later_read(monkeypatch, detail):
-    rows = [_db_row(11, _good_detail()),
-            (9, None, "no_promotion", detail, {"bar_digest": P.PINNED_BAR_DIGEST},
-             "2026-10-01 06:50:00+00", "k9")]  # fmt: skip
+@pytest.mark.parametrize(("typeof", "detail"), _NON_OBJECTS, ids=_NON_OBJECT_IDS)
+def test_r5_an_older_non_object_row_never_poisons_a_later_read(monkeypatch, typeof, detail):
+    rows = [_db_row(11, _good_detail()), _db_row(9, detail, typeof=typeof)]
     _stub_reads(monkeypatch, rows)
     assert P.classify(P.gather())["m1"]["status"] == "PASS"
 
@@ -1070,3 +1092,79 @@ def test_r5_the_classifier_itself_refuses_a_non_canonical_as_of(as_of):
     out = P.classify(facts)
     for m in ("m1", "m2", "m3"):
         assert out[m]["status"] == "FAIL" and "canonical" in out[m]["detail"], out[m]
+
+
+# ── PR-A round 6 (tau, 2026-09-29): the database's JSON type, never a second decode ──────
+
+
+def test_r6_a_jsonb_string_holding_a_record_is_malformed_never_a_second_decode(monkeypatch):
+    """OpenAI's repro: verdict 11 is a jsonb STRING whose text is a fresh PASS-shaped
+    record. psycopg2 hands it over as a str; decoding it again forged a record, verdict 11
+    was chosen and M1-M3 PASSed. The database says string, so it is malformed and, as the
+    newest write, named."""
+    import json
+
+    forged = json.dumps(_good_detail())
+    rows = [_db_row(11, forged), _db_row(10, _good_detail(_PREV))]
+    assert rows[0][2] == "string"
+    _stub_reads(monkeypatch, rows)
+    out = P.classify(P.gather())
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert "verdict 11" in out[m]["detail"] and "a JSON string" in out[m]["detail"]
+
+
+def test_r6_an_older_jsonb_string_holding_a_record_is_ignored(monkeypatch):
+    import json
+
+    rows = [_db_row(11, _good_detail()), _db_row(9, json.dumps(_good_detail(_PREV)))]
+    _stub_reads(monkeypatch, rows)
+    facts = P.gather()
+    assert facts["row"]["verdict_id"] == 11 and facts["corrupt_row"] is None
+    assert P.classify(facts)["m1"]["status"] == "PASS"
+
+
+def test_r6_a_text_driver_object_is_read(monkeypatch):
+    """Control: a driver that returns jsonb as text, for a row the database types as an
+    object, is decoded (the only str that ever is)."""
+    import json
+
+    rows = [_db_row(11, json.dumps(_good_detail()), typeof="object")]
+    _stub_reads(monkeypatch, rows)
+    assert P.classify(P.gather())["m1"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize("path", ["record", "tombstone"])
+def test_r6_the_writers_stored_as_of_is_canonical_and_chosen(tmp_path, monkeypatch, path):
+    """tau's item 2: the family_run writer stores only the run_as_of it is handed. Driven
+    through auto_promote_eligible with the round script's own stamp (_as_of_utc of an
+    offset input), the stored row is canonical, chosen over an older run, and classified:
+    PASS-shaped for a run's record, the refusal for a run with no baseline round."""
+    from datetime import datetime, timedelta
+
+    import sibyl.research.verdicts as V
+
+    from ..research.test_weather_paired_gate import _decide, _good25, _v3_tour
+
+    stored: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: stored.append(kw) or 1)
+    _, t, reg, _ = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    newest = datetime.fromisoformat(max(t.state.family_matrices))
+    at = newest if path == "record" else newest + timedelta(days=7)
+    offset_form = at.astimezone(datetime.now().astimezone().tzinfo).isoformat()
+    t.run_as_of = _tr(monkeypatch)._as_of_utc(offset_form)
+    _decide(t, reg)
+    (row,) = [r for r in stored if r["subject_kind"] == "family_run"]
+    assert row["reason_detail"]["as_of"] == t.run_as_of
+    assert P._canonical_utc(row["reason_detail"]["as_of"]) is not None
+    older = _good_detail("2020-01-06T06:42:03+00:00")
+    picked = P.pick_run([
+        (11, row["reason_code"], "object", row["reason_detail"], row["bar"],
+         "2026-10-12 06:50:00+00", "k11"),
+        _db_row(10, older),
+    ])  # fmt: skip
+    assert picked["corrupt_row"] is None and picked["row"]["verdict_id"] == 11
+    if path == "tombstone":
+        out = P.classify({**picked, "registry": {}, "k_registry": 12,
+                          "newest_weekly_run": None, "now": t.run_as_of})  # fmt: skip
+        assert out["m1"]["status"] == "FAIL" and "refused" in out["m1"]["detail"]

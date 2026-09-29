@@ -77,10 +77,11 @@ _COVERAGE_NONE_OK = {"none": (True, True), "bonferroni": (True, False)}
 
 #: Every WHERE-matched row, with NO cast (tau, round 4). The order and each row's validity
 #: are decided in Python (:func:`pick_run`): a cast in SQL either aborts the read on a bad
-#: value or, guarded, sorts the bad row away behind an older valid one. The as_of TEXT
-#: column only names a row whose reason_detail is not an object (``->>`` gives NULL there).
+#: value or, guarded, sorts the bad row away behind an older valid one. The row carries
+#: the DATABASE's JSON type of reason_detail (tau, round 6): the driver has already decoded
+#: jsonb, so a jsonb string whose text is an object must never be decoded a second time.
 _ROWS_SQL = """
-SELECT verdict_id, reason_detail->>'as_of', reason_code, reason_detail, bar, decided_at,
+SELECT verdict_id, reason_code, jsonb_typeof(reason_detail), reason_detail, bar, decided_at,
        idempotency_key
 FROM research_verdicts
 WHERE domain = 'weather' AND subject_kind = 'family_run' AND stage = 'weekly_run'
@@ -417,48 +418,47 @@ def _newest_weekly_run() -> str | None:
         return None
 
 
-_UNDECODABLE = object()
+def _as_object(detail_type: Any, value: Any) -> tuple[dict[str, Any] | None, str]:
+    """reason_detail as the object the DATABASE typed it, or None and why not (tau, round 6).
 
-
-def _decode(v: Any) -> Any:
-    """A jsonb value as the driver returned it. A text-returning driver gives JSON text; a
-    decoding driver gives a JSON string scalar as a str, which then does not parse."""
-    if isinstance(v, str):
+    ``detail_type`` is ``jsonb_typeof(reason_detail)``. Anything but ``object`` is malformed,
+    whatever the value decodes to: psycopg2 has already decoded the jsonb, so a jsonb STRING
+    holding object text reaches here as a str, and decoding it again would forge a record.
+    A str is decoded only when the database says ``object``: a driver that returns jsonb as
+    text."""
+    if detail_type != "object":
+        kind = "missing (SQL NULL)" if detail_type is None else f"a JSON {detail_type}"
+        return None, f"has a reason_detail that is {kind}, not a JSON object"
+    if isinstance(value, str):
         try:
-            return json.loads(v)
+            value = json.loads(value)
         except ValueError:
-            return _UNDECODABLE
-    return v
-
-
-def _json_kind(v: Any) -> str:
-    if v is _UNDECODABLE:
-        return "undecodable text"
-    for kinds, name in (((bool,), "boolean"), ((int, float), "number"), ((str,), "string"),
-                        ((list,), "array")):  # fmt: skip
-        if isinstance(v, kinds):
-            return f"a JSON {name}"
-    return "null" if v is None else type(v).__name__
+            value = None
+    if isinstance(value, dict):
+        return value, ""
+    return (
+        None,
+        "has a reason_detail the database types as an object, but not a JSON object as read",
+    )
 
 
 def pick_run(rows: list[Any]) -> dict[str, Any]:
-    """The record M1-M3 read, from every WHERE-matched row (tau, rounds 4-5). Pure.
+    """The record M1-M3 read, from every WHERE-matched row (tau, rounds 4-6). Pure.
 
-    Each row is decoded ON ITS OWN. A row is valid when its reason_detail is a JSON object
-    whose as_of is the writer's canonical UTC stamp (:func:`_canonical_utc`); valid rows
-    are ordered by that instant, then by verdict_id (a later write of the same run). A
-    malformed row (not an object, undecodable, or a non-canonical as_of) written AFTER the
+    Each row is judged ON ITS OWN. A row is valid when the database types its
+    reason_detail as a JSON object (:func:`_as_object`) and its as_of is the writer's
+    canonical UTC stamp (:func:`_canonical_utc`); valid rows are ordered by that instant,
+    then by verdict_id (a later write of the same run). A malformed row written AFTER the
     chosen row (a larger verdict_id), or with no valid row at all, is returned as
     ``corrupt_row``: the newest write is unreadable, and an older record must not stand in
     for it. A malformed row written before the chosen one is history, and is ignored; it
     never fails the whole read."""
     valid: list[tuple[datetime, Any, dict[str, Any]]] = []
     bad: list[tuple[Any, Any, str]] = []
-    for verdict_id, as_of_text, reason_code, raw_detail, raw_bar, decided_at, key in rows:
-        detail = _decode(raw_detail)
-        if not isinstance(detail, dict):
-            why = f"has a reason_detail that is not a JSON object ({_json_kind(detail)})"
-            bad.append((verdict_id, as_of_text, why))
+    for verdict_id, reason_code, detail_type, raw_detail, bar, decided_at, key in rows:
+        detail, why = _as_object(detail_type, raw_detail)
+        if detail is None:
+            bad.append((verdict_id, None, why))
             continue
         as_of = detail.get("as_of")
         ts = _canonical_utc(as_of)
@@ -468,12 +468,11 @@ def pick_run(rows: list[Any]) -> dict[str, Any]:
             )
             bad.append((verdict_id, as_of, why))
             continue
-        bar = _decode(raw_bar)
         row = {
             "verdict_id": verdict_id,
             "reason_code": reason_code,
             "reason_detail": detail,
-            "bar": None if bar is _UNDECODABLE else bar,
+            "bar": bar,  # never read by the classifier; kept as the driver returned it
             "decided_at": str(decided_at),
             "key": key,
         }
