@@ -167,6 +167,7 @@ States sorted by mean return for consistency across refits. Requires `hmmlearn` 
 | `elo_refit_trigger.py` | `EloRefitTrigger`: per-sport thresholds (NFL 0.55, NHL 0.53, MLB 0.52) |
 | `economics_refit_trigger.py` | `EconomicsRefitTrigger`: per-indicator Beta posteriors (CPI/GDP/PAYROLLS/RATE_CUTS) |
 | `model_tracker.py` | `PerModelTracker`: per-domain accuracy, Brier, P&L with Beta posteriors |
+| `account_reconciliation.py` | A paper book's booked P&L, priced again on the venue's FINAL verdict (#2358; ADR-026 R3 leg (b)). The replay IS the fold: events go through `paper_ledger.apply_ledger_event`, so netting and cost basis are the tracker's own, and each settle's open position is priced under both outcomes with `PnLTracker.preview_settlement`. A settle whose verdict is only `determined` is NOT_FINAL; an uncaptured contract is NO_VERDICT, never NO; a failed lookup refuses. A DISAGREE settle is restated as a keyed `adjustment` (`<settlement key>:venue_restatement`) in both the ledger and the checkpoint, so a re-run books nothing twice. The bankroll re-seed is an `adjustment` on `_BANKROLL_`, which R3's cash identity sums |
 | `conformal_prediction.py` | `SplitConformalPredictor` + `AdaptiveConformalPredictor` (ACI) + `RegimeConformalPredictor` (per-regime routing) |
 | `boruta_shap.py` | `BorutaSHAPSelector`: shadow feature permutation, confirmed/rejected/tentative |
 | `hmm_regime.py` | `HMMRegimeDetector`: 3-state Gaussian HMM for bull/neutral/bear classification |
