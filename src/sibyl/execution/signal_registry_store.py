@@ -32,8 +32,14 @@ which was 12 books in gmk's ``data/`` (2026-09-26).
 - **The retired shared file** (:data:`LEGACY_SHARED_NAME`) is never read or written
   again, and every load and search refuses it by name. It is left in place for the
   operator to archive.
-- **The MCP read** (:func:`explain_signal`, the whole of ``sibyl_signal_explain``) never
-  follows a link: a link named like a book's file is an alias, not a book (#2368).
+- **The MCP read** (:func:`explain_signal`, the whole of ``sibyl_signal_explain``) does not
+  follow a link where a book's file is chosen (#2368): a link in the searched tree when it
+  is listed is neither listed nor descended, and the read refuses a registry file that is
+  itself a link (``O_NOFOLLOW``, on the FINAL component). A link named like a book's file
+  is an alias, not a book. Not covered: a parent directory swapped for a link after the
+  listing is followed, and a linked ROOT is followed on purpose (macOS's ``/tmp`` is
+  ``/private/tmp``). The read also refuses a file that is not a regular one: a FIFO named
+  like a registry would otherwise block it forever.
 """
 
 from __future__ import annotations
@@ -273,18 +279,22 @@ def book_registry_files(directory: str | os.PathLike[str]) -> list[Path]:
 
 def _read_without_following(path: Path) -> tuple[Any, os.stat_result]:
     """``path``'s parsed JSON and the stat of the very file that was read. The open refuses
-    a link (``O_NOFOLLOW``), so a file swapped for one after a listing is reported
-    unreadable, never followed; and the stat cannot race a later rename-aside."""
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW)) as fh:
+    a final-component link (``O_NOFOLLOW``), so a file swapped for one after a listing is
+    reported unreadable, never followed; and the stat cannot race a later rename-aside. It
+    opens non-blocking and refuses anything but a regular file, so a FIFO cannot hang it."""
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as fh:
         st = os.fstat(fh.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"{path} is not a regular file")
         return json.loads(fh.read()), st
 
 
 def explain_contract(directory: str | os.PathLike[str] | None, contract_id: str) -> dict[str, Any]:
     """Every book's registration of ``contract_id`` under ``directory`` (the MCP
     ``sibyl_signal_explain`` tool's read), keyed by each file's path relative to it. The
-    retired shared file is never read, a link is never followed, an unreadable book file
-    is reported, and a missing directory says so."""
+    retired shared file is never read, a link in the tree is not followed (the module
+    docstring names the two cases that are), an unreadable book file is reported, and a
+    missing directory says so."""
     if directory is None:
         return {"contract_id": contract_id, "found": False,
                 "error": "no signal registry directory to search"}  # fmt: skip

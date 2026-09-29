@@ -21,6 +21,7 @@ which is the window the 09-24 concurrent shutdowns hit.
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import logging
 import os
@@ -744,6 +745,91 @@ def test_the_reported_mtime_is_the_read_files_even_if_it_moves_after(tmp_path, m
     assert out["registry_mtime"] == datetime.fromtimestamp(1_700_000_000, tz=UTC).isoformat()
 
 
+def test_a_directory_whose_fsync_fails_is_still_closed(tmp_path, monkeypatch):
+    """M09: the close sits in ``finally``, so an fsync error does not leak the directory's
+    descriptor. As an ``else`` it would run only when the fsync succeeded."""
+    a = tmp_path / "paper_mlb_state.json"
+    real_open, real_fsync, real_close = os.open, os.fsync, os.close
+    opened: list[int] = []
+    closed: list[int] = []
+
+    def open_(path: Any, flags: int, *args: Any, **kw: Any) -> int:
+        fd = real_open(path, flags, *args, **kw)
+        if Path(path) == tmp_path:
+            opened.append(fd)
+        return fd
+
+    def fsync(fd: int) -> None:
+        if fd in opened:
+            raise OSError(5, "Input/output error")
+        real_fsync(fd)
+
+    def close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(store.os, "open", open_)
+    monkeypatch.setattr(store.os, "fsync", fsync)
+    monkeypatch.setattr(store.os, "close", close)
+    store.save_registry(a, A_REG)
+    assert len(opened) == 1 and opened[0] in closed, (opened, closed)
+
+
+def test_the_signal_and_mtime_are_the_opened_files_when_the_path_is_swapped_after_the_open(
+    tmp_path, monkeypatch
+):
+    """M06: the stat is the DESCRIPTOR's (``fstat``). A new file replacing the path right
+    after the open must not lend its mtime (or its content) to the answer."""
+    cid = next(iter(A_REG))
+    a = tmp_path / "paper_mlb_state.json"
+    store.save_registry(a, A_REG)
+    own = _own(a)
+    os.utime(own, (1_700_000_000, 1_700_000_000))
+    newer = tmp_path / "newer.tmp"
+    newer.write_text(json.dumps({cid: {"side": "REPLACEMENT"}}))
+    os.utime(newer, (1_800_000_000, 1_800_000_000))
+    real_open = os.open
+
+    def open_then_swapped(path: Any, flags: int, *args: Any, **kw: Any) -> int:
+        fd = real_open(path, flags, *args, **kw)
+        if Path(path) == own and newer.exists():
+            os.replace(newer, own)
+        return fd
+
+    monkeypatch.setattr(store.os, "open", open_then_swapped)
+    out = store.explain_contract(tmp_path, cid)
+    assert not newer.exists(), "precondition: the swap happened"
+    assert out["signal"] == A_REG[cid]
+    assert out["registry_mtime"] == datetime.fromtimestamp(1_700_000_000, tz=UTC).isoformat()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
+def test_a_fifo_named_like_a_registry_is_unreadable_not_a_hang(tmp_path):
+    """A FIFO would block a plain read until a writer appeared, hanging the MCP tool. The
+    read opens non-blocking and refuses a file that is not regular. gmk (the review's
+    verify): 0 such FIFOs, so this is a guard."""
+    import threading
+
+    cid = next(iter(A_REG))
+    store.save_registry(tmp_path / "paper_mlb_state.json", A_REG)
+    fifo = tmp_path / ("paper_nhl_state.json" + store.SUFFIX)
+    os.mkfifo(fifo)
+    result: list[dict[str, Any]] = []
+    worker = threading.Thread(
+        target=lambda: result.append(store.explain_contract(tmp_path, cid)), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=10)
+    if worker.is_alive():
+        # Release the blocked reader so the thread can end, then fail.
+        with contextlib.suppress(OSError):
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(timeout=5)
+        pytest.fail("the read blocked on a FIFO")
+    (out,) = result
+    assert out["found"] is True and out["unreadable"] == [fifo.name]
+
+
 def _fake_repo(root: Path) -> Path:
     """A repo root (its marker) with this module's path inside it."""
     mod = root / "src" / "sibyl" / "execution" / "signal_registry_store.py"
@@ -791,11 +877,15 @@ def test_the_mcp_tool_is_one_call_to_the_store():
     still registered as a tool, and a body that is exactly the store call. Everything
     it does is then the store's, tested above."""
     server = Path(__file__).resolve().parents[3] / "src" / "sibyl" / "mcp" / "server.py"
-    (fn,) = (
+    # The module's own statements, not `ast.walk`: a def nested under `if False:` would
+    # still be found by a walk, and never registered.
+    fns = [
         n
-        for n in ast.walk(ast.parse(server.read_text()))
+        for n in ast.parse(server.read_text()).body
         if isinstance(n, ast.AsyncFunctionDef) and n.name == "sibyl_signal_explain"
-    )
+    ]
+    assert len(fns) == 1, f"{len(fns)} module-level sibyl_signal_explain defs, want 1"
+    (fn,) = fns
     assert [ast.unparse(d) for d in fn.decorator_list] == ["mcp.tool()"]
     assert ast.unparse(fn.args) == "contract_id: str"
     body = fn.body

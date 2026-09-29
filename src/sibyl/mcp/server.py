@@ -731,7 +731,9 @@ async def sibyl_signal_explain(contract_id: str) -> Any:
     ``<checkpoint filename>.signal_registry.json``, #2365), never the retired shared
     ``signal_registry.json``. The directory is ``SIBYL_SIGNAL_REGISTRY_DIR``, else the
     repo root's ``data/`` (found by its ``pyproject.toml``), searched two levels down;
-    a link is never followed. Each row has model_prob, edge_cents, side, contributing_strategies,
+    a link in that tree is not followed, nor is a registry file that is itself a link (a
+    parent directory swapped for a link after the listing is: see
+    ``signal_registry_store``). Each row has model_prob, edge_cents, side, contributing_strategies,
     individual_edges, individual_confidences, vote_agreement, trace_id: everything
     needed to answer "why did Sibyl size into X" without crawling logs.
 
