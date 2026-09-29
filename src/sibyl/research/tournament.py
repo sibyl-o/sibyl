@@ -3809,9 +3809,13 @@ class WeatherTournament(Tournament):
             if as_of is None or as_of not in baseline_runs:
                 # The eligible-run clock is the baseline's round instants; a run with no
                 # baseline round would be uncounted, so its family record is refused. The
-                # REFUSAL is recorded as a tombstone under this run's as_of (tau, round 3):
-                # the probe then reads the refusal and FAILs, never the previous run's
-                # record as current.
+                # REFUSAL is recorded as a tombstone under this run's as_of (tau, round 3).
+                # When the tombstone write succeeds, the probe reads the refusal and FAILs,
+                # never the previous run's record as current. If the write itself fails
+                # (record_verdict is best-effort and logs its ERROR), the previous record
+                # stays readable until the probe's absolute age limit (8 days after its
+                # as_of, so about a day after this run) FAILs it: an accepted residual
+                # (tau, round 4).
                 logger.error(
                     "tournament[%s]: family_run for run %s REFUSED: the run has no baseline "
                     "round in the state, so its eligible runs cannot be counted",
