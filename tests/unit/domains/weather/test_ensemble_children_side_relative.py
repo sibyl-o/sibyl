@@ -192,6 +192,104 @@ async def test_a_standalone_child_records_its_p_yes_on_a_no_bet(
     assert ael.SIDE_RELATIVE_NO_FALLBACKS == 0, name
 
 
+# ── the review's round-1 fold ────────────────────────────────────────────────────────
+
+
+@pytest.mark.anyio
+async def test_pair_traders_spatial_bump_no_bet_is_side_relative_too(monkeypatch):
+    """The bumped path: the raw belief (0.47) sits inside a 46/54 spread, and the spatial
+    bump carries the ORDER to the NO side. The Signal still carries the unbumped belief,
+    side-relative. (A 0.47 belief is closer to 0.5 than the other cases, but 0.53 vs 0.47
+    is still a visible flip.)"""
+    beliefs = _traded_beliefs(monkeypatch, "sibyl.domains.weather.pair_trader")
+    strategy, contract, _md = _pair(0.47, True)
+    (sig,) = await strategy.on_market_data(contract, tpt._make_market_data(46, 54))
+    assert sig.side == Side.NO and sig.metadata["used_spatial_bump"] is True, "precondition"
+    assert beliefs[0] == pytest.approx(0.47) and len(beliefs) == 2, beliefs  # raw, then bumped
+    assert sig.metadata["forecast_prob"] == pytest.approx(0.47)
+    assert sig.model_prob == pytest.approx(0.53)
+
+
+@pytest.mark.anyio
+async def test_a_no_bet_settles_through_the_real_publisher_with_the_p_yes_it_traded_on(
+    monkeypatch,
+):
+    """The link the other tests only mirror: the ensemble's NO signal is registered by the
+    real cycle, the position is settled by the real ``_settle_expired``, and the
+    ``SettlementEvent`` it publishes must carry the traded P(YES). The fixtures' contract is
+    dated 2026-01-15, so the cycle's past-date universe filter (not under test here) is
+    switched off; it would drop the contract before any strategy runs."""
+    from sibyl.learning.settlement_bus import SettlementBus
+
+    from ...execution.test_live_trader import _make_trader
+
+    beliefs = _traded_beliefs(monkeypatch, "sibyl.domains.weather.cycle_sniper")
+    a, contract, md = _cycle_sniper(0.20, True)
+    b, _contract, _md = _cycle_sniper(0.20, True)
+    (combined,) = await SignalEnsembleStrategy([a, b]).on_market_data(contract, md)
+    assert combined.side == Side.NO, "precondition"
+    p_yes = _the_belief(beliefs)
+
+    received: list[SettlementEvent] = []
+
+    class _Collector:
+        def on_settlement(self, event: SettlementEvent) -> None:
+            received.append(event)
+
+    bus = SettlementBus()
+    bus.subscribe(_Collector())
+    trader, mocks = _make_trader(signals=[combined], contract_ids=[contract], settlement_bus=bus)
+    monkeypatch.setattr(trader, "_filter_expired_contracts", lambda: None)
+    await trader.start()
+    await trader._poll_cycle()
+    assert trader._signal_registry[contract]["side"] == "no", "registered by the real cycle"
+    trader._contract_settler = lambda ids: [(contract, False)]  # the venue settled NO
+    mocks["pnl_tracker"].open_position_ids = {contract}
+    mocks["pnl_tracker"].settle_contract.return_value = 500
+    trader._settle_expired()
+    await trader.stop()
+
+    (event,) = received
+    assert event.side == "no"
+    assert event.prob_yes == pytest.approx(p_yes), (event.predicted_prob, p_yes)
+
+
+@pytest.mark.anyio
+async def test_mixed_sides_on_one_contract_give_two_signals_each_with_its_own_p_yes(
+    monkeypatch,
+):
+    """One child buys YES, another buys NO, on the same contract, under gmk's pass-through
+    EnsembleConfig (min_agreement 0.0, no unanimous-edge requirement). The ensemble groups
+    by side, so each combined signal must carry ITS child's P(YES), not a blend."""
+    from sibyl.trading.signal_ensemble import EnsembleConfig
+
+    cs_beliefs = _traded_beliefs(monkeypatch, "sibyl.domains.weather.cycle_sniper")
+    ho_beliefs = _traded_beliefs(monkeypatch, "sibyl.domains.weather.hrrr_override")
+    yes_child, contract, md = _cycle_sniper(0.80, False)
+    no_child, _contract, _md = _hrrr(0.30, True)
+    ensemble = SignalEnsembleStrategy(
+        [yes_child, no_child],
+        config=EnsembleConfig(min_agreement=0.0, require_unanimous_edge=False),
+    )
+    signals = {s.side: s for s in await ensemble.on_market_data(contract, md)}
+    assert set(signals) == {Side.YES, Side.NO}, "precondition: one signal per side"
+    (cs_p,), (ho_p,) = cs_beliefs, ho_beliefs
+    for side, p_yes in ((Side.YES, cs_p), (Side.NO, ho_p)):
+        sig = signals[side]
+        assert sig.metadata["forecast_prob"] == pytest.approx(p_yes), side
+        event = SettlementEvent(
+            contract_id=contract,
+            predicted_prob=sig.model_prob,
+            outcome=False,
+            realized_pnl_cents=0,
+            side=sig.side.value,
+            domain="weather",
+            settled_at=datetime.now(UTC),
+            side_known=True,
+        )
+        assert event.prob_yes == pytest.approx(p_yes), (side, event.prob_yes, p_yes)
+
+
 # ── CONTROLS (pass on 6976c10ce too) ─────────────────────────────────────────────────
 
 
