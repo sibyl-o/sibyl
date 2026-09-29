@@ -315,13 +315,14 @@ def test_two_baselines_are_an_ambiguous_bar(tmp_path):
     mod = _round_script()
     t = WeatherTournament(state_path=tmp_path / "w.json")
     _baseline(t, BASE)
-    _baseline(t, "weather_v3_baseline", rounds=1)
+    _baseline(t, "weather_v3_baseline", rounds=1, active=False)
     refusal = mod.baseline_refusal(t, "weather")
     assert refusal is not None and refusal["refused"] == "no_baseline_challenger"
     assert (
         f"2 baseline challengers in {t.state_path} ({BASE}, weather_v3_baseline)"
         in (refusal["detail"])
     )
+    assert refusal["inactive"] == ["weather_v3_baseline"]
     crypto = CryptoTournament(state_path=tmp_path / "c.json")
     _baseline(crypto, "crypto_v16b_baseline")
     _baseline(crypto, "crypto_v17_baseline", rounds=1)
