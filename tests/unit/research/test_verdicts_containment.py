@@ -116,9 +116,13 @@ def test_research_code_never_touches_the_decision_store():
 
 
 def test_only_the_store_module_writes_the_decision_store():
+    # Parse only the files that mention the table at all: a string constant naming it
+    # must appear in the file's text, and AST-parsing every source file took ~11 s alone
+    # and ran past the 60 s pytest-timeout under load.
     writers = sorted(
         str(p.relative_to(SRC))
         for p in SRC.rglob("*.py")
+        if "live_gate_decisions" in p.read_text()
         for s in _code_strings(p)
         if "live_gate_decisions" in s
         and any(verb in s.upper() for verb in ("INSERT", "UPDATE", "DELETE"))
