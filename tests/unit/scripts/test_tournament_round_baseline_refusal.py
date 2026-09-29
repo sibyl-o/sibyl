@@ -113,12 +113,15 @@ def _baseline(t: Any, name: str, *, rounds: int = 0, active: bool = True) -> Non
 
 
 def _probe_reads(*written: tuple[str, dict[str, Any], dict[str, Any]]) -> dict[str, Any]:
-    """Rows as the probe's SQL returns them, one per (reason_code, detail, bar), in write
-    order; jsonb as a text-returning driver gives it. Then the REAL pick_run and classify."""
+    """Rows as the probe's SQL (PR-A r6, ``_ROWS_SQL``) returns them through psycopg2, one
+    per (reason_code, detail, bar), in write order: ``jsonb_typeof(reason_detail)`` is
+    ``object`` and the jsonb arrives decoded, round-tripped through JSON as the database
+    stores it. Then the REAL pick_run and classify."""
     rows = [
-        (i, d["as_of"], code, json.dumps(d), json.dumps(bar), "2026-09-24", f"k{i}")
+        (i, code, "object", json.loads(json.dumps(d)), json.loads(json.dumps(bar)),
+         "2026-09-24", f"k{i}")
         for i, (code, d, bar) in enumerate(written, start=1)
-    ]
+    ]  # fmt: skip
     picked = PROBE.pick_run(rows)
     assert picked["corrupt_row"] is None, picked
     return PROBE.classify(
