@@ -83,7 +83,7 @@ def _detail(as_of: str) -> dict[str, Any]:
     return {"as_of": as_of, "k": 12, "family": [m]}
 
 
-def _insert(cur: Any, digest: str, detail: dict[str, Any], *,
+def _insert(cur: Any, digest: str, detail: Any, *,
             written_by: str = "auto:tournament") -> int:  # fmt: skip
     from psycopg2.extras import Json
 
@@ -109,7 +109,7 @@ def _classify(run: dict[str, Any], now: str) -> dict[str, Any]:
                        "newest_weekly_run": None, "now": now})  # fmt: skip
 
 
-def _run(sibyl_db: Any, writes: list[tuple[dict[str, Any], str]]) -> tuple[dict, list[int]]:
+def _run(sibyl_db: Any, writes: list[tuple[Any, str]]) -> tuple[dict, list[int]]:
     """Insert ``writes`` (detail, written_by) in order under a fresh digest, read them
     back through the probe's own SQL, then roll everything back."""
     assert os.environ.get("DB_NAME") == "sibyl_gmk_test", "run only against sibyl_gmk_test"
@@ -140,7 +140,8 @@ def test_the_newest_run_by_as_of_is_read_whatever_the_write_order(sibyl_db):
 
 
 @pytest.mark.parametrize("bad", ["not-a-date", "2026-13-45T00:00:00+00:00",
-                                 "2026-02-30T00:00:00+00:00"])  # fmt: skip
+                                 "2026-02-30T00:00:00+00:00", "2026-10-12T07:42:05+00:60",
+                                 "2026-10-12T06:42:05Z"])  # fmt: skip
 def test_a_malformed_newest_write_fails_naming_it_never_the_previous_run(sibyl_db, bad):
     """GLM F-1, through Postgres: run N-1 is valid and fresh, run N's as_of is malformed.
     The round-3 SQL sorted N to -infinity and read N-1 (PASS). Now N is named."""
@@ -169,5 +170,28 @@ def test_an_older_malformed_row_is_history(sibyl_db):
     """Control: a malformed row written BEFORE the newest valid run is not this run's."""
     run, ids = _run(sibyl_db, [(_detail("not-a-date"), W),
                                (_detail("2026-10-12T06:42:05+00:00"), W)])  # fmt: skip
+    assert run["corrupt_row"] is None and run["row"]["verdict_id"] == ids[1]
+    assert _classify(run, "2026-10-12T07:00:00+00:00")["m1"]["status"] == "PASS"
+
+
+# ── round 5 (tau, ruling 2): a jsonb scalar or array reason_detail, decoded per row ─────
+
+
+@pytest.mark.parametrize("scalar", ["broken", [1, 2], 20261012, None],
+                         ids=["string", "array", "number", "json-null"])  # fmt: skip
+def test_a_non_object_newest_row_fails_naming_it_never_a_whole_read_skip(sibyl_db, scalar):
+    """The driver hands a jsonb string scalar back as a str; json.loads on it raised and the
+    WHOLE read went to SKIP. Now that row alone is malformed, and as the newest write it is
+    named."""
+    run, ids = _run(sibyl_db, [(_detail("2026-10-05T06:42:03+00:00"), W), (scalar, W)])
+    out = _classify(run, "2026-10-05T07:00:00+00:00")
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert f"verdict {ids[1]}" in out[m]["detail"] and "not a JSON object" in out[m]["detail"]
+
+
+@pytest.mark.parametrize("scalar", ["broken", [1, 2]], ids=["string", "array"])
+def test_an_older_non_object_row_never_poisons_a_later_read(sibyl_db, scalar):
+    run, ids = _run(sibyl_db, [(scalar, W), (_detail("2026-10-12T06:42:05+00:00"), W)])
     assert run["corrupt_row"] is None and run["row"]["verdict_id"] == ids[1]
     assert _classify(run, "2026-10-12T07:00:00+00:00")["m1"]["status"] == "PASS"

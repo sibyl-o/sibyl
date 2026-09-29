@@ -728,7 +728,7 @@ def test_r4_python_orders_by_as_of_then_verdict_id(monkeypatch):
     the later write wins."""
     older = _good_detail("2026-10-05T06:42:03+00:00")
     newest = _good_detail()
-    rerun = _good_detail("2026-10-12T02:42:05-04:00")  # the same instant, another offset
+    rerun = _good_detail()  # a later write of the same run (the writer's canonical stamp)
     picked = P.pick_run([_db_row(12, older), _db_row(10, newest)])
     assert picked["row"]["verdict_id"] == 10 and picked["corrupt_row"] is None
     assert P.pick_run([_db_row(10, newest), _db_row(11, rerun)])["row"]["verdict_id"] == 11
@@ -749,7 +749,6 @@ def _two(second: dict[str, Any]) -> dict[str, Any]:
         _member("b", judged=_judged(coverage=[None, 12])),
         _member("b", judged=_judged(coverage=[12, None])),
         _member("b", judged=_judged(method="bonferroni", coverage=[12, None])),
-        _member("b", judged=_judged(method="bonferroni", coverage=[None, -1])),
         _member("b", judged=_judged(method="unknown", coverage=[None, 12])),
     ],
     ids=[
@@ -758,11 +757,12 @@ def _two(second: dict[str, Any]) -> dict[str, Any]:
         "maxstat-none-k",
         "maxstat-n-none",
         "bonferroni-k-none",
-        "bonferroni-negative-k",
         "unknown-method-none",
     ],  # fmt: skip
 )
 def test_r4_a_corrupt_member_beside_a_valid_one_is_a_named_fail(member):
+    """Each case was red on round 3. The round-3 bonferroni [None, -1] case is a control
+    and lives in test_r5_control_a_negative_bonferroni_k_was_already_corrupt_in_round_3."""
     out = P.classify(_two(member))
     for m in ("m1", "m2", "m3"):
         assert out[m]["status"] == "FAIL" and "corrupt family_run record" in out[m]["detail"]
@@ -886,3 +886,178 @@ def test_r4_the_future_slack_is_strict_at_the_instant(now, status):
     assert out["m1"]["status"] == status, out["m1"]
     if status == "FAIL":
         assert "is in the future" in out["m1"]["detail"]
+
+
+# ── PR-A round 5 (tau's rulings on the round-4 delta panel, 2026-09-29) ──────────────
+
+
+def _tr(monkeypatch: Any) -> Any:
+    """The round script, whose functions write every weekly run's as_of. Registered in
+    sys.modules (its dataclasses resolve their module there) for this test only."""
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "tournament_round_r5", _REPO / "scripts" / "tournament_round.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, "tournament_round_r5", mod)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_PREV = "2026-10-05T06:42:03+00:00"
+
+
+@pytest.mark.parametrize(
+    "as_of",
+    ["2026-10-12T07:42:05+00:60", "2026-10-12T06:42:05Z", "2026-10-12T06:42:05",
+     "2026-10-12 06:42:05+00:00", "2026-10-12T02:42:05-04:00", 20261012, 20200101,
+     "2026-10-12T06:42:05.000000+00:00"],
+    ids=["offset-60-min", "zulu", "naive", "space", "offset-form", "json-number",
+         "json-number-older", "zero-micros"],
+)  # fmt: skip
+def test_r5_a_non_canonical_newest_as_of_is_a_named_fail(monkeypatch, as_of):
+    """Ruling 1: a row's as_of is valid only as the writer's own output, a str whose UTC
+    isoformat() is itself. Anything else is malformed: here the newest write, named."""
+    newest = {"as_of": as_of, "k": 12, "family": [_member("a", judged=_judged(round_at=AS_OF))]}
+    text = as_of if isinstance(as_of, str) else str(as_of)
+    rows = [_db_row(11, newest, as_of=text), _db_row(10, _good_detail(_PREV))]
+    _stub_reads(monkeypatch, rows)
+    out = P.classify(P.gather())
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert "verdict 11" in out[m]["detail"] and "verdict 10" in out[m]["detail"], out[m]
+
+
+@pytest.mark.parametrize(
+    "stamp",
+    ["timer", "as-of-offset", "as-of-naive", "micros"],
+)
+def test_r5_every_writer_as_of_is_canonical(monkeypatch, stamp):
+    """Control: the round script's own stamps (a timer run's _now_iso, and --as-of through
+    _as_of_utc) are canonical, as the chosen row."""
+    tr = _tr(monkeypatch)
+    as_of = {
+        "timer": tr._now_iso(),
+        "as-of-offset": tr._as_of_utc("2026-10-12T02:42:05-04:00"),
+        "as-of-naive": tr._as_of_utc("2026-10-12T06:42:05"),
+        "micros": tr._as_of_utc("2026-10-12T06:42:05.123456+00:00"),
+    }[stamp]
+    assert P._canonical_utc(as_of) is not None, as_of
+    # the previous run predates every stamp here, the timer's real clock included
+    prev = _good_detail("2020-01-06T06:42:03+00:00")
+    picked = P.pick_run([_db_row(11, _good_detail(as_of)), _db_row(10, prev)])
+    assert picked["corrupt_row"] is None and picked["row"]["verdict_id"] == 11
+
+
+@pytest.mark.parametrize(
+    "detail",
+    ["broken", [1, 2], 7, None, "{not json"],
+    ids=["jsonb-string", "jsonb-array", "jsonb-number", "sql-null", "undecodable-text"],
+)
+def test_r5_a_non_object_newest_reason_detail_is_a_named_fail_never_a_skip(monkeypatch, detail):
+    """Ruling 2: decoded per row. A non-object or undecodable reason_detail is a malformed
+    row under the same newer/older rule, never a whole-read SKIP."""
+    rows = [(11, None, "no_promotion", detail, {"bar_digest": P.PINNED_BAR_DIGEST},
+             "2026-10-12 06:50:00+00", "k11"), _db_row(10, _good_detail(_PREV))]  # fmt: skip
+    _stub_reads(monkeypatch, rows)
+    out = P.classify(P.gather())
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL", out[m]
+        assert "verdict 11" in out[m]["detail"] and "not a JSON object" in out[m]["detail"]
+
+
+@pytest.mark.parametrize("detail", ["broken", [1, 2], "{not json"],
+                         ids=["jsonb-string", "jsonb-array", "undecodable-text"])  # fmt: skip
+def test_r5_an_older_non_object_row_never_poisons_a_later_read(monkeypatch, detail):
+    rows = [_db_row(11, _good_detail()),
+            (9, None, "no_promotion", detail, {"bar_digest": P.PINNED_BAR_DIGEST},
+             "2026-10-01 06:50:00+00", "k9")]  # fmt: skip
+    _stub_reads(monkeypatch, rows)
+    assert P.classify(P.gather())["m1"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    ("as_of", "now", "status", "text"),
+    [
+        ("2026-10-12T06:42:05+00:00", "9999-12-31T23:59:59+00:00", "FAIL", "weekly runs stopped"),
+        ("9999-12-31T23:30:00+00:00", "9999-12-31T23:59:59+00:00", "PASS", "judged"),
+        ("2026-10-12T06:42:05+00:00", "0001-01-01T00:00:00+00:00", "FAIL", "is in the future"),
+        ("0001-01-01T00:30:00+00:00", "0001-01-01T01:00:00+00:00", "PASS", "judged"),
+    ],
+    ids=["clock-at-9999", "both-at-9999", "clock-at-year-1", "both-at-year-1"],
+)  # fmt: skip
+def test_r5_clock_arithmetic_never_overflows(as_of, now, status, text):
+    """Ruling 3: the age and future checks compare differences, so a clock or record at
+    either end of the calendar is judged, never raised."""
+    facts = _facts([_member("a", judged=_judged(round_at=as_of))], as_of=as_of,
+                   newest_weekly_run=None, now=now)  # fmt: skip
+    out = P.classify(facts)
+    assert out["m1"]["status"] == status and text in out["m1"]["detail"], out["m1"]
+
+
+@pytest.mark.parametrize(
+    "mangle",
+    [
+        lambda d: d["family"][1].update(status=["experimental"]),
+        lambda d: d["family"][1].update(status=None),
+        lambda d: d["family"][1].update(deactivated_at=["2026-10-01T00:00:00+00:00"]),
+        lambda d: d["family"][1].update(deactivated_at=5),
+    ],
+    ids=["list-status", "null-status", "list-deactivated_at", "int-deactivated_at"],
+)
+def test_r5_member_status_and_retirement_shapes_are_named_corrupt_fails(mangle):
+    """Ruling 4, beside a valid member: status is a str; deactivated_at is None or a str."""
+    facts = _facts([_member("a", judged=_judged()), _member("b", judged=_judged())])
+    mangle(facts["row"]["reason_detail"])
+    out = P.classify(facts)
+    for m in ("m1", "m2", "m3"):
+        assert out[m]["status"] == "FAIL" and "corrupt family_run record" in out[m]["detail"]
+        assert "family[1] (b)" in out[m]["detail"], out[m]
+
+
+def test_r5_the_writers_retirement_shapes_are_not_corrupt():
+    """Control: a live θ (None) and a retired one (the writer's isoformat str)."""
+    retired = _member("b", status="deprecated", judged=_judged(),
+                      deactivated_at="2026-10-01T00:00:00+00:00")  # fmt: skip
+    out = P.classify(_facts([_member("a", judged=_judged()), retired]))
+    assert out["m1"]["status"] == "PASS", out["m1"]
+
+
+@pytest.mark.parametrize(
+    ("newest", "now", "status"),
+    [(None, "2026-10-12T07:00:00+00:00", "PASS"), (None, "2026-10-20T06:42:06+00:00", "FAIL"),
+     ("garbage", "2026-10-12T07:00:00+00:00", "PASS")],
+    ids=["unreadable-pass", "unreadable-stopped", "unparseable-pass"],
+)  # fmt: skip
+def test_r5_m1_says_when_only_the_clock_decided(newest, now, status):
+    """Ruling 6: with the weekly reference unreadable, M1's detail says the clock-only
+    8-day check decided."""
+    out = P.classify(_facts(_PASS_FAMILY, newest_weekly_run=newest, now=now))
+    assert out["m1"]["status"] == status, out["m1"]
+    assert "weekly reference unreadable; clock-only 8-day check" in out["m1"]["detail"]
+
+
+def test_r5_a_readable_weekly_reference_says_nothing_of_the_clock():
+    """Control: with a weekly round readable, no fallback note."""
+    out = P.classify(_facts(_PASS_FAMILY))
+    assert out["m1"]["status"] == "PASS" and "clock-only" not in out["m1"]["detail"]
+
+
+def test_r5_control_a_negative_bonferroni_k_was_already_corrupt_in_round_3():
+    """Ruling 7: a CONTROL, not a round-4 red. Coverage [None, -1] under bonferroni was
+    already a named corrupt FAIL before round 4 (the element check predates it)."""
+    member = _member("b", judged=_judged(method="bonferroni", coverage=[None, -1]))
+    out = P.classify(_two(member))
+    assert out["m1"]["status"] == "FAIL" and "family[1] (b)" in out["m1"]["detail"]
+
+
+def test_r5_a_bonferroni_only_family_through_m2_alone():
+    """Ruling 7 (Grok): the writer's bonferroni coverage [None, 12] driven through _m2
+    alone is a FAIL (not max-stat), never a raise, and names the coverage it read."""
+    member = _member("a", judged=_judged(method="bonferroni", coverage=[None, 12]))
+    out = P._m2(AS_OF, [member], 12)
+    assert out["status"] == "FAIL" and "coverage [None, 12]" in out["detail"], out
+    full = P.classify(_facts([member]))
+    assert full["m1"]["status"] == "PASS" and full["m2"]["status"] == "FAIL", full

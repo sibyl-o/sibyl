@@ -75,9 +75,10 @@ REFUSED_PREFIX = "refused:"
 #: which element may be None; a None anywhere else is not the writer's record.
 _COVERAGE_NONE_OK = {"none": (True, True), "bonferroni": (True, False)}
 
-#: Every WHERE-matched row, with as_of as TEXT and NO cast (tau, round 4). The order is
-#: decided in Python by the one parser (:func:`pick_run`): a cast in SQL either aborts the
-#: read on a bad value or, guarded, sorts the bad row away behind an older valid one.
+#: Every WHERE-matched row, with NO cast (tau, round 4). The order and each row's validity
+#: are decided in Python (:func:`pick_run`): a cast in SQL either aborts the read on a bad
+#: value or, guarded, sorts the bad row away behind an older valid one. The as_of TEXT
+#: column only names a row whose reason_detail is not an object (``->>`` gives NULL there).
 _ROWS_SQL = """
 SELECT verdict_id, reason_detail->>'as_of', reason_code, reason_detail, bar, decided_at,
        idempotency_key
@@ -106,6 +107,16 @@ def _utc(v: Any) -> datetime | None:
         return None
 
 
+def _canonical_utc(v: Any) -> datetime | None:
+    """A record's as_of as the WRITER writes it, or None (tau, round 5). The round script
+    stamps a run with ``datetime.now(UTC).isoformat()`` or ``_as_of_utc`` (both a UTC
+    instant's isoformat), so a valid as_of is a str whose UTC isoformat() is itself. Every
+    other form is malformed, however it parses: an offset ``+00:60`` that fromisoformat
+    normalises, "Z", a naive or space-separated stamp, ``.000000``, a JSON number."""
+    ts = _utc(v)
+    return ts if ts is not None and ts.isoformat() == v else None
+
+
 def _is_int(v: Any) -> TypeGuard[int]:
     return isinstance(v, int) and not isinstance(v, bool)
 
@@ -114,8 +125,11 @@ def _shape_problem(detail: Any) -> str | None:
     """Why a family_run record's reason_detail is not the writer's shape, or None."""
     if not isinstance(detail, dict):
         return "reason_detail is not an object"
-    if _utc(detail.get("as_of")) is None:
-        return f"as_of {detail.get('as_of')!r} is not an ISO timestamp"
+    if _canonical_utc(detail.get("as_of")) is None:
+        return (
+            f"as_of {detail.get('as_of')!r} is not an ISO timestamp in the writer's canonical "
+            "UTC form"
+        )
     if not _is_int(detail.get("k")) or detail["k"] < 0:
         return f"k {detail.get('k')!r} is not a non-negative integer"
     family = detail.get("family")
@@ -128,6 +142,13 @@ def _shape_problem(detail: Any) -> str | None:
             return f"family[{i}] name {m.get('name')!r} is not a string"
         if m.get("digest") is not None and not isinstance(m.get("digest"), str):
             return f"family[{i}] ({m['name']}) digest {m.get('digest')!r} is not a string"
+        if not isinstance(m.get("status"), str):
+            return f"family[{i}] ({m['name']}) status {m.get('status')!r} is not a string"
+        if m.get("deactivated_at") is not None and not isinstance(m.get("deactivated_at"), str):
+            return (
+                f"family[{i}] ({m['name']}) deactivated_at {m.get('deactivated_at')!r} is "
+                "neither null nor a string"
+            )
         for field in ("n_scored_rounds", "eligible_runs"):
             v = m.get(field)
             if not _is_int(v) or v < 0:
@@ -157,8 +178,9 @@ def _stale(as_of: datetime, newest_weekly: Any, current: datetime) -> str | None
     """Why the record is not the newest weekly run's, or None when it is. Two limits (tau,
     rounds 2-3): ALWAYS no older than the clock minus WEEKLY_RUN_FALLBACK, since a stalled
     timer leaves an old weekly round readable; and no older than the newest weekly
-    baseline round, when that can be read."""
-    if as_of < current - WEEKLY_RUN_FALLBACK:
+    baseline round, when that can be read. Differences, never ``current - FALLBACK``: a
+    clock at year 1 would overflow (tau, round 5)."""
+    if current - as_of > WEEKLY_RUN_FALLBACK:
         return f"weekly runs stopped (newest record {as_of.isoformat()})"
     weekly = _utc(newest_weekly)
     if weekly is not None and as_of < weekly:
@@ -200,15 +222,12 @@ def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
     corrupt = facts.get("corrupt_row")
     if corrupt:
         newer = corrupt.get("newer_than")
-        why = (
-            f"corrupt family_run record: verdict {corrupt.get('verdict_id')} has as_of "
-            f"{corrupt.get('as_of')!r}, which is not a timestamp"
-            + (
-                ""
-                if newer is None
-                else f"; it was written after the newest readable record (verdict {newer}), "
-                "which cannot stand in for it"
-            )
+        what = corrupt.get("why") or f"has as_of {corrupt.get('as_of')!r}, which is not a timestamp"
+        why = f"corrupt family_run record: verdict {corrupt.get('verdict_id')} {what}" + (
+            ""
+            if newer is None
+            else f"; it was written after the newest readable record (verdict {newer}), "
+            "which cannot stand in for it"
         )
         return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
     row = facts.get("row")
@@ -239,22 +258,33 @@ def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
             f"checked, so run {as_of} is not judged"
         )
         return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
-    if run_at > clock + FUTURE_SLACK:
+    # A difference, never ``clock + FUTURE_SLACK``: a clock at 9999-12-31 would overflow.
+    if run_at - clock > FUTURE_SLACK:
         why = (
             f"corrupt family_run record: as_of {as_of} is in the future (clock {clock.isoformat()})"
         )
         return {m: _r("FAIL", why) for m in ("m1", "m2", "m3")}
+    # With no readable weekly round only the 8-day clock check decided freshness; M1 says
+    # so (tau, round 5), not only facts.newest_weekly_run = null.
+    clock_only = (
+        ""
+        if _utc(facts.get("newest_weekly_run")) is not None
+        else "; weekly reference unreadable; clock-only 8-day check"
+    )
     stale = _stale(run_at, facts.get("newest_weekly_run"), clock)
     if stale is not None:
-        return {m: _r("FAIL", stale) for m in ("m1", "m2", "m3")}
+        out = {m: _r("FAIL", stale) for m in ("m1", "m2", "m3")}
+        out["m1"] = _r("FAIL", stale + clock_only)
+        return out
     members = detail["family"]
     k_row = detail["k"]
     by_method = [m for m in members if (m.get("judged") or {}).get("method") in JUDGED_METHODS]
     # N1: a judgement counts only if it is of THIS run's round.
     judged = [m for m in by_method if _utc(m["judged"]["round_at"]) == run_at]
     earlier = [m for m in by_method if m not in judged]
+    m1 = _m1(as_of, members, judged, registry, earlier)
     return {
-        "m1": _m1(as_of, members, judged, registry, earlier),
+        "m1": _r(m1["status"], m1["detail"] + clock_only),
         "m2": _m2(as_of, judged, k_row),
         "m3": _m3(as_of, k_row, facts.get("k_registry")),
     }
@@ -387,40 +417,76 @@ def _newest_weekly_run() -> str | None:
         return None
 
 
-def pick_run(rows: list[Any]) -> dict[str, Any]:
-    """The record M1-M3 read, from every WHERE-matched row (tau, round 4). Pure.
+_UNDECODABLE = object()
 
-    Rows are ordered HERE, by the one parser :func:`_utc`: the newest as_of, then the
-    newest verdict_id (a later write of the same run). A row whose as_of does not parse
-    and that was written AFTER the chosen row (a larger verdict_id), or when no row
-    parses at all, is returned as ``corrupt_row``: the newest write is unreadable, and an
-    older record must not stand in for it. A malformed row written before the chosen one
-    is history, and is ignored."""
+
+def _decode(v: Any) -> Any:
+    """A jsonb value as the driver returned it. A text-returning driver gives JSON text; a
+    decoding driver gives a JSON string scalar as a str, which then does not parse."""
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except ValueError:
+            return _UNDECODABLE
+    return v
+
+
+def _json_kind(v: Any) -> str:
+    if v is _UNDECODABLE:
+        return "undecodable text"
+    for kinds, name in (((bool,), "boolean"), ((int, float), "number"), ((str,), "string"),
+                        ((list,), "array")):  # fmt: skip
+        if isinstance(v, kinds):
+            return f"a JSON {name}"
+    return "null" if v is None else type(v).__name__
+
+
+def pick_run(rows: list[Any]) -> dict[str, Any]:
+    """The record M1-M3 read, from every WHERE-matched row (tau, rounds 4-5). Pure.
+
+    Each row is decoded ON ITS OWN. A row is valid when its reason_detail is a JSON object
+    whose as_of is the writer's canonical UTC stamp (:func:`_canonical_utc`); valid rows
+    are ordered by that instant, then by verdict_id (a later write of the same run). A
+    malformed row (not an object, undecodable, or a non-canonical as_of) written AFTER the
+    chosen row (a larger verdict_id), or with no valid row at all, is returned as
+    ``corrupt_row``: the newest write is unreadable, and an older record must not stand in
+    for it. A malformed row written before the chosen one is history, and is ignored; it
+    never fails the whole read."""
     valid: list[tuple[datetime, Any, dict[str, Any]]] = []
-    bad: list[tuple[Any, Any]] = []
-    for verdict_id, as_of_text, reason_code, detail, bar, decided_at, key in rows:
+    bad: list[tuple[Any, Any, str]] = []
+    for verdict_id, as_of_text, reason_code, raw_detail, raw_bar, decided_at, key in rows:
+        detail = _decode(raw_detail)
+        if not isinstance(detail, dict):
+            why = f"has a reason_detail that is not a JSON object ({_json_kind(detail)})"
+            bad.append((verdict_id, as_of_text, why))
+            continue
+        as_of = detail.get("as_of")
+        ts = _canonical_utc(as_of)
+        if ts is None:
+            why = (
+                f"has as_of {as_of!r}, which is not a timestamp in the writer's canonical UTC form"
+            )
+            bad.append((verdict_id, as_of, why))
+            continue
+        bar = _decode(raw_bar)
         row = {
             "verdict_id": verdict_id,
             "reason_code": reason_code,
-            # a driver may return jsonb as text
-            "reason_detail": json.loads(detail) if isinstance(detail, str) else detail,
-            "bar": json.loads(bar) if isinstance(bar, str) else bar,
+            "reason_detail": detail,
+            "bar": None if bar is _UNDECODABLE else bar,
             "decided_at": str(decided_at),
             "key": key,
         }
-        ts = _utc(as_of_text)
-        if ts is None:
-            bad.append((verdict_id, as_of_text))
-        else:
-            valid.append((ts, verdict_id, row))
+        valid.append((ts, verdict_id, row))
     chosen = max(valid, key=lambda v: (v[0], v[1])) if valid else None
     newer = [b for b in bad if chosen is None or b[0] > chosen[1]]
     corrupt = None
     if newer:
-        verdict_id, as_of_text = max(newer, key=lambda b: b[0])
+        verdict_id, as_of, why = max(newer, key=lambda b: b[0])
         corrupt = {
             "verdict_id": verdict_id,
-            "as_of": as_of_text,
+            "as_of": as_of,
+            "why": why,
             "newer_than": None if chosen is None else chosen[1],
         }
     return {"row": None if chosen is None else chosen[2], "corrupt_row": corrupt}
