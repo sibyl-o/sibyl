@@ -7,6 +7,8 @@ restatement keys that does not also book the re-seed completion marker would str
 at every boot. It must trip this test and be reviewed. Like the ledger-producer registry
 (``test_paper_ledger_producers_registry.py``), a new file here is fine only when added on
 purpose, with its role.
+
+Code only: a doc naming the suffix writes nothing.
 """
 
 from __future__ import annotations
@@ -35,8 +37,10 @@ def _touching() -> set[str]:
             "-lE",
             r"restatement_key\(|RESTATEMENT_KEY_SUFFIX|venue_restatement",
             "--",
-            "src/",
-            "scripts/",
+            # git's `*` crosses `/`: every .py under src/ and scripts/, and every script .sh.
+            "src/*.py",
+            "scripts/*.py",
+            "scripts/*.sh",
         ],
         cwd=_REPO,
         capture_output=True,
