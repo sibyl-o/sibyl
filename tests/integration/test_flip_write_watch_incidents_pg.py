@@ -176,7 +176,11 @@ def test_latest_incidents_is_the_latest_row_per_domain_in_any_state() -> None:
         assert (w["close_reason"], c["close_reason"]) == (None, None)
         store.close(crypto, close_reason="operator_resolved")
         (c,) = [r for r in store.latest_incidents("flip_write_failed") if r["domain"] == "crypto"]
-        assert (c["active"], c["state"], c["close_reason"]) == (False, "resolved", "operator_resolved")
+        assert (c["active"], c["state"], c["close_reason"]) == (
+            False,
+            "resolved",
+            "operator_resolved",
+        )
         store.close(newest_weather, close_reason="auto_resolved")  # the sweep, after a recovery
         (w,) = [r for r in store.latest_incidents("flip_write_failed") if r["domain"] == "weather"]
         assert (w["id"], w["active"], w["close_reason"]) == (newest_weather, False, "auto_resolved")
