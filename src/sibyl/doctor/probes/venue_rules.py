@@ -17,31 +17,39 @@ series filed under another category, or named without ``HIGH``, is not watched.
 
 WHAT IT READS. Public, unauthenticated GETs (no API key, so none of the trading account's
 authenticated token budget; docs.kalshi.com/getting_started/rate_limits, read 2026-09-30):
-the category's series listing, then ONE page of each watched series' open markets
-(``limit=100``: every leg of the open event), paced at least ``pause_s`` (1.2 s) apart.
-About 57 requests, about 70 seconds. A snapshot series that is listed with nothing open
-costs one more request: its newest markets of any status.
+the category's series listing, then each watched series' open markets (``limit=100``:
+every leg of the open event), each collection walked cursor by cursor to its end, paced at
+least ``pause_s`` (1.2 s) apart. About 57 requests, about 70 seconds. A snapshot series
+listed with nothing open costs its newest markets of any status too.
 
 WHAT IT COMPARES, against ``venue_rules_snapshot.json`` (the snapshot the station table is
-pinned to), for every open leg of every snapshot series:
-- the station's city, CLI code and source parsed from ``rules_primary``;
-- the rules' WORDING, with the day and the strike masked (``rules_template``): "maximum"
-  becoming "average", or fahrenheit becoming celsius, changes the event without moving
-  the station;
-- the series' ``settlement_sources``, as a set of names.
+pinned to):
+- for EVERY snapshot series in the listing, open or not: its ``settlement_sources``, as a
+  set of names;
+- for every open leg (or, for a quiet series, every market that closed strictly after the
+  snapshot was captured):
+  - the station's city, CLI code and source parsed from ``rules_primary``;
+  - the rules' WORDING, with the day and the strike masked (``rules_template``): "maximum"
+    becoming "average", or fahrenheit becoming celsius, changes the event without moving
+    the station;
+  - the strike phrase against the leg's OWN ``strike_type`` / ``floor_strike`` /
+    ``cap_strike`` (``strike_agrees``): the mask hides a direction flip, the T-letter class.
 
-CRITICAL: a changed code, source, city or wording; text it cannot parse; changed settlement
-sources; a snapshot series absent from the listing (``removed_series``); a watched series
-open but not in the snapshot (``new_series``). WARN: a snapshot series listed with nothing
-open (``no_open_market``); its newest rules since the snapshot are still compared. A market
-roll (a new day, a new strike) is not drift.
+CRITICAL: a changed code, source, city or wording; text it cannot parse; a strike text that
+disagrees with its fields; changed settlement sources; a snapshot series absent from the
+listing (``removed_series``); a watched series open but not in the snapshot
+(``new_series``). A series can drift in more than one way; each is reported. WARN: a
+snapshot series listed with nothing open (``no_open_market``). A market roll (a new day, a
+new strike) is not drift.
 
-AN INSTRUMENT FAILURE IS ERROR, NEVER DRIFT. A missing or malformed collection, a cursor on
-an empty page, a repeating cursor, more than ``MAX_PAGES`` pages, a listing too small to
-hold the snapshot's series, unreadable settlement sources, a request that still fails after
-``RETRY_BACKOFF_S`` (network errors, 5xx and 429 only), or a run past ``DEADLINE_S``: the
-probe raises, and the run records ERROR. A drift already seen is yielded first, so a later
-failure never discards it.
+AN INSTRUMENT FAILURE IS ERROR, NEVER DRIFT. A missing or malformed collection or entry, a
+cursor that is not a string, a cursor on an empty page, a repeating cursor, more than
+``MAX_PAGES`` pages, a listing too small to hold the snapshot's series, unreadable
+settlement sources, a leg with no strike fields, an unreadable ``close_time``, a request
+that still fails after ``RETRY_BACKOFF_S`` (network errors, 5xx and 429 only), or a run past
+``DEADLINE_S``: the probe raises, and the run records ERROR. Drift the listing already
+proves (a removal, a sources change) and drift already seen in the markets is yielded
+first, so a later failure never discards it.
 
 READ-ONLY. No writes anywhere. The table is imported inside ``run()``, never at module
 import, because the doctor is imported at every CLI start and the weather package loads
@@ -56,6 +64,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Iterator
+from datetime import datetime
 from typing import Any
 
 from sibyl.doctor.probe import Finding, Severity
@@ -70,7 +79,9 @@ MAX_PAGES = 20
 RETRY_BACKOFF_S = (5.0, 15.0)
 #: The probe stops itself (ERROR) once a run has lasted this long.
 DEADLINE_S = 1200.0
-#: The longest one request can take: every attempt timing out, plus the backoffs and a pause.
+#: The longest one request can take: every attempt timing out, plus the backoffs and ONE
+#: pause (retries of the same URL are not paced again; the backoff is their pause). A
+#: continuously streaming body could exceed it; these are small JSON pages.
 WORST_REQUEST_S = (len(RETRY_BACKOFF_S) + 1) * _TIMEOUT_S + sum(RETRY_BACKOFF_S) + _PAUSE_S
 
 
@@ -88,13 +99,15 @@ def _fetch_json_public(url: str) -> dict[str, Any]:
     return body
 
 
-def _collection(body: Any, key: str, what: str) -> list[Any]:
-    if not isinstance(body, dict) or not isinstance(body.get(key), list):
-        raise VenueInstrumentError(f"the {what} has no '{key}' list")
-    items: list[Any] = body[key]
-    if not all(isinstance(i, dict) for i in items):
-        raise VenueInstrumentError(f"the {what} has a '{key}' entry that is not an object")
-    return items
+def _instant(value: Any, what: str) -> datetime:
+    """An ISO-8601 instant that names its offset, or VenueInstrumentError."""
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        raise VenueInstrumentError(f"{what} is not a readable instant") from None
+    if not value or moment.tzinfo is None:
+        raise VenueInstrumentError(f"{what} is not a readable instant")
+    return moment
 
 
 def _source_names(entry: dict[str, Any]) -> list[str]:
@@ -103,7 +116,7 @@ def _source_names(entry: dict[str, Any]) -> list[str]:
         isinstance(s, dict) and isinstance(s.get("name"), str) for s in raw
     ):
         raise VenueInstrumentError(f"{entry.get('ticker')}: unreadable settlement_sources")
-    return sorted(s["name"] for s in raw if s["name"])
+    return sorted({s["name"] for s in raw if s["name"]})
 
 
 def _detail(d: dict[str, Any]) -> str:
@@ -138,7 +151,7 @@ class VenueRulesProbe:
         for attempt in range(len(RETRY_BACKOFF_S) + 1):
             if self._monotonic() - self._started > self.deadline_s:
                 raise VenueInstrumentError(f"the run passed its {self.deadline_s:.0f} s deadline")
-            if self._requests and self.pause_s > 0:
+            if attempt == 0 and self._requests and self.pause_s > 0:
                 time.sleep(self.pause_s)
             self._requests += 1
             try:
@@ -154,33 +167,46 @@ class VenueRulesProbe:
         assert failure is not None
         raise failure
 
-    def _listing(self, base: str) -> dict[str, dict[str, Any]]:
-        listing: dict[str, dict[str, Any]] = {}
-        cursor, seen = "", set()
+    def _walk(self, first: str, key: str, what: str) -> list[dict[str, Any]]:
+        """Every entry of a cursor-paginated collection, read to its end, or an ERROR."""
+        items: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        url = first
         for _ in range(MAX_PAGES):
-            url = f"{base}/series?category={urllib.parse.quote(_CATEGORY)}"
-            if cursor:
-                url += f"&cursor={urllib.parse.quote(cursor)}"
-            page = self._get(url)
-            entries = _collection(page, "series", "series listing")
-            for s in entries:
-                ticker = s.get("ticker")
-                if not isinstance(ticker, str):
-                    raise VenueInstrumentError("the series listing has an entry with no ticker")
-                if "HIGH" in ticker and str(s.get("frequency", "")).lower() == "daily":
-                    listing[ticker] = s
-            cursor = page.get("cursor") or ""
-            if not isinstance(cursor, str) or cursor in seen:
-                raise VenueInstrumentError("the series listing has an unusable cursor")
-            if cursor and not entries:
-                raise VenueInstrumentError("the series listing has a cursor on an empty page")
-            if not cursor:
-                return listing
+            body = self._get(url)
+            if not isinstance(body, dict) or not isinstance(body.get(key), list):
+                raise VenueInstrumentError(f"the {what} has no '{key}' list")
+            page: list[Any] = body[key]
+            if not all(isinstance(i, dict) for i in page):
+                raise VenueInstrumentError(f"the {what} has a '{key}' entry that is not an object")
+            items += page
+            cursor = body.get("cursor")
+            if cursor is None or cursor == "":
+                return items
+            if not isinstance(cursor, str):
+                raise VenueInstrumentError(f"the {what} has a cursor that is not a string")
+            if not page:
+                raise VenueInstrumentError(f"the {what} has a cursor on an empty page")
+            if cursor in seen:
+                raise VenueInstrumentError(f"the {what} repeats a cursor")
             seen.add(cursor)
-        raise VenueInstrumentError(f"the series listing ran past {MAX_PAGES} pages")
+            url = f"{first}&cursor={urllib.parse.quote(cursor)}"
+        raise VenueInstrumentError(f"the {what} ran past {MAX_PAGES} pages")
 
-    def _markets(self, url: str, ticker: str) -> list[dict[str, Any]]:
-        return _collection(self._get(url), "markets", f"markets page of {ticker}")
+    def _listing(self, base: str) -> dict[str, dict[str, Any]]:
+        entries = self._walk(
+            f"{base}/series?category={urllib.parse.quote(_CATEGORY)}", "series", "series listing"
+        )
+        listing: dict[str, dict[str, Any]] = {}
+        for s in entries:
+            ticker, frequency = s.get("ticker"), s.get("frequency")
+            if not isinstance(ticker, str) or not isinstance(frequency, str):
+                raise VenueInstrumentError(
+                    "the series listing has an entry with no string ticker or frequency"
+                )
+            if "HIGH" in ticker and frequency.lower() == "daily":
+                listing[ticker] = s
+        return listing
 
     def run(self) -> Iterable[Finding]:
         from sibyl.domains.weather import venue_stations as vs
@@ -188,6 +214,7 @@ class VenueRulesProbe:
         snapshot = vs.load_snapshot()
         base = snapshot["kalshi_base"]
         expected = snapshot["series"]
+        captured = _instant(snapshot["captured_at"], "the snapshot's captured_at")
         self._requests = 0
         self._started = self._monotonic()
 
@@ -197,53 +224,56 @@ class VenueRulesProbe:
                 f"the listing holds {len(listing)} daily-HIGH series, fewer than the "
                 f"snapshot's {len(expected)}: not trusted"
             )
-        listed_sources = {t: _source_names(listing[t]) for t in expected if t in listing}
 
-        drift: dict[str, dict[str, Any]] = {}
+        # What the listing alone proves, BEFORE any markets request can fail.
+        drift: dict[str, list[dict[str, Any]]] = {}
         quiet: dict[str, dict[str, Any]] = {}
+        for ticker in sorted(expected):
+            if ticker not in listing:
+                drift[ticker] = [{"kind": "removed_series", "expected": ticker, "found": None}]
+                continue
+            want = sorted({n for n in expected[ticker]["settlement_sources"] if n})
+            found = _source_names(listing[ticker])
+            if found != want:
+                drift[ticker] = [{"kind": "settlement_sources", "expected": want, "found": found}]
+
         open_series: set[str] = set()
         try:
             for ticker in sorted(listing):
                 q = urllib.parse.quote(ticker)
-                markets = self._markets(
-                    f"{base}/markets?series_ticker={q}&status=open&limit={_OPEN_LIMIT}", ticker
+                markets = self._walk(
+                    f"{base}/markets?series_ticker={q}&status=open&limit={_OPEN_LIMIT}",
+                    "markets",
+                    f"open markets of {ticker}",
                 )
                 if not markets:
                     if ticker in expected:
-                        quiet[ticker] = {"kind": "no_open_market", "expected": ticker}
                         newest = [
                             m
-                            for m in self._markets(
-                                f"{base}/markets?series_ticker={q}&limit={_NEWEST_LIMIT}", ticker
+                            for m in self._walk(
+                                f"{base}/markets?series_ticker={q}&limit={_NEWEST_LIMIT}",
+                                "markets",
+                                f"markets of {ticker}",
                             )
-                            if str(m.get("close_time") or "") >= snapshot["captured_at"]
+                            if _instant(m.get("close_time"), f"a {ticker} close_time") > captured
                         ]
-                        quiet[ticker]["rules_read"] = len(newest)
-                        found = self._compare(vs, expected[ticker], newest)
-                        if found is not None:
-                            drift[ticker] = found
+                        quiet[ticker] = {
+                            "kind": "no_open_market",
+                            "expected": ticker,
+                            "rules_read": len(newest),
+                        }
+                        self._record(drift, ticker, self._compare(vs, expected[ticker], newest))
                     continue
                 open_series.add(ticker)
                 if ticker not in expected:
-                    drift[ticker] = {"kind": "new_series", "expected": None, "found": ticker}
+                    new = {"kind": "new_series", "expected": None, "found": ticker}
+                    self._record(drift, ticker, new)
                     continue
-                found = self._compare(vs, expected[ticker], markets)
-                if found is not None:
-                    drift[ticker] = found
-                    continue
-                want_sources = sorted(n for n in expected[ticker]["settlement_sources"] if n)
-                if listed_sources[ticker] != want_sources:
-                    drift[ticker] = {
-                        "kind": "settlement_sources",
-                        "expected": want_sources,
-                        "found": listed_sources[ticker],
-                    }
+                self._record(drift, ticker, self._compare(vs, expected[ticker], markets))
         except Exception:
-            # A drift already seen is real: report it before the failure ends the run.
+            # A drift already proven is real: report it before the failure ends the run.
             yield from self._findings(drift, quiet, snapshot, listing, open_series)
             raise
-        for ticker in sorted(set(expected) - set(listing)):
-            drift[ticker] = {"kind": "removed_series", "expected": ticker, "found": None}
 
         findings = list(self._findings(drift, quiet, snapshot, listing, open_series))
         if not findings:
@@ -260,25 +290,42 @@ class VenueRulesProbe:
         yield from findings
 
     @staticmethod
+    def _record(
+        drift: dict[str, list[dict[str, Any]]], ticker: str, entry: dict[str, Any] | None
+    ) -> None:
+        if entry is not None:
+            drift.setdefault(ticker, []).append(entry)
+
+    @staticmethod
     def _compare(
         vs: Any, want_row: dict[str, Any], markets: list[dict[str, Any]]
     ) -> dict[str, Any] | None:
-        """The first way these legs differ from the snapshot's, or None."""
+        """The first way these legs' RULES differ from the snapshot's, or None."""
         want = vs.parse_rules(want_row["rules_primary"])
         want_template = vs.rules_template(want_row["rules_primary"])
         for m in markets:
-            text = m.get("rules_primary")
-            found = vs.parse_rules(text)
+            found = vs.parse_rules(m.get("rules_primary"))
             if found is None:
                 return {"kind": "unparseable_rules", "expected": want, "found": None}
             if found != want:
                 return {"kind": "station_or_source", "expected": want, "found": found}
         for m in markets:
-            if vs.rules_template(m.get("rules_primary")) != want_template:
+            template = vs.rules_template(m.get("rules_primary"))
+            if template != want_template:
                 return {
                     "kind": "rules_wording_changed",
                     "expected": want_template,
-                    "found": vs.rules_template(m.get("rules_primary")),
+                    "found": template,
+                }
+        for m in markets:
+            agrees = vs.strike_agrees(m)
+            if agrees is None:
+                raise VenueInstrumentError(f"{m.get('ticker')}: a leg with no strike fields")
+            if agrees is False:
+                return {
+                    "kind": "rules_strike_mismatch",
+                    "expected": vs.strike_phrase(m.get("rules_primary")),
+                    "found": [m.get(k) for k in ("strike_type", "floor_strike", "cap_strike")],
                 }
         return None
 
@@ -295,7 +342,7 @@ class VenueRulesProbe:
 
     def _findings(
         self,
-        drift: dict[str, dict[str, Any]],
+        drift: dict[str, list[dict[str, Any]]],
         quiet: dict[str, dict[str, Any]],
         snapshot: dict[str, Any],
         listing: dict[str, Any],
@@ -303,7 +350,10 @@ class VenueRulesProbe:
     ) -> Iterator[Finding]:
         measured = self._measured(snapshot, listing, open_series)
         if drift:
-            names = ", ".join(f"{t} ({d['kind']}{_detail(d)})" for t, d in sorted(drift.items()))
+            names = ", ".join(
+                f"{t} ({'; '.join(d['kind'] + _detail(d) for d in ds)})"
+                for t, ds in sorted(drift.items())
+            )
             yield Finding(
                 probe=self.name,
                 severity=Severity.CRITICAL,
@@ -319,15 +369,23 @@ class VenueRulesProbe:
                 ),
             )
         if quiet:
+            unread = sorted(t for t, q in quiet.items() if not q["rules_read"])
             names = ", ".join(sorted(quiet))
+            headline = f"{len(quiet)} snapshot series listed with no open market: {names}"
+            if unread:
+                headline += (
+                    f"; no market closed since the snapshot to compare for {', '.join(unread)}"
+                )
             yield Finding(
                 probe=self.name,
                 severity=Severity.WARN,
-                headline=f"{len(quiet)} snapshot series listed with no open market: {names}",
-                measured=measured | {"drift_count": len(quiet), "drift": quiet},
+                headline=headline,
+                measured=measured
+                | {"drift_count": len(quiet), "drift": {t: [q] for t, q in quiet.items()}},
                 inferred=(
                     "The venue lists these series but trades none of their markets today; "
-                    "their newest rules since the snapshot were still compared."
+                    "their settlement sources and the rules of every market closed since "
+                    "the snapshot were still compared."
                 ),
                 remedy="Check whether the venue paused or retired the series.",
             )

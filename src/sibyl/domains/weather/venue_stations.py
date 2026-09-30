@@ -380,6 +380,59 @@ def rules_template(rules_primary: str | None) -> str | None:
     return _STRIKE.sub("<STRIKE>", _DAY.sub("for <DAY>", rules_primary))
 
 
+_STRIKE_PARTS = re.compile(
+    rf"\b(?:between (?P<a>{_NUM})-(?P<b>{_NUM})"
+    rf"|less than (?P<c>{_NUM})"
+    rf"|greater than (?P<f>{_NUM}))(?=°)"
+)
+#: The strike fields each venue strike_type is defined by.
+_STRIKE_FIELDS = {
+    "between": ("floor_strike", "cap_strike"),
+    "less": ("cap_strike",),
+    "greater": ("floor_strike",),
+}
+
+
+def strike_phrase(rules_primary: str | None) -> tuple[str, float | None, float | None] | None:
+    """``(strike_type, floor, cap)`` as the rules TEXT states it, or None if it states none.
+
+    "between a-b" is ``("between", a, b)``; "less than c" is ``("less", None, c)``;
+    "greater than f" is ``("greater", f, None)``: the venue's own strike_type names and the
+    floor_strike / cap_strike each one uses (all 10,560 archived TRAIN legs agree).
+    """
+    m = _STRIKE_PARTS.search(rules_primary or "")
+    if m is None:
+        return None
+    if m["a"] is not None:
+        return "between", float(m["a"]), float(m["b"])
+    if m["c"] is not None:
+        return "less", None, float(m["c"])
+    return "greater", float(m["f"]), None
+
+
+def strike_agrees(market: dict[str, Any]) -> bool | None:
+    """Does a leg's strike TEXT say what its structured strike fields say?
+
+    ADR-031's T-letter class: the template masks the strike phrase so legs can be compared,
+    so the phrase must be checked against the market's own ``strike_type`` /
+    ``floor_strike`` / ``cap_strike`` instead. False on any disagreement, a direction first.
+    None when the text states no strike, the market has no strike_type, or the type agrees
+    but a field it needs is missing.
+    """
+    phrase = strike_phrase(market.get("rules_primary"))
+    got = market.get("strike_type")
+    if phrase is None or not isinstance(got, str):
+        return None
+    kind, floor, cap = phrase
+    if got != kind:
+        return False
+    needed = _STRIKE_FIELDS[kind]
+    if any(not isinstance(market.get(k), int | float) for k in needed):
+        return None
+    want = {"floor_strike": floor, "cap_strike": cap}
+    return all(float(market[k]) == want[k] for k in needed)
+
+
 def load_snapshot() -> dict[str, Any]:
     """The committed venue snapshot (read-only)."""
     with SNAPSHOT_PATH.open(encoding="utf-8") as fh:

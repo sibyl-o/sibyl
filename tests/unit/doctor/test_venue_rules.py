@@ -93,7 +93,8 @@ def _venue(
             "ticker": s,
             "frequency": frequency,
             "settlement_sources": [
-                {"name": n} for n in SNAPSHOT["series"].get(s, {}).get("settlement_sources", [])
+                {"name": n}
+                for n in sources.get(s, SNAPSHOT["series"].get(s, {}).get("settlement_sources", []))
             ],
         }
         for s in [
