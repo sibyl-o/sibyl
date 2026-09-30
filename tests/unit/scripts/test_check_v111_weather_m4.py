@@ -5,7 +5,8 @@ archived look-1 record (the canary writes it once, keyed per trial) reads
 ``pass_superiority``, and whose look-1, recomputed now from the ledger by S2′'s stateless
 function, reproduces the archived window and event set. A mismatch is DRIFT: not met, and
 never a re-decision. The end-to-end case feeds the classifier a record produced by the
-REAL canary writer (``retrain_loop._archive_look1``).
+REAL canary writer (since RSI S3a-2a, ``single_look_canary._record`` through
+``look1_decisions.record_first``).
 """
 
 from __future__ import annotations
@@ -550,15 +551,23 @@ def test_r2_the_paired_gate_literal_is_the_writers():
 # ── end to end: the classifier reads the REAL canary writer's record ─────────────────
 
 
-def test_the_classifier_reads_a_record_the_canary_actually_wrote():
-    from sibyl.autopilot import retrain_loop as rl
+def test_the_classifier_reads_a_record_the_canary_actually_wrote(monkeypatch):
+    """The LIVE writer since RSI S3a-2a: the single-look canary's record
+    (``single_look_canary._record``) through ``look1_decisions.record_first``, whose
+    ``research_verdicts`` copy is what the probe reads. (Before S3a-2a it was
+    ``retrain_loop._archive_look1``, retired with S2''s look-1 block.)"""
+    from sibyl.autopilot import look1_decisions as L
+    from sibyl.autopilot import single_look_canary as slc
+    from unit.autopilot.test_look1_decisions import _PgLike
 
     written: list[dict[str, Any]] = []
+    real = L.insert_verdict_on
 
-    def capture(db, **kw):
+    def capture(cur: Any, **kw: Any) -> Any:
         written.append(kw)
-        return SimpleNamespace(status=rl._LOOK1_INSERTED)
+        return real(cur, **kw)
 
+    monkeypatch.setattr(L, "insert_verdict_on", capture)
     lc = SimpleNamespace(
         verdict="pass_superiority", passed=True, reason="look-1 bound above the margin",
         paired={"verdict_inputs": {"window": WINDOW, "event_set_sha256": SHA, "n_dates": 9,
@@ -568,8 +577,9 @@ def test_the_classifier_reads_a_record_the_canary_actually_wrote():
         metric_kind="weather_event_brier_look1", incumbent_id="weather_v2", incumbent_version=2,
     )  # fmt: skip
     entry = SimpleNamespace(model_id="weather_blend_x", version=1)
-    status = rl._archive_look1(object(), "weather", entry, lc, "PASS", _write=capture)
-    assert status == rl._LOOK1_INSERTED
+    store = _PgLike()
+    slc._record(store, "weather", entry, lc, "PASS")
+    assert P.look1_key("weather_blend_x", 1) in store.store  # the decision landed
     (kw,) = written
     assert kw["idempotency_key"] == P.look1_key("weather_blend_x", 1)
     # Round 3 (Kimi): the writer label and stage the probe filters on are the WRITER's.

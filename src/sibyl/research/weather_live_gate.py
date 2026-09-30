@@ -13,10 +13,11 @@ to the cohort's cells recorded STRICTLY after the trial's frozen registration (t
 ``shadow_production`` flip), paired against the incumbent on exactly those cells.
 
 The population IS the tournament's, by construction. This calls the same functions a
-challenger round does, with the same arguments:
+challenger round does, with the same arguments, plus one (``as_of``, below):
 
 - ``weather_fitness.load_weather_fitness_rows`` over ``[registered_at, end)`` by
-  ``settled_at``, for each daily look's ``end`` (below): settled rows, venue-decided
+  ``settled_at``, for each daily look's ``end`` (below), AS OF ``end``: only the venue's
+  legs and verdicts captured by the look instant count. Settled rows, venue-decided
   under the settler's finality policy, exactly-one-YES events, the LATEST pre-cutoff
   pass per event (the COMPLETE snapshot: gap-filled legs share its ``predicted_at``),
   and the rest-of-ladder cell as the tournament builds it;
@@ -54,7 +55,10 @@ The grid is recomputed from the ledger on every call (stateless). A retroactive 
 inside look-1's window (a quarantine flip, a ``settled_at`` rewrite) can therefore move
 look-1; its window and ``event_set_sha256`` are recorded in ``verdict_inputs`` so a
 reader holding the first record can see that happen (the canary archives the first
-look-1 decision for exactly that; this module never reads an archive).
+look-1 decision for exactly that; this module never reads an archive). A venue capture
+made AFTER a look cannot move it: each look reads the venue as of its own instant, so
+the first record, every later recompute and a reproduction are the same function of the
+ledger (a late leg captured days after the look, #2395, stays out of it).
 
 THE BAR is the platform's graduated rule (``decide_live_confirmation``) over the FROZEN
 pre-registration: ``delta_ci_low > margin`` at look-1. Below either floor (``min_n``
@@ -299,7 +303,11 @@ def _measure(db: Any, predictor: Any, registered_at: datetime, end: datetime) ->
     from sibyl.research import weather_predictor as wp
 
     try:
-        pop = wf.load_weather_fitness_rows(db, window_start=registered_at, window_end=end)
+        # AS OF the look: the venue's legs and verdicts captured by ``end`` only, so a
+        # capture made after the look (a late leg, days later) cannot move it.
+        pop = wf.load_weather_fitness_rows(
+            db, window_start=registered_at, window_end=end, as_of=end
+        )
     except wf.ProbabilityConventionError as exc:
         return f"FAIL-CLOSED probability convention: {exc}"
     except Exception as exc:  # noqa: BLE001 — a failed read is no evidence, not a verdict

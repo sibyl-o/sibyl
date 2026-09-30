@@ -122,7 +122,8 @@ class _Db:
 class _Store:
     """``IncidentStore`` modelled: upsert-or-bump on the open signature (the payload
     refreshed on every re-fire, a re-fault cancels a scheduled close), a scheduled close,
-    an operator's close, and ``latest_incidents`` (per domain, the latest row, any state).
+    an operator's close, the sweep's close, and ``latest_incidents`` (per domain, the
+    latest row, any state, with its ``close_reason``).
     Faults: ``fail_record`` (the page raises in the ingress), ``fail_close`` (the recovery
     raises), ``ignore_close`` (accepted, not scheduled), ``fail_read`` (the truth read)."""
 
@@ -144,7 +145,8 @@ class _Store:
                 return IncidentUpsert(id=i, occurrence_count=r["count"], inserted=False)
         i = len(self.rows) + 1
         self.rows[i] = {"sig": signature_hash, "type": event_type, "domain": domain,
-                        "count": 1, "closing": False, "state": "open", "payload": payload}  # fmt: skip
+                        "count": 1, "closing": False, "state": "open", "payload": payload,
+                        "close_reason": None}  # fmt: skip
         return IncidentUpsert(id=i, occurrence_count=1, inserted=True)
 
     def active_incident(self, event_type: str, domain: Any) -> int | None:
@@ -164,7 +166,12 @@ class _Store:
         return True
 
     def operator_close(self, incident_id: int) -> None:
-        self.rows[incident_id]["state"] = "resolved"
+        self.rows[incident_id].update(state="resolved", close_reason="operator_resolved")
+
+    def sweep_close(self, incident_id: int) -> None:
+        """The hysteresis sweep closing a row whose close was scheduled."""
+        assert self.rows[incident_id]["closing"], "the sweep closes only a scheduled close"
+        self.rows[incident_id].update(state="resolved", close_reason="auto_resolved")
 
     def latest_incidents(self, event_type: str) -> list[dict[str, Any]]:
         if self.fail_read:
@@ -175,7 +182,9 @@ class _Store:
                 latest[r["domain"]] = max(i, latest.get(r["domain"], 0))
         return [{"id": i, "domain": d, "state": self.rows[i]["state"],
                  "active": self.rows[i]["state"] == "open", "closing": self.rows[i]["closing"],
-                 "payload": self.rows[i]["payload"]} for d, i in latest.items()]  # fmt: skip
+                 "payload": self.rows[i]["payload"],
+                 "close_reason": self.rows[i].get("close_reason")}
+                for d, i in latest.items()]  # fmt: skip
 
     def open_rows(self, domain: str = "weather") -> list[dict[str, Any]]:
         return [r for r in self.rows.values() if r["domain"] == domain and r["state"] == "open"]
@@ -543,6 +552,29 @@ def test_the_unit_blesses_the_detection_code_and_alerts_on_its_own_failure() -> 
     # ... and a failed run (which sends nothing by construction) is SEEN: the instant alert
     assert "OnFailure=sibyl-alert@%N.service" in unit.splitlines()
     assert "scripts/flip_write_watch.py" in unit
+
+
+def _sections(name: str) -> dict[str, list[str]]:
+    """A unit file's sections and their non-comment lines (a line scan: presence only)."""
+    path = Path(__file__).resolve().parents[3] / "deploy" / "systemd-user" / name
+    out: dict[str, list[str]] = {}
+    current = None
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            current = out.setdefault(line[1:-1], [])
+        elif current is not None and line and not line.startswith("#"):
+            current.append(line)
+    return out
+
+
+def test_the_service_runs_only_from_its_timer_never_at_boot() -> None:
+    """tau, 2026-09-30, after #2448's deploy: ``sync_user_units`` AUTO-ENABLES a new
+    service carrying ``WantedBy=default.target``, which linked the watch to every boot and
+    login. At boot the database may not be up: exit 1, an OnFailure alert on every reboot.
+    The service is timer-triggered, so it carries no ``[Install]`` (static); the timer does."""
+    assert "Install" not in _sections("sibyl-flip-write-watch.service")
+    assert _sections("sibyl-flip-write-watch.timer").get("Install") == ["WantedBy=timers.target"]
 
 
 @pytest.mark.parametrize("event", ["flip_write_failed", "flip_write_recovered"])

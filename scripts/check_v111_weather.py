@@ -132,10 +132,10 @@ WHERE trial_id = %s AND model_id = %s AND model_version = %s AND domain = 'weath
   AND metric_kind = '{M4_METRIC}'
 """
 
-#: The canary's writer label and stage on the look-1 record: ``retrain_loop._archive_look1``'s
-#: (the LIVE writer), and the archive copy RSI S3a-1's store writes
-#: (``look1_decisions.record_first``, no production caller yet). Each writer is pinned
-#: against the probe by a test.
+#: The canary's writer label and stage on the look-1 record: the archive copy RSI S3a-1's
+#: store writes (``look1_decisions.record_first``), which is the LIVE writer since RSI
+#: S3a-2a (the single-look canary's record; S2''s ``retrain_loop._archive_look1`` was
+#: retired with its block). Pinned against the probe by a test.
 LOOK1_WRITER = "auto:canary"
 LOOK1_STAGE = "live_look1"
 
@@ -152,8 +152,8 @@ LIMIT 1
 
 
 def look1_key(model_id: str, version: int) -> str:
-    """The canary's per-trial key for the first look-1 record (retrain_loop._archive_look1,
-    and ``look1_decisions.decision_key`` for the store's archive copy). It names a trial by
+    """The canary's per-trial key for the first look-1 record
+    (``look1_decisions.decision_key``, the store's and its archive copy's). It names a trial by
     (model_id, version) alone: safe because a trial's natural key (model_id, model_version,
     domain, metric_kind) is UNIQUE (migration 044), and the metric is S2′'s, so one key is
     one trial."""

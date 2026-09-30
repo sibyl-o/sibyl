@@ -198,6 +198,16 @@ _EVENT_LEGS_SQL = """
      WHERE domain = 'weather'
        AND requested_ticker LIKE ANY(%s)
 """
+# The same legs AS OF an instant: only captures fetched at or before it. It pairs with
+# ``venue_verdicts(as_of=)``: a leg first captured after the instant was unknown then, so
+# admitting it (with its verdict excluded) would turn a decided event undecided.
+_EVENT_LEGS_SQL_AS_OF = """
+    SELECT DISTINCT requested_ticker AS ticker
+      FROM venue_determination
+     WHERE domain = 'weather'
+       AND requested_ticker LIKE ANY(%s)
+       AND fetched_at <= %s
+"""
 
 
 class ProbabilityConventionError(RuntimeError):
@@ -292,8 +302,14 @@ def load_weather_fitness_rows(
     *,
     window_start: datetime,
     window_end: datetime,
+    as_of: datetime | None = None,
 ) -> FitnessPopulation:
     """The scored population for ``[window_start, window_end)`` by ``settled_at``.
+
+    ``as_of`` bounds the venue's side to captures fetched at or before it (the legs and
+    their verdicts alike), so the population is what the venue had said by then: the
+    weather live gate passes each look's instant. ``None`` (the tournament) reads every
+    capture, as before.
 
     Raises :class:`ProbabilityConventionError` if any cohort row is not P(YES).
     """
@@ -359,9 +375,11 @@ def load_weather_fitness_rows(
 
     # Pass 3 — the venue's verdict over every captured leg of each event.
     venue_event = {k: _kalshi_event(str(rows[0]["contract_id"])) for k, rows in passes.items()}
-    legs_rows = db.fetch_all_dicts(
-        _EVENT_LEGS_SQL, ([_like_prefix(e) for e in sorted(set(venue_event.values()))],)
-    )
+    patterns = [_like_prefix(e) for e in sorted(set(venue_event.values()))]
+    if as_of is None:
+        legs_rows = db.fetch_all_dicts(_EVENT_LEGS_SQL, (patterns,))
+    else:
+        legs_rows = db.fetch_all_dicts(_EVENT_LEGS_SQL_AS_OF, (patterns, as_of))
     legs_by_event: dict[str, set[str]] = {}
     for lr in legs_rows:
         t = str(lr.get("ticker") or "")
@@ -372,7 +390,7 @@ def load_weather_fitness_rows(
     # closed as undecided. Looking priced legs up as well would change nothing while
     # the fetch is right, and would let an event score if the fetch ever missed a leg.
     all_legs = set().union(*legs_by_event.values()) if legs_by_event else set()
-    verdicts = venue_verdicts(sorted(all_legs), domain="weather", db=db)
+    verdicts = venue_verdicts(sorted(all_legs), domain="weather", db=db, as_of=as_of)
     if verdicts.lookup_failed:
         pop.lookup_failed = True
         return pop

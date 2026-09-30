@@ -36,6 +36,11 @@ GATE_PATHS = [
     # string tripwire cannot tell a write from a read.
     SRC / "research" / "weather_live_gate.py",
     SRC / "research" / "weather_paired_gate.py",
+    # RSI S3a-2a: weather's single-look actuator and its Layer-0 snapshot. The actuator
+    # reads its own store (look1_decisions), never the archive; the store module owns the
+    # one sanctioned archive write.
+    SRC / "autopilot" / "single_look_canary.py",
+    SRC / "autopilot" / "weather_layer0.py",
 ]
 
 FORBIDDEN = ("sibyl.research.verdicts", "research_verdicts")

@@ -25,6 +25,7 @@ test sets each event's gain by choosing the incumbent's ``p_yes``.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -52,12 +53,39 @@ MID_YES = 80  # cents: the market's YES mid on every fixture event
 MARKET = (0.0, 1.0)  # the committed pure-market θ (FAMILY_GRID_V1's (w, s) = (1, 1))
 
 
+@dataclass
 class _WindowedDB(_FakeDB):
     """The scorer's fake, answering the cohort statement over the window it is ASKED
     about, as the SQL does: rows settled in ``[window_start, window_end)`` and predicted
-    at or after the scorer's epoch, for the baseline cohort's strategy only."""
+    at or after the scorer's epoch, for the baseline cohort's strategy only.
+
+    And the venue's side AS OF the instant it is asked about, as the SQL does
+    (``fetched_at <= as_of``): ``captured_at`` maps a ticker to its FIRST capture (the leg
+    is known from then), ``verdict_at`` to the capture carrying its verdict (default: the
+    first); a ticker absent from both was captured, with its verdict, before anything
+    here."""
+
+    captured_at: dict[str, datetime] = field(default_factory=dict)
+    verdict_at: dict[str, datetime] = field(default_factory=dict)
+
+    def _known(self, ticker: str, as_of: datetime) -> bool:
+        return self.captured_at.get(ticker, datetime.min.replace(tzinfo=UTC)) <= as_of
+
+    def _said(self, ticker: str, as_of: datetime) -> bool:
+        at = self.verdict_at.get(ticker, self.captured_at.get(ticker))
+        return (at or datetime.min.replace(tzinfo=UTC)) <= as_of
 
     def fetch_all_dicts(self, query, params=None):  # noqa: ANN001, ANN201
+        from sibyl.reality import determination_store as ds
+
+        if query is wf._EVENT_LEGS_SQL_AS_OF:
+            patterns, as_of = params
+            rows = super().fetch_all_dicts(wf._EVENT_LEGS_SQL, (patterns,))
+            return [r for r in rows if self._known(r["ticker"], as_of)]
+        if query is ds._VERDICTS_FOR_TICKERS_AS_OF:
+            domain, keys, as_of = params
+            said = [k for k in keys if self._said(k, as_of)]
+            return super().fetch_all_dicts(ds._VERDICTS_FOR_TICKERS, (domain, said))
         rows = super().fetch_all_dicts(query, params)
         if query is wf._COHORT_SQL:
             strategy, start, end, epoch = params
@@ -845,19 +873,25 @@ def _canary_on_the_real_gate(
     market_theta,
     monkeypatch,
     tmp_path: Path,
-    archive: Any,
+    store: Any,
     *,
     halt_at: datetime | None = None,
     db: _LiveDb | None = None,
     real_halt_read: bool = False,
+    now: datetime = AS_OF,
 ) -> dict[str, Any]:
     """One canary pass for the θ as a weather shadow at ``now = AS_OF``, its live verdict
     from the REAL gate (``live_confirmation`` on ``db``; 60 winners by default, look-1 at
     LOOK1), with the canary's own clock forwarded. The halt read is patched to a halt at
     ``halt_at`` (or none), unless ``real_halt_read``: then the REAL ``was_halted_during``
-    reads ``db``. The registry file persists across passes in one test."""
+    reads ``db``. The registry file persists across passes in one test.
+
+    ``store`` is the canary's decision store (RSI S3a-2a): the modelled PostgreSQL of
+    ``tests/unit/autopilot/test_single_look_canary.py``, holding ``live_gate_decisions`` and
+    answering the θ's pre-registration from the gate's own frozen row."""
     from sibyl.autopilot import retrain_loop as rl
     from sibyl.models.registry import ModelRegistry
+    from sibyl.research import tournament as tournament_mod
     from sibyl.research import weather_predictor as wp
 
     from ..autopilot.test_canary_mandatory_no_live_gate import _beats, _cfg, _entry
@@ -878,16 +912,27 @@ def _canary_on_the_real_gate(
             ),
         )
     monkeypatch.setattr(wp, "scoring_registry", lambda: theta_reg)
+    # Edge A's Layer-0 read: never the checkout's state file. And no real page.
+    monkeypatch.setattr(tournament_mod, "WEATHER_VENUE_STATE_PATH", tmp_path / "no_state.json")
+    monkeypatch.setattr("sibyl.autopilot.single_look_canary._notify", lambda *a, **kw: True)
     live_db = db if db is not None else _live_db(_events(WINNERS), market_theta)
+    store.clock = now
+    store.prereg[("weather", name, int(version))] = dict(live_db.prereg or {})
     return rl.canary_check(
         "weather",
         _cfg(tmp_path, "mandatory"),
         reg,
-        now=AS_OF,
+        now=now,
+        db=store,
         metric_lookup=_beats(name),
         live_confirmation_fn=lambda **kw: lc.live_confirmation(live_db, **kw),
-        _write_verdict=archive,
     )
+
+
+def _store() -> Any:
+    from ..autopilot.test_single_look_canary import _Db
+
+    return _Db(AS_OF)
 
 
 @pytest.mark.parametrize(
@@ -898,36 +943,33 @@ def _canary_on_the_real_gate(
     ],
     ids=["halt-inside-look1", "control-halt-after-look1"],
 )
-def test_the_canary_archives_the_real_look1_with_its_halt_scope(
+def test_the_canary_records_the_real_look1_with_its_halt_scope(
     market_theta, monkeypatch, tmp_path: Path, halt_at: datetime, outcome: str, reason_code: str
 ) -> None:
-    """Gate to canary to archive, end to end: a halt inside look-1's window is archived as
-    look-1's FINAL INSUFFICIENT; one after it has no effect on the look-1 record."""
-    from ..autopilot.test_weather_look1_canary import _Archive
-
-    archive = _Archive()
-    result = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, archive, halt_at=halt_at)
-    assert result["decision"] == "hold", result
-    (row,) = archive.rows.values()
+    """Gate to canary to the decision store, end to end: a halt inside look-1's window is
+    recorded as look-1's FINAL INSUFFICIENT; one after it has no effect on the record."""
+    store = _store()
+    result = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, store, halt_at=halt_at)
+    assert result["shadow"]["decision"] == "hold", result
+    (row,) = store.store.values()
     assert (row["outcome"], row["reason_code"]) == (outcome, reason_code)
-    assert row["evidence_end"] == LOOK1.isoformat()
+    assert row["window_end"] == LOOK1.isoformat()
 
 
-def test_dropping_the_halt_after_the_archive_cannot_redecide_end_to_end(
+def test_dropping_the_halt_after_the_record_cannot_redecide_end_to_end(
     market_theta, monkeypatch, tmp_path: Path
 ) -> None:
-    """The halt evidence disappears after the canary archived the tainted look-1: the real
+    """The halt evidence disappears after the canary recorded the tainted look-1: the real
     gate now reads PASS, and the first record still stands."""
-    from ..autopilot.test_weather_look1_canary import _Archive
-
-    archive = _Archive()
+    store = _store()
     _canary_on_the_real_gate(
-        market_theta, monkeypatch, tmp_path, archive, halt_at=FLIP + timedelta(days=10)
+        market_theta, monkeypatch, tmp_path, store, halt_at=FLIP + timedelta(days=10)
     )
-    _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, archive, halt_at=None)
-    assert [c["outcome"] for c in archive.calls] == ["INSUFFICIENT", "PASS"]
-    (row,) = archive.rows.values()
+    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, store, halt_at=None)
+    assert store.attempts == ["INSUFFICIENT", "PASS"]
+    (row,) = store.store.values()
     assert (row["outcome"], row["reason_code"]) == ("INSUFFICIENT", "halted_in_look1_window")
+    assert r2["shadow"]["look1_drift"]["recompute"]["outcome"] == "PASS", r2
 
 
 # ── round-2 verify: row order (C2), act once (C3), a strict halt read (C4) ─────────
@@ -952,47 +994,46 @@ def test_the_bound_does_not_depend_on_the_databases_row_order(market_theta, orde
 def test_a_halted_first_record_is_never_revoked_by_a_later_read_end_to_end(
     market_theta, monkeypatch, tmp_path: Path
 ) -> None:
-    """C3 (P1): a TIE whose look-1 was halted is archived INSUFFICIENT. The next run's halt
-    read no longer sees the halt, so the recompute reads FAIL: DUPLICATE, no revoke."""
-    from ..autopilot.test_weather_look1_canary import _Archive
-
+    """C3 (P1): a TIE whose look-1 was halted is recorded INSUFFICIENT. The next run's halt
+    read no longer sees the halt, so the recompute reads FAIL: the first record stands (the
+    drift is reported), no revoke."""
     db = _live_db(_events(TIE), market_theta)
-    archive = _Archive()
+    store = _store()
     r1 = _canary_on_the_real_gate(
-        market_theta, monkeypatch, tmp_path, archive, halt_at=FLIP + timedelta(days=10), db=db
+        market_theta, monkeypatch, tmp_path, store, halt_at=FLIP + timedelta(days=10), db=db
     )
-    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, archive, db=db)
-    assert r1["decision"] == "hold"
-    assert [c["outcome"] for c in archive.calls] == ["INSUFFICIENT", "FAIL"]
-    assert r2["decision"] == "hold" and r2["archive_status"] == "DUPLICATE", r2
-    (row,) = archive.rows.values()
+    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, store, db=db)
+    assert r1["shadow"]["decision"] == "hold"
+    assert store.attempts == ["INSUFFICIENT", "FAIL"]
+    assert r2["shadow"]["decision"] == "hold", r2
+    assert r2["shadow"]["look1_drift"]["recompute"]["outcome"] == "FAIL", r2
+    (row,) = store.store.values()
     assert (row["outcome"], row["reason_code"]) == ("INSUFFICIENT", "halted_in_look1_window")
 
 
 def test_a_pass_first_record_is_never_revoked_after_a_retroactive_edit_end_to_end(
     market_theta, monkeypatch, tmp_path: Path
 ) -> None:
-    """C3 (P3): look-1 PASSes and is archived. A retroactive quarantine of 30 in-window
+    """C3 (P3): look-1 PASSes and is recorded. A retroactive quarantine of 30 in-window
     events then moves look-1 onto a later, losing sample, and the recompute reads FAIL:
-    DUPLICATE, no revoke. The first decision stands (M4 sees the drift)."""
-    from ..autopilot.test_weather_look1_canary import _Archive
-
+    the first record stands, no revoke. The drift is reported (and M4 sees it)."""
     modest = [0.03 + 0.01 * (i % 5) for i in range(60)]
     head = _events(modest)
     post = _events([-0.035 + 0.005 * (i % 3) for i in range(60)], first_day=date(2026, 10, 16))
-    archive = _Archive()
+    store = _store()
     r1 = _canary_on_the_real_gate(
-        market_theta, monkeypatch, tmp_path, archive, db=_live_db(_merge(head, post), market_theta)
+        market_theta, monkeypatch, tmp_path, store, db=_live_db(_merge(head, post), market_theta)
     )
     events_in_order = list(dict.fromkeys(r["event_ticker"] for r in head.cohort))
     gone = set(events_in_order[:30])
     edited = _live_db(_merge(head, post), market_theta)
     edited.cohort = [r for r in edited.cohort if r["event_ticker"] not in gone]
-    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, archive, db=edited)
-    assert r1["decision"] == "hold"
-    assert [c["outcome"] for c in archive.calls] == ["PASS", "FAIL"]
-    assert r2["decision"] == "hold" and r2["archive_status"] == "DUPLICATE", r2
-    (row,) = archive.rows.values()
+    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, store, db=edited)
+    assert r1["shadow"]["decision"] == "hold"
+    assert store.attempts == ["PASS", "FAIL"]
+    assert r2["shadow"]["decision"] == "hold", r2
+    assert r2["shadow"]["look1_drift"]["recompute"]["outcome"] == "FAIL", r2
+    (row,) = store.store.values()
     assert row["outcome"] == "PASS"
 
 
@@ -1052,28 +1093,28 @@ def test_a_halt_row_the_read_cannot_interpret_never_decides_end_to_end(
     market_theta, monkeypatch, tmp_path: Path, halt_mode: str
 ) -> None:
     """Round-3 verify, through the canary: a TIE's look-1 with an uninterpretable halt row
-    in its window. "no-span" used to read as "no halt", so the FAIL was archived as the
-    first record and revoked the θ; now it is a read fault: nothing archived, nothing done,
-    retried next run."""
-    from ..autopilot.test_weather_look1_canary import _Archive
-
+    in its window. "no-span" used to read as "no halt", so the FAIL was recorded as the
+    first record and revoked the θ; now it is a read fault: nothing recorded, nothing done,
+    retried next run. Run inside ``LOOK1_MAX_WAIT`` of the flip: past it, an ABSENT
+    record with no look-1 retires the θ as ``look1_never_arrived`` (F1's escape)."""
     base = _events(TIE)
     db = _HaltDb(cohort=base.cohort, captures=base.captures)
     db.prereg = _prereg(market_theta[0], market_theta[1])
     db.halt_mode = halt_mode
-    archive = _Archive()
+    store = _store()
+    within = FLIP + timedelta(days=20)
     result = _canary_on_the_real_gate(
-        market_theta, monkeypatch, tmp_path, archive, db=db, real_halt_read=True
+        market_theta, monkeypatch, tmp_path, store, db=db, real_halt_read=True, now=within
     )
-    assert result["decision"] != "shadow_revoked", result
-    assert archive.calls == []
+    assert result["shadow"]["decision"] == "hold", result
+    assert store.attempts == []
     # CONTROL: the same TIE with a readable, empty halt trail is decided (a FAIL, revoked).
     db.halt_mode = "none"
     control = _canary_on_the_real_gate(
-        market_theta, monkeypatch, tmp_path, archive, db=db, real_halt_read=True
+        market_theta, monkeypatch, tmp_path, store, db=db, real_halt_read=True, now=within
     )
-    assert control["decision"] == "shadow_revoked", control
-    assert [c["outcome"] for c in archive.calls] == ["FAIL"]
+    assert control["shadow"]["decision"] == "revoked", control
+    assert store.attempts == ["FAIL"]
 
 
 def test_a_mixed_case_weather_call_still_reads_its_halts_strictly(
@@ -1099,28 +1140,26 @@ def test_a_mixed_case_weather_call_still_reads_its_halts_strictly(
 def test_a_transient_halt_read_error_never_revokes_end_to_end(
     market_theta, monkeypatch, tmp_path: Path
 ) -> None:
-    """C4 (P2), through the canary: run 1 reads the halt and archives look-1 as halted; run
+    """C4 (P2), through the canary: run 1 reads the halt and records look-1 as halted; run
     2's halt query errors. Fail-open, that read "no halt" and the TIE's FAIL revoked the θ.
-    Strict, it is a read fault: nothing archived, nothing done, retried next run."""
-    from ..autopilot.test_weather_look1_canary import _Archive
-
+    Strict, it is a read fault: nothing recorded, nothing done, retried next run."""
     base = _events(TIE)
     db = _HaltDb(cohort=base.cohort, captures=base.captures)
     db.prereg = _prereg(market_theta[0], market_theta[1])
-    archive = _Archive()
+    store = _store()
     db.halt_mode = "row"
     r1 = _canary_on_the_real_gate(
-        market_theta, monkeypatch, tmp_path, archive, db=db, real_halt_read=True
+        market_theta, monkeypatch, tmp_path, store, db=db, real_halt_read=True
     )
     db.halt_mode = "raise"
     r2 = _canary_on_the_real_gate(
-        market_theta, monkeypatch, tmp_path, archive, db=db, real_halt_read=True
+        market_theta, monkeypatch, tmp_path, store, db=db, real_halt_read=True
     )
-    assert r1["decision"] == "hold"
-    (row,) = archive.rows.values()
+    assert r1["shadow"]["decision"] == "hold"
+    (row,) = store.store.values()
     assert row["reason_code"] == "halted_in_look1_window"
-    assert len(archive.calls) == 1  # run 2 had no look-1 to archive
-    assert r2["decision"] != "shadow_revoked", r2
+    assert store.attempts == ["INSUFFICIENT"]  # run 2 had no look-1 to record
+    assert r2["shadow"]["decision"] == "hold", r2
 
 
 def test_control_no_pre_registration_is_still_insufficient(
@@ -1131,3 +1170,170 @@ def test_control_no_pre_registration_is_still_insufficient(
     db.prereg = None
     out = _live(db, market_theta, monkeypatch)
     assert out.verdict == lc.NO_PRE_REGISTRATION and not out.passed
+
+
+# ═══ Look-1 AS OF the look (tau, 2026-09-30, from #2395's verify) ════════════════════
+#
+# #2395 captures a market's legs up to 10 days after it closes. A recompute that read a
+# capture made after the look would admit an event UNDECIDED at the look and move
+# look-1's event set: drift under ADR-026 M4(d). Each look reads the venue as of its own
+# instant, so the first record, every later recompute and M4's reproduction agree.
+
+#: A 61st event inside look-1's window: target 10-01 (priced after the flip), settled
+#: 10-02 14:00Z. Look-1 stays the 14th daily look with or without it (56 < 60 at the 13th).
+LATE_DAY = date(2026, 10, 1)
+
+
+def _late_event() -> _WindowedDB:
+    return _events([0.25], first_day=LATE_DAY)
+
+
+def _with_late(captured: datetime | None) -> _WindowedDB:
+    """The 60 winners plus the late event, its legs captured at ``captured`` (None: never
+    captured)."""
+    late = _late_event()
+    db = _merge(_events(WINNERS), late)
+    for t in late.captures:
+        if captured is None:
+            del db.captures[t]
+        else:
+            db.captured_at[t] = captured
+    return db
+
+
+@pytest.mark.parametrize(
+    ("captured", "counted"),
+    [
+        (LOOK1 - timedelta(hours=1), True),  # CONTROL: captured before the look
+        (LOOK1, True),  # AT the look: the bound is inclusive
+        (LOOK1 + timedelta(microseconds=1), False),  # the next instant: not said by then
+        (LOOK1 + timedelta(days=3), False),  # #2395's late leg
+    ],
+    ids=["before", "at-the-look", "one-microsecond-after", "days-after"],
+)
+def test_look1_reads_the_venue_as_of_the_look(market_theta, captured, counted) -> None:
+    unsaid = _compare(_with_late(None), market_theta)
+    got = _compare(_with_late(captured), market_theta)
+    assert got.verdict_inputs["window"] == [FLIP.isoformat(), LOOK1.isoformat()]
+    assert got.verdict_inputs["look1_reached"] is True
+    assert got.verdict_inputs["n_events"] == (61 if counted else 60)
+    same = got.verdict_inputs["event_set_sha256"] == unsaid.verdict_inputs["event_set_sha256"]
+    assert same is (not counted)
+
+
+def _check_v111() -> Any:
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "check_v111_weather.py"
+    spec = importlib.util.spec_from_file_location("check_v111_weather_as_of", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_m4_reproduces_a_first_record_made_before_the_late_capture(market_theta) -> None:
+    """ADR-026 M4(d): the canary records look-1 the morning after the look, before the
+    late leg exists; M4's reproduction runs after it was captured and still matches."""
+    name, version, reg = market_theta
+    first = _compare(_with_late(None), market_theta, as_of=LOOK1 + timedelta(hours=2))
+    trial = {"model_version": version, "incumbent_id": "weather_v2", "incumbent_version": 2,
+             "registered_at": FLIP, "min_n": 60}  # fmt: skip
+    redo = _check_v111()._recompute(_with_late(LOOK1 + timedelta(days=3)), name, trial, reg, AS_OF)
+    assert redo == {
+        "window": first.verdict_inputs["window"],
+        "event_set_sha256": first.verdict_inputs["event_set_sha256"],
+        "look1_reached": True,
+    }
+
+
+def test_a_late_capture_after_the_first_record_is_no_drift_end_to_end(
+    market_theta, monkeypatch, tmp_path: Path
+) -> None:
+    """Gate to canary: the first record is made before the late leg exists; days later the
+    leg is captured, and the next run's recompute agrees with the record (no drift)."""
+    store = _store()
+    db = _live_db(_with_late(None), market_theta)
+    _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, store, db=db, now=LOOK1 + timedelta(hours=2)
+    )
+    late = _late_event()
+    db.captures.update(late.captures)
+    db.captured_at.update({t: LOOK1 + timedelta(days=3) for t in late.captures})
+    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, store, db=db, now=AS_OF)
+    assert store.attempts == ["PASS", "PASS"]  # the second run recomputed look-1
+    assert "look1_drift" not in r2["shadow"], r2["shadow"]
+    (row,) = store.store.values()
+    assert row["outcome"] == "PASS"
+
+
+def test_a_venue_leg_first_captured_after_the_look_never_moves_look1(market_theta) -> None:
+    """The LEGS are read as of the look too. A leg the cohort never priced, first captured
+    after the look, was no part of its event then; admitting it with its verdict excluded
+    would turn a decided event undecided and drop it from look-1."""
+    base = _compare(_events(WINNERS), market_theta)
+    db = _events(WINNERS)
+    extra = db.cohort[0]["contract_id"].rsplit("-", 1)[0] + "-T58"
+    db.captures[extra] = ["no"]
+    db.captured_at[extra] = LOOK1 + timedelta(days=3)
+    got = _compare(db, market_theta)
+    # the WINDOW too: with the leg admitted, the event drops out at the 14th look and comes
+    # back once its verdict lands, so look-1 slides to that later look with the SAME events
+    assert got.verdict_inputs["window"] == base.verdict_inputs["window"]
+    assert got.verdict_inputs["n_events"] == 60
+    assert got.verdict_inputs["event_set_sha256"] == base.verdict_inputs["event_set_sha256"]
+
+
+def test_a_leg_seen_open_before_the_look_and_settled_after_it_never_moves_look1(
+    market_theta,
+) -> None:
+    """#2395's own case: the leg's first capture (the market still open, no verdict) is
+    before the look, its verdict after. The legs statement knows the leg; only the VERDICT
+    bound keeps its verdict out, so the event stays undecided at the look, as it was."""
+    unsaid = _compare(_with_late(None), market_theta)
+    late = _late_event()
+    db = _merge(_events(WINNERS), late)
+    for t in late.captures:
+        db.captured_at[t] = LOOK1 - timedelta(days=1)
+        db.verdict_at[t] = LOOK1 + timedelta(days=3)
+    got = _compare(db, market_theta)
+    assert got.verdict_inputs["window"] == [FLIP.isoformat(), LOOK1.isoformat()]
+    assert got.verdict_inputs["n_events"] == 60
+    assert got.verdict_inputs["event_set_sha256"] == unsaid.verdict_inputs["event_set_sha256"]
+
+
+class _WallClock(datetime):
+    """``datetime`` with ``now()`` pinned to ``at``: a reader that used the wall clock
+    would see the recompute instant, not the look."""
+
+    at = LOOK1
+
+    @classmethod
+    def now(cls, tz=None):  # noqa: ANN001, ANN206
+        return cls.at if tz is None else cls.at.astimezone(tz)
+
+
+def test_the_24h_wait_is_measured_to_the_look_never_the_wall_clock(
+    market_theta, monkeypatch
+) -> None:
+    """Kimi's condition, verified by tau: ``settleable(..., now=window_end)`` anchors the
+    24 h wait for a DETERMINED (not finalized) verdict to the look instant. A capture 12 h
+    before the look is not settleable AT the look, and a recompute two days later, with
+    the wall clock there, must say the same: the same window, events and verdict."""
+    late = _late_event()
+    db = _merge(_events(WINNERS), late)
+    for t in late.captures:
+        db.captured_at[t] = LOOK1 - timedelta(hours=12)
+        db.determined_since[t] = LOOK1 - timedelta(hours=12)
+    unsaid = _compare(_with_late(None), market_theta)
+    runs = []
+    for wall in (LOOK1 + timedelta(hours=1), LOOK1 + timedelta(hours=48)):
+        monkeypatch.setattr(wf, "datetime", type("_Pinned", (_WallClock,), {"at": wall}))
+        runs.append(_compare(db, market_theta, as_of=wall))
+    for pc in runs:
+        assert pc.verdict_inputs["window"] == [FLIP.isoformat(), LOOK1.isoformat()]
+        assert pc.verdict_inputs["n_events"] == 60
+        assert pc.verdict_inputs["event_set_sha256"] == unsaid.verdict_inputs["event_set_sha256"]
+    assert _decide(runs[0]).verdict == _decide(runs[1]).verdict

@@ -620,3 +620,74 @@ class TestSettleable:
         assert ds.INHERITED_SETTLE_REASONS == frozenset(
             {"venue_determination", "venue_determined_unfinalized"}
         )
+
+
+class TestVenueVerdictsAsOf:
+    """The weather live gate reads look-1 AS OF the look (tau, 2026-09-30, from #2395's
+    verify). ``as_of=None``, every other caller, must be exactly what it was: the same
+    statement byte for byte, the same parameters, the same reading of what comes back."""
+
+    #: sha256 of ``_VERDICTS_FOR_TICKERS`` on main (c02b44c20), before ``as_of`` existed.
+    MAIN_SHA256 = "4ea8d3f2ae3aa0fcdb25675ec3fda74e6ad2875454e9d70d0bc43e10ec4949ef"
+    AT = datetime(2026, 10, 15, tzinfo=UTC)
+    KEYS = ["FINAL", "DETERMINED", "CLASH", "GARBLED", "RESTATED"]
+    #: A mixed return: finalized, determined-only, contradictory, unreadable, restated.
+    ROWS = [
+        {"ticker": "FINAL", "final_verdicts": ["yes"]},
+        {"ticker": "DETERMINED", "determined_verdicts": ["no"],
+         "first_unfinalized_at": datetime(2026, 10, 14, 6, tzinfo=UTC)},
+        {"ticker": "CLASH", "final_verdicts": ["yes", "no"]},
+        {"ticker": "GARBLED", "final_verdicts": ["void"]},
+        {"ticker": "RESTATED", "final_verdicts": ["no"], "determined_verdicts": ["yes"]},
+    ]  # fmt: skip
+
+    class _Rec:
+        def __init__(self, rows):
+            self.rows, self.calls = rows, []
+
+        def fetch_all_dicts(self, query, params=None):
+            self.calls.append((query, params))
+            return self.rows
+
+    def test_none_sends_the_statement_every_caller_sent_before(self):
+        import hashlib
+
+        from sibyl.reality import determination_store as ds
+
+        db = self._Rec(self.ROWS)
+        ds.venue_verdicts(self.KEYS, domain="weather", db=db)
+        ((query, params),) = db.calls
+        assert query is ds._VERDICTS_FOR_TICKERS
+        assert params == ("weather", self.KEYS)
+        assert hashlib.sha256(query.encode()).hexdigest() == self.MAIN_SHA256
+
+    def test_as_of_adds_one_bound_and_its_parameter(self):
+        from sibyl.reality import determination_store as ds
+
+        db = self._Rec(self.ROWS)
+        ds.venue_verdicts(self.KEYS, domain="weather", db=db, as_of=self.AT)
+        ((query, params),) = db.calls
+        assert query is ds._VERDICTS_FOR_TICKERS_AS_OF
+        assert params == ("weather", self.KEYS, self.AT)
+        before = ds._VERDICTS_FOR_TICKERS.splitlines()
+        after = ds._VERDICTS_FOR_TICKERS_AS_OF.splitlines()
+        assert len(before) == len(after)
+        assert [(b, a) for b, a in zip(before, after) if b != a] == [
+            ("", "   AND d.fetched_at <= %s")
+        ]
+
+    def test_the_same_rows_read_the_same_either_way(self):
+        """The Python half is shared: whatever the statement returns is read identically."""
+        from sibyl.reality.determination_store import venue_verdicts
+
+        none = venue_verdicts(self.KEYS, domain="weather", db=self._Rec(self.ROWS))
+        at = venue_verdicts(self.KEYS, domain="weather", db=self._Rec(self.ROWS), as_of=self.AT)
+        for field in ("decided", "contradictory", "unreadable", "unfinalized", "lookup_failed"):
+            assert getattr(none, field) == getattr(at, field), field
+        assert none.decided == {"FINAL": True, "DETERMINED": False, "RESTATED": False}
+
+    def test_a_naive_as_of_is_refused(self):
+        from sibyl.reality.determination_store import venue_verdicts
+
+        with pytest.raises(ValueError, match="tz-aware"):
+            venue_verdicts(["X"], domain="weather", db=self._Rec([]), as_of=datetime(2026, 10, 15))
