@@ -17,9 +17,20 @@ exercise, named or not.
   (pydoc's `help("m")` catches BaseException around its import and re-raises it as an
   ordinary Exception, which a caller's `except Exception` then swallows).
 
-Scoped out: nothing. No test under tests/unit/reality loads either package (measured when
-this landed: the whole directory passes with the tripwire on). A test that must is marked
+It is armed twice: around every test (the autouse fixture), and around the COLLECTION of
+every test module under this directory (``pytest_make_collect_report``), so a top-level
+import in a test module, which runs before any fixture, fails that module's collection.
+No test under tests/unit/reality loads either package (measured when this landed: the whole
+directory collects and passes with the tripwire on). A test that must is marked
 `@pytest.mark.reality_tripwire_exempt("<why>")`.
+
+Residuals, named (the tripwire sees NAMES through the import system, so it cannot see):
+- a load by PATH under another name: ``spec_from_file_location("x", ".../sibyl/learning/
+  m.py")`` + ``exec_module`` never asks a finder for a forbidden name;
+- a SUBPROCESS: the child has its own import system and its own sys.meta_path;
+- sys.meta_path MUTATION: code that removes or reorders the finder, or inserts one ahead
+  of it;
+- this conftest's own imports, which run before either arming (stdlib and pytest only).
 """
 
 from __future__ import annotations
@@ -29,6 +40,7 @@ import importlib.abc
 import importlib.util
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -90,6 +102,50 @@ def tripwire(monkeypatch: pytest.MonkeyPatch) -> Iterator[Tripwire]:
         yield wire
     finally:
         sys.meta_path.remove(wire)
+
+
+HERE = Path(__file__).resolve().parent
+
+
+@contextlib.contextmanager
+def _armed_by_hand() -> Iterator[Tripwire]:
+    """The fixture's arming without monkeypatch (there is none at collection): hide what is
+    loaded, insert the finder, and restore both after."""
+    import sibyl
+
+    hidden = {name: sys.modules.pop(name) for name in [m for m in sys.modules if forbidden(m)]}
+    attrs = {a: getattr(sibyl, a) for a in ("learning", "research") if hasattr(sibyl, a)}
+    for attr in attrs:
+        delattr(sibyl, attr)
+    wire = Tripwire()
+    sys.meta_path.insert(0, wire)
+    try:
+        yield wire
+    finally:
+        sys.meta_path.remove(wire)
+        sys.modules.update(hidden)
+        for attr, value in attrs.items():
+            setattr(sibyl, attr, value)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector: pytest.Collector):
+    """Arm the tripwire around importing a test module of this directory. A RealityTripwire
+    raised at import fails collection; one the module swallowed still does, from the
+    record."""
+    path = getattr(collector, "path", None)
+    if not isinstance(collector, pytest.Module) or path is None or not path.is_relative_to(HERE):
+        yield
+        return
+    with _armed_by_hand() as wire:
+        outcome = yield
+    report = outcome.get_result()
+    if wire.tripped and report.passed:
+        report.outcome = "failed"
+        report.longrepr = (
+            f"the runtime tripwire fired while collecting {path.name}: {wire.tripped} was "
+            "loaded at import time, even if something caught the RealityTripwire it raised"
+        )
 
 
 def pytest_configure(config: pytest.Config) -> None:

@@ -133,3 +133,80 @@ def test_the_fixture_fails_a_test_that_swallowed_a_trip(tmp_path):
     assert p.returncode == 1, out
     assert "1 passed, 1 error" in out, out
     assert "the runtime tripwire fired: ['sibyl.learning']" in out, out
+
+
+def _planted_run(tmp_path: Path, files: dict[str, str]) -> tuple[int, str]:
+    """A separate pytest run on a copy of this directory's conftest plus `files`."""
+    import os
+    import shutil
+    import subprocess
+
+    here = Path(__file__).resolve().parent
+    run = tmp_path / "planted"
+    run.mkdir()
+    shutil.copy(here / "conftest.py", run / "conftest.py")
+    for name, text in files.items():
+        (run / name).write_text(text)
+    src = here.parents[2] / "src"
+    p = subprocess.run(
+        [sys.executable, "-m", "pytest", str(run), "-q", "-p", "no:cacheprovider",
+         "-o", "addopts=", "--rootdir", str(run)],
+        cwd=run, capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(src)},
+    )  # fmt: skip
+    return p.returncode, p.stdout + p.stderr
+
+
+def test_a_top_level_import_fails_the_modules_collection(tmp_path):
+    """Round 4: a test module's top-level import runs at COLLECTION, before any fixture
+    arms. The collection arm refuses it, and the module errors instead of running."""
+    rc, out = _planted_run(
+        tmp_path,
+        {"test_top.py": "import sibyl.research  # noqa: F401\n\n\ndef test_x():\n    pass\n"},
+    )
+    assert rc != 0, out
+    assert "RealityTripwire" in out and "sibyl.research loaded" in out, out
+    assert "1 error" in out and "passed" not in out, out
+
+
+def test_a_top_level_import_swallowed_at_collection_still_fails_it(tmp_path):
+    rc, out = _planted_run(
+        tmp_path,
+        {
+            "test_top.py": (
+                "try:\n    import sibyl.learning  # noqa: F401\nexcept BaseException:\n"
+                "    pass\n\n\ndef test_x():\n    pass\n"
+            )
+        },
+    )
+    assert rc != 0, out
+    assert "tripwire fired while collecting test_top.py: ['sibyl.learning']" in out, out
+
+
+def test_control_a_clean_module_collects_and_runs(tmp_path):
+    """MUST SURVIVE: the collection arm refuses only the settle path."""
+    rc, out = _planted_run(
+        tmp_path,
+        {"test_ok.py": "import sibyl.reality  # noqa: F401\n\n\ndef test_x():\n    pass\n"},
+    )
+    assert rc == 0 and "1 passed" in out, out
+
+
+@pytest.mark.reality_tripwire_exempt(
+    "it loads sibyl.learning to check the collection arm restores it"
+)
+def test_the_collection_arm_restores_exactly_what_it_hid():
+    """Collection runs once per process, and the rest of the suite imports sibyl.learning
+    freely: the hand-rolled arm must put back the same module objects and package
+    attributes it removed, or later tests get fresh duplicates."""
+    import sibyl
+    import sibyl.learning
+
+    from .conftest import _armed_by_hand
+
+    before, attr = sys.modules["sibyl.learning"], sibyl.learning
+    with _armed_by_hand() as wire:
+        assert "sibyl.learning" not in sys.modules and not hasattr(sibyl, "learning")
+        assert wire in sys.meta_path
+    assert sys.modules["sibyl.learning"] is before and sibyl.learning is attr
+    assert wire not in sys.meta_path
