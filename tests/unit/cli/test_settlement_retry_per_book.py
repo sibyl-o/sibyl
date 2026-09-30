@@ -91,8 +91,11 @@ def _run_bus_and_subs(config: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any
     import sibyl.log_config as log_config
     from sibyl.cli.trading import run_impl
 
-    for attr in ("_SYSTEM_CONFIG", "_USER_CONFIG", "_PROJECT_CONFIG"):
-        monkeypatch.setattr(loader, attr, Path("/nonexistent/sibyl-test") / attr)
+    # Each name literal: check_test_api_drift resolves a setattr target statically.
+    nowhere = Path("/nonexistent/sibyl-test")
+    monkeypatch.setattr(loader, "_SYSTEM_CONFIG", nowhere / "system.toml")
+    monkeypatch.setattr(loader, "_USER_CONFIG", nowhere / "user.toml")
+    monkeypatch.setattr(loader, "_PROJECT_CONFIG", nowhere / "sibyl.toml")
     monkeypatch.delenv("SIBYL_CONFIG", raising=False)
     monkeypatch.setattr(log_config, "configure_logging", lambda *a, **k: None)
     real = f.create_settlement_subscribers
