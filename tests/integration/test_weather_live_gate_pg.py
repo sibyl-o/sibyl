@@ -144,17 +144,30 @@ def _look1(verdict: str, sha: str) -> Any:
 
 
 def test_the_first_look1_record_wins(txn: _TxnDb) -> None:
-    """The canary's archive write, twice for one trial: the second pass saw a DIFFERENT
-    look-1 sample and a different verdict. One row, the first one; and the writer TELLS the
-    canary which pass was first (INSERTED, then DUPLICATE: the real ``ON CONFLICT DO
-    NOTHING RETURNING`` returns no row on the conflict), so the canary acts only once."""
+    """The canary's archive copy, twice for one trial: the second pass saw a DIFFERENT
+    look-1 sample and a different verdict. One row, the first one: the real ``ON CONFLICT
+    DO NOTHING RETURNING`` returns no row on the conflict.
+
+    Since RSI S3a-2a the canary writes through ``look1_decisions.record_first``, and this
+    is that write's ARCHIVE half (its record from ``single_look_canary._look1_record``,
+    through ``_archive_fields`` and ``insert_verdict_on``): this test database is at 071,
+    with no ``live_gate_decisions``. The store half's first-record-wins on real PG is
+    ``test_live_gate_decisions_pg.py`` (a throwaway schema with 072)."""
     from sibyl.autopilot import live_confirmation as lc
-    from sibyl.autopilot import retrain_loop as rl
+    from sibyl.autopilot import look1_decisions as L
+    from sibyl.autopilot import single_look_canary as slc
+    from sibyl.research.verdicts import insert_verdict_on
 
     entry = SimpleNamespace(model_id=f"weather_blend_pgtest_{uuid.uuid4().hex[:12]}", version=1)
-    first = rl._archive_look1(txn, "weather", entry, _look1(lc.FAIL_SUPERIORITY, "a" * 64), "FAIL")
-    again = rl._archive_look1(txn, "weather", entry, _look1(lc.PASS_SUPERIORITY, "b" * 64), "PASS")
-    assert (first, again) == ("INSERTED", "DUPLICATE")
+    ids = []
+    for verdict, sha, outcome in (
+        (lc.FAIL_SUPERIORITY, "a" * 64, "FAIL"),
+        (lc.PASS_SUPERIORITY, "b" * 64, "PASS"),
+    ):
+        record = slc._look1_record("weather", entry, _look1(verdict, sha), outcome)
+        with txn.conn.cursor() as cur:
+            ids.append(insert_verdict_on(cur, **L._archive_fields(record)))
+    assert ids[0] is not None and ids[1] is None
     with txn.conn.cursor() as cur:
         cur.execute(
             "SELECT outcome, reason_code, reason_detail->>'event_set_sha256', idempotency_key "

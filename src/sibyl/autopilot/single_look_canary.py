@@ -700,46 +700,53 @@ def _lane_s(
     return {**out, **_edge_a(domain, registry, theta, domain_cfg, now=now, dry_run=dry_run)}
 
 
-def _record(store: Any, domain: str, theta: ModelEntry, lc: Any, look1: str) -> None:
-    """``record_first`` for this recompute (M4's contract: the S3a-1 panel, round 1). Its
-    outcome is ignored: the lane acts on ``read_first`` alone. Building the record is
-    inside the guard too, so a malformed recompute never stops the lane."""
+def _look1_record(domain: str, theta: Any, lc: Any, look1: str) -> look1_decisions.Look1Record:
+    """The canary's look-1 record for this recompute (M4's contract: the S3a-1 panel, round
+    1): ``written_by='auto:canary'``, ``reason_code=str(lc.verdict)`` (a halt: its own
+    code), the event set and window in the DEDICATED fields, and S2''s archived
+    reason_detail key for key plus the columns the archive copy fills from it. Raises
+    (``Look1Record`` refuses) when the recompute is malformed."""
     from sibyl.autopilot import retrain_loop as rl
     from sibyl.autopilot.live_confirmation import INSUFFICIENT_DATA_QUALITY_HALT
 
+    inputs = (getattr(lc, "paired", None) or {}).get("verdict_inputs") or {}
+    window = inputs.get("window") or [None, None]
+    halted = lc.verdict == INSUFFICIENT_DATA_QUALITY_HALT
+    return look1_decisions.Look1Record(
+        domain=domain,
+        model_id=theta.model_id,
+        model_version=int(theta.version),
+        metric_kind=lc.metric_kind,
+        outcome=look1,
+        reason_code=rl.LOOK1_HALT_REASON_CODE if halted else str(lc.verdict),
+        event_set_sha256=inputs.get("event_set_sha256"),
+        window_start=window[0],
+        window_end=window[1],
+        detail={
+            "reason": lc.reason,
+            "event_set_sha256": inputs.get("event_set_sha256"),
+            "window": list(window),
+            "n_dates": inputs.get("n_dates"),
+            "mean_delta": lc.mean_delta,
+            "delta_ci_low": lc.delta_ci_low,
+            "seed": inputs.get("seed"),
+            "predictor_digest": inputs.get("predictor_digest"),
+            "spec": inputs.get("spec"),
+            "spec_digest": inputs.get("spec_digest"),
+            "incumbent": [lc.incumbent_id, lc.incumbent_version],
+            "bar": {"min_n": lc.min_n, "superiority_n": lc.superiority_n},
+            "n_observations": lc.n_matched,
+        },
+        written_by=WRITTEN_BY,
+    )
+
+
+def _record(store: Any, domain: str, theta: ModelEntry, lc: Any, look1: str) -> None:
+    """``record_first`` for this recompute (:func:`_look1_record`). Its outcome is ignored:
+    the lane acts on ``read_first`` alone. Building the record is inside the guard too,
+    so a malformed recompute never stops the lane."""
     try:
-        inputs = (getattr(lc, "paired", None) or {}).get("verdict_inputs") or {}
-        window = inputs.get("window") or [None, None]
-        halted = lc.verdict == INSUFFICIENT_DATA_QUALITY_HALT
-        record = look1_decisions.Look1Record(
-            domain=domain,
-            model_id=theta.model_id,
-            model_version=int(theta.version),
-            metric_kind=lc.metric_kind,
-            outcome=look1,
-            reason_code=rl.LOOK1_HALT_REASON_CODE if halted else str(lc.verdict),
-            event_set_sha256=inputs.get("event_set_sha256"),
-            window_start=window[0],
-            window_end=window[1],
-            detail={
-                # S2''s archived reason_detail, key for key, plus the archive columns
-                # the copy fills from ``detail`` (bar, n_observations).
-                "reason": lc.reason,
-                "event_set_sha256": inputs.get("event_set_sha256"),
-                "window": list(window),
-                "n_dates": inputs.get("n_dates"),
-                "mean_delta": lc.mean_delta,
-                "delta_ci_low": lc.delta_ci_low,
-                "seed": inputs.get("seed"),
-                "predictor_digest": inputs.get("predictor_digest"),
-                "spec": inputs.get("spec"),
-                "spec_digest": inputs.get("spec_digest"),
-                "incumbent": [lc.incumbent_id, lc.incumbent_version],
-                "bar": {"min_n": lc.min_n, "superiority_n": lc.superiority_n},
-                "n_observations": lc.n_matched,
-            },
-            written_by=WRITTEN_BY,
-        )
+        record = _look1_record(domain, theta, lc, look1)
     except Exception:  # noqa: BLE001 — not recorded; F (ABSENT) holds, and the next run retries
         logger.error(
             "single-look canary: the look-1 decision for %s could not be built into a record",

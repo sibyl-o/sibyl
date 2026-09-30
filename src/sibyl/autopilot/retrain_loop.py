@@ -2057,155 +2057,6 @@ def _look1_outcome(lc: Any) -> str | None:
     return None
 
 
-#: ``research.verdicts.write_verdict``'s statuses. Mirrored, not imported, so a failing
-#: import of the archive can never reach the canary's decision (pinned equal by a test).
-_LOOK1_INSERTED, _LOOK1_DUPLICATE, _LOOK1_FAILED = "INSERTED", "DUPLICATE", "FAILED"
-#: Not a writer status: a dry run writes neither the registry nor the verdict archive (its
-#: audit line is still appended), so it cannot know whether its look-1 decision would be
-#: the FIRST record. Its report says so; it never claims INSERTED.
-_LOOK1_DRY_RUN = "UNKNOWN_DRY_RUN"
-#: A dry run's look-1 FAIL: its decision says it is a dry run, and conditional, so no reader
-#: of the decision alone (the CLI table, the dashboard's audit feed) takes it for a revoke.
-LOOK1_DRY_RUN_REVOKE = "dry_run_revoke_if_first_record"
-_LOOK1_DRY_RUN_NOTE = (
-    "the archive status is unknown in a dry run (it writes neither the registry nor the "
-    "verdict archive); a real run acts on "
-    "this look-1 decision only if it is the first record (a FAIL also revokes when its "
-    "write is not confirmed), and holds over an existing one"
-)
-
-
-def _archive_look1(
-    db: Any,
-    domain: str,
-    entry: ModelEntry,
-    lc: Any,
-    outcome: str,
-    *,
-    registry: Any = None,
-    _write: Any = None,
-) -> str:
-    """Append the LOOK-1 decision to ``research_verdicts``, keyed per trial, and return
-    what happened: INSERTED (this is the FIRST record), DUPLICATE (a first record already
-    exists, and it stands), or FAILED (the write is not confirmed: whether a record, this
-    one or an earlier one, exists is unknown).
-
-    The key names the trial, not the sample (``live_look1:<metric_kind>:<model>:v<n>``),
-    and the store is ``ON CONFLICT (idempotency_key) DO NOTHING``, so the FIRST look-1
-    record wins: a later canary pass whose look-1 sample drifted (a retroactive ledger
-    edit) cannot replace it, and the canary acts only on that first decision. A reader
-    holding the first record (the ADR-026 M4 reader) detects the drift; the gate never
-    reads the archive (research_verdicts spec §6.1), and neither does this.
-
-    The WHOLE step (the DB resolution from ``registry``, the imports, the reads of the
-    verdict, the write) is inside ONE ``try``: any fault is FAILED, logged at ERROR, and
-    never reaches the canary's decision on its own.
-    """
-    try:
-        if registry is not None:
-            db = _resolve_registry_db(registry, db)
-        if _write is None:
-            from sibyl.research.verdicts import write_verdict as _write  # noqa: N806
-        from sibyl.autopilot.live_confirmation import INSUFFICIENT_DATA_QUALITY_HALT
-
-        paired = getattr(lc, "paired", None) or {}
-        inputs = paired.get("verdict_inputs") or {}
-        window = inputs.get("window") or [None, None]
-        halted = lc.verdict == INSUFFICIENT_DATA_QUALITY_HALT
-        result = _write(
-            db,
-            subject_kind="model",
-            subject_id=entry.model_id,
-            subject_version=int(entry.version),
-            domain=domain,
-            definition={"challenger_id": entry.model_id, "metric_kind": lc.metric_kind},
-            outcome=outcome,
-            stage="live_look1",
-            reason_code=LOOK1_HALT_REASON_CODE if halted else str(lc.verdict),
-            reason_detail={
-                "reason": lc.reason,
-                "event_set_sha256": inputs.get("event_set_sha256"),
-                "window": window,
-                "n_dates": inputs.get("n_dates"),
-                "mean_delta": lc.mean_delta,
-                "delta_ci_low": lc.delta_ci_low,
-                "seed": inputs.get("seed"),
-                "predictor_digest": inputs.get("predictor_digest"),
-                "spec": inputs.get("spec"),
-                "spec_digest": inputs.get("spec_digest"),
-                "incumbent": [lc.incumbent_id, lc.incumbent_version],
-            },
-            bar={"min_n": lc.min_n, "superiority_n": lc.superiority_n},
-            evidence_start=window[0],
-            evidence_end=window[1],
-            n_observations=lc.n_matched,
-            idempotency_key=f"live_look1:{lc.metric_kind}:{entry.model_id}:v{int(entry.version)}",
-            source="autopilot",
-            written_by="auto:canary",
-            write_trigger="retrain_loop.py:canary_check",
-        )
-        status = getattr(result, "status", None)
-        if status not in (_LOOK1_INSERTED, _LOOK1_DUPLICATE, _LOOK1_FAILED):
-            raise ValueError(f"unexpected archive write status {status!r}")
-        return str(status)
-    except Exception as exc:  # noqa: BLE001 — every archive fault is FAILED, never a raise
-        # getattr: the ERROR itself must not be able to raise out of here. The exception is
-        # named in the message too (e.g. the writer's "invalid outcome"), not only in the
-        # traceback.
-        logger.error(
-            "autopilot canary: archiving the look-1 decision %s (%s) for %s %s raised %s: %s",
-            getattr(lc, "verdict", "?"),
-            outcome,
-            domain,
-            getattr(entry, "model_id", "?"),
-            type(exc).__name__,
-            exc,
-            exc_info=True,
-        )
-        return _LOOK1_FAILED
-
-
-def _look1_not_acted_on(
-    domain: str, shadow: ModelEntry, lc: Any, look1: str, status: str, now: datetime
-) -> dict[str, Any]:
-    """The canary's HOLD for a look-1 outcome it must not act on: a later recompute of an
-    already-archived look-1 (DUPLICATE: the first record stands, and a later look never
-    re-decides), or a PASS / final INSUFFICIENT whose record could not be written (FAILED:
-    not acted on until it is; the next run retries)."""
-    if status == _LOOK1_DUPLICATE:
-        # A later FAIL against an earlier record is a drift, or a crash between the first
-        # archive and its revoke: worth the operator's eye, never an automatic action.
-        level = logging.WARNING if look1 == "FAIL" else logging.INFO
-        logger.log(
-            level,
-            "autopilot canary: %s %s look-1 is already archived; this recompute (%s, %s) "
-            "takes no action (a later look never re-decides)",
-            domain,
-            shadow.model_id,
-            lc.verdict,
-            look1,
-        )
-        why = (
-            f"look-1 was already decided (its first record is archived); this recompute "
-            f"({lc.verdict}) takes no action: a later look never re-decides"
-        )
-    else:
-        why = (
-            f"look-1 decision {lc.verdict} could not be archived; it is not acted on until "
-            "it is, and the next run retries"
-        )
-    return {
-        "decision": "hold",
-        "domain": domain,
-        "shadow_id": shadow.model_id,
-        "source_tier": "shadow_production",
-        "shadow_age_weeks": round(_shadow_age_weeks(shadow, now), 3),
-        "archive_status": status,
-        "reason": f"shadow {shadow.model_id}: {why}",
-        "live_confirmation": lc.to_dict(),
-    }
-
-
 def canary_check(
     domain: str,
     config: AutopilotConfig,
@@ -2216,7 +2067,6 @@ def canary_check(
     metric_lookup: Any | None = None,
     db: Any = None,
     live_confirmation_fn: Any | None = None,
-    _write_verdict: Any = None,
 ) -> dict[str, Any]:
     """Decide whether a shadow/paper_active model should advance one tier.
 
@@ -2281,19 +2131,14 @@ def canary_check(
             registry; a JSON-backed registry skips the live gate).
         live_confirmation_fn: injectable Layer-1 callable for tests
             ``(*, domain, challenger_id, challenger_version, config) -> LiveConfirmation``.
-        _write_verdict: test seam for the look-1 archive write
-            (``research.verdicts.write_verdict``'s signature and tri-state result).
 
     Returns:
         Dict with keys ``decision`` (one of "promoted", "hold", "no_shadow",
-        "paper_active_advanced", "paper_active_demoted", "shadow_revoked", and a dry run's
-        look-1 FAIL, ``LOOK1_DRY_RUN_REVOKE``), ``shadow_id`` (the SOURCE model —
+        "paper_active_advanced", "paper_active_demoted"), ``shadow_id`` (the SOURCE model —
         paper_active when one exists), ``source_tier``, ``shadow_age_weeks``, ``reason``,
-        (when the live gate ran) ``live_confirmation`` + ``live_gate_mode``, and
-        ``archive_status`` on these exits only: a look-1 revoke (INSERTED, FAILED, or
-        UNKNOWN_DRY_RUN), a look-1 hold (DUPLICATE, or FAILED on a non-FAIL), and any exit a
-        dry run's look-1 PASS or INSUFFICIENT falls through to (UNKNOWN_DRY_RUN). A REAL run's
-        look-1 PASS or INSUFFICIENT that falls through (INSERTED) carries none.
+        and (when the live gate ran) ``live_confirmation`` + ``live_gate_mode``. A
+        single-look domain returns the single-look canary's result instead: summary keys
+        plus one dict per lane (``"paper_active"``, ``"shadow"``).
     """
     if domain not in _VALID_DOMAINS:
         msg = f"Unknown domain '{domain}'"
@@ -2320,18 +2165,8 @@ def canary_check(
         )
     domain_cfg = config.for_domain(domain)
     metric_lookup = metric_lookup or _attribution_proxy_metric
-    # A dry run's look-1 PASS or final INSUFFICIENT falls through to the rest of the canary
-    # (the first-record path, previewed). Every later exit then says so: the archive status
-    # is unknown, and a real run acts on it only if it is the first record.
-    dry_run_look1: str | None = None
 
     def _emit(result: dict[str, Any]) -> dict[str, Any]:
-        if dry_run_look1 is not None:
-            result["archive_status"] = _LOOK1_DRY_RUN
-            result["reason"] = (
-                f"[dry run; look-1 {dry_run_look1}] {result.get('reason', '')}; "
-                f"{_LOOK1_DRY_RUN_NOTE}"
-            )
         _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
         return result
 
@@ -2381,93 +2216,6 @@ def canary_check(
         source = paper_active
         source_tier = "paper_active"
     elif shadow is not None:
-        from sibyl.autopilot import live_confirmation as lc_mod
-
-        # A single-look domain's verdict is FINAL once look-1 is reached, so it is acted
-        # on at first sight, before the soak floor and the canary metric (as the
-        # paper_active demotion above is), and ONCE: at the FIRST archived record.
-        if domain in lc_mod.SINGLE_LOOK_DOMAINS and domain in lc_mod.LIVE_GATE_DOMAINS:
-            precomputed_lc = _compute_live_confirmation(
-                registry, db, domain, shadow, domain_cfg, live_confirmation_fn, now=now
-            )
-            look1 = _look1_outcome(precomputed_lc) if precomputed_lc is not None else None
-            status: str | None = None
-            if look1 is not None:
-                # The archive says whether THIS is the first look-1 record, without ever
-                # reading the archive (spec §6.1). The DB is resolved inside its try. A
-                # dry run writes no archive row, so that is unknown: it previews the
-                # first-record path, and its report says so.
-                status = (
-                    _LOOK1_DRY_RUN
-                    if config.dry_run
-                    else _archive_look1(
-                        db,
-                        domain,
-                        shadow,
-                        precomputed_lc,
-                        look1,
-                        registry=registry,
-                        _write=_write_verdict,
-                    )
-                )
-                if status == _LOOK1_FAILED:
-                    logger.error(
-                        "autopilot canary: FAILED to archive the look-1 decision %s (%s) "
-                        "for %s %s: %s",
-                        precomputed_lc.verdict,
-                        look1,
-                        domain,
-                        shadow.model_id,
-                        "revoking anyway (a look-1 FAIL never waits on the archive)"
-                        if look1 == "FAIL"
-                        else "not acted on until it is archived; the next run retries",
-                    )
-                if status == _LOOK1_DRY_RUN:
-                    logger.info(
-                        "autopilot canary [dry run]: %s %s look-1 %s (%s): %s",
-                        domain,
-                        shadow.model_id,
-                        precomputed_lc.verdict,
-                        look1,
-                        _LOOK1_DRY_RUN_NOTE,
-                    )
-                    dry_run_look1 = look1
-                if status == _LOOK1_DUPLICATE or (status == _LOOK1_FAILED and look1 != "FAIL"):
-                    held = _look1_not_acted_on(domain, shadow, precomputed_lc, look1, status, now)
-                    held["live_gate_mode"] = domain_cfg.live_gate_mode
-                    _append_audit(
-                        audit, {"event": "autopilot_canary", "ts": now.isoformat(), **held}
-                    )
-                    return held
-            if look1 == "FAIL":
-                # The ADR-026 precedent: a look-1 FAIL revokes. Deprecated, as the
-                # paper_active demotion above: the θ re-enters only as a new challenger.
-                # On the FIRST record only (INSERTED), or when the archive FAILED (a FAIL
-                # never waits on the archive); never on a later recompute (DUPLICATE).
-                if not config.dry_run:
-                    registry.promote(shadow.model_id, "deprecated")
-                reason = (
-                    f"shadow {shadow.model_id} revoked to deprecated: its look-1 live "
-                    f"confirm is {precomputed_lc.verdict} — {precomputed_lc.reason}"
-                )
-                if status == _LOOK1_DRY_RUN:
-                    reason = f"[dry run] {reason}; {_LOOK1_DRY_RUN_NOTE}"
-                result = {
-                    "decision": (
-                        LOOK1_DRY_RUN_REVOKE if status == _LOOK1_DRY_RUN else "shadow_revoked"
-                    ),
-                    "domain": domain,
-                    "shadow_id": shadow.model_id,
-                    "source_tier": "shadow_production",
-                    "demoted_to": "deprecated",
-                    "shadow_age_weeks": round(_shadow_age_weeks(shadow, now), 3),
-                    "archive_status": status,
-                    "reason": reason,
-                    "live_confirmation": precomputed_lc.to_dict(),
-                    "live_gate_mode": domain_cfg.live_gate_mode,
-                }
-                _append_audit(audit, {"event": "autopilot_canary", "ts": now.isoformat(), **result})
-                return result
         source = shadow
         source_tier = "shadow_production"
     else:
@@ -2600,7 +2348,7 @@ def canary_check(
     # mutation per run: an advanced shadow stops here and graduates on a
     # later tick (>= one canary period of paper_active dwell).
     if source_tier == "shadow_production":
-        if precomputed_lc is None:  # a single-look domain computed it above
+        if precomputed_lc is None:  # only a paper_active source computed it above
             precomputed_lc = _compute_live_confirmation(
                 registry, db, domain, source, domain_cfg, live_confirmation_fn, now=now
             )

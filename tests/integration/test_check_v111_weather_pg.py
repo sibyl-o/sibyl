@@ -259,8 +259,9 @@ def test_an_older_jsonb_string_holding_a_record_is_ignored(sibyl_db):
 #
 # Each row is written by the REAL writer's own code path, on the test's transaction:
 # the promotion by ``write_verdict`` with the tournament's auto_promote shape
-# (``Tournament._record_verdicts``), the trial by ``pre_register_trial``, the look-1 by
-# ``retrain_loop._archive_look1``. The probe then reads them with its own SQL
+# (``Tournament._record_verdicts``), the trial by ``pre_register_trial``, the look-1 by the
+# single-look canary's record through record_first's archive copy (S3a-2a; see
+# ``_write_look1``). The probe then reads them with its own SQL
 # (``gather_m4``). Isolation: a fresh bar digest per test (the promotion read filters on
 # it) and uuid model names (the trial's natural key and the look-1 key carry the name).
 # The recompute is stubbed: its ledger read is weather_live_gate's own suite; here it
@@ -328,9 +329,17 @@ def _write_trial(
 
 
 def _write_look1(tx: _Tx, model_id: str, version: int, code: str, outcome: str) -> None:
+    """The LIVE writer since RSI S3a-2a: the single-look canary's record
+    (``single_look_canary._look1_record``), whose ``research_verdicts`` copy
+    ``look1_decisions.record_first`` writes (``_archive_fields`` of that record, through
+    ``insert_verdict_on``, on the caller's cursor). Only the copy is written here: the
+    store half needs migration 072, which this test database does not carry (071);
+    ``test_live_gate_decisions_pg.py`` drives ``record_first`` whole in a throwaway schema."""
     from types import SimpleNamespace
 
-    from sibyl.autopilot import retrain_loop as rl
+    from sibyl.autopilot import look1_decisions as L
+    from sibyl.autopilot import single_look_canary as slc
+    from sibyl.research.verdicts import insert_verdict_on
 
     lc = SimpleNamespace(
         verdict=code, passed=outcome == "PASS", reason="look-1", mean_delta=0.01,
@@ -340,7 +349,8 @@ def _write_look1(tx: _Tx, model_id: str, version: int, code: str, outcome: str) 
                                    "look1_reached": True}},
     )  # fmt: skip
     entry = SimpleNamespace(model_id=model_id, version=version)
-    assert rl._archive_look1(tx, "weather", entry, lc, outcome) == rl._LOOK1_INSERTED
+    record = slc._look1_record("weather", entry, lc, outcome)
+    assert insert_verdict_on(tx.cur, **L._archive_fields(record)) is not None
 
 
 def _m4(sibyl_db: Any, monkeypatch: Any, writes: Any) -> tuple[dict, list[dict]]:
@@ -545,10 +555,11 @@ def test_m4_r6_a_canary_row_at_the_key_of_another_stage_or_domain_is_not_a_look1
 
 
 def test_m4_r6_the_look1_stores_archive_copy_is_read_through_postgres(sibyl_db, monkeypatch):
-    """Round 6: the reader is pinned against BOTH look-1 writers.
-    - The LIVE one, ``retrain_loop._archive_look1``, writes every other look-1 in this file.
-    - RSI S3a-1's store, ``look1_decisions.record_first``, has no production caller yet,
-      and this test database is at 071 (no ``live_gate_decisions``).
+    """Round 6: the reader is pinned against the look-1 writer's archive copy.
+    - Since RSI S3a-2a the LIVE writer is the single-look canary's record through
+      ``look1_decisions.record_first``; ``_write_look1`` writes every other look-1 in this
+      file that way (``retrain_loop._archive_look1`` was retired with S2''s block).
+    - This test database is at 071 (no ``live_gate_decisions``).
     So its archive copy is written by record_first's OWN builder and insert
     (``_archive_fields`` + ``insert_verdict_on``) on real Postgres, and the chain PASSes."""
     from sibyl.autopilot import look1_decisions as L
