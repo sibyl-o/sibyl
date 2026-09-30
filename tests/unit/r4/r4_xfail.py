@@ -19,7 +19,7 @@ spelling can dodge:
   (an ``assert`` statement in the block), never one raised further down the stack (a
   seam, a property, a dunder, a lambda, a generator, a helper);
 * :func:`pytest_runtest_makereport` (registered for the R4 files by
-  ``tests/unit/reality/conftest.py`` and ``tests/integration/conftest.py``) turns into a
+  ``tests/unit/r4/conftest.py`` and ``tests/integration/conftest.py``) turns into a
   FAILED report every xfailed report of an R4 item that is not exactly that: the CALL
   phase, a :class:`RequirementUnmet`, one well-formed xfail marker. ``run=False``, an
   imperative ``pytest.xfail`` in any spelling, a runtime-added marker, a setup-phase
@@ -135,7 +135,7 @@ _TESTS = Path(__file__).resolve().parents[2]
 #: The files whose xfailed reports are checked. A set, so a planted file can be added
 #: (the escape tests' subprocess does).
 R4_PATHS: set[Path] = {
-    _TESTS / "unit" / "reality" / "test_r4_weather_settlement_branches.py",
+    _TESTS / "unit" / "r4" / "test_r4_weather_settlement_branches.py",
     _TESTS / "integration" / "test_r4_weather_pg.py",
 }
 

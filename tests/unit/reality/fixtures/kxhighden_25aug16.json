@@ -1,7 +1,7 @@
 {
   "_captured_at": "2026-09-27T17:56:09Z",
   "_note": "R4 B4, a late settlement. T85 and B87.5 settled 'no' 15.5 h / 16.0 h after the target day's UTC end; the YES cell B89.5 and the other three settled 61.62 h after it, the third-longest lag in the KX-era archive. Archive event listing.",
-  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/reality/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
+  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/r4/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
   "responses": {
     "archive_event": {
       "url": "https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHDEN-25AUG16",

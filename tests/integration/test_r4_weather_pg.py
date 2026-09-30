@@ -17,9 +17,9 @@ behaviour lives in a query. These run the real queries on rows the real store wr
 * B11, a removed market's two shapes (a 404, and ``finalized`` with no result), recorded
   by the real store and read by the scorer's own legs and verdict queries.
 
-The unit half of the branches is ``tests/unit/reality/test_r4_weather_settlement_branches.py``.
+The unit half of the branches is ``tests/unit/r4/test_r4_weather_settlement_branches.py``.
 
-XFAIL DISCIPLINE (``tests/unit/reality/r4_xfail.py``): an unhandled branch is
+XFAIL DISCIPLINE (``tests/unit/r4/r4_xfail.py``): an unhandled branch is
 ``xfail(strict=True, raises=RequirementUnmet)``, and only the assertions inside its
 ``with requirement():`` block can raise that. A broken precondition, including a wrong
 database, raises ``PreconditionError``; a seam's own AssertionError stays a plain one.
@@ -46,9 +46,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from unit.reality import r4_xfail
+from unit.r4 import r4_xfail
+from unit.r4 import test_r4_weather_settlement_branches as r4
 from unit.reality import test_kalshi_determination as decode_seam
-from unit.reality import test_r4_weather_settlement_branches as r4
 from unit.research import test_weather_venue_fitness as scorer_seam
 from unit.scripts import test_check_determination_agreement as agreement_seam
 

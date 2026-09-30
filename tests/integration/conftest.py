@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from unit.reality import r4_xfail
+from unit.r4 import r4_xfail
 
 from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
 from sibyl.learning.settlement_bus import SettlementEvent

@@ -78,12 +78,15 @@ from sibyl.reality.kalshi_determination import VenueDetermination, fetch_determi
 from sibyl.research import weather_fitness as wf
 from unit.cli import test_factory_settlers as settler_seam
 from unit.execution import test_venue_determination_capture as sweep_seam
-from unit.reality import r4_xfail
+from unit.r4 import r4_xfail
 from unit.reality import test_kalshi_determination as decode_seam
 from unit.research import test_weather_venue_fitness as scorer_seam
 from unit.scripts import test_check_determination_agreement as agreement_seam
 
-FIXTURES = Path(__file__).parent / "fixtures"
+# The venue's bytes stay with sibyl.reality's other fixtures; this file lives in its own
+# directory because it drives the SETTLE path (the scorer, the settler), which #2425's
+# runtime tripwire forbids sibyl.reality's own tests to load.
+FIXTURES = Path(__file__).parents[1] / "reality" / "fixtures"
 LAG_CSV = FIXTURES / "kxhigh_settlement_lag.csv"
 EVENT_FIXTURES = (
     "kxhigh_26sep26",
@@ -1461,7 +1464,7 @@ R4_FILES = (Path(__file__), Path(__file__).parents[2] / "integration" / "test_r4
 #: inherited method's (the round-2 verify's escapes), and a GOOD control.
 _ESCAPES = """\
 import pytest
-from unit.reality.r4_xfail import RequirementUnmet
+from unit.r4.r4_xfail import RequirementUnmet
 
 
 @pytest.mark.xfail(raises=AssertionError, strict=True)
@@ -1513,7 +1516,7 @@ _ESCAPES_CONFTEST = """\
 import json
 import pathlib
 
-from unit.reality.r4_xfail import bad_xfails
+from unit.r4.r4_xfail import bad_xfails
 
 
 def pytest_collection_modifyitems(items):
@@ -1526,7 +1529,7 @@ def pytest_collection_modifyitems(items):
 #: two markers, V18 a seam inside a valid block) and a GOOD control, RUN in a subprocess.
 _RUNTIME_ESCAPES = """\
 import pytest
-from unit.reality.r4_xfail import RequirementUnmet, requirement
+from unit.r4.r4_xfail import RequirementUnmet, requirement
 
 
 @pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="good")
@@ -1614,7 +1617,7 @@ def test_v18_seam_in_block():
 _RUNTIME_CONFTEST = """\
 from pathlib import Path
 
-from unit.reality import r4_xfail
+from unit.r4 import r4_xfail
 
 r4_xfail.R4_PATHS.add(Path(__file__).with_name("test_runtime_escapes.py").resolve())
 pytest_runtest_makereport = r4_xfail.pytest_runtest_makereport

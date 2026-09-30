@@ -1,7 +1,7 @@
 {
   "_captured_at": "2026-09-27T18:03:46Z",
   "_note": "The shape of a market the venue has NOT settled: status 'active', result '', expiration_value '', and no settlement_value_dollars or settlement_ts key at all. Captured before the event's close_time. R4 B4 builds its 'verdict not yet published' copies to this shape.",
-  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/reality/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
+  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/r4/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
   "responses": {
     "live_event_unsettled": {
       "url": "https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHCHI-26SEP27",

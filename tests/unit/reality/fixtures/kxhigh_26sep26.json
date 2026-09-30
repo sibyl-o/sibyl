@@ -1,7 +1,7 @@
 {
   "_captured_at": "2026-09-27T17:59:24Z",
   "_note": "R4 B0, the routine branch. The five KX daily-high events for 2026-09-26, live endpoint (they settled after the archive cutoff, market_settled_ts 2026-07-29T00:00:00Z). Every one settled ON a cell edge: CHI 68.00 on B68.5's floor, DEN and LAX 81.00 on B81.5's floor, MIA 88.00 on B87.5's cap, NY 61.00 in T62 (less than 62).",
-  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/reality/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
+  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/r4/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
   "responses": {
     "live_event_KXHIGHCHI": {
       "url": "https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHCHI-26SEP26",

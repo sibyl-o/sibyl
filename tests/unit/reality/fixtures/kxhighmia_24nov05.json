@@ -1,7 +1,7 @@
 {
   "_captured_at": "2026-09-27T17:56:08Z",
   "_note": "R4 B2, fallback source. B84.5 settled yes with the venue's own prose in expiration_value: NWS hourly data, because the Daily Climate Report was not finalized. The other five cells carry expiration_value ''. Archive event listing, plus the per-ticker archive record of B84.5.",
-  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/reality/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
+  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/r4/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
   "responses": {
     "archive_event": {
       "url": "https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHMIA-24NOV05",

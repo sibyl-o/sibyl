@@ -1,7 +1,7 @@
 {
   "_captured_at": "2026-09-27T17:56:08Z",
   "_note": "R4 B3, no data -> last fair price. B80.5 and B78.5 settled result 'scalar' at settlement_value_dollars 0.9900 / 0.0100; the other four settled 'no' with expiration_value 'No'; no cell settled 'yes'. The last cell settled 211.11 h after the target day's UTC end. Archive event listing, the per-ticker archive records of both scalar cells, and the LIVE endpoint's 404 for B80.5 (R4 B11a, a market the live API no longer serves).",
-  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/reality/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
+  "_serialization": "Each response is the venue's body parsed, stored whole: no field dropped or edited. The venue serializes canonically, so the exact bytes it sent are json.dumps(response, sort_keys=True, separators=(',', ':'), ensure_ascii=False) + body_trailer, and sha256_of_response is the sha256 of those bytes. tests/unit/r4/test_r4_weather_settlement_branches.py re-derives it, so an edited fixture fails. A synthetic variant is built IN THE TEST from a copy, never saved here.",
   "responses": {
     "archive_event": {
       "url": "https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHMIA-26APR11",
