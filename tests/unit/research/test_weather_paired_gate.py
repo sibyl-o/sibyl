@@ -1430,14 +1430,21 @@ def test_t5_a_small_nonzero_se_is_in_the_max_and_can_pass():
 
 
 def _promote_calls(monkeypatch, reg: Any) -> list[tuple[str, str]]:
+    """Every attempted move into a tier: a ``promote``, or a ``transition`` (RSI S3a-1 (b):
+    the weather flip is a conditional transition), whether or not it wrote."""
     calls: list[tuple[str, str]] = []
-    real = reg.promote
+    real, real_transition = reg.promote, reg.transition
 
     def spy(model_id: str, to_status: str = "production") -> None:
         calls.append((model_id, to_status))
         real(model_id, to_status=to_status)
 
+    def transition_spy(model_id: str, **kw: Any) -> bool:
+        calls.append((model_id, kw["to"]))
+        return real_transition(model_id, **kw)
+
     monkeypatch.setattr(reg, "promote", spy)
+    monkeypatch.setattr(reg, "transition", transition_spy)
     return calls
 
 
@@ -1920,6 +1927,13 @@ def _weekly_main(tmp_path, monkeypatch, runner: Any, *, gates_pass: bool) -> tup
         return real_promote(self, model_id, to_status=to_status)
 
     monkeypatch.setattr(ModelRegistry, "promote", promote)
+    real_transition = ModelRegistry.transition
+
+    def transition(self: Any, model_id: str, **kw: Any) -> bool:
+        promoted.append((model_id, kw["to"]))  # the weather flip (RSI S3a-1 (b))
+        return real_transition(self, model_id, **kw)
+
+    monkeypatch.setattr(ModelRegistry, "transition", transition)
     if gates_pass:
         ev = G.PairedEvent(_key(0), 0.5, 0.1, 5)
         sr = G.StreakRound(

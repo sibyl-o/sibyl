@@ -345,6 +345,51 @@ _PREREG_SELECT = """
 """
 
 
+def _prereg_params(
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    incumbent_id: str,
+    incumbent_version: int,
+    config: LiveGateConfig,
+    metric_kind: str | None = None,
+) -> tuple[Any, ...]:
+    """The ``_PREREG_INSERT`` parameters: ONE builder for the db-level and cursor-level
+    writers, so the two cannot freeze different trials."""
+    return (
+        model_id,
+        int(model_version),
+        domain,
+        metric_kind or metric_kind_for_domain(domain),
+        int(config.min_n),
+        int(config.superiority_n),
+        float(config.epsilon_degradation),
+        float(config.margin),
+        float(config.max_mismatch_frac),
+        incumbent_id,
+        int(incumbent_version),
+    )
+
+
+def _log_prereg(created: bool, params: tuple[Any, ...], config: LiveGateConfig) -> None:
+    model_id, model_version, domain, mk = params[:4]
+    incumbent_id, incumbent_version = params[9:11]
+    logger.info(
+        "live-gate pre-registration %s: challenger=%s v%s domain=%s metric=%s "
+        "incumbent=%s v%s min_n=%d superiority_n=%d",
+        "CREATED" if created else "already exists (frozen trial kept)",
+        model_id,
+        model_version,
+        domain,
+        mk,
+        incumbent_id,
+        incumbent_version,
+        config.min_n,
+        config.superiority_n,
+    )
+
+
 def pre_register_trial(
     db: _DbLike,
     *,
@@ -363,37 +408,47 @@ def pre_register_trial(
     kept, so re-running the autopilot cannot move the goalposts). The incumbent passed
     here is FROZEN into the record and is what the live gate later compares against.
     """
-    mk = metric_kind or metric_kind_for_domain(domain)
-    row = db.execute_returning(
-        _PREREG_INSERT,
-        (
-            model_id,
-            int(model_version),
-            domain,
-            mk,
-            int(config.min_n),
-            int(config.superiority_n),
-            float(config.epsilon_degradation),
-            float(config.margin),
-            float(config.max_mismatch_frac),
-            incumbent_id,
-            int(incumbent_version),
-        ),
+    params = _prereg_params(
+        model_id=model_id,
+        model_version=model_version,
+        domain=domain,
+        incumbent_id=incumbent_id,
+        incumbent_version=incumbent_version,
+        config=config,
+        metric_kind=metric_kind,
     )
-    created = row is not None
-    logger.info(
-        "live-gate pre-registration %s: challenger=%s v%s domain=%s metric=%s "
-        "incumbent=%s v%s min_n=%d superiority_n=%d",
-        "CREATED" if created else "already exists (frozen trial kept)",
-        model_id,
-        model_version,
-        domain,
-        mk,
-        incumbent_id,
-        incumbent_version,
-        config.min_n,
-        config.superiority_n,
+    created = db.execute_returning(_PREREG_INSERT, params) is not None
+    _log_prereg(created, params, config)
+    return created
+
+
+def pre_register_trial_on(
+    cur: Any,
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    incumbent_id: str,
+    incumbent_version: int,
+    config: LiveGateConfig,
+    metric_kind: str | None = None,
+) -> bool:
+    """:func:`pre_register_trial` on the CALLER's cursor, inside the caller's transaction
+    (RSI S3a-1 (b): the weather flip and its pre-registration commit together or not at
+    all). It RAISES on any error, so the caller's transaction rolls back; the log line is
+    written before the caller commits, so "CREATED" means "created if the flip commits"."""
+    params = _prereg_params(
+        model_id=model_id,
+        model_version=model_version,
+        domain=domain,
+        incumbent_id=incumbent_id,
+        incumbent_version=incumbent_version,
+        config=config,
+        metric_kind=metric_kind,
     )
+    cur.execute(_PREREG_INSERT, params)
+    created = cur.fetchone() is not None
+    _log_prereg(created, params, config)
     return created
 
 

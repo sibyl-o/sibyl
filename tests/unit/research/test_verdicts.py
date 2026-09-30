@@ -14,6 +14,7 @@ from sibyl.research.verdicts import (
     INSERTED,
     VALID_OUTCOMES,
     VerdictWrite,
+    insert_verdict_on,
     record_verdict,
     subject_fingerprint,
     write_verdict,
@@ -348,3 +349,71 @@ def test_taxonomy_is_only_stamped_when_a_label_exists():
     )
     _sql, params = db.calls[0]
     assert "macro_v1" not in [p for p in params if isinstance(p, str)]
+
+
+# ── insert_verdict_on: the same append on the caller's cursor, NOT fail-soft (RSI S3a) ─
+
+
+class _Cursor:
+    def __init__(self, *, returns=(11,), raise_on_execute=False):
+        self._returns, self._raise = returns, raise_on_execute
+        self.calls: list[tuple[str, tuple]] = []
+
+    def execute(self, query, params=None):
+        if self._raise:
+            raise RuntimeError("could not serialize access")
+        self.calls.append((query, params))
+
+    def fetchone(self):
+        return self._returns
+
+
+def _fields(**over):
+    fields = {
+        "subject_kind": "model",
+        "subject_id": "weather_blend_x",
+        "subject_version": 1,
+        "domain": "weather",
+        "definition": {"challenger_id": "weather_blend_x", "metric_kind": "m"},
+        "outcome": "PASS",
+        "stage": "live_look1",
+        "reason_code": "pass_superiority",
+        "reason_detail": {"delta_ci_low": 0.03},
+        "bar": {"min_n": 60},
+        "idempotency_key": "live_look1:m:weather_blend_x:v1",
+        "source": "autopilot",
+        "written_by": "auto:canary",
+        "write_trigger": "look1_decisions.record_first",
+    }
+    fields.update(over)
+    return fields
+
+
+def test_insert_verdict_on_returns_the_new_id_or_none_on_a_conflict():
+    assert insert_verdict_on(_Cursor(returns=(11,)), **_fields()) == 11
+    assert insert_verdict_on(_Cursor(returns={"verdict_id": 12}), **_fields()) == 12
+    assert insert_verdict_on(_Cursor(returns=None), **_fields()) is None
+
+
+def test_insert_verdict_on_is_the_same_insert_as_write_verdict():
+    """One SQL statement and one parameter tuple, whichever path writes the row."""
+    cur, db = _Cursor(), _FakeDb()
+    insert_verdict_on(cur, **_fields())
+    write_verdict(db, **_fields())
+    assert cur.calls == db.calls
+
+
+@pytest.mark.parametrize(
+    ("cursor", "over", "exc"),
+    [
+        (_Cursor(raise_on_execute=True), {}, RuntimeError),
+        (_Cursor(), {"outcome": "MAYBE"}, ValueError),
+        (_Cursor(), {"reason_detail": {"x": float("nan")}}, ValueError),
+    ],
+    ids=["database-error", "invalid-outcome", "non-finite"],
+)
+def test_insert_verdict_on_raises_so_the_callers_transaction_rolls_back(cursor, over, exc):
+    """NOT fail-soft (unlike write_verdict): the look-1 store writes its decision and this
+    archive copy as one unit, so an error here must reach the caller's transaction."""
+    with pytest.raises(exc):
+        insert_verdict_on(cursor, **_fields(**over))

@@ -169,43 +169,31 @@ def write_verdict(
     # it mattered. The only exception that may escape is the ValueError above,
     # which is a call-site programming error, not a runtime condition.
     try:
-        from sibyl.build import build_sha_pinned
-
-        params = (
-            subject_kind,
-            subject_id,
-            subject_fingerprint(subject_kind=subject_kind, domain=domain, definition=definition),
-            subject_version,
-            domain,
-            trial_id,
-            idempotency_key,
-            outcome,
-            stage,
-            reason_code,
-            _json(reason_detail),
-            _json(bar),
-            evidence_start,
-            evidence_end,
-            n_observations,
-            regime.label if regime else None,
-            regime.asof if regime else None,
-            _json(regime.inputs) if regime else None,
-            regime.inputs_hash if regime else None,
-            # A taxonomy on a NULL-label row would imply a classification that
-            # was never actually made. Inline so mypy narrows `regime`.
-            regime.taxonomy if (regime is not None and regime.label) else None,
-            build_sha_pinned(),
-            source,
-            written_by,
-            write_trigger,
+        params = _verdict_params(
+            subject_kind=subject_kind,
+            subject_id=subject_id,
+            domain=domain,
+            definition=definition,
+            outcome=outcome,
+            stage=stage,
+            reason_code=reason_code,
+            idempotency_key=idempotency_key,
+            source=source,
+            written_by=written_by,
+            write_trigger=write_trigger,
+            regime=regime,
+            subject_version=subject_version,
+            trial_id=trial_id,
+            reason_detail=reason_detail,
+            bar=bar,
+            evidence_start=evidence_start,
+            evidence_end=evidence_end,
+            n_observations=n_observations,
         )
         row = db.execute_returning(_INSERT, params)
         if not row:
             return VerdictWrite(DUPLICATE)
-        # Drivers differ: a tuple/list row indexes by position, a DictRow by
-        # column name. Neither shape may escape into the caller.
-        raw = row["verdict_id"] if isinstance(row, Mapping) else row[0]
-        return VerdictWrite(INSERTED, int(raw))
+        return VerdictWrite(INSERTED, _row_id(row))
     except Exception:  # noqa: BLE001 — fail-soft by design; never break a cycle
         logger.error(
             "research_verdicts: write FAILED for %s/%s (%s), key %s",
@@ -216,6 +204,86 @@ def write_verdict(
             exc_info=True,
         )
         return VerdictWrite(FAILED)
+
+
+def insert_verdict_on(cur: Any, **fields: Any) -> int | None:
+    """The same append, on the CALLER's cursor inside the caller's transaction: the new
+    row's id, or None when a row with this ``idempotency_key`` already exists (the first
+    record stands). Takes :func:`write_verdict`'s keyword fields.
+
+    NOT fail-soft: any error raises (an invalid ``outcome``, a NaN in a JSON column, the
+    database), so the caller's transaction rolls back. RSI S3's look-1 store writes its
+    decision and this archive copy as one unit: both rows or neither.
+    """
+    outcome = fields.get("outcome")
+    if outcome not in VALID_OUTCOMES:
+        raise ValueError(f"invalid outcome {outcome!r}; expected one of {sorted(VALID_OUTCOMES)}")
+    cur.execute(_INSERT, _verdict_params(**fields))
+    row = cur.fetchone()
+    return _row_id(row) if row else None
+
+
+def _row_id(row: Any) -> int:
+    # Drivers differ: a tuple/list row indexes by position, a DictRow by column name.
+    # Neither shape may escape into the caller.
+    raw = row["verdict_id"] if isinstance(row, Mapping) else row[0]
+    return int(raw)
+
+
+def _verdict_params(
+    *,
+    subject_kind: str,
+    subject_id: str,
+    domain: str,
+    definition: Mapping[str, Any],
+    outcome: str,
+    stage: str,
+    reason_code: str,
+    idempotency_key: str,
+    source: str,
+    written_by: str,
+    write_trigger: str,
+    regime: RegimeVerdict | None = None,
+    subject_version: int | None = None,
+    trial_id: int | None = None,
+    reason_detail: Mapping[str, Any] | None = None,
+    bar: Mapping[str, Any] | None = None,
+    evidence_start: Any = None,
+    evidence_end: Any = None,
+    n_observations: int | None = None,
+) -> tuple[Any, ...]:
+    """``_INSERT``'s parameters, in its column order. Raises on anything it cannot
+    serialise; each caller decides what a raise means."""
+    from sibyl.build import build_sha_pinned
+
+    return (
+        subject_kind,
+        subject_id,
+        subject_fingerprint(subject_kind=subject_kind, domain=domain, definition=definition),
+        subject_version,
+        domain,
+        trial_id,
+        idempotency_key,
+        outcome,
+        stage,
+        reason_code,
+        _json(reason_detail),
+        _json(bar),
+        evidence_start,
+        evidence_end,
+        n_observations,
+        regime.label if regime else None,
+        regime.asof if regime else None,
+        _json(regime.inputs) if regime else None,
+        regime.inputs_hash if regime else None,
+        # A taxonomy on a NULL-label row would imply a classification that
+        # was never actually made. Inline so mypy narrows `regime`.
+        regime.taxonomy if (regime is not None and regime.label) else None,
+        build_sha_pinned(),
+        source,
+        written_by,
+        write_trigger,
+    )
 
 
 def _json(value: Mapping[str, Any] | None) -> str | None:

@@ -13,6 +13,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from sibyl.autopilot.live_confirmation import (
     DEFERRED_DOMAIN,
     FAIL_DEGRADATION,
@@ -1009,3 +1011,52 @@ def test_binary_frozen_rank_ic_prereg_unconfirmable_matcher_never_called(monkeyp
     assert lc.passed is False
     assert "unconfirmable" in lc.reason
     assert calls == []  # the matcher is never consulted on a stale-metric trial
+
+
+# ── RSI S3a-1 (b): the pre-registration on the caller's cursor ───────────────────────
+
+
+class _Cursor:
+    """A DB-API cursor over :class:`FakeDb`'s pre-registration table."""
+
+    def __init__(self, db: FakeDb, *, down: bool = False) -> None:
+        self.db, self.down, self.sql, self._one = db, down, [], None
+
+    def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
+        if self.down:
+            raise RuntimeError("current transaction is aborted")
+        self.sql.append(query)
+        self._one = self.db.execute_returning(query, params)
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self._one
+
+
+def test_pre_register_trial_on_is_the_same_trial_on_the_callers_cursor() -> None:
+    """One parameter builder for both writers: the cursor-level write freezes exactly the
+    trial ``pre_register_trial`` freezes, with the same first-wins INSERT."""
+    from sibyl.autopilot.live_confirmation import _PREREG_INSERT, pre_register_trial_on
+
+    cfg = LiveGateConfig(min_n=60, superiority_n=60, epsilon_degradation=0.02, margin=0.02)
+    kw = {"model_id": "theta_a", "model_version": 3, "domain": "weather",
+          "incumbent_id": "weather_v2", "incumbent_version": 2, "config": cfg}  # fmt: skip
+    via_db, via_cur = FakeDb(), FakeDb()
+    assert pre_register_trial(via_db, **kw) is True
+    cur = _Cursor(via_cur)
+    assert pre_register_trial_on(cur, **kw) is True
+    assert via_cur.prereg == via_db.prereg and cur.sql == [_PREREG_INSERT]
+    assert pre_register_trial_on(cur, **{**kw, "incumbent_id": "weather_v9"}) is False
+    (row,) = via_cur.prereg.values()
+    assert row["incumbent_id"] == "weather_v2" and row["metric_kind"] == "weather_event_brier_look1"
+
+
+def test_pre_register_trial_on_raises_so_the_callers_transaction_rolls_back() -> None:
+    from sibyl.autopilot.live_confirmation import pre_register_trial_on
+
+    db = FakeDb()
+    with pytest.raises(RuntimeError, match="aborted"):
+        pre_register_trial_on(
+            _Cursor(db, down=True), model_id="theta_a", model_version=1, domain="weather",
+            incumbent_id="weather_v2", incumbent_version=2, config=LiveGateConfig(),
+        )  # fmt: skip
+    assert db.prereg == {}

@@ -126,6 +126,47 @@ VALID_STATUSES = {
 }
 
 
+@dataclass(frozen=True)
+class TransitionRecord:
+    """One conditional tier transition :meth:`ModelRegistry.transition` made (the
+    ``model_registry_transitions`` row, migration 072)."""
+
+    model_id: str
+    model_version: int
+    domain: str
+    from_status: str
+    to_status: str
+    at: str
+    written_by: str
+    reason: str | None = None
+
+
+class _NotDone(Exception):
+    """A transition's precondition does not hold: nothing is written (rolled back)."""
+
+
+class TransitionSideEffectFailed(Exception):
+    """A transition's ``then`` write failed inside its transaction: NOTHING is written,
+    neither the status nor the log row. Its own type, so a unique violation inside
+    ``then`` can never read as a lost race; the cause is chained."""
+
+
+#: PostgreSQL's unique_violation: a partial unique index caught a concurrent claimant.
+_UNIQUE_VIOLATION = "23505"
+
+#: The partial unique indexes of migration 072 that hold a tier (one paper_active per
+#: domain, one WEATHER shadow). A 23505 on ONE OF THESE is a concurrent claimant, so
+#: ``transition`` answers False; a 23505 on any other constraint (e.g. the transition log's
+#: key) is not a lost race, and raises.
+_TIER_INDEXES = frozenset(
+    {"idx_model_registry_domain_paper_active", "idx_model_registry_weather_shadow"}
+)
+
+#: ``transition(require_tier_empty=True)``'s advisory-lock key: this prefix, then
+#: ``<domain>:<to>``, hashed (``hashtext``).
+_TIER_LOCK_PREFIX = "model_registry_tier:"
+
+
 class ModelRegistry:
     """Model registry with JSON or PostgreSQL backend.
 
@@ -294,6 +335,170 @@ class ModelRegistry:
 
         entry.status = to_status
         self._save_json()
+
+    def transition(
+        self,
+        model_id: str,
+        *,
+        version: int,
+        expected: str,
+        to: str,
+        require_tier_empty: bool = False,
+        by: str,
+        reason: str | None = None,
+        then: Callable[[Any], None] | None = None,
+    ) -> bool:
+        """Move ``model_id`` from ``expected`` to ``to``, CONDITIONALLY, and record it.
+
+        RSI S3 (design v3.2.1 §7, F7). Unlike :meth:`promote`, this never touches another
+        row: it deprecates no holder. It writes only when, in ONE transaction:
+
+        - the row is still ``expected`` AND still ``version``. ``register()``'s upsert can
+          rewrite both, so the version from the caller's decision is bound;
+        - with ``require_tier_empty``, no row of the domain holds ``to``.
+
+        ``require_tier_empty`` on PG takes ``pg_advisory_xact_lock`` keyed on
+        ``(domain, to)`` after the source row's ``FOR UPDATE`` and before the tier check.
+        ``FOR UPDATE`` on an EMPTY tier locks nothing, so without the lock two writers could
+        both read the tier empty and both write. The lock SERIALISES ``require_tier_empty``
+        writers that go through ``transition()``, per (domain, tier), whatever the tier's
+        index: the second one's check runs after the first commits and sees its holder.
+        Writers that BYPASS ``transition()`` (``promote()``, a manual CLI promote, a raw
+        UPDATE) do not take it and are NOT serialised by it. The two tiers 072 indexes
+        (one ``paper_active`` per domain, one WEATHER ``shadow_production``) refuse a second
+        holder regardless (a unique violation → False). Under READ COMMITTED (the server
+        default; ``sibyl.db`` sets no other level), transitions take their locks in one
+        order: the source row, then the tier lock, then the tier's rows. A STATUS CYCLE can
+        still deadlock (T1 shadow→paper_active while T2 moves paper_active→shadow): one gets
+        40P01, which RAISES (the weather flip reads it as REGISTRY_WRITE_FAILED,
+        INSUFFICIENT). No production caller makes the reverse move. Production
+        callers with ``require_tier_empty`` at RSI S3a-1:
+        ``WeatherTournament._flip_to_shadow`` (weather ``shadow_production``); S3a-2 adds
+        the canary's Edge A (``paper_active``).
+
+        The transition log row (``model_registry_transitions``) is written in the same
+        transaction. It is the durable record of, e.g., when a θ entered paper_active.
+
+        ``then(cur)`` (PG only) runs on the transition's own cursor after the log row, so
+        its write commits with the transition or not at all (RSI S3a-1 (b): the weather
+        flip and its pre-registration). If it raises, everything rolls back and
+        :class:`TransitionSideEffectFailed` is raised. The JSON backend has no transaction
+        to run it in and REFUSES it (``ValueError``): a caller cannot get a non-atomic
+        write while believing it atomic.
+
+        The JSON backend is BEST EFFORT, and every call says so (a WARNING naming the
+        backend). Its conditions hold only against THIS process's in-memory snapshot of the
+        registry, and its write is not atomic across processes: a concurrent writer's
+        update can be lost (the last file write wins), and there is no advisory lock and no
+        unique index. Production is the PG backend. If the registry file cannot be saved,
+        the snapshot is restored and the error RAISES (nothing moved). If it is saved but
+        the log line cannot be appended, the move PERSISTED: True, with a WARNING.
+
+        Returns True when written, and False when a precondition does not hold (the
+        source moved, the tier is occupied) or a partial unique index caught a
+        concurrent claimant (a WARNING). Anything else, e.g. the database being down,
+        RAISES: "not done" is an answer, an outage is not.
+        """
+        if to not in VALID_STATUSES:
+            msg = f"Invalid status '{to}'. Valid: {VALID_STATUSES}"
+            raise ValueError(msg)
+        if then is not None and self._backend != "pg":
+            msg = (
+                f"transition(then=...) needs one transaction; the {self._backend} registry "
+                "backend has none"
+            )
+            raise ValueError(msg)
+        if self._backend == "pg":
+            return self._pg_transition(
+                model_id,
+                version=int(version),
+                expected=expected,
+                to=to,
+                require_tier_empty=require_tier_empty,
+                by=by,
+                reason=reason,
+                then=then,
+            )
+        logger.warning(
+            "registry transition %s v%s %s -> %s on the %s backend: BEST EFFORT (conditional "
+            "only on this process's snapshot, not atomic across processes; a concurrent "
+            "writer's update can be lost)",
+            model_id,
+            version,
+            expected,
+            to,
+            self._backend,
+        )
+        entry = self._entries.get(model_id)
+        if entry is None or entry.status != expected or int(entry.version) != int(version):
+            return False
+        if require_tier_empty and any(
+            e.domain == entry.domain and e.status == to and e.model_id != model_id
+            for e in self._entries.values()
+        ):
+            return False
+        entry.status = to
+        try:
+            self._save_json()
+        except Exception:
+            entry.status = expected  # the file was not written: neither is the snapshot
+            raise
+        record = TransitionRecord(
+            model_id=model_id,
+            model_version=int(version),
+            domain=entry.domain,
+            from_status=expected,
+            to_status=to,
+            at=datetime.now(UTC).isoformat(),
+            written_by=by,
+            reason=reason,
+        )
+        try:
+            with self._transitions_path().open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(asdict(record)) + "\n")
+        except Exception:  # noqa: BLE001 — the move persisted; the log line is what is lost
+            # The registry FILE is the truth on this backend and it is saved: the move
+            # PERSISTED. Say so (True), and say loudly that its log line is missing.
+            logger.warning(
+                "registry transition %s v%s %s -> %s PERSISTED on the json backend, but its "
+                "transition log line could not be appended to %s",
+                model_id,
+                version,
+                expected,
+                to,
+                self._transitions_path(),
+                exc_info=True,
+            )
+        return True
+
+    def transitions(self, model_id: str, model_version: int) -> list[TransitionRecord]:
+        """Every recorded transition of ``model_id`` at ``model_version``, oldest first."""
+        if self._backend == "pg":
+            rows = self._get_db().fetch_all_dicts(
+                "SELECT model_id, model_version, domain, from_status, to_status, at, "
+                "written_by, reason FROM model_registry_transitions "
+                "WHERE model_id = %s AND model_version = %s ORDER BY at, transition_id",
+                (model_id, int(model_version)),
+            )
+            return [
+                TransitionRecord(
+                    **{**r, "model_version": int(r["model_version"]), "at": str(r["at"])}
+                )
+                for r in rows or []
+            ]
+        path = self._transitions_path()
+        if not path.exists():
+            return []
+        out = []
+        for line in path.read_text().splitlines():
+            if line.strip():
+                rec = TransitionRecord(**json.loads(line))
+                if rec.model_id == model_id and rec.model_version == int(model_version):
+                    out.append(rec)
+        return out
+
+    def _transitions_path(self) -> Path:
+        return self._path.with_name(self._path.stem + ".transitions.jsonl")
 
     def deprecate(self, model_id: str) -> None:
         """Mark a model as deprecated."""
@@ -649,6 +854,89 @@ class ModelRegistry:
                     "UPDATE model_registry SET status = %s WHERE model_id = %s",
                     (to_status, model_id),
                 )
+
+    def _pg_transition(
+        self,
+        model_id: str,
+        *,
+        version: int,
+        expected: str,
+        to: str,
+        require_tier_empty: bool,
+        by: str,
+        reason: str | None,
+        then: Callable[[Any], None] | None = None,
+    ) -> bool:
+        db = self._get_db()
+        try:
+            with db.transaction() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT domain FROM model_registry "
+                        "WHERE model_id = %s AND status = %s AND version = %s FOR UPDATE",
+                        (model_id, expected, version),
+                    )
+                    row = cur.fetchone()
+                    if row is None:
+                        raise _NotDone(f"{model_id} v{version} is not {expected}")
+                    domain = row[0]
+                    if require_tier_empty:
+                        # FOR UPDATE locks nothing on an EMPTY tier, so every
+                        # require_tier_empty transition into (domain, to) queues on this
+                        # lock first; the check below then sees a committed winner. The
+                        # partial unique indexes (072) back the two tiers they cover
+                        # against writers that bypass transition().
+                        cur.execute(
+                            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                            (f"{_TIER_LOCK_PREFIX}{domain}:{to}",),
+                        )
+                        cur.execute(
+                            "SELECT model_id FROM model_registry "
+                            "WHERE domain = %s AND status = %s AND model_id <> %s FOR UPDATE",
+                            (domain, to, model_id),
+                        )
+                        holder = cur.fetchone()
+                        if holder is not None:
+                            raise _NotDone(f"{domain} {to} is held by {holder[0]}")
+                    cur.execute(
+                        "UPDATE model_registry SET status = %s "
+                        "WHERE model_id = %s AND status = %s AND version = %s",
+                        (to, model_id, expected, version),
+                    )
+                    if cur.rowcount != 1:
+                        raise _NotDone(f"{model_id} v{version} moved during the transition")
+                    cur.execute(
+                        "INSERT INTO model_registry_transitions (model_id, model_version, "
+                        "domain, from_status, to_status, written_by, reason) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+                        (model_id, version, domain, expected, to, by, reason),
+                    )
+                    if then is not None:
+                        try:
+                            then(cur)
+                        except Exception as exc:
+                            raise TransitionSideEffectFailed(
+                                f"{model_id} v{version} {expected} -> {to}: its "
+                                f"in-transaction write failed ({type(exc).__name__}: {exc})"
+                            ) from exc
+        except _NotDone as why:
+            logger.info("registry transition %s -> %s not done: %s", expected, to, why)
+            return False
+        except Exception as exc:
+            constraint = getattr(getattr(exc, "diag", None), "constraint_name", None)
+            if getattr(exc, "pgcode", None) == _UNIQUE_VIOLATION and constraint in _TIER_INDEXES:
+                logger.warning(
+                    "registry transition %s v%s %s -> %s lost to a concurrent claimant "
+                    "(unique index): %s",
+                    model_id,
+                    version,
+                    expected,
+                    to,
+                    exc,
+                )
+                return False
+            raise
+        return True
 
     def _pg_set_status(self, model_id: str, status: str) -> None:
         db = self._get_db()

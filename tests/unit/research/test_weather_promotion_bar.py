@@ -85,6 +85,12 @@ _NO_JUDGEMENT = {
     "shadow_occupied",
     "registry_unreadable",
     "not_experimental",
+    # RSI S3a-1 (b): the conditional flip refused, or its pre-registration failed; nothing
+    # moved.
+    "transition_refused",
+    "preregistration_failed",
+    # ... or its write failed (an outage, 072 not applied): infrastructure, not a judgement.
+    "registry_write_failed",
 }
 
 
@@ -478,7 +484,14 @@ def test_a_hook_skipping_mixin_cannot_carry_a_threshold_past_construction(tmp_pa
 
 @pytest.mark.parametrize(
     "hook",
-    ["_refuse_off_bar", "_is_promotion_eligible", "_outcome_for", "_verdict_bar", "_verdict_key"],
+    [
+        "_refuse_off_bar",
+        "_is_promotion_eligible",
+        "_outcome_for",
+        "_verdict_bar",
+        "_verdict_key",
+        "_flip_to_shadow",
+    ],
 )
 def test_no_protected_hook_may_be_overridden(hook):
     """Panel #2331 r5: every hook that IS one of the bar's guards is final, not only the
@@ -1338,10 +1351,10 @@ _PRE_PR_REASON_CODES = {
 
 
 def test_reasoncode_existing_values_frozen():
-    """CONTROL. PR-2, PR-3b and S3-pre add codes; they move none."""
+    """CONTROL. PR-2, PR-3b, S3-pre and S3a-1 add codes; they move none."""
     assert {n: ReasonCode[n].value for n in _PRE_PR_REASON_CODES} == _PRE_PR_REASON_CODES
     assert {c.name for c in ReasonCode} - set(_PRE_PR_REASON_CODES) <= {
-        "PAIRED_GATE_ABSENT", *_PR3B_REASON_CODES, *_S3PRE_REASON_CODES,
+        "PAIRED_GATE_ABSENT", *_PR3B_REASON_CODES, *_S3PRE_REASON_CODES, *_S3A1_REASON_CODES,
     }  # fmt: skip
 
 
@@ -1354,6 +1367,9 @@ _PR3B_REASON_CODES = {
 
 #: RSI S3-pre's codes: a passer withheld from shadow before the ranking.
 _S3PRE_REASON_CODES = {"SHADOW_OCCUPIED", "REGISTRY_UNREADABLE", "NOT_EXPERIMENTAL"}
+
+#: RSI S3a-1 (b)'s codes: the weather flip, conditional and atomic with its pre-registration.
+_S3A1_REASON_CODES = {"TRANSITION_REFUSED", "PREREGISTRATION_FAILED", "REGISTRY_WRITE_FAILED"}
 
 
 def test_every_paired_gate_code_is_a_reason_code():

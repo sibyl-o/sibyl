@@ -79,3 +79,69 @@ def test_the_gate_paths_actually_exist():
     assert len(present) == len(GATE_PATHS), (
         f"only {len(present)} of {len(GATE_PATHS)} gate paths found"
     )
+
+
+# ── RSI S3a: the look-1 decision store, contained both ways ─────────────────────────
+#
+# The actuator reads its own store (``live_gate_decisions``, migration 072), never this
+# archive. The store module writes the archive copy through ONE sanctioned import, and
+# research code never touches the store.
+
+STORE_MODULE = SRC / "autopilot" / "look1_decisions.py"
+
+
+def _code_strings(path: Path) -> list[str]:
+    """Every string constant in ``path`` that is not a docstring."""
+    tree = ast.parse(path.read_text())
+    docstrings = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            body = node.body
+            if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+                docstrings.add(id(body[0].value))
+    return [
+        n.value
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docstrings
+    ]
+
+
+def test_research_code_never_touches_the_decision_store():
+    offenders = [
+        str(p.relative_to(SRC))
+        for p in (SRC / "research").rglob("*.py")
+        if any(n in p.read_text() for n in ("live_gate_decisions", "look1_decisions"))
+    ]
+    assert offenders == []
+
+
+def test_only_the_store_module_writes_the_decision_store():
+    # Parse only the files that mention the table at all: a string constant naming it
+    # must appear in the file's text, and AST-parsing every source file took ~11 s alone
+    # and ran past the 60 s pytest-timeout under load.
+    writers = sorted(
+        str(p.relative_to(SRC))
+        for p in SRC.rglob("*.py")
+        if "live_gate_decisions" in p.read_text()
+        for s in _code_strings(p)
+        if "live_gate_decisions" in s
+        and any(verb in s.upper() for verb in ("INSERT", "UPDATE", "DELETE"))
+    )
+    assert set(writers) == {"autopilot/look1_decisions.py"}, writers
+
+
+def test_the_store_module_reaches_the_archive_only_through_its_one_sanctioned_write():
+    """An AST allow-list, since a string check cannot tell a write from a read: exactly one
+    import from ``sibyl.research.verdicts``, of ``insert_verdict_on``, and no SQL naming
+    the archive table."""
+    tree = ast.parse(STORE_MODULE.read_text())
+    imported = [
+        (node.module, alias.name)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module and "verdicts" in node.module
+        for alias in node.names
+    ]
+    assert imported == [("sibyl.research.verdicts", "insert_verdict_on")], imported
+    assert not [n for n in ast.walk(tree) if isinstance(n, ast.Import)
+                and any("verdicts" in a.name for a in n.names)]  # fmt: skip
+    assert [s for s in _code_strings(STORE_MODULE) if "research_verdicts" in s] == []
