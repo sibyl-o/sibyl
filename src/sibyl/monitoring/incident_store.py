@@ -347,18 +347,20 @@ class IncidentStore:
     def latest_incidents(self, event_type: str) -> list[dict[str, Any]]:
         """Per domain, the LATEST incident of ``event_type``, in any state: ``id``,
         ``domain``, ``state``, ``active`` (open, investigating or draft_pending_review),
-        ``closing`` (its recovery close is scheduled) and ``payload``.
+        ``closing`` (its recovery close is scheduled), ``close_reason`` (None while it is
+        not closed) and ``payload``.
 
         The incident store is the TRUTH for a producer that pages and recovers (#2427
         round 3): whether a domain's incident is open, whether its close is scheduled,
         and, in ``payload`` (refreshed by every re-fire), what it was last paged for. An
-        operator's close shows here as an inactive latest row.
+        operator's close shows here as an inactive latest row (``operator_resolved``); a
+        close the sweep made after a recovery as ``auto_resolved``.
         """
         with self._db.get_connection() as conn, conn.cursor() as cur:
             cur.execute(
                 "SELECT DISTINCT ON (domain) id, domain, state, "
                 f"state IN {_ACTIVE_STATES} AS active, "
-                "recovery_pending_since IS NOT NULL AS closing, payload "
+                "recovery_pending_since IS NOT NULL AS closing, payload, close_reason "
                 "FROM incidents WHERE event_type = %s "
                 "ORDER BY domain, id DESC",
                 (event_type,),
@@ -371,6 +373,7 @@ class IncidentStore:
                     "active": bool(r[3]),
                     "closing": bool(r[4]),
                     "payload": r[5] if isinstance(r[5], dict) else json.loads(r[5] or "{}"),
+                    "close_reason": r[6],
                 }
                 for r in cur.fetchall()
             ]

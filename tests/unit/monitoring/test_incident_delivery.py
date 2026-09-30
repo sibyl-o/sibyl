@@ -1,8 +1,9 @@
-"""``monitoring/incident_delivery.py``: Slack AND the incident ingress, driven directly,
-and a recovery's acknowledgement read back from the store (#2427 round 2's lessons)."""
+"""``monitoring/incident_delivery.py``: Slack AND the incident ingress, driven directly and
+reported per side, and the incident store read as the truth (#2427's lessons)."""
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import pytest
@@ -21,9 +22,19 @@ class _Notifier:
 
 
 class _Ingress:
-    def __init__(self, *, raises: bool = False, unacked: list[int] | None = None) -> None:
+    def __init__(self, *, raises: bool = False, rows: list[dict[str, Any]] | None = None,
+                 read_raises: bool = False) -> None:  # fmt: skip
         self.raises, self.handled = raises, []
-        self.store = type("S", (), {"unacknowledged_incidents": lambda s, e, d: unacked or []})()
+        outer = self
+
+        class _S:
+            def latest_incidents(self, event_type: str) -> list[dict[str, Any]]:
+                if read_raises:
+                    raise ConnectionError("incidents: statement timeout")
+                outer.read = event_type
+                return list(rows or [])
+
+        self.store = _S()
 
     def handle(self, **kw: Any) -> None:
         if self.raises:
@@ -49,12 +60,19 @@ def _details() -> dict[str, Any]:
     return {"domain": "weather", "model": "weather_blend_x", "cause": "look1_unreadable"}
 
 
+def _on(monkeypatch: pytest.MonkeyPatch, ingress: Any) -> None:
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    monkeypatch.setattr(incident_hook, "get_ingress", lambda: ingress)
+
+
 def test_the_webhook_stack_s_own_incident_hook_is_disabled(
     slack: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Else ``from_env`` auto-attaches the ingress and every event is ingested twice."""
     monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "0")
-    assert D.deliver("single_look_stuck", "m", _details(), "critical") is True
+    assert D.deliver("single_look_stuck", "m", _details(), "critical") == D.Delivery(
+        slack=True, incident=False
+    )
     assert slack["hook"] is D._no_hook
 
 
@@ -62,9 +80,10 @@ def test_the_ingress_is_driven_directly_with_the_entity(
     slack: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ingress = _Ingress()
-    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
-    monkeypatch.setattr(incident_hook, "get_ingress", lambda: ingress)
-    assert D.deliver("single_look_stuck", "m", _details(), "critical") is True
+    _on(monkeypatch, ingress)
+    assert D.deliver("single_look_stuck", "m", _details(), "critical") == D.Delivery(
+        slack=True, incident=True
+    )
     ((kw),) = ingress.handled
     assert (kw["event_type"], kw["domain"], kw["entity"]) == (
         "single_look_stuck",
@@ -73,44 +92,57 @@ def test_the_ingress_is_driven_directly_with_the_entity(
     )
 
 
-def test_an_ingress_error_propagates(
+def test_an_ingress_error_is_reported_as_not_reached_and_warned(
+    slack: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch, _Ingress(raises=True))
+    with caplog.at_level(logging.WARNING, logger="sibyl.monitoring.incident_delivery"):
+        got = D.deliver("single_look_stuck", "m", _details(), "critical")
+    assert got == D.Delivery(slack=True, incident=False)  # Slack's answer is kept
+    assert any("ingress raised" in r.getMessage() for r in caplog.records)
+
+
+def test_enabled_but_unreachable_is_not_reached(
     slack: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
-    monkeypatch.setattr(incident_hook, "get_ingress", lambda: _Ingress(raises=True))
-    with pytest.raises(ConnectionError):
-        D.deliver("single_look_stuck", "m", _details(), "critical")
+    _on(monkeypatch, None)
+    assert D.deliver("single_look_stuck", "m", _details(), "critical").incident is False
 
 
-def test_enabled_but_unreachable_is_not_delivered(
+def test_a_slack_failure_is_reported_as_such(
     slack: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
-    monkeypatch.setattr(incident_hook, "get_ingress", lambda: None)
-    assert D.deliver("single_look_stuck", "m", _details(), "critical") is False
-
-
-def test_a_slack_failure_is_not_delivered(
-    slack: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "0")
+    _on(monkeypatch, _Ingress())
     slack["notifier"].ok = False
-    assert D.deliver("single_look_stuck", "m", _details(), "critical") is False
+    assert D.deliver("single_look_stuck", "m", _details(), "critical") == D.Delivery(
+        slack=False, incident=True
+    )
 
 
-@pytest.mark.parametrize(
-    ("enabled", "ingress", "expected"),
-    [
-        ("0", None, True),
-        ("1", None, None),
-        ("1", _Ingress(unacked=[]), True),
-        ("1", _Ingress(unacked=[7]), False),
-    ],
-    ids=["disabled", "unreachable", "all-closing", "one-open"],
-)
-def test_acknowledged(
-    monkeypatch: pytest.MonkeyPatch, enabled: str, ingress: Any, expected: Any
+# ── latest_incident: the truth, never "none" when unreadable ─────────────────────
+
+
+@pytest.mark.parametrize(("enabled", "ingress"), [("0", _Ingress()), ("1", None)],
+                         ids=["disabled", "unreachable"])  # fmt: skip
+def test_an_unavailable_truth_raises(
+    monkeypatch: pytest.MonkeyPatch, enabled: str, ingress: Any
 ) -> None:
     monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", enabled)
     monkeypatch.setattr(incident_hook, "get_ingress", lambda: ingress)
-    assert D.acknowledged("single_look_stuck", "weather") is expected
+    with pytest.raises(D.IncidentTruthUnavailable):
+        D.latest_incident("single_look_stuck", "weather")
+
+
+def test_a_failed_read_propagates(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch, _Ingress(read_raises=True))
+    with pytest.raises(ConnectionError):
+        D.latest_incident("single_look_stuck", "weather")
+
+
+def test_the_domain_s_latest_row_or_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [{"id": 3, "domain": "crypto"}, {"id": 7, "domain": "weather"}]
+    ingress = _Ingress(rows=rows)
+    _on(monkeypatch, ingress)
+    assert D.latest_incident("single_look_stuck", "weather") == {"id": 7, "domain": "weather"}
+    assert ingress.read == "single_look_stuck"
+    assert D.latest_incident("single_look_stuck", "nhl") is None

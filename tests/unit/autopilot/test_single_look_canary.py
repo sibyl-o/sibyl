@@ -1337,28 +1337,34 @@ def test_the_audit_events_carry_each_lane(
 # else with F ABSENT and no look-1 (R None: the gate raised; an INSUFFICIENT with no
 # comparison: a read fault, a frozen-metric mismatch, superiority_n != min_n; look-1
 # reached but undecided) HOLDS ``look1_unreadable`` at ERROR on every run and PAGES
-# (critical ``look1_unreadable``, one incident per θ); it is never retired. The first run
-# whose Lane S is anything else sends ``look1_readable`` once (the incident closes).
+# (critical ``single_look_stuck``, one incident per θ) on entry and on new evidence; it is
+# never retired. A run whose Lane S is anything else sends ``single_look_unstuck`` until
+# the incident's close is scheduled. The incident store is the truth of both.
 
 
 class _Pages:
-    """The canary's pager (``single_look_canary._notify``), recorded."""
+    """The canary's pager (``single_look_canary._notify``) over the REAL
+    ``incident_delivery.deliver`` and ``IncidentIngress`` (incidents on, no Slack
+    configured), with #2427's modelled store as the truth; each send recorded.
+    ``deliver = False``: the send raises before reaching anything. ``slack = False``: Slack
+    refuses it (the ingress still takes it)."""
 
-    def __init__(self) -> None:
+    def __init__(self, store: Any) -> None:
+        self.store = store
         self.sent: list[tuple[str, str, dict[str, Any], str]] = []
         self.deliver = True
-        #: the incident side (``single_look_canary._ack``): True acknowledged, False an
-        #: open stuck incident off its close path, None unobservable
-        self.acked: bool | None = True
-
-    def ack(self, domain: str) -> bool | None:
-        return self.acked
+        self.slack = True
 
     def __call__(
         self, event_type: str, message: str, details: dict[str, Any], severity: str
-    ) -> bool:
+    ) -> Any:
+        from sibyl.monitoring import incident_delivery
+
         self.sent.append((event_type, message, dict(details), severity))
-        return self.deliver
+        if not self.deliver:
+            raise ConnectionError("pager: connection reset")
+        got = incident_delivery.deliver(event_type, message, details, severity)
+        return incident_delivery.Delivery(slack=got.slack and self.slack, incident=got.incident)
 
     def events(self) -> list[str]:
         return [e for e, *_ in self.sent]
@@ -1366,15 +1372,26 @@ class _Pages:
 
 @pytest.fixture(autouse=True)
 def pages(monkeypatch: pytest.MonkeyPatch) -> _Pages:
-    """No test pages for real. On a tree without the canary module (origin/main) the
-    recorder simply sees nothing, so a test asserting a page fails on its assertion."""
-    recorder = _Pages()
+    """No test pages for real: the REAL delivery and ingress over a modelled store. On a
+    tree without the canary module (origin/main) the recorder simply sees nothing, so a
+    test asserting a page fails on its assertion."""
+    from sibyl.monitoring import incident_hook
+    from sibyl.monitoring.incident_ingress import IncidentIngress
+    from sibyl.monitoring.incident_projector_dryrun import DryRunProjector
+    from unit.scripts.test_flip_write_watch_script import _Store
+
+    store = _Store()
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
+    for var in ("SIBYL_WEBHOOK_URLS", "SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN"):
+        monkeypatch.delenv(var, raising=False)
+    ingress = IncidentIngress(store, DryRunProjector())
+    monkeypatch.setattr(incident_hook, "get_ingress", lambda: ingress)
+    recorder = _Pages(store)
     try:
         import sibyl.autopilot.single_look_canary as slc_mod
     except ModuleNotFoundError:
         return recorder
     monkeypatch.setattr(slc_mod, "_notify", recorder)
-    monkeypatch.setattr(slc_mod, "_ack", recorder.ack)
     return recorder
 
 
@@ -1616,7 +1633,7 @@ def test_b_a_dry_run_neither_pages_nor_keeps_state(
     assert result["shadow"]["code"] == "look1_unreadable", result
     assert result["shadow"]["page"] == "would_page"
     assert pages.sent == []
-    assert not (tmp_path / "single_look_pages.json").exists()
+    assert pages.store.rows == {}
 
 
 def test_b_the_events_are_registered_severed_and_paired() -> None:
@@ -1655,7 +1672,10 @@ def test_a_fail_before_look1_never_revokes_or_records(
     assert result["shadow"]["code"] == "pre_look1", result
 
 
-# ═══ #2427 round 2's lessons, applied to the stuck page (tau, 2026-09-30) ═════════
+# ═══ #2427's lessons, applied to the stuck page: THE INCIDENT STORE IS THE TRUTH ════
+#
+# Every run reads the domain's latest ``single_look_stuck`` incident (``_Pages.store``, the
+# modelled store behind the REAL ingress); nothing local is remembered.
 
 
 def test_r2_a_standing_stuck_hold_is_not_re_sent_daily(
@@ -1671,48 +1691,186 @@ def test_r2_a_standing_stuck_hold_is_not_re_sent_daily(
     ]
     assert pages.events() == ["single_look_stuck"]
     assert [r["shadow"]["page"] for r in results] == ["sent", "standing", "standing"]
+    assert results[0]["shadow"]["page_why"] == "entry"
     assert all(r["shadow"]["code"] == "look1_unreadable" for r in results)
+    (row,) = pages.store.open_rows()
+    assert row["payload"]["details"]["cause"] == "look1_unreadable"
 
 
-def test_r2_an_undelivered_page_is_retried_until_delivered(
-    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
+def test_r2_an_undelivered_page_is_retried_until_it_is_in_the_store(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    state_path: Path,
+    pages: _Pages,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Nothing reached the store, so the next run still sees no incident: it pages again."""
     _world(registry, tmp_path)
     db = _Db(FLIP)
     _prereg(db)
     pages.deliver = False
-    _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    with caplog.at_level(logging.WARNING):
+        r1 = _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    assert r1["shadow"]["page"] == "send_failed"
+    assert any("not in the incident store" in r.getMessage() for r in caplog.records)
     pages.deliver = True
     _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=4))
     _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=5))
     assert pages.events() == ["single_look_stuck", "single_look_stuck"]
 
 
-@pytest.mark.parametrize("store", [False, None], ids=["unscheduled", "unobservable"])
-def test_r2_the_recovery_stays_pending_until_the_incident_side_acknowledges(
+def test_r3_a_page_the_ingress_refused_is_warned_and_re_paged(
     registry: ModelRegistry,
     tmp_path: Path,
     state_path: Path,
     pages: _Pages,
     caplog: pytest.LogCaptureFixture,
-    store: bool | None,
 ) -> None:
-    """A webhook's True is not the incident's close: pending, re-sent, WARNED, until the
-    store shows the close scheduled."""
+    """Slack took it, the store did not (the ingress raised): the next run pages again."""
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    pages.store.fail_record = True
+    with caplog.at_level(logging.WARNING):
+        r1 = _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    assert r1["shadow"]["page"] == "sent"  # Slack took it
+    assert any("not in the incident store" in r.getMessage() for r in caplog.records)
+    pages.store.fail_record = False
+    r2 = _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=4))
+    assert (r2["shadow"]["page"], r2["shadow"]["page_why"]) == ("sent", "entry")
+    assert len(pages.store.open_rows()) == 1
+
+
+def test_r3_a_page_slack_refused_but_the_store_took_is_warned_not_re_sent(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    state_path: Path,
+    pages: _Pages,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    pages.slack = False
+    with caplog.at_level(logging.WARNING):
+        _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    assert [r.getMessage() for r in caplog.records if "Slack did not take it" in r.getMessage()]
+    _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=4))
+    assert pages.events() == ["single_look_stuck"]  # the store is the truth: not re-sent
+
+
+def test_r3_the_operator_s_close_stands_until_the_evidence_changes(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
+) -> None:
     _world(registry, tmp_path)
     db = _Db(FLIP)
     _prereg(db)
     _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
-    pages.acked = store
+    (incident,) = pages.store.active_incidents("single_look_stuck", "weather")
+    pages.store.operator_close(incident)
+    r = _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=4))
+    assert r["shadow"]["page"] == "operator_closed"
+    assert pages.events() == ["single_look_stuck"]
+    db.fail_prereg_read = True  # new evidence: another cause
+    r = _run(registry, tmp_path, db, _raises, now=FLIP + timedelta(days=5))
+    assert (r["shadow"]["page"], r["shadow"]["page_why"]) == ("sent", "new_evidence")
+    assert pages.events() == ["single_look_stuck", "single_look_stuck"]
+    (row,) = pages.store.open_rows()  # a new incident; the operator's close stands
+    assert row["payload"]["details"]["cause"] == "preregistration_unreadable"
+
+
+@pytest.mark.parametrize("swept", [False, True], ids=["close-scheduled", "swept-closed"])
+def test_r3_the_same_hold_returning_after_a_recovery_pages_again(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages, swept: bool
+) -> None:
+    """Same θ, same cause, a NEW episode: after the recovery the close was scheduled (the
+    re-fire cancels it) or the sweep closed it (``auto_resolved``: a new incident)."""
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=4))
+    (incident,) = pages.store.active_incidents("single_look_stuck", "weather")
+    assert pages.store.rows[incident]["closing"] is True
+    if swept:
+        pages.store.sweep_close(incident)
+    r = _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=5))
+    assert (r["shadow"]["page"], r["shadow"]["page_why"]) == ("sent", "returned")
+    assert pages.events() == ["single_look_stuck", "single_look_unstuck", "single_look_stuck"]
+    (row,) = pages.store.open_rows()
+    assert row["closing"] is False  # the re-fire cancelled the scheduled close
+    assert (row is pages.store.rows[incident]) is (not swept)
+
+
+def test_r3_an_unreadable_store_pages_anyway_every_run(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    state_path: Path,
+    pages: _Pages,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FAIL-OPEN: with no truth, a stuck hold is paged rather than kept silent."""
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    pages.store.fail_read = True
+    with caplog.at_level(logging.WARNING):
+        results = [
+            _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=d)) for d in (3, 4)
+        ]
+    assert [r["shadow"]["page_why"] for r in results] == ["truth_unreadable"] * 2
+    assert pages.events() == ["single_look_stuck", "single_look_stuck"]
+    assert any("could not be read" in r.getMessage() for r in caplog.records)
+
+
+def test_r3_an_unreadable_store_refuses_the_recovery(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    state_path: Path,
+    pages: _Pages,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FAIL-CLOSED: a recovery never goes out on an unknown truth; it goes once readable."""
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    pages.store.fail_read = True
+    with caplog.at_level(logging.WARNING):
+        r = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=4))
+    assert r["shadow"]["recovery"] == "truth_unreadable"
+    assert pages.events() == ["single_look_stuck"]
+    assert any("REFUSED" in r.getMessage() for r in caplog.records)
+    pages.store.fail_read = False
+    r = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=5))
+    assert r["shadow"]["recovery"] == "scheduled"
+    assert pages.events() == ["single_look_stuck", "single_look_unstuck"]
+
+
+def test_r2_the_recovery_is_re_sent_until_the_store_shows_the_close_scheduled(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    state_path: Path,
+    pages: _Pages,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A delivered recovery is not the incident's close: pending, re-sent, WARNED, until the
+    store shows the close scheduled; then nothing more."""
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    pages.store.ignore_close = True
     with caplog.at_level(logging.WARNING):
         r1 = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=4))
-    assert r1["shadow"]["recovery"] == "sent"
-    assert any("not acknowledged" in r.getMessage() for r in caplog.records)
+    assert r1["shadow"]["recovery"] == "pending"
+    assert any("has not scheduled" in r.getMessage() for r in caplog.records)
     _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=5))
-    pages.acked = True
+    pages.store.ignore_close = False
     r3 = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=6))
-    assert r3["shadow"]["recovery"] == "acknowledged"
-    _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=7))
+    assert r3["shadow"]["recovery"] == "scheduled"
+    r4 = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=7))
+    assert "recovery" not in r4["shadow"]
     assert pages.events() == [
         "single_look_stuck",
         "single_look_unstuck",
@@ -1721,56 +1879,97 @@ def test_r2_the_recovery_stays_pending_until_the_incident_side_acknowledges(
     ]
 
 
-def test_r2_with_no_state_a_recovery_goes_out_only_for_an_open_incident(
+def test_r2_a_recovery_goes_out_for_an_open_incident_and_never_for_none(
     registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
 ) -> None:
-    """The page state lost: never orphan an open incident, never recover a closed one."""
+    """Nothing local: a clear with no incident sends nothing; an open stuck incident this
+    process never paged (a previous one did) gets its recovery."""
+    from sibyl.monitoring import incident_delivery
+
     _world(registry, tmp_path)
     db = _Db(FLIP)
     _prereg(db)
-    pages.acked = True  # nothing open
     _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=3))
     assert pages.sent == []
-    pages.acked = False  # an open stuck incident the state no longer remembers
-    _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=4))
-    assert pages.events() == ["single_look_unstuck"]
-
-
-def test_r2_the_stuck_page_opens_and_closes_a_real_incident(
-    registry: ModelRegistry, tmp_path: Path, state_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """No seams: the REAL ``incident_delivery`` and ``IncidentIngress`` (incidents on, NO
-    Slack configured, so notify_sync's hook would never have run), over a modelled store.
-    The page opens the incident; the clear schedules its close; a close accepted but not
-    scheduled keeps the recovery pending."""
-    import sibyl.autopilot.single_look_canary as slc_mod
-    from sibyl.monitoring import incident_delivery, incident_hook
-    from sibyl.monitoring.incident_ingress import IncidentIngress
-    from sibyl.monitoring.incident_projector_dryrun import DryRunProjector
-    from unit.scripts.test_flip_write_watch_script import _Store
-
-    store = _Store()
-    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
-    for var in ("SIBYL_WEBHOOK_URLS", "SLACK_WEBHOOK_URL", "SLACK_BOT_TOKEN"):
-        monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(
-        incident_hook, "get_ingress", lambda: IncidentIngress(store, DryRunProjector())
+    incident_delivery.deliver(
+        "single_look_stuck",
+        f"weather shadow {THETA}: stuck",
+        {"domain": "weather", "model": THETA, "model_version": 1, "cause": "look1_unreadable"},
+        "critical",
     )
-    monkeypatch.setattr(slc_mod, "_notify", incident_delivery.deliver)
-    monkeypatch.setattr(
-        slc_mod, "_ack", lambda d: incident_delivery.acknowledged("single_look_stuck", d)
-    )
-    _world(registry, tmp_path)
-    db = _Db(FLIP)
-    _prereg(db)
-    _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
-    (incident,) = store.active_incidents("single_look_stuck", "weather")
-    store.ignore_close = True
     r = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=4))
-    assert r["shadow"]["recovery"] == "sent" and store.rows[incident]["closing"] is False
-    store.ignore_close = False
-    r = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=5))
-    assert r["shadow"]["recovery"] == "acknowledged" and store.rows[incident]["closing"] is True
+    assert pages.events() == ["single_look_unstuck"]
+    assert r["shadow"]["recovery"] == "scheduled"
+
+
+def test_r3_a_lane_error_neither_pages_nor_recovers(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
+) -> None:
+    import sibyl.autopilot.single_look_canary as slc_mod
+
+    pages.store.fail_read = True  # would page (fail-open) if a lane_error were read as stuck
+    lane = {"decision": "lane_error", "code": "lane_error"}
+    slc_mod._page("weather", lane, now=FLIP, dry_run=False)
+    assert pages.sent == [] and "page" not in lane and "recovery" not in lane
+
+
+_EV = ("weather_blend_x", 3, "look1_unreadable")
+
+
+def _inc(details: Any = None, **kw: Any) -> dict[str, Any]:
+    d = {"model": _EV[0], "model_version": _EV[1], "cause": _EV[2]} if details is None else details
+    return {"active": True, "closing": False, "close_reason": None, "payload": {"details": d},
+            **kw}  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("readable", "latest", "why"),
+    [
+        (False, None, "truth_unreadable"),
+        (True, None, "entry"),
+        (True, _inc({"cause": "look1_unreadable"}), "watermark_unreadable"),
+        (True, _inc("not an object"), "watermark_unreadable"),
+        (True, _inc({**_inc()["payload"]["details"], "model": "weather_blend_y"}), "new_evidence"),
+        (True, _inc({**_inc()["payload"]["details"], "model_version": 4}), "new_evidence"),
+        (
+            True,
+            _inc({**_inc()["payload"]["details"], "cause": "look1_record_absent"}),
+            "new_evidence",
+        ),  # fmt: skip
+        (True, _inc(), None),  # standing
+        (True, _inc(closing=True), "returned"),
+        (True, _inc(active=False, close_reason="auto_resolved"), "returned"),
+        (True, _inc(active=False, close_reason="ttl_expired"), "returned"),
+        (True, _inc(active=False, close_reason=None), "returned"),
+        (True, _inc(active=False, close_reason="operator_resolved"), None),
+    ],
+    ids=[
+        "unreadable",
+        "entry",
+        "watermark-no-model",
+        "watermark-not-an-object",
+        "new-theta",
+        "new-version",
+        "new-cause",
+        "standing",
+        "closing",
+        "auto-resolved",
+        "ttl-expired",
+        "closed-no-reason",
+        "operator-closed",
+    ],
+)
+def test_r3_the_page_reason_table(readable: bool, latest: Any, why: str | None) -> None:
+    import sibyl.autopilot.single_look_canary as slc_mod
+
+    assert slc_mod._page_reason(_EV, readable, latest) == why
+
+
+def test_r3_a_missing_version_on_both_sides_is_the_same_evidence() -> None:
+    import sibyl.autopilot.single_look_canary as slc_mod
+
+    stored = _inc({"model": _EV[0], "model_version": None, "cause": _EV[2]})
+    assert slc_mod._page_reason((_EV[0], None, _EV[2]), True, stored) is None
 
 
 # ═══ The soak clock: §3.3's DELIBERATE choice, now explicit (tau, 2026-09-30) ══════

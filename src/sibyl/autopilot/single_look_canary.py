@@ -35,12 +35,13 @@ A READ FAULT IS NEVER A VERDICT (ruling (b), 2026-09-30). Lane S escapes to
 comparison with ``look1_reached`` False. Anything else with no look-1 (``R`` None, an
 INSUFFICIENT with no comparison, look-1 reached but undecided) HOLDS ``look1_unreadable``
 at ERROR, and is never retired: the operator retires by hand. Each of Lane S's three
-STUCK holds (:data:`STUCK_CODES`) would otherwise hold silently forever, so each PAGES on
-every run (:data:`EVENT_STUCK`, critical; one incident per θ, the cause in its details),
-and the first run out of them sends :data:`EVENT_UNSTUCK` once.
+STUCK holds (:data:`STUCK_CODES`) would otherwise hold silently forever, so each PAGES
+(:data:`EVENT_STUCK`, critical; one incident per θ, the cause in its details) on entry and
+on new evidence, and a clear sends :data:`EVENT_UNSTUCK` until the incident's close is
+scheduled. The incident store is the truth of both (:func:`_page`).
 
 A DRY RUN recomputes, reads and reports, but writes nothing: no look-1 record, no
-transition, no page, no page state. A would-be move is reported as
+transition, no page. A would-be move is reported as
 ``dry_run_<decision>``, so no reader of the decision (the CLI table, the audit feed) can
 take it for a real one; a would-be page as ``page: would_page``. Each lane's audit event
 is still appended.
@@ -48,15 +49,13 @@ is still appended.
 
 from __future__ import annotations
 
-import json
 import logging
-import os
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 from sibyl.autopilot import look1_decisions
 from sibyl.models.registry import ModelEntry, ModelRegistry
+from sibyl.monitoring.incident_delivery import Delivery
 
 logger = logging.getLogger(__name__)
 
@@ -84,9 +83,6 @@ STUCK_CODES = frozenset({"look1_unreadable", "preregistration_unreadable", "look
 #: paired in ``monitoring.incident_policy``.
 EVENT_STUCK = "single_look_stuck"
 EVENT_UNSTUCK = "single_look_unstuck"
-#: The page state, next to the audit trail (so a test that redirects the trail redirects
-#: it too): per domain, whether a page is outstanding and whether its recovery is owed.
-PAGE_STATE_NAME = "single_look_pages.json"
 
 
 def single_look_canary(
@@ -142,7 +138,7 @@ def single_look_canary(
         if dry_run and result["decision"] in _MOVES:
             result["decision"] = f"dry_run_{result['decision']}"
         if lane == LANE_S:
-            _page(domain, result, audit_path=audit_path, now=now, dry_run=dry_run)
+            _page(domain, result, now=now, dry_run=dry_run)
         lanes[lane] = result
         try:
             rl._append_audit(
@@ -181,84 +177,115 @@ def _summary(lane: dict[str, Any]) -> str:
 # ── Paging: Lane S's stuck holds (ruling (b)) ─────────────────────────────────
 
 
-def _notify(event_type: str, message: str, details: dict[str, Any], severity: str) -> bool:
+def _notify(event_type: str, message: str, details: dict[str, Any], severity: str) -> Any:
     """Slack and the incident ingress, both (``monitoring.incident_delivery``)."""
     from sibyl.monitoring.incident_delivery import deliver
 
     return deliver(event_type, message, details, severity)
 
 
-def _ack(domain: str) -> bool | None:
-    """Whether the incident side holds no stuck incident off its close path."""
-    from sibyl.monitoring.incident_delivery import acknowledged
+def _truth(domain: str) -> dict[str, Any] | None:
+    """The domain's latest stuck incident, in any state (the TRUTH), or None. Raises when
+    the store cannot be read."""
+    from sibyl.monitoring.incident_delivery import latest_incident
 
-    return acknowledged(EVENT_STUCK, domain)
+    return latest_incident(EVENT_STUCK, domain)
 
 
-def _send(event_type: str, message: str, details: dict[str, Any], severity: str) -> bool:
-    """True only when delivered. Never raises: a dead pager must not stop the canary."""
+def _send(event_type: str, message: str, details: dict[str, Any], severity: str) -> Delivery:
+    """What the send reached. Never raises: a dead pager must not stop the canary."""
     try:
-        return bool(_notify(event_type, message, details, severity))
+        result = _notify(event_type, message, details, severity)
     except Exception:  # noqa: BLE001 — paging is best-effort; the hold stands regardless
         logger.warning("single-look canary: %s dispatch failed", event_type, exc_info=True)
-        return False
+        return Delivery(slack=False, incident=False)
+    if isinstance(result, Delivery):
+        return result
+    return Delivery(slack=bool(result), incident=bool(result))
 
 
-def _acknowledged(domain: str) -> bool | None:
+def _read_truth(domain: str) -> tuple[bool, dict[str, Any] | None]:
+    """``(readable, latest)``: an unreadable store is never "no incident"."""
     try:
-        return _ack(domain)
-    except Exception:  # noqa: BLE001 — an unreadable store acknowledges nothing
+        return True, _truth(domain)
+    except Exception:  # noqa: BLE001 — the caller decides what an unknown truth allows
         logger.warning("single-look canary: the incident store could not be read", exc_info=True)
+        return False, None
+
+
+def _details_of(incident: dict[str, Any] | None) -> Any:
+    return ((incident or {}).get("payload") or {}).get("details")
+
+
+#: What a stuck page is FOR: ``(model, model_version, cause)``.
+Evidence = tuple[str, int | None, str]
+
+
+def _version(value: Any) -> int | None:
+    return None if isinstance(value, bool) or not isinstance(value, int) else value
+
+
+def _evidence(details: Any) -> Evidence | None:
+    """The evidence a stuck incident was last paged for, or None when unreadable."""
+    if not isinstance(details, dict):
         return None
-
-
-def _load_pages(path: Path) -> dict[str, Any] | None:
-    """The page state, or None when it is missing or unreadable (the past is unknown)."""
-    try:
-        state = json.loads(path.read_text())
-    except FileNotFoundError:
+    model, cause = details.get("model"), details.get("cause")
+    if not isinstance(model, str) or not isinstance(cause, str):
         return None
-    except Exception:  # noqa: BLE001 — an unreadable state is an unknown past
-        logger.error("single-look canary: page state %s is unreadable", path, exc_info=True)
-        return None
-    return state if isinstance(state, dict) else None
+    return model, _version(details.get("model_version")), cause
 
 
-def _save_pages(path: Path, state: dict[str, Any]) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(state, indent=2, sort_keys=True, default=str) + "\n")
-        os.replace(tmp, path)
-    except Exception:  # noqa: BLE001 — the next run re-derives: a page re-fires, a recovery re-sends
-        logger.error("single-look canary: page state %s could not be written", path, exc_info=True)
+def _page_reason(evidence: Evidence, readable: bool, latest: dict[str, Any] | None) -> str | None:
+    """Why this stuck run pages, or None when it does not. PURE.
+
+    - ``truth_unreadable``: the store cannot be read. FAIL-OPEN: page.
+    - ``entry``: the domain has no stuck incident at all.
+    - ``watermark_unreadable``: the latest incident's details name no evidence (fail-open).
+    - ``new_evidence``: it was paged for another θ, version or cause.
+    - ``returned``: the same evidence after a recovery (its close scheduled, or closed by
+      anything but the operator, e.g. the sweep's ``auto_resolved``): the hold came back.
+      The re-fire cancels a scheduled close.
+    - None: the same evidence, still open (``standing``), or closed by the OPERATOR
+      (``operator_resolved``), whose close stands until the evidence changes.
+    """
+    if not readable:
+        return "truth_unreadable"
+    if latest is None:
+        return "entry"
+    recorded = _evidence(_details_of(latest))
+    if recorded is None:
+        return "watermark_unreadable"
+    if recorded != evidence:
+        return "new_evidence"
+    if latest.get("active"):
+        return "returned" if latest.get("closing") else None
+    return None if latest.get("close_reason") == "operator_resolved" else "returned"
 
 
-def _page(
-    domain: str, lane: dict[str, Any], *, audit_path: Any, now: datetime, dry_run: bool
-) -> None:
-    """Page a stuck Lane S hold on ENTRY and on NEW EVIDENCE; recover ONCE, acknowledged.
+def _page(domain: str, lane: dict[str, Any], *, now: datetime, dry_run: bool) -> None:
+    """Page a stuck Lane S hold on ENTRY and on NEW EVIDENCE; recover on a clear.
 
-    #2427 round 2's lessons, applied here:
+    #2427's lessons, round 3's above all: THE INCIDENT STORE IS THE TRUTH. Every run reads
+    the domain's latest ``single_look_stuck`` incident in any state
+    (``monitoring.incident_delivery.latest_incident``); nothing local is remembered.
 
-    - CADENCE. A stuck hold pages when it starts and again only when its evidence
-      changes (another θ, or another cause), or when the last page was not delivered.
-      A day that only repeats the same stuck state sends nothing: a critical page
-      reaches the operator directly, and a daily re-send would re-open their close.
-    - ONE INCIDENT PER θ. The message names only the θ; the cause and its text travel
-      in the details, so the signature does not fork as the cause changes.
-    - RECOVERY IS A FULL CLEAR, ACKNOWLEDGED. It fires on the first run whose Lane S
-      result is none of :data:`STUCK_CODES` (the read succeeded, or the θ left the
-      tier; the FREEZE keeps one shadow θ per domain, so that is the domain's clear),
-      and it stays PENDING, re-sent each run with a WARNING, until the incident store
-      shows the close scheduled (``monitoring.incident_delivery.acknowledged``), not
-      merely until a webhook said True.
-    - STATE CARRIED FORWARD. The domain's entry stays until its recovery is
-      acknowledged. With no state at all (lost, or a first run), a clear lane recovers
-      only if the store still holds an unscheduled stuck incident for the domain.
+    - PAGE (critical) when the hold is stuck and :func:`_page_reason` says why. A day that
+      repeats the same stuck state (same θ, version and cause) sends nothing: a critical
+      page reaches the operator directly, and a daily re-send would re-open their close.
+      A page that did not land in the store is re-sent by the next run, which still sees
+      the old evidence there.
+    - ONE INCIDENT PER θ. The message names only the θ; the cause and its text travel in
+      the details, so the signature does not fork as the cause changes.
+    - RECOVER (info) on a run whose Lane S result is none of :data:`STUCK_CODES` (the read
+      succeeded, or the θ left the tier; the FREEZE keeps one shadow θ per domain, so that
+      is the domain's clear) while the latest incident is ACTIVE with its close not yet
+      scheduled. The ingress schedules the close of every active stuck incident of the
+      domain. It is re-sent every run until the store shows the close scheduled. An
+      unreadable store REFUSES the recovery (a WARNING): a recovery never goes out on an
+      unknown truth.
 
-    A ``lane_error`` tells nothing and leaves the state as it was. A dry run neither
-    pages nor writes state.
+    A ``lane_error`` tells nothing: no page, no recovery. A dry run reads nothing and sends
+    nothing.
     """
     if lane.get("decision") == "lane_error":
         return
@@ -267,85 +294,104 @@ def _page(
         if stuck:
             lane["page"] = "would_page"
         return
-    path = Path(audit_path).with_name(PAGE_STATE_NAME)
-    state = _load_pages(path)
-    raw = (state or {}).get(domain)
-    previous = raw if isinstance(raw, dict) else None
-    entry: dict[str, Any]
+    readable, latest = _read_truth(domain)
     if stuck:
-        model_id, cause = lane.get("model_id"), lane.get("code")
-        same_theta = previous is not None and previous.get("model_id") == model_id
-        since = (previous or {}).get("since") if same_theta else None
-        new = (
-            previous is None
-            or not previous.get("stuck")
-            or not same_theta
-            or previous.get("cause") != cause
-            or previous.get("page_delivered") is not True
-        )
-        delivered: bool | None = (previous or {}).get("page_delivered") if not new else None
-        if new:
-            delivered = _send(
-                EVENT_STUCK,
-                f"{domain} shadow {model_id}: the single-look canary is stuck and holds it "
-                "on every run (it is never retired automatically); see details.cause and "
-                "the S3 runbook",
-                {
-                    "domain": domain,
-                    "model": model_id,
-                    "model_version": lane.get("model_version"),
-                    "cause": cause,
-                    "reason": lane.get("reason"),
-                    "since": since or now.isoformat(),
-                },
-                "critical",
-            )
-            lane["page"] = "sent" if delivered else "send_failed"
-        else:
-            lane["page"] = "standing"
-        entry = {
-            "stuck": True,
-            "model_id": model_id,
-            "cause": cause,
-            "since": since or now.isoformat(),
-            "page_delivered": bool(delivered),
-            "recovery_pending": False,
-        }
+        _page_stuck(domain, lane, now=now, readable=readable, latest=latest)
     else:
-        owed = previous is not None and bool(
-            previous.get("stuck") or previous.get("recovery_pending")
+        _recover(domain, lane, readable=readable, latest=latest)
+
+
+def _page_stuck(
+    domain: str,
+    lane: dict[str, Any],
+    *,
+    now: datetime,
+    readable: bool,
+    latest: dict[str, Any] | None,
+) -> None:
+    model_id, cause, version = lane.get("model_id"), lane.get("code"), lane.get("model_version")
+    evidence: Evidence = (str(model_id), _version(version), str(cause))
+    why = _page_reason(evidence, readable, latest)
+    if why is None:
+        lane["page"] = "standing" if (latest or {}).get("active") else "operator_closed"
+        return
+    then = _details_of(latest) if (latest or {}).get("active") else None
+    since = then.get("since") if isinstance(then, dict) and then.get("model") == model_id else None
+    delivery = _send(
+        EVENT_STUCK,
+        f"{domain} shadow {model_id}: the single-look canary is stuck and holds it on every "
+        "run (it is never retired automatically); see details.cause and the S3 runbook",
+        {
+            "domain": domain,
+            "model": model_id,
+            "model_version": version,
+            "cause": cause,
+            "reason": lane.get("reason"),
+            "since": since or now.isoformat(),
+        },
+        "critical",
+    )
+    lane["page"] = "sent" if (delivery.slack or delivery.incident) else "send_failed"
+    lane["page_why"] = why
+    after_ok, after = _read_truth(domain)
+    landed = (
+        after_ok
+        and after is not None
+        and bool(after.get("active"))
+        and _evidence(_details_of(after)) == evidence
+    )
+    if not landed:
+        logger.warning(
+            "single-look canary: %s's stuck page is not in the incident store (%s); the "
+            "next run pages again",
+            domain,
+            delivery,
         )
-        if state is None and _acknowledged(domain) is False:
-            owed = True  # no state, but the store still holds an open stuck incident
-        if not owed:
-            return
-        sent = _send(
-            EVENT_UNSTUCK,
-            f"{domain}: the single-look canary is no longer stuck",
-            {
-                "domain": domain,
-                "model": (previous or {}).get("model_id"),
-                "was": (previous or {}).get("cause"),
-                "now": lane.get("code") or lane.get("decision"),
-            },
-            "info",
+    elif not delivery.slack:
+        logger.warning(
+            "single-look canary: %s's stuck page is in the incident store, but Slack did "
+            "not take it",
+            domain,
         )
-        acked = _acknowledged(domain) if sent else False
-        done = sent and acked is True
-        if not done:
-            logger.warning(
-                "single-look canary: %s's recovery is not acknowledged yet (delivered=%s, "
-                "incident side=%s); retried next run",
-                domain,
-                sent,
-                acked,
-            )
-        lane["recovery"] = "acknowledged" if done else ("sent" if sent else "send_failed")
-        if done:
-            entry = {"stuck": False, "recovery_pending": False}
-        else:
-            entry = {**(previous or {}), "stuck": False, "recovery_pending": True}
-    _save_pages(path, {**(state or {}), domain: {**entry, "at": now.isoformat()}})
+
+
+def _recover(
+    domain: str, lane: dict[str, Any], *, readable: bool, latest: dict[str, Any] | None
+) -> None:
+    if not readable:
+        logger.warning(
+            "single-look canary: %s's recovery is REFUSED: the incident store could not be "
+            "read, and a recovery never goes out on an unknown truth; retried next run",
+            domain,
+        )
+        lane["recovery"] = "truth_unreadable"
+        return
+    if latest is None or not latest.get("active") or latest.get("closing"):
+        return  # nothing open, or its close is already scheduled
+    was = _evidence(_details_of(latest))
+    _send(
+        EVENT_UNSTUCK,
+        f"{domain}: the single-look canary is no longer stuck",
+        {
+            "domain": domain,
+            "model": was[0] if was else None,
+            "was": was[2] if was else None,
+            "now": lane.get("code") or lane.get("decision"),
+        },
+        "info",
+    )
+    after_ok, after = _read_truth(domain)
+    scheduled = after_ok and (
+        after is None or not after.get("active") or bool(after.get("closing"))
+    )
+    lane["recovery"] = "scheduled" if scheduled else "pending"
+    if not scheduled:
+        logger.warning(
+            "single-look canary: %s's recovery has not scheduled the incident's close yet "
+            "(store readable=%s); retried next run",
+            domain,
+            after_ok,
+        )
 
 
 # ── Shared ──────────────────────────────────────────────────────────────────────
