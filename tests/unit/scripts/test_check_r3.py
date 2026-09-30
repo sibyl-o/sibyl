@@ -587,6 +587,7 @@ def test_an_old_position_the_store_finalized_from_the_archive_is_stranded():
     b.decided[cid] = True  # finalized (not in unfinalized)
     r = b.grade()
     assert r.state is R.State.FAIL and r.stranded == [cid]
+    assert r.unresolved == []  # stranded, and named once
 
 
 @pytest.mark.parametrize(
