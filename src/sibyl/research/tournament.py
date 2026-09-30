@@ -1814,8 +1814,11 @@ class Tournament:
         for weather the family's parent ``weather_v2``, whose recorded cells every θ
         transforms. ``pre_register_trial`` is INSERT ... ON CONFLICT DO NOTHING, so a
         repeated flip keeps the FIRST frozen bar. Fail-soft end to end: a registration
-        failure must NEVER block the flip (a missing pre-registration only makes the
-        live gate INSUFFICIENT, never a wrong promotion).
+        failure never blocks the flip (a missing pre-registration only makes the live
+        gate INSUFFICIENT, never a wrong promotion). WEATHER on the PG registry does not
+        come here: its single look-1 needs the trial, so the flip writes it in the same
+        transaction and moves nothing without it (``WeatherTournament._flip_to_shadow``);
+        only the JSON backend's best-effort path does.
         """
         if _LIVE_TRIAL_FALLBACK_INCUMBENT.get(self.domain) is None:
             return
