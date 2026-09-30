@@ -1605,15 +1605,41 @@ check_r3() {
 }
 
 # --- R4: settlement-rule branch fixtures through the scorer ------------------------
-# No instrument for any domain yet: no enumerated branch list and no fixtures
-# (docs/superpowers/plans/2026-09-17-reality-contact-gates.md §1.5 unchecked). When it
-# lands, wire it here — until then the rows cannot read PASS by construction, which is
-# the safe direction.
+# Weather: DERIVED from the R4 fixture registry, never a hard-coded string (tau's ruling,
+# 2026-09-30).
+# - The registry is the EXPECTED_XFAILS sets of the R4 files (#2429).
+# - scripts/check_r4.py reads HEAD's committed blobs (the row describes a commit, as R2's
+#   SQL does) and prints ONE line, "STATE<TAB>detail":
+#   - FAIL naming each unhandled branch and its issue while any remain;
+#   - PASS at zero;
+#   - NOT INSTRUMENTED only if the registry is absent;
+#   - FAIL when the registry cannot be read.
+# - No remote: R4 is a property of the repository.
+# - Anything but exactly one such line with rc 0 is a broken reader, and so a FAIL, never
+#   a PASS.
+# Every other domain has no R4 fixtures at all.
+R4_PROBE="scripts/check_r4.py"
+R4_OTHER_DOMAINS_NOTE="no settlement-rule branch fixtures driven through the scorer exist for this domain (the R4 fixtures, $R4_PROBE's registry, cover weather only)"
 check_r4() {
-    local d
+    local d out rc state detail
     for d in "${R_DOMAINS[@]}"; do
-        r_put R4 "$d" "NOT INSTRUMENTED" "no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)"
+        [ "$d" = weather ] && continue
+        r_put R4 "$d" "NOT INSTRUMENTED" "$R4_OTHER_DOMAINS_NOTE"
     done
+    out=$(python3 "$R4_PROBE" --root . --ref HEAD </dev/null 2>/dev/null)
+    rc=$?
+    state=${out%%$'\t'*}
+    detail=${out#*$'\t'}
+    if [ "$rc" -ne 0 ] || [ -z "$out" ] || [ "$(printf '%s\n' "$out" | wc -l)" -ne 1 ] \
+        || [ "$state" = "$out" ]; then
+        out=${out//$'\n'/ | }  # a row detail is one line
+        r_put R4 weather FAIL "the R4 registry reader ($R4_PROBE) gave no one-line row (rc=$rc): ${out:0:160}"
+        return
+    fi
+    case "$state" in
+        PASS|FAIL|"NOT INSTRUMENTED") r_put R4 weather "$state" "$detail" ;;
+        *) r_put R4 weather FAIL "the R4 registry reader ($R4_PROBE) answered an unknown state: ${state:0:40}" ;;
+    esac
 }
 
 emit_r_rows() {
