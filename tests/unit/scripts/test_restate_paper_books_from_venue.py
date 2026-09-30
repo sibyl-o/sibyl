@@ -1594,9 +1594,13 @@ def test_the_store_decodes_ledger_rows_with_the_one_shared_parser():
     row = ("weather", "paper", "fill", "KXHIGHNY-26SEP25-B80.5", "yes", 2, 40, 1, 1, None,
            datetime(2026, 9, 26, 12, tzinfo=UTC), None, "k1")  # fmt: skip
 
+    later = row[:10] + (datetime(2026, 9, 26, 13, tzinfo=UTC), None, "k0")
+
     class _Db:
         def fetch_all(self, sql, params):
             assert params == ("weather", "paper") and "ORDER BY seq ASC" in sql
-            return [row]
+            return [row, later]  # the DB's seq order: a reversal or a key sort reads k0 first
 
-    assert R.PgStore(_Db()).load_events("weather") == pl._decode_events([row])
+    got = R.PgStore(_Db()).load_events("weather")
+    assert got == pl._decode_events([row, later])
+    assert [e.idempotency_key for e in got] == ["k1", "k0"]  # the DB's order, kept

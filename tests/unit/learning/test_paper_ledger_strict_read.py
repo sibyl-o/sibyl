@@ -212,7 +212,9 @@ FOLD_BRANCH_CASES = {
     ("adjustment", "moves nothing without realized"): _ev("adjustment", realized_pnl_cents=None),
     ("mtm", "moves nothing without realized"): _ev("mtm", realized_pnl_cents=None),
     ("settlement", "price encoding"): _ev("settlement", price_cents=50),
-    ("*", "unknown type"): _ev("fill", event_type="fil"),
+    # With an int realized, so only the unknown-type rule can refuse it (tau's verify: a
+    # realized-less case was refused by the realized rule first, masking the type rule).
+    ("*", "unknown type"): _ev("adjustment", event_type="refund", realized_pnl_cents=5),
 }
 
 
@@ -281,3 +283,6 @@ def test_the_refusal_names_the_first_five_bad_rows_by_key_and_counts_the_rest():
     assert msg.startswith("7 ledger row(s) the fold would skip or misread: ")
     assert [f"'k-bad-{i}'" in msg for i in range(7)] == [True] * 5 + [False] * 2
     assert msg.endswith("; and 2 more") and "'k-fill'" not in msg
+    with pytest.raises(pl.MalformedLedgerEvent) as exactly_five:
+        _strict(*bad[:5])
+    assert "more" not in str(exactly_five.value)  # five named, none left over

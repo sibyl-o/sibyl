@@ -505,11 +505,13 @@ _PWE = _book("paper-weather-ensemble", "PASS", 252, 17)
          "does not grade exactly paper-weather and paper-weather-ensemble"),
         (_r3_line("PASS", [dict(_PW, book="paper-weather, paper-weather-ensemble")]),
          "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _PW, _PWE]),
+         "does not grade exactly paper-weather and paper-weather-ensemble"),
         (_r3_line("PASS", [_PW, _PWE], check="R4/weather"), "not R3/weather's"),
         (_r3_line("PASS", [_PW, _PWE], check=None), "not R3/weather's"),
     ],
     ids=["one-book", "duplicate", "unexpected-name", "a-third-book", "one-book-named-for-both",
-         "wrong-check", "no-check"],
+         "a-book-graded-twice", "wrong-check", "no-check"],
 )  # fmt: skip
 def test_r3_passes_only_on_exactly_the_two_weather_books(
     tmp_path: Path, line: str, why: str
@@ -547,6 +549,45 @@ def test_r3_a_pass_book_over_its_own_failing_list_fails(tmp_path: Path, line: st
     status, detail = _r3(tmp_path, line)
     assert status == "FAIL", detail
     assert detail.startswith("the R3 report does not agree with itself: "), detail
+
+
+@pytest.mark.parametrize(
+    ("reconciled", "dates", "status"),
+    [
+        (60, 7, "PASS"),
+        (59, 7, "FAIL"),
+        (60, 6, "FAIL"),
+        (None, 7, "FAIL"),
+        (60, None, "FAIL"),
+        ("71", 8, "FAIL"),
+        (71, "8", "FAIL"),
+    ],
+    ids=[
+        "at-the-floor",
+        "one-settle-short",
+        "one-date-short",
+        "no-counts",
+        "no-dates",
+        "string-count",
+        "string-dates",
+    ],
+)
+def test_r3_a_pass_book_must_carry_the_floors_evidence(
+    tmp_path: Path, reconciled, dates, status
+) -> None:
+    """tau's verify (round 3): a PASS book must carry numeric reconciled settles and settle
+    dates at or above the report's floor (60 on 7); exactly at it passes, one short fails
+    from either side, and a PASS book with no counts reads FAIL. jq sorts a string after
+    every number, so a string count would clear the floor without the type check."""
+    pw = _book("paper-weather", "PASS", reconciled, dates)
+    if reconciled is None:
+        pw["counts"] = {}
+    if dates is None:
+        del pw["settle_dates"]
+    got, detail = _r3(tmp_path, _r3_line("PASS", [pw, _PWE]))
+    assert got == status, detail
+    if status == "FAIL":
+        assert detail.startswith("the R3 report does not agree with itself: paper-weather"), detail
 
 
 @pytest.mark.parametrize(

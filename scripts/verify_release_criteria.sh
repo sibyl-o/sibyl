@@ -1543,13 +1543,18 @@ r3_classify() {
         return
     fi
     # Each book must agree with itself, one level down from overall-vs-books: a PASS book
-    # with a failing settle, a stranded or an unresolved position is a report the real
-    # instrument cannot emit, so it names a broken or stale deploy (GLM; tau round 3).
-    incoherent=$(printf '%s' "$line" | jq -r '[.books[] | select(.state == "PASS" and (
+    # with a failing settle, a stranded or an unresolved position, or without numeric
+    # reconciled settles and dates at the report's floor, is a report the real instrument
+    # cannot emit, so it names a broken or stale deploy (GLM; tau's verify, round 3).
+    incoherent=$(printf '%s' "$line" | jq -r '. as $r | [.books[] | select(.state == "PASS" and (
         ((.failing // []) | length) > 0 or ((.stranded // []) | length) > 0
-        or ((.unresolved // []) | length) > 0)) | .book] | join(", ")' 2>/dev/null)
+        or ((.unresolved // []) | length) > 0
+        or (.counts.reconciled | type) != "number" or (.settle_dates | type) != "number"
+        or ($r.floor.settles | type) != "number" or ($r.floor.dates | type) != "number"
+        or .counts.reconciled < $r.floor.settles or .settle_dates < $r.floor.dates))
+        | .book] | join(", ")' 2>/dev/null)
     if [ -n "$incoherent" ]; then
-        r3_put FAIL "the R3 report does not agree with itself: $incoherent reads PASS over a failing settle, a stranded or an unresolved position — a broken gate input"
+        r3_put FAIL "the R3 report does not agree with itself: $incoherent reads PASS over a failing settle, a stranded or an unresolved position, or without reconciled settles and dates at the floor — a broken gate input"
         return
     fi
     IFS=$'\t' read -r state mismatch books floor <<<"$fields"
