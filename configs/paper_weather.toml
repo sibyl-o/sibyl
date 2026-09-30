@@ -1,5 +1,5 @@
 # Sibyl -- Weather Paper Trading: v2 (XGBoost + bias-corrected GFS + ECMWF consensus)
-# Usage: uv run sibyl run --paper --config configs/paper_weather_v2.toml --domain weather
+# Usage: uv run sibyl run --paper --config configs/paper_weather.toml --domain weather
 
 paper_mode = true
 
