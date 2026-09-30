@@ -11,12 +11,16 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from unit.r4 import r4_xfail
 
 from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
 from sibyl.learning.settlement_bus import SettlementEvent
 from sibyl.markets.base import Side
 from sibyl.markets.paper_client import PaperMarketClient
 from sibyl.trading.signal import Signal
+
+#: ADR-026 R4's runtime xfail check; it acts only on the R4 files' items (R4_PATHS).
+pytest_runtest_makereport = r4_xfail.pytest_runtest_makereport
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

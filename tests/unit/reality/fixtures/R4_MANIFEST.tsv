@@ -1,0 +1,32 @@
+# R4 weather fixtures: the venue's responses, recorded OUTSIDE the fixture files.
+#
+# One row per committed response: the file, its role key, the URL fetched (unauthenticated
+# GET), fetched_at (UTC), the HTTP status, and the sha256 of the response body the venue
+# sent. The fixture files carry the same sha256 beside each body; this manifest is the
+# second, independent place, so an edited body must change two files to pass
+# (TestTheFixturesAreTheVenuesBytes). The last row is the settlement-lag walk, hashed as a
+# whole file. The commit that adds this manifest names its own sha256.
+#
+# CI cannot re-fetch these: the venue is not reachable from the test run, and the live
+# endpoint stops answering for a market after ~2-3 months. A re-capture is a manual
+# step that rewrites the fixture AND its rows here.
+file	role	url	fetched_at	http_status	sha256
+kxhigh_26sep26.json	live_event_KXHIGHCHI	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHCHI-26SEP26	2026-09-27T17:59:24Z	200	fcd853d1e67e749110710e2e1aa7d8b830a6f91d1173e07c35d68bd82cdb1600
+kxhigh_26sep26.json	live_event_KXHIGHDEN	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHDEN-26SEP26	2026-09-27T17:59:24Z	200	0af39cbc1dc8a9c5b44c1f709ab432f99a07449a334767fef068dcd40c81887d
+kxhigh_26sep26.json	live_event_KXHIGHLAX	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHLAX-26SEP26	2026-09-27T17:59:24Z	200	f7a26ce363f6d8df640a79bb2550eed6ce526b313b0dd4726b75600d5782f8b6
+kxhigh_26sep26.json	live_event_KXHIGHMIA	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHMIA-26SEP26	2026-09-27T17:59:25Z	200	79048e7f7374f30633eeeb9a47a26bb0e575842466bf35e2510a797266571ab8
+kxhigh_26sep26.json	live_event_KXHIGHNY	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHNY-26SEP26	2026-09-27T17:59:25Z	200	bda151b78b0714d4f87d0e147c1b0643e81feef80f08020d3f25fea8cce6a7e3
+kxhighchi_26aug13_26aug14.json	live_event_nws_era	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHCHI-26AUG13	2026-09-27T17:56:10Z	200	79755993ed84b40d4b5c6645d6019c93f464d0abeb9f0747222d40926bacfa41
+kxhighchi_26aug13_26aug14.json	live_event_twc_era	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHCHI-26AUG14	2026-09-27T17:56:10Z	200	01d1c73da222695c51d0ce02d7370821277f732fb92db1fc8fe208994edf6c4d
+kxhighchi_26jul15.json	archive_event	https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHCHI-26JUL15	2026-09-27T17:56:09Z	200	4e08b7560521eacfc33e2d585e1b08b94c8bfbb01e80175a5dfa381d79a6d920
+kxhighchi_26jul15.json	live_event	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHCHI-26JUL15	2026-09-27T17:56:10Z	200	50699ea1db13415ea46ec367dcfa58decd9660083271c5dc061561f38337fbac
+kxhighchi_26jul15.json	live_ticker	https://api.elections.kalshi.com/trade-api/v2/markets/KXHIGHCHI-26JUL15-B100.5	2026-09-27T17:56:10Z	404	dea78f843e46c45482b84c9d9db6d16b10a294376e65bcf67a43484f071428c1
+kxhighchi_26sep27_unsettled.json	live_event_unsettled	https://api.elections.kalshi.com/trade-api/v2/markets?event_ticker=KXHIGHCHI-26SEP27	2026-09-27T18:03:46Z	200	6394040be2b8412681a7fc1337507ddca92408cbc42d13f0b3ebe0beca1d024a
+kxhighden_25aug16.json	archive_event	https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHDEN-25AUG16	2026-09-27T17:56:09Z	200	4b22155bc504ba49d73b84dc90fe2f1e18cb7f0d8db3bbb280c9f6e1fbca11bd
+kxhighmia_24nov05.json	archive_event	https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHMIA-24NOV05	2026-09-27T17:56:08Z	200	cd0f86b7f48d13b95d09532d7205283cc541eae675c285506626467156b11a4b
+kxhighmia_24nov05.json	archive_ticker	https://api.elections.kalshi.com/trade-api/v2/historical/markets/KXHIGHMIA-24NOV05-B84.5	2026-09-27T17:56:08Z	200	c0d726ee96195752391ea15115fa9165dbb3dc80d8aed9eaa80adb220aa3a13b
+kxhighmia_26apr11.json	archive_event	https://api.elections.kalshi.com/trade-api/v2/historical/markets?event_ticker=KXHIGHMIA-26APR11	2026-09-27T17:56:08Z	200	ba2ae40b7157ec7e5d08ecd78a931f95f2c1cf95be979b657dd24f1c3d754021
+kxhighmia_26apr11.json	archive_ticker	https://api.elections.kalshi.com/trade-api/v2/historical/markets/KXHIGHMIA-26APR11-B80.5	2026-09-27T17:56:08Z	200	8f80e47e59e7ce9b2c7b99f7e0abda330132902254eb9b1ed19ae4400fa7ab11
+kxhighmia_26apr11.json	archive_ticker_2	https://api.elections.kalshi.com/trade-api/v2/historical/markets/KXHIGHMIA-26APR11-B78.5	2026-09-27T17:56:09Z	200	5abbfa49dfadefb127ff83013504fa2a092501294c46193e9d25a88d17d8274a
+kxhighmia_26apr11.json	live_ticker	https://api.elections.kalshi.com/trade-api/v2/markets/KXHIGHMIA-26APR11-B80.5	2026-09-27T17:56:09Z	404	dea78f843e46c45482b84c9d9db6d16b10a294376e65bcf67a43484f071428c1
+kxhigh_settlement_lag.csv	-	(every page: the file's PROVENANCE header)	2026-09-27T17:56:19Z..2026-09-27T17:56:37Z	-	b6224eb014a14dc9ab69443df52d898a0cf918abbe4c650f5fd35044bd211d41
