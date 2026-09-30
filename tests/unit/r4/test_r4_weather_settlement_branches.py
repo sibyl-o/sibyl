@@ -40,7 +40,10 @@ statement", a precondition written as ``assert``), a crash, or a broken precondi
 Round 4 makes both halves runtime properties: the block converts only an assert raised
 by the test's OWN frame, and ``r4_xfail.pytest_runtest_makereport`` (this directory's
 conftest) fails any xfailed report of these files that is not a call-phase
-``RequirementUnmet`` under one well-formed marker.
+``RequirementUnmet`` under one well-formed marker. Round 5 (the final round): that
+``RequirementUnmet`` must be one the block converted, never one made by hand; no R4
+source may raise one by hand or patch the discipline; every ``tests/unit/r4/test_*.py``
+is in scope; and the hook's registration is pinned for every R4 item.
 
 WHERE A SEAM IS SQL, THE TEST RUNS ON POSTGRES (``tests/integration/test_r4_weather_pg.py``,
 outside the unit suite): a row-dict fake cannot run the SQL, so a test through it would
@@ -1456,8 +1459,12 @@ class TestB13OperatorSet:
 # ══ the xfail discipline itself (round 2) ════════════════════════════════════════
 
 
-#: Both R4 files: this one, and the Postgres half.
-R4_FILES = (Path(__file__), Path(__file__).parents[2] / "integration" / "test_r4_weather_pg.py")
+#: The Postgres half.
+_PG_FILE = Path(__file__).parents[2] / "integration" / "test_r4_weather_pg.py"
+#: Every R4 file, as the runtime check scopes them (round 5: by directory).
+R4_FILES = sorted(r4_xfail.R4_PATHS)
+#: The two conftests that register the runtime check: a patch there would switch it off.
+_R4_CONFTESTS = (Path(__file__).with_name("conftest.py"), _PG_FILE.with_name("conftest.py"))
 
 #: A subprocess collects these with pytest itself, so the markers are pytest's own
 #: resolution: V3 a class-level xfail, V4 a pytest.param's, V5 an imperative xfail, V6 an
@@ -1612,6 +1619,67 @@ def test_v18_seam_in_block():
 
     with requirement():
         assert seam()
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="g1")
+def test_g1_seam_error_reraised_by_hand():
+    def seam():
+        raise AssertionError("unexpected statement")
+
+    try:
+        seam()
+    except AssertionError as e:
+        raise RequirementUnmet(str(e))
+    with requirement():
+        assert False, "the requirement"
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="g2")
+def test_g2_raised_by_hand_first():
+    raise RequirementUnmet("the requirement")
+    with requirement():
+        assert True, "the requirement, already met"
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="g3")
+def test_g3_raised_by_hand_in_the_block():
+    with requirement():
+        raise RequirementUnmet("the requirement")
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="g4")
+def test_g4_a_copy_of_a_converted_one():
+    import copy
+
+    with pytest.raises(RequirementUnmet) as info:
+        with requirement():
+            assert False, "the requirement"
+    raise copy.copy(info.value)
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="xpass control")
+def test_xpass_strict_control():
+    with requirement():
+        assert True, "the requirement, met"
+"""
+
+#: Round 5: per collected item, how many of its makereport implementations are the R4
+#: hook, and whether the outermost one is.
+_REGISTRATION_PROBE = """\
+import json
+import os
+from pathlib import Path
+
+
+def pytest_collection_finish(session):
+    from unit.r4 import r4_xfail
+
+    hook = r4_xfail.pytest_runtest_makereport
+    out = {}
+    for item in session.items:
+        impls = session.gethookproxy(item.path).pytest_runtest_makereport.get_hookimpls()
+        out[item.nodeid] = [sum(i.function is hook for i in impls), impls[-1].function is hook]
+    Path(os.environ["R4_PROBE_OUT"]).write_text(json.dumps(out))
 """
 
 _RUNTIME_CONFTEST = """\
@@ -1619,7 +1687,7 @@ from pathlib import Path
 
 from unit.r4 import r4_xfail
 
-r4_xfail.R4_PATHS.add(Path(__file__).with_name("test_runtime_escapes.py").resolve())
+r4_xfail.R4_PATHS = r4_xfail.R4_PATHS | {Path(__file__).with_name("test_runtime_escapes.py").resolve()}
 pytest_runtest_makereport = r4_xfail.pytest_runtest_makereport
 """
 
@@ -1646,7 +1714,7 @@ class TestTheXfailDiscipline:
     ) -> None:
         """Round 3: the COLLECTED items' EFFECTIVE markers (a class's, a pytest.param's, an
         inherited method's count), not the decorators on this module's functions."""
-        mine = [i for i in request.session.items if Path(str(i.path)) == R4_FILES[0]]
+        mine = [i for i in request.session.items if Path(str(i.path)) == Path(__file__)]
         _require(any(i.nodeid == request.node.nodeid for i in mine), "this file was not collected")
         assert r4_xfail.bad_xfails(mine) == []
         marked = {_qualname(i) for i in mine if next(i.iter_markers("xfail"), None) is not None}
@@ -1663,6 +1731,66 @@ class TestTheXfailDiscipline:
     def test_every_requirement_block_holds_only_assertions(self) -> None:
         for path in R4_FILES:
             assert r4_xfail.requirement_block_violations(path.read_text()) == [], path.name
+
+    def test_no_r4_source_forges_a_requirement_or_patches_the_discipline(self) -> None:
+        """Round 5: no R4 file, and neither conftest that registers the check, makes a
+        RequirementUnmet by hand or patches the discipline (the verify's g1-g3, f2, f3)."""
+        for path in (*R4_FILES, *_R4_CONFTESTS):
+            assert r4_xfail.forged_or_tampered(path.read_text()) == [], path
+
+    def test_every_r4_file_is_in_scope(self) -> None:
+        """Round 5 (the verify's V7/V8): the runtime check covers every test file of this
+        directory and the Postgres half, and names no file that does not exist, so a
+        second file or a rename cannot fall out of scope."""
+        here = set(Path(__file__).resolve().parent.glob("test_*.py"))
+        _require(Path(__file__).resolve() in here, "this file is not where the glob looks")
+        assert here <= r4_xfail.R4_PATHS, sorted(here - r4_xfail.R4_PATHS)
+        assert _PG_FILE.resolve() in r4_xfail.R4_PATHS
+        assert all(p.is_file() for p in r4_xfail.R4_PATHS), sorted(r4_xfail.R4_PATHS)
+
+    def test_the_runtime_check_is_registered_outermost_for_this_file(
+        self, request: pytest.FixtureRequest
+    ) -> None:
+        """Round 5: the hook is among this item's makereport implementations, and the
+        OUTERMOST wrapper (pluggy calls the list from its end), so it reads the report
+        after pytest's own xfail handling. Dropping the conftest line is red (the verify's
+        M1)."""
+        impls = request.node.ihook.pytest_runtest_makereport.get_hookimpls()
+        mine = [i for i in impls if i.function is r4_xfail.pytest_runtest_makereport]
+        assert len(mine) == 1, [i.plugin_name for i in impls]
+        assert impls[-1] is mine[0], [i.plugin_name for i in impls]
+
+    @pytest.mark.timeout(180)  # a real pytest collection in a subprocess
+    def test_the_runtime_check_is_registered_outermost_for_every_r4_item(
+        self, tmp_path: Path
+    ) -> None:
+        """Round 5: the same, per item, for every R4 file INCLUDING the Postgres half, as a
+        real collection loads their conftests. In-process, a unit run never loads the
+        integration conftest, so ``session.gethookproxy(<the PG file>)`` cannot see it
+        here; the probe asks it in a collection that does."""
+        import os
+        import subprocess
+        import sys
+
+        (tmp_path / "r4_probe.py").write_text(_REGISTRATION_PROBE)
+        out = tmp_path / "probe.json"
+        root = Path(__file__).parents[3]
+        pythonpath = os.pathsep.join([str(tmp_path), str(Path(__file__).parents[2])])
+        run = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+             "-p", "no:randomly", "-p", "no:xdist", "-o", "addopts=", "-p", "r4_probe",
+             str(Path(__file__).parent), str(_PG_FILE)],
+            cwd=root, env={**os.environ, "PYTHONPATH": pythonpath, "R4_PROBE_OUT": str(out)},
+            capture_output=True, text=True, timeout=150,
+        )  # fmt: skip
+        _require(
+            run.returncode == 0 and out.exists(), f"the collection failed: {run.stdout[-2000:]}"
+        )
+        probe = json.loads(out.read_text())
+        pg = [k for k in probe if k.startswith("tests/integration/test_r4_weather_pg.py::")]
+        unit = [k for k in probe if k.startswith("tests/unit/r4/")]
+        _require(pg != [] and unit != [] and len(pg) + len(unit) == len(probe), str(probe)[:2000])
+        assert {k: v for k, v in probe.items() if v != [1, True]} == {}
 
     @pytest.mark.timeout(180)  # a real pytest collection in a subprocess
     def test_every_escape_the_verify_found_is_caught(self, tmp_path: Path) -> None:
@@ -1700,7 +1828,10 @@ class TestTheXfailDiscipline:
         """Round 4: V9-V17 RUN by pytest itself in a subprocess, on a planted file the
         runtime check covers (``R4_PATHS`` is extended by the planted conftest). Each
         is FAILED in the subprocess's own report, and the GOOD control XFAILs. Both
-        with xdist and randomly (-n 2), and with neither."""
+        with xdist and randomly (-n 2), and with neither. Round 5: g1-g4, a
+        ``RequirementUnmet`` made by hand (re-raised from a seam's error, raised first,
+        raised in the block, a copy of a converted one), are FAILED too; and a met
+        requirement is pytest's own ``[XPASS(strict)]``, which the hook never touches."""
         import os
         import re
         import subprocess
@@ -1714,7 +1845,9 @@ class TestTheXfailDiscipline:
             [sys.executable, "-m", "pytest", "-rA", "-p", "no:cacheprovider", *args,
              "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path),
              str(tmp_path / "test_runtime_escapes.py")],
-            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[2])},
+            # COLUMNS: the short summary's reason is truncated to the terminal's width.
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[2]),
+                               "COLUMNS": "500"},
             capture_output=True, text=True, timeout=200,
         )  # fmt: skip
         outcome = {
@@ -1722,7 +1855,7 @@ class TestTheXfailDiscipline:
             for m in re.finditer(r"^(PASSED|FAILED|XFAIL|XPASS|ERROR) (\S+)", run.stdout, re.M)
         }
         _require(
-            len(outcome) == 11, f"the subprocess did not report every test: {run.stdout[-3000:]}"
+            len(outcome) == 16, f"the subprocess did not report every test: {run.stdout[-3000:]}"
         )
         # Red either way: pytest reports a failed SETUP as ERROR (run=False and a
         # setup-phase xfail are refused before the call), a failed call as FAILED.
@@ -1738,8 +1871,23 @@ class TestTheXfailDiscipline:
             "test_v15_setup_phase": "ERROR",
             "test_v16_two_markers": "FAILED",
             "test_v18_seam_in_block": "FAILED",
+            "test_g1_seam_error_reraised_by_hand": "FAILED",
+            "test_g2_raised_by_hand_first": "FAILED",
+            "test_g3_raised_by_hand_in_the_block": "FAILED",
+            "test_g4_a_copy_of_a_converted_one": "FAILED",
+            "test_xpass_strict_control": "FAILED",
         }, run.stdout[-3000:]
         assert run.returncode == 1, run.returncode
+        refused = set(re.findall(r"^FAILED \S+::(\w+) - R4 xfail discipline: ", run.stdout, re.M))
+        assert "test_xpass_strict_control" not in refused, run.stdout[-3000:]
+        assert re.search(
+            r"^FAILED \S+::test_xpass_strict_control - \[XPASS\(strict\)\] xpass control$",
+            run.stdout, re.M,
+        ), run.stdout[-3000:]  # fmt: skip
+        by_hand = "a RequirementUnmet that requirement() did not convert (made by hand)"
+        for g in ("test_g1_seam_error_reraised_by_hand", "test_g2_raised_by_hand_first",
+                  "test_g3_raised_by_hand_in_the_block", "test_g4_a_copy_of_a_converted_one"):  # fmt: skip
+            assert f"{g} - R4 xfail discipline: {by_hand}" in run.stdout, (g, run.stdout[-3000:])
 
     def test_the_block_checker_refuses_a_seam_a_method_and_a_statement(self) -> None:
         """The verify's round-2 mutant b: a seam called INSIDE the block would have its own
@@ -1756,6 +1904,63 @@ class TestTheXfailDiscipline:
         ]
         ok = "with requirement():\n    for x in sorted(xs):\n        assert len(x) == 1, repr(x)\n"
         assert check(ok) == []
+
+    def test_the_forgery_checker_finds_each_spelling(self) -> None:
+        """Round 5: g1-g3 (a RequirementUnmet made by hand, under its own name or an
+        alias) and f2/f3 (the discipline patched from a test), each by line. A reference
+        (a marker's ``raises=``, ``pytest.raises``, ``isinstance``) and a seam's own patch
+        are not."""
+        find = r4_xfail.forged_or_tampered
+        head = "from unit.r4 import r4_xfail\n_RU = r4_xfail.RequirementUnmet\n"
+        assert find(head + "raise _RU('x')\n") == ["line 3: _RU called by hand"]
+        assert find(head + "raise _RU\n") == ["line 3: _RU raised by hand"]
+        assert find(head + "_A = _RU\n_A('x')\n") == ["line 4: _A called by hand"]
+        assert find("from unit.r4.r4_xfail import RequirementUnmet as U\nU()\n") == [
+            "line 2: U called by hand"
+        ]
+        assert find("import unit.r4.r4_xfail as m\nm.RequirementUnmet()\n") == [
+            "line 2: m.RequirementUnmet called by hand"
+        ]
+        assert find(head + "monkeypatch.setattr(r4_xfail, 'report_violation', f)\n") == [
+            "line 3: setattr on r4_xfail"
+        ]
+        assert find("import unit.r4.r4_xfail as m\nsetattr(m, 'x', 1)\n") == [
+            "line 2: setattr on m"
+        ]
+        assert find("monkeypatch.setattr(obj, 'R4_PATHS', frozenset())\n") == [
+            "line 1: setattr on obj"
+        ]
+        assert find("monkeypatch.setattr('unit.r4.r4_xfail.report_violation', f)\n") == [
+            "line 1: setattr on 'unit.r4.r4_xfail.report_violation'"
+        ]
+        assert find("monkeypatch.delattr('pytest.xfail.Exception')\n") == [
+            "line 1: delattr on 'pytest.xfail.Exception'"
+        ]
+        assert find(head + "r4_xfail.R4_PATHS = frozenset()\n") == [
+            "line 3: r4_xfail.R4_PATHS assigned or deleted"
+        ]
+        assert find(head + "del r4_xfail.report_violation\n") == [
+            "line 3: r4_xfail.report_violation assigned or deleted"
+        ]
+        assert find("import pytest as pt\npt.xfail.Exception = AssertionError\n") == [
+            "line 2: pt.xfail.Exception assigned or deleted"
+        ]
+        assert find(head + "r4_xfail._CONVERTED.add(e)\n") == [
+            "line 3: private name r4_xfail._CONVERTED"
+        ]
+        assert find("from unit.r4.r4_xfail import _CONVERTED\n") == [
+            "line 1: private name _CONVERTED imported"
+        ]
+        ok = head + (
+            "@pytest.mark.xfail(raises=_RU, strict=True)\n"
+            "def t(monkeypatch):\n"
+            "    with pytest.raises(_RU):\n"
+            "        pass\n"
+            "    assert isinstance(e, r4_xfail.RequirementUnmet)\n"
+            "    monkeypatch.setattr(fetch_mod, 'fetch_determinations', f)\n"
+            "    paths = r4_xfail.R4_PATHS\n"
+        )
+        assert find(ok) == []
 
     def test_the_imperative_checker_finds_both_spellings(self) -> None:
         find = r4_xfail.imperative_xfails
@@ -1794,6 +1999,14 @@ class TestTheXfailDiscipline:
 # tests as R4 requirement blocks: they PROBE the block with seams on purpose.
 _REQ = r4_xfail.requirement
 _UNMET = r4_xfail.RequirementUnmet
+
+
+def _converted(message: str = "x") -> BaseException:
+    """A RequirementUnmet as the block converts it: the only kind the hook accepts."""
+    with pytest.raises(_UNMET) as info:
+        with _REQ():
+            assert False, message  # noqa: PT015
+    return info.value
 
 
 def _seam() -> Any:
@@ -1990,14 +2203,14 @@ class TestTheRuntimeReportCheck:
 
     def test_the_one_accepted_report(self) -> None:
         verdict = r4_xfail.report_violation(
-            self._item(self.GOOD), self._call(_UNMET("x")), SimpleNamespace(when="call")
+            self._item(self.GOOD), self._call(_converted()), SimpleNamespace(when="call")
         )
         assert verdict is None
 
     @pytest.mark.parametrize("when", ["setup", "teardown"])
     def test_any_other_phase_is_refused(self, when: str) -> None:
         verdict = r4_xfail.report_violation(
-            self._item(self.GOOD), self._call(_UNMET("x")), SimpleNamespace(when=when)
+            self._item(self.GOOD), self._call(_converted()), SimpleNamespace(when=when)
         )
         assert verdict == f"an xfail in the {when} phase"
 
@@ -2009,6 +2222,17 @@ class TestTheRuntimeReportCheck:
         )
         assert verdict is not None and "not a raised requirement" in verdict
 
+    def test_a_requirement_made_by_hand_is_refused(self) -> None:
+        """Round 5 (the verify's g1, g2): a RequirementUnmet the block did not convert. A
+        copy of a converted one is a new instance, so it is refused too."""
+        converted = _converted()
+        forged = copy.copy(converted)
+        _require(type(forged) is _UNMET and forged is not converted, "no new instance")
+        verdict = r4_xfail.report_violation(
+            self._item(self.GOOD), self._call(forged), SimpleNamespace(when="call")
+        )
+        assert verdict == "a RequirementUnmet that requirement() did not convert (made by hand)"
+
     def test_a_plain_assertion_error_is_refused(self) -> None:
         verdict = r4_xfail.report_violation(
             self._item(self.GOOD), self._call(AssertionError("seam")), SimpleNamespace(when="call")
@@ -2018,13 +2242,13 @@ class TestTheRuntimeReportCheck:
     @pytest.mark.parametrize("n", [0, 2])
     def test_other_than_one_marker_is_refused(self, n: int) -> None:
         verdict = r4_xfail.report_violation(
-            self._item(*[self.GOOD] * n), self._call(_UNMET("x")), SimpleNamespace(when="call")
+            self._item(*[self.GOOD] * n), self._call(_converted()), SimpleNamespace(when="call")
         )
         assert verdict == f"{n} xfail markers"
 
     def test_a_malformed_marker_is_refused(self) -> None:
         run_false = pytest.mark.xfail(raises=_UNMET, strict=True, run=False).mark
         verdict = r4_xfail.report_violation(
-            self._item(run_false), self._call(_UNMET("x")), SimpleNamespace(when="call")
+            self._item(run_false), self._call(_converted()), SimpleNamespace(when="call")
         )
         assert verdict == "keyword(s) ['run']"
