@@ -513,6 +513,29 @@ _REGISTRY_MODEL_DIR_SENTINELS = frozenset(
 )
 
 
+class UnknownDomainError(ValueError):
+    """A domain name ``create_domain_plugin`` has no branch for: the ONE refusal
+    ``create_domain_registry`` skips. Every other ``ValueError`` (a sentinel that
+    resolves to nothing, the ADR-011 live belt) refuses the boot (#2389)."""
+
+
+class RegistryUnavailableError(RuntimeError):
+    """A domain follows the registry and the registry could not be READ (the database
+    down, a file unreadable). It refuses the boot naming the domain and the cause, never
+    as the backend's raw text (#2389)."""
+
+
+def _registry_read_errors() -> tuple[type[BaseException], ...]:
+    """What a registry read raises when the registry itself is unavailable: the pg
+    backend's ``psycopg2.Error`` (``OperationalError`` for a database that is down), an
+    ``OSError`` or a ``RuntimeError``."""
+    try:
+        import psycopg2
+    except ImportError:  # pragma: no cover - psycopg2 is a core dependency
+        return (OSError, RuntimeError)
+    return (OSError, RuntimeError, psycopg2.Error)
+
+
 def _resolve_registry_model(domain: str, model_dir: str) -> tuple[Any, str]:
     """Resolve a registry sentinel to ``(entry, tier)`` — the shared core of
     ``_resolve_model_dir`` (artifact path) and ``_resolve_production_model_id``
@@ -533,16 +556,22 @@ def _resolve_registry_model(domain: str, model_dir: str) -> tuple[Any, str]:
     """
     from sibyl.models.registry import ModelRegistry
 
-    registry = ModelRegistry()
     tier = "production"
-    if model_dir == "@paper_active":
-        entry = registry.get_paper_active(domain)
-        if entry is not None and entry.path:
-            tier = "paper_active"
+    try:
+        registry = ModelRegistry()
+        if model_dir == "@paper_active":
+            entry = registry.get_paper_active(domain)
+            if entry is not None and entry.path:
+                tier = "paper_active"
+            else:
+                entry = registry.get_production(domain)
         else:
             entry = registry.get_production(domain)
-    else:
-        entry = registry.get_production(domain)
+    except _registry_read_errors() as exc:
+        raise RegistryUnavailableError(
+            f"config model_dir='{model_dir}' for domain '{domain}' follows the registry, "
+            f"but the registry could not be read: {type(exc).__name__}: {exc}"
+        ) from exc
     if entry is None or not entry.path:
         tiers = "paper_active or production" if model_dir == "@paper_active" else "production"
         msg = (
@@ -564,11 +593,24 @@ def _resolve_model_dir(domain: str, model_dir: str) -> str:
     is returned unchanged.
 
     Raises ValueError if a sentinel is used but nothing resolves for the
-    domain — a loud misconfiguration beats silently loading nothing.
+    domain, or it resolves to an artifact DIRECTORY that is not on disk — a
+    loud misconfiguration beats silently loading nothing. Only the directory
+    is checked: one that exists without the file its model needs (economics'
+    ``bayesian/posterior.json``) still loads, and still falls back without a
+    word (#2414). Raises RegistryUnavailableError if the registry cannot be
+    read.
     """
     if model_dir not in _REGISTRY_MODEL_DIR_SENTINELS:
         return model_dir
     entry, tier = _resolve_registry_model(domain, model_dir)
+    if not Path(entry.path).exists():
+        # Relative artifact paths are read against the cwd, which is the model's own
+        # base: the units run from the repo root.
+        raise ValueError(
+            f"config model_dir='{model_dir}' for domain '{domain}' follows the registry to "
+            f"{tier} {entry.model_id}, but its artifact {entry.path!s} is not on disk "
+            f"(cwd {Path.cwd()})"
+        )
     logger.info(
         "factory: %s model_dir=%s follows registry → %s %s (%s)",
         domain,
@@ -683,8 +725,11 @@ def create_domain_plugin(
         A configured DomainPlugin.
 
     Raises:
-        ValueError: Unknown domain name, or a LIVE config following the
-            registry (see the runtime belt below).
+        UnknownDomainError: Unknown domain name (a ``ValueError``; the only
+            refusal ``create_domain_registry`` skips).
+        ValueError: A LIVE config following the registry (see the runtime belt
+            below), or a registry sentinel that resolves to nothing. Both refuse
+            the boot.
     """
     # Runtime live-independence belt (panel gate #1446, defense-in-depth beside
     # the CI-time TestLiveConfigsRegistryIndependence glob): a real-capital
@@ -738,7 +783,15 @@ def create_domain_plugin(
         domain_cfg = config.domains.get("economics")
         econ_plugin = EconomicsDomainPlugin()
         if domain_cfg:
-            econ_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            # #2389: paper_economics.toml says "@production". Passed raw, the model looked
+            # for a directory of that name, found none and priced rule-based only, while
+            # every ledger row claimed the registry's economics_bayesian_v3.
+            econ_plugin.configure(
+                {
+                    "model_dir": _resolve_model_dir("economics", domain_cfg.model_dir),
+                    **domain_cfg.extra,
+                }
+            )
         return econ_plugin
 
     if domain == "mlb":
@@ -789,25 +842,26 @@ def create_domain_plugin(
         from sibyl.domains.equities.plugin import EquitiesDomainPlugin
 
         domain_cfg = config.domains.get("equities")
-        equities_plugin = EquitiesDomainPlugin(
-            model_dir=domain_cfg.model_dir if domain_cfg else "",
-        )
+        # No equities config follows the registry today (the LIVE one must not: the belt
+        # above), so this is a plain pass-through for every book; it stops a future
+        # sentinel from reaching the model raw (#2389).
+        model_dir = _resolve_model_dir("equities", domain_cfg.model_dir if domain_cfg else "")
+        equities_plugin = EquitiesDomainPlugin(model_dir=model_dir)
         if domain_cfg:
-            equities_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            equities_plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return equities_plugin
 
     if domain == "futures":
         from sibyl.domains.futures.plugin import FuturesDomainPlugin
 
         domain_cfg = config.domains.get("futures")
-        futures_plugin = FuturesDomainPlugin(
-            model_dir=domain_cfg.model_dir if domain_cfg else "",
-        )
+        model_dir = _resolve_model_dir("futures", domain_cfg.model_dir if domain_cfg else "")
+        futures_plugin = FuturesDomainPlugin(model_dir=model_dir)
         if domain_cfg:
-            futures_plugin.configure({"model_dir": domain_cfg.model_dir, **domain_cfg.extra})
+            futures_plugin.configure({"model_dir": model_dir, **domain_cfg.extra})
         return futures_plugin
 
-    raise ValueError(
+    raise UnknownDomainError(
         f"Unknown domain: {domain!r}. "
         "Valid: nfl, crypto, economics, mlb, nhl, weather, equities, futures"
     )
@@ -849,7 +903,10 @@ def create_domain_registry(
                 data_store=data_store,
             )
             registry.register(plugin)
-        except ValueError:
+        except UnknownDomainError:
+            # Only an unknown NAME is skipped. Until #2389 this caught every ValueError,
+            # so a registry sentinel resolving to nothing, or a LIVE config following the
+            # registry, booted the book WITHOUT the domain behind this same warning.
             logger.warning("Unknown domain %r, skipping", domain_name)
 
     return registry

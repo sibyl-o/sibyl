@@ -34,11 +34,21 @@ class _FakeRegistry:
         return self._paper_active
 
 
+@pytest.fixture(autouse=True)
+def _tmp_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every artifact path below resolves under a tmp cwd, never the repo's models/."""
+    monkeypatch.chdir(tmp_path)
+
+
 def _patch_registry(
     monkeypatch: pytest.MonkeyPatch,
     prod: _Entry | None,
     paper_active: _Entry | None = None,
 ) -> None:
+    # A served artifact must be on disk (#2389); create each fake entry's, under the cwd.
+    for entry in (prod, paper_active):
+        if entry is not None and entry.path:
+            Path(entry.path).mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(
         "sibyl.models.registry.ModelRegistry",
         lambda *a, **k: _FakeRegistry(prod, paper_active),
