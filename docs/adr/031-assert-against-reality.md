@@ -350,3 +350,23 @@ separate explicit operator step.
 
 The operational conclusion is in the decision above: the durable fix is a mechanism that fires
 without anyone remembering this, not a document anyone must remember to read.
+
+---
+
+## Erratum 2026-09-30: settled Kalshi markets are archived, not gone
+
+**Status:** Proposed. It becomes Accepted only when the operator accepts the reviewed text, and that acceptance is quoted here.
+
+**What was wrong.** Two passages state that settled Kalshi markets cannot be fetched once they leave the public API:
+
+- §Decision, *At settlement time*: "Settled Kalshi markets leave the public API after ~2–3 months. Most of the existing ledger therefore *cannot be re-identified at all* — that history is unrecoverable … A checker that fetches at audit time is not a substitute: it cannot reach the window where the damage already is."
+- **Costs:** "Form (2) … cannot reach markets that rotated out — for those our own observations are the only archive".
+
+They leave the LIVE endpoint, `/trade-api/v2/markets`, only. The venue keeps them at `/trade-api/v2/historical/markets` (public, cursor-paginated). The evidence, fetched 2026-09-30, is in ADR-026 Erratum 2026-09-30: a July 2026 market is 404 live and `finalized` with its `result` in the archive.
+
+**What this changes.**
+- The quoted sentences are superseded as statements of fact. The venue's determination for an older settlement can be re-fetched, so that history is not unrecoverable. An audit-time fetch CAN reach a finalized market's determination through the archive.
+- **Not changed:** the decision to capture at settlement time and append-only, and the rule that a later check replays the record. A capture still records what we saw when we acted.
+- **Opened, not decided here:** whether audit-time checks should also read the archive, and a backfill of old determinations from it. Until one is decided, nothing is backfilled.
+
+**Erratum status:** Proposed 2026-09-30.

@@ -91,12 +91,25 @@ Index (BRTI) before 5 PM EDT** — not a spot price, and not CoinMarketCap.
 `domains/crypto/settlement_rules.py` carries `_DEFAULT_ORACLE = "CoinMarketCap"`, which is
 wrong on both the source and the statistic. Tracked in #2282.
 
-### Market lifetime
+### Market lifetime (corrected 2026-09-30)
 
-Kalshi **drops settled markets after roughly 2-3 months**. A determination not captured
-inside that window is unrecoverable — the observer is the only archive. Measured
-2026-09-18: August events still returned `finalized` with a result; July events returned
-HTTP 404. "We hold no capture" is therefore never evidence that a market is gone; ask.
+Kalshi's **LIVE** endpoints drop settled markets after roughly 2-3 months. Measured
+2026-09-18 (August events still `finalized` with a result, July events HTTP 404) and
+again 2026-09-30T01:22Z: `GET /trade-api/v2/markets/KXHIGHCHI-26JUL15-T96` → HTTP 404, and
+`GET /trade-api/v2/markets?event_ticker=KXHIGHCHI-26JUL15` → 0 markets, while a September
+event (`KXHIGHCHI-26SEP20`) still lists its 6.
+
+The venue's **ARCHIVE** keeps them: `GET /trade-api/v2/historical/markets/KXHIGHCHI-26JUL15-T96`
+→ `finalized`, `result` `yes`, `expiration_value` `95.00`, and
+`GET /trade-api/v2/historical/markets?event_ticker=KXHIGHCHI-26JUL15` → all 6 markets
+`finalized` (2026-09-30T01:22Z). It is public and cursor-paginated. For the five weather
+series it held 3,414 events / 20,484 markets, closing 2024-10-25 → 2026-09-27 (walked
+2026-09-27).
+
+So a 404 on the live endpoint is not evidence that a determination is lost: ask the
+archive. The earlier text here ("unrecoverable — the observer is the only archive") was
+wrong; ADR-026 Erratum 2026-09-30 records the correction. "We hold no capture" is still
+never evidence that a market is gone.
 
 ---
 
