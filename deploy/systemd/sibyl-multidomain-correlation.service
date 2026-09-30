@@ -15,12 +15,13 @@ Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbi
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Reads data/walkforward/<domain>.json files (produced by
+# Reads data/walkforward/*.json files (produced by
 # sibyl-walkforward-snapshot.timer 30 min earlier) and computes
 # pairwise PnL correlation + diversification ratio over the
 # trailing 12-week window. Writes
-# data/multidomain/correlation_<ISO-week>.json for the dashboard
-# "portfolio diversification + correlation drift" panel.
+# data/multidomain/correlation_<ISO-week>.json. Nothing reads that file:
+# no dashboard panel and nothing in src/ (#2422 names the trigger for fixing
+# how it keys a series).
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/multidomain_correlation_snapshot.py
 TimeoutStartSec=120
 MemoryMax=256M

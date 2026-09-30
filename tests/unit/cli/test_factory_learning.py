@@ -161,22 +161,25 @@ class TestCreateSettlementSubscribers:
 
     def test_persistence_path_set_on_bus(self, make_subscribers):
         """May 2 audit P1.7: settlement bus retry queue must persist across
-        restarts. Factory passes a per-domain-set path so the wrapped
-        SettlementBus writes pending events to disk after each publish."""
-        bus, _ = make_subscribers(["nfl"])
+        restarts. Factory passes a per-BOOK path (#2165 c; a process with no
+        book persists nothing, tests/unit/cli/test_settlement_retry_per_book.py)
+        so the wrapped SettlementBus writes pending events to disk after each
+        publish."""
+        bus, _ = make_subscribers(["nfl"], book_checkpoint="data/paper_nfl_state.json")
         # Whether bus is a PgEventBus (wrapping a SettlementBus) or a plain
         # SettlementBus, the persistence_path is set on the local bus.
         local = getattr(bus, "_local_bus", bus)
         assert local._persistence_path is not None
         assert "settlement_bus_retry" in str(local._persistence_path)
         # Domain key reflects the domain set
-        assert "nfl" in str(local._persistence_path)
+        assert local._persistence_path.name.startswith("nfl@")
 
     def test_persistence_path_differs_per_domain_set(self, make_subscribers):
         """Different domain combinations get different persistence files
-        so multi-trader processes don't race on the same JSONL."""
-        bus_a, _ = make_subscribers(["nfl"])
-        bus_b, _ = make_subscribers(["mlb"])
+        so multi-trader processes don't race on the same JSONL, even for one
+        checkpoint path."""
+        bus_a, _ = make_subscribers(["nfl"], book_checkpoint="data/state.json")
+        bus_b, _ = make_subscribers(["mlb"], book_checkpoint="data/state.json")
         a = getattr(bus_a, "_local_bus", bus_a)
         b = getattr(bus_b, "_local_bus", bus_b)
         assert a._persistence_path != b._persistence_path

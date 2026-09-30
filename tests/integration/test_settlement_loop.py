@@ -260,12 +260,11 @@ class TestFullSubscriberWiring:
     """create_settlement_subscribers() → verify all subscribers receive events."""
 
     def test_factory_wires_all_subscribers(self, tmp_path, monkeypatch) -> None:
-        # The factory writes PerModelTracker state to
-        # ``data/per_model_tracker/<domain_key>.json`` relative to CWD.
-        # Without an isolated CWD this test inherits gmk's live tracker
-        # state (3+ n_predictions from real settlements) and the
-        # equality below fails. The chdir scopes ALL relative-path
-        # persistence to tmp_path for the duration of the test.
+        # The factory persists a BOOK's PerModelTracker state under
+        # ``data/per_model_tracker/`` relative to CWD; called with no
+        # checkpoint or config path, as here, it persists nothing and the
+        # tracker counts in memory (#2165 c). The chdir still scopes any
+        # relative-path persistence the other subscribers do to tmp_path.
         monkeypatch.chdir(tmp_path)
         (tmp_path / "data" / "per_model_tracker").mkdir(parents=True, exist_ok=True)
 

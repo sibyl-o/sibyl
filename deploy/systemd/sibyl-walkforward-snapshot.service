@@ -15,11 +15,12 @@ Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbi
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Reads PerModelTracker persistence files (data/per_model_tracker/*.json)
-# and appends a weekly observation to data/walkforward/<domain>.json. The
-# dashboard "weekly Brier per domain" panel consumes those files. Cheap
-# and idempotent — re-runs in the same ISO week skip already-recorded
-# domains rather than appending duplicates.
+# Reads PerModelTracker persistence files (data/per_model_tracker/*.json, one
+# per book since #2165 c) and appends a weekly observation per domain to
+# data/walkforward/. Its readers are multidomain_correlation_snapshot.py and
+# correlation_stress_check.py; nothing in src/ reads those files, and no
+# dashboard panel does. Cheap and idempotent: a week already recorded is not
+# appended again, and a tracker file unchanged since the last snapshot is skipped.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/walkforward_snapshot.py
 TimeoutStartSec=120
 MemoryMax=256M

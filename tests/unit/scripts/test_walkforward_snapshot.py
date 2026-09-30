@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
+import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,21 +62,109 @@ class TestSnapshot:
         assert out[0]["accuracy"] == 0.6
         assert out[0]["brier"] == 0.25
         assert abs(out[0]["beta_posterior_mean"] - 35 / 60) < 1e-9
-        # A tracker file without a book key: the entry says so.
-        assert out[0]["scope"] == "book: (no checkpoint)"
+        # A tracker file without a book key is the pre-#2165 (c) per-domain file.
+        assert out[0]["scope"] == "legacy per-domain file (frozen)"
+        assert out[0]["domain"] == "nfl"
 
     def test_a_books_tracker_is_its_own_series(self, tmp_path: Path) -> None:
         """#2165 (c): each book has its own tracker file; two books of one domain are two
         series, each naming its book, never one merged by domain."""
         out_dir = tmp_path / "wf"
-        for book in ("data__a.json", "data__b.json"):
+        books = ("ckpt.a.json.0123456789ab", "ckpt.b.json.ba9876543210")
+        for book in books:
             tracker = tmp_path / "trackers" / f"weather@{book}.json"
             _write_tracker(tracker, {"weather": _domain_metrics("weather", 10, 6, 2.0, 7, 5)})
             walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W40")
-        for book in ("data__a.json", "data__b.json"):
+        for book in books:
             (entry,) = json.loads((out_dir / f"weather@{book}.json").read_text())
-            assert entry["scope"] == f"book: {book}"
+            assert entry["scope"] == f"checkpoint book: {book}"
+            assert entry["domain"] == "weather"
         assert not (out_dir / "weather.json").exists()
+
+    def test_a_config_book_says_so(self, tmp_path: Path) -> None:
+        tracker = tmp_path / "trackers" / "equities@cfg.paper_equities.toml.0123456789ab.json"
+        _write_tracker(tracker, {"equities": _domain_metrics("equities", 10, 6, 2.0, 7, 5)})
+        out_dir = tmp_path / "wf"
+        walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W40")
+        (entry,) = json.loads((out_dir / f"{tracker.stem}.json").read_text())
+        assert entry["scope"] == "config book: cfg.paper_equities.toml.0123456789ab"
+
+    def test_an_unrecognised_book_key_is_skipped_never_guessed(
+        self, tmp_path: Path, caplog
+    ) -> None:
+        """A key this script does not know (here, round 2's never-deployed shape) is not
+        labelled by a guess: it is skipped, and the log names it."""
+        tracker = tmp_path / "trackers" / "weather@data__a.json.json"
+        _write_tracker(tracker, {"weather": _domain_metrics("weather", 10, 6, 2.0, 7, 5)})
+        out_dir = tmp_path / "wf"
+        with caplog.at_level(logging.WARNING):
+            result = walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W40")
+        assert result == {} and not out_dir.exists()
+        assert any(tracker.name in r.getMessage() for r in caplog.records)
+
+    def test_a_tracker_not_modified_since_the_last_snapshot_is_skipped(
+        self, tmp_path: Path, caplog
+    ) -> None:
+        """#2165 (c) round 3: a frozen file must not append a flat week. gmk's crypto.json,
+        frozen since 08-28, appended W35-W39 identical. A tracker older than its series'
+        last write is skipped, and the log names it and its mtime."""
+        tracker = tmp_path / "trackers" / "crypto.json"
+        _write_tracker(tracker, {"crypto": _domain_metrics("crypto", 50, 30, 12.5, 35, 25)})
+        out_dir = tmp_path / "wf"
+        walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W39")
+        out_mtime = (out_dir / "crypto.json").stat().st_mtime
+        os.utime(tracker, (out_mtime - 3600, out_mtime - 3600))
+        with caplog.at_level(logging.INFO):
+            result = walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W40")
+        assert result == {"crypto": 0}
+        assert [e["week"] for e in json.loads((out_dir / "crypto.json").read_text())] == [
+            "2026-W39"
+        ]
+        assert any(
+            "crypto.json" in r.getMessage() and "mtime" in r.getMessage() for r in caplog.records
+        ), [r.getMessage() for r in caplog.records]
+
+    def test_control_a_tracker_modified_since_the_last_snapshot_appends(
+        self, tmp_path: Path
+    ) -> None:
+        tracker = tmp_path / "trackers" / "crypto.json"
+        _write_tracker(tracker, {"crypto": _domain_metrics("crypto", 50, 30, 12.5, 35, 25)})
+        out_dir = tmp_path / "wf"
+        walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W39")
+        out_mtime = (out_dir / "crypto.json").stat().st_mtime
+        os.utime(tracker, (out_mtime + 3600, out_mtime + 3600))
+        assert walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W40") == {"crypto": 1}
+
+    def test_control_an_equal_mtime_is_not_stale(self, tmp_path: Path) -> None:
+        """File mtimes are clock-coarse (a Linux jiffy): a tracker written in the same tick
+        as the snapshot is not older than it, so a new week still appends."""
+        tracker = tmp_path / "trackers" / "crypto.json"
+        _write_tracker(tracker, {"crypto": _domain_metrics("crypto", 50, 30, 12.5, 35, 25)})
+        out_dir = tmp_path / "wf"
+        walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W39")
+        out_ns = (out_dir / "crypto.json").stat().st_mtime_ns
+        os.utime(tracker, ns=(out_ns, out_ns))  # exact: a float round trip can lose ns
+        assert tracker.stat().st_mtime_ns == out_ns
+        assert walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W40") == {"crypto": 1}
+
+    def test_a_multi_domain_book_writes_one_series_per_domain(self, tmp_path: Path) -> None:
+        """#2165 (c) round 3: a book trading two domains (the crypto_nfl shape) has one
+        tracker file; each domain is its own series, named in its path and its entry."""
+        book = "ckpt.x.json.0123456789ab"
+        tracker = tmp_path / "trackers" / f"crypto_nfl@{book}.json"
+        _write_tracker(
+            tracker,
+            {
+                "crypto": _domain_metrics("crypto", 10, 6, 2.0, 7, 5),
+                "nfl": _domain_metrics("nfl", 20, 11, 4.0, 12, 10),
+            },
+        )
+        out_dir = tmp_path / "wf"
+        result = walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W40")
+        assert result == {"crypto": 1, "nfl": 1}
+        for domain, n in (("crypto", 10), ("nfl", 20)):
+            (entry,) = json.loads((out_dir / f"{domain}@{book}.json").read_text())
+            assert (entry["domain"], entry["n_predictions"]) == (domain, n)
 
     def test_idempotent_within_same_week(self, tmp_path: Path) -> None:
         tracker = tmp_path / "trackers" / "nfl.json"
