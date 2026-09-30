@@ -34,11 +34,18 @@ A READ FAULT IS NEVER A VERDICT (ruling (b), 2026-09-30). Lane S escapes to
 (``now < flip + LOOK_STEP``, measured here from the pre-registration), or ``R`` carries a
 comparison with ``look1_reached`` False. Anything else with no look-1 (``R`` None, an
 INSUFFICIENT with no comparison, look-1 reached but undecided) HOLDS ``look1_unreadable``
-at ERROR, and is never retired: the operator retires by hand. Each of Lane S's three
-STUCK holds (:data:`STUCK_CODES`) would otherwise hold silently forever, so each PAGES
-(:data:`EVENT_STUCK`, critical; one incident per θ, the cause in its details) on entry and
-on new evidence, and a clear sends :data:`EVENT_UNSTUCK` until the incident's close is
-scheduled. The incident store is the truth of both (:func:`_page`).
+at ERROR, and is never retired: the operator retires by hand. Each STUCK hold (Lane S's
+:data:`STUCK_CODES`, Lane P's :data:`PAPER_STUCK_CODES`: a first record that cannot be read
+or reads no known outcome, too) would otherwise hold silently forever, so each PAGES on
+entry and on new evidence, under its LANE's own event (:data:`EVENT_STUCK` for the shadow
+θ, :data:`EVENT_PAPER_STUCK` for the paper_active θ; critical; one incident per θ, the
+cause in its details), and a clear sends the lane's recovery until the incident's close is
+scheduled. The incident store is the truth of both (:func:`_page`); a lane reads and
+recovers only its own event, so neither touches the other's incident.
+
+Every automatic move needs ``F.outcome`` to be exactly FAIL, INSUFFICIENT or PASS: any
+other value holds ``look1_outcome_unknown`` (``Look1Record`` refuses one today; the guard
+is explicit so no future outcome is read as a PASS).
 
 A DRY RUN recomputes, reads and reports, but writes nothing: no look-1 record, no
 transition, no page. A would-be move is reported as
@@ -78,11 +85,27 @@ GRADUATION_DWELL = timedelta(days=7)
 LANE_P, LANE_S = "paper_active", "shadow"
 
 #: Lane S's holds that no later run clears by itself: each pages (ruling (b)).
-STUCK_CODES = frozenset({"look1_unreadable", "preregistration_unreadable", "look1_record_absent"})
-#: The page (critical) and its recovery (info); registered in ``monitoring.webhooks`` and
-#: paired in ``monitoring.incident_policy``.
+STUCK_CODES = frozenset(
+    {
+        "look1_unreadable",
+        "preregistration_unreadable",
+        "look1_record_absent",
+        "look1_record_unreadable",
+        "look1_outcome_unknown",
+    }
+)
+#: Lane P's: the paper_active θ's first record cannot be read, or reads no known outcome.
+PAPER_STUCK_CODES = frozenset({"look1_record_unreadable", "look1_outcome_unknown"})
+#: Each lane's page (critical) and recovery (info); registered in ``monitoring.webhooks``
+#: and paired in ``monitoring.incident_policy``. One pair PER LANE: the truth is read per
+#: (event, domain), and a recovery schedules the close of every active incident of its
+#: fault in the domain, so a shared pair would let one lane page over, or close, the other.
 EVENT_STUCK = "single_look_stuck"
 EVENT_UNSTUCK = "single_look_unstuck"
+EVENT_PAPER_STUCK = "single_look_paper_stuck"
+EVENT_PAPER_UNSTUCK = "single_look_paper_unstuck"
+#: The FIRST record's outcomes a lane acts on; anything else holds look1_outcome_unknown.
+_KNOWN_OUTCOMES = frozenset({"PASS", "FAIL", "INSUFFICIENT"})
 
 
 def single_look_canary(
@@ -137,8 +160,7 @@ def single_look_canary(
         result = {"lane": lane, "domain": domain, **result}
         if dry_run and result["decision"] in _MOVES:
             result["decision"] = f"dry_run_{result['decision']}"
-        if lane == LANE_S:
-            _page(domain, result, now=now, dry_run=dry_run)
+        _page(domain, result, tier=lane, now=now, dry_run=dry_run)
         lanes[lane] = result
         try:
             rl._append_audit(
@@ -184,12 +206,19 @@ def _notify(event_type: str, message: str, details: dict[str, Any], severity: st
     return deliver(event_type, message, details, severity)
 
 
-def _truth(domain: str) -> dict[str, Any] | None:
-    """The domain's latest stuck incident, in any state (the TRUTH), or None. Raises when
-    the store cannot be read."""
+def _truth(domain: str, event: str) -> dict[str, Any] | None:
+    """The domain's latest ``event`` incident, in any state (the TRUTH), or None. Raises
+    when the store cannot be read."""
     from sibyl.monitoring.incident_delivery import latest_incident
 
-    return latest_incident(EVENT_STUCK, domain)
+    return latest_incident(event, domain)
+
+
+#: Per lane: what counts as stuck, the tier's name in a message, the page and recovery.
+_PAGING: dict[str, tuple[frozenset[str], str, str]] = {
+    LANE_S: (STUCK_CODES, EVENT_STUCK, EVENT_UNSTUCK),
+    LANE_P: (PAPER_STUCK_CODES, EVENT_PAPER_STUCK, EVENT_PAPER_UNSTUCK),
+}
 
 
 def _send(event_type: str, message: str, details: dict[str, Any], severity: str) -> Delivery:
@@ -210,12 +239,12 @@ def _send(event_type: str, message: str, details: dict[str, Any], severity: str)
 TRUTH_OK, TRUTH_DISABLED, TRUTH_UNREADABLE = "ok", "disabled", "unreadable"
 
 
-def _read_truth(domain: str) -> tuple[str, dict[str, Any] | None]:
+def _read_truth(domain: str, event: str) -> tuple[str, dict[str, Any] | None]:
     """``(truth, latest)``: an unreadable store is never "no incident"."""
     from sibyl.monitoring.incident_delivery import IncidentsDisabled
 
     try:
-        return TRUTH_OK, _truth(domain)
+        return TRUTH_OK, _truth(domain, event)
     except IncidentsDisabled:
         return TRUTH_DISABLED, None
     except Exception:  # noqa: BLE001 — the caller decides what an unknown truth allows
@@ -275,11 +304,12 @@ def _page_reason(evidence: Evidence, truth: str, latest: dict[str, Any] | None) 
     return None if latest.get("close_reason") == "operator_resolved" else "returned"
 
 
-def _page(domain: str, lane: dict[str, Any], *, now: datetime, dry_run: bool) -> None:
-    """Page a stuck Lane S hold on ENTRY and on NEW EVIDENCE; recover on a clear.
+def _page(domain: str, lane: dict[str, Any], *, tier: str, now: datetime, dry_run: bool) -> None:
+    """Page a stuck hold of the ``tier`` lane on ENTRY and on NEW EVIDENCE; recover on a
+    clear. Each lane has its own event pair (:data:`_PAGING`) and reads only its own truth.
 
     #2427's lessons, round 3's above all: THE INCIDENT STORE IS THE TRUTH. Every run reads
-    the domain's latest ``single_look_stuck`` incident in any state
+    the domain's latest incident of the lane's event in any state
     (``monitoring.incident_delivery.latest_incident``); nothing local is remembered.
 
     - PAGE (critical) when the hold is stuck and :func:`_page_reason` says why. A day that
@@ -289,40 +319,43 @@ def _page(domain: str, lane: dict[str, Any], *, now: datetime, dry_run: bool) ->
       the old evidence there.
     - ONE INCIDENT PER θ. The message names only the θ; the cause and its text travel in
       the details, so the signature does not fork as the cause changes.
-    - RECOVER (info) on a run whose Lane S result is none of :data:`STUCK_CODES` (the read
-      succeeded, or the θ left the tier; the FREEZE keeps one shadow θ per domain, so that
-      is the domain's clear) while the latest incident is ACTIVE with its close not yet
-      scheduled. The ingress schedules the close of every active stuck incident of the
-      domain. It is re-sent every run until the store shows the close scheduled. An
-      unreadable store REFUSES the recovery (a WARNING): a recovery never goes out on an
-      unknown truth. With incidents disabled there is nothing to recover (and a stuck hold
-      pages Slack on every run: nothing remembers the page).
+    - RECOVER (info) on a run whose lane result is none of its stuck codes (the read
+      succeeded, or the θ left the tier; one shadow θ and one paper_active θ per domain,
+      so that is the lane's clear) while the latest incident is ACTIVE with its close not
+      yet scheduled. The ingress schedules the close of every active incident of the
+      lane's event in the domain. It is re-sent every run until the store shows the close
+      scheduled. An unreadable store REFUSES the recovery (a WARNING): a recovery never goes
+      out on an unknown truth. With incidents disabled there is nothing to recover (and a
+      stuck hold pages Slack on every run: nothing remembers the page).
 
     A ``lane_error`` tells nothing: no page, no recovery. A dry run reads nothing and sends
     nothing.
     """
     if lane.get("decision") == "lane_error":
         return
-    stuck = lane.get("code") in STUCK_CODES
+    codes, event, _recovery = _PAGING[tier]
+    stuck = lane.get("code") in codes
     if dry_run:
         if stuck:
             lane["page"] = "would_page"
         return
-    truth, latest = _read_truth(domain)
+    truth, latest = _read_truth(domain, event)
     if stuck:
-        _page_stuck(domain, lane, now=now, truth=truth, latest=latest)
+        _page_stuck(domain, lane, tier=tier, now=now, truth=truth, latest=latest)
     else:
-        _recover(domain, lane, truth=truth, latest=latest)
+        _recover(domain, lane, tier=tier, truth=truth, latest=latest)
 
 
 def _page_stuck(
     domain: str,
     lane: dict[str, Any],
     *,
+    tier: str,
     now: datetime,
     truth: str,
     latest: dict[str, Any] | None,
 ) -> None:
+    _codes, event, _recovery = _PAGING[tier]
     model_id, cause, version = lane.get("model_id"), lane.get("code"), lane.get("model_version")
     evidence: Evidence = (str(model_id), _version(version), str(cause))
     why = _page_reason(evidence, truth, latest)
@@ -332,8 +365,8 @@ def _page_stuck(
     then = _details_of(latest) if (latest or {}).get("active") else None
     since = then.get("since") if isinstance(then, dict) and then.get("model") == model_id else None
     delivery = _send(
-        EVENT_STUCK,
-        f"{domain} shadow {model_id}: the single-look canary is stuck and holds it on every "
+        event,
+        f"{domain} {tier} {model_id}: the single-look canary is stuck and holds it on every "
         "run (it is never retired automatically); see details.cause and the S3 runbook",
         {
             "domain": domain,
@@ -347,7 +380,7 @@ def _page_stuck(
     )
     lane["page"] = "sent" if (delivery.slack or delivery.incident) else "send_failed"
     lane["page_why"] = why
-    after_truth, after = _read_truth(domain)
+    after_truth, after = _read_truth(domain, event)
     if after_truth == TRUTH_DISABLED:
         if not delivery.slack:
             logger.warning(
@@ -378,8 +411,9 @@ def _page_stuck(
 
 
 def _recover(
-    domain: str, lane: dict[str, Any], *, truth: str, latest: dict[str, Any] | None
+    domain: str, lane: dict[str, Any], *, tier: str, truth: str, latest: dict[str, Any] | None
 ) -> None:
+    _codes, event, recovery = _PAGING[tier]
     if truth == TRUTH_DISABLED:
         return  # no incident exists to recover
     if truth != TRUTH_OK:
@@ -394,8 +428,8 @@ def _recover(
         return  # nothing open, or its close is already scheduled
     was = _evidence(_details_of(latest))
     _send(
-        EVENT_UNSTUCK,
-        f"{domain}: the single-look canary is no longer stuck",
+        recovery,
+        f"{domain} {tier}: the single-look canary is no longer stuck",
         {
             "domain": domain,
             "model": was[0] if was else None,
@@ -404,7 +438,7 @@ def _recover(
         },
         "info",
     )
-    after_truth, after = _read_truth(domain)
+    after_truth, after = _read_truth(domain, event)
     scheduled = after_truth == TRUTH_OK and (
         after is None or not after.get("active") or bool(after.get("closing"))
     )
@@ -641,6 +675,8 @@ def _lane_p(
             **out,
             **_insufficient(f, registry, theta, tier=LANE_P, now=now, dry_run=dry_run),
         }
+    if f.outcome not in _KNOWN_OUTCOMES:
+        return {**out, **_outcome_unknown(theta, f)}
     # PASS: graduation is operator-only (Q1). Nothing is written, in any mode.
     logger.warning(GRADUATION_WARNING.format(model_id=theta.model_id, version=theta.version))
     return {
@@ -767,7 +803,27 @@ def _lane_s(
             **out,
             **_insufficient(f, registry, theta, tier="shadow_production", now=now, dry_run=dry_run),
         }
+    if f.outcome not in _KNOWN_OUTCOMES:
+        return {**out, **_outcome_unknown(theta, f)}
     return {**out, **_edge_a(domain, registry, theta, domain_cfg, now=now, dry_run=dry_run)}
+
+
+def _outcome_unknown(theta: ModelEntry, f: Any) -> dict[str, Any]:
+    """A first record whose outcome is none of FAIL / INSUFFICIENT / PASS: never read as a
+    PASS. Held, and paged (a stuck code for both lanes)."""
+    logger.error(
+        "single-look canary: %s v%s's first look-1 record reads outcome %r, none of %s; held",
+        theta.model_id,
+        theta.version,
+        f.outcome,
+        sorted(_KNOWN_OUTCOMES),
+    )
+    return {
+        "decision": "hold",
+        "code": "look1_outcome_unknown",
+        "reason": f"{theta.model_id}: its first look-1 record reads {f.outcome!r}, none of "
+        f"{sorted(_KNOWN_OUTCOMES)}; held",
+    }
 
 
 def _look1_record(domain: str, theta: Any, lc: Any, look1: str) -> look1_decisions.Look1Record:
@@ -827,25 +883,38 @@ def _record(store: Any, domain: str, theta: ModelEntry, lc: Any, look1: str) -> 
     look1_decisions.record_first(store, record)
 
 
+def _window(start: Any, end: Any) -> list[str | None]:
+    """A look window normalized to UTC instants (ISO), so the same instant in another
+    offset compares equal; an unreadable bound is None."""
+    return [
+        (i.astimezone(UTC).isoformat() if i else None) for i in (_instant(start), _instant(end))
+    ]
+
+
 def _report_drift(out: dict[str, Any], theta: ModelEntry, f: Any, lc: Any, look1: str) -> None:
-    """A recompute that differs from the first record (outcome or event set) is REPORTED,
-    never acted on: the first durable decision stands (§3.2 step 3)."""
+    """A recompute that differs from the first record (outcome, event set, or look window)
+    is REPORTED, never acted on: the first durable decision stands (§3.2 step 3)."""
     inputs = (getattr(lc, "paired", None) or {}).get("verdict_inputs") or {}
     sha = inputs.get("event_set_sha256")
-    if look1 == f.outcome and sha == f.event_set_sha256:
+    window = inputs.get("window") or [None, None]
+    first_w, redo_w = _window(f.window_start, f.window_end), _window(window[0], window[1])
+    if look1 == f.outcome and sha == f.event_set_sha256 and first_w == redo_w:
         return
     out["look1_drift"] = {
-        "first": {"outcome": f.outcome, "event_set_sha256": f.event_set_sha256},
-        "recompute": {"outcome": look1, "event_set_sha256": sha},
+        "first": {"outcome": f.outcome, "event_set_sha256": f.event_set_sha256, "window": first_w},
+        "recompute": {"outcome": look1, "event_set_sha256": sha, "window": redo_w},
     }
     logger.warning(
-        "single-look canary: look1_drift for %s: the first record is %s (event set %s), this "
-        "recompute is %s (event set %s); the first record stands, nothing is acted on",
+        "single-look canary: look1_drift for %s: the first record is %s (event set %s, window "
+        "%s), this recompute is %s (event set %s, window %s); the first record stands, nothing "
+        "is acted on",
         theta.model_id,
         f.outcome,
         f.event_set_sha256,
+        first_w,
         look1,
         sha,
+        redo_w,
     )
 
 

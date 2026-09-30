@@ -40,9 +40,12 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
         # and on each NEW failure, never re-sent on a quiet day; one fixed message per
         # domain, so one incident per domain.
         "flip_write_failed",
-        # The single-look canary's stuck holds (RSI S3a-2a): one incident per θ, paged
-        # on every run until the hold clears or the operator retires the θ.
+        # The single-look canary's stuck holds (RSI S3a-2a): one incident per θ, paged on
+        # entry and on NEW evidence (never re-sent on a day that repeats it); a clear's
+        # recovery is re-sent until the close is scheduled. One pair per lane: the shadow
+        # θ, and the paper_active θ.
         "single_look_stuck",
+        "single_look_paper_stuck",
     }
 )
 
@@ -73,9 +76,12 @@ RECOVERY_PAIRS: dict[str, str] = {
     # domain's streak is 0 AND its latest attempt is a PASS newer than the paged
     # failures, never per θ; it stays pending until the store shows the close scheduled.
     "flip_write_failed": "flip_write_recovered",
-    # Fired once, by the canary, on the first run whose weather shadow lane is not stuck.
-    # The FREEZE keeps at most one weather shadow θ, so that is the domain's FULL clear.
+    # Sent by the canary on each run whose weather shadow lane is not stuck while the
+    # incident is active and its close not yet scheduled (retried until it is). The FREEZE
+    # keeps at most one weather shadow θ, so that is the lane's FULL clear.
     "single_look_stuck": "single_look_unstuck",
+    # The same for the paper_active lane (at most one paper_active θ per domain).
+    "single_look_paper_stuck": "single_look_paper_unstuck",
 }
 
 # Reverse: recovery event_type -> the fault it resolves.

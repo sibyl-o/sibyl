@@ -219,8 +219,10 @@ class _R:
         sha: str = SHA_A,
         ci_low: float | None = None,
         by_model: dict[str, tuple[str, bool]] | None = None,
+        window: list[str] | None = None,
     ) -> None:
         self.verdict, self.look1, self.sha, self.ci_low = verdict, look1, sha, ci_low
+        self.window = window
         self.by_model = by_model or {}
         self.calls: list[str] = []
 
@@ -257,7 +259,7 @@ class _R:
             paired={
                 "verdict_inputs": {
                     "look1_reached": look1,
-                    "window": [FLIP.isoformat(), now.isoformat()],
+                    "window": self.window or [FLIP.isoformat(), now.isoformat()],
                     "event_set_sha256": self.sha,
                     "n_dates": 14,
                     "seed": 424242,
@@ -674,8 +676,16 @@ def test_s_a_later_run_acts_on_the_first_record_not_the_recompute(
     assert s["decision"] == "hold", s  # the PASS ladder, held by the serving interlock
     assert s["code"] == "serving_interlock", s
     assert s["look1_drift"] == {
-        "first": {"outcome": "PASS", "event_set_sha256": SHA_A},
-        "recompute": {"outcome": "FAIL", "event_set_sha256": SHA_B},
+        "first": {
+            "outcome": "PASS",
+            "event_set_sha256": SHA_A,
+            "window": [FLIP.isoformat(), LOOK1_AT.isoformat()],
+        },
+        "recompute": {
+            "outcome": "FAIL",
+            "event_set_sha256": SHA_B,
+            "window": [FLIP.isoformat(), (LOOK1_AT + timedelta(days=1)).isoformat()],
+        },
     }
     assert db.store[_key()] == before
     assert _status(registry, THETA) == "shadow_production"
@@ -1653,7 +1663,28 @@ def test_b_the_events_are_registered_severed_and_paired() -> None:
         "look1_unreadable",
         "preregistration_unreadable",
         "look1_record_absent",
+        "look1_record_unreadable",
+        "look1_outcome_unknown",
     }
+    assert slc_mod.PAPER_STUCK_CODES == {"look1_record_unreadable", "look1_outcome_unknown"}
+    assert (slc_mod.EVENT_PAPER_STUCK, slc_mod.EVENT_PAPER_UNSTUCK) == (
+        "single_look_paper_stuck",
+        "single_look_paper_unstuck",
+    )
+    assert {"single_look_paper_stuck", "single_look_paper_unstuck"} <= webhooks.ALL_EVENT_TYPES
+    assert webhooks.DEFAULT_SEVERITY["single_look_paper_stuck"] == webhooks.SEVERITY_CRITICAL
+    assert webhooks.DEFAULT_SEVERITY["single_look_paper_unstuck"] == webhooks.SEVERITY_INFO
+    assert "single_look_paper_stuck" in incident_policy.INCIDENT_EVENT_TYPES
+    assert incident_policy.RECOVERY_PAIRS["single_look_paper_stuck"] == "single_look_paper_unstuck"
+
+
+def test_every_single_look_domain_is_live_gated() -> None:
+    """The dispatch is ``SINGLE_LOOK_DOMAINS ∩ LIVE_GATE_DOMAINS``: a single-look domain
+    outside the live gate would fall through to the generic canary silently."""
+    from sibyl.autopilot.live_confirmation import LIVE_GATE_DOMAINS, SINGLE_LOOK_DOMAINS
+
+    assert SINGLE_LOOK_DOMAINS
+    assert SINGLE_LOOK_DOMAINS <= LIVE_GATE_DOMAINS
 
 
 def test_a_fail_before_look1_never_revokes_or_records(
@@ -1949,9 +1980,10 @@ def test_r3_a_lane_error_neither_pages_nor_recovers(
     import sibyl.autopilot.single_look_canary as slc_mod
 
     pages.store.fail_read = True  # would page (fail-open) if a lane_error were read as stuck
-    lane = {"decision": "lane_error", "code": "lane_error"}
-    slc_mod._page("weather", lane, now=FLIP, dry_run=False)
-    assert pages.sent == [] and "page" not in lane and "recovery" not in lane
+    for tier in (slc_mod.LANE_S, slc_mod.LANE_P):
+        lane = {"decision": "lane_error", "code": "lane_error"}
+        slc_mod._page("weather", lane, tier=tier, now=FLIP, dry_run=False)
+        assert pages.sent == [] and "page" not in lane and "recovery" not in lane
 
 
 _EV = ("weather_blend_x", 3, "look1_unreadable")
@@ -2013,6 +2045,170 @@ def test_r3_a_missing_version_on_both_sides_is_the_same_evidence() -> None:
 
     stored = _inc({"model": _EV[0], "model_version": None, "cause": _EV[2]})
     assert slc_mod._page_reason((_EV[0], None, _EV[2]), "ok", stored) is None
+
+
+# ═══ The S3a-2a panel's round-1 fold (tau, 2026-09-30) ═══════════════════════════
+
+
+def test_f1_an_unreadable_record_in_lane_s_pages_with_no_incident(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
+) -> None:
+    """OpenAI (HIGH): look1_record_unreadable was not a stuck code, so a read fault was
+    read as a CLEAR: no page with no incident."""
+    _world(registry, tmp_path)
+    db = _Db(LOOK1_AT)
+    _prereg(db)
+    db.fail_store_read = True
+    r = _run(registry, tmp_path, db, _R(lc.FAIL_SUPERIORITY, look1=True))
+    assert (r["shadow"]["code"], r["shadow"]["page_why"]) == ("look1_record_unreadable", "entry")
+    assert pages.events() == ["single_look_stuck"]
+
+
+def test_f1_an_unreadable_record_in_lane_s_is_never_a_recovery(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
+) -> None:
+    """... and with an open stuck incident, the read fault was a RECOVERY (it closed it)."""
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    db.fail_store_read = True
+    r = _run(registry, tmp_path, db, _R(lc.FAIL_SUPERIORITY, look1=True), now=LOOK1_AT)
+    assert (r["shadow"]["code"], r["shadow"]["page_why"]) == (
+        "look1_record_unreadable",
+        "new_evidence",
+    )
+    assert "single_look_unstuck" not in pages.events()
+    (row,) = pages.store.open_rows()
+    assert row["closing"] is False
+
+
+def test_f1_an_unreadable_record_in_lane_p_pages_its_own_event_and_recovers_it(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
+) -> None:
+    """GLM: the paper_active θ's unreadable record was a SILENT forever-hold. It pages its
+    own event, stands on a repeat, and recovers (its own event) once the read succeeds."""
+    _world(registry, tmp_path, shadow=None, paper_active=THETA)
+    db = _Db(LOOK1_AT)
+    db.fail_store_read = True
+    r1 = _run(registry, tmp_path, db, _R(lc.FAIL_SUPERIORITY, look1=True))
+    r2 = _run(registry, tmp_path, db, _R(lc.FAIL_SUPERIORITY, look1=True))
+    assert [r["paper_active"]["page"] for r in (r1, r2)] == ["sent", "standing"]
+    db.fail_store_read = False  # readable again: ABSENT, no_look1_record (not stuck)
+    r3 = _run(registry, tmp_path, db, _R(lc.FAIL_SUPERIORITY, look1=True))
+    assert r3["paper_active"]["code"] == "no_look1_record"
+    assert r3["paper_active"]["recovery"] == "scheduled"
+    assert pages.events() == ["single_look_paper_stuck", "single_look_paper_unstuck"]
+
+
+def test_f1_both_lanes_stuck_page_once_each_and_never_touch_each_other(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
+) -> None:
+    """One pair PER LANE: a shared event would read one latest incident per domain for
+    both lanes and ping-pong "new evidence" every run, and one lane's recovery would
+    schedule the close of the other's incident."""
+    _world(registry, tmp_path, shadow=THETA, paper_active=THETA2)
+    db = _Db(LOOK1_AT)
+    _prereg(db)
+    db.fail_store_read = True
+    for _ in range(3):
+        _run(registry, tmp_path, db, _R(lc.FAIL_SUPERIORITY, look1=True))
+    assert sorted(pages.events()) == ["single_look_paper_stuck", "single_look_stuck"]
+    registry.deprecate(THETA)  # the operator retires the shadow θ: Lane S clears
+    _run(registry, tmp_path, db, _R(lc.FAIL_SUPERIORITY, look1=True))
+    assert pages.events()[-1] == "single_look_unstuck"
+    paper = [r for r in pages.store.rows.values() if r["type"] == "single_look_paper_stuck"]
+    (p,) = paper
+    assert (p["state"], p["closing"]) == ("open", False)  # Lane S's clear left it alone
+
+
+def _unknown_outcome(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``read_first`` answering a record whose outcome is none of the three (Look1Record
+    refuses one today; the guard must not read it as a PASS)."""
+    import dataclasses
+
+    real = L.read_first
+
+    def read_first(store: Any, key: str) -> Any:
+        f = real(store, key)
+        if isinstance(f, L.Look1Record):
+            f = dataclasses.replace(f)
+            object.__setattr__(f, "outcome", "MAYBE")
+        return f
+
+    monkeypatch.setattr(L, "read_first", read_first)
+
+
+@pytest.mark.parametrize("tier", ["shadow", "paper_active"])
+def test_f3_an_unknown_first_outcome_holds_and_pages_never_a_pass(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    state_path: Path,
+    pages: _Pages,
+    monkeypatch: pytest.MonkeyPatch,
+    tier: str,
+) -> None:
+    """GLM: anything not FAIL/INSUFFICIENT was routed as a PASS (Edge A / graduation)."""
+    if tier == "shadow":
+        _world(registry, tmp_path)
+    else:
+        _world(registry, tmp_path, shadow=None, paper_active=THETA)
+    db = _Db(LOOK1_AT)
+    _prereg(db)
+    _seed(db, "PASS")
+    _unknown_outcome(monkeypatch)
+    r = _run(registry, tmp_path, db, _R(lc.PASS_SUPERIORITY, look1=True))
+    lane = r[tier]
+    assert (lane["decision"], lane["code"]) == ("hold", "look1_outcome_unknown"), lane
+    assert _transitions(registry, THETA) == []
+    assert "readiness" not in lane  # never graduation's PASS path
+    assert pages.events() == [
+        "single_look_stuck" if tier == "shadow" else "single_look_paper_stuck"
+    ]
+
+
+def test_f2_a_later_window_with_the_same_outcome_and_events_is_drift(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path
+) -> None:
+    """OpenAI (MEDIUM): drift returned early on the same outcome and event set, blind to
+    look-1 SLIDING to a later look with the same events."""
+    _world(registry, tmp_path)
+    db = _Db(LOOK1_AT + timedelta(days=1))
+    _prereg(db)
+    _seed(db, "PASS", sha=SHA_A)
+    later = [FLIP.isoformat(), (LOOK1_AT + timedelta(days=1)).isoformat()]
+    r = _run(
+        registry,
+        tmp_path,
+        db,
+        _R(lc.PASS_SUPERIORITY, look1=True, sha=SHA_A, window=later),
+        now=LOOK1_AT + timedelta(days=1),
+    )
+    drift = r["shadow"]["look1_drift"]
+    assert drift["first"]["window"] == [FLIP.isoformat(), LOOK1_AT.isoformat()]
+    assert drift["recompute"]["window"] == later
+    assert drift["first"]["outcome"] == drift["recompute"]["outcome"] == "PASS"
+
+
+def test_f2_control_the_same_window_in_another_offset_is_no_drift(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path
+) -> None:
+    from datetime import timezone
+
+    eastern = timezone(timedelta(hours=-4))
+    _world(registry, tmp_path)
+    db = _Db(LOOK1_AT + timedelta(days=1))
+    _prereg(db)
+    _seed(db, "PASS", sha=SHA_A)
+    same = [FLIP.astimezone(eastern).isoformat(), LOOK1_AT.astimezone(eastern).isoformat()]
+    r = _run(
+        registry,
+        tmp_path,
+        db,
+        _R(lc.PASS_SUPERIORITY, look1=True, sha=SHA_A, window=same),
+        now=LOOK1_AT + timedelta(days=1),
+    )
+    assert "look1_drift" not in r["shadow"], r["shadow"]
 
 
 # ═══ The soak clock: §3.3's DELIBERATE choice, now explicit (tau, 2026-09-30) ══════

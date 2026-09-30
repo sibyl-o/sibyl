@@ -320,6 +320,9 @@ def test_recovery_pairs_are_full_clear_semantics():
         # lane is NOT stuck; the FREEZE keeps at most one weather shadow θ, so that is the
         # domain's full clear (RSI S3a-2a).
         "single_look_stuck",
+        # ... and single_look_paper_unstuck only on a run whose weather paper_active lane
+        # is NOT stuck; at most one paper_active θ per domain, so the same (RSI S3a-2a).
+        "single_look_paper_stuck",
     }
     assert set(policy.RECOVERY_PAIRS) == FULL_CLEAR_CONFIRMED, (
         "RECOVERY_PAIRS gained an entry whose recovery semantics have not "

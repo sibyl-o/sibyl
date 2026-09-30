@@ -83,9 +83,14 @@ EVENT_FLIP_WRITE_RECOVERED = "flip_write_recovered"
 # is held on every run by a state no later run clears by itself (its look-1 cannot be
 # read, its pre-registration cannot be read, or its look-1 record never lands). The θ is
 # never retired on a fault, so without a page it would hold the tier silently forever.
-# One incident per θ (the cause is in the details); the recovery fires once it clears.
+# One incident per θ (the cause is in the details), paged on entry and on new evidence;
+# the recovery is re-sent on each clear run until the incident's close is scheduled.
 EVENT_SINGLE_LOOK_STUCK = "single_look_stuck"
 EVENT_SINGLE_LOOK_UNSTUCK = "single_look_unstuck"
+# The same for weather's PAPER_ACTIVE θ (its first look-1 record cannot be read, or reads
+# no known outcome): its own pair, so neither lane's page or recovery touches the other's.
+EVENT_SINGLE_LOOK_PAPER_STUCK = "single_look_paper_stuck"
+EVENT_SINGLE_LOOK_PAPER_UNSTUCK = "single_look_paper_unstuck"
 
 ALL_EVENT_TYPES = frozenset(
     {
@@ -111,6 +116,8 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_FLIP_WRITE_RECOVERED,
         EVENT_SINGLE_LOOK_STUCK,
         EVENT_SINGLE_LOOK_UNSTUCK,
+        EVENT_SINGLE_LOOK_PAPER_STUCK,
+        EVENT_SINGLE_LOOK_PAPER_UNSTUCK,
     }
 )
 
@@ -157,6 +164,9 @@ DEFAULT_SEVERITY: dict[str, str] = {
     # Critical: the in-flight θ holds weather's shadow tier (the FREEZE) until a human acts.
     EVENT_SINGLE_LOOK_STUCK: SEVERITY_CRITICAL,
     EVENT_SINGLE_LOOK_UNSTUCK: SEVERITY_INFO,
+    # Critical: the served paper_active θ is held with no readable decision until a human acts.
+    EVENT_SINGLE_LOOK_PAPER_STUCK: SEVERITY_CRITICAL,
+    EVENT_SINGLE_LOOK_PAPER_UNSTUCK: SEVERITY_INFO,
 }
 
 

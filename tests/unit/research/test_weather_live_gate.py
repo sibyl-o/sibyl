@@ -1302,3 +1302,38 @@ def test_a_leg_seen_open_before_the_look_and_settled_after_it_never_moves_look1(
     assert got.verdict_inputs["window"] == [FLIP.isoformat(), LOOK1.isoformat()]
     assert got.verdict_inputs["n_events"] == 60
     assert got.verdict_inputs["event_set_sha256"] == unsaid.verdict_inputs["event_set_sha256"]
+
+
+class _WallClock(datetime):
+    """``datetime`` with ``now()`` pinned to ``at``: a reader that used the wall clock
+    would see the recompute instant, not the look."""
+
+    at = LOOK1
+
+    @classmethod
+    def now(cls, tz=None):  # noqa: ANN001, ANN206
+        return cls.at if tz is None else cls.at.astimezone(tz)
+
+
+def test_the_24h_wait_is_measured_to_the_look_never_the_wall_clock(
+    market_theta, monkeypatch
+) -> None:
+    """Kimi's condition, verified by tau: ``settleable(..., now=window_end)`` anchors the
+    24 h wait for a DETERMINED (not finalized) verdict to the look instant. A capture 12 h
+    before the look is not settleable AT the look, and a recompute two days later, with
+    the wall clock there, must say the same: the same window, events and verdict."""
+    late = _late_event()
+    db = _merge(_events(WINNERS), late)
+    for t in late.captures:
+        db.captured_at[t] = LOOK1 - timedelta(hours=12)
+        db.determined_since[t] = LOOK1 - timedelta(hours=12)
+    unsaid = _compare(_with_late(None), market_theta)
+    runs = []
+    for wall in (LOOK1 + timedelta(hours=1), LOOK1 + timedelta(hours=48)):
+        monkeypatch.setattr(wf, "datetime", type("_Pinned", (_WallClock,), {"at": wall}))
+        runs.append(_compare(db, market_theta, as_of=wall))
+    for pc in runs:
+        assert pc.verdict_inputs["window"] == [FLIP.isoformat(), LOOK1.isoformat()]
+        assert pc.verdict_inputs["n_events"] == 60
+        assert pc.verdict_inputs["event_set_sha256"] == unsaid.verdict_inputs["event_set_sha256"]
+    assert _decide(runs[0]).verdict == _decide(runs[1]).verdict
