@@ -1,0 +1,52 @@
+[Unit]
+Description=Sibyl weather-round straddle tripwire (#2436): events scored in two rounds
+Documentation=file:/home/sibyl/sibyl/src/sibyl/doctor/probes/weather_straddle.py
+After=network-online.target
+Wants=network-online.target
+
+# A weather event scored in two rounds costs the older round: the paired gate's F1 rule
+# skips it, the earliest flip slides a week, and the round says nothing (#2436). The
+# wrapper runs the read-only `weather_straddle` doctor probe (which calls the round's own
+# loader) and pages: critical for an event the round would score on part of its legs
+# while the rest are still open (with the hours left), warning for one two rounds hold.
+# It feeds no gate.
+#
+# TIMER-TRIGGERED ONLY: no [Install] section, so the service itself is never started at
+# login. The timer is Persistent, so a run missed while the host was down fires at boot:
+# the pg_isready wait below holds it until Postgres answers.
+
+[Service]
+Type=oneshot
+# /etc/sibyl/env ONLY, as the sibling user units: a user-scope unit cannot read the
+# repo-root .env (mode 0600; the PR #65 / 2026-05-13 outage).
+EnvironmentFile=/etc/sibyl/env
+# NO process-wide PGOPTIONS: the probe runs its reads inside ONE `SET TRANSACTION READ
+# ONLY` transaction, which the database enforces for that transaction alone. A unit-wide
+# default_transaction_read_only would also refuse the page's incident record, which the
+# notifier writes in its own transaction (the pool may even hand it the probe's
+# connection; READ ONLY is transaction-scoped), and, unquoted, systemd splits its value at
+# the space, leaving PGOPTIONS=-c.
+WorkingDirectory=/home/sibyl/sibyl
+# Wait for Postgres (a Persistent catch-up at boot can precede it), as the settlement
+# reconciler does.
+ExecStartPre=/usr/bin/timeout 120 /bin/sh -c 'until /usr/bin/pg_isready -h 127.0.0.1 -p 5432 -q; do sleep 2; done'
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_straddle_check.py
+
+# 42 = detected and every page delivered; 0 = clean. 1 means the probe could not read or
+# refused (inside the round's firing window, while the round runs, when this week's round
+# has not fired, or with the timer's last trigger unknown outside the pre-round hours),
+# found the recorded rounds unreadable, a page was not delivered, or the script broke:
+# NOT blessed, so it fails the unit.
+SuccessExitStatus=0 42
+
+# The round's own loader over one week of the cohort at each instant of the as_of window
+# where its answer can change (normally two), one ledger read and one verdict lookup, two
+# read-only `systemctl --user` calls and the state file: seconds.
+TimeoutStartSec=300
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-weather-straddle
