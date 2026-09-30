@@ -76,10 +76,14 @@ logger = logging.getLogger(__name__)
 
 # ADR-021 #24 tripwire (never-silent guard): counts predictions recorded via the
 # ``signal.model_prob`` fallback on a side='no' signal with NO ``forecast_prob``
-# stamp. That fallback records the SIDE-RELATIVE bet-confidence as the P(YES)
-# forecast — the exact bug that corrupted every crypto signal_ensemble row
-# (Brier(p)=0.73-0.83 vs Brier(1-p)=0.15-0.19 on side='no'). Module-level so
-# ops/tests can read it; WARNING once per process per model_id, then debug.
+# stamp. By the Signal contract that fallback records the SIDE-RELATIVE
+# bet-confidence as the P(YES) forecast — the exact bug that corrupted every crypto
+# signal_ensemble row (Brier(p)=0.73-0.83 vs Brier(1-p)=0.15-0.19 on side='no'). A
+# producer that breaks the contract records whatever it put in model_prob instead:
+# directional's exits carried P(YES) until #2165 (b), so their rows were right by
+# accident and the warning named the wrong space. Either way the row's convention is
+# unproven. Module-level so ops/tests can read it; WARNING once per process per
+# model_id, then debug.
 SIDE_RELATIVE_NO_FALLBACKS = 0
 _side_relative_warned_models: set[str] = set()
 
@@ -91,9 +95,10 @@ def _note_side_relative_no_fallback(model_id: str, contract_id: str) -> None:
     _side_relative_warned_models.add(model_id)
     log(
         "AlphaEventLedger: side='no' prediction %s (model %s) carries NO "
-        "forecast_prob stamp — recording side-relative model_prob as "
-        "predicted_prob (P(bet side), NOT P(YES)). Brier/IC for this model is "
-        "corrupted until the emitting strategy stamps forecast_prob "
+        "forecast_prob stamp — recording model_prob as predicted_prob, which the "
+        "Signal contract makes side-relative (P(bet side), NOT P(YES)); a producer "
+        "that breaks the contract records its own convention. Either way this row's "
+        "convention is unproven until the emitting strategy stamps forecast_prob "
         "(ADR-021 #24; fallback_count=%d)",
         contract_id,
         model_id,

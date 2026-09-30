@@ -1400,8 +1400,8 @@ class DirectionalStrategy(TradingStrategy):
         # only the model knows whether that something is this contract's event (economics
         # CPI and MLB away tickers stamp a forecast_prob of a different event;
         # MEASUREMENT_TABLE.md, #2315). So the declaration is the model's attestation or
-        # nothing, in which case the ledger records 'unknown'. Exits never reach here, so
-        # they carry no forecast_prob and stay undeclared (PR-1 changes labels only).
+        # nothing, in which case the ledger records 'unknown'. Exits apply the same rule in
+        # `_exit_signal` (#2165 b).
         attested_by = attestation_of(prediction.full_output)
         if attested_by is not None:
             declare(signal_metadata, ProbConvention.P_YES, directional_basis(attested_by))
@@ -1572,16 +1572,14 @@ class DirectionalStrategy(TradingStrategy):
                 meta["partial_exit"] = True
                 meta["partial_qty"] = partial_qty
                 meta["remaining_qty"] = held_pos.quantity - partial_qty
-                return Signal(
-                    contract_id=contract_id,
-                    side=exit_side,
+                return self._exit_signal(
+                    prediction,
+                    contract_id,
+                    exit_side,
+                    meta,
                     quantity=partial_qty,
                     price_cents=exit_price,
                     edge_cents=abs(edge_cents),
-                    model_prob=prediction.probability,
-                    confidence=prediction.confidence,
-                    strategy=self.name,
-                    metadata=meta,
                 )
 
         if held_pos.side == Side.YES:
@@ -1606,16 +1604,14 @@ class DirectionalStrategy(TradingStrategy):
                 # trap an over-cap position — 2026-07-16 MLB NYMPHI).
                 meta = self._build_signal_metadata(prediction, contract_id)
                 meta["exit"] = True
-                return Signal(
-                    contract_id=contract_id,
-                    side=Side.NO,  # Selling YES = buying NO
+                return self._exit_signal(
+                    prediction,
+                    contract_id,
+                    Side.NO,  # Selling YES = buying NO
+                    meta,
                     quantity=held_pos.quantity,
                     price_cents=no_price,
                     edge_cents=abs(edge_cents),
-                    model_prob=prediction.probability,
-                    confidence=prediction.confidence,
-                    strategy=self.name,
-                    metadata=meta,
                 )
         elif held_pos.side == Side.NO:
             # We hold NO. Inverted edge = -edge_cents.
@@ -1636,16 +1632,14 @@ class DirectionalStrategy(TradingStrategy):
                 self._partial_exits.discard(contract_id)
                 meta = self._build_signal_metadata(prediction, contract_id)
                 meta["exit"] = True
-                return Signal(
-                    contract_id=contract_id,
-                    side=Side.YES,  # Selling NO = buying YES
+                return self._exit_signal(
+                    prediction,
+                    contract_id,
+                    Side.YES,  # Selling NO = buying YES
+                    meta,
                     quantity=held_pos.quantity,
                     price_cents=market_price_cents,
                     edge_cents=abs(edge_cents),
-                    model_prob=prediction.probability,
-                    confidence=prediction.confidence,
-                    strategy=self.name,
-                    metadata=meta,
                 )
 
         # Stop-loss: exit if unrealized loss exceeds stop_loss_cents
@@ -1680,19 +1674,54 @@ class DirectionalStrategy(TradingStrategy):
                 meta = self._build_signal_metadata(prediction, contract_id)
                 meta["stop_loss"] = True
                 meta["loss_cents"] = loss
-                return Signal(
-                    contract_id=contract_id,
-                    side=exit_side,
+                return self._exit_signal(
+                    prediction,
+                    contract_id,
+                    exit_side,
+                    meta,
                     quantity=held_pos.quantity,
                     price_cents=exit_price,
                     edge_cents=abs(edge_cents),
-                    model_prob=prediction.probability,
-                    confidence=prediction.confidence,
-                    strategy=self.name,
-                    metadata=meta,
                 )
 
         return None
+
+    def _exit_signal(
+        self,
+        prediction: CachedPrediction,
+        contract_id: str,
+        side: Side,
+        meta: dict[str, Any],
+        *,
+        quantity: int,
+        price_cents: int,
+        edge_cents: int,
+    ) -> Signal:
+        """An exit reports its probability the way every Signal does (#2165 b).
+
+        ``model_prob`` is SIDE-RELATIVE: the settle bus (``SettlementEvent.prob_yes``) flips
+        a ``side="no"`` value back to P(YES), so an exit that sells YES (buys NO) carries
+        1 - P(YES). The P(YES) itself goes in ``metadata["forecast_prob"]``, which the ledger
+        and ``compute_yes_prob`` read, under the entry's declaration rule: the model's
+        attestation, or no declaration. The exits used to emit P(YES) whatever side they
+        traded, so a NO exit settled and scored as the complement of its forecast.
+        """
+        p_yes = float(prediction.probability)
+        meta["forecast_prob"] = p_yes
+        attested_by = attestation_of(prediction.full_output)
+        if attested_by is not None:
+            declare(meta, ProbConvention.P_YES, directional_basis(attested_by))
+        return Signal(
+            contract_id=contract_id,
+            side=side,
+            quantity=quantity,
+            price_cents=price_cents,
+            edge_cents=edge_cents,
+            model_prob=p_yes if side == Side.YES else 1.0 - p_yes,
+            confidence=prediction.confidence,
+            strategy=self.name,
+            metadata=meta,
+        )
 
     def _build_signal_metadata(
         self,

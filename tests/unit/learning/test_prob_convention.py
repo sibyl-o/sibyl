@@ -307,14 +307,20 @@ async def test_only_a_named_attestation_counts(attested_by):
     assert "prob_convention" not in sig.metadata, (attested_by, sig.metadata)
 
 
-async def test_an_exit_declares_nothing_in_pr1():
-    """Exits carry no forecast_prob (tau's PR-1 ruling: labels only, no value change), so
-    they cannot honestly declare. They land 'unknown' even when the model attests."""
+async def test_an_exit_declares_exactly_like_an_entry():
+    """PR-1 left exits without a forecast_prob, so they could not honestly declare.
+    #2165 (b) stamps it, and an exit takes the entry's rule: the model's attestation, or
+    no declaration."""
     held = Position(contract_id=WX, side=Side.YES, quantity=10, avg_entry_cents=50)
-    sig = await _one_signal(_registry(_out(0.45)), positions=[held])
-    assert sig.metadata.get("exit") is True
-    assert "forecast_prob" not in sig.metadata
-    assert "prob_convention" not in sig.metadata
+    attested = await _one_signal(_registry(_out(0.45)), positions=[held])
+    assert attested.metadata.get("exit") is True
+    assert attested.metadata["forecast_prob"] == 0.45
+    assert attested.metadata.get("prob_convention") == "p_yes"
+    assert attested.metadata.get("prob_convention_basis") == (
+        f"writer:directional/{WEATHER_ATTESTATION}"
+    )
+    silent = await _one_signal(_registry(_out(0.45, attested_by=None)), positions=[held])
+    assert "prob_convention" not in silent.metadata
 
 
 # ── Through the REAL trader writer to the INSERT ──────────────────────────────────────
@@ -496,15 +502,19 @@ def test_the_label_is_the_only_difference_in_the_row(meta):
 
 
 async def test_the_directional_entry_and_exit_values_are_bit_identical_to_the_rule():
-    """The recorded value is today's rule, to the bit: forecast_prob on an entry (pre-flip),
-    model_prob (raw P(YES)) on an exit."""
+    """The recorded value is the P(YES), to the bit: forecast_prob on an entry (pre-flip)
+    and, since #2165 (b), on an exit too. An exit's recorded VALUE is unchanged from PR-1,
+    which recorded its raw model_prob, then the P(YES): the exit's model_prob is now
+    side-relative (1 - P(YES) here), and the ledger no longer reads it."""
     import struct
 
     entry = await _one_signal(_registry(_out(0.3)))
     held = Position(contract_id=WX, side=Side.YES, quantity=10, avg_entry_cents=50)
     exit_ = await _one_signal(_registry(_out(0.45)), positions=[held])
     assert exit_.metadata.get("exit") is True and not exit_.domain  # resolved by the book
-    for sig, expected in ((entry, entry.metadata["forecast_prob"]), (exit_, exit_.model_prob)):
+    assert _bits(exit_.metadata["forecast_prob"]) == _bits(0.45)
+    assert exit_.model_prob == pytest.approx(0.55), "a NO exit is side-relative"
+    for sig, expected in ((entry, entry.metadata["forecast_prob"]), (exit_, 0.45)):
         db = _Db()
         trader = _trader(db, model_id="weather_v2", ledger_domain="weather")
         assert trader._record_alpha_prediction(sig) is not None
