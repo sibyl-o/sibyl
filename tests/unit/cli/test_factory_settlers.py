@@ -696,9 +696,9 @@ class TestWeatherSettler:
 
         A contract the venue will never rule on — rotated out of its API, answering 404
         forever — is not "not yet", it is stuck, and calling it pending would park it in
-        the sweep permanently. So the wait is bounded at 24h past the target day's UTC
-        end: roughly twice the worst lag ever observed (max 7.07h over 1,008 contracts),
-        and long after every station-local day has closed.
+        the sweep permanently. So the wait is bounded at VENUE_SETTLEMENT_BOUND past the
+        target day's UTC end (#2395; it was 24h, which gave up on verdicts the venue
+        really does publish up to 211h late).
 
         Same contract and same absent verdict as the test above; only the clock moves.
         That is the point — the two differ in nothing but how long we have waited.
@@ -706,6 +706,7 @@ class TestWeatherSettler:
         import logging
 
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
+        from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
 
         cid = "KXLOWDEN-26AUG14-B38.5"
         iso = "2026-08-14"
@@ -720,9 +721,13 @@ class TestWeatherSettler:
         self._patch_fetch(monkeypatch, {("DEN", iso): obs})
 
         settle = factory_mod._make_weather_settler(
-            # 25h past the target day's UTC end — one hour past the bound.
+            # One microsecond past the bound.
             self._db({}),
-            now_fn=lambda: datetime(2026, 8, 16, 1, 0, tzinfo=UTC),
+            now_fn=lambda: (
+                datetime(2026, 8, 15, tzinfo=UTC)
+                + VENUE_SETTLEMENT_BOUND
+                + timedelta(microseconds=1)
+            ),
         )
         with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
             batch = settle({cid})
@@ -731,11 +736,155 @@ class TestWeatherSettler:
             "past the bound the contract must fall OUT of pending so the sweep's "
             "dead-letter accounting can see it"
         )
-        assert any(
-            "no venue verdict" in r.getMessage() and cid in r.getMessage()
+        gave_up = [
+            r.getMessage()
             for r in caplog.records
-            if r.levelno >= logging.WARNING
-        ), "giving up must be announced, and must name the contract"
+            if r.levelno >= logging.WARNING and "no venue verdict" in r.getMessage()
+        ]
+        # Announced, naming the contract, why (the bound, with its VALUE) and the outcome.
+        assert len(gave_up) == 1, gave_up
+        assert cid in gave_up[0]
+        assert "past VENUE_SETTLEMENT_BOUND (10 days, 0:00:00 after its target day" in gave_up[0]
+        assert "unresolved" in gave_up[0]
+
+    @pytest.mark.parametrize(
+        ("late", "announced"),
+        [
+            (timedelta(hours=24), False),
+            (timedelta(hours=24, microseconds=1), True),
+            # KXHIGHDEN-25AUG16's late cells: the venue settled them 61.62h after the day.
+            (timedelta(hours=61, minutes=37), True),
+            (None, True),  # VENUE_SETTLEMENT_BOUND itself: the bound is inclusive
+        ],
+        ids=["24h", "24h+1us", "61h37m", "the-bound"],
+    )
+    def test_past_the_24h_wait_a_missing_verdict_stays_pending_up_to_the_bound(
+        self, monkeypatch, caplog, late, announced
+    ):
+        """#2395: the venue may hold a verdict for a revision, and 17 of 3,415 archived
+        events settled more than 24h after their target day (the latest 211.11h). Past the
+        24h wait a row with no verdict is still PENDING, never a dead-letter miss, so the
+        sweep keeps asking the venue for it. The 24h mark now only announces the wait."""
+        import logging
+
+        from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        self._patch_fetch(monkeypatch, {("DEN", "2026-08-14"): None})
+        at = datetime(2026, 8, 15, tzinfo=UTC) + (VENUE_SETTLEMENT_BOUND if late is None else late)
+        settle = factory_mod._make_weather_settler(self._db({}), now_fn=lambda: at)
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = settle({cid})
+        assert list(batch) == []
+        assert batch.pending == {cid}
+        warned = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno >= logging.WARNING and "no venue verdict" in r.getMessage()
+        ]
+        if announced:
+            assert len(warned) == 1 and cid in warned[0] and "still asking" in warned[0], warned
+            # The two durations it states, by VALUE (round 1, F4).
+            assert "more than 1 day, 0:00:00 after its target day ended" in warned[0]
+            assert "up to 10 days, 0:00:00 after it" in warned[0]
+        else:
+            assert warned == []
+
+    def test_a_late_contract_is_announced_once_per_process_and_counted_every_sweep(
+        self, monkeypatch, caplog
+    ):
+        """#2395 round 1, F2: a verdict may take up to 10 days, and a WARNING per contract
+        per sweep would be ~2,600 lines each at a 300 s poll. Each contract is announced
+        once per settler (one per process), and every sweep logs ONE aggregate INFO line."""
+        import logging
+
+        first, second = "KXLOWDEN-26AUG14-B38.5", "KXLOWDEN-26AUG14-B40.5"
+        older = "KXLOWDEN-26AUG13-B38.5"  # its day ended 24h earlier: the "oldest"
+        self._patch_fetch(monkeypatch, {("DEN", "2026-08-14"): None, ("DEN", "2026-08-13"): None})
+        clock = [datetime(2026, 8, 16, 6, 0, tzinfo=UTC)]  # 30h past the day's UTC end
+        settle = factory_mod._make_weather_settler(self._db({}), now_fn=lambda: clock[0])
+
+        def _sweep(ids):
+            caplog.clear()
+            with caplog.at_level(logging.INFO, logger="sibyl.cli.factory"):
+                batch = settle(set(ids))
+            assert batch.pending == set(ids)
+            warned = [
+                r.getMessage()
+                for r in caplog.records
+                if r.levelno == logging.WARNING and "still asking" in r.getMessage()
+            ]
+            counted = [
+                r.getMessage()
+                for r in caplog.records
+                if r.levelno == logging.INFO
+                and "still waiting on a venue verdict" in r.getMessage()
+            ]
+            return warned, counted
+
+        warned, counted = _sweep([first])
+        assert len(warned) == 1 and first in warned[0]
+        assert counted == [
+            "weather settle: 1 contract(s) still waiting on a venue verdict more than "
+            "1 day, 0:00:00 after their target day (oldest 30.0h past its end); asking up "
+            "to 10 days, 0:00:00 after it"
+        ]
+
+        clock[0] += timedelta(hours=1)
+        warned, counted = _sweep([first, second])
+        assert len(warned) == 1 and second in warned[0], "the first was announced already"
+        assert len(counted) == 1 and counted[0].startswith("weather settle: 2 contract(s)")
+        assert "(oldest 31.0h past its end)" in counted[0]
+
+        clock[0] += timedelta(hours=1)
+        warned, counted = _sweep([first, second])
+        assert warned == []
+        assert len(counted) == 1 and "(oldest 32.0h past its end)" in counted[0]
+
+        # "oldest" is the LONGEST wait, not the shortest: a contract from the day before.
+        clock[0] += timedelta(hours=1)
+        warned, counted = _sweep([first, second, older])
+        assert len(warned) == 1 and older in warned[0]
+        assert len(counted) == 1 and counted[0].startswith("weather settle: 3 contract(s)")
+        assert "(oldest 57.0h past its end)" in counted[0]
+
+    def test_inside_the_24h_wait_nothing_is_counted_as_late(self, monkeypatch, caplog):
+        """CONTROL for the aggregate: a contract still inside the 24h wait is pending,
+        unannounced and uncounted."""
+        import logging
+
+        self._patch_fetch(monkeypatch, {("DEN", "2026-08-14"): None})
+        settle = factory_mod._make_weather_settler(
+            self._db({}), now_fn=lambda: datetime(2026, 8, 16, 0, 0, tzinfo=UTC)
+        )
+        with caplog.at_level(logging.INFO, logger="sibyl.cli.factory"):
+            batch = settle({"KXLOWDEN-26AUG14-B38.5"})
+        assert batch.pending == {"KXLOWDEN-26AUG14-B38.5"}
+        assert not any("still waiting" in r.getMessage() for r in caplog.records)
+        assert not any("still asking" in r.getMessage() for r in caplog.records)
+
+    def test_a_contract_whose_day_cannot_be_bounded_is_named_as_such(self, monkeypatch, caplog):
+        """#2395 round 1, F3: unreachable while grouping requires a parseable date, and if
+        it is ever reached (the day end is None) it is named for what it is, not as "past
+        VENUE_SETTLEMENT_BOUND"."""
+        import logging
+
+        import sibyl.domains.weather.parser as parser_mod
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        self._patch_fetch(monkeypatch, {("DEN", "2026-08-14"): None})
+        # Before the settler is built: it imports the function when it is made.
+        monkeypatch.setattr(parser_mod, "target_day_end", lambda ticker: None)
+        settle = factory_mod._make_weather_settler(
+            self._db({}), now_fn=lambda: datetime(2026, 8, 16, 6, 0, tzinfo=UTC)
+        )
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = settle({cid})
+        assert list(batch) == [] and batch.pending == set()
+        named = [r.getMessage() for r in caplog.records if "no venue verdict" in r.getMessage()]
+        assert len(named) == 1 and cid in named[0]
+        assert "names no day to bound the wait" in named[0] and "unresolved" in named[0]
+        assert "past VENUE_SETTLEMENT_BOUND" not in named[0]
 
     def test_a_failed_lookup_pends_everything_even_past_the_wait_window(self, monkeypatch, caplog):
         """ "The database did not answer" must never read as "the venue has not ruled".

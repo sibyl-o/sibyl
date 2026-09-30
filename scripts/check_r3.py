@@ -77,6 +77,7 @@ _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO / "src"))
 
 from sibyl.civil import Basis, civil_day  # noqa: E402
+from sibyl.domains.weather.parser import target_day_end  # noqa: E402
 from sibyl.learning.account_reconciliation import (  # noqa: E402
     ReconciliationError,
     SettleClass,
@@ -91,8 +92,8 @@ from sibyl.learning.paper_ledger import (  # noqa: E402
 )
 from sibyl.monitoring.pnl_tracker import PnLTracker  # noqa: E402
 from sibyl.reality.determination_store import (  # noqa: E402
-    VENUE_SETTLEMENT_BOUND,
     VenueVerdicts,
+    past_venue_settlement_bound,
 )
 
 #: R2's window (ADR-026 §R2, Amendment 2026-09-23).
@@ -175,25 +176,6 @@ class BookResult:
         }
 
 
-def _target_day_end(ticker: str) -> datetime | None:
-    """The END (UTC) of the day a weather ticker names; None when it names none."""
-    from sibyl.domains.weather.parser import WeatherContractParser
-
-    meta = WeatherContractParser().parse(ticker)
-    target = meta.extra.get("target_date") if meta is not None else None
-    if not target:
-        return None
-    day = datetime.fromisoformat(target).replace(tzinfo=UTC)
-    return day + timedelta(days=1)
-
-
-def _past_the_settlement_bound(ticker: str, look: datetime) -> bool | None:
-    """Has the venue's time to finalize this market run out at ``look``? None: the ticker
-    names no target day, so no bound can be placed."""
-    end = _target_day_end(ticker)
-    return None if end is None else look > end + VENUE_SETTLEMENT_BOUND
-
-
 def _final(cid: str, verdicts: VenueVerdicts) -> bool:
     """The venue has FINALLY decided this market (not on determined captures only, its
     counted captures agree, and its answer is readable)."""
@@ -267,7 +249,7 @@ def grade_book(
         elif r.klass in _FAILING_CLASSES:
             failing.append(named(r, "the venue's record cannot grade it"))
         elif r.klass is SettleClass.NOT_FINAL:
-            past = _past_the_settlement_bound(r.contract_id, look)
+            past = past_venue_settlement_bound(target_day_end(r.contract_id), look)
             if past is None:
                 failing.append(named(r, "not final, and its ticker names no day to bound it"))
             elif past:
@@ -310,7 +292,7 @@ def grade_book(
     unresolved = [
         f"{cid} ({_why_not_final(cid, verdicts)})"
         for cid in sorted(held - set(stranded))
-        if _past_the_settlement_bound(cid, look) is not False
+        if past_venue_settlement_bound(target_day_end(cid), look) is not False
     ]
     if unresolved:
         fails.append(

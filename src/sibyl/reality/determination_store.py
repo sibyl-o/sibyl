@@ -571,9 +571,23 @@ UNFINALIZED_MAX_WAIT = timedelta(hours=24)
 #: has 17 of 3,415 KX-era daily-high events settled more than 24 h after the target day's
 #: end, the longest 211.11 h (~8.8 days, KXHIGHMIA-26APR11), so a 192 h bound would fail
 #: real venue behaviour. (The R4 research's walk ~3.5 h earlier counted 3,414: one event
-#: settled in between, and the tail is the same.) REVISIT: re-measure and restate this if
-#: any finalization lands later than 9 days after the target day's end.
+#: settled in between, and the tail is the same.) The 211.11 h is measured from the SAME
+#: anchor this bound uses, the target day's UTC end: the CSV header defines ``lag_hours``
+#: as ``latest_settlement_ts - (target_date + 1 day, 00:00 UTC)``. So the ~1.2 days of
+#: margin are real, not an artefact of two anchors. REVISIT: re-measure and restate this
+#: if any finalization lands later than 9 days after the target day's end.
 VENUE_SETTLEMENT_BOUND = timedelta(days=10)
+
+
+def past_venue_settlement_bound(day_end: datetime | None, at: datetime) -> bool | None:
+    """Has the venue's time to finalize a market run out at ``at``, given the END (UTC) of
+    its target day? None: no day end (the ticker names no day), so no bound can be placed.
+    The ONE comparison against the bound, shared by the weather settler and
+    ``scripts/check_r3.py`` (#2395). The day end comes from
+    ``sibyl.domains.weather.parser.target_day_end``: this package may not import the
+    ticker parser (ADR-031 §1.0, ``tests/unit/reality/test_independence.py``)."""
+    return None if day_end is None else at > day_end + VENUE_SETTLEMENT_BOUND
+
 
 #: The settle reasons a settler writes for a verdict copied from the venue. Both mean
 #: "inherited"; the second says the copy was taken before the venue finalized it.

@@ -6188,9 +6188,12 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     contract is PENDING, never guessed — see the PENDING paragraph below, which is
     what makes waiting free rather than a dead-letter.
 
-    The waiting itself is bounded at 24h past the target day's UTC end, because a
-    contract the venue will never rule on is not "not yet" and parking it forever
-    disarms the dead-letter guard. The one thing that must NOT start that clock is our
+    The waiting itself is bounded at ``VENUE_SETTLEMENT_BOUND`` (10 days) past the target
+    day's UTC end, because a contract the venue will never rule on is not "not yet" and
+    parking it forever disarms the dead-letter guard. It was 24h until #2395. The venue
+    publishes up to 211h late, and a dead-lettered row also leaves the capture, so a
+    24h bound meant the late verdict was never fetched. Past 24h the wait is only
+    announced. The one thing that must NOT start that clock is our
     own failure to read: a lookup error sets ``lookup_failed`` and every candidate is
     held PENDING without the window being consulted at all, since a failure says
     nothing about these contracts — including whether we have waited long enough to
@@ -6268,15 +6271,22 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
 
     from sibyl.domains.weather.city_codes import normalize_city
     from sibyl.domains.weather.data.nws_fetcher import CITY_STATIONS, NWSFetcher
-    from sibyl.domains.weather.parser import WeatherContractParser
+    from sibyl.domains.weather.parser import WeatherContractParser, target_day_end
     from sibyl.reality.determination_store import (
         SETTLE_REASON_UNFINALIZED,
         UNFINALIZED_MAX_WAIT,
+        VENUE_SETTLEMENT_BOUND,
+        past_venue_settlement_bound,
         settleable,
         venue_verdicts,
     )
 
     parser = WeatherContractParser()
+    # Contracts already announced as waiting past `verdict_wait` (#2395). It lives for the
+    # PROCESS, not the sweep: a late verdict may take up to VENUE_SETTLEMENT_BOUND, and a
+    # per-sweep warning per contract would be ~2,600 lines each at a 300 s poll. Each one
+    # is announced once here, and every sweep logs one aggregate INFO line instead.
+    announced_late: set[str] = set()
 
     # `_resolve_outcome` used to live here and decided YES/NO from the ticker letter.
     # It is gone rather than corrected: see this factory's docstring for why reading
@@ -6325,11 +6335,12 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
         # been captured yet — see the PENDING paragraph in this factory's docstring.
         # Not a miss, not a settlement.
         pending: set[str] = set()
-        # No per-contract "already warned" set for the venue-verdict warnings below, and
+        # No per-SWEEP "already warned" set for the venue-verdict warnings below, and
         # the absence is deliberate. An earlier revision had two, guarded by
         # `if cid not in warned_x` — which suppressed nothing: the set is rebuilt every
         # sweep and each contract is visited exactly once within one, so the guard could
-        # never be False. `warned_unresolvable` immediately below is NOT the same shape
+        # never be False. (`announced_late`, above, is per PROCESS, which is why its
+        # guard does fire.) `warned_unresolvable` immediately below is NOT the same shape
         # and keeps its guard, because its key is `(city, target_date)` — coarser than
         # the thing being iterated, so one broken city really does collapse from
         # hundreds of lines to one.
@@ -6432,8 +6443,13 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
         try:
             observations = asyncio.run(_fetch_all())
         except RuntimeError:
-            # No event loop / nested loop. Surface as a warning and skip;
-            # the next cycle's worker thread will retry.
+            # No event loop / nested loop. Surface as a warning and skip; the next
+            # cycle's worker thread will retry. EVERY grouped contract is held PENDING,
+            # the same disposition as a failed verdict lookup below: the verdict was
+            # never read, so nothing was learned. Returning them unresolved made three
+            # such sweeps dead-letter them, a within-bound row included, and a
+            # dead-lettered row also leaves the capture (#2395 round 1, F1).
+            pending.update(cid for entries in grouped.values() for cid, _meta in entries)
             logger.warning("weather_settler: asyncio.run failed", exc_info=True)
             return SettlementBatch(settlements, pending=pending)
 
@@ -6478,24 +6494,23 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
         # sweep instant is what makes the margin real: no station in CITY_STATIONS is
         # more than 10h behind UTC, so the station-local day has always closed by
         # then, and the contract still gets at least ~14h of asking after it does —
-        # about twice the worst wait ever observed. A contract past that is not slow,
-        # it is stuck, and the capture path has ~7x throughput headroom so a backlog
-        # is not the explanation.
+        # about twice the worst wait ever observed over that sample. The venue's
+        # archive has a longer tail (#2395: 17 of 3,415 events past 24h, the latest
+        # at 211.11h), so for a verdict that has not arrived at all 24h is now a
+        # warning, and the wait runs to VENUE_SETTLEMENT_BOUND (the branch below).
+        # Contradictory and unreadable verdicts still stop pending at 24h.
         verdict_wait = _dt.timedelta(hours=24)
+        # How long past its day's end each contract still waiting past `verdict_wait`
+        # has waited, this sweep: the aggregate INFO line after the loop.
+        waiting_late: list[_dt.timedelta] = []
 
         for (city, target_date), entries in grouped.items():
             obs = observations.get((city, target_date))
-            try:
-                day_end_utc = _dt.datetime.combine(
-                    date.fromisoformat(target_date) + _dt.timedelta(days=1),
-                    _dt.time.min,
-                    tzinfo=UTC,
-                )
-                still_worth_waiting = swept_at - day_end_utc <= verdict_wait
-            except ValueError:
-                # An unparseable date cannot be waited on. Unresolvable, not pending —
-                # the same call the grouping gate above already makes for this shape.
-                still_worth_waiting = False
+            # One definition of the day's end, shared with VENUE_SETTLEMENT_BOUND and R3
+            # (#2395). Every contract in a group names the same day. None (no day to
+            # anchor on) cannot be waited on: unresolvable, not pending.
+            day_end_utc = target_day_end(entries[0][0])
+            still_worth_waiting = day_end_utc is not None and swept_at - day_end_utc <= verdict_wait
             for cid, meta in entries:
                 # The next two states share a disposition, and the reason is worth
                 # stating once: BOTH ARE ABSORBING ONCE FINAL. `venue_determination` is
@@ -6514,9 +6529,10 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 # and an external reviewer proved it from the two facts above. Waiting
                 # forever is not caution — it is a livelock the dead-letter accounting
                 # cannot see, which is the one failure shape worse than giving up. So
-                # both now use the SAME window as an absent verdict: an operator gets
-                # the warning while the window is open, and after it the contract stops
-                # claiming it will ever resolve.
+                # both use the 24h `verdict_wait` window: an operator gets the warning
+                # while the window is open, and after it the contract stops claiming it
+                # will ever resolve. (An ABSENT verdict shared that window until #2395;
+                # it now waits to VENUE_SETTLEMENT_BOUND, below.)
                 if cid in verdicts.contradictory:
                     # Deliberately NOT worded "captures disagree". A ticker holding one
                     # readable verdict beside one unreadable value lands here too, and
@@ -6555,17 +6571,50 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 if decision is None:
                     # The venue has not ruled yet — median 6.37h out. "Not yet" is
                     # exactly what PENDING means, and it is what makes waiting for the
-                    # venue free instead of a dead-letter — but only inside the window
-                    # above. Past it, stop claiming it will resolve: leave it out of
-                    # `pending` so the sweep's dead-letter accounting can see it.
+                    # venue free instead of a dead-letter. Past `verdict_wait` it is still
+                    # "not yet" (#2395): the venue may hold a verdict for a revision, and
+                    # 17 of 3,415 archived events settled later than 24h (the latest at
+                    # 211.11h). A dead-lettered row also drops out of the capture, so the
+                    # late verdict would never be fetched. The wait therefore runs to
+                    # VENUE_SETTLEMENT_BOUND, and 24h only announces it. Past the bound,
+                    # stop claiming it will resolve: leave it out of `pending` so the
+                    # sweep's dead-letter accounting can see it.
                     if still_worth_waiting:
                         pending.add(cid)
-                    else:
+                        continue
+                    past = past_venue_settlement_bound(day_end_utc, swept_at)
+                    if past is False:
+                        pending.add(cid)
+                        # `past is False` means a day end exists (None is the third case);
+                        # mypy cannot narrow `day_end_utc` through that, hence the ignore.
+                        waiting_late.append(swept_at - day_end_utc)  # type: ignore[operator]
+                        if cid not in announced_late:
+                            announced_late.add(cid)
+                            logger.warning(
+                                "weather settle: no venue verdict for %s more than %s "
+                                "after its target day ended — still asking, up to %s "
+                                "after it (announced once per process; each sweep's "
+                                "INFO line counts every contract still waiting)",
+                                cid,
+                                verdict_wait,
+                                VENUE_SETTLEMENT_BOUND,
+                            )
+                    elif past is True:
                         logger.warning(
-                            "weather settle: no venue verdict for %s more than %s after "
-                            "its target day ended — no longer waiting on it",
+                            "weather settle: no venue verdict for %s, past "
+                            "VENUE_SETTLEMENT_BOUND (%s after its target day ended) — "
+                            "unresolved, no longer waiting on it",
                             cid,
-                            verdict_wait,
+                            VENUE_SETTLEMENT_BOUND,
+                        )
+                    else:
+                        # Unreachable while grouping requires a parseable target date,
+                        # and named for what it is if that ever changes: no day, so no
+                        # bound can be placed (#2395 round 1, F3).
+                        logger.warning(
+                            "weather settle: no venue verdict for %s, and its ticker "
+                            "names no day to bound the wait — unresolved, not waiting",
+                            cid,
                         )
                     continue
                 outcome, settle_reason = decision
@@ -6593,6 +6642,16 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 observed = _observed_value(meta.contract_type, obs) if obs is not None else None
                 settlements.append((cid, outcome, observed, settle_reason))
 
+        if waiting_late:
+            logger.info(
+                "weather settle: %d contract(s) still waiting on a venue verdict more "
+                "than %s after their target day (oldest %.1fh past its end); asking up "
+                "to %s after it",
+                len(waiting_late),
+                verdict_wait,
+                max(waiting_late) / _dt.timedelta(hours=1),
+                VENUE_SETTLEMENT_BOUND,
+            )
         return SettlementBatch(settlements, pending=pending)
 
     return _settle

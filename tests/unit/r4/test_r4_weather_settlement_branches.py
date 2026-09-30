@@ -27,10 +27,10 @@ an edited fixture fails. A SYNTHETIC case (B1, B4, B6, B7, B8, B11b, B13) is bui
 test from a copy of a real payload, and names each field it changes and why. Nothing here
 invents a ladder: a fixture that does not model the source cannot catch a convention bug.
 
-HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B5, B7, B10, B12, B13, the scorer half
-of B11) has tests that pass today and pin today's behaviour, each with a CONTROL showing
-the test can tell the difference. An unhandled one (B3 #2393, B4 #2395, B6 #2394, B8
-#2396, B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)`` asserting the
+HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B4 since #2395, B5, B7, B10, B12, B13,
+the scorer half of B11) has tests that pass today and pin today's behaviour, each with a
+CONTROL showing the test can tell the difference. An unhandled one (B3 #2393, B6 #2394,
+B8 #2396, B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)`` asserting the
 REQUIRED behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
 deliberate and narrow: only an assertion inside the test's ``with _requirement():`` block
 is the expected failure. Any other AssertionError (a seam's guard, a fake's "unexpected
@@ -359,7 +359,7 @@ def _run_sweeps(
     them back through the real ``_VERDICTS_FOR_TICKERS``. Without it (the unit controls)
     the store's writes are only recorded, and the settler reads a MODEL of the store,
     ``TestWeatherSettler._db`` over the finalized results captured so far; that is the one
-    piece modelled, and B4's xfail therefore runs on Postgres (round 2)."""
+    piece modelled, and B4's requirement therefore also runs on Postgres (round 2)."""
     import sibyl.reality.determination_store as store_mod
 
     event_ticker = next(iter(markets.values()))["event_ticker"]
@@ -831,9 +831,10 @@ class TestB3LastFairPrice:
     "Whether or not the scalar legs were captured" (the ruling) has two halves. Captured:
     the scorer must name the exclusion ``venue_fractional_settle`` (below). Not captured:
     that state arises only because the late verdict was never fetched, and a scorer
-    cannot name what it never saw; ``TestB4HoldForRevision`` requires the capture to reach
-    these legs at +211 h, which removes the state. Today it is ``event_undecided`` when
-    the pass priced the scalar legs and ``event_not_exactly_one_yes`` when it did not."""
+    cannot name what it never saw; ``TestB4HoldForRevision`` pins the capture reaching
+    these legs at +211 h (#2395), which removes the state. Before #2395 it was
+    ``event_undecided`` when the pass priced the scalar legs and
+    ``event_not_exactly_one_yes`` when it did not."""
 
     AFTER = datetime(2026, 4, 20, 20, 0, tzinfo=UTC)  # after the last settlement_ts
     SCALAR = ("KXHIGHMIA-26APR11-B78.5", "KXHIGHMIA-26APR11-B80.5")
@@ -972,10 +973,11 @@ class TestB3LastFairPrice:
 
 class TestB4HoldForRevision:
     """Real late events swept on the real sweep, with the venue answering "not settled"
-    until each market's own settlement_ts. UNHANDLED (#2395): today a record-only row
-    stops being pending 24 h after the target day, dead-letters after three sweeps, and is
-    never captured again, so a verdict at +61.62 h (KXHIGHDEN-25AUG16) or +211.11 h
-    (KXHIGHMIA-26APR11) is never read."""
+    until each market's own settlement_ts. HANDLED since #2395: a record-only row stays
+    pending, and so in the capture, up to VENUE_SETTLEMENT_BOUND past the target day, so a
+    verdict at +61.62 h (KXHIGHDEN-25AUG16) or +211.11 h (KXHIGHMIA-26APR11) is read and
+    used. Before, it stopped being pending 24 h after the day, dead-lettered after three
+    sweeps and was never captured again."""
 
     DEN = ("kxhighden_25aug16", [12, 16.5, 25, 26, 27, 40, 62, 63])
     MIA = ("kxhighmia_26apr11", [12, 25, 26, 27, 100, 212, 213])
@@ -1018,10 +1020,37 @@ class TestB4HoldForRevision:
             t: (day_end + timedelta(hours=16.5), False) for t in early
         }
 
-    # The xfail (#2395: a verdict published after 24 h is still captured and USED) runs on
-    # Postgres, ``tests/integration/test_r4_weather_pg.py``: it must read the verdicts back
-    # THROUGH the store, which this unit seam only models (round 2). DEN and MIA are its
-    # cases.
+    @pytest.mark.parametrize("case", [DEN, MIA], ids=["DEN-61.62h", "MIA-211.11h"])
+    def test_a_verdict_published_after_24h_is_asked_for_and_used(
+        self, monkeypatch: pytest.MonkeyPatch, case: tuple[str, list[float]]
+    ) -> None:
+        """#2395 on this seam, where the store is MODELLED. The Postgres half,
+        ``tests/integration/test_r4_weather_pg.py``, reads the verdicts back THROUGH the
+        store (round 2). A late cell is never dead-lettered, is asked for again once the
+        venue has settled it, and settles on the venue's verdict (its binary cells: the
+        scalar ones are B3's)."""
+        name, hours = case
+        markets = _listing(name, "archive_event")
+        day_end = _day_end(next(iter(markets.values()))["event_ticker"])
+        late = {
+            t for t, m in markets.items() if _ts(m["settlement_ts"]) - day_end > timedelta(hours=24)
+        }
+        _require(bool(late), "the fixture lost its late cells")
+        run = _run_sweeps(monkeypatch, markets, hours)
+        dead = run.trader._forecast_dead_letter.get("weather", set())
+        asked_after = {
+            t
+            for t in late
+            for at, batch in run.batches
+            if at >= _ts(markets[t]["settlement_ts"]) and t in batch
+        }
+        binary = {t for t in late if markets[t]["result"] in ("yes", "no")}
+        _require(bool(binary), "the fixture lost its binary late cells")
+        assert late & dead == set()
+        assert asked_after == late
+        assert {t: run.settled.get(t, (None, None))[1] for t in binary} == {
+            t: markets[t]["result"] == "yes" for t in binary
+        }
 
     def test_past_the_bound_nothing_pends_forever(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The other side, and it holds today and after #2395: a row the venue never rules
@@ -1388,13 +1417,16 @@ class TestB11VoidOrRemoved:
     def test_the_settler_never_settles_a_removed_market(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # No usable capture is no verdict: pending inside the 24h window, dropped after it,
-        # never settled either way.
+        # No usable capture is no verdict: pending up to VENUE_SETTLEMENT_BOUND past the
+        # target day (#2395; it was 24h), dropped after it, never settled either way.
         inside = _settler(monkeypatch, {}, now=datetime(2026, 9, 27, 12, 30, tzinfo=UTC))(
             {self.CHI}
         )
-        after = _settler(monkeypatch, {}, now=datetime(2026, 9, 28, 1, 0, tzinfo=UTC))({self.CHI})
+        late = _settler(monkeypatch, {}, now=datetime(2026, 9, 28, 1, 0, tzinfo=UTC))({self.CHI})
+        past = _day_end("KXHIGHCHI-26SEP26") + ds.VENUE_SETTLEMENT_BOUND + timedelta(microseconds=1)
+        after = _settler(monkeypatch, {}, now=past)({self.CHI})
         assert (list(inside), inside.pending) == ([], {self.CHI})
+        assert (list(late), late.pending) == ([], {self.CHI})
         assert (list(after), after.pending) == ([], set())
 
 
