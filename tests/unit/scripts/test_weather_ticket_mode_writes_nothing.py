@@ -1,5 +1,5 @@
-"""Weather refuses ticket mode: the weekly ``--all-active`` round is the ONLY weather run
-that reads or writes its v3 state, or promotes.
+"""Weather refuses ticket mode: ``tournament_round.py`` runs weather only with
+``--all-active``, the weekly unit's mode (the mode, not the cadence).
 
 gmk's system-scope ``sibyl-tournament-weather.timer`` (a legacy ticket-mode unit #667
 dropped from the repo on 2026-06-03, still installed on gmk) ran
@@ -15,8 +15,12 @@ that it was reached, so "refused before anything is touched" is observed, not as
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import itertools
+import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -33,6 +37,44 @@ sys.modules["_tournament_round_weekly_guard"] = mod
 _spec.loader.exec_module(mod)
 
 V3 = Path("data/research/tournament_state_weather_venue_v3.json")
+
+#: Armed only inside :func:`_writes_observed`; the audit hook is process-wide and cannot
+#: be removed, so it records nothing the rest of the time.
+_WRITES: list[str] | None = None
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
+_MUTATING_EVENTS = frozenset(
+    {"os.rename", "os.replace", "os.remove", "os.rmdir", "os.mkdir", "os.truncate",
+     "shutil.copyfile", "shutil.move", "shutil.rmtree"}
+)  # fmt: skip
+
+
+def _audit(event: str, args: tuple[Any, ...]) -> None:
+    if _WRITES is None:
+        return
+    if event == "open":  # builtins.open and os.open both raise it: (path, mode, flags)
+        path, mode, flags = args
+        if (isinstance(flags, int) and flags & _WRITE_FLAGS) or (
+            isinstance(mode, str) and set(mode) & set("wax+")
+        ):
+            _WRITES.append(f"open {path!r} mode={mode!r}")
+    elif event in _MUTATING_EVENTS:
+        _WRITES.append(f"{event} {args[0]!r}")
+
+
+sys.addaudithook(_audit)
+
+
+@contextlib.contextmanager
+def _writes_observed() -> Iterator[list[str]]:
+    """Every write the process attempts while inside, anywhere on disk, not only under
+    tmp_path: a write-mode open, or a rename, replace, remove or mkdir."""
+    global _WRITES
+    seen: list[str] = []
+    _WRITES = seen
+    try:
+        yield seen
+    finally:
+        _WRITES = None
 
 
 def _spies(monkeypatch: pytest.MonkeyPatch, domain: str, argv: list[str]) -> list[str]:
@@ -82,26 +124,58 @@ def _clean_registry():
 # ── RED on 7ae3149cd ─────────────────────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize(
-    "argv",
-    [["--max-tickets", "10"], ["--dry-run"], []],
-    ids=["the-gmk-unit's-command", "dry-run", "bare"],
-)
-def test_weather_ticket_mode_refuses_before_touching_anything(argv, monkeypatch, capsys, tmp_path):
-    """rc != 0 and the reason on stderr, before any collaborator is reached; the v3 state
-    file's bytes, and the directory around it, are exactly as they were."""
+#: Every combination of the flags a weather ticket-mode run could carry. Each one alone
+#: once let a weakened guard through (`and not args.register_weather_family`,
+#: `and not args.skip_promote`, a check on the literal argv).
+_FLAG_SETS = [
+    [flag for flag, on in zip(("--register-weather-family", "--skip-promote", "--dry-run"), bits)
+     if on]
+    for bits in itertools.product((False, True), repeat=3)
+]  # fmt: skip
+
+
+def _argv(flags: list[str], models_root: Path) -> list[str]:
+    extra = ["--models-root", str(models_root)] if "--register-weather-family" in flags else []
+    return [*flags, *extra]
+
+
+@pytest.mark.parametrize("tickets", [["--max-tickets", "10"], []], ids=["gmk-unit", "bare"])
+@pytest.mark.parametrize("flags", _FLAG_SETS, ids=lambda f: "+".join(f) or "none")
+def test_weather_ticket_mode_refuses_before_touching_anything(
+    tickets, flags, monkeypatch, capsys, tmp_path
+):
+    """rc 2 and the reason on stderr, before any collaborator is reached and before ANY
+    write is attempted, anywhere (an audit hook sees every write-mode open, rename,
+    replace, remove and mkdir); and the v3 state file's bytes, and the directory around
+    it, are exactly as they were."""
     monkeypatch.chdir(tmp_path)
     V3.parent.mkdir(parents=True)
     V3.write_bytes(b'{"rounds": {"weather_v2_baseline": []}}')
     before = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
-    ran = _spies(monkeypatch, "weather", argv)
-    with pytest.raises(SystemExit) as exc:
+    ran = _spies(monkeypatch, "weather", [*tickets, *_argv(flags, tmp_path / "models")])
+    with _writes_observed() as writes, pytest.raises(SystemExit) as exc:
         mod.main()
     assert exc.value.code == 2
     assert mod.WEATHER_TICKET_MODE_REFUSAL in capsys.readouterr().err
     assert ran == []
+    assert writes == []
     assert V3.read_bytes() == b'{"rounds": {"weather_v2_baseline": []}}'
     assert sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*")) == before
+
+
+def test_control_the_write_observer_sees_a_write(tmp_path):
+    """The observer is not vacuous: a write-mode open, an os.open for writing and a
+    replace are each recorded; a read is not."""
+    target = tmp_path / "x.txt"
+    target.write_text("x")
+    with _writes_observed() as writes:
+        target.read_text()
+        assert writes == []
+        with open(target, "w"):
+            pass
+        os.close(os.open(target, os.O_WRONLY))
+        os.replace(target, tmp_path / "y.txt")
+    assert len(writes) == 3, writes
 
 
 # ── CONTROLS (pass on 7ae3149cd too) ───────────────────────────────────────────────────
