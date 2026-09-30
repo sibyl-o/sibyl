@@ -70,11 +70,14 @@ class _Db:
     verdict_id reaches the open incident's paged failure (ATTEMPTS_SQL's two arms)."""
 
     def __init__(self, rows: list[dict[str, Any]], *, down: bool = False,
-                 malformed: dict[str, int] | None = None, lock_ok: bool = True) -> None:  # fmt: skip
+                 malformed: dict[str, int] | None = None, lock_ok: bool = True,
+                 commit_error: Exception | None = None,
+                 lock_error: Exception | None = None) -> None:  # fmt: skip
         self.rows, self.down, self.malformed = rows, down, malformed or {}
         self.reach: list[int] = []
         self.lock_ok = lock_ok
         self.locks: list[str] = []
+        self.commit_error, self.lock_error = commit_error, lock_error
 
     def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
         if self.down:
@@ -98,6 +101,8 @@ class _Db:
             def execute(self, query: str, params: Any = None) -> None:
                 assert "pg_try_advisory_xact_lock" in query, query
                 db.locks.append(params[0])
+                if db.lock_error is not None:
+                    raise db.lock_error
 
             def fetchone(self) -> Any:
                 return (db.lock_ok,)
@@ -108,6 +113,10 @@ class _Db:
                 yield _Cur()
 
         yield _Conn()
+        # ``Database.transaction`` COMMITs as the with-block exits: a dropped connection
+        # raises HERE, after the whole run (dispatch included).
+        if self.commit_error is not None:
+            raise self.commit_error
 
 
 class _Store:
@@ -659,6 +668,59 @@ def test_m3_the_lock_is_taken_on_every_run(tmp_path: Path, store: _Store) -> Non
     db = _Db([_failed(5)])
     assert _run(tmp_path, [], db=db) == 0
     assert db.locks == [S.RUN_LOCK_KEY]
+
+
+def _logged(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records]
+
+
+def test_the_lock_s_commit_failing_after_a_dispatch_says_sends_may_have_happened(
+    tmp_path: Path, store: _Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = _Db(
+        [_failed(5), _failed(12)], commit_error=ConnectionError("server closed the connection")
+    )
+    sent = _Sent()
+    with caplog.at_level(logging.ERROR, logger="flip_write_watch"):
+        assert _run(tmp_path, [], sent, db=db) == 1
+    assert sent.events() == ["flip_write_failed"] and store.open_rows()  # it DID go out
+    assert any("MAY have happened" in m for m in _logged(caplog))
+    assert not any("nothing is sent" in m for m in _logged(caplog))
+    assert "may have happened" in _artifact(tmp_path)["error"]
+
+
+def test_control_the_lock_refused_says_nothing_is_sent(
+    tmp_path: Path, store: _Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = _Db([_failed(5), _failed(12)], lock_ok=False)
+    with caplog.at_level(logging.ERROR, logger="flip_write_watch"):
+        assert _run(tmp_path, [], db=db) == 1
+    assert any("nothing is sent" in m for m in _logged(caplog))
+    assert not any("MAY have happened" in m for m in _logged(caplog))
+
+
+def test_control_the_lock_s_commit_failing_with_nothing_to_send_says_nothing_is_sent(
+    tmp_path: Path, store: _Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    db = _Db([_failed(12)], commit_error=ConnectionError("server closed the connection"))
+    sent = _Sent()
+    with caplog.at_level(logging.ERROR, logger="flip_write_watch"):
+        assert _run(tmp_path, [], sent, db=db) == 1
+    assert sent.sent == []  # a streak of 1: nothing to send
+    assert any("nothing is sent" in m for m in _logged(caplog))
+    assert not any("MAY have happened" in m for m in _logged(caplog))
+    # Only taking the lock may say the lock could not be taken; this ran under it.
+    assert "could not be taken" not in _artifact(tmp_path)["error"]
+
+
+def test_the_lock_s_select_raising_says_the_lock_could_not_be_taken(
+    tmp_path: Path, store: _Store
+) -> None:
+    db = _Db([_failed(5), _failed(12)], lock_error=ConnectionError("server closed the connection"))
+    sent = _Sent()
+    assert _run(tmp_path, [], sent, db=db) == 1
+    assert sent.sent == [] and store.rows == {} and db.reach == []  # not even read
+    assert _artifact(tmp_path)["error"].startswith("the run lock could not be taken")
 
 
 def test_m4_an_unreadable_watermark_refuses_recovery_and_warns_naming_the_incident(

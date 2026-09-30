@@ -51,8 +51,9 @@ Exit codes (``monitoring/exit_contract.py``): 0 no streak pages, ``DETECTED_EXIT
 (42) a streak pages now (whether or not anything was sent this run: the finding stands),
 1 the watch broke. Before dispatch (another run holds the lock, the archive or the
 incident store unreadable, incidents disabled, the detector raised) nothing is sent. After
-dispatch (the store's re-read failed) sends may have happened, and the log says so. The
-unit declares ``SuccessExitStatus=0 42`` and ``OnFailure=sibyl-alert@%N.service``.
+dispatch (the store's re-read failed, or the lock's transaction failed at its end) sends
+may have happened, and the log says so. The unit declares ``SuccessExitStatus=0 42`` and
+``OnFailure=sibyl-alert@%N.service``.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ import json
 import logging
 import sys
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -94,6 +96,13 @@ class Delivery:
 
     slack: bool
     incident: bool
+
+
+@dataclass
+class _Progress:
+    """Set before the first send: from then on, no failure may say that nothing was sent."""
+
+    dispatched: bool = False
 
 
 #: ``(event_type, message, details, severity) -> Delivery`` (a plain bool counts as both).
@@ -346,26 +355,41 @@ def main(argv: list[str] | None = None, *, _db: Any = None,
         _write_cache(artifact, payload)
         return 1
 
+    progress = _Progress()
     try:
-        db = _db
-        if db is None:
-            from sibyl.db import get_db
+        with ExitStack() as held:
+            try:
+                db = _db
+                if db is None:
+                    from sibyl.db import get_db
 
-            db = get_db()
-        with db.transaction() as lock_conn:
-            with lock_conn.cursor() as cur:
-                cur.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s))", (RUN_LOCK_KEY,))
-                row = cur.fetchone()
+                    db = get_db()
+                lock_conn = held.enter_context(db.transaction())
+                with lock_conn.cursor() as cur:
+                    cur.execute("SELECT pg_try_advisory_xact_lock(hashtext(%s))", (RUN_LOCK_KEY,))
+                    row = cur.fetchone()
+            except Exception as exc:  # noqa: BLE001 — no lock, no run
+                return broke("the run lock could not be taken", exc)
             if not (row and row[0]):
                 return broke("another flip-write watch run holds the run lock")
             # The lock is held until this transaction ends, i.e. for the whole run.
-            return _run(args, db, _notify or _webhook_notify, payload, artifact, broke)
-    except Exception as exc:  # noqa: BLE001 — no lock, no run
-        return broke("the run lock could not be taken", exc)
+            return _run(args, db, _notify or _webhook_notify, payload, artifact, broke, progress)
+    except Exception as exc:  # noqa: BLE001 — e.g. the lock's COMMIT, its connection gone
+        if not progress.dispatched:
+            return broke("the run failed", exc)
+        logger.error(
+            "flip-write watch: the run failed after dispatch; sends MAY have happened",
+            exc_info=True,
+        )
+        payload["error"] = (
+            f"the run failed after dispatch ({type(exc).__name__}: {exc}); sends may have happened"
+        )
+        _write_cache(artifact, payload)
+        return 1
 
 
 def _run(args: Any, db: Any, notify: Notify, payload: dict[str, Any], artifact: Path,
-         broke: Callable[..., int]) -> int:  # fmt: skip
+         broke: Callable[..., int], progress: _Progress) -> int:  # fmt: skip
     # ── PHASE 1: read and decide EVERY domain; any error → exit 1, nothing sent ──────
     try:
         store = _incident_store()
@@ -408,6 +432,7 @@ def _run(args: Any, db: Any, notify: Notify, payload: dict[str, Any], artifact: 
     for domain, decision in decisions.items():
         if decision.send is None:
             continue
+        progress.dispatched = True
         delivery = _send(notify, *decision.send)
         sent[domain] = delivery
         key = "page_sent" if decision.send[0] == EVENT_FAILED else "recovery_sent"
