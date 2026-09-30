@@ -3,12 +3,13 @@
 Reads each PerModelTracker persistence file in
 ``data/per_model_tracker/`` and writes a per-domain time-series JSON
 to ``data/walkforward/<domain>.json`` with the current weekly Brier,
-accuracy, and Beta-posterior mean. The dashboard reads those files
-to render a "weekly Brier per domain" panel.
+accuracy, and Beta-posterior mean. multidomain_correlation_snapshot.py and
+correlation_stress_check.py glob those files and label each series by its file stem.
 
-Each observation is a DOMAIN's, not a book's: PerModelTracker counts every book of
-its domain (the PG bus re-publishes every process's settlements), so the two weather
-books arrive merged. Each entry says so in ``scope`` (#2419).
+Each tracker file is ONE book's (``<domains>@<book key>.json``, #2165 c): a process's
+tracker counts only its own settlements. A book's file becomes its own output,
+``<domains>@<book key>.json``, and each entry names its book in ``scope``. A tracker
+without a book key (``<domains>.json``) keeps the per-domain output name.
 
 Run via ``deploy/systemd/sibyl-walkforward-snapshot.timer`` (Sunday
 00:00 UTC weekly). Idempotent: appends a single weekly observation
@@ -62,7 +63,9 @@ def snapshot_one(tracker_path: Path, output_dir: Path, *, week: str) -> dict[str
         n = int(m.get("n_predictions", 0))
         if n == 0:
             continue
-        out_path = output_dir / f"{domain}.json"
+        # A book's tracker (<domains>@<book key>.json) is its own series.
+        book = tracker_path.stem.partition("@")[2]
+        out_path = output_dir / (f"{tracker_path.stem}.json" if book else f"{domain}.json")
         history = _load_history(out_path)
         # Skip if this week is already recorded (idempotent)
         if any(entry.get("week") == week for entry in history):
@@ -82,7 +85,7 @@ def snapshot_one(tracker_path: Path, output_dir: Path, *, week: str) -> dict[str
                 "accuracy": accuracy,
                 "beta_posterior_mean": beta_mean,
                 "realized_pnl_cents": int(m.get("realized_pnl_cents", 0)),
-                "scope": "domain: every book of the domain, merged",
+                "scope": f"book: {book}" if book else "book: (no checkpoint)",
             }
         )
         # Cap history at 104 weeks (~2 years) to keep file size bounded

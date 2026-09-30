@@ -60,8 +60,21 @@ class TestSnapshot:
         assert out[0]["accuracy"] == 0.6
         assert out[0]["brier"] == 0.25
         assert abs(out[0]["beta_posterior_mean"] - 35 / 60) < 1e-9
-        # A tracker counts every book of its domain (#2419): the entry says so.
-        assert out[0]["scope"] == "domain: every book of the domain, merged"
+        # A tracker file without a book key: the entry says so.
+        assert out[0]["scope"] == "book: (no checkpoint)"
+
+    def test_a_books_tracker_is_its_own_series(self, tmp_path: Path) -> None:
+        """#2165 (c): each book has its own tracker file; two books of one domain are two
+        series, each naming its book, never one merged by domain."""
+        out_dir = tmp_path / "wf"
+        for book in ("data__a.json", "data__b.json"):
+            tracker = tmp_path / "trackers" / f"weather@{book}.json"
+            _write_tracker(tracker, {"weather": _domain_metrics("weather", 10, 6, 2.0, 7, 5)})
+            walkforward_snapshot.snapshot_one(tracker, out_dir, week="2026-W40")
+        for book in ("data__a.json", "data__b.json"):
+            (entry,) = json.loads((out_dir / f"weather@{book}.json").read_text())
+            assert entry["scope"] == f"book: {book}"
+        assert not (out_dir / "weather.json").exists()
 
     def test_idempotent_within_same_week(self, tmp_path: Path) -> None:
         tracker = tmp_path / "trackers" / "nfl.json"

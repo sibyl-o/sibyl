@@ -262,7 +262,8 @@ class SettlementBus:
             maxlen=self._MAX_RETRY_QUEUE,
         )
         self._lock = threading.Lock()
-        # Persistence: write unresolved events to this file, replay on restart
+        # Persistence: write unresolved events to this file (counted at startup, NOT
+        # replayed: replay_events() has no caller, #2418)
         self._persistence_path: Path | None = Path(persistence_path) if persistence_path else None
         if self._persistence_path is not None:
             self._persistence_path.parent.mkdir(parents=True, exist_ok=True)
@@ -514,9 +515,12 @@ class SettlementBus:
         Called after each publish. Best-effort — never raises.
 
         Note: subscribers can't be serialized (they're objects), so we persist
-        only (event, attempt) tuples. On replay, events are re-queued but the
-        subscriber link is lost — callers should re-subscribe and re-publish
-        pending events at startup.
+        only (event, attempt) tuples, and nothing re-publishes them: replay_events()
+        has no caller (#2418).
+
+        The write goes through ``<file>.<pid>.tmp`` then ``os.replace``. A process that
+        dies between the two leaves its ``.tmp`` behind; nothing reads a ``.tmp``, and
+        the next write by that path's owner replaces the file itself.
         """
         if self._persistence_path is None:
             return
@@ -558,10 +562,10 @@ class SettlementBus:
             logger.warning("settlement_bus persist failed", exc_info=True)
 
     def _replay_persisted(self) -> None:
-        """Read persistence file at startup, log what was pending.
+        """Count the persistence file's events at startup, and log them.
 
-        Returns events that were pending at last shutdown. Callers must
-        re-publish them to their subscribers manually — see replay_events().
+        Returns None. Nothing re-publishes them: replay_events() has no caller (#2418),
+        so the logged events are dropped.
         """
         if self._persistence_path is None or not self._persistence_path.exists():
             return
@@ -576,7 +580,7 @@ class SettlementBus:
             if count > 0:
                 logger.warning(
                     "settlement_bus: %d events pending from previous session "
-                    "at %s. Call replay_events() after subscribing.",
+                    "at %s; they are not replayed (replay_events() has no caller, #2418).",
                     count,
                     self._persistence_path,
                 )

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,6 +51,22 @@ def _int_key_dict(d: dict[Any, float] | None) -> dict[int, float] | None:
     return {int(k): float(v) for k, v in d.items()}
 
 
+def _book_key(checkpoint: str) -> str:
+    """A book's checkpoint PATH as one file-name component: normalised lexically (".."
+    collapsed; symlinks are not followed and the file need not exist yet), relative to
+    the process cwd when it lies under it (the units run from the repo root), and with
+    each "/" encoded as "__". Two books whose checkpoints share a basename in different
+    directories (data/a/x.json, data/b/x.json) get different keys; spellings of one path
+    (./data/x.json, data/sub/../x.json, data/x.json, its absolute form) get the same one."""
+    path = Path(os.path.normpath(checkpoint))
+    if path.is_absolute():
+        try:
+            path = path.relative_to(Path.cwd())
+        except ValueError:
+            pass
+    return path.as_posix().strip("/").replace("/", "__")
+
+
 def create_settlement_subscribers(
     domain_names: list[str],
     alert_manager: AlertManager | None = None,
@@ -73,15 +90,14 @@ def create_settlement_subscribers(
     from sibyl.learning.model_tracker import PerModelTracker
 
     # The bus's retry file (May 2 audit P1.7). It is persisted but NOT replayed:
-    # replay_events() has no caller (#2418). Keyed per BOOK, by the book's full
-    # checkpoint filename as its signal registry is (#2365): two books of one domain
-    # (the weather pair) run in two processes and used to share
-    # data/settlement_bus_retry/weather.jsonl, each rewriting it from its own queue
-    # (#2165 c). Filename: <sorted-domains>@<checkpoint filename>.jsonl, or
+    # replay_events() has no caller (#2418). Keyed per BOOK, by the book's checkpoint
+    # PATH (_book_key): two books of one domain (the weather pair) run in two processes
+    # and used to share data/settlement_bus_retry/weather.jsonl, each rewriting it from
+    # its own queue (#2165 c). Filename: <sorted-domains>@<book key>.jsonl, or
     # <sorted-domains>.jsonl for a process without a checkpoint.
     domain_key = "_".join(sorted(domain_names)) if domain_names else "default"
     retry_name = (
-        f"{domain_key}@{Path(book_checkpoint).name}.jsonl"
+        f"{domain_key}@{_book_key(book_checkpoint)}.jsonl"
         if book_checkpoint
         else f"{domain_key}.jsonl"
     )
@@ -103,16 +119,21 @@ def create_settlement_subscribers(
         bus = SettlementBus(persistence_path=bus_persistence)
     subscribers: list[Any] = []
 
-    # Per-model tracker (always). Rolling Brier / accuracy survives restart via a
-    # per-DOMAIN-SET persist file (May 2 audit P2B/P2E). It is a DOMAIN tracker, not a
-    # book's: the PG bus re-publishes every process's settlements into this one, so the
-    # two weather books both count both books' settlements, into one shared
-    # weather.json. No decisional path reads it (the weather tournament and live gate
-    # read the ledger's weather_baseline cohort); making it per book needs a book
-    # identity on SettlementEvent (#2419).
+    # Per-model tracker (always). Rolling Brier / accuracy survives restart via its
+    # persist file (May 2 audit P2B/P2E), keyed per BOOK like the retry file. Each
+    # process's tracker counts only its own book's settlements: the PG bus delivers
+    # other processes' events only after PgEventBus.start(), which no trader calls. Keyed
+    # per domain set, the two weather books both rewrote one weather.json, so the last
+    # writer's counts replaced the other's (#2165 c). A process without a checkpoint
+    # keeps <sorted-domains>.json.
+    tracker_name = (
+        f"{domain_key}@{_book_key(book_checkpoint)}.json"
+        if book_checkpoint
+        else f"{domain_key}.json"
+    )
     tracker = PerModelTracker(
         alert_manager=alert_manager,
-        persist_path=Path("data") / "per_model_tracker" / f"{domain_key}.json",
+        persist_path=Path("data") / "per_model_tracker" / tracker_name,
     )
     bus.subscribe(tracker)
     subscribers.append(tracker)

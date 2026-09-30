@@ -1,4 +1,5 @@
-"""#2165 (c): two books of one domain keep separate settlement-bus retry files.
+"""#2165 (c): two books of one domain keep separate settlement-bus retry files and tracker
+files, keyed by each book's checkpoint PATH.
 
 ``create_settlement_subscribers`` keyed the bus's retry file by the sorted DOMAIN names, so
 the two weather books (two processes) both rewrote ``data/settlement_bus_retry/weather.jsonl``
@@ -31,6 +32,10 @@ class _Stop(Exception):
 
 
 def _book_bus(checkpoint: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    return _book_bus_and_subs(checkpoint, monkeypatch)[0]
+
+
+def _book_bus_and_subs(checkpoint: str, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[Any]]:
     import sibyl.cli.factory as f
     from sibyl.config.schema import RiskConfig, SibylConfig, TraderConfig
 
@@ -40,8 +45,8 @@ def _book_bus(checkpoint: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     def capture(*args: Any, **kwargs: Any) -> Any:
         # The in-process bus: the PG choice is not under test, and the retry path is
         # decided before it.
-        bus, _subs = real(*args, **{**kwargs, "enable_pg_bus": False})
-        built.append(bus)
+        bus, subs = real(*args, **{**kwargs, "enable_pg_bus": False})
+        built.append((bus, subs))
         raise _Stop
 
     monkeypatch.setattr(f, "create_settlement_subscribers", capture)
@@ -55,8 +60,15 @@ def _book_bus(checkpoint: str, monkeypatch: pytest.MonkeyPatch) -> Any:
             cfg, strategy="directional", domain="nfl", exchange="paper", paper=True
         )
     monkeypatch.setattr(f, "create_settlement_subscribers", real)
-    (bus,) = built
-    return bus
+    ((bus, subs),) = built
+    return bus, subs
+
+
+def _tracker(subs: list[Any]) -> Any:
+    from sibyl.learning.model_tracker import PerModelTracker
+
+    (tracker,) = [s for s in subs if isinstance(s, PerModelTracker)]
+    return tracker
 
 
 def _event(contract: str) -> SettlementEvent:
@@ -97,13 +109,38 @@ def test_two_books_of_one_domain_keep_their_own_retry_file(tmp_path, monkeypatch
     assert _pending(b._persistence_path) == ["KXNFL-B"]
 
 
-def test_the_retry_file_is_named_from_the_books_full_checkpoint_filename(tmp_path, monkeypatch):
+def test_the_retry_file_is_named_from_the_books_checkpoint_path(tmp_path, monkeypatch):
     """x.json and x.bak are two books (the #2365 rule), and the domain stays in the name."""
     monkeypatch.chdir(tmp_path)
     json_bus = _book_bus("data/x.json", monkeypatch)
     bak_bus = _book_bus("data/x.bak", monkeypatch)
-    assert json_bus._persistence_path.name == "nfl@x.json.jsonl"
-    assert bak_bus._persistence_path.name == "nfl@x.bak.jsonl"
+    assert json_bus._persistence_path.name == "nfl@data__x.json.jsonl"
+    assert bak_bus._persistence_path.name == "nfl@data__x.bak.jsonl"
+
+
+def test_one_basename_in_two_directories_is_two_books(tmp_path, monkeypatch):
+    """The panel's collision: data/a/x.json and data/b/x.json share a basename, not a
+    file. Keyed by the PATH, they keep separate retry files."""
+    monkeypatch.chdir(tmp_path)
+    a = _book_bus("data/a/x.json", monkeypatch)
+    b = _book_bus("data/b/x.json", monkeypatch)
+    assert a._persistence_path != b._persistence_path
+    assert a._persistence_path.name == "nfl@data__a__x.json.jsonl"
+
+
+def test_one_path_spelled_four_ways_is_one_book(tmp_path, monkeypatch):
+    """./data/x.json, data/sub/../x.json, data/x.json and its absolute form under the cwd
+    name one checkpoint, so one retry file. (pathlib alone drops the "./"; only the ".."
+    spelling needs the normalisation.)"""
+    monkeypatch.chdir(tmp_path)
+    spellings = (
+        "./data/x.json",
+        "data/sub/../x.json",
+        "data/x.json",
+        str(tmp_path / "data" / "x.json"),
+    )
+    names = {_book_bus(s, monkeypatch)._persistence_path.name for s in spellings}
+    assert names == {"nfl@data__x.json.jsonl"}
 
 
 def test_the_temp_file_is_per_process(tmp_path, monkeypatch):
@@ -124,6 +161,46 @@ def test_the_temp_file_is_per_process(tmp_path, monkeypatch):
     bus.publish(_event("KXNFL-A"))
     assert opened == [str(tmp_path / f"nfl.jsonl.{os.getpid()}.tmp")], opened
     assert _pending(tmp_path / "nfl.jsonl") == ["KXNFL-A"]
+
+
+def test_two_books_of_one_domain_keep_their_own_tracker_counts(tmp_path, monkeypatch):
+    """The clobber the review's verify reproduced: each trader's tracker counts only its
+    own settlements (the PG bus delivers other processes' events only after
+    PgEventBus.start(), which no trader calls), and both rewrote one per-domain file, so
+    the last writer's counts replaced the other's. Per book, each file keeps its own."""
+    import json as _json
+
+    monkeypatch.chdir(tmp_path)
+    bus_a, subs_a = _book_bus_and_subs("data/paper_nfl_state.json", monkeypatch)
+    bus_b, subs_b = _book_bus_and_subs("data/paper_nfl_cohort_state.json", monkeypatch)
+    ta, tb = _tracker(subs_a), _tracker(subs_b)
+    assert ta._persist_path != tb._persist_path
+    bus_a.publish(_event("KXNFL-A"))
+    bus_b.publish(_event("KXNFL-B"))
+    for tracker in (ta, tb):
+        data = _json.loads(Path(tracker._persist_path).read_text())
+        assert data["domains"]["nfl"]["n_predictions"] == 1, tracker._persist_path
+
+
+#: gmk (read-only, 2026-09-30T02:03:26Z): three equities books whose checkpoints share the
+#: basename paper_state.json (the tournament template names every slot's file that).
+EQUITIES_BOOKS = (
+    "data/tournament/equities_baseline/paper_state.json",
+    "data/tournament/equities_v8c_shadow/paper_state.json",
+    "data/equities_v8c/paper_state.json",
+)
+
+
+def test_three_books_sharing_a_basename_keep_separate_files(tmp_path, monkeypatch):
+    """The equities shape, through the real trader factory (the domain is not what
+    matters: the key is the checkpoint path)."""
+    monkeypatch.chdir(tmp_path)
+    retry, trackers = set(), set()
+    for checkpoint in EQUITIES_BOOKS:
+        bus, subs = _book_bus_and_subs(checkpoint, monkeypatch)
+        retry.add(bus._persistence_path)
+        trackers.add(_tracker(subs)._persist_path)
+    assert len(retry) == 3 and len(trackers) == 3, (retry, trackers)
 
 
 # ── CONTROLS (pass on 666e9bd1f too) ───────────────────────────────────────────────────
