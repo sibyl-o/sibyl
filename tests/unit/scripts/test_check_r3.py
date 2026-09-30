@@ -705,3 +705,261 @@ def test_a_checkpoint_position_on_a_finalized_market_fails_even_when_the_ledger_
     b.decided[x] = False  # X final; Y undecided
     r = b.grade(checkpoint=fold_to_tracker(ck_events, BANKROLL))
     assert r.state is R.State.FAIL and r.stranded == [x]
+
+
+# ── round 2 (tau's rulings, 2026-09-30): the numbers as literals, both edges ──────────────
+
+
+def test_the_constants_are_the_rulings_as_literals():
+    """The tests below use literals, never the production names, so a changed constant
+    fails here and cannot carry its own tests along with it."""
+    assert R.VENUE_SETTLEMENT_BOUND == timedelta(days=10)
+    assert R.STALE_SETTLE == timedelta(hours=72)
+    assert R.WINDOW == timedelta(days=30)
+    assert (R.FLOOR_SETTLES, R.FLOOR_DATES) == (60, 7)
+
+
+def _passing_at(look: datetime) -> Book:
+    b = Book()
+    b.settles_on(dates=7, per_date=9, last=look - timedelta(hours=2))
+    return b
+
+
+@pytest.mark.parametrize(("past", "state"), [(timedelta(0), R.State.PASS),
+                                              (timedelta(seconds=1), R.State.FAIL)])  # fmt: skip
+def test_the_not_final_bound_is_ten_days_after_the_target_days_end_exactly(past, state):
+    """Target day D ends at D+1 00:00 UTC; the venue has 10 days from then. At the edge the
+    settle is still within the venue's time; one second past it is a named FAIL."""
+    look = datetime(2026, 9, 27, tzinfo=UTC) + past
+    b = _passing_at(look)
+    day = datetime(2026, 9, 16, tzinfo=UTC)  # ends 09-17 00:00; + 10 days = 09-27 00:00
+    cid = _ticker(day, 90)
+    b.events.append(fill(cid, "yes", 40, 1, "f-edge-nf", look - timedelta(days=2)))
+    b.events.append(settle(cid, True, 60, "s-edge-nf", look - timedelta(days=1)))
+    b.decided[cid] = True
+    b.unfinalized[cid] = look - timedelta(days=1)
+    r = b.grade(look=look)
+    assert r.state is state, r.reasons
+    if state is R.State.FAIL:
+        assert [f["ticker"] for f in r.failing] == [cid]
+
+
+@pytest.mark.parametrize(
+    ("age", "state"),
+    [
+        (timedelta(hours=71), R.State.PASS),
+        (timedelta(hours=72), R.State.PASS),
+        (timedelta(hours=72, seconds=1), R.State.INSUFFICIENT),
+        (timedelta(hours=73), R.State.INSUFFICIENT),
+    ],
+    ids=["71h", "72h-the-edge", "72h+1s", "73h"],
+)
+def test_the_staleness_bound_is_72_hours_exactly(age, state):
+    b = Book()
+    b.settles_on(dates=7, per_date=9, last=LOOK - age)
+    r = b.grade()
+    assert r.state is state, r.reasons
+
+
+def test_a_settle_at_exactly_the_windows_start_is_in_the_window():
+    """R2's window, inclusive start: the 60th reconciled settle at exactly look - 30 days."""
+    b = Book()
+    b.settles_on(dates=6, per_date=9)  # 54 on 6 dates
+    b.settles_on(dates=1, per_date=5, last=LOOK - timedelta(days=6, hours=2))  # 59 on 7
+    assert b.grade().state is R.State.INSUFFICIENT
+    b.agreeing(LOOK - timedelta(days=30))
+    r = b.grade()
+    assert r.state is R.State.PASS and r.counts["reconciled"] == 60, r.reasons
+
+
+def test_a_settle_at_exactly_the_look_is_outside_the_window():
+    """Exclusive end: an unrestated DISAGREE stamped exactly at the look is not graded."""
+    b = passing()
+    cid = b.agreeing(LOOK, yes=True)
+    b.decided[cid] = False
+    r = b.grade()
+    assert r.state is R.State.PASS and r.failing == [], r.reasons
+
+
+def test_the_held_position_bound_is_ten_days_as_a_literal():
+    """The edge test above derives nothing from the production constant."""
+    b = passing()
+    day = datetime(2026, 9, 10, tzinfo=UTC)
+    cid = _ticker(day, 91)
+    _held(b, cid, day, "f-edge-literal")
+    edge = datetime(2026, 9, 21, tzinfo=UTC)  # 09-10 ends 09-11 00:00; + 10 days
+    assert b.grade(look=edge).unresolved == []
+    assert b.grade(look=edge + timedelta(seconds=1)).unresolved == [
+        f"{cid} (no determination in the store)"
+    ]
+
+
+# ── round 2: the verify's surviving mutants M14 and M22 ──────────────────────────────────
+
+
+def _restate(b: Book, cid: str, amount: int, at: datetime) -> None:
+    key = next(
+        e.idempotency_key for e in b.events if e.event_type == "settlement" and e.contract_id == cid
+    )
+    b.events.append(
+        LedgerEvent(domain=DOM, event_type="adjustment", contract_id=cid, side="", quantity=0,
+                    price_cents=0, occurred_at=at, idempotency_key=restatement_key(key),
+                    realized_pnl_cents=amount)
+    )  # fmt: skip
+
+
+def _by_key(b: Book, key: str) -> str:
+    return next(e.contract_id for e in b.events if e.idempotency_key == key)
+
+
+def test_m14_a_restatement_is_matched_by_its_exact_key_never_a_prefix():
+    """An unrestated DISAGREE 's1' beside a restated 's10': s10's restatement key starts
+    with 's1', so a prefix match would pass s1 as restated."""
+    b = passing()
+    s1, s10 = _by_key(b, "s1"), _by_key(b, "s10")
+    b.decided[s1] = False
+    b.decided[s10] = False
+    _restate(b, s10, -100, LOOK - timedelta(hours=1))
+    r = b.grade()
+    assert r.state is R.State.FAIL, r.reasons
+    assert [f["ticker"] for f in r.failing] == [s1]
+    assert r.counts["restated"] == 1
+
+
+def test_m22_a_fail_is_never_masked_by_insufficient():
+    """A book below the floor (live paper-weather today) with an unrestated DISAGREE is a
+    named FAIL, never INSUFFICIENT."""
+    b = Book()
+    b.settles_on(dates=2, per_date=5)  # 10 on 2 dates: below the floor
+    cid = b.agreeing(LOOK - timedelta(hours=3), yes=True)
+    b.decided[cid] = False
+    r = b.grade()
+    assert r.state is R.State.FAIL, r.reasons
+    assert [f["ticker"] for f in r.failing] == [cid]
+    assert any(x.startswith("below the floor") for x in r.reasons)
+
+
+# ── round 2: an exhaustive settle-class chain, and _final over unreadable ───────────────
+
+
+class _ForeignClass:
+    """A settle class the engine might add later (a DEFERRED, a RESTATED_PENDING...)."""
+
+    value = "deferred"
+
+
+def test_a_settle_class_the_check_does_not_know_is_a_named_fail(monkeypatch):
+    import dataclasses
+
+    real = R.reconcile_book
+
+    def foreign(*a, **k):
+        rec = real(*a, **k)
+        first = dataclasses.replace(rec.records[0], klass=_ForeignClass())
+        return dataclasses.replace(rec, records=(first, *rec.records[1:]))
+
+    monkeypatch.setattr(R, "reconcile_book", foreign)
+    r = passing().grade()
+    assert r.state is R.State.FAIL, r.reasons
+    (f,) = r.failing
+    assert f["class"] == "deferred" and f["why"] == "a settle class this check does not know"
+
+
+def test_a_market_decided_and_unreadable_is_unresolved_never_stranded():
+    """If the store ever holds a ticker in both ``decided`` and ``unreadable``, it is not
+    final: named as unreadable coverage, not as a stranded position."""
+    b = passing()
+    cid = _ticker(OLD, 92)
+    _held(b, cid, OLD, "f-dual")
+    b.decided[cid] = True
+    b.unreadable.add(cid)
+    r = b.grade()
+    assert r.stranded == [] and r.unresolved == [f"{cid} (the venue's answer is unreadable)"]
+
+
+# ── round 2: a book that cannot be graded is a named FAIL for that book alone ───────────
+
+
+def test_a_book_that_raises_while_graded_is_a_named_fail_and_the_other_survives(
+    tmp_path, monkeypatch
+):
+    books = _two_passing()
+    configs = _world(tmp_path, books)
+    real = R.grade_book
+
+    def boom(book, **kw):
+        if book == "paper-weather":
+            raise TypeError("a poisoned event")
+        return real(book, **kw)
+
+    monkeypatch.setattr(R, "grade_book", boom)
+    results = R.check(R.BOOKS, reader=FakeReader(books), repo_root=tmp_path,
+                      config_reader=configs.__getitem__, look=LOOK, pause=lambda: None)  # fmt: skip
+    assert [(r.book, r.state) for r in results] == [
+        ("paper-weather", R.State.FAIL),
+        ("paper-weather-ensemble", R.State.PASS),
+    ]
+    assert results[0].reasons == ["the book could not be graded: TypeError: a poisoned event"]
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_an_interrupt_while_grading_stops_the_run(tmp_path, monkeypatch, exc):
+    books = _two_passing()
+    configs = _world(tmp_path, books)
+
+    def interrupt(book, **kw):
+        raise exc
+
+    monkeypatch.setattr(R, "grade_book", interrupt)
+    with pytest.raises(exc):
+        R.check(R.BOOKS, reader=FakeReader(books), repo_root=tmp_path,
+                config_reader=configs.__getitem__, look=LOOK, pause=lambda: None)  # fmt: skip
+
+
+def test_the_production_reader_refuses_a_row_the_fold_would_skip():
+    """Round 2 (tau): a fill the fold would skip (a corrupt side) hides from the fold and
+    the replay alike, so their agreement conceals it. The production reader refuses it by
+    key, and check() makes that a named FAIL for the book (OpenAI's repro: it graded PASS)."""
+    from contextlib import contextmanager
+
+    from sibyl.learning.paper_ledger import MalformedLedgerEvent
+
+    row = ("weather", "paper", "fill", _ticker(OLD, 93), "corrupt-side", 1, 40, 0, 1, None,
+           OLD, None, "f-corrupt")  # fmt: skip
+
+    class _Db:
+        @contextmanager
+        def transaction(self):
+            yield self
+
+        @contextmanager
+        def cursor(self):
+            yield self
+
+        def execute(self, sql, params):
+            pass
+
+        def fetchall(self):
+            return [row]
+
+    with pytest.raises(MalformedLedgerEvent, match="'f-corrupt'"):
+        R.PgReader(_Db()).events("weather")
+
+
+def test_a_refused_row_makes_the_book_a_named_fail(tmp_path):
+    from sibyl.learning.paper_ledger import MalformedLedgerEvent
+
+    books = _two_passing()
+    configs = _world(tmp_path, books)
+
+    class _Refusing(FakeReader):
+        def events(self, ledger_domain):
+            if ledger_domain == "weather":
+                raise MalformedLedgerEvent("1 ledger row(s) the fold would skip or misread: 'f-x'")
+            return super().events(ledger_domain)
+
+    results = R.check(R.BOOKS, reader=_Refusing(books), repo_root=tmp_path,
+                      config_reader=configs.__getitem__, look=LOOK, pause=lambda: None)  # fmt: skip
+    assert results[0].state is R.State.FAIL and "MalformedLedgerEvent" in results[0].reasons[0]
+    assert "'f-x'" in results[0].reasons[0]
+    assert results[1].state is R.State.PASS

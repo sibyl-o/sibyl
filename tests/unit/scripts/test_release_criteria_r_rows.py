@@ -462,7 +462,9 @@ def test_r3_reads_the_probes_last_json_line(tmp_path: Path) -> None:
     [
         (json.dumps(dict(json.loads(PROD_R3), state="PASS", books=[
             {"book": "paper-weather", "state": "PASS", "reasons": [],
-             "counts": {"reconciled": 71}, "settle_dates": 8}])) + "\n", 0, "PASS"),
+             "counts": {"reconciled": 71}, "settle_dates": 8},
+            {"book": "paper-weather-ensemble", "state": "PASS", "reasons": [],
+             "counts": {"reconciled": 252}, "settle_dates": 17}])) + "\n", 0, "PASS"),
         (json.dumps(dict(json.loads(PROD_R3), state="FAIL")) + "\n", 0, "FAIL"),
         (PROD_R3, 0, "FAIL"),  # INSUFFICIENT
         (json.dumps(dict(json.loads(PROD_R3), state="GREEN")) + "\n", 0, "FAIL"),
@@ -484,6 +486,73 @@ def test_the_r3_row_names_leg_a_on_every_outcome(
     assert got == status, detail
     assert detail.endswith(f"; {LEG_A}"), detail
     assert detail.count(LEG_A) == 1
+
+
+# ── round 2 (tau, 2026-09-30): the population, the transport, the named tickers ─────────
+
+_PW = _book("paper-weather", "PASS", 71, 8)
+_PWE = _book("paper-weather-ensemble", "PASS", 252, 17)
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        (_r3_line("PASS", [_PW]), "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _PW]), "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _book("paper-weather-v3", "PASS", 252, 17)]),
+         "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _PWE, _book("paper-weather-extra", "PASS", 60, 7)]),
+         "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _PWE], check="R4/weather"), "not R3/weather's"),
+        (_r3_line("PASS", [_PW, _PWE], check=None), "not R3/weather's"),
+    ],
+    ids=["one-book", "duplicate", "unexpected-name", "a-third-book", "wrong-check", "no-check"],
+)  # fmt: skip
+def test_r3_passes_only_on_exactly_the_two_weather_books(
+    tmp_path: Path, line: str, why: str
+) -> None:
+    """OpenAI + Kimi: an overall PASS that graded only paper-weather read PASS, the
+    ensemble ungraded. The report must grade exactly the two books, under R3/weather."""
+    status, detail = _r3(tmp_path, line)
+    assert status == "FAIL" and why in detail, detail
+    assert _r3(tmp_path / "ok", _r3_line("PASS", [_PWE, _PW]))[0] == "PASS"  # order is free
+
+
+@pytest.mark.parametrize(
+    ("out", "why"),
+    [
+        ("Permission denied (publickey)\nnot json either\n",
+         "fakehost answered the R3 probe without a JSON report"),
+        (PROD_R3 + "[]\n", "the R3 probe's last JSON answer from fakehost is not an object"),
+        ('"PASS"\n', "the R3 probe's last JSON answer from fakehost is not an object"),
+    ],
+    ids=["non-json-rc0", "pass-then-array", "a-bare-string"],
+)  # fmt: skip
+def test_r3_a_reachable_host_answering_without_a_report_object_fails(
+    tmp_path: Path, out: str, why: str
+) -> None:
+    """OpenAI + GLM: non-JSON output with rc 0 read SKIP ("no output"), and a PASS object
+    followed by `[]` read PASS. A reachable host answering badly is FAIL; the last JSON
+    VALUE wins, and it must be an object."""
+    status, detail = _r3(tmp_path, out)
+    assert status == "FAIL" and detail.startswith(why), detail
+
+
+def test_r3_names_the_first_ten_failing_tickers_of_a_failing_book(tmp_path: Path) -> None:
+    """Kimi: a red row should name what failed. The probe line already carries every
+    book's failing list; the row now names the first ten per book and counts the rest."""
+    failing = [
+        {"ticker": f"KXHIGHNY-26SEP{i:02d}-B70.5", "class": "disagree"} for i in range(1, 13)
+    ]
+    book = dict(_book("paper-weather", "FAIL", 261, 28, "12 settle(s) in the window fail (listed)"),
+                failing=failing)  # fmt: skip
+    status, detail = _r3(tmp_path, _r3_line("FAIL", [book, _PWE]))
+    assert status == "FAIL"
+    assert (
+        "failing: " + ", ".join(f"{f['ticker']} disagree" for f in failing[:10]) + ", +2 more"
+        in detail
+    )
+    assert failing[10]["ticker"] not in detail
 
 
 def test_r3_not_deployed_on_gmk_is_not_instrumented(tmp_path: Path) -> None:
@@ -560,6 +629,17 @@ def test_the_probe_script_itself_reports_read_only_and_keeps_the_report(tmp_path
     assert json.loads(out2)["state"] == "-c default_transaction_read_only=on"
 
 
+@pytest.mark.parametrize("report", ["[]", '"PASS"', "7"], ids=["array", "string", "number"])
+def test_the_probe_script_itself_names_a_non_object_report(tmp_path: Path, report: str) -> None:
+    """GLM: a JSON report that is not an object crashed the post-processor (no stdout →
+    SKIP). It now prints an error, so the row reads FAIL."""
+    stand_in = (
+        f"import sys\np = sys.argv[sys.argv.index('--json') + 1]\nopen(p, 'w').write({report!r})\n"
+    )
+    got = json.loads(_run_probe(tmp_path, _probe_repo(tmp_path, stand_in)))
+    assert got["error"].startswith("the report is not a JSON object"), got
+
+
 @pytest.mark.parametrize(("script", "expect"), [
     (None, {"error": "not deployed"}),
     ("raise SystemExit(1)\n", "no JSON report"),
@@ -575,11 +655,12 @@ def test_the_probe_script_itself_says_why_there_is_no_report(
 
 
 def test_no_remote_skips_r1_r2_but_r3_r4_still_hold_anchor_red(tmp_path: Path) -> None:
-    """Offline, R1/R2 cannot be verified — but R3/R4 have no instrument anywhere,
-    so no domain could anchor: ANCHOR is a verified FAIL, not a SKIP."""
+    """Offline, R1, R2 and R3 cannot be verified (SKIP) — but R4 has no instrument
+    anywhere, so no domain could anchor: ANCHOR is a verified FAIL, not a SKIP."""
     proc, rows = _full(tmp_path, "--no-remote")
     assert rows["R1/weather"][0] == "SKIP"
     assert rows["R2/weather"][0] == "SKIP"
+    assert rows["R3/weather"][0] == "SKIP"
     assert rows["ANCHOR"][0] == "FAIL"
     # With weather unanchored M5 is VOID offline too, like M1–M4.
     assert rows["M5"][0] == "VOID" and "skipped (--no-remote)" in rows["M5"][1]

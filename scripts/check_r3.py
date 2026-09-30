@@ -188,12 +188,13 @@ def _past_the_settlement_bound(ticker: str, look: datetime) -> bool | None:
 
 
 def _final(cid: str, verdicts: VenueVerdicts) -> bool:
-    """The venue has FINALLY decided this market (not on determined captures only, and its
-    counted captures agree)."""
+    """The venue has FINALLY decided this market (not on determined captures only, its
+    counted captures agree, and its answer is readable)."""
     return (
         cid in verdicts.decided
         and cid not in verdicts.unfinalized
         and cid not in verdicts.contradictory
+        and cid not in verdicts.unreadable
     )
 
 
@@ -264,6 +265,10 @@ def grade_book(
                 failing.append(named(r, "not final, and its ticker names no day to bound it"))
             elif past:
                 failing.append(named(r, "still not final past the venue's settlement bound"))
+        elif r.klass is SettleClass.NON_DISCRIMINATING:
+            pass  # no open lot: reported in the population, never counted
+        else:  # a class the engine grew after this check was written: never silently green
+            failing.append(named(r, "a settle class this check does not know"))
     counts["reconciled"] = len(reconciled)
     counts["restated"] = sum(1 for r in reconciled if r.klass is SettleClass.DISAGREE)
     if failing:
@@ -459,17 +464,26 @@ def check(
                 )
             )
             continue
-        results.append(
-            grade_book(
-                b.name,
-                ledger_domain=b.ledger_domain,
-                events=events,
-                verdicts=verdicts,
-                checkpoint=checkpoint,
-                bankroll_cents=bankroll,
-                look=look,
+        try:
+            results.append(
+                grade_book(
+                    b.name,
+                    ledger_domain=b.ledger_domain,
+                    events=events,
+                    verdicts=verdicts,
+                    checkpoint=checkpoint,
+                    bankroll_cents=bankroll,
+                    look=look,
+                )
             )
-        )
+        except Exception as exc:  # noqa: BLE001 — one book's bad data never costs the other's verdict
+            results.append(
+                BookResult(
+                    b.name,
+                    State.FAIL,
+                    reasons=[f"the book could not be graded: {type(exc).__name__}: {exc}"],
+                )
+            )
     return results
 
 

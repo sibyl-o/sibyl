@@ -93,6 +93,7 @@ from sibyl.learning.paper_ledger import (  # noqa: E402
     RESTATEMENT_KEY_SUFFIX,
     InFlightAction,
     LedgerEvent,
+    _decode_events,
     fold_to_tracker,
     reseed_events,
     seed_events_from_tracker,
@@ -295,25 +296,8 @@ class PgStore:
         self._db = db
 
     def load_events(self, domain: str) -> list[LedgerEvent]:
-        rows = self._db.fetch_all(_EVENTS_SQL, (domain, ACCOUNT))
-        return [
-            LedgerEvent(
-                domain=r[0],
-                account=r[1],
-                event_type=r[2],
-                contract_id=r[3],
-                side=r[4],
-                quantity=r[5],
-                price_cents=r[6],
-                fee_cents=r[7],
-                multiplier=r[8],
-                realized_pnl_cents=r[9],
-                occurred_at=r[10],
-                trace_id=r[11],
-                idempotency_key=r[12],
-            )
-            for r in rows
-        ]
+        # One row parser for every reader of the ledger (paper_ledger._decode_events).
+        return _decode_events(self._db.fetch_all(_EVENTS_SQL, (domain, ACCOUNT)))
 
     def venue_verdicts(self, tickers: Sequence[str]) -> VenueVerdicts:
         return venue_verdicts(tickers, domain=VENUE_DOMAIN, db=self._db)

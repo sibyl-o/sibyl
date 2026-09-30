@@ -1475,6 +1475,9 @@ try:
 except ValueError as exc:
     print(json.dumps({"error": "no JSON report (%s)" % exc}))
     raise SystemExit(0)
+if not isinstance(report, dict):
+    print(json.dumps({"error": "the report is not a JSON object (%s)" % type(report).__name__}))
+    raise SystemExit(0)
 keep = ("check", "look", "state", "floor", "books", "leg_a")
 print(json.dumps({k: report.get(k) for k in keep}))
 '
@@ -1483,7 +1486,7 @@ PROBE
 
 # Classify the probe's line (compact JSON, or empty) into R3/weather.
 r3_classify() {
-    local line="$1" err fields state books floor mismatch
+    local line="$1" err fields state books floor mismatch check names
     if [ -z "$line" ]; then
         r3_put SKIP "$REMOTE_HOST R3 probe produced no output (ssh/env/venv?)"
         return
@@ -1511,11 +1514,30 @@ r3_classify() {
                      then ": \(.counts.reconciled) reconciled on \(.settle_dates) dates" else "" end)
                   + (if ((.reasons // []) | length) > 0
                      then " (" + ((.reasons // []) | map(tostring) | join("; ")) + ")" else "" end)
+                  + (if ((.failing // []) | type) == "array" and ((.failing // []) | length) > 0
+                     then " [failing: "
+                          + ([(.failing // [])[:10][] | "\(.ticker) \(.class)"] | join(", "))
+                          + (if (.failing | length) > 10
+                             then ", +\((.failing | length) - 10) more" else "" end) + "]"
+                     else "" end)
                 ] | join("; ")),
                ("floor \(.floor.settles // "?") on \(.floor.dates // "?")")
              ] | @tsv end' 2>/dev/null)
     if [ -z "$fields" ] || [ "$fields" = bad ]; then
         r3_put FAIL "unparseable R3 report from $REMOTE_HOST — a reachable instrument answering in an unknown shape is a broken gate input"
+        return
+    fi
+    # The population: exactly the two weather books, under R3/weather's own name. A
+    # report that graded one book, or another check's, is a broken gate input, never a
+    # verdict on R3/weather (OpenAI, Kimi; tau round 2).
+    check=$(printf '%s' "$line" | jq -r '.check | tostring' 2>/dev/null)
+    if [ "$check" != "R3/weather" ]; then
+        r3_put FAIL "the report is not R3/weather's (check: ${check:0:24}) — a broken gate input"
+        return
+    fi
+    names=$(printf '%s' "$line" | jq -r '[.books[].book] | sort | join(", ")' 2>/dev/null)
+    if [ "$names" != "paper-weather, paper-weather-ensemble" ]; then
+        r3_put FAIL "the R3 report does not grade exactly paper-weather and paper-weather-ensemble (it grades: ${names:0:120}) — a broken gate input"
         return
     fi
     IFS=$'\t' read -r state mismatch books floor <<<"$fields"
@@ -1548,7 +1570,17 @@ check_r3() {
         r3_put SKIP "$REMOTE_HOST unreachable for the R3 probe (ssh rc=255)"
         return
     fi
-    line=$(printf '%s\n' "$out" | jq -c -R 'fromjson? | select(type == "object")' 2>/dev/null | tail -1)
+    # The last JSON VALUE wins (anything the shell printed first is ignored, as in R1),
+    # and it must be an object. A host that answered with no JSON at all answered badly.
+    line=$(printf '%s\n' "$out" | jq -c -R 'fromjson?' 2>/dev/null | tail -1)
+    if [ -z "$line" ] && [ -n "${out//[[:space:]]/}" ]; then
+        r3_put FAIL "$REMOTE_HOST answered the R3 probe without a JSON report"
+        return
+    fi
+    if [ -n "$line" ] && [ "$(printf '%s' "$line" | jq -r 'type' 2>/dev/null)" != object ]; then
+        r3_put FAIL "the R3 probe's last JSON answer from $REMOTE_HOST is not an object"
+        return
+    fi
     r3_classify "$line"
 }
 

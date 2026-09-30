@@ -933,7 +933,9 @@ _EVENTS_SQL = """
 
 
 def _decode_events(rows: Sequence[Sequence[Any]]) -> list[LedgerEvent]:
-    """THE parser of a ``paper_ledger_events`` row (the columns of ``_EVENTS_SQL``)."""
+    """THE parser of a ``paper_ledger_events`` row (the columns of ``_EVENTS_SQL``): the
+    shadow reader, the strict reader, and the restatement tool's store
+    (``scripts/restate_paper_books_from_venue.py``) all decode through it."""
     return [
         LedgerEvent(
             domain=r[0],
@@ -976,16 +978,86 @@ def load_events(
     return _decode_events(rows)
 
 
+#: The event types :func:`apply_ledger_event` dispatches; the fold ignores any other row.
+LEDGER_EVENT_TYPES = frozenset({"fill", "settlement", "adjustment", "mtm"})
+
+
+class MalformedLedgerEvent(ValueError):
+    """A ledger row the fold would skip or misread; the strict reader refuses it."""
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def strict_event_problem(ev: LedgerEvent) -> str | None:
+    """Why :func:`apply_ledger_event` would skip or misread ``ev``, or None.
+
+    The strict reader's contract (R3, tau 2026-09-30): refuse EXACTLY what the fold would
+    drop or misread. Each rule mirrors a branch of the fold (an unknown type, a fill's
+    side, a realized-less adjustment or mtm, the settlement's 0/100 encoding), and a test
+    derives those branches from the fold's own source. The field rules name what the fold
+    would apply as written but cannot mean: a fill's quantity, price or fee, a missing
+    contract, key or aware timestamp. The shapes gmk's weather ledgers hold all pass.
+    """
+    if ev.event_type not in LEDGER_EVENT_TYPES:
+        return f"event_type {ev.event_type!r} is not one the fold applies (it ignores the row)"
+    if not isinstance(ev.contract_id, str) or not ev.contract_id:
+        return "no contract_id"
+    if not isinstance(ev.idempotency_key, str) or not ev.idempotency_key:
+        return "no idempotency_key"
+    if not isinstance(ev.occurred_at, datetime) or ev.occurred_at.tzinfo is None:
+        return f"occurred_at {ev.occurred_at!r} is not an aware timestamp"
+    if ev.event_type == "fill":
+        try:
+            Side(ev.side)
+        except ValueError:
+            return f"fill side {ev.side!r} is not a Side (the fold skips the fill)"
+        if not _is_int(ev.quantity) or ev.quantity < 1:
+            return f"fill quantity {ev.quantity!r} is not a positive integer"
+        if not _is_int(ev.price_cents) or not 1 <= ev.price_cents <= 99:
+            return f"fill price_cents {ev.price_cents!r} is not a contract price (1-99)"
+        if not _is_int(ev.fee_cents) or ev.fee_cents < 0:
+            return f"fill fee_cents {ev.fee_cents!r} is not a non-negative integer"
+    elif ev.event_type == "settlement":
+        if not _is_int(ev.price_cents) or ev.price_cents not in (0, 100):
+            return (
+                f"settlement price_cents {ev.price_cents!r} is not 0 (NO) or 100 (YES); the "
+                "fold reads >= 100 as YES and anything else as NO"
+            )
+    elif ev.realized_pnl_cents is None:  # adjustment | mtm
+        if ev.event_type == "adjustment" and ev.contract_id == BANKROLL_CONTRACT_ID:
+            return None  # a bankroll re-seed's audit row: its amount is price_cents
+        return f"{ev.event_type} with no realized_pnl_cents (the fold moves nothing)"
+    elif not _is_int(ev.realized_pnl_cents):
+        return f"{ev.event_type} realized_pnl_cents {ev.realized_pnl_cents!r} is not an integer"
+    return None
+
+
 def load_events_strict(
     domain: str, *, account: str = "paper", db: object | None = None
 ) -> list[LedgerEvent]:
-    """:func:`load_events` for a CHECKER: a failed query RAISES, never ``[]``.
+    """:func:`load_events` for a CHECKER: a failed query RAISES, never ``[]``, and a row
+    the fold would skip or misread is REFUSED, by key (:func:`strict_event_problem`).
 
     A fail-soft ``[]`` reads as an empty book, and an empty book is a clean one to every
-    comparison built on it. The R3 check (``scripts/check_r3.py``) grades a book from
-    this; the same query, the same parser, only the failure differs.
+    comparison built on it; a row the fold silently drops hides from the fold AND the
+    replay alike, so their agreement conceals it. The R3 check (``scripts/check_r3.py``)
+    grades a book from this. The same query and the same parser as :func:`load_events`,
+    which keeps its contract (a failed query is ``[]``; nothing is validated).
     """
-    return _decode_events(_fetch_event_rows(domain, account, db))
+    events = _decode_events(_fetch_event_rows(domain, account, db))
+    bad = [(ev, why) for ev in events if (why := strict_event_problem(ev)) is not None]
+    if bad:
+        shown = "; ".join(
+            f"{ev.idempotency_key!r} ({ev.event_type} {ev.contract_id}): {why}"
+            for ev, why in bad[:5]
+        )
+        more = f"; and {len(bad) - 5} more" if len(bad) > 5 else ""
+        raise MalformedLedgerEvent(
+            f"{len(bad)} ledger row(s) the fold would skip or misread: {shown}{more}"
+        )
+    return events
 
 
 def fold_to_tracker(events: list[LedgerEvent], initial_equity_cents: int) -> PnLTracker:

@@ -143,8 +143,9 @@ single source of truth going forward.
     finalized (from the live or the archive endpoint) FAILs. So does one held past the bound
     with no final determination: an ADR-031 coverage failure, named (tau's ruling,
     2026-09-30).
-  - The v1.1 scorecard's `R3/weather` row now runs it on gmk in R1's pattern: the deployed
-    copy, read-only, with ssh unreachable → SKIP and not deployed → NOT INSTRUMENTED.
+  - The v1.1 scorecard's `R3/weather` row runs it on gmk in R1's pattern, once it is
+    deployed there: the deployed copy, read-only, with ssh unreachable → SKIP and not
+    deployed → NOT INSTRUMENTED (the row's reading until the deploy).
   - INSUFFICIENT prints FAIL, as R2's does. `check_r3_r4` is split into `check_r3` and
     `check_r4`; R4 stays NOT INSTRUMENTED.
 
