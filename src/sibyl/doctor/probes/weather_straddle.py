@@ -28,9 +28,10 @@ it with the round's own code:
   horizon, one of them the round that θ wrote last: F1 may skip the older round if both
   pass. Paged the day it is lost; an older pair still inside the horizon is an unpaged
   NOTE, so a lost week is not re-paged for five weeks.
-* **NOTE, pending.** A partially settled event the round would EXCLUDE at its as_of (not
-  every leg has a settleable verdict in the store): no double count while that holds.
-  Not paged. And a NOTE when the round's timer has no next elapse.
+* **NOTE, pending.** A partially settled event the round would not score at either end
+  of its as_of window (a leg has no settleable verdict in the store there, or no settled
+  leg is in the window): no double count while that holds. Not paged. And a NOTE when
+  the round's timer has no next elapse.
 
 THE AS_OF. ``tournament_round.py`` takes it from the clock when it starts; the round's
 timer fires at ``Mon 02:30 America/New_York`` plus up to ``RandomizedDelaySec=1800``.
@@ -685,8 +686,8 @@ class WeatherStraddleProbe:
                     severity=Severity.OK,
                     headline=(
                         f"no weather event is scored in two rounds: {len(events)} event(s) "
-                        f"checked, {len(scored)} scored at the round's earliest as_of "
-                        f"{base['as_of_earliest']} ({basis})"
+                        f"checked, {len(scored)} scored at the round's earliest or latest "
+                        f"as_of ({base['as_of_earliest']} to {base['as_of_latest']}; {basis})"
                     ),
                     measured=base,
                 )

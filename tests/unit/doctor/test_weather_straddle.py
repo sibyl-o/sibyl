@@ -298,6 +298,9 @@ def test_control_an_event_the_round_would_score_with_every_leg_settled_is_ok(tmp
     (f,) = probe.run()
     assert f.severity is Severity.OK
     assert f.measured["events_checked"] == 1 and f.measured["events_scored_at_as_of"] == 1
+    # The count is over both ends of the as_of window, and the headline says so.
+    window = f"{A.isoformat()} to {(A + timedelta(minutes=35)).isoformat()}"
+    assert f"1 scored at the round's earliest or latest as_of ({window}; state file" in f.headline
 
 
 def test_an_event_scored_now_with_several_open_legs_names_each(tmp_path):
