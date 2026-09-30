@@ -74,6 +74,29 @@ def test_the_oracle_is_the_scorers_own():
     assert Q.REASON == "weather: quote observed after the forecast cutoff (look-ahead)"
 
 
+def _where(sql: str) -> set[str]:
+    """The WHERE clauses of a statement, one per ``AND``, whitespace normalised."""
+    where = " ".join(sql.split()).split(" WHERE ", 1)[1].split(" ORDER BY ", 1)[0]
+    return {clause.strip() for clause in where.split(" AND ")}
+
+
+def test_the_scan_is_the_scorers_cohort_less_its_window_plus_a_quote_time():
+    """The scan's WHERE is written out here, so it is pinned clause by clause against
+    ``weather_fitness._COHORT_SQL`` (tau, 2026-09-30). It drops only the settlement window:
+    unsettled rows are scanned too, since they will be scored once they settle. It adds
+    only the quote time. A clause added to the scorer's cohort turns this red until the
+    scan is reviewed."""
+    cohort = _where(wf._COHORT_SQL)
+    scan = {
+        c.replace("%(domain)s", "'weather'")
+        .replace("%(strategy)s", "%s")
+        .replace("%(epoch)s", "%s")
+        for c in _where(Q._SCAN)
+    }
+    assert cohort - scan == {"settled_at IS NOT NULL", "settled_at >= %s", "settled_at < %s"}
+    assert scan - cohort == {"quote_observed_at IS NOT NULL"}
+
+
 def test_a_leg_quoted_after_the_cutoff_is_selected_and_one_quoted_before_is_not():
     """The finding: a pass predicted before the cutoff, gap-filled with a leg whose quote
     was observed after it. The leg quoted before the cutoff is a forecast; it stays."""

@@ -29,11 +29,14 @@ THE ORACLE IS THE SCORER'S OWN
 - The event's target date and city come from ``weather_fitness._parse_event_key``.
 - The cutoff instant comes from ``weather_fitness.forecast_cutoff_utc`` (10:00 in the
   station's own time zone).
-- The cohort is the scorer's own: ``COHORT_STRATEGY``, record-only, not backtest, not
-  quarantined, predicted at or after ``WEATHER_FITNESS_EPOCH_UTC``.
+- The cohort's strategy and epoch are ``COHORT_STRATEGY`` and ``WEATHER_FITNESS_EPOCH_UTC``.
 
-All are imported, never retyped, so this script and the scorer cannot disagree about
-which instant is the cutoff or which rows are scored.
+Those are imported, never retyped. The scan's WHERE is written out, and a test pins it
+clause by clause against ``weather_fitness._COHORT_SQL``: it is the scorer's cohort (the
+weather domain, the strategy, record-only, not backtest, not quarantined, predicted at or
+after the epoch), LESS the settlement window (unsettled rows will be scored once they
+settle), PLUS a quote time. So this script and the scorer cannot disagree about the
+cutoff, or about which rows are scored, without a test going red.
 
 A row is flagged iff ``predicted_at < cutoff <= quote_observed_at``: a pre-cutoff pass
 carrying a quote observed at or after the cutoff. Rows are left alone when:
