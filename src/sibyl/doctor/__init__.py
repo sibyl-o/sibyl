@@ -20,6 +20,7 @@ from sibyl.doctor.probes.ledger import LedgerProbe
 from sibyl.doctor.probes.parity import ParityProbe
 from sibyl.doctor.probes.state import StateProbe
 from sibyl.doctor.probes.units import UnitsProbe
+from sibyl.doctor.probes.venue_rules import VenueRulesProbe
 from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
 
 # Order matters for output: cheapest and most-often-decisive first. During an
@@ -39,12 +40,16 @@ from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
 # laptop with no systemd that would put every `sibyl doctor run` at exit 3, and
 # on gmk it would push a fact table into the daily digest. Its surface is
 # `sibyl doctor state`, which has its own exit contract (0 = read completed).
+#
+# `VenueRulesProbe` is last: it is the only probe that reads the network (about 49 paced
+# public GETs, about a minute), and a slow venue must not delay the host-level answers.
 _PROBE_TYPES: tuple[type[Probe], ...] = (
     UnitsProbe,
     CapacityProbe,
     LedgerProbe,
     ParityProbe,
     WeatherStraddleProbe,
+    VenueRulesProbe,
 )
 
 
@@ -78,6 +83,7 @@ __all__ = [
     "all_probes",
     "SkipProbe",
     "UnitsProbe",
+    "VenueRulesProbe",
     "WeatherStraddleProbe",
     "get_probe",
     "run_probes",

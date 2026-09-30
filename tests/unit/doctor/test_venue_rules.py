@@ -83,13 +83,37 @@ def _rules(series, old, new):
     ("label", "venue"),
     [
         ("station code", lambda: _venue(rules=_rules("KXHIGHCHI", "(CLIMDW)", "(CLIORD)"))),
-        ("source text", lambda: _venue(rules=_rules("KXHIGHNY", "The Weather Company", "the National Weather Service"))),  # fmt: skip
-        ("city phrase", lambda: _venue(rules=_rules("KXHIGHDEN", "recorded at Denver", "recorded at Denver Intl"))),  # fmt: skip
+        (
+            "source text",
+            lambda: _venue(
+                rules=_rules("KXHIGHNY", "The Weather Company", "the National Weather Service")
+            ),
+        ),  # fmt: skip
+        (
+            "city phrase",
+            lambda: _venue(
+                rules=_rules("KXHIGHDEN", "recorded at Denver", "recorded at Denver Intl")
+            ),
+        ),  # fmt: skip
         ("settlement source", lambda: _venue(sources={"KXHIGHLAX": ["National Weather Service"]})),
-        ("unreadable text", lambda: _venue(rules={"KXHIGHMIA": "The market resolves on the high temperature."})),  # fmt: skip
+        (
+            "unreadable text",
+            lambda: _venue(rules={"KXHIGHMIA": "The market resolves on the high temperature."}),
+        ),  # fmt: skip
         ("removed series", lambda: _venue(closed=("KXHIGHTBOS",))),
         ("known-inactive series now active", lambda: _venue(opened=("KXHIGHTEGLL",))),
-        ("brand-new series", lambda: _venue(extra={"KXHIGHTXYZ": {"sample_market": "KXHIGHTXYZ-26OCT01-T80", "rules_primary": SNAPSHOT["series"]["KXHIGHNY"]["rules_primary"], "settlement_sources": ["The Weather Company"]}})),  # fmt: skip
+        (
+            "brand-new series",
+            lambda: _venue(
+                extra={
+                    "KXHIGHTXYZ": {
+                        "sample_market": "KXHIGHTXYZ-26OCT01-T80",
+                        "rules_primary": SNAPSHOT["series"]["KXHIGHNY"]["rules_primary"],
+                        "settlement_sources": ["The Weather Company"],
+                    }
+                }
+            ),
+        ),  # fmt: skip
     ],
 )
 def test_every_drift_is_critical(label, venue):
