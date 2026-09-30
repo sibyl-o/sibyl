@@ -11,8 +11,9 @@ Wants=network-online.target
 # while the rest are still open (with the hours left), warning for one two rounds hold.
 # It feeds no gate.
 #
-# TIMER-TRIGGERED ONLY: no [Install] section, so nothing starts it at login or boot
-# (a boot run would precede Postgres and the round's own state).
+# TIMER-TRIGGERED ONLY: no [Install] section, so the service itself is never started at
+# login. The timer is Persistent, so a run missed while the host was down fires at boot:
+# the pg_isready wait below holds it until Postgres answers.
 
 [Service]
 Type=oneshot
@@ -20,11 +21,15 @@ Type=oneshot
 # repo-root .env (mode 0600; the PR #65 / 2026-05-13 outage).
 EnvironmentFile=/etc/sibyl/env
 # NO process-wide PGOPTIONS: the probe runs its reads inside ONE `SET TRANSACTION READ
-# ONLY` transaction, which the database enforces for the probe alone. A unit-wide
+# ONLY` transaction, which the database enforces for that transaction alone. A unit-wide
 # default_transaction_read_only would also refuse the page's incident record, which the
-# notifier writes on its own connection (and, unquoted, systemd splits its value at the
-# space, leaving PGOPTIONS=-c).
+# notifier writes in its own transaction (the pool may even hand it the probe's
+# connection; READ ONLY is transaction-scoped), and, unquoted, systemd splits its value at
+# the space, leaving PGOPTIONS=-c.
 WorkingDirectory=/home/sibyl/sibyl
+# Wait for Postgres (a Persistent catch-up at boot can precede it), as the settlement
+# reconciler does.
+ExecStartPre=/usr/bin/timeout 120 /bin/sh -c 'until /usr/bin/pg_isready -h 127.0.0.1 -p 5432 -q; do sleep 2; done'
 # Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_straddle_check.py

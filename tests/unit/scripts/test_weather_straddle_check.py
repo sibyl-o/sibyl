@@ -116,23 +116,34 @@ def test_an_avoidable_event_pages_critical_led_by_the_hours_left_and_exits_42(
     assert page["message"].startswith(
         "weather round in 6.5 h (earliest as_of 2026-10-05T06:30:00+00:00)"
     )
-    assert "WX:DAILY_HIGH:2026-10-01:NY (open: KXHIGHNY-26OCT01-T74)" in page["message"]
+    # The names ride in the details the channel renders, never in the message the
+    # incident signature is taken from (membership would split one episode).
+    assert (
+        "WX:DAILY_HIGH" not in page["message"]
+        and "KXHIGH" not in page["message"].split("SELECT")[0]
+    )
+    assert (
+        page["details"]["avoidable"] == "WX:DAILY_HIGH:2026-10-01:NY (open: KXHIGHNY-26OCT01-T74)"
+    )
     assert "CRITICAL" in capsys.readouterr().out
 
 
 def test_the_page_counts_the_events_it_does_not_name(monkeypatch, pages):
     many = _finding(Severity.CRITICAL, events_avoidable=12, avoidable_events=_events(10))
     assert _run(monkeypatch, _Probe([many])) == 42
-    assert "and 2 more" in pages[0]["message"]
+    assert pages[0]["details"]["avoidable"].endswith("and 2 more")
 
 
 def test_a_shared_event_pages_warning_naming_the_kind_and_basis(monkeypatch, pages):
     assert _run(monkeypatch, _Probe([WARN])) == 42
     (page,) = pages
     assert page["severity"] == "warning"
-    assert "1 already in a recorded round: WX:DAILY_HIGH:2026-09-26:MIA" in page["message"]
-    assert "1 in the newest recorded round and an earlier one" in page["message"]
+    assert "1 held by a recorded round" in page["message"]
+    assert "1 in two recorded rounds of one challenger" in page["message"]
     assert "basis: state file: 1 recorded round(s)" in page["message"]
+    assert "WX:DAILY_HIGH" not in page["message"].split("SELECT")[0]
+    assert page["details"]["locked"] == "WX:DAILY_HIGH:2026-09-26:MIA (open: KXHIGHMIA-26SEP26-T92)"
+    assert page["details"]["lost"] == "WX:DAILY_HIGH:2026-09-27:CHI"
 
 
 def test_critical_and_warn_page_once_each(monkeypatch, pages):
@@ -194,3 +205,40 @@ def test_one_undelivered_page_of_two_exits_1(monkeypatch, pages):
     monkeypatch.setattr(pages.notifier, "notify_sync",
                         lambda *a, **k: (pages.append(k), next(answers))[1])  # fmt: skip
     assert _run(monkeypatch, _Probe([CRITICAL, WARN])) == 1
+
+
+def test_a_warn_page_counts_the_events_it_does_not_name(monkeypatch, pages):
+    many = _finding(
+        Severity.WARN, events_locked=12, events_lost=0, events_inferred_split=0,
+        locked_events=[{"event": e["event"]} for e in _events(10)], lost_events=[],
+        inferred_split_events=[],
+    )  # fmt: skip
+    assert _run(monkeypatch, _Probe([many])) == 42
+    assert pages[0]["details"]["locked"].endswith("and 2 more")
+
+
+class _Config:
+    def __init__(self, *, enabled=True, urls=()):
+        self.enabled, self.urls = enabled, list(urls)
+
+
+@pytest.mark.parametrize(
+    ("config", "token", "rc"),
+    [
+        (_Config(urls=["https://hooks.example.invalid/x"]), "", 42),  # a webhook URL
+        (_Config(), "xoxb-present", 42),  # the severity's Slack channel and a token
+        (_Config(), "", 1),  # neither: notify_sync would answer True, having sent nothing
+        (_Config(enabled=False, urls=["https://hooks.example.invalid/x"]), "", 1),
+    ],
+    ids=["url", "slack-channel", "nowhere", "disabled"],
+)
+def test_a_page_with_no_destination_is_undelivered(monkeypatch, pages, caplog, config, token, rc):
+    """notify_sync short-circuits to True when it has nowhere to send (its own check,
+    mirrored): without this, a page to nowhere would exit 42 as delivered."""
+    pages.notifier.config = config
+    monkeypatch.setenv("SLACK_BOT_TOKEN", token)
+    monkeypatch.setattr("sibyl.monitoring.webhooks.channel_for_severity", lambda sev: "#ops")
+    assert _run(monkeypatch, _Probe([CRITICAL])) == rc
+    if rc == 1:
+        assert pages == [] and any("no critical page destination" in r.getMessage()
+                                   for r in caplog.records)  # fmt: skip

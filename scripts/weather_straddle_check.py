@@ -36,9 +36,6 @@ from sibyl.monitoring.exit_contract import BROKEN_EXIT_CODE, DETECTED_EXIT_CODE
 
 logger = logging.getLogger("weather_straddle_check")
 
-#: The measured list each finding kind names its events under.
-_EVENT_LISTS = ("avoidable_events", "locked_events", "lost_events", "inferred_split_events")
-
 
 def _make_probe() -> Any:
     from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
@@ -52,50 +49,82 @@ def _notifier() -> Any:
     return WebhookNotifier.from_env()
 
 
-def _event_text(e: dict[str, Any]) -> str:
-    open_legs = e.get("open_legs") or []
-    return f"{e['event']} (open: {', '.join(open_legs)})" if open_legs else e["event"]
+def _has_destination(notifier: Any, severity: str) -> bool:
+    """Whether the notifier can deliver a page of ``severity`` at all. notify_sync
+    answers True, having sent nothing, when it is disabled or has no webhook URL and no
+    Slack channel and token for the severity (its own short-circuit, mirrored here), so a
+    page to nowhere would otherwise exit 42 as "delivered"."""
+    import os
 
+    config = getattr(notifier, "config", None)
+    if config is None:
+        return True  # a notifier that exposes no config answers for itself
+    if not getattr(config, "enabled", True):
+        return False
+    if getattr(config, "urls", None):
+        return True
+    from sibyl.monitoring.webhooks import channel_for_severity
 
-def _page_text(finding: Any) -> str:
-    m = finding.measured
-    if "avoidable_events" in m:
-        events = "; ".join(_event_text(e) for e in m["avoidable_events"])
-        more = m["events_avoidable"] - len(m["avoidable_events"])
-        return (
-            f"weather round in {m['hours_to_as_of']:.1f} h (earliest as_of "
-            f"{m['as_of_earliest']}): {m['events_avoidable']} event(s) the round would score "
-            f"on part of their legs; unless their open legs settle first, the next round "
-            f"scores them again: {events}"
-            + (f" and {more} more" if more > 0 else "")
-            + f". {finding.remedy}"
-        )
-    parts = []
-    for key, count, what in (
-        ("locked_events", "events_locked", "already in a recorded round"),
-        ("lost_events", "events_lost", "in the newest recorded round and an earlier one"),
-        ("inferred_split_events", "events_inferred_split", "split across the last trigger"),
-    ):
-        if m.get(count):
-            named = ", ".join(e["event"] for e in m[key])
-            more = m[count] - len(m[key])
-            parts.append(f"{m[count]} {what}: {named}" + (f" and {more} more" if more > 0 else ""))
-    return (
-        "weather round: events held by two rounds; F1 skips the older round if both pass. "
-        + "; ".join(parts)
-        + f" (basis: {m['rounds_basis']}). {finding.remedy}"
+    return bool(channel_for_severity(severity)) and bool(
+        os.environ.get("SLACK_BOT_TOKEN", "").strip()
     )
 
 
-def _page(finding: Any, severity: str) -> bool:
-    """True only if the notifier says the page went out."""
-    try:
-        sent = _notifier().notify_sync(
-            "system",
-            _page_text(finding),
-            {"probe": finding.probe, "headline": finding.headline, **finding.measured},
-            severity=severity,
+def _named(events: list[dict[str, Any]], total: int) -> str:
+    """The events a finding names, with their open legs, and how many it does not."""
+    text = "; ".join(
+        f"{e['event']} (open: {', '.join(e['open_legs'])})" if e.get("open_legs") else e["event"]
+        for e in events
+    )
+    more = total - len(events)
+    return text + (f" and {more} more" if more > 0 else "")
+
+
+def _page(finding: Any, severity: str) -> tuple[str, dict[str, Any]]:
+    """The page's message and details. The message carries no event names (counts, the
+    hours left, the as_of, the basis: the incident signature is taken from it, and
+    membership in it would split one episode into several incidents); the names are in
+    the details, which the channel renders under it."""
+    m = finding.measured
+    details: dict[str, Any] = {"probe": finding.probe, "headline": finding.headline}
+    if "avoidable_events" in m:
+        details["avoidable"] = _named(m["avoidable_events"], m["events_avoidable"])
+        message = (
+            f"weather round in {m['hours_to_as_of']:.1f} h (earliest as_of "
+            f"{m['as_of_earliest']}): {m['events_avoidable']} event(s) the round would score "
+            f"on part of their legs; unless their open legs settle first, a later round "
+            f"scores them again. {finding.remedy}"
         )
+    else:
+        counts = []
+        for key, count, what in (
+            ("locked_events", "events_locked", "held by a recorded round"),
+            ("lost_events", "events_lost", "in two recorded rounds of one challenger"),
+            ("inferred_split_events", "events_inferred_split", "split across the last trigger"),
+        ):
+            if m.get(count):
+                counts.append(f"{m[count]} {what}")
+                details[key.removesuffix("_events")] = _named(m[key], m[count])
+        message = (
+            "weather round: events held by two rounds; F1 skips the older round if both "
+            f"pass: {'; '.join(counts)} (basis: {m['rounds_basis']}). {finding.remedy}"
+        )
+    return message, {**details, **m}
+
+
+def _send(finding: Any, severity: str) -> bool:
+    """True only if a destination exists and the notifier says the page went out."""
+    try:
+        notifier = _notifier()
+        if not _has_destination(notifier, severity):
+            logger.error(
+                "weather straddle: no %s page destination (no webhook URL, and no Slack "
+                "channel and token): NOT delivered",
+                severity,
+            )
+            return False
+        message, details = _page(finding, severity)
+        sent = notifier.notify_sync("system", message, details, severity=severity)
     except Exception:  # noqa: BLE001 - reported below as an undelivered page
         logger.error("weather straddle: page raised; NOT delivered", exc_info=True)
         return False
@@ -134,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
                 logger.warning("%s", finding.headline)
             if not args.no_alert:
                 severity = "critical" if finding.severity >= Severity.CRITICAL else "warning"
-                undelivered |= not _page(finding, severity)
+                undelivered |= not _send(finding, severity)
     if undelivered:
         return BROKEN_EXIT_CODE
     return DETECTED_EXIT_CODE if detected else 0

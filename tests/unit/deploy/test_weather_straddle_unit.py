@@ -90,3 +90,12 @@ def test_the_environment_parser_sees_systemds_split():
 def test_the_service_is_timer_triggered_only():
     """No [Install]: nothing starts it at login or boot, before Postgres is up."""
     assert not re.search(r"^\[Install\]", SERVICE, re.M)
+
+
+def test_the_service_waits_for_postgres_before_the_probe():
+    """The timer is Persistent: a run missed while the host was down fires at boot, which
+    can precede Postgres. The wait comes before the probe, as the reconciler's does."""
+    pre = _values(SERVICE, "ExecStartPre")
+    assert pre and "pg_isready -h 127.0.0.1 -p 5432" in pre[0]
+    reconciler = (UNITS / "sibyl-settlement-reconciler.service").read_text()
+    assert pre[0] in _values(reconciler, "ExecStartPre")
