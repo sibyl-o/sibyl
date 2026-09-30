@@ -593,10 +593,12 @@ def _resolve_model_dir(domain: str, model_dir: str) -> str:
     is returned unchanged.
 
     Raises ValueError if a sentinel is used but nothing resolves for the
-    domain, or it resolves to an artifact that is not on disk — a loud
-    misconfiguration beats silently loading nothing (the economics model,
-    for one, prices rule-based without a word when its posterior is
-    missing). Raises RegistryUnavailableError if the registry cannot be read.
+    domain, or it resolves to an artifact DIRECTORY that is not on disk — a
+    loud misconfiguration beats silently loading nothing. Only the directory
+    is checked: one that exists without the file its model needs (economics'
+    ``bayesian/posterior.json``) still loads, and still falls back without a
+    word (#2414). Raises RegistryUnavailableError if the registry cannot be
+    read.
     """
     if model_dir not in _REGISTRY_MODEL_DIR_SENTINELS:
         return model_dir
