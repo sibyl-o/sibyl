@@ -312,6 +312,10 @@ def test_recovery_pairs_are_full_clear_semantics():
         # paper_daemon_watchdog fires paper_daemon_recovered only in its
         # all-healthy branch (scripts/paper_daemon_watchdog.py::main).
         "paper_daemon_down",
+        # flip_write_watch fires flip_write_recovered only when the domain's LATEST
+        # flip attempt succeeded, i.e. its whole failure streak is cleared
+        # (scripts/flip_write_watch.py::_evaluate; #2427).
+        "flip_write_failed",
     }
     assert set(policy.RECOVERY_PAIRS) == FULL_CLEAR_CONFIRMED, (
         "RECOVERY_PAIRS gained an entry whose recovery semantics have not "

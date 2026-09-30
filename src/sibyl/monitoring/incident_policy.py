@@ -35,6 +35,10 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
         # ticker is flagged) and each finding needs a tracked repair, so it
         # belongs on the positive allowlist rather than riding the fail-open path.
         "price_cache_seam",
+        # A flip into shadow whose write failed on consecutive rounds
+        # (scripts/flip_write_watch.py, #2427): one event per daily run while the
+        # streak stands; the store coalesces on the per-domain signature.
+        "flip_write_failed",
     }
 )
 
@@ -61,6 +65,9 @@ NON_INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
 # close fallback (spec §7.6); add a producer recovery event + a pairing here in P1.
 RECOVERY_PAIRS: dict[str, str] = {
     "paper_daemon_down": "paper_daemon_recovered",
+    # FULL CLEAR per domain: flip_write_watch fires the recovery only when that
+    # domain's LATEST flip attempt succeeded (its streak is 0), never per θ.
+    "flip_write_failed": "flip_write_recovered",
 }
 
 # Reverse: recovery event_type -> the fault it resolves.

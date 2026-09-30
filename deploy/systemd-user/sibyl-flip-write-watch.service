@@ -1,0 +1,39 @@
+[Unit]
+Description=Sibyl flip-write watch: page on a repeated infrastructure failure at a flip into shadow (#2427)
+After=network-online.target
+Wants=network-online.target
+
+# RSI S3a-1 records a failed WRITE at the weather flip into shadow (an outage, migration
+# 072 not yet applied, a missing grant, a bug) as REGISTRY_WRITE_FAILED or
+# PREREGISTRATION_FAILED: INSUFFICIENT, nothing moved, retried next round. A PERMANENT
+# cause would repeat silently every week. This watch reads the verdict archive (read
+# only; it feeds no gate) and fires `flip_write_failed` at a per-domain streak of 2,
+# which routes to Slack #ops AND, via WebhookNotifier.from_env's incident ingress, a
+# deduped GitHub issue. `flip_write_recovered` fires once when a flip in that domain
+# succeeds again, and closes it.
+
+[Service]
+Type=oneshot
+# /etc/sibyl/env ONLY: the repo-root .env is mode 0600 and a user-scope unit cannot
+# read it (tests/integration/ops/test_env_file_readable.py).
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/flip_write_watch.py
+
+# The detector contract (src/sibyl/monitoring/exit_contract.py): 0 no page, 42 a streak
+# pages (even when the notification could not be delivered), 1 the watch itself broke
+# (the archive unreadable). Only 0 and 42 are success, so a crash fails the unit.
+SuccessExitStatus=0 42
+
+# One indexed SELECT over at most 180 days of auto_promote verdicts.
+TimeoutStartSec=300
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-flip-write-watch
+
+[Install]
+WantedBy=default.target
