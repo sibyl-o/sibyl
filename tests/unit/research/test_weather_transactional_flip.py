@@ -260,6 +260,20 @@ def test_a_write_failure_at_the_flip_is_insufficient_never_a_judgement(
                for r in caplog.records if r.levelno >= logging.ERROR)  # fmt: skip
 
 
+def test_a_write_failure_on_the_json_backend_is_insufficient_too(tmp_path, monkeypatch):
+    """The JSON path's own write (a file that cannot be saved) maps the same way."""
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+
+    def unwritable(*a: Any, **kw: Any) -> bool:
+        raise OSError("registry.json: read-only file system")
+
+    monkeypatch.setattr(reg, "transition", unwritable)
+    d = _decide(t, reg)[spec.name]
+    assert d.promoted is False and d.reason.code == ReasonCode.REGISTRY_WRITE_FAILED, d.reason
+    assert WeatherTournament._outcome_for(d) == "INSUFFICIENT"
+
+
 def test_control_a_non_weather_promote_failure_keeps_its_outcome(tmp_path):
     """CONTROL (no scope creep): crypto's flip is still promote(), and a failure there
     keeps the base loop's "registry.promote failed" reason, as before."""
