@@ -91,12 +91,33 @@ Index (BRTI) before 5 PM EDT** — not a spot price, and not CoinMarketCap.
 `domains/crypto/settlement_rules.py` carries `_DEFAULT_ORACLE = "CoinMarketCap"`, which is
 wrong on both the source and the statistic. Tracked in #2282.
 
-### Market lifetime
+### Market lifetime (corrected 2026-09-30)
 
-Kalshi **drops settled markets after roughly 2-3 months**. A determination not captured
-inside that window is unrecoverable — the observer is the only archive. Measured
-2026-09-18: August events still returned `finalized` with a result; July events returned
-HTTP 404. "We hold no capture" is therefore never evidence that a market is gone; ask.
+Kalshi's **LIVE** endpoints drop settled markets after roughly 2-3 months: the archive's own
+cutoff (`GET /historical/cutoff`) read `market_settled_ts` 2026-07-31 on 2026-09-30, and a
+market settled before it answers 404 live. For example, `KXHIGHCHI-26JUL15-T96` answered
+404, and `GET /markets?event_ticker=KXHIGHCHI-26JUL15` returned 0 markets, while a
+September event still listed its 6.
+
+The venue's **ARCHIVE**, `/trade-api/v2/historical/markets` (public: fetched with no
+credentials; cursor-paginated), keeps them. Verified 2026-09-30:
+- `KXHIGHCHI-26JUL15-T96` there is `finalized`, `result` `yes`, `expiration_value` `95.00`,
+  with all 6 markets of its event.
+- A 2025 NFL prop (`KXNFLPASSYDS-25DEC14LACKC-LACJHERBERT10-175`) is 404 live and
+  `finalized` with its result in the archive.
+- The five weather series' whole archive holds 18,720 KX-era markets in 3,120 events,
+  closing 2024-10-25 → 2026-07-30. Every one is `finalized` with a result and a
+  settlement time; 14,418 carry a non-empty `expiration_value`.
+
+The requests, times and body hashes are in `docs/adr/evidence/2026-09-30-kalshi-archive.md`.
+
+- **So a 404 on the live endpoint is not evidence that a determination is lost: ask the
+  archive.**
+- **What the archive does NOT restore:** quote or order-book history. It holds each
+  market's final state.
+- The earlier text here ("unrecoverable — the observer is the only archive") was wrong for
+  determinations; ADR-026 Erratum 2026-09-30 records the correction.
+- "We hold no capture" is still never evidence that a market is gone.
 
 ---
 
