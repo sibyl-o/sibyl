@@ -17,13 +17,18 @@ from sibyl.monitoring.incident_signature import compute_signature
 logger = logging.getLogger(__name__)
 
 
-def _extract_entity(details: dict[str, Any]) -> str | None:
-    """Pull the scoping entity from an alert's details (broker/account/model/symbol)."""
+def extract_entity(details: dict[str, Any]) -> str | None:
+    """Pull the scoping entity from an alert's details (broker/account/model/symbol): the
+    entity the ingress signs an incident with (a producer that drives the ingress itself
+    passes the same one)."""
     for key in ("entity", "broker", "account", "account_id", "model", "symbol", "ticker"):
         val = details.get(key)
         if val:
             return str(val)
     return None
+
+
+_extract_entity = extract_entity  # the historical private name
 
 
 class IncidentIngress:
@@ -37,6 +42,12 @@ class IncidentIngress:
         self._store = store
         self._projector = projector
         self._rate_limit_s = rate_limit_seconds
+
+    @property
+    def store(self) -> Any:
+        """The incident store this ingress writes (read by a producer that must confirm
+        its recovery was acknowledged, e.g. ``scripts/flip_write_watch.py``)."""
+        return self._store
 
     # -- Adapters for the two stacks' native hook shapes --------------------
 

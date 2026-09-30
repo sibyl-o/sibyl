@@ -3255,13 +3255,31 @@ class _GateRun:
     #: Passers this run may not promote to shadow, and why (RSI S3-pre): decided
     #: before the ranking, so a withheld passer is never the selection.
     withheld: dict[str, Any] = field(default_factory=dict)
-    #: REGISTRY_WRITE_FAILED's evidence per model_id (the exception's type, SQLSTATE,
-    #: constraint, errno and message), archived in the verdict's reason_detail.
+    #: REGISTRY_WRITE_FAILED's and PREREGISTRATION_FAILED's evidence per model_id (its
+    #: ``kind``, the exception's type, SQLSTATE, constraint, errno and message),
+    #: archived in the verdict's reason_detail.
     write_failures: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The Šidák count this run judged with, and the leaderboard it was computed for,
     #: so the base loop reuses it rather than reading the family count a second time.
     n_active: int | None = None
     board_id: int | None = None
+
+
+#: The two INFRASTRUCTURE failures at the weather flip (RSI S3a-1): archived once per
+#: ROUND (a ``|run:<run_as_of>`` key segment), so #2427's watch can count repeats.
+_PER_ROUND_CODES = frozenset({ReasonCode.REGISTRY_WRITE_FAILED, ReasonCode.PREREGISTRATION_FAILED})
+
+
+def _exc_evidence(exc: BaseException) -> dict[str, Any]:
+    """What a failed write's exception says: its type, and the database's own code,
+    constraint and errno when it carries them."""
+    return {
+        "exc_type": type(exc).__name__,
+        "pgcode": getattr(exc, "pgcode", None),
+        "constraint": getattr(getattr(exc, "diag", None), "constraint_name", None),
+        "errno": getattr(exc, "errno", None),
+        "message": str(exc)[:300],
+    }
 
 
 class WeatherTournament(Tournament):
@@ -4411,18 +4429,27 @@ class WeatherTournament(Tournament):
             identity.update(model_version=version, trial_id=trial_id)
         return None
 
+    def _failure_evidence(self, model_id: str, kind: ReasonCode, exc: Exception) -> dict[str, Any]:
+        """The evidence of an infrastructure failure at the flip, recorded for this run's
+        archive (``reason_detail.write_failure``). ``kind`` names the code: the
+        ``reason_code`` column holds the reason's TEXT, so #2427's watch selects on it."""
+        evidence: dict[str, Any] = {
+            "kind": kind.value,
+            **_exc_evidence(exc),
+        }
+        # A wrapper (TransitionSideEffectFailed around the pre-registration INSERT's
+        # error) carries no pgcode of its own: the database's answer is its __cause__.
+        cause = exc.__cause__
+        if cause is not None:
+            evidence["cause"] = _exc_evidence(cause)
+        if self._gate_run is not None:
+            self._gate_run.write_failures[model_id] = evidence
+        return evidence
+
     def _write_failed(self, model_id: str, version: int, exc: Exception) -> Reason:
         """REGISTRY_WRITE_FAILED, with the evidence that tells a deploy-order 42P01 (it
         heals itself) from a 23514 or a bug (it does not): archived in reason_detail."""
-        evidence = {
-            "exc_type": type(exc).__name__,
-            "pgcode": getattr(exc, "pgcode", None),
-            "constraint": getattr(getattr(exc, "diag", None), "constraint_name", None),
-            "errno": getattr(exc, "errno", None),
-            "message": str(exc)[:300],
-        }
-        if self._gate_run is not None:
-            self._gate_run.write_failures[model_id] = evidence
+        evidence = self._failure_evidence(model_id, ReasonCode.REGISTRY_WRITE_FAILED, exc)
         logger.error(
             "weather auto-promote: the flip of %s v%s could not be written (%s, pgcode=%s, "
             "constraint=%s, errno=%s: %s); nothing moved, and it is recorded INSUFFICIENT "
@@ -4441,8 +4468,8 @@ class WeatherTournament(Tournament):
             f"pgcode={evidence['pgcode']}); nothing moved",
         )
 
-    @staticmethod
-    def _preregistration_failed(model_id: str, version: int, exc: Exception) -> Reason:
+    def _preregistration_failed(self, model_id: str, version: int, exc: Exception) -> Reason:
+        self._failure_evidence(model_id, ReasonCode.PREREGISTRATION_FAILED, exc)
         logger.error(
             "weather auto-promote: %s v%s's pre-registration could not be written (%s: %s); "
             "nothing moved and the θ stays experimental (retried next round)",
@@ -4554,11 +4581,38 @@ class WeatherTournament(Tournament):
         ``ON CONFLICT (idempotency_key) DO NOTHING``.
         """
         digest = self.PROMOTION_BAR.digest()
-        if getattr(decision.reason, "code", None) == ReasonCode.NO_MEAN_IC:
+        code = getattr(decision.reason, "code", None)
+        if code == ReasonCode.NO_MEAN_IC:
             return "|".join(
                 [stage, self.domain, decision.challenger_name, ReasonCode.NO_MEAN_IC.value, digest]
             )
-        return super()._verdict_key(decision, entry, spec, stage) + "|bar:" + digest
+        key = super()._verdict_key(decision, entry, spec, stage) + "|bar:" + digest
+        if code in _PER_ROUND_CODES:
+            # An infrastructure failure is an EVENT of this round, not a verdict on the
+            # evidence: keyed on the round-count alone, a second round's identical
+            # failure with no new scored round shared the first's key and vanished (ON
+            # CONFLICT DO NOTHING), so a permanent failure could never repeat in the
+            # archive (#2427). The run marker goes LAST: no reader parses these keys,
+            # and none could have a field shifted by it.
+            # No production path reaches the fallback (the weather flip runs only in the
+            # --all-active weekly run, which sets run_as_of; #2427 r2 verify). A manual
+            # promote without it is keyed on the UTC DATE, so a same-day re-run or restart
+            # collapses into one attempt, and a run on another day is a new one.
+            run = self.run_as_of
+            if not run:
+                from sibyl.civil import Basis, civil_day
+
+                # The round's day, on a declared basis: the UTC day of the call.
+                run = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC).isoformat()
+                logger.warning(
+                    "verdict archive: no run_as_of for %s's %s; keyed on the wall-clock date "
+                    "(%s) so the attempt is never swallowed",
+                    decision.challenger_name,
+                    code.value,
+                    run,
+                )
+            key += f"|run:{run}"
+        return key
 
 
 class EconomicsTournament(Tournament):

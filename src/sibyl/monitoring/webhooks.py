@@ -72,6 +72,13 @@ EVENT_FESTINA_EXECUTION_GAP = "festina_execution_gap"
 # every rstrat panel books a fabricated -75%/+199% day — so it needs a tracked,
 # closeable incident rather than a journal line nobody reads.
 EVENT_PRICE_CACHE_SEAM = "price_cache_seam"
+# A flip into shadow whose WRITE failed on consecutive rounds (#2427). RSI S3a-1 records
+# each such failure INSUFFICIENT (infrastructure, not a verdict), so a PERMANENT cause
+# would otherwise repeat silently. Emitted by `scripts/flip_write_watch.py` (daily) when a
+# domain's streak of failed rounds first reaches 2 and on each new failure after that; its
+# recovery fires once on a full clear (a PASS newer than the paged failures).
+EVENT_FLIP_WRITE_FAILED = "flip_write_failed"
+EVENT_FLIP_WRITE_RECOVERED = "flip_write_recovered"
 
 ALL_EVENT_TYPES = frozenset(
     {
@@ -93,6 +100,8 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_FESTINA_DORMANT,
         EVENT_FESTINA_EXECUTION_GAP,
         EVENT_PRICE_CACHE_SEAM,
+        EVENT_FLIP_WRITE_FAILED,
+        EVENT_FLIP_WRITE_RECOVERED,
     }
 )
 
@@ -132,6 +141,10 @@ DEFAULT_SEVERITY: dict[str, str] = {
     # live order path, and the repair is a deliberate operator re-ingest — this
     # should open a tracked issue, not wake anyone at 3am.
     EVENT_PRICE_CACHE_SEAM: SEVERITY_WARNING,
+    # Critical: the promotion loop's write path is broken, every round, and each
+    # would-be θ's look-1 clock is lost meanwhile.
+    EVENT_FLIP_WRITE_FAILED: SEVERITY_CRITICAL,
+    EVENT_FLIP_WRITE_RECOVERED: SEVERITY_INFO,
 }
 
 

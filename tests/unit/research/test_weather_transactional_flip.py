@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,7 +42,8 @@ class _Cursor:
         q = " ".join(query.split())
         assert q.startswith("INSERT INTO promotion_trial_registry"), q[:60]
         if self.reg.fail_prereg:
-            raise RuntimeError("permission denied for table promotion_trial_registry")
+            # the database's own answer, as psycopg2 raises it: a SQLSTATE on the error
+            raise _PgCode("permission denied for table promotion_trial_registry", "42501")
         self.reg.staged.append(params)
         self._one = (len(self.reg.staged),)
 
@@ -479,6 +481,7 @@ def test_a_write_failure_s_evidence_is_archived(tmp_path, monkeypatch):
     _decide(t, tx)
     (row,) = [r for r in rows if r.get("subject_id") == spec.name]
     assert row["reason_detail"]["write_failure"] == {
+        "kind": "registry_write_failed",
         "exc_type": "_PgCode", "pgcode": "42P01", "constraint": None, "errno": None,
         "message": 'relation "model_registry_transitions" does not exist',
     }  # fmt: skip
@@ -493,3 +496,159 @@ def test_a_failed_pre_registration_is_logged_at_error(tmp_path, monkeypatch, cap
         _decide(t, tx)
     assert any(r.levelno == logging.ERROR and "pre-registration could not be written"
                in r.getMessage() for r in caplog.records)  # fmt: skip
+
+
+# ── #2427: one archived row per ROUND for the two infrastructure codes ──────────────────
+
+
+def _archive_runs(tmp_path, monkeypatch, as_ofs, *, fail="write"):
+    """The REAL key path (``_decide`` → ``_record_verdicts`` → ``_verdict_key``): one
+    weekly run per ``as_of``, NO new scored round in between, the selected θ's flip
+    failing each time. Returns the archived rows (record_verdict captured) and the θ."""
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    for as_of in as_ofs:
+        t.run_as_of = as_of
+        tx = _TxRegistry(reg)
+        if fail == "write":
+
+            def down(r: Any) -> None:
+                raise _PgCode('relation "model_registry_transitions" does not exist', "42P01")
+
+            tx.before_write = down
+        else:
+            tx.fail_prereg = True
+        _decide(t, tx)
+    return [r for r in rows if r.get("subject_id") == spec.name], spec, t
+
+
+@pytest.mark.parametrize("fail", ["write", "prereg"])
+def test_a_repeated_infrastructure_failure_is_one_row_per_round(tmp_path, monkeypatch, fail):
+    """#2427's precondition (measured on 5e9b0f48f): the key's only discriminator was the
+    θ's scored-round count, so two rounds' identical failure with no new round in
+    between shared ONE key and the second vanished (ON CONFLICT DO NOTHING). A repeat
+    must be countable: each round's failed attempt gets its own row."""
+    rows, spec, t = _archive_runs(
+        tmp_path, monkeypatch,
+        ["2026-10-05T06:42:00+00:00", "2026-10-12T06:42:00+00:00"], fail=fail,
+    )  # fmt: skip
+    keys = [r["idempotency_key"] for r in rows]
+    assert len(keys) == 2 and len(set(keys)) == 2, keys
+    assert keys[0].endswith("|run:2026-10-05T06:42:00+00:00")
+    assert keys[1].endswith("|run:2026-10-12T06:42:00+00:00")
+
+
+def test_a_re_run_of_the_same_round_still_collapses(tmp_path, monkeypatch):
+    """The watch counts ROUNDS: a re-run with the same run_as_of keeps ONE row."""
+    rows, spec, t = _archive_runs(
+        tmp_path, monkeypatch, ["2026-10-05T06:42:00+00:00", "2026-10-05T06:42:00+00:00"]
+    )
+    assert len({r["idempotency_key"] for r in rows}) == 1
+
+
+class _TickingClock(datetime):
+    """``tournament.datetime`` whose ``now`` moves one second per call (a restart, a
+    re-run): the same UTC date, a different instant every time."""
+
+    t = datetime(2026, 10, 5, 12, 0, 0, tzinfo=UTC)
+
+    @classmethod
+    def now(cls, tz=None):  # noqa: ANN001, ANN206
+        cls.t = cls.t + timedelta(seconds=1)
+        return cls.t
+
+
+def test_with_no_run_as_of_the_key_falls_back_to_the_wall_clock_date(tmp_path, monkeypatch, caplog):
+    """No run identity: never swallow an attempt. The wall-clock DATE, with a WARNING
+    (#2427 r2, item 5b): two calls a second apart (a restart) are ONE round, where the
+    instant made each call a new key, and a streak of 2 on its own."""
+    import sibyl.research.tournament as tour
+
+    monkeypatch.setattr(tour, "datetime", _TickingClock)
+    with caplog.at_level(logging.WARNING, logger="sibyl.research.tournament"):
+        rows, spec, t = _archive_runs(tmp_path, monkeypatch, [None, None])
+    keys = {r["idempotency_key"] for r in rows}
+    assert len(rows) == 2 and len(keys) == 1, keys
+    (key,) = keys
+    assert key.endswith("|run:2026-10-05") and "|run:None" not in key
+    assert any(
+        "no run_as_of" in r.getMessage() and "wall-clock date" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_control_a_promotion_s_key_is_byte_identical(tmp_path, monkeypatch):
+    """PR-B binds promotions by these rows: a PASS key keeps main's exact format
+    (``auto_promote|weather|<θ>|<n_rounds>|<stable reason>|bar:<digest>``), no run."""
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    t.run_as_of = "2026-10-05T06:42:00+00:00"
+    board = {e.challenger_name: e for e in t.compute_leaderboard()}
+    (d,) = [d for d in t.auto_promote_eligible(list(board.values()), _TxRegistry(reg),
+                                               _verdict_db=object()) if d.promoted]  # fmt: skip
+    (row,) = [r for r in rows if r.get("subject_id") == spec.name]
+    assert row["idempotency_key"] == "|".join(
+        ["auto_promote", "weather", spec.name, str(board[spec.name].n_rounds),
+         t._stable_reason(d.reason)]
+    ) + "|bar:" + t.PROMOTION_BAR.digest()  # fmt: skip
+    # ...and a success is never read as a failure by #2427's watch
+    assert "write_failure" not in row["reason_detail"]
+
+
+def test_control_other_codes_keep_their_key(tmp_path, monkeypatch):
+    """TRANSITION_REFUSED is an answer about the tier, not an infrastructure event: its
+    key has no run segment (every evidence verdict stays deduped as designed)."""
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    t.run_as_of = "2026-10-05T06:42:00+00:00"
+    tx = _TxRegistry(reg)
+    tx.before_write = lambda r: r.promote(spec.name, "paper_active")
+    d = _decide(t, tx)[spec.name]
+    assert d.reason.code == ReasonCode.TRANSITION_REFUSED
+    (row,) = [r for r in rows if r.get("subject_id") == spec.name]
+    assert "|run:" not in row["idempotency_key"]
+
+
+@pytest.mark.parametrize(
+    ("fail", "kind"),
+    [("write", "registry_write_failed"), ("prereg", "preregistration_failed")],
+)
+def test_both_infrastructure_codes_archive_their_evidence_with_its_kind(
+    tmp_path, monkeypatch, fail, kind
+):
+    """reason_code holds the reason's TEXT (gmk, 08:27Z), so the watch cannot select on
+    it: it selects ``reason_detail.write_failure.kind``, which names the code."""
+    rows, spec, t = _archive_runs(tmp_path, monkeypatch, ["2026-10-05T06:42:00+00:00"],
+                                  fail=fail)  # fmt: skip
+    (row,) = rows
+    evidence = row["reason_detail"]["write_failure"]
+    assert evidence["kind"] == kind
+    assert evidence["exc_type"] and evidence["message"]
+
+
+def test_a_preregistration_failure_records_the_database_s_error_not_just_its_wrapper(
+    tmp_path, monkeypatch
+):
+    """#2427 r2 item 12: the flip's side effect fails INSIDE ``transition``, which raises
+    ``TransitionSideEffectFailed`` (pgcode None) from the database's error. The evidence
+    names the wrapper AND its ``__cause__``: the SQLSTATE that tells a grant from a bug."""
+    rows, spec, t = _archive_runs(tmp_path, monkeypatch, ["2026-10-05T06:42:00+00:00"],
+                                  fail="prereg")  # fmt: skip
+    (row,) = rows
+    evidence = row["reason_detail"]["write_failure"]
+    assert (evidence["exc_type"], evidence["pgcode"]) == ("TransitionSideEffectFailed", None)
+    cause = evidence["cause"]
+    assert (cause["exc_type"], cause["pgcode"]) == ("_PgCode", "42501")
+    assert "permission denied" in cause["message"]

@@ -104,6 +104,12 @@ class _SchemaDb:
         with self.transaction() as conn, conn.cursor() as cur:
             cur.execute(query, params)
 
+    def execute_returning(self, query: str, params: Any = None) -> Any:
+        """``sibyl.db``'s: one statement in its own transaction, its first row or None."""
+        with self.transaction() as conn, conn.cursor() as cur:
+            cur.execute(query, params)
+            return cur.fetchone()
+
 
 _COPIED = ("model_registry", "research_verdicts", "promotion_trial_registry")
 
