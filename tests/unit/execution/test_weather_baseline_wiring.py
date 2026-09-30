@@ -711,39 +711,38 @@ def test_a_refused_leg_records_again_when_its_forecast_moves(monkeypatch, ladder
 # -- fail closed, per event
 
 
-def test_an_unknown_cutoff_refuses(monkeypatch, ladder):
+def _failures(caplog):
+    return [r.getMessage() for r in caplog.records if "cutoff check FAILED" in r.getMessage()]
+
+
+def _refused_unknown(monkeypatch, ladder, caplog, lookup):
+    """A fresh pre-cutoff pass under a patched cutoff lookup: a REFUSAL (logged once,
+    cutoff "unknown", marked observed), never a failed check that retries every poll."""
     from sibyl.research import weather_fitness
 
-    monkeypatch.setattr(weather_fitness, "forecast_cutoff_utc", lambda target, city: None)
+    monkeypatch.setattr(weather_fitness, "forecast_cutoff_utc", lookup)
     t = _trader(monkeypatch, ladder=ladder)
     _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
     t._record_weather_baseline_observations()
     assert _written(t) == []
+    (refusal,) = _refusals(caplog)
+    assert "cutoff unknown" in refusal
+    assert _failures(caplog) == []
 
 
-def test_a_cutoff_lookup_that_raises_refuses(monkeypatch, ladder):
-    from sibyl.research import weather_fitness
+def test_an_unknown_cutoff_refuses(monkeypatch, ladder, caplog):
+    _refused_unknown(monkeypatch, ladder, caplog, lambda target, city: None)
 
+
+def test_a_cutoff_lookup_that_raises_refuses(monkeypatch, ladder, caplog):
     def _boom(target, city):
         raise KeyError(city)
 
-    monkeypatch.setattr(weather_fitness, "forecast_cutoff_utc", _boom)
-    t = _trader(monkeypatch, ladder=ladder)
-    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
-    t._record_weather_baseline_observations()
-    assert _written(t) == []
+    _refused_unknown(monkeypatch, ladder, caplog, _boom)
 
 
-def test_a_naive_cutoff_refuses(monkeypatch, ladder):
-    from sibyl.research import weather_fitness
-
-    monkeypatch.setattr(
-        weather_fitness, "forecast_cutoff_utc", lambda target, city: datetime(2026, 8, 27, 14, 0)
-    )
-    t = _trader(monkeypatch, ladder=ladder)
-    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
-    t._record_weather_baseline_observations()
-    assert _written(t) == []
+def test_a_naive_cutoff_refuses(monkeypatch, ladder, caplog):
+    _refused_unknown(monkeypatch, ladder, caplog, lambda target, city: datetime(2026, 8, 27, 14, 0))
 
 
 def test_one_events_failed_cutoff_check_never_stops_another_event(monkeypatch, ladder, caplog):
@@ -758,10 +757,13 @@ def test_one_events_failed_cutoff_check_never_stops_another_event(monkeypatch, l
         return healthy(cid)
 
     t._quote_quality_info = info
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
     t._record_weather_baseline_observations()
     assert _written(t) == DEN
-    failed = [r.getMessage() for r in caplog.records if "cutoff check FAILED" in r.getMessage()]
-    assert len(failed) == 1 and "'NY'" in failed[0]
+    (failed,) = _failures(caplog)
+    assert "'NY'" in failed
+    (funnel,) = _funnel(caplog, 7)
+    assert funnel.endswith("refused_after_cutoff=0 cutoff_check_failed=3")
 
 
 def test_a_failed_cutoff_check_still_reports_the_empty_pass(monkeypatch, ladder, caplog):

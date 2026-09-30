@@ -402,20 +402,60 @@ def _wx_baseline_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _wx_aware(value: Any) -> bool:
+    return isinstance(value, datetime) and value.utcoffset() is not None
+
+
 def _wx_forecast_cutoff(event_key: _WxEventKey) -> datetime | None:
     """When a pass for ``event_key`` stops being a forecast, or None if unknowable.
 
     The fitness scorer's own rule (``weather_fitness.forecast_cutoff_utc``: 10:00
     local on the target date), read from there so the recorder and the scorer cannot
-    disagree about it.
+    disagree about it. Any fault, and a naive result, is None, which refuses.
     """
-    from sibyl.research import weather_fitness
-
-    city, target_date, _contract_type = event_key
     try:
-        return weather_fitness.forecast_cutoff_utc(date.fromisoformat(target_date), city)
-    except (TypeError, ValueError):
+        from sibyl.research import weather_fitness
+
+        city, target_date, _contract_type = event_key
+        cutoff = weather_fitness.forecast_cutoff_utc(date.fromisoformat(target_date), city)
+    except Exception:  # noqa: BLE001 — an unknowable cutoff refuses, per event
         return None
+    return cutoff if _wx_aware(cutoff) else None
+
+
+def _wx_split_at_cutoff(
+    event_key: _WxEventKey,
+    contract_ids: list[str],
+    predicted_at: datetime,
+    quote_for: Callable[[str], Any],
+) -> tuple[list[str], list[str], datetime | None]:
+    """``(kept, refused, cutoff)`` for one event's legs bound for a pass at ``predicted_at``.
+
+    #2437. The fitness scorer drops a pass made at or after the forecast cutoff by its
+    ``predicted_at`` alone, so a pass predicted BEFORE the cutoff takes a leg only when
+    the leg's quote was OBSERVED before it: the evidence's clock, not the recorder's.
+    That holds on every write path (a gap-fill, a fresh mint, a moved forecast), so a
+    poll straddling the cutoff, a skewed clock or a late gap-fill cannot put post-cutoff
+    information into a scored pass, and a pre-cutoff quote processed late is still
+    written. A pass at or after the cutoff takes every leg: the scorer drops it whole.
+    The predicate is ``predicted_at < cutoff <= quote_observed_at``, the quarantine
+    script's. A leg with no quote is kept: the builder records nothing for it and it
+    retries. An unknowable cutoff, or a quote time that cannot be placed, refuses.
+    """
+    cutoff = _wx_forecast_cutoff(event_key)
+    if cutoff is not None and predicted_at >= cutoff:
+        return list(contract_ids), [], cutoff
+    kept: list[str] = []
+    refused: list[str] = []
+    for cid in contract_ids:
+        quote = quote_for(cid)
+        if quote is None:
+            kept.append(cid)
+        elif cutoff is None or not _wx_aware(quote.observed_at) or quote.observed_at >= cutoff:
+            refused.append(cid)
+        else:
+            kept.append(cid)
+    return kept, refused, cutoff
 
 
 def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime | None]:
@@ -6646,6 +6686,13 @@ class LiveTrader:
         while that forecast stands, so a gap-fill after a partial write completes
         the SAME ladder instead of forking it into two snapshots with two
         `predicted_at`s (`_weather_snapshots`). A moved forecast mints a new pair.
+
+        Every pass predicted before its event's forecast cutoff takes a leg only if the
+        leg's quote was observed before that cutoff (`_wx_split_at_cutoff`, #2437).
+
+        `_weather_observed` and `_weather_snapshots` are PROCESS-LOCAL: a restart forgets
+        both. After a restart past the cutoff, the event mints a fresh pass stamped `now`,
+        which the scorer drops, and a refusal is logged once more.
         """
         if "weather" not in _CRPS_FORECAST_DOMAINS:  # pragma: no cover - config guard
             return
@@ -6795,6 +6842,16 @@ class LiveTrader:
                 fresh=bool(info.get("fresh")),
             )
 
+        # ONE quote read per leg per pass: the cutoff rule and the builder must judge
+        # and record the same quote, or a quote moving across the cutoff between the
+        # two reads would reach the row the rule passed.
+        quotes: dict[str, ObservedQuote | None] = {}
+
+        def _quote_once(cid: str) -> ObservedQuote | None:
+            if cid not in quotes:
+                quotes[cid] = _quote_for(cid)
+            return quotes[cid]
+
         now = _wx_baseline_now()
         signals: list[Signal] = []
         funnel: dict[str, int] = {}
@@ -6802,7 +6859,8 @@ class LiveTrader:
         #: events with at least one landed leg (a pass that writes nothing has
         #: no snapshot to freeze, and its predicted_at would be a lie).
         minted: dict[_WxEventKey, tuple[tuple[float, float], str, datetime]] = {}
-        refused = 0
+        refused = failed = 0
+        n_pending = sum(len(cids) for cids in pending.values())
         for group, cids in pending.items():
             if group is None:
                 snapshot_key, predicted_at = "unscored", now
@@ -6813,37 +6871,45 @@ class LiveTrader:
                     # Gap-fill: the forecast that partially landed still stands,
                     # so the missing legs join the SAME snapshot at the SAME
                     # predicted_at — one ladder, not two.
-                    cutoff = _wx_forecast_cutoff(group)
-                    if cutoff is None or prior[2] < cutoff <= now:
-                        # Never across the forecast cutoff (#2437). The pass's predicted_at
-                        # is before it, and the fitness scorer checks predicted_at alone,
-                        # so a leg filled now would carry a quote set after partial
-                        # observation into a scored pass. Refused, and marked observed for
-                        # this forecast so the refusal is logged once, not every poll. A
-                        # pass minted at or after the cutoff still fills: the scorer
-                        # already drops it whole. So does a moved forecast's fresh pass,
-                        # stamped `now`. An unknowable cutoff refuses.
-                        for cid in cids:
-                            observed[cid] = fid
-                        refused += len(cids)
-                        logger.warning(
-                            "weather baseline: gen=%s refused a gap-fill after the forecast "
-                            "cutoff for %s (cutoff %s, pass predicted_at %s): %s",
-                            generation,
-                            group,
-                            cutoff.isoformat() if cutoff is not None else "unknown",
-                            prior[2].isoformat(),
-                            ", ".join(cids),
-                        )
-                        continue
                     _fid, snapshot_key, predicted_at = prior
                 else:
                     snapshot_key, predicted_at = _wx_snapshot_key(fid, now), now
+                try:
+                    cids, late, cutoff = _wx_split_at_cutoff(group, cids, predicted_at, _quote_once)
+                except Exception:  # noqa: BLE001 — one event's fault never stops the others
+                    # Fail closed for THIS event: nothing written, nothing marked
+                    # observed, so the next poll retries it.
+                    failed += len(cids)
+                    logger.warning(
+                        "weather baseline: gen=%s cutoff check FAILED for %s; its legs are "
+                        "not recorded this pass: %s",
+                        generation,
+                        group,
+                        ", ".join(cids),
+                        exc_info=True,
+                    )
+                    continue
+                if late:
+                    # A quote's time only moves forward, so a refusal is final for this
+                    # forecast: marked observed, it is logged once, not every poll.
+                    for cid in late:
+                        observed[cid] = fid
+                    refused += len(late)
+                    logger.warning(
+                        "weather baseline: gen=%s refused %s leg(s) quoted at or after the "
+                        "forecast cutoff for %s (cutoff %s, pass predicted_at %s): %s",
+                        generation,
+                        len(late),
+                        group,
+                        cutoff.isoformat() if cutoff is not None else "unknown",
+                        predicted_at.isoformat(),
+                        ", ".join(late),
+                    )
                 minted[group] = (fid, snapshot_key, predicted_at)
             built, part = build_observation_signals(
                 contract_ids=cids,
                 probability_for=_probability_for,
-                quote_for=_quote_for,
+                quote_for=_quote_once,
                 now=predicted_at,
                 snapshot_key=snapshot_key,
                 # prob_convention (migration 071): THIS caller attests. `_probability_for`
@@ -6880,7 +6946,7 @@ class LiveTrader:
             "weather baseline observations: gen=%s scanned=%s written=%s built=%s "
             "unchanged=%s "
             "no_probability=%s no_quote=%s one_sided=%s crossed=%s stale=%s unparseable=%s "
-            "refused_after_cutoff=%s",
+            "refused_after_cutoff=%s cutoff_check_failed=%s",
             generation,
             funnel.get("scanned", 0),
             written,
@@ -6893,6 +6959,7 @@ class LiveTrader:
             funnel.get("stale_quote", 0),
             funnel.get("unparseable", 0),
             refused,
+            failed,
         )
 
         if written < funnel.get("recorded", 0):
@@ -6909,9 +6976,10 @@ class LiveTrader:
             )
             return
         if written == 0:
-            if not funnel.get("scanned", 0):
-                # Nothing reached the builder: every moved leg was a refused gap-fill,
-                # warned above and marked observed, so "next pass retries" is false.
+            if refused == n_pending:
+                # Every moved leg was refused at the cutoff, warned above and marked
+                # observed, so "next pass retries" would be false. A failed cutoff
+                # check is not a refusal: those legs do retry, and this still warns.
                 return
             logger.warning(
                 "weather baseline: gen=%s produced NO observations from %s scanned "
