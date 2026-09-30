@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 
@@ -185,23 +186,65 @@ def test_every_probe_goes_through_run_remote_in_local_mode(tmp_path):
     assert _calls(tmp_path) == []
 
 
-_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'')
-_SSH_WORD = re.compile(r"(^|[\s;&|(`])ssh(\s|$)")
+_HEREDOC_LITERAL = re.compile(r"<<-?\s*(?:'(\w+)'|\"(\w+)\"|\\(\w+))")
+_HEREDOC_PLAIN = re.compile(r"<<-?\s*(\w+)")
+_SUBST = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+_SEPARATORS = re.compile(r"[;&|(){}`]|\$\(")
+_PREFIX = re.compile(
+    r"^(?:\w+=\S*|sudo|exec|command|env|nohup|time|then|do|else|if|while|until|!)$"
+)
+
+
+def _substitutions(text: str) -> str:
+    found = [a or b for a, b in _SUBST.findall(text)]
+    return " ; " + " ; ".join(found) + " ; " if found else ""
+
+
+def _executable_text(line: str) -> str:
+    """What bash would run from `line`: single-quoted text and comments dropped, and of
+    a double-quoted string only the command substitutions inside it."""
+    line = re.sub(r"'[^']*'", "''", line)
+    line = re.sub(r'"(?:[^"\\]|\\.)*"', lambda m: _substitutions(m.group(0)[1:-1]), line)
+    return re.sub(r"(^|\s)#.*$", "", line)
+
+
+def _runs_ssh(code: str) -> bool:
+    """Whether any simple command in `code` has ssh in COMMAND position (after the
+    assignments and wrapper words that may precede it), not merely as an argument."""
+    for segment in _SEPARATORS.split(code):
+        words = segment.split()
+        while words and _PREFIX.match(words[0]):
+            words.pop(0)
+        if words and (words[0] == "ssh" or words[0].endswith("/ssh")):
+            return True
+    return False
 
 
 def _ssh_outside_run_remote(text: str) -> list[tuple[int, str]]:
-    """Lines outside run_remote that run `ssh` as a command word: quoted strings and
-    comments removed first, so the prose "(ssh rc=255)" is not a call."""
+    """Lines outside run_remote that run `ssh` as a command word, in a double-quoted
+    `$(…)` or backtick too. Literal (quoted-delimiter) heredoc bodies are data sent to
+    the remote shell, so they are skipped; an unquoted heredoc body is scanned as a
+    double-quoted string. A backslash continuation splitting the word is a named
+    residual (deliberate obfuscation)."""
     lines = text.splitlines()
     start = lines.index("run_remote() {")
     end = start + lines[start:].index("}")
-    found = []
+    found, heredoc, literal = [], None, False
     for i, line in enumerate(lines):
+        if heredoc is not None:
+            if line.strip() == heredoc:
+                heredoc = None
+            elif not literal and _runs_ssh(_substitutions(line)):
+                found.append((i + 1, line))
+            continue
         if start <= i <= end or line.lstrip().startswith("#"):
             continue
-        code = re.sub(r"\s#.*$", "", _QUOTED.sub('""', line))
-        if _SSH_WORD.search(code):
+        if _runs_ssh(_executable_text(line)):
             found.append((i + 1, line))
+        if m := _HEREDOC_LITERAL.search(line):
+            heredoc, literal = next(g for g in m.groups() if g), True
+        elif m := _HEREDOC_PLAIN.search(line):
+            heredoc, literal = m.group(1), False
     return found
 
 
@@ -211,18 +254,32 @@ def test_ssh_is_invoked_only_inside_run_remote():
     assert _ssh_outside_run_remote(_SCRIPT.read_text()) == []
 
 
+def _plant(line: str) -> str:
+    return _SCRIPT.read_text().replace("check_r2() {\n", "check_r2() {\n" + line + "\n", 1)
+
+
 @pytest.mark.parametrize(
     "plant",
     [
         "    ssh gmk true",
         "    out=$(sudo ssh gmk true)",
         '    printf x | ssh -o BatchMode=yes gmk "true"',
+        '    out="$(ssh gmk true)"',
+        '    out="`ssh gmk true`"',
     ],
-    ids=["flagless", "sudo", "piped"],
+    ids=["flagless", "sudo", "piped", "double-quoted $()", "double-quoted backticks"],
 )
 def test_the_ssh_pin_sees_a_planted_call(plant):
-    text = _SCRIPT.read_text().replace("check_r2() {\n", "check_r2() {\n" + plant + "\n", 1)
-    assert _ssh_outside_run_remote(text), plant
+    assert _ssh_outside_run_remote(_plant(plant)), plant
+
+
+@pytest.mark.parametrize(
+    "plant",
+    ['    printf "%s" ssh', "    # ssh gmk true", "    echo 'ssh gmk true'"],
+    ids=["a word in a string", "a comment", "single-quoted"],
+)
+def test_control_the_ssh_pin_passes_text_that_runs_no_ssh(plant):
+    assert _ssh_outside_run_remote(_plant(plant)) == [], plant
 
 
 # ── Round 2: local mode is sshd's environment, not the job's ─────────────────────────
@@ -231,6 +288,9 @@ SECRET = "tok-SECRET-8f3a"
 GH_SENTINEL = "ghp-SENTINEL-77"
 CI_SENTINEL = "ci-only-SENTINEL-51"
 SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+#: Nothing listens here: a test must never reach a live service (on gmk's runners,
+#: localhost:8271 IS the live ops portal).
+CLOSED_PORT = "127.0.0.1:1"
 
 
 def _env_file(tmp_path: Path, **values: str) -> Path:
@@ -256,7 +316,7 @@ def test_local_mode_runs_in_a_login_environment_not_the_jobs(tmp_path, tracer):
     job = {"GH_TOKEN": GH_SENTINEL, "CI_ONLY_VAR": CI_SENTINEL}
     job.update({"SHELLOPTS": "xtrace"} if tracer == "SHELLOPTS" else {"BASH_ENV": str(trace)})
     snippet = (
-        f"REMOTE_ENV={env_file}\n"
+        f"REMOTE_ENV={env_file}; REMOTE_PORTAL={CLOSED_PORT}\n"
         "remote_portal_get /api/portal/v1_release_clock 1 >/dev/null\n"
         "remote_with_env 'printf \"GH=%s CI=%s KALSHI=%s LOGNAME=%s LANG=%s HOME=%s USER=%s "
         'PATH=%s\\n" "${GH_TOKEN-unset}" "${CI_ONLY_VAR-unset}" "${KALSHI_API_KEY-unset}" '
@@ -284,22 +344,127 @@ def _login_shell_stub(tmp_path: Path, passwd_line: str | None) -> None:
     getent.chmod(0o755)
 
 
-@pytest.mark.parametrize(
-    ("passwd_line", "shell"),
-    [("sibyl:x:1000:1000:sibyl:/home/sibyl:/bin/sh", "/bin/sh"), (None, "/bin/bash")],
-    ids=["the account's login shell", "no getent: bash"],
-)
-def test_local_mode_runs_the_accounts_login_shell(tmp_path, passwd_line, shell):
-    """sshd runs `$SHELL -c` with the account's login shell (gmk's sibyl: /usr/bin/zsh),
-    so ssh mode's probes always ran under it; local mode runs the same shell."""
-    _bin(tmp_path, ssh_rc=0)
-    _login_shell_stub(tmp_path, passwd_line)
-    proc = subprocess.run(
-        ["bash", "-c", 'source "$0" --v11 --remote local\nrun_remote \'printf "%s|%s" "$0" "$SHELL"\'',
-         str(_SCRIPT)],
+def _run_local(tmp_path: Path, snippet: str) -> subprocess.CompletedProcess:
+    """A sourced snippet in local mode, with the stub bin dir (a fake getent there wins)."""
+    return subprocess.run(
+        ["bash", "-c", 'source "$0" --v11 --remote local\n' + snippet, str(_SCRIPT)],
         capture_output=True, text=True, timeout=60, cwd=str(_REPO), env=_env(tmp_path / "bin"),
     )  # fmt: skip
-    assert proc.stdout == f"{shell}|{shell}", (proc.stdout, proc.stderr)
+
+
+@pytest.mark.parametrize(
+    ("gecos", "shell"),
+    [("sibyl", "/bin/sh"), ("Sibyl: Ops", "/bin/sh"), (None, "/bin/bash")],
+    ids=["the account's login shell", "a colon in gecos", "no getent: bash"],
+)
+def test_local_mode_runs_the_accounts_login_shell_from_its_home(tmp_path, gecos, shell):
+    """sshd runs `$SHELL -c` with the account's login shell (gmk's sibyl: /usr/bin/zsh)
+    from its passwd home, so ssh mode's probes always ran there; local mode does the
+    same. The line is read from the END, so a ':' in gecos cannot shift the fields."""
+    _bin(tmp_path, ssh_rc=0)
+    home = tmp_path / "home"
+    home.mkdir()
+    line = f"sibyl:x:1000:1000:{gecos}:{home}:/bin/sh" if gecos is not None else None
+    _login_shell_stub(tmp_path, line)
+    proc = _run_local(
+        tmp_path, 'run_remote \'printf "%s|%s|%s|%s" "$0" "$SHELL" "$HOME" "$(pwd -P)"\''
+    )
+    want_home = str(home) if gecos is not None else str(Path.home())
+    assert proc.stdout == f"{shell}|{shell}|{want_home}|{os.path.realpath(want_home)}", (
+        proc.stdout,
+        proc.stderr,
+    )
+
+
+@pytest.mark.parametrize("kind", ["not executable", "missing"])
+def test_a_login_shell_that_cannot_run_is_skip_naming_it(tmp_path, kind):
+    """The local preflight EXERCISES the real path (`run_remote true`): a shell that
+    cannot run skips every production row, naming it, as ssh mode's preflight would.
+    Before, every probe then failed rc 126/127, and R2 read FAIL."""
+    _bin(tmp_path, ssh_rc=0)
+    bad = tmp_path / "not-a-shell"
+    if kind == "not executable":
+        bad.write_text("#!/bin/sh\nexit 0\n")
+        bad.chmod(0o644)
+    _login_shell_stub(tmp_path, f"sibyl:x:1000:1000::{tmp_path}:{bad}")
+    env = _env_file(tmp_path, X="1")
+    proc = _run_local(
+        tmp_path,
+        f"REMOTE_ENV={env}; REMOTE_REPO={tmp_path}\n"
+        'remote_preflight; printf "%s|%s\\n" "$USE_REMOTE" "${NO_REMOTE_WHY-}"',
+    )
+    use, why = proc.stdout.strip().split("|", 1)
+    assert use == "0" and "local shell" in why and str(bad) in why, (proc.stdout, proc.stderr)
+
+
+def _full_local_run(
+    tmp_path: Path, *, passwd_line: str | None = None
+) -> subprocess.CompletedProcess:
+    """`main` in local mode with every live endpoint pointed away: a tmp repo and env file,
+    a closed portal port, and an R2 command that reads its SQL and exits unreachable. On
+    gmk's runners the defaults ARE production (the repo, sibyl-db-1, the portal)."""
+    _bin(tmp_path, ssh_rc=0)
+    if passwd_line:
+        _login_shell_stub(tmp_path, passwd_line)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = _env_file(tmp_path, X="1")
+    snippet = (
+        f"REMOTE_ENV={env}; REMOTE_REPO={repo}; REMOTE_PORTAL={CLOSED_PORT}\n"
+        "R2_PSQL='cat >/dev/null; exit 255'\n"
+        "main"
+    )
+    return subprocess.run(
+        ["bash", "-c", 'source "$0" --v11 --remote local\n' + snippet, str(_SCRIPT)],
+        capture_output=True, text=True, timeout=300, cwd=str(_REPO), env=_env(tmp_path / "bin"),
+        stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+
+
+def test_a_full_local_run_never_invokes_ssh(tmp_path):
+    """The runtime pin: whatever spelling a probe uses, a local run on every exercised
+    path must never reach ssh (the static pin cannot see every spelling)."""
+    proc = _full_local_run(tmp_path)
+    assert "VERDICT" in proc.stdout, proc.stderr[-2000:]
+    assert _calls(tmp_path) == []
+
+
+def test_a_full_local_run_with_a_bad_shell_is_skip_never_fail(tmp_path):
+    proc = _full_local_run(
+        tmp_path, passwd_line=f"sibyl:x:1000:1000::{tmp_path}:{tmp_path}/no-shell"
+    )
+    rows = _rows(proc.stdout)
+    production = [f"R1/{d}" for d in _DOMAINS] + ["R2/weather", "R2d/weather"]
+    assert [(r, rows[r][0]) for r in production if rows[r][0] != "SKIP"] == []
+    assert all(f"{tmp_path}/no-shell" in rows[r][1] for r in production), [
+        rows[r] for r in production
+    ]
+
+
+@pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
+def test_an_env_file_that_turns_tracing_on_leaks_no_token(tmp_path, shell):
+    """The env file is trusted config, but one ending in `set -x` must not trace the
+    Bearer token or the R1 probe: tracing is switched off right after sourcing."""
+    if not Path(shell).exists():
+        pytest.skip(f"{shell} is not installed")
+    _bin(tmp_path, ssh_rc=0)
+    home = tmp_path / "home"
+    home.mkdir()
+    _login_shell_stub(tmp_path, f"sibyl:x:1000:1000::{home}:{shell}")
+    env = tmp_path / "sibyl.env"
+    env.write_text(
+        f"SIBYL_DASHBOARD_TOKEN={SECRET}\nSIBYL_DASHBOARD_ANALYST_KEY={SECRET}\nset -x\n"
+    )
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    proc = _run_local(
+        tmp_path,
+        f"REMOTE_ENV={env}; REMOTE_PORTAL={CLOSED_PORT}\n"
+        "remote_portal_get /api/portal/v1_release_clock 1 >/dev/null\n"
+        f'r1_probe_script | run_remote "bash -s -- r1-coverage {repo} 720 weather" >/dev/null',
+    )
+    assert SECRET not in proc.stdout + proc.stderr, proc.stderr[-1500:]
+    assert f"cd {repo}" not in proc.stderr, proc.stderr[-1500:]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
@@ -354,18 +519,21 @@ def test_c4_names_the_cause_once_its_issue_half_passes(tmp_path):
     assert status == "SKIP" and "Permission denied (publickey)" in detail, (status, detail)
 
 
-def test_remote_with_env_sources_the_env_file_the_preflight_checks(tmp_path):
-    env = _env_file(tmp_path, R1_MARKER="from-the-env-file")
+@pytest.mark.parametrize("folder", ["plain", "with space"])
+def test_remote_with_env_sources_the_env_file_the_preflight_checks(tmp_path, folder):
+    (tmp_path / folder).mkdir()
+    env = _env_file(tmp_path / folder, R1_MARKER="from-the-env-file")
     proc = _sourced(
         tmp_path,
         "--v11 --remote local",
-        f"REMOTE_ENV={env}\nremote_with_env 'printf %s \"$R1_MARKER\"'",
+        f"REMOTE_ENV={shlex.quote(str(env))}\nremote_with_env 'printf %s \"$R1_MARKER\"'",
         ssh_rc=0,
     )
     assert proc.stdout == "from-the-env-file", (proc.stdout, proc.stderr)
 
 
-def test_the_r1_probe_sources_the_env_file_the_preflight_checks(tmp_path):
+@pytest.mark.parametrize("folder", ["plain", "with space"])
+def test_the_r1_probe_sources_the_env_file_the_preflight_checks(tmp_path, folder):
     """Run the real R1 probe locally against a fake repo whose python reports a variable
     only the env file sets."""
     repo = tmp_path / "repo"
@@ -377,11 +545,12 @@ def test_the_r1_probe_sources_the_env_file_the_preflight_checks(tmp_path):
         "exit 0\n"
     )
     python.chmod(0o755)
-    env = _env_file(tmp_path, R1_MARKER="from-the-env-file")
+    (tmp_path / folder).mkdir()
+    env = _env_file(tmp_path / folder, R1_MARKER="from-the-env-file")
     proc = _sourced(
         tmp_path,
         "--v11 --remote local",
-        f"REMOTE_ENV={env}\n"
+        f"REMOTE_ENV={shlex.quote(str(env))}\n"
         f'r1_probe_script | run_remote "bash -s -- r1-coverage {repo} 720 weather"',
         ssh_rc=0,
     )
@@ -401,3 +570,41 @@ def test_local_mode_names_its_transport_in_a_failure(tmp_path):
         ssh_rc=0,
     )
     assert "local shell rc=255" in proc.stdout and "ssh rc" not in proc.stdout, proc.stdout
+
+
+@pytest.mark.parametrize("rc", [255, 7, 0], ids=["unreachable", "a failed pipeline", "no output"])
+def test_in_local_mode_no_row_says_ssh(tmp_path, rc):
+    """Every failure label in local mode names its transport: R1, R2/R2d, the v1.1.1
+    probe's three (M1-M3) and M5's fetch."""
+    snippet = (
+        f"REMOTE_PORTAL={CLOSED_PORT}\n"
+        "remote_preflight() { :; }\n"
+        f"run_remote() {{ cat >/dev/null; return {rc}; }}\n"
+        "main"
+    )
+    proc = subprocess.run(
+        ["bash", "-c", 'source "$0" --v11 --remote local\n' + snippet, str(_SCRIPT)],
+        capture_output=True, text=True, timeout=300, cwd=str(_REPO),
+        env=_env(_bin(tmp_path, ssh_rc=0)), stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    rows = _rows(proc.stdout)
+    assert [(k, v) for k, v in rows.items() if "ssh" in v[1]] == []
+    if rc == 255:
+        assert "(local shell rc=255)" in rows["R2/weather"][1], rows["R2/weather"]
+        assert "local shell rc 255" in rows["M1"][1] and "local shell rc 255" in rows["M5"][1], (
+            rows["M1"],
+            rows["M5"],
+        )
+
+
+def test_the_portal_probe_asks_the_configured_portal(tmp_path):
+    proc = _sourced(
+        tmp_path,
+        "--v11 --remote local",
+        f"REMOTE_PORTAL={CLOSED_PORT}\n"
+        'run_remote() { printf "%s\\n" "$*"; }\n'
+        "remote_portal_get /api/portal/halts/active",
+        ssh_rc=0,
+    )
+    assert f'"{CLOSED_PORT}/api/portal/halts/active"' in proc.stdout, proc.stdout
+    assert "8271" not in proc.stdout, proc.stdout

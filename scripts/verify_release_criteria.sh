@@ -122,6 +122,8 @@ REPO="sibyl-o/sibyl"
 REMOTE_REPO="/home/sibyl/sibyl"
 # The env file the production-side probes source (the preflight checks it in local mode).
 REMOTE_ENV="/etc/sibyl/env"
+# The ops portal the production-side probes ask, as seen from the production host.
+REMOTE_PORTAL="localhost:8271"
 # Why the production-side rows are skipped: the flag, or the preflight's cause (#1627).
 NO_REMOTE_WHY="--no-remote"
 
@@ -188,19 +190,27 @@ record() { GATES+=("$1"); STATUSES+=("$2"); DETAILS+=("$3"); }
 # Every production-side probe goes through here. `--remote local` runs it on THIS host
 # with no ssh: the release-gate workflow runs on gmk's own self-hosted runners (user
 # sibyl, which reads $REMOTE_ENV), where `ssh gmk` to itself is refused (#1627). It runs
-# the command as sshd would: from $HOME, under the account's LOGIN shell (`$SHELL -c`,
-# the args joined by spaces as ssh joins them), in a fresh login environment. Nothing
-# from the calling job reaches it: not a CI token, and not a tracing SHELLOPTS or
-# BASH_ENV, which would print the dashboard secrets the probes source into the job
-# log. stdin passes through either way, and stderr is kept: the preflight's is the
-# cause every skipped row names.
+# the command in the clean environment sshd gives a non-interactive command, under the
+# account's login shell (`$SHELL -c`, the args joined by spaces as ssh joins them), from
+# the account's passwd home. That is verified for gmk's zsh; bash's sshd-only
+# ~/.bashrc read is not reproduced. Nothing from the calling job reaches it: not a CI
+# token, and not a tracing SHELLOPTS or BASH_ENV, which would print the dashboard
+# secrets the probes source into the job log. The passwd line is read from its END
+# (shell, then home), so a ':' in gecos cannot shift them; without getent the shell is
+# bash and the home $HOME. stdin passes through either way, and stderr is kept: the
+# preflight's is the cause every skipped row names.
 run_remote() {
     if [ "$REMOTE_HOST" = local ]; then
-        local user shell
+        local user entry shell="" home=""
         user=$(id -un)
-        shell=$(getent passwd "$user" 2>/dev/null | cut -d: -f7)
+        entry=$(getent passwd "$user" 2>/dev/null)
+        if [ -n "$entry" ]; then
+            shell=$(printf '%s\n' "$entry" | awk -F: '{print $NF}')
+            home=$(printf '%s\n' "$entry" | awk -F: '{print $(NF-1)}')
+        fi
         [ -n "$shell" ] || shell=/bin/bash
-        (cd ~ && env -i HOME="$HOME" USER="$user" LOGNAME="$user" SHELL="$shell" \
+        [ -n "$home" ] || home=$HOME
+        (cd "$home" && env -i HOME="$home" USER="$user" LOGNAME="$user" SHELL="$shell" \
             PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \
             "$shell" -c "$*")
     else
@@ -219,7 +229,13 @@ remote_preflight() {
         elif [ ! -d "$REMOTE_REPO" ]; then
             err="$REMOTE_REPO is not a directory"
         else
-            return 0
+            # Exercise the real path: a login shell or home that cannot run fails
+            # here, once, instead of failing every probe (rc 126/127) later.
+            err=$(run_remote true 2>&1 >/dev/null </dev/null)
+            rc=$?
+            [ "$rc" = 0 ] && return 0
+            err=$(printf '%s' "$err" | tr '\n' ' ' | cut -c1-200)
+            err="the local shell cannot run (rc $rc: ${err:-no error text})"
         fi
         NO_REMOTE_WHY="local mode: $err"
     else
@@ -235,9 +251,10 @@ remote_preflight() {
 # Run a remote command with $REMOTE_ENV sourced (DB creds, registry
 # backend, dashboard tokens): the file the preflight checks is the file sourced.
 # One helper so the env-load preamble can't drift between the portal probes and
-# the CLI probes.
+# the CLI probes. `set +x` right after sourcing: an env file that turns tracing on
+# must not trace the commands that use its secrets.
 remote_with_env() {
-    run_remote "set -a; . $(printf '%q' "$REMOTE_ENV") 2>/dev/null; set +a; $1"
+    run_remote "set -a; . $(printf '%q' "$REMOTE_ENV") 2>/dev/null; set +a; set +x; $1"
 }
 
 # Portal endpoints require BOTH auth layers even on localhost (ops_dashboard
@@ -249,7 +266,7 @@ remote_with_env() {
 remote_portal_get() {
     remote_with_env "curl -fsS -m ${2:-5} \
 -H \"Authorization: Bearer \$SIBYL_DASHBOARD_TOKEN\" \
--H \"X-API-Key: \$SIBYL_DASHBOARD_ANALYST_KEY\" \"localhost:8271$1\""
+-H \"X-API-Key: \$SIBYL_DASHBOARD_ANALYST_KEY\" \"$REMOTE_PORTAL$1\""
 }
 
 # GNU (linux) or BSD (mac) date → epoch seconds for YYYY-MM-DD.
@@ -1109,7 +1126,7 @@ r1_probe_script() {
 shift
 repo=$1 hours=$2
 shift 2
-set -a; . "$env_file" 2>/dev/null; set +a
+set -a; . "$env_file" 2>/dev/null; set +a; set +x
 cd "$repo" || exit 0
 for d in "$@"; do
     PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python \
