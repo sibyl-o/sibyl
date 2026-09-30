@@ -116,12 +116,17 @@ disappears into an average.
   he actually played. `ingest_bulk.R:127` calling `nflreadr::load_rosters`
   instead of `load_rosters_weekly` is a tracked follow-up (TODOS `NFLP-2`),
   not fixed here.
-- **Kalshi rotates settled markets out of its public API ~2-3 months after
-  settlement** (verified 2026-08-29). There is no 2025 Kalshi prop-price
-  history to backfill — this observer and its weekly backfill ARE the
-  archive from this point forward. `nfl_prop_market_results` is the only
-  durable record of a `result`; `RESULT_STALE_DAYS = 45` in the capture
-  script's results sweep pages 15+ days before the rotation window closes.
+- **Kalshi's LIVE API drops settled markets ~2-3 months after settlement**
+  (verified 2026-08-29), but their RESULTS are kept in the venue's archive,
+  `/trade-api/v2/historical/markets` (corrected 2026-09-30: a 2025 prop,
+  `KXNFLPASSYDS-25DEC14LACKC-LACJHERBERT10-175`, is 404 live and `finalized`
+  with its `result` there; `docs/adr/evidence/2026-09-30-kalshi-archive.md`).
+  The archive holds each market's final state, not its quotes. So this
+  observer and its weekly backfill are our record of prop QUOTE history.
+  Whether the venue keeps price history for archived markets was not
+  checked. `nfl_prop_market_results` is our capture of each `result`; the
+  archive can confirm it later. `RESULT_STALE_DAYS = 45` in the capture
+  script's results sweep still pages 15+ days before the live window closes.
 - **`--resume` is required on the weekly backfill unit.** Without it, a
   fully-caught-up re-run reprocesses every already-settled market, and
   `write_snapshots`'s conflict clause makes every identical insert a no-op —
