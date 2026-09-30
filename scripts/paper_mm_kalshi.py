@@ -41,15 +41,21 @@ _SD_NOTIFY_FAILED = False
 
 
 def _sd_notify(state: str) -> None:
-    """Best-effort systemd notification, never fatal. Outside systemd it is a no-op
-    (``sdnotify`` ignores a missing socket). A failure here (the package missing, the
-    notifier raising) is logged once at ERROR: under WatchdogSec it means systemd kills
-    this book every period."""
+    """Best-effort systemd notification, never fatal.
+
+    Outside systemd (no ``NOTIFY_SOCKET``) there is nothing to notify, and it returns.
+    Under systemd it notifies with ``debug=True``: ``sdnotify``'s default swallows every
+    connect and send failure, so a socket that is gone would starve the watchdog in
+    silence. Such a failure (or the package missing) is logged ONCE at ERROR, since under
+    WatchdogSec it means systemd kills this book every period; later pings are still
+    attempted, so a transient failure does not become permanent silence."""
     global _SD_NOTIFY_FAILED
+    if not os.environ.get("NOTIFY_SOCKET"):
+        return
     try:
         import sdnotify
 
-        sdnotify.SystemdNotifier().notify(state)
+        sdnotify.SystemdNotifier(debug=True).notify(state)
     except Exception:  # noqa: BLE001 - a notification must never stop the book
         if not _SD_NOTIFY_FAILED:
             _SD_NOTIFY_FAILED = True

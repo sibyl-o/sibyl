@@ -17,6 +17,13 @@ The lint is structural: a Python program must CALL something with the literal "W
 engine must call ``Sd_notify.notify "WATCHDOG=1"`` outside a comment. Units are read with
 their drop-ins (``<unit>.d/*.conf``, a template's too), in both deploy scopes, and a
 ``WatchdogSec`` key is matched whatever its spacing or case.
+
+Scope, stated: the lint is a STRUCTURAL call check, not reachability. A ping in dead code,
+in a helper nothing calls, or the literal inside a print()/logger call still passes. (The
+round-2 verify: 0 of the 15 real programs pass only through dead code; each ping sits in
+its live loop.) Discovery does not model cross-directory lexicographic drop-in order,
+section-blind keys, or an OCaml string literal containing a comment token; none occurs in
+the repo or on gmk.
 """
 
 from __future__ import annotations
@@ -200,6 +207,24 @@ def test_the_ocaml_engine_pings_only_by_a_call(source, pings):
     assert _ocaml_calls_watchdog(source) is pings
 
 
+@pytest.mark.parametrize(
+    ("name", "text", "pings"),
+    [
+        ("a.py", "# WATCHDOG=1 is sent elsewhere\npass\n", False),
+        ("a.py", '_sd_notify("WATCHDOG=1")\n', True),
+        ("a.ml", '(* Sd_notify.notify "WATCHDOG=1" *)\nlet () = ()\n', False),
+        ("a.ml", 'let () = Sd_notify.notify "WATCHDOG=1"\n', True),
+    ],
+    ids=["py-comment", "py-call", "ml-comment", "ml-call"],
+)
+def test_a_program_file_pings_only_by_a_call(tmp_path, name, text, pings):
+    """The dispatcher the parametrized unit test calls, on files: a comment-only program is
+    not a pinger, in either language."""
+    program = tmp_path / name
+    program.write_text(text)
+    assert _pings(program) is pings
+
+
 def _unit(path: Path, body: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"[Service]\nExecStart=/usr/bin/python scripts/x.py\n{body}")
@@ -223,11 +248,19 @@ def test_discovery_reads_both_scopes_drop_ins_spacing_and_case(tmp_path):
     (user / "tmpl@wx.service.d").mkdir()
     (user / "tmpl@wx.service.d" / "10-wd.conf").write_text("[Service]\nWatchdogSec=30\n")
     _unit(system / "never.service", "WatchdogSec=infinity\n")
+    # The TEMPLATE's own drop-in sets it; the instance's drop-in says nothing about it.
+    _unit(user / "tpl@.service", "")
+    (user / "tpl@.service.d").mkdir()
+    (user / "tpl@.service.d" / "10-wd.conf").write_text("[Service]\nWatchdogSec=45\n")
+    (user / "tpl@nfl.service.d").mkdir()
+    (user / "tpl@nfl.service.d" / "20-env.conf").write_text("[Service]\nEnvironment=X=1\n")
     assert sorted(u.name for u in _watchdog_units(tmp_path)) == [
         "lower.service",
         "plain.service",
         "spaced.service",
         "tmpl@wx.service",
+        "tpl@.service",
+        "tpl@nfl.service",
     ]
 
 
@@ -254,10 +287,12 @@ def _load(name: str) -> ModuleType:
 
 @pytest.fixture
 def pings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Every sd_notify state sent through the `sdnotify` package, recorded."""
+    """Every sd_notify state sent through the `sdnotify` package, recorded, as if under
+    systemd (a NOTIFY_SOCKET is set)."""
     sent: list[str] = []
-    fake = SimpleNamespace(SystemdNotifier=lambda: SimpleNamespace(notify=sent.append))
+    fake = SimpleNamespace(SystemdNotifier=lambda debug=False: SimpleNamespace(notify=sent.append))
     monkeypatch.setitem(sys.modules, "sdnotify", fake)
+    monkeypatch.setenv("NOTIFY_SOCKET", "/run/systemd/notify-fake")
     return sent
 
 
@@ -320,32 +355,118 @@ def test_the_weather_fx_loop_pings_every_cycle_even_a_failed_one(fx, pings, monk
     assert pings == ["WATCHDOG=1"] * 3
 
 
+def _sd_errors(caplog: Any, module: ModuleType) -> list[tuple[str, str]]:  # noqa: ARG001
+    """(logger name, level) of every record about a notification."""
+    return [(r.name, r.levelname) for r in caplog.records if "sd_notify" in r.getMessage()]
+
+
+def _ok(which: str) -> list[Any]:
+    return [{}, {}, {}] if which == "mm" else [None, None, None]
+
+
 @pytest.mark.parametrize("which", ["mm", "fx"])
-@pytest.mark.parametrize("fails", ["import", "notify"])
-def test_a_broken_notifier_is_one_error_and_never_stops_the_loop(
-    which, fails, mm, fx, monkeypatch, caplog
+def test_a_dead_notify_socket_is_one_error_with_the_real_sdnotify(
+    which, mm, fx, monkeypatch, caplog
 ):
-    """sdnotify missing, or the notifier raising: the loop runs every cycle, and the
-    failure is ONE error, not one per cycle (under WatchdogSec it means a restart every
-    period, so it must not be silent)."""
+    """The REAL library, under a NOTIFY_SOCKET that is not there: sdnotify's default
+    (debug=False) swallows the failure, so this was silent, and a book whose socket is
+    gone starves its watchdog unannounced. Now: ONE error, at ERROR, from the script's own
+    logger, and every cycle still runs."""
     trader = mm if which == "mm" else fx
     module = sys.modules[type(trader).__module__]
-    # raising=False: the flag is new, and the test must reach its assertion on a tree
-    # without it (a missing attribute is not the defect it tests).
     monkeypatch.setattr(module, "_SD_NOTIFY_FAILED", False, raising=False)
-    if fails == "import":
-        monkeypatch.setitem(sys.modules, "sdnotify", None)  # `import sdnotify` raises
-    else:
-
-        def broken() -> Any:
-            raise OSError("notify socket unusable")
-
-        monkeypatch.setitem(sys.modules, "sdnotify", SimpleNamespace(SystemdNotifier=broken))
-    outcomes = [{}, {}, {}] if which == "mm" else [None, None, None]
-    with caplog.at_level("ERROR"):
-        ran = _drive(trader, "async" if which == "mm" else "sync", outcomes, monkeypatch)
+    monkeypatch.setenv("NOTIFY_SOCKET", "/nonexistent/sibyl-1886.sock")
+    with caplog.at_level("DEBUG"):
+        ran = _drive(trader, "async" if which == "mm" else "sync", _ok(which), monkeypatch)
     assert ran == 3 and trader._running is False
-    assert sum("sd_notify" in r.getMessage() for r in caplog.records) == 1
+    assert _sd_errors(caplog, module) == [(module.logger.name, "ERROR")]
+
+
+@pytest.mark.parametrize("which", ["mm", "fx"])
+def test_a_missing_sdnotify_is_one_error(which, mm, fx, monkeypatch, caplog):
+    trader = mm if which == "mm" else fx
+    module = sys.modules[type(trader).__module__]
+    monkeypatch.setattr(module, "_SD_NOTIFY_FAILED", False, raising=False)
+    monkeypatch.setenv("NOTIFY_SOCKET", "/run/systemd/notify-fake")
+    monkeypatch.setitem(sys.modules, "sdnotify", None)  # `import sdnotify` raises
+    with caplog.at_level("DEBUG"):
+        ran = _drive(trader, "async" if which == "mm" else "sync", _ok(which), monkeypatch)
+    assert ran == 3
+    assert _sd_errors(caplog, module) == [(module.logger.name, "ERROR")]
+
+
+@pytest.mark.parametrize("which", ["mm", "fx"])
+def test_a_live_notify_socket_receives_every_ping_with_the_real_sdnotify(
+    which, mm, fx, monkeypatch, caplog
+):
+    """The REAL library against a real datagram socket: one WATCHDOG=1 per cycle, and no
+    error. (A short /tmp path: a unix socket path is limited to ~104 bytes on macOS.)"""
+    import socket
+    import tempfile
+
+    trader = mm if which == "mm" else fx
+    module = sys.modules[type(trader).__module__]
+    monkeypatch.setattr(module, "_SD_NOTIFY_FAILED", False, raising=False)
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:
+        path = f"{d}/n.sock"
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        server.bind(path)
+        server.settimeout(2)
+        try:
+            monkeypatch.setenv("NOTIFY_SOCKET", path)
+            with caplog.at_level("DEBUG"):
+                ran = _drive(trader, "async" if which == "mm" else "sync", _ok(which), monkeypatch)
+            got = [server.recv(64) for _ in range(ran)]
+        finally:
+            server.close()
+    assert ran == 3 and got == [b"WATCHDOG=1"] * 3
+    assert _sd_errors(caplog, module) == []
+
+
+@pytest.mark.parametrize("which", ["mm", "fx"])
+def test_outside_systemd_nothing_is_notified(which, mm, fx, monkeypatch, caplog):
+    """No NOTIFY_SOCKET: no notifier is even built, and nothing is logged."""
+    trader = mm if which == "mm" else fx
+    module = sys.modules[type(trader).__module__]
+    monkeypatch.setattr(module, "_SD_NOTIFY_FAILED", False, raising=False)
+    monkeypatch.delenv("NOTIFY_SOCKET", raising=False)
+    built: list[bool] = []
+
+    def notifier(debug: bool = False) -> Any:
+        built.append(debug)
+        return SimpleNamespace(notify=lambda _s: None)
+
+    monkeypatch.setitem(sys.modules, "sdnotify", SimpleNamespace(SystemdNotifier=notifier))
+    with caplog.at_level("DEBUG"):
+        _drive(trader, "async" if which == "mm" else "sync", _ok(which), monkeypatch)
+    assert built == [] and _sd_errors(caplog, module) == []
+
+
+@pytest.mark.parametrize("which", ["mm", "fx"])
+def test_a_transient_notifier_failure_does_not_silence_later_pings(
+    which, mm, fx, monkeypatch, caplog
+):
+    """The once-only flag limits the LOG, not the pings: a notifier that fails once and
+    recovers gets every later ping, with one error."""
+    trader = mm if which == "mm" else fx
+    module = sys.modules[type(trader).__module__]
+    monkeypatch.setattr(module, "_SD_NOTIFY_FAILED", False, raising=False)
+    monkeypatch.setenv("NOTIFY_SOCKET", "/run/systemd/notify-fake")
+    sent: list[str] = []
+    calls = {"n": 0}
+
+    def notify(state: str) -> None:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("socket briefly unavailable")
+        sent.append(state)
+
+    fake = SimpleNamespace(SystemdNotifier=lambda debug=False: SimpleNamespace(notify=notify))
+    monkeypatch.setitem(sys.modules, "sdnotify", fake)
+    with caplog.at_level("DEBUG"):
+        ran = _drive(trader, "async" if which == "mm" else "sync", _ok(which), monkeypatch)
+    assert ran == 3 and sent == ["WATCHDOG=1"] * 2
+    assert _sd_errors(caplog, module) == [(module.logger.name, "ERROR")]
 
 
 @pytest.mark.parametrize("which", ["mm", "fx"])
