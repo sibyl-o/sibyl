@@ -4,37 +4,40 @@ Documentation=file:/home/sibyl/sibyl/src/sibyl/doctor/probes/weather_straddle.py
 After=network-online.target
 Wants=network-online.target
 
-# A weather event whose legs settle on both sides of the Monday round's as_of is in
-# two rounds' paired records, and the paired gate's F1 rule skips the older round: the
-# earliest flip slides a week, and the round says nothing (#2436). The wrapper runs the
-# read-only `weather_straddle` doctor probe and pages: critical for an event partially
-# settled before the round (with the hours left), warning for one already split across
-# the last round. It feeds no gate.
+# A weather event scored in two rounds costs the older round: the paired gate's F1 rule
+# skips it, the earliest flip slides a week, and the round says nothing (#2436). The
+# wrapper runs the read-only `weather_straddle` doctor probe (which calls the round's own
+# loader) and pages: critical for an event the round would score on part of its legs
+# while the rest are still open (with the hours left), warning for one two rounds hold.
+# It feeds no gate.
+#
+# TIMER-TRIGGERED ONLY: no [Install] section, so nothing starts it at login or boot
+# (a boot run would precede Postgres and the round's own state).
 
 [Service]
 Type=oneshot
 # /etc/sibyl/env ONLY, as the sibling user units: a user-scope unit cannot read the
 # repo-root .env (mode 0600; the PR #65 / 2026-05-13 outage).
 EnvironmentFile=/etc/sibyl/env
-# Read-only at the database: every statement the probe runs is a SELECT, and this
-# makes a write impossible rather than merely absent.
-Environment=PGOPTIONS=-c default_transaction_read_only=on
+# NO process-wide PGOPTIONS: the probe runs its reads inside ONE `SET TRANSACTION READ
+# ONLY` transaction, which the database enforces for the probe alone. A unit-wide
+# default_transaction_read_only would also refuse the page's incident record, which the
+# notifier writes on its own connection (and, unquoted, systemd splits its value at the
+# space, leaving PGOPTIONS=-c).
 WorkingDirectory=/home/sibyl/sibyl
 # Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_straddle_check.py
 
-# 42 = detected (the page has already gone); 0 = clean. 1 means the probe could not
-# read (or the script broke) and is NOT blessed, so it fails the unit on its own.
+# 42 = detected and every page delivered; 0 = clean. 1 means the probe could not read,
+# a page was not delivered, or the script broke: NOT blessed, so it fails the unit.
 SuccessExitStatus=0 42
 
-# One grouped SELECT over the weather cohort and one `systemctl show`: seconds.
+# The round's own loader over one week of the cohort, one ledger read, one
+# `systemctl --user list-timers` and the state file: seconds.
 TimeoutStartSec=300
 MemoryMax=1G
 NoNewPrivileges=yes
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-weather-straddle
-
-[Install]
-WantedBy=default.target

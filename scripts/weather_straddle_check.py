@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
-"""Page before a weather round that will score an event twice (#2436).
+"""Page before a weather round that would score an event in two rounds (#2436).
 
 Runs the ``weather_straddle`` doctor probe (``sibyl.doctor.probes.weather_straddle``),
 prints every finding, and pages through ``WebhookNotifier``:
 
-* CRITICAL (an event partially settled before the round): severity ``critical``, the
-  hours left before the round's as_of first, so a Sunday-night page says how long the
-  operator has;
-* WARN (an event already split across the last round): severity ``warning``.
+* CRITICAL (avoidable: the round would score an event on part of its legs, and the rest
+  are still open): severity ``critical``, led by the hours left before the round's
+  earliest as_of, so a Sunday-night page says how long the operator has;
+* WARN (locked or lost: two rounds hold the event; or inferred, while the state file
+  cannot be read): severity ``warning``;
+* NOTE (pending: the round would exclude the event now): printed, never paged.
 
-Exit codes, the house contract (``sibyl-price-cache-seam-audit.service``): 0 clean,
-42 detected (the page has gone; the unit blesses it), 1 broken. A probe that SKIPS is
-broken here: this runs on gmk, where the ledger and the round's timer live, so "could
-not read" is never an all-clear.
+Each of the three weekly runs (Sun 20:00, Mon 01:30, Mon 04:00) pages what it finds, so
+an unresolved event is paged again by design: the Monday runs are the last word before,
+and the first after, the round.
+
+Exit codes, the house contract (``monitoring.exit_contract``): 0 clean, 42 detected and
+every page delivered (or ``--no-alert``), 1 broken. Broken includes a probe that SKIPS
+(this runs on gmk, where the ledger and the round's timer live, so "could not read" is
+never an all-clear) and a page that was not delivered (the notifier answered False or
+raised): a detection nobody was told about must fail the unit, not bless it.
 
     .venv/bin/python scripts/weather_straddle_check.py [--no-alert]
 """
@@ -29,6 +36,9 @@ from sibyl.monitoring.exit_contract import BROKEN_EXIT_CODE, DETECTED_EXIT_CODE
 
 logger = logging.getLogger("weather_straddle_check")
 
+#: The measured list each finding kind names its events under.
+_EVENT_LISTS = ("avoidable_events", "locked_events", "lost_events", "inferred_split_events")
+
 
 def _make_probe() -> Any:
     from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
@@ -42,34 +52,56 @@ def _notifier() -> Any:
     return WebhookNotifier.from_env()
 
 
+def _event_text(e: dict[str, Any]) -> str:
+    open_legs = e.get("open_legs") or []
+    return f"{e['event']} (open: {', '.join(open_legs)})" if open_legs else e["event"]
+
+
 def _page_text(finding: Any) -> str:
     m = finding.measured
-    if "partial_events" in m:
-        events = "; ".join(
-            f"{e['event']} (open: {', '.join(e['unsettled_legs'])})" for e in m["partial_events"]
-        )
+    if "avoidable_events" in m:
+        events = "; ".join(_event_text(e) for e in m["avoidable_events"])
+        more = m["events_avoidable"] - len(m["avoidable_events"])
         return (
-            f"weather round in {m['hours_to_as_of']:.1f} h (as_of {m['as_of_earliest']}): "
-            f"{m['events_partial']} event(s) partially settled will be scored in two rounds "
-            f"unless their open legs settle first: {events}. {finding.remedy}"
+            f"weather round in {m['hours_to_as_of']:.1f} h (earliest as_of "
+            f"{m['as_of_earliest']}): {m['events_avoidable']} event(s) the round would score "
+            f"on part of their legs; unless their open legs settle first, the next round "
+            f"scores them again: {events}"
+            + (f" and {more} more" if more > 0 else "")
+            + f". {finding.remedy}"
         )
-    events = ", ".join(e["event"] for e in m.get("split_events", []))
+    parts = []
+    for key, count, what in (
+        ("locked_events", "events_locked", "already in a recorded round"),
+        ("lost_events", "events_lost", "in the newest recorded round and an earlier one"),
+        ("inferred_split_events", "events_inferred_split", "split across the last trigger"),
+    ):
+        if m.get(count):
+            named = ", ".join(e["event"] for e in m[key])
+            more = m[count] - len(m[key])
+            parts.append(f"{m[count]} {what}: {named}" + (f" and {more} more" if more > 0 else ""))
     return (
-        f"weather round: {m['events_split']} event(s) settled across the last round's as_of "
-        f"({m['last_as_of']}), so F1 skips a round: {events}. {finding.remedy}"
+        "weather round: events held by two rounds; F1 skips the older round if both pass. "
+        + "; ".join(parts)
+        + f" (basis: {m['rounds_basis']}). {finding.remedy}"
     )
 
 
-def _page(finding: Any, severity: str) -> None:
+def _page(finding: Any, severity: str) -> bool:
+    """True only if the notifier says the page went out."""
     try:
-        _notifier().notify_sync(
+        sent = _notifier().notify_sync(
             "system",
             _page_text(finding),
             {"probe": finding.probe, "headline": finding.headline, **finding.measured},
             severity=severity,
         )
-    except Exception:  # noqa: BLE001 - the finding stands; the page is best-effort
-        logger.error("weather straddle: page not sent", exc_info=True)
+    except Exception:  # noqa: BLE001 - reported below as an undelivered page
+        logger.error("weather straddle: page raised; NOT delivered", exc_info=True)
+        return False
+    if not sent:
+        logger.error("weather straddle: the notifier did not deliver the %s page", severity)
+    return bool(sent)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -86,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
         return BROKEN_EXIT_CODE
 
     detected = False
+    undelivered = False
     for finding in result.findings:
         print(f"{finding.severity.label}: {finding.headline}")
         print(json.dumps(finding.measured, indent=2, default=str))
@@ -100,7 +133,10 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 logger.warning("%s", finding.headline)
             if not args.no_alert:
-                _page(finding, "critical" if finding.severity >= Severity.CRITICAL else "warning")
+                severity = "critical" if finding.severity >= Severity.CRITICAL else "warning"
+                undelivered |= not _page(finding, severity)
+    if undelivered:
+        return BROKEN_EXIT_CODE
     return DETECTED_EXIT_CODE if detected else 0
 
 

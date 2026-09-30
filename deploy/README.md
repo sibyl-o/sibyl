@@ -149,7 +149,7 @@ All bootstraps:
 
 ## Systemd Units
 
-A curated, representative subset (54 units across 12 categories below) — **not exhaustive**: the fleet has grown to 502 unit files total (the breakdown is in the summary at the top of this file, which counts them one way; this line used to restate it with a different definition of "unit file" and the two drifted apart); newer additions (per-domain flywheel timers, options sleeves, the R-strategy suite, dispatch/reconcile daemons, etc.) are tracked in their owning subsystem's docs, not restated here.
+A curated, representative subset (56 units across 12 categories below) — **not exhaustive**: the fleet has grown to 502 unit files total (the breakdown is in the summary at the top of this file, which counts them one way; this line used to restate it with a different definition of "unit file" and the two drifted apart); newer additions (per-domain flywheel timers, options sleeves, the R-strategy suite, dispatch/reconcile daemons, etc.) are tracked in their owning subsystem's docs, not restated here.
 
 | Unit | Type | Schedule | Purpose |
 |------|------|----------|---------|
@@ -202,8 +202,8 @@ A curated, representative subset (54 units across 12 categories below) — **not
 | **Data-quality audits** (user scope) | | | |
 | `sibyl-price-cache-seam-audit.service` | oneshot | timer-triggered | Equity price-cache **scale-seam** audit (`scripts/price_cache_seam_watch.py`). Exits 42 on a finding (`SuccessExitStatus=0 42`; was `0 1` until 2026-08-26, which also blessed Python's crash status) and fires `price_cache_seam` → Slack `#ops` + a deduped GitHub incident; artifact `data/price_cache_seam_audit.json`. Repair: `docs/runbooks/price_cache_seam_repair.md` |
 | `sibyl-price-cache-seam-audit.timer` | timer | `Sun 02:00 UTC` | Weekly, deliberately **1 h before `sibyl-r-strategies.timer`** (Sun 03:00 UTC) — the panel run the auditor exists to gate. Ordering is pinned by `tests/unit/deploy/test_price_cache_seam_audit_unit.py` |
-| `sibyl-weather-straddle.service` | oneshot | timer-triggered | Weather-round **straddle tripwire** (#2436, `scripts/weather_straddle_check.py`): pages when an event's legs will settle across the Monday round's as_of (F1 then skips a round). Read-only (`PGOPTIONS` read-only); exits 42 on a finding (`SuccessExitStatus=0 42`), 1 when it could not read. |
-| `sibyl-weather-straddle.timer` | timer | `Sun 20:00`, `Mon 01:30`, `Mon 04:00` America/New_York | Before the round (time to act; an hour before its earliest fire, 02:30) and after its latest fire (03:00 + slack), against `sibyl-tournament-round@.timer`; the orderings are pinned. Deploy: `scripts/sync_user_units.sh`, then enable the timer. |
+| `sibyl-weather-straddle.service` | oneshot | timer-triggered | Weather-round **straddle tripwire** (#2436, `scripts/weather_straddle_check.py`): pages when the round would score an event in two rounds (F1 then skips one). Its reads run in one READ ONLY transaction (no unit-wide `PGOPTIONS`, which would also refuse the page's incident record); exits 42 on a finding paged (`SuccessExitStatus=0 42`), 1 when it could not read or a page was not delivered. No `[Install]`: timer-triggered only. |
+| `sibyl-weather-straddle.timer` | timer | `Sun 20:00`, `Mon 01:30`, `Mon 04:00` America/New_York | Before the round (time to act; an hour before its earliest fire, 02:30) and after its latest fire (03:00 + slack, when the round has recorded its paired events), against `sibyl-tournament-round@.timer`; the orderings are pinned. Each run pages what it finds, so an unresolved event is paged again by design. Deploy: `scripts/sync_user_units.sh`, then `systemctl --user enable --now sibyl-weather-straddle.timer`. |
 | **Equities Scheduling** | | | |
 | `sibyl-equities-rebalance.service` | oneshot | timer-triggered | Monthly equities portfolio rebalance |
 | `sibyl-equities-rebalance.timer` | timer | monthly | Rebalance trigger |

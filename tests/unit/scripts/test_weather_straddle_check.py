@@ -1,6 +1,7 @@
 """``scripts/weather_straddle_check.py``: the timer's wrapper around the straddle probe
-(#2436). It prints the findings, pages on CRITICAL and WARN with the hours left, and
-maps the result onto the house exit contract: 0 clean, 42 detected, 1 broken.
+(#2436). It prints the findings, pages CRITICAL (led by the hours left) and WARN, never
+pages a NOTE, and maps the result onto the house exit contract: 0 clean, 42 detected and
+paged, 1 broken (a probe that could not read, or a page that was not delivered).
 """
 
 from __future__ import annotations
@@ -22,31 +23,45 @@ mod = importlib.util.module_from_spec(_spec)
 sys.modules["_weather_straddle_check"] = mod
 _spec.loader.exec_module(mod)
 
+BASE = {
+    "events_checked": 3,
+    "hours_to_as_of": 6.5,
+    "as_of_earliest": "2026-10-05T06:30:00+00:00",
+    "rounds_basis": "state file: 1 recorded round(s) in /x.json",
+}
+
 
 def _finding(severity: Severity, **measured) -> Finding:
     return Finding(
         probe="weather_straddle",
         severity=severity,
         headline=f"{severity.label} headline",
-        measured={"events_checked": 3, **measured},
+        measured={**BASE, **measured},
         remedy="the runbook",
     )
 
 
-CRITICAL = _finding(
-    Severity.CRITICAL,
-    events_partial=1,
-    hours_to_as_of=6.83,
-    as_of_earliest="2026-10-05T06:49:51+00:00",
-    partial_events=[{"event": "WX:DAILY_HIGH:2026-10-03:NY", "unsettled_legs": ["KXHIGHNY-26OCT03-T74"]}],
-)  # fmt: skip
+def _events(n: int, prefix: str = "WX:DAILY_HIGH:2026-10-{:02d}:NY") -> list[dict]:
+    return [
+        {"event": prefix.format(d), "open_legs": [f"KXHIGHNY-26OCT{d:02d}-T74"]}
+        for d in range(1, n + 1)
+    ]
+
+
+CRITICAL = _finding(Severity.CRITICAL, events_avoidable=1, avoidable_events=_events(1))
 WARN = _finding(
     Severity.WARN,
-    events_split=1,
-    last_as_of="2026-09-28T06:51:11+00:00",
-    split_events=[{"event": "WX:DAILY_HIGH:2026-09-26:MIA"}],
+    events_locked=1,
+    events_lost=1,
+    events_inferred_split=0,
+    locked_events=[
+        {"event": "WX:DAILY_HIGH:2026-09-26:MIA", "open_legs": ["KXHIGHMIA-26SEP26-T92"]}
+    ],
+    lost_events=[{"event": "WX:DAILY_HIGH:2026-09-27:CHI"}],
+    inferred_split_events=[],
 )
-OK = _finding(Severity.OK, events_partial=0, events_split=0)
+NOTE = _finding(Severity.NOTE, events_pending=1, pending_events=_events(1))
+OK = _finding(Severity.OK)
 
 
 class _Probe:
@@ -62,21 +77,28 @@ class _Probe:
         return self._findings
 
 
+class _Pages(list):
+    """The pages sent, and the notifier that sent them (``.notifier``)."""
+
+    notifier: object
+
+
 @pytest.fixture
 def pages(monkeypatch):
-    sent: list[dict] = []
+    """The notifier's real signature; ``delivered`` is what notify_sync answers."""
+    sent = _Pages()
 
     class _Notifier:
-        @classmethod
-        def from_env(cls):
-            return cls()
+        delivered = True
 
         def notify_sync(self, event_type, message, details=None, *, severity=None):
             sent.append({"event_type": event_type, "message": message, "details": details,
                          "severity": severity})  # fmt: skip
-            return True
+            return self.delivered
 
-    monkeypatch.setattr(mod, "_notifier", lambda: _Notifier.from_env())
+    notifier = _Notifier()
+    monkeypatch.setattr(mod, "_notifier", lambda: notifier)
+    sent.notifier = notifier
     return sent
 
 
@@ -85,27 +107,43 @@ def _run(monkeypatch, probe, argv=()):
     return mod.main(list(argv))
 
 
-def test_a_partial_event_pages_critical_with_the_hours_left_and_exits_42(
+def test_an_avoidable_event_pages_critical_led_by_the_hours_left_and_exits_42(
     monkeypatch, pages, capsys
 ):
     assert _run(monkeypatch, _Probe([CRITICAL])) == 42
     (page,) = pages
     assert page["severity"] == "critical" and page["event_type"] == "system"
-    assert "6.8 h" in page["message"] and "WX:DAILY_HIGH:2026-10-03:NY" in page["message"]
-    assert "2026-10-05T06:49:51+00:00" in page["message"]
+    assert page["message"].startswith(
+        "weather round in 6.5 h (earliest as_of 2026-10-05T06:30:00+00:00)"
+    )
+    assert "WX:DAILY_HIGH:2026-10-01:NY (open: KXHIGHNY-26OCT01-T74)" in page["message"]
     assert "CRITICAL" in capsys.readouterr().out
 
 
-def test_a_split_event_pages_warning_and_exits_42(monkeypatch, pages):
+def test_the_page_counts_the_events_it_does_not_name(monkeypatch, pages):
+    many = _finding(Severity.CRITICAL, events_avoidable=12, avoidable_events=_events(10))
+    assert _run(monkeypatch, _Probe([many])) == 42
+    assert "and 2 more" in pages[0]["message"]
+
+
+def test_a_shared_event_pages_warning_naming_the_kind_and_basis(monkeypatch, pages):
     assert _run(monkeypatch, _Probe([WARN])) == 42
     (page,) = pages
     assert page["severity"] == "warning"
-    assert "WX:DAILY_HIGH:2026-09-26:MIA" in page["message"]
+    assert "1 already in a recorded round: WX:DAILY_HIGH:2026-09-26:MIA" in page["message"]
+    assert "1 in the newest recorded round and an earlier one" in page["message"]
+    assert "basis: state file: 1 recorded round(s)" in page["message"]
 
 
-def test_both_page_once_each(monkeypatch, pages):
+def test_critical_and_warn_page_once_each(monkeypatch, pages):
     assert _run(monkeypatch, _Probe([CRITICAL, WARN])) == 42
     assert [p["severity"] for p in pages] == ["critical", "warning"]
+
+
+def test_a_pending_note_is_printed_never_paged(monkeypatch, pages, capsys):
+    assert _run(monkeypatch, _Probe([NOTE])) == 0
+    assert pages == []
+    assert "NOTE" in capsys.readouterr().out
 
 
 def test_control_clean_exits_0_and_pages_nothing(monkeypatch, pages, capsys):
@@ -125,17 +163,34 @@ def test_no_alert_still_exits_42_and_pages_nothing(monkeypatch, pages):
     ids=["skip", "crash"],
 )
 def test_a_probe_that_cannot_read_exits_1_never_0(monkeypatch, pages, raises, caplog):
-    """On the host this runs on, a skip is a broken read, not an all-clear: exit 1
-    fails the unit (42 and 0 are the only statuses it blesses)."""
+    """On the host this runs on, a skip is a broken read, not an all-clear."""
     assert _run(monkeypatch, _Probe(raises=raises)) == 1
     assert pages == []
     assert any(r.levelname == "ERROR" for r in caplog.records)
 
 
-def test_a_page_that_fails_to_send_keeps_the_exit_42(monkeypatch):
+def test_a_page_the_notifier_did_not_deliver_exits_1_and_still_prints(
+    monkeypatch, pages, capsys, caplog
+):
+    """notify_sync answers False on a failed send (its HTTP errors do not raise): a
+    detection nobody was told about must fail the unit, not bless it with 42."""
+    pages.notifier.delivered = False
+    assert _run(monkeypatch, _Probe([CRITICAL])) == 1
+    assert "CRITICAL" in capsys.readouterr().out
+    assert any("did not deliver" in r.getMessage() for r in caplog.records)
+
+
+def test_a_page_that_raises_exits_1(monkeypatch):
     class _Broken:
         def notify_sync(self, *a, **k):
             raise ConnectionError("slack down")
 
     monkeypatch.setattr(mod, "_notifier", lambda: _Broken())
-    assert _run(monkeypatch, _Probe([CRITICAL])) == 42
+    assert _run(monkeypatch, _Probe([CRITICAL])) == 1
+
+
+def test_one_undelivered_page_of_two_exits_1(monkeypatch, pages):
+    answers = iter([True, False])
+    monkeypatch.setattr(pages.notifier, "notify_sync",
+                        lambda *a, **k: (pages.append(k), next(answers))[1])  # fmt: skip
+    assert _run(monkeypatch, _Probe([CRITICAL, WARN])) == 1

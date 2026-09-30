@@ -1,74 +1,94 @@
-"""Weather events whose legs settle across a Monday round's as_of (#2436).
+"""Weather events the weekly round would score in two rounds (#2436).
 
-The weekly weather round scores the ``weather_baseline`` cohort by ROW ``settled_at``
-in ``[as_of - 7d, as_of)`` (``weather_fitness._COHORT_SQL``). An event's legs are
-separate rows, so an event whose legs settle on both sides of a round's as_of is in
-two consecutive rounds' paired records. The paired gate's F1 rule then skips the older
-round ("a passing round sharing any event with ANY counted round is skipped"), and under
-bar v3 (three rounds) the earliest flip slides a week. Nothing in the round says so.
+The weekly weather round scores the ``weather_baseline`` cohort by ROW ``settled_at`` in
+``[as_of - 7d, as_of)`` and records, per round, the keys of the events it scored (the
+paired record). The paired gate's F1 rule walks the rounds newest first and skips a
+passing round that shares ANY event key with ANY round already counted
+(``weather_paired_gate.paired_streak``: ``counted_keys`` is the union over every counted
+round). So one event scored in two rounds costs the OLDER round: under bar v3 (three
+rounds) the earliest flip slides a week, and the round says nothing about it.
 
-This probe asks, before the round, the question the round cannot:
+An event's legs are separate rows. It is scored in a round only if every leg the round
+knows of has a settleable venue verdict at the round's window end (the round's pass 3,
+``event_undecided``). So the question is not "do its legs straddle an as_of" but "would a
+round score it on part of its legs while the rest land in another round". This probe asks
+it with the round's own code:
 
-* **CRITICAL: an event partially settled now** (at least one leg settled, at least one
-  not). Unless its remaining legs settle before the next as_of, it straddles it.
-* **WARN: an event whose settled legs already span the LAST as_of.** The round that
-  just ran and the next one share it, so F1 skips one of them. Named the day it is
-  lost, not three weeks later.
+* **CRITICAL, avoidable.** The events the round WOULD SCORE if it ran now over its own
+  window (``weather_fitness.load_weather_fitness_rows``, called here: passes 1-3 and the
+  venue verdicts, nothing re-implemented) that still have open pre-cutoff rows. Unless
+  those rows settle before the as_of, the next round scores the event again. The ledger
+  lags the venue store: settling in time avoids it.
+* **WARN, locked.** An event already in a RECORDED round's paired record (the weather
+  state file, F1's own input) that is scored now or still has open rows: two rounds will
+  hold it whatever happens. Nothing an operator does helps, so it is not CRITICAL.
+* **WARN, lost.** An event key in the newest recorded round's paired record and in an
+  earlier one's: F1 skips the older round if both pass. Named the day it is lost.
+* **NOTE, pending.** A partially settled event the round would EXCLUDE now (not every leg
+  has a settleable verdict in the store): no double count while that holds. Not paged.
 
-THE AS_OF IS NOT A FIXED INSTANT. ``tournament_round.py`` takes ``as_of`` from the
-clock when it starts, and the round's timer fires at ``Mon 02:30 America/New_York``
-plus up to ``RandomizedDelaySec=1800``. The probe reads the timer's own next elapse
-(systemd's instant, delay included) and last trigger from
-``systemctl --user list-timers --all -o json``, in microseconds since the epoch, and
-treats the as_of as ``[elapse, elapse + 5 min]`` (the 2026-09-28 run started 80 s after
-its elapse). Not ``systemctl show``: on gmk's systemd 257 its timer properties print only
-as ``Mon 2026-10-05 02:49:51 EDT``, whatever ``--timestamp=`` says (measured
-2026-09-30T15:56Z). If the timer cannot be read it falls back to the whole calendar window
-and says so.
+THE AS_OF. ``tournament_round.py`` takes it from the clock when it starts; the round's
+timer fires at ``Mon 02:30 America/New_York`` plus up to ``RandomizedDelaySec=1800``.
+The earliest as_of is therefore the calendar's 02:30 local, whatever the timer's current
+draw (``systemctl --user list-timers -o json``'s ``next``) says: that draw is re-rolled on
+every user daemon-reload, so it is reported only as "currently scheduled". The window is
+``[02:30, 03:00]`` local plus ``AS_OF_SLACK``, a margin: the 2026-09-28 round read its clock
+0.83 s after its timer triggered. Not ``systemctl show``: on gmk's systemd 257 its timer
+properties print only as ``Mon 2026-10-05 02:49:51 EDT``, whatever ``--timestamp=`` says.
 
-THE POPULATION IS THE ROUND'S. The query carries every filter of ``_COHORT_SQL`` but its
-settled-at window (pinned by a test), and pass 1's per-row drops are applied here as the
-round applies them: a probability outside [0, 1], an event key that does not parse, an
-event with no station timezone, a row predicted at or after the forecast cutoff. Later
-round passes (one pass per event, the venue's verdict) can only drop more events, so a
-straddle this probe misses the round cannot see either; one it names may still be
-dropped by them. That is the conservative direction for a tripwire.
+THE RECORDED ROUNDS come from the weather state file the round writes, anchored to the
+repository root, not to the caller's working directory. A missing or unreadable file is
+never "no rounds": the locked/lost checks then fall back to an interval inference on the
+ledger against the timer's last trigger (a split is flagged when a leg settled before
+``last + AS_OF_SLACK`` and another settled at or after ``last``, or is open), and every
+finding says which basis it used. A readable file with no rounds (bar v3 before its
+first round) means nothing is recorded, so nothing can be shared yet; it says that too.
 
-Read-only: SELECTs and ``systemctl list-timers``. It feeds no gate; it lives outside
-``src/sibyl/research`` on purpose, and imports the round's constants lazily, inside
-:meth:`WeatherStraddleProbe.run`, so ``sibyl doctor`` stays cheap to start.
+Read-only: every query runs in ONE ``SET TRANSACTION READ ONLY`` transaction on one
+borrowed connection, the round's loader included, so the database refuses a write for
+the probe only (the page's incident record, written elsewhere in the process, is not
+affected). It feeds no gate, lives outside ``src/sibyl/research``, and imports the
+round's code only inside :meth:`WeatherStraddleProbe.run`.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
+from pathlib import Path
 from typing import Any
 
 from sibyl.doctor.probe import Finding, Severity, SkipProbe
 from sibyl.doctor.probes.ledger import _LEDGER_TABLE, _TABLE_PRESENT_SQL, _resolve_db
 from sibyl.doctor.probes.units import CommandResult, Runner, _default_runner
 
-#: The weather round's timer, and the schedule its fallback assumes (pinned to the
+#: The weather round's timer, and the schedule the as_of window assumes (pinned to the
 #: unit file by a test, so a schedule change moves both).
 ROUND_TIMER = "sibyl-tournament-round@weather.timer"
 ROUND_LOCAL_TIME = time(2, 30)
 ROUND_TZ = "America/New_York"
 ROUND_RANDOMIZED_DELAY = timedelta(seconds=1800)
-#: How long after the timer's elapse the round takes its as_of: startup before
-#: ``tournament_round.py`` reads the clock. Observed 80 s on 2026-09-28.
+#: The round's ``--window-days``: the weather drop-in's ExecStart passes 7, and the
+#: registry hands it to the weather scorer (pinned to the unit file by a test).
+ROUND_WINDOW_DAYS = 7
+#: A MARGIN after the latest fire for the round to read its clock. Measured 0.83 s from
+#: trigger to as_of on 2026-09-28; five minutes is headroom, not a measurement.
 AS_OF_SLACK = timedelta(minutes=5)
 
 #: How many events a finding names; the count is always whole.
 _NAMED = 10
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
+_READ_ONLY_SQL = "SET TRANSACTION READ ONLY"
 _NOW_SQL = "SELECT now() AS db_now"
 
 # The round's cohort filters, verbatim from weather_fitness._COHORT_SQL without its
-# settled-at window, and only for events still in play: one with a leg open, or with a
-# leg settled at or after the last as_of. A leg settled long ago still counts for such
-# an event (F1 compares with ANY counted round), so the age bound is on the EVENT.
+# settled-at window (pinned by a test), for events still in play: one with a row open,
+# or settled at or after the bound. Such an event is read WHOLE: a leg settled long ago
+# still matters, since F1 compares with every counted round.
 _EVENTS_SQL = """
     WITH cohort AS (
         SELECT event_ticker, contract_id, predicted_at, predicted_prob, settled_at
@@ -90,32 +110,37 @@ _EVENTS_SQL = """
 """
 
 
+# ── the round's clock ──────────────────────────────────────────────────────────────────
+
+
 @dataclass(frozen=True)
-class RoundFires:
-    """The next as_of window and the last as_of boundary, and where they came from."""
+class RoundClock:
+    """When the next round can read its clock, and where the last one's boundary is."""
 
     as_of_earliest: datetime
     as_of_latest: datetime
-    last_as_of: datetime
-    source: str
+    scheduled: datetime | None  # the timer's current draw; re-rolled on daemon-reload
+    last_trigger: datetime
+    source: str  # where ``scheduled`` and ``last_trigger`` came from
 
 
-@dataclass
-class EventLegs:
-    """One event's legs in the round's population."""
+def calendar_window(now: datetime) -> tuple[datetime, datetime]:
+    """``(next_start, previous_start)``: the next Monday 02:30 local strictly after
+    ``now``, and the one a week before it. Wall-clock arithmetic in the round's own zone:
+    an aware datetime plus a timedelta moves the WALL time and keeps the zone, and
+    ZoneInfo derives each result's offset from its wall time, so a Monday across a DST
+    change is still 02:30 local. A ``now`` inside a Monday's firing window already counts
+    that Monday as the previous one; no probe firing is scheduled between 02:30 and 03:05
+    local."""
+    from zoneinfo import ZoneInfo
 
-    event: str
-    settled: list[datetime] = field(default_factory=list)
-    unsettled: set[str] = field(default_factory=set)
-
-    def summary(self) -> dict[str, Any]:
-        return {
-            "event": self.event,
-            "legs_settled": len(self.settled),
-            "unsettled_legs": sorted(self.unsettled),
-            "first_settled_at": min(self.settled).isoformat() if self.settled else None,
-            "last_settled_at": max(self.settled).isoformat() if self.settled else None,
-        }
+    local = now.astimezone(ZoneInfo(ROUND_TZ))
+    start = (local + timedelta(days=(0 - local.weekday()) % 7)).replace(
+        hour=ROUND_LOCAL_TIME.hour, minute=ROUND_LOCAL_TIME.minute, second=0, microsecond=0
+    )  # this week's Monday, at the round's wall time
+    if start <= local:
+        start += timedelta(days=7)
+    return start.astimezone(UTC), (start - timedelta(days=7)).astimezone(UTC)
 
 
 def _instant_usec(value: Any) -> datetime | None:
@@ -128,74 +153,117 @@ def _instant_usec(value: Any) -> datetime | None:
     return datetime.fromtimestamp(seconds, tz=UTC) + timedelta(microseconds=micros)
 
 
-def calendar_fires(now: datetime, reason: str) -> RoundFires:
-    """The round's schedule from the calendar alone: the next Monday 02:30 local strictly
-    after ``now``, as late as the randomized delay allows, and the previous one's START
-    as the last boundary (the earliest it could have been; a split measured against it
-    can over-warn by up to the delay, never under-warn a leg settled before it)."""
-    from zoneinfo import ZoneInfo
+def read_round_clock(runner: Runner, timeout_seconds: float, now: datetime) -> RoundClock:
+    """The as_of window from the calendar, and the timer's current draw and last trigger
+    from ``list-timers -o json`` (``[{"next": <us>, "left": <us>, "last": <us>, …}]``;
+    ``left`` is not used, on gmk it equals ``next``). An unreadable timer leaves the
+    window unchanged and takes the previous calendar start as the last boundary."""
+    earliest, previous = calendar_window(now)
+    latest = earliest + ROUND_RANDOMIZED_DELAY + AS_OF_SLACK
 
-    # Wall-clock arithmetic in the round's own zone: an aware datetime plus a timedelta
-    # moves the WALL time and keeps the zone, and ZoneInfo derives each result's offset
-    # from its wall time, so a Monday across a DST change is still 02:30 local.
-    local = now.astimezone(ZoneInfo(ROUND_TZ))
-    start = (local + timedelta(days=(0 - local.weekday()) % 7)).replace(
-        hour=ROUND_LOCAL_TIME.hour, minute=ROUND_LOCAL_TIME.minute, second=0, microsecond=0
-    )  # this week's Monday, at the round's wall time
-    if start <= local:
-        start += timedelta(days=7)
-    previous = start - timedelta(days=7)
-    earliest = start.astimezone(UTC)
-    return RoundFires(
-        as_of_earliest=earliest,
-        as_of_latest=earliest + ROUND_RANDOMIZED_DELAY + AS_OF_SLACK,
-        last_as_of=previous.astimezone(UTC),
-        source=f"calendar ({reason})",
-    )
+    def fallback(why: str) -> RoundClock:
+        return RoundClock(earliest, latest, None, previous, f"calendar ({why})")
 
-
-def read_round_fires(runner: Runner, timeout_seconds: float, now: datetime) -> RoundFires:
-    """The round timer's own next elapse and last trigger, or the calendar if unreadable.
-
-    ``list-timers -o json`` answers ``[{"next": <us>, "left": <us>, "last": <us>,
-    "passed": <us>, "unit": ..., "activates": ...}]``. ``left`` is not used: on gmk it
-    equals ``next`` (2026-09-30), so it is not a duration there."""
     result: CommandResult = runner(
         ["systemctl", "--user", "list-timers", "--all", "-o", "json", ROUND_TIMER],
         timeout_seconds,
     )
     if result.returncode != 0:
         why = (result.stderr or "").strip()[:120] or f"rc {result.returncode}"
-        return calendar_fires(now, f"systemctl: {why}")
+        return fallback(f"systemctl: {why}")
     try:
         entries = json.loads(result.stdout)
     except ValueError:
-        return calendar_fires(now, f"list-timers answered no JSON: {result.stdout[:60]!r}")
+        return fallback(f"list-timers answered no JSON: {result.stdout[:60]!r}")
     entry = (
-        next(
-            (e for e in entries if isinstance(e, dict) and e.get("unit") == ROUND_TIMER),
-            None,
-        )
+        next((e for e in entries if isinstance(e, dict) and e.get("unit") == ROUND_TIMER), None)
         if isinstance(entries, list)
         else None
     )
     if entry is None:
-        return calendar_fires(now, f"{ROUND_TIMER} is not listed")
-    next_fire = _instant_usec(entry.get("next"))
-    if next_fire is None:
-        return calendar_fires(now, f"{ROUND_TIMER} has no next elapse ({entry.get('next')!r})")
+        return fallback(f"{ROUND_TIMER} is not listed")
+    scheduled = _instant_usec(entry.get("next"))
     last = _instant_usec(entry.get("last"))
     if last is None:
-        last = calendar_fires(now, "no last trigger").last_as_of
-    return RoundFires(
-        as_of_earliest=next_fire,
-        as_of_latest=next_fire + AS_OF_SLACK,
-        last_as_of=last,
-        source="timer",
-    )
+        return RoundClock(
+            earliest, latest, scheduled, previous, "timer (no last trigger: calendar)"
+        )
+    return RoundClock(earliest, latest, scheduled, last, "timer")
 
 
-def _in_round_population(row: dict[str, Any], cutoff_for: Any) -> bool:
+# ── the recorded rounds (F1's own input) ─────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class RecordedRounds:
+    """Each recorded round's paired event keys, by its UTC ``round_at``; or why they could
+    not be read (``keys_by_round`` is then None, never empty)."""
+
+    keys_by_round: dict[str, frozenset[str]] | None
+    source: str
+
+
+def default_state_path() -> Path:
+    """The weather state file the round writes, anchored to the repository root."""
+    from sibyl.research.tournament import WEATHER_VENUE_STATE_PATH
+
+    path = Path(WEATHER_VENUE_STATE_PATH)
+    return path if path.is_absolute() else _REPO_ROOT / path
+
+
+def read_recorded_rounds(path: Path) -> RecordedRounds:
+    """The paired keys of every recorded round, parsed by the gate's own parser. A round
+    whose paired record is absent or malformed contributes no keys (F1's walk ends at such
+    a round). A missing or unreadable file is reported as such, never as zero rounds."""
+    from sibyl.research.tournament import _utc_round_at
+    from sibyl.research.weather_paired_gate import parse_paired
+
+    try:
+        raw = json.loads(path.read_text())
+    except FileNotFoundError:
+        return RecordedRounds(None, f"state file missing: {path}")
+    except (OSError, ValueError) as exc:
+        return RecordedRounds(None, f"state file unreadable: {path} ({type(exc).__name__})")
+    rounds = raw.get("rounds") if isinstance(raw, dict) else None
+    if not isinstance(rounds, list):
+        return RecordedRounds(None, f"state file has no rounds list: {path}")
+    keys: dict[str, set[str]] = {}
+    for r in rounds:
+        if not isinstance(r, dict):
+            continue
+        at = _utc_round_at(r.get("round_at"))
+        events = parse_paired(r.get("paired"))
+        if at is None or events is None:
+            continue
+        keys.setdefault(at, set()).update(e.key for e in events)
+    frozen = {at: frozenset(k) for at, k in keys.items()}
+    return RecordedRounds(frozen, f"state file: {len(frozen)} recorded round(s) in {path}")
+
+
+# ── the ledger ──────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class EventLegs:
+    """One event's legs in the round's pass-1 population: settled instants and open
+    legs, both by DISTINCT leg (the ledger holds one row per pass per leg)."""
+
+    event: str
+    settled: dict[str, datetime] = field(default_factory=dict)
+    open_legs: set[str] = field(default_factory=set)
+
+    def summary(self) -> dict[str, Any]:
+        times = sorted(self.settled.values())
+        return {
+            "event": self.event,
+            "legs_settled": len(self.settled),
+            "open_legs": sorted(self.open_legs),
+            "first_settled_at": times[0].isoformat() if times else None,
+            "last_settled_at": times[-1].isoformat() if times else None,
+        }
+
+
+def _in_round_population(row: dict[str, Any], cutoff_for: Callable[[str], Any]) -> bool:
     """Pass 1 of ``weather_fitness.load_weather_fitness_rows``, row by row."""
     p = row.get("predicted_prob")
     if isinstance(p, bool) or not isinstance(p, int | float) or not 0.0 <= float(p) <= 1.0:
@@ -205,7 +273,9 @@ def _in_round_population(row: dict[str, Any], cutoff_for: Any) -> bool:
 
 
 def collect_events(rows: list[dict[str, Any]]) -> dict[str, EventLegs]:
-    """Group the round's population by event: settled instants and open legs."""
+    """Group the round's pass-1 population by event. A leg with any open row is open (a
+    row settling later lands in a later round); otherwise its settled instant is its
+    latest row's."""
     from sibyl.research.weather_fitness import _parse_event_key, forecast_cutoff_utc
 
     cutoffs: dict[str, datetime | None] = {}
@@ -220,30 +290,52 @@ def collect_events(rows: list[dict[str, Any]]) -> dict[str, EventLegs]:
     for row in rows:
         if not _in_round_population(row, cutoff_for):
             continue
-        event = str(row["event_ticker"])
+        event, leg = str(row["event_ticker"]), str(row["contract_id"])
         legs = events.setdefault(event, EventLegs(event))
-        if row.get("settled_at") is None:
-            legs.unsettled.add(str(row["contract_id"]))
-        else:
-            legs.settled.append(row["settled_at"])
+        at = row.get("settled_at")
+        if at is None:
+            legs.open_legs.add(leg)
+        elif leg not in legs.settled or at > legs.settled[leg]:
+            legs.settled[leg] = at
+    for legs in events.values():
+        for leg in legs.open_legs:
+            legs.settled.pop(leg, None)
     return events
 
 
-def is_partial(legs: EventLegs) -> bool:
-    return bool(legs.settled) and bool(legs.unsettled)
+def inferred_split(legs: EventLegs, last: datetime) -> bool:
+    """The fallback's interval rule: the last round's real as_of lies in
+    ``[last, last + AS_OF_SLACK]``, so a leg settled before its end may be in that round,
+    and a leg settled at or after its start, or still open, in a later one."""
+    if not legs.settled:
+        return False
+    times = legs.settled.values()
+    return min(times) < last + AS_OF_SLACK and (max(times) >= last or bool(legs.open_legs))
 
 
-def is_split(legs: EventLegs, boundary: datetime) -> bool:
-    """Settled legs on both sides of ``boundary``, the half-open window's edge: a leg at
-    exactly the as_of belongs to the NEWER round (``settled_at < as_of`` is the older)."""
-    return bool(legs.settled) and min(legs.settled) < boundary <= max(legs.settled)
+# ── the probe ──────────────────────────────────────────────────────────────────────────
+
+
+class _ReadOnly:
+    """The probe's handle: ``fetch_all_dicts`` on one cursor inside its read-only
+    transaction. The round's loader and its venue-verdict lookup go through it too."""
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+
+    def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+        self._cur.execute(query, params)
+        return [dict(r) for r in self._cur.fetchall()]
+
+
+PopulationLoader = Callable[..., Any]
 
 
 class WeatherStraddleProbe:
-    """Will the next weather round score an event it shares with another round?"""
+    """Will the next weather round score an event that another round also scores?"""
 
     name = "weather_straddle"
-    summary = "weather events whose legs settle across a Monday round's as_of (#2436)"
+    summary = "weather events the weekly round would score in two rounds (#2436)"
 
     def __init__(
         self,
@@ -251,13 +343,42 @@ class WeatherStraddleProbe:
         *,
         runner: Runner | None = None,
         timeout_seconds: float = 10.0,
+        state_path: Path | None = None,
+        load_population: PopulationLoader | None = None,
     ) -> None:
         self._db = db
         self._runner = runner or _default_runner
         self._timeout = timeout_seconds
+        self._state_path = state_path
+        self._load_population = load_population
+
+    @contextmanager
+    def _read_only(self) -> Iterator[Any]:
+        """One read-only transaction on one borrowed connection, rolled back on exit. An
+        injected handle with no ``get_connection`` (a test's fake) is used as it is."""
+        db = _resolve_db(self._db)
+        if not hasattr(db, "get_connection"):
+            yield db
+            return
+        try:
+            borrowed = db.get_connection()
+            conn = borrowed.__enter__()
+        except Exception as exc:  # noqa: BLE001 - an unreachable DB is a location
+            raise SkipProbe(f"database unreachable ({type(exc).__name__}: {exc})") from exc
+        try:
+            import psycopg2.extras
+
+            with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+                cur.execute(_READ_ONLY_SQL)
+                yield _ReadOnly(cur)
+        finally:
+            borrowed.__exit__(None, None, None)
 
     def run(self) -> list[Finding]:
-        db = _resolve_db(self._db)
+        with self._read_only() as ro:
+            return self._run(ro)
+
+    def _run(self, db: Any) -> list[Finding]:
         try:
             present = db.fetch_all_dicts(_TABLE_PRESENT_SQL, (_LEDGER_TABLE,))
         except Exception as exc:  # noqa: BLE001 - an unreachable DB is a location
@@ -265,112 +386,200 @@ class WeatherStraddleProbe:
         if not present or not present[0].get("table_present"):
             raise SkipProbe(f"{_LEDGER_TABLE} does not exist in this database")
 
-        from sibyl.research.weather_fitness import COHORT_STRATEGY, WEATHER_FITNESS_EPOCH_UTC
+        from sibyl.research import weather_fitness as wf
 
         now = db.fetch_all_dicts(_NOW_SQL)[0]["db_now"]
-        fires = read_round_fires(self._runner, self._timeout, now)
+        clock = read_round_clock(self._runner, self._timeout, now)
+        window_start = clock.as_of_earliest - timedelta(days=ROUND_WINDOW_DAYS)
+
+        load = self._load_population or wf.load_weather_fitness_rows
+        pop = load(db, window_start=window_start, window_end=now)
+        if pop.lookup_failed:
+            raise RuntimeError(
+                "the round's venue-verdict lookup failed: which events it would score "
+                "cannot be told, and 'none' would read as all clear"
+            )
+        scored_now = {r.event_key for r in pop.rows}
+
+        bound = min(window_start, clock.last_trigger)
         rows = db.fetch_all_dicts(
-            _EVENTS_SQL, (COHORT_STRATEGY, WEATHER_FITNESS_EPOCH_UTC, fires.last_as_of)
+            _EVENTS_SQL, (wf.COHORT_STRATEGY, wf.WEATHER_FITNESS_EPOCH_UTC, bound)
         )
         events = collect_events(list(rows))
-        partial = sorted((e for e in events.values() if is_partial(e)), key=lambda e: e.event)
-        split = sorted(
-            (e for e in events.values() if is_split(e, fires.last_as_of)), key=lambda e: e.event
-        )
-        hours = (fires.as_of_earliest - now).total_seconds() / 3600.0
-        base = {
+        with_open = {e for e, legs in events.items() if legs.open_legs}
+        partial = {e for e, legs in events.items() if legs.open_legs and legs.settled}
+
+        recorded = read_recorded_rounds(self._state_path or default_state_path())
+        locked: set[str] = set()
+        lost: set[str] = set()
+        inferred: set[str] = set()
+        if recorded.keys_by_round is not None:
+            in_rounds = frozenset().union(*recorded.keys_by_round.values())
+            locked = set(in_rounds & (scored_now | with_open))
+            ordered = sorted(recorded.keys_by_round)
+            if len(ordered) >= 2:
+                earlier = frozenset().union(*(recorded.keys_by_round[a] for a in ordered[:-1]))
+                lost = set(recorded.keys_by_round[ordered[-1]] & earlier)
+            basis = recorded.source
+        else:
+            inferred = {e for e, legs in events.items() if inferred_split(legs, clock.last_trigger)}
+            basis = (
+                f"{recorded.source}; ledger inference against the last trigger "
+                f"{clock.last_trigger.isoformat()} ({clock.source})"
+            )
+        avoidable = (scored_now & with_open) - locked
+        pending = partial - scored_now - locked - inferred
+
+        hours = (clock.as_of_earliest - now).total_seconds() / 3600.0
+        base: dict[str, Any] = {
             "events_checked": len(events),
-            "events_partial": len(partial),
-            "events_split": len(split),
+            "events_scored_now": len(scored_now),
+            "events_with_open_legs": len(with_open),
+            "events_avoidable": len(avoidable),
+            "events_locked": len(locked),
+            "events_lost": len(lost),
+            "events_inferred_split": len(inferred),
+            "events_pending": len(pending),
             "hours_to_as_of": round(hours, 2),
-            "as_of_earliest": fires.as_of_earliest.isoformat(),
-            "as_of_latest": fires.as_of_latest.isoformat(),
-            "last_as_of": fires.last_as_of.isoformat(),
-            "as_of_source": fires.source,
+            "as_of_earliest": clock.as_of_earliest.isoformat(),
+            "as_of_latest": clock.as_of_latest.isoformat(),
+            "scheduled_as_of": clock.scheduled.isoformat() if clock.scheduled else None,
+            "last_trigger": clock.last_trigger.isoformat(),
+            "clock_source": clock.source,
+            "rounds_basis": basis,
+            "recorded_rounds": (
+                len(recorded.keys_by_round) if recorded.keys_by_round is not None else None
+            ),
+            "window_start": window_start.isoformat(),
             "db_now": now.isoformat(),
         }
 
+        def detail(keys: set[str]) -> list[dict[str, Any]]:
+            return [
+                events[k].summary() if k in events else {"event": k} for k in sorted(keys)[:_NAMED]
+            ]
+
+        def named(keys: set[str]) -> str:
+            head = ", ".join(sorted(keys)[:_NAMED])
+            return head + (f" and {len(keys) - _NAMED} more" if len(keys) > _NAMED else "")
+
         findings: list[Finding] = []
-        if partial:
-            findings.append(self._partial_finding(partial, base, hours))
-        if split:
-            findings.append(self._split_finding(split, base))
+        if avoidable:
+            findings.append(
+                Finding(
+                    probe=self.name,
+                    severity=Severity.CRITICAL,
+                    headline=(
+                        f"{len(avoidable)} weather event(s) the round would score on part of "
+                        f"their legs, {hours:.1f} h before its earliest as_of "
+                        f"({base['as_of_earliest']}): {named(avoidable)}"
+                    ),
+                    measured={**base, "avoidable_events": detail(avoidable)},
+                    inferred=(
+                        "Scored now on the legs settled so far (the round's own loader: every "
+                        "known leg has a settleable verdict in the store), with open rows "
+                        "left. Unless they settle before the as_of, those rows land in a "
+                        "later round, which scores the event again; F1 then skips the older "
+                        "round if both pass."
+                    ),
+                    remedy=RUNBOOK_AVOIDABLE,
+                )
+            )
+        if locked or lost or inferred:
+            groups = [
+                (locked, "already in a recorded round and will be scored in another"),
+                (lost, "in the newest recorded round and an earlier one"),
+                (inferred, "settled across the last trigger (inferred: the state is unreadable)"),
+            ]
+            parts = [f"{len(k)} {what}: {named(k)}" for k, what in groups if k]
+            findings.append(
+                Finding(
+                    probe=self.name,
+                    severity=Severity.WARN,
+                    headline="weather events held by two rounds; " + "; ".join(parts),
+                    measured={
+                        **base,
+                        "locked_events": detail(locked),
+                        "lost_events": detail(lost),
+                        "inferred_split_events": detail(inferred),
+                    },
+                    inferred=(
+                        "F1 skips the older of two passing rounds that share an event key, a "
+                        "week of the streak. Locked and lost are read from the recorded "
+                        "rounds' paired records, F1's own input; an inferred split is an "
+                        "interval rule on the ledger, used only while the state file cannot "
+                        "be read, and may err either way."
+                    ),
+                    remedy=RUNBOOK_SHARED,
+                )
+            )
+        if pending:
+            findings.append(
+                Finding(
+                    probe=self.name,
+                    severity=Severity.NOTE,
+                    headline=(
+                        f"{len(pending)} partially settled weather event(s) the round would "
+                        f"exclude now (a leg has no settleable verdict in the store): "
+                        f"{named(pending)}"
+                    ),
+                    measured={**base, "pending_events": detail(pending)},
+                    inferred=(
+                        "The round's pass 3 excludes an event with any leg not settleable at "
+                        "its window end (event_undecided): no double count while that holds. "
+                        "If the store catches up and the ledger lags past the as_of, the next "
+                        "run reports it as avoidable."
+                    ),
+                    remedy=RUNBOOK_PENDING,
+                )
+            )
         if not findings:
             findings.append(
                 Finding(
                     probe=self.name,
                     severity=Severity.OK,
                     headline=(
-                        f"no weather event straddles the next round: {len(events)} event(s) "
-                        f"checked against its as_of {fires.as_of_earliest.isoformat()} "
-                        f"({fires.source}), none split across the last "
-                        f"({fires.last_as_of.isoformat()})"
+                        f"no weather event is scored in two rounds: {len(events)} event(s) "
+                        f"checked, {len(scored_now)} scored now, the next round's as_of from "
+                        f"{base['as_of_earliest']} ({basis})"
                     ),
                     measured=base,
                 )
             )
         return findings
 
-    def _partial_finding(
-        self, partial: list[EventLegs], base: dict[str, Any], hours: float
-    ) -> Finding:
-        named = ", ".join(e.event for e in partial[:_NAMED])
-        more = f" and {len(partial) - _NAMED} more" if len(partial) > _NAMED else ""
-        return Finding(
-            probe=self.name,
-            severity=Severity.CRITICAL,
-            headline=(
-                f"{len(partial)} weather event(s) partially settled {hours:.1f} h before the "
-                f"round's as_of ({base['as_of_earliest']}): {named}{more}"
-            ),
-            measured={**base, "partial_events": [e.summary() for e in partial[:_NAMED]]},
-            inferred=(
-                "Each is scored in two rounds unless its remaining legs settle before the "
-                "as_of: the round's window is [as_of - 7d, as_of) by row settled_at, and F1 "
-                "skips a passing round that shares an event with any counted round. Under "
-                "bar v3 (three rounds) that slides the earliest flip a week."
-            ),
-            remedy=_RUNBOOK,
-        )
 
-    def _split_finding(self, split: list[EventLegs], base: dict[str, Any]) -> Finding:
-        named = ", ".join(e.event for e in split[:_NAMED])
-        more = f" and {len(split) - _NAMED} more" if len(split) > _NAMED else ""
-        return Finding(
-            probe=self.name,
-            severity=Severity.WARN,
-            headline=(
-                f"{len(split)} weather event(s) settled across the last round's as_of "
-                f"({base['last_as_of']}): {named}{more}"
-            ),
-            measured={**base, "split_events": [e.summary() for e in split[:_NAMED]]},
-            inferred=(
-                "The round that ran then and the next one both hold these events, so F1 "
-                "skips the older of the two passing rounds that share one: a week of the "
-                "streak is lost. Measured against the timer's last trigger (or the "
-                "calendar window's start), so a leg settled in the minutes before the "
-                "round read its clock can over-warn; it cannot under-warn."
-            ),
-            remedy=(
-                "Nothing restores the lost round. Record it where the streak is read, so a "
-                "'paired streak k of 3' is not taken for an ordinary accumulation; whether a "
-                "straddling event should be scored once is the gate question #2436 leaves "
-                "for a ruling."
-            ),
-        )
+_ROUND_GUARD = (
+    "Before any restart, check no round is running "
+    "(`systemctl --user is-active sibyl-tournament-round@weather.service` must not be "
+    "active) and never restart between Mon 02:30 and 03:10 America/New_York."
+)
 
-
-_RUNBOOK = (
-    "For each named event, read the venue's record of its open legs (read-only): "
-    "SELECT requested_ticker, venue_status, venue_result, fetched_at, fetch_error "
-    "FROM venue_determination WHERE requested_ticker = ANY(<the unsettled_legs>) "
-    "ORDER BY fetched_at DESC. "
-    "If the venue is FINAL, the paper-weather daemons settle the leg on their own sweep "
-    "(execution/live_trader.py writes settled_at); check sibyl-paper-weather and "
-    "sibyl-paper-weather-ensemble are running and their settle sweep is not erroring. "
-    "There is NO command that settles named weather legs on demand: "
-    "scripts/run_settlement_reconciler.py acts only on AGED-open rows and can QUARANTINE "
-    "them, which changes the round's cohort; do not run it for this. If the venue is not "
-    "final, nothing before the round helps: expect the lost week and note it. Never move "
-    "or skip the round's timer."
+RUNBOOK_AVOIDABLE = (
+    "The store holds the venue's verdict for every leg; the LEDGER has not settled some of "
+    "them. For each named event, read its legs, open and settled alike (read-only): "
+    "SELECT requested_ticker, venue_status, venue_result, fetched_at FROM "
+    "venue_determination WHERE requested_ticker LIKE '<venue event>-%' ORDER BY "
+    "requested_ticker, fetched_at DESC. Then check how both daemons settle: "
+    "`journalctl --user -u sibyl-paper-weather -u sibyl-paper-weather-ensemble --since -1d "
+    "| grep -E 'no longer waiting on it|dead-letter'` (legs the settler stopped waiting "
+    "for stay open until a restart clears its in-process set, live_trader.py:5393-5396; "
+    "#2395). On 2026-09-26 such legs settled 13-19 min after `systemctl --user restart "
+    "sibyl-paper-weather sibyl-paper-weather-ensemble`. " + _ROUND_GUARD + " Then re-run "
+    "`sibyl doctor run --probe weather_straddle`. There is NO command that settles named "
+    "weather legs on demand: scripts/run_settlement_reconciler.py acts only on AGED-open "
+    "rows and can QUARANTINE them, which changes the round's cohort; do not run it for this."
+)
+RUNBOOK_SHARED = (
+    "Nothing restores it: the round that holds the event cannot be re-run. Note it where "
+    "the streak is read, so a 'paired streak k of 3' is not taken for an ordinary "
+    "accumulation. Whether a straddling event should be scored once is the gate question "
+    "#2436 leaves for a ruling. If legs are still open, check the settle path as for an "
+    "avoidable event (#2395)."
+)
+RUNBOOK_PENDING = (
+    "No double count while a leg has no settleable verdict: the round excludes the event. "
+    "If a SIBLING leg of the same event is finalized in venue_determination, the venue has "
+    "ruled and our capture has stopped asking (#2395: the 2026-09-24/26 stall, cleared by a "
+    "daemon restart); follow the avoidable runbook's journal check and restart. " + _ROUND_GUARD
 )

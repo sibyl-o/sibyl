@@ -150,19 +150,26 @@ single source of truth going forward.
   - INSUFFICIENT prints FAIL, as R2's does. `check_r3_r4` is split into `check_r3` and
     `check_r4`; R4 stays NOT INSTRUMENTED.
 
-- **The weather-round straddle tripwire** (#2436). A weather event whose legs settle on
-  both sides of a Monday round's as_of is in two rounds' paired records, and F1 skips
-  the older round: under bar v3 the earliest flip slides a week, and the round says
-  nothing.
-  - `sibyl doctor run --probe weather_straddle` (read-only, in the daily digest too):
-    CRITICAL for an event partially settled before the next round, WARN for one already
-    split across the last. The as_of is the round timer's own `NextElapseUSecRealtime`
-    plus 5 minutes (the round takes its as_of from the clock, and the timer carries
-    `RandomizedDelaySec=1800`), else the calendar window, said so.
-  - `sibyl-weather-straddle.timer` (Sun 20:00, Mon 01:30, Mon 04:00 America/New_York)
-    runs `scripts/weather_straddle_check.py`, which pages with the hours left.
-  - No command settles named weather legs on demand; the finding's runbook says so, and
-    why the settlement reconciler is not one.
+- **The weather-round straddle tripwire** (#2436). An event scored in two weekly weather
+  rounds costs the older one: the paired gate's F1 skips a passing round that shares an
+  event with any counted round, so under bar v3 the earliest flip slides a week, and the
+  round says nothing.
+  - `sibyl doctor run --probe weather_straddle` (read-only, in the daily digest too) asks
+    with the round's own code. CRITICAL: the events the round's loader would score now
+    over its own window that still have open legs (avoidable). WARN: events a recorded
+    round already holds that are scored now or still open (locked), and keys in the
+    newest recorded round and an earlier one (lost), read from the weather state file,
+    F1's own input, with a labelled ledger-interval fallback when it cannot be read.
+    NOTE: partial events the round would exclude now (pending), no double count.
+  - The as_of window is the calendar's Mon 02:30 America/New_York plus the timer's
+    delay and a 5-minute margin; the timer's current draw is re-rolled on daemon-reload,
+    so it is shown, not trusted. Every read runs in one READ ONLY transaction.
+  - `sibyl-weather-straddle.timer` (Sun 20:00, Mon 01:30, Mon 04:00) runs
+    `scripts/weather_straddle_check.py`, which pages with the hours left and exits 1
+    when a page is not delivered.
+  - The runbook names the settle-path stall behind the 2026-09-24/26 multi-day spread
+    (#2395; cleared then by a daemon restart, guarded against a running round), and
+    says why the settlement reconciler is not an on-demand settle.
 
 - **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
   complete, consistent evidence record — parent, measured baseline, effective

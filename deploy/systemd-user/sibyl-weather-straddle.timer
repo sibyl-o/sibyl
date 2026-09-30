@@ -4,14 +4,16 @@ Description=Weather-round straddle tripwire — Sun 20:00, Mon 01:30 and Mon 04:
 # CADENCE (#2436), against sibyl-tournament-round@weather.timer (Mon 02:30
 # America/New_York plus up to RandomizedDelaySec=1800, so its as_of falls in
 # [02:30, 03:05] with the probe's 5-minute slack):
-#   Sun 20:00  time to act: a partially settled event named here has ~7 h before
-#              the round reads its clock.
+#   Sun 20:00  time to act: an avoidable event named here has ~6.5 h before the
+#              round's earliest fire.
 #   Mon 01:30  an hour before the earliest fire: the last word before the round.
-#   Mon 04:00  after the latest fire: the post-hoc half names an event split across
-#              the round that just ran, the day the week is lost.
+#   Mon 04:00  after the latest fire: the round just ran and recorded its paired
+#              events, so a key it shares with an earlier round is named the day the
+#              week is lost.
 # The pre-round runs must land BEFORE the round's earliest fire and the post-hoc run
 # AFTER its latest; tests/unit/deploy/test_weather_straddle_unit.py pins both orderings
-# against the round's own timer file.
+# against the round's own timer file. Each run pages what it finds, so an unresolved
+# event is paged again at the next run, by design.
 
 [Timer]
 OnCalendar=Sun *-*-* 20:00:00 America/New_York

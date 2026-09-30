@@ -44,14 +44,49 @@ def test_the_timer_runs_sunday_evening_before_the_round_and_after_it():
     assert _values(TIMER, "Unit") == ["sibyl-weather-straddle.service"]
 
 
-def test_the_service_runs_the_paging_wrapper_read_only():
+def _environment(text: str) -> dict[str, str]:
+    """Every Environment= assignment as systemd splits it: shell-like words, each one
+    ``NAME=value`` (an unquoted value with a space becomes two assignments)."""
+    import shlex
+
+    env: dict[str, str] = {}
+    for value in _values(text, "Environment"):
+        for word in shlex.split(value):
+            name, _, val = word.partition("=")
+            env[name] = val
+    return env
+
+
+def test_the_service_runs_the_paging_wrapper():
     (exec_start,) = _values(SERVICE, "ExecStart")
     assert exec_start.endswith("scripts/weather_straddle_check.py")
-    assert "PGOPTIONS=-c default_transaction_read_only=on" in " ".join(
-        _values(SERVICE, "Environment")
-    )
     assert _values(SERVICE, "EnvironmentFile") == ["/etc/sibyl/env"]
     assert _values(SERVICE, "Type") == ["oneshot"]
-    # 42 = detected (the page already went), 0 = clean; 1 = broken, never blessed.
+    # 42 = detected and paged, 0 = clean; 1 = broken (or a page undelivered), never blessed.
     assert _values(SERVICE, "SuccessExitStatus") == ["0 42"]
     assert _values(SERVICE, "WorkingDirectory") == ["/home/sibyl/sibyl"]
+
+
+def test_the_service_sets_no_process_wide_read_only():
+    """The probe's reads run in its own READ ONLY transaction. A unit-wide
+    default_transaction_read_only would also refuse the page's incident record (the
+    notifier writes it on its own connection); unquoted, systemd even splits it into
+    PGOPTIONS=-c plus a stray assignment (tau measured it on gmk, 2026-09-30)."""
+    env = _environment(SERVICE)
+    assert "PGOPTIONS" not in env and "default_transaction_read_only" not in " ".join(env)
+
+
+def test_the_environment_parser_sees_systemds_split():
+    """The parser above is not vacuous: the unquoted form splits, the quoted one does not."""
+    assert _environment("Environment=PGOPTIONS=-c default_transaction_read_only=on\n") == {
+        "PGOPTIONS": "-c",
+        "default_transaction_read_only": "on",
+    }
+    assert _environment('Environment="PGOPTIONS=-c default_transaction_read_only=on"\n') == {
+        "PGOPTIONS": "-c default_transaction_read_only=on"
+    }
+
+
+def test_the_service_is_timer_triggered_only():
+    """No [Install]: nothing starts it at login or boot, before Postgres is up."""
+    assert not re.search(r"^\[Install\]", SERVICE, re.M)
