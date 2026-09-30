@@ -408,7 +408,8 @@ class ForecastExPaperTrader:
             elif failed_in_a_row == MAX_FAILED_CYCLES_BEFORE_RESTART:
                 logger.error(
                     "%d evaluation cycles failed in a row: no longer pinging the watchdog, "
-                    "so systemd restarts this runner", failed_in_a_row,
+                    "so systemd restarts this runner",
+                    failed_in_a_row,
                 )
 
             if once:
