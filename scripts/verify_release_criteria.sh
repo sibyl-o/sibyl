@@ -144,6 +144,9 @@ done
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
 
+# How a production-side command runs, named in the rows that report its failure.
+if [ "$REMOTE_HOST" = local ]; then REMOTE_VIA="local shell"; else REMOTE_VIA="ssh"; fi
+
 # ADR-026 Amendment 2026-09-26: the v1.1 line ships per anchored domain.
 # release:domain:binding-amendment-date, oldest first. ONE table: the ADR's
 # binding table is pinned to it by tests/unit/scripts/test_release_criteria_v111.py.
@@ -182,14 +185,24 @@ STATUSES=()
 DETAILS=()
 record() { GATES+=("$1"); STATUSES+=("$2"); DETAILS+=("$3"); }
 
-# Every production-side probe goes through here. `--remote local` runs it on THIS host,
-# from $HOME as ssh would, with no ssh: the release-gate workflow runs on gmk's own
-# self-hosted runners (user sibyl, which reads $REMOTE_ENV), where `ssh gmk` to itself
-# is refused (#1627). stdin passes through to the command either way, and stderr is
-# kept: the preflight's is the cause every skipped row names.
+# Every production-side probe goes through here. `--remote local` runs it on THIS host
+# with no ssh: the release-gate workflow runs on gmk's own self-hosted runners (user
+# sibyl, which reads $REMOTE_ENV), where `ssh gmk` to itself is refused (#1627). It runs
+# the command as sshd would: from $HOME, under the account's LOGIN shell (`$SHELL -c`,
+# the args joined by spaces as ssh joins them), in a fresh login environment. Nothing
+# from the calling job reaches it: not a CI token, and not a tracing SHELLOPTS or
+# BASH_ENV, which would print the dashboard secrets the probes source into the job
+# log. stdin passes through either way, and stderr is kept: the preflight's is the
+# cause every skipped row names.
 run_remote() {
     if [ "$REMOTE_HOST" = local ]; then
-        (cd ~ && bash -c "$*")
+        local user shell
+        user=$(id -un)
+        shell=$(getent passwd "$user" 2>/dev/null | cut -d: -f7)
+        [ -n "$shell" ] || shell=/bin/bash
+        (cd ~ && env -i HOME="$HOME" USER="$user" LOGNAME="$user" SHELL="$shell" \
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 \
+            "$shell" -c "$*")
     else
         ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "$@"
     fi
@@ -201,8 +214,8 @@ remote_preflight() {
     [ "$USE_REMOTE" = 1 ] || return 0
     local err rc
     if [ "$REMOTE_HOST" = local ]; then
-        if [ ! -r "$REMOTE_ENV" ]; then
-            err="$REMOTE_ENV is not readable by $(id -un)"
+        if ! { [ -f "$REMOTE_ENV" ] && [ -r "$REMOTE_ENV" ]; }; then
+            err="$REMOTE_ENV is not readable by $(id -un), or is not a regular file"
         elif [ ! -d "$REMOTE_REPO" ]; then
             err="$REMOTE_REPO is not a directory"
         else
@@ -219,11 +232,12 @@ remote_preflight() {
     USE_REMOTE=0
 }
 
-# Run a remote command with /etc/sibyl/env sourced (DB creds, registry
-# backend, dashboard tokens). One helper so the env-load preamble can't
-# drift between the portal probes and the CLI probes.
+# Run a remote command with $REMOTE_ENV sourced (DB creds, registry
+# backend, dashboard tokens): the file the preflight checks is the file sourced.
+# One helper so the env-load preamble can't drift between the portal probes and
+# the CLI probes.
 remote_with_env() {
-    run_remote "set -a; . /etc/sibyl/env 2>/dev/null; set +a; $1"
+    run_remote "set -a; . $(printf '%q' "$REMOTE_ENV") 2>/dev/null; set +a; $1"
 }
 
 # Portal endpoints require BOTH auth layers even on localhost (ops_dashboard
@@ -355,7 +369,7 @@ check_c4() {
     fi
     clock=$(remote_portal_get /api/portal/v1_release_clock)
     if [ -z "$clock" ]; then
-        record C4 SKIP "issue half PASS (0 P1-C); $REMOTE_HOST v1_release_clock unreachable (ssh/curl/auth)"
+        record C4 SKIP "issue half PASS (0 P1-C); $REMOTE_HOST v1_release_clock unreachable ($REMOTE_VIA/curl/auth)"
         return
     fi
     days=$(printf '%s' "$clock" | jq -r '.c4.days' 2>/dev/null)
@@ -575,7 +589,7 @@ check_c12() {
     local halts shadow
     halts=$(remote_portal_get /api/portal/halts/active | jq -r '.count' 2>/dev/null)
     if [ -z "$halts" ] || [ "$halts" = "null" ]; then
-        record C12 SKIP "$REMOTE_HOST halts/active unreachable (ssh/curl/auth)"
+        record C12 SKIP "$REMOTE_HOST halts/active unreachable ($REMOTE_VIA/curl/auth)"
         return
     fi
     # Count rendered table BODY rows (rich body border '│'; the header row uses
@@ -661,17 +675,17 @@ v111_probe() {
     if [ "${rcs#* }" = 255 ]; then
         # ssh's own failure: the host was not reached (on the self-hosted runner, the
         # sibyl user's key was never authorized for self-ssh, #1627). SKIP, naming it.
-        V111_ERR="$REMOTE_HOST unreachable (ssh rc 255) — the v1.1.1 weather probe did not run"
+        V111_ERR="$REMOTE_HOST unreachable ($REMOTE_VIA rc 255) — the v1.1.1 weather probe did not run"
         return
     fi
     if [ "$rcs" != "0 0" ]; then
-        V111_ERR="the v1.1.1 weather probe pipeline failed (git show, ssh rc: ${rcs:-unknown})"
+        V111_ERR="the v1.1.1 weather probe pipeline failed (git show, $REMOTE_VIA rc: ${rcs:-unknown})"
         return
     fi
     V111_JSON=$(printf '%s\n' "$out" \
         | jq -c -R 'fromjson? | select(type == "object" and has("m1") and has("m2") and has("m3"))' 2>/dev/null \
         | tail -1)
-    [ -n "$V111_JSON" ] || V111_ERR="$REMOTE_HOST v1.1.1 weather probe produced no parseable result (ssh/env/venv?)"
+    [ -n "$V111_JSON" ] || V111_ERR="$REMOTE_HOST v1.1.1 weather probe produced no parseable result ($REMOTE_VIA/env/venv?)"
 }
 
 # Record one of M1–M3 from the probe. The probe's own SKIP (it could not read)
@@ -818,7 +832,7 @@ check_m5() {
         if [ "$fetch_rc" -ne 0 ]; then
             raw=""
             if [ "$fetch_rc" = 255 ]; then
-                fetch_err="$REMOTE_HOST unreachable (ssh rc 255) — measurement-health was not read"
+                fetch_err="$REMOTE_HOST unreachable ($REMOTE_VIA rc 255) — measurement-health was not read"
             else
                 fetch_err="$REMOTE_HOST measurement-health fetch failed (rc $fetch_rc)"
             fi
@@ -1090,11 +1104,12 @@ R1_THRESHOLD_NOTE="threshold 100% of settled rows — ADR-026 R1, operator decis
 # never read the rest of this script off bash's stdin. The first positional
 # argument is a label only (a test stub keys on it).
 r1_probe_script() {
+    printf 'env_file=%q\n' "$REMOTE_ENV"  # the file the preflight checks
     cat <<'PROBE'
 shift
 repo=$1 hours=$2
 shift 2
-set -a; . /etc/sibyl/env 2>/dev/null; set +a
+set -a; . "$env_file" 2>/dev/null; set +a
 cd "$repo" || exit 0
 for d in "$@"; do
     PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python \
@@ -1186,7 +1201,7 @@ check_r1() {
         | run_remote "bash -s -- r1-coverage $REMOTE_REPO $R1_WINDOW_HOURS ${R_DOMAINS[*]}")
     if [ -z "$out" ]; then
         for d in "${R_DOMAINS[@]}"; do
-            r_put R1 "$d" SKIP "$REMOTE_HOST determination-coverage probe produced no output (ssh/env/venv?)"
+            r_put R1 "$d" SKIP "$REMOTE_HOST determination-coverage probe produced no output ($REMOTE_VIA/env/venv?)"
         done
         return
     fi
@@ -1382,8 +1397,8 @@ check_r2() {
     out=$(git show "HEAD:$R2_SQL" | run_remote "$R2_PSQL" 2>&1)
     rc=$?
     if [ "$rc" -eq 255 ]; then
-        r_put R2 weather SKIP "$REMOTE_HOST unreachable for the R2 query (ssh rc=255)"
-        r_put R2d weather SKIP "$REMOTE_HOST unreachable for the R2d query (ssh rc=255)"
+        r_put R2 weather SKIP "$REMOTE_HOST unreachable for the R2 query ($REMOTE_VIA rc=255)"
+        r_put R2d weather SKIP "$REMOTE_HOST unreachable for the R2d query ($REMOTE_VIA rc=255)"
         return
     fi
     if [ "$rc" -ne 0 ]; then
