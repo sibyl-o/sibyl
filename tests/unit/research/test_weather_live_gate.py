@@ -25,6 +25,7 @@ test sets each event's gain by choosing the incumbent's ``p_yes``.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -52,12 +53,32 @@ MID_YES = 80  # cents: the market's YES mid on every fixture event
 MARKET = (0.0, 1.0)  # the committed pure-market θ (FAMILY_GRID_V1's (w, s) = (1, 1))
 
 
+@dataclass
 class _WindowedDB(_FakeDB):
     """The scorer's fake, answering the cohort statement over the window it is ASKED
     about, as the SQL does: rows settled in ``[window_start, window_end)`` and predicted
-    at or after the scorer's epoch, for the baseline cohort's strategy only."""
+    at or after the scorer's epoch, for the baseline cohort's strategy only.
+
+    And the venue's side AS OF the instant it is asked about, as the SQL does
+    (``fetched_at <= as_of``): ``captured_at`` maps a ticker to when its capture was
+    fetched; a ticker absent from it was captured before anything here."""
+
+    captured_at: dict[str, datetime] = field(default_factory=dict)
+
+    def _known(self, ticker: str, as_of: datetime) -> bool:
+        return self.captured_at.get(ticker, datetime.min.replace(tzinfo=UTC)) <= as_of
 
     def fetch_all_dicts(self, query, params=None):  # noqa: ANN001, ANN201
+        from sibyl.reality import determination_store as ds
+
+        if query is wf._EVENT_LEGS_SQL_AS_OF:
+            patterns, as_of = params
+            rows = super().fetch_all_dicts(wf._EVENT_LEGS_SQL, (patterns,))
+            return [r for r in rows if self._known(r["ticker"], as_of)]
+        if query is ds._VERDICTS_FOR_TICKERS_AS_OF:
+            domain, keys, as_of = params
+            known = [k for k in keys if self._known(k, as_of)]
+            return super().fetch_all_dicts(ds._VERDICTS_FOR_TICKERS, (domain, known))
         rows = super().fetch_all_dicts(query, params)
         if query is wf._COHORT_SQL:
             strategy, start, end, epoch = params
@@ -1142,3 +1163,114 @@ def test_control_no_pre_registration_is_still_insufficient(
     db.prereg = None
     out = _live(db, market_theta, monkeypatch)
     assert out.verdict == lc.NO_PRE_REGISTRATION and not out.passed
+
+
+# ═══ Look-1 AS OF the look (tau, 2026-09-30, from #2395's verify) ════════════════════
+#
+# #2395 captures a market's legs up to 10 days after it closes. A recompute that read a
+# capture made after the look would admit an event UNDECIDED at the look and move
+# look-1's event set: drift under ADR-026 M4(d). Each look reads the venue as of its own
+# instant, so the first record, every later recompute and M4's reproduction agree.
+
+#: A 61st event inside look-1's window: target 10-01 (priced after the flip), settled
+#: 10-02 14:00Z. Look-1 stays the 14th daily look with or without it (56 < 60 at the 13th).
+LATE_DAY = date(2026, 10, 1)
+
+
+def _late_event() -> _WindowedDB:
+    return _events([0.25], first_day=LATE_DAY)
+
+
+def _with_late(captured: datetime | None) -> _WindowedDB:
+    """The 60 winners plus the late event, its legs captured at ``captured`` (None: never
+    captured)."""
+    late = _late_event()
+    db = _merge(_events(WINNERS), late)
+    for t in late.captures:
+        if captured is None:
+            del db.captures[t]
+        else:
+            db.captured_at[t] = captured
+    return db
+
+
+@pytest.mark.parametrize(
+    ("captured", "counted"),
+    [
+        (LOOK1 - timedelta(hours=1), True),  # CONTROL: captured before the look
+        (LOOK1, True),  # AT the look: the bound is inclusive
+        (LOOK1 + timedelta(microseconds=1), False),  # the next instant: not said by then
+        (LOOK1 + timedelta(days=3), False),  # #2395's late leg
+    ],
+    ids=["before", "at-the-look", "one-microsecond-after", "days-after"],
+)
+def test_look1_reads_the_venue_as_of_the_look(market_theta, captured, counted) -> None:
+    unsaid = _compare(_with_late(None), market_theta)
+    got = _compare(_with_late(captured), market_theta)
+    assert got.verdict_inputs["window"] == [FLIP.isoformat(), LOOK1.isoformat()]
+    assert got.verdict_inputs["look1_reached"] is True
+    assert got.verdict_inputs["n_events"] == (61 if counted else 60)
+    same = got.verdict_inputs["event_set_sha256"] == unsaid.verdict_inputs["event_set_sha256"]
+    assert same is (not counted)
+
+
+def _check_v111() -> Any:
+    import importlib.util
+    import sys
+
+    path = Path(__file__).resolve().parents[3] / "scripts" / "check_v111_weather.py"
+    spec = importlib.util.spec_from_file_location("check_v111_weather_as_of", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_m4_reproduces_a_first_record_made_before_the_late_capture(market_theta) -> None:
+    """ADR-026 M4(d): the canary records look-1 the morning after the look, before the
+    late leg exists; M4's reproduction runs after it was captured and still matches."""
+    name, version, reg = market_theta
+    first = _compare(_with_late(None), market_theta, as_of=LOOK1 + timedelta(hours=2))
+    trial = {"model_version": version, "incumbent_id": "weather_v2", "incumbent_version": 2,
+             "registered_at": FLIP, "min_n": 60}  # fmt: skip
+    redo = _check_v111()._recompute(_with_late(LOOK1 + timedelta(days=3)), name, trial, reg, AS_OF)
+    assert redo == {
+        "window": first.verdict_inputs["window"],
+        "event_set_sha256": first.verdict_inputs["event_set_sha256"],
+        "look1_reached": True,
+    }
+
+
+def test_a_late_capture_after_the_first_record_is_no_drift_end_to_end(
+    market_theta, monkeypatch, tmp_path: Path
+) -> None:
+    """Gate to canary: the first record is made before the late leg exists; days later the
+    leg is captured, and the next run's recompute agrees with the record (no drift)."""
+    store = _store()
+    db = _live_db(_with_late(None), market_theta)
+    _canary_on_the_real_gate(
+        market_theta, monkeypatch, tmp_path, store, db=db, now=LOOK1 + timedelta(hours=2)
+    )
+    late = _late_event()
+    db.captures.update(late.captures)
+    db.captured_at.update({t: LOOK1 + timedelta(days=3) for t in late.captures})
+    r2 = _canary_on_the_real_gate(market_theta, monkeypatch, tmp_path, store, db=db, now=AS_OF)
+    assert store.attempts == ["PASS", "PASS"]  # the second run recomputed look-1
+    assert "look1_drift" not in r2["shadow"], r2["shadow"]
+    (row,) = store.store.values()
+    assert row["outcome"] == "PASS"
+
+
+def test_a_venue_leg_first_captured_after_the_look_never_moves_look1(market_theta) -> None:
+    """The LEGS are read as of the look too. A leg the cohort never priced, first captured
+    after the look, was no part of its event then; admitting it with its verdict excluded
+    would turn a decided event undecided and drop it from look-1."""
+    base = _compare(_events(WINNERS), market_theta)
+    db = _events(WINNERS)
+    extra = db.cohort[0]["contract_id"].rsplit("-", 1)[0] + "-T58"
+    db.captures[extra] = ["no"]
+    db.captured_at[extra] = LOOK1 + timedelta(days=3)
+    got = _compare(db, market_theta)
+    assert got.verdict_inputs["n_events"] == 60
+    assert got.verdict_inputs["event_set_sha256"] == base.verdict_inputs["event_set_sha256"]

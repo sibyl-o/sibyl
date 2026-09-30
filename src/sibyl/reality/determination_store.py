@@ -115,6 +115,7 @@ _FINALIZED_SQL = "lower(d.venue_status) = 'finalized'"
 # contract on half its evidence.
 _DETERMINED_SQL = "lower(d.venue_status) = 'determined'"
 
+
 # The verdict is read from FINALIZED captures where any exist, else from DETERMINED ones,
 # else not at all — a usable capture at any other status (``active``, ``closed``, NULL)
 # carries a result the venue has not settled on, and is withheld (#2326 round 2: the
@@ -122,7 +123,8 @@ _DETERMINED_SQL = "lower(d.venue_status) = 'determined'"
 # determined ones, so a determined ``yes`` beside an open ``no`` was a contradiction to
 # one reader and a verdict to the other). ``fetched_at`` is ``NOT NULL`` (migration 069),
 # so ``first_unfinalized_at`` is present whenever ``determined_verdicts`` is.
-_VERDICTS_FOR_TICKERS = f"""
+def _verdicts_sql(as_of_clause: str) -> str:
+    return f"""
 SELECT d.requested_ticker AS ticker,
        array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL}) AS final_verdicts,
        array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_DETERMINED_SQL})
@@ -131,9 +133,17 @@ SELECT d.requested_ticker AS ticker,
   FROM venue_determination d
  WHERE d.domain = %s
    AND d.requested_ticker = ANY(%s)
-   AND {_USABLE_SQL}
+   AND {_USABLE_SQL}{as_of_clause}
  GROUP BY d.requested_ticker
 """
+
+
+#: Every current caller's statement, byte-identical to before ``as_of`` existed.
+_VERDICTS_FOR_TICKERS = _verdicts_sql("")
+#: The same verdicts AS OF an instant: only captures fetched at or before it. A reader
+#: that must reproduce what the venue had said by a past instant (the weather live gate's
+#: look-1) uses this; a capture made later cannot move it.
+_VERDICTS_FOR_TICKERS_AS_OF = _verdicts_sql("   AND d.fetched_at <= %s")  # _USABLE_SQL ends "\n"
 
 
 # Which SETTLED contracts still have no usable determination. This is a query for
@@ -414,8 +424,14 @@ def venue_verdicts(
     *,
     domain: str,
     db: _DbLike | None = None,
+    as_of: datetime | None = None,
 ) -> VenueVerdicts:
     """The venue's own YES/NO for ``tickers`` — an ANSWER, unlike the query above.
+
+    ``as_of`` (tz-aware) reads only the captures fetched at or before it, so the answer is
+    what the venue had said BY that instant, and a later capture cannot move it (the
+    weather live gate's look-1: a late leg captured days after the look must not change
+    the look's event set). ``None``, every other caller, issues the statement unchanged.
 
     This is the read half of ADR-031 for a consumer that wants to SETTLE on the venue's
     word rather than check its own against it. It is the only reader here that returns a
@@ -451,6 +467,8 @@ def venue_verdicts(
     sets ``lookup_failed`` and leaves every set empty, and callers are expected to branch
     on it BEFORE any timeout logic: it is a fact about us, not about the venue.
     """
+    if as_of is not None and as_of.utcoffset() is None:
+        raise ValueError(f"venue_verdicts: as_of must be tz-aware, got {as_of!r}")
     keys = [str(t) for t in dict.fromkeys(tickers) if t]
     if not keys:
         return VenueVerdicts(decided={}, contradictory=frozenset())
@@ -463,7 +481,10 @@ def venue_verdicts(
         handle = db if db is not None else DeterminationStore()._db
         if handle is None:
             return VenueVerdicts(decided={}, contradictory=frozenset(), lookup_failed=True)
-        rows = handle.fetch_all_dicts(_VERDICTS_FOR_TICKERS, (domain, keys))
+        if as_of is None:
+            rows = handle.fetch_all_dicts(_VERDICTS_FOR_TICKERS, (domain, keys))
+        else:
+            rows = handle.fetch_all_dicts(_VERDICTS_FOR_TICKERS_AS_OF, (domain, keys, as_of))
         # The row loop is INSIDE the try on purpose. It was outside, and the contract
         # this function advertises — "a verdict lookup must never break a settle" — was
         # then only true of the query, not of reading its result. A driver that hands
