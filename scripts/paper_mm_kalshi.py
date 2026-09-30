@@ -35,6 +35,43 @@ logging.basicConfig(
 )
 logger = logging.getLogger("paper_mm_kalshi")
 
+
+#: Set on the first failed notification, so a broken notifier is ONE error, not one per cycle.
+_SD_NOTIFY_FAILED = False
+
+
+def _sd_notify(state: str) -> None:
+    """Best-effort systemd notification, never fatal.
+
+    Outside systemd (no ``NOTIFY_SOCKET``) there is nothing to notify, and it returns.
+    Under systemd it notifies with ``debug=True``: ``sdnotify``'s default swallows every
+    connect and send failure, so a socket that is gone would starve the watchdog in
+    silence. Such a failure (or the package missing) is logged ONCE at ERROR, since under
+    WatchdogSec it means systemd kills this book every period; later pings are still
+    attempted, so a transient failure does not become permanent silence."""
+    global _SD_NOTIFY_FAILED
+    if not os.environ.get("NOTIFY_SOCKET"):
+        return
+    try:
+        import sdnotify
+
+        sdnotify.SystemdNotifier(debug=True).notify(state)
+    except Exception:  # noqa: BLE001 - a notification must never stop the book
+        if not _SD_NOTIFY_FAILED:
+            _SD_NOTIFY_FAILED = True
+            logger.error(
+                "sd_notify(%r) failed: under WatchdogSec, systemd will restart this book "
+                "every period",
+                state,
+                exc_info=True,
+            )
+
+
+#: Failed cycles in a row after which the loop stops pinging its watchdog, so systemd
+#: restarts the book (a fresh client and model) rather than a loop that fails fast forever
+#: reporting itself alive. One successful cycle resets the count.
+MAX_FAILED_CYCLES_BEFORE_RESTART = 30
+
 # Kalshi fee model
 KALSHI_TAKER_RATE = 0.07
 
@@ -655,13 +692,26 @@ class PaperMMTrader:
         )
 
         loop = asyncio.new_event_loop()
+        failed_in_a_row = 0
         try:
             while self._running:
                 try:
                     result = loop.run_until_complete(self.evaluate())
                     self.display_status(result)
+                    failed_in_a_row = 0
                 except Exception:
+                    failed_in_a_row += 1
                     logger.exception("Evaluation cycle failed")
+                # The unit's WatchdogSec needs this: without it systemd killed the book every
+                # 2h (#1886). A failed cycle is a live loop and pings; a hung one goes quiet,
+                # and so does one that has failed MAX_FAILED_CYCLES_BEFORE_RESTART in a row.
+                if failed_in_a_row < MAX_FAILED_CYCLES_BEFORE_RESTART:
+                    _sd_notify("WATCHDOG=1")
+                elif failed_in_a_row == MAX_FAILED_CYCLES_BEFORE_RESTART:
+                    logger.error(
+                        "%d evaluation cycles failed in a row: no longer pinging the watchdog, "
+                        "so systemd restarts this book", failed_in_a_row,
+                    )
 
                 if once:
                     break
