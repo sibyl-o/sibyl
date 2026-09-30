@@ -28,7 +28,8 @@ evidence, never an input):
 * **Positions on finalized markets (not windowed):** a position the checkpoint or the ledger
   still holds on a market the venue has finalized is a FAIL. "Finalized" is the
   determination store's word, whichever Kalshi endpoint it was captured from (the live
-  /markets 404s an old market; the store's writer reads /historical/markets). A held
+  /markets 404s an old market; the store's writer is to take it from /historical/markets,
+  not yet built). A held
   position with no final determination once the venue's time is up (the bound above, or no
   day in the ticker) is an ADR-031 coverage FAIL, named, never a silent pass.
 * **The cash identity, over all history:** the checkpoint's initial equity equals the config
@@ -38,8 +39,14 @@ evidence, never an input):
 
 Overall = the WORST of the two books, with both shown.
 
-What R3 cannot see: a wrong settle before its window or before the epoch. The cash identity
-carries an old overstatement on both of its sides, so it cannot see one either.
+What R3 cannot see:
+* a wrong settle before its window or before the epoch. The cash identity carries an old
+  overstatement on both of its sides, so it cannot see one either; an in-window FAIL
+  clears itself 30 days after the settle with no remediation (tau's verify, 2026-09-30);
+* which positions are open. The fold identity compares cash and realized P&L, not the
+  open positions: a ledger holding YES 1@40 where the checkpoint holds YES 2@20 agrees on
+  both and grades PASS (OpenAI, round 3; a position-level compare is a follow-up, to be
+  measured on gmk before it gates).
 
     usage (on gmk, ``set -a; . /etc/sibyl/env; set +a`` first, read-only):
         PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python scripts/check_r3.py \\
@@ -289,11 +296,11 @@ def grade_book(
 
     # The positions leg is NOT windowed. "Finalized" is the determination store's word,
     # whichever Kalshi endpoint it was captured from: the live /markets 404s a settled
-    # market after about 2-3 months, and the store's writer takes it from
-    # /historical/markets then (tau's ruling, 2026-09-30). A held position whose market
-    # the store has not finalized once the venue's time is up (VENUE_SETTLEMENT_BOUND past
-    # the target day, or no day in the ticker) is an ADR-031 coverage failure, named:
-    # never a silent pass, never INSUFFICIENT.
+    # market after about 2-3 months, and the store's writer is to take it from
+    # /historical/markets then (not yet built; tau's ruling, 2026-09-30). A held position
+    # whose market the store has not finalized once the venue's time is up
+    # (VENUE_SETTLEMENT_BOUND past the target day, or no day in the ticker) is an ADR-031
+    # coverage failure, named: never a silent pass, never INSUFFICIENT.
     held = checkpoint.open_position_ids | rec.tracker.open_position_ids
     stranded = sorted({cid for cid in held if _final(cid, verdicts)} | set(rec.stranded))
     if stranded:

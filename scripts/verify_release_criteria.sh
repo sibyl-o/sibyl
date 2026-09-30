@@ -1478,7 +1478,7 @@ except ValueError as exc:
 if not isinstance(report, dict):
     print(json.dumps({"error": "the report is not a JSON object (%s)" % type(report).__name__}))
     raise SystemExit(0)
-keep = ("check", "look", "state", "floor", "books", "leg_a")
+keep = ("check", "look", "state", "floor", "books")  # the row names leg (a) itself
 print(json.dumps({k: report.get(k) for k in keep}))
 '
 PROBE
@@ -1486,7 +1486,7 @@ PROBE
 
 # Classify the probe's line (compact JSON, or empty) into R3/weather.
 r3_classify() {
-    local line="$1" err fields state books floor mismatch check names
+    local line="$1" err fields state books floor mismatch check names incoherent
     if [ -z "$line" ]; then
         r3_put SKIP "$REMOTE_HOST R3 probe produced no output (ssh/env/venv?)"
         return
@@ -1535,9 +1535,21 @@ r3_classify() {
         r3_put FAIL "the report is not R3/weather's (check: ${check:0:24}) — a broken gate input"
         return
     fi
-    names=$(printf '%s' "$line" | jq -r '[.books[].book] | sort | join(", ")' 2>/dev/null)
-    if [ "$names" != "paper-weather, paper-weather-ensemble" ]; then
+    # Compared as an ARRAY: a joined string would let one book named "paper-weather,
+    # paper-weather-ensemble" pass for both (OpenAI, Kimi; tau round 3).
+    if [ "$(printf '%s' "$line" | jq -r '([.books[].book] | sort) == ["paper-weather","paper-weather-ensemble"]' 2>/dev/null)" != true ]; then
+        names=$(printf '%s' "$line" | jq -r '[.books[].book | tostring] | sort | join(" | ")' 2>/dev/null)
         r3_put FAIL "the R3 report does not grade exactly paper-weather and paper-weather-ensemble (it grades: ${names:0:120}) — a broken gate input"
+        return
+    fi
+    # Each book must agree with itself, one level down from overall-vs-books: a PASS book
+    # with a failing settle, a stranded or an unresolved position is a report the real
+    # instrument cannot emit, so it names a broken or stale deploy (GLM; tau round 3).
+    incoherent=$(printf '%s' "$line" | jq -r '[.books[] | select(.state == "PASS" and (
+        ((.failing // []) | length) > 0 or ((.stranded // []) | length) > 0
+        or ((.unresolved // []) | length) > 0)) | .book] | join(", ")' 2>/dev/null)
+    if [ -n "$incoherent" ]; then
+        r3_put FAIL "the R3 report does not agree with itself: $incoherent reads PASS over a failing settle, a stranded or an unresolved position — a broken gate input"
         return
     fi
     IFS=$'\t' read -r state mismatch books floor <<<"$fields"

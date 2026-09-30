@@ -1590,6 +1590,7 @@ def test_the_store_decodes_ledger_rows_with_the_one_shared_parser():
     import sibyl.learning.paper_ledger as pl
 
     assert R._decode_events is pl._decode_events
+    assert R._EVENTS_SQL is pl._EVENTS_SQL  # the decoder is positional: one query too
     row = ("weather", "paper", "fill", "KXHIGHNY-26SEP25-B80.5", "yes", 2, 40, 1, 1, None,
            datetime(2026, 9, 26, 12, tzinfo=UTC), None, "k1")  # fmt: skip
 

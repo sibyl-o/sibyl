@@ -1025,9 +1025,15 @@ def strict_event_problem(ev: LedgerEvent) -> str | None:
                 f"settlement price_cents {ev.price_cents!r} is not 0 (NO) or 100 (YES); the "
                 "fold reads >= 100 as YES and anything else as NO"
             )
+        if not _is_int(ev.realized_pnl_cents):  # the booked P&L a reconciliation reads
+            return f"settlement realized_pnl_cents {ev.realized_pnl_cents!r} is not an integer"
     elif ev.realized_pnl_cents is None:  # adjustment | mtm
         if ev.event_type == "adjustment" and ev.contract_id == BANKROLL_CONTRACT_ID:
-            return None  # a bankroll re-seed's audit row: its amount is price_cents
+            # A bankroll re-seed's audit row: its amount is price_cents, which the
+            # bankroll identity sums.
+            if not _is_int(ev.price_cents):
+                return f"bankroll re-seed price_cents {ev.price_cents!r} is not an integer"
+            return None
         return f"{ev.event_type} with no realized_pnl_cents (the fold moves nothing)"
     elif not _is_int(ev.realized_pnl_cents):
         return f"{ev.event_type} realized_pnl_cents {ev.realized_pnl_cents!r} is not an integer"

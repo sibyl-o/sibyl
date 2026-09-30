@@ -140,39 +140,69 @@ def _strict(*evs: pl.LedgerEvent) -> list[pl.LedgerEvent]:
     return pl.load_events_strict("weather", db=_Db([_as_row(e) for e in evs]))
 
 
-def _fold_branches() -> set[tuple[str, str]]:
-    """Every way apply_ledger_event drops or misreads an event, read from ITS SOURCE:
-    - an ``except ValueError: return`` inside a type's branch (the fill side);
+def _fold_branches() -> tuple[list[tuple[str, str]], list[str]]:
+    """Every way apply_ledger_event drops or misreads an event, read from ITS SOURCE, one
+    entry per branch (a list, so a duplicate shows), and the dispatch chain's types:
+    - an ``except ValueError`` handler ending in a bare ``return`` (the fill side), with
+      no other control statement in the handler;
     - an ``if ev.realized_pnl_cents is not None`` guard (the row moves nothing without it);
     - a ``>=`` on ``ev.price_cents`` (the settlement encoding: >= 100 is YES, else NO);
-    - no ``else`` on the event_type chain (an unknown type is ignored)."""
+    - no ``else`` on the event_type chain (an unknown type is ignored).
+    It FAILS, never loops: on any ``return``, ``continue`` or ``raise`` in the function
+    that is not a catalogued exit; on a dispatch test that is not ``ev.event_type ==
+    <str>``; on an ``else`` or a multi-statement orelse; on a chain past 16 links.
+    Named limit: a no-op inside a tracker method the fold calls (record_fill,
+    settle_contract, ...) is outside this function's AST."""
     import ast
     import inspect
     import textwrap
 
     fn = ast.parse(textwrap.dedent(inspect.getsource(pl.apply_ledger_event))).body[0]
-    node = next(n for n in fn.body if isinstance(n, ast.If))
-    found: set[tuple[str, str]] = set()
-    while True:
-        (etype,) = [c.value for c in node.test.comparators]  # ev.event_type == "<type>"
+    stmts = [n for n in fn.body
+             if not (isinstance(n, ast.Expr) and isinstance(n.value, ast.Constant))]  # fmt: skip
+    assert len(stmts) == 1 and isinstance(stmts[0], ast.If), (
+        "apply_ledger_event is no longer one event_type dispatch chain"
+    )
+    found: list[tuple[str, str]] = []
+    types: list[str] = []
+    catalogued: set[int] = set()
+    node = stmts[0]
+    for _ in range(16):
+        test = node.test
+        assert (isinstance(test, ast.Compare) and ast.unparse(test.left) == "ev.event_type"
+                and len(test.ops) == 1 and isinstance(test.ops[0], ast.Eq)
+                and isinstance(test.comparators[0], ast.Constant)
+                and isinstance(test.comparators[0].value, str)), (
+            f"a dispatch test that is not ev.event_type == <str>: {ast.unparse(test)}"
+        )  # fmt: skip
+        etype = test.comparators[0].value
+        types.append(etype)
         for sub in ast.walk(ast.Module(body=node.body, type_ignores=[])):
-            if isinstance(sub, ast.Try) and any(
-                isinstance(h.type, ast.Name) and h.type.id == "ValueError"
-                and any(isinstance(x, ast.Return) for x in h.body) for h in sub.handlers
-            ):  # fmt: skip
-                found.add((etype, "skip"))
+            if (isinstance(sub, ast.ExceptHandler) and isinstance(sub.type, ast.Name)
+                    and sub.type.id == "ValueError" and sub.body
+                    and isinstance(sub.body[-1], ast.Return) and sub.body[-1].value is None
+                    and all(isinstance(x, ast.Expr) for x in sub.body[:-1])):  # fmt: skip
+                catalogued.add(id(sub.body[-1]))
+                found.append((etype, "skip"))
             if (isinstance(sub, ast.If) and isinstance(sub.test, ast.Compare)
                     and ast.unparse(sub.test) == "ev.realized_pnl_cents is not None"):  # fmt: skip
-                found.add((etype, "moves nothing without realized"))
+                found.append((etype, "moves nothing without realized"))
             if (isinstance(sub, ast.Compare) and ast.unparse(sub.left) == "ev.price_cents"
                     and any(isinstance(o, ast.GtE) for o in sub.ops)):  # fmt: skip
-                found.add((etype, "price encoding"))
-        if node.orelse and isinstance(node.orelse[0], ast.If) and len(node.orelse) == 1:
-            node = node.orelse[0]
-            continue
+                found.append((etype, "price encoding"))
         if not node.orelse:
-            found.add(("*", "unknown type"))
-        return found
+            found.append(("*", "unknown type"))
+            break
+        assert len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If), (
+            f"the dispatch chain ends in an else or a multi-statement orelse after {etype!r}"
+        )
+        node = node.orelse[0]
+    else:
+        raise AssertionError("the dispatch chain runs past 16 links")
+    stray = [f"{ast.unparse(n)} (line {n.lineno})" for n in ast.walk(fn)
+             if isinstance(n, (ast.Return, ast.Continue, ast.Raise)) and id(n) not in catalogued]  # fmt: skip
+    assert not stray, f"early exits of apply_ledger_event no refusal case accounts for: {stray}"
+    return found, types
 
 
 #: One refusal case per branch the fold's source has. A new skip branch there fails
@@ -187,8 +217,9 @@ FOLD_BRANCH_CASES = {
 
 
 def test_every_fold_skip_branch_has_a_strict_refusal():
-    assert _fold_branches() == set(FOLD_BRANCH_CASES)
-    assert pl.LEDGER_EVENT_TYPES == {t for t, _ in _fold_branches() if t != "*"}
+    branches, types = _fold_branches()
+    assert sorted(branches) == sorted(FOLD_BRANCH_CASES)  # a list: a duplicate branch shows
+    assert pl.LEDGER_EVENT_TYPES == set(types) and len(types) == len(set(types))
     for branch, ev in FOLD_BRANCH_CASES.items():
         with pytest.raises(pl.MalformedLedgerEvent, match=ev.idempotency_key):
             _strict(_ev("fill", idempotency_key="k-ok"), ev)
@@ -205,10 +236,18 @@ def test_every_fold_skip_branch_has_a_strict_refusal():
         _ev("fill", occurred_at=T0.replace(tzinfo=None)), _ev("fill", occurred_at=None),
         _ev("fill", contract_id=""), _ev("fill", contract_id=None),
         _ev("fill", idempotency_key=""),
+        _ev("settlement", realized_pnl_cents=None), _ev("settlement", realized_pnl_cents="-100"),
+        _ev("adjustment", contract_id=pl.BANKROLL_CONTRACT_ID, price_cents=None,
+            realized_pnl_cents=None),
+        _ev("adjustment", contract_id=pl.BANKROLL_CONTRACT_ID, price_cents="141397",
+            realized_pnl_cents=None),
+        _ev("adjustment", contract_id=pl.BANKROLL_CONTRACT_ID + "-x", realized_pnl_cents=None),
     ],
     ids=["qty-0", "qty-negative", "qty-str", "qty-bool", "fill-price-0", "fill-price-100",
          "fill-price-150", "fee-negative", "fee-none", "settle-price-none", "realized-str",
-         "naive-time", "no-time", "empty-contract", "no-contract", "empty-key"],
+         "naive-time", "no-time", "empty-contract", "no-contract", "empty-key",
+         "settle-realized-none", "settle-realized-str", "bankroll-price-none",
+         "bankroll-price-str", "bankroll-prefix-is-not-bankroll"],
 )  # fmt: skip
 def test_the_strict_reader_refuses_a_row_the_fold_would_misread(ev):
     with pytest.raises(pl.MalformedLedgerEvent):
@@ -234,10 +273,11 @@ def test_control_every_row_shape_the_real_ledgers_hold_is_accepted(ev):
     assert _strict(ev) == [ev]
 
 
-def test_the_refusal_names_every_bad_row_by_key():
+def test_the_refusal_names_the_first_five_bad_rows_by_key_and_counts_the_rest():
+    bad = [_ev("fill", idempotency_key=f"k-bad-{i}", side="x") for i in range(7)]
     with pytest.raises(pl.MalformedLedgerEvent) as info:
-        _strict(_ev("fill", idempotency_key="k-a", side="x"), _ev("fill"),
-                _ev("settlement", idempotency_key="k-b", price_cents=7))  # fmt: skip
+        _strict(bad[0], _ev("fill"), *bad[1:])
     msg = str(info.value)
-    assert "2 ledger row(s) the fold would skip or misread" in msg
-    assert "'k-a'" in msg and "'k-b'" in msg and "'k-fill'" not in msg
+    assert msg.startswith("7 ledger row(s) the fold would skip or misread: ")
+    assert [f"'k-bad-{i}'" in msg for i in range(7)] == [True] * 5 + [False] * 2
+    assert msg.endswith("; and 2 more") and "'k-fill'" not in msg

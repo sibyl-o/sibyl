@@ -80,7 +80,7 @@ _CLEAN_R2B = [("all inherited", 1, 1, 16, 0), ("some derived", 1, 1, 139, 0)]
 # r3_probe_replay_20260929T1858Z.json). paper-weather re-baselined at the #2358 apply, so
 # it is below the floor; the ensemble was restated in place and passes.
 PROD_R3 = """\
-{"check": "R3/weather", "look": "2026-09-29T18:58:11.278011+00:00", "state": "INSUFFICIENT", "floor": {"settles": 60, "dates": 7}, "books": [{"book": "paper-weather", "state": "INSUFFICIENT", "reasons": ["below the floor: 19 reconciled settle(s) on 2 date(s); needs 60 on 7"], "counts": {"agree": 19, "reconciled": 19, "restated": 0}, "settle_dates": 2, "newest_settle": "2026-09-29T14:32:19.238588+00:00", "failing": [], "stranded": [], "unresolved": [], "identity": {"initial_equity_cents": 241397, "bankroll_cents": 100000, "bankroll_reseeded_cents": 141397, "fold_cash_cents": 87055, "checkpoint_cash_cents": 87055, "fold_realized_cents": -144393, "checkpoint_realized_cents": -144393}}, {"book": "paper-weather-ensemble", "state": "PASS", "reasons": [], "counts": {"disagree": 78, "agree": 174, "reconciled": 252, "restated": 78}, "settle_dates": 17, "newest_settle": "2026-09-29T14:32:23.423383+00:00", "failing": [], "stranded": [], "unresolved": [], "identity": {"initial_equity_cents": -117644, "bankroll_cents": 100000, "bankroll_reseeded_cents": -217644, "fold_cash_cents": 89469, "checkpoint_cash_cents": 89469, "fold_realized_cents": 217386, "checkpoint_realized_cents": 217386}}], "leg_a": "NOT APPLICABLE (paper): no paper order reached Kalshi, so the venue holds no statement for these books. A named limit, never a PASS: nothing checks fill realism, the venue's fee, or the venue's cash ledger. A live weather book re-arms it."}
+{"check": "R3/weather", "look": "2026-09-29T18:58:11.278011+00:00", "state": "INSUFFICIENT", "floor": {"settles": 60, "dates": 7}, "books": [{"book": "paper-weather", "state": "INSUFFICIENT", "reasons": ["below the floor: 19 reconciled settle(s) on 2 date(s); needs 60 on 7"], "counts": {"agree": 19, "reconciled": 19, "restated": 0}, "settle_dates": 2, "newest_settle": "2026-09-29T14:32:19.238588+00:00", "failing": [], "stranded": [], "unresolved": [], "identity": {"initial_equity_cents": 241397, "bankroll_cents": 100000, "bankroll_reseeded_cents": 141397, "fold_cash_cents": 87055, "checkpoint_cash_cents": 87055, "fold_realized_cents": -144393, "checkpoint_realized_cents": -144393}}, {"book": "paper-weather-ensemble", "state": "PASS", "reasons": [], "counts": {"disagree": 78, "agree": 174, "reconciled": 252, "restated": 78}, "settle_dates": 17, "newest_settle": "2026-09-29T14:32:23.423383+00:00", "failing": [], "stranded": [], "unresolved": [], "identity": {"initial_equity_cents": -117644, "bankroll_cents": 100000, "bankroll_reseeded_cents": -217644, "fold_cash_cents": 89469, "checkpoint_cash_cents": 89469, "fold_realized_cents": 217386, "checkpoint_realized_cents": 217386}}]}
 """
 
 
@@ -503,10 +503,13 @@ _PWE = _book("paper-weather-ensemble", "PASS", 252, 17)
          "does not grade exactly paper-weather and paper-weather-ensemble"),
         (_r3_line("PASS", [_PW, _PWE, _book("paper-weather-extra", "PASS", 60, 7)]),
          "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [dict(_PW, book="paper-weather, paper-weather-ensemble")]),
+         "does not grade exactly paper-weather and paper-weather-ensemble"),
         (_r3_line("PASS", [_PW, _PWE], check="R4/weather"), "not R3/weather's"),
         (_r3_line("PASS", [_PW, _PWE], check=None), "not R3/weather's"),
     ],
-    ids=["one-book", "duplicate", "unexpected-name", "a-third-book", "wrong-check", "no-check"],
+    ids=["one-book", "duplicate", "unexpected-name", "a-third-book", "one-book-named-for-both",
+         "wrong-check", "no-check"],
 )  # fmt: skip
 def test_r3_passes_only_on_exactly_the_two_weather_books(
     tmp_path: Path, line: str, why: str
@@ -516,6 +519,34 @@ def test_r3_passes_only_on_exactly_the_two_weather_books(
     status, detail = _r3(tmp_path, line)
     assert status == "FAIL" and why in detail, detail
     assert _r3(tmp_path / "ok", _r3_line("PASS", [_PWE, _PW]))[0] == "PASS"  # order is free
+
+
+#: GLM's line, verbatim (round 3): a PASS book listing a failing settle.
+GLM_SELF_CONTRADICTION = (
+    '{"check":"R3/weather","look":"2026-09-30T00:00:00+00:00","state":"PASS","floor":'
+    '{"settles":60,"dates":7},"books":[{"book":"paper-weather","state":"PASS","reasons":[],'
+    '"counts":{"reconciled":71},"settle_dates":8,"failing":[{"ticker":"KXHIGHNY-26SEP25-B80.5",'
+    '"class":"disagree"}]},{"book":"paper-weather-ensemble","state":"PASS","reasons":[],'
+    '"counts":{"reconciled":252},"settle_dates":17}]}\n'
+)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        GLM_SELF_CONTRADICTION,
+        _r3_line("PASS", [dict(_PW, stranded=["KXHIGHNY-26JUL09-B80.5"]), _PWE]),
+        _r3_line("PASS", [_PW, dict(_PWE, unresolved=["KXHIGHNY-26JUL09-B80.5 (no determination in the store)"])]),
+    ],
+    ids=["glm-failing-under-pass", "stranded-under-pass", "unresolved-under-pass"],
+)  # fmt: skip
+def test_r3_a_pass_book_over_its_own_failing_list_fails(tmp_path: Path, line: str) -> None:
+    """GLM (round 3): the real instrument cannot emit a PASS book with a failing settle, a
+    stranded or an unresolved position (its own fails make the book FAIL), so such a
+    report names a broken or stale deploy: FAIL, never PASS."""
+    status, detail = _r3(tmp_path, line)
+    assert status == "FAIL", detail
+    assert detail.startswith("the R3 report does not agree with itself: "), detail
 
 
 @pytest.mark.parametrize(
@@ -622,7 +653,7 @@ def test_the_probe_script_itself_reports_read_only_and_keeps_the_report(tmp_path
     out = _run_probe(tmp_path, _probe_repo(tmp_path, stand_in))
     (line,) = out.splitlines()
     got = json.loads(line)
-    assert got == {k: report[k] for k in ("check", "look", "state", "floor", "books", "leg_a")}
+    assert got == {k: report[k] for k in ("check", "look", "state", "floor", "books")}
     # the PGOPTIONS it ran under is not in the kept keys; prove it with a second stand-in
     out2 = _run_probe(tmp_path / "b", _probe_repo(tmp_path / "b", stand_in.replace(
         "doc['pgoptions']", "doc['state']")))  # fmt: skip
