@@ -1863,6 +1863,48 @@ class Tournament:
                 exc_info=True,
             )
 
+    def _archive_db(self, _db: Any, _registry: Any, n: int, what: str) -> Any:
+        """The DB an archive write goes to, or None (and why, logged) when there is none.
+
+        Shared by every ``research_verdicts`` writer here, so the suppression and the
+        resolution are ONE rule. Under SIBYL_TEST_MODE, skip only when NOTHING was
+        injected: an injected ``_db`` or ``_registry`` is a test double by definition, so
+        honouring it is what lets a test exercise the real production resolution path.
+        """
+        if _db is None and _registry is None and os.environ.get("SIBYL_TEST_MODE") == "1":
+            # Logged, not silent: a SIBYL_TEST_MODE leak into a production
+            # environment would otherwise disable all archiving with no trace,
+            # and "the archive is empty" would read as "nothing failed".
+            # ONCE per process, not per call — the unit suite reaches this
+            # thousands of times and a per-call INFO would bury the signal it
+            # exists to give.
+            if not Tournament._test_mode_suppression_logged:
+                Tournament._test_mode_suppression_logged = True
+                logger.info(
+                    "verdict archive: SUPPRESSED for this process (SIBYL_TEST_MODE=1 and no "
+                    "db/registry injected). If this appears in production, archiving is OFF.",
+                )
+            logger.debug(
+                "verdict archive: suppressed under SIBYL_TEST_MODE (%d %s not recorded)", n, what
+            )
+            return None
+        # NEVER the ambient pool. `db.get_db()` wraps its singleton under pytest
+        # and raises AmbientDbWriteUnderTest — a BaseException chosen precisely
+        # so a fail-soft `except Exception` writer like this one CANNOT swallow
+        # it. Resolving from the registry the caller already owns is the
+        # established pattern (`_pre_register_live_trial`) and never connects in
+        # a test: a JSON-backed registry simply yields None.
+        try:
+            from sibyl.autopilot.retrain_loop import _resolve_registry_db
+
+            db = _resolve_registry_db(_registry, _db)
+        except Exception:  # noqa: BLE001 — never break the promotion path
+            logger.debug("verdict archive: could not resolve a DB", exc_info=True)
+            return None
+        if db is None:
+            logger.debug("verdict archive: no DB handle; skipping %d %s", n, what)
+        return db
+
     def _record_verdicts(
         self,
         decisions: list[AutoPromoteDecision],
@@ -1903,39 +1945,8 @@ class Tournament:
         # `_db is None` check alone short-circuited before the registry was ever
         # consulted, which hid the fact that the archive was dead on arrival for
         # deactivations.
-        if _db is None and _registry is None and os.environ.get("SIBYL_TEST_MODE") == "1":
-            # Logged, not silent: a SIBYL_TEST_MODE leak into a production
-            # environment would otherwise disable all archiving with no trace,
-            # and "the archive is empty" would read as "nothing failed".
-            # ONCE per process, not per call — the unit suite reaches this
-            # thousands of times and a per-call INFO would bury the signal it
-            # exists to give.
-            if not Tournament._test_mode_suppression_logged:
-                Tournament._test_mode_suppression_logged = True
-                logger.info(
-                    "verdict archive: SUPPRESSED for this process (SIBYL_TEST_MODE=1 and no "
-                    "db/registry injected). If this appears in production, archiving is OFF.",
-                )
-            logger.debug(
-                "verdict archive: suppressed under SIBYL_TEST_MODE (%d verdicts not recorded)",
-                len(decisions),
-            )
-            return
-        # NEVER the ambient pool. `db.get_db()` wraps its singleton under pytest
-        # and raises AmbientDbWriteUnderTest — a BaseException chosen precisely
-        # so a fail-soft `except Exception` writer like this one CANNOT swallow
-        # it. Resolving from the registry the caller already owns is the
-        # established pattern (`_pre_register_live_trial`) and never connects in
-        # a test: a JSON-backed registry simply yields None.
-        try:
-            from sibyl.autopilot.retrain_loop import _resolve_registry_db
-
-            db = _resolve_registry_db(_registry, _db)
-        except Exception:  # noqa: BLE001 — never break the promotion path
-            logger.debug("verdict archive: could not resolve a DB", exc_info=True)
-            return
+        db = self._archive_db(_db, _registry, len(decisions), "verdicts")
         if db is None:
-            logger.debug("verdict archive: no DB handle; skipping %d verdicts", len(decisions))
             return
 
         try:
@@ -3284,6 +3295,10 @@ class WeatherTournament(Tournament):
         self.r2_meta: dict[str, Any] | None = None
         #: One :meth:`auto_promote_eligible` run's gate results and selection (D3).
         self._gate_run: _GateRun | None = None
+        #: The weekly run's ``as_of``, attached by the round script (as
+        #: ``trials_registry`` and ``r2_verdict`` are). Without it no family-run record
+        #: is written: only the weekly run has a run identity to record.
+        self.run_as_of: str | None = None
 
     # ---- RSI PR-5: the deflation counts every θ the family ever tried ---
 
@@ -3359,6 +3374,12 @@ class WeatherTournament(Tournament):
                     "Nothing changed; it stays active."
                 )
             reg.deprecate(name)
+            # ADR-026 M1 (tau, 2026-09-27): a θ's eligible-run clock stops at its
+            # retirement, so the family-run record needs WHEN. The base flips `active`
+            # and records no time.
+            from sibyl.research import weather_predictor as wp
+
+            self.state.challengers[name]["deactivated_at"] = wp._utcnow().isoformat()
         super().deactivate_challenger(name, reason=reason, registry=registry, _db=_db)
 
     # ---- DESIGN D7: the challenger family is never auto-pruned ----------
@@ -3778,9 +3799,197 @@ class WeatherTournament(Tournament):
         run.selected = min(eligible, key=rank) if eligible else None
         self._gate_run = run
         try:
-            return super().auto_promote_eligible(leaderboard, registry, **kwargs)
+            decisions = super().auto_promote_eligible(leaderboard, registry, **kwargs)
         finally:
             self._gate_run = None
+        # Every decision and promotion of the run is final here. The record is written
+        # after them and is fail-soft, so it can change neither.
+        self._record_family_run(
+            run, leaderboard, decisions, registry, _db=kwargs.get("_verdict_db")
+        )
+        return decisions
+
+    def _record_family_run(
+        self,
+        run: _GateRun,
+        leaderboard: list[LeaderboardEntry],
+        decisions: list[AutoPromoteDecision],
+        registry: Any,
+        *,
+        _db: Any = None,
+    ) -> None:
+        """Archive ONE ``family_run`` row for this weekly bar-v3 run (ADR-026 M1).
+
+        ``research_verdicts`` rows carry no run identity (``no_mean_ic`` rows are keyed
+        once per bar version, ``judged.round_at`` is a θ's newest RECORDED round), and a
+        family θ that is not on the leaderboard gets no decision row at all. So this row
+        enumerates the REGISTRY's family, each member with its decision, its judged
+        record and its scored-round count, under the run's own ``as_of``.
+
+        The outcome is PASS when the run promoted a θ and INSUFFICIENT otherwise, NEVER
+        FAIL: ``recent_failures`` reads FAIL/ABANDONED rows as ideas already tried and
+        failed. The key carries the wall clock, so a re-run APPENDS and a reader takes
+        the newest. Fail-soft: every fault is logged at ERROR and returns.
+        """
+        try:
+            from sibyl.research import weather_predictor as wp
+            from sibyl.research.verdicts import record_verdict
+
+            bar = self.PROMOTION_BAR
+            if paired_gate_spec(bar) is None or not self.run_as_of:
+                return
+            db = self._archive_db(_db, registry, 1, "family_run")
+            if db is None:
+                return
+            family_registry = self.trials_registry if self.trials_registry is not None else registry
+            rows = wp._family_rows(family_registry)
+            by_digest = {
+                (spec or {}).get("predictor_digest"): name
+                for name, spec in self.state.challengers.items()
+            }
+            on_board = {e.challenger_name for e in leaderboard}
+            decided = {d.challenger_name: d for d in decisions}
+            as_of = _parse_utc(self.run_as_of)
+            # The runs that fell after a θ's registration: the baseline is scored every
+            # run, so its round instants ARE the runs. A set of aware datetimes dedupes by
+            # instant, whatever offset a stamp was written in.
+            baseline_runs = {
+                ts
+                for name, spec in self.state.challengers.items()
+                if self._is_baseline(name, spec)
+                for r in self.rounds_for(name)
+                if (ts := _parse_utc(r.round_at)) is not None
+            }
+            key = (
+                f"weekly_run:{self.domain}:{bar.digest()[:16]}:{self.run_as_of}:"
+                f"{datetime.now(UTC).isoformat()}"
+            )
+            if as_of is None or as_of not in baseline_runs:
+                # The eligible-run clock is the baseline's round instants; a run with no
+                # baseline round would be uncounted, so its family record is refused. The
+                # REFUSAL is recorded as a tombstone under this run's as_of (tau, round 3).
+                # When the tombstone write succeeds, the probe reads the refusal and FAILs,
+                # never the previous run's record as current. If the write itself fails
+                # (record_verdict is best-effort and logs its ERROR), the previous record
+                # stays readable until the probe's absolute age limit (8 days after its
+                # as_of, so about a day after this run) FAILs it: an accepted residual
+                # (tau, round 4).
+                logger.error(
+                    "tournament[%s]: family_run for run %s REFUSED: the run has no baseline "
+                    "round in the state, so its eligible runs cannot be counted",
+                    self.domain,
+                    self.run_as_of,
+                )
+                record_verdict(
+                    db,
+                    subject_kind="family_run",
+                    subject_id=wp.FAMILY_TAG,
+                    domain=self.domain,
+                    definition={"family_tag": wp.FAMILY_TAG, "family_version": wp.FAMILY_VERSION},
+                    outcome="INSUFFICIENT",
+                    stage="weekly_run",
+                    reason_code="refused:no_baseline_round",
+                    reason_detail={
+                        "as_of": self.run_as_of,
+                        "refused": "no_baseline_round",
+                        "detail": "the run has no baseline round in the tournament state",
+                    },
+                    bar=self._verdict_bar(),
+                    n_observations=0,
+                    idempotency_key=key,
+                    source="tournament",
+                    written_by="auto:tournament",
+                    write_trigger="tournament.py:weekly_run",
+                )
+                return
+
+            def scored(name: str) -> int:
+                # A round with no ic (FAIL-CLOSED, UNREGISTERED, insufficient) is recorded
+                # but not scored (tau's F1), and a round after this run is not this run's.
+                return sum(
+                    1
+                    for r in self.rounds_for(name)
+                    if r.ic is not None
+                    and (ts := _parse_utc(r.round_at)) is not None
+                    and ts <= as_of
+                )
+
+            members = []
+            for model_id, entry in sorted(rows.items()):
+                digest = (entry.metrics or {}).get("config_hash")
+                name = by_digest.get(digest, model_id)
+                spec = self.state.challengers.get(name) or {}
+                # A row with no tournament entry (its registration failed after the row
+                # was written) can never score; its clock runs from the ROW's time, so
+                # M1 names it instead of reading "not yet judged" forever.
+                registered_at = spec.get("registered_at") or entry.registered_at or None
+                registered = _parse_utc(registered_at)
+                # The clock counts runs while the θ is ACTIVE: it stops at retirement.
+                retired = _parse_utc(spec.get("deactivated_at"))
+                until = as_of if retired is None or as_of is None else min(as_of, retired)
+                d = decided.get(name)
+                verdict = run.verdicts.get(name)
+                members.append(
+                    {
+                        "name": model_id,
+                        "challenger": name if name in self.state.challengers else None,
+                        "digest": digest,
+                        "status": entry.status,
+                        "on_leaderboard": name in on_board,
+                        "decision": None
+                        if d is None
+                        else getattr(getattr(d.reason, "code", None), "value", None)
+                        or str(d.reason),
+                        "judged": None if verdict is None else verdict.snapshot.get("judged"),
+                        "n_scored_rounds": scored(name) if name in self.state.challengers else 0,
+                        "registered_at": registered_at,
+                        "deactivated_at": spec.get("deactivated_at"),
+                        "eligible_runs": sum(
+                            1
+                            for ts in baseline_runs
+                            if registered is not None
+                            and until is not None
+                            and registered < ts <= until
+                        ),
+                    }
+                )
+            promoted = [d.challenger_name for d in decisions if d.promoted]
+            row_id = record_verdict(
+                db,
+                subject_kind="family_run",
+                subject_id=wp.FAMILY_TAG,
+                domain=self.domain,
+                definition={"family_tag": wp.FAMILY_TAG, "family_version": wp.FAMILY_VERSION},
+                outcome="PASS" if promoted else "INSUFFICIENT",
+                stage="weekly_run",
+                reason_code=f"promoted:{promoted[0]}" if promoted else "no_promotion",
+                reason_detail={
+                    "as_of": self.run_as_of,
+                    "k": wp.family_trial_count(family_registry),
+                    "selected": run.selected,
+                    "family": members,
+                },
+                bar=self._verdict_bar(),
+                n_observations=len(members),
+                idempotency_key=key,
+                source="tournament",
+                written_by="auto:tournament",
+                write_trigger="tournament.py:weekly_run",
+            )
+            if row_id is None:
+                logger.error(
+                    "verdict archive: the family_run record for %s at %s was NOT recorded "
+                    "(record_verdict returned nothing; its own log says why)",
+                    self.domain,
+                    self.run_as_of,
+                )
+        except Exception:  # noqa: BLE001 — a lost run record never touches a decision
+            logger.error(
+                "verdict archive: the family_run record for %s at %s failed; it was NOT recorded",
+                self.domain,
+                self.run_as_of,
+                exc_info=True,
+            )
 
     def _withheld_from_shadow(self, passers: list[str], registry: Any) -> dict[str, Reason]:
         """Which passers this run may NOT promote to shadow_production, and why. RSI S3-pre

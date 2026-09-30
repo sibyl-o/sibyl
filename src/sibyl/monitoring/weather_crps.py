@@ -132,7 +132,22 @@ __all__ = [
     "compute_weather_crps_scoreboard",
     "weather_crps_sidecar_record",
     "subscriber_integration_stub",
+    "SCALAR_BASIS",
+    "SCALAR_BASES",
 ]
+
+#: The scalars a metric may name under ADR-026 Amendment 2026-09-23, condition (2): the
+#: venue's own settlement value, or ours rounded half away from zero to the venue's
+#: published precision (weather: whole °F).
+SCALAR_BASES = ("venue_expiration_value", "realized_value_venue_rounded")
+
+#: Which of SCALAR_BASES this metric is computed on. ``None`` = not named. Today the code
+#: scores ``realized_value`` (our observation, unrounded) or derives it from the settled
+#: ladder, and neither is one of SCALAR_BASES, so the metric is VOID whatever R2d says.
+#: Name a basis only together with the code that reads it and a test that proves it.
+#: The v1.1 scorecard's M5 (scripts/verify_release_criteria.sh) reads this line as text:
+#: keep it one line, in this form.
+SCALAR_BASIS: str | None = None
 
 # Probabilities are coherent within this tolerance (float noise / 1-cent rounding
 # on a 0-1 implied-prob ladder). A drop of more than this between adjacent

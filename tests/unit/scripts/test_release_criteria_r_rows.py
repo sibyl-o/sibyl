@@ -263,38 +263,39 @@ def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
 
 
 def test_domain_bound_m_rows_read_void_and_keep_their_measurement(tmp_path: Path) -> None:
+    """v1.1.1 binds M1–M5 to weather (ADR-026 Amendment 2026-09-26), which is not
+    anchored on the production capture (R3/R4), so all five read VOID and keep
+    their measurement as a labelled diagnostic."""
     proc, rows = _full(tmp_path)
-    for m, dom in (("M1", "options"), ("M2", "options"), ("M4", "mlb")):
+    for m in ("M1", "M2", "M3", "M4", "M5"):
         status, detail = rows[m]
         assert status == "VOID", (m, rows[m])
-        assert f"bound to {dom}, which is not anchored" in detail
+        assert (
+            "bound to weather, which is not anchored "
+            "(R2 FAIL, R3 NOT INSTRUMENTED, R4 NOT INSTRUMENTED)" in detail
+        ), rows[m]
         assert "Diagnostic only, not a verdict: " in detail
-    # M5 is evaluated over the anchored domains only: with none, VOID.
-    assert rows["M5"][0] == "VOID" and "no anchored domain" in rows["M5"][1]
-    assert "Diagnostic only, not a verdict: FAIL — all-domain headline status=fail" in rows["M5"][1]
+    assert rows["M5"][1].endswith("Diagnostic only, not a verdict: WARN — weather=warn"), rows["M5"]
     # ...and every domain the report names is LISTED, never gating.
     assert rows["M5/mlb"] == (
         "VOID",
-        "measured fail — not gating: mlb is not anchored (R1–R4 NOT INSTRUMENTED)",
+        "measured fail — not gating: M5 is bound to weather in v1.1.1 (ADR-026 Amendment 2026-09-26)",
     )
-    assert rows["M5/weather"][0] == "VOID" and rows["M5/weather"][1].startswith("measured warn")
-    # M3 is four code greps, domain-unbound: it gates normally, PASS today.
-    assert rows["M3"][0] == "PASS", rows["M3"]
+    assert rows["M5/weather"][0] == "VOID"
+    assert rows["M5/weather"][1].startswith("measured warn — not gating: weather is not anchored")
+    # The released bindings print one uncounted line each and no longer run.
+    for b in ("M1/options", "M2/options", "M4/mlb"):
+        assert rows[b][0] == "VOID" and rows[b][1].startswith("released: not bound in v1.1.1"), b
     # Release hygiene binds no domain: never VOID.
-    for m in ("M3", "M6", "C8", "C10", "C11", "M8", "M9"):
+    for m in ("M6", "C8", "C10", "C11", "M8", "M9"):
         assert rows[m][0] != "VOID", (m, rows[m])
     verdict = next(line for line in proc.stdout.splitlines() if line.startswith("VERDICT:"))
-    for m in (
-        "M1 VOID: options not anchored",
-        "M2 VOID: options not anchored",
-        "M4 VOID: mlb not anchored",
-        "M5 VOID: no anchored domain",
-    ):
-        assert m in verdict
-    assert "4 M-criteria VOID" in verdict
-    assert "REMEDY: " in proc.stdout and "ADR-026 amendment" in proc.stdout
-    # The M tally counts M-rows, not the per-domain M5/<d> rows.
-    assert re.search(r"^M: \d+ PASS · \d+ WARN · \d+ FAIL · \d+ SKIP · 4 VOID", proc.stdout, re.M)
+    for m in ("M1", "M2", "M3", "M4", "M5"):
+        assert f"{m} VOID: weather not anchored" in verdict
+    assert "5 M-criteria VOID" in verdict
+    assert "REMEDY: " in proc.stdout and "ADR-026 Amendment 2026-09-26" in proc.stdout
+    # The M tally counts M-rows, not the per-domain rows.
+    assert re.search(r"^M: \d+ PASS · \d+ WARN · \d+ FAIL · \d+ SKIP · 5 VOID", proc.stdout, re.M)
 
 
 def test_m5_asks_for_a_long_enough_timeout(tmp_path: Path) -> None:
@@ -340,9 +341,9 @@ def test_no_remote_skips_r1_r2_but_r3_r4_still_hold_anchor_red(tmp_path: Path) -
     assert rows["R1/weather"][0] == "SKIP"
     assert rows["R2/weather"][0] == "SKIP"
     assert rows["ANCHOR"][0] == "FAIL"
-    # With no anchored domain M5 is VOID offline too, like M1/M2/M4.
+    # With weather unanchored M5 is VOID offline too, like M1–M4.
     assert rows["M5"][0] == "VOID" and "skipped (--no-remote)" in rows["M5"][1]
-    for m in ("M1", "M2", "M4"):
+    for m in ("M1", "M2", "M3", "M4"):
         assert rows[m][0] == "VOID", (m, rows[m])
     assert proc.returncode == 1
     assert not (tmp_path / "ssh_calls.log").exists()
@@ -820,42 +821,47 @@ def test_an_unverifiable_r_criterion_makes_anchor_skip_not_fail(tmp_path: Path) 
     assert rows["ANCHOR"][0] == "SKIP"
 
 
-def test_a_domain_bound_m_on_an_unanchored_domain_holds_not_ready(tmp_path: Path) -> None:
-    """Weather anchored, every M measures PASS — still NOT READY: M1/M2 are
-    bound to options and M4 to mlb. M3 (unbound) and M5 (on weather) pass."""
-    rc, rows, out = _main(tmp_path, _anchored("weather"))
+def test_another_anchored_domain_does_not_satisfy_the_release(tmp_path: Path) -> None:
+    """nfl anchored, every M measures PASS — still NOT READY: v1.1.1 is bound to
+    weather, so ANCHOR FAILs and M1–M5 read VOID. M6–M9 (unbound) pass."""
+    rc, rows, out = _main(tmp_path, _anchored("nfl"))
     assert rc == 1
-    for m in ("M1", "M2", "M4"):
+    assert rows["ANCHOR"][0] == "FAIL", rows["ANCHOR"]
+    assert "v1.1.1 needs R1–R4 PASS on weather" in rows["ANCHOR"][1]
+    assert rows["ANCHOR"][1].endswith("anchored (R1–R4 PASS): nfl")
+    for m in ("M1", "M2", "M3", "M4", "M5"):
         assert rows[m][0] == "VOID", (m, rows[m])
-    assert rows["M3"] == ("PASS", "stub")
-    assert rows["M5"][0] == "PASS" and "anchored domains: weather=pass" in rows["M5"][1]
+    assert rows["M6"] == ("PASS", "stub")
     assert _verdict(out).startswith(
-        "VERDICT: NOT READY — 0 gate(s) FAIL, 0 unverifiable, 3 M-criteria VOID "
-        "(M1 VOID: options not anchored; M2 VOID: options not anchored; M4 VOID: mlb not anchored)"
+        "VERDICT: NOT READY — 1 gate(s) FAIL, 0 unverifiable, 5 M-criteria VOID "
+        "(M1 VOID: weather not anchored; M2 VOID: weather not anchored; M3 VOID: weather not "
+        "anchored; M4 VOID: weather not anchored; M5 VOID: weather not anchored)"
     )
     assert "READY — all verifiable" not in out
 
 
 def test_void_outranks_incomplete(tmp_path: Path) -> None:
     """A VOID criterion is unmet, not unverifiable: NOT READY even with SKIPs."""
-    rc, _, out = _main(tmp_path, _anchored("weather"), m={"M6": "SKIP"})
+    rc, _, out = _main(tmp_path, _anchored("nfl"), m={"M6": "SKIP"})
     assert rc == 1 and "VERDICT: NOT READY" in out
 
 
-def test_ready_on_the_domains_the_m_rows_are_bound_to(tmp_path: Path) -> None:
-    """Anchoring options (M1/M2) and mlb (M4) is enough: M5 is evaluated over
-    the anchored domains, not all of them (ADR-026 §Scope)."""
-    rc, rows, out = _main(tmp_path, _anchored("options", "mlb"))
+def test_ready_on_the_release_domain_alone(tmp_path: Path) -> None:
+    """Anchoring weather alone is enough for v1.1.1: M1–M5 read weather, and no
+    other domain has to anchor (ADR-026 Amendment 2026-09-26)."""
+    rc, rows, out = _main(tmp_path, _anchored("weather"))
     for m in ("M1", "M2", "M3", "M4"):
         assert rows[m] == ("PASS", "stub"), (m, rows[m])
-    assert rows["M5"][0] == "PASS"
+    assert rows["M5"] == ("PASS", "weather=pass (no failing invariant)")
+    assert rows["ANCHOR"][0] == "PASS"
     assert rc == 0 and "VERDICT: READY" in out
 
 
 def test_ready_with_every_domain_anchored(tmp_path: Path) -> None:
     rc, rows, out = _main(tmp_path, _anchored(*_DOMAINS))
     assert rc == 0 and "VERDICT: READY" in out
-    assert all(s != "VOID" for s, _ in rows.values())
+    # No COUNTED row is VOID; the per-domain rows (M5/nfl, M1/options) are listings.
+    assert all(s != "VOID" for g, (s, _) in rows.items() if "/" not in g)
 
 
 def test_ready_with_the_adr_sanctioned_m5_warn(tmp_path: Path) -> None:
@@ -908,17 +914,19 @@ def test_a_red_r_row_on_an_unanchored_domain_is_not_counted(tmp_path: Path) -> N
     """v1.1 ships on ONE anchored domain: nfl's R1 FAIL is ANCHOR's input, not a
     gate of its own."""
     statuses = _anchored("weather") | {("R1", "nfl"): "FAIL"}
-    _, rows, out = _main(tmp_path, statuses)
+    rc, rows, out = _main(tmp_path, statuses)
     assert rows["R1/nfl"][0] == "FAIL"
-    assert "VERDICT: NOT READY — 0 gate(s) FAIL" in out
+    assert rc == 0 and _verdict(out) == "VERDICT: READY — all verifiable gates green"
 
 
 def test_unbound_m_rows_never_go_void(tmp_path: Path) -> None:
-    """M3 is four code greps; M6–M9 are release hygiene. None reads a domain's
-    data, so with NO domain anchored they still gate normally."""
+    """M6–M9 are release hygiene: they read no domain's data, so with NO domain
+    anchored they still gate normally. M3 reads weather's K chain now, so it is
+    bound (tau's ruling) and goes VOID with the rest."""
     _, rows, _ = _main(tmp_path, {})
-    for m in ("M3", "M6", "C8", "C10", "C11", "M8", "M9"):
+    for m in ("M6", "C8", "C10", "C11", "M8", "M9"):
         assert rows[m] == ("PASS", "stub"), (m, rows[m])
+    assert rows["M3"][0] == "VOID"
     assert rows["ANCHOR"][0] == "FAIL"
 
 
@@ -932,26 +940,28 @@ def _m5(tmp_path: Path, anchored: tuple[str, ...], mh: str) -> tuple[dict, str]:
     return rows, out
 
 
-def test_m5_passes_on_an_anchored_domain_while_an_unanchored_one_fails(tmp_path: Path) -> None:
+def test_m5_passes_on_the_release_domain_while_another_one_fails(tmp_path: Path) -> None:
     rows, out = _m5(tmp_path, ("weather",), _mh({"mlb": "fail"}))
     assert rows["M5"][0] == "PASS", rows["M5"]
     assert rows["M5/mlb"][0] == "VOID" and rows["M5/mlb"][1].startswith(
         "measured fail — not gating"
     )
-    assert "0 gate(s) FAIL" in _verdict(out)
+    assert _verdict(out) == "VERDICT: READY — all verifiable gates green"
 
 
 def test_m5_fails_when_the_anchored_domain_fails(tmp_path: Path) -> None:
     rows, out = _m5(tmp_path, ("weather",), _mh({"weather": "fail"}))
     assert rows["M5"][0] == "FAIL" and "weather=fail" in rows["M5"][1]
-    assert rows["M5/weather"] == ("FAIL", "measured fail — aggregated into M5")
+    assert rows["M5/weather"] == ("FAIL", "measured fail — folded into M5")
     assert "1 gate(s) FAIL" in _verdict(out)
 
 
-def test_m5_is_the_worst_over_every_anchored_domain(tmp_path: Path) -> None:
+def test_m5_reads_the_release_domain_only_even_when_another_is_anchored(tmp_path: Path) -> None:
+    """tau's ruling (2026-09-26): M5 on the release's domain only. An anchored
+    mlb failing is listed, not folded."""
     rows, _ = _m5(tmp_path, ("weather", "mlb"), _mh({"mlb": "fail"}))
-    assert rows["M5"][0] == "FAIL"
-    assert "weather=pass" in rows["M5"][1] and "mlb=fail" in rows["M5"][1]
+    assert rows["M5"] == ("PASS", "weather=pass (no failing invariant)")
+    assert rows["M5/mlb"][0] == "VOID" and "M5 is bound to weather" in rows["M5/mlb"][1]
 
 
 @pytest.mark.parametrize(("status", "row"), [("warn", "WARN"), ("info", "PASS"), ("pass", "PASS")])
@@ -973,7 +983,7 @@ def test_m5_an_unscored_anchored_domain_is_info(tmp_path: Path) -> None:
     rows, _ = _m5(tmp_path, ("weather",), mh)
     assert rows["M5"][0] == "PASS" and "weather=info" in rows["M5"][1]
     # The anchored domain's own listed row maps info the same way.
-    assert rows["M5/weather"] == ("PASS", "measured info — aggregated into M5")
+    assert rows["M5/weather"] == ("PASS", "measured info — folded into M5")
 
 
 def test_m5_producer_liveness_does_not_gate(tmp_path: Path) -> None:
@@ -985,7 +995,7 @@ def test_m5_producer_liveness_does_not_gate(tmp_path: Path) -> None:
     ("mh", "text"),
     [
         (_mh(degraded=True, errors=["series read failed"]), "degraded"),
-        (_mh({"weather": None}), "no measurement-health entry for anchored domain(s): weather"),
+        (_mh({"weather": None}), "no measurement-health entry for weather"),
         (_mh({"weather": "bogus"}), "unrecognised measurement-health status"),
         ("", "unreachable/unparseable"),
         ("{not json", "unreachable/unparseable"),
@@ -1001,10 +1011,11 @@ def test_m5_an_unknown_status_sticks_even_after_a_known_one(tmp_path: Path) -> N
     assert _m5(tmp_path, ("weather",), mh)[0]["M5"][0] == "SKIP"
 
 
-def test_m5_is_void_with_no_anchored_domain(tmp_path: Path) -> None:
-    rc, rows, out = _main(tmp_path, {}, mh=_mh({"mlb": "fail"}))
-    assert rows["M5"][0] == "VOID" and "no anchored domain" in rows["M5"][1]
-    assert "M5 VOID: no anchored domain" in _verdict(out)
+def test_m5_is_void_while_the_release_domain_is_unanchored(tmp_path: Path) -> None:
+    rc, rows, out = _main(tmp_path, _anchored("mlb"), mh=_mh({"weather": "fail"}))
+    assert rows["M5"][0] == "VOID" and "bound to weather, which is not anchored" in rows["M5"][1]
+    assert rows["M5"][1].endswith("Diagnostic only, not a verdict: FAIL — weather=fail")
+    assert "M5 VOID: weather not anchored" in _verdict(out)
 
 
 def test_m5_reads_a_report_wrapper(tmp_path: Path) -> None:
