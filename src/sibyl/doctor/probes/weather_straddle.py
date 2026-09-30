@@ -129,14 +129,16 @@ def calendar_fires(now: datetime, reason: str) -> RoundFires:
     can over-warn by up to the delay, never under-warn a leg settled before it)."""
     from zoneinfo import ZoneInfo
 
-    tz = ZoneInfo(ROUND_TZ)
-    local = now.astimezone(tz)
-    day = local.date() + timedelta(days=(0 - local.weekday()) % 7)  # this week's Monday
-    start = datetime.combine(day, ROUND_LOCAL_TIME, tzinfo=tz)
+    # Wall-clock arithmetic in the round's own zone: an aware datetime plus a timedelta
+    # moves the WALL time and keeps the zone, and ZoneInfo derives each result's offset
+    # from its wall time, so a Monday across a DST change is still 02:30 local.
+    local = now.astimezone(ZoneInfo(ROUND_TZ))
+    start = (local + timedelta(days=(0 - local.weekday()) % 7)).replace(
+        hour=ROUND_LOCAL_TIME.hour, minute=ROUND_LOCAL_TIME.minute, second=0, microsecond=0
+    )  # this week's Monday, at the round's wall time
     if start <= local:
-        day += timedelta(days=7)
-        start = datetime.combine(day, ROUND_LOCAL_TIME, tzinfo=tz)
-    previous = datetime.combine(day - timedelta(days=7), ROUND_LOCAL_TIME, tzinfo=tz)
+        start += timedelta(days=7)
+    previous = start - timedelta(days=7)
     earliest = start.astimezone(UTC)
     return RoundFires(
         as_of_earliest=earliest,
