@@ -296,3 +296,32 @@ def test_the_send_counter_is_the_real_notifiers_own():
 
     notifier = WebhookNotifier(WebhookConfig(urls=[]))
     assert mod._sent_count(notifier) == 0
+
+
+CLOCK = _finding(Severity.WARN, kind="clock", clock_source="calendar (systemctl: Failed)")
+STATE = _finding(Severity.ERROR, kind="state", inferred_split_events=[])
+
+
+def test_an_unknown_clock_pages_a_warning_naming_its_kind_and_exits_42(monkeypatch, pages):
+    assert _run(monkeypatch, _Probe([CLOCK])) == 42
+    (page,) = pages
+    assert page["severity"] == "warning"
+    assert page["message"].startswith("weather straddle (clock): WARN headline")
+
+
+def test_an_unreadable_state_pages_as_broken_and_exits_1(monkeypatch, pages):
+    """The instrument failed: paged so someone looks, and never blessed with 42."""
+    assert _run(monkeypatch, _Probe([STATE])) == 1
+    (page,) = pages
+    assert page["severity"] == "warning"
+    assert page["message"].startswith("weather straddle (BROKEN, state): ERROR headline")
+
+
+def test_an_unreadable_state_beside_an_avoidable_event_pages_both_and_exits_1(monkeypatch, pages):
+    assert _run(monkeypatch, _Probe([STATE, CRITICAL])) == 1
+    assert [p["severity"] for p in pages] == ["warning", "critical"]
+
+
+def test_an_unreadable_state_exits_1_even_unpaged(monkeypatch, pages):
+    assert _run(monkeypatch, _Probe([STATE]), ["--no-alert"]) == 1
+    assert pages == []

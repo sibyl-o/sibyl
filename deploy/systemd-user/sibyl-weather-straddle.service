@@ -35,13 +35,15 @@ ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_straddle_check.py
 
 # 42 = detected and every page delivered; 0 = clean. 1 means the probe could not read or
-# refused (this week's round has not fired, or its firing window is open), a page was not
-# delivered, or the script broke: NOT blessed, so it fails the unit.
+# refused (inside the round's firing window, while the round runs, when this week's round
+# has not fired, or with the timer's last trigger unknown outside the pre-round hours),
+# found the recorded rounds unreadable, a page was not delivered, or the script broke:
+# NOT blessed, so it fails the unit.
 SuccessExitStatus=0 42
 
-# The round's own loader over one week of the cohort (at both ends of the as_of window),
-# one ledger read, one
-# `systemctl --user list-timers` and the state file: seconds.
+# The round's own loader over one week of the cohort at each instant of the as_of window
+# where its answer can change (normally two), one ledger read and one verdict lookup, two
+# read-only `systemctl --user` calls and the state file: seconds.
 TimeoutStartSec=300
 MemoryMax=1G
 NoNewPrivileges=yes

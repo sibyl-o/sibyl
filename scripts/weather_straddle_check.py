@@ -7,10 +7,13 @@ prints every finding, and pages through ``WebhookNotifier``:
 * CRITICAL (avoidable: the round would score an event on part of its legs, and the rest
   are still open): severity ``critical``, led by the hours left before the round's
   earliest as_of, so a Sunday-night page says how long the operator has;
-* WARN (locked or lost: two rounds hold the event; or inferred, while the state file
-  cannot be read): severity ``warning``;
-* NOTE (pending: the round would not score the event in this window; an earlier loss
-  still inside the horizon; a round timer with no next elapse): printed, never paged.
+* WARN (locked or lost: two rounds hold the event; inferred, while the state file cannot
+  be read; or the round timer's last trigger is unknown, so the answer is the
+  calendar's): severity ``warning``;
+* ERROR (the recorded rounds cannot be read: the locked/lost half is blind): a
+  ``warning`` page naming why, and exit 1 whatever else it found;
+* NOTE (pending: the round would not score the event in this window; an earlier loss;
+  a round timer with no next elapse): printed, never paged.
 
 Each of the three weekly runs (Sun 20:00, Mon 01:30, Mon 04:00) pages what it finds, so
 an unresolved event is paged again by design: the Monday runs are the last word before,
@@ -19,11 +22,13 @@ and the first after, the round.
 Exit codes, the house contract (``monitoring.exit_contract``): 0 clean, 42 detected and
 every page delivered (or ``--no-alert``), 1 broken. Broken includes a probe that SKIPS:
 it could not read (this runs on gmk, where the ledger and the round's timer live, so
-that is never an all-clear), or it refused by design, inside Monday's firing window or
-when this week's round has not fired. And a page that was not delivered: the notifier
-has no destination, answered False, raised, or answered True while its own send counter
-did not move (a failed Slack channel send with no webhook URL reads True). A detection
-nobody was told about must fail the unit, not bless it.
+that is never an all-clear), or it refused by design (inside Monday's firing window,
+while the round runs, when this week's round has not fired, or with the timer's last
+trigger unknown outside the pre-round hours). It includes an ERROR finding. And a page
+that was not delivered: the notifier has no destination, answered False, raised, or
+answered True while its own send counter did not move (a failed Slack channel send with
+no webhook URL reads True). A detection nobody was told about must fail the unit, not
+bless it.
 
     .venv/bin/python scripts/weather_straddle_check.py [--no-alert]
 """
@@ -99,7 +104,12 @@ def _page(finding: Any, severity: str) -> tuple[str, dict[str, Any]]:
     the details, which the channel renders under it."""
     m = finding.measured
     details: dict[str, Any] = {"probe": finding.probe, "headline": finding.headline}
-    if "avoidable_events" in m:
+    kind = m.get("kind")
+    if kind in ("clock", "state"):
+        # No event names in either headline: the reason, the as_of and the basis.
+        lead = "BROKEN, " if kind == "state" else ""
+        message = f"weather straddle ({lead}{kind}): {finding.headline}. {finding.remedy}"
+    elif "avoidable_events" in m:
         details["avoidable"] = _named(m["avoidable_events"], m["events_avoidable"])
         message = (
             f"weather round in {m['hours_to_as_of']:.1f} h (earliest as_of "
@@ -173,6 +183,7 @@ def main(argv: list[str] | None = None) -> int:
         return BROKEN_EXIT_CODE
 
     detected = False
+    broken = False
     undelivered = False
     for finding in result.findings:
         print(f"{finding.severity.label}: {finding.headline}")
@@ -182,15 +193,18 @@ def main(argv: list[str] | None = None) -> int:
         if finding.remedy:
             print(f"  remedy: {finding.remedy}")
         if finding.severity >= Severity.WARN:
-            detected = True
+            if finding.severity is Severity.ERROR:
+                broken = True  # the instrument failed: never blessed, even when paged
+            else:
+                detected = True
             if finding.severity >= Severity.CRITICAL:
                 logger.error("%s", finding.headline)
             else:
                 logger.warning("%s", finding.headline)
             if not args.no_alert:
-                severity = "critical" if finding.severity >= Severity.CRITICAL else "warning"
+                severity = "critical" if finding.severity is Severity.CRITICAL else "warning"
                 undelivered |= not _send(finding, severity)
-    if undelivered:
+    if undelivered or broken:
         return BROKEN_EXIT_CODE
     return DETECTED_EXIT_CODE if detected else 0
 

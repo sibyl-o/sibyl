@@ -57,16 +57,20 @@ def _usec(v: datetime) -> int:
 
 def _gmk_systemctl(argv: list[str], timeout_seconds: float) -> CommandResult:
     """Answers each systemctl form the way gmk did: `list-timers -o json` with the
-    verbatim capture, and `show` with the human form."""
+    verbatim capture, the round service's `show -p ActiveState --value` with its state,
+    and a timer's `show` with the human form."""
     if "list-timers" in argv and "json" in argv:
         return CommandResult(0, GMK_LIST_TIMERS_JSON)
+    if "show" in argv and "ActiveState" in argv:
+        return CommandResult(0, "inactive\n")
     if "show" in argv:
         return CommandResult(0, GMK_SHOW)
     return CommandResult(1, "", f"unexpected systemctl call: {argv}")
 
 
-def _timer(next_fire: Any = SCHEDULED, last_fire: Any = LAST, rc: int = 0):
-    """A list-timers answer in gmk's shape (a datetime, or a raw JSON value)."""
+def _timer(next_fire: Any = SCHEDULED, last_fire: Any = LAST, rc: int = 0, service="inactive"):
+    """A list-timers answer in gmk's shape (a datetime, or a raw JSON value), and the
+    round service's ActiveState (None: that read fails)."""
 
     def raw(v: Any) -> Any:
         return _usec(v) if isinstance(v, datetime) else v
@@ -84,6 +88,10 @@ def _timer(next_fire: Any = SCHEDULED, last_fire: Any = LAST, rc: int = 0):
 
     def runner(argv: list[str], timeout_seconds: float) -> CommandResult:
         calls.append(argv)
+        if "show" in argv:
+            if service is None:
+                return CommandResult(1, "", "Failed to connect to bus")
+            return CommandResult(0, f"{service}\n")
         return CommandResult(rc, stdout if rc == 0 else "", "" if rc == 0 else "Failed")
 
     runner.calls = calls  # type: ignore[attr-defined]
@@ -105,11 +113,15 @@ class FakeDB:
     """Records every statement; answers the table check, the clock and the ledger read.
     The round's loader is injected separately (see ``Loader``)."""
 
-    def __init__(self, rows=(), *, table_present=True, raises=None, now=NOW):
+    def __init__(
+        self, rows=(), *, table_present=True, raises=None, now=NOW, captured=(), legs_of=()
+    ):
         self.rows = list(rows)
         self.table_present = table_present
         self.raises = raises
         self.now = now
+        self.captured = list(captured)  # venue_determination tickers of the in-play events
+        self.legs_of = list(legs_of)  # {event_ticker, leg} for events no longer in play
         self.queries: list[str] = []
         self.params: list[tuple] = []
 
@@ -122,6 +134,10 @@ class FakeDB:
             return [{"table_present": self.table_present}]
         if "now() AS db_now" in query:
             return [{"db_now": self.now}]
+        if "FROM venue_determination" in query:
+            return [{"ticker": t} for t in self.captured]
+        if "min(contract_id) AS leg" in query:
+            return list(self.legs_of)
         return list(self.rows)
 
 
@@ -138,18 +154,42 @@ class _Pop:
 
 class Loader:
     """Stands in for the round's loader: the events it would score, and the window and
-    handle it was asked with."""
+    handle it was asked with. ``fn(window_start, window_end)`` models a window-dependent
+    answer."""
 
-    def __init__(self, scored=(), *, late=(), lookup_failed=False):
+    def __init__(self, scored=(), *, late=(), fn=None, lookup_failed=False):
         self.scored = list(scored)
         self.late = list(late)  # scored only at a window end after the earliest as_of A
+        self.fn = fn
         self.lookup_failed = lookup_failed
         self.calls: list[dict[str, Any]] = []
 
     def __call__(self, db, *, window_start, window_end):
         self.calls.append({"db": db, "window_start": window_start, "window_end": window_end})
         keys = self.scored + (self.late if window_end > A else [])
+        if self.fn is not None:
+            keys = keys + list(self.fn(window_start, window_end))
         return _Pop([_Row(k) for k in keys], self.lookup_failed)
+
+
+@dataclass
+class _Verdicts:
+    unfinalized: dict[str, datetime] = field(default_factory=dict)
+    lookup_failed: bool = False
+
+
+class Verdicts:
+    """Stands in for determination_store.venue_verdicts: the determined-only verdicts'
+    first captures, and the tickers it was asked about."""
+
+    def __init__(self, unfinalized=None, *, lookup_failed=False):
+        self.answer = _Verdicts(dict(unfinalized or {}), lookup_failed)
+        self.asked: list[list[str]] = []
+
+    def __call__(self, tickers, *, domain, db):
+        assert domain == "weather"
+        self.asked.append(list(tickers))
+        return self.answer
 
 
 def _state(tmp_path: Path, rounds: dict[str, Any] | None = None, extra=()) -> Path:
@@ -179,6 +219,7 @@ def _probe(tmp_path, rows=(), *, scored=(), rounds=None, state=None, runner=None
     from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
 
     loader = kw.pop("loader", None) or Loader(scored)
+    verdicts = kw.pop("verdicts", None) or Verdicts()
     extra = kw.pop("extra_records", ())
     db = kw.pop("db", None) or FakeDB(rows, **kw)
     probe = WeatherStraddleProbe(
@@ -186,6 +227,7 @@ def _probe(tmp_path, rows=(), *, scored=(), rounds=None, state=None, runner=None
         runner=runner or _timer(),
         state_path=state if state is not None else _state(tmp_path, rounds, extra),
         load_population=loader,
+        load_verdicts=verdicts,
     )
     return probe, db, loader
 
@@ -298,9 +340,9 @@ def test_control_an_event_the_round_would_score_with_every_leg_settled_is_ok(tmp
     (f,) = probe.run()
     assert f.severity is Severity.OK
     assert f.measured["events_checked"] == 1 and f.measured["events_scored_at_as_of"] == 1
-    # The count is over both ends of the as_of window, and the headline says so.
+    # The count is over every as_of the round can draw, and the headline says so.
     window = f"{A.isoformat()} to {(A + timedelta(minutes=35)).isoformat()}"
-    assert f"1 scored at the round's earliest or latest as_of ({window}; state file" in f.headline
+    assert f"1 scored at an as_of the round can draw ({window}; state file" in f.headline
 
 
 def test_an_event_scored_now_with_several_open_legs_names_each(tmp_path):
@@ -379,15 +421,14 @@ NY13 = "WX:DAILY_HIGH:2026-09-13:NY"  # its legs settled across the 09-14 round
 SEP14, SEP21 = "2026-09-14T06:40:00+00:00", "2026-09-21T06:41:00+00:00"
 
 
-def test_a_pair_is_paged_the_day_its_round_is_written_and_a_note_after(tmp_path):
+def test_a_pair_is_paged_until_its_challenger_writes_again_then_a_note(tmp_path):
     """A key two of one θ's rounds hold, one of them the round that θ wrote last, is a
-    loss made today: WARN, paged once. An older pair still inside the horizon is an
-    unpaged NOTE, so one lost week is not re-paged every run for five weeks. Rounds older
-    than SHARED_HORIZON are not compared."""
+    loss that write made: WARN, paged at every run until θ's next round is written. An
+    older pair is an unpaged NOTE, however old (F1's walk is unbounded)."""
     old = "WX:DAILY_HIGH:2026-08-08:NY"
     rounds = {
-        "2026-08-10T06:40:00+00:00": [old],  # 56 days before NOW: outside the horizon
-        "2026-08-17T06:40:00+00:00": [old],  # 48 days: outside too
+        "2026-08-10T06:40:00+00:00": [old],  # 56 days before NOW: still compared
+        "2026-08-17T06:40:00+00:00": [old],
         SEP14: [NY13],
         SEP21: [NY13, MIA20],
         LAST.isoformat(): [MIA20, "WX:DAILY_HIGH:2026-09-27:CHI"],
@@ -398,12 +439,13 @@ def test_a_pair_is_paged_the_day_its_round_is_written_and_a_note_after(tmp_path)
     assert {e["event"]: e["rounds"] for e in warn.measured["lost_events"]} == {
         MIA20: [SEP21, LAST.isoformat()]
     }
-    assert warn.measured["events_lost"] == 1 and warn.measured["events_lost_earlier"] == 1
-    assert MIA20 in warn.headline and NY13 not in warn.headline
+    assert warn.measured["events_lost"] == 1 and warn.measured["events_lost_earlier"] == 2
+    assert MIA20 in warn.headline and NY13 not in warn.headline and old not in warn.headline
     assert {e["event"]: e["rounds"] for e in note.measured["lost_earlier_events"]} == {
-        NY13: [SEP14, SEP21]
+        NY13: [SEP14, SEP21],
+        old: ["2026-08-10T06:40:00+00:00", "2026-08-17T06:40:00+00:00"],
     }
-    assert NY13 in note.headline and old not in note.headline
+    assert NY13 in note.headline and old in note.headline
     assert warn.measured["recorded_rounds"] == 5
     assert warn.measured["rounds_basis"].startswith("state file: 5 recorded round(s) in ")
 
@@ -515,33 +557,30 @@ def test_control_a_readable_state_with_no_rounds_never_falls_back_to_the_inferen
     assert "ledger inference" not in f.measured["rounds_basis"]
 
 
-def test_the_runbook_diagnoses_the_settle_path_before_any_restart():
-    """sibyl-26 and tau, 2026-09-30: the 09-23/26 spread was fixed by #2351/#2356 (deployed
-    09-26 13:32:56Z), not cured by a restart; a restart recovers only the dead-letter path
-    (#2395), so it is prescribed only when that path's log line is found, with the round
-    guard. The log line must be the settler's own."""
+def test_the_runbook_diagnoses_and_escalates_and_never_restarts():
+    """#2395 is fixed by #2449 (the settler asks for a late verdict up to
+    VENUE_SETTLEMENT_BOUND), so no runbook prescribes a restart; the known residual is
+    #2447. The log lines it greps are the settler's own."""
     from sibyl.doctor.probes import weather_straddle as ws
 
-    source = (REPO_ROOT / "src/sibyl/execution/live_trader.py").read_text()
-    assert '"signal settle: dead-lettered %s' in source
+    settler = (REPO_ROOT / "src/sibyl/cli/factory.py").read_text()
+    assert '"weather settle: venue verdict lookup failed' in settler
+    assert '"VENUE_SETTLEMENT_BOUND (%s after its target day ended)' in settler
+    for runbook in (ws.RUNBOOK_AVOIDABLE, ws.RUNBOOK_PENDING, ws.RUNBOOK_SHARED, ws.RUNBOOK_STATE):
+        assert "restart sibyl" not in runbook and "systemctl --user restart" not in runbook
     for runbook in (ws.RUNBOOK_AVOIDABLE, ws.RUNBOOK_PENDING):
-        assert "grep 'signal settle: dead-lettered'" in runbook
-        assert runbook.index("dead-lettered") < runbook.index("systemctl --user restart")
-        assert "Only if that path fired" in runbook and "do not restart" in runbook
-        assert "show -p ActiveEnterTimestamp --value $u" in runbook  # the whole process
-        # A failed round is not running: it must not block the remedy all week.
-        assert "service` prints `inactive` or `failed`" in runbook
-        assert "a running round reads `activating`" in runbook  # a oneshot is never active
-        assert "between Mon 02:30 and 03:10 America/New_York" in runbook
-        assert "once #2395's fix is deployed" in runbook
-        assert "13-19 min" not in runbook and "cleared by a daemon restart" not in runbook
+        assert "never restart a daemon" in runbook
+        assert "grep 'weather settle:'" in runbook
+        assert "'venue verdict lookup failed'" in runbook
+        assert "'past VENUE_SETTLEMENT_BOUND'" in runbook
+        assert "#2447" in runbook and "SIBLING leg is finalized" in runbook
     assert "run_settlement_reconciler.py" in ws.RUNBOOK_AVOIDABLE
     # The page's message carries no names; the runbook points at its details, whose
     # venue_prefix fills the query's LIKE.
     assert "named in the page's details" in ws.RUNBOOK_AVOIDABLE
     assert "LIKE 'VENUE_PREFIX-%'" in ws.RUNBOOK_AVOIDABLE
     # Slack renders <...> as a link or control sequence: no angle-bracket placeholders.
-    for runbook in (ws.RUNBOOK_AVOIDABLE, ws.RUNBOOK_PENDING, ws.RUNBOOK_SHARED):
+    for runbook in (ws.RUNBOOK_AVOIDABLE, ws.RUNBOOK_PENDING, ws.RUNBOOK_SHARED, ws.RUNBOOK_STATE):
         assert "<" not in runbook and ">" not in runbook
 
 
@@ -554,15 +593,43 @@ def test_control_a_readable_state_with_no_rounds_shares_nothing_and_says_so(tmp_
     assert f.measured["events_inferred_split"] == 0
 
 
-def test_a_round_whose_paired_record_is_malformed_contributes_no_keys(tmp_path):
+def test_a_state_whose_every_paired_record_is_unparseable_is_unreadable_never_ok(tmp_path):
+    """A schema change makes every record unparseable: that is an instrument failure
+    (ERROR), not "0 recorded rounds"."""
     path = tmp_path / "state.json"
     path.write_text(json.dumps({"rounds": [
         {"challenger_name": "wx_theta_a", "round_at": LAST.isoformat(),
          "paired": {"events": [[MIA, 1.5, 0.2, 3]]}},  # a Brier outside [0, 1]
+        {"challenger_name": "weather_v2_baseline", "round_at": LAST.isoformat()},
     ]}))  # fmt: skip
     probe, _, _ = _probe(tmp_path, CLEAN_CHI, scored=[MIA], state=path)
+    findings = _by_severity(probe.run())
+    f = findings[Severity.ERROR]
+    assert "none of its 1 paired record(s) parses" in f.measured["rounds_basis"]
+    assert f.measured["recorded_rounds"] is None and f.measured["kind"] == "state"
+    assert Severity.OK not in findings
+
+
+def test_one_unparseable_paired_record_among_readable_ones_holds_no_keys_and_is_counted(
+    tmp_path,
+):
+    bad = {
+        "challenger_name": "wx_theta_b", "round_at": LAST.isoformat(),
+        "paired": {"events": [[MIA, 1.5, 0.2, 3]]},
+    }  # fmt: skip
+    probe, _, _ = _probe(tmp_path, [], scored=[], rounds={LAST.isoformat(): [CHI]},
+                         extra_records=[bad])  # fmt: skip
     (f,) = probe.run()
-    assert f.measured["recorded_rounds"] == 0 and f.measured["events_locked"] == 0
+    assert f.severity is Severity.OK and f.measured["recorded_rounds"] == 1
+    assert "1 paired record(s) the gate cannot parse hold no keys" in f.measured["rounds_basis"]
+
+
+def test_a_state_of_unscored_records_only_is_zero_rounds_not_unreadable(tmp_path):
+    """Records with no paired record at all (unscored rounds) are no schema change."""
+    unscored = [{"challenger_name": "wx_theta_a", "round_at": LAST.isoformat(), "ic": None}]
+    probe, _, _ = _probe(tmp_path, [], scored=[], extra_records=unscored)
+    (f,) = probe.run()
+    assert f.severity is Severity.OK and f.measured["recorded_rounds"] == 0
 
 
 def test_round_at_spellings_of_one_instant_are_one_round(tmp_path):
@@ -597,13 +664,17 @@ def _write(path: Path, text: str) -> Path:
 def test_an_unreadable_state_file_falls_back_to_the_ledger_inference_and_says_so(
     tmp_path, make, why
 ):
-    """Never "no rounds, all clear": the basis names why, and the interval rule runs."""
+    """Never "no rounds, all clear": an ERROR names why, and the interval rule runs as a
+    labelled diagnostic."""
     rows = [
         _row(MIA, "KXHIGHMIA-26SEP26-B88.5", LAST - timedelta(hours=19)),
         _row(MIA, "KXHIGHMIA-26SEP26-T90", LAST + timedelta(hours=7)),
     ]
     probe, _, _ = _probe(tmp_path, rows, scored=[], state=make(tmp_path))
-    f = _by_severity(probe.run())[Severity.WARN]
+    findings = _by_severity(probe.run())
+    assert why in findings[Severity.ERROR].headline
+    assert [e["event"] for e in findings[Severity.ERROR].measured["inferred_split_events"]] == [MIA]
+    f = findings[Severity.WARN]
     assert why in f.measured["rounds_basis"] and "ledger inference" in f.measured["rounds_basis"]
     assert f.measured["recorded_rounds"] is None
     assert f.measured["events_inferred_split"] == 1
@@ -653,16 +724,16 @@ def test_the_default_loader_is_the_rounds_own(tmp_path, monkeypatch):
 
     loader = Loader([CHI])
     monkeypatch.setattr(wf, "load_weather_fitness_rows", loader)
-    probe = WeatherStraddleProbe(FakeDB(CLEAN_CHI), runner=_timer(), state_path=_state(tmp_path))
+    probe = WeatherStraddleProbe(
+        FakeDB(CLEAN_CHI), runner=_timer(), state_path=_state(tmp_path), load_verdicts=Verdicts()
+    )
     probe.run()
-    assert len(loader.calls) == 2  # the earliest and the latest as_of
+    assert len(loader.calls) == 2  # the earliest and the latest as_of: nothing between
 
 
-def test_the_window_is_the_rounds_own_convention_at_both_ends_of_the_as_of_window(
-    tmp_path, monkeypatch
-):
-    """The window is what the round's _round_population computes for an as_of at the
-    calendar's 02:30, start AND end; the second call ends at the latest as_of."""
+def test_every_loader_call_uses_the_rounds_own_window_for_its_as_of(tmp_path, monkeypatch):
+    """Each call's window is what the round's _round_population computes for that as_of:
+    [t - 7d, t), start AND end, never a start shared across as_ofs."""
     from sibyl.research import weather_fitness as wf
 
     seen: list[dict[str, Any]] = []
@@ -676,12 +747,10 @@ def test_the_window_is_the_rounds_own_convention_at_both_ends_of_the_as_of_windo
     probe, _, loader = _probe(tmp_path, CLEAN_CHI, scored=[CHI])
     probe.run()
     first, second = loader.calls
-    assert first["window_start"] == second["window_start"] == seen[0]["start"] == WINDOW_START
-    # Pass 3 is judged at the window end, as the round judges it at its own as_of: at the
-    # earliest, and at the latest, where a determined-only verdict whose 24 h cap expires
-    # inside the random delay has become settleable.
+    assert first["window_start"] == seen[0]["start"] == WINDOW_START
     assert first["window_end"] == seen[0]["end"] == A
     assert second["window_end"] == A + timedelta(minutes=35)
+    assert second["window_start"] == A + timedelta(minutes=35) - timedelta(days=7)
 
 
 def test_round_window_days_is_the_round_units_own():
@@ -863,14 +932,15 @@ def test_the_hours_left_come_from_the_calendar_not_the_timers_draw(tmp_path):
     assert f.measured["hours_to_as_of"] == 6.5
 
 
-def test_the_as_of_is_read_from_list_timers_json_read_only(tmp_path):
+def test_the_clock_is_read_from_list_timers_json_and_the_service_state_read_only(tmp_path):
     runner = _timer()
     probe, _, _ = _probe(tmp_path, CLEAN_CHI, scored=[CHI], runner=runner)
     probe.run()
-    (argv,) = runner.calls
-    assert argv == [
-        "systemctl", "--user", "list-timers", "--all", "-o", "json",
-        "sibyl-tournament-round@weather.timer",
+    assert runner.calls == [
+        ["systemctl", "--user", "list-timers", "--all", "-o", "json",
+         "sibyl-tournament-round@weather.timer"],
+        ["systemctl", "--user", "show", "-p", "ActiveState", "--value",
+         "sibyl-tournament-round@weather.service"],
     ]  # fmt: skip
 
 
@@ -907,14 +977,16 @@ def test_the_entry_is_the_round_timer_s_own_even_when_another_is_listed_first(tm
     ],
     ids=["show-shaped", "not-listed", "a-scalar", "a-mapping"],
 )
-def test_a_timer_answer_it_cannot_read_falls_back_to_the_calendar(tmp_path, answer):
+def test_a_timer_answer_it_cannot_read_falls_back_to_the_calendar_and_warns(tmp_path, answer):
+    """Sunday 20:00 (pre-round): answered by the calendar, with the clock WARN, never an
+    OK; the last trigger is UNKNOWN, never a stand-in instant."""
     probe, _, _ = _probe(
         tmp_path, CLEAN_CHI, scored=[CHI], runner=lambda argv, t: CommandResult(0, answer)
     )
     (f,) = probe.run()
+    assert f.severity is Severity.WARN and f.measured["kind"] == "clock"
     assert f.measured["clock_source"].startswith("calendar")
-    assert f.measured["last_trigger"] == WINDOW_START.isoformat()
-    assert f.measured["scheduled_as_of"] is None
+    assert f.measured["last_trigger"] is None and f.measured["scheduled_as_of"] is None
 
 
 def test_a_silent_failing_systemctl_is_named_by_its_return_code(tmp_path):
@@ -927,19 +999,20 @@ def test_a_silent_failing_systemctl_is_named_by_its_return_code(tmp_path):
 
 def test_a_failing_systemctl_falls_back_to_the_calendar_naming_it(tmp_path):
     probe, _, _ = _probe(tmp_path, CLEAN_CHI, scored=[CHI], runner=_timer(rc=1))
-    (f,) = probe.run()
-    assert f.severity is Severity.OK  # no last trigger known: never read as a missed fire
+    (f,) = probe.run()  # the clock WARN only: no "no next elapse" NOTE on the calendar path
+    assert f.severity is Severity.WARN and f.measured["kind"] == "clock"
     assert f.measured["clock_source"] == "calendar (systemctl: Failed)"
 
 
 @pytest.mark.parametrize(
     "value", [0, None, "1790578271871506", True], ids=["zero", "null", "string", "bool"]
 )
-def test_a_last_trigger_it_cannot_read_takes_the_calendar_s_and_says_so(tmp_path, value):
+def test_a_last_trigger_it_cannot_read_is_unknown_and_warns_before_the_round(tmp_path, value):
     probe, _, _ = _probe(tmp_path, CLEAN_CHI, scored=[CHI], runner=_timer(last_fire=value))
     (f,) = probe.run()
-    assert f.measured["clock_source"] == "timer (no last trigger: calendar)"
-    assert f.measured["last_trigger"] == WINDOW_START.isoformat()
+    assert f.severity is Severity.WARN and f.measured["kind"] == "clock"
+    assert f.measured["clock_source"] == "timer (never triggered)"
+    assert f.measured["last_trigger"] is None
     assert f.measured["scheduled_as_of"] == SCHEDULED.isoformat()
 
 
@@ -1174,8 +1247,9 @@ def test_malformed_records_contribute_nothing_and_raise_nothing(tmp_path):
     assert f.severity is Severity.OK and f.measured["recorded_rounds"] == 1
 
 
-def test_the_fallback_is_quiet_on_events_with_no_settled_leg(tmp_path):
-    """gmk's commonest shape: every leg open, or open on its latest pass only."""
+def test_the_fallback_infers_nothing_on_events_with_no_settled_leg(tmp_path):
+    """gmk's commonest shape: every leg open, or open on its latest pass only. The
+    unreadable state is still an ERROR, never an OK."""
     rows = [
         _row(NY, "KXHIGHNY-26OCT03-B70.5", None),
         _row(NY, "KXHIGHNY-26OCT03-T74", None),
@@ -1188,7 +1262,7 @@ def test_the_fallback_is_quiet_on_events_with_no_settled_leg(tmp_path):
     ]  # fmt: skip
     probe, _, _ = _probe(tmp_path, rows, scored=[], state=tmp_path / "missing.json")
     (f,) = probe.run()
-    assert f.severity is Severity.OK and f.measured["events_inferred_split"] == 0
+    assert f.severity is Severity.ERROR and f.measured["events_inferred_split"] == 0
     assert f.measured["events_with_open_legs"] == 2
 
 
@@ -1255,14 +1329,292 @@ def test_inside_the_firing_window_the_probe_refuses(tmp_path, now, last_fire, re
         assert probe.run()
 
 
-def test_a_round_exactly_at_the_horizon_is_still_compared(tmp_path):
-    """The horizon is inclusive: a round recorded exactly SHARED_HORIZON before now still
-    counts (pinned at the instant)."""
-    from sibyl.doctor.probes.weather_straddle import SHARED_HORIZON
-
-    edge = (NOW - SHARED_HORIZON).isoformat()
-    key = "WX:DAILY_HIGH:2026-08-30:NY"
-    rounds = {edge: [key], "2026-09-07T06:40:00+00:00": [key]}
+def test_an_old_holder_past_any_horizon_still_makes_a_loss(tmp_path):
+    """F1 walks a θ's rounds until three are counted, skipping any number that are shared
+    or unspaced, so a holder 60 days back can still cost a round. With three rounds
+    between (skipped here or not), the pair with θ's last write is still paged."""
+    key = "WX:DAILY_HIGH:2026-07-30:NY"
+    rounds = {
+        "2026-08-03T06:40:00+00:00": [key],  # 62 days before NOW
+        "2026-08-10T06:40:00+00:00": ["WX:DAILY_HIGH:2026-08-08:NY"],
+        "2026-08-17T06:40:00+00:00": ["WX:DAILY_HIGH:2026-08-15:NY"],
+        "2026-08-24T06:40:00+00:00": ["WX:DAILY_HIGH:2026-08-22:NY"],
+        LAST.isoformat(): [key, MIA],
+    }
     probe, _, _ = _probe(tmp_path, [], scored=[], rounds=rounds)
     f = _by_severity(probe.run())[Severity.WARN]
-    assert [e["event"] for e in f.measured["lost_events"]] == [key]
+    assert {e["event"]: e["rounds"] for e in f.measured["lost_events"]} == {
+        key: ["2026-08-03T06:40:00+00:00", LAST.isoformat()]
+    }
+
+
+def test_a_key_three_rounds_of_one_challenger_hold_is_lost_naming_all_three(tmp_path):
+    rounds = {SEP14: [NY13], SEP21: [NY13], LAST.isoformat(): [NY13]}
+    probe, _, _ = _probe(tmp_path, [], scored=[], rounds=rounds)
+    f = _by_severity(probe.run())[Severity.WARN]
+    assert {e["event"]: e["rounds"] for e in f.measured["lost_events"]} == {
+        NY13: [SEP14, SEP21, LAST.isoformat()]
+    }
+
+
+@pytest.mark.parametrize(
+    "newest",
+    [
+        {"paired": {"events": [[MIA, 1.5, 0.2, 3]]}},  # a Brier the gate refuses
+        {},  # unscored: no paired record at all
+    ],
+    ids=["malformed", "unscored"],
+)
+def test_a_newest_record_the_gate_cannot_read_still_counts_as_the_last_write(tmp_path, newest):
+    """An older pair must not look newly lost because θ's newest record holds no keys:
+    that record is still θ's last write, so the older pair is a NOTE, never paged."""
+    rounds = {SEP14: [NY13], SEP21: [NY13]}
+    record = {"challenger_name": "wx_theta_a", "round_at": LAST.isoformat(), "ic": 0.8}
+    probe, _, _ = _probe(tmp_path, [], scored=[], rounds=rounds, extra_records=[record | newest])
+    findings = _by_severity(probe.run())
+    assert Severity.WARN not in findings
+    lost_earlier = findings[Severity.NOTE].measured["lost_earlier_events"]
+    assert [e["event"] for e in lost_earlier] == [NY13]
+
+
+def test_an_event_no_longer_in_play_is_named_with_its_venue_prefix_from_the_ledger(tmp_path):
+    """A lost key whose legs have all left the live read still gets its venue prefix,
+    from one of its own legs in the ledger: the venue's spelling, never built."""
+    rounds = {SEP14: [NY13], LAST.isoformat(): [NY13]}
+    legs_of = [{"event_ticker": NY13, "leg": "KXHIGHNY-26SEP13-B70.5"}]
+    probe, db, _ = _probe(tmp_path, [], scored=[], rounds=rounds, legs_of=legs_of)
+    (event,) = _by_severity(probe.run())[Severity.WARN].measured["lost_events"]
+    assert event["venue_prefix"] == "KXHIGHNY-26SEP13"
+    (asked,) = [p for q, p in zip(db.queries, db.params, strict=True) if "AS leg" in q]
+    assert asked == ([NY13],)
+
+
+def test_no_prefix_lookup_is_made_when_every_named_event_is_in_play(tmp_path):
+    probe, db, _ = _probe(tmp_path, PARTIAL_NY, scored=[NY], rounds={LAST.isoformat(): [NY]})
+    probe.run()
+    assert not [q for q in db.queries if "AS leg" in q]
+
+
+# -- the round-2 panel's fold (T1-T9) --------------------------------------------------
+
+MON_0400 = datetime(2026, 10, 5, 8, 0, tzinfo=UTC)  # Mon 04:00 EDT, the post-round run
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [
+        _timer(last_fire=0),  # listed, never triggered
+        _timer(rc=1),  # systemctl failed
+        lambda argv, t: CommandResult(0, "[]"),  # the timer is not listed
+    ],
+    ids=["never-fired", "systemctl-failed", "not-listed"],
+)
+def test_an_unknown_last_trigger_after_the_slot_is_refused(tmp_path, runner):
+    """After Monday's slot, with no firing evidence, the calendar would give a confident
+    answer about NEXT week's round: refused, never an OK."""
+    probe, _, _ = _probe(tmp_path, CLEAN_CHI, scored=[CHI], now=MON_0400, runner=runner)
+    with pytest.raises(SkipProbe, match="last trigger is unknown"):
+        probe.run()
+
+
+@pytest.mark.parametrize(
+    ("now", "refuses"),
+    [
+        (A - timedelta(hours=12), False),  # the lead's first instant: answered, with the WARN
+        (A - timedelta(hours=12, microseconds=1), True),  # a microsecond before it
+    ],
+    ids=["at-the-lead", "just-before"],
+)
+def test_the_pre_round_lead_is_pinned_at_the_instant(tmp_path, now, refuses):
+    probe, _, _ = _probe(tmp_path, CLEAN_CHI, scored=[CHI], now=now, runner=_timer(last_fire=0))
+    if refuses:
+        with pytest.raises(SkipProbe, match="last trigger is unknown"):
+            probe.run()
+    else:
+        assert probe.run()[0].measured["kind"] == "clock"
+
+
+def test_the_pre_round_runs_answer_and_the_post_round_run_refuses_an_unknown_trigger():
+    """PRE_ROUND_LEAD covers the straddle timer's pre-round fires (Sun 20:00, Mon 01:30)
+    and not its post-round one (Mon 04:00), whose next round is a week out."""
+    from zoneinfo import ZoneInfo
+
+    from sibyl.doctor.probes.weather_straddle import PRE_ROUND_LEAD, calendar_window
+
+    timer = (REPO_ROOT / "deploy/systemd-user/sibyl-weather-straddle.timer").read_text()
+    specs = re.findall(r"^OnCalendar=(\w{3}) \*-\*-\* (\d\d):(\d\d):00 (\S+)$", timer, re.M)
+    assert len(specs) == 3
+    day = {"Sun": datetime(2026, 10, 4), "Mon": datetime(2026, 10, 5)}
+    answered = []
+    for dow, hh, mm, tz in specs:
+        fire = day[dow].replace(hour=int(hh), minute=int(mm), tzinfo=ZoneInfo(tz))
+        next_start, _ = calendar_window(fire.astimezone(UTC))
+        answered.append(fire.astimezone(UTC) >= next_start - PRE_ROUND_LEAD)
+    assert answered == [True, True, False]
+
+
+def test_a_calendar_clock_is_never_a_clean_ok(tmp_path):
+    """Any calendar-sourced clock carries the clock WARN, even when nothing else is found."""
+    probe, _, _ = _probe(tmp_path, [], scored=[], runner=_timer(rc=1))
+    findings = probe.run()
+    assert [f.severity for f in findings] == [Severity.WARN]
+    assert "answering about the round at" in findings[0].headline
+
+
+@pytest.mark.parametrize("state", ["active", "activating", "deactivating", "reloading"])
+def test_a_running_round_is_refused(tmp_path, state):
+    """Its recorded round may land after the firing window closes."""
+    probe, _, _ = _probe(tmp_path, CLEAN_CHI, scored=[CHI], runner=_timer(service=state))
+    with pytest.raises(SkipProbe, match=f"is {state}"):
+        probe.run()
+
+
+@pytest.mark.parametrize(
+    "state", ["inactive", "failed", None], ids=["inactive", "failed", "unread"]
+)
+def test_a_round_that_is_not_running_is_answered(tmp_path, state):
+    probe, _, _ = _probe(tmp_path, CLEAN_CHI, scored=[CHI], runner=_timer(service=state))
+    assert probe.run()[0].severity is Severity.OK
+
+
+# A head-band event: its legs settled in the first minutes of the round's earliest window,
+# so they LEAVE it inside the as_of window (OpenAI's A/B/C). Its target day is the day
+# before the window opens.
+HB = "WX:DAILY_HIGH:2026-09-27:NY"
+B_AT = WINDOW_START + timedelta(minutes=5)  # an uncaptured leg: the event is undecided
+A_AT = WINDOW_START + timedelta(minutes=20)  # the settled leg the round would score on
+HEAD_BAND = [
+    _row(HB, "KXHIGHNY-26SEP27-B70.5", B_AT, predicted=datetime(2026, 9, 27, 9, tzinfo=UTC)),
+    _row(HB, "KXHIGHNY-26SEP27-B72.5", A_AT, predicted=datetime(2026, 9, 27, 9, tzinfo=UTC)),
+    _row(HB, "KXHIGHNY-26SEP27-T74", None, predicted=datetime(2026, 9, 27, 9, tzinfo=UTC)),
+]
+EPS = timedelta(microseconds=1)
+DAY7 = timedelta(days=7)
+
+
+def test_an_event_scored_only_between_two_leg_exits_is_caught(tmp_path):
+    """B leaves the window at +5 min (the event becomes decidable), A at +20 min (it has no
+    row left): scored ONLY in between. Evaluating at the two ends alone misses it."""
+    loader = Loader(fn=lambda ws, we: [HB] if B_AT < ws <= A_AT else [])
+    probe, _, _ = _probe(tmp_path, HEAD_BAND, loader=loader)
+    findings = _by_severity(probe.run())
+    (event,) = findings[Severity.CRITICAL].measured["avoidable_events"]
+    assert event["event"] == HB and event.get("only_if_the_round_draws_late") is True
+    assert [c["window_end"] for c in loader.calls] == [
+        A,
+        B_AT + DAY7 + EPS,
+        A_AT + DAY7 + EPS,
+        A + timedelta(minutes=35),
+    ]
+    assert all(c["window_start"] == c["window_end"] - DAY7 for c in loader.calls)
+
+
+def test_a_verdict_ripening_mid_window_is_a_breakpoint(tmp_path):
+    """A determined-only verdict first captured 23 h 50 min before A becomes settleable at
+    A + 10 min; with A's leg leaving at +20 min, the event is scored only in between."""
+    rows = [HEAD_BAND[1], HEAD_BAND[2]]
+    ripe = A + timedelta(minutes=10)
+    verdicts = Verdicts({"KXHIGHNY-26SEP27-T74": ripe - timedelta(hours=24)})
+    loader = Loader(fn=lambda ws, we: [HB] if we >= ripe and ws <= A_AT else [])
+    probe, _, _ = _probe(tmp_path, rows, loader=loader, verdicts=verdicts)
+    (event,) = _by_severity(probe.run())[Severity.CRITICAL].measured["avoidable_events"]
+    assert event.get("only_if_the_round_draws_late") is True
+    assert ripe in [c["window_end"] for c in loader.calls]
+
+
+def test_the_verdict_lookup_asks_for_priced_and_captured_legs(tmp_path):
+    """A leg the venue captured but the cohort never priced still decides its event."""
+    verdicts = Verdicts()
+    probe, _, _ = _probe(
+        tmp_path, PARTIAL_NY, scored=[], verdicts=verdicts, captured=["KXHIGHNY-26OCT03-B72.5"]
+    )
+    probe.run()
+    (asked,) = verdicts.asked
+    assert asked == ["KXHIGHNY-26OCT03-B70.5", "KXHIGHNY-26OCT03-B72.5", "KXHIGHNY-26OCT03-T74"]
+
+
+def test_a_failed_verdict_lookup_for_the_breakpoints_is_an_error_never_all_clear(tmp_path):
+    probe, _, _ = _probe(tmp_path, PARTIAL_NY, verdicts=Verdicts(lookup_failed=True))
+    (result,) = run_probes([probe])
+    assert result.severity is Severity.ERROR and "lookup failed" in (result.error or "")
+
+
+@pytest.mark.parametrize(
+    ("settled", "ripe", "inside"),
+    [
+        # The ends are always evaluated, so each edge is pinned a microsecond inside and
+        # a microsecond outside [earliest, latest].
+        (A + timedelta(minutes=35) - DAY7 - 2 * EPS, None, A + timedelta(minutes=35) - EPS),
+        (A + timedelta(minutes=35) - DAY7, None, None),  # leaves a µs after the latest
+        (A - DAY7 - 2 * EPS, None, None),  # gone a µs before the earliest
+        (A - DAY7, None, A + EPS),  # in at the earliest (its start is inclusive), gone after
+        (None, A + EPS, A + EPS),  # ripening a µs after the earliest
+        (None, A - EPS, None),  # ripe before it: the earliest already judges it
+        (None, A + timedelta(minutes=35) - EPS, A + timedelta(minutes=35) - EPS),
+        (None, A + timedelta(minutes=35) + EPS, None),  # after the latest
+    ],
+    ids=["exit-inside-latest", "exit-after-latest", "exit-before-earliest",
+         "exit-inside-earliest", "ripe-inside-earliest", "ripe-before-earliest",
+         "ripe-inside-latest", "ripe-after-latest"],
+)  # fmt: skip
+def test_the_breakpoints_are_pinned_at_their_edges(settled, ripe, inside):
+    from sibyl.doctor.probes.weather_straddle import RoundClock, as_of_breakpoints
+
+    hi = A + timedelta(minutes=35)
+    clock = RoundClock(A, hi, WINDOW_START, None, LAST, "timer")
+    points = as_of_breakpoints(
+        clock,
+        [settled] if settled else [],
+        [ripe - timedelta(hours=24)] if ripe else [],
+        max_wait=timedelta(hours=24),
+    )
+    assert points == sorted({A, hi} | ({inside} if inside else set()))
+
+
+def test_the_state_error_still_reports_an_avoidable_event(tmp_path):
+    """The avoidable half does not depend on the state file: it still pages CRITICAL."""
+    probe, _, _ = _probe(tmp_path, PARTIAL_NY, scored=[NY], state=tmp_path / "missing.json")
+    findings = _by_severity(probe.run())
+    assert findings[Severity.CRITICAL].measured["events_avoidable"] == 1
+    assert findings[Severity.ERROR].measured["kind"] == "state"
+
+
+def test_a_locked_partial_event_is_not_also_pending(tmp_path):
+    rows = [_row(MIA, "KXHIGHMIA-26SEP26-B88.5", datetime(2026, 9, 27, 12, tzinfo=UTC)),
+            _row(MIA, "KXHIGHMIA-26SEP26-T92", None)]  # fmt: skip
+    probe, _, _ = _probe(tmp_path, rows, scored=[], rounds={LAST.isoformat(): [MIA]})
+    findings = _by_severity(probe.run())
+    assert findings[Severity.WARN].measured["events_locked"] == 1
+    assert Severity.NOTE not in findings
+
+
+class _RecordingCm:
+    """A borrowed connection whose exit records what it was handed."""
+
+    def __init__(self, conn):
+        self.conn, self.exits = conn, []
+
+    def __enter__(self):
+        return self.conn
+
+    def __exit__(self, *exc):
+        self.exits.append(exc)
+        return False
+
+
+def test_the_borrowed_connection_exits_with_what_the_body_raised(tmp_path):
+    from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
+
+    db = _PooledDB(CLEAN_CHI)
+    cm = _RecordingCm(db)
+    db.get_connection = lambda: cm  # type: ignore[method-assign]
+    boom = Loader([CHI])
+    boom.fn = lambda ws, we: (_ for _ in ()).throw(ValueError("loader broke"))
+    probe = WeatherStraddleProbe(
+        db, runner=_timer(), state_path=_state(tmp_path), load_population=boom,
+        load_verdicts=Verdicts(),
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="loader broke"):
+        probe.run()
+    ((exc_type, exc, _tb),) = cm.exits
+    assert exc_type is ValueError and str(exc) == "loader broke"

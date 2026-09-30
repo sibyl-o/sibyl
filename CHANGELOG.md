@@ -155,28 +155,32 @@ single source of truth going forward.
   event with any counted round, so under bar v3 the earliest flip slides a week, and the
   round says nothing.
   - `sibyl doctor run --probe weather_straddle` (read-only, in the daily digest too) asks
-    with the round's own code. CRITICAL: the events the round's loader would score at
-    its earliest or latest as_of that still have open legs (avoidable). WARN: events a
-    recorded round already holds that are scored again or still open (locked), and a key
-    two of one challenger's recorded rounds hold, one of them the round it wrote last
-    (lost, paged the day it happens), read per challenger from the weather state file
-    (F1's input; the probe over-approximates F1, which also drops non-evidence records),
-    with a labelled ledger-interval fallback when it cannot be read. NOTE: partial events
-    the round would not score (pending), an older loss still inside 35 days, and a round
-    timer with no next elapse.
+    with the round's own code. CRITICAL: the events the round's loader, with the round's
+    own window, would score at an as_of it can draw (both ends of the as_of window and
+    every instant between where its answer can change: a leg leaving the window, a
+    determined-only verdict turning settleable) that still have open legs (avoidable).
+    WARN: events a recorded round already holds that are scored again or still open
+    (locked), and a key two of one challenger's recorded rounds hold, one of them the
+    round it wrote last (lost, paged at every run until that challenger writes again),
+    read per challenger from the weather state file over every retained round (F1's
+    input, over-approximated); and a round timer whose last trigger is unknown (answered
+    by the calendar, never an OK). ERROR: the state file cannot be read, or none of its
+    paired records parses (the locked/lost half is blind; a labelled ledger inference is
+    a diagnostic). NOTE: partial events the round would not score (pending), an earlier
+    loss, and a round timer with no next elapse.
   - The as_of window is the calendar's Mon 02:30 America/New_York plus the timer's
-    delay and a 5-minute margin; inside it the probe refuses, and so it does when the
-    timer's last trigger shows this week's round has not fired. The timer's current draw
-    is re-rolled on daemon-reload, so it is shown, not trusted. Every read runs in one READ
-    ONLY transaction with a statement timeout.
+    delay and a 5-minute margin. The probe refuses inside it, while the round's service
+    is running, when the timer's last trigger shows this week's round has not fired, and
+    with that trigger unknown outside the 12 h before the next round. The timer's current
+    draw is re-rolled on daemon-reload, so it is shown, not trusted. Every read runs in
+    one READ ONLY transaction with a statement timeout.
   - `sibyl-weather-straddle.timer` (Sun 20:00, Mon 01:30, Mon 04:00) runs
-    `scripts/weather_straddle_check.py`, which pages with the hours left and exits 1
-    when a page is not delivered, has no destination, or is answered True while the
-    notifier's own send counter does not move.
-  - The runbook diagnoses the settle path's dead-letter log line (#2395) over each
-    daemon's current process before it prescribes a restart, restarts only if that path
-    fired and only while the round is `inactive` or `failed`, and says why the settlement
-    reconciler is not an on-demand settle.
+    `scripts/weather_straddle_check.py`, which pages with the hours left and exits 1 on
+    an ERROR finding, a refusal, or a page not delivered: no destination, or answered
+    True while the notifier's own send counter does not move.
+  - The runbook diagnoses the settle path from the settler's own log lines and the venue
+    store, escalates (the capture tail on #2447), never prescribes a restart (#2395 is
+    fixed by #2449), and says why the settlement reconciler is not an on-demand settle.
 
 - **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
   complete, consistent evidence record — parent, measured baseline, effective
