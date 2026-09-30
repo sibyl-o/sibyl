@@ -17,8 +17,10 @@ FROZEN UNTIL v3's LOOK-1 (V4_DESIGN.md §9). This table has NO live consumer. Th
 ``CITY_STATIONS`` / ``CITY_COORDS``, the realized-scalar reader and the settle gate stay
 as they are, because the settle gate feeds the ``settled_at`` that v3's weekly windows
 read. ``importers_of_table`` makes the freeze mechanical:
-``test_venue_stations_freeze.py`` fails if any module under ``src/sibyl`` other than this
-one and the R4 probe imports it.
+``test_venue_stations_freeze.py`` fails if any file under ``src/sibyl``, ``scripts/`` or
+``tools/`` other than this module and the R4 probe imports it. The scanner is a tripwire
+against an ACCIDENTAL consumer, not a security boundary: it reads literal module names, so
+a computed string, ``spec_from_file_location`` or ``exec`` is out of its scope.
 
 Four series are listed but thin (median event volume below about 13k contracts, worst leg
 spread 10-18c; brief A, 2026-09-30). They are in the table, flagged ``deferred``, because
@@ -359,6 +361,25 @@ def parse_rules(rules_primary: str | None) -> tuple[str, str, str] | None:
     return station.group("city"), station.group("cli"), source.group("source").strip()
 
 
+#: The two phrases of ``rules_primary`` that roll with every market: the day ("for Oct 1,
+#: 2026") and the strike ("between 69-70", "less than 76", "greater than 83", before the °).
+_DAY = re.compile(r"\bfor [A-Z][a-z]{2,8} \d{1,2}, \d{4}\b")
+_NUM = r"-?\d+(?:\.\d+)?"
+_STRIKE = re.compile(rf"\b(?:between {_NUM}-{_NUM}|less than {_NUM}|greater than {_NUM})(?=°)")
+
+
+def rules_template(rules_primary: str | None) -> str | None:
+    """``rules_primary`` with its day and strike masked, or None.
+
+    Every other word is kept: "maximum", "°", "fahrenheit", the station, the source, the
+    resolution. Every leg of a series' ladder therefore shares one template, and a change
+    to what the market settles on ("maximum" to "average", fahrenheit to celsius) does not.
+    """
+    if not rules_primary:
+        return None
+    return _STRIKE.sub("<STRIKE>", _DAY.sub("for <DAY>", rules_primary))
+
+
 def load_snapshot() -> dict[str, Any]:
     """The committed venue snapshot (read-only)."""
     with SNAPSHOT_PATH.open(encoding="utf-8") as fh:
@@ -373,6 +394,7 @@ def _module_name(path: Path, src_root: Path) -> str:
 def _imports_table(tree: ast.AST, module: str, is_package: bool) -> bool:
     package = module if is_package else module.rpartition(".")[0]
     parent, _, leaf = TABLE_MODULE.rpartition(".")
+    loaders = _loader_names(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             if any(
@@ -389,35 +411,97 @@ def _imports_table(tree: ast.AST, module: str, is_package: bool) -> bool:
                 return True
             if base == parent and any(a.name == leaf for a in node.names):
                 return True
-        elif isinstance(node, ast.Call) and node.args:
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            arg = node.args[0]
-            if (
-                name in ("import_module", "__import__")
-                and isinstance(arg, ast.Constant)
-                and arg.value == TABLE_MODULE
-            ):
-                return True
+        elif isinstance(node, ast.Call) and _call_imports_table(node, loaders, parent, leaf):
+            return True
     return False
 
 
-def importers_of_table(src_root: Path) -> set[str]:
-    """Every module under ``src_root/sibyl`` that imports this table, as ``sibyl/...py``.
+def _literal(node: ast.AST | None) -> str | None:
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
-    The freeze test's scanner. It sees ``import``, ``from ... import`` (absolute and
-    relative) and ``importlib.import_module`` / ``__import__`` with the module's name.
+
+def _argument(call: ast.Call, position: int, keyword: str) -> ast.AST | None:
+    if len(call.args) > position:
+        return call.args[position]
+    return next((k.value for k in call.keywords if k.arg == keyword), None)
+
+
+def _loader_names(tree: ast.AST) -> set[str]:
+    """``import_module``, ``__import__`` and any local alias of importlib's import_module."""
+    names = {"import_module", "__import__"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            names |= {a.asname or a.name for a in node.names if a.name == "import_module"}
+    return names
+
+
+def _call_imports_table(call: ast.Call, loaders: set[str], parent: str, leaf: str) -> bool:
+    """A literal ``import_module(...)`` / ``__import__(...)`` naming this table."""
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+    if name not in loaders:
+        return False
+    target = _literal(_argument(call, 0, "name"))
+    if target is None:
+        return False
+    if name == "__import__":
+        fromlist = _argument(call, 3, "fromlist")
+        wanted = (
+            {_literal(e) for e in fromlist.elts}
+            if isinstance(fromlist, ast.List | ast.Tuple)
+            else set()
+        )
+        return (
+            target == TABLE_MODULE
+            or target.startswith(TABLE_MODULE + ".")
+            or (target == parent and leaf in wanted)
+        )
+    if target.startswith("."):  # import_module(".venue_stations", "sibyl.domains.weather")
+        package = _literal(_argument(call, 1, "package"))
+        if package is None:
+            return False
+        rest = target.lstrip(".")
+        anchor = package.split(".")
+        anchor = anchor[: len(anchor) - (len(target) - len(rest) - 1)]
+        target = ".".join([*anchor, *([rest] if rest else [])])
+    return target == TABLE_MODULE or target.startswith(TABLE_MODULE + ".")
+
+
+#: Where a consumer could live, relative to the repository root.
+_SCANNED = ("src/sibyl", "scripts", "tools")
+_SKIPPED_DIRS = {"site-packages", "node_modules", "__pycache__"}
+
+
+def importers_of_table(repo_root: Path) -> set[str]:
+    """Every file that imports this table, as a repo-relative path.
+
+    The freeze test's scanner, over ``src/sibyl``, ``scripts/`` and ``tools/``. It sees
+    ``import``, ``from ... import`` (absolute and relative), ``importlib.import_module``
+    (absolute, relative with a package, aliased, by keyword) and ``__import__`` (with or
+    without ``fromlist``), each with a LITERAL module name. A tripwire against an
+    accidental consumer, not a security boundary: computed names are out of scope.
     """
     found: set[str] = set()
-    for path in sorted((src_root / "sibyl").rglob("*.py")):
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-        except SyntaxError:
+    src = repo_root / "src"
+    for top in _SCANNED:
+        base = repo_root / top
+        if not base.is_dir():
             continue
-        module = _module_name(path, src_root)
-        is_package = path.name == "__init__.py"
-        if is_package:
-            module = module.rpartition(".")[0]
-        if _imports_table(tree, module, is_package):
-            found.add(path.relative_to(src_root).as_posix())
+        for path in sorted(base.rglob("*.py")):
+            parts = path.relative_to(base).parts
+            if any(p.startswith(".") or p in _SKIPPED_DIRS for p in parts):
+                continue
+            try:
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+            except (SyntaxError, ValueError):
+                continue
+            if top.startswith("src/"):
+                module = _module_name(path, src)
+                is_package = path.name == "__init__.py"
+                if is_package:
+                    module = module.rpartition(".")[0]
+            else:
+                module, is_package = "", False  # a script is not a module of the sibyl package
+            if _imports_table(tree, module, is_package):
+                found.add(path.relative_to(repo_root).as_posix())
     return found

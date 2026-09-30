@@ -135,7 +135,12 @@ _URL = "https://hooks.example.test/sibyl"
 def _real_notifier(monkeypatch, tmp_path, send_ok=None, **config):
     from sibyl.monitoring.webhooks import WebhookConfig, WebhookNotifier
 
-    for var in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL_PAGES", "SLACK_CHANNEL_OPS", "SLACK_CHANNEL_DIGEST"):
+    for var in (
+        "SLACK_BOT_TOKEN",
+        "SLACK_CHANNEL_PAGES",
+        "SLACK_CHANNEL_OPS",
+        "SLACK_CHANNEL_DIGEST",
+    ):
         monkeypatch.delenv(var, raising=False)
     notifier = WebhookNotifier(
         WebhookConfig(fallback_path=str(tmp_path / "failed_webhooks.jsonl"), **config)
@@ -160,9 +165,7 @@ def _real_notifier(monkeypatch, tmp_path, send_ok=None, **config):
     ],
     ids=["disabled", "no-destination", "event-filtered", "send-failed", "delivered"],
 )
-def test_42_means_the_real_notifier_sent_the_page(
-    monkeypatch, tmp_path, config, send_ok, expected
-):
+def test_42_means_the_real_notifier_sent_the_page(monkeypatch, tmp_path, config, send_ok, expected):
     notifier = _real_notifier(monkeypatch, tmp_path, send_ok, **config)
     rc, _ = _main(monkeypatch, _Probe((Severity.CRITICAL,)), notifier)
     assert rc == expected

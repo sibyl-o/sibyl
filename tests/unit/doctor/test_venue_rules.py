@@ -107,10 +107,17 @@ def _venue(
                     for i, t in enumerate(texts)
                 ]
             }
-        # any status, newest first: a listed series with nothing open
+        # any status: a listed series with nothing open. Only markets that closed after the
+        # snapshot was captured can show a drift since it; the older one must be ignored.
         if ticker in closed:
             text = closed_rules.get(ticker, SNAPSHOT["series"][ticker]["rules_primary"])
-            return {"markets": [{"ticker": f"{ticker}-26SEP30-T70", "rules_primary": text}]}
+            old = "If the highest temperature recorded at Nowhere (CLIXYZ) is 70°, per the NWS."
+            return {
+                "markets": [
+                    {"ticker": f"{ticker}-26AUG01-T70", "rules_primary": old, "close_time": "2026-08-02T04:59:00Z"},
+                    {"ticker": f"{ticker}-26OCT01-T70", "rules_primary": text, "close_time": "2026-10-02T04:59:00Z"},
+                ]
+            }  # fmt: skip
         return {"markets": []}
 
     fetch.calls = calls  # type: ignore[attr-defined]
@@ -396,9 +403,7 @@ def test_a_listed_series_with_no_open_market_is_a_warning_and_its_rules_are_stil
 def test_a_station_drift_on_a_series_with_nothing_open_is_still_critical():
     text = SNAPSHOT["series"]["KXHIGHTBOS"]["rules_primary"]
     cli = re.search(r"\((CLI[A-Z]{3})\)", text).group(1)
-    fetch = _venue(
-        closed=("KXHIGHTBOS",), closed_rules={"KXHIGHTBOS": text.replace(cli, "CLIXXX")}
-    )
+    fetch = _venue(closed=("KXHIGHTBOS",), closed_rules={"KXHIGHTBOS": text.replace(cli, "CLIXXX")})
     findings = _run(fetch)
     (crit,) = _critical(findings)
     assert crit.measured["drift"]["KXHIGHTBOS"]["kind"] == "station_or_source"

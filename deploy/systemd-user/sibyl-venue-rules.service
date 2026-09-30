@@ -29,8 +29,17 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/doctor_pr
 # the unit on its own.
 SuccessExitStatus=0 42
 
-# About 57 public GETs paced 1.2 s apart: about 70 s. 600 s allows a slow venue.
-TimeoutStartSec=600
+# About 57 public GETs paced 1.2 s apart: about 70 s on a healthy venue. The worst case is
+# bounded by the probe itself: it stops (ERROR) once a run passes DEADLINE_S = 1200 s, and
+# the request then in flight can take at most WORST_REQUEST_S = 3 attempts x 20 s timeout
+# + 5 s + 15 s backoff + 1.2 s pause = 81.2 s. 1200 + 81.2 + 60 s for the interpreter
+# start and the page = 1341.2 s, so 1500 s (tests/unit/deploy/test_venue_rules_unit.py
+# checks the inequality against the probe's constants).
+TimeoutStartSec=1500
+# Measured 2026-09-30 on the Mac, `doctor_probe_alert.py --probe venue_rules --no-alert`
+# against the live venue: 57 requests, 72 s, peak RSS 189,530,112 bytes (about 190 MB; the
+# weather package brings pandas, numpy, scipy and sklearn, not torch). 512M is about 2.7x.
+# Re-measured on gmk at deploy.
 MemoryMax=512M
 NoNewPrivileges=yes
 StandardOutput=journal
