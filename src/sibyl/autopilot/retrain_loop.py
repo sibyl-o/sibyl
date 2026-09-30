@@ -2233,7 +2233,8 @@ def canary_check(
       held unless Layer 1 passes (enough live-settled rebalances clearing the bar).
 
     WS1 PR-2 (paper actuation) adds the ``paper_active`` waypoint, ADDITIVELY —
-    at most ONE registry mutation per run, in priority order:
+    at most ONE registry mutation per run (per LANE, for a single-look domain: see
+    below), in priority order:
 
     1. An existing ``paper_active`` model is graduated-or-demoted FIRST: an
        explicit ``fail_*`` live verdict demotes it to ``deprecated`` — always
@@ -2253,15 +2254,14 @@ def canary_check(
        domain (operator decision 2026-09-24, option A).
 
     A SINGLE-LOOK domain (``live_confirmation.SINGLE_LOOK_DOMAINS``: weather) decides
-    once, at a pre-registered look-1, so its shadow's verdict is read at step 2's start,
-    before the soak floor and the canary metric: a look-1 decision is archived to
-    ``research_verdicts`` (the first record per trial wins), and acted on ONCE, at its
-    first record (INSERTED). A look-1 ``fail_*`` retires the shadow to ``deprecated``
-    (``shadow_revoked``; the ADR-026 precedent "a look-1 FAIL revokes") then, or when its
-    write is not confirmed (FAILED: a FAIL never waits on the archive, even if an earlier
-    record exists). A later recompute (DUPLICATE) is held, whatever it reads. A dry run
-    writes neither the registry nor the verdict archive (its audit line is still
-    appended), so its report cannot know which applies, and says so.
+    once, at a pre-registered look-1, and is DISPATCHED to
+    :func:`sibyl.autopilot.single_look_canary.single_look_canary` before anything below
+    runs (RSI S3, design v3.2.1 §3). Its two lanes (the paper_active θ, then the shadow θ)
+    run on every run, act on the FIRST DURABLE look-1 decision
+    (``look1_decisions.read_first``), and move tiers only by conditional
+    ``ModelRegistry.transition``: at most one mutation per LANE. No automatic production
+    write exists for it, in any mode. Its result carries one dict per lane
+    (``"paper_active"``, ``"shadow"``) under summary top-level keys.
 
     An EMPTY production slot is filled by the canary only under ``advisory``
     (with a WARNING: no comparison, no live verdict). Under ``mandatory`` the
@@ -2301,6 +2301,23 @@ def canary_check(
 
     now = now or datetime.now(UTC)
     audit = audit_path or config.audit_path
+    from sibyl.autopilot import live_confirmation as _lc_mod
+
+    # RSI S3 (design v3.2.1 §3): a single-look domain is a DISPATCH, not a splice. Both of
+    # its lanes run on every run, act on the first durable look-1 decision, and move tiers
+    # only by conditional transition; none of the generic flow below runs for it.
+    if domain in _lc_mod.SINGLE_LOOK_DOMAINS and domain in _lc_mod.LIVE_GATE_DOMAINS:
+        from sibyl.autopilot.single_look_canary import single_look_canary
+
+        return single_look_canary(
+            domain,
+            config,
+            registry,
+            now=now,
+            audit_path=audit,
+            db=db,
+            live_confirmation_fn=live_confirmation_fn,
+        )
     domain_cfg = config.for_domain(domain)
     metric_lookup = metric_lookup or _attribution_proxy_metric
     # A dry run's look-1 PASS or final INSUFFICIENT falls through to the rest of the canary

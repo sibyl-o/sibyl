@@ -165,8 +165,10 @@ def test_a_real_cli_child_writes_the_redirect_not_the_checkout(
     )
     assert proc.returncode == 0, proc.stderr
     records = [json.loads(line) for line in target.read_text().splitlines()]
+    # One event per lane of weather's single-look canary (RSI S3a-2a): P, then S.
     assert [(r["event"], r["domain"], r["decision"]) for r in records] == [
-        ("autopilot_canary", "weather", "no_shadow")
+        ("autopilot_canary", "weather", "no_paper_active"),
+        ("autopilot_canary", "weather", "no_shadow"),
     ]
     assert _state(real_trail) == before
     assert not real_trail.exists(), "the checkout's data/audit_trail.jsonl was created"

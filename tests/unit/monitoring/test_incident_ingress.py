@@ -316,6 +316,10 @@ def test_recovery_pairs_are_full_clear_semantics():
         # flip attempt succeeded, i.e. its whole failure streak is cleared
         # (scripts/flip_write_watch.py::_evaluate; #2427).
         "flip_write_failed",
+        # single_look_canary fires single_look_unstuck only on a run whose weather shadow
+        # lane is NOT stuck; the FREEZE keeps at most one weather shadow θ, so that is the
+        # domain's full clear (RSI S3a-2a).
+        "single_look_stuck",
     }
     assert set(policy.RECOVERY_PAIRS) == FULL_CLEAR_CONFIRMED, (
         "RECOVERY_PAIRS gained an entry whose recovery semantics have not "

@@ -79,6 +79,13 @@ EVENT_PRICE_CACHE_SEAM = "price_cache_seam"
 # recovery fires once on a full clear (a PASS newer than the paged failures).
 EVENT_FLIP_WRITE_FAILED = "flip_write_failed"
 EVENT_FLIP_WRITE_RECOVERED = "flip_write_recovered"
+# The single-look canary is STUCK (RSI S3a-2a, ruling (b) 2026-09-30): weather's shadow θ
+# is held on every run by a state no later run clears by itself (its look-1 cannot be
+# read, its pre-registration cannot be read, or its look-1 record never lands). The θ is
+# never retired on a fault, so without a page it would hold the tier silently forever.
+# One incident per θ (the cause is in the details); the recovery fires once it clears.
+EVENT_SINGLE_LOOK_STUCK = "single_look_stuck"
+EVENT_SINGLE_LOOK_UNSTUCK = "single_look_unstuck"
 
 ALL_EVENT_TYPES = frozenset(
     {
@@ -102,6 +109,8 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_PRICE_CACHE_SEAM,
         EVENT_FLIP_WRITE_FAILED,
         EVENT_FLIP_WRITE_RECOVERED,
+        EVENT_SINGLE_LOOK_STUCK,
+        EVENT_SINGLE_LOOK_UNSTUCK,
     }
 )
 
@@ -145,6 +154,9 @@ DEFAULT_SEVERITY: dict[str, str] = {
     # would-be θ's look-1 clock is lost meanwhile.
     EVENT_FLIP_WRITE_FAILED: SEVERITY_CRITICAL,
     EVENT_FLIP_WRITE_RECOVERED: SEVERITY_INFO,
+    # Critical: the in-flight θ holds weather's shadow tier (the FREEZE) until a human acts.
+    EVENT_SINGLE_LOOK_STUCK: SEVERITY_CRITICAL,
+    EVENT_SINGLE_LOOK_UNSTUCK: SEVERITY_INFO,
 }
 
 
