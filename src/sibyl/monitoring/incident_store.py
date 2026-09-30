@@ -344,6 +344,26 @@ class IncidentStore:
             )
             return [int(r[0]) for r in cur.fetchall()]
 
+    def unacknowledged_incidents(self, event_type: str, domain: str | None) -> list[int]:
+        """Active ids of this (event_type, domain) whose recovery close is NOT scheduled.
+
+        Empty means a recovery was acknowledged by the incident side: every open row of
+        the fault is on the close path (``schedule_close`` set ``recovery_pending_since``),
+        or there is none. A producer whose recovery must not be lost (a recovery-paired
+        fault is TTL-excluded) reads this after sending it, and retries while it is not
+        empty (#2427 r2).
+        """
+        with self._db.get_connection() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT id FROM incidents "
+                "WHERE event_type=%s AND domain IS NOT DISTINCT FROM %s "
+                f"AND state IN {_ACTIVE_STATES} "
+                "AND recovery_pending_since IS NULL "
+                "ORDER BY id",
+                (event_type, domain),
+            )
+            return [int(r[0]) for r in cur.fetchall()]
+
     def get(self, incident_id: int) -> dict[str, Any] | None:
         """Full row snapshot for the projector/reconcile (fixed column order)."""
         with self._db.get_connection() as conn, conn.cursor() as cur:

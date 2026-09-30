@@ -113,8 +113,15 @@ def _select_projector(store):
     return CompositeProjector(projectors)
 
 
+def incidents_enabled() -> bool:
+    """Whether this process is configured to record incidents (``SIBYL_INCIDENTS_ENABLED``).
+    False means there is no incident side at all; True with ``get_ingress()`` None means
+    there should be one but it is unreachable."""
+    return _truthy("SIBYL_INCIDENTS_ENABLED")
+
+
 def build_ingress():  # -> IncidentIngress | None
-    if not _truthy("SIBYL_INCIDENTS_ENABLED"):
+    if not incidents_enabled():
         return None
     if not _pg_reachable():
         return None

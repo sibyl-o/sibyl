@@ -7,10 +7,12 @@ Wants=network-online.target
 # 072 not yet applied, a missing grant, a bug) as REGISTRY_WRITE_FAILED or
 # PREREGISTRATION_FAILED: INSUFFICIENT, nothing moved, retried next round. A PERMANENT
 # cause would repeat silently every week. This watch reads the verdict archive (read
-# only; it feeds no gate) and fires `flip_write_failed` at a per-domain streak of 2,
-# which routes to Slack #ops AND, via WebhookNotifier.from_env's incident ingress, a
-# deduped GitHub issue. `flip_write_recovered` fires once when a flip in that domain
-# succeeds again, and closes it.
+# only; it feeds no gate) and fires `flip_write_failed` (critical) when a domain's streak
+# of failed flip rounds first reaches 2 and on each NEW failure after that, never on a
+# day with no new attempt. Critical routes to the Slack PAGES channel (with the operator
+# mention) and to an incident (a deduped GitHub issue). `flip_write_recovered` fires once
+# a flip in that domain succeeds again after the paged failures, and stays pending until
+# the incident store shows the close scheduled.
 
 [Service]
 Type=oneshot

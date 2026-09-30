@@ -5,8 +5,9 @@ Description=Daily flip-write watch (#2427), 05:00 America/New_York, after Monday
 # (sibyl-tournament-round@.timer; weather finishes around 02:42). Daily rather than
 # weekly: the watch is one cheap SELECT, a manual re-run of a round on any other day
 # is covered, and a delivered page or recovery is never more than a day late. A
-# standing streak re-fires each run; the incident store coalesces it on the per-domain
-# signature, so a daily cadence does not re-spam.
+# standing streak is NOT re-sent: the watch pages on entry and on each new failure only
+# (a critical page reaches the operator directly), and a pending recovery is retried
+# daily until the incident side acknowledges it.
 
 [Timer]
 OnCalendar=*-*-* 05:00:00 America/New_York

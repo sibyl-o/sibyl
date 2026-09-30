@@ -38,6 +38,12 @@ class IncidentIngress:
         self._projector = projector
         self._rate_limit_s = rate_limit_seconds
 
+    @property
+    def store(self) -> Any:
+        """The incident store this ingress writes (read by a producer that must confirm
+        its recovery was acknowledged, e.g. ``scripts/flip_write_watch.py``)."""
+        return self._store
+
     # -- Adapters for the two stacks' native hook shapes --------------------
 
     def webhook_hook(self, event_type: str, message: str, severity: str, details: dict) -> None:

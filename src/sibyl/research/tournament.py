@@ -3270,6 +3270,18 @@ class _GateRun:
 _PER_ROUND_CODES = frozenset({ReasonCode.REGISTRY_WRITE_FAILED, ReasonCode.PREREGISTRATION_FAILED})
 
 
+def _exc_evidence(exc: BaseException) -> dict[str, Any]:
+    """What a failed write's exception says: its type, and the database's own code,
+    constraint and errno when it carries them."""
+    return {
+        "exc_type": type(exc).__name__,
+        "pgcode": getattr(exc, "pgcode", None),
+        "constraint": getattr(getattr(exc, "diag", None), "constraint_name", None),
+        "errno": getattr(exc, "errno", None),
+        "message": str(exc)[:300],
+    }
+
+
 class WeatherTournament(Tournament):
     """Weather-specific tournament — Brier-skill against the VENUE's verdict.
 
@@ -4421,14 +4433,15 @@ class WeatherTournament(Tournament):
         """The evidence of an infrastructure failure at the flip, recorded for this run's
         archive (``reason_detail.write_failure``). ``kind`` names the code: the
         ``reason_code`` column holds the reason's TEXT, so #2427's watch selects on it."""
-        evidence = {
+        evidence: dict[str, Any] = {
             "kind": kind.value,
-            "exc_type": type(exc).__name__,
-            "pgcode": getattr(exc, "pgcode", None),
-            "constraint": getattr(getattr(exc, "diag", None), "constraint_name", None),
-            "errno": getattr(exc, "errno", None),
-            "message": str(exc)[:300],
+            **_exc_evidence(exc),
         }
+        # A wrapper (TransitionSideEffectFailed around the pre-registration INSERT's
+        # error) carries no pgcode of its own: the database's answer is its __cause__.
+        cause = exc.__cause__
+        if cause is not None:
+            evidence["cause"] = _exc_evidence(cause)
         if self._gate_run is not None:
             self._gate_run.write_failures[model_id] = evidence
         return evidence
@@ -4581,14 +4594,19 @@ class WeatherTournament(Tournament):
             # CONFLICT DO NOTHING), so a permanent failure could never repeat in the
             # archive (#2427). The run marker goes LAST: no reader parses these keys,
             # and none could have a field shifted by it.
+            # No production path reaches the fallback (the weather flip runs only in the
+            # --all-active weekly run, which sets run_as_of; #2427 r2 verify). A manual
+            # promote without it is keyed on the UTC DATE, so a same-day re-run or restart
+            # collapses into one attempt, and a run on another day is a new one.
             run = self.run_as_of
             if not run:
-                run = datetime.now(UTC).isoformat()
+                run = datetime.now(UTC).date().isoformat()
                 logger.warning(
-                    "verdict archive: no run_as_of for %s's %s; keyed on the wall clock so "
-                    "the attempt is never swallowed",
+                    "verdict archive: no run_as_of for %s's %s; keyed on the wall-clock date "
+                    "(%s) so the attempt is never swallowed",
                     decision.challenger_name,
                     code.value,
+                    run,
                 )
             key += f"|run:{run}"
         return key

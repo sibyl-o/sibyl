@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,7 +42,8 @@ class _Cursor:
         q = " ".join(query.split())
         assert q.startswith("INSERT INTO promotion_trial_registry"), q[:60]
         if self.reg.fail_prereg:
-            raise RuntimeError("permission denied for table promotion_trial_registry")
+            # the database's own answer, as psycopg2 raises it: a SQLSTATE on the error
+            raise _PgCode("permission denied for table promotion_trial_registry", "42501")
         self.reg.staged.append(params)
         self._one = (len(self.reg.staged),)
 
@@ -548,13 +550,35 @@ def test_a_re_run_of_the_same_round_still_collapses(tmp_path, monkeypatch):
     assert len({r["idempotency_key"] for r in rows}) == 1
 
 
-def test_with_no_run_as_of_the_key_falls_back_to_the_wall_clock(tmp_path, monkeypatch, caplog):
-    """No run identity: never swallow an attempt. The wall clock, with a WARNING."""
+class _TickingClock(datetime):
+    """``tournament.datetime`` whose ``now`` moves one second per call (a restart, a
+    re-run): the same UTC date, a different instant every time."""
+
+    t = datetime(2026, 10, 5, 12, 0, 0, tzinfo=UTC)
+
+    @classmethod
+    def now(cls, tz=None):  # noqa: ANN001, ANN206
+        cls.t = cls.t + timedelta(seconds=1)
+        return cls.t
+
+
+def test_with_no_run_as_of_the_key_falls_back_to_the_wall_clock_date(tmp_path, monkeypatch, caplog):
+    """No run identity: never swallow an attempt. The wall-clock DATE, with a WARNING
+    (#2427 r2, item 5b): two calls a second apart (a restart) are ONE round, where the
+    instant made each call a new key, and a streak of 2 on its own."""
+    import sibyl.research.tournament as tour
+
+    monkeypatch.setattr(tour, "datetime", _TickingClock)
     with caplog.at_level(logging.WARNING, logger="sibyl.research.tournament"):
-        rows, spec, t = _archive_runs(tmp_path, monkeypatch, [None])
-    (key,) = [r["idempotency_key"] for r in rows]
-    assert "|run:" in key and "|run:None" not in key
-    assert any("no run_as_of" in r.getMessage() for r in caplog.records)
+        rows, spec, t = _archive_runs(tmp_path, monkeypatch, [None, None])
+    keys = {r["idempotency_key"] for r in rows}
+    assert len(rows) == 2 and len(keys) == 1, keys
+    (key,) = keys
+    assert key.endswith("|run:2026-10-05") and "|run:None" not in key
+    assert any(
+        "no run_as_of" in r.getMessage() and "wall-clock date" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_control_a_promotion_s_key_is_byte_identical(tmp_path, monkeypatch):
@@ -612,3 +636,19 @@ def test_both_infrastructure_codes_archive_their_evidence_with_its_kind(
     evidence = row["reason_detail"]["write_failure"]
     assert evidence["kind"] == kind
     assert evidence["exc_type"] and evidence["message"]
+
+
+def test_a_preregistration_failure_records_the_database_s_error_not_just_its_wrapper(
+    tmp_path, monkeypatch
+):
+    """#2427 r2 item 12: the flip's side effect fails INSIDE ``transition``, which raises
+    ``TransitionSideEffectFailed`` (pgcode None) from the database's error. The evidence
+    names the wrapper AND its ``__cause__``: the SQLSTATE that tells a grant from a bug."""
+    rows, spec, t = _archive_runs(tmp_path, monkeypatch, ["2026-10-05T06:42:00+00:00"],
+                                  fail="prereg")  # fmt: skip
+    (row,) = rows
+    evidence = row["reason_detail"]["write_failure"]
+    assert (evidence["exc_type"], evidence["pgcode"]) == ("TransitionSideEffectFailed", None)
+    cause = evidence["cause"]
+    assert (cause["exc_type"], cause["pgcode"]) == ("_PgCode", "42501")
+    assert "permission denied" in cause["message"]
