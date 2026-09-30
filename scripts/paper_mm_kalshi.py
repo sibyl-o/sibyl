@@ -36,14 +36,29 @@ logging.basicConfig(
 logger = logging.getLogger("paper_mm_kalshi")
 
 
+#: Set on the first failed notification, so a broken notifier is ONE error, not one per cycle.
+_SD_NOTIFY_FAILED = False
+
+
 def _sd_notify(state: str) -> None:
-    """Best-effort systemd notification: a no-op outside systemd, never fatal."""
+    """Best-effort systemd notification, never fatal. Outside systemd it is a no-op
+    (``sdnotify`` ignores a missing socket). A failure here (the package missing, the
+    notifier raising) is logged once at ERROR: under WatchdogSec it means systemd kills
+    this book every period."""
+    global _SD_NOTIFY_FAILED
     try:
         import sdnotify
 
         sdnotify.SystemdNotifier().notify(state)
     except Exception:  # noqa: BLE001 - a notification must never stop the book
-        pass
+        if not _SD_NOTIFY_FAILED:
+            _SD_NOTIFY_FAILED = True
+            logger.error(
+                "sd_notify(%r) failed: under WatchdogSec, systemd will restart this book "
+                "every period",
+                state,
+                exc_info=True,
+            )
 
 
 #: Failed cycles in a row after which the loop stops pinging its watchdog, so systemd
