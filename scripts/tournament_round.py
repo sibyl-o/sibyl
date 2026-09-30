@@ -77,11 +77,12 @@ DEFAULT_MAX_TICKETS = 10  # safety cap per run
 
 #: This script runs weather only as an ``--all-active`` round, the weekly unit's mode. It
 #: enforces the mode, not the cadence, and it is not the v3 state's only writer
-#: (``seed_tournament_challengers.py`` registers ``weather_v2_baseline``). gmk's legacy daily ticket-mode unit (``sibyl-tournament-weather``, dropped from
-#: the repo by #667 but still installed there) scored nothing, since weather has never had
-#: a TOURNAMENT_RUN ticket, yet recorded the family matrix, pruned, measured R2 and ran
-#: the promote step every morning (2026-09-27 01:21 EDT). The operator disabled it that
-#: day. The refusal comes before anything is read or written, and fails the unit visibly.
+#: (``seed_tournament_challengers.py`` registers ``weather_v2_baseline``). gmk's legacy
+#: daily ticket-mode unit (``sibyl-tournament-weather``, dropped from the repo by #667
+#: but still installed there) scored nothing, since weather has never had a
+#: TOURNAMENT_RUN ticket, yet recorded the family matrix, pruned, measured R2 and ran the
+#: promote step every morning (2026-09-27 01:21 EDT). The operator disabled it that day.
+#: The refusal comes before anything is read or written, and fails the unit visibly.
 WEATHER_TICKET_MODE_REFUSAL = (
     "weather runs only with --all-active; ticket mode has no weather producer"
 )

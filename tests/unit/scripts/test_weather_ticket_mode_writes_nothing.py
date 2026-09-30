@@ -19,6 +19,7 @@ import contextlib
 import importlib.util
 import itertools
 import os
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -46,6 +47,18 @@ _MUTATING_EVENTS = frozenset(
     {"os.rename", "os.replace", "os.remove", "os.rmdir", "os.mkdir", "os.truncate",
      "shutil.copyfile", "shutil.move", "shutil.rmtree"}
 )  # fmt: skip
+#: A child process writes through its own audit hooks, never this one, so a spawn is
+#: recorded as a write. Each value is how many leading arguments to record: the program
+#: and its argv, never the env (it can carry secrets).
+_SPAWN_EVENTS = {
+    "subprocess.Popen": 2,  # (executable, args, cwd, env)
+    "os.system": 1,  # (command,)
+    "os.posix_spawn": 2,  # (path, argv, env); also os.posix_spawnp
+    "os.spawn": 3,  # (mode, path, args, env)
+    "os.exec": 2,  # (path, args, env)
+    "os.fork": 0,
+    "os.forkpty": 0,
+}
 
 
 def _audit(event: str, args: tuple[Any, ...]) -> None:
@@ -59,6 +72,8 @@ def _audit(event: str, args: tuple[Any, ...]) -> None:
             _WRITES.append(f"open {path!r} mode={mode!r}")
     elif event in _MUTATING_EVENTS:
         _WRITES.append(f"{event} {args[0]!r}")
+    elif event in _SPAWN_EVENTS:
+        _WRITES.append(f"{event} {args[: _SPAWN_EVENTS[event]]!r}")
 
 
 sys.addaudithook(_audit)
@@ -67,7 +82,8 @@ sys.addaudithook(_audit)
 @contextlib.contextmanager
 def _writes_observed() -> Iterator[list[str]]:
     """Every write the process attempts while inside, anywhere on disk, not only under
-    tmp_path: a write-mode open, or a rename, replace, remove or mkdir."""
+    tmp_path: a write-mode open, or a rename, replace, remove or mkdir; and every process
+    it spawns, whose writes this hook cannot see."""
     global _WRITES
     seen: list[str] = []
     _WRITES = seen
@@ -146,8 +162,9 @@ def test_weather_ticket_mode_refuses_before_touching_anything(
 ):
     """rc 2 and the reason on stderr, before any collaborator is reached and before ANY
     write is attempted, anywhere (an audit hook sees every write-mode open, rename,
-    replace, remove and mkdir); and the v3 state file's bytes, and the directory around
-    it, are exactly as they were."""
+    replace, remove and mkdir, and every process spawn, since a child's writes are its
+    own); and the v3 state file's bytes, and the directory around it, are exactly as they
+    were."""
     monkeypatch.chdir(tmp_path)
     V3.parent.mkdir(parents=True)
     V3.write_bytes(b'{"rounds": {"weather_v2_baseline": []}}')
@@ -176,6 +193,23 @@ def test_control_the_write_observer_sees_a_write(tmp_path):
         os.close(os.open(target, os.O_WRONLY))
         os.replace(target, tmp_path / "y.txt")
     assert len(writes) == 3, writes
+
+
+@pytest.mark.parametrize(
+    ("spawn", "event"),
+    [
+        (lambda: subprocess.run(["/usr/bin/true"], check=True), "subprocess.Popen"),
+        (lambda: os.system("/usr/bin/true"), "os.system"),
+        (lambda: os.waitpid(os.posix_spawn("/usr/bin/true", ["true"], {}), 0), "os.posix_spawn"),
+    ],
+    ids=["subprocess", "os.system", "posix_spawn"],
+)
+def test_control_the_observer_sees_a_spawn(spawn, event):
+    """A child's writes are invisible to this process's hook, so the spawn itself is
+    recorded: through subprocess, os.system and os.posix_spawn."""
+    with _writes_observed() as writes:
+        spawn()
+    assert any(w.startswith(f"{event} ") for w in writes), writes
 
 
 # ── CONTROLS (pass on 7ae3149cd too) ───────────────────────────────────────────────────
