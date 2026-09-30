@@ -1,0 +1,38 @@
+[Unit]
+Description=Sibyl venue-rules reality contact (weather v4 R4): pages when the venue moves a daily-HIGH series' settlement station or source
+After=network-online.target
+Wants=network-online.target
+
+# WHY A UNIT OF ITS OWN (2026-09-30). The venue-rules probe (src/sibyl/doctor/probes/
+# venue_rules.py) is also in `sibyl doctor run`, but the daily doctor digest cannot carry
+# its finding: the digest prints to the journal and pages no one, and its exit code is
+# worst-of across probes, so the parity probe's daily ERROR (a statement timeout since
+# 2026-09-28) masks any CRITICAL. A settlement-source drift is a silent wrong-event fault
+# (ADR-031: the venue moved every daily-temperature series to "The Weather Company" on
+# 26AUG14 and nothing noticed for weeks), so it runs alone under the generic pager,
+# scripts/doctor_probe_alert.py, which pages the `doctor_probe` webhook type (Slack
+# #pages on CRITICAL, plus a tracked incident).
+#
+# Timer-activated only: no [Install] here (sibyl-venue-rules.timer carries it).
+
+[Service]
+Type=oneshot
+# /etc/sibyl/env ONLY (the repo-root .env is mode 0600; a user unit cannot read it).
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/doctor_probe_alert.py --probe venue_rules
+
+# House exit contract: 0 = clean, 42 = drift found AND paged, 1 = broken (the probe could
+# not run, or the page was not delivered). Only 0 and 42 are success; a broken run fails
+# the unit on its own.
+SuccessExitStatus=0 42
+
+# About 57 public GETs paced 1.2 s apart: about 70 s. 600 s allows a slow venue.
+TimeoutStartSec=600
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-venue-rules

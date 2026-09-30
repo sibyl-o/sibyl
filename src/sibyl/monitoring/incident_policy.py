@@ -46,6 +46,10 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
         # θ, and the paper_active θ.
         "single_look_stuck",
         "single_look_paper_stuck",
+        # A doctor probe paged by scripts/doctor_probe_alert.py (weather v4 R4 first).
+        # One event per daily run and only on a finding or a broken check, and each
+        # needs a tracked follow-up.
+        "doctor_probe",
     }
 )
 
