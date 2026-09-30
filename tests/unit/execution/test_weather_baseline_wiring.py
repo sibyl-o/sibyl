@@ -298,19 +298,80 @@ def _snapshot_ids(sigs):
 
 #: The fixture event's forecast cutoff: 10:00 America/New_York on 2026-08-27 (EDT).
 NY_CUTOFF = datetime(2026, 8, 27, 14, 0, tzinfo=UTC)
+#: Denver's on the same date (10:00 MDT). A second city pins that the rule reads the
+#: EVENT's own cutoff: a quote at 15:00Z is after New York's and before Denver's.
+DEN_CUTOFF = datetime(2026, 8, 27, 16, 0, tzinfo=UTC)
+DEN = ["KXHIGHDEN-26AUG27-B80.5", "KXHIGHDEN-26AUG27-B84.5", "KXHIGHDEN-26AUG27-B86.5"]
 #: The leg the partial write below swallows: the recorder's SECOND write.
 SWALLOWED = CONTRACTS[1]
+US = timedelta(microseconds=1)
 
 
 def _at(monkeypatch, when):
+    """The RECORDER's clock: a fresh pass's predicted_at."""
     monkeypatch.setattr(lt, "_wx_baseline_now", lambda: when)
 
 
-def _partial_then_retry(monkeypatch, ladder, *, first, retry):
-    """A 2/3 write at ``first``, then the next poll (same forecast, healthy ledger) at
-    ``retry``. Returns the trader; its first two rows are the partial write's."""
-    t = _trader(monkeypatch, ladder=ladder)
+def _quotes(t, at):
+    """The QUOTE's clock, set independently of the recorder's. ``at`` is every leg's
+    observed-at, or a {contract: observed-at} map where a missing key keeps SEEN and
+    None is a book that reports no quote time."""
+
+    def info(cid):
+        seen = at.get(cid, SEEN) if isinstance(at, dict) else at
+        return {
+            "source": "kalshi_live",
+            "bid_cents": 40,
+            "ask_cents": 45,
+            "updated_at": seen,
+            "age_s": 3.0,
+            "fresh": True,
+        }
+
+    t._quote_quality_info = info
+
+
+def _memo(ladder, city, generation, forecast=(84.0, 3.2)):
+    ladder[(city, "2026-08-27", "daily_high", *forecast, generation)] = {
+        80.5: 0.71,
+        84.5: 0.43,
+        86.5: 0.12,
+    }
+
+
+def _written(t):
+    return [s.contract_id for s in t.recorded]
+
+
+def _refusals(caplog):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if "at or after the forecast cutoff" in r.getMessage()
+    ]
+
+
+def _no_observation_warnings(caplog):
+    return [r for r in caplog.records if "produced NO observations" in r.getMessage()]
+
+
+def _funnel(caplog, generation):
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if f"weather baseline observations: gen={generation} " in r.getMessage()
+    ]
+
+
+def _partial_then_retry(
+    monkeypatch, ladder, *, first, retry, quote_at, contracts=CONTRACTS, city="NY"
+):
+    """A 2/3 write at ``first`` (quotes a minute older), then the next poll: same
+    forecast, a healthy ledger, the recorder clock at ``retry`` and the swallowed
+    leg's quote observed at ``quote_at``. Returns the trader."""
+    t = _trader(monkeypatch, ladder=ladder, contract_ids=contracts)
     _at(monkeypatch, first)
+    _quotes(t, first - timedelta(minutes=1))
     calls = {"n": 0}
 
     def _flaky(sig):
@@ -322,23 +383,35 @@ def _partial_then_retry(monkeypatch, ladder, *, first, retry):
 
     t._record_alpha_prediction = _flaky
     t._record_weather_baseline_observations()
-    assert [s.contract_id for s in t.recorded] == [CONTRACTS[0], CONTRACTS[2]]
+    assert _written(t) == [contracts[0], contracts[2]]
 
-    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.2))
+    _memo(ladder, city, 8)
+    monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: 8, raising=False)
     _at(monkeypatch, retry)
+    _quotes(t, quote_at)
     t._record_alpha_prediction = lambda sig: (t.recorded.append(sig), "pid")[1]
     t._record_weather_baseline_observations()
     return t
 
 
+def test_the_cutoff_constants_are_the_scorers_own():
+    from datetime import date
+
+    from sibyl.research.weather_fitness import forecast_cutoff_utc
+
+    assert forecast_cutoff_utc(date(2026, 8, 27), "NY") == NY_CUTOFF
+    assert forecast_cutoff_utc(date(2026, 8, 27), "DEN") == DEN_CUTOFF
+
+
 def test_a_gap_fill_after_a_partial_write_completes_the_same_snapshot(monkeypatch, ladder):
-    # Both passes BEFORE the event's forecast cutoff, the case the scorer reads. On the
-    # real clock both fell a month after the fixture's 2026-08-27 cutoff (#2437).
+    # Both passes and both quotes BEFORE the event's forecast cutoff, the case the scorer
+    # reads. On the real clock both passes fell a month after the fixture's cutoff (#2437).
     t = _partial_then_retry(
         monkeypatch,
         ladder,
         first=NY_CUTOFF - timedelta(hours=1),
         retry=NY_CUTOFF - timedelta(minutes=59),
+        quote_at=NY_CUTOFF - timedelta(minutes=59),
     )
     first_snapshot = _snapshot_ids(t.recorded[:2])
     first_predicted_at = {s.created_at for s in t.recorded[:2]}
@@ -353,136 +426,159 @@ def test_a_gap_fill_after_a_partial_write_completes_the_same_snapshot(monkeypatc
 
 # ── the forecast cutoff (#2437) ─────────────────────────────────────────────
 #
-# A gap-fill joins the pass its event's forecast first landed in, under that pass's
-# predicted_at. The weather fitness scorer drops a pass made at or after the cutoff
-# (10:00 local on the target date) by reading predicted_at alone. So a leg gap-filled
-# AFTER the cutoff entered a pre-cutoff pass carrying a quote the market set after
-# partial observation, and the θ family blends that mid. Measured on gmk: 5 of 1,806
-# pre-cutoff rows, all in a scored pass. Now a gap-fill ACROSS the cutoff (pass before
-# it, fill at or after it) is refused. A pass minted at or after the cutoff still
-# fills, and a moved forecast still writes a fresh pass stamped with its own clock:
-# the scorer drops both whole.
+# The weather fitness scorer drops a pass made at or after the event's forecast cutoff
+# (10:00 local on the target date) by reading predicted_at alone. A pass predicted
+# before the cutoff therefore takes a leg only when the leg's QUOTE was observed before
+# it: on every write path (a gap-fill into an existing pass, a freshly minted pass, a
+# moved forecast), whatever the recorder's own clock says. Measured on gmk before this
+# rule: 5 of 1,806 pre-cutoff rows carried a post-cutoff quote, all in a scored pass,
+# and the θ family blends that mid. A pass minted at or after the cutoff takes every
+# quote: the scorer drops it whole. The predicate is the quarantine script's.
+
+# -- an existing pass (gap-fill)
 
 
-def test_a_gap_fill_after_the_forecast_cutoff_is_refused(monkeypatch, ladder, caplog):
+def test_a_gap_fill_quoted_after_the_cutoff_is_refused(monkeypatch, ladder, caplog):
     caplog.set_level(logging.INFO, logger=lt.logger.name)
     t = _partial_then_retry(
         monkeypatch,
         ladder,
         first=NY_CUTOFF - timedelta(hours=1),
         retry=NY_CUTOFF + timedelta(minutes=30),
+        quote_at=NY_CUTOFF + timedelta(minutes=29),
     )
-    assert SWALLOWED not in [s.contract_id for s in t.recorded], (
-        "a leg quoted after the cutoff joined the pre-cutoff pass"
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2]], (
+        "a post-cutoff quote joined a pre-cutoff pass"
     )
-    assert len(t.recorded) == 2
-    refusals = [r for r in caplog.records if "forecast cutoff" in r.getMessage()]
-    assert len(refusals) == 1 and SWALLOWED in refusals[0].getMessage()
-    funnels = [r.getMessage() for r in caplog.records if "observations: gen=8" in r.getMessage()]
-    assert len(funnels) == 1 and funnels[0].endswith("refused_after_cutoff=1")
+    refusals = _refusals(caplog)
+    assert len(refusals) == 1 and SWALLOWED in refusals[0]
+    (funnel,) = _funnel(caplog, 8)
+    assert "refused_after_cutoff=1 " in funnel
 
 
-def test_a_gap_fill_exactly_at_the_cutoff_is_refused(monkeypatch, ladder):
-    # The scorer's own comparator: a pass AT the cutoff is already after it.
-    t = _partial_then_retry(
-        monkeypatch, ladder, first=NY_CUTOFF - timedelta(hours=1), retry=NY_CUTOFF
-    )
-    assert [s.contract_id for s in t.recorded] == [CONTRACTS[0], CONTRACTS[2]]
-
-
-def test_a_gap_fill_one_microsecond_before_the_cutoff_still_fills(monkeypatch, ladder):
+def test_a_gap_fill_quoted_at_the_cutoff_is_refused(monkeypatch, ladder):
     t = _partial_then_retry(
         monkeypatch,
         ladder,
         first=NY_CUTOFF - timedelta(hours=1),
-        retry=NY_CUTOFF - timedelta(microseconds=1),
+        retry=NY_CUTOFF + timedelta(seconds=5),
+        quote_at=NY_CUTOFF,
     )
-    assert [s.contract_id for s in t.recorded] == [CONTRACTS[0], CONTRACTS[2], SWALLOWED]
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2]]
+
+
+def test_a_gap_fill_quoted_before_the_cutoff_is_written_even_when_processed_after_it(
+    monkeypatch, ladder
+):
+    # The evidence is pre-cutoff; only the processing is late. Refusing it would drop a
+    # leg the scorer should have.
+    t = _partial_then_retry(
+        monkeypatch,
+        ladder,
+        first=NY_CUTOFF - timedelta(hours=1),
+        retry=NY_CUTOFF + timedelta(minutes=5),
+        quote_at=NY_CUTOFF - US,
+    )
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2], SWALLOWED]
     assert len({s.created_at for s in t.recorded}) == 1, "the fill joins the same pass"
+    assert lt._ledger_quote_fields(t.recorded[-1])[2] == NY_CUTOFF - US
 
 
-def _no_observation_warnings(caplog):
-    return [r for r in caplog.records if "produced NO observations" in r.getMessage()]
-
-
-def test_a_pass_of_only_refused_legs_does_not_claim_a_retry(monkeypatch, ladder, caplog):
-    # The refused leg is marked observed; "next pass retries" would be false.
-    _partial_then_retry(
+def test_a_gap_fill_quoted_after_the_cutoff_is_refused_on_a_slow_recorder_clock(
+    monkeypatch, ladder
+):
+    # Clock skew: the recorder still reads 09:59:59 while the book stamps 10:00:00.5.
+    t = _partial_then_retry(
         monkeypatch,
         ladder,
         first=NY_CUTOFF - timedelta(hours=1),
-        retry=NY_CUTOFF + timedelta(minutes=30),
+        retry=NY_CUTOFF - timedelta(seconds=1),
+        quote_at=NY_CUTOFF + timedelta(milliseconds=500),
     )
-    assert _no_observation_warnings(caplog) == []
-
-
-def test_a_refusal_does_not_hide_another_events_empty_pass(monkeypatch, ladder, caplog):
-    # NY's leg is refused while a CHI event, unquoted, writes nothing: that pass is
-    # still the "produced NO observations" anomaly, and must still say so.
-    chi = "KXHIGHCHI-26AUG27-B80.5"
-    ladder[("CHI", "2026-08-27", "daily_high", 81.0, 3.0, 7)] = {80.5: 0.55}
-    t = _trader(monkeypatch, ladder=ladder, contract_ids=[*CONTRACTS, chi])
-    quoted = t._quote_quality_info
-    t._quote_quality_info = lambda cid: None if cid == chi else quoted(cid)
-    calls = {"n": 0}
-
-    def _flaky(sig):
-        calls["n"] += 1
-        if calls["n"] == 2:
-            return None
-        t.recorded.append(sig)
-        return "pid"
-
-    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
-    t._record_alpha_prediction = _flaky
-    t._record_weather_baseline_observations()
-    assert [s.contract_id for s in t.recorded] == [CONTRACTS[0], CONTRACTS[2]]
-
-    ladder[("CHI", "2026-08-27", "daily_high", 81.0, 3.0, 8)] = {80.5: 0.55}
-    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.2))
-    _at(monkeypatch, NY_CUTOFF + timedelta(minutes=30))  # CHI's cutoff is 15:00Z
-    caplog.clear()
-    t._record_alpha_prediction = lambda sig: (t.recorded.append(sig), "pid")[1]
-    t._record_weather_baseline_observations()
-    assert SWALLOWED not in [s.contract_id for s in t.recorded]
-    assert len(_no_observation_warnings(caplog)) == 1
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2]]
 
 
 def test_a_pass_minted_at_the_cutoff_still_fills(monkeypatch, ladder):
-    # A pass stamped AT the cutoff is one the scorer already drops whole, so completing
-    # it leaks nothing into a scored pass.
+    # A pass stamped AT the cutoff is one the scorer already drops whole.
     t = _partial_then_retry(
-        monkeypatch, ladder, first=NY_CUTOFF, retry=NY_CUTOFF + timedelta(minutes=10)
+        monkeypatch,
+        ladder,
+        first=NY_CUTOFF,
+        retry=NY_CUTOFF + timedelta(minutes=10),
+        quote_at=NY_CUTOFF + timedelta(minutes=9),
     )
-    assert [s.contract_id for s in t.recorded] == [CONTRACTS[0], CONTRACTS[2], SWALLOWED]
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2], SWALLOWED]
     assert {s.created_at for s in t.recorded} == {NY_CUTOFF}
 
 
-def test_a_pass_minted_one_microsecond_before_the_cutoff_is_not_filled_after_it(
+def test_a_pass_minted_one_microsecond_before_the_cutoff_takes_no_quote_at_it(monkeypatch, ladder):
+    t = _partial_then_retry(
+        monkeypatch,
+        ladder,
+        first=NY_CUTOFF - US,
+        retry=NY_CUTOFF + timedelta(minutes=10),
+        quote_at=NY_CUTOFF,
+    )
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2]]
+
+
+# -- a fresh pass
+
+
+def test_a_fresh_pass_before_the_cutoff_refuses_the_legs_quoted_at_or_after_it(
+    monkeypatch, ladder, caplog
+):
+    # The mint straddle: the poll starts at 09:59:59.9 and reads its quotes after 10:00.
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(milliseconds=100))
+    _quotes(
+        t,
+        {
+            CONTRACTS[0]: NY_CUTOFF - timedelta(seconds=1),
+            CONTRACTS[1]: NY_CUTOFF,
+            CONTRACTS[2]: NY_CUTOFF + timedelta(milliseconds=200),
+        },
+    )
+    t._record_weather_baseline_observations()
+    assert _written(t) == [CONTRACTS[0]]
+    (funnel,) = _funnel(caplog, 7)
+    assert "refused_after_cutoff=2 " in funnel, "the counter counts LEGS"
+
+
+def test_a_fresh_pass_minted_at_the_cutoff_takes_every_quote(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF)
+    _quotes(t, NY_CUTOFF + timedelta(seconds=1))
+    t._record_weather_baseline_observations()
+    assert _written(t) == CONTRACTS
+    assert {s.created_at for s in t.recorded} == {NY_CUTOFF}
+
+
+def test_a_fresh_pass_minted_one_microsecond_before_the_cutoff_refuses_a_quote_at_it(
     monkeypatch, ladder
 ):
-    t = _partial_then_retry(
-        monkeypatch,
-        ladder,
-        first=NY_CUTOFF - timedelta(microseconds=1),
-        retry=NY_CUTOFF + timedelta(minutes=10),
-    )
-    assert [s.contract_id for s in t.recorded] == [CONTRACTS[0], CONTRACTS[2]]
-
-
-def test_a_refused_leg_is_not_retried_every_poll(monkeypatch, ladder, caplog):
-    t = _partial_then_retry(
-        monkeypatch,
-        ladder,
-        first=NY_CUTOFF - timedelta(hours=1),
-        retry=NY_CUTOFF + timedelta(minutes=30),
-    )
-    _advance_cycle(monkeypatch, t, ladder, generation=9, forecast=(84.0, 3.2))
-    _at(monkeypatch, NY_CUTOFF + timedelta(minutes=31))
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - US)
+    _quotes(t, NY_CUTOFF)
     t._record_weather_baseline_observations()
-    assert len(t.recorded) == 2
-    refusals = [r for r in caplog.records if "forecast cutoff" in r.getMessage()]
-    assert len(refusals) == 1, "the refusal is logged once per forecast, not once per poll"
+    assert _written(t) == []
+
+
+# -- a moved forecast
+
+
+def test_a_moved_forecast_before_the_cutoff_refuses_post_cutoff_quotes(monkeypatch, ladder):
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3
+
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(85.0, 3.2))
+    _at(monkeypatch, NY_CUTOFF - timedelta(milliseconds=500))
+    _quotes(t, NY_CUTOFF + timedelta(milliseconds=100))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3, "a new pre-cutoff pass took post-cutoff quotes"
 
 
 def test_a_moved_forecast_after_the_cutoff_still_records_a_fresh_pass(monkeypatch, ladder):
@@ -494,6 +590,7 @@ def test_a_moved_forecast_after_the_cutoff_still_records_a_fresh_pass(monkeypatc
     after = NY_CUTOFF + timedelta(minutes=30)
     _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(85.0, 3.2))
     _at(monkeypatch, after)
+    _quotes(t, after - timedelta(minutes=1))
     t._record_weather_baseline_observations()
     assert len(t.recorded) == 6, "a moved forecast is a new pass, cutoff or not"
     assert {s.created_at for s in t.recorded[3:]} == {after}, (
@@ -501,18 +598,230 @@ def test_a_moved_forecast_after_the_cutoff_still_records_a_fresh_pass(monkeypatc
     )
 
 
-def test_an_unknown_cutoff_refuses_the_gap_fill(monkeypatch, ladder):
-    # Fail closed: a cutoff that cannot be computed is never read as "not yet".
-    from sibyl.research import weather_fitness
+# -- the quote's time itself
 
-    monkeypatch.setattr(weather_fitness, "forecast_cutoff_utc", lambda target, city: None)
+
+def test_a_leg_with_no_quote_time_is_not_recorded(monkeypatch, ladder, caplog):
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+    _quotes(t, {SWALLOWED: None})
+    t._record_weather_baseline_observations()
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2]]
+    assert _refusals(caplog) == [], "no quote is no touch, retried next poll: not a refusal"
+
+
+def test_a_naive_quote_time_is_refused_before_the_cutoff(monkeypatch, ladder, caplog):
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+    _quotes(t, {SWALLOWED: datetime(2026, 8, 27, 12, 0)})  # naive: unplaceable
+    t._record_weather_baseline_observations()
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2]]
+    assert len(_refusals(caplog)) == 1
+
+
+def test_the_builder_records_the_quote_the_cutoff_rule_checked(monkeypatch, ladder):
+    # One read per leg per pass: a quote that moves across the cutoff between the rule's
+    # read and the builder's must not reach the row.
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(seconds=30))
+    reads: dict[str, int] = {}
+
+    def info(cid):
+        reads[cid] = reads.get(cid, 0) + 1
+        seen = (
+            NY_CUTOFF - timedelta(minutes=1)
+            if reads[cid] == 1
+            else NY_CUTOFF + timedelta(seconds=5)
+        )
+        return {"source": "kalshi_live", "bid_cents": 40, "ask_cents": 45, "updated_at": seen,
+                "age_s": 3.0, "fresh": True}  # fmt: skip
+
+    t._quote_quality_info = info
+    t._record_weather_baseline_observations()
+    assert _written(t) == CONTRACTS
+    assert {lt._ledger_quote_fields(s)[2] for s in t.recorded} == {NY_CUTOFF - timedelta(minutes=1)}
+
+
+# -- the event's own city
+
+
+def test_a_denver_gap_fill_is_judged_on_denvers_cutoff(monkeypatch, ladder):
+    _memo(ladder, "DEN", 7)
+    t = _partial_then_retry(
+        monkeypatch,
+        ladder,
+        contracts=DEN,
+        city="DEN",
+        first=DEN_CUTOFF - timedelta(hours=3),
+        retry=DEN_CUTOFF + timedelta(minutes=30),
+        quote_at=NY_CUTOFF + timedelta(hours=1),  # after New York's cutoff, before Denver's
+    )
+    assert _written(t) == [DEN[0], DEN[2], DEN[1]]
+
+
+def test_a_denver_gap_fill_quoted_at_denvers_cutoff_is_refused(monkeypatch, ladder):
+    _memo(ladder, "DEN", 7)
+    t = _partial_then_retry(
+        monkeypatch,
+        ladder,
+        contracts=DEN,
+        city="DEN",
+        first=DEN_CUTOFF - timedelta(hours=3),
+        retry=DEN_CUTOFF + timedelta(minutes=30),
+        quote_at=DEN_CUTOFF,
+    )
+    assert _written(t) == [DEN[0], DEN[2]]
+
+
+# -- once per forecast, and again when it moves
+
+
+def test_a_refused_leg_is_not_retried_every_poll(monkeypatch, ladder, caplog):
     t = _partial_then_retry(
         monkeypatch,
         ladder,
         first=NY_CUTOFF - timedelta(hours=1),
-        retry=NY_CUTOFF - timedelta(minutes=59),
+        retry=NY_CUTOFF + timedelta(minutes=30),
+        quote_at=NY_CUTOFF + timedelta(minutes=29),
     )
-    assert [s.contract_id for s in t.recorded] == [CONTRACTS[0], CONTRACTS[2]]
+    _advance_cycle(monkeypatch, t, ladder, generation=9, forecast=(84.0, 3.2))
+    _at(monkeypatch, NY_CUTOFF + timedelta(minutes=31))
+    _quotes(t, NY_CUTOFF + timedelta(minutes=30))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 2
+    assert len(_refusals(caplog)) == 1, "a refusal is logged once per forecast, not per poll"
+
+
+def test_a_refused_leg_records_again_when_its_forecast_moves(monkeypatch, ladder):
+    t = _partial_then_retry(
+        monkeypatch,
+        ladder,
+        first=NY_CUTOFF - timedelta(hours=1),
+        retry=NY_CUTOFF + timedelta(minutes=30),
+        quote_at=NY_CUTOFF + timedelta(minutes=29),
+    )
+    for generation, forecast, minute in ((9, (85.0, 3.2), 40), (10, (84.0, 3.2), 50)):
+        _advance_cycle(monkeypatch, t, ladder, generation=generation, forecast=forecast)
+        _at(monkeypatch, NY_CUTOFF + timedelta(minutes=minute))
+        _quotes(t, NY_CUTOFF + timedelta(minutes=minute - 1))
+        t._record_weather_baseline_observations()
+    assert _written(t)[2:] == CONTRACTS + CONTRACTS, "away and back: both fresh passes whole"
+
+
+# -- fail closed, per event
+
+
+def test_an_unknown_cutoff_refuses(monkeypatch, ladder):
+    from sibyl.research import weather_fitness
+
+    monkeypatch.setattr(weather_fitness, "forecast_cutoff_utc", lambda target, city: None)
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+    t._record_weather_baseline_observations()
+    assert _written(t) == []
+
+
+def test_a_cutoff_lookup_that_raises_refuses(monkeypatch, ladder):
+    from sibyl.research import weather_fitness
+
+    def _boom(target, city):
+        raise KeyError(city)
+
+    monkeypatch.setattr(weather_fitness, "forecast_cutoff_utc", _boom)
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+    t._record_weather_baseline_observations()
+    assert _written(t) == []
+
+
+def test_a_naive_cutoff_refuses(monkeypatch, ladder):
+    from sibyl.research import weather_fitness
+
+    monkeypatch.setattr(
+        weather_fitness, "forecast_cutoff_utc", lambda target, city: datetime(2026, 8, 27, 14, 0)
+    )
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+    t._record_weather_baseline_observations()
+    assert _written(t) == []
+
+
+def test_one_events_failed_cutoff_check_never_stops_another_event(monkeypatch, ladder, caplog):
+    _memo(ladder, "DEN", 7)
+    t = _trader(monkeypatch, ladder=ladder, contract_ids=[*CONTRACTS, *DEN])
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+    healthy = t._quote_quality_info
+
+    def info(cid):
+        if cid.startswith("KXHIGHNY-"):
+            raise RuntimeError("book unreadable")
+        return healthy(cid)
+
+    t._quote_quality_info = info
+    t._record_weather_baseline_observations()
+    assert _written(t) == DEN
+    failed = [r.getMessage() for r in caplog.records if "cutoff check FAILED" in r.getMessage()]
+    assert len(failed) == 1 and "'NY'" in failed[0]
+
+
+def test_a_failed_cutoff_check_still_reports_the_empty_pass(monkeypatch, ladder, caplog):
+    t = _trader(monkeypatch, ladder=ladder)
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+
+    def info(cid):
+        raise RuntimeError("book unreadable")
+
+    t._quote_quality_info = info
+    t._record_weather_baseline_observations()
+    assert _written(t) == []
+    assert len(_no_observation_warnings(caplog)) == 1, "a failed check is not a refusal"
+
+
+# -- the empty-pass warning
+
+
+def test_a_pass_of_only_refused_legs_does_not_claim_a_retry(monkeypatch, ladder, caplog):
+    # The refused leg is marked observed; "next pass retries" would be false.
+    _partial_then_retry(
+        monkeypatch,
+        ladder,
+        first=NY_CUTOFF - timedelta(hours=1),
+        retry=NY_CUTOFF + timedelta(minutes=30),
+        quote_at=NY_CUTOFF + timedelta(minutes=29),
+    )
+    assert _no_observation_warnings(caplog) == []
+
+
+def test_a_refusal_does_not_hide_another_events_empty_pass(monkeypatch, ladder, caplog):
+    # NY's leg is refused while a CHI event, unquoted, writes nothing: that pass is
+    # still the "produced NO observations" anomaly, and must still say so.
+    chi = "KXHIGHCHI-26AUG27-B80.5"
+    ladder[("CHI", "2026-08-27", "daily_high", 81.0, 3.0, 7)] = {80.5: 0.55}
+    t = _trader(monkeypatch, ladder=ladder, contract_ids=[*CONTRACTS, chi])
+    _at(monkeypatch, NY_CUTOFF - timedelta(hours=1))
+    _quotes(t, {chi: None})
+    calls = {"n": 0}
+
+    def _flaky(sig):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            return None
+        t.recorded.append(sig)
+        return "pid"
+
+    t._record_alpha_prediction = _flaky
+    t._record_weather_baseline_observations()
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2]]
+
+    ladder[("CHI", "2026-08-27", "daily_high", 81.0, 3.0, 8)] = {80.5: 0.55}
+    _advance_cycle(monkeypatch, t, ladder, generation=8, forecast=(84.0, 3.2))
+    _at(monkeypatch, NY_CUTOFF + timedelta(minutes=30))  # CHI's cutoff is 15:00Z
+    _quotes(t, {chi: None, SWALLOWED: NY_CUTOFF + timedelta(minutes=29)})
+    caplog.clear()
+    t._record_alpha_prediction = lambda sig: (t.recorded.append(sig), "pid")[1]
+    t._record_weather_baseline_observations()
+    assert SWALLOWED not in _written(t)
+    assert len(_no_observation_warnings(caplog)) == 1
 
 
 def test_a_moved_forecast_mints_a_new_snapshot_for_every_leg(monkeypatch, ladder):
