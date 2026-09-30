@@ -54,7 +54,7 @@ single source of truth going forward.
     - M2's floor at 10 paired events.
   - **Versioning:** no v1.1.0 is cut, and later domains ship as v1.1.x, as
     `docs/RELEASE.md` now records.
-  - **R3** for a paper-only domain (tau; the check itself is PENDING): leg (b) plus
+  - **R3** for a paper-only domain (tau; the check is `scripts/check_r3.py`, under Added): leg (b) plus
     positions-on-finalized plus the all-history cash identity. The identity proves the
     deposit accounting and ledger/checkpoint agreement; only leg (b) proves settles.
     - PASS needs ≥60 settles on ≥7 dates in the window, with zero unrestated DISAGREE,
@@ -139,6 +139,10 @@ single source of truth going forward.
     AGREEs, or when it DISAGREEs and the ledger holds its keyed restatement.
   - A market that is not final counts neither way until `VENUE_SETTLEMENT_BOUND` (10 days
     after the target day ends); past it, it FAILs.
+  - Positions are not windowed. A position held on a market the determination store has
+    finalized (from the live or the archive endpoint) FAILs. So does one held past the bound
+    with no final determination: an ADR-031 coverage failure, named (tau's ruling,
+    2026-09-30).
   - The v1.1 scorecard's `R3/weather` row now runs it on gmk in R1's pattern: the deployed
     copy, read-only, with ssh unreachable → SKIP and not deployed → NOT INSTRUMENTED.
   - INSUFFICIENT prints FAIL, as R2's does. `check_r3_r4` is split into `check_r3` and
