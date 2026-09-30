@@ -587,7 +587,7 @@ _DETERMINATION_MAX_SECONDS_PER_SWEEP = 60.0
 # How far back the BACKFILL looks for settled rows with no usable determination.
 # Settled Kalshi markets leave the LIVE endpoint after ~2-3 months; the capture then
 # reads them from the venue's archive (``kalshi_determination``: a live 404 asks
-# /historical/markets), so a longer window would not only buy 404s. It is kept at 45
+# /historical/markets), so a longer window would no longer buy only 404s. It is kept at 45
 # days because widening it is a BACKFILL of history, which is the operator's decision
 # (ADR-031 Erratum 2026-09-30, #2420); a shorter one drops contracts that settled
 # during an outage. Bounded further by the per-sweep budget above.

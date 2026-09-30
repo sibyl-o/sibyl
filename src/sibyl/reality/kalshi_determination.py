@@ -103,6 +103,10 @@ ARCHIVE_MARKET_URL = "https://api.elections.kalshi.com/trade-api/v2/historical/m
 #: archive" (``VenueDetermination.source``, and the remediate script's 404 predicates).
 #: Derived from the constant that builds the URL, never retyped.
 ARCHIVE_URL_PREFIX = ARCHIVE_MARKET_URL.split("{", 1)[0]
+# Readers match it with SQL LIKE (the remediate script's 404 predicates), which needs it
+# to hold no LIKE wildcard and no quote. A raise, not an assert: `python -O` strips those.
+if set("%_\\'") & set(ARCHIVE_URL_PREFIX):
+    raise ValueError(f"ARCHIVE_URL_PREFIX must be LIKE-literal: {ARCHIVE_URL_PREFIX!r}")
 
 #: Which endpoint a capture's last word came from (:attr:`VenueDetermination.source`).
 SOURCE_LIVE = "live"

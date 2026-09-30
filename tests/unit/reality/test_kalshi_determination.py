@@ -567,3 +567,16 @@ class TestArchiveFallback:
             throttle_s=0.25,
         )
         assert slept == []
+
+
+def test_a_prefix_that_is_not_like_literal_refuses_to_import():
+    """ARCHIVE_URL_PREFIX is matched with SQL LIKE, so the module refuses (a raise at
+    import, which python -O keeps) a prefix holding a LIKE wildcard: here the module's
+    own source, run with ``trade_api`` in the archive URL."""
+    import sibyl.reality.kalshi_determination as kd
+
+    source = Path(kd.__file__).read_text()
+    bad = source.replace("/trade-api/v2/historical/", "/trade_api/v2/historical/")
+    assert bad.count("trade_api") == 1, "the archive URL moved"
+    with pytest.raises(ValueError, match="LIKE-literal"):
+        exec(compile(bad, kd.__file__, "exec"), {"__name__": "kalshi_determination_probe"})  # noqa: S102

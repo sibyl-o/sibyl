@@ -214,9 +214,10 @@ _LEDGER_VS_VENUE_SQL = f"""
 # written before that fallback existed (the live endpoint only: the 143 tickers the
 # 2026-09-18 run captured are all such rows) and proves nothing about the archive, which
 # may hold the market. Such a ticker is not proven gone, and is still asked about. The
-# prefix is the constant that builds the archive URL, never retyped; it holds no LIKE
-# wildcard (asserted), so it matches literally.
-assert not set("%_\\'") & set(ARCHIVE_URL_PREFIX), ARCHIVE_URL_PREFIX
+# prefix is the constant that builds the archive URL, never retyped; kalshi_determination
+# refuses (a raise at import) a prefix holding a LIKE wildcard or a quote, so it matches
+# literally. Once an archive-404 row exists, the ticker is excluded from --capture-missing
+# for good: only an operator action (a later usable capture, or a new policy) changes that.
 _ANSWERED_404_NOWHERE = f"d.http_status = 404 AND d.source_url LIKE '{ARCHIVE_URL_PREFIX}%%'"
 
 # Settled contracts with no usable FINALIZED determination — the set to ASK about.
@@ -371,6 +372,13 @@ _RESTATE_REASON_SQL = f"""
         SELECT 1 FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id AND d.domain = %s
           AND {_ANSWERED_404_NOWHERE}
+      )
+      -- The new reason says "no usable determination exists": true only when none does,
+      -- the same guard _PROVEN_GONE_SQL carries. A later usable capture (a non-binary
+      -- verdict, or contradictory yes/no) keeps the old reason.
+      AND NOT EXISTS (
+        SELECT 1 FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id AND d.domain = %s AND {_USABLE}
       )
 """
 _UNQUARANTINE_SQL_APPLY = """
@@ -528,7 +536,9 @@ def main(argv: list[str] | None = None) -> int:
                             )
                         quar += 1
                     if args.quarantine_proven_gone:
-                        cur.execute(_RESTATE_REASON_SQL, (_QUARANTINE_REASON, DOMAIN, DOMAIN))
+                        cur.execute(
+                            _RESTATE_REASON_SQL, (_QUARANTINE_REASON, DOMAIN, DOMAIN, DOMAIN)
+                        )
                         restated = cur.rowcount
         except Exception as exc:  # noqa: BLE001
             print(

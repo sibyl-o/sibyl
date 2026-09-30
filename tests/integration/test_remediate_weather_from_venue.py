@@ -1248,7 +1248,9 @@ def test_the_fitness_statements_score_only_the_live_settled_record_only_cohort(
 # row from before the fallback, which proves nothing about the archive.
 
 
-def test_a_live_only_404_is_not_proven_gone_and_is_asked_again(seeded: Any, capsys: Any) -> None:
+def test_a_live_only_404_is_not_proven_gone_and_is_asked_again(
+    db: Any, seeded: Any, capsys: Any
+) -> None:
     """The 143 tickers the 2026-09-18 run captured are live-only 404s: not proven gone
     (not quarantined), and still asked about (--capture-missing counts them), while an
     archive 404 is both proven gone and excluded from the re-ask."""
@@ -1266,6 +1268,9 @@ def test_a_live_only_404_is_not_proven_gone_and_is_asked_again(seeded: Any, caps
     _run("--capture-missing")  # no --apply: reports, never fetches
     out = capsys.readouterr().out
     assert "--capture-missing: 1 contract(s) have no usable finalized determination." in out, out
+    # The exact set it would ask: the live-only ticker, never the archive-404 one.
+    asked = {r[0] for r in db.fetch_all(_mod()._UNCAPTURED_SQL, (DOMAIN, DOMAIN, DOMAIN))}
+    assert asked == {live_contract}, asked
 
     _run("--quarantine-proven-gone", "--apply")
     assert seeded.row(live_id)["quarantined"] is False, "a live-only 404 was read as gone"
@@ -1321,3 +1326,31 @@ def test_a_live_only_404_does_not_restate_a_geometry_reason(seeded: Any) -> None
     row = seeded.row(prediction_id)
     assert row["quarantined"] is True, row
     assert row["quarantine_reason"] == OWNED_GEOMETRY_REASON, f"restated on a live-only 404: {row}"
+
+
+@pytest.mark.parametrize("later", ["void", "contradictory"])
+def test_a_later_usable_capture_keeps_the_geometry_reason(seeded: Any, later: str) -> None:
+    """The restated reason says "no usable determination exists". After an archive 404, a
+    LATER usable capture makes that false: a non-binary verdict (void), or contradictory
+    yes/no captures. The row keeps its geometry-era reason (and, having no settled binary
+    verdict, stays quarantined): the restatement carries _PROVEN_GONE_SQL's guard."""
+    prediction_id, contract_id = seeded.ledger(
+        f"LATER{later.upper()}", outcome=True, quarantined=True,
+        quarantine_reason=OWNED_GEOMETRY_REASON,
+    )  # fmt: skip
+    seeded.determination(
+        contract_id, venue_result=None, http_status=404, venue_status="",
+        source_url=_archive(contract_id),
+    )  # fmt: skip
+    if later == "void":
+        seeded.determination(contract_id, venue_result="void")
+    else:
+        seeded.determination(contract_id, venue_result="yes")
+        seeded.determination(contract_id, venue_result="no")
+
+    _run("--quarantine-proven-gone", "--apply")
+    row = seeded.row(prediction_id)
+    assert row["quarantined"] is True, row
+    assert row["quarantine_reason"] == OWNED_GEOMETRY_REASON, (
+        f"restated despite a usable capture: {row}"
+    )
