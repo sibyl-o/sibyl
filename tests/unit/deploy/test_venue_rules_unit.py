@@ -59,6 +59,39 @@ def test_the_service_is_started_only_by_its_timer():
     assert "Install" not in _sections(SERVICE)
 
 
+def test_the_timeout_covers_the_probes_worst_case_run():
+    # U1 (panel 2026-09-30): the probe stops itself at DEADLINE_S; the request in flight
+    # then can take at most WORST_REQUEST_S (every attempt timing out, plus the backoffs).
+    # A minute on top covers the interpreter start and the page.
+    from sibyl.doctor.probes import venue_rules as vr
+
+    (timeout,) = _values(SERVICE, "Service", "TimeoutStartSec")
+    assert int(timeout) >= vr.DEADLINE_S + vr.WORST_REQUEST_S + 60
+    assert vr.WORST_REQUEST_S == (
+        (len(vr.RETRY_BACKOFF_S) + 1) * vr._TIMEOUT_S + sum(vr.RETRY_BACKOFF_S) + 1.2
+    )
+
+
+def test_the_memory_cap_and_the_zombie_guard_are_pinned():
+    # U2: MemoryMax is sized from a MEASURED peak RSS (see the unit's comment).
+    assert _values(SERVICE, "Service", "MemoryMax") == ["512M"]
+    (guard,) = _values(SERVICE, "Service", "ExecStartPre")
+    assert '"$$PWD" = /home/sibyl/sibyl' in guard and "exit 1" in guard
+
+
+def test_the_timer_is_covered_by_the_zone_check():
+    import json
+    import sys
+
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import check_timer_timezones as ctz
+
+    deploy = REPO_ROOT / "deploy"
+    assert TIMER in ctz.timer_files(deploy)
+    missing, contradicting = ctz.scan(deploy)
+    assert "sibyl-venue-rules" not in json.dumps([missing, contradicting], default=str)
+
+
 def test_the_timer_fires_daily_at_a_quiet_hour_in_an_explicit_zone():
     assert _values(TIMER, "Timer", "OnCalendar") == ["*-*-* 05:40:00 America/New_York"]
     assert _values(TIMER, "Timer", "Persistent") == ["true"]

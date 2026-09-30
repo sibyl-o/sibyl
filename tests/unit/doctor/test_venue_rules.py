@@ -2,13 +2,18 @@
 
 Driven against a fake venue built from the committed snapshot, so no test touches the
 network. Every drift the venue could make (a station code, the source text, the series'
-settlement source, the city phrase, a new or a removed series, text we cannot read) is
-CRITICAL. A market roll (a new day or a new strike) is not drift.
+settlement source, the city phrase, the rules' wording, a new or a removed series, text we
+cannot read) is CRITICAL. A market roll (a new day or a new strike) is not drift. A
+response the probe cannot trust (a missing or malformed collection, a listing too small to
+hold the snapshot) is an INSTRUMENT failure, ERROR, never "every series removed".
 """
 
 from __future__ import annotations
 
 import copy
+import json
+import re
+import urllib.error
 
 import pytest
 
@@ -18,28 +23,60 @@ from sibyl.doctor.probes import venue_rules as vr
 from sibyl.domains.weather import venue_stations as vs
 
 SNAPSHOT = vs.load_snapshot()
+_NY_RULES = SNAPSHOT["series"]["KXHIGHNY"]["rules_primary"]
 
 
-def _venue(*, rules=None, sources=None, closed=(), opened=(), extra=None):
-    """A fake public API: ``rules``/``sources`` override per series, ``closed`` series have
-    no open market, ``opened`` known-inactive series gain one, ``extra`` adds whole series."""
-    rules = rules or {}
-    sources = sources or {}
-    extra = extra or {}
-    active = {s: dict(r) for s, r in SNAPSHOT["series"].items() if s not in closed}
+def _other_leg(text: str) -> str:
+    """The same event's tail leg: a different strike phrase, the same rules."""
+    return re.sub(r"between -?\d+-\d+°", "less than 60°", text)
+
+
+def _venue(
+    *,
+    rules=None,
+    markets=None,
+    sources=None,
+    closed=(),
+    closed_rules=None,
+    absent=(),
+    opened=(),
+    extra=None,
+    frequency="daily",
+    listing_body=None,
+    markets_body=None,
+):
+    """A fake public API.
+
+    ``rules`` overrides a series' rules on every open leg; ``markets`` gives a series'
+    open legs' texts outright; ``closed`` series are listed with no open market (their
+    newest market of any status reads ``closed_rules``); ``absent`` series are not listed
+    at all; ``opened`` known-inactive series gain an open market; ``extra`` adds whole
+    series; ``listing_body`` / ``markets_body`` replace a raw response.
+    """
+    rules, markets, sources = rules or {}, markets or {}, sources or {}
+    closed_rules, extra, markets_body = closed_rules or {}, extra or {}, markets_body or {}
+    active = {
+        s: dict(r) for s, r in SNAPSHOT["series"].items() if s not in closed and s not in absent
+    }
     for s in opened:
-        active[s] = {"sample_market": f"{s}-26OCT01-T80", "rules_primary": SNAPSHOT["series"]["KXHIGHNY"]["rules_primary"], "settlement_sources": ["The Weather Company"]}  # fmt: skip
+        active[s] = {"sample_market": f"{s}-26OCT01-T80", "rules_primary": _NY_RULES, "settlement_sources": ["The Weather Company"]}  # fmt: skip
     active.update(extra)
     listing = [
         {
             "ticker": s,
-            "frequency": "daily",
+            "frequency": frequency,
             "settlement_sources": [{"name": n} for n in sources.get(s, r["settlement_sources"])],
         }
         for s, r in active.items()
     ]
     listing += [
-        {"ticker": s, "frequency": "daily", "settlement_sources": []}
+        {
+            "ticker": s,
+            "frequency": frequency,
+            "settlement_sources": [
+                {"name": n} for n in SNAPSHOT["series"].get(s, {}).get("settlement_sources", [])
+            ],
+        }
         for s in [
             *SNAPSHOT["inactive_daily_high_series"],
             *SNAPSHOT["inactive_other_high_series"]["series"],
@@ -52,23 +89,54 @@ def _venue(*, rules=None, sources=None, closed=(), opened=(), extra=None):
     def fetch(url: str) -> dict:
         calls.append(url)
         if "/series?" in url:
-            return {"series": listing}
+            return copy.deepcopy(listing_body) if listing_body is not None else {"series": listing}
         ticker = url.split("series_ticker=")[1].split("&")[0]
-        if ticker in active:
-            text = rules.get(ticker, active[ticker]["rules_primary"])
-            return {"markets": [{"ticker": active[ticker]["sample_market"], "rules_primary": text}]}
+        if "status=open" in url:
+            if ticker in markets_body:
+                return copy.deepcopy(markets_body[ticker])
+            if ticker not in active:
+                return {"markets": []}
+            if ticker in markets:
+                texts = markets[ticker]
+            else:
+                text = rules.get(ticker, active[ticker]["rules_primary"])
+                texts = [text, _other_leg(text)]
+            return {
+                "markets": [
+                    {"ticker": f"{active[ticker]['sample_market']}-{i}", "rules_primary": t}
+                    for i, t in enumerate(texts)
+                ]
+            }
+        # any status, newest first: a listed series with nothing open
+        if ticker in closed:
+            text = closed_rules.get(ticker, SNAPSHOT["series"][ticker]["rules_primary"])
+            return {"markets": [{"ticker": f"{ticker}-26SEP30-T70", "rules_primary": text}]}
         return {"markets": []}
 
     fetch.calls = calls  # type: ignore[attr-defined]
     return fetch
 
 
-def _run(fetch):
-    return list(vr.VenueRulesProbe(fetch_json=fetch, pause_s=0.0).run())
+def _run(fetch, **kw):
+    return list(vr.VenueRulesProbe(fetch_json=fetch, pause_s=0.0, **kw).run())
+
+
+def _result(fetch, **kw):
+    (result,) = run_probes([vr.VenueRulesProbe(fetch_json=fetch, pause_s=0.0, **kw)])
+    return result
+
+
+def _at(findings, severity):
+    return [f for f in findings if f.severity == severity]
 
 
 def _critical(findings):
-    return [f for f in findings if f.severity == Severity.CRITICAL]
+    return _at(findings, Severity.CRITICAL)
+
+
+@pytest.fixture(autouse=True)
+def _no_backoff_sleep(monkeypatch):
+    monkeypatch.setattr(vr.time, "sleep", lambda s: None)
 
 
 def test_an_unchanged_venue_is_ok():
@@ -80,10 +148,11 @@ def test_an_unchanged_venue_is_ok():
 
 
 def _rules(series, old, new):
-    return {series: SNAPSHOT["series"][series]["rules_primary"].replace(old, new)}
+    text = SNAPSHOT["series"][series]["rules_primary"]
+    assert old in text, (series, old)
+    return {series: text.replace(old, new)}
 
 
-_NY_RULES = SNAPSHOT["series"]["KXHIGHNY"]["rules_primary"]
 _NEW = {"sample_market": "KXHIGHTXYZ-26OCT01-T80", "rules_primary": _NY_RULES, "settlement_sources": ["The Weather Company"]}  # fmt: skip
 _DRIFTS = [
     (
@@ -113,7 +182,18 @@ _DRIFTS = [
         "unparseable_rules",
         lambda: _venue(rules={"KXHIGHMIA": "The market resolves on the high temperature."}),
     ),  # fmt: skip
-    ("KXHIGHTBOS", "removed_series", lambda: _venue(closed=("KXHIGHTBOS",))),
+    # R5: event identity outside the two parsed phrases.
+    (
+        "KXHIGHCHI",
+        "rules_wording_changed",
+        lambda: _venue(rules=_rules("KXHIGHCHI", "maximum temperature", "average temperature")),
+    ),  # fmt: skip
+    (
+        "KXHIGHNY",
+        "rules_wording_changed",
+        lambda: _venue(rules=_rules("KXHIGHNY", "° fahrenheit", "° celsius")),
+    ),  # fmt: skip
+    ("KXHIGHTBOS", "removed_series", lambda: _venue(absent=("KXHIGHTBOS",))),
     ("KXHIGHTEGLL", "new_series", lambda: _venue(opened=("KXHIGHTEGLL",))),
     ("KXHIGHTXYZ", "new_series", lambda: _venue(extra={"KXHIGHTXYZ": _NEW})),
     # An alternate name outside the KXHIGH prefix (a legacy shell, oracle 2026-09-30) reopening.
@@ -133,6 +213,7 @@ def test_every_drift_is_critical_and_named_by_kind(series, kind, venue):
 def test_the_critical_names_the_series_and_both_values():
     (crit,) = _critical(_run(_venue(rules=_rules("KXHIGHCHI", "(CLIMDW)", "(CLIORD)"))))
     assert "KXHIGHCHI" in crit.headline
+    assert "CLIMDW" in crit.headline and "CLIORD" in crit.headline
     assert crit.measured["drift"]["KXHIGHCHI"]["expected"][1] == "CLIMDW"
     assert crit.measured["drift"]["KXHIGHCHI"]["found"][1] == "CLIORD"
 
@@ -141,11 +222,13 @@ def test_the_critical_names_the_series_and_both_values():
     "roll",
     [
         ("for Oct 1, 2026", "for Oct 2, 2026"),
+        ("for Oct 1, 2026", "for September 30, 2026"),
         ("between 75-76°", "greater than 82°"),
+        ("between 75-76°", "less than 61°"),
     ],
 )
 def test_a_market_roll_is_not_drift(roll):
-    # Must-survive control: the probe reads one open market; its day and strike move daily.
+    # Must-survive control: every open leg is read; its day and strike move daily.
     fetch = _venue(rules=_rules("KXHIGHNY", *roll))
     assert _critical(_run(fetch)) == []
 
@@ -153,13 +236,12 @@ def test_a_market_roll_is_not_drift(roll):
 def test_non_daily_and_low_series_are_not_its_business():
     # Must-survive control: only daily HIGH series are compared.
     fetch = _venue()
-    listing_fetch = fetch
 
     def with_noise(url):
         # Both noise series trade: only the daily-HIGH filter keeps them out.
         if "series_ticker=KXHIGHNYW&" in url or "series_ticker=KXLOWTNYC&" in url:
             return {"markets": [{"ticker": "X-26OCT01-T80", "rules_primary": _NY_RULES}]}
-        out = listing_fetch(url)
+        out = fetch(url)
         if "/series?" in url:
             out = copy.deepcopy(out)
             out["series"] += [
@@ -175,23 +257,31 @@ def test_a_fetch_failure_is_an_error_never_a_pass():
     def broken(url):
         raise OSError("venue unreachable")
 
-    (result,) = run_probes([vr.VenueRulesProbe(fetch_json=broken, pause_s=0.0)])
-    assert result.severity == Severity.ERROR
+    assert _result(broken).severity == Severity.ERROR
 
 
 def test_it_runs_in_the_daily_digest():
     assert "venue_rules" in {p.name for p in all_probes()}
 
 
+_N_DAILY_HIGH = (
+    len(SNAPSHOT["series"])
+    + len(SNAPSHOT["inactive_daily_high_series"])
+    + len(SNAPSHOT["inactive_other_high_series"]["series"])
+)
+
+
 def test_the_request_budget_is_one_listing_plus_one_per_daily_high_series():
     fetch = _venue()
     _run(fetch)
-    n_daily_high = (
-        len(SNAPSHOT["series"])
-        + len(SNAPSHOT["inactive_daily_high_series"])
-        + len(SNAPSHOT["inactive_other_high_series"]["series"])
-    )
-    assert len(fetch.calls) == 1 + n_daily_high
+    assert len(fetch.calls) == 1 + _N_DAILY_HIGH
+
+
+def test_every_open_leg_is_asked_for_in_one_request():
+    fetch = _venue()
+    _run(fetch)
+    (chi,) = [u for u in fetch.calls if "series_ticker=KXHIGHCHI&" in u]
+    assert "status=open" in chi and "limit=100" in chi
 
 
 def test_the_default_client_is_unauthenticated_and_paced(monkeypatch):
@@ -256,4 +346,262 @@ def test_a_paginated_listing_is_read_to_the_end():
 
     findings = _run(paged)
     assert _critical(findings) == []
-    assert findings[0].measured["daily_high_series_listed"] == 56
+    assert findings[0].measured["daily_high_series_listed"] == _N_DAILY_HIGH
+
+
+# ── R1: a response the probe cannot trust is an instrument failure, never absence ──
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"series": None},
+        {"series": "KXHIGHCHI"},
+        {"series": [], "cursor": "next"},  # a cursor on an empty page
+        {"series": [{"ticker": "KXHIGHCHI", "frequency": "daily"}]},  # below the snapshot
+    ],
+    ids=["empty", "null", "not-a-list", "cursor-on-empty-page", "fewer-than-the-snapshot"],
+)
+def test_an_untrustworthy_listing_is_error_not_every_series_removed(body):
+    result = _result(_venue(listing_body=body))
+    assert result.error is not None
+    assert _critical(result.findings) == []
+
+
+@pytest.mark.parametrize(
+    "body", [{}, {"markets": None}, {"markets": "x"}], ids=["empty", "null", "not-a-list"]
+)
+def test_an_untrustworthy_markets_page_is_error_not_a_closed_series(body):
+    result = _result(_venue(markets_body={"KXHIGHCHI": body}))
+    assert result.error is not None
+    assert _critical(result.findings) == []
+    assert _at(result.findings, Severity.WARN) == []
+
+
+# ── R2: listed with nothing open is not removed ──────────────────────────────────────
+
+
+def test_a_listed_series_with_no_open_market_is_a_warning_and_its_rules_are_still_read():
+    fetch = _venue(closed=("KXHIGHTBOS",))
+    findings = _run(fetch)
+    assert _critical(findings) == []
+    (warn,) = _at(findings, Severity.WARN)
+    assert warn.measured["drift"]["KXHIGHTBOS"]["kind"] == "no_open_market"
+    (newest,) = [u for u in fetch.calls if "series_ticker=KXHIGHTBOS&" in u and "status=" not in u]
+    assert "limit=" in newest
+    assert len(fetch.calls) == 1 + _N_DAILY_HIGH + 1
+
+
+def test_a_station_drift_on_a_series_with_nothing_open_is_still_critical():
+    text = SNAPSHOT["series"]["KXHIGHTBOS"]["rules_primary"]
+    cli = re.search(r"\((CLI[A-Z]{3})\)", text).group(1)
+    fetch = _venue(
+        closed=("KXHIGHTBOS",), closed_rules={"KXHIGHTBOS": text.replace(cli, "CLIXXX")}
+    )
+    findings = _run(fetch)
+    (crit,) = _critical(findings)
+    assert crit.measured["drift"]["KXHIGHTBOS"]["kind"] == "station_or_source"
+    (warn,) = _at(findings, Severity.WARN)
+    assert warn.measured["drift"]["KXHIGHTBOS"]["kind"] == "no_open_market"
+
+
+# ── R3: a later failure never discards a drift already seen ──────────────────────────
+
+
+def test_a_drift_seen_before_a_fetch_failure_is_kept():
+    fetch = _venue(rules=_rules("KXHIGHCHI", "(CLIMDW)", "(CLIORD)"))
+
+    def then_fail(url):
+        if "series_ticker=KXHIGHNY&" in url:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        return fetch(url)
+
+    result = _result(then_fail)
+    assert result.error is not None
+    (crit,) = _critical(result.findings)
+    assert crit.measured["drift"]["KXHIGHCHI"]["found"][1] == "CLIORD"
+
+
+# ── R4: every open leg is read, and any one of them can drift ────────────────────────
+
+
+@pytest.mark.parametrize("order", ["changed-second", "changed-first"])
+def test_one_changed_leg_among_several_is_critical_in_either_order(order):
+    ok = SNAPSHOT["series"]["KXHIGHCHI"]["rules_primary"]
+    changed = ok.replace("(CLIMDW)", "(CLIORD)")
+    texts = [ok, _other_leg(changed)] if order == "changed-second" else [changed, _other_leg(ok)]
+    (crit,) = _critical(_run(_venue(markets={"KXHIGHCHI": texts})))
+    assert crit.measured["drift"]["KXHIGHCHI"]["kind"] == "station_or_source"
+
+
+def test_an_unreadable_leg_among_several_is_critical():
+    ok = SNAPSHOT["series"]["KXHIGHCHI"]["rules_primary"]
+    (crit,) = _critical(_run(_venue(markets={"KXHIGHCHI": [ok, "Resolves on the high."]})))
+    assert crit.measured["drift"]["KXHIGHCHI"]["kind"] == "unparseable_rules"
+
+
+# ── R5: the rules' wording, with the day and the strike masked ───────────────────────
+
+
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("for Oct 1, 2026, is between 69-70° fahrenheit", "for Aug 14, 2026, is less than 76° fahrenheit"),
+        ("for Oct 1, 2026, is between 69-70° fahrenheit", "for August 13, 2026, is greater than 83° fahrenheit"),
+        ("for Oct 1, 2026, is between 69-70° fahrenheit", "for Oct 1, 2026, is between -3--2° fahrenheit"),
+    ],
+)  # fmt: skip
+def test_the_template_masks_only_the_day_and_the_strike(a, b):
+    base = SNAPSHOT["series"]["KXHIGHCHI"]["rules_primary"]
+    assert a in base
+    assert vs.rules_template(base) == vs.rules_template(base.replace(a, b))
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("maximum temperature", "average temperature"),
+        ("° fahrenheit", "° celsius"),
+        ("then the market resolves to Yes", "then the market resolves to No"),
+    ],
+)
+def test_the_template_keeps_every_other_word(old, new):
+    base = SNAPSHOT["series"]["KXHIGHCHI"]["rules_primary"]
+    assert vs.rules_template(base) != vs.rules_template(base.replace(old, new))
+
+
+# ── R6: a bounded retry, then ERROR ──────────────────────────────────────────────────
+
+
+def _flaky(fetch, series, failures):
+    left = list(failures)
+
+    def f(url):
+        if f"series_ticker={series}&" in url and left:
+            raise left.pop(0)
+        return fetch(url)
+
+    return f
+
+
+def _http(code):
+    return urllib.error.HTTPError("https://venue.test", code, "x", {}, None)
+
+
+@pytest.mark.parametrize(
+    "failures",
+    [
+        [urllib.error.URLError("down"), urllib.error.URLError("down")],
+        [_http(503), _http(429)],
+        [TimeoutError("timed out")],
+    ],
+    ids=["network", "5xx-then-429", "timeout"],
+)
+def test_a_transient_failure_is_retried_with_backoff(monkeypatch, failures):
+    slept = []
+    monkeypatch.setattr(vr.time, "sleep", slept.append)
+    findings = _run(_flaky(_venue(), "KXHIGHNY", failures))
+    assert [f.severity for f in findings] == [Severity.OK]
+    assert slept == list(vr.RETRY_BACKOFF_S[: len(failures)])
+
+
+def test_retries_are_bounded_then_error():
+    fetch = _flaky(_venue(), "KXHIGHNY", [_http(503)] * (len(vr.RETRY_BACKOFF_S) + 1))
+    assert _result(fetch).error is not None
+
+
+@pytest.mark.parametrize("code", [400, 403, 404])
+def test_a_client_error_is_not_retried(code):
+    calls = []
+    base = _venue()
+
+    def f(url):
+        if "series_ticker=KXHIGHNY&" in url:
+            calls.append(url)
+            raise _http(code)
+        return base(url)
+
+    assert _result(f).error is not None
+    assert len(calls) == 1
+
+
+# ── R7, R8, R9 ───────────────────────────────────────────────────────────────────────
+
+
+def test_settlement_sources_compare_as_a_set_of_names(monkeypatch, tmp_path):
+    snap = copy.deepcopy(SNAPSHOT)
+    snap["series"]["KXHIGHLAX"]["settlement_sources"] = ["The Weather Company", "NWS"]
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps(snap))
+    monkeypatch.setattr(vs, "SNAPSHOT_PATH", path)
+    fetch = _venue(sources={"KXHIGHLAX": ["NWS", "", "The Weather Company"]})
+    assert _critical(_run(fetch)) == []
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"ticker": "KXHIGHLAX", "frequency": "daily"},
+        {"ticker": "KXHIGHLAX", "frequency": "daily", "settlement_sources": None},
+        {"ticker": "KXHIGHLAX", "frequency": "daily", "settlement_sources": [{"url": "x"}]},
+    ],
+    ids=["missing", "null", "no-name"],
+)
+def test_unreadable_settlement_sources_are_error_not_drift(entry):
+    fetch = _venue()
+
+    def f(url):
+        out = fetch(url)
+        if "/series?" in url:
+            out["series"] = [entry if s["ticker"] == "KXHIGHLAX" else s for s in out["series"]]
+        return out
+
+    result = _result(f)
+    assert result.error is not None
+    assert _critical(result.findings) == []
+
+
+def test_the_frequency_match_ignores_case():
+    findings = _run(_venue(frequency="Daily"))
+    assert [f.severity for f in findings] == [Severity.OK]
+
+
+def test_a_repeating_cursor_is_error():
+    fetch = _venue()
+
+    def loop(url):
+        if "/series?" in url:
+            return {"series": fetch(url)["series"], "cursor": "again"}
+        return fetch(url)
+
+    assert _result(loop).error is not None
+
+
+def test_pagination_is_bounded():
+    fetch = _venue()
+    n = {"page": 0}
+
+    def endless(url):
+        if "/series?" in url:
+            n["page"] += 1
+            return {"series": fetch(url)["series"], "cursor": f"p{n['page']}"}
+        return fetch(url)
+
+    assert _result(endless).error is not None
+    assert n["page"] == vr.MAX_PAGES
+
+
+# ── U1: the run has a deadline the unit's timeout is sized from ──────────────────────
+
+
+def test_a_run_past_its_deadline_is_error():
+    clock = {"t": 0.0}
+
+    def slow(url):
+        clock["t"] += 60.0
+        return _venue()(url)
+
+    result = _result(slow, monotonic=lambda: clock["t"])
+    assert result.error is not None
+    assert clock["t"] <= vr.DEADLINE_S + 60.0

@@ -49,15 +49,29 @@ class _Probe:
 
 
 class _Notifier:
-    def __init__(self, result=True, raises=None):
+    """The real notifier's contract: ``stats["total_sent"]`` moves only when a page went out.
+
+    ``notify_sync``'s return value is NOT that signal. The real one returns True when
+    disabled, with no destination, for a filtered event type and for a dedup-suppressed
+    repeat (webhooks.py), so ``sends`` and ``result`` are independent here."""
+
+    def __init__(self, result=True, raises=None, sends=None):
         self.result = result
         self.raises = raises
+        self.sends = result if sends is None else sends
         self.calls = []
+        self._sent = 0
+
+    @property
+    def stats(self):
+        return {"total_sent": self._sent, "total_deduped": 0}
 
     def notify_sync(self, event_type, message, details=None, *, severity=None):
         self.calls.append((event_type, message, details, severity))
         if self.raises is not None:
             raise self.raises
+        if self.sends:
+            self._sent += 1
         return self.result
 
 
@@ -101,12 +115,131 @@ def test_a_finding_exits_42_and_pages_naming_each_finding(monkeypatch, severitie
 
 @pytest.mark.parametrize(
     "notifier",
-    [_Notifier(result=False), _Notifier(raises=RuntimeError("slack down"))],
-    ids=["notifier-returns-false", "notifier-raises"],
+    [
+        _Notifier(result=False),
+        _Notifier(raises=RuntimeError("slack down")),
+        _Notifier(result=True, sends=False),
+    ],
+    ids=["notifier-returns-false", "notifier-raises", "notifier-says-true-but-sent-nothing"],
 )
 def test_an_undelivered_page_is_broken_not_found(monkeypatch, notifier):
     rc, _ = _main(monkeypatch, _Probe((Severity.CRITICAL,)), notifier)
     assert rc == 1
+
+
+# ── P1 (panel 2026-09-30): delivery is what the REAL notifier counts, not what it returns ──
+
+_URL = "https://hooks.example.test/sibyl"
+
+
+def _real_notifier(monkeypatch, tmp_path, send_ok=None, **config):
+    from sibyl.monitoring.webhooks import WebhookConfig, WebhookNotifier
+
+    for var in ("SLACK_BOT_TOKEN", "SLACK_CHANNEL_PAGES", "SLACK_CHANNEL_OPS", "SLACK_CHANNEL_DIGEST"):
+        monkeypatch.delenv(var, raising=False)
+    notifier = WebhookNotifier(
+        WebhookConfig(fallback_path=str(tmp_path / "failed_webhooks.jsonl"), **config)
+    )
+    if send_ok is not None:
+
+        async def _send_one(url, event_type, message, details):
+            return send_ok
+
+        monkeypatch.setattr(notifier, "_send_one", _send_one)
+    return notifier
+
+
+@pytest.mark.parametrize(
+    ("config", "send_ok", "expected"),
+    [
+        ({"enabled": False, "urls": [_URL]}, True, 1),
+        ({"urls": []}, None, 1),
+        ({"urls": [_URL], "notify_events": frozenset({"kill_switch"})}, True, 1),
+        ({"urls": [_URL]}, False, 1),
+        ({"urls": [_URL]}, True, 42),
+    ],
+    ids=["disabled", "no-destination", "event-filtered", "send-failed", "delivered"],
+)
+def test_42_means_the_real_notifier_sent_the_page(
+    monkeypatch, tmp_path, config, send_ok, expected
+):
+    notifier = _real_notifier(monkeypatch, tmp_path, send_ok, **config)
+    rc, _ = _main(monkeypatch, _Probe((Severity.CRITICAL,)), notifier)
+    assert rc == expected
+    assert notifier.stats["total_sent"] == (1 if expected == 42 else 0)
+
+
+def test_a_dedup_suppressed_repeat_was_delivered_earlier_and_stays_42(monkeypatch, tmp_path):
+    # A WARN page (severity warning) is deduped within the TTL; CRITICAL bypasses dedup.
+    notifier = _real_notifier(monkeypatch, tmp_path, True, urls=[_URL])
+    assert _main(monkeypatch, _Probe((Severity.WARN,)), notifier)[0] == 42
+    assert _main(monkeypatch, _Probe((Severity.WARN,)), notifier)[0] == 42
+    assert (notifier.stats["total_sent"], notifier.stats["total_deduped"]) == (1, 1)
+
+
+# ── P2, P3, P4: a check that did not happen is never clean and never "found" ────────
+
+
+def test_a_silent_probe_is_broken_never_clean(monkeypatch):
+    rc, notifier = _main(monkeypatch, _Probe(()))
+    assert rc == 1
+    ((event, message, _details, severity),) = notifier.calls
+    assert (event, severity) == ("doctor_probe", "warning")
+    assert "reported nothing" in message
+
+
+@pytest.mark.parametrize(
+    ("severities", "page_severity"),
+    [
+        ((Severity.ERROR,), "warning"),
+        ((Severity.WARN, Severity.ERROR), "warning"),
+        ((Severity.CRITICAL, Severity.ERROR), "critical"),
+        ((Severity.ERROR, Severity.CRITICAL), "critical"),
+    ],
+)
+def test_an_error_finding_is_broken_never_found(monkeypatch, severities, page_severity):
+    # ERROR sorts above CRITICAL; it is a claim about the INSTRUMENT, so it must not
+    # page as a detection and must not exit 42. A genuine CRITICAL beside it still pages
+    # critical.
+    rc, notifier = _main(monkeypatch, _Probe(severities))
+    assert rc == 1
+    ((_event, message, _details, severity),) = notifier.calls
+    assert severity == page_severity
+    i = severities.index(Severity.ERROR)
+    assert f"finding {i}" in message and "could not run" in message
+    for j, sev in enumerate(severities):
+        if sev in (Severity.WARN, Severity.CRITICAL):
+            assert f"[{sev.label}] finding {j}" in message
+
+
+def test_an_empty_skip_reason_is_still_a_skip(monkeypatch):
+    rc, notifier = _main(monkeypatch, _Probe(raises=SkipProbe("")))
+    assert rc == 1
+    ((_event, message, _details, severity),) = notifier.calls
+    assert severity == "warning" and "could not run" in message
+
+
+def test_an_unknown_probe_pages_that_it_is_not_registered(monkeypatch, capsys):
+    notifier = _Notifier()
+
+    def unknown(name):
+        raise KeyError(name)
+
+    monkeypatch.setattr(alert, "_probe_for", unknown)
+    monkeypatch.setattr(alert, "_notifier", lambda: notifier)
+    assert alert.main(["--probe", "no_such_probe"]) == 1
+    ((event, message, _details, severity),) = notifier.calls
+    assert (event, severity) == ("doctor_probe", "warning")
+    assert "'no_such_probe' is not registered" in message
+    assert "Traceback" not in capsys.readouterr().err
+
+
+def test_no_alert_never_pages_and_keeps_the_exit_contract(monkeypatch):
+    monkeypatch.setattr(alert, "_notifier", lambda: pytest.fail("--no-alert paged"))
+    for severities, expected in (((Severity.OK,), 0), ((Severity.CRITICAL,), 42), ((), 1)):
+        probe = _Probe(severities)
+        monkeypatch.setattr(alert, "_probe_for", lambda name, p=probe: p)
+        assert alert.main(["--probe", "fake", "--no-alert"]) == expected
 
 
 @pytest.mark.parametrize(
@@ -138,6 +271,7 @@ def test_an_unknown_probe_is_broken_through_the_real_entrypoint():
         env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(_REPO / "src")},
     )
     assert out.returncode == 1, out.stderr[-500:]
+    assert "Traceback" not in out.stderr
 
 
 def test_the_exit_codes_are_the_repo_contract():
@@ -206,6 +340,39 @@ def test_a_venue_rules_drift_reaches_a_human(monkeypatch, tmp_path, drifted):
     else:
         assert rc == 0
         assert notifier.calls == []
+
+
+def test_a_drift_seen_before_a_later_fetch_failure_still_reaches_a_human(monkeypatch):
+    # R3 (panel 2026-09-30): Chicago drifts, then New York times out on every attempt.
+    # The drift already observed must page (critical, naming the new station), and the
+    # run is still broken (exit 1): the check did not finish.
+    import urllib.error
+
+    from sibyl.doctor.probes import venue_rules as vr
+    from sibyl.domains.weather import venue_stations as vs
+
+    real = vs.load_snapshot()
+    venue = _fake_public_venue(real)
+    chi = real["series"]["KXHIGHCHI"]
+
+    def fetch(url):
+        if "series_ticker=KXHIGHCHI&" in url:
+            drifted = chi["rules_primary"].replace("(CLIMDW)", "(CLIORD)")
+            return {"markets": [{"ticker": chi["sample_market"], "rules_primary": drifted}]}
+        if "series_ticker=KXHIGHNY&" in url:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        return venue(url)
+
+    monkeypatch.setattr(vr, "_fetch_json_public", fetch)
+    monkeypatch.setattr(vr.time, "sleep", lambda s: None)
+    notifier = _Notifier()
+    monkeypatch.setattr(alert, "_notifier", lambda: notifier)
+
+    assert alert.main(["--probe", "venue_rules"]) == 1
+    ((_event, message, _details, severity),) = notifier.calls
+    assert severity == "critical"
+    assert "KXHIGHCHI" in message and "CLIORD" in message
+    assert "could not run" in message
 
 
 def test_the_page_is_deliverable_and_tracked():
