@@ -80,7 +80,7 @@ def _calls(tmp_path: Path) -> list[str]:
 def test_an_unreachable_host_is_skip_on_every_production_row_naming_the_cause(tmp_path):
     proc = _scorecard(tmp_path, "--v11", "--remote", "fakehost", ssh_rc=255, ssh_err=DENIED)
     rows = _rows(proc.stdout)
-    production = [f"R1/{d}" for d in _DOMAINS] + ["R2/weather", "R2d/weather"]
+    production = [f"R1/{d}" for d in _DOMAINS] + ["R2/weather", "R2d/weather", "R3/weather"]
     for row in production:
         status, detail = rows[row]
         assert status == "SKIP" and "Permission denied (publickey)" in detail, (row, status, detail)
@@ -102,6 +102,7 @@ def test_control_no_remote_still_says_so_and_asks_nothing(tmp_path):
     proc = _scorecard(tmp_path, "--v11", "--no-remote", ssh_rc=255, ssh_err=DENIED)
     rows = _rows(proc.stdout)
     assert rows["R2/weather"] == ("SKIP", "R2 query skipped (--no-remote)")
+    assert rows["R3/weather"][1].startswith("R3 probe skipped (--no-remote); "), rows["R3/weather"]
     assert _calls(tmp_path) == []
 
 
@@ -170,19 +171,19 @@ def test_the_release_gate_workflow_runs_the_scorecard_locally():
 
 
 def test_every_probe_goes_through_run_remote_in_local_mode(tmp_path):
-    """A probe that calls ssh itself would ignore --remote local: R1's and R2's reach
-    run_remote, and ssh is never run."""
+    """A probe that calls ssh itself would ignore --remote local: R1's, R2's and R3's
+    reach run_remote, and ssh is never run."""
     log = tmp_path / "run_remote.log"
     proc = _sourced(
         tmp_path,
         "--v11 --remote local",
         f'run_remote() {{ printf "%s\\n" "$*" >> {log}; cat >/dev/null; return 255; }}\n'
-        "check_r1; check_r2",
+        "check_r1; check_r2; check_r3",
         ssh_rc=0,
     )
     assert proc.returncode == 0, proc.stderr
     calls = log.read_text()
-    assert "r1-coverage" in calls and "sibyl-db-1" in calls, calls
+    assert "r1-coverage" in calls and "sibyl-db-1" in calls and "r3-weather" in calls, calls
     assert _calls(tmp_path) == []
 
 
@@ -434,7 +435,7 @@ def test_a_full_local_run_with_a_bad_shell_is_skip_never_fail(tmp_path):
         tmp_path, passwd_line=f"sibyl:x:1000:1000::{tmp_path}:{tmp_path}/no-shell"
     )
     rows = _rows(proc.stdout)
-    production = [f"R1/{d}" for d in _DOMAINS] + ["R2/weather", "R2d/weather"]
+    production = [f"R1/{d}" for d in _DOMAINS] + ["R2/weather", "R2d/weather", "R3/weather"]
     assert [(r, rows[r][0]) for r in production if rows[r][0] != "SKIP"] == []
     assert all(f"{tmp_path}/no-shell" in rows[r][1] for r in production), [
         rows[r] for r in production
@@ -444,7 +445,8 @@ def test_a_full_local_run_with_a_bad_shell_is_skip_never_fail(tmp_path):
 @pytest.mark.parametrize("shell", ["/bin/bash", "/bin/zsh"])
 def test_an_env_file_that_turns_tracing_on_leaks_no_token(tmp_path, shell):
     """The env file is trusted config, but one ending in `set -x` must not trace the
-    Bearer token or the R1 probe: tracing is switched off right after sourcing."""
+    Bearer token, the R1 probe or the R3 probe: tracing is switched off right after
+    sourcing."""
     if not Path(shell).exists():
         pytest.skip(f"{shell} is not installed")
     _bin(tmp_path, ssh_rc=0)
@@ -461,7 +463,8 @@ def test_an_env_file_that_turns_tracing_on_leaks_no_token(tmp_path, shell):
         tmp_path,
         f"REMOTE_ENV={env}; REMOTE_PORTAL={CLOSED_PORT}\n"
         "remote_portal_get /api/portal/v1_release_clock 1 >/dev/null\n"
-        f'r1_probe_script | run_remote "bash -s -- r1-coverage {repo} 720 weather" >/dev/null',
+        f'r1_probe_script | run_remote "bash -s -- r1-coverage {repo} 720 weather" >/dev/null\n'
+        f'r3_probe_script | run_remote "bash -s -- r3-weather {repo}" >/dev/null',
     )
     assert SECRET not in proc.stdout + proc.stderr, proc.stderr[-1500:]
     assert f"cd {repo}" not in proc.stderr, proc.stderr[-1500:]
@@ -560,6 +563,33 @@ def test_the_r1_probe_sources_the_env_file_the_preflight_checks(tmp_path, folder
     )
 
 
+@pytest.mark.parametrize("folder", ["plain", "with space"])
+def test_the_r3_probe_sources_the_env_file_the_preflight_checks(tmp_path, folder):
+    """Run the real R3 probe locally against a fake deploy (scripts/check_r3.py present)
+    whose python writes, as the report on fd 3, a variable only the env file sets."""
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts" / "check_r3.py").write_text("")
+    python = repo / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        "#!/bin/sh\n"
+        '[ "$1" = "-c" ] && exec cat\n'
+        'printf \'{"marker": "%s"}\\n\' "${R3_MARKER-unset}" >&3\n'
+    )
+    python.chmod(0o755)
+    (tmp_path / folder).mkdir()
+    env = _env_file(tmp_path / folder, R3_MARKER="from-the-env-file")
+    proc = _sourced(
+        tmp_path,
+        "--v11 --remote local",
+        f"REMOTE_ENV={shlex.quote(str(env))}\n"
+        f'r3_probe_script | run_remote "bash -s -- r3-weather {repo}"',
+        ssh_rc=0,
+    )
+    assert '{"marker": "from-the-env-file"}' in proc.stdout, (proc.stdout, proc.stderr)
+
+
 def test_local_mode_names_its_transport_in_a_failure(tmp_path):
     proc = _sourced(
         tmp_path,
@@ -574,7 +604,7 @@ def test_local_mode_names_its_transport_in_a_failure(tmp_path):
 
 @pytest.mark.parametrize("rc", [255, 7, 0], ids=["unreachable", "a failed pipeline", "no output"])
 def test_in_local_mode_no_row_says_ssh(tmp_path, rc):
-    """Every failure label in local mode names its transport: R1, R2/R2d, the v1.1.1
+    """Every failure label in local mode names its transport: R1, R2/R2d, R3, the v1.1.1
     probe's three (M1-M3) and M5's fetch."""
     snippet = (
         f"REMOTE_PORTAL={CLOSED_PORT}\n"
@@ -591,6 +621,7 @@ def test_in_local_mode_no_row_says_ssh(tmp_path, rc):
     assert [(k, v) for k, v in rows.items() if "ssh" in v[1]] == []
     if rc == 255:
         assert "(local shell rc=255)" in rows["R2/weather"][1], rows["R2/weather"]
+        assert "(local shell rc=255)" in rows["R3/weather"][1], rows["R3/weather"]
         assert "local shell rc 255" in rows["M1"][1] and "local shell rc 255" in rows["M5"][1], (
             rows["M1"],
             rows["M5"],

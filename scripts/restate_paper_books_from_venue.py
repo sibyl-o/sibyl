@@ -90,9 +90,11 @@ from sibyl.learning.account_reconciliation import (  # noqa: E402
     traded_contracts,
 )
 from sibyl.learning.paper_ledger import (  # noqa: E402
+    _EVENTS_SQL,
     RESTATEMENT_KEY_SUFFIX,
     InFlightAction,
     LedgerEvent,
+    _decode_events,
     fold_to_tracker,
     reseed_events,
     seed_events_from_tracker,
@@ -252,14 +254,6 @@ class SystemdHost:
         subprocess.run(["systemctl", "--user", "start", unit], check=True)
 
 
-_EVENTS_SQL = """
-SELECT domain, account, event_type, contract_id, side, quantity, price_cents, fee_cents,
-       multiplier, realized_pnl_cents, occurred_at, trace_id, idempotency_key
-  FROM paper_ledger_events
- WHERE domain = %s AND account = %s
- ORDER BY seq ASC
-"""
-
 _INSERT_SQL = """
 INSERT INTO paper_ledger_events (
     domain, account, event_type, contract_id, side, quantity, price_cents, fee_cents,
@@ -295,25 +289,9 @@ class PgStore:
         self._db = db
 
     def load_events(self, domain: str) -> list[LedgerEvent]:
-        rows = self._db.fetch_all(_EVENTS_SQL, (domain, ACCOUNT))
-        return [
-            LedgerEvent(
-                domain=r[0],
-                account=r[1],
-                event_type=r[2],
-                contract_id=r[3],
-                side=r[4],
-                quantity=r[5],
-                price_cents=r[6],
-                fee_cents=r[7],
-                multiplier=r[8],
-                realized_pnl_cents=r[9],
-                occurred_at=r[10],
-                trace_id=r[11],
-                idempotency_key=r[12],
-            )
-            for r in rows
-        ]
+        # One query and one row parser for every reader of the ledger: the decoder is
+        # positional, so it reads paper_ledger's own _EVENTS_SQL, never a copy.
+        return _decode_events(self._db.fetch_all(_EVENTS_SQL, (domain, ACCOUNT)))
 
     def venue_verdicts(self, tickers: Sequence[str]) -> VenueVerdicts:
         return venue_verdicts(tickers, domain=VENUE_DOMAIN, db=self._db)

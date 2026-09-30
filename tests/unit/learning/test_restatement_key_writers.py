@@ -26,6 +26,8 @@ _ALLOWED = {
     "scripts/restate_paper_books_from_venue.py",
     # the suffix's definition and its readers (is_checkpoint_keyed, checkpoint_in_flight)
     "src/sibyl/learning/paper_ledger.py",
+    # a READER: R3 counts a DISAGREE as reconciled when the ledger holds its restatement
+    "scripts/check_r3.py",
 }
 
 

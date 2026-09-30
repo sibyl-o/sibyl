@@ -54,7 +54,7 @@ single source of truth going forward.
     - M2's floor at 10 paired events.
   - **Versioning:** no v1.1.0 is cut, and later domains ship as v1.1.x, as
     `docs/RELEASE.md` now records.
-  - **R3** for a paper-only domain (tau; the check itself is PENDING): leg (b) plus
+  - **R3** for a paper-only domain (tau; the check is `scripts/check_r3.py`, under Added): leg (b) plus
     positions-on-finalized plus the all-history cash identity. The identity proves the
     deposit accounting and ledger/checkpoint agreement; only leg (b) proves settles.
     - PASS needs ≥60 settles on ≥7 dates in the window, with zero unrestated DISAGREE,
@@ -128,6 +128,27 @@ single source of truth going forward.
   against independent oracles) and shrinks but does not eliminate the region.
 
 ### Added
+
+- **R3/weather has an instrument** (ADR-026 §"R3 for a domain traded only on paper").
+  - `scripts/check_r3.py` grades the two paper weather books on three checks:
+    - leg (b), per settle, over the 30-day window (the #2358 engine);
+    - positions held on markets the venue has finalized;
+    - the all-history cash identity.
+  - Leg (a) is NOT APPLICABLE, and is printed by name.
+  - The floor is ≥60 reconciled settles on ≥7 UTC dates. A settle is reconciled when it
+    AGREEs, or when it DISAGREEs and the ledger holds its keyed restatement.
+  - A market that is not final counts neither way until `VENUE_SETTLEMENT_BOUND` (10 days
+    after the target day ends); past it, it FAILs.
+  - Positions are not windowed. A position held on a market the determination store has
+    finalized (from the live or the archive endpoint) FAILs. So does one held past the bound
+    with no final determination: an ADR-031 coverage failure, named (tau's ruling,
+    2026-09-30).
+  - The v1.1 scorecard's `R3/weather` row runs it on gmk in R1's pattern, once it is
+    deployed there: the deployed copy, read-only, sourcing the env file the preflight
+    checks (#1627), with the host unreachable → SKIP naming the cause and not deployed →
+    NOT INSTRUMENTED (the row's reading until the deploy).
+  - INSUFFICIENT prints FAIL, as R2's does. `check_r3_r4` is split into `check_r3` and
+    `check_r4`; R4 stays NOT INSTRUMENTED.
 
 - **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
   complete, consistent evidence record — parent, measured baseline, effective

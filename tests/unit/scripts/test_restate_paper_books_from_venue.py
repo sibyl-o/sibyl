@@ -1580,3 +1580,27 @@ def test_verify_on_a_missing_checkpoint_carries_the_remedy(tmp_path) -> None:
     rc, text = w.run("--verify")
     assert rc == 1 and "could not verify: FileNotFoundError" in text
     assert "restore the NEWEST checkpoint taken after the action completed" in text
+
+
+def test_the_store_decodes_ledger_rows_with_the_one_shared_parser():
+    """tau's verify (2026-09-30): the store kept a byte-equivalent copy of the ledger row
+    parser. It now decodes through paper_ledger._decode_events, as both ledger readers do."""
+    from datetime import UTC, datetime
+
+    import sibyl.learning.paper_ledger as pl
+
+    assert R._decode_events is pl._decode_events
+    assert R._EVENTS_SQL is pl._EVENTS_SQL  # the decoder is positional: one query too
+    row = ("weather", "paper", "fill", "KXHIGHNY-26SEP25-B80.5", "yes", 2, 40, 1, 1, None,
+           datetime(2026, 9, 26, 12, tzinfo=UTC), None, "k1")  # fmt: skip
+
+    later = row[:10] + (datetime(2026, 9, 26, 13, tzinfo=UTC), None, "k0")
+
+    class _Db:
+        def fetch_all(self, sql, params):
+            assert params == ("weather", "paper") and "ORDER BY seq ASC" in sql
+            return [row, later]  # the DB's seq order: a reversal or a key sort reads k0 first
+
+    got = R.PgStore(_Db()).load_events("weather")
+    assert got == pl._decode_events([row, later])
+    assert [e.idempotency_key for e in got] == ["k1", "k0"]  # the DB's order, kept

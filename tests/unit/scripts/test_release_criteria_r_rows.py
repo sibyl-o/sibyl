@@ -74,6 +74,16 @@ _PROD_R2B = [
 _CLEAN_R2B = [("all inherited", 1, 1, 16, 0), ("some derived", 1, 1, 139, 0)]
 
 
+# REPLAYED, not captured: scripts/check_r3.py is not deployed on gmk yet, so this is the
+# probe's JSON line computed by the real check_r3 over gmk's read-only extract of
+# 2026-09-29T18:58:11Z (the #2358 replay's extract; handoff/2026-09-27/check-r3/
+# r3_probe_replay_20260929T1858Z.json). paper-weather re-baselined at the #2358 apply, so
+# it is below the floor; the ensemble was restated in place and passes.
+PROD_R3 = """\
+{"check": "R3/weather", "look": "2026-09-29T18:58:11.278011+00:00", "state": "INSUFFICIENT", "floor": {"settles": 60, "dates": 7}, "books": [{"book": "paper-weather", "state": "INSUFFICIENT", "reasons": ["below the floor: 19 reconciled settle(s) on 2 date(s); needs 60 on 7"], "counts": {"agree": 19, "reconciled": 19, "restated": 0}, "settle_dates": 2, "newest_settle": "2026-09-29T14:32:19.238588+00:00", "failing": [], "stranded": [], "unresolved": [], "identity": {"initial_equity_cents": 241397, "bankroll_cents": 100000, "bankroll_reseeded_cents": 141397, "fold_cash_cents": 87055, "checkpoint_cash_cents": 87055, "fold_realized_cents": -144393, "checkpoint_realized_cents": -144393}}, {"book": "paper-weather-ensemble", "state": "PASS", "reasons": [], "counts": {"disagree": 78, "agree": 174, "reconciled": 252, "restated": 78}, "settle_dates": 17, "newest_settle": "2026-09-29T14:32:23.423383+00:00", "failing": [], "stranded": [], "unresolved": [], "identity": {"initial_equity_cents": -117644, "bankroll_cents": 100000, "bankroll_reseeded_cents": -217644, "fold_cash_cents": 89469, "checkpoint_cash_cents": 89469, "fold_realized_cents": 217386, "checkpoint_realized_cents": 217386}}]}
+"""
+
+
 def _r2_csv(
     *,
     events: int = 155,
@@ -141,6 +151,8 @@ def _stub_bin(
     r2_rc: int = 0,
     r2_err: str = "",
     mh: str = PROD_MH,
+    r3: str = PROD_R3,
+    r3_rc: int = 0,
 ) -> Path:
     """Fake ssh (answers the R1 probe, the R2 query and measurement-health,
     records argv + stdin), and fake gh/uv that fail fast so the run is hermetic."""
@@ -150,6 +162,7 @@ def _stub_bin(
     (tmp_path / "r2.out").write_text(r2)
     (tmp_path / "r2.err").write_text(r2_err)
     (tmp_path / "mh.out").write_text(mh)
+    (tmp_path / "r3.out").write_text(r3)
     t = str(tmp_path)
     ssh = bindir / "ssh"
     ssh.write_text(
@@ -159,6 +172,7 @@ def _stub_bin(
         f'  *sibyl-db-1*) cat > "{t}/r2.stdin"; cat "{t}/r2.out"; cat "{t}/r2.err" >&2; exit {r2_rc} ;;\n'
         f'  *r1-coverage*) cat > "{t}/r1.stdin"; cat "{t}/r1.out"; exit 0 ;;\n'
         f'  *measurement-health*) cat "{t}/mh.out"; exit 0 ;;\n'
+        f'  *r3-weather*) cat > "{t}/r3.stdin"; cat "{t}/r3.out"; exit {r3_rc} ;;\n'
         "esac\n"
         "exit 0\n"
     )
@@ -239,7 +253,8 @@ def test_the_csv_builder_models_the_production_capture() -> None:
 
 def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     """Weather: R1 PASS, R2 FAIL on R2b + R2c (the #2325 stranded rows), R2d
-    voids CRPS, R3/R4 NOT INSTRUMENTED. Nothing anchors, so ANCHOR FAILs."""
+    voids CRPS, R3 FAIL (INSUFFICIENT: paper-weather is below the floor, on the replayed
+    R3 line), R4 NOT INSTRUMENTED. Nothing anchors, so ANCHOR FAILs."""
     proc, rows = _full(tmp_path)
     assert rows["R1/weather"][0] == "PASS", rows["R1/weather"]
     assert "4096/4096" in rows["R1/weather"][1]
@@ -250,21 +265,23 @@ def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     assert "R2a pass" in detail and "155 fully settled events on 22 settle dates" in detail
     assert "look 2026-09-24 22:25:35Z" in detail
     assert rows["R2d/weather"][0] == "VOID" and "4 of 5" in rows["R2d/weather"][1]
+    assert rows["R3/weather"][0] == "FAIL", rows["R3/weather"]
+    assert rows["R3/weather"][1].startswith("INSUFFICIENT — never PASS: paper-weather INSUFFICIENT")
     for d in _DOMAINS:
-        assert rows[f"R3/{d}"][0] == "NOT INSTRUMENTED"
         assert rows[f"R4/{d}"][0] == "NOT INSTRUMENTED"
         if d != "weather":
+            assert rows[f"R3/{d}"][0] == "NOT INSTRUMENTED", d
             assert rows[f"R1/{d}"][0] == "NOT INSTRUMENTED", d
             assert rows[f"R2/{d}"][0] == "NOT INSTRUMENTED", d
     assert rows["ANCHOR"][0] == "FAIL"
-    assert "weather: R2 FAIL, R3 NOT INSTRUMENTED, R4 NOT INSTRUMENTED" in rows["ANCHOR"][1]
+    assert "weather: R2 FAIL, R3 FAIL, R4 NOT INSTRUMENTED" in rows["ANCHOR"][1]
     assert proc.returncode == 1
     assert "VERDICT: NOT READY" in proc.stdout
 
 
 def test_domain_bound_m_rows_read_void_and_keep_their_measurement(tmp_path: Path) -> None:
     """v1.1.1 binds M1–M5 to weather (ADR-026 Amendment 2026-09-26), which is not
-    anchored on the production capture (R3/R4), so all five read VOID and keep
+    anchored on the production capture (R2/R3/R4), so all five read VOID and keep
     their measurement as a labelled diagnostic."""
     proc, rows = _full(tmp_path)
     for m in ("M1", "M2", "M3", "M4", "M5"):
@@ -272,7 +289,7 @@ def test_domain_bound_m_rows_read_void_and_keep_their_measurement(tmp_path: Path
         assert status == "VOID", (m, rows[m])
         assert (
             "bound to weather, which is not anchored "
-            "(R2 FAIL, R3 NOT INSTRUMENTED, R4 NOT INSTRUMENTED)" in detail
+            "(R2 FAIL, R3 FAIL, R4 NOT INSTRUMENTED)" in detail
         ), rows[m]
         assert "Diagnostic only, not a verdict: " in detail
     assert rows["M5"][1].endswith("Diagnostic only, not a verdict: WARN — weather=warn"), rows["M5"]
@@ -334,12 +351,390 @@ def test_r1_probe_is_read_only_and_asks_for_every_domain(tmp_path: Path) -> None
     assert " 720 " in call
 
 
+# --------------------------------------------------------------------------
+# R3/weather: scripts/check_r3.py on gmk, in R1's pattern
+# --------------------------------------------------------------------------
+
+
+#: ADR-026 §R3 (accepted text): "PENDING (the R3 check): the scorecard is to print it by
+#: name". The R3/weather row names leg (a) on EVERY outcome it prints (tau, 2026-09-30).
+LEG_A = "leg (a), the venue statement: NOT APPLICABLE for paper books"
+
+
+def _r3_line(state: str = "PASS", books: list | None = None, **over) -> str:
+    base = json.loads(PROD_R3)
+    base["state"] = state
+    if books is not None:
+        base["books"] = books
+    base.update(over)
+    return json.dumps(base) + "\n"
+
+
+def _book(name: str, state: str, reconciled: int, dates: int, *reasons: str) -> dict:
+    return {"book": name, "state": state, "reasons": list(reasons),
+            "counts": {"reconciled": reconciled}, "settle_dates": dates}  # fmt: skip
+
+
+def _r3(tmp_path: Path, line: str, **stub) -> tuple[str, str]:
+    return _r(tmp_path, "R3", "weather", "check_r3", r3=line, **stub)
+
+
+def test_r3_probe_runs_gmks_deployed_check_read_only(tmp_path: Path) -> None:
+    """R1's pattern: gmk's DEPLOYED scripts/check_r3.py (its library is gmk's, so script
+    and engine are one deploy), env sourced, read-only, its report on fd 3."""
+    _full(tmp_path)
+    probe = (tmp_path / "r3.stdin").read_text()
+    assert "PGOPTIONS='-c default_transaction_read_only=on'" in probe
+    assert "scripts/check_r3.py" in probe and "--json /dev/fd/3" in probe
+    # #1627: the env file the preflight checks, tracing off right after sourcing it.
+    assert probe.startswith("env_file=/etc/sibyl/env\n"), probe[:80]
+    assert '. "$env_file" 2>/dev/null; set +a; set +x' in probe and "</dev/null" in probe
+    call = next(
+        c for c in (tmp_path / "ssh_calls.log").read_text().splitlines() if "r3-weather" in c
+    )
+    assert call.endswith("bash -s -- r3-weather /home/sibyl/sibyl"), call
+
+
+def test_r3_passes_only_when_every_book_passes(tmp_path: Path) -> None:
+    books = [
+        _book("paper-weather", "PASS", 71, 8),
+        _book("paper-weather-ensemble", "PASS", 252, 17),
+    ]
+    status, detail = _r3(tmp_path, _r3_line("PASS", books))
+    assert status == "PASS", detail
+    assert detail.startswith(
+        "paper-weather PASS: 71 reconciled on 8 dates; "
+        "paper-weather-ensemble PASS: 252 reconciled on 17 dates"
+    ), detail
+    assert "floor 60 on 7" in detail and detail.endswith(LEG_A)
+
+
+def test_r3_insufficient_is_never_pass(tmp_path: Path) -> None:
+    """R2's convention: an INSUFFICIENT population prints FAIL, named."""
+    status, detail = _r3(tmp_path, PROD_R3)
+    assert status == "FAIL"
+    assert detail.startswith(
+        "INSUFFICIENT — never PASS: paper-weather INSUFFICIENT: 19 reconciled on 2 dates "
+        "(below the floor: 19 reconciled settle(s) on 2 date(s); needs 60 on 7); "
+        "paper-weather-ensemble PASS: 252 reconciled on 17 dates"
+    ), detail
+
+
+def test_r3_fail_names_the_failing_book_and_why(tmp_path: Path) -> None:
+    books = [_book("paper-weather", "FAIL", 261, 28, "184 settle(s) in the window fail (listed)"),
+             _book("paper-weather-ensemble", "PASS", 252, 17)]  # fmt: skip
+    status, detail = _r3(tmp_path, _r3_line("FAIL", books))
+    assert status == "FAIL"
+    assert "paper-weather FAIL: 261 reconciled on 28 dates (184 settle(s) in the window fail" in (
+        detail
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        (_r3_line("GREEN"), "unknown R3 state 'GREEN'"),
+        (_r3_line("PASS", [_book("paper-weather", "PASS", 71, 8),
+                           _book("paper-weather-ensemble", "INSUFFICIENT", 30, 3)]),
+         "does not agree with itself"),  # fmt: skip
+        (_r3_line("PASS", []), "unparseable R3 report"),
+        (_r3_line("PASS", books="x"), "unparseable R3 report"),
+        ('{"error": "no JSON report (Expecting value: line 1 column 1 (char 0))"}\n',
+         "scripts/check_r3.py wrote no report on fakehost: no JSON report"),
+    ],
+    ids=["unknown-state", "overall-pass-over-a-non-passing-book", "no-books", "books-not-a-list",
+         "no-report"],
+)  # fmt: skip
+def test_r3_a_reachable_instrument_answering_badly_fails(
+    tmp_path: Path, line: str, why: str
+) -> None:
+    status, detail = _r3(tmp_path, line)
+    assert status == "FAIL" and why in detail, detail
+
+
+def test_r3_reads_the_probes_last_json_line(tmp_path: Path) -> None:
+    """As R1 does: anything the remote shell prints first (a login banner that happens to
+    be JSON) is ignored; the probe's line is the last."""
+    status, detail = _r3(tmp_path, '{"banner": "welcome"}\n' + PROD_R3)
+    assert status == "FAIL" and detail.startswith("INSUFFICIENT — never PASS"), detail
+
+
+@pytest.mark.parametrize(
+    ("line", "rc", "status"),
+    [
+        (json.dumps(dict(json.loads(PROD_R3), state="PASS", books=[
+            {"book": "paper-weather", "state": "PASS", "reasons": [],
+             "counts": {"reconciled": 71}, "settle_dates": 8},
+            {"book": "paper-weather-ensemble", "state": "PASS", "reasons": [],
+             "counts": {"reconciled": 252}, "settle_dates": 17}])) + "\n", 0, "PASS"),
+        (json.dumps(dict(json.loads(PROD_R3), state="FAIL")) + "\n", 0, "FAIL"),
+        (PROD_R3, 0, "FAIL"),  # INSUFFICIENT
+        (json.dumps(dict(json.loads(PROD_R3), state="GREEN")) + "\n", 0, "FAIL"),
+        ('{"error": "no JSON report (x)"}\n', 0, "FAIL"),
+        ('{"books": 1}\n', 0, "FAIL"),
+        ('{"error": "not deployed"}\n', 0, "NOT INSTRUMENTED"),
+        ("", 255, "SKIP"),
+        ("", 0, "SKIP"),
+    ],
+    ids=["pass", "fail", "insufficient", "unknown-state", "no-report", "unparseable",
+         "not-deployed", "unreachable", "silent"],
+)  # fmt: skip
+def test_the_r3_row_names_leg_a_on_every_outcome(
+    tmp_path: Path, line: str, rc: int, status: str
+) -> None:
+    """ADR-026's accepted text: the scorecard prints leg (a) by name. Every R3/weather row
+    the scorecard can print ends by naming it, never only on a PASS."""
+    got, detail = _r3(tmp_path, line, r3_rc=rc)
+    assert got == status, detail
+    assert detail.endswith(f"; {LEG_A}"), detail
+    assert detail.count(LEG_A) == 1
+
+
+# ── round 2 (tau, 2026-09-30): the population, the transport, the named tickers ─────────
+
+_PW = _book("paper-weather", "PASS", 71, 8)
+_PWE = _book("paper-weather-ensemble", "PASS", 252, 17)
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        (_r3_line("PASS", [_PW]), "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _PW]), "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _book("paper-weather-v3", "PASS", 252, 17)]),
+         "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _PWE, _book("paper-weather-extra", "PASS", 60, 7)]),
+         "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [dict(_PW, book="paper-weather, paper-weather-ensemble")]),
+         "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _PW, _PWE]),
+         "does not grade exactly paper-weather and paper-weather-ensemble"),
+        (_r3_line("PASS", [_PW, _PWE], check="R4/weather"), "not R3/weather's"),
+        (_r3_line("PASS", [_PW, _PWE], check=None), "not R3/weather's"),
+    ],
+    ids=["one-book", "duplicate", "unexpected-name", "a-third-book", "one-book-named-for-both",
+         "a-book-graded-twice", "wrong-check", "no-check"],
+)  # fmt: skip
+def test_r3_passes_only_on_exactly_the_two_weather_books(
+    tmp_path: Path, line: str, why: str
+) -> None:
+    """OpenAI + Kimi: an overall PASS that graded only paper-weather read PASS, the
+    ensemble ungraded. The report must grade exactly the two books, under R3/weather."""
+    status, detail = _r3(tmp_path, line)
+    assert status == "FAIL" and why in detail, detail
+    assert _r3(tmp_path / "ok", _r3_line("PASS", [_PWE, _PW]))[0] == "PASS"  # order is free
+
+
+#: GLM's line, verbatim (round 3): a PASS book listing a failing settle.
+GLM_SELF_CONTRADICTION = (
+    '{"check":"R3/weather","look":"2026-09-30T00:00:00+00:00","state":"PASS","floor":'
+    '{"settles":60,"dates":7},"books":[{"book":"paper-weather","state":"PASS","reasons":[],'
+    '"counts":{"reconciled":71},"settle_dates":8,"failing":[{"ticker":"KXHIGHNY-26SEP25-B80.5",'
+    '"class":"disagree"}]},{"book":"paper-weather-ensemble","state":"PASS","reasons":[],'
+    '"counts":{"reconciled":252},"settle_dates":17}]}\n'
+)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        GLM_SELF_CONTRADICTION,
+        _r3_line("PASS", [dict(_PW, stranded=["KXHIGHNY-26JUL09-B80.5"]), _PWE]),
+        _r3_line("PASS", [_PW, dict(_PWE, unresolved=["KXHIGHNY-26JUL09-B80.5 (no determination in the store)"])]),
+    ],
+    ids=["glm-failing-under-pass", "stranded-under-pass", "unresolved-under-pass"],
+)  # fmt: skip
+def test_r3_a_pass_book_over_its_own_failing_list_fails(tmp_path: Path, line: str) -> None:
+    """GLM (round 3): the real instrument cannot emit a PASS book with a failing settle, a
+    stranded or an unresolved position (its own fails make the book FAIL), so such a
+    report names a broken or stale deploy: FAIL, never PASS."""
+    status, detail = _r3(tmp_path, line)
+    assert status == "FAIL", detail
+    assert detail.startswith("the R3 report does not agree with itself: "), detail
+
+
+@pytest.mark.parametrize(
+    ("reconciled", "dates", "status"),
+    [
+        (60, 7, "PASS"),
+        (59, 7, "FAIL"),
+        (60, 6, "FAIL"),
+        (None, 7, "FAIL"),
+        (60, None, "FAIL"),
+        ("71", 8, "FAIL"),
+        (71, "8", "FAIL"),
+    ],
+    ids=[
+        "at-the-floor",
+        "one-settle-short",
+        "one-date-short",
+        "no-counts",
+        "no-dates",
+        "string-count",
+        "string-dates",
+    ],
+)
+def test_r3_a_pass_book_must_carry_the_floors_evidence(
+    tmp_path: Path, reconciled, dates, status
+) -> None:
+    """tau's verify (round 3): a PASS book must carry numeric reconciled settles and settle
+    dates at or above the report's floor (60 on 7); exactly at it passes, one short fails
+    from either side, and a PASS book with no counts reads FAIL. jq sorts a string after
+    every number, so a string count would clear the floor without the type check."""
+    pw = _book("paper-weather", "PASS", reconciled, dates)
+    if reconciled is None:
+        pw["counts"] = {}
+    if dates is None:
+        del pw["settle_dates"]
+    got, detail = _r3(tmp_path, _r3_line("PASS", [pw, _PWE]))
+    assert got == status, detail
+    if status == "FAIL":
+        assert detail.startswith("the R3 report does not agree with itself: paper-weather"), detail
+
+
+@pytest.mark.parametrize(
+    ("out", "why"),
+    [
+        ("Permission denied (publickey)\nnot json either\n",
+         "fakehost answered the R3 probe without a JSON report"),
+        (PROD_R3 + "[]\n", "the R3 probe's last JSON answer from fakehost is not an object"),
+        ('"PASS"\n', "the R3 probe's last JSON answer from fakehost is not an object"),
+    ],
+    ids=["non-json-rc0", "pass-then-array", "a-bare-string"],
+)  # fmt: skip
+def test_r3_a_reachable_host_answering_without_a_report_object_fails(
+    tmp_path: Path, out: str, why: str
+) -> None:
+    """OpenAI + GLM: non-JSON output with rc 0 read SKIP ("no output"), and a PASS object
+    followed by `[]` read PASS. A reachable host answering badly is FAIL; the last JSON
+    VALUE wins, and it must be an object."""
+    status, detail = _r3(tmp_path, out)
+    assert status == "FAIL" and detail.startswith(why), detail
+
+
+def test_r3_names_the_first_ten_failing_tickers_of_a_failing_book(tmp_path: Path) -> None:
+    """Kimi: a red row should name what failed. The probe line already carries every
+    book's failing list; the row now names the first ten per book and counts the rest."""
+    failing = [
+        {"ticker": f"KXHIGHNY-26SEP{i:02d}-B70.5", "class": "disagree"} for i in range(1, 13)
+    ]
+    book = dict(_book("paper-weather", "FAIL", 261, 28, "12 settle(s) in the window fail (listed)"),
+                failing=failing)  # fmt: skip
+    status, detail = _r3(tmp_path, _r3_line("FAIL", [book, _PWE]))
+    assert status == "FAIL"
+    assert (
+        "failing: " + ", ".join(f"{f['ticker']} disagree" for f in failing[:10]) + ", +2 more"
+        in detail
+    )
+    assert failing[10]["ticker"] not in detail
+
+
+def test_r3_not_deployed_on_gmk_is_not_instrumented(tmp_path: Path) -> None:
+    status, detail = _r3(tmp_path, '{"error": "not deployed"}\n')
+    assert status == "NOT INSTRUMENTED"
+    assert detail.startswith("scripts/check_r3.py is not deployed on fakehost"), detail
+
+
+@pytest.mark.parametrize(("out", "rc", "why"), [
+    ("", 255, "fakehost unreachable for the R3 probe (ssh rc=255)"),
+    ("", 0, "fakehost R3 probe produced no output (ssh/env/venv?)"),
+    ('{"state": "PASS"}\n', 255, "fakehost unreachable for the R3 probe (ssh rc=255)"),
+], ids=["unreachable", "silent", "unreachable-wins"])  # fmt: skip
+def test_r3_could_not_run_is_skip(tmp_path: Path, out: str, rc: int, why: str) -> None:
+    status, detail = _r3(tmp_path, out, r3_rc=rc)
+    assert (status, detail) == ("SKIP", f"{why}; {LEG_A}")
+
+
+def test_r3_no_remote_is_skip_and_other_domains_are_not_instrumented(tmp_path: Path) -> None:
+    out = _sourced(
+        tmp_path,
+        "USE_REMOTE=0; check_r3\n"
+        + "\n".join(
+            f'printf "%s\\t%s\\n" "$(r_get R3 {d})" "$(r_detail R3 {d})"' for d in _DOMAINS
+        ),
+    )
+    rows = dict(zip(_DOMAINS, (line.split("\t", 1) for line in out.splitlines())))
+    assert rows["weather"] == ["SKIP", f"R3 probe skipped (--no-remote); {LEG_A}"]
+    for d in _DOMAINS[1:]:
+        assert (
+            rows[d][0] == "NOT INSTRUMENTED"
+            and "reconciles the paper weather books only" in (rows[d][1])
+        ), d
+
+
+def _probe_repo(tmp_path: Path, script: str | None) -> Path:
+    repo = tmp_path / "repo"
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    (repo / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    if script is not None:
+        (repo / "scripts").mkdir()
+        (repo / "scripts" / "check_r3.py").write_text(script)
+    return repo
+
+
+def _run_probe(tmp_path: Path, repo: Path) -> str:
+    probe = _sourced(tmp_path, "r3_probe_script")
+    proc = subprocess.run(["bash", "-s", "--", "r3-weather", str(repo)], input=probe,
+                          capture_output=True, text=True, timeout=60)  # fmt: skip
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+def test_the_probe_script_itself_reports_read_only_and_keeps_the_report(tmp_path: Path) -> None:
+    """Run the shipped probe for real against a stand-in check_r3.py that records what it
+    was given and writes a report to the --json path."""
+    report = {"check": "R3/weather", "look": "L", "state": "PASS", "floor": {"settles": 60},
+              "books": [], "leg_a": "A", "extra": "dropped"}  # fmt: skip
+    stand_in = (
+        "import json, os, sys\n"
+        "p = sys.argv[sys.argv.index('--json') + 1]\n"
+        f"doc = {report!r}\n"
+        "doc['pgoptions'] = os.environ.get('PGOPTIONS')\n"
+        "print('human text is discarded')\n"
+        "open(p, 'w').write(json.dumps(doc))\n"
+    )
+    out = _run_probe(tmp_path, _probe_repo(tmp_path, stand_in))
+    (line,) = out.splitlines()
+    got = json.loads(line)
+    assert got == {k: report[k] for k in ("check", "look", "state", "floor", "books")}
+    # the PGOPTIONS it ran under is not in the kept keys; prove it with a second stand-in
+    out2 = _run_probe(tmp_path / "b", _probe_repo(tmp_path / "b", stand_in.replace(
+        "doc['pgoptions']", "doc['state']")))  # fmt: skip
+    assert json.loads(out2)["state"] == "-c default_transaction_read_only=on"
+
+
+@pytest.mark.parametrize("report", ["[]", '"PASS"', "7"], ids=["array", "string", "number"])
+def test_the_probe_script_itself_names_a_non_object_report(tmp_path: Path, report: str) -> None:
+    """GLM: a JSON report that is not an object crashed the post-processor (no stdout →
+    SKIP). It now prints an error, so the row reads FAIL."""
+    stand_in = (
+        f"import sys\np = sys.argv[sys.argv.index('--json') + 1]\nopen(p, 'w').write({report!r})\n"
+    )
+    got = json.loads(_run_probe(tmp_path, _probe_repo(tmp_path, stand_in)))
+    assert got["error"].startswith("the report is not a JSON object"), got
+
+
+@pytest.mark.parametrize(("script", "expect"), [
+    (None, {"error": "not deployed"}),
+    ("raise SystemExit(1)\n", "no JSON report"),
+], ids=["not-deployed", "crashed"])  # fmt: skip
+def test_the_probe_script_itself_says_why_there_is_no_report(
+    tmp_path: Path, script, expect
+) -> None:
+    got = json.loads(_run_probe(tmp_path, _probe_repo(tmp_path, script)))
+    if isinstance(expect, dict):
+        assert got == expect
+    else:
+        assert got["error"].startswith(expect)
+
+
 def test_no_remote_skips_r1_r2_but_r3_r4_still_hold_anchor_red(tmp_path: Path) -> None:
-    """Offline, R1/R2 cannot be verified — but R3/R4 have no instrument anywhere,
-    so no domain could anchor: ANCHOR is a verified FAIL, not a SKIP."""
+    """Offline, R1, R2 and R3 cannot be verified (SKIP) — but R4 has no instrument
+    anywhere, so no domain could anchor: ANCHOR is a verified FAIL, not a SKIP."""
     proc, rows = _full(tmp_path, "--no-remote")
     assert rows["R1/weather"][0] == "SKIP"
     assert rows["R2/weather"][0] == "SKIP"
+    assert rows["R3/weather"][0] == "SKIP"
     assert rows["ANCHOR"][0] == "FAIL"
     # With weather unanchored M5 is VOID offline too, like M1–M4.
     assert rows["M5"][0] == "VOID" and "skipped (--no-remote)" in rows["M5"][1]
@@ -783,7 +1178,7 @@ def _main(
     env_m = " ".join(f"{k}={v}" for k, v in (m or {}).items())
     snippet = "\n".join(
         [
-            "check_r1() { :; }; check_r2() { :; }; check_r3_r4() { :; }",
+            "check_r1() { :; }; check_r2() { :; }; check_r3() { :; }; check_r4() { :; }",
             _STUB_M,
             *puts,
             f'{env_m + " " if env_m else ""}main; echo "rc=$?"',
