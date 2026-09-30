@@ -45,5 +45,6 @@ StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=sibyl-flip-write-watch
 
-[Install]
-WantedBy=default.target
+# No [Install]: this service runs ONLY from sibyl-flip-write-watch.timer, which carries
+# it. A `WantedBy=default.target` here made sync_user_units auto-enable a boot link, and
+# at boot the database may not be up yet: exit 1, an OnFailure alert on every reboot.

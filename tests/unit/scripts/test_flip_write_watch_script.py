@@ -554,6 +554,29 @@ def test_the_unit_blesses_the_detection_code_and_alerts_on_its_own_failure() -> 
     assert "scripts/flip_write_watch.py" in unit
 
 
+def _sections(name: str) -> dict[str, list[str]]:
+    """A unit file's sections and their non-comment lines (a line scan: presence only)."""
+    path = Path(__file__).resolve().parents[3] / "deploy" / "systemd-user" / name
+    out: dict[str, list[str]] = {}
+    current = None
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            current = out.setdefault(line[1:-1], [])
+        elif current is not None and line and not line.startswith("#"):
+            current.append(line)
+    return out
+
+
+def test_the_service_runs_only_from_its_timer_never_at_boot() -> None:
+    """tau, 2026-09-30, after #2448's deploy: ``sync_user_units`` AUTO-ENABLES a new
+    service carrying ``WantedBy=default.target``, which linked the watch to every boot and
+    login. At boot the database may not be up: exit 1, an OnFailure alert on every reboot.
+    The service is timer-triggered, so it carries no ``[Install]`` (static); the timer does."""
+    assert "Install" not in _sections("sibyl-flip-write-watch.service")
+    assert _sections("sibyl-flip-write-watch.timer").get("Install") == ["WantedBy=timers.target"]
+
+
 @pytest.mark.parametrize("event", ["flip_write_failed", "flip_write_recovered"])
 def test_both_events_are_registered_so_they_are_delivered_at_all(event: str) -> None:
     from sibyl.monitoring.webhooks import ALL_EVENT_TYPES
