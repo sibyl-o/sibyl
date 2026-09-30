@@ -36,8 +36,9 @@ INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
         # belongs on the positive allowlist rather than riding the fail-open path.
         "price_cache_seam",
         # A flip into shadow whose write failed on consecutive rounds
-        # (scripts/flip_write_watch.py, #2427): one event per daily run while the
-        # streak stands; the store coalesces on the per-domain signature.
+        # (scripts/flip_write_watch.py, #2427): sent when a domain's streak first pages
+        # and on each NEW failure, never re-sent on a quiet day; one fixed message per
+        # domain, so one incident per domain.
         "flip_write_failed",
     }
 )
@@ -66,7 +67,8 @@ NON_INCIDENT_EVENT_TYPES: frozenset[str] = frozenset(
 RECOVERY_PAIRS: dict[str, str] = {
     "paper_daemon_down": "paper_daemon_recovered",
     # FULL CLEAR per domain: flip_write_watch fires the recovery only when that
-    # domain's LATEST flip attempt succeeded (its streak is 0), never per θ.
+    # domain's streak is 0 AND its latest attempt is a PASS newer than the paged
+    # failures, never per θ; it stays pending until the store shows the close scheduled.
     "flip_write_failed": "flip_write_recovered",
 }
 

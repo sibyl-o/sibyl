@@ -74,8 +74,9 @@ EVENT_FESTINA_EXECUTION_GAP = "festina_execution_gap"
 EVENT_PRICE_CACHE_SEAM = "price_cache_seam"
 # A flip into shadow whose WRITE failed on consecutive rounds (#2427). RSI S3a-1 records
 # each such failure INSUFFICIENT (infrastructure, not a verdict), so a PERMANENT cause
-# would otherwise repeat silently. Emitted by `scripts/flip_write_watch.py` (daily) at a
-# per-domain streak of 2; its recovery fires once when a flip in that domain succeeds.
+# would otherwise repeat silently. Emitted by `scripts/flip_write_watch.py` (daily) when a
+# domain's streak of failed rounds first reaches 2 and on each new failure after that; its
+# recovery fires once on a full clear (a PASS newer than the paged failures).
 EVENT_FLIP_WRITE_FAILED = "flip_write_failed"
 EVENT_FLIP_WRITE_RECOVERED = "flip_write_recovered"
 
