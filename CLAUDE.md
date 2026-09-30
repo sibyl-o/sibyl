@@ -110,7 +110,7 @@ torch comes from the `pytorch-rocm` index on linux; **several DL modules still c
 
 - `deploy/`: 502 systemd units (237 system + 265 user), post-receive hook, 3 bootstraps. See `deploy/README.md`.
 
-- ~1357 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 255 OCaml + 502 deploy units, ~484K LOC src, 70 alembic migrations
+- ~1357 Python src + 85 R (r_strategies/, 37 discoverable + 3 retired + shared helper) + 7 SQL + 6 Stan + 255 OCaml + 502 deploy units, ~485K LOC src, 70 alembic migrations
 
 ## Documentation sync
 
