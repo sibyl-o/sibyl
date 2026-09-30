@@ -36,7 +36,7 @@
 #   --v11          run the ADR-026 v1.1 M-criteria instead of the v1.0 C-criteria
 #   --release V    (--v11) the v1.1.x release to score (default: the newest in V11_RELEASES)
 #   --remote HOST  host for the production-side checks (default: gmk; `local`: this host, no ssh)
-#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: R1/R2, M1–M4, M5) → SKIP rows
+#   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: R1/R2/R3, M1–M4, M5) → SKIP rows
 #   --full         C11 runs the local integration suite instead of the CI proxy
 #   --at-cut       C1/M6 strict (version must equal the tag); default WARNs on -dev
 #
@@ -70,7 +70,8 @@
 # checkout's committed docs/adr/026-r2-weather.sql (HEAD's blob, byte for byte)
 # into psql inside sibyl-db-1 after SET default_transaction_read_only = on.
 # M1–M4 (weather) pipe HEAD's scripts/check_v111_weather.py into gmk's venv, with
-# PGOPTIONS default_transaction_read_only=on.
+# PGOPTIONS default_transaction_read_only=on. R3 (weather) runs gmk's deployed
+# scripts/check_r3.py, env sourced, with PGOPTIONS default_transaction_read_only=on.
 #
 # Deliberate deviations from the ADR-006 table (kept in sync with the amended
 # table cells in the ADR):
@@ -1429,19 +1430,133 @@ check_r2() {
     r2_classify "$R2_SQL@$blob"
 }
 
-# --- R3 / R4: no instrument exists for any domain (checked 2026-09-24) ---------
-# R3 (account reconciliation against the venue's own statement): ADR-031 form
-# 1.2 is unbuilt. sibyl-positions-reconcile is NOT one: every reconciler copies
-# the broker's numbers into both its local and broker columns, so its drift is
-# zero by construction, and it never compares fills, cash or realized P&L.
-# R4 (settlement-rule branch fixtures through the scorer): no enumerated branch
-# list and no fixtures (docs/superpowers/plans/2026-09-17-reality-contact-gates.md
-# §1.5 unchecked). When either instrument lands, wire it here — until then the
-# rows cannot read PASS by construction, which is the safe direction.
-check_r3_r4() {
+# --- R3: account reconciliation against the venue's own record ------------------
+# Weather: scripts/check_r3.py (ADR-026 §"R3 for a domain traded only on paper"): leg (b)
+# per settle over the 30-day window, positions on finalized markets, and the all-history
+# cash identity, for the two paper weather books; leg (a) is NOT APPLICABLE (no paper
+# order reached the venue). Every other domain has no R3 instrument (ADR-031 form 1.2 is
+# unbuilt; sibyl-positions-reconcile copies the broker into both sides, so its drift is
+# zero by construction and it is not R3).
+#
+# R1's pattern: gmk's DEPLOYED copy runs, read-only, env sourced, its report on fd 3 and
+# one compact JSON line back. Not HEAD's blob (M1–M3's pattern): check_r3 imports the
+# reconciliation engine, so the script and the library it grades with must be one
+# deploy. The row reads the report's state, never the exit code:
+#   PASS → PASS; FAIL → FAIL; INSUFFICIENT → FAIL, named (R2's convention: never PASS);
+#   not deployed on the host → NOT INSTRUMENTED; no report or an unknown shape → FAIL
+#   (a reachable instrument answering badly is a broken gate input, as in R1);
+#   unreachable (ssh 255) or no output → SKIP; --no-remote → SKIP.
+R3_PROBE="scripts/check_r3.py"
+R3_OTHER_DOMAINS_NOTE="no reconciliation of positions/fills/cash/realized P&L against the venue's own record exists ($R3_PROBE reconciles the paper weather books only; ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)"
+
+# The probe runs remotely as `bash -s`; the first positional argument is a label only
+# (a test stub keys on it). stdin is /dev/null so the child can never read the rest of
+# this script off bash's stdin.
+r3_probe_script() {
+    cat <<'PROBE'
+shift
+repo=$1
+set -a; . /etc/sibyl/env 2>/dev/null; set +a
+cd "$repo" || exit 0
+if [ ! -f scripts/check_r3.py ]; then
+    printf '%s\n' '{"error": "not deployed"}'
+    exit 0
+fi
+PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python scripts/check_r3.py \
+    --json /dev/fd/3 3>&1 </dev/null >/dev/null 2>&1 \
+| .venv/bin/python -c '
+import json, sys
+try:
+    report = json.load(sys.stdin)
+except ValueError as exc:
+    print(json.dumps({"error": "no JSON report (%s)" % exc}))
+    raise SystemExit(0)
+keep = ("check", "look", "state", "floor", "books", "leg_a")
+print(json.dumps({k: report.get(k) for k in keep}))
+'
+PROBE
+}
+
+# Classify the probe's line (compact JSON, or empty) into R3/weather.
+r3_classify() {
+    local line="$1" err fields state books floor lega mismatch
+    if [ -z "$line" ]; then
+        r_put R3 weather SKIP "$REMOTE_HOST R3 probe produced no output (ssh/env/venv?)"
+        return
+    fi
+    err=$(printf '%s' "$line" | jq -r '.error // empty' 2>/dev/null)
+    if [ "$err" = "not deployed" ]; then
+        r_put R3 weather "NOT INSTRUMENTED" "$R3_PROBE is not deployed on $REMOTE_HOST — the instrument is in the repo but has not run where the books live"
+        return
+    fi
+    if [ -n "$err" ]; then
+        r_put R3 weather FAIL "$R3_PROBE wrote no report on $REMOTE_HOST: $err"
+        return
+    fi
+    # The book list goes BEFORE the leg-(a) text: tab is IFS whitespace, so an empty
+    # field anywhere but the end would shift every field after it.
+    fields=$(printf '%s' "$line" | jq -r '
+        if (.state | type) != "string" or (.books | type) != "array" or (.books | length) == 0
+           or ([.books[] | select((.book | type) != "string" or (.state | type) != "string")]
+               | length) > 0
+        then "bad"
+        else [ .state,
+               ([.books[] | select(.state != "PASS")] | length),
+               ([.books[] | .book + " " + .state
+                  + (if (.counts.reconciled | type) == "number"
+                     then ": \(.counts.reconciled) reconciled on \(.settle_dates) dates" else "" end)
+                  + (if ((.reasons // []) | length) > 0
+                     then " (" + ((.reasons // []) | map(tostring) | join("; ")) + ")" else "" end)
+                ] | join("; ")),
+               ("floor \(.floor.settles // "?") on \(.floor.dates // "?")"),
+               (.leg_a // "")
+             ] | @tsv end' 2>/dev/null)
+    if [ -z "$fields" ] || [ "$fields" = bad ]; then
+        r_put R3 weather FAIL "unparseable R3 report from $REMOTE_HOST — a reachable instrument answering in an unknown shape is a broken gate input"
+        return
+    fi
+    IFS=$'\t' read -r state mismatch books floor lega <<<"$fields"
+    case "$state" in
+        PASS)
+            if [ "$mismatch" != 0 ]; then
+                r_put R3 weather FAIL "the R3 report does not agree with itself: overall PASS over a book that is not PASS ($books)"
+            else
+                r_put R3 weather PASS "$books ($floor; 30-day window); leg (a) $lega"
+            fi ;;
+        FAIL) r_put R3 weather FAIL "$books" ;;
+        INSUFFICIENT) r_put R3 weather FAIL "INSUFFICIENT — never PASS: $books ($floor)" ;;
+        *) r_put R3 weather FAIL "unknown R3 state '${state:0:24}' from $REMOTE_HOST — not a verdict R3 knows" ;;
+    esac
+}
+
+check_r3() {
+    local d out rc line
+    for d in "${R_DOMAINS[@]}"; do
+        [ "$d" = weather ] && continue
+        r_put R3 "$d" "NOT INSTRUMENTED" "$R3_OTHER_DOMAINS_NOTE"
+    done
+    if [ "$USE_REMOTE" = 0 ]; then
+        r_put R3 weather SKIP "R3 probe skipped (--no-remote)"
+        return
+    fi
+    out=$(r3_probe_script | run_remote "bash -s -- r3-weather $REMOTE_REPO")
+    rc=$?
+    if [ "$rc" -eq 255 ]; then
+        r_put R3 weather SKIP "$REMOTE_HOST unreachable for the R3 probe (ssh rc=255)"
+        return
+    fi
+    line=$(printf '%s\n' "$out" | jq -c -R 'fromjson? | select(type == "object")' 2>/dev/null | tail -1)
+    r3_classify "$line"
+}
+
+# --- R4: settlement-rule branch fixtures through the scorer ------------------------
+# No instrument for any domain yet: no enumerated branch list and no fixtures
+# (docs/superpowers/plans/2026-09-17-reality-contact-gates.md §1.5 unchecked). When it
+# lands, wire it here — until then the rows cannot read PASS by construction, which is
+# the safe direction.
+check_r4() {
     local d
     for d in "${R_DOMAINS[@]}"; do
-        r_put R3 "$d" "NOT INSTRUMENTED" "no reconciliation of positions/fills/cash/realized P&L against the venue's own statement exists (ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)"
         r_put R4 "$d" "NOT INSTRUMENTED" "no settlement-rule branch fixtures driven through the scorer exist (reality-contact plan 2026-09-17 §1.5 unchecked; no enumerated rules_primary branch list)"
     done
 }
@@ -1624,7 +1739,7 @@ main() {
     remote_preflight
     if [ "$V11" = 1 ]; then
         section "R — reality-contact preconditions per domain (ADR-026 amendment 2026-09-17; inputs to ANCHOR, not counted themselves)"
-        check_r1; check_r2; check_r3_r4
+        check_r1; check_r2; check_r3; check_r4
         emit_r_rows
         evaluate_anchor
         section "M — consequences, bound to v$RELEASE's domain ($RELEASE_DOMAIN): VOID while it is not anchored (never FAIL, never PASS)"

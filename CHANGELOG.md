@@ -129,6 +129,21 @@ single source of truth going forward.
 
 ### Added
 
+- **R3/weather has an instrument** (ADR-026 §"R3 for a domain traded only on paper").
+  - `scripts/check_r3.py` grades the two paper weather books on three checks:
+    - leg (b), per settle, over the 30-day window (the #2358 engine);
+    - positions held on markets the venue has finalized;
+    - the all-history cash identity.
+  - Leg (a) is NOT APPLICABLE, and is printed by name.
+  - The floor is ≥60 reconciled settles on ≥7 UTC dates. A settle is reconciled when it
+    AGREEs, or when it DISAGREEs and the ledger holds its keyed restatement.
+  - A market that is not final counts neither way until `VENUE_SETTLEMENT_BOUND` (10 days
+    after the target day ends); past it, it FAILs.
+  - The v1.1 scorecard's `R3/weather` row now runs it on gmk in R1's pattern: the deployed
+    copy, read-only, with ssh unreachable → SKIP and not deployed → NOT INSTRUMENTED.
+  - INSUFFICIENT prints FAIL, as R2's does. `check_r3_r4` is split into `check_r3` and
+    `check_r4`; R4 stays NOT INSTRUMENTED.
+
 - **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
   complete, consistent evidence record — parent, measured baseline, effective
   IC/DSR/streak thresholds, concurrent-active trial count, and registry
