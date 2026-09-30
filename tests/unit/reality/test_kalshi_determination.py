@@ -512,10 +512,12 @@ class TestArchiveFallback:
         assert len(client.urls) == 1 and "/historical/" not in client.urls[0]
         assert det.source == "live"
 
-    @pytest.mark.parametrize("status", [500, 429, 403])
+    @pytest.mark.parametrize("status", [400, 401, 403, 410, 429, 500, 503])
     def test_only_a_live_404_asks_the_archive(self, status):
         """A transient (retried, then recorded) or any other refusal is not "the market
-        left the live endpoint": the archive is not asked."""
+        left the live endpoint": the archive is not asked. 410 included: `in (404, 410)`
+        survived round 1's list. The archive lacks recent markets (its cutoff trails the
+        live endpoint), so asking it on a live transient would record a false 404."""
         client = _Client([_Response(status)] * 4)
         det = fetch_determination(client, "T", max_retries=3, throttle_s=0.0)
         assert all("/historical/" not in url for url in client.urls)
@@ -533,3 +535,35 @@ class TestArchiveFallback:
         det = fetch_determination(client, APR11_TICKER, max_retries=0, throttle_s=0.0)
         assert det.fetch_error == "network error: ConnectionError"
         assert det.source == "archive" and not det.is_usable
+
+    def test_the_archive_is_asked_after_a_pause_not_back_to_back(self, monkeypatch):
+        """Paced like the next ticker: get(live), then sleep(throttle_s), then get(archive).
+        A --capture-missing run asks 143+ aged-out tickers, so an unpaced second request
+        would double the burst."""
+        import sibyl.reality.kalshi_determination as kd
+
+        events: list[tuple[str, object]] = []
+        archive = _apr11("archive_ticker")
+
+        class _Recording(_Client):
+            def get(self, url):
+                events.append(("get", "archive" if "/historical/" in url else "live"))
+                return super().get(url)
+
+        monkeypatch.setattr(kd.time, "sleep", lambda s: events.append(("sleep", s)))
+        client = _Recording([_Response(404), _Response(200, archive["response"])])
+        det = fetch_determination(client, APR11_TICKER, throttle_s=0.25)
+        assert det.source == "archive"
+        assert events == [("get", "live"), ("sleep", 0.25), ("get", "archive")]
+
+    def test_a_live_answer_is_not_paced_by_an_archive_ask(self, monkeypatch):
+        import sibyl.reality.kalshi_determination as kd
+
+        slept: list[float] = []
+        monkeypatch.setattr(kd.time, "sleep", slept.append)
+        fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="no", status="finalized"))]),
+            "T",
+            throttle_s=0.25,
+        )
+        assert slept == []

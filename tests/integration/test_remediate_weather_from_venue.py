@@ -63,6 +63,23 @@ DOMAIN = "weather"
 SETTLED_AT = datetime(2026, 9, 1, 12, 0, tzinfo=UTC)
 SEED_PREFIX = "KXTEST"
 OWNED_GEOMETRY_REASON = "weather geometry unverifiable: strike_type absent"
+
+
+def _archive(ticker: str) -> str:
+    """The URL a 404 FROM THE ARCHIVE is recorded at: the capture asks the archive after a
+    live 404, so such a row means neither endpoint returned the market."""
+    from sibyl.reality.kalshi_determination import ARCHIVE_MARKET_URL
+
+    return ARCHIVE_MARKET_URL.format(ticker=ticker)
+
+
+def _live(ticker: str) -> str:
+    """The URL of a LIVE-only 404: a row from before the archive fallback."""
+    from sibyl.reality.kalshi_determination import PUBLIC_MARKET_URL
+
+    return PUBLIC_MARKET_URL.format(ticker=ticker)
+
+
 OWNED_404_REASON_PREFIX = "weather: venue returned HTTP 404"
 
 # Set once the setup vet has passed. `_run` does NOT vet this object — it vets a freshly
@@ -231,6 +248,7 @@ def seeded(db: Any) -> Any:
             fetch_error: str | None = None,
             venue_status: str = "finalized",
             fetched_at: Any = SETTLED_AT,
+            source_url: str = "https://example.invalid",
         ) -> None:
             db.execute(
                 """
@@ -238,8 +256,7 @@ def seeded(db: Any) -> Any:
                     (determination_id, venue_ticker, requested_ticker, domain, venue,
                      venue_result, venue_status, fetched_at, http_status, fetch_error,
                      attachment, source_url)
-                VALUES (%s, %s, %s, %s, 'kalshi', %s, %s, %s, %s, %s, %s,
-                        'https://example.invalid')
+                VALUES (%s, %s, %s, %s, 'kalshi', %s, %s, %s, %s, %s, %s, %s)
                 """,
                 (
                     str(uuid.uuid4()),
@@ -252,6 +269,7 @@ def seeded(db: Any) -> Any:
                     http_status,
                     fetch_error,
                     attachment,
+                    source_url,
                 ),
             )
 
@@ -556,7 +574,9 @@ def test_capture_missing_does_not_re_ask_about_a_404(seeded: Any, capsys: Any) -
     """
     _, uncaptured = seeded.ledger("NEVERASKED", outcome=True)  # no determination at all
     _, gone = seeded.ledger("ALREADY404", outcome=True)
-    seeded.determination(gone, venue_result=None, http_status=404, venue_status="")
+    seeded.determination(
+        gone, venue_result=None, http_status=404, venue_status="", source_url=_archive(gone)
+    )
     _, answered = seeded.ledger("HASANSWER", outcome=True)
     seeded.determination(answered, venue_result="yes")
 
@@ -937,7 +957,13 @@ def test_only_a_404_is_proven_gone(seeded: Any, http_status: int | None, fetch_e
     whose outcome is fine: absence of a capture read as evidence of absence (#2291-b).
     """
     gone_id, gone_contract = seeded.ledger("GONE", outcome=True)
-    seeded.determination(gone_contract, venue_result=None, http_status=404, venue_status="")
+    seeded.determination(
+        gone_contract,
+        venue_result=None,
+        http_status=404,
+        venue_status="",
+        source_url=_archive(gone_contract),
+    )
     broke_id, broke_contract = seeded.ledger("NOTGONE", outcome=True)
     seeded.determination(
         broke_contract,
@@ -969,7 +995,13 @@ def test_a_404_with_a_later_usable_answer_is_not_gone(seeded: Any) -> None:
     so dropping that conjunct passed: an early 404 followed by a finalized answer — a real
     venue sequence — would quarantine a market the venue has since settled."""
     prediction_id, contract_id = seeded.ledger("GONETHENANSWERED", outcome=True)
-    seeded.determination(contract_id, venue_result=None, http_status=404, venue_status="")
+    seeded.determination(
+        contract_id,
+        venue_result=None,
+        http_status=404,
+        venue_status="",
+        source_url=_archive(contract_id),
+    )
     seeded.determination(contract_id, venue_result="yes")
 
     _run("--quarantine-proven-gone", "--apply")
@@ -988,7 +1020,13 @@ def test_a_geometry_quarantine_with_404_evidence_is_restated(seeded: Any) -> Non
     prediction_id, contract_id = seeded.ledger(
         "RESTATE", outcome=True, quarantined=True, quarantine_reason=OWNED_GEOMETRY_REASON
     )
-    seeded.determination(contract_id, venue_result=None, http_status=404, venue_status="")
+    seeded.determination(
+        contract_id,
+        venue_result=None,
+        http_status=404,
+        venue_status="",
+        source_url=_archive(contract_id),
+    )
 
     _run("--quarantine-proven-gone", "--apply")
     row = seeded.row(prediction_id)
@@ -1010,7 +1048,13 @@ def test_the_restatement_does_not_reach_another_process_quarantine(seeded: Any) 
     prediction_id, contract_id = seeded.ledger(
         "FOREIGN404", outcome=True, quarantined=True, quarantine_reason=foreign_reason
     )
-    seeded.determination(contract_id, venue_result=None, http_status=404, venue_status="")
+    seeded.determination(
+        contract_id,
+        venue_result=None,
+        http_status=404,
+        venue_status="",
+        source_url=_archive(contract_id),
+    )
 
     _run("--quarantine-proven-gone", "--apply")
     row = seeded.row(prediction_id)
@@ -1023,7 +1067,13 @@ def test_the_restatement_does_not_reach_another_process_quarantine(seeded: Any) 
 def test_proven_gone_needs_its_flag(seeded: Any) -> None:
     """Without `--quarantine-proven-gone`, a 404 must not quarantine anything."""
     prediction_id, contract_id = seeded.ledger("FLAGLESS", outcome=True)
-    seeded.determination(contract_id, venue_result=None, http_status=404, venue_status="")
+    seeded.determination(
+        contract_id,
+        venue_result=None,
+        http_status=404,
+        venue_status="",
+        source_url=_archive(contract_id),
+    )
 
     _run("--apply")
     row = seeded.row(prediction_id)
@@ -1190,3 +1240,84 @@ def test_the_fitness_statements_score_only_the_live_settled_record_only_cohort(
     assert r.ic == pytest.approx(1 - (good + skipped) / 2), r.notes
     assert "incomplete_pass_events=1 unpriced_legs=1" in r.notes, r.notes
     assert "event_not_exactly_one_yes" not in r.notes, r.notes
+
+
+# ── the archive fallback (tau, round 2): a 404 means "gone" only from the ARCHIVE ──────
+# The capture asks the archive after a live 404, so `http_status = 404` now means two
+# things: at the archive's URL, neither endpoint returned the market; at the live URL, a
+# row from before the fallback, which proves nothing about the archive.
+
+
+def test_a_live_only_404_is_not_proven_gone_and_is_asked_again(seeded: Any, capsys: Any) -> None:
+    """The 143 tickers the 2026-09-18 run captured are live-only 404s: not proven gone
+    (not quarantined), and still asked about (--capture-missing counts them), while an
+    archive 404 is both proven gone and excluded from the re-ask."""
+    live_id, live_contract = seeded.ledger("LIVE404", outcome=True)
+    seeded.determination(
+        live_contract, venue_result=None, http_status=404, venue_status="",
+        source_url=_live(live_contract),
+    )  # fmt: skip
+    arch_id, arch_contract = seeded.ledger("ARCH404", outcome=True)
+    seeded.determination(
+        arch_contract, venue_result=None, http_status=404, venue_status="",
+        source_url=_archive(arch_contract),
+    )  # fmt: skip
+
+    _run("--capture-missing")  # no --apply: reports, never fetches
+    out = capsys.readouterr().out
+    assert "--capture-missing: 1 contract(s) have no usable finalized determination." in out, out
+
+    _run("--quarantine-proven-gone", "--apply")
+    assert seeded.row(live_id)["quarantined"] is False, "a live-only 404 was read as gone"
+    assert seeded.row(arch_id)["quarantined"] is True, "an archive 404 was not read as gone"
+
+
+def test_no_release_merely_because_a_ticker_stopped_being_proven_gone(seeded: Any) -> None:
+    """CONTROL. A row quarantined under the owned 404 reason on a LIVE-only 404: after the
+    fallback its ticker is no longer 'proven gone', but release is decided by DATA, a
+    usable binary verdict (`_RELEASE_WHERE`), so with none on record it stays quarantined."""
+    reason = f"{OWNED_404_REASON_PREFIX} for this ticker — a captured lookup found no such market"
+    prediction_id, contract_id = seeded.ledger(
+        "STILLQ", outcome=True, quarantined=True, quarantine_reason=reason
+    )
+    seeded.determination(
+        contract_id, venue_result=None, http_status=404, venue_status="",
+        source_url=_live(contract_id),
+    )  # fmt: skip
+
+    _run("--apply")
+    row = seeded.row(prediction_id)
+    assert row["quarantined"] is True, f"released without a verdict: {row}"
+    assert row["quarantine_reason"] == reason, row
+
+
+def test_the_new_quarantine_reason_is_owned_by_the_release_path(seeded: Any) -> None:
+    """The reworded reason ("... neither the live endpoint nor the archive ...") starts
+    with the owned 404 prefix, so a later usable verdict releases it."""
+    prediction_id, contract_id = seeded.ledger(
+        "NEWREASON", outcome=True, quarantined=True, quarantine_reason=_mod()._QUARANTINE_REASON
+    )
+    assert "neither the live endpoint nor the archive" in _mod()._QUARANTINE_REASON
+    seeded.determination(contract_id, venue_result="yes")
+
+    _run("--apply")
+    row = seeded.row(prediction_id)
+    assert row["quarantined"] is False, f"a verdict did not release the new reason: {row}"
+
+
+def test_a_live_only_404_does_not_restate_a_geometry_reason(seeded: Any) -> None:
+    """`_RESTATE_REASON_SQL` cites 404 evidence in the new reason ("neither the live endpoint
+    nor the archive"), so a LIVE-only 404 (a row from before the archive fallback) is not
+    that evidence: the geometry-era reason stays as it was, and the row stays quarantined."""
+    prediction_id, contract_id = seeded.ledger(
+        "NORESTATE", outcome=True, quarantined=True, quarantine_reason=OWNED_GEOMETRY_REASON
+    )
+    seeded.determination(
+        contract_id, venue_result=None, http_status=404, venue_status="",
+        source_url=_live(contract_id),
+    )  # fmt: skip
+
+    _run("--quarantine-proven-gone", "--apply")
+    row = seeded.row(prediction_id)
+    assert row["quarantined"] is True, row
+    assert row["quarantine_reason"] == OWNED_GEOMETRY_REASON, f"restated on a live-only 404: {row}"

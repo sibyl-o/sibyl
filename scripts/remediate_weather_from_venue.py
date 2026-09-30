@@ -42,8 +42,10 @@ under their own heading for an operator to resolve.
 
 WHAT MAY BE QUARANTINED
 ------------------------
-Only rows the venue itself has disclaimed: some capture of that ticker came back ``404``,
-and no usable determination exists now. Not "the latest lookup" -- ``_PROVEN_GONE_SQL``
+Only rows the venue itself has disclaimed: some capture of that ticker came back ``404``
+from BOTH the live endpoint and the archive (the capture asks the archive after a live
+404; a 404 row at the live URL predates that and proves nothing), and no usable
+determination exists now. Not "the latest lookup" -- ``_PROVEN_GONE_SQL``
 does not order the captures, so a 404 followed by a timeout matches too. And not a
 permanent fact: a 404 can be followed by a finalized answer, which is why the
 un-quarantine path exists. It is the venue's own statement rather than our inference.
@@ -53,8 +55,12 @@ affected contracts found 31 still finalized and fetchable (August 20/20, July 11
 Roughly 60% of what was excluded from scoring was recoverable at the time it was excluded.
 
 ``--capture-missing`` therefore exists: ask the venue about the uncaptured settled
-contracts — excluding the ones it has already answered 404 for — record what comes back,
-and let the evidence decide. A row is also UN-quarantined once the venue's answer is a
+contracts — excluding the ones neither endpoint returned (an archive 404) — record what
+comes back, and let the evidence decide. A ticker with only a live-only 404 on record is
+asked again, and now reaches the archive. Running it is the operator's decision (the
+archive/backfill policy, ADR-031 Erratum 2026-09-30, #2420).
+
+A row is also UN-quarantined once the venue's answer is a
 usable BINARY verdict, uncontradicted by another capture, over a settled non-backtest row
 quarantined under a reason this script owns -- so a transient failure cannot become a
 permanent exclusion. A usable but non-binary answer (`void`, `pending`) does not release.
@@ -84,6 +90,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
+
+from sibyl.reality.kalshi_determination import ARCHIVE_URL_PREFIX
 
 DOMAIN = "weather"
 
@@ -200,6 +208,17 @@ _LEDGER_VS_VENUE_SQL = f"""
     ORDER BY l.contract_id
 """
 
+# A 404 counts as "the venue returns this market nowhere" only when it came from the
+# ARCHIVE. Since the capture asks the archive after a live 404, a 404 row at the archive's
+# URL means BOTH endpoints answered 404 at capture time. A 404 row at the LIVE URL was
+# written before that fallback existed (the live endpoint only: the 143 tickers the
+# 2026-09-18 run captured are all such rows) and proves nothing about the archive, which
+# may hold the market. Such a ticker is not proven gone, and is still asked about. The
+# prefix is the constant that builds the archive URL, never retyped; it holds no LIKE
+# wildcard (asserted), so it matches literally.
+assert not set("%_\\'") & set(ARCHIVE_URL_PREFIX), ARCHIVE_URL_PREFIX
+_ANSWERED_404_NOWHERE = f"d.http_status = 404 AND d.source_url LIKE '{ARCHIVE_URL_PREFIX}%%'"
+
 # Settled contracts with no usable FINALIZED determination — the set to ASK about.
 _UNCAPTURED_SQL = f"""
     SELECT DISTINCT l.contract_id
@@ -215,12 +234,13 @@ _UNCAPTURED_SQL = f"""
       AND NOT EXISTS (
         SELECT 1 FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id AND d.domain = %s
-          AND d.http_status = 404
+          AND {_ANSWERED_404_NOWHERE}
       )
     ORDER BY l.contract_id
 """
 
-# PROVEN gone: the venue answered 404. Absence of a capture is not this.
+# PROVEN gone: neither the live endpoint nor the archive returned it. Absence of a
+# capture is not this, and neither is a live-only 404.
 _PROVEN_GONE_SQL = f"""
     SELECT l.prediction_id
     FROM alpha_event_ledger l
@@ -231,7 +251,7 @@ _PROVEN_GONE_SQL = f"""
       AND EXISTS (
         SELECT 1 FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id AND d.domain = %s
-          AND d.http_status = 404
+          AND {_ANSWERED_404_NOWHERE}
       )
       AND NOT EXISTS (
         SELECT 1 FROM venue_determination d
@@ -313,9 +333,15 @@ _CORRECT_SQL = """
 # evidence cannot carry, which is #2284's own complaint one level up. A 404 followed by a
 # finalized answer IS a real venue sequence (`test_a_404_with_a_later_usable_answer_is_not_gone`),
 # and the release path exists precisely because this can be overturned.
+#
+# The text starts with the owned prefix "weather: venue returned HTTP 404", so the release
+# path recognises it. Rows quarantined under the earlier wording ("... a captured lookup
+# found no such market ...") are history: that wording rested on a LIVE-only 404, and
+# they carry the same owned prefix, so a usable verdict releases them the same way.
 _QUARANTINE_REASON = (
-    "weather: venue returned HTTP 404 for this ticker — a captured lookup found no such "
-    "market and no usable determination exists for it (see #2284)"
+    "weather: venue returned HTTP 404 from both endpoints — neither the live endpoint nor "
+    "the archive returned this ticker at capture time, and no usable determination exists "
+    "for it (see #2284)"
 )
 
 # `NOT COALESCE(quarantined, FALSE)` here is deliberately REDUNDANT: `_PROVEN_GONE_SQL`
@@ -333,7 +359,7 @@ _QUARANTINE_SQL = """
 # market was dropped without having asked. The venue has since answered 404 for them, so
 # the claim is now true — but a record that asserts is not a record that cites, and the
 # distinction is the whole point of #2284. This restates the reason against its evidence.
-_RESTATE_REASON_SQL = """
+_RESTATE_REASON_SQL = f"""
     UPDATE alpha_event_ledger l
     SET quarantine_reason = %s
     WHERE l.domain = %s
@@ -344,7 +370,7 @@ _RESTATE_REASON_SQL = """
       AND EXISTS (
         SELECT 1 FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id AND d.domain = %s
-          AND d.http_status = 404
+          AND {_ANSWERED_404_NOWHERE}
       )
 """
 _UNQUARANTINE_SQL_APPLY = """
@@ -361,9 +387,11 @@ def _settled_yes(outcome: Any) -> bool:
 def _capture_missing(db: Any) -> dict[str, int]:
     """Ask the venue about the settled contracts we hold no usable determination for.
 
-    Not *every* one: `_UNCAPTURED_SQL` also excludes tickers the venue has already
-    answered 404 for, and that exclusion is deliberate — re-asking about a market the
-    venue says is gone is the loop this script exists to break.
+    Not *every* one: `_UNCAPTURED_SQL` also excludes tickers neither endpoint returned
+    (a 404 from the archive, which the capture asks after a live 404), and that exclusion
+    is deliberate — re-asking about a market the venue says is gone is the loop this
+    script exists to break. A live-only 404 (a row from before the archive fallback) is
+    NOT excluded: that ticker is asked again, and reaches the archive.
     """
     from sibyl.reality.determination_store import DeterminationStore
     from sibyl.reality.kalshi_determination import fetch_determinations
@@ -391,14 +419,15 @@ def main(argv: list[str] | None = None) -> int:
         "--capture-missing",
         action="store_true",
         help="ask the venue about the settled contracts with no usable determination and "
-        "no 404 on record, BEFORE deciding anything. Absence of a capture is not "
+        "no archive 404 on record, BEFORE deciding anything. Absence of a capture is not "
         "evidence of absence.",
     )
     ap.add_argument(
         "--quarantine-proven-gone",
         action="store_true",
-        help="quarantine rows whose ticker the venue answered 404 for, AND restate older "
-        "geometry-era quarantine reasons against that same 404 evidence",
+        help="quarantine rows whose ticker neither the live endpoint nor the archive "
+        "returned (an archive 404), AND restate older geometry-era quarantine reasons "
+        "against that same evidence",
     )
     args = ap.parse_args(argv)
 
@@ -527,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {k:<30}: {counts[k]}")
     print(f"\n  un-quarantine (recovered)     : {len(unquarantine)}")
     if args.quarantine_proven_gone:
-        print(f"  quarantine (venue said 404)   : {len(proven_gone)}")
+        print(f"  quarantine (404 from both)    : {len(proven_gone)}")
 
     if args.apply:
         # The invariant the reason-string bug violated silently for 756 rows: a quarantine

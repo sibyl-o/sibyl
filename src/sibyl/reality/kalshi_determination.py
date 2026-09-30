@@ -99,7 +99,10 @@ PUBLIC_MARKET_URL = "https://api.elections.kalshi.com/trade-api/v2/markets/{tick
 #: settles; the archive keeps its final state (ADR-026/ADR-031 errata 2026-09-30,
 #: ``docs/adr/evidence/2026-09-30-kalshi-archive.md``). Asked ONLY after a live 404.
 ARCHIVE_MARKET_URL = "https://api.elections.kalshi.com/trade-api/v2/historical/markets/{ticker}"
-_ARCHIVE_PREFIX = ARCHIVE_MARKET_URL.split("{", 1)[0]
+#: The archive endpoint's URL prefix, the one test for "this row's answer came from the
+#: archive" (``VenueDetermination.source``, and the remediate script's 404 predicates).
+#: Derived from the constant that builds the URL, never retyped.
+ARCHIVE_URL_PREFIX = ARCHIVE_MARKET_URL.split("{", 1)[0]
 
 #: Which endpoint a capture's last word came from (:attr:`VenueDetermination.source`).
 SOURCE_LIVE = "live"
@@ -158,7 +161,7 @@ class VenueDetermination:
         """``archive`` when this capture's answer (or failure) came from the venue's archive
         of settled markets, asked only after the live endpoint answered 404; ``live``
         otherwise. Read off ``source_url``, which is stored, so the row records it."""
-        return SOURCE_ARCHIVE if self.source_url.startswith(_ARCHIVE_PREFIX) else SOURCE_LIVE
+        return SOURCE_ARCHIVE if self.source_url.startswith(ARCHIVE_URL_PREFIX) else SOURCE_LIVE
 
     @property
     def attachment(self) -> str:
@@ -294,16 +297,19 @@ def fetch_determination(
     exception — with bounded exponential backoff. A 404, any other 4xx, or a
     malformed 200 body is a real answer and is recorded as one.
 
-    A LIVE 404 means the market has left the live endpoint, which a settled market does
-    weeks after it settles; the venue's archive keeps its final state. So on a live 404
-    (and only then) the archive is asked, and ITS answer is the one returned, decoded by
-    the same transcription: a verdict, or a failure (a 404 there too means the venue
-    publishes the market nowhere). ``source`` / ``source_url`` say which endpoint
-    answered.
+    A LIVE 404 is the TRIGGER to ask the venue's archive of settled markets, not a
+    verdict: a settled market leaves the live endpoint weeks after it settles (the archive
+    keeps its final state), but a mistyped ticker, or one not yet listed, answers 404 too.
+    So on a live 404, and only then (a transient or any other refusal is not "left the
+    live endpoint"), the archive is asked, paced by ``throttle_s`` like the next ticker,
+    and ITS answer is the one returned, decoded by the same transcription: a verdict, or a
+    failure. A 404 from both means neither endpoint returned the market AT CAPTURE TIME.
+    ``source`` / ``source_url`` say which endpoint answered.
     """
     live = _fetch_one(client, requested_ticker, PUBLIC_MARKET_URL, max_retries, throttle_s)
     if live.http_status != 404:
         return live
+    time.sleep(throttle_s)
     return _fetch_one(client, requested_ticker, ARCHIVE_MARKET_URL, max_retries, throttle_s)
 
 
