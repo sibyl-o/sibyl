@@ -485,8 +485,14 @@ class TestTheFixturesAreTheVenuesBytes:
     def test_the_archive_serves_a_july_event_the_live_endpoint_404s(self) -> None:
         """KXHIGHCHI-26JUL15 settled before the archive cutoff (2026-07-29): the live event
         listing is empty and the live per-ticker endpoint answers 404, while the archive
-        returns the whole ladder. Our decode path reads only the live endpoint, so today it
-        records a fetch error for a market whose verdict the venue still publishes."""
+        returns the whole ladder. The decode path asks the archive after the live 404 and
+        records the venue's own verdict (the archive fallback; until it, a fetch error for
+        a market whose verdict the venue still publishes).
+
+        The archive's per-ticker answer is built as ``{"market": <the listing's record>}``:
+        the fixture holds the event listing, not a per-ticker body, and for every ticker
+        whose per-ticker archive body IS committed the two records are identical
+        (``test_the_per_ticker_archive_record_is_the_listing_record``)."""
         responses = _fixture("kxhighchi_26jul15")["responses"]
         archived = _listing("kxhighchi_26jul15", "archive_event")
         assert len(archived) == 6
@@ -496,14 +502,20 @@ class TestTheFixturesAreTheVenuesBytes:
         live = responses["live_ticker"]
         assert live["http_status"] == 404
         assert live["url"].rsplit("/", 1)[1] in archived
-        det = fetch_determination(
-            decode_seam._Client([decode_seam._Response(404, live["response"])]),
-            live["url"].rsplit("/", 1)[1],
-            throttle_s=0.0,
+        ticker = live["url"].rsplit("/", 1)[1]
+        client = decode_seam._Client(
+            [
+                decode_seam._Response(404, live["response"]),
+                decode_seam._Response(200, {"market": archived[ticker]}),
+            ]
         )
-        assert det.source_url == live["url"]
-        assert det.fetch_error == "HTTP 404"
-        assert det.is_usable is False
+        det = fetch_determination(client, ticker, throttle_s=0.0)
+        assert client.urls == [live["url"], fetch_mod.ARCHIVE_MARKET_URL.format(ticker=ticker)]
+        assert det.source == "archive" and det.is_usable
+        assert (det.venue_result, det.venue_status) == (
+            archived[ticker]["result"],
+            archived[ticker]["status"],
+        )
 
 
 # ══ the archive bound (VENUE_SETTLEMENT_BOUND) ═════════════════════════════════════
@@ -1337,8 +1349,11 @@ class TestB11VoidOrRemoved:
         assert a["response"] == {"error": {"code": "not_found", "message": "not found"}}
 
     def test_a_404_is_a_recorded_failure_never_a_verdict(self) -> None:
+        # Removed: the live endpoint AND the archive answer 404 (a live 404 alone now asks
+        # the archive, which would answer for a market that merely aged out).
+        body = self._404()["response"]
         det = fetch_determination(
-            decode_seam._Client([decode_seam._Response(404, self._404()["response"])]),
+            decode_seam._Client([decode_seam._Response(404, body)] * 2),
             self.CHI,
             throttle_s=0.0,
         )

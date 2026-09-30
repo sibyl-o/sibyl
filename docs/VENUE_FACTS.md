@@ -112,7 +112,8 @@ credentials; cursor-paginated), keeps them. Verified 2026-09-30:
 The requests, times and body hashes are in `docs/adr/evidence/2026-09-30-kalshi-archive.md`.
 
 - **So a 404 on the live endpoint is not evidence that a determination is lost: ask the
-  archive.**
+  archive.** The determination capture does (`sibyl.reality.kalshi_determination`: on a
+  live 404, and only then, it asks `/historical/markets/{ticker}`).
 - **What the archive does NOT restore:** quote or order-book history. It holds each
   market's final state.
 - The earlier text here ("unrecoverable — the observer is the only archive") was wrong for

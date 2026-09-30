@@ -476,7 +476,10 @@ def _b11_det(shape: str) -> Any:
     if shape == "404":
         body = r4._fixture("kxhighmia_26apr11")["responses"]["live_ticker"]["response"]
         return r4.fetch_determination(
-            decode_seam._Client([decode_seam._Response(404, body)]), B11_LEG, throttle_s=0.0
+            # Removed: 404 from the live endpoint AND the archive.
+            decode_seam._Client([decode_seam._Response(404, body)] * 2),
+            B11_LEG,
+            throttle_s=0.0,
         )
     if shape == "finalized-no-result":
         return r4._decode(r4._copy(chi[B11_LEG], result=""))
