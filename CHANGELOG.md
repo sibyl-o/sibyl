@@ -167,9 +167,9 @@ single source of truth going forward.
   - `sibyl-weather-straddle.timer` (Sun 20:00, Mon 01:30, Mon 04:00) runs
     `scripts/weather_straddle_check.py`, which pages with the hours left and exits 1
     when a page is not delivered.
-  - The runbook names the settle-path stall behind the 2026-09-24/26 multi-day spread
-    (#2395; cleared then by a daemon restart, guarded against a running round), and
-    says why the settlement reconciler is not an on-demand settle.
+  - The runbook diagnoses the settle path's dead-letter log line (#2395) before it
+    prescribes a restart, restarts only if that path fired and never during a round,
+    and says why the settlement reconciler is not an on-demand settle.
 
 - **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
   complete, consistent evidence record — parent, measured baseline, effective

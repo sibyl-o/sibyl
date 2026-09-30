@@ -549,10 +549,21 @@ class WeatherStraddleProbe:
         return findings
 
 
-_ROUND_GUARD = (
-    "Before any restart, check no round is running "
-    "(`systemctl --user is-active sibyl-tournament-round@weather.service` must not be "
-    "active) and never restart between Mon 02:30 and 03:10 America/New_York."
+#: The one path a restart recovers until #2395's fix is deployed: a record-only row the
+#: settler gave up on after the 24 h wait is dead-lettered and dropped from capture until
+#: a restart clears the in-process set (live_trader.py:5393-5396; the log line is
+#: live_trader.py's "signal settle: dead-lettered <ticker> …"). Drop the restart step once
+#: #2395 is deployed. The 2026-09-23/26 multi-day spread was a different cause, fixed by
+#: #2351 and #2356 and deployed 2026-09-26 13:32:56Z: not something a restart cured.
+_SETTLE_PATH = (
+    "Diagnose the settle path FIRST: `journalctl --user -u 'sibyl-paper-weather*' --since -2d "
+    "| grep 'signal settle: dead-lettered'`. Only if that path fired (#2395: a record-only "
+    "row given up on after the 24 h wait is dropped from capture until a restart clears the "
+    "in-process set), restart: `systemctl --user restart sibyl-paper-weather "
+    "sibyl-paper-weather-ensemble`, and only when `systemctl --user is-active "
+    "sibyl-tournament-round@weather.service` is not active and never between Mon 02:30 and "
+    "03:10 America/New_York. If it did not fire, do not restart: check both daemons run and "
+    "their settle sweep logs no error. (Drop the restart step once #2395's fix is deployed.)"
 )
 
 RUNBOOK_AVOIDABLE = (
@@ -560,15 +571,10 @@ RUNBOOK_AVOIDABLE = (
     "them. For each named event, read its legs, open and settled alike (read-only): "
     "SELECT requested_ticker, venue_status, venue_result, fetched_at FROM "
     "venue_determination WHERE requested_ticker LIKE '<venue event>-%' ORDER BY "
-    "requested_ticker, fetched_at DESC. Then check how both daemons settle: "
-    "`journalctl --user -u sibyl-paper-weather -u sibyl-paper-weather-ensemble --since -1d "
-    "| grep -E 'no longer waiting on it|dead-letter'` (legs the settler stopped waiting "
-    "for stay open until a restart clears its in-process set, live_trader.py:5393-5396; "
-    "#2395). On 2026-09-26 such legs settled 13-19 min after `systemctl --user restart "
-    "sibyl-paper-weather sibyl-paper-weather-ensemble`. " + _ROUND_GUARD + " Then re-run "
-    "`sibyl doctor run --probe weather_straddle`. There is NO command that settles named "
-    "weather legs on demand: scripts/run_settlement_reconciler.py acts only on AGED-open "
-    "rows and can QUARANTINE them, which changes the round's cohort; do not run it for this."
+    "requested_ticker, fetched_at DESC. " + _SETTLE_PATH + " Then re-run `sibyl doctor run "
+    "--probe weather_straddle`. There is NO command that settles named weather legs on "
+    "demand: scripts/run_settlement_reconciler.py acts only on AGED-open rows and can "
+    "QUARANTINE them, which changes the round's cohort; do not run it for this."
 )
 RUNBOOK_SHARED = (
     "Nothing restores it: the round that holds the event cannot be re-run. Note it where "
@@ -580,6 +586,5 @@ RUNBOOK_SHARED = (
 RUNBOOK_PENDING = (
     "No double count while a leg has no settleable verdict: the round excludes the event. "
     "If a SIBLING leg of the same event is finalized in venue_determination, the venue has "
-    "ruled and our capture has stopped asking (#2395: the 2026-09-24/26 stall, cleared by a "
-    "daemon restart); follow the avoidable runbook's journal check and restart. " + _ROUND_GUARD
+    "ruled and our capture is not asking about this leg. " + _SETTLE_PATH
 )

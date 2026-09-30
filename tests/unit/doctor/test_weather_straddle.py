@@ -332,6 +332,57 @@ def test_a_key_in_the_newest_recorded_round_and_an_earlier_one_is_lost(tmp_path)
     assert f.measured["recorded_rounds"] == 3
 
 
+def test_a_locked_event_the_round_would_score_with_an_open_leg_is_warn_not_critical(tmp_path):
+    """Locked beats avoidable: a recorded round already holds it, so settling in time does
+    not help, and the CRITICAL runbook would be false for it."""
+    probe, _, _ = _probe(tmp_path, PARTIAL_NY, scored=[NY], rounds={LAST.isoformat(): [NY]})
+    findings = _by_severity(probe.run())
+    assert Severity.CRITICAL not in findings
+    f = findings[Severity.WARN]
+    assert f.measured["events_locked"] == 1 and f.measured["events_avoidable"] == 0
+
+
+def test_two_recorded_rounds_sharing_a_key_is_lost(tmp_path):
+    """The smallest shape: exactly two recorded rounds."""
+    rounds = {"2026-09-21T06:41:00+00:00": [MIA], LAST.isoformat(): [MIA]}
+    probe, _, _ = _probe(tmp_path, [], scored=[], rounds=rounds)
+    f = _by_severity(probe.run())[Severity.WARN]
+    assert f.measured["events_lost"] == 1 and f.measured["recorded_rounds"] == 2
+
+
+def test_control_a_readable_state_with_no_rounds_never_falls_back_to_the_inference(tmp_path):
+    """No recorded round means nothing can be shared YET, not "unreadable": the interval
+    rule, which WOULD flag these legs across the last trigger, must not run."""
+    rows = [
+        _row(MIA, "KXHIGHMIA-26SEP26-B88.5", LAST - timedelta(hours=19)),
+        _row(MIA, "KXHIGHMIA-26SEP26-T90", LAST + timedelta(hours=7)),
+    ]
+    probe, _, _ = _probe(tmp_path, rows, scored=[])
+    (f,) = probe.run()
+    assert f.severity is Severity.OK
+    assert "ledger inference" not in f.measured["rounds_basis"]
+
+
+def test_the_runbook_diagnoses_the_settle_path_before_any_restart():
+    """sibyl-26 and tau, 2026-09-30: the 09-23/26 spread was fixed by #2351/#2356 (deployed
+    09-26 13:32:56Z), not cured by a restart; a restart recovers only the dead-letter path
+    (#2395), so it is prescribed only when that path's log line is found, with the round
+    guard. The log line must be the settler's own."""
+    from sibyl.doctor.probes import weather_straddle as ws
+
+    source = (REPO_ROOT / "src/sibyl/execution/live_trader.py").read_text()
+    assert '"signal settle: dead-lettered %s' in source
+    for runbook in (ws.RUNBOOK_AVOIDABLE, ws.RUNBOOK_PENDING):
+        assert "grep 'signal settle: dead-lettered'" in runbook
+        assert runbook.index("dead-lettered") < runbook.index("systemctl --user restart")
+        assert "Only if that path fired" in runbook and "do not restart" in runbook
+        assert "is-active sibyl-tournament-round@weather.service" in runbook
+        assert "between Mon 02:30 and 03:10 America/New_York" in runbook
+        assert "once #2395's fix is deployed" in runbook
+        assert "13-19 min" not in runbook and "cleared by a daemon restart" not in runbook
+    assert "run_settlement_reconciler.py" in ws.RUNBOOK_AVOIDABLE
+
+
 def test_control_a_readable_state_with_no_rounds_shares_nothing_and_says_so(tmp_path):
     """Bar v3 before its first round (gmk's state on 2026-09-30: `rounds: []`)."""
     probe, _, _ = _probe(tmp_path, PARTIAL_NY, scored=[])
