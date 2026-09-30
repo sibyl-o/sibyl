@@ -433,6 +433,11 @@ class ReasonCode(StrEnum):
     #: The pre-registration write failed inside the flip's transaction, so the flip rolled
     #: back with it: the θ stays experimental and is retried next round. INSUFFICIENT.
     PREREGISTRATION_FAILED = "preregistration_failed"
+    #: The flip's write itself failed: an outage, a lost connection, 072 not yet applied
+    #: (undefined_table). Infrastructure, never a judgement: nothing moved, INSUFFICIENT
+    #: (the base loop's untyped "registry.promote failed" archives FAIL, a false verdict on
+    #: a θ that PASSED the gate). A unique violation stays TRANSITION_REFUSED.
+    REGISTRY_WRITE_FAILED = "registry_write_failed"
     PAIRED_GATE_PASS = "paired_gate_pass"
     BACKTEST_GATE_HOLD = "backtest_gate_hold"
     BACKTEST_GATE_PASS = "backtest_gate_pass"
@@ -3276,6 +3281,7 @@ class WeatherTournament(Tournament):
             ReasonCode.NOT_EXPERIMENTAL,
             ReasonCode.TRANSITION_REFUSED,
             ReasonCode.PREREGISTRATION_FAILED,
+            ReasonCode.REGISTRY_WRITE_FAILED,
         }
     )
 
@@ -4156,8 +4162,10 @@ class WeatherTournament(Tournament):
         (``PREREGISTRATION_FAILED``, a WARNING) and the θ, still experimental, is retried
         next round. A shadow θ without its trial would wait out ``LOOK1_MAX_WAIT`` for
         nothing. On the PG registry it lands in the registry's own database; an injected
-        ``_prereg_db`` is not used on this path. An outage raises, to the loop's
-        ``registry.promote failed``.
+        ``_prereg_db`` is not used on this path. Any other write error (an outage, a lost
+        connection, 072 not yet applied) is ``REGISTRY_WRITE_FAILED``: nothing moved, an
+        ERROR, INSUFFICIENT. The base loop's ``registry.promote failed`` would have
+        archived FAIL, a judgement on a θ that passed the gate.
 
         A registry with no transaction (the JSON backend) gets the conditional flip, then
         the fail-soft pre-registration, and a WARNING naming the backend: best effort,
@@ -4196,6 +4204,8 @@ class WeatherTournament(Tournament):
                 )
             except TransitionSideEffectFailed as exc:
                 return self._preregistration_failed(model_id, version, exc)
+            except Exception as exc:  # noqa: BLE001 — infrastructure, never a judgement
+                return self._write_failed(model_id, version, exc)
         else:
             logger.warning(
                 "weather auto-promote: the %s registry backend has no transaction, so %s's "
@@ -4203,7 +4213,10 @@ class WeatherTournament(Tournament):
                 backend or type(registry).__name__,
                 model_id,
             )
-            flipped = registry.transition(model_id, **flip)
+            try:
+                flipped = registry.transition(model_id, **flip)
+            except Exception as exc:  # noqa: BLE001 — infrastructure, never a judgement
+                return self._write_failed(model_id, version, exc)
             if flipped:
                 self._pre_register_live_trial(model_id, spec, registry, _db=_prereg_db)
         if not flipped:
@@ -4214,6 +4227,22 @@ class WeatherTournament(Tournament):
                 "or the weather shadow tier is held); nothing moved",
             )
         return None
+
+    @staticmethod
+    def _write_failed(model_id: str, version: int, exc: Exception) -> Reason:
+        logger.error(
+            "weather auto-promote: the flip of %s v%s could not be written (%s: %s); nothing "
+            "moved, and it is recorded INSUFFICIENT (infrastructure, not a judgement)",
+            model_id,
+            version,
+            type(exc).__name__,
+            exc,
+        )
+        return Reason(
+            ReasonCode.REGISTRY_WRITE_FAILED,
+            f"{model_id} v{version}: the flip could not be written ({type(exc).__name__}); "
+            "nothing moved",
+        )
 
     @staticmethod
     def _preregistration_failed(model_id: str, version: int, exc: Exception) -> Reason:

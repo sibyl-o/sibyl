@@ -220,20 +220,64 @@ def test_a_trial_that_cannot_be_built_means_no_flip(tmp_path, monkeypatch):
     assert tx.writes == [] and reg.get(spec.name).status == "experimental"
 
 
-def test_an_outage_at_the_flip_is_not_a_promotion(tmp_path, monkeypatch):
-    """A database outage raises out of ``transition`` into the loop's existing
-    ``registry.promote failed`` branch: not promoted, nothing moved."""
+class _PgCode(Exception):
+    """A database error carrying its SQLSTATE, as psycopg2's do."""
+
+    def __init__(self, msg: str, pgcode: str) -> None:
+        super().__init__(msg)
+        self.pgcode = pgcode
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("could not connect to server"),
+        _PgCode('relation "model_registry_transitions" does not exist', "42P01"),
+    ],
+    ids=["outage", "before-072"],
+)
+def test_a_write_failure_at_the_flip_is_insufficient_never_a_judgement(
+    tmp_path, monkeypatch, caplog, error
+):
+    """tau's ruling. An outage at the flip's write, or the code deployed before 072
+    (undefined_table), moved nothing, and is infrastructure, not a verdict on the θ: it
+    records REGISTRY_WRITE_FAILED, INSUFFICIENT, with an ERROR. On e5f09f383 it went to the
+    base loop's untyped "registry.promote failed", archived FAIL on a θ that PASSED."""
     wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
     (spec,) = specs.values()
     tx = _TxRegistry(reg)
 
     def down(r: Any) -> None:
-        raise RuntimeError("could not connect to server")
+        raise error
 
     tx.before_write = down
-    d = _decide(t, tx)[spec.name]
+    with caplog.at_level(logging.ERROR, logger="sibyl.research.tournament"):
+        d = _decide(t, tx)[spec.name]
+    assert WeatherTournament._outcome_for(d) == "INSUFFICIENT"
+    assert d.promoted is False and d.reason.code == ReasonCode.REGISTRY_WRITE_FAILED, d.reason
+    assert reg.get(spec.name).status == "experimental" and tx.prereg_rows == []
+    assert any(type(error).__name__ in r.getMessage() and "could not be written" in r.getMessage()
+               for r in caplog.records if r.levelno >= logging.ERROR)  # fmt: skip
+
+
+def test_control_a_non_weather_promote_failure_keeps_its_outcome(tmp_path):
+    """CONTROL (no scope creep): crypto's flip is still promote(), and a failure there
+    keeps the base loop's "registry.promote failed" reason, as before."""
+    from sibyl.research.tournament import ChallengerSpec, CryptoTournament
+
+    from .test_tournament_live_prereg import FakeRegistry, _entry, _registry
+
+    t = CryptoTournament(state_path=tmp_path / "tournament.json")
+    t.register_challenger(ChallengerSpec(name="crypto_tft_v17", parent_model_id="crypto_v16b"))
+
+    class _Down(FakeRegistry):
+        def promote(self, model_id: str, to_status: str) -> None:
+            raise RuntimeError("could not connect to server")
+
+    (d,) = t.auto_promote_eligible([_entry("crypto_tft_v17")], _Down(_registry().entries))
     assert d.promoted is False and str(d.reason).startswith("registry.promote failed")
-    assert reg.get(spec.name).status == "experimental"
+    assert getattr(d.reason, "code", None) is None
+    assert t._outcome_for(d) == "FAIL"  # unchanged: the base loop's reading, as on main
 
 
 def test_the_json_backend_flips_conditionally_and_warns_it_is_not_atomic(

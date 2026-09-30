@@ -720,15 +720,16 @@ def test_control_the_downgrade_of_empty_tables_needs_no_override(
     assert not _exists(sdb, "idx_model_registry_domain_paper_active")
 
 
-def test_without_072_a_weather_flip_fails_closed_on_real_pg() -> None:
-    """The code deployed before its migration: the flip's log INSERT hits an undefined
-    table, which is NOT a unique violation, so it RAISES (the tournament's
-    ``registry.promote failed`` branch, driven in test_weather_transactional_flip), and the
-    whole transaction rolls back: the θ stays experimental, with no trial row."""
+def test_without_072_a_weather_flip_fails_closed_on_real_pg(tmp_path: Path) -> None:
+    """The code deployed before its migration. At the registry: the flip's log INSERT hits
+    an undefined table, which is NOT a unique violation, so it RAISES, and the transaction
+    rolls back (the θ stays experimental, with no trial row). At the tournament (tau's
+    ruling): that is REGISTRY_WRITE_FAILED, INSUFFICIENT, never a FAIL on a θ that passed."""
     import psycopg2
 
     from sibyl.autopilot.live_confirmation import pre_register_trial_on
     from sibyl.models.registry import ModelRegistry
+    from sibyl.research.tournament import ReasonCode, WeatherTournament
 
     with _schema_ctx(run_072=False) as sdb:
         assert not _exists(sdb, "model_registry_transitions")
@@ -743,3 +744,9 @@ def test_without_072_a_weather_flip_fails_closed_on_real_pg() -> None:
             )  # fmt: skip
         assert reg.get(a).status == "experimental"
         assert _trials(sdb, a) == []
+
+        t = WeatherTournament(state_path=tmp_path / "state.json")
+        refused = t._flip_to_shadow(a, {}, reg, current=reg.get(a), reason="gate passed")
+        assert refused is not None and refused.code == ReasonCode.REGISTRY_WRITE_FAILED
+        assert "UndefinedTable" in str(refused)
+        assert reg.get(a).status == "experimental" and _trials(sdb, a) == []

@@ -89,6 +89,8 @@ _NO_JUDGEMENT = {
     # moved.
     "transition_refused",
     "preregistration_failed",
+    # ... or its write failed (an outage, 072 not applied): infrastructure, not a judgement.
+    "registry_write_failed",
 }
 
 
@@ -1367,7 +1369,7 @@ _PR3B_REASON_CODES = {
 _S3PRE_REASON_CODES = {"SHADOW_OCCUPIED", "REGISTRY_UNREADABLE", "NOT_EXPERIMENTAL"}
 
 #: RSI S3a-1 (b)'s codes: the weather flip, conditional and atomic with its pre-registration.
-_S3A1_REASON_CODES = {"TRANSITION_REFUSED", "PREREGISTRATION_FAILED"}
+_S3A1_REASON_CODES = {"TRANSITION_REFUSED", "PREREGISTRATION_FAILED", "REGISTRY_WRITE_FAILED"}
 
 
 def test_every_paired_gate_code_is_a_reason_code():
