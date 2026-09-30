@@ -109,13 +109,43 @@ def _classify(run: dict[str, Any], now: str) -> dict[str, Any]:
                        "newest_weekly_run": None, "now": now})  # fmt: skip
 
 
+#: The ONLY databases these tests may write to (rows are rolled back): the local dev test
+#: database, and CI's throwaway integration service (.github/workflows/integration.yml:35
+#: POSTGRES_DB and :46 DB_NAME, both sibyl_test). Named exactly, never a pattern such as
+#: "*_test": the guard is what keeps these inserts off the real ledger.
+TEST_DATABASES = frozenset({"sibyl_gmk_test", "sibyl_test"})
+
+
+def _not_a_test_database(name: Any) -> str | None:
+    """Why ``name`` is not a database these tests may write to, or None."""
+    if name in TEST_DATABASES:
+        return None
+    return f"run only against {' or '.join(sorted(TEST_DATABASES))}, not {name!r}"
+
+
+def test_the_guard_admits_exactly_the_two_test_databases():
+    """Not a database test: the guard's own contract, run wherever this module runs."""
+    assert (
+        _not_a_test_database("sibyl_gmk_test") is None
+        and _not_a_test_database("sibyl_test") is None
+    )
+    for name in ("sibyl", "sibyl_gmk", "sibyl_prod_test", "sibyl_gmk_test_pconv", "", None):
+        why = _not_a_test_database(name)
+        assert why is not None and "sibyl_gmk_test or sibyl_test" in why, name
+
+
 def _run(sibyl_db: Any, writes: list[tuple[Any, str]]) -> tuple[dict, list[int]]:
     """Insert ``writes`` (detail, written_by) in order under a fresh digest, read them
-    back through the probe's own SQL, then roll everything back."""
-    assert os.environ.get("DB_NAME") == "sibyl_gmk_test", "run only against sibyl_gmk_test"
+    back through the probe's own SQL, then roll everything back. Refused unless both the
+    configured AND the connected database are one of TEST_DATABASES."""
+    why = _not_a_test_database(os.environ.get("DB_NAME"))
+    assert why is None, why
     digest = f"test-{uuid.uuid4().hex[:16]}"
     with sibyl_db.get_connection() as conn:
         cur = conn.cursor()
+        cur.execute("SELECT current_database()")
+        connected = _not_a_test_database(cur.fetchone()[0])
+        assert connected is None, f"connected database: {connected}"
         ids = [_insert(cur, digest, d, written_by=w) for d, w in writes]
         run = P.read_run(_Cursor(cur), digest)
         conn.rollback()
