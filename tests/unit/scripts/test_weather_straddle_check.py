@@ -1,7 +1,7 @@
 """``scripts/weather_straddle_check.py``: the timer's wrapper around the straddle probe
 (#2436). It prints the findings, pages CRITICAL (led by the hours left) and WARN, never
 pages a NOTE, and maps the result onto the house exit contract: 0 clean, 42 detected and
-paged, 1 broken (a probe that could not read, or a page that was not delivered).
+paged, 1 broken (a probe that could not read or refused, or a page that was not delivered).
 """
 
 from __future__ import annotations
@@ -144,6 +144,9 @@ def test_a_shared_event_pages_warning_naming_the_kind_and_basis(monkeypatch, pag
     assert "WX:DAILY_HIGH" not in page["message"].split("SELECT")[0]
     assert page["details"]["locked"] == "WX:DAILY_HIGH:2026-09-26:MIA (open: KXHIGHMIA-26SEP26-T92)"
     assert page["details"]["lost"] == "WX:DAILY_HIGH:2026-09-27:CHI"
+    # A kind with no events is neither counted nor detailed.
+    assert "split across the last trigger" not in page["message"]
+    assert "inferred_split" not in page["details"]
 
 
 def test_critical_and_warn_page_once_each(monkeypatch, pages):
@@ -223,22 +226,73 @@ class _Config:
 
 
 @pytest.mark.parametrize(
-    ("config", "token", "rc"),
+    ("config", "token", "rc", "logged"),
     [
-        (_Config(urls=["https://hooks.example.invalid/x"]), "", 42),  # a webhook URL
-        (_Config(), "xoxb-present", 42),  # the severity's Slack channel and a token
-        (_Config(), "", 1),  # neither: notify_sync would answer True, having sent nothing
-        (_Config(enabled=False, urls=["https://hooks.example.invalid/x"]), "", 1),
-    ],
+        (_Config(urls=["https://hooks.example.invalid/x"]), "", 42, None),  # a webhook URL
+        (_Config(), "xoxb-present", 42, None),  # the severity's Slack channel and a token
+        # neither: notify_sync would answer True, having sent nothing
+        (_Config(), "", 1, "no critical page destination"),
+        (
+            _Config(enabled=False, urls=["https://hooks.example.invalid/x"]),
+            "",
+            1,
+            "notifications are disabled",
+        ),
+    ],  # fmt: skip
     ids=["url", "slack-channel", "nowhere", "disabled"],
 )
-def test_a_page_with_no_destination_is_undelivered(monkeypatch, pages, caplog, config, token, rc):
+def test_a_page_with_no_destination_is_undelivered(
+    monkeypatch, pages, caplog, config, token, rc, logged
+):
     """notify_sync short-circuits to True when it has nowhere to send (its own check,
-    mirrored): without this, a page to nowhere would exit 42 as delivered."""
+    mirrored): without this, a page to nowhere would exit 42 as delivered. Each cause
+    is logged as itself."""
     pages.notifier.config = config
     monkeypatch.setenv("SLACK_BOT_TOKEN", token)
     monkeypatch.setattr("sibyl.monitoring.webhooks.channel_for_severity", lambda sev: "#ops")
     assert _run(monkeypatch, _Probe([CRITICAL])) == rc
+    if logged is not None:
+        messages = [r.getMessage() for r in caplog.records]
+        assert pages == [] and any(logged in m for m in messages), messages
+
+
+@pytest.mark.parametrize(
+    ("finding", "rc"), [(CRITICAL, 1), (WARN, 42)], ids=["critical-has-none", "warning-has-one"]
+)
+def test_the_slack_channel_is_the_pages_own_severitys(monkeypatch, pages, caplog, finding, rc):
+    """The channel is looked up for the page's severity: a critical page with no critical
+    channel (and no webhook URL) is undelivered even when a warning channel exists."""
+    pages.notifier.config = _Config()
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "xoxb-present")
+    monkeypatch.setattr(
+        "sibyl.monitoring.webhooks.channel_for_severity",
+        lambda sev: "#alerts" if sev == "warning" else None,
+    )
+    assert _run(monkeypatch, _Probe([finding])) == rc
+    assert len(pages) == (1 if rc == 42 else 0)
+
+
+@pytest.mark.parametrize(("moves", "rc"), [(True, 42), (False, 1)], ids=["sent", "sent-nothing"])
+def test_a_true_answer_with_no_send_counted_is_undelivered(monkeypatch, pages, caplog, moves, rc):
+    """notify() answers True after a failed Slack channel send when no webhook URL is
+    configured (its legacy no-op success); only its own total_sent says a page went out."""
+    stats = {"total_sent": 3, "total_failed": 0}
+    original = pages.notifier.notify_sync
+
+    def notify_sync(*a, **k):
+        stats["total_failed" if not moves else "total_sent"] += 1
+        return original(*a, **k)
+
+    monkeypatch.setattr(pages.notifier, "notify_sync", notify_sync)
+    pages.notifier.stats = stats
+    assert _run(monkeypatch, _Probe([CRITICAL])) == rc
     if rc == 1:
-        assert pages == [] and any("no critical page destination" in r.getMessage()
-                                   for r in caplog.records)  # fmt: skip
+        assert any("answered True but sent nothing" in r.getMessage() for r in caplog.records)
+
+
+def test_the_send_counter_is_the_real_notifiers_own():
+    """The wrapper reads ``stats["total_sent"]``: the real notifier's counter, by name."""
+    from sibyl.monitoring.webhooks import WebhookConfig, WebhookNotifier
+
+    notifier = WebhookNotifier(WebhookConfig(urls=[]))
+    assert mod._sent_count(notifier) == 0

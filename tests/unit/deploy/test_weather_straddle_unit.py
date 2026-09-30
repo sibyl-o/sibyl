@@ -70,8 +70,9 @@ def test_the_service_runs_the_paging_wrapper():
 def test_the_service_sets_no_process_wide_read_only():
     """The probe's reads run in its own READ ONLY transaction. A unit-wide
     default_transaction_read_only would also refuse the page's incident record (the
-    notifier writes it on its own connection); unquoted, systemd even splits it into
-    PGOPTIONS=-c plus a stray assignment (tau measured it on gmk, 2026-09-30)."""
+    notifier writes it in its own transaction; READ ONLY is transaction-scoped, and the
+    pool may hand the notifier the probe's connection); unquoted, systemd even splits it
+    into PGOPTIONS=-c plus a stray assignment (tau measured it on gmk, 2026-09-30)."""
     env = _environment(SERVICE)
     assert "PGOPTIONS" not in env and "default_transaction_read_only" not in " ".join(env)
 
@@ -88,7 +89,8 @@ def test_the_environment_parser_sees_systemds_split():
 
 
 def test_the_service_is_timer_triggered_only():
-    """No [Install]: nothing starts it at login or boot, before Postgres is up."""
+    """No [Install]: the service is never started at login. The Persistent timer's
+    catch-up can still fire it at boot; the pg_isready wait below holds that run."""
     assert not re.search(r"^\[Install\]", SERVICE, re.M)
 
 

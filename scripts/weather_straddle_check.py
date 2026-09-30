@@ -9,17 +9,21 @@ prints every finding, and pages through ``WebhookNotifier``:
   earliest as_of, so a Sunday-night page says how long the operator has;
 * WARN (locked or lost: two rounds hold the event; or inferred, while the state file
   cannot be read): severity ``warning``;
-* NOTE (pending: the round would exclude the event now): printed, never paged.
+* NOTE (pending: the round would not score the event in this window; an earlier loss
+  still inside the horizon; a round timer with no next elapse): printed, never paged.
 
 Each of the three weekly runs (Sun 20:00, Mon 01:30, Mon 04:00) pages what it finds, so
 an unresolved event is paged again by design: the Monday runs are the last word before,
 and the first after, the round.
 
 Exit codes, the house contract (``monitoring.exit_contract``): 0 clean, 42 detected and
-every page delivered (or ``--no-alert``), 1 broken. Broken includes a probe that SKIPS
-(this runs on gmk, where the ledger and the round's timer live, so "could not read" is
-never an all-clear) and a page that was not delivered (the notifier answered False or
-raised): a detection nobody was told about must fail the unit, not bless it.
+every page delivered (or ``--no-alert``), 1 broken. Broken includes a probe that SKIPS:
+it could not read (this runs on gmk, where the ledger and the round's timer live, so
+that is never an all-clear), or it refused by design, inside Monday's firing window or
+when this week's round has not fired. And a page that was not delivered: the notifier
+has no destination, answered False, raised, or answered True while its own send counter
+did not move (a failed Slack channel send with no webhook URL reads True). A detection
+nobody was told about must fail the unit, not bless it.
 
     .venv/bin/python scripts/weather_straddle_check.py [--no-alert]
 """
@@ -60,14 +64,22 @@ def _has_destination(notifier: Any, severity: str) -> bool:
     if config is None:
         return True  # a notifier that exposes no config answers for itself
     if not getattr(config, "enabled", True):
+        logger.error(
+            "weather straddle: notifications are disabled: the %s page is NOT sent", severity
+        )
         return False
     if getattr(config, "urls", None):
         return True
     from sibyl.monitoring.webhooks import channel_for_severity
 
-    return bool(channel_for_severity(severity)) and bool(
-        os.environ.get("SLACK_BOT_TOKEN", "").strip()
+    if channel_for_severity(severity) and os.environ.get("SLACK_BOT_TOKEN", "").strip():
+        return True
+    logger.error(
+        "weather straddle: no %s page destination (no webhook URL, and no Slack channel "
+        "and token for the severity): NOT delivered",
+        severity,
     )
+    return False
 
 
 def _named(events: list[dict[str, Any]], total: int) -> str:
@@ -117,20 +129,34 @@ def _send(finding: Any, severity: str) -> bool:
     try:
         notifier = _notifier()
         if not _has_destination(notifier, severity):
-            logger.error(
-                "weather straddle: no %s page destination (no webhook URL, and no Slack "
-                "channel and token): NOT delivered",
-                severity,
-            )
             return False
         message, details = _page(finding, severity)
+        before = _sent_count(notifier)
         sent = notifier.notify_sync("system", message, details, severity=severity)
+        after = _sent_count(notifier)
     except Exception:  # noqa: BLE001 - reported below as an undelivered page
         logger.error("weather straddle: page raised; NOT delivered", exc_info=True)
+        return False
+    if sent and before is not None and after is not None and after <= before:
+        # notify() answers True after a failed Slack channel send when no webhook URL is
+        # configured (its legacy no-op success); only its own counter says a page went out.
+        logger.error(
+            "weather straddle: the notifier answered True but sent nothing: the %s page "
+            "is NOT delivered",
+            severity,
+        )
         return False
     if not sent:
         logger.error("weather straddle: the notifier did not deliver the %s page", severity)
     return bool(sent)
+
+
+def _sent_count(notifier: Any) -> int | None:
+    """The notifier's own count of pages that reached a channel or webhook, or None when
+    it exposes none (it then answers for itself)."""
+    stats = getattr(notifier, "stats", None)
+    value = stats.get("total_sent") if isinstance(stats, dict) else None
+    return value if isinstance(value, int) else None
 
 
 def main(argv: list[str] | None = None) -> int:

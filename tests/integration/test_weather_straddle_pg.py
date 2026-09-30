@@ -12,8 +12,10 @@ reset a sequence; these tables key by uuid or text, so none moves.
 The probe runs ON the seeding transaction (a shim hands it the test's connection), so it
 sees the uncommitted rows; its ``SET TRANSACTION READ ONLY`` then makes that transaction
 read-only, which is what the write test asserts. Seeded legs settle a second before the
-database's now, inside the probe's window [earliest as_of - 7d, now) except during the
-first second after a Monday's 02:30 America/New_York: a named residual.
+database's now. The round's calendar is pinned relative to that now (the next earliest
+as_of six days after it, the previous start a day before), so the probe's window
+[earliest as_of - 7d, earliest as_of) holds them on any day of the week, and neither of
+its refusals (Monday's firing window, a missed fire; both unit-tested) applies here.
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ import os
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -145,9 +148,8 @@ def _seed(conn: Any) -> dict[str, str]:
         ledger(avoidable, f"{venue}-{leg}", settled=settled)
         capture(f"{venue}-{leg}", result=res)
 
-    # Live ONLY through its open leg: its settled leg is 8 days old, before any window
-    # start the probe can use (the earlier of last Monday 02:30 local and the last
-    # trigger is never more than 7 days back).
+    # Live ONLY through its open leg: its settled leg is 8 days old, before the pinned
+    # window start (a day before now).
     old_and_open, venue = _event(16)
     labels["old_and_open"] = old_and_open
     ledger(old_and_open, f"{venue}-B30.5", settled=True, days_ago=8)
@@ -180,11 +182,16 @@ def _seed(conn: Any) -> dict[str, str]:
 def _run(
     conn: Any, tmp_path: Any, monkeypatch: Any, before_load: Any = None
 ) -> tuple[list[Any], list[Any]]:
-    """The probe on the seeding transaction, with the round's REAL loader; returns the
-    findings and the handle(s) the loader was given."""
+    """The probe on the seeding transaction, with the round's REAL loader (called at the
+    earliest and the latest as_of); returns the findings and the handles it was given."""
     from sibyl.research import weather_fitness as wf
 
     monkeypatch.setattr(ws, "_NAMED", 10_000)  # name every event, real rows included
+    # The calendar, relative to the database's now: next start in six days, previous a
+    # day back (so the seeded legs are in the window, and no refusal applies).
+    monkeypatch.setattr(
+        ws, "calendar_window", lambda now: (now + timedelta(days=6), now - timedelta(days=1))
+    )
     handles: list[Any] = []
 
     def loader(db: Any, **kw: Any) -> Any:
@@ -224,13 +231,14 @@ def test_the_rounds_loader_through_the_read_only_transaction_names_what_it_shoul
     assert labels["old_and_open"] in pending, "an event live only through its open leg"
     for canary in ("quarantined", "backtest", "not_record_only", "other_strategy"):
         assert labels[canary] not in avoidable | pending, canary
-    assert len(handles) == 1
+    assert len(handles) == 2  # the earliest and the latest as_of
 
 
 def test_the_database_refuses_a_write_through_the_probes_handle(sibyl_db, tmp_path, monkeypatch):
     """The write is attempted through the very handle the probe passes to the round's
-    loader, WHILE the probe's transaction is open (behind a savepoint, so the refusal does
-    not abort the probe's own reads); Postgres refuses it, and the probe still finishes."""
+    loader, on each of its two calls, WHILE the probe's transaction is open (behind a
+    savepoint, so the refusal does not abort the probe's own reads); Postgres refuses it
+    each time, and the probe still finishes."""
     import psycopg2
 
     refused: list[Exception] = []
@@ -252,7 +260,7 @@ def test_the_database_refuses_a_write_through_the_probes_handle(sibyl_db, tmp_pa
     with _transaction(sibyl_db) as conn:
         labels = _seed(conn)
         findings, _ = _run(conn, tmp_path, monkeypatch, before_load=attempt_write)
-    assert len(refused) == 1, "Postgres did not refuse the write"
+    assert len(refused) == 2, f"Postgres refused {len(refused)} of the 2 writes"
     assert labels["avoidable"] in _named(findings, Severity.CRITICAL, "avoidable_events")
 
 

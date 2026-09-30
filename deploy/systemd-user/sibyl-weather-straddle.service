@@ -34,11 +34,13 @@ ExecStartPre=/usr/bin/timeout 120 /bin/sh -c 'until /usr/bin/pg_isready -h 127.0
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_straddle_check.py
 
-# 42 = detected and every page delivered; 0 = clean. 1 means the probe could not read,
-# a page was not delivered, or the script broke: NOT blessed, so it fails the unit.
+# 42 = detected and every page delivered; 0 = clean. 1 means the probe could not read or
+# refused (this week's round has not fired, or its firing window is open), a page was not
+# delivered, or the script broke: NOT blessed, so it fails the unit.
 SuccessExitStatus=0 42
 
-# The round's own loader over one week of the cohort, one ledger read, one
+# The round's own loader over one week of the cohort (at both ends of the as_of window),
+# one ledger read, one
 # `systemctl --user list-timers` and the state file: seconds.
 TimeoutStartSec=300
 MemoryMax=1G
