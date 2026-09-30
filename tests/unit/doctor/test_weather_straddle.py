@@ -8,6 +8,7 @@ such check).
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -22,17 +23,47 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Sunday 2026-10-04 20:00 EDT, the Sunday run.
 NOW = datetime(2026, 10, 5, 0, 0, 0, tzinfo=UTC)
-# gmk's weather round timer on 2026-09-30T15:15:41Z: NextElapseUSecRealtime=Mon 2026-10-05
-# 02:49:51 EDT, LastTriggerUSec=Mon 2026-09-28 02:51:11 EDT.
-NEXT = datetime(2026, 10, 5, 6, 49, 51, tzinfo=UTC)
-LAST = datetime(2026, 9, 28, 6, 51, 11, tzinfo=UTC)
+
+# VERBATIM from gmk (systemd 257), 2026-09-30T15:56:02Z, for the weather round's timer.
+# The fixture is the source's own bytes: an invented `@epoch` fixture once passed while
+# the real `show` output never parsed (the first draft of this probe).
+GMK_LIST_TIMERS_JSON = (
+    '[{"next":1791182991841985,"left":1791182991841985,"last":1790578271871506,'
+    '"passed":3836717209107,"unit":"sibyl-tournament-round@weather.timer",'
+    '"activates":"sibyl-tournament-round@weather.service"}]\n'
+)
+# `systemctl --user show … --timestamp=unix -p …` on the same host, same minute: the
+# human form, whatever --timestamp says, and `show -P` likewise.
+GMK_SHOW = "NextElapseUSecRealtime=Mon 2026-10-05 02:49:51 EDT\nLastTriggerUSec=Mon 2026-09-28 02:51:11 EDT\n"
+NEXT = datetime(2026, 10, 5, 6, 49, 51, 841985, tzinfo=UTC)
+LAST = datetime(2026, 9, 28, 6, 51, 11, 871506, tzinfo=UTC)
+
+
+def _usec(v: datetime) -> int:
+    return int((v - datetime(1970, 1, 1, tzinfo=UTC)) / timedelta(microseconds=1))
+
+
+def _gmk_systemctl(argv: list[str], timeout_seconds: float) -> CommandResult:
+    """Answers each systemctl form the way gmk did: `list-timers -o json` with the
+    verbatim capture, and `show` with the human form."""
+    if "list-timers" in argv and "json" in argv:
+        return CommandResult(0, GMK_LIST_TIMERS_JSON)
+    if "show" in argv:
+        return CommandResult(0, GMK_SHOW)
+    return CommandResult(1, "", f"unexpected systemctl call: {argv}")
 
 
 def _timer(next_fire: datetime | None = NEXT, last_fire: datetime | None = LAST, rc: int = 0):
-    def render(v: datetime | None) -> str:
-        return f"@{int(v.timestamp())}" if v is not None else ""
-
-    stdout = f"NextElapseUSecRealtime={render(next_fire)}\nLastTriggerUSec={render(last_fire)}\n"
+    """A list-timers answer in gmk's shape for the given instants (0 = none)."""
+    entry = {
+        "next": _usec(next_fire) if next_fire else 0,
+        "left": _usec(next_fire) if next_fire else 0,
+        "last": _usec(last_fire) if last_fire else 0,
+        "passed": 0,
+        "unit": "sibyl-tournament-round@weather.timer",
+        "activates": "sibyl-tournament-round@weather.service",
+    }
+    stdout = json.dumps([entry])
     calls: list[list[str]] = []
 
     def runner(argv: list[str], timeout_seconds: float) -> CommandResult:
@@ -247,15 +278,38 @@ def test_the_split_boundary_is_the_windows_half_open_edge(first, last, split):
 # ── where the as_of comes from ───────────────────────────────────────────────────────────
 
 
-def test_the_as_of_is_the_round_timers_own_next_elapse_read_read_only():
+def test_gmk_s_real_systemctl_answer_gives_the_timer_s_own_instants_not_the_calendar():
+    """RED on 8df0082b6: that head asked `systemctl show … --timestamp=unix`, which on
+    gmk prints the human form, so every run fell back to the calendar. Against a
+    systemctl answering exactly as gmk did, the probe must take the TIMER's instants,
+    to the microsecond."""
+    probe, _ = _probe(CLEAN, runner=_gmk_systemctl)
+    (f,) = probe.run()
+    assert f.measured["as_of_source"] == "timer"
+    assert f.measured["as_of_earliest"] == "2026-10-05T06:49:51.841985+00:00"
+    assert f.measured["last_as_of"] == "2026-09-28T06:51:11.871506+00:00"
+
+
+def test_the_as_of_is_the_round_timers_own_list_timers_json_read_read_only():
     runner = _timer()
     probe, _ = _probe(PARTIAL, runner=runner)
     probe.run()
     (argv,) = runner.calls
-    assert argv[:3] == ["systemctl", "--user", "show"]
-    assert "sibyl-tournament-round@weather.timer" in argv
-    assert "--timestamp=unix" in argv
-    assert {"-p", "NextElapseUSecRealtime", "LastTriggerUSec"} <= set(argv)
+    assert argv == [
+        "systemctl", "--user", "list-timers", "--all", "-o", "json",
+        "sibyl-tournament-round@weather.timer",
+    ]  # fmt: skip
+
+
+def test_the_entry_is_the_round_timer_s_own_even_when_another_is_listed_first():
+    other = json.loads(GMK_LIST_TIMERS_JSON)[0] | {
+        "unit": "sibyl-tournament-round@crypto.timer", "next": 1, "last": 1,
+    }  # fmt: skip
+    answer = json.dumps([other, *json.loads(GMK_LIST_TIMERS_JSON)])
+    probe, _ = _probe(CLEAN, runner=lambda argv, t: CommandResult(0, answer))
+    (f,) = probe.run()
+    assert f.measured["as_of_earliest"] == NEXT.isoformat()
+    assert f.measured["last_as_of"] == LAST.isoformat()
 
 
 @pytest.mark.parametrize(
@@ -296,16 +350,31 @@ def test_an_unreadable_timer_falls_back_to_the_calendar_window_and_says_so(
     assert f.measured["last_as_of"] == last_start.isoformat()
 
 
-@pytest.mark.parametrize("value", ["", "n/a", "Mon 2026-10-05 02:49:51 EDT"])
-def test_a_next_elapse_it_cannot_parse_falls_back_to_the_calendar(value):
-    def runner(argv, timeout_seconds):
-        return CommandResult(
-            0, f"NextElapseUSecRealtime={value}\nLastTriggerUSec=@{int(LAST.timestamp())}\n"
-        )
-
-    probe, _ = _probe(CLEAN, runner=runner)
+@pytest.mark.parametrize(
+    "answer",
+    [
+        GMK_SHOW,  # a `show`-shaped answer is not the JSON this reads
+        "[]",  # the timer is not loaded
+        json.dumps([json.loads(GMK_LIST_TIMERS_JSON)[0] | {"next": 0}]),  # nothing scheduled
+        json.dumps([json.loads(GMK_LIST_TIMERS_JSON)[0] | {"next": None}]),
+        json.dumps([json.loads(GMK_LIST_TIMERS_JSON)[0] | {"next": "1791182991841985"}]),
+        json.dumps({"unit": "sibyl-tournament-round@weather.timer"}),  # not a list
+    ],
+    ids=["show-shaped", "not-listed", "next-zero", "next-null", "next-string", "not-a-list"],
+)
+def test_a_timer_answer_it_cannot_read_falls_back_to_the_calendar(answer):
+    probe, _ = _probe(CLEAN, runner=lambda argv, t: CommandResult(0, answer))
     (f,) = probe.run()
     assert f.measured["as_of_source"].startswith("calendar")
+
+
+def test_a_timer_that_never_fired_keeps_its_next_and_takes_the_calendar_s_last():
+    answer = json.dumps([json.loads(GMK_LIST_TIMERS_JSON)[0] | {"last": 0}])
+    probe, _ = _probe(CLEAN, runner=lambda argv, t: CommandResult(0, answer))
+    (f,) = probe.run()
+    assert f.measured["as_of_source"] == "timer"
+    assert f.measured["as_of_earliest"] == NEXT.isoformat()
+    assert f.measured["last_as_of"] == datetime(2026, 9, 28, 6, 30, tzinfo=UTC).isoformat()
 
 
 def test_the_as_of_window_is_the_elapse_plus_five_minutes():

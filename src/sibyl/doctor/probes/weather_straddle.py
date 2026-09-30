@@ -17,11 +17,14 @@ This probe asks, before the round, the question the round cannot:
 
 THE AS_OF IS NOT A FIXED INSTANT. ``tournament_round.py`` takes ``as_of`` from the
 clock when it starts, and the round's timer fires at ``Mon 02:30 America/New_York``
-plus up to ``RandomizedDelaySec=1800``. The probe reads the timer's own
-``NextElapseUSecRealtime`` (systemd's instant, delay included; gmk 2026-09-30:
-``Mon 2026-10-05 02:49:51 EDT``) and ``LastTriggerUSec``, and treats the as_of as
-``[elapse, elapse + 5 min]`` (the 2026-09-28 run started 80 s after its elapse). If the
-timer cannot be read it falls back to the whole calendar window and says so.
+plus up to ``RandomizedDelaySec=1800``. The probe reads the timer's own next elapse
+(systemd's instant, delay included) and last trigger from
+``systemctl --user list-timers --all -o json``, in microseconds since the epoch, and
+treats the as_of as ``[elapse, elapse + 5 min]`` (the 2026-09-28 run started 80 s after
+its elapse). Not ``systemctl show``: on gmk's systemd 257 its timer properties print only
+as ``Mon 2026-10-05 02:49:51 EDT``, whatever ``--timestamp=`` says (measured
+2026-09-30T15:56Z). If the timer cannot be read it falls back to the whole calendar window
+and says so.
 
 THE POPULATION IS THE ROUND'S. The query carries every filter of ``_COHORT_SQL`` but its
 settled-at window (pinned by a test), and pass 1's per-row drops are applied here as the
@@ -31,14 +34,14 @@ round passes (one pass per event, the venue's verdict) can only drop more events
 straddle this probe misses the round cannot see either; one it names may still be
 dropped by them. That is the conservative direction for a tripwire.
 
-Read-only: SELECTs and ``systemctl show``. It feeds no gate; it lives outside
+Read-only: SELECTs and ``systemctl list-timers``. It feeds no gate; it lives outside
 ``src/sibyl/research`` on purpose, and imports the round's constants lazily, inside
 :meth:`WeatherStraddleProbe.run`, so ``sibyl doctor`` stays cheap to start.
 """
 
 from __future__ import annotations
 
-import re
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Any
@@ -86,8 +89,6 @@ _EVENTS_SQL = """
       JOIN live l ON l.event_ticker = c.event_ticker
 """
 
-_USEC_UNIX = re.compile(r"^@(\d+)$")
-
 
 @dataclass(frozen=True)
 class RoundFires:
@@ -117,9 +118,14 @@ class EventLegs:
         }
 
 
-def _parse_unix(raw: str) -> datetime | None:
-    m = _USEC_UNIX.match(raw.strip())
-    return datetime.fromtimestamp(int(m.group(1)), tz=UTC) if m else None
+def _instant_usec(value: Any) -> datetime | None:
+    """A ``list-timers -o json`` instant: microseconds since the epoch, exactly (integer
+    arithmetic; a float loses the last microsecond at this size). ``None`` for an absent
+    or zero value: no elapse scheduled, or never triggered."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    seconds, micros = divmod(value, 1_000_000)
+    return datetime.fromtimestamp(seconds, tz=UTC) + timedelta(microseconds=micros)
 
 
 def calendar_fires(now: datetime, reason: str) -> RoundFires:
@@ -149,32 +155,38 @@ def calendar_fires(now: datetime, reason: str) -> RoundFires:
 
 
 def read_round_fires(runner: Runner, timeout_seconds: float, now: datetime) -> RoundFires:
-    """The round timer's own next elapse and last trigger, or the calendar if unreadable."""
+    """The round timer's own next elapse and last trigger, or the calendar if unreadable.
+
+    ``list-timers -o json`` answers ``[{"next": <us>, "left": <us>, "last": <us>,
+    "passed": <us>, "unit": ..., "activates": ...}]``. ``left`` is not used: on gmk it
+    equals ``next`` (2026-09-30), so it is not a duration there."""
     result: CommandResult = runner(
-        [
-            "systemctl",
-            "--user",
-            "show",
-            ROUND_TIMER,
-            "--timestamp=unix",
-            "-p",
-            "NextElapseUSecRealtime",
-            "-p",
-            "LastTriggerUSec",
-        ],
+        ["systemctl", "--user", "list-timers", "--all", "-o", "json", ROUND_TIMER],
         timeout_seconds,
     )
     if result.returncode != 0:
         why = (result.stderr or "").strip()[:120] or f"rc {result.returncode}"
         return calendar_fires(now, f"systemctl: {why}")
-    props = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
-    next_fire = _parse_unix(props.get("NextElapseUSecRealtime", ""))
+    try:
+        entries = json.loads(result.stdout)
+    except ValueError:
+        return calendar_fires(now, f"list-timers answered no JSON: {result.stdout[:60]!r}")
+    entry = (
+        next(
+            (e for e in entries if isinstance(e, dict) and e.get("unit") == ROUND_TIMER),
+            None,
+        )
+        if isinstance(entries, list)
+        else None
+    )
+    if entry is None:
+        return calendar_fires(now, f"{ROUND_TIMER} is not listed")
+    next_fire = _instant_usec(entry.get("next"))
     if next_fire is None:
-        raw = props.get("NextElapseUSecRealtime", "")
-        return calendar_fires(now, f"NextElapseUSecRealtime={raw!r} is not an instant")
-    last = _parse_unix(props.get("LastTriggerUSec", ""))
+        return calendar_fires(now, f"{ROUND_TIMER} has no next elapse ({entry.get('next')!r})")
+    last = _instant_usec(entry.get("last"))
     if last is None:
-        last = calendar_fires(now, "LastTriggerUSec unreadable").last_as_of
+        last = calendar_fires(now, "no last trigger").last_as_of
     return RoundFires(
         as_of_earliest=next_fire,
         as_of_latest=next_fire + AS_OF_SLACK,
