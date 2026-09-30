@@ -230,7 +230,14 @@ def test_an_open_incident_s_failure_is_read_after_it_leaves_the_window(world: An
     assert sent == ["flip_write_failed"]
     (inc,) = _incidents(sdb)
     assert inc["state"] == "open" and inc["closing"] is False  # expiry closed nothing
+    # NEW EVIDENCE beside the aged-out page: a failure inside the window. Read back to the
+    # paged failure, it is a streak of 2 and re-pages; the window alone saw a streak of 1
+    # and suppressed it (panel round 2).
+    f3 = _verdict(sdb, "INSUFFICIENT", NOW - timedelta(hours=2))
+    assert run(lookback_days=1) == 42
+    assert sent == ["flip_write_failed", "flip_write_failed"]
+    assert int(_incidents(sdb)[0]["recorded"]) == f3
     _verdict(sdb, "PASS", NOW, kind=None)
     assert run(lookback_days=1) == 0
-    assert sent == ["flip_write_failed", "flip_write_recovered"]
+    assert sent == ["flip_write_failed", "flip_write_failed", "flip_write_recovered"]
     assert _incidents(sdb)[0]["closing"] is True
