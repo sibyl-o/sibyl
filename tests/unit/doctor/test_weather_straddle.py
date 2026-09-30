@@ -573,7 +573,10 @@ def test_the_runbook_diagnoses_and_escalates_and_never_restarts():
         assert "grep 'weather settle:'" in runbook
         assert "'venue verdict lookup failed'" in runbook
         assert "'past VENUE_SETTLEMENT_BOUND'" in runbook
-        assert "#2447" in runbook and "SIBLING leg is finalized" in runbook
+        # The residual is named where the capture diagnosis is, and escalated there too.
+        capture = "a SIBLING leg is finalized is our capture not asking about it, "
+        assert capture + "the known residual #2447" in runbook
+        assert "(the capture tail on #2447)" in runbook
     assert "run_settlement_reconciler.py" in ws.RUNBOOK_AVOIDABLE
     # The page's message carries no names; the runbook points at its details, whose
     # venue_prefix fills the query's LIKE.
