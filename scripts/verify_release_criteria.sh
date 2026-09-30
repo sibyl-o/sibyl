@@ -1445,7 +1445,8 @@ check_r2() {
 #   PASS → PASS; FAIL → FAIL; INSUFFICIENT → FAIL, named (R2's convention: never PASS);
 #   not deployed on the host → NOT INSTRUMENTED; no report or an unknown shape → FAIL
 #   (a reachable instrument answering badly is a broken gate input, as in R1);
-#   unreachable (ssh 255) or no output → SKIP; --no-remote → SKIP.
+#   unreachable (rc 255, over ssh or the local shell) or no output → SKIP; --no-remote or
+#   a failed preflight → SKIP, naming its cause (NO_REMOTE_WHY).
 R3_PROBE="scripts/check_r3.py"
 # ADR-026 §R3 (accepted text): leg (a), against the venue's own statement, is a named
 # limit the SCORECARD prints by name. Every R3/weather row names it, whatever its status.
@@ -1455,12 +1456,14 @@ R3_OTHER_DOMAINS_NOTE="no reconciliation of positions/fills/cash/realized P&L ag
 
 # The probe runs remotely as `bash -s`; the first positional argument is a label only
 # (a test stub keys on it). stdin is /dev/null so the child can never read the rest of
-# this script off bash's stdin.
+# this script off bash's stdin. It sources the env file the preflight checks, and turns
+# tracing off right after, as R1's probe does (#1627).
 r3_probe_script() {
+    printf 'env_file=%q\n' "$REMOTE_ENV"  # the file the preflight checks
     cat <<'PROBE'
 shift
 repo=$1
-set -a; . /etc/sibyl/env 2>/dev/null; set +a
+set -a; . "$env_file" 2>/dev/null; set +a; set +x
 cd "$repo" || exit 0
 if [ ! -f scripts/check_r3.py ]; then
     printf '%s\n' '{"error": "not deployed"}'
@@ -1488,7 +1491,7 @@ PROBE
 r3_classify() {
     local line="$1" err fields state books floor mismatch check names incoherent
     if [ -z "$line" ]; then
-        r3_put SKIP "$REMOTE_HOST R3 probe produced no output (ssh/env/venv?)"
+        r3_put SKIP "$REMOTE_HOST R3 probe produced no output ($REMOTE_VIA/env/venv?)"
         return
     fi
     err=$(printf '%s' "$line" | jq -r '.error // empty' 2>/dev/null)
@@ -1578,13 +1581,13 @@ check_r3() {
         r_put R3 "$d" "NOT INSTRUMENTED" "$R3_OTHER_DOMAINS_NOTE"
     done
     if [ "$USE_REMOTE" = 0 ]; then
-        r3_put SKIP "R3 probe skipped (--no-remote)"
+        r3_put SKIP "R3 probe skipped ($NO_REMOTE_WHY)"
         return
     fi
     out=$(r3_probe_script | run_remote "bash -s -- r3-weather $REMOTE_REPO")
     rc=$?
     if [ "$rc" -eq 255 ]; then
-        r3_put SKIP "$REMOTE_HOST unreachable for the R3 probe (ssh rc=255)"
+        r3_put SKIP "$REMOTE_HOST unreachable for the R3 probe ($REMOTE_VIA rc=255)"
         return
     fi
     # The last JSON VALUE wins (anything the shell printed first is ignored, as in R1),

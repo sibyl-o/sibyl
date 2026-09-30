@@ -144,8 +144,9 @@ single source of truth going forward.
     with no final determination: an ADR-031 coverage failure, named (tau's ruling,
     2026-09-30).
   - The v1.1 scorecard's `R3/weather` row runs it on gmk in R1's pattern, once it is
-    deployed there: the deployed copy, read-only, with ssh unreachable → SKIP and not
-    deployed → NOT INSTRUMENTED (the row's reading until the deploy).
+    deployed there: the deployed copy, read-only, sourcing the env file the preflight
+    checks (#1627), with the host unreachable → SKIP naming the cause and not deployed →
+    NOT INSTRUMENTED (the row's reading until the deploy).
   - INSUFFICIENT prints FAIL, as R2's does. `check_r3_r4` is split into `check_r3` and
     `check_r4`; R4 stays NOT INSTRUMENTED.
 

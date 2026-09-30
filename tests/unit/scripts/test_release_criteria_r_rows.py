@@ -386,7 +386,9 @@ def test_r3_probe_runs_gmks_deployed_check_read_only(tmp_path: Path) -> None:
     probe = (tmp_path / "r3.stdin").read_text()
     assert "PGOPTIONS='-c default_transaction_read_only=on'" in probe
     assert "scripts/check_r3.py" in probe and "--json /dev/fd/3" in probe
-    assert ". /etc/sibyl/env" in probe and "</dev/null" in probe
+    # #1627: the env file the preflight checks, tracing off right after sourcing it.
+    assert probe.startswith("env_file=/etc/sibyl/env\n"), probe[:80]
+    assert '. "$env_file" 2>/dev/null; set +a; set +x' in probe and "</dev/null" in probe
     call = next(
         c for c in (tmp_path / "ssh_calls.log").read_text().splitlines() if "r3-weather" in c
     )
