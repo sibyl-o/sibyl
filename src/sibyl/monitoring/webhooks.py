@@ -92,6 +92,14 @@ EVENT_SINGLE_LOOK_UNSTUCK = "single_look_unstuck"
 EVENT_SINGLE_LOOK_PAPER_STUCK = "single_look_paper_stuck"
 EVENT_SINGLE_LOOK_PAPER_UNSTUCK = "single_look_paper_unstuck"
 
+# A doctor probe that must reach a human (2026-09-30, weather v4 R4). The daily doctor
+# digest prints to the journal and pages no one, and its worst-of exit lets one broken
+# probe mask another's CRITICAL, so such a probe runs alone under
+# `scripts/doctor_probe_alert.py`, which pages with this type. The first user is the
+# venue-rules check: a venue that moves its settlement station or source is a silent
+# wrong-event fault (ADR-031).
+EVENT_DOCTOR_PROBE = "doctor_probe"
+
 ALL_EVENT_TYPES = frozenset(
     {
         EVENT_KILL_SWITCH,
@@ -118,6 +126,7 @@ ALL_EVENT_TYPES = frozenset(
         EVENT_SINGLE_LOOK_UNSTUCK,
         EVENT_SINGLE_LOOK_PAPER_STUCK,
         EVENT_SINGLE_LOOK_PAPER_UNSTUCK,
+        EVENT_DOCTOR_PROBE,
     }
 )
 
@@ -167,6 +176,7 @@ DEFAULT_SEVERITY: dict[str, str] = {
     # Critical: the served paper_active θ is held with no readable decision until a human acts.
     EVENT_SINGLE_LOOK_PAPER_STUCK: SEVERITY_CRITICAL,
     EVENT_SINGLE_LOOK_PAPER_UNSTUCK: SEVERITY_INFO,
+    EVENT_DOCTOR_PROBE: SEVERITY_CRITICAL,
 }
 
 

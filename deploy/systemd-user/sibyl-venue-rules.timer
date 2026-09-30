@@ -1,0 +1,19 @@
+[Unit]
+Description=Daily venue-rules reality contact, 05:40 America/New_York
+
+# CADENCE. Daily: the venue lists a new event per series every day, and a settlement
+# change applies from the next event it lists, so a daily read bounds the exposure to
+# one day. 05:40 ET is a quiet hour: after the overnight jobs (the Monday tournament
+# round runs 02:49 ET, the canary 02:00 ET) and before the 08:00 ET digest and the first
+# 10:00-local forecast cutoff (NY/MIA 10:00 ET). The zone is explicit so DST cannot
+# move it (scripts/check_timer_timezones.py).
+
+[Timer]
+OnCalendar=*-*-* 05:40:00 America/New_York
+# A missed window (host down) fires on resume rather than skipping a day.
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-venue-rules.service
+
+[Install]
+WantedBy=timers.target

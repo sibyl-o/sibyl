@@ -119,6 +119,7 @@ def test_entrypoints_actually_propagate_the_exit_code() -> None:
         "scripts/daily_reconcile.py",
         "scripts/positions_reconcile.py",
         "scripts/price_cache_seam_watch.py",
+        "scripts/doctor_probe_alert.py",
     ):
         text = (_REPO / rel).read_text()
         assert "sys.exit(main(" in text or "SystemExit(main(" in text, (
