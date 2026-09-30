@@ -1,15 +1,17 @@
-"""ADR-026 v1.1.1 probe: the family_run read, through REAL Postgres (PR-A rounds 3-4).
+"""ADR-026 v1.1.1 probe: the family_run read, through REAL Postgres (PR-A rounds 3-7).
 
-The probe reads every family_run row with its as_of as TEXT and orders them in Python
-(round 4): a cast in SQL either aborted the whole read on a malformed as_of (round 2) or,
-guarded, sorted the bad row behind an older valid one, so the previous run's record read
-as current (round 3; GLM F-1). A fake DB cannot run the SQL, so this runs the probe's own
+The probe reads every family_run row with NO cast, each carrying the database's
+jsonb_typeof(reason_detail), and orders them in Python (rounds 4-6): a cast in SQL either
+aborted the whole read on a malformed as_of (round 2) or, guarded, sorted the bad row
+behind an older valid one, so the previous run's record read as current (round 3; GLM
+F-1). A fake DB cannot run the SQL or report a jsonb type, so this runs the probe's own
 read (:func:`read_run`) on Postgres, then its classifier.
 
 Isolation: every test writes under its OWN bar digest and reads with it, so a real
-family_run row in the database can neither be read nor make a test skip. Nothing is
+family_run row in the database can neither be read nor make a test skip. No rows are
 left behind: research_verdicts is append-only, so every row is inserted and read inside
-ONE transaction on one borrowed connection, and ``get_connection`` rolls it back.
+ONE transaction on one borrowed connection, and ``get_connection`` rolls it back. A
+rollback does not reset a sequence, so research_verdicts_verdict_id_seq advances.
 """
 
 from __future__ import annotations
