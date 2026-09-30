@@ -59,7 +59,8 @@ def _fetch_json_public(url: str) -> dict[str, Any]:
         url, headers={"User-Agent": _USER_AGENT, "Accept": "application/json"}
     )
     with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as resp:
-        return json.loads(resp.read())
+        body: dict[str, Any] = json.loads(resp.read())
+    return body
 
 
 class VenueRulesProbe:

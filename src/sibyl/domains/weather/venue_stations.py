@@ -362,7 +362,8 @@ def parse_rules(rules_primary: str | None) -> tuple[str, str, str] | None:
 def load_snapshot() -> dict[str, Any]:
     """The committed venue snapshot (read-only)."""
     with SNAPSHOT_PATH.open(encoding="utf-8") as fh:
-        return json.load(fh)
+        snapshot: dict[str, Any] = json.load(fh)
+    return snapshot
 
 
 def _module_name(path: Path, src_root: Path) -> str:
