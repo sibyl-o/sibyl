@@ -193,12 +193,15 @@ fills/positions record), not the market endpoint.
   never enter the check's denominator either. The watchdog's notion of which records
   *should* exist still derives from our own contract table. ADR-031 records this as an
   open limit; it is not solved here.
-* **History older than the venue's LIVE window** is not re-fetched today. Settled Kalshi
-  markets leave `/trade-api/v2/markets` after ~2–3 months, but the venue keeps them at
-  `/trade-api/v2/historical/markets` (corrected 2026-09-30; ADR-026 Erratum 2026-09-30).
-  `fetch_determination` reads the live endpoint only (`kalshi_determination.py`,
-  `PUBLIC_MARKET_URL`), so capture happens at settlement time and the check replays the
-  record. Reading the archive is possible and not built.
+* **History older than the venue's LIVE window** is not re-fetched on its own. Settled
+  Kalshi markets leave `/trade-api/v2/markets` after ~2–3 months, but the venue keeps them
+  at `/trade-api/v2/historical/markets` (corrected 2026-09-30; ADR-026 Erratum 2026-09-30).
+  A capture that asks for such a market now gets the archive's answer:
+  `fetch_determination` asks the live endpoint (`PUBLIC_MARKET_URL`) and, on a live 404
+  only, the archive (`ARCHIVE_MARKET_URL`), decoding it with the same transcription. The
+  row records which one answered (`source_url`; `VenueDetermination.source`), and a 404
+  from both is still a recorded failure. Nothing BACKFILLS history: that policy is the
+  operator's (ADR-031 Erratum 2026-09-30).
 * **Payoff defects are invisible.** A dropped contract multiplier gets the event right,
   the outcome right, and only the money wrong. That needs the account reconciliation
   form (ADR-031 §1.2), not this one.

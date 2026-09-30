@@ -94,6 +94,24 @@ logger = logging.getLogger(__name__)
 #: which returned ``status="finalized"``, ``result="no"``).
 PUBLIC_MARKET_URL = "https://api.elections.kalshi.com/trade-api/v2/markets/{ticker}"
 
+#: The venue's ARCHIVE of settled markets (public, same body shape ``{"market": {...}}``).
+#: A settled market leaves the live endpoint, which then answers 404, some weeks after it
+#: settles; the archive keeps its final state (ADR-026/ADR-031 errata 2026-09-30,
+#: ``docs/adr/evidence/2026-09-30-kalshi-archive.md``). Asked ONLY after a live 404.
+ARCHIVE_MARKET_URL = "https://api.elections.kalshi.com/trade-api/v2/historical/markets/{ticker}"
+#: The archive endpoint's URL prefix, the one test for "this row's answer came from the
+#: archive" (``VenueDetermination.source``, and the remediate script's 404 predicates).
+#: Derived from the constant that builds the URL, never retyped.
+ARCHIVE_URL_PREFIX = ARCHIVE_MARKET_URL.split("{", 1)[0]
+# Readers match it with SQL LIKE (the remediate script's 404 predicates), which needs it
+# to hold no LIKE wildcard and no quote. A raise, not an assert: `python -O` strips those.
+if set("%_\\'") & set(ARCHIVE_URL_PREFIX):
+    raise ValueError(f"ARCHIVE_URL_PREFIX must be LIKE-literal: {ARCHIVE_URL_PREFIX!r}")
+
+#: Which endpoint a capture's last word came from (:attr:`VenueDetermination.source`).
+SOURCE_LIVE = "live"
+SOURCE_ARCHIVE = "archive"
+
 VENUE = "kalshi"
 
 ATTACHMENT_CONFIRMED = "confirmed"
@@ -141,6 +159,13 @@ class VenueDetermination:
     #: over a field nothing reads, which is the thing this class refuses to do.
     #: Not persisted; 070 stores the scalar, not the story of its absence.
     scalar_anomaly: str | None = None
+
+    @property
+    def source(self) -> str:
+        """``archive`` when this capture's answer (or failure) came from the venue's archive
+        of settled markets, asked only after the live endpoint answered 404; ``live``
+        otherwise. Read off ``source_url``, which is stored, so the row records it."""
+        return SOURCE_ARCHIVE if self.source_url.startswith(ARCHIVE_URL_PREFIX) else SOURCE_LIVE
 
     @property
     def attachment(self) -> str:
@@ -275,8 +300,32 @@ def fetch_determination(
     tests). Retries only genuinely transient outcomes — 429, 5xx, a network
     exception — with bounded exponential backoff. A 404, any other 4xx, or a
     malformed 200 body is a real answer and is recorded as one.
+
+    A LIVE 404 is the TRIGGER to ask the venue's archive of settled markets, not a
+    verdict: a settled market leaves the live endpoint weeks after it settles (the archive
+    keeps its final state), but a mistyped ticker, or one not yet listed, answers 404 too.
+    So on a live 404, and only then (a transient or any other refusal is not "left the
+    live endpoint"), the archive is asked, paced by ``throttle_s`` like the next ticker,
+    and ITS answer is the one returned, decoded by the same transcription: a verdict, or a
+    failure. A 404 from both means neither endpoint returned the market AT CAPTURE TIME.
+    ``source`` / ``source_url`` say which endpoint answered.
     """
-    url = PUBLIC_MARKET_URL.format(ticker=requested_ticker)
+    live = _fetch_one(client, requested_ticker, PUBLIC_MARKET_URL, max_retries, throttle_s)
+    if live.http_status != 404:
+        return live
+    time.sleep(throttle_s)
+    return _fetch_one(client, requested_ticker, ARCHIVE_MARKET_URL, max_retries, throttle_s)
+
+
+def _fetch_one(
+    client: object,
+    requested_ticker: str,
+    url_template: str,
+    max_retries: int,
+    throttle_s: float,
+) -> VenueDetermination:
+    """One endpoint's answer for one identifier (the body of :func:`fetch_determination`)."""
+    url = url_template.format(ticker=requested_ticker)
     status: int | None = None
     error: str | None = None
 

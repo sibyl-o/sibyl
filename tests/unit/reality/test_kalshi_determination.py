@@ -265,7 +265,8 @@ class TestExpirationValue:
         assert det.scalar_anomaly is None, f"{key} was routed to the non-fatal channel"
 
     def test_a_failed_fetch_carries_a_null_scalar(self):
-        det = fetch_determination(_Client([_Response(404)]), "T")
+        # A 404 from the live endpoint AND the archive: the venue publishes it nowhere.
+        det = fetch_determination(_Client([_Response(404), _Response(404)]), "T")
         assert det.venue_expiration_value is None
         assert det.fetch_error == "HTTP 404"
 
@@ -313,7 +314,8 @@ class TestAttachment:
 
 class TestFailureIsARow:
     def test_404_returns_a_determination_carrying_the_failure(self):
-        det = fetch_determination(_Client([_Response(404)]), "T", max_retries=0)
+        # Live 404, then the archive's 404 too (a live 404 alone now asks the archive).
+        det = fetch_determination(_Client([_Response(404), _Response(404)]), "T", max_retries=0)
         assert det.fetch_error == "HTTP 404"
         assert det.http_status == 404
         assert det.venue_result is None
@@ -339,9 +341,12 @@ class TestFailureIsARow:
         assert det.fetch_error is None
 
     def test_404_is_not_retried(self):
-        client = _Client([_Response(404)])
+        """Not retried on either endpoint: one ask of the live one, then one of the
+        archive (which a live 404 sends it to)."""
+        client = _Client([_Response(404), _Response(404)])
         fetch_determination(client, "T", max_retries=3, throttle_s=0.0)
-        assert len(client.urls) == 1
+        assert len(client.urls) == 2
+        assert "/historical/" not in client.urls[0] and "/historical/" in client.urls[1]
 
     def test_undecodable_body_is_recorded(self):
         det = fetch_determination(_Client([_Response(200, raises=True)]), "T", max_retries=0)
@@ -442,3 +447,136 @@ class TestIsUsable:
         assert VenueDetermination(**{**base, "venue_ticker": "OTHER"}).is_usable is False
         assert VenueDetermination(**{**base, "venue_result": ""}).is_usable is False
         assert VenueDetermination(**{**base, "venue_result": None}).is_usable is False
+
+
+# ── the archive fallback (2026-09-30 errata; tau's follow-up to #2421) ────────────────
+#
+# A settled market leaves the LIVE endpoint (HTTP 404) weeks after it settles; the venue
+# keeps its final state in /trade-api/v2/historical/markets. On a live 404 the fetcher
+# asks the archive and decodes the answer through the SAME transcription. Pinned on the
+# venue's own bytes: R4's committed KXHIGHMIA-26APR11 fixture holds the live 404 and the
+# archive record of the SAME ticker (B80.5), each with its URL and sha256.
+
+R4_APR11 = Path(__file__).parent / "fixtures" / "kxhighmia_26apr11.json"
+APR11_TICKER = "KXHIGHMIA-26APR11-B80.5"
+
+
+def _apr11(role: str) -> dict:
+    return json.loads(R4_APR11.read_text())["responses"][role]
+
+
+class TestArchiveFallback:
+    def test_the_fixture_is_the_venues_404_then_archive_pair(self):
+        live, archive = _apr11("live_ticker"), _apr11("archive_ticker")
+        assert (live["http_status"], archive["http_status"]) == (404, 200)
+        assert live["url"].endswith(f"/trade-api/v2/markets/{APR11_TICKER}")
+        assert archive["url"].endswith(f"/trade-api/v2/historical/markets/{APR11_TICKER}")
+        assert archive["response"]["market"]["ticker"] == APR11_TICKER
+
+    def test_a_live_404_is_answered_by_the_archive_through_the_same_decoder(self):
+        live, archive = _apr11("live_ticker"), _apr11("archive_ticker")
+        client = _Client([_Response(404, live["response"]), _Response(200, archive["response"])])
+        det = fetch_determination(client, APR11_TICKER, throttle_s=0.0)
+        assert client.urls == [live["url"], archive["url"]]
+        market = archive["response"]["market"]
+        # The venue's own words, verbatim, exactly as a live 200 would be transcribed.
+        same = fetch_determination(
+            _Client([_Response(200, archive["response"])]), APR11_TICKER, throttle_s=0.0
+        )
+        assert (det.venue_result, det.venue_status, det.venue_expiration_value) == (
+            market["result"], market["status"], market["expiration_value"]
+        )  # fmt: skip
+        assert (det.venue_result, det.venue_status, det.venue_expiration_value, det.venue_ticker) == (
+            same.venue_result, same.venue_status, same.venue_expiration_value, same.venue_ticker
+        )  # fmt: skip
+        assert (det.http_status, det.fetch_error, det.attachment) == (
+            200,
+            None,
+            ATTACHMENT_CONFIRMED,
+        )
+        assert det.is_usable
+        assert det.source_url == archive["url"] and det.source == "archive"
+
+    def test_absent_from_both_is_still_a_recorded_404(self):
+        live = _apr11("live_ticker")
+        client = _Client([_Response(404, live["response"]), _Response(404, live["response"])])
+        det = fetch_determination(client, APR11_TICKER, throttle_s=0.0)
+        assert len(client.urls) == 2 and "/historical/markets/" in client.urls[1]
+        assert (det.fetch_error, det.http_status, det.venue_result) == ("HTTP 404", 404, None)
+        assert not det.is_usable
+        assert det.source == "archive"  # the last word came from the archive
+
+    def test_a_live_answer_never_asks_the_archive(self):
+        client = _Client([_Response(200, _market(ticker="T", result="yes", status="finalized"))])
+        det = fetch_determination(client, "T", throttle_s=0.0)
+        assert len(client.urls) == 1 and "/historical/" not in client.urls[0]
+        assert det.source == "live"
+
+    @pytest.mark.parametrize("status", [400, 401, 403, 410, 429, 500, 503])
+    def test_only_a_live_404_asks_the_archive(self, status):
+        """A transient (retried, then recorded) or any other refusal is not "the market
+        left the live endpoint": the archive is not asked. 410 included: `in (404, 410)`
+        survived round 1's list. The archive lacks recent markets (its cutoff trails the
+        live endpoint), so asking it on a live transient would record a false 404."""
+        client = _Client([_Response(status)] * 4)
+        det = fetch_determination(client, "T", max_retries=3, throttle_s=0.0)
+        assert all("/historical/" not in url for url in client.urls)
+        assert det.fetch_error == f"HTTP {status}" and det.source == "live"
+
+    def test_an_archive_transient_is_retried_then_transcribed(self):
+        archive = _apr11("archive_ticker")
+        client = _Client([_Response(404), _Response(503), _Response(200, archive["response"])])
+        det = fetch_determination(client, APR11_TICKER, max_retries=2, throttle_s=0.0)
+        assert det.is_usable and det.source == "archive"
+        assert client.urls[1] == client.urls[2] == archive["url"]
+
+    def test_an_archive_network_failure_is_a_recorded_failure_at_the_archive(self):
+        client = _Client([_Response(404), ConnectionError("reset")])
+        det = fetch_determination(client, APR11_TICKER, max_retries=0, throttle_s=0.0)
+        assert det.fetch_error == "network error: ConnectionError"
+        assert det.source == "archive" and not det.is_usable
+
+    def test_the_archive_is_asked_after_a_pause_not_back_to_back(self, monkeypatch):
+        """Paced like the next ticker: get(live), then sleep(throttle_s), then get(archive).
+        A --capture-missing run asks 143+ aged-out tickers, so an unpaced second request
+        would double the burst."""
+        import sibyl.reality.kalshi_determination as kd
+
+        events: list[tuple[str, object]] = []
+        archive = _apr11("archive_ticker")
+
+        class _Recording(_Client):
+            def get(self, url):
+                events.append(("get", "archive" if "/historical/" in url else "live"))
+                return super().get(url)
+
+        monkeypatch.setattr(kd.time, "sleep", lambda s: events.append(("sleep", s)))
+        client = _Recording([_Response(404), _Response(200, archive["response"])])
+        det = fetch_determination(client, APR11_TICKER, throttle_s=0.25)
+        assert det.source == "archive"
+        assert events == [("get", "live"), ("sleep", 0.25), ("get", "archive")]
+
+    def test_a_live_answer_is_not_paced_by_an_archive_ask(self, monkeypatch):
+        import sibyl.reality.kalshi_determination as kd
+
+        slept: list[float] = []
+        monkeypatch.setattr(kd.time, "sleep", slept.append)
+        fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="no", status="finalized"))]),
+            "T",
+            throttle_s=0.25,
+        )
+        assert slept == []
+
+
+def test_a_prefix_that_is_not_like_literal_refuses_to_import():
+    """ARCHIVE_URL_PREFIX is matched with SQL LIKE, so the module refuses (a raise at
+    import, which python -O keeps) a prefix holding a LIKE wildcard: here the module's
+    own source, run with ``trade_api`` in the archive URL."""
+    import sibyl.reality.kalshi_determination as kd
+
+    source = Path(kd.__file__).read_text()
+    bad = source.replace("/trade-api/v2/historical/", "/trade_api/v2/historical/")
+    assert bad.count("trade_api") == 1, "the archive URL moved"
+    with pytest.raises(ValueError, match="LIKE-literal"):
+        exec(compile(bad, kd.__file__, "exec"), {"__name__": "kalshi_determination_probe"})  # noqa: S102
