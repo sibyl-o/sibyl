@@ -89,13 +89,11 @@ RUN_LOCK_KEY = "sibyl.flip_write_watch"
 
 @dataclass(frozen=True)
 class Delivery:
-    """What one send reached: Slack, and the incident ingress. Truthy only when both."""
+    """What one send reached: Slack, and the incident ingress (recorded in the cache; the
+    store, re-read after dispatch, is what decides whether a send landed)."""
 
     slack: bool
     incident: bool
-
-    def __bool__(self) -> bool:
-        return self.slack and self.incident
 
 
 #: ``(event_type, message, details, severity) -> Delivery`` (a plain bool counts as both).
