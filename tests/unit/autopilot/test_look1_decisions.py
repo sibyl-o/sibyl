@@ -352,3 +352,28 @@ def test_a_stored_row_naming_two_windows_is_unreadable() -> None:
         {"window": ["2026-10-19T06:30:00+00:00", "2026-11-09T06:30:00+00:00"]}
     )
     assert L.read_first(db, KEY) is L.UNREADABLE
+
+
+# ── panel round 3: naive windows, and S2's form for an absent hash or window ───────────
+
+
+@pytest.mark.parametrize(
+    "bound",
+    [__import__("datetime").datetime(2026, 10, 19, 6, 30), "2026-10-19T06:30:00"],
+    ids=["naive-datetime", "naive-iso-string"],
+)
+def test_a_naive_window_bound_is_refused(bound: Any) -> None:
+    """A bound with no time zone names no instant: refused, never guessed as local."""
+    with pytest.raises(ValueError, match="has no time zone"):
+        L.Look1Record(**{**_record("PASS").__dict__, "window_start": bound})
+
+
+def test_an_absent_hash_and_window_archive_in_s2s_own_form() -> None:
+    """S2' wrote ``"event_set_sha256": None`` and ``"window": [None, None]`` when it had
+    neither (retrain_loop.py:2113, :2127-2128). The copy keeps that form byte for byte."""
+    db = _PgLike()
+    rec = L.Look1Record(**{**_record("PASS").__dict__, "event_set_sha256": None,
+                           "window_start": None, "window_end": None})  # fmt: skip
+    assert L.record_first(db, rec) is True
+    detail = json.loads(_archived(db)["reason_detail"])
+    assert detail["event_set_sha256"] is None and detail["window"] == [None, None]

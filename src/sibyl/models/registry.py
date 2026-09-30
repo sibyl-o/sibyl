@@ -154,6 +154,14 @@ class TransitionSideEffectFailed(Exception):
 #: PostgreSQL's unique_violation: a partial unique index caught a concurrent claimant.
 _UNIQUE_VIOLATION = "23505"
 
+#: The partial unique indexes of migration 072 that hold a tier (one paper_active per
+#: domain, one WEATHER shadow). A 23505 on ONE OF THESE is a concurrent claimant, so
+#: ``transition`` answers False; a 23505 on any other constraint (e.g. the transition log's
+#: key) is not a lost race, and raises.
+_TIER_INDEXES = frozenset(
+    {"idx_model_registry_domain_paper_active", "idx_model_registry_weather_shadow"}
+)
+
 #: ``transition(require_tier_empty=True)``'s advisory-lock key: this prefix, then
 #: ``<domain>:<to>``, hashed (``hashtext``).
 _TIER_LOCK_PREFIX = "model_registry_tier:"
@@ -358,8 +366,12 @@ class ModelRegistry:
         Writers that BYPASS ``transition()`` (``promote()``, a manual CLI promote, a raw
         UPDATE) do not take it and are NOT serialised by it. The two tiers 072 indexes
         (one ``paper_active`` per domain, one WEATHER ``shadow_production``) refuse a second
-        holder regardless (a unique violation → False). The lock order is fixed (the source
-        row, then the tier lock), so two transitions cannot deadlock on it. Production
+        holder regardless (a unique violation → False). Under READ COMMITTED (the server
+        default; ``sibyl.db`` sets no other level), transitions take their locks in one
+        order: the source row, then the tier lock, then the tier's rows. A STATUS CYCLE can
+        still deadlock (T1 shadow→paper_active while T2 moves paper_active→shadow): one gets
+        40P01, which RAISES (the weather flip reads it as REGISTRY_WRITE_FAILED,
+        INSUFFICIENT). No production caller makes the reverse move. Production
         callers with ``require_tier_empty`` at RSI S3a-1:
         ``WeatherTournament._flip_to_shadow`` (weather ``shadow_production``); S3a-2 adds
         the canary's Edge A (``paper_active``).
@@ -378,7 +390,9 @@ class ModelRegistry:
         backend). Its conditions hold only against THIS process's in-memory snapshot of the
         registry, and its write is not atomic across processes: a concurrent writer's
         update can be lost (the last file write wins), and there is no advisory lock and no
-        unique index. Production is the PG backend.
+        unique index. Production is the PG backend. If the registry file cannot be saved,
+        the snapshot is restored and the error RAISES (nothing moved). If it is saved but
+        the log line cannot be appended, the move PERSISTED: True, with a WARNING.
 
         Returns True when written, and False when a precondition does not hold (the
         source moved, the tier is occupied) or a partial unique index caught a
@@ -424,24 +438,36 @@ class ModelRegistry:
         ):
             return False
         entry.status = to
-        self._save_json()
-        with self._transitions_path().open("a", encoding="utf-8") as fh:
-            fh.write(
-                json.dumps(
-                    asdict(
-                        TransitionRecord(
-                            model_id=model_id,
-                            model_version=int(version),
-                            domain=entry.domain,
-                            from_status=expected,
-                            to_status=to,
-                            at=datetime.now(UTC).isoformat(),
-                            written_by=by,
-                            reason=reason,
-                        )
-                    )
-                )
-                + "\n"
+        try:
+            self._save_json()
+        except Exception:
+            entry.status = expected  # the file was not written: neither is the snapshot
+            raise
+        record = TransitionRecord(
+            model_id=model_id,
+            model_version=int(version),
+            domain=entry.domain,
+            from_status=expected,
+            to_status=to,
+            at=datetime.now(UTC).isoformat(),
+            written_by=by,
+            reason=reason,
+        )
+        try:
+            with self._transitions_path().open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(asdict(record)) + "\n")
+        except Exception:  # noqa: BLE001 — the move persisted; the log line is what is lost
+            # The registry FILE is the truth on this backend and it is saved: the move
+            # PERSISTED. Say so (True), and say loudly that its log line is missing.
+            logger.warning(
+                "registry transition %s v%s %s -> %s PERSISTED on the json backend, but its "
+                "transition log line could not be appended to %s",
+                model_id,
+                version,
+                expected,
+                to,
+                self._transitions_path(),
+                exc_info=True,
             )
         return True
 
@@ -897,7 +923,8 @@ class ModelRegistry:
             logger.info("registry transition %s -> %s not done: %s", expected, to, why)
             return False
         except Exception as exc:
-            if getattr(exc, "pgcode", None) == _UNIQUE_VIOLATION:
+            constraint = getattr(getattr(exc, "diag", None), "constraint_name", None)
+            if getattr(exc, "pgcode", None) == _UNIQUE_VIOLATION and constraint in _TIER_INDEXES:
                 logger.warning(
                     "registry transition %s v%s %s -> %s lost to a concurrent claimant "
                     "(unique index): %s",

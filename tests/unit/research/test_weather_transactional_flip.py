@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -420,3 +421,75 @@ def test_the_verdict_residual_a_move_between_the_hook_and_the_loop_read(tmp_path
     assert reg.get(spec.name).status == "paper_active"
     assert d.promoted is False and d.reason.code == ReasonCode.TRANSITION_REFUSED, d.reason
     assert tx.prereg_rows == []
+
+
+# ── panel round 3 ───────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("bad", [-1, "1", True, 1.0], ids=["negative", "str", "bool", "float"])
+def test_a_version_that_is_not_an_int_ge_0_is_refused_before_anything_moves(
+    tmp_path, monkeypatch, bad
+):
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    tx = _TxRegistry(reg)
+    refused = t._flip_to_shadow(spec.name, {}, tx, current=SimpleNamespace(version=bad),
+                                reason="gate passed")  # fmt: skip
+    assert refused.code == ReasonCode.TRANSITION_REFUSED and "integer >= 0" in str(refused)
+    assert tx.writes == [] and tx.prereg_rows == []
+
+
+def test_a_v0_theta_flips_with_a_v0_trial_never_v1(tmp_path, monkeypatch):
+    """Version 0 is a real version (crypto_v16b and nfl_lf4_20260711 are v0 on gmk). With
+    ``or 1`` a v0 flip froze a trial for v1: a flip that never happened."""
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    reg.register(replace(reg.get(spec.name), version=0))
+    tx = _TxRegistry(reg)
+    d = _decide(t, tx)[spec.name]
+    assert d.promoted is True, d.reason
+    assert tx.prereg_rows == [_trial_row(spec.name, 0)]
+    assert [x.to_status for x in reg.transitions(spec.name, 0)] == ["shadow_production"]
+
+
+def test_the_trial_builder_keeps_version_0_for_the_challenger_and_the_incumbent(tmp_path):
+    """The shared builder (every domain's pre-registration): ``is None``, never ``or``."""
+    from sibyl.research.tournament import CryptoTournament
+
+    t = CryptoTournament(state_path=tmp_path / "tournament.json")
+    registry = SimpleNamespace(get=lambda m: SimpleNamespace(version=0))
+    p = t._live_trial_params("crypto_x", {"parent_model_id": "crypto_v16b"}, registry)
+    assert (p["model_version"], p["incumbent_version"]) == (0, 0)
+
+
+def test_a_write_failure_s_evidence_is_archived(tmp_path, monkeypatch):
+    """The archive tells a deploy-order 42P01 (it heals itself) from a 23514 or a bug."""
+    import sibyl.research.verdicts as V
+
+    rows: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: rows.append(kw) or 1)
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    tx = _TxRegistry(reg)
+
+    def down(r: Any) -> None:
+        raise _PgCode('relation "model_registry_transitions" does not exist', "42P01")
+
+    tx.before_write = down
+    _decide(t, tx)
+    (row,) = [r for r in rows if r.get("subject_id") == spec.name]
+    assert row["reason_detail"]["write_failure"] == {
+        "exc_type": "_PgCode", "pgcode": "42P01", "constraint": None, "errno": None,
+        "message": 'relation "model_registry_transitions" does not exist',
+    }  # fmt: skip
+
+
+def test_a_failed_pre_registration_is_logged_at_error(tmp_path, monkeypatch, caplog):
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    tx = _TxRegistry(reg)
+    tx.fail_prereg = True
+    with caplog.at_level(logging.WARNING, logger="sibyl.research.tournament"):
+        _decide(t, tx)
+    assert any(r.levelno == logging.ERROR and "pre-registration could not be written"
+               in r.getMessage() for r in caplog.records)  # fmt: skip

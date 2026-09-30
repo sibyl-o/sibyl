@@ -123,6 +123,29 @@ def _local_sequences(cur: Any, schema: str, table: str) -> None:
         )
 
 
+_TIER_INDEXES_SQL = """
+    SELECT c.relname
+    FROM pg_index i
+    JOIN pg_class c ON c.oid = i.indexrelid
+    JOIN pg_class tb ON tb.oid = i.indrelid
+    JOIN pg_namespace n ON n.oid = tb.relnamespace
+    WHERE n.nspname = %s AND tb.relname = 'model_registry' AND i.indpred IS NOT NULL
+      AND (pg_get_expr(i.indpred, i.indrelid) LIKE '%%paper_active%%'
+           OR pg_get_expr(i.indpred, i.indrelid) LIKE '%%shadow_production%%')
+    ORDER BY 1
+"""
+
+
+def _tier_index_names(cur: Any, schema: str) -> list[str]:
+    """Every partial index on ``schema.model_registry`` that holds a 072 tier."""
+    cur.execute(_TIER_INDEXES_SQL, (schema,))
+    return [r[0] for r in cur.fetchall()]
+
+
+def _tier_indexes(sdb: Any) -> list[str]:
+    return [r["relname"] for r in sdb.fetch_all_dicts(_TIER_INDEXES_SQL, (sdb.schema,))]
+
+
 class _Op:
     """Just enough of alembic's ``op`` to run 072's ``upgrade()`` / ``downgrade()`` on one
     cursor."""
@@ -153,9 +176,9 @@ def _run_072(sdb: Any, step: str) -> None:
 
 @contextmanager
 def _schema_ctx(*, populate: Any = None, run_072: bool = True) -> Any:
-    """A throwaway schema: the copies (with schema-local sequences), then ``populate(sdb)``
-    if given, then 072's ``upgrade()`` unless ``run_072`` is False. Dropped at the end,
-    whatever happened."""
+    """A throwaway schema: the copies (with schema-local sequences, and WITHOUT any 072
+    tier index), then ``populate(sdb)`` if given, then 072's ``upgrade()`` unless
+    ``run_072`` is False. Dropped at the end, whatever happened."""
     psycopg2 = pytest.importorskip("psycopg2")
     from sibyl.db import SibylDatabaseConfig
 
@@ -176,6 +199,10 @@ def _schema_ctx(*, populate: Any = None, run_072: bool = True) -> Any:
             for table in _COPIED:
                 cur.execute(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
                 _local_sequences(cur, schema, table)
+            # Where public is already AT 072 (CI after merge), INCLUDING ALL copies its tier
+            # indexes too, and every test below would prove them by the COPY's indexes.
+            for name in _tier_index_names(cur, schema):
+                cur.execute(f"DROP INDEX {schema}.{name}")
         admin.commit()
         if populate is not None:
             populate(sdb)
@@ -201,13 +228,15 @@ class _Hooked(_SchemaDb):
     """``_SchemaDb`` whose cursors call ``hook(statement)`` after every statement: a test
     pauses a writer at an exact point of its transaction."""
 
-    def __init__(self, url: str, schema: str, hook: Any) -> None:
+    def __init__(self, url: str, schema: str, hook: Any, pids: list[int] | None = None) -> None:
         super().__init__(url, schema)
-        self.hook = hook
+        self.hook, self.pids = hook, pids
 
     @contextmanager
     def transaction(self) -> Any:
         with super().transaction() as conn:
+            if self.pids is not None:
+                self.pids.append(conn.get_backend_pid())
             yield _HookedConn(conn, self.hook)
 
 
@@ -412,13 +441,13 @@ def test_require_tier_empty_holds_where_no_index_backs_it_on_real_pg(sdb: Any) -
 
 
 def _transition_in_thread(sdb: Any, hook: Any, results: dict[str, Any], model_id: str,
-                          **kw: Any) -> threading.Thread:  # fmt: skip
+                          pids: list[int] | None = None, **kw: Any) -> threading.Thread:  # fmt: skip
     from sibyl.models.registry import ModelRegistry
 
     def run() -> None:
         try:
             results[model_id] = ModelRegistry(
-                backend="pg", db=_Hooked(sdb.url, sdb.schema, hook)
+                backend="pg", db=_Hooked(sdb.url, sdb.schema, hook, pids)
             ).transition(model_id, version=1, by="race", **kw)
         except Exception as exc:  # noqa: BLE001
             results[model_id] = exc
@@ -428,13 +457,29 @@ def _transition_in_thread(sdb: Any, hook: Any, results: dict[str, Any], model_id
     return th
 
 
+def _waits_on_the_advisory_lock(sdb: Any, pid: int, timeout: float = 20.0) -> bool:
+    """Poll ``pg_stat_activity`` until backend ``pid`` is waiting on an advisory lock."""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        row = sdb.fetch_one_dict(
+            "SELECT wait_event_type, wait_event FROM pg_stat_activity WHERE pid = %s", (pid,)
+        )
+        if row and (row["wait_event_type"], row["wait_event"]) == ("Lock", "advisory"):
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def test_two_require_tier_empty_writers_are_serialised_by_the_tier_lock_on_real_pg(
     sdb: Any,
 ) -> None:
     """FORCED: writer A is paused right after its tier check (it saw the tier empty),
-    holding the (domain, tier) advisory lock. Writer B cannot reach its own check: it
-    queues on the lock, and after A commits its check sees A. On crypto's shadow tier,
-    which NO index backs, the lock is the only thing between them and two holders."""
+    holding the (domain, tier) advisory lock. Writer B is then OBSERVED waiting on that
+    advisory lock (pg_stat_activity: Lock/advisory), never at its own check, and after A
+    commits its check sees A. On crypto's shadow tier, which NO index backs, the lock is
+    the only thing between them and two holders."""
     a, b = _uid("crypto_ra"), _uid("crypto_rb")
     _register(sdb, a, "experimental", domain="crypto")
     _register(sdb, b, "experimental", domain="crypto")
@@ -450,14 +495,24 @@ def test_two_require_tier_empty_writers_are_serialised_by_the_tier_lock_on_real_
             b_checked.set()
 
     results: dict[str, Any] = {}
+    b_pids: list[int] = []
     kw = {"expected": "experimental", "to": "shadow_production", "require_tier_empty": True}
-    ta = _transition_in_thread(sdb, hook_a, results, a, **kw)
-    assert a_checked.wait(30)
-    tb = _transition_in_thread(sdb, hook_b, results, b, **kw)
-    b_checked_while_a_held = b_checked.wait(2)
-    release_a.set()
-    ta.join(60)
-    tb.join(60)
+    threads = [_transition_in_thread(sdb, hook_a, results, a, **kw)]
+    try:
+        assert a_checked.wait(30)
+        threads.append(_transition_in_thread(sdb, hook_b, results, b, pids=b_pids, **kw))
+        for _ in range(400):
+            if b_pids:
+                break
+            threading.Event().wait(0.05)
+        assert b_pids, "B never opened its transaction"
+        b_waited = _waits_on_the_advisory_lock(sdb, b_pids[0])
+        b_checked_while_a_held = b_checked.is_set()
+    finally:
+        release_a.set()
+        for th in threads:
+            th.join(60)
+    assert b_waited, "B was never seen waiting on the (domain, tier) advisory lock"
     assert not b_checked_while_a_held, "B's tier check ran while A held the tier lock"
     assert results == {a: True, b: False}, results
     holders = sdb.fetch_all_dicts(
@@ -609,7 +664,7 @@ def test_the_copies_never_draw_from_a_shared_sequence(sdb: Any) -> None:
 
 # ── 072 against real data, its downgrade, and no 072 at all (panel round 1) ──────────────
 
-#: gmk's model_registry, rows per (domain, status), 963 rows: a read-only count
+#: gmk's model_registry, rows per (domain, status), 867 rows: a read-only count
 #: (``SELECT domain, status, count(*) FROM model_registry GROUP BY 1, 2`` in sibyl-db-1) at
 #: 2026-09-30 03:26:31Z. No paper_active anywhere, no weather shadow; hedging holds 3
 #: shadows. 072 must apply to exactly this.
@@ -654,13 +709,17 @@ def _exists(sdb: Any, name: str) -> bool:
 
 
 def test_072_applies_to_a_registry_in_gmks_shape_and_moves_no_row() -> None:
-    with _schema_ctx(populate=_populate(_GMK_SHAPE)) as sdb:
+    with _schema_ctx(populate=_populate(_GMK_SHAPE), run_072=False) as sdb:
+        assert _tier_indexes(sdb) == [], "the copy carries a tier index before 072 ran"
+        _run_072(sdb, "upgrade")
         counts = sdb.fetch_all_dicts(
             "SELECT domain, status, count(*) AS n FROM model_registry GROUP BY domain, status"
         )
         assert {(r["domain"], r["status"]): r["n"] for r in counts} == _GMK_SHAPE
-        assert _exists(sdb, "idx_model_registry_domain_paper_active")
-        assert _exists(sdb, "idx_model_registry_weather_shadow")
+        assert _tier_indexes(sdb) == [
+            "idx_model_registry_domain_paper_active",
+            "idx_model_registry_weather_shadow",
+        ]
         assert _exists(sdb, "live_gate_decisions") and _exists(sdb, "model_registry_transitions")
 
 
@@ -671,12 +730,15 @@ def test_072_applies_to_a_registry_in_gmks_shape_and_moves_no_row() -> None:
 )
 def test_072_refuses_a_registry_its_indexes_cannot_hold(shape: dict[tuple[str, str], int]) -> None:
     """A registry already holding two rows in an indexed tier: the upgrade FAILS (the index
-    cannot build) instead of quietly leaving the tier unguarded."""
+    cannot build) instead of quietly leaving the tier unguarded. Populated OUTSIDE the
+    ``raises``, so only the upgrade can satisfy it."""
     import psycopg2
 
-    with pytest.raises(psycopg2.errors.UniqueViolation):
-        with _schema_ctx(populate=_populate(shape)):
-            pass
+    with _schema_ctx(populate=_populate(shape), run_072=False) as sdb:
+        assert _tier_indexes(sdb) == []
+        with pytest.raises(psycopg2.errors.UniqueViolation):
+            _run_072(sdb, "upgrade")
+        assert _tier_indexes(sdb) == []
 
 
 @pytest.mark.parametrize("table", ["live_gate_decisions", "model_registry_transitions"])
@@ -750,3 +812,22 @@ def test_without_072_a_weather_flip_fails_closed_on_real_pg(tmp_path: Path) -> N
         assert refused is not None and refused.code == ReasonCode.REGISTRY_WRITE_FAILED
         assert "UndefinedTable" in str(refused)
         assert reg.get(a).status == "experimental" and _trials(sdb, a) == []
+
+
+def test_a_v0_weather_flip_freezes_a_v0_trial_on_real_pg(sdb: Any, tmp_path: Path) -> None:
+    """Version 0 is a real version (crypto_v16b is v0 on gmk). The flip of a v0 θ freezes
+    ITS trial, v0, never a v1 trial for a flip that never happened (``or 1``)."""
+    from sibyl.models.registry import ModelRegistry
+    from sibyl.research.tournament import WeatherTournament
+
+    reg = ModelRegistry(backend="pg", db=sdb)
+    a = _uid("theta_v0")
+    _register(sdb, a, "experimental", version=0)
+    t = WeatherTournament(state_path=tmp_path / "state.json")
+    assert t._flip_to_shadow(a, {}, reg, current=reg.get(a), reason="gate passed") is None
+    assert (reg.get(a).status, int(reg.get(a).version)) == ("shadow_production", 0)
+    trials = sdb.fetch_all_dicts(
+        "SELECT model_version FROM promotion_trial_registry WHERE model_id = %s", (a,)
+    )
+    assert trials == [{"model_version": 0}]
+    assert [x.to_status for x in reg.transitions(a, 0)] == ["shadow_production"]

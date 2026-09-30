@@ -41,7 +41,9 @@ DOWNGRADE
 ---------
 REFUSES while either table holds a row: those rows are durable records (the first look-1
 decisions, the tier-transition log) that a downgrade would destroy. Export them first,
-then set `SIBYL_MIGRATION_072_DROP_POPULATED=1` to drop them (the tables go CASCADE).
+then set `SIBYL_MIGRATION_072_DROP_POPULATED=1` to drop them (the tables go CASCADE). The
+check LOCKS both tables (ACCESS EXCLUSIVE, fixed order) before counting, and the locks hold
+through the drops in the same migration transaction: no row commits in between.
 """
 
 from __future__ import annotations
@@ -66,6 +68,15 @@ _REFUSE_IF_POPULATED = """
         n_decisions bigint := 0;
         n_transitions bigint := 0;
     BEGIN
+        -- LOCK FIRST, then count: held (ACCESS EXCLUSIVE, fixed order) through the drops in
+        -- this same migration transaction, so no row can commit between the count and the
+        -- DROP.
+        IF to_regclass('live_gate_decisions') IS NOT NULL THEN
+            LOCK TABLE live_gate_decisions IN ACCESS EXCLUSIVE MODE;
+        END IF;
+        IF to_regclass('model_registry_transitions') IS NOT NULL THEN
+            LOCK TABLE model_registry_transitions IN ACCESS EXCLUSIVE MODE;
+        END IF;
         IF to_regclass('live_gate_decisions') IS NOT NULL THEN
             SELECT count(*) INTO n_decisions FROM live_gate_decisions;
         END IF;

@@ -214,3 +214,8 @@ def test_one_refused_row_writes_nothing_and_exits_nonzero(argv: list[str], capsy
     out = json.loads(capsys.readouterr().out)
     assert [r["key"] for r in out["refused_rows"]] == ["look1:not-a-key"]
     assert out["written_or_already_present"] == 0
+
+
+def test_a_row_with_a_naive_window_is_refused_and_listed_never_a_type_error() -> None:
+    inserts, refused = B.plan([_archived(evidence_start="2026-10-19T06:30:00")])
+    assert inserts == [] and len(refused) == 1 and "has no time zone" in refused[0]["why"]

@@ -1916,15 +1916,18 @@ class Tournament:
         if hasattr(registry, "get"):
             inc_entry = registry.get(incumbent_id)
             if inc_entry is not None:
-                incumbent_version = int(getattr(inc_entry, "version", 1) or 1)
+                inc_v = getattr(inc_entry, "version", None)
+                incumbent_version = int(inc_v) if inc_v is not None else 1
             if challenger_version is None:
                 ch_entry = registry.get(model_id)
                 if ch_entry is not None:
-                    challenger_version = int(getattr(ch_entry, "version", 1) or 1)
+                    ch_v = getattr(ch_entry, "version", None)
+                    challenger_version = int(ch_v) if ch_v is not None else None
         domain_cfg = AutopilotConfig.load("configs/autopilot.toml").for_domain(self.domain)
         return {
             "model_id": model_id,
-            "model_version": challenger_version or 1,
+            # ``is None``, never ``or``: version 0 is a real version (crypto_v16b is v0).
+            "model_version": challenger_version if challenger_version is not None else 1,
             "domain": self.domain,
             "incumbent_id": incumbent_id,
             "incumbent_version": incumbent_version,
@@ -3174,6 +3177,9 @@ class _GateRun:
     #: Passers this run may not promote to shadow, and why (RSI S3-pre): decided
     #: before the ranking, so a withheld passer is never the selection.
     withheld: dict[str, Any] = field(default_factory=dict)
+    #: REGISTRY_WRITE_FAILED's evidence per model_id (the exception's type, SQLSTATE,
+    #: constraint, errno and message), archived in the verdict's reason_detail.
+    write_failures: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The Šidák count this run judged with, and the leaderboard it was computed for,
     #: so the base loop reuses it rather than reading the family count a second time.
     n_active: int | None = None
@@ -4178,7 +4184,11 @@ class WeatherTournament(Tournament):
                 f"{model_id}: no version was read or the registry has no conditional "
                 "transition; a weather θ enters shadow only through one",
             )
-        version = int(version)
+        if isinstance(version, bool) or not isinstance(version, int) or version < 0:
+            return Reason(
+                ReasonCode.TRANSITION_REFUSED,
+                f"{model_id}: version {version!r} is not an integer >= 0; nothing moved",
+            )
         backend = getattr(registry, "_backend", None)
         flip: dict[str, Any] = {
             "version": version,
@@ -4228,25 +4238,39 @@ class WeatherTournament(Tournament):
             )
         return None
 
-    @staticmethod
-    def _write_failed(model_id: str, version: int, exc: Exception) -> Reason:
+    def _write_failed(self, model_id: str, version: int, exc: Exception) -> Reason:
+        """REGISTRY_WRITE_FAILED, with the evidence that tells a deploy-order 42P01 (it
+        heals itself) from a 23514 or a bug (it does not): archived in reason_detail."""
+        evidence = {
+            "exc_type": type(exc).__name__,
+            "pgcode": getattr(exc, "pgcode", None),
+            "constraint": getattr(getattr(exc, "diag", None), "constraint_name", None),
+            "errno": getattr(exc, "errno", None),
+            "message": str(exc)[:300],
+        }
+        if self._gate_run is not None:
+            self._gate_run.write_failures[model_id] = evidence
         logger.error(
-            "weather auto-promote: the flip of %s v%s could not be written (%s: %s); nothing "
-            "moved, and it is recorded INSUFFICIENT (infrastructure, not a judgement)",
+            "weather auto-promote: the flip of %s v%s could not be written (%s, pgcode=%s, "
+            "constraint=%s, errno=%s: %s); nothing moved, and it is recorded INSUFFICIENT "
+            "(infrastructure, not a judgement)",
             model_id,
             version,
-            type(exc).__name__,
-            exc,
+            evidence["exc_type"],
+            evidence["pgcode"],
+            evidence["constraint"],
+            evidence["errno"],
+            evidence["message"],
         )
         return Reason(
             ReasonCode.REGISTRY_WRITE_FAILED,
-            f"{model_id} v{version}: the flip could not be written ({type(exc).__name__}); "
-            "nothing moved",
+            f"{model_id} v{version}: the flip could not be written ({evidence['exc_type']}, "
+            f"pgcode={evidence['pgcode']}); nothing moved",
         )
 
     @staticmethod
     def _preregistration_failed(model_id: str, version: int, exc: Exception) -> Reason:
-        logger.warning(
+        logger.error(
             "weather auto-promote: %s v%s's pre-registration could not be written (%s: %s); "
             "nothing moved and the θ stays experimental (retried next round)",
             model_id,
@@ -4274,16 +4298,19 @@ class WeatherTournament(Tournament):
         run = self._gate_run
         if run is None:
             return {}
+        failure = run.write_failures.get(decision.model_id) if decision.model_id else None
+        extra = {"write_failure": failure} if failure is not None else {}
         verdict = run.verdicts.get(decision.challenger_name)
         if verdict is None:
-            return {}
+            return extra
         return {
             "paired_gate": {
                 **verdict.snapshot,
                 "code": verdict.code,
                 "selected": run.selected,
                 "r2": self.r2_meta,
-            }
+            },
+            **extra,
         }
 
     def _is_promotion_eligible(

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -113,7 +114,13 @@ def test_the_log_is_per_model_and_version(reg: ModelRegistry) -> None:
 
 
 class _UniqueViolation(Exception):
+    """psycopg2's shape: the SQLSTATE, and ``diag.constraint_name``."""
+
     pgcode = "23505"
+
+    def __init__(self, msg: str, constraint: str | None = None) -> None:
+        super().__init__(msg)
+        self.diag = SimpleNamespace(constraint_name=constraint)
 
 
 class _Outage(Exception):
@@ -207,7 +214,12 @@ class _PgCursor:
                 for m, x in rows.items()
                 if m != mid
             ):
-                raise _UniqueViolation("duplicate key value violates unique constraint")
+                index = (
+                    "idx_model_registry_domain_paper_active"
+                    if to == "paper_active"
+                    else "idx_model_registry_weather_shadow"
+                )
+                raise _UniqueViolation("duplicate key value violates unique constraint", index)
             r["status"], self.rowcount = to, 1
         elif q.startswith("INSERT INTO model_registry_transitions"):
             self.c.log.append(params)
@@ -444,3 +456,55 @@ def test_the_json_backend_warns_every_caller_it_is_best_effort(
         assert _move(reg, "theta_a", expected="experimental", to="deprecated") is False
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     assert len(warnings) == 2 and all("json backend: BEST EFFORT" in m for m in warnings)
+
+
+# ── panel round 3 ───────────────────────────────────────────────────────────────────
+
+
+def test_pg_a_unique_violation_on_another_constraint_is_not_a_refusal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a 23505 on one of 072's TIER indexes is a concurrent claimant (False). A 23505
+    on any other constraint (the transition log's key, say) is not a lost race: it
+    RAISES, and nothing moved."""
+    reg, db = _pg(_rows())
+    real = _PgCursor.execute
+
+    def execute(self: Any, query: str, params: Any = None) -> None:
+        if " ".join(query.split()).startswith("INSERT INTO model_registry_transitions"):
+            raise _UniqueViolation("duplicate key", "model_registry_transitions_pkey")
+        real(self, query, params)
+
+    monkeypatch.setattr(_PgCursor, "execute", execute)
+    with pytest.raises(_UniqueViolation):
+        _move(reg, "theta_b", expected="experimental", to="deprecated")
+    assert db.rows["theta_b"]["status"] == "experimental" and db.log == []
+
+
+def test_json_a_registry_file_that_cannot_be_saved_moves_nothing_and_raises(
+    reg: ModelRegistry,
+) -> None:
+    """The REAL save failing (its temp file's path is a directory): the in-memory snapshot
+    is restored, the error raises, and the file still says experimental."""
+    tmp = reg._path.with_suffix(".tmp")
+    tmp.mkdir()
+    with pytest.raises(OSError):
+        _move(reg, "theta_b", expected="experimental", to="deprecated")
+    assert reg.get("theta_b").status == "experimental"
+    tmp.rmdir()
+    assert ModelRegistry(path=reg._path, backend="json").get("theta_b").status == "experimental"
+    assert reg.transitions("theta_b", 1) == []
+
+
+def test_json_a_log_that_cannot_be_appended_after_the_save_persisted_the_move(
+    reg: ModelRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The REAL log append failing (its path is a directory) AFTER the registry file was
+    saved: on this backend the file is the truth, so the move PERSISTED. True, with a
+    WARNING naming the missing log line; never "nothing moved"."""
+    reg._transitions_path().mkdir()
+    with caplog.at_level("WARNING", logger="sibyl.models.registry"):
+        assert _move(reg, "theta_b", expected="experimental", to="deprecated") is True
+    assert ModelRegistry(path=reg._path, backend="json").get("theta_b").status == "deprecated"
+    assert any("PERSISTED" in r.getMessage() and "could not be appended" in r.getMessage()
+               for r in caplog.records)  # fmt: skip
