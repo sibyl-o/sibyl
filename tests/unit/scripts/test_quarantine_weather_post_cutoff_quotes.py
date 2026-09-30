@@ -194,19 +194,30 @@ def test_the_scorer_prices_the_quarantined_leg_as_rest_of_ladder_and_keeps_the_e
 
 
 class _Ledger:
-    """``run``'s two handles over hand-built scan rows. The UPDATE's own predicate is
-    Postgres's (pinned there); this records what was sent."""
+    """``run``'s handles over hand-built scan rows. The UPDATE's own predicate is
+    Postgres's (pinned there); this records what was sent. ``lands`` is how many
+    selected rows a re-read finds flagged (default: all of them); ``foreign`` are the
+    rows already quarantined under another reason; ``restorable`` is the count a restore
+    reads before and after its write."""
 
-    def __init__(self, rows: list[dict[str, Any]], *, lands: int | None = None) -> None:
-        self.rows, self.lands, self.executed = rows, lands, []
+    def __init__(self, rows: list[dict[str, Any]], *, lands: int | None = None,
+                 foreign: list[dict[str, Any]] | None = None,
+                 restorable: tuple[int, int] = (0, 0)) -> None:  # fmt: skip
+        self.rows, self.lands, self.foreign, self.executed = rows, lands, foreign or [], []
+        self.restorable = list(restorable)
 
     def fetch_all_dicts(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         if sql is Q._SCAN:
             assert params == {"domain": "weather", "strategy": "weather_baseline",
                               "epoch": wf.WEATHER_FITNESS_EPOCH_UTC}  # fmt: skip
             return self.rows
+        if sql is Q._SCAN_FOREIGN:
+            assert params["reason"] == Q.REASON
+            return self.foreign
         if sql is Q._COUNT_FLAGGED:
             return [{"n": len(params["ids"]) if self.lands is None else self.lands}]
+        if sql is Q._COUNT_RESTORABLE:
+            return [{"n": self.restorable.pop(0)}]
         raise AssertionError(f"unexpected statement: {sql[:60]!r}")
 
     def execute(self, sql: str, params: Any = None) -> None:
@@ -248,3 +259,107 @@ def test_apply_that_lands_short_exits_one(capsys):
                   _row("b", "B69.5", NY_CUTOFF - HOUR, NY_CUTOFF + HOUR)], lands=1)  # fmt: skip
     assert Q.run(db, apply=True) == 1
     assert "flagged 1 of 2 row(s)" in capsys.readouterr().out
+
+
+def test_the_verify_counts_only_rows_flagged_true_with_the_reason():
+    """Round 2 (OpenAI, Kimi): "landed" means quarantined IS TRUE with this reason, never
+    the reason alone."""
+    assert "quarantined IS TRUE AND quarantine_reason = %(reason)s" in " ".join(
+        Q._COUNT_FLAGGED.split()
+    )
+
+
+def test_a_write_that_did_not_persist_exits_one(capsys):
+    """Round 2: the write goes to one handle, and the re-read goes to ANOTHER (``main``
+    opens a second). Here the write never persisted: the verify handle finds nothing
+    flagged, and the exit code is 1."""
+    rows = [_row("leaked", "B69.5", NY_CUTOFF - HOUR, NY_CUTOFF + HOUR)]
+    writer, verify = _Ledger(rows), _Ledger(rows, lands=0)
+    assert Q.run(writer, apply=True, verify_db=verify) == 1
+    assert [sql for sql, _ in writer.executed] == [Q._FLAG] and verify.executed == []
+    assert "flagged 0 of 1 row(s)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("after", "rc"), [(0, 0), (1, 1)], ids=["all-unflagged", "one-left"])
+def test_restore_re_reads_and_reports_what_it_actually_unflagged(capsys, after, rc):
+    writer, verify = _Ledger([], restorable=(3, 0)), _Ledger([], restorable=(after, 0))
+    assert Q.run(writer, restore=True, apply=True, verify_db=verify) == rc
+    assert [sql for sql, _ in writer.executed] == [Q._RESTORE]
+    assert (
+        f"un-flagged {3 - after} row(s); {after} still carry the reason" in capsys.readouterr().out
+    )
+
+
+def test_a_pass_whose_every_leg_is_flagged_is_reported_whole(capsys):
+    """Round 2 (OpenAI): 'the event is still scored' holds only while the pass keeps a
+    clean leg. A pass whose EVERY scanned leg is flagged is gone: the scorer drops the
+    event or scores an older pass. It is reported (not refused)."""
+    pass_at = NY_CUTOFF - HOUR
+    other = "WX:DAILY_HIGH:2026-09-22:CHI"
+    rows = [
+        _row("partial-leaked", "B69.5", pass_at, NY_CUTOFF + HOUR),
+        _row("partial-clean", "B67.5", pass_at, pass_at),
+        _row("whole-a", "B1", pass_at, NY_CUTOFF + 2 * HOUR, event=other),
+        _row("whole-b", "B2", pass_at, NY_CUTOFF + 2 * HOUR, event=other),
+    ]
+    assert Q.classify(rows).passes() == [(other, pass_at, 2, 2), (NY, pass_at, 1, 2)]
+    assert Q.run(_Ledger(rows)) == 0
+    out = capsys.readouterr().out
+    assert f"{NY} @ {pass_at.isoformat()}: 1 of 2\n" in out
+    assert f"{other} @ {pass_at.isoformat()}: 2 of 2  WHOLE-PASS" in out
+
+
+def test_a_look_ahead_row_under_another_reason_is_reported_and_never_written(capsys):
+    """Round 2 (Grok): the same predicate over rows already quarantined under ANOTHER
+    reason, counted by that reason. They are never selected and never overwritten."""
+    foreign = [
+        {**_row("theirs", "B69.5", NY_CUTOFF - HOUR, NY_CUTOFF + HOUR), "quarantine_reason": "x"},
+        {**_row("theirs-clean", "B67.5", NY_CUTOFF - HOUR, NY_CUTOFF - HOUR),
+         "quarantine_reason": "x"},
+    ]  # fmt: skip
+    db = _Ledger([], foreign=foreign)
+    assert Q.run(db, apply=True) == 0
+    assert db.executed == []
+    out = capsys.readouterr().out
+    assert "already quarantined under ANOTHER reason (report only, never overwritten): 1" in out
+    assert "'x': 1" in out
+
+
+def test_the_remediate_script_can_never_release_these_rows():
+    """Round 2's blast-radius audit: ``remediate_weather_from_venue.py`` un-quarantines
+    rows under the reasons it OWNS (by prefix). None of them is a prefix of this reason, so
+    a remediate run never releases a look-ahead row."""
+    spec = importlib.util.spec_from_file_location(
+        "_remediate_for_prefixes", _SPEC_PATH.with_name("remediate_weather_from_venue.py")
+    )
+    assert spec is not None and spec.loader is not None
+    remediate = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = remediate
+    spec.loader.exec_module(remediate)
+    assert remediate._OWNED_REASON_PREFIXES, "the remediate script owns no prefix?"
+    assert not [p for p in remediate._OWNED_REASON_PREFIXES if Q.REASON.startswith(p)]
+
+
+class _Counting(_Ledger):
+    """A ledger that records which statements it was asked to READ."""
+
+    def __init__(self, *a: Any, **kw: Any) -> None:
+        super().__init__(*a, **kw)
+        self.read: list[str] = []
+
+    def fetch_all_dicts(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.read.append(sql)
+        return super().fetch_all_dicts(sql, params)
+
+
+def test_main_writes_on_one_handle_and_verifies_on_a_second(monkeypatch):
+    """Round 2: ``main`` opens TWO database handles; the write goes to the first, and the
+    re-read of what landed to the second (its own pool, so its own connection)."""
+    rows = [_row("leaked", "B69.5", NY_CUTOFF - HOUR, NY_CUTOFF + HOUR)]
+    handles = [_Counting(rows), _Counting(rows)]
+    opened = iter(handles)
+    monkeypatch.setattr(Q, "_open_db", lambda: next(opened))
+    assert Q.main(["--apply"]) == 0
+    writer, verify = handles
+    assert [sql for sql, _ in writer.executed] == [Q._FLAG] and verify.executed == []
+    assert Q._COUNT_FLAGGED in verify.read and Q._COUNT_FLAGGED not in writer.read

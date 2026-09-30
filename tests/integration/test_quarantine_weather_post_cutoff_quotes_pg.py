@@ -202,13 +202,23 @@ def _others_digest(tx: _Tx) -> str:
     return hashlib.sha256(repr([tuple(r.values()) for r in rows]).encode()).hexdigest()
 
 
+def _columns_digest(tx: _Tx, ids: dict[str, str]) -> str:
+    """Every column of the seeded rows EXCEPT quarantined and quarantine_reason."""
+    rows = tx.fetch_all_dicts(
+        "SELECT (to_jsonb(l) - 'quarantined' - 'quarantine_reason')::text AS j "
+        "FROM alpha_event_ledger l WHERE prediction_id = ANY(%s::uuid[]) ORDER BY prediction_id",
+        (list(ids.values()),),
+    )
+    return hashlib.sha256("|".join(r["j"] for r in rows).encode()).hexdigest()
+
+
 UNTOUCHED = (False, None)
 
 
 def test_apply_flags_exactly_the_look_ahead_legs_and_touches_nothing_else(sibyl_db, capsys):
     with _transaction(sibyl_db) as tx:
         ids = _seed(tx)
-        before, others = _state(tx, ids), _others_digest(tx)
+        before, others, columns = _state(tx, ids), _others_digest(tx), _columns_digest(tx, ids)
         assert Q.run(tx) == 0  # dry-run
         assert _state(tx, ids) == before
         assert Q.run(tx, apply=True) == 0
@@ -219,8 +229,16 @@ def test_apply_flags_exactly_the_look_ahead_legs_and_touches_nothing_else(sibyl_
             assert after[label] == UNTOUCHED, label
         assert after["other_reason"] == (True, OTHER_REASON)  # its own provenance kept
         assert _others_digest(tx) == others
+        # Round 2 (OpenAI): nothing else on the seeded rows moved, only the two flags.
+        assert _columns_digest(tx, ids) == columns
         out = capsys.readouterr().out
         assert "DEN 2027-01-15: 2" in out and "flagged 2 of 2 row(s)" in out
+        # Round 2 (Grok): the leaked canary already quarantined under another reason is
+        # reported by that reason, and kept it (asserted above).
+        assert "already quarantined under ANOTHER reason (report only, never overwritten): 1" in out
+        assert f"{OTHER_REASON!r}: 1" in out
+        # The pass keeps clean legs, so it is not WHOLE-PASS.
+        assert f"{EVENT} @ {PASS_AT.isoformat()}: 2 of 4\n" in out and "WHOLE-PASS" not in out
 
 
 def test_a_second_apply_changes_zero_rows(sibyl_db, capsys):
@@ -233,6 +251,9 @@ def test_a_second_apply_changes_zero_rows(sibyl_db, capsys):
         assert _state(tx, ids) == once and _others_digest(tx) == others
         out = capsys.readouterr().out
         assert "LOOK-AHEAD, to quarantine: 0" in out and "nothing new to flag" in out
+        # Our own flagged rows are never "another reason": the foreign bucket still holds
+        # only the other-reason canary.
+        assert "already quarantined under ANOTHER reason (report only, never overwritten): 1" in out
 
 
 def test_the_scorer_reads_the_quarantined_legs_as_rest_of_ladder(sibyl_db):

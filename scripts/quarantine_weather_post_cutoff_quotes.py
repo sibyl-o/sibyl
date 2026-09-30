@@ -50,21 +50,46 @@ WHAT IT TOUCHES
 ``quarantined`` and ``quarantine_reason`` on the selected rows, by primary key, and
 nothing else: no other column, no other table, no series purge. Idempotent: an
 already-quarantined row is neither selected nor written, so a second ``--apply`` flags 0
-rows. ``--restore --apply`` un-flags exactly the rows carrying :data:`REASON`.
+rows. A row already quarantined under ANOTHER reason is never overwritten; the look-ahead
+ones among them are reported by reason.
 
-Run on gmk (needs /etc/sibyl/env for PG)::
+``--restore --apply`` un-flags exactly the rows carrying :data:`REASON`.
 
-    set -a; . /etc/sibyl/env; set +a
-    .venv/bin/python scripts/quarantine_weather_post_cutoff_quotes.py                    # dry-run
-    .venv/bin/python scripts/quarantine_weather_post_cutoff_quotes.py --apply            # flag
-    .venv/bin/python scripts/quarantine_weather_post_cutoff_quotes.py --restore --apply  # undo
+PERSISTENCE. ``SibylDatabase.execute`` commits per call (``src/sibyl/db.py:379-391``:
+a fresh connection, ``cur.execute``, then ``conn.commit()`` at :389). After the write,
+the result is re-read on a SEPARATE database handle (``main`` opens a second one). The
+write landed only if every selected row now reads ``quarantined IS TRUE`` with
+:data:`REASON`; otherwise the exit code is 1. The restore re-reads too, and reports what
+it actually un-flagged.
 
-Exit code: 0 (a report tool); 1 when ``--apply`` wrote fewer rows than it selected.
+WHOLE PASSES. The scorer still scores an event whose pass keeps some clean legs: the
+quarantined legs go to the rest-of-ladder cell. If EVERY scanned leg of a pass is
+flagged, the pass is gone: the scorer drops the event, or scores an older pass. Each such
+pass is reported as WHOLE-PASS (report only).
+
+RUNBOOK (the operator; order matters)
+-------------------------------------
+Run ``--apply`` only AFTER the writer fix (#2437) is deployed and the paper-weather
+daemons are restarted. Before that, a leg leaked after the scan escapes it.
+
+1. On gmk's own clean checkout of the MERGED commit: assert that ``git rev-parse HEAD``
+   contains the writer fix, and that the paper-weather units started after it
+   (``systemctl --user show -p ExecMainStartTimestamp``). The script prints the commit
+   it runs from as ``code:``.
+2. ``set -a; . /etc/sibyl/env; set +a``
+3. ``.venv/bin/python scripts/quarantine_weather_post_cutoff_quotes.py`` (dry-run)
+4. ``.venv/bin/python scripts/quarantine_weather_post_cutoff_quotes.py --apply``
+5. The dry-run again: expect ``LOOK-AHEAD, to quarantine: 0``.
+
+Undo: ``--restore --apply``.
+
+Exit code: 0; 1 when a write did not land (``--apply`` or ``--restore --apply``).
 """
 
 from __future__ import annotations
 
 import argparse
+import subprocess
 import sys
 from collections import Counter
 from dataclasses import dataclass, field
@@ -90,17 +115,23 @@ DOMAIN = "weather"
 #: The scorer's cohort (``weather_fitness._COHORT_SQL``'s filters, less its settlement
 #: window), restricted to rows that carry a quote time. Unsettled rows are included:
 #: they will be scored once they settle.
+_COLUMNS = "prediction_id, contract_id, event_ticker, predicted_at, quote_observed_at"
+_COHORT = (
+    "WHERE domain = %(domain)s AND strategy = %(strategy)s AND record_only AND NOT is_backtest "
+)
+_WITH_QUOTE_TIME = "AND predicted_at >= %(epoch)s AND quote_observed_at IS NOT NULL "
+_ORDER = "ORDER BY event_ticker, contract_id, predicted_at, prediction_id"
 _SCAN = (
-    "SELECT prediction_id, contract_id, event_ticker, predicted_at, quote_observed_at "
-    "FROM alpha_event_ledger "
-    "WHERE domain = %(domain)s "
-    "AND strategy = %(strategy)s "
-    "AND record_only "
-    "AND NOT is_backtest "
-    "AND NOT COALESCE(quarantined, FALSE) "
-    "AND predicted_at >= %(epoch)s "
-    "AND quote_observed_at IS NOT NULL "
-    "ORDER BY event_ticker, contract_id, predicted_at, prediction_id"
+    f"SELECT {_COLUMNS} FROM alpha_event_ledger {_COHORT}"
+    f"AND NOT COALESCE(quarantined, FALSE) {_WITH_QUOTE_TIME}{_ORDER}"
+)
+
+#: The same cohort, but rows ALREADY quarantined under another reason: report only.
+#: Their look-ahead ones are counted by reason, and never written.
+_SCAN_FOREIGN = (
+    f"SELECT {_COLUMNS}, quarantine_reason FROM alpha_event_ledger {_COHORT}"
+    f"AND COALESCE(quarantined, FALSE) AND quarantine_reason IS DISTINCT FROM %(reason)s "
+    f"{_WITH_QUOTE_TIME}{_ORDER}"
 )
 
 #: Flag by primary key. ``NOT COALESCE(quarantined, FALSE)`` is repeated: the scan and the
@@ -115,7 +146,8 @@ _FLAG = (
 
 _COUNT_FLAGGED = (
     "SELECT count(*) AS n FROM alpha_event_ledger "
-    "WHERE prediction_id = ANY(%(ids)s::uuid[]) AND quarantine_reason = %(reason)s"
+    "WHERE prediction_id = ANY(%(ids)s::uuid[]) "
+    "AND quarantined IS TRUE AND quarantine_reason = %(reason)s"
 )
 
 _RESTORE = (
@@ -145,9 +177,16 @@ class Scan:
     quote_before_cutoff: int = 0
     predicted_after_cutoff: int = 0
     unplaceable: list[dict[str, Any]] = field(default_factory=list)
+    #: (event, predicted_at) -> scanned pre-cutoff legs of that pass.
+    pass_legs: Counter[tuple[str, datetime]] = field(default_factory=Counter)
 
     def by_city_date(self) -> Counter[tuple[str, str]]:
         return Counter((r["city"], r["target"]) for r in self.to_flag)
+
+    def passes(self) -> list[tuple[str, datetime, int, int]]:
+        """Each pass holding a flagged leg: (event, predicted_at, flagged, scanned legs)."""
+        flagged = Counter((r["event_ticker"], r["predicted"]) for r in self.to_flag)
+        return [(e, at, n, self.pass_legs[(e, at)]) for (e, at), n in sorted(flagged.items())]
 
 
 def classify(rows: list[dict[str, Any]]) -> Scan:
@@ -163,7 +202,9 @@ def classify(rows: list[dict[str, Any]]) -> Scan:
             continue
         if predicted >= cutoff:
             scan.predicted_after_cutoff += 1
-        elif quoted >= cutoff:
+            continue
+        scan.pass_legs[(str(r.get("event_ticker")), predicted)] += 1
+        if quoted >= cutoff:
             target, city = parsed
             scan.to_flag.append(
                 {**r, "cutoff": cutoff, "city": city, "target": str(target),
@@ -174,23 +215,60 @@ def classify(rows: list[dict[str, Any]]) -> Scan:
     return scan
 
 
-def _restore(db: Any, *, apply: bool) -> int:
-    (row,) = db.fetch_all_dicts(_COUNT_RESTORABLE, {"reason": REASON})
-    n = int(row["n"])
+def _count(db: Any, sql: str, params: dict[str, Any]) -> int:
+    (row,) = db.fetch_all_dicts(sql, params)
+    return int(row["n"])
+
+
+def _restore(db: Any, verify: Any, *, apply: bool) -> int:
+    n = _count(db, _COUNT_RESTORABLE, {"reason": REASON})
     print(f"restore: {n} row(s) carry quarantine_reason={REASON!r}")
     if not apply:
         print("restore: DRY-RUN (pass --apply to un-flag them)")
         return 0
     if n:
         db.execute(_RESTORE, {"reason": REASON})
-        print(f"restore: un-flagged {n} row(s)")
-    return 0
+    left = _count(verify, _COUNT_RESTORABLE, {"reason": REASON})
+    print(f"restore: un-flagged {n - left} row(s); {left} still carry the reason")
+    return 0 if left == 0 else 1
 
 
-def run(db: Any, *, apply: bool = False, restore: bool = False) -> int:
-    """The whole pass on ``db`` (``fetch_all_dicts`` and ``execute``)."""
+def _checkout_head() -> str:
+    """The commit this script runs from, for the runbook's record (best effort)."""
+    here = Path(__file__).resolve().parent
+    for cwd in (here, Path.cwd()):
+        try:
+            out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True,
+                                 text=True, timeout=10, check=True)  # fmt: skip
+            return out.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return "unknown"
+
+
+def _report_foreign(db: Any) -> None:
+    rows = db.fetch_all_dicts(
+        _SCAN_FOREIGN,
+        {"domain": DOMAIN, "strategy": COHORT_STRATEGY, "epoch": WEATHER_FITNESS_EPOCH_UTC,
+         "reason": REASON},
+    )  # fmt: skip
+    by_reason = Counter(str(r.get("quarantine_reason")) for r in classify(rows).to_flag)
+    total = sum(by_reason.values())
+    print(
+        f"  look-ahead rows already quarantined under ANOTHER reason (report only, never "
+        f"overwritten): {total}"
+    )
+    for reason, n in sorted(by_reason.items()):
+        print(f"    {reason!r}: {n}")
+
+
+def run(db: Any, *, apply: bool = False, restore: bool = False, verify_db: Any = None) -> int:
+    """The whole pass on ``db`` (``fetch_all_dicts`` and ``execute``). A write is
+    re-read on ``verify_db`` (``main`` passes a second handle; default ``db``)."""
+    verify = verify_db if verify_db is not None else db
+    print(f"code: {_checkout_head()}")
     if restore:
-        return _restore(db, apply=apply)
+        return _restore(db, verify, apply=apply)
     rows = db.fetch_all_dicts(
         _SCAN, {"domain": DOMAIN, "strategy": COHORT_STRATEGY, "epoch": WEATHER_FITNESS_EPOCH_UTC}
     )
@@ -217,6 +295,15 @@ def run(db: Any, *, apply: bool = False, restore: bool = False) -> int:
             f"predicted_at={r['predicted'].isoformat()} "
             f"quote_observed_at={r['quoted'].isoformat()} cutoff={r['cutoff'].isoformat()}"
         )
+    print("  passes holding a flagged leg (flagged of scanned pre-cutoff legs):")
+    for event, at, n, legs in scan.passes():
+        whole = (
+            "  WHOLE-PASS: the scorer drops this event, or scores an older pass"
+            if n == legs
+            else ""
+        )
+        print(f"    {event} @ {at.isoformat()}: {n} of {legs}{whole}")
+    _report_foreign(db)
     if not apply:
         print("  DRY-RUN: pass --apply to flag them")
         return 0
@@ -225,8 +312,7 @@ def run(db: Any, *, apply: bool = False, restore: bool = False) -> int:
         return 0
     ids = [str(r["prediction_id"]) for r in scan.to_flag]
     db.execute(_FLAG, {"reason": REASON, "ids": ids})
-    (row,) = db.fetch_all_dicts(_COUNT_FLAGGED, {"reason": REASON, "ids": ids})
-    flagged = int(row["n"])
+    flagged = _count(verify, _COUNT_FLAGGED, {"reason": REASON, "ids": ids})
     print(f"  flagged {flagged} of {len(ids)} row(s) quarantined, reason={REASON!r}")
     return 0 if flagged == len(ids) else 1
 
@@ -243,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--apply", action="store_true", help="write (default: dry-run)")
     ap.add_argument("--restore", action="store_true", help="UN-FLAG the rows this script flagged")
     args = ap.parse_args(argv)
-    return run(_open_db(), apply=args.apply, restore=args.restore)
+    # The write is verified on a SECOND handle (its own pool, so its own connection).
+    return run(_open_db(), apply=args.apply, restore=args.restore, verify_db=_open_db())
 
 
 if __name__ == "__main__":
