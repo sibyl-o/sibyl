@@ -955,3 +955,101 @@ class TestAHeldPositionSettlesOnceTheVenueFinalizes:
         assert tracker.realized_pnl_cents == -9 * 36
         # Its money moved on the position path; it was never forecast-settled.
         assert not any(e[0] == "settle" and e[1] == HELD for e in events)
+
+
+class TestARecordOnlyRowIsAskedUpToTheBound:
+    """#2395 on the LIVE sweep: the REAL `_sweep_forecast_domain`, capture, store and
+    weather settler over the shared table; only the venue, NWS and the SQL engine are
+    stood in for. `UNHELD` is a record-only row (no position); its day, 2026-09-23, ends
+    at 2026-09-24T00:00Z."""
+
+    DAY_END = __import__("datetime").datetime(2026, 9, 24, tzinfo=__import__("datetime").UTC)
+
+    @staticmethod
+    def _sweeper(monkeypatch, tmp_path, clock):
+        import sibyl.cli.factory as factory_mod
+        import sibyl.execution.live_trader as lt
+        from sibyl.domains.weather.data.nws_fetcher import NWSFetcher
+
+        monkeypatch.chdir(tmp_path)
+        table = _VenueDeterminationTable()
+        venue = {UNHELD: ("closed", "")}  # the venue has not ruled
+        _patch_venue(monkeypatch, venue, table)
+        monkeypatch.setattr(lt, "_DETERMINATION_RECAPTURE_S", 0.0)  # ask on every sweep
+
+        async def _no_observation(self, city, target_date):  # noqa: ARG001
+            return None
+
+        async def _close(self):  # noqa: ARG001
+            return None
+
+        monkeypatch.setattr(NWSFetcher, "fetch_observation", _no_observation, raising=True)
+        monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
+        events: list = []
+        settler = factory_mod._make_weather_settler(table, now_fn=lambda: clock[0])
+        trader = _weather_trader([_row(UNHELD)], events, settler=settler)
+        return trader, venue, table, events
+
+    @staticmethod
+    def _asks(table) -> int:
+        return sum(1 for r in table.rows if r["requested_ticker"] == UNHELD)
+
+    def test_a_loop_failure_does_not_dead_letter_a_row_inside_the_bound(
+        self, monkeypatch, tmp_path
+    ):
+        """Round 1, F1: the settler's `asyncio.run` failing three sweeps running used to
+        return its contracts unresolved, so they dead-lettered inside the bound and left
+        the capture. Now they are held PENDING (nothing was learned), asked again on the
+        next sweep, and settle on the venue's late verdict."""
+        import asyncio
+        from datetime import timedelta
+
+        clock = [self.DAY_END + timedelta(hours=30)]
+        trader, venue, table, events = self._sweeper(monkeypatch, tmp_path, clock)
+        real_run = asyncio.run
+        failures = [3]
+
+        def _run(coro, *args, **kwargs):
+            if failures[0] and getattr(coro, "__qualname__", "").endswith("._fetch_all"):
+                failures[0] -= 1
+                coro.close()
+                raise RuntimeError("asyncio.run() cannot be called from a running event loop")
+            return real_run(coro, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "run", _run)
+        for _ in range(3):
+            trader._settle_signal_forecasts()
+            clock[0] += timedelta(minutes=5)
+        assert failures == [0], "the loop never failed: the path was not exercised"
+        assert UNHELD not in trader._forecast_dead_letter.get("weather", set())
+
+        before = self._asks(table)
+        trader._settle_signal_forecasts()  # the loop works again; still no verdict
+        assert self._asks(table) == before + 1, "not offered to the capture after the failures"
+
+        venue[UNHELD] = ("finalized", "no")
+        clock[0] += timedelta(hours=40)  # ~70h past the day: a late verdict
+        trader._settle_signal_forecasts()
+        assert ("settle", UNHELD, False) in events
+
+    @pytest.mark.parametrize(
+        ("past_by_us", "dead"), [(0, False), (1, True)], ids=["at-the-bound", "1us-past"]
+    )
+    def test_past_the_bound_the_row_dead_letters_and_leaves_the_capture(
+        self, monkeypatch, tmp_path, past_by_us, dead
+    ):
+        """Round 1, F6: past VENUE_SETTLEMENT_BOUND the existing dead-letter applies (three
+        unresolved sweeps) and the row is no longer offered to the capture. AT the bound
+        it is still pending and still asked."""
+        from datetime import timedelta
+
+        from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
+
+        clock = [self.DAY_END + VENUE_SETTLEMENT_BOUND + timedelta(microseconds=past_by_us)]
+        trader, _venue, table, _events = self._sweeper(monkeypatch, tmp_path, clock)
+        for _ in range(3):
+            trader._settle_signal_forecasts()
+        assert (UNHELD in trader._forecast_dead_letter.get("weather", set())) is dead
+        before = self._asks(table)
+        trader._settle_signal_forecasts()
+        assert self._asks(table) == before + (0 if dead else 1)

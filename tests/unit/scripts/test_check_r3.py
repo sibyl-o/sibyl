@@ -631,14 +631,14 @@ def test_a_held_position_whose_ticker_names_no_day_is_a_named_coverage_fail():
 
 def test_the_bound_is_the_edge_for_a_held_position_with_no_determination():
     """Target day D ends at D+1 00:00 UTC; the venue has until +10 days. At the edge it is
-    still within the venue's time; one second past, it FAILs."""
+    still within the venue's time; one microsecond past, it FAILs (#2395 round 1, F5)."""
     b = passing()
     day = datetime(2026, 9, 10, tzinfo=UTC)
     cid = _ticker(day, 73)
     _held(b, cid, day, "f-edge")
     edge = day + timedelta(days=1) + VENUE_SETTLEMENT_BOUND
     assert b.grade(look=edge).unresolved == []
-    assert b.grade(look=edge + timedelta(seconds=1)).unresolved == [
+    assert b.grade(look=edge + timedelta(microseconds=1)).unresolved == [
         f"{cid} (no determination in the store)"
     ]
 
@@ -726,10 +726,11 @@ def _passing_at(look: datetime) -> Book:
 
 
 @pytest.mark.parametrize(("past", "state"), [(timedelta(0), R.State.PASS),
-                                              (timedelta(seconds=1), R.State.FAIL)])  # fmt: skip
+                                              (timedelta(microseconds=1), R.State.FAIL)])  # fmt: skip
 def test_the_not_final_bound_is_ten_days_after_the_target_days_end_exactly(past, state):
     """Target day D ends at D+1 00:00 UTC; the venue has 10 days from then. At the edge the
-    settle is still within the venue's time; one second past it is a named FAIL."""
+    settle is still within the venue's time; one microsecond past it is a named FAIL
+    (#2395 round 1, F5)."""
     look = datetime(2026, 9, 27, tzinfo=UTC) + past
     b = _passing_at(look)
     day = datetime(2026, 9, 16, tzinfo=UTC)  # ends 09-17 00:00; + 10 days = 09-27 00:00
@@ -789,7 +790,7 @@ def test_the_held_position_bound_is_ten_days_as_a_literal():
     _held(b, cid, day, "f-edge-literal")
     edge = datetime(2026, 9, 21, tzinfo=UTC)  # 09-10 ends 09-11 00:00; + 10 days
     assert b.grade(look=edge).unresolved == []
-    assert b.grade(look=edge + timedelta(seconds=1)).unresolved == [
+    assert b.grade(look=edge + timedelta(microseconds=1)).unresolved == [
         f"{cid} (no determination in the store)"
     ]
 

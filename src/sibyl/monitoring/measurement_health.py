@@ -174,6 +174,14 @@ STALE_OPEN_THRESHOLD_HOURS: dict[str, int] = {
     # so it would have pushed the count decisively over and turned the surface red
     # with the wrong diagnosis — "a settlement-stream drop" for events that have
     # not occurred yet. Derivation, not a guess: p95 304.7h + ~1d grace.
+    #
+    # Since #2395 a record-only row with no venue verdict stays open, correctly, up to
+    # VENUE_SETTLEMENT_BOUND (10 days) past its target day's UTC end. A row predicted a
+    # week ahead can therefore be legitimately open for ~18 days and count here as
+    # stale. That is rare (17 of 3,415 archived events settled more than 24h late), and
+    # the check needs STALE_OPEN_FAIL_COUNT AND STALE_OPEN_FAIL_FRACTION to fail, so the
+    # window is unchanged. A weather stale_open warn is worth reading against that
+    # bound before it is read as a settlement-stream drop.
     "weather": 336,  # 14d
     "crypto": 24 * 21,  # covers the ">7d" horizon bucket + a wide grace (21d)
     "economics": 24 * 60,  # monthly-ish FRED/Fed releases; 60d grace
