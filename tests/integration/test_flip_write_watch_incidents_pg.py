@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -36,6 +37,7 @@ NOW = datetime.now(UTC)
 def _load() -> Any:
     spec = importlib.util.spec_from_file_location("flip_write_watch_script_pg", _SCRIPT)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # a dataclass resolves its module through sys.modules
     spec.loader.exec_module(mod)  # type: ignore[union-attr]
     return mod
 
@@ -241,3 +243,96 @@ def test_an_open_incident_s_failure_is_read_after_it_leaves_the_window(world: An
     assert run(lookback_days=1) == 0
     assert sent == ["flip_write_failed", "flip_write_failed", "flip_write_recovered"]
     assert _incidents(sdb)[0]["closing"] is True
+
+
+# ── round 3's fold (tau, on the round-3 panel) ─────────────────────────────────
+
+
+def test_m1_an_aged_incident_never_pulls_another_domain_s_aged_rows(world: Any) -> None:
+    """DeepSeek's CRITICAL, on real SQL: weather open and aged; crypto has two AGED failures
+    with ids above weather's floor and no incident. They are fetched (verdict_id >= the
+    floor) and must be DROPPED (out of the window, and crypto reaches back nowhere)."""
+    sdb, _store, run, sent = world
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=10))
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=9))
+    assert run(lookback_days=30) == 42
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=8), domain="crypto")
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=7), domain="crypto")
+    assert run(lookback_days=1) == 0
+    assert sent == ["flip_write_failed"]  # weather's page only; crypto never pages
+
+
+def test_m1_two_open_incidents_the_lower_one_still_re_pages(world: Any) -> None:
+    """Weather recorded LOW, crypto recorded HIGH, both aged. A new weather failure inside
+    the window, read back to weather's paged failure, is a streak of 2: re-page."""
+    sdb, _store, run, sent = world
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=20))
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=19))
+    assert run(lookback_days=30) == 42  # weather pages
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=10), domain="crypto")
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=9), domain="crypto")
+    assert run(lookback_days=30) == 42  # crypto pages; weather standing
+    assert sent == ["flip_write_failed", "flip_write_failed"]
+    w3 = _verdict(sdb, "INSUFFICIENT", NOW - timedelta(hours=1))
+    assert run(lookback_days=1) == 42
+    assert sent == ["flip_write_failed"] * 3
+    (weather,) = [r for r in _incidents(sdb) if int(r["recorded"]) == w3]
+    assert weather["state"] == "open"
+
+
+def test_m3_a_run_holding_the_lock_leaves_this_one_sending_nothing(world: Any) -> None:
+    sdb, _store, run, sent = world
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=2))
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=1))
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("sibyl.flip_write_watch",))
+        assert run() == 1
+    assert sent == [] and _incidents(sdb) == []
+    assert run() == 42 and sent == ["flip_write_failed"]  # released: the next run pages
+
+
+@pytest.mark.parametrize("state", ["investigating", "draft_pending_review"])
+def test_m5_every_active_state_reads_active(world: Any, state: str) -> None:
+    sdb, store, _run, _sent = world
+    inc = store.record(
+        signature_hash="s", signature_debug="s", event_type="flip_write_failed",
+        domain="weather", entity=None, severity="critical",
+        payload={"message": "m", "details": {"failure_verdict_id": 7}},
+    ).id  # fmt: skip
+    sdb.execute("UPDATE incidents SET state = %s WHERE id = %s", (state, inc))
+    (row,) = store.latest_incidents("flip_write_failed")
+    assert (row["state"], row["active"]) == (state, True)
+
+
+def test_m5_a_page_worthy_streak_cancels_a_scheduled_close(world: Any) -> None:
+    """The lifecycle: a scheduled close proceeds unless a page-worthy streak returns; its
+    page re-fires the incident and NULLs recovery_pending_since."""
+    sdb, _store, run, sent = world
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=5))
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=4))
+    run()
+    _verdict(sdb, "PASS", NOW - timedelta(days=3), kind=None)
+    run()
+    assert _incidents(sdb)[0]["closing"] is True
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=2))
+    assert run() == 0 and _incidents(sdb)[0]["closing"] is True  # one failure: it proceeds
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=1))
+    assert run() == 42
+    (inc,) = _incidents(sdb)
+    assert inc["closing"] is False and inc["state"] == "open"
+    assert sent == ["flip_write_failed", "flip_write_recovered", "flip_write_failed"]
+
+
+def test_m5_a_newest_failure_below_the_recorded_one_does_not_page(world: Any) -> None:
+    """Kills `>` → `!=`: the incident records a HIGHER failure than the streak's newest."""
+    sdb, _store, run, sent = world
+    _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=2))
+    f2 = _verdict(sdb, "INSUFFICIENT", NOW - timedelta(days=1))
+    run()
+    sdb.execute(
+        "UPDATE incidents SET payload = jsonb_set(payload, '{details,failure_verdict_id}', "
+        "to_jsonb(%s::bigint)) WHERE event_type = 'flip_write_failed'",
+        (f2 + 1000,),
+    )
+    assert run() == 42
+    assert sent == ["flip_write_failed"]

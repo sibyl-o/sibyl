@@ -46,8 +46,9 @@ FAILED_KINDS: tuple[str, ...] = ("registry_write_failed", "preregistration_faile
 #: Consecutive failed ROUNDS in one domain that page. One is expected now and then.
 PAGE_AT = 2
 
-#: How far back the archive is read. An OPEN incident extends the scan back to the
-#: failure it was paged for, however old: a window expiry never closes anything.
+#: How far back the archive is read. An ACTIVE incident extends ITS domain's scan back to
+#: the failure it was paged for, however old (the reach-back is unbounded in time): a
+#: window expiry never closes anything.
 LOOKBACK_DAYS = 180
 
 #: No open incident to reach back to (the largest bigint: selects nothing extra).
@@ -61,7 +62,8 @@ _KINDS_SQL = ", ".join(f"'{k}'" for k in FAILED_KINDS)
 
 ATTEMPTS_SQL = f"""
     SELECT verdict_id, domain, subject_id, outcome, decided_at, idempotency_key,
-           reason_detail->'write_failure' AS write_failure
+           reason_detail->'write_failure' AS write_failure,
+           decided_at >= now() - make_interval(days => %s) AS in_window
     FROM research_verdicts
     WHERE stage = 'auto_promote'
       AND (decided_at >= now() - make_interval(days => %s) OR verdict_id >= %s)
@@ -204,13 +206,26 @@ def flip_streaks(rows: Iterable[Mapping[str, Any]]) -> dict[str, Streak]:
 
 
 def read_attempts(
-    db: Any, lookback_days: int = LOOKBACK_DAYS, reach_back_to: int | None = None
+    db: Any, lookback_days: int = LOOKBACK_DAYS, reach_back: Mapping[str, int] | None = None
 ) -> list[dict[str, Any]]:
-    """The window's flip attempts, plus every attempt from ``reach_back_to`` (an open
-    incident's paged failure ``verdict_id``) on, however old (read-only). Raises when the
-    archive cannot be read: an unreadable archive cannot rule a streak out."""
-    reach = _NO_REACH if reach_back_to is None else int(reach_back_to)
-    return list(db.fetch_all_dicts(ATTEMPTS_SQL, (int(lookback_days), reach)) or [])
+    """The window's flip attempts, plus, PER DOMAIN, every attempt from that domain's
+    ``reach_back`` (its active incident's paged failure ``verdict_id``) on, however old
+    (read-only). One query fetches from the lowest bound; a row outside the window is kept
+    only when ITS OWN domain reaches back that far, so one domain's aged incident never
+    pulls another domain's aged rows into its streak. Raises when the archive cannot be
+    read: an unreadable archive cannot rule a streak out."""
+    reach = {str(d): int(v) for d, v in (reach_back or {}).items()}
+    floor = min(reach.values()) if reach else _NO_REACH
+    days = int(lookback_days)
+    out: list[dict[str, Any]] = []
+    for row in db.fetch_all_dicts(ATTEMPTS_SQL, (days, days, floor)) or []:
+        row = dict(row)
+        in_window = bool(row.pop("in_window", True))
+        bound = reach.get(str(row.get("domain")))
+        vid = row.get("verdict_id")
+        if in_window or (bound is not None and vid is not None and int(vid) >= bound):
+            out.append(row)
+    return out
 
 
 def read_malformed(db: Any, lookback_days: int = LOOKBACK_DAYS) -> dict[str, int]:

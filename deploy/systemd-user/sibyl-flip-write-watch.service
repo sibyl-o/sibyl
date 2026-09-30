@@ -2,10 +2,12 @@
 Description=Sibyl flip-write watch: page on a repeated infrastructure failure at a flip into shadow (#2427)
 After=network-online.target
 Wants=network-online.target
-# The watch's own failure (exit 1: the archive or the incident store unreadable,
-# incidents disabled, the detector raised) sends nothing by construction, so it must be
-# SEEN elsewhere: an instant critical alert (scripts/unit_failure_alert.py, event
-# "system", with the unit's status and journal tail), as sibyl-verdict-shepherd does.
+# The watch's own failure (exit 1) must be SEEN elsewhere: an instant critical alert
+# (scripts/unit_failure_alert.py, event "system", with the unit's status and journal
+# tail), as sibyl-verdict-shepherd does. Exit 1 BEFORE dispatch (another run holds the
+# run lock, the archive or the incident store unreadable, incidents disabled, the detector
+# raised) has sent nothing by construction; exit 1 AFTER dispatch (the store's re-read
+# failed) may have sent, and its journal says which.
 OnFailure=sibyl-alert@%N.service
 
 # RSI S3a-1 records a failed WRITE at the weather flip into shadow (an outage, migration
@@ -15,9 +17,10 @@ OnFailure=sibyl-alert@%N.service
 # only; it feeds no gate) and fires `flip_write_failed` (critical) when a domain's streak
 # of failed flip rounds first reaches 2 and on each NEW failure after that, never on a
 # day with no new attempt. Critical routes to the Slack PAGES channel (with the operator
-# mention) and to an incident (a deduped GitHub issue). `flip_write_recovered` fires once
-# a flip in that domain succeeds again after the paged failures, and stays pending until
-# the incident store shows the close scheduled.
+# mention) and to an incident (a deduped GitHub issue). `flip_write_recovered` fires when
+# the domain's active incident is fully cleared, and is retried until the incident store
+# shows the close scheduled. The incident store is the watch's truth; a scheduled close
+# proceeds unless a page-worthy streak returns.
 
 [Service]
 Type=oneshot

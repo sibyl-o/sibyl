@@ -17,6 +17,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
+import sys
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ _OCT1 = datetime.fromisoformat("2026-10-01T06:42:00+00:00")
 def _load() -> Any:
     spec = importlib.util.spec_from_file_location("flip_write_watch_script", _SCRIPT)
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # a dataclass resolves its module through sys.modules
     spec.loader.exec_module(mod)  # type: ignore[union-attr]
     return mod
 
@@ -67,22 +70,44 @@ class _Db:
     verdict_id reaches the open incident's paged failure (ATTEMPTS_SQL's two arms)."""
 
     def __init__(self, rows: list[dict[str, Any]], *, down: bool = False,
-                 malformed: dict[str, int] | None = None) -> None:  # fmt: skip
+                 malformed: dict[str, int] | None = None, lock_ok: bool = True) -> None:  # fmt: skip
         self.rows, self.down, self.malformed = rows, down, malformed or {}
         self.reach: list[int] = []
+        self.lock_ok = lock_ok
+        self.locks: list[str] = []
 
     def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
         if self.down:
             raise ConnectionError("could not connect to server")
         if "count(*)" in query:
             return [{"domain": d, "n": n} for d, n in self.malformed.items()]
-        _days, reach = params
-        self.reach.append(reach)
+        _days, _days2, floor = params
+        self.reach.append(floor)
         return [
-            {k: v for k, v in r.items() if k != "_in_window"}
+            {**{k: v for k, v in r.items() if k != "_in_window"}, "in_window": r["_in_window"]}
             for r in self.rows
-            if r["_in_window"] or r["verdict_id"] >= reach
+            if r["_in_window"] or r["verdict_id"] >= floor
         ]
+
+    @contextmanager
+    def transaction(self) -> Any:
+        """The run lock's transaction: ``pg_try_advisory_xact_lock`` answers ``lock_ok``."""
+        db = self
+
+        class _Cur:
+            def execute(self, query: str, params: Any = None) -> None:
+                assert "pg_try_advisory_xact_lock" in query, query
+                db.locks.append(params[0])
+
+            def fetchone(self) -> Any:
+                return (db.lock_ok,)
+
+        class _Conn:
+            @contextmanager
+            def cursor(self) -> Any:
+                yield _Cur()
+
+        yield _Conn()
 
 
 class _Store:
@@ -252,7 +277,8 @@ def test_a_failed_page_advances_nothing_and_is_retried_next_run(
     else:
         store.fail_record = True
     assert _run(tmp_path, rows) == DETECTED_EXIT_CODE
-    assert store.rows == {} and _artifact(tmp_path)["domains"]["weather"]["page_sent"] is False
+    assert store.rows == {}
+    assert _artifact(tmp_path)["domains"]["weather"]["page_sent"]["incident"] is False
     monkeypatch.undo()
     store.fail_record = False
     monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "1")
@@ -532,3 +558,165 @@ def test_the_watch_s_event_names_are_the_registered_ones() -> None:
         webhooks.EVENT_FLIP_WRITE_FAILED, webhooks.EVENT_FLIP_WRITE_RECOVERED,
     )  # fmt: skip
     assert webhooks.DEFAULT_SEVERITY[W.EVENT_FAILED] == "critical"
+
+
+# ═══ Round 3's fold (tau, on the round-3 panel) ═══════════════════════════════════
+
+
+def _incident(store: _Store, domain: str, recorded: Any, *, sig: str | None = None) -> int:
+    """An active incident as the store holds it (a hand-placed or legacy one when
+    ``recorded`` is not an int)."""
+    i = len(store.rows) + 1
+    details = {} if recorded is None else {"failure_verdict_id": recorded}
+    store.rows[i] = {"sig": sig or f"s{i}", "type": "flip_write_failed", "domain": domain,
+                     "count": 1, "closing": False, "state": "open",
+                     "payload": {"message": "m", "details": details}}  # fmt: skip
+    return i
+
+
+def test_m1_one_domain_s_aged_incident_never_pulls_another_domain_s_aged_rows(
+    tmp_path: Path, store: _Store
+) -> None:
+    """DeepSeek's CRITICAL: weather open and aged (recorded 500); crypto has two AGED
+    failures (1001, 1002) and no incident. The global floor fetched crypto's aged rows too
+    and paged a quiet domain. Per domain: crypto sends nothing."""
+    _incident(store, "weather", 500)
+    rows = [
+        _failed(5, vid=500, in_window=False),
+        _failed(6, "crypto", vid=1001, in_window=False),
+        _failed(7, "crypto", vid=1002, in_window=False),
+    ]
+    sent = _Sent()
+    assert _run(tmp_path, [], sent, db=_Db(rows)) == 0
+    assert sent.sent == []
+
+
+def test_m1_two_open_incidents_the_lower_one_still_re_pages(tmp_path: Path, store: _Store) -> None:
+    """Recorded 50 (weather) and 300 (crypto). Weather's aged paged failure (50) plus a new
+    failure in the window is a streak of 2 → re-page. A floor at the MAX (300) loses 50."""
+    _incident(store, "weather", 50)
+    _incident(store, "crypto", 300)
+    rows = [_failed(5, vid=50, in_window=False), _failed(40, vid=400),
+            _failed(30, "crypto", vid=300, in_window=False)]  # fmt: skip
+    sent = _Sent()
+    assert _run(tmp_path, [], sent, db=_Db(rows)) == DETECTED_EXIT_CODE
+    assert [d["domain"] for e, _s, d, _m in sent.sent] == ["weather"]
+
+
+def test_m2_a_later_domain_s_bad_data_sends_nothing_at_all(
+    tmp_path: Path, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two-phase: crypto would page, weather's decision raises → exit 1, NOTHING sent
+    (the loop used to page crypto before weather broke the run)."""
+    real = S._decide
+
+    def decide(domain: str, streak: Any, incident: Any) -> Any:
+        if domain == "weather":
+            raise ValueError("bad data")
+        return real(domain, streak, incident)
+
+    monkeypatch.setattr(S, "_decide", decide)
+    sent = _Sent()
+    rows = [_failed(5, "crypto"), _failed(12, "crypto"), _failed(5), _failed(12)]
+    assert _run(tmp_path, rows, sent) == 1
+    assert sent.sent == [] and store.rows == {}
+    assert "detector raised" in _artifact(tmp_path)["error"]
+
+
+def test_m2_a_failed_re_read_after_dispatch_exits_1_saying_sends_may_have_happened(
+    tmp_path: Path, store: _Store, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls = {"n": 0}
+    real = store.latest_incidents
+
+    def flaky(event_type: str) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise ConnectionError("incidents: gone")
+        return real(event_type)
+
+    monkeypatch.setattr(store, "latest_incidents", flaky)
+    sent = _Sent()
+    with caplog.at_level(logging.ERROR, logger="flip_write_watch"):
+        assert _run(tmp_path, [_failed(5), _failed(12)], sent) == 1
+    assert sent.events() == ["flip_write_failed"]  # it DID go out
+    assert any("MAY have happened" in r.getMessage() for r in caplog.records)
+    assert "may have happened" in _artifact(tmp_path)["error"]
+
+
+def test_m3_a_run_already_holding_the_lock_means_this_one_sends_nothing(
+    tmp_path: Path, store: _Store
+) -> None:
+    db = _Db([_failed(5), _failed(12)], lock_ok=False)
+    sent = _Sent()
+    assert _run(tmp_path, [], sent, db=db) == 1
+    assert sent.sent == [] and store.rows == {} and db.reach == []  # not even read
+    assert db.locks == [S.RUN_LOCK_KEY]
+    assert "holds the run lock" in _artifact(tmp_path)["error"]
+
+
+def test_m3_the_lock_is_taken_on_every_run(tmp_path: Path, store: _Store) -> None:
+    db = _Db([_failed(5)])
+    assert _run(tmp_path, [], db=db) == 0
+    assert db.locks == [S.RUN_LOCK_KEY]
+
+
+def test_m4_an_unreadable_watermark_refuses_recovery_and_warns_naming_the_incident(
+    tmp_path: Path, store: _Store, caplog: pytest.LogCaptureFixture
+) -> None:
+    inc = _incident(store, "weather", None)
+    sent = _Sent()
+    with caplog.at_level(logging.WARNING, logger="flip_write_watch"):
+        assert _run(tmp_path, [_failed(5), _passed(12)], sent) == 0
+    assert sent.sent == [] and store.rows[inc]["closing"] is False
+    assert any("no readable failure watermark" in r.getMessage() and f" {inc} " in r.getMessage()
+               for r in caplog.records)  # fmt: skip
+
+
+def test_m4_an_unreadable_watermark_still_pages_fail_open(tmp_path: Path, store: _Store) -> None:
+    _incident(store, "weather", "not-a-number")
+    sent = _Sent()
+    assert _run(tmp_path, [_failed(5), _failed(12)], sent) == DETECTED_EXIT_CODE
+    assert sent.events() == ["flip_write_failed"]
+
+
+def test_m4_a_digit_string_watermark_is_read(tmp_path: Path, store: _Store) -> None:
+    _incident(store, "weather", "120")
+    sent = _Sent()
+    assert _run(tmp_path, [_failed(5), _failed(12)], sent) == DETECTED_EXIT_CODE
+    assert sent.sent == []  # 120 is already paged: standing
+
+
+def test_m4b_an_unreadable_watermark_reads_its_domain_s_whole_history(
+    tmp_path: Path, store: _Store
+) -> None:
+    """Nothing of that domain ages out while a human looks (verdict_id >= 0)."""
+    _incident(store, "weather", None)
+    db = _Db([_failed(5, vid=50, in_window=False), _failed(6, vid=60, in_window=False)])
+    assert _run(tmp_path, [], db=db) == DETECTED_EXIT_CODE  # both aged failures read
+    assert db.reach == [0]
+
+
+def test_m6_a_page_in_the_store_that_slack_refused_warns_once(
+    tmp_path: Path, store: _Store, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:  # fmt: skip
+    from sibyl.monitoring import webhooks
+
+    monkeypatch.setattr(webhooks.WebhookNotifier, "notify_sync", lambda self, *a, **k: False)
+    with caplog.at_level(logging.WARNING, logger="flip_write_watch"):
+        assert _run(tmp_path, [_failed(5), _failed(12)]) == DETECTED_EXIT_CODE
+    assert _recorded(store) == 120  # it landed
+    assert _artifact(tmp_path)["domains"]["weather"]["page_sent"] == {
+        "slack": False,
+        "incident": True,
+    }
+    warned = [r for r in caplog.records if "Slack did not take it" in r.getMessage()]
+    assert len(warned) == 1 and "weather" in warned[0].getMessage()
+
+
+def test_extract_entity_is_public_and_the_old_name_is_the_same() -> None:
+    from sibyl.monitoring import incident_ingress as I
+
+    assert I._extract_entity is I.extract_entity
+    assert I.extract_entity({"model": "weather_blend_x"}) == "weather_blend_x"
