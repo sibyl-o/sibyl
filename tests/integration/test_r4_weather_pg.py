@@ -38,11 +38,11 @@ PreconditionError, never a silently different read.
 from __future__ import annotations
 
 import os
-import sys
 import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -219,16 +219,26 @@ def test_a_failure_mid_transaction_leaves_no_row(sibyl_db):
     assert row is not None and row["n"] == 0
 
 
-def test_every_xfail_here_expects_only_the_requirement():
-    marks = r4_xfail.xfail_marks(sys.modules[__name__])
-    assert {name for name, _ in marks} == {
+#: Every R4 xfail in this file (see the unit half's discipline tests for the rest).
+EXPECTED_XFAILS = frozenset(
+    {
         "test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict",
         "test_b3_the_orphan_query_counts_a_scalar_capture",
         "test_b4_a_verdict_published_after_24h_is_captured_and_used",
-    }, "an xfail was added, moved or removed: list it here"
-    for name, mark in marks:
-        assert mark.kwargs.get("raises") is RequirementUnmet, name
-        assert mark.kwargs.get("strict") is True, name
+    }
+)
+
+
+def test_every_collected_xfail_expects_only_the_requirement(request):
+    """Round 3: the COLLECTED items' EFFECTIVE markers, not this module's decorators."""
+    here = Path(__file__)
+    mine = [i for i in request.session.items if Path(str(i.path)) == here]
+    require(any(i.nodeid == request.node.nodeid for i in mine), "this file was not collected")
+    assert r4_xfail.bad_xfails(mine) == []
+    marked = {i.originalname for i in mine if next(i.iter_markers("xfail"), None) is not None}
+    assert marked <= EXPECTED_XFAILS, f"an xfail was added: {marked - EXPECTED_XFAILS}"
+    expected_here = {i.originalname for i in mine} & EXPECTED_XFAILS
+    assert expected_here <= marked, f"an xfail was removed: {expected_here - marked}"
 
 
 # ══ B6: a market under outcome review ═════════════════════════════════════════════
@@ -384,17 +394,21 @@ def test_b4_a_verdict_published_after_24h_is_captured_and_used(
         _require_absent(tx, markets)
         run = r4._run_sweeps(monkeypatch, markets, hours, db=tx)
     dead = run.trader._forecast_dead_letter.get("weather", set())
+    # Everything the requirement reads is computed first: the block holds only assertions.
+    never_reasked = sorted(
+        t
+        for t in late
+        if not any(
+            at >= r4._ts(markets[t]["settlement_ts"]) and t in batch for at, batch in run.batches
+        )
+    )
+    binary = {t for t in late if markets[t]["result"] in ("yes", "no")}
+    used = {t: run.settled.get(t, (None, None))[1] for t in binary}
+    venue = {t: markets[t]["result"] == "yes" for t in binary}
     with requirement():
         assert late & dead == set(), f"dead-lettered: {sorted(late & dead)}"
-        for ticker in sorted(late):
-            settled_at = r4._ts(markets[ticker]["settlement_ts"])
-            assert any(at >= settled_at and ticker in batch for at, batch in run.batches), (
-                f"{ticker} never re-asked"
-            )
-            if markets[ticker]["result"] in ("yes", "no"):
-                assert run.settled.get(ticker, (None, None))[1] is (
-                    markets[ticker]["result"] == "yes"
-                ), ticker
+        assert never_reasked == [], f"never re-asked after the venue settled: {never_reasked}"
+        assert used == venue, f"not settled on the venue's verdict: {used} vs {venue}"
 
 
 def test_b4_control_cells_settled_inside_the_window_settle_through_the_store(

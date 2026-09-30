@@ -861,52 +861,61 @@ class TestB3LastFairPrice:
             assert "venue_fractional_settle=" in r.notes, r.notes
             assert "event_unreadable" not in r.notes, r.notes
 
+    ENTRY_CENTS, QTY = 40, 10
+
+    def _held(self, monkeypatch: pytest.MonkeyPatch, held: str) -> Any:
+        """A REAL PnLTracker holding QTY YES at ENTRY_CENTS on ``held``, swept by the real
+        expiry path with the settler on this event's captures. The booked value is read
+        off the tracker's own P&L, so no call shape is assumed."""
+        from sibyl.markets.base import Side
+        from sibyl.monitoring.pnl_tracker import PnLTracker
+
+        tracker = PnLTracker(initial_equity_cents=100_000)
+        tracker.record_fill(held, Side.YES, self.ENTRY_CENTS, self.QTY)
+        trader = sweep_seam._bare_trader()
+        trader._pnl_tracker = tracker
+        trader._contract_settler = _settler(
+            monkeypatch, _final_captures(self._markets()), now=self.AFTER
+        )
+        trader._settle_expired()
+        return tracker
+
     @pytest.mark.xfail(
         strict=True,
         raises=_RequirementUnmet,
         reason="#2393: a held position on a result='scalar' cell is booked at the venue's "
         "settlement value, not left open with a warning every cycle",
     )
-    def test_a_held_position_on_a_scalar_cell_does_not_stay_open(
+    def test_a_held_position_on_a_scalar_cell_is_paid_the_venues_value(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """The PAYMENT, as a value: the venue settled B80.5 at settlement_value_dollars
+        0.9900, i.e. 99 cents a contract (money is in cents). QTY YES bought at ENTRY_CENTS
+        must realize (99 - ENTRY_CENTS) x QTY. A binary booking realizes (100 - ENTRY) x QTY
+        or -ENTRY x QTY, and leaving it open realizes nothing: all three fail. How the fix
+        books it is its own choice; this reads only the tracker's P&L (round 3: round 2
+        accepted "some 99 in any tracker call")."""
         held = "KXHIGHMIA-26APR11-B80.5"
-        markets = self._markets()
+        market = self._markets()[held]
         _require(
-            (markets[held]["result"], markets[held]["settlement_value_dollars"])
-            == ("scalar", "0.9900"),
+            (market["result"], market["settlement_value_dollars"]) == ("scalar", "0.9900"),
             "the fixture's scalar cell moved",
         )
-        trader = sweep_seam._bare_trader()
-        trader._contract_settler = _settler(monkeypatch, _final_captures(markets), now=self.AFTER)
-        trader._pnl_tracker.open_position_ids = {held}
-        trader._pnl_tracker.settle_contract.return_value = None
-        trader._settle_expired()
-        booked = [c for c in trader._pnl_tracker.mock_calls if held in c.args]
+        tracker = self._held(monkeypatch, held)
+        still_open, realized = held in tracker.open_position_ids, tracker.realized_pnl_cents
         with _requirement():
-            assert held in trader._settled_contract_ids, "the position is still open"
-            # The PAYMENT: booked at the venue's value, settlement_value_dollars 0.9900 =
-            # 99 cents (money is in cents). Which tracker call carries it is the fix's to
-            # choose; a bare settle_contract(cid, True/False) cannot, since 0.99 is neither
-            # a win nor a loss.
-            assert any(99 in (*c.args[1:], *c.kwargs.values()) for c in booked), booked
-            assert not any(
-                c.args in ((held, True), (held, False)) and not c.kwargs for c in booked
-            ), booked
+            assert not still_open, "the position is still open"
+            assert realized == (99 - self.ENTRY_CENTS) * self.QTY, realized
 
-    def test_control_a_held_position_on_a_no_cell_settles(
+    def test_control_a_held_position_on_a_no_cell_is_paid_zero(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """The same real path on the event's ``no`` cell: settled, and the YES position
+        realizes -ENTRY x QTY, today and after #2393."""
         held = "KXHIGHMIA-26APR11-T76"
-        trader = sweep_seam._bare_trader()
-        trader._contract_settler = _settler(
-            monkeypatch, _final_captures(self._markets()), now=self.AFTER
-        )
-        trader._pnl_tracker.open_position_ids = {held}
-        trader._pnl_tracker.settle_contract.return_value = None
-        trader._settle_expired()
-        assert held in trader._settled_contract_ids
-        trader._pnl_tracker.settle_contract.assert_called_once_with(held, False)
+        tracker = self._held(monkeypatch, held)
+        assert held not in tracker.open_position_ids
+        assert tracker.realized_pnl_cents == -self.ENTRY_CENTS * self.QTY
 
     @pytest.mark.xfail(
         strict=True,
@@ -925,8 +934,11 @@ class TestB3LastFairPrice:
             if m["result"] == "no"
         ]
         _, report = agreement_seam._evaluate(rows, dets)
+        n_scalar = sum(n for state, n in report.state_counts.items() if "scalar" in state.lower())
         with _requirement():
-            assert "scalar" in json.dumps(report.to_dict(), default=str)
+            # The named STATE the reason describes, counting the event's two scalar captures
+            # (B80.5, B78.5): not 'scalar' anywhere in the serialised report (round 3).
+            assert n_scalar == 2, report.state_counts
 
     # The agreement check's ORPHAN count is SQL (``_VENUE_SETTLED_SQL``), which no fake here
     # executes: its xfail runs the real query on Postgres
@@ -1437,21 +1449,153 @@ class TestB13OperatorSet:
 # ══ the xfail discipline itself (round 2) ════════════════════════════════════════
 
 
-class TestTheXfailDiscipline:
-    def test_every_xfail_here_expects_only_the_requirement(self) -> None:
-        import sys
+#: Both R4 files: this one, and the Postgres half.
+R4_FILES = (Path(__file__), Path(__file__).parents[2] / "integration" / "test_r4_weather_pg.py")
 
-        marks = r4_xfail.xfail_marks(sys.modules[__name__])
-        assert {name for name, _ in marks} == {
+#: A subprocess collects these with pytest itself, so the markers are pytest's own
+#: resolution: V3 a class-level xfail, V4 a pytest.param's, V5 an imperative xfail, V6 an
+#: inherited method's (the round-2 verify's escapes), and a GOOD control.
+_ESCAPES = """\
+import pytest
+from unit.reality.r4_xfail import RequirementUnmet
+
+
+@pytest.mark.xfail(raises=AssertionError, strict=True)
+class TestClassLevel:
+    def test_v3(self):
+        assert False
+
+
+@pytest.mark.parametrize(
+    "x", [pytest.param(1, marks=pytest.mark.xfail(raises=AssertionError, strict=True))]
+)
+def test_v4(x):
+    assert False
+
+
+def test_v5():
+    try:
+        assert False
+    except AssertionError:
+        pytest.xfail("imperative")
+
+
+class _Base:
+    @pytest.mark.xfail(raises=AssertionError, strict=True)
+    def test_v6(self):
+        assert False
+
+
+class TestInherited(_Base):
+    pass
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True)
+def test_good():
+    raise RequirementUnmet("the requirement")
+"""
+
+_ESCAPES_CONFTEST = """\
+import json
+import pathlib
+
+from unit.reality.r4_xfail import bad_xfails
+
+
+def pytest_collection_modifyitems(items):
+    out = pathlib.Path(__file__).with_name("problems.json")
+    out.write_text(json.dumps(bad_xfails(items)))
+"""
+
+
+def _qualname(item: Any) -> str:
+    return f"{item.cls.__name__}.{item.originalname}" if item.cls else item.originalname
+
+
+class TestTheXfailDiscipline:
+    #: Every R4 xfail in this file. A collected item carrying an xfail must be one of
+    #: these, and one of these that is collected must carry it.
+    EXPECTED_XFAILS = frozenset(
+        {
             "TestB3LastFairPrice.test_the_scorer_names_a_fractional_settle",
-            "TestB3LastFairPrice.test_a_held_position_on_a_scalar_cell_does_not_stay_open",
+            "TestB3LastFairPrice.test_a_held_position_on_a_scalar_cell_is_paid_the_venues_value",
             "TestB3LastFairPrice.test_the_agreement_check_surfaces_the_scalar_capture",
             "TestB8AfterFinalization.test_a_finalized_market_is_asked_again_later",
             "TestB9SourceSubstitution.test_the_capture_records_the_named_station",
-        }, "an xfail was added, moved or removed: list it here"
-        for name, mark in marks:
-            assert mark.kwargs.get("raises") is _RequirementUnmet, name
-            assert mark.kwargs.get("strict") is True, name
+        }
+    )
+
+    def test_every_collected_xfail_expects_only_the_requirement(
+        self, request: pytest.FixtureRequest
+    ) -> None:
+        """Round 3: the COLLECTED items' EFFECTIVE markers (a class's, a pytest.param's, an
+        inherited method's count), not the decorators on this module's functions."""
+        mine = [i for i in request.session.items if Path(str(i.path)) == R4_FILES[0]]
+        _require(any(i.nodeid == request.node.nodeid for i in mine), "this file was not collected")
+        assert r4_xfail.bad_xfails(mine) == []
+        marked = {_qualname(i) for i in mine if next(i.iter_markers("xfail"), None) is not None}
+        assert marked <= self.EXPECTED_XFAILS, (
+            f"an xfail was added: {marked - self.EXPECTED_XFAILS}"
+        )
+        expected_here = {_qualname(i) for i in mine} & self.EXPECTED_XFAILS
+        assert expected_here <= marked, f"an xfail was removed: {expected_here - marked}"
+
+    def test_no_r4_file_calls_an_imperative_xfail(self) -> None:
+        for path in R4_FILES:
+            assert r4_xfail.imperative_xfails(path.read_text()) == [], path.name
+
+    def test_every_requirement_block_holds_only_assertions(self) -> None:
+        for path in R4_FILES:
+            assert r4_xfail.requirement_block_violations(path.read_text()) == [], path.name
+
+    def test_every_escape_the_verify_found_is_caught(self, tmp_path: Path) -> None:
+        """V3-V6 as REDS. The markers of V3, V4 and V6 are read by the same checker from
+        items pytest itself collected; V5 has no marker at all, and the source ban finds it.
+        The GOOD control is not reported."""
+        import os
+        import subprocess
+        import sys
+
+        (tmp_path / "test_escapes.py").write_text(_ESCAPES)
+        (tmp_path / "conftest.py").write_text(_ESCAPES_CONFTEST)
+        (tmp_path / "pytest.ini").write_text("[pytest]\n")
+        tests_dir = str(Path(__file__).parents[2])
+        env = {**os.environ, "PYTHONPATH": tests_dir}
+        run = subprocess.run(
+            [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
+             "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path),
+             str(tmp_path / "test_escapes.py")],
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=50,
+        )  # fmt: skip
+        _require(run.returncode == 0, f"the collection itself failed: {run.stdout[-2000:]}")
+        problems = json.loads((tmp_path / "problems.json").read_text())
+        for escape in ("TestClassLevel::test_v3", "test_v4[", "TestInherited::test_v6"):
+            assert any(escape in p for p in problems), (escape, problems)
+        assert not any("test_good" in p or "test_v5" in p for p in problems), problems
+        v5_line = _ESCAPES.splitlines().index('        pytest.xfail("imperative")') + 1
+        assert r4_xfail.imperative_xfails(_ESCAPES) == [v5_line]
+
+    def test_the_block_checker_refuses_a_seam_a_method_and_a_statement(self) -> None:
+        """The verify's round-2 mutant b: a seam called INSIDE the block would have its own
+        AssertionError counted as the requirement."""
+        check = r4_xfail.requirement_block_violations
+        assert check("with requirement():\n    assert seam() == 1\n") == [
+            "line 2: call to seam in a requirement"
+        ]
+        assert check("with requirement():\n    assert d.get('k')\n") == [
+            "line 2: call to d.get in a requirement"
+        ]
+        assert check("with _requirement():\n    x = 1\n    assert x\n") == [
+            "line 2: Assign in a requirement block"
+        ]
+        ok = "with requirement():\n    for x in sorted(xs):\n        assert len(x) == 1, repr(x)\n"
+        assert check(ok) == []
+
+    def test_the_imperative_checker_finds_both_spellings(self) -> None:
+        find = r4_xfail.imperative_xfails
+        assert find("import pytest\n\ndef t():\n    pytest.xfail('x')\n") == [4]
+        assert find("from pytest import xfail as xf\n\nxf('y')\n") == [3]
+        assert find("import pytest\n\n@pytest.mark.xfail(strict=True)\ndef t():\n    pass\n") == []
 
     def test_only_an_assertion_inside_the_requirement_block_is_the_expected_failure(
         self,
@@ -1459,9 +1603,11 @@ class TestTheXfailDiscipline:
         with pytest.raises(_RequirementUnmet):
             with _requirement():
                 assert False, "the requirement"  # noqa: PT015
-        # A crash INSIDE the block is not the requirement either: it stays itself.
+        # A crash INSIDE the block is not the requirement either: it stays itself. (Bound
+        # to a name first: this tests the helper, and is not an R4 requirement block.)
+        crash_block = _requirement()
         with pytest.raises(TypeError):
-            with _requirement():
+            with crash_block:
                 raise TypeError("a crash while checking")
         # A seam's own AssertionError (a fake's "unexpected statement") stays a plain one,
         # which raises=_RequirementUnmet does not admit: it turns the xfail red.

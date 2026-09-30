@@ -46,19 +46,91 @@ def requirement() -> Iterator[None]:
         raise RequirementUnmet(str(exc)) from exc
 
 
-def xfail_marks(module: Any) -> list[tuple[str, Any]]:
-    """Every ``xfail`` mark on a test function or a Test-class method of ``module``, with
-    the test's name: what a meta-test checks for ``raises=RequirementUnmet, strict=True``."""
-    out: list[tuple[str, Any]] = []
+# ── round 3 (tau): the discipline enforced on what pytest COLLECTS, and on the source ──
 
-    def visit(name: str, obj: Any) -> None:
-        out.extend((name, m) for m in getattr(obj, "pytestmark", []) if m.name == "xfail")
+#: The calls allowed inside a ``with requirement():`` block: builtins that only compute
+#: over their arguments. A seam called in the block would have its own AssertionError
+#: counted as the requirement (the verify's round-2 mutant b), so none is allowed there:
+#: call it before the block and assert on its result.
+ALLOWED_REQUIREMENT_CALLS = frozenset(
+    {"len", "any", "all", "sorted", "set", "sum", "isinstance", "repr", "str", "tuple", "list"}
+)
 
-    for name, obj in vars(module).items():
-        if name.startswith("test_"):
-            visit(name, obj)
-        elif name.startswith("Test") and isinstance(obj, type):
-            for attr, member in vars(obj).items():
-                if attr.startswith("test_"):
-                    visit(f"{name}.{attr}", member)
+
+def bad_xfails(items: Any) -> list[str]:
+    """Every EFFECTIVE xfail marker on the collected ``items`` (``iter_markers`` sees a
+    function's, its class's, its module's, a ``pytest.param``'s and an inherited
+    method's) that does not expect only the requirement: ``raises=RequirementUnmet``
+    and ``strict=True``."""
+    out: list[str] = []
+    for item in items:
+        for mark in item.iter_markers("xfail"):
+            raises, strict = mark.kwargs.get("raises"), mark.kwargs.get("strict")
+            if raises is not RequirementUnmet or strict is not True:
+                out.append(f"{item.nodeid}: xfail(raises={raises!r}, strict={strict!r})")
+    return out
+
+
+def imperative_xfails(source: str) -> list[int]:
+    """Lines calling ``pytest.xfail(...)`` (or a bare ``xfail(...)`` imported from pytest):
+    an imperative xfail has no ``raises=`` at all, so it would mark ANY failure expected."""
+    import ast
+
+    tree = ast.parse(source)
+    imported = {
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "pytest"
+        for alias in node.names
+        if alias.name == "xfail"
+    }
+    lines = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if (isinstance(func, ast.Attribute) and func.attr == "xfail"
+                and isinstance(func.value, ast.Name) and func.value.id == "pytest") or (
+                isinstance(func, ast.Name) and func.id in imported):  # fmt: skip
+            lines.append(node.lineno)
+    return lines
+
+
+def requirement_block_violations(source: str) -> list[str]:
+    """What is not allowed inside a ``with requirement():`` block: any statement other
+    than ``assert`` (or a ``for`` loop of them), and any call outside
+    :data:`ALLOWED_REQUIREMENT_CALLS` (a method call included)."""
+    import ast
+
+    def is_requirement(expr: Any) -> bool:
+        if not isinstance(expr, ast.Call):
+            return False
+        func = expr.func
+        return (isinstance(func, ast.Name) and func.id in {"requirement", "_requirement"}) or (
+            isinstance(func, ast.Attribute) and func.attr == "requirement"
+        )
+
+    out: list[str] = []
+
+    def check_calls(node: Any) -> None:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Call) and not (
+                isinstance(sub.func, ast.Name) and sub.func.id in ALLOWED_REQUIREMENT_CALLS
+            ):
+                out.append(f"line {sub.lineno}: call to {ast.unparse(sub.func)} in a requirement")
+
+    def check_body(stmts: list[Any]) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, ast.Assert):
+                check_calls(stmt)
+            elif isinstance(stmt, ast.For) and not stmt.orelse:
+                check_calls(stmt.target)
+                check_calls(stmt.iter)
+                check_body(stmt.body)
+            else:
+                out.append(f"line {stmt.lineno}: {type(stmt).__name__} in a requirement block")
+
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.With) and any(is_requirement(i.context_expr) for i in node.items):
+            check_body(node.body)
     return out
