@@ -304,6 +304,20 @@ def test_an_operator_close_then_a_new_failure_pages_a_new_incident(
     assert len(store.rows) == 2 and _recorded(store) == 190
 
 
+def test_an_operator_close_then_a_pass_sends_no_recovery_and_reaches_back_nothing(
+    tmp_path: Path, store: _Store
+) -> None:
+    """A closed incident is no one's to recover, and it no longer bounds the scan."""
+    from sibyl.monitoring import flip_write_watch as W
+
+    _run(tmp_path, [_failed(5), _failed(12)])
+    store.operator_close(1)
+    db = _Db([_failed(5), _failed(12), _passed(19)])
+    sent = _Sent()
+    assert _run(tmp_path, [], sent, db=db) == 0
+    assert sent.sent == [] and db.reach == [W._NO_REACH]
+
+
 # ── recovery: a FULL clear, now, until the store shows the close scheduled ──────
 
 
