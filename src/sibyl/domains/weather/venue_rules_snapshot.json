@@ -1,0 +1,371 @@
+{
+ "captured_at": "2026-09-30T16:38:56Z",
+ "captured_by": "sibyl-12, read-only public GETs (Kalshi trade-api v2, unauthenticated; api.weather.gov)",
+ "inactive_daily_high_series": [
+  "KXHIGHHOU",
+  "KXHIGHOU",
+  "KXHIGHTCYYZ",
+  "KXHIGHTEBBR",
+  "KXHIGHTEDDB",
+  "KXHIGHTEDDF",
+  "KXHIGHTEGLL",
+  "KXHIGHTEHAM",
+  "KXHIGHTKSAN",
+  "KXHIGHTLFPG",
+  "KXHIGHTLSGG",
+  "KXHIGHTLTFM",
+  "KXHIGHTMMMX",
+  "KXHIGHTOMDB",
+  "KXHIGHTRJTT",
+  "KXHIGHTRKSI",
+  "KXHIGHTSBGR",
+  "KXHIGHTVABB",
+  "KXHIGHTVHHH",
+  "KXHIGHTWSSS",
+  "KXHIGHTYSSY",
+  "KXHIGHTZBAA",
+  "KXHIGHTZSPD",
+  "KXHIGHUS"
+ ],
+ "kalshi_base": "https://api.elections.kalshi.com/trade-api/v2",
+ "nws_stations": {
+  "KATL": {
+   "lat": 33.64028,
+   "lon": -84.42694,
+   "name": "Atlanta, Hartsfield - Jackson Atlanta International Airport",
+   "tz": "America/New_York"
+  },
+  "KAUS": {
+   "lat": 30.18304,
+   "lon": -97.67987,
+   "name": "Austin-Bergstrom International Airport",
+   "tz": "America/Chicago"
+  },
+  "KBOS": {
+   "lat": 42.36056,
+   "lon": -71.01056,
+   "name": "Boston, Logan International Airport",
+   "tz": "America/New_York"
+  },
+  "KDCA": {
+   "lat": 38.84833,
+   "lon": -77.03417,
+   "name": "Washington/Reagan National Airport, DC",
+   "tz": "America/New_York"
+  },
+  "KDEN": {
+   "lat": 39.84658,
+   "lon": -104.65622,
+   "name": "Denver, Denver International Airport",
+   "tz": "America/Denver"
+  },
+  "KDFW": {
+   "lat": 32.89743,
+   "lon": -97.02196,
+   "name": "Dallas/Fort Worth International Airport",
+   "tz": "America/Chicago"
+  },
+  "KEWR": {
+   "lat": 40.6825,
+   "lon": -74.16944,
+   "name": "Newark, Newark International Airport",
+   "tz": "America/New_York"
+  },
+  "KHOU": {
+   "lat": 29.6375,
+   "lon": -95.2825,
+   "name": "Houston, Houston Hobby Airport",
+   "tz": "America/Chicago"
+  },
+  "KLAS": {
+   "lat": 36.07188,
+   "lon": -115.1634,
+   "name": "Harry Reid International Airport",
+   "tz": "America/Los_Angeles"
+  },
+  "KLAX": {
+   "lat": 33.93806,
+   "lon": -118.38889,
+   "name": "Los Angeles, Los Angeles International Airport",
+   "tz": "America/Los_Angeles"
+  },
+  "KMDW": {
+   "lat": 41.78417,
+   "lon": -87.75528,
+   "name": "Chicago, Chicago Midway Airport",
+   "tz": "America/Chicago"
+  },
+  "KMIA": {
+   "lat": 25.79056,
+   "lon": -80.31639,
+   "name": "Miami, Miami International Airport",
+   "tz": "America/New_York"
+  },
+  "KMSP": {
+   "lat": 44.88306,
+   "lon": -93.22889,
+   "name": "Minneapolis, Minneapolis-St. Paul International Airport",
+   "tz": "America/Chicago"
+  },
+  "KMSY": {
+   "lat": 29.99278,
+   "lon": -90.25083,
+   "name": "New Orleans, New Orleans International Airport",
+   "tz": "America/Chicago"
+  },
+  "KNYC": {
+   "lat": 40.78333,
+   "lon": -73.96667,
+   "name": "New York City, Central Park",
+   "tz": "America/New_York"
+  },
+  "KOKC": {
+   "lat": 35.38861,
+   "lon": -97.60028,
+   "name": "Oklahoma City, Will Rogers World Airport",
+   "tz": "America/Chicago"
+  },
+  "KPHL": {
+   "lat": 39.87327,
+   "lon": -75.22678,
+   "name": "Philadelphia, Philadelphia International Airport",
+   "tz": "America/New_York"
+  },
+  "KPHX": {
+   "lat": 33.427799,
+   "lon": -112.003465,
+   "name": "Phoenix, Phoenix Sky Harbor International Airport",
+   "tz": "America/Phoenix"
+  },
+  "KSAN": {
+   "lat": 32.73361,
+   "lon": -117.18306,
+   "name": "San Diego International Airport",
+   "tz": "America/Los_Angeles"
+  },
+  "KSAT": {
+   "lat": 29.53278,
+   "lon": -98.46361,
+   "name": "San Antonio, San Antonio International Airport",
+   "tz": "America/Chicago"
+  },
+  "KSDF": {
+   "lat": 38.17406,
+   "lon": -85.7365,
+   "name": "Louisville Muhammad Ali International Airport",
+   "tz": "America/Kentucky/Louisville"
+  },
+  "KSEA": {
+   "lat": 47.44472,
+   "lon": -122.31361,
+   "name": "Seattle, Seattle-Tacoma International Airport",
+   "tz": "America/Los_Angeles"
+  },
+  "KSFO": {
+   "lat": 37.61961,
+   "lon": -122.36558,
+   "name": "San Francisco, San Francisco International Airport",
+   "tz": "America/Los_Angeles"
+  },
+  "KTTN": {
+   "lat": 40.27639,
+   "lon": -74.81639,
+   "name": "Trenton-Mercer Airport",
+   "tz": "America/New_York"
+  }
+ },
+ "series": {
+  "KXHIGHAUS": {
+   "rules_primary": "If the maximum temperature recorded at Austin (CLIAUS) for Oct 1, 2026, is between 87-88° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHAUS-26OCT01-B87.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Highest temperature in Austin"
+  },
+  "KXHIGHCHI": {
+   "rules_primary": "If the maximum temperature recorded at Chicago (CLIMDW) for Oct 1, 2026, is between 69-70° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHCHI-26OCT01-B69.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Highest temperature in Chicago"
+  },
+  "KXHIGHDEN": {
+   "rules_primary": "If the maximum temperature recorded at Denver (CLIDEN) for Oct 1, 2026, is between 66-67° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHDEN-26OCT01-B66.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Highest temperature in Denver"
+  },
+  "KXHIGHLAX": {
+   "rules_primary": "If the maximum temperature recorded at Los Angeles (CLILAX) for Oct 1, 2026, is between 79-80° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHLAX-26OCT01-B79.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Highest temperature in Los Angeles"
+  },
+  "KXHIGHMIA": {
+   "rules_primary": "If the maximum temperature recorded at Miami (CLIMIA) for Oct 1, 2026, is between 83-84° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHMIA-26OCT01-B83.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Highest temperature in Miami"
+  },
+  "KXHIGHNY": {
+   "rules_primary": "If the maximum temperature recorded at New York City (CLINYC) for Oct 1, 2026, is between 75-76° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHNY-26OCT01-B75.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Highest temperature in NYC"
+  },
+  "KXHIGHPHIL": {
+   "rules_primary": "If the maximum temperature recorded at Philadelphia (CLIPHL) for Oct 1, 2026, is between 78-79° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHPHIL-26OCT01-B78.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Highest temperature in Philadelphia"
+  },
+  "KXHIGHTATL": {
+   "rules_primary": "If the maximum temperature recorded at Atlanta (CLIATL) for Oct 1, 2026, is between 85-86° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTATL-26OCT01-B85.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Atlanta Max Temperature"
+  },
+  "KXHIGHTBOS": {
+   "rules_primary": "If the maximum temperature recorded at Boston (CLIBOS) for Oct 1, 2026, is between 75-76° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTBOS-26OCT01-B75.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Boston Maximum Daily Temperature"
+  },
+  "KXHIGHTDAL": {
+   "rules_primary": "If the maximum temperature recorded at Dallas (CLIDFW) for Oct 1, 2026, is between 81-82° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTDAL-26OCT01-B81.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Dallas Maximum Temperature"
+  },
+  "KXHIGHTDC": {
+   "rules_primary": "If the maximum temperature recorded at Washington DC (CLIDCA) for Oct 1, 2026, is between 82-83° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTDC-26OCT01-B82.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Washington DC Daily Max Temp"
+  },
+  "KXHIGHTEWR": {
+   "rules_primary": "If the maximum temperature recorded at Newark (CLIEWR) for Oct 1, 2026, is between 76-77° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTEWR-26OCT01-B76.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Newark, NJ (EWR) Daily Max Temp"
+  },
+  "KXHIGHTHOU": {
+   "rules_primary": "If the maximum temperature recorded at Houston (CLIHOU) for Oct 1, 2026, is between 90-91° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTHOU-26OCT01-B90.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Daily High Temperature Houston"
+  },
+  "KXHIGHTLV": {
+   "rules_primary": "If the maximum temperature recorded at Las Vegas (CLILAS) for Oct 1, 2026, is between 91-92° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTLV-26OCT01-B91.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Las Vegas Max Daily Temperature"
+  },
+  "KXHIGHTMIN": {
+   "rules_primary": "If the maximum temperature recorded at Minneapolis (CLIMSP) for Oct 1, 2026, is between 63-64° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTMIN-26OCT01-B63.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Minneapolis Daily High Temperature"
+  },
+  "KXHIGHTNOLA": {
+   "rules_primary": "If the maximum temperature recorded at New Orleans (CLIMSY) for Oct 1, 2026, is between 87-88° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTNOLA-26OCT01-B87.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "New Orleans Max temp Daily"
+  },
+  "KXHIGHTOKC": {
+   "rules_primary": "If the maximum temperature recorded at Oklahoma City (CLIOKC) for Oct 1, 2026, is between 79-80° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTOKC-26OCT01-B79.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Oklahoma City Maximum High Temperature"
+  },
+  "KXHIGHTPHX": {
+   "rules_primary": "If the maximum temperature recorded at Phoenix (CLIPHX) for Oct 1, 2026, is between 85-86° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTPHX-26OCT01-B85.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Phoenix High Temperature Daily"
+  },
+  "KXHIGHTSAN": {
+   "rules_primary": "If the maximum temperature recorded at San Diego (CLISAN) for Oct 1, 2026, is between 80-81° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTSAN-26OCT01-B80.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "High Temperature San Diego"
+  },
+  "KXHIGHTSATX": {
+   "rules_primary": "If the maximum temperature recorded at San Antonio (CLISAT) for Oct 1, 2026, is between 85-86° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTSATX-26OCT01-B85.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "San Antonio Daily Maximum Temperature"
+  },
+  "KXHIGHTSDF": {
+   "rules_primary": "If the maximum temperature recorded at Louisville (CLISDF) for Oct 1, 2026, is between 89-90° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTSDF-26OCT01-B89.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "HIGHEST Temperature SATX"
+  },
+  "KXHIGHTSEA": {
+   "rules_primary": "If the maximum temperature recorded at Seattle (CLISEA) for Oct 1, 2026, is between 63-64° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTSEA-26OCT01-B63.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Seattle Maximum Temperature Daily"
+  },
+  "KXHIGHTSFO": {
+   "rules_primary": "If the maximum temperature recorded at San Francisco (CLISFO) for Oct 1, 2026, is between 75-76° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTSFO-26OCT01-B75.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "San Francisco High Temperature Daily"
+  },
+  "KXHIGHTTTN": {
+   "rules_primary": "If the maximum temperature recorded at Trenton (CLITTN) for Oct 1, 2026, is between 76-77° fahrenheit according to The Weather Company, then the market resolves to Yes.",
+   "sample_market": "KXHIGHTTTN-26OCT01-B76.5",
+   "settlement_sources": [
+    "The Weather Company"
+   ],
+   "title": "Trenton, NJ Daily Max Temp"
+  }
+ }
+}
