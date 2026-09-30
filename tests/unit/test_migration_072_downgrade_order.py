@@ -9,8 +9,11 @@ PostgreSQL in ``tests/integration/test_live_gate_decisions_pg.py``.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import sys
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -27,6 +30,17 @@ class _Recorder:
 
 
 def _downgrade(monkeypatch: pytest.MonkeyPatch, *, override: bool) -> list[str]:
+    # The migration's only third-party import is `from alembic import op`. CI's unit job
+    # installs no `db` extra, so where alembic is absent give that import a stub to bind
+    # (every call below replaces `op` with `_Recorder`). A real alembic is left alone, and
+    # the stub leaves sys.modules with the test. Never importorskip: CI would then skip
+    # the lock -> count -> drop pin silently.
+    try:
+        importlib.import_module("alembic")
+    except ModuleNotFoundError:
+        stub = ModuleType("alembic")
+        stub.op = None  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "alembic", stub)
     spec = importlib.util.spec_from_file_location(
         "m072", _REPO / "migrations" / "versions" / "072_live_gate_decisions.py"
     )
@@ -44,16 +58,16 @@ def _downgrade(monkeypatch: pytest.MonkeyPatch, *, override: bool) -> list[str]:
 def test_the_downgrade_locks_then_counts_then_drops(monkeypatch: pytest.MonkeyPatch) -> None:
     sql = _downgrade(monkeypatch, override=False)
     guard = sql[0]
-    at = {
-        needle: guard.index(needle)
-        for needle in (
-            "LOCK TABLE live_gate_decisions IN ACCESS EXCLUSIVE MODE",
-            "LOCK TABLE model_registry_transitions IN ACCESS EXCLUSIVE MODE",
-            "SELECT count(*) INTO n_decisions",
-            "SELECT count(*) INTO n_transitions",
-            "RAISE EXCEPTION",
-        )
-    }
+    needles = (
+        "LOCK TABLE live_gate_decisions IN ACCESS EXCLUSIVE MODE",
+        "LOCK TABLE model_registry_transitions IN ACCESS EXCLUSIVE MODE",
+        "SELECT count(*) INTO n_decisions",
+        "SELECT count(*) INTO n_transitions",
+        "RAISE EXCEPTION",
+    )
+    missing = [n for n in needles if n not in guard]
+    assert missing == [], f"the downgrade guard lacks {missing}"
+    at = {needle: guard.index(needle) for needle in needles}
     assert list(at) == sorted(at, key=at.get), at  # lock, lock, count, count, raise
     first_drop = next(i for i, s in enumerate(sql) if s.startswith("DROP "))
     assert first_drop > 0 and all(not s.startswith("DROP ") for s in sql[:first_drop])
