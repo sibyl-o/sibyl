@@ -626,10 +626,10 @@ class AutoPromoteDecision:
     #: pre-registered live trial and this promotion's verdict (the M4 chain's identity).
     #: None for a rejection, or when the read failed.
     model_version: int | None = None
-    #: The id of the live trial frozen AT the flip (``promotion_trial_registry.trial_id``),
-    #: recorded only when the pre-registration wrote or found it: M4 binds a promotion to
-    #: that trial, so one registered later, even at the same version, is never borrowed.
-    #: None for a rejection, or when no trial was frozen.
+    #: The id of the live trial THIS flip created (``promotion_trial_registry.trial_id``,
+    #: the pre-registration's own ``RETURNING``): M4 binds a promotion to that trial, so one
+    #: registered later, or an earlier flip's (a conflict), is never borrowed. None for a
+    #: rejection, a conflict, or when no trial was frozen.
     trial_id: int | None = None
 
 

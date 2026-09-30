@@ -568,8 +568,11 @@ def test_the_classifier_reads_a_record_the_canary_actually_wrote():
     assert kw["idempotency_key"] == P.look1_key("weather_blend_x", 1)
     # Round 3 (Kimi): the writer label and stage the probe filters on are the WRITER's.
     assert kw["written_by"] == P.LOOK1_WRITER and kw["stage"] == "live_look1"
+    # decided_at is the database's now() (the writer never supplies it): any instant after
+    # the trial's registration, as a real look-1 is.
     look1 = {"outcome": kw["outcome"], "reason_code": kw["reason_code"],
-             "reason_detail": kw["reason_detail"], "decided_at": None}  # fmt: skip
+             "reason_detail": kw["reason_detail"],
+             "decided_at": "2026-11-02T07:00:00+00:00"}  # fmt: skip
     out = _m4(_promo(look1=look1))
     assert out["status"] == "PASS", out
 
@@ -677,8 +680,8 @@ def test_r3_promotions_that_name_no_trial_each_fail_by_name(monkeypatch, missing
 
 
 @pytest.mark.parametrize(
-    "sha", [None, "", "not-a-hash", "A" * 64, "a" * 63, 12345],
-    ids=["none", "empty", "text", "uppercase", "short", "number"],
+    "sha", [None, "", "not-a-hash", "A" * 64, "a" * 63, 12345, "a" * 64 + "z", "a" * 65],
+    ids=["none", "empty", "text", "uppercase", "short", "number", "trailing-char", "long"],
 )  # fmt: skip
 def test_s3a1_an_archived_look1_without_a_hash_is_a_named_fail(sha):
     look1 = _look1()
@@ -703,7 +706,8 @@ def test_s3a1_a_conflicting_archived_hash_is_named_drift():
     assert f"sha {'c' * 16}→{SHA[:16]}" in out["detail"], out
 
 
-@pytest.mark.parametrize("sha", [None, "", "x"], ids=["none", "empty", "text"])
+@pytest.mark.parametrize("sha", [None, "", "x", "a" * 64 + "z", "a" * 65],
+                         ids=["none", "empty", "text", "trailing-char", "long"])  # fmt: skip
 def test_a_recompute_without_a_hash_cannot_confirm(sha):
     """A recompute that returns no hash cannot confirm (SKIP), and is never a PASS."""
     out = _m4(_promo(recompute=_recompute(sha=sha)))
@@ -715,3 +719,114 @@ def test_a_recompute_that_no_longer_reaches_look1_is_drift_whatever_its_hash():
     longer reaches look-1. That is DRIFT (a FAIL), never a SKIP for the missing hash."""
     out = _m4(_promo(recompute=_recompute(sha=None, reached=False)))
     assert out["status"] == "FAIL" and "DRIFT" in out["detail"], out
+
+
+# ── PR-B round 4 (tau, 2026-09-30) ─────────────────────────────────────────────────────
+
+
+def _one(facts, name=NAME, version=None):
+    """``_one_m4`` of the promotion(s) of ``name`` (at ``version``), in read order."""
+    return [P._one_m4(p) for p in facts["promotions"]
+            if p["model_id"] == name and (version is None or p["model_version"] == version)]  # fmt: skip
+
+
+def test_r4_a_second_flip_that_hit_the_first_flips_trial_stamps_nothing_and_fails(monkeypatch):
+    """Item 1: a later flip of the same (model, version) met ON CONFLICT DO NOTHING, so it
+    stamps no trial (the writer no longer re-resolves the key to the EARLIER flip's
+    trial). M4 FAILs that promotion by name; the first still PASSes (control)."""
+    later = "2026-11-30T06:45:00+00:00"
+    db = _FakeDb(
+        promotions=[_promotion("1"), _promotion("1", trial_id=None, at=later)],
+        trials={(NAME, 1): [_trial(1)]}, look1s={_key(1): [_look1_row()]},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    first, second = _one(facts)
+    assert first[0] == "PASS", first
+    assert second[0] == "FAIL" and "no frozen trial id" in second[1], second
+
+
+def test_r4_a_forged_stamp_after_a_valid_chain_fails_by_name(monkeypatch):
+    """Item 2: the legit v2 is archived first (its look-1 pending), then a forged v1
+    stamping v2's trial. Deduped before the binding was checked, the forged one was
+    swallowed as a re-run of v2. Now it is read, found unbound, and named."""
+    db = _FakeDb(
+        promotions=[_promotion("2"), _promotion("1", trial_id=str(_tid(2)), at="2026-11-30T06:45:00+00:00")],
+        trials={(NAME, 2): [_trial(2)]}, look1s={},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL", out
+    (v1,) = _one(facts, version=1)
+    assert v1[0] == "FAIL" and P.NO_TRIAL_AT_FLIP in v1[1] and "(v1, trial 8" in v1[1], v1
+    assert "pending" in out["detail"], out  # v2 is still reported, on its own
+
+
+def test_r4_a_forged_stamp_first_never_swallows_the_valid_chain_after_it(monkeypatch):
+    """Item 2's other order (the verify's e3, a false FAIL): the forged v1 stamping v2's
+    trial is archived FIRST, then the genuine v2. Deduped on (name, trial_id) before
+    binding, the valid v2 was skipped. Now it binds, and M4 PASSes."""
+    db = _FakeDb(
+        promotions=[_promotion("1", trial_id=str(_tid(2))), _promotion("2", at="2026-10-20T06:45:00+00:00")],
+        trials={(NAME, 2): [_trial(2)]}, look1s={_key(2): [_look1_row()]},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert P.classify_m4(facts)["status"] == "PASS", facts
+
+
+@pytest.mark.parametrize("field", ["model_version", "trial_id"])
+def test_r4_an_oversized_stamp_fails_alone_and_a_genuine_one_still_passes(monkeypatch, field):
+    """Item 3: "9" * 5000 passes isascii/isdigit, and int() raises (the str-digits limit)
+    inside the read's outer handler, which made ALL of M4 SKIP. Bounded first, it is no
+    version / no trial id, and fails that promotion by name."""
+    other = "weather_blend_y"
+    huge = "9" * 5000
+    bad = (
+        _promotion(huge, trial_id="7")
+        if field == "model_version"
+        else _promotion("1", trial_id=huge)
+    )
+    db = _FakeDb(
+        promotions=[bad, _promotion("1", name=other)],
+        trials={(NAME, 1): [_trial(1)], (other, 1): [_trial(1)]},
+        look1s={_key(1): [_look1_row()], _key(1, other): [_look1_row()]},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert "error" not in facts, facts
+    (b,) = _one(facts)
+    assert b[0] == "FAIL" and P.NO_TRIAL_AT_FLIP in b[1], b
+    assert P.classify_m4(facts)["status"] == "PASS"
+
+
+# Item 10, causality: both instants are the DB's own now(), so each bound is pinned AT
+# the exact instant, from both sides.
+_AT = "2026-10-19T06:45:00+00:00"
+_US_AFTER = "2026-10-19T06:45:00.000001+00:00"
+_US_BEFORE = "2026-10-19T06:44:59.999999+00:00"
+
+
+def _timed(registered: str, promoted: str, decided: str) -> dict[str, Any]:
+    p = _promo()
+    p["trial"] = {**p["trial"], "registered_at": registered}
+    p["promoted_at"] = promoted
+    p["look1"] = {**p["look1"], "decided_at": decided}
+    return p
+
+
+def test_r4_a_trial_registered_at_the_flips_instant_is_frozen_at_the_flip():
+    assert _m4(_timed(_AT, _AT, "2026-11-02T07:00:00+00:00"))["status"] == "PASS"
+
+
+def test_r4_a_trial_registered_after_the_promotion_is_not_the_flips():
+    """The verify's case (g): a stamped trial registered AFTER the promotion was decided
+    (only a forged INSERT gets there). One microsecond is enough."""
+    out = _m4(_timed(_US_AFTER, _AT, "2026-11-02T07:00:00+00:00"))
+    assert out["status"] == "FAIL" and P.NO_TRIAL_AT_FLIP in out["detail"], out
+
+
+def test_r4_a_look1_decided_at_its_trials_registration_counts():
+    assert _m4(_timed(_US_BEFORE, _AT, _US_BEFORE))["status"] == "PASS"
+
+
+def test_r4_a_look1_decided_before_its_trial_existed_is_corrupt():
+    out = _m4(_timed(_AT, _AT, _US_BEFORE))
+    assert out["status"] == "FAIL" and "before its trial was registered" in out["detail"], out

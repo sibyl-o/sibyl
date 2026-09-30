@@ -313,25 +313,18 @@ def _write_promotion(
     assert out.status == INSERTED, out
 
 
-def _write_trial(tx: _Tx, model_id: str, version: int, metric_kind: str | None = None) -> int:
-    """The writer's own pre-registration, then its read-back of the frozen trial's id (the
-    id the flip stamps)."""
-    from sibyl.autopilot.live_confirmation import (
-        LiveGateConfig,
-        frozen_trial_id,
-        pre_register_trial,
-    )
+def _write_trial(
+    tx: _Tx, model_id: str, version: int, metric_kind: str | None = None
+) -> int | None:
+    """The writer's own pre-registration; returns what the flip stamps: the id its INSERT
+    returned, or None when an earlier registration already holds the natural key."""
+    from sibyl.autopilot.live_confirmation import LiveGateConfig, pre_register_trial_id
 
-    assert pre_register_trial(
+    return pre_register_trial_id(
         tx, model_id=model_id, model_version=version, domain="weather",
         incumbent_id="weather_v2", incumbent_version=2,
         config=LiveGateConfig(min_n=60, superiority_n=60), metric_kind=metric_kind,
     )  # fmt: skip
-    trial_id = frozen_trial_id(
-        tx, model_id=model_id, model_version=version, domain="weather", metric_kind=metric_kind
-    )
-    assert trial_id is not None
-    return trial_id
 
 
 def _write_look1(tx: _Tx, model_id: str, version: int, code: str, outcome: str) -> None:
@@ -572,3 +565,27 @@ def test_m4_r3_a_stamped_id_of_this_models_other_version_is_not_borrowed(sibyl_d
     out = P.classify_m4(facts)
     assert out["status"] == "FAIL" and P.NO_TRIAL_AT_FLIP in out["detail"], out
     assert seen == []
+
+
+def test_m4_r4_a_second_flip_of_the_same_version_stamps_nothing_and_fails(sibyl_db, monkeypatch):
+    """Round 4, item 1, on real rows. The second flip of the same (model, version) meets
+    ON CONFLICT DO NOTHING: the INSERT returns no row, so it stamps nothing (it no longer
+    reads back the EARLIER flip's trial). M4 FAILs the second promotion by name, and the
+    first, bound to its own trial, still PASSes. All rows share one transaction, so the
+    trial and promotion instants are EQUAL: the causality bound holds at the exact instant."""
+    name = _name()
+    stamps: list[int | None] = []
+
+    def writes(tx: _Tx, digest: str) -> None:
+        stamps.append(_write_trial(tx, name, 1))
+        _write_promotion(tx, digest, name, 1, stamps[0])
+        _write_look1(tx, name, 1, P.LOOK1_PASS, "PASS")
+        stamps.append(_write_trial(tx, name, 1))  # the second flip: a conflict
+        _write_promotion(tx, digest, name, 1, stamps[1])
+
+    facts, seen = _m4(sibyl_db, monkeypatch, writes)
+    assert stamps[0] is not None and stamps[1] is None, stamps
+    first, second = (P._one_m4(p) for p in facts["promotions"])
+    assert first[0] == "PASS", first
+    assert second[0] == "FAIL" and "no frozen trial id" in second[1], second
+    assert len(seen) == 1

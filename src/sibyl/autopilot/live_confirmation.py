@@ -408,6 +408,37 @@ def pre_register_trial(
     kept, so re-running the autopilot cannot move the goalposts). The incumbent passed
     here is FROZEN into the record and is what the live gate later compares against.
     """
+    return (
+        pre_register_trial_id(
+            db,
+            model_id=model_id,
+            model_version=model_version,
+            domain=domain,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            config=config,
+            metric_kind=metric_kind,
+        )
+        is not None
+    )
+
+
+def pre_register_trial_id(
+    db: _DbLike,
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    incumbent_id: str,
+    incumbent_version: int,
+    config: LiveGateConfig,
+    metric_kind: str | None = None,
+) -> int | None:
+    """:func:`pre_register_trial`, returning the id of the trial THIS call created
+    (``INSERT … ON CONFLICT DO NOTHING RETURNING trial_id``), or None when the natural key
+    already had one. None is never resolved to the existing row: that row was frozen by
+    an EARLIER flip, and a promotion stamping it would be credited with that flip's
+    look-1 (ADR-026 M4, PR-B round 4)."""
     params = _prereg_params(
         model_id=model_id,
         model_version=model_version,
@@ -417,9 +448,9 @@ def pre_register_trial(
         config=config,
         metric_kind=metric_kind,
     )
-    created = db.execute_returning(_PREREG_INSERT, params) is not None
-    _log_prereg(created, params, config)
-    return created
+    row = db.execute_returning(_PREREG_INSERT, params)
+    _log_prereg(row is not None, params, config)
+    return int(row[0]) if row is not None else None
 
 
 def pre_register_trial_on(
@@ -450,33 +481,6 @@ def pre_register_trial_on(
     created = cur.fetchone() is not None
     _log_prereg(created, params, config)
     return created
-
-
-#: The trial frozen for one natural key; the UNIQUE key makes it at most one row.
-_PREREG_TRIAL_ID = """
-    SELECT trial_id
-    FROM promotion_trial_registry
-    WHERE model_id = %s AND model_version = %s AND domain = %s AND metric_kind = %s
-"""
-
-
-def frozen_trial_id(
-    db: _DbLike,
-    *,
-    model_id: str,
-    model_version: int,
-    domain: str,
-    metric_kind: str | None = None,
-) -> int | None:
-    """The id of THE trial frozen for ``(model_id, model_version, domain, metric_kind)``,
-    whether :func:`pre_register_trial` just wrote it or it already existed, or None.
-
-    A promotion records this id so a reader binds to the trial that was frozen AT the
-    flip; a trial registered later, even at the same version, has no promotion naming
-    it (ADR-026 M4, PR-B round 3)."""
-    mk = metric_kind or metric_kind_for_domain(domain)
-    row = db.fetch_one_dict(_PREREG_TRIAL_ID, (model_id, int(model_version), domain, mk))
-    return int(row["trial_id"]) if row else None
 
 
 def read_pre_registration(

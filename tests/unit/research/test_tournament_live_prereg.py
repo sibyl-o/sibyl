@@ -56,13 +56,15 @@ class FakeRegistry:
 
 
 class FakePreregDb:
-    """Captures the promotion_trial_registry INSERT (ON CONFLICT DO NOTHING) and answers
-    the read-back of the frozen trial's id: row i's trial_id is i + 1, found by the
-    natural key (model_id, model_version, domain, metric_kind)."""
+    """Captures the promotion_trial_registry INSERT (ON CONFLICT DO NOTHING RETURNING
+    trial_id). Row i's trial_id is 100 + i: offset, so no trial id equals a registry
+    version by coincidence (round 4: with id 1 == version 1 a swapped stamp survived). A
+    second insert of the same natural key returns no row, as ON CONFLICT DO NOTHING does."""
 
-    def __init__(self, *, fail: bool = False, fail_read: bool = False) -> None:
+    FIRST_ID = 100
+
+    def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
-        self.fail_read = fail_read
         self.rows: list[tuple[Any, ...]] = []
 
     def execute_returning(
@@ -74,17 +76,17 @@ class FakePreregDb:
         if any(r[:4] == params[:4] for r in self.rows):
             return None  # ON CONFLICT DO NOTHING: the first frozen trial stands
         self.rows.append(params)
-        return (len(self.rows),)
+        return (self.FIRST_ID + len(self.rows) - 1,)
 
-    def fetch_one_dict(
+
+class _KeyTaken(FakePreregDb):
+    """Every natural key already frozen by an earlier flip: the INSERT returns no row."""
+
+    def execute_returning(
         self, query: str, params: tuple[Any, ...] | None = None
-    ) -> dict[str, Any] | None:
-        if self.fail_read:
-            raise RuntimeError("read failed")
-        assert params is not None and "SELECT trial_id" in query
-        for i, row in enumerate(self.rows):
-            if row[:4] == params:
-                return {"trial_id": i + 1}
+    ) -> tuple[Any, ...] | None:
+        assert params is not None
+        self.rows.append(params)
         return None
 
 
@@ -361,8 +363,10 @@ def test_the_weather_promotion_verdict_carries_the_version_its_trial_froze(
     (verdict,) = [w for w in written if w["stage"] == "auto_promote" and w["outcome"] == "PASS"]
     frozen = trial[1]
     assert verdict["reason_detail"]["model_version"] == frozen == reg.get(promoted.model_id).version
-    # Round 3: and the id of THE trial frozen at the flip (the fake's row 0 is id 1).
-    assert verdict["reason_detail"]["trial_id"] == promoted.trial_id == 1
+    # Round 3: and the id of THE trial this flip created (the fake's row 0 is id 100),
+    # never the version (round 4, Kimi: 1 == 1 let a swapped stamp survive).
+    assert verdict["reason_detail"]["trial_id"] == promoted.trial_id == FakePreregDb.FIRST_ID
+    assert promoted.trial_id != promoted.model_version
     # Neither stamp enters the key or the bar: built with and without them, they are equal.
     board = {e.challenger_name: e for e in t.compute_leaderboard()}
     entry, spec = board[promoted.challenger_name], t.state.challengers[promoted.challenger_name]
@@ -373,12 +377,13 @@ def test_the_weather_promotion_verdict_carries_the_version_its_trial_froze(
     assert verdict["bar"] == t._verdict_bar()
 
 
-@pytest.mark.parametrize("failure", ["insert", "read-back"])
+@pytest.mark.parametrize("failure", ["insert", "conflict"])
 def test_a_flip_that_froze_no_trial_records_no_trial_id(tmp_path, monkeypatch, failure) -> None:  # noqa: ANN001
-    """The verify's round-3 repro: the fail-soft pre-registration FAILED at the flip, so
-    no trial was frozen AT it. The verdict must not claim one: it records no trial_id (the
-    version it read stays), and a trial registered later, even at the same version, has
-    no promotion naming it. Red on round 2, which stamped regardless."""
+    """The flip froze no trial of its own, so the verdict claims none: it records no
+    trial_id (the version it read stays). ``insert``: the fail-soft pre-registration
+    FAILED (round 3's repro). ``conflict`` (round 4, OpenAI/DeepSeek/GLM): an EARLIER flip
+    already froze this (model, version), the INSERT returns no row, and that earlier trial
+    is never stamped on this promotion."""
     import sibyl.research.verdicts as V
 
     from .test_weather_paired_gate import _good25, _v3_tour
@@ -386,7 +391,11 @@ def test_a_flip_that_froze_no_trial_records_no_trial_id(tmp_path, monkeypatch, f
     written: list[dict[str, Any]] = []
     monkeypatch.setattr(V, "record_verdict", lambda db, **kw: written.append(kw) or 1)
     _, t, reg, _ = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
-    db = FakePreregDb(fail=failure == "insert", fail_read=failure == "read-back")
+    db = FakePreregDb(fail=failure == "insert")
+    if failure == "conflict":
+        # An earlier flip already froze this (model, version): to the writer, the INSERT
+        # simply returns no row (ON CONFLICT DO NOTHING RETURNING).
+        db = _KeyTaken()
     decisions = t.auto_promote_eligible(
         t.compute_leaderboard(), reg, _verdict_db=object(), _prereg_db=db
     )

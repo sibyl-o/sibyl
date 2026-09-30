@@ -156,6 +156,13 @@ def _r(status: str, detail: str) -> dict[str, str]:
     return {"status": status, "detail": detail}
 
 
+def _instant(v: Any) -> datetime | None:
+    """An aware UTC instant from a driver's datetime or its text, else None."""
+    if isinstance(v, datetime):
+        return v.astimezone(UTC) if v.tzinfo else v.replace(tzinfo=UTC)
+    return _utc(v)
+
+
 def _utc(v: Any) -> datetime | None:
     """The one timestamp parser: an aware UTC instant, or None for anything that is not
     one. Never raises: a date past the calendar's edge after its offset ("9999-12-31T23:59:59
@@ -587,9 +594,24 @@ def _one_m4(p: dict[str, Any]) -> tuple[str, str]:
             f"{name}: {NO_TRIAL_AT_FLIP} (v{p.get('model_version')}, trial {p.get('trial_id')}: "
             "no such trial of this model and version on S2′'s metric)"
         )
+    # Causality. Both instants are the database's own now() (the trial's registered_at
+    # DEFAULT, the verdict's decided_at DEFAULT; no writer supplies either), so a trial
+    # frozen AT the flip was registered no later than the promotion was decided.
+    registered, promoted = _instant(trial.get("registered_at")), _instant(p.get("promoted_at"))
+    if registered is None or promoted is None or registered > promoted:
+        return "FAIL", (
+            f"{name}: {NO_TRIAL_AT_FLIP} (trial {p.get('trial_id')} registered "
+            f"{trial.get('registered_at')}, after the promotion decided {p.get('promoted_at')})"
+        )
     look1 = p.get("look1")
     if not look1:
         return "FAIL", f"{name}: look-1 not archived yet (pending, not met)"
+    decided = _instant(look1.get("decided_at"))
+    if decided is None or decided < registered:
+        return "FAIL", (
+            f"{name}: corrupt look-1 record (decided {look1.get('decided_at')}, before its "
+            f"trial was registered {trial.get('registered_at')})"
+        )
     archived = look1.get("reason_detail")
     if not isinstance(archived, dict) or not isinstance(archived.get("window"), list):
         why = look1.get("malformed") or "reason_detail/window not the canary's shape"
@@ -649,14 +671,14 @@ def classify_m4(facts: dict[str, Any] | None) -> dict[str, str]:
             "no bar-v3 paired-gate promotion yet (pending; earliest ~2026-11-02: three passing "
             "rounds, then 60 post-flip events on ≥7 target dates)",
         )
-    # A promotion archived more than once (a re-run) is one promotion: one per frozen trial
-    # (model_id, trial_id). A promotion that names no trial, or has any other problem, is
-    # never merged with another: each such one FAILs by name.
+    # A promotion archived more than once (a re-run) is one promotion: one per BOUND chain
+    # (model_id, version, trial_id). A promotion that is not bound (no trial read for its
+    # stamp) or has any other problem is never merged with another: each FAILs by name.
     seen: dict[Any, dict[str, Any]] = {}
     for p in promotions:
-        trial_id = p.get("trial_id")
-        bound = trial_id is not None and not p.get("problem")
-        seen.setdefault((p.get("model_id"), trial_id) if bound else id(p), p)
+        bound = bool(p.get("trial")) and not p.get("problem")
+        key = (p.get("model_id"), p.get("model_version"), p.get("trial_id"))
+        seen.setdefault(key if bound else id(p), p)
     results = [_one_m4(p) for p in seen.values()]
     for status in ("PASS", "SKIP"):
         hits = [d for s, d in results if s == status]
@@ -678,8 +700,8 @@ def _as_positive_int(v: Any, upper: int) -> int | None:
         return None
     if isinstance(v, int):
         n = v
-    elif isinstance(v, str) and v.isascii() and v.isdigit():
-        n = int(v)
+    elif isinstance(v, str) and v.isascii() and v.isdigit() and len(v) <= len(str(upper)):
+        n = int(v)  # bounded first: int("9" * 5000) raises (the str-digits limit)
     else:
         return None
     return n if 1 <= n <= upper else None
@@ -749,7 +771,7 @@ def gather_m4(db: Any, *, registry: Any = None) -> dict[str, Any]:
     promotion's ``{"error": ...}``, never a raise."""
     try:
         promotions = []
-        seen: set[tuple[str, int]] = set()
+        seen: set[tuple[str, int, int]] = set()
         for subject, model_id, version_text, trial_text, promoted_at in db.fetch_all(
             _PROMOTIONS_SQL, (PINNED_BAR_DIGEST,)
         ):
@@ -768,13 +790,18 @@ def gather_m4(db: Any, *, registry: Any = None) -> dict[str, Any]:
                 p["problem"] = f"{NO_TRIAL_AT_FLIP} (the promotion records {missing})"
                 promotions.append(p)
                 continue
-            if (name, trial_id) in seen:
-                continue  # the same promotion archived again (a re-run)
-            seen.add((name, trial_id))
+            # The binding is validated BEFORE any dedupe: a stamp that is not this model's
+            # trial at this version fails by itself, never swallowed as a re-run of the
+            # chain it names (and never swallowing a valid chain archived after it).
             trial, problem = _trial_of(db.fetch_all(_TRIAL_SQL, (trial_id, name, version)))
             p["trial"], p["problem"] = trial, problem
-            if trial is not None:
-                p["look1"] = _look1_of(db.fetch_all(_LOOK1_SQL, (look1_key(name, version),)))
+            if trial is None:
+                promotions.append(p)
+                continue
+            if (name, version, trial_id) in seen:
+                continue  # the same BOUND promotion archived again (a re-run)
+            seen.add((name, version, trial_id))
+            p["look1"] = _look1_of(db.fetch_all(_LOOK1_SQL, (look1_key(name, version),)))
             look1 = p["look1"]
             if look1 and look1["outcome"] == "PASS" and isinstance(look1["reason_detail"], dict):
                 p["recompute"] = _recompute(db, name, trial, registry, datetime.now(UTC))
