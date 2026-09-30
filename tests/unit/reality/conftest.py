@@ -1,10 +1,11 @@
 """A RUNTIME tripwire for sibyl.reality's independence from the settle path.
 
-While a test under tests/unit/reality runs, LOADING sibyl.learning or sibyl.research (or
-any submodule) fails that test, whatever construct reached the import. The AST check in
-test_independence.py bounds accidental coupling by the constructs it names, and three
-rounds showed that list does not converge; this covers every path reality's own tests
-exercise, named or not.
+What it guarantees: while it is armed, an import of sibyl.learning or sibyl.research (or
+any submodule) that goes through the import system's finders fails the test, or the
+module's collection, and is recorded even if caught. The residuals below are what it
+cannot see. The AST check in test_independence.py bounds accidental coupling by the
+constructs it names, and three rounds showed that list does not converge; this covers the
+imports reality's own tests EXECUTE through the finders while it is armed.
 
 - Modules another test already imported are HIDDEN for the test's duration (removed from
   sys.modules and from the `sibyl` package's attributes, restored after), so an import of
@@ -24,13 +25,21 @@ No test under tests/unit/reality loads either package (measured when this landed
 directory collects and passes with the tripwire on). A test that must is marked
 `@pytest.mark.reality_tripwire_exempt("<why>")`.
 
-Residuals, named (the tripwire sees NAMES through the import system, so it cannot see):
+Residuals, named (the tripwire sees NAMES through the import system, only while armed):
 - a load by PATH under another name: ``spec_from_file_location("x", ".../sibyl/learning/
   m.py")`` + ``exec_module`` never asks a finder for a forbidden name;
 - a SUBPROCESS: the child has its own import system and its own sys.meta_path;
 - sys.meta_path MUTATION: code that removes or reorders the finder, or inserts one ahead
   of it;
+- the windows OUTSIDE the arming: a module- or session-scoped fixture's setup and
+  teardown run around the per-test arming, not inside it;
+- a RETAINED reference: a forbidden module object captured while unarmed (by a fixture
+  above, or by code outside this directory) stays usable without another import;
+- a test-owned THREAD still running after the test's teardown checked the record;
 - this conftest's own imports, which run before either arming (stdlib and pytest only).
+
+The exempt marker skips both the hiding and the check: it is for a test that must load
+the settle path, named with its reason, never a way around the tripwire.
 """
 
 from __future__ import annotations
@@ -101,7 +110,8 @@ def tripwire(monkeypatch: pytest.MonkeyPatch) -> Iterator[Tripwire]:
     try:
         yield wire
     finally:
-        sys.meta_path.remove(wire)
+        with contextlib.suppress(ValueError):  # already removed: nothing to undo
+            sys.meta_path.remove(wire)
 
 
 HERE = Path(__file__).resolve().parent

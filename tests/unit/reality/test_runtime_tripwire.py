@@ -1,8 +1,9 @@
 """The runtime tripwire (conftest.py): what it catches, and that sibyl.reality runs under it.
 
 The AST check bounds accidental coupling by the constructs it names; the tripwire covers
-every path a reality test exercises, named or not. Each test here arms it (the autouse
-fixture, or the context manager directly) and says what it must record.
+the imports a reality test executes through the finders while it is armed (its residuals
+are named in conftest.py). Each test here arms it (the autouse fixture, the collection
+arm, or the context manager directly) and says what it must record.
 """
 
 from __future__ import annotations
