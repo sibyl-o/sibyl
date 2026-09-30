@@ -56,6 +56,7 @@ def create_settlement_subscribers(
     registry: DomainRegistry | None = None,
     *,
     enable_pg_bus: bool = True,
+    book_checkpoint: str | None = None,
 ) -> tuple[Any, list[Any]]:
     """Create a SettlementBus (or PgEventBus) with subscribers.
 
@@ -63,17 +64,28 @@ def create_settlement_subscribers(
         domain_names: List of active domain names.
         alert_manager: Optional alert manager to pass to the tracker.
         enable_pg_bus: If True, use PgEventBus for cross-process delivery.
+        book_checkpoint: The book's checkpoint path. It keys the bus's retry file per
+            BOOK; without it the file is per domain set, as before.
 
     Returns:
         Tuple of (bus, list of subscribers).
     """
     from sibyl.learning.model_tracker import PerModelTracker
 
-    # Persistence path so the retry queue survives restarts (May 2 audit
-    # P1.7). Per-domain-set path keeps two trader processes from racing on
-    # the same file. Filename: data/settlement_bus_retry/<sorted-domains>.jsonl
+    # The bus's retry file (May 2 audit P1.7). It is persisted but NOT replayed:
+    # replay_events() has no caller (#2418). Keyed per BOOK, by the book's full
+    # checkpoint filename as its signal registry is (#2365): two books of one domain
+    # (the weather pair) run in two processes and used to share
+    # data/settlement_bus_retry/weather.jsonl, each rewriting it from its own queue
+    # (#2165 c). Filename: <sorted-domains>@<checkpoint filename>.jsonl, or
+    # <sorted-domains>.jsonl for a process without a checkpoint.
     domain_key = "_".join(sorted(domain_names)) if domain_names else "default"
-    bus_persistence = Path("data") / "settlement_bus_retry" / f"{domain_key}.jsonl"
+    retry_name = (
+        f"{domain_key}@{Path(book_checkpoint).name}.jsonl"
+        if book_checkpoint
+        else f"{domain_key}.jsonl"
+    )
+    bus_persistence = Path("data") / "settlement_bus_retry" / retry_name
 
     if enable_pg_bus:
         try:
@@ -91,8 +103,13 @@ def create_settlement_subscribers(
         bus = SettlementBus(persistence_path=bus_persistence)
     subscribers: list[Any] = []
 
-    # Per-model tracker (always). Rolling Brier / accuracy survives
-    # restart via per-domain-set persist file (May 2 audit P2B/P2E).
+    # Per-model tracker (always). Rolling Brier / accuracy survives restart via a
+    # per-DOMAIN-SET persist file (May 2 audit P2B/P2E). It is a DOMAIN tracker, not a
+    # book's: the PG bus re-publishes every process's settlements into this one, so the
+    # two weather books both count both books' settlements, into one shared
+    # weather.json. No decisional path reads it (the weather tournament and live gate
+    # read the ledger's weather_baseline cohort); making it per book needs a book
+    # identity on SettlementEvent (#2419).
     tracker = PerModelTracker(
         alert_manager=alert_manager,
         persist_path=Path("data") / "per_model_tracker" / f"{domain_key}.json",
@@ -3560,6 +3577,7 @@ def create_live_trader(
         domain_names,
         alert_manager=alert_manager,
         registry=registry,
+        book_checkpoint=config.trader.checkpoint_path or None,
     )
 
     # Strategy selector: contextual bandit (learns from settlements)

@@ -60,6 +60,8 @@ class TestSnapshot:
         assert out[0]["accuracy"] == 0.6
         assert out[0]["brier"] == 0.25
         assert abs(out[0]["beta_posterior_mean"] - 35 / 60) < 1e-9
+        # A tracker counts every book of its domain (#2419): the entry says so.
+        assert out[0]["scope"] == "domain: every book of the domain, merged"
 
     def test_idempotent_within_same_week(self, tmp_path: Path) -> None:
         tracker = tmp_path / "trackers" / "nfl.json"

@@ -5,8 +5,9 @@ Subscribers implement the SettlementSubscriber protocol (just an
 crashing does not block others.
 
 Persistence (audit H-I5 fix):
-Failed events are optionally persisted to a JSONL file. On startup, the file
-is replayed into the retry queue so no events are lost across restarts.
+Failed events are optionally persisted to a JSONL file, and counted (with a
+WARNING) at startup. They are NOT replayed: ``replay_events()`` has no caller
+(#2418), so an event still pending at shutdown is dropped at the next start.
 Queue overflow (maxlen reached) logs CRITICAL — previously silent drop.
 
 Phase 1 of the futures expansion (ADR-003) adds a parallel ``MarkToMarketEvent``
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from collections import deque
 from dataclasses import asdict, dataclass
@@ -544,7 +546,10 @@ class SettlementBus:
                     }
                     for event, sub, attempt in self._retry_queue
                 ]
-            tmp_path = self._persistence_path.with_suffix(self._persistence_path.suffix + ".tmp")
+            # A temp name per PROCESS: two writers of one path must not share it (#2165 c).
+            tmp_path = self._persistence_path.with_name(
+                f"{self._persistence_path.name}.{os.getpid()}.tmp"
+            )
             with open(tmp_path, "w") as f:
                 for item in items:
                     f.write(json.dumps(item) + "\n")

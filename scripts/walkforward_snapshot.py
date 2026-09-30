@@ -6,6 +6,10 @@ to ``data/walkforward/<domain>.json`` with the current weekly Brier,
 accuracy, and Beta-posterior mean. The dashboard reads those files
 to render a "weekly Brier per domain" panel.
 
+Each observation is a DOMAIN's, not a book's: PerModelTracker counts every book of
+its domain (the PG bus re-publishes every process's settlements), so the two weather
+books arrive merged. Each entry says so in ``scope`` (#2419).
+
 Run via ``deploy/systemd/sibyl-walkforward-snapshot.timer`` (Sunday
 00:00 UTC weekly). Idempotent: appends a single weekly observation
 per domain, skipping the run if this week's snapshot already exists.
@@ -78,6 +82,7 @@ def snapshot_one(tracker_path: Path, output_dir: Path, *, week: str) -> dict[str
                 "accuracy": accuracy,
                 "beta_posterior_mean": beta_mean,
                 "realized_pnl_cents": int(m.get("realized_pnl_cents", 0)),
+                "scope": "domain: every book of the domain, merged",
             }
         )
         # Cap history at 104 weeks (~2 years) to keep file size bounded
