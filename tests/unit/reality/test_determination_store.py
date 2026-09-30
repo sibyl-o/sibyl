@@ -551,21 +551,14 @@ class TestFinalityDecidesTheVerdict:
 
 
 class TestTheSettlementBound:
-    """One definition of a weather market's time for a final verdict, shared by the
-    settler (#2395) and R3 (``scripts/check_r3.py``): VENUE_SETTLEMENT_BOUND past the END
-    (UTC) of the day the ticker names."""
+    """The one comparison against VENUE_SETTLEMENT_BOUND, shared by the settler (#2395)
+    and R3 (``scripts/check_r3.py``). The day end it takes is
+    ``sibyl.domains.weather.parser.target_day_end``'s (tested beside the parser)."""
 
-    def test_the_target_day_ends_at_the_next_utc_midnight(self):
-        from sibyl.reality.determination_store import target_day_end
+    def test_no_day_end_places_no_bound(self):
+        from sibyl.reality.determination_store import past_venue_settlement_bound
 
-        assert target_day_end("KXHIGHDEN-25AUG16-B89.5") == datetime(2025, 8, 17, tzinfo=UTC)
-        assert target_day_end("KXLOWDEN-26AUG14-B38.5") == datetime(2026, 8, 15, tzinfo=UTC)
-
-    def test_a_ticker_naming_no_day_has_no_end_and_no_bound(self):
-        from sibyl.reality.determination_store import past_venue_settlement_bound, target_day_end
-
-        assert target_day_end("KXNHLGAME-26JUN30SEADAL-SEA") is None
-        assert past_venue_settlement_bound("KXNHLGAME-26JUN30SEADAL-SEA", datetime.now(UTC)) is None
+        assert past_venue_settlement_bound(None, datetime.now(UTC)) is None
 
     def test_the_bound_is_inclusive_to_the_microsecond(self):
         from sibyl.reality.determination_store import (
@@ -573,12 +566,12 @@ class TestTheSettlementBound:
             past_venue_settlement_bound,
         )
 
-        edge = datetime(2025, 8, 17, tzinfo=UTC) + VENUE_SETTLEMENT_BOUND
+        day_end = datetime(2025, 8, 17, tzinfo=UTC)
+        edge = day_end + VENUE_SETTLEMENT_BOUND
         tick = timedelta(microseconds=1)
-        ticker = "KXHIGHDEN-25AUG16-B89.5"
-        assert past_venue_settlement_bound(ticker, edge - tick) is False
-        assert past_venue_settlement_bound(ticker, edge) is False
-        assert past_venue_settlement_bound(ticker, edge + tick) is True
+        assert past_venue_settlement_bound(day_end, edge - tick) is False
+        assert past_venue_settlement_bound(day_end, edge) is False
+        assert past_venue_settlement_bound(day_end, edge + tick) is True
 
 
 class TestSettleable:

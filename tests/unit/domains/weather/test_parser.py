@@ -260,3 +260,41 @@ class TestAllMonths:
         meta = parser.parse(f"KXHIGH-26{month}15-NYC-T50")
         assert meta is not None
         assert meta.extra["target_date"] == f"2026-{expected:02d}-15"
+
+
+class TestTargetDayEnd:
+    """The END (UTC) of the day a weather ticker names: the anchor of the settler's waits
+    and of VENUE_SETTLEMENT_BOUND, shared with scripts/check_r3.py (#2395)."""
+
+    def test_the_target_day_ends_at_the_next_utc_midnight(self) -> None:
+        from datetime import UTC, datetime
+
+        from sibyl.domains.weather.parser import target_day_end
+
+        assert target_day_end("KXHIGHDEN-25AUG16-B89.5") == datetime(2025, 8, 17, tzinfo=UTC)
+        assert target_day_end("KXLOWDEN-26AUG14-B38.5") == datetime(2026, 8, 15, tzinfo=UTC)
+
+    def test_a_ticker_naming_no_day_has_no_end_and_no_bound(self) -> None:
+        from datetime import UTC, datetime
+
+        from sibyl.domains.weather.parser import target_day_end
+        from sibyl.reality.determination_store import past_venue_settlement_bound
+
+        assert target_day_end("KXNHLGAME-26JUN30SEADAL-SEA") is None
+        assert past_venue_settlement_bound(target_day_end("KXNHLGAME-26JUN30SEADAL-SEA"),
+                                           datetime.now(UTC)) is None  # fmt: skip
+
+    def test_a_ticker_meets_the_bound_at_the_exact_instant(self) -> None:
+        from datetime import UTC, datetime, timedelta
+
+        from sibyl.domains.weather.parser import target_day_end
+        from sibyl.reality.determination_store import (
+            VENUE_SETTLEMENT_BOUND,
+            past_venue_settlement_bound,
+        )
+
+        ticker = "KXHIGHDEN-25AUG16-B89.5"
+        edge = datetime(2025, 8, 17, tzinfo=UTC) + VENUE_SETTLEMENT_BOUND
+        tick = timedelta(microseconds=1)
+        assert past_venue_settlement_bound(target_day_end(ticker), edge) is False
+        assert past_venue_settlement_bound(target_day_end(ticker), edge + tick) is True

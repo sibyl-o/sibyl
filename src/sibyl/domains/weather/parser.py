@@ -23,6 +23,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 
 from sibyl.domains.base import ContractMetadata, ContractParser
 
@@ -609,3 +610,16 @@ class WeatherContractParser(ContractParser):
                 "game_key": f"{target_date}-{city}-wind_speed-W{threshold}",
             },
         )
+
+
+def target_day_end(ticker: str) -> datetime | None:
+    """The END (UTC) of the day a weather ticker names; None when it names none. The anchor
+    of the weather settler's waits and of ``VENUE_SETTLEMENT_BOUND``
+    (``determination_store.past_venue_settlement_bound``), defined once for the settler
+    and ``scripts/check_r3.py`` (#2395; moved verbatim from check_r3)."""
+    meta = WeatherContractParser().parse(ticker)
+    target = meta.extra.get("target_date") if meta is not None else None
+    if not target:
+        return None
+    day = datetime.fromisoformat(target).replace(tzinfo=UTC)
+    return day + timedelta(days=1)

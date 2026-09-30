@@ -648,8 +648,10 @@ class TestAnOpenDayIsPENDINGNotAMiss:
                 return []
 
         monkeypatch.setattr(nws, "NWSFetcher", _RecordingFetcher)
+        # One microsecond past VENUE_SETTLEMENT_BOUND (10 days after 08-15T00:00Z). Up to
+        # the bound a missing verdict is still pending (#2395; it was 24h).
         settle = fac._make_weather_settler(
-            _NoVerdicts(), now_fn=lambda: datetime(2026, 8, 16, 12, 0, tzinfo=UTC)
+            _NoVerdicts(), now_fn=lambda: datetime(2026, 8, 25, 0, 0, 0, 1, tzinfo=UTC)
         )
         out = settle(["KXHIGH-26AUG14-DEN-T50"])
         assert out.pending == frozenset()

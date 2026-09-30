@@ -37,7 +37,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 from sibyl.reality.kalshi_determination import VenueDetermination
@@ -576,25 +576,14 @@ UNFINALIZED_MAX_WAIT = timedelta(hours=24)
 VENUE_SETTLEMENT_BOUND = timedelta(days=10)
 
 
-def target_day_end(ticker: str) -> datetime | None:
-    """The END (UTC) of the day a weather ticker names; None when it names none. The anchor
-    of the weather settler's waits and of VENUE_SETTLEMENT_BOUND, defined once for the
-    settler and ``scripts/check_r3.py`` (#2395)."""
-    from sibyl.domains.weather.parser import WeatherContractParser
-
-    meta = WeatherContractParser().parse(ticker)
-    target = meta.extra.get("target_date") if meta is not None else None
-    if not target:
-        return None
-    day = datetime.fromisoformat(target).replace(tzinfo=UTC)
-    return day + timedelta(days=1)
-
-
-def past_venue_settlement_bound(ticker: str, at: datetime) -> bool | None:
-    """Has the venue's time to finalize this market run out at ``at``? None: the ticker
-    names no target day, so no bound can be placed."""
-    end = target_day_end(ticker)
-    return None if end is None else at > end + VENUE_SETTLEMENT_BOUND
+def past_venue_settlement_bound(day_end: datetime | None, at: datetime) -> bool | None:
+    """Has the venue's time to finalize a market run out at ``at``, given the END (UTC) of
+    its target day? None: no day end (the ticker names no day), so no bound can be placed.
+    The ONE comparison against the bound, shared by the weather settler and
+    ``scripts/check_r3.py`` (#2395). The day end comes from
+    ``sibyl.domains.weather.parser.target_day_end``: this package may not import the
+    ticker parser (ADR-031 §1.0, ``tests/unit/reality/test_independence.py``)."""
+    return None if day_end is None else at > day_end + VENUE_SETTLEMENT_BOUND
 
 
 #: The settle reasons a settler writes for a verdict copied from the venue. Both mean

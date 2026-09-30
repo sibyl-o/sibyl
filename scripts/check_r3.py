@@ -77,6 +77,7 @@ _REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_REPO / "src"))
 
 from sibyl.civil import Basis, civil_day  # noqa: E402
+from sibyl.domains.weather.parser import target_day_end  # noqa: E402
 from sibyl.learning.account_reconciliation import (  # noqa: E402
     ReconciliationError,
     SettleClass,
@@ -248,7 +249,7 @@ def grade_book(
         elif r.klass in _FAILING_CLASSES:
             failing.append(named(r, "the venue's record cannot grade it"))
         elif r.klass is SettleClass.NOT_FINAL:
-            past = past_venue_settlement_bound(r.contract_id, look)
+            past = past_venue_settlement_bound(target_day_end(r.contract_id), look)
             if past is None:
                 failing.append(named(r, "not final, and its ticker names no day to bound it"))
             elif past:
@@ -291,7 +292,7 @@ def grade_book(
     unresolved = [
         f"{cid} ({_why_not_final(cid, verdicts)})"
         for cid in sorted(held - set(stranded))
-        if past_venue_settlement_bound(cid, look) is not False
+        if past_venue_settlement_bound(target_day_end(cid), look) is not False
     ]
     if unresolved:
         fails.append(

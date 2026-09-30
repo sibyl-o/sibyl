@@ -6271,14 +6271,13 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
 
     from sibyl.domains.weather.city_codes import normalize_city
     from sibyl.domains.weather.data.nws_fetcher import CITY_STATIONS, NWSFetcher
-    from sibyl.domains.weather.parser import WeatherContractParser
+    from sibyl.domains.weather.parser import WeatherContractParser, target_day_end
     from sibyl.reality.determination_store import (
         SETTLE_REASON_UNFINALIZED,
         UNFINALIZED_MAX_WAIT,
         VENUE_SETTLEMENT_BOUND,
         past_venue_settlement_bound,
         settleable,
-        target_day_end,
         venue_verdicts,
     )
 
@@ -6567,7 +6566,7 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                     # sweep's dead-letter accounting can see it.
                     if still_worth_waiting:
                         pending.add(cid)
-                    elif past_venue_settlement_bound(cid, swept_at) is False:
+                    elif past_venue_settlement_bound(day_end_utc, swept_at) is False:
                         pending.add(cid)
                         logger.warning(
                             "weather settle: no venue verdict for %s more than %s after "
