@@ -41,7 +41,7 @@ class _Probe:
             yield Finding(
                 probe=self.name,
                 severity=sev,
-                headline=f"finding {i} at {sev.label}",
+                headline=f"finding {i}",
                 measured={"n": i + 1},
             )
         if self._raises is not None:
@@ -93,8 +93,7 @@ def test_a_finding_exits_42_and_pages_naming_each_finding(monkeypatch, severitie
     assert severity == page_severity
     for i, sev in enumerate(severities):
         if sev >= Severity.WARN:
-            assert f"finding {i} at {sev.label}" in message
-            assert sev.label in message
+            assert f"[{sev.label}] finding {i}" in message
         else:
             assert f"finding {i}" not in message
     assert details["probe"] == "fake"
@@ -243,4 +242,4 @@ def test_a_crash_after_a_finding_still_pages_the_finding_as_critical(monkeypatch
     assert rc == 1
     ((_event, message, _details, severity),) = notifier.calls
     assert severity == "critical"
-    assert "finding 0 at CRITICAL" in message and "could not run" in message
+    assert "[CRITICAL] finding 0" in message and "could not run" in message
