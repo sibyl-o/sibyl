@@ -305,3 +305,50 @@ def test_a_stored_row_naming_two_event_sets_is_unreadable_and_archives_nothing()
     assert L.read_first(db, KEY) is L.UNREADABLE
     assert L.record_first(db, _record("PASS")) is False
     assert db.archive == {}
+
+
+# ── the window: the same rule (M4 reads reason_detail["window"] too) ─────────────────
+
+
+def test_a_window_only_in_the_dedicated_fields_is_archived_in_s2s_form() -> None:
+    """S2' archives ``window`` as two ISO-8601 strings in UTC, and M4 reads it there."""
+    from datetime import datetime, timedelta, timezone
+
+    db = _PgLike()
+    eastern = timezone(timedelta(hours=-4))
+    rec = L.Look1Record(**{**_record("PASS").__dict__,
+                           "window_start": datetime(2026, 10, 19, 2, 30, tzinfo=eastern),
+                           "window_end": "2026-11-02T06:30:00+00:00"})  # fmt: skip
+    assert "window" not in rec.detail  # the missing case
+    assert L.record_first(db, rec) is True
+    assert json.loads(_archived(db)["reason_detail"])["window"] == [
+        "2026-10-19T06:30:00+00:00",
+        "2026-11-02T06:30:00+00:00",
+    ]
+
+
+def test_a_detail_naming_another_window_is_refused() -> None:
+    with pytest.raises(ValueError, match="one look-1 decision has one window"):
+        _record("PASS", window=["2026-10-19T06:30:00+00:00", "2026-11-09T06:30:00+00:00"])
+    with pytest.raises(ValueError, match="one look-1 decision has one window"):
+        _record("PASS", window="2026-10-19T06:30:00+00:00")
+
+
+def test_control_a_detail_window_at_the_same_instants_is_accepted() -> None:
+    """Compared as instants: the same window written in another zone agrees."""
+    db = _PgLike()
+    rec = _record("PASS", window=["2026-10-19T02:30:00-04:00", "2026-11-02T01:30:00-05:00"])
+    assert L.record_first(db, rec) is True
+    assert json.loads(_archived(db)["reason_detail"])["window"] == [
+        "2026-10-19T06:30:00+00:00",
+        "2026-11-02T06:30:00+00:00",
+    ]
+
+
+def test_a_stored_row_naming_two_windows_is_unreadable() -> None:
+    db = _PgLike()
+    L.record_first(db, _record("PASS"))
+    db.store[KEY]["detail"] = json.dumps(
+        {"window": ["2026-10-19T06:30:00+00:00", "2026-11-09T06:30:00+00:00"]}
+    )
+    assert L.read_first(db, KEY) is L.UNREADABLE

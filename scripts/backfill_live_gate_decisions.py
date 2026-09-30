@@ -24,7 +24,17 @@ What it copies, per archived row:
 ``written_by = 'backfill:072'``. A row whose key does not parse, or whose outcome is not a
 look-1 outcome, is REFUSED and listed, never guessed. The archive rows are only read.
 
+ALL OR NOTHING: every row is planned first, and if ANY is refused, NOTHING is written (a
+partial store is worse than none for a fenced one-shot cutover). The refused rows are
+listed, and the dry run shows them too.
+
 DRY-RUN BY DEFAULT. Pass ``--apply`` to write.
+
+Exit codes:
+- 0: every archived look-1 row is copied (or, in a dry run, would be);
+- 1: at least one row was REFUSED, so NOTHING was written, even with ``--apply``. The
+  refused rows are listed; resolve each, then re-run;
+- 2: the fence refused, and nothing was touched.
 
 Usage::
 
@@ -91,7 +101,7 @@ def _as_dict(value: Any) -> dict[str, Any]:
 def plan(rows: list[dict[str, Any]]) -> tuple[list[tuple[Any, ...]], list[dict[str, Any]]]:
     """``(inserts, refused)``: the store rows to write, in archive order, and the archive
     rows that cannot be mapped, each with its reason."""
-    from sibyl.autopilot.look1_decisions import parse_decision_key
+    from sibyl.autopilot.look1_decisions import Look1Record, parse_decision_key
 
     inserts: list[tuple[Any, ...]] = []
     refused: list[dict[str, Any]] = []
@@ -115,6 +125,18 @@ def plan(rows: list[dict[str, Any]]) -> tuple[list[tuple[Any, ...]], list[dict[s
             detail["bar"] = _as_dict(row.get("bar"))
         if row.get("n_observations") is not None:
             detail["n_observations"] = int(row["n_observations"])
+        try:  # the store's own rules: one event set and one window per decision
+            Look1Record(
+                domain=row["domain"], model_id=model_id, model_version=version,
+                metric_kind=metric_kind, outcome=row["outcome"],
+                reason_code=row["reason_code"],
+                event_set_sha256=detail.get("event_set_sha256"),
+                window_start=row.get("evidence_start"), window_end=row.get("evidence_end"),
+                detail=detail,
+            )  # fmt: skip
+        except ValueError as exc:
+            refused.append({"key": key, "why": str(exc)})
+            continue
         inserts.append(
             (
                 key,
@@ -149,6 +171,9 @@ def backfill(db: Any, *, apply: bool, state: str) -> dict[str, Any]:
         "to_copy": [p[0] for p in inserts],
         "refused_rows": refused,
     }
+    if refused:  # all or nothing: one refused row means nothing is written
+        result["written_or_already_present"] = 0
+        return result
     if apply and inserts:
         with db.transaction() as conn:
             with conn.cursor() as cur:
@@ -180,6 +205,13 @@ def main(argv: list[str] | None = None, *, _db: Any = None, _state: str | None =
             f"{len(result['refused_rows'])} refused. Re-run with --apply.",
             file=sys.stderr,
         )
+    if result["refused_rows"]:
+        print(
+            f"\n{len(result['refused_rows'])} archived look-1 row(s) REFUSED (listed above), "
+            "so NOTHING was written: resolve each, then re-run.",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

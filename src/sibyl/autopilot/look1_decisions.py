@@ -28,7 +28,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.research.verdicts import insert_verdict_on
@@ -87,9 +87,26 @@ def parse_decision_key(key: str) -> tuple[str, str, int]:
     return match["metric_kind"], match["model_id"], int(match["version"])
 
 
-#: Where S2' archives the look-1 event-set hash inside ``reason_detail``
-#: (``retrain_loop``'s look-1 write), and where M4's reader looks for it.
+#: Where S2' archives the look-1 event-set hash and window inside ``reason_detail``
+#: (``retrain_loop``'s look-1 write), and where M4's reader looks for them.
 DETAIL_SHA_KEY = "event_set_sha256"
+DETAIL_WINDOW_KEY = "window"
+
+
+def _instant(value: Any) -> datetime | None:
+    """A window bound as an aware instant: a datetime, or an ISO-8601 string."""
+    if value is None:
+        return None
+    instant = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    if instant.tzinfo is None:
+        raise ValueError(f"window bound {value!r} has no time zone")
+    return instant
+
+
+def _utc_iso(value: Any) -> str | None:
+    """S2's archived form of a window bound: an ISO-8601 string in UTC."""
+    instant = _instant(value)
+    return None if instant is None else instant.astimezone(UTC).isoformat()
 
 
 @dataclass(frozen=True)
@@ -125,6 +142,21 @@ class Look1Record:
                 f"{self.key}: detail names event set {claimed!r} but event_set_sha256 is "
                 f"{self.event_set_sha256!r}; one look-1 decision has one event set"
             )
+        # The same for the window, compared as INSTANTS (a PG read returns datetimes in
+        # the session's zone; the canary and S2' write ISO strings).
+        window = [_instant(self.window_start), _instant(self.window_end)]
+        if DETAIL_WINDOW_KEY in self.detail:
+            named = self.detail[DETAIL_WINDOW_KEY]
+            if (
+                not isinstance(named, list | tuple)
+                or len(named) != 2
+                or [_instant(b) for b in named] != window
+            ):
+                raise ValueError(
+                    f"{self.key}: detail names window {named!r} but the record's window is "
+                    f"[{self.window_start!r}, {self.window_end!r}]; one look-1 decision has "
+                    "one window"
+                )
 
     @property
     def key(self) -> str:
@@ -228,9 +260,14 @@ def _record_from_row(row: Any) -> Look1Record:
 def _archive_fields(first: Look1Record) -> dict[str, Any]:
     """The ``research_verdicts`` copy of the FIRST record: S2's archive row, field for
     field, built from the stored decision alone. Its ``reason_detail["event_set_sha256"]``
-    (where S2' puts it, and where M4 reads it) comes FROM the stored dedicated field: a
-    record carrying the hash only there still archives it."""
-    detail = {**first.detail, DETAIL_SHA_KEY: first.event_set_sha256}
+    and ``reason_detail["window"]`` (where S2' puts them, and where M4 reads them) come
+    FROM the stored dedicated fields, the window as UTC ISO-8601 strings as S2' writes it:
+    a record carrying them only there still archives them."""
+    detail = {
+        **first.detail,
+        DETAIL_SHA_KEY: first.event_set_sha256,
+        DETAIL_WINDOW_KEY: [_utc_iso(first.window_start), _utc_iso(first.window_end)],
+    }
     return {
         "subject_kind": "model",
         "subject_id": first.model_id,

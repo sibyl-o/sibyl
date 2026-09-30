@@ -40,7 +40,15 @@ def _archived(**over: Any) -> dict[str, Any]:
         "domain": "weather",
         "outcome": "PASS",
         "reason_code": "pass_superiority",
-        "reason_detail": json.dumps({"event_set_sha256": "a" * 64, "delta_ci_low": 0.03}),
+        # S2's own reason_detail carries the window beside the hash (retrain_loop's
+        # look-1 write), and its evidence_start/end are that window.
+        "reason_detail": json.dumps(
+            {
+                "event_set_sha256": "a" * 64,
+                "delta_ci_low": 0.03,
+                "window": ["2026-10-19T06:30:00+00:00", "2026-11-02T06:30:00+00:00"],
+            }
+        ),  # fmt: skip
         "bar": {"min_n": 60, "superiority_n": 60},
         "evidence_start": "2026-10-19T06:30:00+00:00",
         "evidence_end": "2026-11-02T06:30:00+00:00",
@@ -152,8 +160,22 @@ def test_it_is_idempotent_and_never_replaces_a_first_decision() -> None:
         ({"idempotency_key": "live_look1:no_version"}, "not a look-1 decision key"),
         ({"outcome": "ABANDONED"}, "not a look-1 outcome"),
         ({"subject_id": "another_model"}, "disagrees"),
+        # the store's own rules, applied at plan time (never an UNREADABLE row later)
+        ({"evidence_end": "2026-11-09T06:30:00+00:00"}, "one look-1 decision has one window"),
     ],
 )
 def test_a_row_it_cannot_map_is_refused_and_listed(over: dict[str, Any], why: str) -> None:
     inserts, refused = B.plan([_archived(**over)])
     assert inserts == [] and len(refused) == 1 and why in refused[0]["why"]
+
+
+@pytest.mark.parametrize("argv", [["--apply"], []], ids=["apply", "dry-run"])
+def test_one_refused_row_writes_nothing_and_exits_nonzero(argv: list[str], capsys) -> None:  # noqa: ANN001
+    """ALL OR NOTHING (tau's ruling): a fenced one-shot cutover. One row that cannot be
+    mapped means NO row is written, even the good ones, and the exit is non-zero."""
+    db = _Db([_archived(), _archived(idempotency_key="look1:not-a-key")])
+    assert B.main(argv, _db=db, _state="inactive") == 1
+    assert db.store == {}
+    out = json.loads(capsys.readouterr().out)
+    assert [r["key"] for r in out["refused_rows"]] == ["look1:not-a-key"]
+    assert out["written_or_already_present"] == 0
