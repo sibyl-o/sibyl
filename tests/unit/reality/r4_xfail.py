@@ -11,13 +11,31 @@ the REQUIRED behaviour can be the expected failure. Everything else stays red:
 
 Round 1 used ``raises=AssertionError``, under which any of those would have been counted
 as the expected failure, and a fix could never turn the test red.
+
+Round 4 (tau: the LAST discipline round) makes both halves RUNTIME properties, which no
+spelling can dodge:
+
+* :class:`requirement` converts only an AssertionError raised BY THE TEST'S OWN FRAME
+  (an ``assert`` statement in the block), never one raised further down the stack (a
+  seam, a property, a dunder, a lambda, a generator, a helper);
+* :func:`pytest_runtest_makereport` (registered for the R4 files by
+  ``tests/unit/reality/conftest.py`` and ``tests/integration/conftest.py``) turns into a
+  FAILED report every xfailed report of an R4 item that is not exactly that: the CALL
+  phase, a :class:`RequirementUnmet`, one well-formed xfail marker. ``run=False``, an
+  imperative ``pytest.xfail`` in any spelling, a runtime-added marker, a setup-phase
+  xfail: all red.
+
+The collection and source checks below stay as early, readable diagnostics.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
+import sys
+from pathlib import Path
+from types import FrameType, TracebackType
 from typing import Any
+
+import pytest
 
 
 class PreconditionError(RuntimeError):
@@ -34,16 +52,39 @@ def require(condition: bool, message: str) -> None:
         raise PreconditionError(message)
 
 
-@contextmanager
-def requirement() -> Iterator[None]:
-    """Wrap ONLY the assertions of the required behaviour: an AssertionError raised in
-    here becomes :class:`RequirementUnmet`. Call seams before entering it."""
-    try:
-        yield
-    except RequirementUnmet:
-        raise
-    except AssertionError as exc:
-        raise RequirementUnmet(str(exc)) from exc
+class requirement:  # noqa: N801 - used as ``with requirement():``, like a function
+    """Wrap ONLY the assertions of the required behaviour.
+
+    An AssertionError becomes :class:`RequirementUnmet` only when the INNERMOST frame of
+    its traceback is the frame that executed ``with`` (recorded in ``__enter__``): an
+    ``assert`` statement of the test itself. Raised anywhere below it (a seam's guard, a
+    property, ``__eq__``/``__len__``/``__contains__``/``__str__``, a lambda, a generator
+    consumed in the block, a helper), it propagates unchanged, and the xfail's
+    ``raises=RequirementUnmet`` does not admit it. Entered from anywhere but the test's
+    frame (``ExitStack.enter_context``), nothing converts: the test errors, fail-closed.
+    """
+
+    def __init__(self) -> None:
+        self._frame: FrameType | None = None
+
+    def __enter__(self) -> None:
+        self._frame = sys._getframe(1)  # the frame executing the ``with`` statement
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> bool:
+        frame, self._frame = self._frame, None
+        if not isinstance(exc, AssertionError) or isinstance(exc, RequirementUnmet):
+            return False
+        innermost = tb
+        while innermost is not None and innermost.tb_next is not None:
+            innermost = innermost.tb_next
+        if innermost is not None and innermost.tb_frame is frame:
+            raise RequirementUnmet(str(exc)) from exc
+        return False
 
 
 # ── round 3 (tau): the discipline enforced on what pytest COLLECTS, and on the source ──
@@ -57,18 +98,77 @@ ALLOWED_REQUIREMENT_CALLS = frozenset(
 )
 
 
+#: The only keywords an R4 xfail may carry. ``run=False`` (never run, reported XFAIL
+#: whatever the body would raise) and a positional condition are refused.
+ALLOWED_XFAIL_KWARGS = frozenset({"raises", "strict", "reason"})
+
+
+def xfail_mark_problem(mark: Any) -> str | None:
+    """Why one xfail marker is not an R4 requirement marker, or None."""
+    if mark.args != ():
+        return f"positional argument(s) {mark.args!r}"
+    extra = set(mark.kwargs) - ALLOWED_XFAIL_KWARGS
+    if extra:
+        return f"keyword(s) {sorted(extra)}"
+    raises, strict = mark.kwargs.get("raises"), mark.kwargs.get("strict")
+    if raises is not RequirementUnmet or strict is not True:
+        return f"raises={raises!r}, strict={strict!r}"
+    return None
+
+
 def bad_xfails(items: Any) -> list[str]:
     """Every EFFECTIVE xfail marker on the collected ``items`` (``iter_markers`` sees a
     function's, its class's, its module's, a ``pytest.param``'s and an inherited
-    method's) that does not expect only the requirement: ``raises=RequirementUnmet``
-    and ``strict=True``."""
+    method's) that does not expect only the requirement (:func:`xfail_mark_problem`)."""
     out: list[str] = []
     for item in items:
         for mark in item.iter_markers("xfail"):
-            raises, strict = mark.kwargs.get("raises"), mark.kwargs.get("strict")
-            if raises is not RequirementUnmet or strict is not True:
-                out.append(f"{item.nodeid}: xfail(raises={raises!r}, strict={strict!r})")
+            why = xfail_mark_problem(mark)
+            if why is not None:
+                out.append(f"{item.nodeid}: xfail {why}")
     return out
+
+
+# ── round 4 (tau): the runtime report check ────────────────────────────────────────────
+
+_TESTS = Path(__file__).resolve().parents[2]
+#: The files whose xfailed reports are checked. A set, so a planted file can be added
+#: (the escape tests' subprocess does).
+R4_PATHS: set[Path] = {
+    _TESTS / "unit" / "reality" / "test_r4_weather_settlement_branches.py",
+    _TESTS / "integration" / "test_r4_weather_pg.py",
+}
+
+
+def report_violation(item: Any, call: Any, report: Any) -> str | None:
+    """Why an xfailed report of an R4 item is not the expected failure, or None. It is
+    one only in the CALL phase, on a :class:`RequirementUnmet` (never pytest's own
+    ``xfail`` exception), under exactly one well-formed xfail marker."""
+    if report.when != "call":
+        return f"an xfail in the {report.when} phase"
+    excinfo = call.excinfo
+    if excinfo is None or excinfo.errisinstance(pytest.xfail.Exception):
+        return "an xfail that is not a raised requirement (imperative, or run=False)"
+    if not excinfo.errisinstance(RequirementUnmet):
+        return f"an xfail on {excinfo.typename}, not RequirementUnmet"
+    marks = list(item.iter_markers("xfail"))
+    if len(marks) != 1:
+        return f"{len(marks)} xfail markers"
+    return xfail_mark_problem(marks[0])
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_runtest_makereport(item: Any, call: Any) -> Any:
+    """Outermost wrapper, so it sees the report after pytest's own xfail handling: an
+    xfailed report of an R4 item that :func:`report_violation` refuses becomes FAILED."""
+    report = yield
+    if hasattr(report, "wasxfail") and Path(str(item.path)).resolve() in R4_PATHS:
+        why = report_violation(item, call, report)
+        if why is not None:
+            del report.wasxfail
+            report.outcome = "failed"
+            report.longrepr = f"R4 xfail discipline: {why} (was: {report.longrepr})"
+    return report
 
 
 def imperative_xfails(source: str) -> list[int]:

@@ -37,6 +37,10 @@ is the expected failure. Any other AssertionError (a seam's guard, a fake's "une
 statement", a precondition written as ``assert``), a crash, or a broken precondition
 (``_PreconditionError``) is a real failure, never an expected one (round 2: with
 ``raises=AssertionError`` a seam's own AssertionError would have counted as the xfail).
+Round 4 makes both halves runtime properties: the block converts only an assert raised
+by the test's OWN frame, and ``r4_xfail.pytest_runtest_makereport`` (this directory's
+conftest) fails any xfailed report of these files that is not a call-phase
+``RequirementUnmet`` under one well-formed marker.
 
 WHERE A SEAM IS SQL, THE TEST RUNS ON POSTGRES (``tests/integration/test_r4_weather_pg.py``,
 outside the unit suite): a row-dict fake cannot run the SQL, so a test through it would
@@ -1490,6 +1494,16 @@ class TestInherited(_Base):
     pass
 
 
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, run=False)
+def test_v14():
+    raise RequirementUnmet("never runs")
+
+
+@pytest.mark.xfail(True, raises=RequirementUnmet, strict=True)
+def test_v17():
+    raise RequirementUnmet("the requirement")
+
+
 @pytest.mark.xfail(raises=RequirementUnmet, strict=True)
 def test_good():
     raise RequirementUnmet("the requirement")
@@ -1505,6 +1519,105 @@ from unit.reality.r4_xfail import bad_xfails
 def pytest_collection_modifyitems(items):
     out = pathlib.Path(__file__).with_name("problems.json")
     out.write_text(json.dumps(bad_xfails(items)))
+"""
+
+
+#: Round 4: the runtime escapes (the verify's V9-V14b, plus V15 a setup-phase xfail, V16
+#: two markers, V18 a seam inside a valid block) and a GOOD control, RUN in a subprocess.
+_RUNTIME_ESCAPES = """\
+import pytest
+from unit.reality.r4_xfail import RequirementUnmet, requirement
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="good")
+def test_good():
+    with requirement():
+        assert False, "the requirement"
+
+
+def test_v9(request):
+    request.node.add_marker(pytest.mark.xfail(strict=True, raises=AssertionError, reason="v9"))
+    assert False, "a seam error"
+
+
+@pytest.fixture
+def _xf(request):
+    request.applymarker(pytest.mark.xfail(strict=True, raises=AssertionError, reason="v10"))
+
+
+def test_v10(_xf):
+    assert False, "a seam error"
+
+
+def test_v11():
+    try:
+        assert False, "a seam error"
+    except AssertionError:
+        raise pytest.xfail.Exception("v11")
+
+
+def test_v12():
+    import pytest as pt
+
+    try:
+        assert False, "a seam error"
+    except AssertionError:
+        pt.xfail("v12")
+
+
+def test_v13():
+    from _pytest import outcomes
+
+    try:
+        assert False, "a seam error"
+    except AssertionError:
+        outcomes.xfail("v13")
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, run=False, reason="v14")
+def test_v14():
+    with requirement():
+        assert False, "the requirement"
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, run=False, reason="v14b")
+def test_v14b():
+    raise AssertionError("a seam error, never run")
+
+
+@pytest.fixture
+def _unmet_in_setup():
+    raise RequirementUnmet("raised during setup")
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="v15")
+def test_v15_setup_phase(_unmet_in_setup):
+    pass
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="v16 a")
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="v16 b")
+def test_v16_two_markers():
+    with requirement():
+        assert False, "the requirement"
+
+
+@pytest.mark.xfail(raises=RequirementUnmet, strict=True, reason="v18")
+def test_v18_seam_in_block():
+    def seam():
+        raise AssertionError("unexpected statement")
+
+    with requirement():
+        assert seam()
+"""
+
+_RUNTIME_CONFTEST = """\
+from pathlib import Path
+
+from unit.reality import r4_xfail
+
+r4_xfail.R4_PATHS.add(Path(__file__).with_name("test_runtime_escapes.py").resolve())
+pytest_runtest_makereport = r4_xfail.pytest_runtest_makereport
 """
 
 
@@ -1548,6 +1661,7 @@ class TestTheXfailDiscipline:
         for path in R4_FILES:
             assert r4_xfail.requirement_block_violations(path.read_text()) == [], path.name
 
+    @pytest.mark.timeout(180)  # a real pytest collection in a subprocess
     def test_every_escape_the_verify_found_is_caught(self, tmp_path: Path) -> None:
         """V3-V6 as REDS. The markers of V3, V4 and V6 are read by the same checker from
         items pytest itself collected; V5 has no marker at all, and the source ban finds it.
@@ -1565,15 +1679,64 @@ class TestTheXfailDiscipline:
             [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider",
              "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path),
              str(tmp_path / "test_escapes.py")],
-            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=50,
+            cwd=tmp_path, env=env, capture_output=True, text=True, timeout=150,
         )  # fmt: skip
         _require(run.returncode == 0, f"the collection itself failed: {run.stdout[-2000:]}")
         problems = json.loads((tmp_path / "problems.json").read_text())
-        for escape in ("TestClassLevel::test_v3", "test_v4[", "TestInherited::test_v6"):
+        for escape in ("TestClassLevel::test_v3", "test_v4[", "TestInherited::test_v6",
+                       "test_v14: xfail keyword(s) ['run']",
+                       "test_v17: xfail positional argument(s)"):  # fmt: skip
             assert any(escape in p for p in problems), (escape, problems)
         assert not any("test_good" in p or "test_v5" in p for p in problems), problems
         v5_line = _ESCAPES.splitlines().index('        pytest.xfail("imperative")') + 1
         assert r4_xfail.imperative_xfails(_ESCAPES) == [v5_line]
+
+    @pytest.mark.timeout(240)  # a real pytest run per mode (xdist spawns workers)
+    @pytest.mark.parametrize("mode", ["xdist", "serial"])
+    def test_every_runtime_escape_fails_in_its_own_report(self, tmp_path: Path, mode: str) -> None:
+        """Round 4: V9-V17 RUN by pytest itself in a subprocess, on a planted file the
+        runtime check covers (``R4_PATHS`` is extended by the planted conftest). Each
+        is FAILED in the subprocess's own report, and the GOOD control XFAILs. Both
+        with xdist and randomly (-n 2), and with neither."""
+        import os
+        import re
+        import subprocess
+        import sys
+
+        (tmp_path / "test_runtime_escapes.py").write_text(_RUNTIME_ESCAPES)
+        (tmp_path / "conftest.py").write_text(_RUNTIME_CONFTEST)
+        (tmp_path / "pytest.ini").write_text("[pytest]\n")
+        args = ["-n", "2"] if mode == "xdist" else ["-p", "no:randomly", "-p", "no:xdist"]
+        run = subprocess.run(
+            [sys.executable, "-m", "pytest", "-rA", "-p", "no:cacheprovider", *args,
+             "-c", str(tmp_path / "pytest.ini"), "--rootdir", str(tmp_path),
+             str(tmp_path / "test_runtime_escapes.py")],
+            cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(Path(__file__).parents[2])},
+            capture_output=True, text=True, timeout=200,
+        )  # fmt: skip
+        outcome = {
+            m.group(2).rsplit("::", 1)[1]: m.group(1)
+            for m in re.finditer(r"^(PASSED|FAILED|XFAIL|XPASS|ERROR) (\S+)", run.stdout, re.M)
+        }
+        _require(
+            len(outcome) == 11, f"the subprocess did not report every test: {run.stdout[-3000:]}"
+        )
+        # Red either way: pytest reports a failed SETUP as ERROR (run=False and a
+        # setup-phase xfail are refused before the call), a failed call as FAILED.
+        assert outcome == {
+            "test_good": "XFAIL",
+            "test_v9": "FAILED",
+            "test_v10": "FAILED",
+            "test_v11": "FAILED",
+            "test_v12": "FAILED",
+            "test_v13": "FAILED",
+            "test_v14": "ERROR",
+            "test_v14b": "ERROR",
+            "test_v15_setup_phase": "ERROR",
+            "test_v16_two_markers": "FAILED",
+            "test_v18_seam_in_block": "FAILED",
+        }, run.stdout[-3000:]
+        assert run.returncode == 1, run.returncode
 
     def test_the_block_checker_refuses_a_seam_a_method_and_a_statement(self) -> None:
         """The verify's round-2 mutant b: a seam called INSIDE the block would have its own
@@ -1620,3 +1783,245 @@ class TestTheXfailDiscipline:
     def test_the_recording_db_refuses_a_read_as_a_precondition(self) -> None:
         with pytest.raises(_PreconditionError, match="nothing here reads"):
             _RecordingDb().fetch_all_dicts("SELECT 1")
+
+
+# ══ round 4 (tau): the requirement block converts only the test's OWN assert ══════════
+
+# Bound to other names, so the source scan (a diagnostic) does not read these helper
+# tests as R4 requirement blocks: they PROBE the block with seams on purpose.
+_REQ = r4_xfail.requirement
+_UNMET = r4_xfail.RequirementUnmet
+
+
+def _seam() -> Any:
+    """A seam's own guard, as the scorer fake's "unexpected statement" raises it."""
+    raise AssertionError("unexpected statement")
+
+
+class _Probe:
+    """Every dunder and property the verify smuggled a seam through."""
+
+    @property
+    def v(self) -> Any:
+        return _seam()
+
+    def __len__(self) -> int:
+        _seam()
+        return 1
+
+    def __eq__(self, other: object) -> bool:
+        return bool(_seam())
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __contains__(self, other: object) -> bool:
+        return bool(_seam())
+
+    def __str__(self) -> str:
+        return str(_seam())
+
+
+def _s0_direct() -> None:
+    with _REQ():
+        assert _seam() is not None
+
+
+def _s1_comprehension() -> None:
+    with _REQ():
+        assert all(x for x in [_seam()])
+
+
+def _s2_fstring() -> None:
+    with _REQ():
+        assert f"{_seam()}"
+
+
+def _s3_lambda() -> None:
+    with _REQ():
+        assert (lambda: _seam())() is not None
+
+
+def _s4_walrus() -> None:
+    with _REQ():
+        assert (_w := _seam()) is not None
+
+
+def _s5_nested_def() -> None:
+    def inner() -> Any:
+        return _seam()
+
+    with _REQ():
+        assert inner() is not None
+
+
+def _s7_property() -> None:
+    lazy = _Probe()
+    with _REQ():
+        assert lazy.v is not None
+
+
+def _s8_lazy_genexpr() -> None:
+    gen = (_seam() for _ in range(1))
+    with _REQ():
+        assert list(gen)
+
+
+def _s9_sorted_key() -> None:
+    with _REQ():
+        assert sorted([1], key=lambda _x: _seam())
+
+
+def _s10_len_dunder() -> None:
+    sized = _Probe()
+    with _REQ():
+        assert len(sized) == 1
+
+
+def _s11_prebound() -> None:
+    block = _REQ()
+    with block:
+        _seam()
+
+
+def _s12_aliased() -> None:
+    alias = _REQ
+    with alias():
+        _seam()
+
+
+def _s13_with_item() -> None:
+    import contextlib
+
+    with _REQ(), contextlib.nullcontext(_seam()):
+        pass
+
+
+def _s14_exitstack() -> None:
+    """Entered through ExitStack, the block's frame is contextlib's: even the test's own
+    assert is not converted (fail-closed)."""
+    import contextlib
+
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(_REQ())
+        assert False, "the requirement, but entered through ExitStack"  # noqa: PT015
+
+
+def _s15_eq_dunder() -> None:
+    eq = _Probe()
+    with _REQ():
+        assert eq == 1
+
+
+def _s16_contains_dunder() -> None:
+    box = _Probe()
+    with _REQ():
+        assert 1 in box
+
+
+def _s17_for_over_genexpr() -> None:
+    gen = (_seam() for _ in range(1))
+    with _REQ():
+        for x in gen:
+            assert x is not None
+
+
+def _s18_str_in_message() -> None:
+    s = _Probe()
+    with _REQ():
+        assert False, str(s)  # noqa: PT015
+
+
+_SMUGGLED = [_s0_direct, _s1_comprehension, _s2_fstring, _s3_lambda, _s4_walrus,
+             _s5_nested_def, _s7_property, _s8_lazy_genexpr, _s9_sorted_key, _s10_len_dunder,
+             _s11_prebound, _s12_aliased, _s13_with_item, _s14_exitstack, _s15_eq_dunder,
+             _s16_contains_dunder, _s17_for_over_genexpr, _s18_str_in_message]  # fmt: skip
+
+
+class TestTheRequirementConvertsOnlyTheTestsOwnAssert:
+    """The verify's smuggle shapes (S6, a method on a builtin's result, raises no
+    AssertionError and is not a seam). Each propagates a PLAIN AssertionError, which
+    ``raises=RequirementUnmet`` does not admit: the xfail goes red."""
+
+    @pytest.mark.parametrize("shape", _SMUGGLED, ids=[f.__name__[1:] for f in _SMUGGLED])
+    def test_a_seam_error_in_the_block_is_never_the_requirement(self, shape: Any) -> None:
+        with pytest.raises(AssertionError) as info:
+            shape()
+        assert not isinstance(info.value, _UNMET), type(info.value)
+
+    def test_control_the_tests_own_assert_is_the_requirement(self) -> None:
+        with pytest.raises(_UNMET, match="the requirement"):
+            with _REQ():
+                assert False, "the requirement"  # noqa: PT015
+
+    def test_control_a_pre_bound_block_still_converts_its_own_assert(self) -> None:
+        block = _REQ()
+        with pytest.raises(_UNMET):
+            with block:
+                assert False, "the requirement"  # noqa: PT015
+
+    def test_control_a_block_that_passes_raises_nothing(self) -> None:
+        with _REQ():
+            assert True
+
+
+class TestTheRuntimeReportCheck:
+    """``report_violation`` branch by branch, on hand-built reports. Pytest's own skipping
+    plugin only sets ``wasxfail`` when the exception matches the marker's ``raises``, so
+    some branches are unreachable end to end today; each is still pinned here, so the
+    check does not silently rest on the plugin (round 4's mutation sweep)."""
+
+    GOOD = pytest.mark.xfail(raises=_UNMET, strict=True, reason="r").mark
+
+    @staticmethod
+    def _call(exc: BaseException | None) -> Any:
+        if exc is None:
+            return SimpleNamespace(excinfo=None)
+        try:
+            raise exc
+        except BaseException as raised:  # noqa: BLE001 - captured, as pytest does
+            return SimpleNamespace(excinfo=pytest.ExceptionInfo.from_exception(raised))
+
+    @staticmethod
+    def _item(*marks: Any) -> Any:
+        return SimpleNamespace(iter_markers=lambda name: iter(marks if name == "xfail" else ()))
+
+    def test_the_one_accepted_report(self) -> None:
+        verdict = r4_xfail.report_violation(
+            self._item(self.GOOD), self._call(_UNMET("x")), SimpleNamespace(when="call")
+        )
+        assert verdict is None
+
+    @pytest.mark.parametrize("when", ["setup", "teardown"])
+    def test_any_other_phase_is_refused(self, when: str) -> None:
+        verdict = r4_xfail.report_violation(
+            self._item(self.GOOD), self._call(_UNMET("x")), SimpleNamespace(when=when)
+        )
+        assert verdict == f"an xfail in the {when} phase"
+
+    @pytest.mark.parametrize("exc", [None, pytest.xfail.Exception("imperative")],
+                             ids=["no-exception", "imperative-xfail"])  # fmt: skip
+    def test_no_raised_requirement_is_refused(self, exc: Any) -> None:
+        verdict = r4_xfail.report_violation(
+            self._item(self.GOOD), self._call(exc), SimpleNamespace(when="call")
+        )
+        assert verdict is not None and "not a raised requirement" in verdict
+
+    def test_a_plain_assertion_error_is_refused(self) -> None:
+        verdict = r4_xfail.report_violation(
+            self._item(self.GOOD), self._call(AssertionError("seam")), SimpleNamespace(when="call")
+        )
+        assert verdict == "an xfail on AssertionError, not RequirementUnmet"
+
+    @pytest.mark.parametrize("n", [0, 2])
+    def test_other_than_one_marker_is_refused(self, n: int) -> None:
+        verdict = r4_xfail.report_violation(
+            self._item(*[self.GOOD] * n), self._call(_UNMET("x")), SimpleNamespace(when="call")
+        )
+        assert verdict == f"{n} xfail markers"
+
+    def test_a_malformed_marker_is_refused(self) -> None:
+        run_false = pytest.mark.xfail(raises=_UNMET, strict=True, run=False).mark
+        verdict = r4_xfail.report_violation(
+            self._item(run_false), self._call(_UNMET("x")), SimpleNamespace(when="call")
+        )
+        assert verdict == "keyword(s) ['run']"
