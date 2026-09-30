@@ -150,6 +150,20 @@ single source of truth going forward.
   - INSUFFICIENT prints FAIL, as R2's does. `check_r3_r4` is split into `check_r3` and
     `check_r4`; R4 stays NOT INSTRUMENTED.
 
+- **The weather-round straddle tripwire** (#2436). A weather event whose legs settle on
+  both sides of a Monday round's as_of is in two rounds' paired records, and F1 skips
+  the older round: under bar v3 the earliest flip slides a week, and the round says
+  nothing.
+  - `sibyl doctor run --probe weather_straddle` (read-only, in the daily digest too):
+    CRITICAL for an event partially settled before the next round, WARN for one already
+    split across the last. The as_of is the round timer's own `NextElapseUSecRealtime`
+    plus 5 minutes (the round takes its as_of from the clock, and the timer carries
+    `RandomizedDelaySec=1800`), else the calendar window, said so.
+  - `sibyl-weather-straddle.timer` (Sun 20:00, Mon 01:30, Mon 04:00 America/New_York)
+    runs `scripts/weather_straddle_check.py`, which pages with the hours left.
+  - No command settles named weather legs on demand; the finding's runbook says so, and
+    why the settlement reconciler is not one.
+
 - **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
   complete, consistent evidence record — parent, measured baseline, effective
   IC/DSR/streak thresholds, concurrent-active trial count, and registry

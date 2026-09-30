@@ -20,6 +20,7 @@ from sibyl.doctor.probes.ledger import LedgerProbe
 from sibyl.doctor.probes.parity import ParityProbe
 from sibyl.doctor.probes.state import StateProbe
 from sibyl.doctor.probes.units import UnitsProbe
+from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
 
 # Order matters for output: cheapest and most-often-decisive first. During an
 # incident you read top-down and want the host-level picture before the
@@ -38,7 +39,13 @@ from sibyl.doctor.probes.units import UnitsProbe
 # laptop with no systemd that would put every `sibyl doctor run` at exit 3, and
 # on gmk it would push a fact table into the daily digest. Its surface is
 # `sibyl doctor state`, which has its own exit contract (0 = read completed).
-_PROBE_TYPES: tuple[type[Probe], ...] = (UnitsProbe, CapacityProbe, LedgerProbe, ParityProbe)
+_PROBE_TYPES: tuple[type[Probe], ...] = (
+    UnitsProbe,
+    CapacityProbe,
+    LedgerProbe,
+    ParityProbe,
+    WeatherStraddleProbe,
+)
 
 
 def all_probes() -> tuple[Probe, ...]:
@@ -71,6 +78,7 @@ __all__ = [
     "all_probes",
     "SkipProbe",
     "UnitsProbe",
+    "WeatherStraddleProbe",
     "get_probe",
     "run_probes",
 ]
