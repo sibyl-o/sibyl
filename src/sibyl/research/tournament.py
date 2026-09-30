@@ -624,8 +624,9 @@ class AutoPromoteDecision:
     reason: str  # rejection rule, or "auto:strict_gates" on pass
     #: The registry version the weather flip was BOUND to (the version the loop read,
     #: ``_flip_to_shadow``), carried by the trial the flip froze and by this promotion's
-    #: verdict: the M4 chain's identity. None for a rejection, and for a domain whose flip
-    #: records none.
+    #: verdict: the M4 chain's identity. None for a rejection. Weather-only by
+    #: construction: only ``WeatherTournament._flip_to_shadow`` fills the flip's identity,
+    #: and only its ``_verdict_detail`` archives the stamps.
     model_version: int | None = None
     #: The id of the live trial THIS flip created (``promotion_trial_registry.trial_id``,
     #: the pre-registration's own ``RETURNING``; on the PG registry, inside the flip's own
@@ -4253,12 +4254,15 @@ class WeatherTournament(Tournament):
                 )
             except Exception as exc:  # noqa: BLE001 — no trial, no flip
                 return self._preregistration_failed(model_id, version, exc)
-            created: list[int | None] = []
+            created: list[int] = []
 
             def pre_register(cur: Any) -> None:
-                # The id THIS flip's INSERT returned, or None on a conflict (an earlier
+                # The id THIS flip's INSERT returned, or none on a conflict (an earlier
                 # flip froze this (model, version); its trial is never this promotion's).
-                created.append(pre_register_trial_id_on(cur, **trial))
+                # Overwritten, never appended: if transition() ever re-ran then= (a retried
+                # transaction), the LAST invocation is the one that committed.
+                new_id = pre_register_trial_id_on(cur, **trial)
+                created[:] = [new_id] if new_id is not None else []
 
             try:
                 flipped = registry.transition(model_id, **flip, then=pre_register)

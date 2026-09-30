@@ -11,6 +11,7 @@ REAL canary writer (``retrain_loop._archive_look1``).
 from __future__ import annotations
 
 import importlib.util
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,6 +35,9 @@ P = _probe()
 
 WINDOW = ["2026-10-19T06:42:05+00:00", "2026-11-02T06:42:05+00:00"]
 SHA = "a" * 64
+#: The calendar's edges, at offsets that carry them past year 1 / 9999 in UTC.
+EDGE_LOW = datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1)))
+EDGE_HIGH = datetime(9999, 12, 31, 23, 59, 59, tzinfo=timezone(timedelta(hours=-5)))
 
 
 def _look1(reason_code: str = "pass_superiority", outcome: str = "PASS",
@@ -363,6 +367,8 @@ def test_gather_m4_reads_promotion_trial_and_first_look1_then_recomputes(monkeyp
     # test_r2_the_first_of_two_look1_records_decides, and on Postgres the UNIQUE
     # idempotency_key (tau, round 2: the ORDER BY text pin is dropped).
     assert "written_by = 'auto:canary'" in look1_sql
+    # Round 6 (OpenAI): the canary's row at this key is a look-1 only at its stage and domain.
+    assert "stage = 'live_look1'" in look1_sql and "domain = 'weather'" in look1_sql
     assert "jsonb_typeof(reason_detail)" in look1_sql
 
 
@@ -567,7 +573,9 @@ def test_the_classifier_reads_a_record_the_canary_actually_wrote():
     (kw,) = written
     assert kw["idempotency_key"] == P.look1_key("weather_blend_x", 1)
     # Round 3 (Kimi): the writer label and stage the probe filters on are the WRITER's.
-    assert kw["written_by"] == P.LOOK1_WRITER and kw["stage"] == "live_look1"
+    # Round 6: and the domain (the LIVE writer; the read now filters on stage and domain).
+    assert kw["written_by"] == P.LOOK1_WRITER and kw["stage"] == P.LOOK1_STAGE == "live_look1"
+    assert kw["domain"] == "weather"
     # decided_at is the database's now() (the writer never supplies it): any instant after
     # the trial's registration, as a real look-1 is.
     look1 = {"outcome": kw["outcome"], "reason_code": kw["reason_code"],
@@ -602,7 +610,8 @@ def test_r5_the_probe_reads_what_the_look1_store_archives(monkeypatch):
     assert L.record_first(_PgLike(), record) is True
     (kw,) = archived
     assert kw["idempotency_key"] == P.look1_key("weather_blend_x", 1) == record.key
-    assert kw["written_by"] == P.LOOK1_WRITER and kw["stage"] == "live_look1"
+    assert kw["written_by"] == P.LOOK1_WRITER and kw["stage"] == P.LOOK1_STAGE
+    assert kw["domain"] == "weather"
     look1 = {"outcome": kw["outcome"], "reason_code": kw["reason_code"],
              "reason_detail": kw["reason_detail"],
              "decided_at": "2026-11-02T07:00:00+00:00"}  # fmt: skip
@@ -652,6 +661,45 @@ def test_r5_a_version_0_chain_passes(monkeypatch):
     (kw,) = seen
     assert kw["challenger_version"] == 0
     assert P.classify_m4(facts)["status"] == "PASS"
+
+
+@pytest.mark.parametrize("field", ["registered_at", "look1_decided_at"])
+@pytest.mark.parametrize(
+    "edge", [EDGE_LOW, EDGE_HIGH], ids=["year-1-at-plus-1h", "year-9999-at-minus-5h"]
+)
+def test_r6_a_calendar_edge_instant_fails_that_promotion_never_the_read(edge, field):
+    """Round 6 (OpenAI, reproduced): a datetime whose offset carries it past year 1 or
+    9999 in UTC raised OverflowError in ``_instant`` and crashed the WHOLE classification,
+    the genuine PASS beside it included. Now that one promotion FAILs by name, and the
+    genuine one still PASSes."""
+    bad = _promo("weather_blend_edge")
+    if field == "registered_at":
+        bad["trial"]["registered_at"] = edge
+    else:
+        bad["look1"]["decided_at"] = edge
+    assert P._instant(edge) is None
+    status, detail = P._one_m4(bad)
+    assert status == "FAIL" and detail.startswith("weather_blend_edge: "), detail
+    out = _m4(_promo(), bad)
+    assert out["status"] == "PASS" and "weather_blend_x" in out["detail"], out
+
+
+def test_r6_a_naive_datetime_is_read_as_utc():
+    assert P._instant(datetime(2026, 10, 19, 6, 45)) == datetime(2026, 10, 19, 6, 45, tzinfo=UTC)
+
+
+def test_r6_one_confirmed_promotion_meets_m4_beside_a_drift_sibling():
+    """Round 6 (GLM): the chosen precedence, pinned. ADR-026's M4 row
+    (docs/adr/026-v1.1-readiness.md, "**M4** | **A gate-made promotion confirmed
+    forward**") asks for A promotion confirmed: ONE confirmed chain meets it. A sibling
+    whose recompute DRIFTs is not met by itself ("not met, and never a re-decision") and
+    does not unmeet the other. classify_m4 ranks PASS, then SKIP, then FAIL."""
+    drift = _promo("weather_blend_drift", recompute=_recompute(sha="b" * 64))
+    alone = _m4(drift)
+    assert alone["status"] == "FAIL" and "DRIFT" in alone["detail"], alone
+    out = _m4(drift, _promo())
+    assert out["status"] == "PASS" and "weather_blend_x" in out["detail"], out
+    assert "weather_blend_drift" not in out["detail"], out
 
 
 def test_r5_a_negative_version_fails_that_promotion_by_name(monkeypatch):

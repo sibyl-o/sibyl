@@ -515,6 +515,64 @@ def test_m4_a_look1_at_the_canarys_key_by_another_writer_is_not_a_look1(sibyl_db
     assert seen == []
 
 
+@pytest.mark.parametrize(("stage", "domain"), [("live_look2", "weather"), ("live_look1", "crypto")],
+                         ids=["another-stage", "another-domain"])  # fmt: skip
+def test_m4_r6_a_canary_row_at_the_key_of_another_stage_or_domain_is_not_a_look1(
+    sibyl_db, monkeypatch, stage, domain
+):
+    """Round 6 (OpenAI): the right key AND the canary's writer label, but another stage or
+    another domain: not the look-1 record. The read bound only the key and the writer, so
+    this PASS row was taken as look-1. Now: pending, and nothing is recomputed."""
+    from sibyl.research.verdicts import INSERTED, write_verdict
+
+    name = _name()
+
+    def writes(tx: _Tx, digest: str) -> None:
+        _write_promotion(tx, digest, name, 1, _write_trial(tx, name, 1))
+        out = write_verdict(
+            tx, subject_kind="model", subject_id=name, subject_version=1, domain=domain,
+            definition={}, outcome="PASS", stage=stage, reason_code=P.LOOK1_PASS,
+            reason_detail={"window": WINDOW, "event_set_sha256": SHA},
+            idempotency_key=P.look1_key(name, 1), source="autopilot",
+            written_by=P.LOOK1_WRITER, write_trigger="test",
+        )  # fmt: skip
+        assert out.status == INSERTED, out
+
+    facts, seen = _m4(sibyl_db, monkeypatch, writes)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL" and "look-1 not archived yet" in out["detail"], out
+    assert seen == []
+
+
+def test_m4_r6_the_look1_stores_archive_copy_is_read_through_postgres(sibyl_db, monkeypatch):
+    """Round 6: the reader is pinned against BOTH look-1 writers.
+    - The LIVE one, ``retrain_loop._archive_look1``, writes every other look-1 in this file.
+    - RSI S3a-1's store, ``look1_decisions.record_first``, has no production caller yet,
+      and this test database is at 071 (no ``live_gate_decisions``).
+    So its archive copy is written by record_first's OWN builder and insert
+    (``_archive_fields`` + ``insert_verdict_on``) on real Postgres, and the chain PASSes."""
+    from sibyl.autopilot import look1_decisions as L
+    from sibyl.research.verdicts import insert_verdict_on
+
+    name = _name()
+
+    def writes(tx: _Tx, digest: str) -> None:
+        _write_promotion(tx, digest, name, 1, _write_trial(tx, name, 1))
+        record = L.Look1Record(
+            domain="weather", model_id=name, model_version=1, metric_kind=P.M4_METRIC,
+            outcome="PASS", reason_code=P.LOOK1_PASS, event_set_sha256=SHA,
+            window_start=WINDOW[0], window_end=WINDOW[1],
+            detail={"bar": {"min_n": 60}, "n_observations": 61},
+        )  # fmt: skip
+        assert insert_verdict_on(tx.cur, **L._archive_fields(record)) is not None
+
+    facts, seen = _m4(sibyl_db, monkeypatch, writes)
+    out = P.classify_m4(facts)
+    assert out["status"] == "PASS", (out, facts)
+    (kw,) = seen
+    assert kw["challenger_id"] == name and kw["challenger_version"] == 1
+
+
 def test_m4_r3_a_same_version_trial_registered_after_a_failed_freeze_fails(sibyl_db, monkeypatch):
     """OpenAI's round-3 repro on real rows: the flip's pre-registration failed, so the
     promotion stamps no trial id; v1's trial is registered later (e.g. Nov 8) and its

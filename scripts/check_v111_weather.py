@@ -132,17 +132,20 @@ WHERE trial_id = %s AND model_id = %s AND model_version = %s AND domain = 'weath
   AND metric_kind = '{M4_METRIC}'
 """
 
-#: The canary's writer label on the look-1 record: ``retrain_loop._archive_look1``'s, and
-#: the archive copy RSI S3a-1's store writes (``look1_decisions.record_first``). Each
-#: writer is pinned against the probe by a test.
+#: The canary's writer label and stage on the look-1 record: ``retrain_loop._archive_look1``'s
+#: (the LIVE writer), and the archive copy RSI S3a-1's store writes
+#: (``look1_decisions.record_first``, no production caller yet). Each writer is pinned
+#: against the probe by a test.
 LOOK1_WRITER = "auto:canary"
+LOOK1_STAGE = "live_look1"
 
 #: The FIRST archived look-1 of a trial, carrying the database's JSON type of its
 #: reason_detail: a jsonb string holding a record's text is a string, never a record.
 _LOOK1_SQL = f"""
 SELECT outcome, reason_code, jsonb_typeof(reason_detail), reason_detail, decided_at
 FROM research_verdicts
-WHERE idempotency_key = %s AND written_by = '{LOOK1_WRITER}'
+WHERE idempotency_key = %s AND written_by = '{LOOK1_WRITER}' AND stage = '{LOOK1_STAGE}'
+  AND domain = 'weather'
 ORDER BY decided_at, verdict_id
 LIMIT 1
 """
@@ -150,7 +153,10 @@ LIMIT 1
 
 def look1_key(model_id: str, version: int) -> str:
     """The canary's per-trial key for the first look-1 record (retrain_loop._archive_look1,
-    and ``look1_decisions.decision_key`` for the store's archive copy)."""
+    and ``look1_decisions.decision_key`` for the store's archive copy). It names a trial by
+    (model_id, version) alone: safe because a trial's natural key (model_id, model_version,
+    domain, metric_kind) is UNIQUE (migration 044), and the metric is S2′'s, so one key is
+    one trial."""
     return f"live_look1:{M4_METRIC}:{model_id}:v{int(version)}"
 
 
@@ -159,9 +165,17 @@ def _r(status: str, detail: str) -> dict[str, str]:
 
 
 def _instant(v: Any) -> datetime | None:
-    """An aware UTC instant from a driver's datetime or its text, else None."""
+    """An aware UTC instant from a driver's datetime or its text, else None. A naive
+    datetime is read as UTC (the database hands timestamptz back aware; a naive one is a
+    cast's or a test's). Never raises: a datetime at the calendar's edge whose offset
+    carries it past year 1 or 9999 in UTC (``0001-01-01T00:00:00+01:00``) is None, as
+    :func:`_utc` makes the same text None (tau, round 6: it crashed the WHOLE
+    classification, a genuine PASS beside it included)."""
     if isinstance(v, datetime):
-        return v.astimezone(UTC) if v.tzinfo else v.replace(tzinfo=UTC)
+        try:
+            return v.astimezone(UTC) if v.tzinfo else v.replace(tzinfo=UTC)
+        except (OverflowError, ValueError):
+            return None
     return _utc(v)
 
 
@@ -771,7 +785,13 @@ def gather_m4(db: Any, *, registry: Any = None) -> dict[str, Any]:
     (``problem``): it never borrows another trial, not even one registered later at the
     same version, and never fails the whole read. The recompute runs only for a look-1
     PASS (anything else decides M4 by itself), and its refusal or fault is that
-    promotion's ``{"error": ...}``, never a raise."""
+    promotion's ``{"error": ...}``, never a raise.
+
+    The writer-trust boundary: the binding is only as good as the stamp. A LATER
+    promotion row written as ``auto:tournament`` with the gate's code and the pinned bar,
+    naming an OLDER trial of the same model and version, binds to it and can pass. The
+    reader cannot prove which flip created a trial beyond what the writer stamped; the
+    writer stamps only the id its own INSERT returned (PR-B rounds 4-5)."""
     try:
         promotions = []
         seen: set[tuple[str, int, int]] = set()

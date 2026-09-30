@@ -89,6 +89,10 @@ def test_the_pg_flip_stamps_its_bound_version_and_its_own_insert_id(tmp_path, mo
     assert promoted.trial_id == FIRST_ID != promoted.model_version
     assert verdict["reason_detail"]["model_version"] == version
     assert verdict["reason_detail"]["trial_id"] == FIRST_ID
+    # Round 6 (GLM): the causality premise. M4 compares the trial's registered_at with the
+    # verdict's decided_at because both are the database's own now(): the writer never
+    # supplies decided_at.
+    assert verdict.get("decided_at") is None
     board = {e.challenger_name: e for e in t.compute_leaderboard()}
     entry, spec = board[promoted.challenger_name], t.state.challengers[promoted.challenger_name]
     bare = replace(promoted, model_version=None, trial_id=None)
@@ -118,6 +122,7 @@ def test_the_json_flip_stamps_its_best_effort_trial(tmp_path, monkeypatch, case)
     _, reg, _, promoted, verdict = _promote(tmp_path, monkeypatch, pg=False, prereg_db=db)
     version = int(reg.get(promoted.model_id).version)
     assert verdict["reason_detail"]["model_version"] == version == promoted.model_version
+    assert verdict.get("decided_at") is None  # the database's now(), never the writer's
     if case == "created":
         (trial,) = db.rows
         assert trial[1] == version
@@ -163,3 +168,41 @@ def test_a_v0_promotion_stamps_version_0(tmp_path, monkeypatch, pg):
     assert trial[1] == 0 == promoted.model_version
     assert verdict["reason_detail"]["model_version"] == 0
     assert verdict["reason_detail"]["trial_id"] == FIRST_ID
+
+
+class _Attempt:
+    """One transaction attempt's cursor: its pre-registration INSERT returns ``row``."""
+
+    def __init__(self, row: tuple[int, ...] | None) -> None:
+        self._row = row
+
+    def execute(self, query: str, params: Any = None) -> None:
+        q = " ".join(query.split())
+        assert q.startswith("INSERT INTO promotion_trial_registry"), q[:60]
+
+    def fetchone(self) -> tuple[int, ...] | None:
+        return self._row
+
+
+@pytest.mark.parametrize(
+    ("second", "want"),
+    [((FIRST_ID + 1,), FIRST_ID + 1), (None, None)],
+    ids=["second-attempt-commits-its-own", "second-attempt-conflicts"],
+)
+def test_a_re_run_then_stamps_only_the_last_attempt(tmp_path, monkeypatch, second, want):
+    """Round 6 (GLM, Kimi): ``transition()`` runs ``then=`` once today (no retry). If it
+    ever re-ran it (a rolled-back first attempt, then a committed second), the stamp must
+    be the LAST attempt's: its own INSERT's id, or none when that INSERT conflicted. Red on
+    the first attempt's id, and on a conflict that keeps the stale first id."""
+
+    def re_running(tx: Any, reg: Any) -> None:
+        def transition(model_id: str, *, then: Any = None, **kw: Any) -> bool:
+            then(_Attempt((FIRST_ID,)))  # attempt 1: INSERT returned 100, then rolled back
+            then(_Attempt(second))  # attempt 2: the one that commits
+            return bool(reg.transition(model_id, **kw))
+
+        tx.transition = transition
+
+    _, _, _, promoted, verdict = _promote(tmp_path, monkeypatch, wrap=re_running)
+    assert promoted.trial_id == want
+    assert verdict["reason_detail"].get("trial_id") == want
