@@ -237,3 +237,121 @@ async def test_the_ledger_records_an_exits_p_yes_labelled_and_never_by_fallback(
     assert row["predicted_prob"] == pytest.approx(p_yes), name
     assert row["prob_convention"] == "p_yes", name
     assert ael.SIDE_RELATIVE_NO_FALLBACKS == 0, name
+
+
+# ── the review's round-1 fold ────────────────────────────────────────────────────────
+
+#: Every field an exit Signal carried BEFORE this change, read off 02d80c632's src through
+#: the same scenarios (scratchpad/pconv/base_exit_values.py). Only model_prob (NO exits)
+#: and the stamp/declaration may differ now.
+BASE_EXIT_FIELDS = {
+    "full-exit-of-yes": ("no", 10, 50, 5, 0.7, {"exit": True}),
+    "full-exit-of-no": ("yes", 10, 50, 5, 0.7, {"exit": True}),
+    "stop-loss-of-yes": ("no", 10, 50, 5, 0.7, {"stop_loss": True, "loss_cents": 10}),
+    "stop-loss-of-no": ("yes", 10, 70, 35, 0.7, {"stop_loss": True, "loss_cents": 10}),
+    "partial-exit-of-yes": (
+        "no",
+        5,
+        50,
+        3,
+        0.7,
+        {"partial_exit": True, "partial_qty": 5, "remaining_qty": 5},
+    ),
+    "partial-exit-of-no": (
+        "yes",
+        5,
+        50,
+        3,
+        0.7,
+        {"partial_exit": True, "partial_qty": 5, "remaining_qty": 5},
+    ),
+}
+_TAG_KEYS = ("exit", "partial_exit", "partial_qty", "remaining_qty", "stop_loss", "loss_cents")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("name", "overrides", "p_yes", "held", "entry", "market", "tag", "side"), EXITS, ids=_IDS
+)
+async def test_an_exits_order_fields_are_the_pre_refactor_ones(
+    name, overrides, p_yes, held, entry, market, tag, side
+):
+    """The refactor moved four Signal constructions into one helper: every field an order
+    or a risk layer reads is pinned to its pre-refactor value."""
+    sig = await _exit(overrides, p_yes, held, entry, market)
+    tags = {k: v for k, v in sig.metadata.items() if k in _TAG_KEYS}
+    got = (sig.side.value, sig.quantity, sig.price_cents, sig.edge_cents, sig.confidence, tags)
+    assert got == BASE_EXIT_FIELDS[name], name
+    assert sig.strategy == "directional"
+
+
+@pytest.mark.anyio
+async def test_a_no_exit_settles_through_the_real_publisher(tmp_path, monkeypatch):
+    """The real LiveTrader cycle registers the exit, the real ``_settle_expired`` publishes
+    it: the SettlementEvent's prob_yes and the validator row's yes_prob are the P(YES) the
+    exit was priced on (0.45), not its complement."""
+    import json
+
+    from sibyl.learning.settlement_bus import SettlementBus
+
+    from ..execution.test_live_trader import _make_trader
+
+    sig = await _exit({}, 0.45, Side.YES, 50, 50)
+    assert sig.side == Side.NO and sig.metadata.get("exit") is True, "precondition"
+
+    received: list[SettlementEvent] = []
+
+    class _Collector:
+        def on_settlement(self, event: SettlementEvent) -> None:
+            received.append(event)
+
+    bus = SettlementBus()
+    bus.subscribe(_Collector())
+    monkeypatch.chdir(tmp_path)  # the validator row is written to ./data/
+    trader, mocks = _make_trader(signals=[sig], contract_ids=[CID], settlement_bus=bus)
+    trader._config.tournament_model_id = "directional_test"  # arms the validator bridge
+    # The fixture's contract is dated 2026-02-20: the past-date universe filter (not under
+    # test) would drop it before the strategy runs.
+    monkeypatch.setattr(trader, "_filter_expired_contracts", lambda: None)
+    await trader.start()
+    await trader._poll_cycle()
+    assert trader._signal_registry[CID]["side"] == "no", "registered by the real cycle"
+    trader._contract_settler = lambda ids: [(CID, False)]
+    mocks["pnl_tracker"].open_position_ids = {CID}
+    mocks["pnl_tracker"].settle_contract.return_value = 500
+    trader._settle_expired()
+    await trader.stop()
+
+    (event,) = received
+    assert event.side == "no" and event.prob_yes == pytest.approx(0.45)
+    rows = [
+        json.loads(line)
+        for line in (tmp_path / "data" / "validator_outcomes.jsonl").read_text().splitlines()
+    ]
+    (row,) = rows
+    assert row["yes_prob"] == pytest.approx(0.45)
+
+
+def test_directional_builds_exit_signals_only_in_exit_signal():
+    """Structural: the entry builds one Signal, _exit_signal builds the other, and every
+    exit path calls _exit_signal. A fifth exit site constructing Signal() directly would
+    bypass the stamp and the side conversion."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[3] / "src" / "sibyl" / "trading" / "directional.py"
+    tree = ast.parse(src.read_text())
+    builders: list[str] = []
+    exit_calls = 0
+    for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)):
+        for node in ast.walk(fn):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "Signal":
+                builders.append(fn.name)
+            if (
+                fn.name == "_check_exit"
+                and isinstance(node, ast.Call)
+                and getattr(node.func, "attr", None) == "_exit_signal"
+            ):
+                exit_calls += 1
+    assert sorted(builders) == ["_exit_signal", "on_market_data"], builders
+    assert exit_calls == 4
