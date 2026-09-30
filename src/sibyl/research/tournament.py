@@ -622,6 +622,10 @@ class AutoPromoteDecision:
     model_id: str | None
     promoted: bool
     reason: str  # rejection rule, or "auto:strict_gates" on pass
+    #: The registry version the flip froze, read ONCE at the flip and carried by both the
+    #: pre-registered live trial and this promotion's verdict (the M4 chain's identity).
+    #: None for a rejection, or when the read failed.
+    model_version: int | None = None
 
 
 # ---------------------------------------------------------------------
@@ -1805,9 +1809,16 @@ class Tournament:
         return True, Reason(ReasonCode.ARTIFACT_REGISTERED)
 
     def _pre_register_live_trial(
-        self, model_id: str, spec: dict[str, Any], registry: Any, *, _db: Any = None
+        self,
+        model_id: str,
+        spec: dict[str, Any],
+        registry: Any,
+        *,
+        _db: Any = None,
+        challenger_version: int | None = None,
     ) -> None:
-        """Pre-register the ADR-021 live-gate trial at the shadow_production flip.
+        """Pre-register the ADR-021 live-gate trial at the shadow_production flip, for
+        ``challenger_version`` (the version the flip is bound to; None: read here).
 
         Crypto and weather: equities challengers earn shadow via the retrain loop,
         which pre-registers there (``retrain_loop._pre_register_shadow_trial``); the
@@ -1844,7 +1855,12 @@ class Tournament:
                     model_id,
                 )
                 return
-            pre_register_trial(db, **self._live_trial_params(model_id, spec, registry))
+            pre_register_trial(
+                db,
+                **self._live_trial_params(
+                    model_id, spec, registry, challenger_version=challenger_version
+                ),
+            )
         except Exception:  # noqa: BLE001 — pre-registration is never load-bearing
             logger.warning(
                 "live-gate: failed to pre-register %s shadow trial for %s; continuing",
@@ -4294,16 +4310,21 @@ class WeatherTournament(Tournament):
 
     def _verdict_detail(self, decision: AutoPromoteDecision) -> dict[str, Any]:
         """The paired gate's snapshot on every weather verdict that reached it (D6): K,
-        each streak round's event-set hash, method and bound, and the R2 verdict."""
+        each streak round's event-set hash, method and bound, and the R2 verdict. A
+        promotion also records the registry version its flip froze with the live trial,
+        the identity the scorecard's M4 joins on (PR-B round 2)."""
+        detail: dict[str, Any] = {}
+        if decision.model_version is not None:
+            detail["model_version"] = decision.model_version
         run = self._gate_run
         if run is None:
-            return {}
+            return detail
         failure = run.write_failures.get(decision.model_id) if decision.model_id else None
         extra = {"write_failure": failure} if failure is not None else {}
         verdict = run.verdicts.get(decision.challenger_name)
         if verdict is None:
-            return extra
-        return {
+            return detail | extra
+        return detail | {
             "paired_gate": {
                 **verdict.snapshot,
                 "code": verdict.code,

@@ -51,6 +51,7 @@ def _promo(name: str = "weather_blend_x", *, trial: bool = True, look1: Any = "p
            recompute: Any = "same") -> dict[str, Any]:  # fmt: skip
     return {
         "model_id": name,
+        "model_version": 1,
         "promoted_at": "2026-10-19T06:45:00+00:00",
         "trial": {
             "model_version": 1,
@@ -85,7 +86,7 @@ def test_no_promotion_yet_is_fail_pending():
 
 def test_a_promotion_with_no_frozen_trial_fails():
     out = _m4(_promo(trial=False, look1=None, recompute=None))
-    assert out["status"] == "FAIL" and "no frozen weather_event_brier_look1 trial" in out["detail"]
+    assert out["status"] == "FAIL" and "promoted, but no trial frozen at the flip" in out["detail"]
 
 
 def test_a_trial_with_no_look1_record_yet_is_fail_pending():
@@ -260,6 +261,11 @@ def test_every_classify_branch_carries_m4(detail, newest, now, extra, branch):
 
 
 class _FakeDb:
+    """The three M4 reads, routed by their SQL. Rows are in each SELECT's column order:
+    promotions (subject_id, model_id, model_version text, decided_at); trials keyed by
+    (model_id, version); look-1 rows (outcome, reason_code, jsonb_typeof, reason_detail,
+    decided_at), keyed by the idempotency key."""
+
     def __init__(self, promotions, trials, look1s):
         self.promotions, self.trials, self.look1s = promotions, trials, look1s
         self.calls: list[tuple[str, tuple]] = []
@@ -269,7 +275,7 @@ class _FakeDb:
         if "stage = 'auto_promote'" in sql:
             return self.promotions
         if "FROM promotion_trial_registry" in sql:
-            return self.trials.get(params[0], [])
+            return self.trials.get(tuple(params), [])
         if "idempotency_key = %s" in sql:
             return self.look1s.get(params[0], [])
         raise AssertionError(f"unexpected SQL: {sql}")
@@ -284,69 +290,77 @@ def _gather(monkeypatch, db, compare):
     return P.gather_m4(db), seen
 
 
+FLIP = "2026-10-19T06:45:00+00:00"
+NAME = "weather_blend_x"
+
+
+def _promotion(version: Any = "1", name: str = NAME, at: str = FLIP) -> tuple[Any, ...]:
+    return (name, name, version, at)
+
+
+def _trial(version: int = 1, registered: str | None = None) -> tuple[Any, ...]:
+    from datetime import datetime
+
+    return (version, datetime.fromisoformat(registered or WINDOW[0]), 60, "weather_v2", 2)
+
+
+def _look1_row(code: str = "pass_superiority", outcome: str = "PASS", *, typeof: str = "object",
+               detail: Any = None, at: str = "2026-11-02T07:00:00+00:00") -> tuple[Any, ...]:  # fmt: skip
+    body = detail if detail is not None else {"window": WINDOW, "event_set_sha256": SHA}
+    return (outcome, code, typeof, body, at)
+
+
+def _key(version: int, name: str = NAME) -> str:
+    return P.look1_key(name, version)
+
+
+_SAME = SimpleNamespace(verdict_inputs={"window": WINDOW, "event_set_sha256": SHA,
+                                        "look1_reached": True})  # fmt: skip
+
+
 def test_gather_m4_reads_promotion_trial_and_first_look1_then_recomputes(monkeypatch):
     from datetime import datetime
 
     reg = datetime.fromisoformat(WINDOW[0])
-    db = _FakeDb(
-        promotions=[("weather_blend_x", "weather_blend_x", "2026-10-19T06:45:00+00:00")],
-        trials={"weather_blend_x": [(1, reg, 60, "weather_v2", 2)]},
-        look1s={"live_look1:weather_event_brier_look1:weather_blend_x:v1":
-                [("PASS", "pass_superiority", {"window": WINDOW, "event_set_sha256": SHA},
-                  "2026-11-02T07:00:00+00:00")]},
-    )  # fmt: skip
-    comparison = SimpleNamespace(verdict_inputs={"window": WINDOW, "event_set_sha256": SHA,
-                                                 "look1_reached": True})  # fmt: skip
-    facts, seen = _gather(monkeypatch, db, lambda **kw: comparison)
+    db = _FakeDb(promotions=[_promotion()], trials={(NAME, 1): [_trial()]},
+                 look1s={_key(1): [_look1_row()]})  # fmt: skip
+    facts, seen = _gather(monkeypatch, db, lambda **kw: _SAME)
     (promo,) = facts["promotions"]
-    assert promo["trial"]["min_n"] == 60 and promo["look1"]["reason_code"] == "pass_superiority"
+    assert promo["model_version"] == 1 and promo["trial"]["min_n"] == 60
+    assert promo["look1"]["reason_code"] == "pass_superiority"
     assert promo["recompute"] == _recompute()
     (kw,) = seen
-    assert kw["challenger_id"] == "weather_blend_x" and kw["challenger_version"] == 1
+    assert kw["challenger_id"] == NAME and kw["challenger_version"] == 1
     assert kw["registered_at"] == reg and kw["min_n"] == 60 and kw["incumbent_id"] == "weather_v2"
     assert P.classify_m4(facts)["status"] == "PASS"
     promo_sql = db.calls[0][0]
     for clause in ("outcome = 'PASS'", "written_by = 'auto:tournament'",
                    "reason_detail->'paired_gate'->>'code' = 'paired_gate_pass'",
-                   "bar->>'bar_digest' = %s"):  # fmt: skip
+                   "reason_detail->>'model_version'", "bar->>'bar_digest' = %s"):  # fmt: skip
         assert clause in promo_sql, clause
     assert db.calls[0][1] == (P.PINNED_BAR_DIGEST,)
+    trial_call = next((sql, prm) for sql, prm in db.calls if "promotion_trial_registry" in sql)
+    assert trial_call[1] == (NAME, 1), "the trial is joined on (model_id, version)"
     look1_sql = next(sql for sql, _ in db.calls if "idempotency_key = %s" in sql)
     # The FIRST record: oldest first, never newest.
     assert "written_by = 'auto:canary'" in look1_sql
     assert "ORDER BY decided_at, verdict_id" in look1_sql and "DESC" not in look1_sql
+    assert "jsonb_typeof(reason_detail)" in look1_sql
 
 
 def test_gather_m4_recomputes_only_a_pass(monkeypatch):
     """A look-1 that is not a PASS decides M4 by itself; nothing is recomputed for it."""
-    from datetime import datetime
-
-    reg = datetime.fromisoformat(WINDOW[0])
-    db = _FakeDb(
-        promotions=[("weather_blend_x", "weather_blend_x", "2026-10-19T06:45:00+00:00")],
-        trials={"weather_blend_x": [(1, reg, 60, "weather_v2", 2)]},
-        look1s={"live_look1:weather_event_brier_look1:weather_blend_x:v1":
-                [("FAIL", "fail_superiority", {"window": WINDOW}, "2026-11-02T07:00:00+00:00")]},
-    )  # fmt: skip
+    db = _FakeDb(promotions=[_promotion()], trials={(NAME, 1): [_trial()]},
+                 look1s={_key(1): [_look1_row("fail_superiority", "FAIL")]})  # fmt: skip
     facts, seen = _gather(monkeypatch, db, lambda **kw: pytest.fail("recomputed a FAIL"))
     assert seen == [] and facts["promotions"][0]["recompute"] is None
 
 
 def test_gather_m4_turns_a_recompute_refusal_or_fault_into_an_error(monkeypatch):
-    from datetime import datetime
-
-    reg = datetime.fromisoformat(WINDOW[0])
-    db = _FakeDb(
-        promotions=[("weather_blend_x", "weather_blend_x", "2026-10-19T06:45:00+00:00")],
-        trials={"weather_blend_x": [(1, reg, 60, "weather_v2", 2)]},
-        look1s={"live_look1:weather_event_brier_look1:weather_blend_x:v1":
-                [("PASS", "pass_superiority", {"window": WINDOW, "event_set_sha256": SHA},
-                  "2026-11-02T07:00:00+00:00")]},
-    )  # fmt: skip
-    facts, _ = _gather(monkeypatch, db, lambda **kw: "RETIRED: 'weather_blend_x' was retired")
-    assert facts["promotions"][0]["recompute"] == {
-        "error": "RETIRED: 'weather_blend_x' was retired"
-    }
+    db = _FakeDb(promotions=[_promotion()], trials={(NAME, 1): [_trial()]},
+                 look1s={_key(1): [_look1_row()]})  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: "FAIL-CLOSED registry unreadable: x")
+    assert facts["promotions"][0]["recompute"] == {"error": "FAIL-CLOSED registry unreadable: x"}
 
     def boom(**kw):
         raise RuntimeError("bootstrap exploded")
@@ -361,6 +375,152 @@ def test_gather_m4_a_read_fault_is_an_error_never_a_raise():
             raise RuntimeError("no database")
 
     assert P.gather_m4(Boom()) == {"error": "RuntimeError: no database"}
+
+
+# ── PR-B round 2 (tau's rulings, 2026-09-30): the chain is bound to THE promotion ─────
+
+
+def test_r2_a_revoked_promotion_never_borrows_a_later_trials_pass(monkeypatch):
+    """The reproduction on e41479c93: the gate promoted v1 (its look-1 FAILED); a later
+    v2 trial, with no gate promotion, has a PASS look-1. The reader took the model's
+    NEWEST trial (v2) and reported M4 PASS. The chain is (model_id, version) now."""
+    db = _FakeDb(
+        promotions=[_promotion("1")],
+        trials={(NAME, 1): [_trial(1)], (NAME, 2): [_trial(2, "2026-11-20T06:42:05+00:00")]},
+        look1s={_key(1): [_look1_row("fail_inferiority", "FAIL")],
+                _key(2): [_look1_row(at="2026-12-01T07:00:00+00:00")]},
+    )  # fmt: skip
+    facts, seen = _gather(monkeypatch, db, lambda **kw: _SAME)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL" and "fail_inferiority" in out["detail"], out
+    assert seen == [], "v2 was recomputed for v1's promotion"
+
+
+def test_r2_b4_a_trial_registered_after_the_flip_is_never_this_promotions(monkeypatch):
+    """The verify's B4: this promotion froze no trial (pre-registration is fail-soft); a
+    trial of another version, registered 20 days later, passes look-1."""
+    db = _FakeDb(
+        promotions=[_promotion("1")],
+        trials={(NAME, 2): [_trial(2, "2026-11-08T06:45:00+00:00")]},
+        look1s={_key(2): [_look1_row()]},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL", out
+    assert "promoted, but no trial frozen at the flip" in out["detail"], out
+
+
+def test_r2_b5_the_promotions_own_trial_decides_whatever_a_later_one_says(monkeypatch):
+    """The verify's B5: v1's trial fails look-1 while a later v2 passes."""
+    db = _FakeDb(
+        promotions=[_promotion("1")],
+        trials={(NAME, 1): [_trial(1)], (NAME, 2): [_trial(2)]},
+        look1s={_key(1): [_look1_row("fail_superiority", "FAIL")], _key(2): [_look1_row()]},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert P.classify_m4(facts)["status"] == "FAIL"
+
+
+@pytest.mark.parametrize("version", [None, "", "x", "1.5", "-1"],
+                         ids=["null", "empty", "text", "fraction", "negative"])  # fmt: skip
+def test_r2_a_promotion_that_records_no_version_is_a_named_fail(monkeypatch, version):
+    """Never borrow: with no identity there is no trial of THIS flip to read."""
+    db = _FakeDb(promotions=[_promotion(version)], trials={(NAME, 1): [_trial(1)]},
+                 look1s={_key(1): [_look1_row()]})  # fmt: skip
+    facts, seen = _gather(monkeypatch, db, lambda **kw: _SAME)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL" and "promoted, but no trial frozen at the flip" in out["detail"]
+    assert seen == []
+
+
+def test_r2_a_later_genuine_promotion_is_not_suppressed(monkeypatch):
+    """Dedupe is per (model_id, version): v1 revoked, then a genuine v2 promotion of the
+    same model confirms. One confirmed promotion meets M4."""
+    db = _FakeDb(
+        promotions=[_promotion("1"), _promotion("2", at="2026-11-30T06:45:00+00:00")],
+        trials={(NAME, 1): [_trial(1)], (NAME, 2): [_trial(2)]},
+        look1s={_key(1): [_look1_row("fail_superiority", "FAIL")], _key(2): [_look1_row()]},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert [p["model_version"] for p in facts["promotions"]] == [1, 2]
+    assert P.classify_m4(facts)["status"] == "PASS"
+
+
+def test_r2_the_same_promotion_archived_twice_is_one(monkeypatch):
+    db = _FakeDb(promotions=[_promotion("1"), _promotion("1")], trials={(NAME, 1): [_trial(1)]},
+                 look1s={_key(1): [_look1_row()]})  # fmt: skip
+    facts, seen = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert len(facts["promotions"]) == 1 and len(seen) == 1
+
+
+def test_r2_a_jsonb_string_look1_is_malformed_never_a_second_decode(monkeypatch):
+    """The verify's E5 (PR-A round 6's class): a jsonb STRING holding a PASS record's text.
+    The driver hands over a str; decoding it again forged a record and M4 PASSed."""
+    import json
+
+    forged = json.dumps({"window": WINDOW, "event_set_sha256": SHA})
+    db = _FakeDb(promotions=[_promotion()], trials={(NAME, 1): [_trial()]},
+                 look1s={_key(1): [_look1_row(typeof="string", detail=forged)]})  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL" and "corrupt look-1 record" in out["detail"], out
+
+
+def test_r2_a_text_driver_look1_object_is_read(monkeypatch):
+    """Control: a driver that returns jsonb as TEXT, for a row the database types as an
+    object, is decoded (the only str that ever is)."""
+    import json
+
+    text = json.dumps({"window": WINDOW, "event_set_sha256": SHA})
+    db = _FakeDb(promotions=[_promotion()], trials={(NAME, 1): [_trial()]},
+                 look1s={_key(1): [_look1_row(typeof="object", detail=text)]})  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert P.classify_m4(facts)["status"] == "PASS"
+
+
+def test_r2_one_corrupt_trial_row_fails_only_its_promotion(monkeypatch):
+    """GLM/Grok: int(version) raising used to turn ALL of M4 into SKIP. Decoded per row, it
+    fails its own promotion, and another promotion still decides."""
+    other = "weather_blend_y"
+    db = _FakeDb(
+        promotions=[_promotion("1"), _promotion("1", name=other)],
+        trials={(NAME, 1): [("x", "not-a-time", "sixty", "weather_v2", None)],
+                (other, 1): [_trial(1)]},
+        look1s={_key(1): [_look1_row()], _key(1, other): [_look1_row()]},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert "error" not in facts
+    bad = next(p for p in facts["promotions"] if p["model_id"] == NAME)
+    assert "malformed" in (bad.get("problem") or ""), bad
+    out = P.classify_m4(facts)
+    assert out["status"] == "PASS" and other in out["detail"]
+
+
+def test_r2_the_first_of_two_look1_records_decides(monkeypatch):
+    """Pins the FIRST row (the rows[-1] mutant survived: every fixture had one row)."""
+    db = _FakeDb(promotions=[_promotion()], trials={(NAME, 1): [_trial()]},
+                 look1s={_key(1): [_look1_row("fail_superiority", "FAIL"),
+                                   _look1_row(at="2026-11-03T07:00:00+00:00")]})  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert P.classify_m4(facts)["status"] == "FAIL"
+
+
+def test_r2_the_recompute_asks_for_a_reproduction(monkeypatch):
+    """Item 4: M4's (d) reproduces the ARCHIVED look-1 whatever the θ's status now, so the
+    probe asks the live comparison for a read-only reproduction."""
+    db = _FakeDb(promotions=[_promotion()], trials={(NAME, 1): [_trial()]},
+                 look1s={_key(1): [_look1_row()]})  # fmt: skip
+    _, seen = _gather(monkeypatch, db, lambda **kw: _SAME)
+    (kw,) = seen
+    assert kw.get("for_reproduction") is True
+
+
+def test_r2_the_paired_gate_literal_is_the_writers():
+    """Kimi: the probe's literal is pinned against the writer's, not only a string."""
+    from sibyl.research import tournament as tm
+    from sibyl.research import weather_paired_gate as pg
+
+    assert P.PAIRED_GATE_PASS == pg.PAIRED_GATE_PASS == tm.ReasonCode.PAIRED_GATE_PASS.value
 
 
 # ── end to end: the classifier reads the REAL canary writer's record ─────────────────
@@ -392,3 +552,14 @@ def test_the_classifier_reads_a_record_the_canary_actually_wrote():
              "reason_detail": kw["reason_detail"], "decided_at": None}  # fmt: skip
     out = _m4(_promo(look1=look1))
     assert out["status"] == "PASS", out
+
+
+@pytest.mark.parametrize(
+    ("value", "want"),
+    [(1, 1), (3, 3), ("7", 7), (0, None), (-1, None), (True, None), ("0", None), (1.0, None)],
+    ids=["one", "three", "text", "zero", "negative", "bool", "text-zero", "float"],
+)
+def test_r2_a_version_is_only_a_positive_integer(value, want):
+    """``->>`` returns text; an int from another driver or cast is read the same way, and
+    nothing that is not a positive integer is a version."""
+    assert P._as_version(value) == want

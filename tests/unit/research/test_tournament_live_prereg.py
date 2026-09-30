@@ -316,3 +316,92 @@ def test_the_family_flip_pre_registers_only_the_theta_it_promotes(tmp_path, monk
             1,  # ...so its frozen version is the documented fallback
         )
     ]
+
+
+# ── PR-B round 2 (tau, option A): the promotion verdict carries the frozen version ────
+
+
+def test_the_weather_promotion_verdict_carries_the_version_its_trial_froze(
+    tmp_path, monkeypatch
+) -> None:  # noqa: ANN001
+    """The scorecard's M4 joins a promotion to ITS trial on (model_id, version); before
+    this, the verdict recorded no version and the reader took the model's NEWEST trial.
+    The version is read ONCE at the flip and carried by both writes. It enters neither the
+    verdict's idempotency key nor its bar."""
+    import sibyl.research.verdicts as V
+
+    from .test_weather_paired_gate import _good25, _v3_tour
+
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: written.append(kw) or 1)
+    _, t, reg, _ = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    db = FakePreregDb()
+    decisions = t.auto_promote_eligible(
+        t.compute_leaderboard(), reg, _verdict_db=object(), _prereg_db=db
+    )
+    (promoted,) = [d for d in decisions if d.promoted]
+    (trial,) = db.rows
+    (verdict,) = [w for w in written if w["stage"] == "auto_promote" and w["outcome"] == "PASS"]
+    frozen = trial[1]
+    assert verdict["reason_detail"]["model_version"] == frozen == reg.get(promoted.model_id).version
+    assert "model_version" not in verdict["idempotency_key"]
+    assert "model_version" not in verdict["bar"]
+
+
+def test_the_stamp_is_the_version_the_loop_read_not_a_later_read(tmp_path, monkeypatch) -> None:  # noqa: ANN001
+    """The version the flip carries is the one the promotion loop READ (``current``, the
+    row its status guard checked), never a second read after ``promote``. RSI S3a-1 binds
+    the weather flip to that same read and freezes the trial at it inside the flip's
+    transaction, so the verdict must carry that read too. Here a re-register lands between
+    the read and the stamp: the moved version must reach neither write. Red on a
+    post-promote re-read, which carries the moved version into both."""
+    from dataclasses import replace
+
+    import sibyl.research.verdicts as V
+
+    from .test_weather_paired_gate import _good25, _v3_tour
+
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: written.append(kw) or 1)
+    _, t, reg, _ = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    read: dict[str, int] = {}
+    # The flip's write: ``promote`` today; a conditional ``transition`` where the registry
+    # has one. Hooked by name so this pin still fires if the flip changes method.
+    flip = "transition" if hasattr(reg, "transition") else "promote"
+    real_flip = getattr(reg, flip)
+
+    def flip_then_reregister(model_id: str, *args: Any, **kwargs: Any) -> Any:
+        read[model_id] = reg.get(model_id).version
+        out = real_flip(model_id, *args, **kwargs)
+        # The re-register: a NEW row, as a PG re-read returns (the JSON backend's get
+        # hands out its stored object, so an in-place edit would move the loop's read).
+        reg._entries[model_id] = replace(reg.get(model_id), version=read[model_id] + 1)
+        return out
+
+    monkeypatch.setattr(reg, flip, flip_then_reregister)
+    db = FakePreregDb()
+    decisions = t.auto_promote_eligible(
+        t.compute_leaderboard(), reg, _verdict_db=object(), _prereg_db=db
+    )
+    (promoted,) = [d for d in decisions if d.promoted]
+    (trial,) = db.rows
+    (verdict,) = [w for w in written if w["stage"] == "auto_promote" and w["outcome"] == "PASS"]
+    loop_read = read[promoted.model_id]
+    assert reg.get(promoted.model_id).version == loop_read + 1  # it did move
+    assert verdict["reason_detail"]["model_version"] == trial[1] == loop_read
+
+
+def test_an_unreadable_version_pre_registers_nothing_and_says_why(
+    crypto_tournament, caplog
+) -> None:  # noqa: ANN001
+    """The flip hands ``None`` when the registry version could not be read: no trial is
+    frozen at a guessed version, and the warning names the reason (not the generic
+    "failed to pre-register" a TypeError deeper down would log)."""
+    db = FakePreregDb()
+    with caplog.at_level("WARNING"):
+        crypto_tournament._pre_register_live_trial(
+            "crypto_tft_v17", {}, _registry(), _db=db, challenger_version=None
+        )
+    assert db.rows == []
+    assert "registry version is unreadable" in caplog.text
+    assert "failed to pre-register" not in caplog.text

@@ -704,7 +704,7 @@ v111_probe() {
     [ -n "$V111_JSON" ] || V111_ERR="$REMOTE_HOST v1.1.1 weather probe produced no parseable result ($REMOTE_VIA/env/venv?)"
 }
 
-# Record one of M1–M3 from the probe. The probe's own SKIP (it could not read)
+# Record one of M1–M4 from the probe. The probe's own SKIP (it could not read)
 # stays SKIP; a status outside PASS/FAIL/SKIP is SKIP, its text never shown.
 v111_row() {
     local key="$1" id="$2" status detail

@@ -116,9 +116,16 @@ def weather_live_comparison(
     as_of: datetime,
     min_n: int,
     registry: Any = None,
+    for_reproduction: bool = False,
 ) -> Any:
     """The paired comparison for one promoted θ at LOOK-1, or a ``str``: why it cannot
     be measured.
+
+    ``for_reproduction`` is for the release scorecard's M4 ONLY
+    (``scripts/check_v111_weather.py``): a read-only replay of an ARCHIVED look-1, which
+    must reproduce whatever the θ's status is now (only look-1 counts). It skips the
+    retirement refusal and nothing else. The live gate never passes it, and a test scans
+    ``src/`` to keep it that way.
 
     Before look-1 it is the latest daily look's comparison (below a floor, so the
     decision is INSUFFICIENT); ``verdict_inputs`` says which (``look1_reached``, the
@@ -149,7 +156,7 @@ def weather_live_comparison(
             f"{challenger_id!r} is not a {wp.FAMILY_TAG} registry row: the weather live gate "
             "confirms only a θ of the committed family"
         )
-    if row.status == "deprecated":
+    if row.status == "deprecated" and not for_reproduction:
         return f"RETIRED: {challenger_id!r} was retired"
     digest = str((row.metrics or {}).get("config_hash") or "")
     predictor = committed.get(digest)
