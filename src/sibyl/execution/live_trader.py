@@ -402,6 +402,22 @@ def _wx_baseline_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _wx_forecast_cutoff(event_key: _WxEventKey) -> datetime | None:
+    """When a pass for ``event_key`` stops being a forecast, or None if unknowable.
+
+    The fitness scorer's own rule (``weather_fitness.forecast_cutoff_utc``: 10:00
+    local on the target date), read from there so the recorder and the scorer cannot
+    disagree about it.
+    """
+    from sibyl.research import weather_fitness
+
+    city, target_date, _contract_type = event_key
+    try:
+        return weather_fitness.forecast_cutoff_utc(date.fromisoformat(target_date), city)
+    except (TypeError, ValueError):
+        return None
+
+
 def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime | None]:
     """``(quote_bid_cents, quote_ask_cents, quote_observed_at)`` off a signal's metadata.
 
@@ -6786,6 +6802,7 @@ class LiveTrader:
         #: events with at least one landed leg (a pass that writes nothing has
         #: no snapshot to freeze, and its predicted_at would be a lie).
         minted: dict[_WxEventKey, tuple[tuple[float, float], str, datetime]] = {}
+        refused = 0
         for group, cids in pending.items():
             if group is None:
                 snapshot_key, predicted_at = "unscored", now
@@ -6796,6 +6813,29 @@ class LiveTrader:
                     # Gap-fill: the forecast that partially landed still stands,
                     # so the missing legs join the SAME snapshot at the SAME
                     # predicted_at — one ladder, not two.
+                    cutoff = _wx_forecast_cutoff(group)
+                    if cutoff is None or prior[2] < cutoff <= now:
+                        # Never across the forecast cutoff (#2437). The pass's predicted_at
+                        # is before it, and the fitness scorer checks predicted_at alone,
+                        # so a leg filled now would carry a quote set after partial
+                        # observation into a scored pass. Refused, and marked observed for
+                        # this forecast so the refusal is logged once, not every poll. A
+                        # pass minted at or after the cutoff still fills: the scorer
+                        # already drops it whole. So does a moved forecast's fresh pass,
+                        # stamped `now`. An unknowable cutoff refuses.
+                        for cid in cids:
+                            observed[cid] = fid
+                        refused += len(cids)
+                        logger.warning(
+                            "weather baseline: gen=%s refused a gap-fill after the forecast "
+                            "cutoff for %s (cutoff %s, pass predicted_at %s): %s",
+                            generation,
+                            group,
+                            cutoff.isoformat() if cutoff is not None else "unknown",
+                            prior[2].isoformat(),
+                            ", ".join(cids),
+                        )
+                        continue
                     _fid, snapshot_key, predicted_at = prior
                 else:
                     snapshot_key, predicted_at = _wx_snapshot_key(fid, now), now
@@ -6839,7 +6879,8 @@ class LiveTrader:
         logger.info(
             "weather baseline observations: gen=%s scanned=%s written=%s built=%s "
             "unchanged=%s "
-            "no_probability=%s no_quote=%s one_sided=%s crossed=%s stale=%s unparseable=%s",
+            "no_probability=%s no_quote=%s one_sided=%s crossed=%s stale=%s unparseable=%s "
+            "refused_after_cutoff=%s",
             generation,
             funnel.get("scanned", 0),
             written,
@@ -6851,6 +6892,7 @@ class LiveTrader:
             funnel.get("crossed", 0),
             funnel.get("stale_quote", 0),
             funnel.get("unparseable", 0),
+            refused,
         )
 
         if written < funnel.get("recorded", 0):
@@ -6867,6 +6909,10 @@ class LiveTrader:
             )
             return
         if written == 0:
+            if not funnel.get("scanned", 0):
+                # Nothing reached the builder: every moved leg was a refused gap-fill,
+                # warned above and marked observed, so "next pass retries" is false.
+                return
             logger.warning(
                 "weather baseline: gen=%s produced NO observations from %s scanned "
                 "— nothing marked observed, next pass retries",
