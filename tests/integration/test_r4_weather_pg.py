@@ -1,0 +1,497 @@
+"""ADR-026 R4, weather: the settlement branches whose seam is SQL, through REAL Postgres.
+
+A row-dict fake cannot run SQL, so a unit test through one asserts a proxy wherever the
+behaviour lives in a query. These run the real queries on rows the real store writes:
+
+* B6 (#2394), a market under outcome review. Rule 7.1 lets the venue review an outcome,
+  and its API reports the review as the market statuses ``disputed`` and ``amended``
+  (OpenAPI v3.31.0; the R4 weather research, §1.5-1.6). Those statuses are dropped by the
+  status FILTERs of ``_VERDICTS_FOR_TICKERS`` (``determination_store.py``) before any row
+  dict exists. The ruling (tau, 2026-09-27): any capture at a review status BLOCKS
+  labelling, the 24 h fallback included, until a LATER ``finalized`` capture, and the
+  block is named.
+* B3 (#2393), the agreement check's ORPHAN count (``_VENUE_SETTLED_SQL``) and a
+  ``result='scalar'`` capture.
+* B4 (#2395), a verdict the venue publishes after 24 h, swept with the store INSERTing the
+  real rows and the settler reading them back through the real query.
+* B11, a removed market's two shapes (a 404, and ``finalized`` with no result), recorded
+  by the real store and read by the scorer's own legs and verdict queries.
+
+The unit half of the branches is ``tests/unit/reality/test_r4_weather_settlement_branches.py``.
+
+XFAIL DISCIPLINE (``tests/unit/reality/r4_xfail.py``): an unhandled branch is
+``xfail(strict=True, raises=RequirementUnmet)``, and only the assertions inside its
+``with requirement():`` block can raise that. A broken precondition, including a wrong
+database, raises ``PreconditionError``; a seam's own AssertionError stays a plain one.
+Neither is ever the expected failure.
+
+ISOLATION. Every row is inserted and read inside ONE transaction on one borrowed
+connection, and :func:`_transaction` rolls it back in a ``finally`` (``get_connection``
+rolls back again on exit, ``sibyl/db.py``), so a failure mid-test leaves no row:
+``venue_determination`` is append-only (a trigger refuses DELETE), so a leaked row would be
+permanent. Its key is a uuid, so no sequence advances. The guard admits exactly the two
+test databases, by the configured name AND the connected one. A test on the venue's real
+tickers first requires that no row for them exists, so a row left by anything else is a
+PreconditionError, never a silently different read.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import uuid
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from unit.reality import r4_xfail
+from unit.reality import test_kalshi_determination as decode_seam
+from unit.reality import test_r4_weather_settlement_branches as r4
+from unit.research import test_weather_venue_fitness as scorer_seam
+from unit.scripts import test_check_determination_agreement as agreement_seam
+
+pytestmark = pytest.mark.integration
+
+PreconditionError = r4_xfail.PreconditionError
+RequirementUnmet = r4_xfail.RequirementUnmet
+require = r4_xfail.require
+requirement = r4_xfail.requirement
+
+#: The ONLY databases this file may write to (rows are rolled back): the local dev test
+#: database, and CI's throwaway integration service (.github/workflows/integration.yml:35
+#: POSTGRES_DB and :46 DB_NAME, both sibyl_test). Named exactly, never a pattern.
+TEST_DATABASES = frozenset({"sibyl_gmk_test", "sibyl_test"})
+DOMAIN = "weather"
+T0 = datetime(2026, 9, 27, 9, 0, tzinfo=UTC)  # the first (determined) capture
+NOW = T0 + timedelta(hours=30)  # past the 24 h fallback for a determined-only verdict
+
+#: B6 as the venue would report it: determined YES, then under review (disputed), then
+#: amended to NO by the committee, and not yet finalized.
+REVIEW = (
+    ("yes", "determined", T0),
+    ("yes", "disputed", T0 + timedelta(hours=2)),
+    ("no", "amended", T0 + timedelta(hours=20)),
+)
+
+
+def _not_a_test_database(name: Any) -> str | None:
+    if name in TEST_DATABASES:
+        return None
+    return f"run only against {' or '.join(sorted(TEST_DATABASES))}, not {name!r}"
+
+
+@pytest.fixture(scope="module")
+def sibyl_db():
+    from sibyl.db import SibylDatabase, SibylDatabaseConfig
+
+    try:
+        database = SibylDatabase(SibylDatabaseConfig.from_env())
+        if database.fetch_one_dict("SELECT 1 AS n") is None:
+            pytest.skip("database returned no row")
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"database not available: {exc}")
+    row = database.fetch_one_dict(
+        "SELECT to_regclass('public.venue_determination') IS NOT NULL AS present"
+    )
+    if not row or not row["present"]:
+        pytest.skip("venue_determination absent: run `alembic upgrade head`")
+    yield database
+    database.close()
+
+
+class _Tx:
+    """The handle the store, the settler and the scorer take (``execute`` and
+    ``fetch_all_dicts``), over one cursor inside the test's transaction."""
+
+    def __init__(self, cur: Any) -> None:
+        self.cur = cur
+
+    def execute(self, sql: str, params: Any = None) -> None:
+        self.cur.execute(sql, params)
+
+    def fetch_all_dicts(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+        self.cur.execute(sql, params)
+        cols = [c[0] for c in self.cur.description]
+        return [dict(zip(cols, row, strict=True)) for row in self.cur.fetchall()]
+
+
+@contextmanager
+def _transaction(sibyl_db: Any) -> Iterator[_Tx]:
+    """One guarded transaction, ALWAYS rolled back, whatever the body does."""
+    why = _not_a_test_database(os.environ.get("DB_NAME"))
+    require(why is None, str(why))
+    with sibyl_db.get_connection() as conn:
+        try:
+            cur = conn.cursor()
+            cur.execute("SELECT current_database()")
+            connected = _not_a_test_database(cur.fetchone()[0])
+            require(connected is None, f"connected database: {connected}")
+            yield _Tx(cur)
+        finally:
+            conn.rollback()
+
+
+def _require_absent(tx: _Tx, tickers: Iterable[str]) -> None:
+    rows = tx.fetch_all_dicts(
+        "SELECT DISTINCT requested_ticker FROM venue_determination "
+        "WHERE requested_ticker = ANY(%s)",
+        (sorted(tickers),),
+    )
+    present = [r["requested_ticker"] for r in rows]
+    require(not present, f"rows for these tickers already exist: {present}")
+
+
+def _insert(tx: _Tx, ticker: str, result: str, status: str, at: datetime) -> None:
+    tx.execute(
+        "INSERT INTO venue_determination (determination_id, venue_ticker, "
+        "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
+        "http_status, fetch_error, attachment, source_url) VALUES "
+        "(%s, %s, %s, %s, 'kalshi', %s, %s, %s, 200, NULL, 'confirmed', "
+        "'https://example.invalid')",
+        (str(uuid.uuid4()), ticker, ticker, DOMAIN, result, status, at),
+    )
+
+
+def _record(tx: _Tx, det: Any) -> None:
+    """Through the REAL store."""
+    from sibyl.reality.determination_store import DeterminationStore
+
+    require(DeterminationStore(tx).record(det, domain=DOMAIN), f"not recorded: {det}")
+
+
+# ══ the guard and the rollback (round 2, tau items 1-2) ═══════════════════════════
+
+
+def test_a_wrong_configured_database_is_a_precondition_error_never_an_xfail(monkeypatch):
+    """Not a database test: the guard refuses before any connection is borrowed."""
+    monkeypatch.setenv("DB_NAME", "sibyl")
+    with pytest.raises(PreconditionError, match="not 'sibyl'"):
+        with _transaction(object()):
+            pass
+    assert not issubclass(PreconditionError, AssertionError)
+
+
+def test_a_wrong_connected_database_is_a_precondition_error_and_rolls_back(monkeypatch):
+    """The configured name passes, the connected one does not: refused, and the
+    connection is still rolled back."""
+    monkeypatch.setenv("DB_NAME", "sibyl_test")
+
+    class _Cur:
+        def execute(self, sql: str, params: Any = None) -> None:
+            pass
+
+        def fetchone(self) -> tuple[str]:
+            return ("sibyl",)
+
+    class _Conn:
+        rolled_back = 0
+
+        def cursor(self) -> _Cur:
+            return _Cur()
+
+        def rollback(self) -> None:
+            self.rolled_back += 1
+
+    conn = _Conn()
+
+    class _Db:
+        @contextmanager
+        def get_connection(self) -> Iterator[_Conn]:
+            yield conn
+
+    with pytest.raises(PreconditionError, match="connected database"):
+        with _transaction(_Db()):
+            pass
+    assert conn.rolled_back == 1
+
+
+def test_a_failure_mid_transaction_leaves_no_row(sibyl_db):
+    ticker = f"KXTESTR4RB{uuid.uuid4().hex[:8].upper()}-B68.5"
+    with pytest.raises(RuntimeError, match="mid-test"):
+        with _transaction(sibyl_db) as tx:
+            _insert(tx, ticker, "yes", "finalized", T0)
+            raise RuntimeError("mid-test")
+    row = sibyl_db.fetch_one_dict(
+        "SELECT count(*) AS n FROM venue_determination WHERE requested_ticker = %s", (ticker,)
+    )
+    assert row is not None and row["n"] == 0
+
+
+def test_every_xfail_here_expects_only_the_requirement():
+    marks = r4_xfail.xfail_marks(sys.modules[__name__])
+    assert {name for name, _ in marks} == {
+        "test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict",
+        "test_b3_the_orphan_query_counts_a_scalar_capture",
+        "test_b4_a_verdict_published_after_24h_is_captured_and_used",
+    }, "an xfail was added, moved or removed: list it here"
+    for name, mark in marks:
+        assert mark.kwargs.get("raises") is RequirementUnmet, name
+        assert mark.kwargs.get("strict") is True, name
+
+
+# ══ B6: a market under outcome review ═════════════════════════════════════════════
+
+
+def _verdicts(
+    sibyl_db: Any, captures: tuple[tuple[str, str, datetime], ...]
+) -> tuple[str, Any, Any]:
+    """Insert ``captures`` (result, status, fetched_at) for one fresh ticker, read them back
+    through the REAL query, then roll back. Returns (ticker, VenueVerdicts, settleable at
+    NOW)."""
+    from sibyl.reality.determination_store import settleable, venue_verdicts
+
+    ticker = f"KXTESTR4B6{uuid.uuid4().hex[:8].upper()}-B68.5"
+    with _transaction(sibyl_db) as tx:
+        for result, status, at in captures:
+            _insert(tx, ticker, result, status, at)
+        verdicts = venue_verdicts([ticker], domain=DOMAIN, db=tx)
+    return ticker, verdicts, settleable(verdicts, ticker, now=NOW)
+
+
+@pytest.mark.parametrize(
+    "captures",
+    [
+        pytest.param(REVIEW, id="determined-then-disputed-then-amended"),
+        pytest.param(
+            (("yes", "finalized", T0), ("yes", "disputed", T0 + timedelta(hours=2))),
+            id="finalized-then-disputed",
+        ),
+    ],
+)
+@pytest.mark.xfail(
+    strict=True,
+    raises=RequirementUnmet,
+    reason="#2394: a capture at a review status (disputed/amended) blocks labelling, the "
+    "24h fallback included, until a LATER finalized capture; the block is named",
+)
+def test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict(
+    sibyl_db: Any, captures: tuple[tuple[str, str, datetime], ...]
+) -> None:
+    ticker, v, settle = _verdicts(sibyl_db, captures)
+    require(v.lookup_failed is False, "the verdict read failed")
+    with requirement():
+        assert settle is None, f"settled on the pre-review verdict: {settle}"
+        assert ticker not in v.decided, f"decided while under review: {v.decided}"
+
+
+def test_b6_control_without_a_review_the_24h_fallback_settles(sibyl_db: Any) -> None:
+    """The same determined capture with no review status: past 24 h it settles under the
+    named fallback, today and after #2394. So the xfail above tests the REVIEW, not the
+    fallback."""
+    from sibyl.reality.determination_store import SETTLE_REASON_UNFINALIZED
+
+    ticker, v, settle = _verdicts(sibyl_db, (REVIEW[0],))
+    assert v.decided == {ticker: True}
+    assert settle == (True, SETTLE_REASON_UNFINALIZED)
+
+
+def test_b6_control_a_later_finalized_capture_releases_the_review(sibyl_db: Any) -> None:
+    """The ruling's release: once a finalized capture follows the review, the finalized
+    verdict (the committee's NO here) is the verdict, today and after #2394."""
+    from sibyl.reality.determination_store import SETTLE_REASON_FINAL
+
+    released = (*REVIEW, ("no", "finalized", T0 + timedelta(hours=26)))
+    ticker, v, settle = _verdicts(sibyl_db, released)
+    assert v.decided == {ticker: False}
+    assert settle == (False, SETTLE_REASON_FINAL)
+
+
+# ══ B3: the agreement check's orphan count sees a 'scalar' capture ══════════════════
+
+B3_EVENT = "kxhighmia_26apr11"
+B3_SCALAR = "KXHIGHMIA-26APR11-B80.5"
+B3_NO = "KXHIGHMIA-26APR11-T76"
+
+
+def _orphans_around_recording(sibyl_db: Any, ticker: str) -> tuple[int, int]:
+    """The REAL orphan query (``_VENUE_SETTLED_SQL``) before and after the real store
+    records ``ticker``'s decoded archive record. No ledger row exists for it, so a
+    counted capture is an orphan. Counted as a DELTA: other rows in the window are not
+    this test's."""
+    market = r4._listing(B3_EVENT, "archive_event")[ticker]
+    sql = agreement_seam._mod()._VENUE_SETTLED_SQL
+    since = datetime.now(UTC) - timedelta(hours=1)
+    with _transaction(sibyl_db) as tx:
+        _require_absent(tx, [ticker])
+        before = len(tx.fetch_all_dicts(sql, (DOMAIN, since)))
+        _record(tx, r4._decode(market))
+        after = len(tx.fetch_all_dicts(sql, (DOMAIN, since)))
+    return before, after
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=RequirementUnmet,
+    reason="#2393: the agreement check's orphan count sees a finalized 'scalar' capture; "
+    "its query admits only venue_result IN ('yes', 'no')",
+)
+def test_b3_the_orphan_query_counts_a_scalar_capture(sibyl_db: Any) -> None:
+    det = r4._decode(r4._listing(B3_EVENT, "archive_event")[B3_SCALAR])
+    require((det.venue_result, det.venue_status, det.is_usable) == ("scalar", "finalized", True),
+            f"the fixture's scalar cell moved: {det}")  # fmt: skip
+    before, after = _orphans_around_recording(sibyl_db, B3_SCALAR)
+    with requirement():
+        assert after == before + 1, "a finalized 'scalar' capture with no ledger row is no orphan"
+
+
+def test_b3_control_a_no_capture_is_counted(sibyl_db: Any) -> None:
+    """The same event's ``no`` cell, recorded the same way: counted today and after."""
+    before, after = _orphans_around_recording(sibyl_db, B3_NO)
+    assert after == before + 1
+
+
+# ══ B4: a verdict published after 24 h, THROUGH the store ═════════════════════════
+
+
+def _late(markets: dict[str, dict[str, Any]]) -> tuple[datetime, set[str]]:
+    day_end = r4._day_end(next(iter(markets.values()))["event_ticker"])
+    late = {
+        t for t, m in markets.items() if r4._ts(m["settlement_ts"]) - day_end > timedelta(hours=24)
+    }
+    return day_end, late
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param(r4.TestB4HoldForRevision.DEN, id="KXHIGHDEN-25AUG16-at-61.62h"),
+        pytest.param(r4.TestB4HoldForRevision.MIA, id="KXHIGHMIA-26APR11-at-211.11h-scalar"),
+    ],
+)
+@pytest.mark.xfail(
+    strict=True,
+    raises=RequirementUnmet,
+    reason="#2395: a record-only row is not dead-lettered and stays capturable past 24h, "
+    "up to VENUE_SETTLEMENT_BOUND (with #2393 for the scalar legs of KXHIGHMIA-26APR11)",
+)
+def test_b4_a_verdict_published_after_24h_is_captured_and_used(
+    sibyl_db: Any, monkeypatch: pytest.MonkeyPatch, case: tuple[str, list[float]]
+) -> None:
+    from sibyl.reality import determination_store as ds
+
+    name, hours = case
+    markets = r4._listing(name, "archive_event")
+    day_end, late = _late(markets)
+    require(bool(late), "the fixture lost its late cells")
+    require(
+        max(r4._ts(m["settlement_ts"]) for m in markets.values()) - day_end
+        < ds.VENUE_SETTLEMENT_BOUND,
+        "the case is past the bound",
+    )
+    with _transaction(sibyl_db) as tx:
+        _require_absent(tx, markets)
+        run = r4._run_sweeps(monkeypatch, markets, hours, db=tx)
+    dead = run.trader._forecast_dead_letter.get("weather", set())
+    with requirement():
+        assert late & dead == set(), f"dead-lettered: {sorted(late & dead)}"
+        for ticker in sorted(late):
+            settled_at = r4._ts(markets[ticker]["settlement_ts"])
+            assert any(at >= settled_at and ticker in batch for at, batch in run.batches), (
+                f"{ticker} never re-asked"
+            )
+            if markets[ticker]["result"] in ("yes", "no"):
+                assert run.settled.get(ticker, (None, None))[1] is (
+                    markets[ticker]["result"] == "yes"
+                ), ticker
+
+
+def test_b4_control_cells_settled_inside_the_window_settle_through_the_store(
+    sibyl_db: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep's own path, end to end through Postgres: the two DEN cells the venue
+    settled inside 24 h are captured, INSERTed, read back by the real query and settled on
+    the venue's verdict at the first sweep after it."""
+    from sibyl.reality import determination_store as ds
+
+    name, hours = r4.TestB4HoldForRevision.DEN
+    markets = r4._listing(name, "archive_event")
+    day_end, late = _late(markets)
+    early = set(markets) - late
+    require(early == {"KXHIGHDEN-25AUG16-B87.5", "KXHIGHDEN-25AUG16-T85"}, f"early: {early}")
+    read_through: list[Any] = []
+    real_read = ds.venue_verdicts
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        read_through.append(kwargs.get("db"))
+        return real_read(*args, **kwargs)
+
+    # Before the settler is built (it imports the reader when it is made).
+    monkeypatch.setattr(ds, "venue_verdicts", spy)
+    with _transaction(sibyl_db) as tx:
+        _require_absent(tx, markets)
+        run = r4._run_sweeps(monkeypatch, markets, hours, db=tx)
+        stored = tx.fetch_all_dicts(
+            "SELECT count(*) AS n FROM venue_determination WHERE requested_ticker = ANY(%s)",
+            (sorted(markets),),
+        )[0]["n"]
+    assert stored == sum(len(batch) for _, batch in run.batches), "a capture was not stored"
+    assert read_through and all(db is tx for db in read_through), "the settler read elsewhere"
+    assert {t: v for t, v in run.settled.items() if t in early} == {
+        t: (day_end + timedelta(hours=16.5), False) for t in early
+    }
+
+
+# ══ B11: a removed market's two shapes reach the scorer ═══════════════════════════
+
+B11_LEG = r4.TestB11VoidOrRemoved.CHI
+
+
+class _ScorerReads:
+    """The scorer's three statements. The COHORT (our own ledger rows, which B11 is not
+    about) comes from the unit seam's fake; the event LEGS and the VERDICTS, the two
+    reads a capture decides, run as the real SQL on the rows the store just wrote."""
+
+    def __init__(self, fake: Any, tx: _Tx) -> None:
+        self.fake, self.tx = fake, tx
+
+    def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+        from sibyl.reality import determination_store as ds
+        from sibyl.research import weather_fitness as wf
+
+        if query is wf._COHORT_SQL:
+            return self.fake.fetch_all_dicts(query, params)
+        if query is wf._EVENT_LEGS_SQL or query is ds._VERDICTS_FOR_TICKERS:
+            return self.tx.fetch_all_dicts(query, params)
+        raise PreconditionError(f"unexpected statement: {query[:60]!r}")
+
+
+def _b11_det(shape: str) -> Any:
+    chi = r4._day26("CHI")
+    if shape == "404":
+        body = r4._fixture("kxhighmia_26apr11")["responses"]["live_ticker"]["response"]
+        return r4.fetch_determination(
+            decode_seam._Client([decode_seam._Response(404, body)]), B11_LEG, throttle_s=0.0
+        )
+    if shape == "finalized-no-result":
+        return r4._decode(r4._copy(chi[B11_LEG], result=""))
+    return r4._decode(chi[B11_LEG])
+
+
+def _score_recorded(sibyl_db: Any, shape: str) -> Any:
+    events = {c: r4._day26(c) for c in ("CHI", "DEN", "LAX")}
+    legs = {t: m for markets in events.values() for t, m in markets.items()}
+    fake = scorer_seam._db_of(*(r4._event(markets) for markets in events.values()))
+    with _transaction(sibyl_db) as tx:
+        _require_absent(tx, legs)
+        for ticker, market in legs.items():
+            _record(tx, _b11_det(shape) if ticker == B11_LEG else r4._decode(market))
+        return r4._score(_ScorerReads(fake, tx))
+
+
+@pytest.mark.parametrize("shape", ["404", "finalized-no-result"])
+def test_b11_each_shape_reaches_the_scorer_as_no_verdict(sibyl_db: Any, shape: str) -> None:
+    """Each shape, recorded by the real store, is a LEG (the legs query sees its row) with
+    NO verdict (the verdict query's usable filter drops it): the event is undecided and
+    never labelled."""
+    det = _b11_det(shape)
+    require(det.is_usable is False, f"the {shape} shape decoded as usable: {det}")
+    r = _score_recorded(sibyl_db, shape)
+    assert "event_undecided=6" in r.notes, r.notes
+    assert r.n_observations == 2
+
+
+def test_b11_control_the_same_leg_with_its_verdict_is_scored(sibyl_db: Any) -> None:
+    r = _score_recorded(sibyl_db, "finalized")
+    assert r.n_observations == 3, r.notes

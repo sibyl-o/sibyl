@@ -30,15 +30,21 @@ invents a ladder: a fixture that does not model the source cannot catch a conven
 HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B5, B7, B10, B12, B13, the scorer half
 of B11) has tests that pass today and pin today's behaviour, each with a CONTROL showing
 the test can tell the difference. An unhandled one (B3 #2393, B4 #2395, B6 #2394, B8
-#2396, B9 #2397) is ``xfail(strict=True, raises=AssertionError)`` asserting the REQUIRED
-behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
-deliberate: only the asserted requirement may fail; a crash, or a broken precondition
-(raised as ``_PreconditionError``), is a real failure, never an expected one.
+#2396, B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)`` asserting the
+REQUIRED behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
+deliberate and narrow: only an assertion inside the test's ``with _requirement():`` block
+is the expected failure. Any other AssertionError (a seam's guard, a fake's "unexpected
+statement", a precondition written as ``assert``), a crash, or a broken precondition
+(``_PreconditionError``) is a real failure, never an expected one (round 2: with
+``raises=AssertionError`` a seam's own AssertionError would have counted as the xfail).
 
-B6 has no unit-level test: the review statuses are dropped by the FILTERs of
-``_VERDICTS_FOR_TICKERS`` before any row dict exists, so the row-dict seams cannot express
-a ``disputed`` capture without inventing the fix's column. Its test runs against real
-Postgres in ``tests/integration/test_r4_weather_b6_review_pg.py``, outside the unit suite.
+WHERE A SEAM IS SQL, THE TEST RUNS ON POSTGRES (``tests/integration/test_r4_weather_pg.py``,
+outside the unit suite): a row-dict fake cannot run the SQL, so a test through it would
+assert a proxy. That covers B6 (the review statuses are dropped by the FILTERs of
+``_VERDICTS_FOR_TICKERS`` before any row dict exists), B3's orphan count (the agreement
+check's ``_VENUE_SETTLED_SQL``), B4 (the sweep's verdicts read back THROUGH the store), and
+B11's two shapes (a 404 and a finalized market with no result, recorded by the real store
+and read by the scorer's own verdict query).
 """
 
 from __future__ import annotations
@@ -68,6 +74,7 @@ from sibyl.reality.kalshi_determination import VenueDetermination, fetch_determi
 from sibyl.research import weather_fitness as wf
 from unit.cli import test_factory_settlers as settler_seam
 from unit.execution import test_venue_determination_capture as sweep_seam
+from unit.reality import r4_xfail
 from unit.reality import test_kalshi_determination as decode_seam
 from unit.research import test_weather_venue_fitness as scorer_seam
 from unit.scripts import test_check_determination_agreement as agreement_seam
@@ -89,14 +96,11 @@ LADDER_PRICES = (0.10, 0.40, 0.20, 0.10, 0.15, 0.05)
 _MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 
 
-class _PreconditionError(RuntimeError):
-    """A broken PRECONDITION of an xfail test. Not an AssertionError, so it can never be
-    counted as the expected failure: ``raises=AssertionError`` lets it through as red."""
-
-
-def _require(condition: bool, message: str) -> None:
-    if not condition:
-        raise _PreconditionError(message)
+# The xfail discipline (round 2): see r4_xfail's docstring.
+_PreconditionError = r4_xfail.PreconditionError
+_RequirementUnmet = r4_xfail.RequirementUnmet
+_require = r4_xfail.require
+_requirement = r4_xfail.requirement
 
 
 # ── the venue's bytes ─────────────────────────────────────────────────────────────
@@ -121,6 +125,27 @@ def _venue_body_bytes(entry: dict[str, Any]) -> bytes:
     ``_serialization``), so the committed parse reproduces them."""
     body = json.dumps(entry["response"], separators=(",", ":"), sort_keys=True, ensure_ascii=False)
     return body.encode() + entry["body_trailer"].encode()
+
+
+def _manifest() -> dict[tuple[str, str], dict[str, str]]:
+    """``R4_MANIFEST.tsv`` keyed by (file, role); its ``#`` lines are header prose."""
+    lines = [ln for ln in (FIXTURES / "R4_MANIFEST.tsv").read_text().splitlines()
+             if not ln.startswith("#")]  # fmt: skip
+    rows = list(csv.DictReader(lines, delimiter="\t"))
+    keyed = {(r["file"], r["role"]): r for r in rows}
+    assert len(keyed) == len(rows), "a manifest row is repeated"
+    return keyed
+
+
+def _manifest_disagrees(row: dict[str, str], entry: dict[str, Any]) -> str | None:
+    """The first manifest column the committed response disagrees with, or None. The
+    sha256 is recomputed from the BODY, never read from the fixture's own field."""
+    body = hashlib.sha256(_venue_body_bytes(entry)).hexdigest()
+    for column, value in (("url", entry["url"]), ("fetched_at", entry["fetched_at"]),
+                          ("http_status", str(entry["http_status"])), ("sha256", body)):  # fmt: skip
+        if row[column] != value:
+            return column
+    return None
 
 
 def _ts(value: str) -> datetime:
@@ -175,7 +200,8 @@ class _RecordingDb:
         self.calls.append((query, params or ()))
 
     def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
-        raise AssertionError("nothing here reads through the recording db")
+        # A misuse of the double, not the requirement: never an AssertionError (round 2).
+        raise _PreconditionError("nothing here reads through the recording db")
 
 
 # ── settler (TestWeatherSettler's seam) ───────────────────────────────────────────
@@ -274,13 +300,18 @@ class _RestatedDB(scorer_seam._FakeDB):
 
 
 def _unsettled_copy(market: dict[str, Any]) -> dict[str, Any]:
-    """A copy of a real settled market in the venue's UNSETTLED shape. The fields changed,
-    and why: ``result`` and ``expiration_value`` become ``''`` and ``settlement_ts`` /
-    ``settlement_value_dollars`` are removed, because that is how the venue answers for a
-    market it has not settled (``kxhighchi_26sep27_unsettled.json``, captured live);
-    ``status`` becomes ``'closed'`` because trading has ended. The live capture shows
-    ``'active'`` BEFORE the close; what the venue reports during a post-close hold is not
-    observable in the archive [UNVERIFIED], and the decode path treats both alike."""
+    """A copy of a real settled market (the committed record passed in) in the venue's
+    UNSETTLED shape, copied from ``kxhighchi_26sep27_unsettled.json`` (the live listing of
+    an event the venue had not settled, captured 2026-09-27). The fields changed, and why:
+
+    * ``result`` and ``expiration_value`` become ``''``, and ``settlement_ts`` /
+      ``settlement_value_dollars`` are removed: that capture's own shape
+      (``test_the_held_copy_has_the_venues_unsettled_shape`` compares the key sets).
+    * ``status`` becomes ``'closed'``: INFERRED, not copied. No captured payload shows a
+      market during a post-close hold: that capture was taken before the close and says
+      ``'active'``, and the archive keeps only the final state. The decode treats
+      ``'closed'`` and ``'active'`` alike here (no result, not usable), which the same test
+      pins, so the inference cannot change what the sweep sees."""
     held = {
         k: v
         for k, v in copy.deepcopy(market).items()
@@ -300,7 +331,11 @@ class _Sweeps:
 
 
 def _run_sweeps(
-    monkeypatch: pytest.MonkeyPatch, markets: dict[str, dict[str, Any]], hours: list[float]
+    monkeypatch: pytest.MonkeyPatch,
+    markets: dict[str, dict[str, Any]],
+    hours: list[float],
+    *,
+    db: Any = None,
 ) -> _Sweeps:
     """One record-only row per market, swept at ``day_end + h`` for each ``h``.
 
@@ -308,8 +343,13 @@ def _run_sweeps(
     with :func:`_unsettled_copy` before. Each answer goes through the real decode and the
     real ``DeterminationStore.record_many`` (terminality included); the settler is the real
     one, and reads a usable finalized capture only after the capture path has fetched it.
-    That adapter is the only piece of the store modelled here: ``TestWeatherSettler._db``
-    over the finalized results captured so far."""
+
+    With ``db`` (a Postgres transaction: ``tests/integration/test_r4_weather_pg.py``) the
+    verdicts go THROUGH persistence: the store INSERTs the real rows and the settler reads
+    them back through the real ``_VERDICTS_FOR_TICKERS``. Without it (the unit controls)
+    the store's writes are only recorded, and the settler reads a MODEL of the store,
+    ``TestWeatherSettler._db`` over the finalized results captured so far; that is the one
+    piece modelled, and B4's xfail therefore runs on Postgres (round 2)."""
     import sibyl.reality.determination_store as store_mod
 
     event_ticker = next(iter(markets.values()))["event_ticker"]
@@ -336,8 +376,8 @@ def _run_sweeps(
             yield det
 
     class _Store(store_mod.DeterminationStore):
-        def __init__(self, db: Any = None) -> None:
-            super().__init__(_RecordingDb())
+        def __init__(self, _unused: Any = None) -> None:
+            super().__init__(_RecordingDb() if db is None else db)
 
     monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
     monkeypatch.setattr(store_mod, "DeterminationStore", _Store)
@@ -346,7 +386,8 @@ def _run_sweeps(
 
     settler_seam.TestWeatherSettler._patch_fetch(monkeypatch, defaultdict(lambda: None))
     settle = factory_mod._make_weather_settler(
-        settler_seam.TestWeatherSettler._db(verdicts), now_fn=lambda: clock[0]
+        settler_seam.TestWeatherSettler._db(verdicts) if db is None else db,
+        now_fn=lambda: clock[0],
     )
     rows = [sweep_seam._row(t) for t in sorted(markets)]
     events: list[Any] = []
@@ -385,6 +426,41 @@ class TestTheFixturesAreTheVenuesBytes:
         entry = _fixture("kxhighmia_26apr11")["responses"]["archive_event"]
         entry["response"]["markets"][0]["result"] = "yes"
         assert hashlib.sha256(_venue_body_bytes(entry)).hexdigest() != entry["sha256_of_response"]
+
+    def test_every_response_matches_the_manifest(self) -> None:
+        """The SECOND place each body's sha256 lives: ``R4_MANIFEST.tsv``, a separate tracked
+        file, so an edited body whose in-file hash was updated to match still fails. The
+        manifest names every committed response exactly once, and hashes the walk whole."""
+        manifest = _manifest()
+        responses = {
+            (f"{name}.json", role): entry
+            for name in EVENT_FIXTURES
+            for role, entry in _fixture(name)["responses"].items()
+        }
+        assert set(manifest) == {*responses, (LAG_CSV.name, "-")}
+        for key, entry in responses.items():
+            assert _manifest_disagrees(manifest[key], entry) is None, key
+        walk = manifest[(LAG_CSV.name, "-")]["sha256"]
+        assert hashlib.sha256(LAG_CSV.read_bytes()).hexdigest() == walk
+
+    def test_control_a_body_edited_with_its_in_file_hash_is_caught(self) -> None:
+        name, role = "kxhighmia_26apr11", "archive_event"
+        entry = _fixture(name)["responses"][role]
+        entry["response"]["markets"][0]["result"] = "yes"
+        entry["sha256_of_response"] = hashlib.sha256(_venue_body_bytes(entry)).hexdigest()
+        row = _manifest()[(f"{name}.json", role)]
+        assert _manifest_disagrees(row, entry) == "sha256"
+
+    def test_control_the_manifest_check_hashes_the_body_itself(self) -> None:
+        """The manifest check stands alone: a body edited with its in-file hash LEFT AS IT
+        WAS still disagrees, because the check recomputes the body's hash rather than
+        reading the fixture's own field (round 2's sweep: a check reading the field was
+        equivalent only while the in-file test also ran)."""
+        name, role = "kxhighmia_26apr11", "archive_event"
+        entry = _fixture(name)["responses"][role]
+        entry["response"]["markets"][0]["result"] = "yes"
+        row = _manifest()[(f"{name}.json", role)]
+        assert _manifest_disagrees(row, entry) == "sha256"
 
     def test_the_per_ticker_archive_record_is_the_listing_record(self) -> None:
         for name, roles in (
@@ -439,6 +515,21 @@ class TestTheArchiveBound:
     def test_the_bound_is_ten_days_from_the_target_days_utc_end(self) -> None:
         assert ds.VENUE_SETTLEMENT_BOUND == timedelta(days=10)
         assert ds.VENUE_SETTLEMENT_BOUND > ds.UNFINALIZED_MAX_WAIT
+
+    def test_the_bounds_comment_quotes_this_walk(self) -> None:
+        """The constant's comment states the measurement it rests on; its figures are
+        re-derived from the pinned walk, so a re-measure that moves them must restate the
+        comment too (round 1 quoted another walk's 3,414)."""
+        source = Path(ds.__file__).read_text()
+        start = source.index("#: The latest a weather market's venue verdict")
+        block = source[start : source.index("VENUE_SETTLEMENT_BOUND = ", start)]
+        text = " ".join(line.removeprefix("#:").strip() for line in block.splitlines())
+        rows = _lag_rows()
+        late = sum(1 for r in rows if float(r["lag_hours"]) > 24)
+        top = max(rows, key=lambda r: float(r["lag_hours"]))
+        assert LAG_CSV.name in text
+        assert f"{late} of {len(rows):,} KX-era daily-high events" in text, text
+        assert f"{float(top['lag_hours']):.2f} h" in text and top["event_ticker"] in text, text
 
     def test_each_row_is_re_derivable_from_its_own_columns(self) -> None:
         # The lag is not trusted as written: it is recomputed from the venue's timestamp and
@@ -755,7 +846,7 @@ class TestB3LastFairPrice:
 
     @pytest.mark.xfail(
         strict=True,
-        raises=AssertionError,
+        raises=_RequirementUnmet,
         reason="#2393: a last-fair-price event is excluded under ONE named class, "
         "venue_fractional_settle, not as a generic unreadable/undecided event",
     )
@@ -766,12 +857,13 @@ class TestB3LastFairPrice:
             )
         )
         _require(r.n_observations == 2, f"the two clean events must still score: {r.notes}")
-        assert "venue_fractional_settle=" in r.notes, r.notes
-        assert "event_unreadable" not in r.notes, r.notes
+        with _requirement():
+            assert "venue_fractional_settle=" in r.notes, r.notes
+            assert "event_unreadable" not in r.notes, r.notes
 
     @pytest.mark.xfail(
         strict=True,
-        raises=AssertionError,
+        raises=_RequirementUnmet,
         reason="#2393: a held position on a result='scalar' cell is booked at the venue's "
         "settlement value, not left open with a warning every cycle",
     )
@@ -779,22 +871,28 @@ class TestB3LastFairPrice:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         held = "KXHIGHMIA-26APR11-B80.5"
-        trader = sweep_seam._bare_trader()
-        trader._contract_settler = _settler(
-            monkeypatch, _final_captures(self._markets()), now=self.AFTER
+        markets = self._markets()
+        _require(
+            (markets[held]["result"], markets[held]["settlement_value_dollars"])
+            == ("scalar", "0.9900"),
+            "the fixture's scalar cell moved",
         )
+        trader = sweep_seam._bare_trader()
+        trader._contract_settler = _settler(monkeypatch, _final_captures(markets), now=self.AFTER)
         trader._pnl_tracker.open_position_ids = {held}
         trader._pnl_tracker.settle_contract.return_value = None
         trader._settle_expired()
-        assert held in trader._settled_contract_ids, "the position is still open"
-        # Not binary: 0.99 is neither a win nor a loss. How the price is booked is the
-        # fix's to choose; a bare settle_contract(cid, True/False) is not it.
-        binary = [
-            c
-            for c in trader._pnl_tracker.settle_contract.call_args_list
-            if c.args in ((held, True), (held, False)) and not c.kwargs
-        ]
-        assert binary == []
+        booked = [c for c in trader._pnl_tracker.mock_calls if held in c.args]
+        with _requirement():
+            assert held in trader._settled_contract_ids, "the position is still open"
+            # The PAYMENT: booked at the venue's value, settlement_value_dollars 0.9900 =
+            # 99 cents (money is in cents). Which tracker call carries it is the fix's to
+            # choose; a bare settle_contract(cid, True/False) cannot, since 0.99 is neither
+            # a win nor a loss.
+            assert any(99 in (*c.args[1:], *c.kwargs.values()) for c in booked), booked
+            assert not any(
+                c.args in ((held, True), (held, False)) and not c.kwargs for c in booked
+            ), booked
 
     def test_control_a_held_position_on_a_no_cell_settles(
         self, monkeypatch: pytest.MonkeyPatch
@@ -812,7 +910,7 @@ class TestB3LastFairPrice:
 
     @pytest.mark.xfail(
         strict=True,
-        raises=AssertionError,
+        raises=_RequirementUnmet,
         reason="#2393: check_determination_agreement surfaces a 'scalar' capture as a named "
         "state; today the unsettled scalar cells are outside its denominator",
     )
@@ -827,22 +925,12 @@ class TestB3LastFairPrice:
             if m["result"] == "no"
         ]
         _, report = agreement_seam._evaluate(rows, dets)
-        assert "scalar" in json.dumps(report.to_dict(), default=str)
+        with _requirement():
+            assert "scalar" in json.dumps(report.to_dict(), default=str)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="#2393: the agreement check's orphan count sees a 'scalar' capture; its query "
-        "admits only venue_result IN ('yes', 'no')",
-    )
-    def test_the_orphan_query_counts_a_scalar_capture(self) -> None:
-        # A text-level pin, and only because the orphan count is SQL: a fake that ignores
-        # the query text cannot fail it. It turns red when any query of the script names
-        # the value the venue writes.
-        mod = agreement_seam._mod()
-        queries = {k: v for k, v in vars(mod).items() if k.endswith("_SQL") and isinstance(v, str)}
-        _require("_VENUE_SETTLED_SQL" in queries, "the orphan query moved")
-        assert any("'scalar'" in q for q in queries.values())
+    # The agreement check's ORPHAN count is SQL (``_VENUE_SETTLED_SQL``), which no fake here
+    # executes: its xfail runs the real query on Postgres
+    # (``tests/integration/test_r4_weather_pg.py``). Round 1's text-level pin is gone.
 
 
 # ══ B4: the venue holds its verdict for a revision (up to a week) ════════════════
@@ -869,8 +957,17 @@ class TestB4HoldForRevision:
         assert set(settled) - set(unsettled) == {"settlement_ts", "settlement_value_dollars"}
         assert set(_unsettled_copy(settled)) == set(unsettled), "the copy is not the venue's shape"
         assert (unsettled["result"], unsettled["expiration_value"]) == ("", "")
+        assert {m["status"] for m in _listing(
+            "kxhighchi_26sep27_unsettled", "live_event_unsettled").values()} == {"active"}  # fmt: skip
         for market in _listing("kxhighden_25aug16", "archive_event").values():
-            assert _decode(_unsettled_copy(market)).is_usable is False
+            # The inferred 'closed' and the captured 'active' decode alike.
+            closed, active = (
+                _unsettled_copy(market),
+                {**_unsettled_copy(market), "status": "active"},
+            )
+            for held in (closed, active):
+                det = _decode(held)
+                assert (det.is_usable, det.venue_result) == (False, ""), held["status"]
 
     def test_control_cells_the_venue_settles_inside_the_window_settle(
         self, monkeypatch: pytest.MonkeyPatch
@@ -887,46 +984,10 @@ class TestB4HoldForRevision:
             t: (day_end + timedelta(hours=16.5), False) for t in early
         }
 
-    @pytest.mark.parametrize(
-        "case",
-        [
-            pytest.param(DEN, id="KXHIGHDEN-25AUG16-at-61.62h"),
-            pytest.param(MIA, id="KXHIGHMIA-26APR11-at-211.11h-scalar"),
-        ],
-    )
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="#2395: a record-only row is not dead-lettered and stays capturable past 24h, "
-        "up to VENUE_SETTLEMENT_BOUND (with #2393 for the scalar legs of KXHIGHMIA-26APR11)",
-    )
-    def test_a_verdict_published_after_24h_is_still_captured_and_used(
-        self, monkeypatch: pytest.MonkeyPatch, case: tuple[str, list[float]]
-    ) -> None:
-        name, hours = case
-        markets = _listing(name, "archive_event")
-        day_end = _day_end(next(iter(markets.values()))["event_ticker"])
-        late = {
-            t for t, m in markets.items() if _ts(m["settlement_ts"]) - day_end > timedelta(hours=24)
-        }
-        _require(bool(late), "the fixture lost its late cells")
-        _require(
-            max(_ts(m["settlement_ts"]) for m in markets.values()) - day_end
-            < ds.VENUE_SETTLEMENT_BOUND,
-            "the case is past the bound",
-        )
-        run = _run_sweeps(monkeypatch, markets, hours)
-        dead = run.trader._forecast_dead_letter.get("weather", set())
-        assert late & dead == set(), f"dead-lettered: {sorted(late & dead)}"
-        for ticker in sorted(late):
-            settled_at = _ts(markets[ticker]["settlement_ts"])
-            assert any(at >= settled_at and ticker in batch for at, batch in run.batches), (
-                f"{ticker} never re-asked"
-            )
-            if markets[ticker]["result"] in ("yes", "no"):
-                assert run.settled.get(ticker, (None, None))[1] is (
-                    markets[ticker]["result"] == "yes"
-                ), ticker
+    # The xfail (#2395: a verdict published after 24 h is still captured and USED) runs on
+    # Postgres, ``tests/integration/test_r4_weather_pg.py``: it must read the verdicts back
+    # THROUGH the store, which this unit seam only models (round 2). DEN and MIA are its
+    # cases.
 
     def test_past_the_bound_nothing_pends_forever(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """The other side, and it holds today and after #2395: a row the venue never rules
@@ -1092,7 +1153,7 @@ class TestB8AfterFinalization:
 
     @pytest.mark.xfail(
         strict=True,
-        raises=AssertionError,
+        raises=_RequirementUnmet,
         reason="#2396: a post-finalization venue change is never re-asked (a finalized "
         "ticker is terminal in-process and excluded from the backfill)",
     )
@@ -1108,7 +1169,8 @@ class TestB8AfterFinalization:
         venue["market"] = _copy(venue["market"], result="no", settlement_value_dollars="0.0000")
         clock.offset = timedelta(days=30).total_seconds()
         trader._capture_venue_determinations("weather", {self.TICKER})
-        assert len(batches) == 2, "the venue was never asked again after it finalized"
+        with _requirement():
+            assert len(batches) == 2, "the venue was never asked again after it finalized"
 
 
 # ══ B9: the named source / station is substituted ════════════════════════════════
@@ -1151,7 +1213,7 @@ class TestB9SourceSubstitution:
 
     @pytest.mark.xfail(
         strict=True,
-        raises=AssertionError,
+        raises=_RequirementUnmet,
         reason="#2397: the capture records the source/station the venue names "
         "(rules_primary/settlement_sources), so a substitution is visible",
     )
@@ -1166,8 +1228,10 @@ class TestB9SourceSubstitution:
             _require(named in market["rules_primary"], f"the fixture no longer names {named}")
             db = _RecordingDb()
             ds.DeterminationStore(db).record(_decode(market), domain="weather")
+            _require(len(db.calls) == 1, f"the store did not write one row: {db.calls}")
             stored = " ".join(str(p) for p in db.calls[0][1])
-            assert named in stored, f"the stored capture does not say it settles on {named}"
+            with _requirement():
+                assert named in stored, f"the stored capture does not say it settles on {named}"
 
 
 # ══ B10: a halt, and the stale quote it can leave ════════════════════════════════
@@ -1264,14 +1328,16 @@ class TestB11VoidOrRemoved:
         det = _decode(_copy(_day26("CHI")[self.CHI], result=""))
         assert (det.venue_status, det.venue_result, det.is_usable) == ("finalized", "", False)
 
-    @pytest.mark.parametrize("shape", ["404", "finalized-no-result"])
-    def test_the_scorer_never_labels_the_event(self, shape: str) -> None:
+    def test_the_scorer_never_labels_an_event_whose_leg_has_no_verdict(self) -> None:
+        # The row-dict seam: a capture row with no usable verdict. Round 1 parametrized this
+        # on the two shapes without using them; each SHAPE is recorded by the real store and
+        # read by the scorer's own verdict query in tests/integration/test_r4_weather_pg.py.
         chi = _day26("CHI")
         caps = {t: v for t, v in _final_captures(chi).items() if t != self.CHI}
         db = scorer_seam._db_of(
             _event(chi, captures=caps), _event(_day26("DEN")), _event(_day26("LAX"))
         )
-        db.also_captured = {self.CHI}  # a capture row with no usable verdict, either shape
+        db.also_captured = {self.CHI}
         r = _score(db)
         assert "event_undecided=6" in r.notes
         assert r.n_observations == 2
@@ -1366,3 +1432,45 @@ class TestB13OperatorSet:
                         role,
                         m["ticker"],
                     )
+
+
+# ══ the xfail discipline itself (round 2) ════════════════════════════════════════
+
+
+class TestTheXfailDiscipline:
+    def test_every_xfail_here_expects_only_the_requirement(self) -> None:
+        import sys
+
+        marks = r4_xfail.xfail_marks(sys.modules[__name__])
+        assert {name for name, _ in marks} == {
+            "TestB3LastFairPrice.test_the_scorer_names_a_fractional_settle",
+            "TestB3LastFairPrice.test_a_held_position_on_a_scalar_cell_does_not_stay_open",
+            "TestB3LastFairPrice.test_the_agreement_check_surfaces_the_scalar_capture",
+            "TestB8AfterFinalization.test_a_finalized_market_is_asked_again_later",
+            "TestB9SourceSubstitution.test_the_capture_records_the_named_station",
+        }, "an xfail was added, moved or removed: list it here"
+        for name, mark in marks:
+            assert mark.kwargs.get("raises") is _RequirementUnmet, name
+            assert mark.kwargs.get("strict") is True, name
+
+    def test_only_an_assertion_inside_the_requirement_block_is_the_expected_failure(
+        self,
+    ) -> None:
+        with pytest.raises(_RequirementUnmet):
+            with _requirement():
+                assert False, "the requirement"  # noqa: PT015
+        # A crash INSIDE the block is not the requirement either: it stays itself.
+        with pytest.raises(TypeError):
+            with _requirement():
+                raise TypeError("a crash while checking")
+        # A seam's own AssertionError (a fake's "unexpected statement") stays a plain one,
+        # which raises=_RequirementUnmet does not admit: it turns the xfail red.
+        seam_error = AssertionError("unexpected statement")
+        assert not isinstance(seam_error, _RequirementUnmet)
+        assert not issubclass(_PreconditionError, AssertionError)
+        with pytest.raises(_PreconditionError):
+            _require(False, "a broken precondition")
+
+    def test_the_recording_db_refuses_a_read_as_a_precondition(self) -> None:
+        with pytest.raises(_PreconditionError, match="nothing here reads"):
+            _RecordingDb().fetch_all_dicts("SELECT 1")
