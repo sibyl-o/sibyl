@@ -1,0 +1,613 @@
+{
+ "_source": "the v4 archive walk (sibyl-12, frozen walker 1aa277aba), train/markets/*: the venue's own /historical/markets and /markets objects for target dates 2026-05-05..2026-07-31, listed 2026-09-30T19:30:30Z..19:32:54Z",
+ "_trimmed": "per series, one leg per (strike_type, full vs abbreviated month): the ticker, rules_primary and the structured strike fields, verbatim. The full TRAIN archive (10,560 legs, 20 series) masks to exactly one rules_template per series, and 0 of 10,560 legs have strike text that disagrees with their strike fields.",
+ "series": {
+  "KXHIGHAUS": [
+   {
+    "ticker": "KXHIGHAUS-26MAY05-B88.5",
+    "rules_primary": "If the highest temperature recorded in Austin Bergstrom for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 88-89°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 88,
+    "cap_strike": 89
+   },
+   {
+    "ticker": "KXHIGHAUS-26JUL01-B93.5",
+    "rules_primary": "If the highest temperature recorded in Austin Bergstrom for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 93-94°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 93,
+    "cap_strike": 94
+   },
+   {
+    "ticker": "KXHIGHAUS-26MAY05-T95",
+    "rules_primary": "If the highest temperature recorded in Austin Bergstrom for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 95°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 95,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHAUS-26JUL01-T100",
+    "rules_primary": "If the highest temperature recorded in Austin Bergstrom for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 100°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 100,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHAUS-26MAY05-T88",
+    "rules_primary": "If the highest temperature recorded in Austin Bergstrom for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 88°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 88
+   },
+   {
+    "ticker": "KXHIGHAUS-26JUL01-T93",
+    "rules_primary": "If the highest temperature recorded in Austin Bergstrom for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 93°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 93
+   }
+  ],
+  "KXHIGHCHI": [
+   {
+    "ticker": "KXHIGHCHI-26MAY05-B58.5",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is between 58-59° according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 58,
+    "cap_strike": 59
+   },
+   {
+    "ticker": "KXHIGHCHI-26JUL01-B101.5",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for July 01, 2026, is between 101-102° according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 101,
+    "cap_strike": 102
+   },
+   {
+    "ticker": "KXHIGHCHI-26MAY05-T65",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is greater than 65° according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 65,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHCHI-26JUL01-T102",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for July 01, 2026, is greater than 102° according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 102,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHCHI-26MAY05-T58",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is less than 58° according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 58
+   },
+   {
+    "ticker": "KXHIGHCHI-26JUL01-T95",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for July 01, 2026, is less than 95° according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 95
+   }
+  ],
+  "KXHIGHDEN": [
+   {
+    "ticker": "KXHIGHDEN-26MAY05-B48.5",
+    "rules_primary": "If the highest temperature recorded in Denver, CO for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 48-49°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 48,
+    "cap_strike": 49
+   },
+   {
+    "ticker": "KXHIGHDEN-26JUL01-B86.5",
+    "rules_primary": "If the highest temperature recorded in Denver, CO for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 86-87°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 86,
+    "cap_strike": 87
+   },
+   {
+    "ticker": "KXHIGHDEN-26MAY05-T55",
+    "rules_primary": "If the highest temperature recorded in Denver, CO for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 55°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 55,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHDEN-26JUL01-T93",
+    "rules_primary": "If the highest temperature recorded in Denver, CO for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 93°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 93,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHDEN-26MAY05-T48",
+    "rules_primary": "If the highest temperature recorded in Denver, CO for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 48°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 48
+   },
+   {
+    "ticker": "KXHIGHDEN-26JUL01-T86",
+    "rules_primary": "If the highest temperature recorded in Denver, CO for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 86°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 86
+   }
+  ],
+  "KXHIGHLAX": [
+   {
+    "ticker": "KXHIGHLAX-26MAY05-B64.5",
+    "rules_primary": "If the highest temperature recorded in Los Angeles Airport, CA for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 64-65°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 64,
+    "cap_strike": 65
+   },
+   {
+    "ticker": "KXHIGHLAX-26JUL01-B65.5",
+    "rules_primary": "If the highest temperature recorded in Los Angeles Airport, CA for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 65-66°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 65,
+    "cap_strike": 66
+   },
+   {
+    "ticker": "KXHIGHLAX-26MAY05-T71",
+    "rules_primary": "If the highest temperature recorded in Los Angeles Airport, CA for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 71°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 71,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHLAX-26JUL01-T72",
+    "rules_primary": "If the highest temperature recorded in Los Angeles Airport, CA for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 72°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 72,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHLAX-26MAY05-T64",
+    "rules_primary": "If the highest temperature recorded in Los Angeles Airport, CA for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 64°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 64
+   },
+   {
+    "ticker": "KXHIGHLAX-26JUL01-T65",
+    "rules_primary": "If the highest temperature recorded in Los Angeles Airport, CA for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 65°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 65
+   }
+  ],
+  "KXHIGHMIA": [
+   {
+    "ticker": "KXHIGHMIA-26MAY05-B80.5",
+    "rules_primary": "If the highest temperature recorded at Miami International Airport for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 80-81°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 80,
+    "cap_strike": 81
+   },
+   {
+    "ticker": "KXHIGHMIA-26JUL01-B88.5",
+    "rules_primary": "If the highest temperature recorded at Miami International Airport for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 88-89°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 88,
+    "cap_strike": 89
+   },
+   {
+    "ticker": "KXHIGHMIA-26MAY05-T87",
+    "rules_primary": "If the highest temperature recorded at Miami International Airport for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 87°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 87,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHMIA-26JUL01-T95",
+    "rules_primary": "If the highest temperature recorded at Miami International Airport for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 95°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 95,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHMIA-26MAY05-T80",
+    "rules_primary": "If the highest temperature recorded at Miami International Airport for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 80°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 80
+   },
+   {
+    "ticker": "KXHIGHMIA-26JUL01-T88",
+    "rules_primary": "If the highest temperature recorded at Miami International Airport for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 88°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 88
+   }
+  ],
+  "KXHIGHNY": [
+   {
+    "ticker": "KXHIGHNY-26MAY05-B77.5",
+    "rules_primary": "If the highest temperature recorded in Central Park, New York for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 77-78°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 77,
+    "cap_strike": 78
+   },
+   {
+    "ticker": "KXHIGHNY-26JUL01-B92.5",
+    "rules_primary": "If the highest temperature recorded in Central Park, New York for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 92-93°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 92,
+    "cap_strike": 93
+   },
+   {
+    "ticker": "KXHIGHNY-26MAY05-T84",
+    "rules_primary": "If the highest temperature recorded in Central Park, New York for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 84°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 84,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHNY-26JUL01-T99",
+    "rules_primary": "If the highest temperature recorded in Central Park, New York for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 99°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 99,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHNY-26MAY05-T77",
+    "rules_primary": "If the highest temperature recorded in Central Park, New York for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 77°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 77
+   },
+   {
+    "ticker": "KXHIGHNY-26JUL01-T92",
+    "rules_primary": "If the highest temperature recorded in Central Park, New York for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 92°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 92
+   }
+  ],
+  "KXHIGHPHIL": [
+   {
+    "ticker": "KXHIGHPHIL-26MAY05-B83.5",
+    "rules_primary": "If the highest temperature recorded at Philadelphia International Airport for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 83-84°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 83,
+    "cap_strike": 84
+   },
+   {
+    "ticker": "KXHIGHPHIL-26JUL01-B101.5",
+    "rules_primary": "If the highest temperature recorded at Philadelphia International Airport for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is between 101-102°, then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 101,
+    "cap_strike": 102
+   },
+   {
+    "ticker": "KXHIGHPHIL-26MAY05-T90",
+    "rules_primary": "If the highest temperature recorded at Philadelphia International Airport for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 90°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 90,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHPHIL-26JUL01-T102",
+    "rules_primary": "If the highest temperature recorded at Philadelphia International Airport for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is greater than 102°, then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 102,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHPHIL-26MAY05-T83",
+    "rules_primary": "If the highest temperature recorded at Philadelphia International Airport for May 05, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 83°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 83
+   },
+   {
+    "ticker": "KXHIGHPHIL-26JUL01-T95",
+    "rules_primary": "If the highest temperature recorded at Philadelphia International Airport for July 01, 2026 as reported by the National Weather Service's Climatological Report (Daily), is less than 95°, then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 95
+   }
+  ],
+  "KXHIGHTATL": [
+   {
+    "ticker": "KXHIGHTATL-26JUL01-B93.5",
+    "rules_primary": "If the maximum temperature recorded at Atlanta for Jul 1, 2026, is between 93-94° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 93,
+    "cap_strike": 94
+   },
+   {
+    "ticker": "KXHIGHTATL-26JUL01-T100",
+    "rules_primary": "If the maximum temperature recorded at Atlanta for Jul 1, 2026, is greater than 100° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 100,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTATL-26JUL01-T93",
+    "rules_primary": "If the maximum temperature recorded at Atlanta for Jul 1, 2026, is less than 93° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 93
+   }
+  ],
+  "KXHIGHTBOS": [
+   {
+    "ticker": "KXHIGHTBOS-26JUL01-B93.5",
+    "rules_primary": "If the maximum temperature recorded at Boston for Jul 1, 2026, is between 93-94° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 93,
+    "cap_strike": 94
+   },
+   {
+    "ticker": "KXHIGHTBOS-26JUL01-T100",
+    "rules_primary": "If the maximum temperature recorded at Boston for Jul 1, 2026, is greater than 100° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 100,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTBOS-26JUL01-T93",
+    "rules_primary": "If the maximum temperature recorded at Boston for Jul 1, 2026, is less than 93° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 93
+   }
+  ],
+  "KXHIGHTDAL": [
+   {
+    "ticker": "KXHIGHTDAL-26JUL01-B100.5",
+    "rules_primary": "If the maximum temperature recorded at Dallas for Jul 1, 2026, is between 100-101° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 100,
+    "cap_strike": 101
+   },
+   {
+    "ticker": "KXHIGHTDAL-26JUL01-T103",
+    "rules_primary": "If the maximum temperature recorded at Dallas for Jul 1, 2026, is greater than 103° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 103,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTDAL-26JUL01-T96",
+    "rules_primary": "If the maximum temperature recorded at Dallas for Jul 1, 2026, is less than 96° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 96
+   }
+  ],
+  "KXHIGHTDC": [
+   {
+    "ticker": "KXHIGHTDC-26JUL01-B100.5",
+    "rules_primary": "If the maximum temperature recorded at Washington DC for Jul 1, 2026, is between 100-101° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 100,
+    "cap_strike": 101
+   },
+   {
+    "ticker": "KXHIGHTDC-26JUL01-T101",
+    "rules_primary": "If the maximum temperature recorded at Washington DC for Jul 1, 2026, is greater than 101° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 101,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTDC-26JUL01-T94",
+    "rules_primary": "If the maximum temperature recorded at Washington DC for Jul 1, 2026, is less than 94° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 94
+   }
+  ],
+  "KXHIGHTHOU": [
+   {
+    "ticker": "KXHIGHTHOU-26JUL01-B92.5",
+    "rules_primary": "If the maximum temperature recorded at Houston for Jul 1, 2026, is between 92-93° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 92,
+    "cap_strike": 93
+   },
+   {
+    "ticker": "KXHIGHTHOU-26JUL01-T99",
+    "rules_primary": "If the maximum temperature recorded at Houston for Jul 1, 2026, is greater than 99° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 99,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTHOU-26JUL01-T92",
+    "rules_primary": "If the maximum temperature recorded at Houston for Jul 1, 2026, is less than 92° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 92
+   }
+  ],
+  "KXHIGHTLV": [
+   {
+    "ticker": "KXHIGHTLV-26JUL01-B100.5",
+    "rules_primary": "If the maximum temperature recorded at Las Vegas for Jul 1, 2026, is between 100-101° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 100,
+    "cap_strike": 101
+   },
+   {
+    "ticker": "KXHIGHTLV-26JUL01-T101",
+    "rules_primary": "If the maximum temperature recorded at Las Vegas for Jul 1, 2026, is greater than 101° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 101,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTLV-26JUL01-T94",
+    "rules_primary": "If the maximum temperature recorded at Las Vegas for Jul 1, 2026, is less than 94° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 94
+   }
+  ],
+  "KXHIGHTMIN": [
+   {
+    "ticker": "KXHIGHTMIN-26JUL01-B84.5",
+    "rules_primary": "If the maximum temperature recorded at Minneapolis for Jul 1, 2026, is between 84-85° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 84,
+    "cap_strike": 85
+   },
+   {
+    "ticker": "KXHIGHTMIN-26JUL01-T91",
+    "rules_primary": "If the maximum temperature recorded at Minneapolis for Jul 1, 2026, is greater than 91° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 91,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTMIN-26JUL01-T84",
+    "rules_primary": "If the maximum temperature recorded at Minneapolis for Jul 1, 2026, is less than 84° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 84
+   }
+  ],
+  "KXHIGHTNOLA": [
+   {
+    "ticker": "KXHIGHTNOLA-26JUL01-B90.5",
+    "rules_primary": "If the maximum temperature recorded at New Orleans for Jul 1, 2026, is between 90-91° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 90,
+    "cap_strike": 91
+   },
+   {
+    "ticker": "KXHIGHTNOLA-26JUL01-T97",
+    "rules_primary": "If the maximum temperature recorded at New Orleans for Jul 1, 2026, is greater than 97° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 97,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTNOLA-26JUL01-T90",
+    "rules_primary": "If the maximum temperature recorded at New Orleans for Jul 1, 2026, is less than 90° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 90
+   }
+  ],
+  "KXHIGHTOKC": [
+   {
+    "ticker": "KXHIGHTOKC-26JUL01-B100.5",
+    "rules_primary": "If the maximum temperature recorded at Oklahoma City for Jul 1, 2026, is between 100-101° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 100,
+    "cap_strike": 101
+   },
+   {
+    "ticker": "KXHIGHTOKC-26JUL01-T101",
+    "rules_primary": "If the maximum temperature recorded at Oklahoma City for Jul 1, 2026, is greater than 101° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 101,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTOKC-26JUL01-T94",
+    "rules_primary": "If the maximum temperature recorded at Oklahoma City for Jul 1, 2026, is less than 94° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 94
+   }
+  ],
+  "KXHIGHTPHX": [
+   {
+    "ticker": "KXHIGHTPHX-26JUL01-B100.5",
+    "rules_primary": "If the maximum temperature recorded at Phoenix for Jul 1, 2026, is between 100-101° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 100,
+    "cap_strike": 101
+   },
+   {
+    "ticker": "KXHIGHTPHX-26JUL01-T105",
+    "rules_primary": "If the maximum temperature recorded at Phoenix for Jul 1, 2026, is greater than 105° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 105,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTPHX-26JUL01-T98",
+    "rules_primary": "If the maximum temperature recorded at Phoenix for Jul 1, 2026, is less than 98° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 98
+   }
+  ],
+  "KXHIGHTSATX": [
+   {
+    "ticker": "KXHIGHTSATX-26JUL01-B92.5",
+    "rules_primary": "If the maximum temperature recorded at San Antonio for Jul 1, 2026, is between 92-93° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 92,
+    "cap_strike": 93
+   },
+   {
+    "ticker": "KXHIGHTSATX-26JUL01-T99",
+    "rules_primary": "If the maximum temperature recorded at San Antonio for Jul 1, 2026, is greater than 99° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 99,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTSATX-26JUL01-T92",
+    "rules_primary": "If the maximum temperature recorded at San Antonio for Jul 1, 2026, is less than 92° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 92
+   }
+  ],
+  "KXHIGHTSEA": [
+   {
+    "ticker": "KXHIGHTSEA-26JUL01-B64.5",
+    "rules_primary": "If the maximum temperature recorded at Seattle for Jul 1, 2026, is between 64-65° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 64,
+    "cap_strike": 65
+   },
+   {
+    "ticker": "KXHIGHTSEA-26JUL01-T71",
+    "rules_primary": "If the maximum temperature recorded at Seattle for Jul 1, 2026, is greater than 71° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 71,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTSEA-26JUL01-T64",
+    "rules_primary": "If the maximum temperature recorded at Seattle for Jul 1, 2026, is less than 64° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 64
+   }
+  ],
+  "KXHIGHTSFO": [
+   {
+    "ticker": "KXHIGHTSFO-26JUL01-B66.5",
+    "rules_primary": "If the maximum temperature recorded at San Francisco for Jul 1, 2026, is between 66-67° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "between",
+    "floor_strike": 66,
+    "cap_strike": 67
+   },
+   {
+    "ticker": "KXHIGHTSFO-26JUL01-T73",
+    "rules_primary": "If the maximum temperature recorded at San Francisco for Jul 1, 2026, is greater than 73° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "greater",
+    "floor_strike": 73,
+    "cap_strike": null
+   },
+   {
+    "ticker": "KXHIGHTSFO-26JUL01-T66",
+    "rules_primary": "If the maximum temperature recorded at San Francisco for Jul 1, 2026, is less than 66° fahrenheit according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes.",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 66
+   }
+  ]
+ }
+}

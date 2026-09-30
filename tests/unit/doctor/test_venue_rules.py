@@ -31,6 +31,23 @@ def _other_leg(text: str) -> str:
     return re.sub(r"between -?\d+-\d+°", "less than 60°", text)
 
 
+_PHRASE = re.compile(r"\bis (?:between (-?\d+)-(-?\d+)|less than (-?\d+)|greater than (-?\d+))°")
+
+
+def _leg(ticker, text, **fields):
+    """A market as the venue serves it: its strike fields agree with its own text (as for all
+    10,560 archived TRAIN legs), unless a test overrides them."""
+    m = {"ticker": ticker, "rules_primary": text}
+    p = _PHRASE.search(text or "")
+    if p and p.group(1) is not None:
+        m |= {"strike_type": "between", "floor_strike": int(p.group(1)), "cap_strike": int(p.group(2))}  # fmt: skip
+    elif p and p.group(3) is not None:
+        m |= {"strike_type": "less", "cap_strike": int(p.group(3))}
+    elif p:
+        m |= {"strike_type": "greater", "floor_strike": int(p.group(4))}
+    return m | fields
+
+
 def _venue(
     *,
     rules=None,
@@ -44,6 +61,7 @@ def _venue(
     frequency="daily",
     listing_body=None,
     markets_body=None,
+    strikes=None,
 ):
     """A fake public API.
 
@@ -55,6 +73,7 @@ def _venue(
     """
     rules, markets, sources = rules or {}, markets or {}, sources or {}
     closed_rules, extra, markets_body = closed_rules or {}, extra or {}, markets_body or {}
+    strikes = strikes or {}  # series -> {leg index: overriding strike fields}
     active = {
         s: dict(r) for s, r in SNAPSHOT["series"].items() if s not in closed and s not in absent
     }
@@ -103,7 +122,11 @@ def _venue(
                 texts = [text, _other_leg(text)]
             return {
                 "markets": [
-                    {"ticker": f"{active[ticker]['sample_market']}-{i}", "rules_primary": t}
+                    _leg(
+                        f"{active[ticker]['sample_market']}-{i}",
+                        t,
+                        **strikes.get(ticker, {}).get(i, {}),
+                    )  # fmt: skip
                     for i, t in enumerate(texts)
                 ]
             }
@@ -114,10 +137,10 @@ def _venue(
             old = "If the highest temperature recorded at Nowhere (CLIXYZ) is 70°, per the NWS."
             return {
                 "markets": [
-                    {"ticker": f"{ticker}-26AUG01-T70", "rules_primary": old, "close_time": "2026-08-02T04:59:00Z"},
-                    {"ticker": f"{ticker}-26OCT01-T70", "rules_primary": text, "close_time": "2026-10-02T04:59:00Z"},
+                    _leg(f"{ticker}-26AUG01-T70", old, close_time="2026-08-02T04:59:00Z"),
+                    _leg(f"{ticker}-26OCT01-T70", text, close_time="2026-10-02T04:59:00Z"),
                 ]
-            }  # fmt: skip
+            }
         return {"markets": []}
 
     fetch.calls = calls  # type: ignore[attr-defined]
@@ -139,6 +162,16 @@ def _at(findings, severity):
 
 def _critical(findings):
     return _at(findings, Severity.CRITICAL)
+
+
+def _kinds(finding, series):
+    """Every drift kind reported for ``series`` (a series can drift in more than one way)."""
+    return {d["kind"] for d in finding.measured["drift"][series]}
+
+
+def _entry(finding, series, kind):
+    (d,) = [d for d in finding.measured["drift"][series] if d["kind"] == kind]
+    return d
 
 
 @pytest.fixture(autouse=True)
@@ -213,7 +246,7 @@ def test_every_drift_is_critical_and_named_by_kind(series, kind, venue):
     crit = _critical(_run(venue()))
     assert len(crit) == 1
     assert crit[0].measured["drift_count"] == 1
-    assert crit[0].measured["drift"][series]["kind"] == kind
+    assert _kinds(crit[0], series) == {kind}
     assert series in crit[0].headline
 
 
@@ -221,8 +254,8 @@ def test_the_critical_names_the_series_and_both_values():
     (crit,) = _critical(_run(_venue(rules=_rules("KXHIGHCHI", "(CLIMDW)", "(CLIORD)"))))
     assert "KXHIGHCHI" in crit.headline
     assert "CLIMDW" in crit.headline and "CLIORD" in crit.headline
-    assert crit.measured["drift"]["KXHIGHCHI"]["expected"][1] == "CLIMDW"
-    assert crit.measured["drift"]["KXHIGHCHI"]["found"][1] == "CLIORD"
+    assert _entry(crit, "KXHIGHCHI", "station_or_source")["expected"][1] == "CLIMDW"
+    assert _entry(crit, "KXHIGHCHI", "station_or_source")["found"][1] == "CLIORD"
 
 
 @pytest.mark.parametrize(
@@ -403,7 +436,7 @@ def test_a_listed_series_with_no_open_market_is_a_warning_and_its_rules_are_stil
     findings = _run(fetch)
     assert _critical(findings) == []
     (warn,) = _at(findings, Severity.WARN)
-    assert warn.measured["drift"]["KXHIGHTBOS"]["kind"] == "no_open_market"
+    assert _kinds(warn, "KXHIGHTBOS") == {"no_open_market"}
     (newest,) = [u for u in fetch.calls if "series_ticker=KXHIGHTBOS&" in u and "status=" not in u]
     assert "limit=" in newest
     assert len(fetch.calls) == 1 + _N_DAILY_HIGH + 1
@@ -415,9 +448,9 @@ def test_a_station_drift_on_a_series_with_nothing_open_is_still_critical():
     fetch = _venue(closed=("KXHIGHTBOS",), closed_rules={"KXHIGHTBOS": text.replace(cli, "CLIXXX")})
     findings = _run(fetch)
     (crit,) = _critical(findings)
-    assert crit.measured["drift"]["KXHIGHTBOS"]["kind"] == "station_or_source"
+    assert _kinds(crit, "KXHIGHTBOS") == {"station_or_source"}
     (warn,) = _at(findings, Severity.WARN)
-    assert warn.measured["drift"]["KXHIGHTBOS"]["kind"] == "no_open_market"
+    assert _kinds(warn, "KXHIGHTBOS") == {"no_open_market"}
 
 
 # ── R3: a later failure never discards a drift already seen ──────────────────────────
@@ -434,7 +467,7 @@ def test_a_drift_seen_before_a_fetch_failure_is_kept():
     result = _result(then_fail)
     assert result.error is not None
     (crit,) = _critical(result.findings)
-    assert crit.measured["drift"]["KXHIGHCHI"]["found"][1] == "CLIORD"
+    assert _entry(crit, "KXHIGHCHI", "station_or_source")["found"][1] == "CLIORD"
 
 
 # ── R4: every open leg is read, and any one of them can drift ────────────────────────
@@ -446,13 +479,13 @@ def test_one_changed_leg_among_several_is_critical_in_either_order(order):
     changed = ok.replace("(CLIMDW)", "(CLIORD)")
     texts = [ok, _other_leg(changed)] if order == "changed-second" else [changed, _other_leg(ok)]
     (crit,) = _critical(_run(_venue(markets={"KXHIGHCHI": texts})))
-    assert crit.measured["drift"]["KXHIGHCHI"]["kind"] == "station_or_source"
+    assert _kinds(crit, "KXHIGHCHI") == {"station_or_source"}
 
 
 def test_an_unreadable_leg_among_several_is_critical():
     ok = SNAPSHOT["series"]["KXHIGHCHI"]["rules_primary"]
     (crit,) = _critical(_run(_venue(markets={"KXHIGHCHI": [ok, "Resolves on the high."]})))
-    assert crit.measured["drift"]["KXHIGHCHI"]["kind"] == "unparseable_rules"
+    assert _kinds(crit, "KXHIGHCHI") == {"unparseable_rules"}
 
 
 # ── R5: the rules' wording, with the day and the strike masked ───────────────────────
@@ -635,3 +668,230 @@ def test_a_run_past_its_deadline_is_error():
     result = _result(slow, monotonic=lambda: clock["t"])
     assert result.error is not None
     assert clock["t"] <= vr.DEADLINE_S + 60.0
+
+
+# ── round 2 (panel 2026-09-30, at 396dc12c0) ─────────────────────────────────────────
+
+
+def test_q1_a_quiet_series_still_has_its_settlement_sources_compared():
+    # The ADR-031 class: a paused series switches its settlement source.
+    fetch = _venue(closed=("KXHIGHTBOS",), sources={"KXHIGHTBOS": ["National Weather Service"]})
+    findings = _run(fetch)
+    (crit,) = _critical(findings)
+    assert _kinds(crit, "KXHIGHTBOS") == {"settlement_sources"}
+    (warn,) = _at(findings, Severity.WARN)
+    assert _kinds(warn, "KXHIGHTBOS") == {"no_open_market"}
+
+
+def test_q1_a_series_that_drifts_twice_reports_both():
+    fetch = _venue(
+        rules=_rules("KXHIGHLAX", "The Weather Company", "the National Weather Service"),
+        sources={"KXHIGHLAX": ["National Weather Service"]},
+    )
+    (crit,) = _critical(_run(fetch))
+    assert _kinds(crit, "KXHIGHLAX") == {"settlement_sources", "station_or_source"}
+    assert crit.measured["drift_count"] == 1
+
+
+def test_q2_listing_proven_drift_survives_a_later_markets_failure():
+    base = _venue(absent=("KXHIGHCHI",), sources={"KXHIGHAUS": ["NWS"]})
+
+    def f(url):
+        if "series_ticker=KXHIGHDEN&" in url:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        return base(url)
+
+    result = _result(f)
+    assert result.error is not None
+    (crit,) = _critical(result.findings)
+    assert _kinds(crit, "KXHIGHCHI") == {"removed_series"}
+    assert _kinds(crit, "KXHIGHAUS") == {"settlement_sources"}
+
+
+def _paged(fetch, series, pages):
+    """``series``' open-markets read served as ``pages`` (lists of legs), linked by cursors."""
+
+    def f(url):
+        if f"series_ticker={series}&" in url and "status=open" in url:
+            i = int(url.split("cursor=p")[1]) if "cursor=" in url else 0
+            body = {"markets": pages[i]}
+            if i + 1 < len(pages):
+                body["cursor"] = f"p{i + 1}"
+            return body
+        return fetch(url)
+
+    return f
+
+
+def test_q3_a_drifted_leg_on_a_second_markets_page_is_read():
+    ok = SNAPSHOT["series"]["KXHIGHCHI"]["rules_primary"]
+    bad = ok.replace("(CLIMDW)", "(CLIORD)")
+    fetch = _paged(_venue(), "KXHIGHCHI", [[_leg("A", ok)] * 3, [_leg("B", bad)]])
+    (crit,) = _critical(_run(fetch))
+    assert _kinds(crit, "KXHIGHCHI") == {"station_or_source"}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"markets": [], "cursor": "x"},  # a cursor on an empty page is not a quiet series
+        {"markets": [_leg("A", _NY_RULES)], "cursor": False},  # a cursor must be a string
+    ],
+    ids=["cursor-on-empty-page", "non-string-cursor"],
+)
+def test_q3_a_markets_page_is_walked_like_the_listing(body):
+    result = _result(_venue(markets_body={"KXHIGHNY": body}))
+    assert result.error is not None
+    assert _at(result.findings, Severity.WARN) == []
+
+
+def test_q3_a_cycling_markets_cursor_is_error():
+    fetch = _venue()
+
+    def f(url):
+        if "series_ticker=KXHIGHNY&" in url and "status=open" in url:
+            return {"markets": [_leg("A", _NY_RULES)], "cursor": "again"}
+        return fetch(url)
+
+    assert _result(f).error is not None
+
+
+def test_q3_a_non_string_listing_cursor_is_error():
+    fetch = _venue()
+
+    def f(url):
+        out = fetch(url)
+        if "/series?" in url:
+            out = {"series": out["series"], "cursor": False}
+        return out
+
+    assert _result(f).error is not None
+
+
+_CAP = SNAPSHOT["captured_at"]  # 2026-09-30T16:38:56Z
+
+
+def _quiet(newest):
+    """KXHIGHTBOS listed with nothing open; its any-status read returns ``newest``."""
+    fetch = _venue(closed=("KXHIGHTBOS",))
+
+    def f(url):
+        if "series_ticker=KXHIGHTBOS&" in url and "status=" not in url:
+            return {"markets": newest}
+        return fetch(url)
+
+    return f
+
+
+_BOS = SNAPSHOT["series"]["KXHIGHTBOS"]["rules_primary"]
+_BOS_BAD = re.sub(r"\(CLI[A-Z]{3}\)", "(CLIXXX)", _BOS)
+
+
+@pytest.mark.parametrize(
+    ("close_time", "compared"),
+    [
+        ("2026-09-30T16:38:56Z", False),  # AT the capture: not after it
+        ("2026-09-30T16:38:57Z", True),
+        ("2026-09-30T12:38:56-04:00", False),  # the same instant, written with an offset
+        ("2026-09-30T12:38:57-04:00", True),  # lexicographically "before" the capture
+    ],
+)
+def test_q4_only_markets_closed_strictly_after_the_snapshot_are_compared(close_time, compared):
+    findings = _run(_quiet([_leg("X", _BOS_BAD, close_time=close_time)]))
+    assert bool(_critical(findings)) is compared
+    assert SNAPSHOT["captured_at"] == _CAP == "2026-09-30T16:38:56Z"
+
+
+@pytest.mark.parametrize("close_time", [None, "", "yesterday"], ids=["missing", "empty", "garbage"])
+def test_q4_an_unreadable_close_time_is_error_not_a_skip(close_time):
+    leg = _leg("X", _BOS)
+    if close_time is not None:
+        leg["close_time"] = close_time
+    assert _result(_quiet([leg])).error is not None
+
+
+def test_q4_old_markets_on_page_one_do_not_hide_a_drift_on_page_two():
+    old = [_leg(f"O{i}", _BOS, close_time="2026-08-01T04:59:00Z") for i in range(3)]
+    new = [_leg("N", _BOS_BAD, close_time="2026-10-02T04:59:00Z")]
+    base = _venue(closed=("KXHIGHTBOS",))
+    pages = [old, new]
+
+    def f(url):
+        if "series_ticker=KXHIGHTBOS&" in url and "status=" not in url:
+            i = int(url.split("cursor=p")[1]) if "cursor=" in url else 0
+            return {"markets": pages[i]} | ({"cursor": "p1"} if i == 0 else {})
+        return base(url)
+
+    (crit,) = _critical(_run(f))
+    assert _kinds(crit, "KXHIGHTBOS") == {"station_or_source"}
+
+
+def test_q4_a_quiet_series_with_nothing_closed_since_the_snapshot_says_so():
+    findings = _run(_quiet([_leg("O", _BOS, close_time="2026-08-01T04:59:00Z")]))
+    (warn,) = _at(findings, Severity.WARN)
+    assert "no market closed since the snapshot" in warn.headline
+
+
+def test_q6_retries_of_one_url_are_not_paced_again(monkeypatch):
+    slept = []
+    monkeypatch.setattr(vr.time, "sleep", slept.append)
+    fetch = _flaky(_venue(), "KXHIGHNY", [urllib.error.URLError("down")])
+    calls = []
+
+    def counted(url):
+        calls.append(url)
+        return fetch(url)
+
+    list(vr.VenueRulesProbe(fetch_json=counted, pause_s=0.5).run())
+    distinct = len(set(calls))
+    assert slept.count(0.5) == distinct - 1  # one pause per URL, none before a retry
+    assert slept.count(vr.RETRY_BACKOFF_S[0]) == 1
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"ticker": "KXHIGHNY", "settlement_sources": [{"name": "The Weather Company"}]},  # no frequency
+        {"ticker": "KXHIGHNY", "frequency": None, "settlement_sources": []},
+        {"ticker": 7, "frequency": "daily", "settlement_sources": []},
+    ],
+    ids=["no-frequency", "null-frequency", "non-string-ticker"],
+)  # fmt: skip
+def test_q7_a_malformed_classification_is_error_not_a_removed_series(entry):
+    # All 412 entries of the real listing (2026-09-30) carry a string ticker and frequency.
+    fetch = _venue()
+
+    def f(url):
+        out = fetch(url)
+        if "/series?" in url:
+            out["series"] = [s for s in out["series"] if s["ticker"] != "KXHIGHNY"] + [entry]
+        return out
+
+    result = _result(f)
+    assert result.error is not None
+    assert _critical(result.findings) == []
+
+
+def test_q8_duplicate_source_names_are_one_name():
+    fetch = _venue(sources={"KXHIGHLAX": ["The Weather Company", "The Weather Company"]})
+    assert _critical(_run(fetch)) == []
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"strike_type": "greater", "floor_strike": 60, "cap_strike": None},  # direction flipped
+        {"strike_type": "less", "cap_strike": 61},  # the number moved
+    ],
+    ids=["direction", "number"],
+)
+def test_q9_a_leg_whose_text_disagrees_with_its_strike_fields_is_critical(fields):
+    # The second leg reads "less than 60°"; its structured fields say otherwise.
+    fetch = _venue(strikes={"KXHIGHNY": {1: fields}})
+    (crit,) = _critical(_run(fetch))
+    assert _kinds(crit, "KXHIGHNY") == {"rules_strike_mismatch"}
+
+
+def test_q9_a_leg_with_no_strike_fields_is_error():
+    fetch = _venue(strikes={"KXHIGHNY": {0: {"strike_type": None}}})
+    assert _result(fetch).error is not None

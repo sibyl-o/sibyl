@@ -291,6 +291,17 @@ def test_the_exit_codes_are_the_repo_contract():
 # ── the consumer, driven end to end through the REAL venue-rules probe ──────────────
 
 
+def _venue_leg(ticker, text):
+    """A market as the venue serves it: strike fields that agree with its own text."""
+    import re
+
+    m = {"ticker": ticker, "rules_primary": text}
+    between = re.search(r"\bis between (-?\d+)-(-?\d+)°", text)
+    if between:
+        m |= {"strike_type": "between", "floor_strike": int(between[1]), "cap_strike": int(between[2])}  # fmt: skip
+    return m
+
+
 def _fake_public_venue(snapshot):
     """The venue as the committed snapshot captured it (unchanged)."""
     listing = [
@@ -308,7 +319,7 @@ def _fake_public_venue(snapshot):
         ticker = url.split("series_ticker=")[1].split("&")[0]
         r = snapshot["series"].get(ticker)
         return (
-            {"markets": [{"ticker": r["sample_market"], "rules_primary": r["rules_primary"]}]}
+            {"markets": [_venue_leg(r["sample_market"], r["rules_primary"])]}
             if r
             else {"markets": []}
         )
@@ -363,7 +374,7 @@ def test_a_drift_seen_before_a_later_fetch_failure_still_reaches_a_human(monkeyp
     def fetch(url):
         if "series_ticker=KXHIGHCHI&" in url:
             drifted = chi["rules_primary"].replace("(CLIMDW)", "(CLIORD)")
-            return {"markets": [{"ticker": chi["sample_market"], "rules_primary": drifted}]}
+            return {"markets": [_venue_leg(chi["sample_market"], drifted)]}
         if "series_ticker=KXHIGHNY&" in url:
             raise urllib.error.URLError(TimeoutError("timed out"))
         return venue(url)
@@ -378,6 +389,45 @@ def test_a_drift_seen_before_a_later_fetch_failure_still_reaches_a_human(monkeyp
     assert severity == "critical"
     assert "KXHIGHCHI" in message and "CLIORD" in message
     assert "could not run" in message
+
+
+def test_a_removal_proven_by_the_listing_pages_even_when_markets_then_fail(monkeypatch):
+    # Q2 (round 2): Chicago is absent from the listing, then a later markets read times out.
+    import urllib.error
+
+    from sibyl.doctor.probes import venue_rules as vr
+    from sibyl.domains.weather import venue_stations as vs
+
+    real = vs.load_snapshot()
+    venue = _fake_public_venue(real)
+
+    def fetch(url):
+        if "/series?" in url:
+            body = venue(url)
+            return {"series": [s for s in body["series"] if s["ticker"] != "KXHIGHCHI"]}
+        if "series_ticker=KXHIGHNY&" in url:
+            raise urllib.error.URLError(TimeoutError("timed out"))
+        return venue(url)
+
+    monkeypatch.setattr(vr, "_fetch_json_public", fetch)
+    monkeypatch.setattr(vr.time, "sleep", lambda s: None)
+    notifier = _Notifier()
+    monkeypatch.setattr(alert, "_notifier", lambda: notifier)
+    # The listing floor needs the snapshot's count: add one inactive shell back.
+    real_listing = venue("/series?")
+    assert len(real_listing["series"]) == len(real["series"])
+
+    def with_shell(url):
+        out = fetch(url)
+        if "/series?" in url:
+            out["series"].append({"ticker": "HIGHNY", "frequency": "daily", "settlement_sources": []})  # fmt: skip
+        return out
+
+    monkeypatch.setattr(vr, "_fetch_json_public", with_shell)
+    assert alert.main(["--probe", "venue_rules"]) == 1
+    ((_event, message, _details, severity),) = notifier.calls
+    assert severity == "critical"
+    assert "KXHIGHCHI (removed_series)" in message and "could not run" in message
 
 
 def test_the_page_is_deliverable_and_tracked():

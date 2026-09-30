@@ -7,6 +7,10 @@ transcription: the parse of the venue's words is the reference.
 
 from __future__ import annotations
 
+import json
+import re
+from pathlib import Path
+
 import pytest
 
 from sibyl.domains.weather import venue_stations as vs
@@ -95,3 +99,56 @@ def test_a_new_day_or_strike_parses_to_the_same_station(variant):
 )
 def test_text_without_a_station_or_a_source_does_not_parse(text):
     assert vs.parse_rules(text) is None
+
+
+# ── Q10/Q9 (panel round 2): the template and the strike check, on the venue's REAL text ──
+# fixtures/venue_rules_train_sample.json: real TRAIN-era legs (May 5 - Jul 31, 2026) from the
+# v4 archive walk. Over the WHOLE TRAIN archive (10,560 legs, 20 series) rules_template gives
+# exactly one template per series, and 0 of 10,560 legs have strike text that disagrees with
+# their strike fields; this sample carries every (strike type, month spelling) seen.
+
+_TRAIN = json.loads(
+    (Path(__file__).parent / "fixtures" / "venue_rules_train_sample.json").read_text()
+)["series"]
+
+
+@pytest.mark.parametrize("series", sorted(_TRAIN))
+def test_every_real_leg_of_a_series_masks_to_one_template(series):
+    templates = {vs.rules_template(leg["rules_primary"]) for leg in _TRAIN[series]}
+    assert len(templates) == 1, templates
+    assert {leg["strike_type"] for leg in _TRAIN[series]} == {"between", "less", "greater"}
+
+
+def test_the_sample_spells_months_both_ways():
+    months = {
+        re.search(r"\bfor ([A-Za-z]+) \d", leg["rules_primary"]).group(1)
+        for legs in _TRAIN.values()
+        for leg in legs
+    }
+    assert {"May", "Jun", "June", "Jul", "July"} <= months
+
+
+@pytest.mark.parametrize("series", sorted(_TRAIN))
+def test_every_real_legs_strike_text_agrees_with_its_strike_fields(series):
+    for leg in _TRAIN[series]:
+        assert vs.strike_agrees(leg) is True, leg["ticker"]
+
+
+@pytest.mark.parametrize(
+    "flip",
+    [
+        {"strike_type": "greater"},  # the direction, the T-letter class
+        {"floor_strike": 1000, "cap_strike": 1000},  # the numbers
+    ],
+)
+def test_a_leg_whose_fields_are_flipped_disagrees(flip):
+    for legs in _TRAIN.values():
+        for leg in legs:
+            if leg["strike_type"] == "less" and "strike_type" in flip or "floor_strike" in flip:
+                assert vs.strike_agrees(leg | flip) is False, leg["ticker"]
+
+
+def test_a_leg_without_a_strike_phrase_or_fields_has_no_answer():
+    assert vs.strike_agrees({"rules_primary": "no strike here", "strike_type": "less"}) is None
+    leg = next(iter(_TRAIN.values()))[0]
+    assert vs.strike_agrees({**leg, "strike_type": None}) is None
