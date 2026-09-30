@@ -38,6 +38,11 @@ class IncidentTruthUnavailable(RuntimeError):
     """The incident store cannot be read: incidents disabled, or enabled but unreachable."""
 
 
+class IncidentsDisabled(IncidentTruthUnavailable):
+    """Incidents are disabled: no incident exists to read (a known state, unlike an
+    unreachable store, which may hold one)."""
+
+
 def _no_hook(*_: Any, **__: Any) -> None:
     """The webhook stack's incident hook, disabled: :func:`deliver` drives the ingress."""
 
@@ -79,12 +84,13 @@ def deliver(event_type: str, message: str, details: dict[str, Any], severity: st
 def latest_incident(event_type: str, domain: str) -> dict[str, Any] | None:
     """``domain``'s latest ``event_type`` incident in any state
     (``IncidentStore.latest_incidents``), or None when it has none. Raises
-    :class:`IncidentTruthUnavailable` when incidents are disabled or unreachable, and
-    whatever the store raises on a failed read: an unreadable truth is never "none"."""
+    :class:`IncidentsDisabled` when incidents are disabled,
+    :class:`IncidentTruthUnavailable` when they are enabled but unreachable, and whatever
+    the store raises on a failed read: an unreadable truth is never "none"."""
     from sibyl.monitoring import incident_hook
 
     if not incident_hook.incidents_enabled():
-        raise IncidentTruthUnavailable("incidents are disabled")
+        raise IncidentsDisabled("incidents are disabled")
     ingress = incident_hook.get_ingress()
     if ingress is None:
         raise IncidentTruthUnavailable("incidents are enabled but unreachable")

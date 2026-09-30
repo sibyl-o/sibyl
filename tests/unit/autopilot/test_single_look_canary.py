@@ -1902,6 +1902,31 @@ def test_r2_a_recovery_goes_out_for_an_open_incident_and_never_for_none(
     assert r["shadow"]["recovery"] == "scheduled"
 
 
+def test_r3_with_incidents_disabled_a_stuck_hold_pages_slack_every_run_and_nothing_recovers(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    state_path: Path,
+    pages: _Pages,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A known state, not a fault: no store remembers a page (Slack only, fail-open), and
+    no incident exists to recover, so a clear sends nothing and warns nothing."""
+    monkeypatch.setenv("SIBYL_INCIDENTS_ENABLED", "0")
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    results = [_run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=d)) for d in (3, 4)]
+    assert [r["shadow"]["page_why"] for r in results] == ["incidents_disabled"] * 2
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        r = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=5))
+    assert pages.events() == ["single_look_stuck", "single_look_stuck"]
+    assert "recovery" not in r["shadow"]
+    assert not [x for x in caplog.records if "single-look canary" in x.getMessage()]
+    assert pages.store.rows == {}
+
+
 def test_r3_a_lane_error_neither_pages_nor_recovers(
     registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
 ) -> None:
@@ -1923,28 +1948,30 @@ def _inc(details: Any = None, **kw: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("readable", "latest", "why"),
+    ("truth", "latest", "why"),
     [
-        (False, None, "truth_unreadable"),
-        (True, None, "entry"),
-        (True, _inc({"cause": "look1_unreadable"}), "watermark_unreadable"),
-        (True, _inc("not an object"), "watermark_unreadable"),
-        (True, _inc({**_inc()["payload"]["details"], "model": "weather_blend_y"}), "new_evidence"),
-        (True, _inc({**_inc()["payload"]["details"], "model_version": 4}), "new_evidence"),
+        ("unreadable", None, "truth_unreadable"),
+        ("disabled", None, "incidents_disabled"),
+        ("ok", None, "entry"),
+        ("ok", _inc({"cause": "look1_unreadable"}), "watermark_unreadable"),
+        ("ok", _inc("not an object"), "watermark_unreadable"),
+        ("ok", _inc({**_inc()["payload"]["details"], "model": "weather_blend_y"}), "new_evidence"),
+        ("ok", _inc({**_inc()["payload"]["details"], "model_version": 4}), "new_evidence"),
         (
-            True,
+            "ok",
             _inc({**_inc()["payload"]["details"], "cause": "look1_record_absent"}),
             "new_evidence",
         ),  # fmt: skip
-        (True, _inc(), None),  # standing
-        (True, _inc(closing=True), "returned"),
-        (True, _inc(active=False, close_reason="auto_resolved"), "returned"),
-        (True, _inc(active=False, close_reason="ttl_expired"), "returned"),
-        (True, _inc(active=False, close_reason=None), "returned"),
-        (True, _inc(active=False, close_reason="operator_resolved"), None),
+        ("ok", _inc(), None),  # standing
+        ("ok", _inc(closing=True), "returned"),
+        ("ok", _inc(active=False, close_reason="auto_resolved"), "returned"),
+        ("ok", _inc(active=False, close_reason="ttl_expired"), "returned"),
+        ("ok", _inc(active=False, close_reason=None), "returned"),
+        ("ok", _inc(active=False, close_reason="operator_resolved"), None),
     ],
     ids=[
         "unreadable",
+        "disabled",
         "entry",
         "watermark-no-model",
         "watermark-not-an-object",
@@ -1959,17 +1986,17 @@ def _inc(details: Any = None, **kw: Any) -> dict[str, Any]:
         "operator-closed",
     ],
 )
-def test_r3_the_page_reason_table(readable: bool, latest: Any, why: str | None) -> None:
+def test_r3_the_page_reason_table(truth: str, latest: Any, why: str | None) -> None:
     import sibyl.autopilot.single_look_canary as slc_mod
 
-    assert slc_mod._page_reason(_EV, readable, latest) == why
+    assert slc_mod._page_reason(_EV, truth, latest) == why
 
 
 def test_r3_a_missing_version_on_both_sides_is_the_same_evidence() -> None:
     import sibyl.autopilot.single_look_canary as slc_mod
 
     stored = _inc({"model": _EV[0], "model_version": None, "cause": _EV[2]})
-    assert slc_mod._page_reason((_EV[0], None, _EV[2]), True, stored) is None
+    assert slc_mod._page_reason((_EV[0], None, _EV[2]), "ok", stored) is None
 
 
 # ═══ The soak clock: §3.3's DELIBERATE choice, now explicit (tau, 2026-09-30) ══════

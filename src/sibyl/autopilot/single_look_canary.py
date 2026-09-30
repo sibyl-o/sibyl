@@ -204,13 +204,23 @@ def _send(event_type: str, message: str, details: dict[str, Any], severity: str)
     return Delivery(slack=bool(result), incident=bool(result))
 
 
-def _read_truth(domain: str) -> tuple[bool, dict[str, Any] | None]:
-    """``(readable, latest)``: an unreadable store is never "no incident"."""
+#: The truth read's three outcomes: read; incidents disabled (a known state: no incident
+#: exists, and pages go to Slack only); unreadable (enabled, but the store could not be
+#: read, so it may hold one).
+TRUTH_OK, TRUTH_DISABLED, TRUTH_UNREADABLE = "ok", "disabled", "unreadable"
+
+
+def _read_truth(domain: str) -> tuple[str, dict[str, Any] | None]:
+    """``(truth, latest)``: an unreadable store is never "no incident"."""
+    from sibyl.monitoring.incident_delivery import IncidentsDisabled
+
     try:
-        return True, _truth(domain)
+        return TRUTH_OK, _truth(domain)
+    except IncidentsDisabled:
+        return TRUTH_DISABLED, None
     except Exception:  # noqa: BLE001 — the caller decides what an unknown truth allows
         logger.warning("single-look canary: the incident store could not be read", exc_info=True)
-        return False, None
+        return TRUTH_UNREADABLE, None
 
 
 def _details_of(incident: dict[str, Any] | None) -> Any:
@@ -235,9 +245,10 @@ def _evidence(details: Any) -> Evidence | None:
     return model, _version(details.get("model_version")), cause
 
 
-def _page_reason(evidence: Evidence, readable: bool, latest: dict[str, Any] | None) -> str | None:
+def _page_reason(evidence: Evidence, truth: str, latest: dict[str, Any] | None) -> str | None:
     """Why this stuck run pages, or None when it does not. PURE.
 
+    - ``incidents_disabled``: no store to remember a page; Slack only. FAIL-OPEN: page.
     - ``truth_unreadable``: the store cannot be read. FAIL-OPEN: page.
     - ``entry``: the domain has no stuck incident at all.
     - ``watermark_unreadable``: the latest incident's details name no evidence (fail-open).
@@ -248,7 +259,9 @@ def _page_reason(evidence: Evidence, readable: bool, latest: dict[str, Any] | No
     - None: the same evidence, still open (``standing``), or closed by the OPERATOR
       (``operator_resolved``), whose close stands until the evidence changes.
     """
-    if not readable:
+    if truth == TRUTH_DISABLED:
+        return "incidents_disabled"
+    if truth != TRUTH_OK:
         return "truth_unreadable"
     if latest is None:
         return "entry"
@@ -282,7 +295,8 @@ def _page(domain: str, lane: dict[str, Any], *, now: datetime, dry_run: bool) ->
       scheduled. The ingress schedules the close of every active stuck incident of the
       domain. It is re-sent every run until the store shows the close scheduled. An
       unreadable store REFUSES the recovery (a WARNING): a recovery never goes out on an
-      unknown truth.
+      unknown truth. With incidents disabled there is nothing to recover (and a stuck hold
+      pages Slack on every run: nothing remembers the page).
 
     A ``lane_error`` tells nothing: no page, no recovery. A dry run reads nothing and sends
     nothing.
@@ -294,11 +308,11 @@ def _page(domain: str, lane: dict[str, Any], *, now: datetime, dry_run: bool) ->
         if stuck:
             lane["page"] = "would_page"
         return
-    readable, latest = _read_truth(domain)
+    truth, latest = _read_truth(domain)
     if stuck:
-        _page_stuck(domain, lane, now=now, readable=readable, latest=latest)
+        _page_stuck(domain, lane, now=now, truth=truth, latest=latest)
     else:
-        _recover(domain, lane, readable=readable, latest=latest)
+        _recover(domain, lane, truth=truth, latest=latest)
 
 
 def _page_stuck(
@@ -306,12 +320,12 @@ def _page_stuck(
     lane: dict[str, Any],
     *,
     now: datetime,
-    readable: bool,
+    truth: str,
     latest: dict[str, Any] | None,
 ) -> None:
     model_id, cause, version = lane.get("model_id"), lane.get("code"), lane.get("model_version")
     evidence: Evidence = (str(model_id), _version(version), str(cause))
-    why = _page_reason(evidence, readable, latest)
+    why = _page_reason(evidence, truth, latest)
     if why is None:
         lane["page"] = "standing" if (latest or {}).get("active") else "operator_closed"
         return
@@ -333,9 +347,17 @@ def _page_stuck(
     )
     lane["page"] = "sent" if (delivery.slack or delivery.incident) else "send_failed"
     lane["page_why"] = why
-    after_ok, after = _read_truth(domain)
+    after_truth, after = _read_truth(domain)
+    if after_truth == TRUTH_DISABLED:
+        if not delivery.slack:
+            logger.warning(
+                "single-look canary: %s's stuck page reached nothing: Slack did not take it "
+                "and incidents are disabled; the next run pages again",
+                domain,
+            )
+        return
     landed = (
-        after_ok
+        after_truth == TRUTH_OK
         and after is not None
         and bool(after.get("active"))
         and _evidence(_details_of(after)) == evidence
@@ -356,9 +378,11 @@ def _page_stuck(
 
 
 def _recover(
-    domain: str, lane: dict[str, Any], *, readable: bool, latest: dict[str, Any] | None
+    domain: str, lane: dict[str, Any], *, truth: str, latest: dict[str, Any] | None
 ) -> None:
-    if not readable:
+    if truth == TRUTH_DISABLED:
+        return  # no incident exists to recover
+    if truth != TRUTH_OK:
         logger.warning(
             "single-look canary: %s's recovery is REFUSED: the incident store could not be "
             "read, and a recovery never goes out on an unknown truth; retried next run",
@@ -380,17 +404,17 @@ def _recover(
         },
         "info",
     )
-    after_ok, after = _read_truth(domain)
-    scheduled = after_ok and (
+    after_truth, after = _read_truth(domain)
+    scheduled = after_truth == TRUTH_OK and (
         after is None or not after.get("active") or bool(after.get("closing"))
     )
     lane["recovery"] = "scheduled" if scheduled else "pending"
     if not scheduled:
         logger.warning(
             "single-look canary: %s's recovery has not scheduled the incident's close yet "
-            "(store readable=%s); retried next run",
+            "(store: %s); retried next run",
             domain,
-            after_ok,
+            after_truth,
         )
 
 
