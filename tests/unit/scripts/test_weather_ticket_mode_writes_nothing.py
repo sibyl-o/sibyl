@@ -111,7 +111,20 @@ def _spies(monkeypatch: pytest.MonkeyPatch, domain: str, argv: list[str]) -> lis
         return []
 
     r2 = SimpleNamespace(status=None, detail="spy", meta=lambda: {"status": None})
-    tournament = SimpleNamespace(prune_underperformers=prune, r2_verdict=None, r2_meta=None)
+    # The baseline refusal (tournament_round.baseline_refusal) reads the roster before any
+    # step: model a state it passes, one active baseline and a bar, so the step order
+    # below is the round's, unchanged.
+    tournament = SimpleNamespace(
+        prune_underperformers=prune,
+        r2_verdict=None,
+        r2_meta=None,
+        BAR_IS_EXTERNAL=False,
+        REQUIRES_ACTIVE_BASELINE=domain == "weather",
+        baseline_names=lambda: [f"{domain}_baseline"],
+        active_baseline_names=lambda: [f"{domain}_baseline"],
+        baseline_reference_ic=lambda: 0.8,
+        state_path=f"data/research/tournament_state_{domain}.json",
+    )
     monkeypatch.setattr(mod, "run", record("run", list))
     monkeypatch.setattr(mod, "score_active_challengers", record("score", list))
     monkeypatch.setattr(mod, "complete_pending_tickets", record("drain", dict))

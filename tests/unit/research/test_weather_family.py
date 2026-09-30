@@ -515,6 +515,17 @@ def _main(monkeypatch: pytest.MonkeyPatch, *argv: str) -> int:
     return mod.main()
 
 
+def _seed_weather_baseline() -> None:
+    """The weekly round refuses a state with no baseline challenger (the round script's
+    ``baseline_refusal``), so a test of a later step starts from a seeded state, as
+    gmk's does."""
+    from sibyl.research import tournament_registry as tr
+
+    tr._FACTORIES["weather"]().register_challenger(
+        ChallengerSpec(name=BASE, parent_model_id="weather_v2")
+    )
+
+
 @pytest.mark.parametrize(
     ("argv", "why"),
     [
@@ -711,6 +722,7 @@ def test_a_refused_family_fails_the_run_visibly(tmp_path, monkeypatch, archive, 
     monkeypatch.setattr(wp, "predict_event", lambda p, cells: list(reversed(real(p, cells))))
     _scorer(monkeypatch, _db_of(EV_A, EV_B))
     monkeypatch.setattr(tr, "_INSTANCES", {})
+    _seed_weather_baseline()
     rc = _main(
         monkeypatch,
         "--domain", "weather", "--all-active", "--window-days", "7",
@@ -1023,6 +1035,7 @@ def test_a_dry_run_says_the_family_registration_is_skipped(tmp_path, monkeypatch
     monkeypatch.setenv("SIBYL_REGISTRY_BACKEND", "json")
     monkeypatch.setattr(rq, "ResearchQueue", MagicMock())
     monkeypatch.setattr(tr, "_INSTANCES", {})
+    _seed_weather_baseline()
     _main(
         monkeypatch,
         "--domain", "weather", "--all-active", "--dry-run",
@@ -1153,6 +1166,7 @@ def test_an_interrupt_during_the_family_step_stops_the_run(tmp_path, monkeypatch
 
     monkeypatch.setattr(wp, "register_family", interrupt)
     monkeypatch.setattr(tr, "_INSTANCES", {})
+    _seed_weather_baseline()
     with pytest.raises(KeyboardInterrupt):
         _main(
             monkeypatch,

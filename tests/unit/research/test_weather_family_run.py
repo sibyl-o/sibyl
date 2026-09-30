@@ -197,11 +197,34 @@ def test_f5_a_run_with_no_baseline_round_records_a_refusal_and_says_why(
     with caplog.at_level(logging.ERROR, logger="sibyl.research.tournament"):
         _decide(t, reg)
     (tomb,) = _runs(rows)
-    assert tomb["outcome"] == "INSUFFICIENT" and tomb["reason_code"] == "refused:no_baseline_round"
-    assert tomb["reason_detail"]["as_of"] == t.run_as_of
-    assert tomb["reason_detail"]["refused"] == "no_baseline_round"
-    assert tomb["written_by"] == "auto:tournament" and tomb["stage"] == "weekly_run"
-    assert "family" not in tomb["reason_detail"]
+    # The WHOLE row, so a change to any field of the shared tombstone writer
+    # (WeatherTournament._write_refused_run) fails here. The key carries the wall clock.
+    import re
+
+    key = tomb["idempotency_key"]
+    assert re.fullmatch(
+        rf"weekly_run:weather:{t.PROMOTION_BAR.digest()[:16]}:{re.escape(t.run_as_of)}:\S+", key
+    ), key
+    assert tomb == {
+        "subject_kind": "family_run",
+        "subject_id": wp.FAMILY_TAG,
+        "domain": "weather",
+        "definition": {"family_tag": wp.FAMILY_TAG, "family_version": wp.FAMILY_VERSION},
+        "outcome": "INSUFFICIENT",
+        "stage": "weekly_run",
+        "reason_code": "refused:no_baseline_round",
+        "reason_detail": {
+            "as_of": t.run_as_of,
+            "refused": "no_baseline_round",
+            "detail": "the run has no baseline round in the tournament state",
+        },
+        "bar": t._verdict_bar(),
+        "n_observations": 0,
+        "idempotency_key": key,
+        "source": "tournament",
+        "written_by": "auto:tournament",
+        "write_trigger": "tournament.py:weekly_run",
+    }
     assert any(
         "no baseline round" in r.getMessage() for r in caplog.records if r.levelno == logging.ERROR
     )

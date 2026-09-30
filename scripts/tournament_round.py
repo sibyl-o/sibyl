@@ -690,6 +690,102 @@ def record_family_matrix(
     return f"{len(matrix['b_ch'])} θ x {len(matrix['events'])} events"
 
 
+#: The script that owns each domain's canonical baseline name (``DOMAIN_PARENT_MODEL``).
+#: A refusal reads the name from it, so the name it tells the operator to seed has one
+#: source.
+SEED_SCRIPT = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "seed_tournament_challengers.py"
+)
+
+
+def _expected_baseline_name(domain: str) -> str | None:
+    """The baseline challenger the seed script registers for ``domain``, or None.
+
+    Best-effort (tau, 2026-09-29): the name only decorates a refusal already decided, so
+    a seed script that cannot be loaded or read omits the name and never turns the
+    refusal into a crash or a pass.
+    """
+    try:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("_tour_round_seed_names", SEED_SCRIPT)
+        if spec is None or spec.loader is None:
+            return None
+        seed = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(seed)
+        parent = seed.DOMAIN_PARENT_MODEL.get(domain)
+        return None if parent is None else str(seed._baseline_name(parent))
+    except Exception as exc:  # noqa: BLE001 — a name we cannot read is left out
+        logger.warning("[tour-round] could not read the expected baseline name: %s", exc)
+        return None
+
+
+def baseline_refusal(tournament: Any, domain: str) -> dict[str, Any] | None:
+    """Why this round must not run for want of a baseline challenger, or None.
+
+    Two conditions, stated apart (tau, round 2):
+
+    (a) Any domain whose bar is not EXTERNAL refuses when there is no bar now
+        (``baseline_reference_ic()`` is None) and this run cannot make one. A run makes
+        the bar only by scoring the roster's ONE baseline entry, and only an active entry
+        is scored. So: no baseline; one inactive baseline that never scored; or two or
+        more, whose bar is ambiguous and refused. A static bar is a bar, so crypto, NFL,
+        MLB, NHL and economics never refuse here; weather has none.
+    (b) A tournament that REQUIRES_ACTIVE_BASELINE (weather) also refuses an INACTIVE
+        baseline whose past rounds still set a bar: this run would score no baseline
+        round, so its weekly record could not count it.
+
+    An EXTERNAL bar (equities' metadata) never refuses and is never told to seed: it
+    scores, prune and promotion stay off while the metadata is unreadable (its
+    constructor's ERROR names the file), and a seeded baseline would replace the gate bar.
+    """
+    if tournament.BAR_IS_EXTERNAL:
+        return None
+    names = tournament.baseline_names()
+    active = tournament.active_baseline_names()
+    inactive = [n for n in names if n not in active]
+    where = str(tournament.state_path)
+    challenger: str | None = None
+    if tournament.baseline_reference_ic() is None and not (len(names) == 1 and active):
+        refused = "no_baseline_challenger"
+        if len(names) > 1:
+            detail = (
+                f"{len(names)} baseline challengers in {where} ({', '.join(names)}), so the "
+                "bar is ambiguous and none is used: no bar exists; keep exactly one"
+            )
+        elif names:
+            challenger = names[0]
+            detail = (
+                f"the baseline challenger {challenger} in {where} is INACTIVE and has no "
+                "scored round, so no bar exists; reactivate it (the seed script reports it "
+                "as already seeded and adds nothing)"
+            )
+        else:
+            challenger = _expected_baseline_name(domain)
+            named = f" (expected {challenger})" if challenger else ""
+            detail = (
+                f"no baseline challenger in {where}{named}, so no bar exists; run "
+                f"scripts/seed_tournament_challengers.py --domain {domain}"
+            )
+    elif tournament.REQUIRES_ACTIVE_BASELINE and not active:
+        refused = "inactive_baseline_challenger"
+        challenger = ", ".join(inactive)
+        detail = (
+            f"the baseline challenger {challenger} in {where} is INACTIVE: its past rounds "
+            "still set a bar, but this run scores no baseline round, so the weekly record "
+            "could not count it; reactivate it"
+        )
+    else:
+        return None
+    return {
+        "refused": refused,
+        "detail": detail,
+        "challenger": challenger,
+        "inactive": inactive,
+        "state_path": where,
+    }
+
+
 def maybe_auto_promote(tournament: Any, *, dry_run: bool) -> dict[str, Any]:
     """Compute the leaderboard and run auto_promote_eligible. Returns a summary."""
     # RSI PR-5, weather only: the leaderboard's DSR reads the family's durable trial
@@ -859,6 +955,40 @@ def main() -> int:
         as_of = _as_of_utc(args.as_of)
     else:
         as_of = args.as_of or _now_iso()
+
+    # A state with no bar that this run cannot make, or (weather) no active baseline,
+    # refuses before anything is registered, scored or written (baseline_refusal). Weather's
+    # first v3 round (2026-09-28) instead exited 0 with every decision NO_BASELINE_BAR.
+    # The weekly run records the refusal
+    # through the family_run writer, so the v1.1.1 probe FAILs on THIS run instead of
+    # reading last week's record as current. The refusal never depends on that write.
+    refusal = baseline_refusal(tournament, args.domain)
+    if refusal is not None:
+        print(f"[tour-round] REFUSED domain={args.domain}: {refusal['detail']}", file=sys.stderr)
+        recorded = False
+        if args.all_active and not args.dry_run and hasattr(tournament, "record_refused_run"):
+            try:
+                from sibyl.models.registry import ModelRegistry
+
+                registry = ModelRegistry()
+            except Exception as exc:  # noqa: BLE001 — the refusal stands without its record
+                logger.error("[tour-round] refusal NOT recorded: no registry: %s", exc)
+            else:
+                recorded = tournament.record_refused_run(as_of=as_of, registry=registry, **refusal)
+        print(
+            json.dumps(
+                {
+                    "domain": args.domain,
+                    "mode": "all-active" if args.all_active else "tickets",
+                    "as_of": as_of,
+                    "refused": refusal["refused"],
+                    "challenger": refusal["challenger"],
+                    "recorded": recorded,
+                    "dry_run": args.dry_run,
+                }
+            )
+        )
+        return 1
 
     # RSI PR-5: register the committed weather family BEFORE scoring. A θ registered
     # now falls after as_of, so this round skips it as not yet forward. The same
