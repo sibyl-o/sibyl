@@ -27,6 +27,20 @@
   "KXHIGHTZSPD",
   "KXHIGHUS"
  ],
+ "inactive_other_high_series": {
+  "checked_at": "2026-09-30T17:14Z",
+  "note": "Daily series whose ticker contains HIGH but not the KXHIGH prefix: legacy shells (their events are served under the KX series) and retired or alternate names. Each had 0 open markets when checked (public GET /markets?series_ticker=S&status=open).",
+  "series": [
+   "HIGHAUS",
+   "HIGHCHI",
+   "HIGHMIA",
+   "HIGHNY",
+   "HIGHUS",
+   "KXDENHIGH",
+   "KXDVHIGH",
+   "KXHOUHIGH"
+  ]
+ },
  "kalshi_base": "https://api.elections.kalshi.com/trade-api/v2",
  "nws_stations": {
   "KATL": {

@@ -40,7 +40,11 @@ def _venue(*, rules=None, sources=None, closed=(), opened=(), extra=None):
     ]
     listing += [
         {"ticker": s, "frequency": "daily", "settlement_sources": []}
-        for s in [*SNAPSHOT["inactive_daily_high_series"], *closed]
+        for s in [
+            *SNAPSHOT["inactive_daily_high_series"],
+            *SNAPSHOT["inactive_other_high_series"]["series"],
+            *closed,
+        ]
         if s not in active
     ]
     calls: list[str] = []
@@ -112,6 +116,8 @@ _DRIFTS = [
     ("KXHIGHTBOS", "removed_series", lambda: _venue(closed=("KXHIGHTBOS",))),
     ("KXHIGHTEGLL", "new_series", lambda: _venue(opened=("KXHIGHTEGLL",))),
     ("KXHIGHTXYZ", "new_series", lambda: _venue(extra={"KXHIGHTXYZ": _NEW})),
+    # An alternate name outside the KXHIGH prefix (a legacy shell, oracle 2026-09-30) reopening.
+    ("KXDENHIGH", "new_series", lambda: _venue(opened=("KXDENHIGH",))),
 ]
 
 
@@ -180,7 +186,11 @@ def test_it_runs_in_the_daily_digest():
 def test_the_request_budget_is_one_listing_plus_one_per_daily_high_series():
     fetch = _venue()
     _run(fetch)
-    n_daily_high = len(SNAPSHOT["series"]) + len(SNAPSHOT["inactive_daily_high_series"])
+    n_daily_high = (
+        len(SNAPSHOT["series"])
+        + len(SNAPSHOT["inactive_daily_high_series"])
+        + len(SNAPSHOT["inactive_other_high_series"]["series"])
+    )
     assert len(fetch.calls) == 1 + n_daily_high
 
 
@@ -246,4 +256,4 @@ def test_a_paginated_listing_is_read_to_the_end():
 
     findings = _run(paged)
     assert _critical(findings) == []
-    assert findings[0].measured["daily_high_series_listed"] == 48
+    assert findings[0].measured["daily_high_series_listed"] == 56
