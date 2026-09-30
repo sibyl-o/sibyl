@@ -1068,3 +1068,16 @@ def test_inside_the_firing_window_the_probe_refuses(tmp_path, now, refuses):
             probe.run()
     else:
         assert probe.run()
+
+
+def test_a_round_exactly_at_the_horizon_is_still_compared(tmp_path):
+    """The horizon is inclusive: a round recorded exactly SHARED_HORIZON before now still
+    counts (pinned at the instant)."""
+    from sibyl.doctor.probes.weather_straddle import SHARED_HORIZON
+
+    edge = (NOW - SHARED_HORIZON).isoformat()
+    key = "WX:DAILY_HIGH:2026-08-30:NY"
+    rounds = {edge: [key], "2026-09-07T06:40:00+00:00": [key]}
+    probe, _, _ = _probe(tmp_path, [], scored=[], rounds=rounds)
+    f = _by_severity(probe.run())[Severity.WARN]
+    assert [e["event"] for e in f.measured["lost_events"]] == [key]
