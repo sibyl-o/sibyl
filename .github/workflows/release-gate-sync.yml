@@ -61,7 +61,10 @@ jobs:
           # $RUNNER_TEMP (per-job, auto-cleaned) not a fixed /tmp path — gmk's
           # /tmp is a 16GB tmpfs SHARED across the 8-runner pool, so a fixed
           # name races with a concurrent run of this same job.
-          scripts/verify_release_criteria.sh --v11 --remote gmk > "$RUNNER_TEMP/v11_output.txt" || true
+          # --remote local: this runner IS gmk (all 8 self-hosted runners, user
+          # sibyl), and ssh from it to itself is refused (#1627). The scorecard
+          # reads the deployed /home/sibyl/sibyl and /etc/sibyl/env here, no ssh.
+          scripts/verify_release_criteria.sh --v11 --remote local > "$RUNNER_TEMP/v11_output.txt" || true
           # Plain python3, no `uv run`: sync_release_gate.py imports only the
           # stdlib (argparse/datetime/re/sys/pathlib/dataclasses + the sibling
           # _gh_project_lib's json/subprocess), so it needs no project venv —

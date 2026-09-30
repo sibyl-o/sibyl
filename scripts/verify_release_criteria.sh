@@ -36,7 +36,7 @@
 # Flags:
 #   --v11          run the ADR-026 v1.1 M-criteria instead of the v1.0 C-criteria
 #   --release V    (--v11) the v1.1.x release to score (default: the newest in V11_RELEASES)
-#   --remote HOST  host for the production-side checks (default: gmk)
+#   --remote HOST  host for the production-side checks (default: gmk; `local`: this host, no ssh)
 #   --no-remote    skip the gmk-dependent halves (C4 streak, C12; v11: R1/R2, M1–M3, M5) → SKIP rows
 #   --full         C11 runs the local integration suite instead of the CI proxy
 #   --at-cut       C1/M6 strict (version must equal the tag); default WARNs on -dev
@@ -120,6 +120,10 @@ V11=0
 RELEASE=""
 REPO="sibyl-o/sibyl"
 REMOTE_REPO="/home/sibyl/sibyl"
+# The env file the production-side probes source (the preflight checks it in local mode).
+REMOTE_ENV="/etc/sibyl/env"
+# Why the production-side rows are skipped: the flag, or the preflight's cause (#1627).
+NO_REMOTE_WHY="--no-remote"
 
 # Print the header comment block as help (skip only the shebang; stop at the
 # first non-comment line).
@@ -178,8 +182,41 @@ STATUSES=()
 DETAILS=()
 record() { GATES+=("$1"); STATUSES+=("$2"); DETAILS+=("$3"); }
 
+# Every production-side probe goes through here. `--remote local` runs it on THIS host,
+# from $HOME as ssh would, with no ssh: the release-gate workflow runs on gmk's own
+# self-hosted runners (user sibyl, which reads $REMOTE_ENV), where `ssh gmk` to itself
+# is refused (#1627). stdin passes through to the command either way, and stderr is
+# kept: the preflight's is the cause every skipped row names.
 run_remote() {
-    ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "$@" 2>/dev/null
+    if [ "$REMOTE_HOST" = local ]; then
+        (cd ~ && bash -c "$*")
+    else
+        ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "$@"
+    fi
+}
+
+# Ask the host once, before any probe. If it cannot be reached, every production-side
+# row is SKIP naming this cause (NO_REMOTE_WHY), never FAIL, and no probe runs.
+remote_preflight() {
+    [ "$USE_REMOTE" = 1 ] || return 0
+    local err rc
+    if [ "$REMOTE_HOST" = local ]; then
+        if [ ! -r "$REMOTE_ENV" ]; then
+            err="$REMOTE_ENV is not readable by $(id -un)"
+        elif [ ! -d "$REMOTE_REPO" ]; then
+            err="$REMOTE_REPO is not a directory"
+        else
+            return 0
+        fi
+        NO_REMOTE_WHY="local mode: $err"
+    else
+        err=$(run_remote true 2>&1 >/dev/null </dev/null)
+        rc=$?
+        [ "$rc" = 0 ] && return 0
+        err=$(printf '%s' "$err" | tr '\n' ' ' | cut -c1-200)
+        NO_REMOTE_WHY="$REMOTE_HOST unreachable (ssh rc $rc: ${err:-no error text})"
+    fi
+    USE_REMOTE=0
 }
 
 # Run a remote command with /etc/sibyl/env sourced (DB creds, registry
@@ -313,7 +350,7 @@ check_c4() {
         return
     fi
     if [ "$USE_REMOTE" = 0 ]; then
-        record C4 SKIP "issue half PASS (0 P1-C); halt-streak half skipped (--no-remote)"
+        record C4 SKIP "issue half PASS (0 P1-C); halt-streak half skipped ($NO_REMOTE_WHY)"
         return
     fi
     clock=$(remote_portal_get /api/portal/v1_release_clock)
@@ -532,7 +569,7 @@ C12_RISK_SAMPLES="${C12_RISK_SAMPLES:-5}"
 C12_RISK_SAMPLE_GAP="${C12_RISK_SAMPLE_GAP:-1}"
 check_c12() {
     if [ "$USE_REMOTE" = 0 ]; then
-        record C12 SKIP "production-evidence checks skipped (--no-remote)"
+        record C12 SKIP "production-evidence checks skipped ($NO_REMOTE_WHY)"
         return
     fi
     local halts shadow
@@ -606,7 +643,7 @@ v111_probe() {
     V111_RAN=1
     local out
     if [ "$USE_REMOTE" = 0 ]; then
-        V111_ERR="v1.1.1 weather probe skipped (--no-remote)"
+        V111_ERR="v1.1.1 weather probe skipped ($NO_REMOTE_WHY)"
         return
     fi
     if ! git rev-parse -q --verify "HEAD:$V111_PROBE" >/dev/null 2>&1; then
@@ -841,7 +878,7 @@ check_m5() {
     done
     if ! domain_anchored "$dom"; then
         if [ "$USE_REMOTE" = 0 ]; then
-            r="SKIP — measurement-health check skipped (--no-remote)"
+            r="SKIP — measurement-health check skipped ($NO_REMOTE_WHY)"
         elif [ -n "$fetch_err" ]; then
             r="SKIP — $fetch_err"
         elif [ -z "$top" ]; then
@@ -855,7 +892,7 @@ check_m5() {
         record M5 VOID "bound to $dom, which is not anchored (${!v:-R-criteria not evaluated}) — not counted (ADR-026: void, not fail). Diagnostic only, not a verdict: $r"
         M_VOIDS+=("M5 VOID: $dom not anchored")
     elif [ "$USE_REMOTE" = 0 ]; then
-        record M5 SKIP "measurement-health check skipped (--no-remote)"
+        record M5 SKIP "measurement-health check skipped ($NO_REMOTE_WHY)"
     elif [ -n "$fetch_err" ]; then
         record M5 SKIP "$fetch_err"
     elif [ "$jq_failed" = 1 ]; then
@@ -1141,7 +1178,7 @@ check_r1() {
     local d out line
     if [ "$USE_REMOTE" = 0 ]; then
         for d in "${R_DOMAINS[@]}"; do
-            r_put R1 "$d" SKIP "determination-coverage probe skipped (--no-remote)"
+            r_put R1 "$d" SKIP "determination-coverage probe skipped ($NO_REMOTE_WHY)"
         done
         return
     fi
@@ -1328,8 +1365,8 @@ check_r2() {
         r_put R2 "$d" "NOT INSTRUMENTED" "no committed R2 measurement for $d ($R2_SQL is weather-only; R2a–R2d each need one)"
     done
     if [ "$USE_REMOTE" = 0 ]; then
-        r_put R2 weather SKIP "R2 query skipped (--no-remote)"
-        r_put R2d weather SKIP "R2d query skipped (--no-remote)"
+        r_put R2 weather SKIP "R2 query skipped ($NO_REMOTE_WHY)"
+        r_put R2d weather SKIP "R2d query skipped ($NO_REMOTE_WHY)"
         return
     fi
     if [ -z "$R2_PSQL" ]; then
@@ -1342,8 +1379,7 @@ check_r2() {
         r_put R2d weather VOID "scalar metrics (CRPS) VOID: R2d unmeasurable — $R2_SQL is not in HEAD"
         return
     fi
-    out=$(git show "HEAD:$R2_SQL" \
-        | ssh -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" "$R2_PSQL" 2>&1)
+    out=$(git show "HEAD:$R2_SQL" | run_remote "$R2_PSQL" 2>&1)
     rc=$?
     if [ "$rc" -eq 255 ]; then
         r_put R2 weather SKIP "$REMOTE_HOST unreachable for the R2 query (ssh rc=255)"
@@ -1554,6 +1590,7 @@ print_scorecard() {
 }
 
 main() {
+    remote_preflight
     if [ "$V11" = 1 ]; then
         section "R — reality-contact preconditions per domain (ADR-026 amendment 2026-09-17; inputs to ANCHOR, not counted themselves)"
         check_r1; check_r2; check_r3_r4
