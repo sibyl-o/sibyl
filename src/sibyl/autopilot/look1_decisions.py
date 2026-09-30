@@ -87,6 +87,11 @@ def parse_decision_key(key: str) -> tuple[str, str, int]:
     return match["metric_kind"], match["model_id"], int(match["version"])
 
 
+#: Where S2' archives the look-1 event-set hash inside ``reason_detail``
+#: (``retrain_loop``'s look-1 write), and where M4's reader looks for it.
+DETAIL_SHA_KEY = "event_set_sha256"
+
+
 @dataclass(frozen=True)
 class Look1Record:
     """One look-1 decision, as stored."""
@@ -110,6 +115,15 @@ class Look1Record:
         if self.outcome not in LOOK1_OUTCOMES:
             raise ValueError(
                 f"invalid look-1 outcome {self.outcome!r}; expected one of {sorted(LOOK1_OUTCOMES)}"
+            )
+        # One decision, one event set. The dedicated field is the authority; a ``detail``
+        # naming ANOTHER set is a contradiction, REFUSED (never silently resolved either
+        # way), so no such record is written and no such stored row reads as a decision.
+        claimed = self.detail.get(DETAIL_SHA_KEY, self.event_set_sha256)
+        if claimed != self.event_set_sha256:
+            raise ValueError(
+                f"{self.key}: detail names event set {claimed!r} but event_set_sha256 is "
+                f"{self.event_set_sha256!r}; one look-1 decision has one event set"
             )
 
     @property
@@ -213,8 +227,10 @@ def _record_from_row(row: Any) -> Look1Record:
 
 def _archive_fields(first: Look1Record) -> dict[str, Any]:
     """The ``research_verdicts`` copy of the FIRST record: S2's archive row, field for
-    field, built from the stored decision alone."""
-    detail = dict(first.detail)
+    field, built from the stored decision alone. Its ``reason_detail["event_set_sha256"]``
+    (where S2' puts it, and where M4 reads it) comes FROM the stored dedicated field: a
+    record carrying the hash only there still archives it."""
+    detail = {**first.detail, DETAIL_SHA_KEY: first.event_set_sha256}
     return {
         "subject_kind": "model",
         "subject_id": first.model_id,

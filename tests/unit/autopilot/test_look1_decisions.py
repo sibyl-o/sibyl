@@ -201,6 +201,8 @@ def test_the_archive_copy_is_built_from_the_stored_row_not_the_recompute() -> No
     assert L.record_first(db, _record("FAIL", sha="b" * 64)) is True
     row = _archived(db)
     assert (row["outcome"], row["reason_code"]) == ("PASS", "pass_superiority")
+    # the repair carries the STORED hash (only in the dedicated field), not the recompute's
+    assert json.loads(row["reason_detail"])["event_set_sha256"] == "a" * 64
 
 
 def test_store_and_archive_are_both_written_or_neither() -> None:
@@ -259,3 +261,47 @@ def test_the_record_round_trips() -> None:
               "event_set_sha256", "window_start", "window_end", "detail"):  # fmt: skip
         assert getattr(first, f) == getattr(rec, f), f
     assert first.decided_at is not None and first.written_by == "auto:canary"
+
+
+# ── the event-set hash: the dedicated field is the authority (panel, OpenAI's repro) ─────
+
+
+def test_a_hash_only_in_the_dedicated_field_is_archived_where_m4_reads_it() -> None:
+    """S2' archives the hash in ``reason_detail["event_set_sha256"]``, and M4's reader
+    looks there. A record carrying it only in its own field archived NONE."""
+    db = _PgLike()
+    rec = _record("PASS")
+    assert "event_set_sha256" not in rec.detail  # the missing case
+    assert L.record_first(db, rec) is True
+    assert json.loads(_archived(db)["reason_detail"])["event_set_sha256"] == "a" * 64
+
+
+def test_a_detail_naming_another_event_set_is_refused() -> None:
+    """One decision, one event set. A ``detail`` that names a DIFFERENT hash would have
+    archived the conflicting one; the record is refused, so it is never written."""
+    with pytest.raises(ValueError, match="one look-1 decision has one event set"):
+        _record("PASS", event_set_sha256="b" * 64)
+    with pytest.raises(ValueError, match="one look-1 decision has one event set"):
+        _record("PASS", sha=None, event_set_sha256="b" * 64)
+
+
+def test_control_a_detail_that_agrees_with_the_field_is_accepted() -> None:
+    db = _PgLike()
+    assert L.record_first(db, _record("PASS", event_set_sha256="a" * 64)) is True
+    assert json.loads(_archived(db)["reason_detail"])["event_set_sha256"] == "a" * 64
+
+
+def test_a_stored_row_naming_two_event_sets_is_unreadable_and_archives_nothing() -> None:
+    """A stored row cannot be written that way now; one edited by hand reads as
+    UNREADABLE (never a decision), and no archive copy is built from it."""
+    db = _PgLike()
+    db.store[KEY] = {
+        **{c: None for c in L._COLUMNS},
+        "decision_key": KEY, "domain": "weather", "model_id": "weather_blend_x",
+        "model_version": 1, "metric_kind": "weather_event_brier_look1", "outcome": "PASS",
+        "reason_code": "pass_superiority", "event_set_sha256": "a" * 64,
+        "detail": json.dumps({"event_set_sha256": "b" * 64}), "written_by": "auto:canary",
+    }  # fmt: skip
+    assert L.read_first(db, KEY) is L.UNREADABLE
+    assert L.record_first(db, _record("PASS")) is False
+    assert db.archive == {}
