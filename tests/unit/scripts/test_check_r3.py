@@ -636,7 +636,7 @@ def test_the_bound_is_the_edge_for_a_held_position_with_no_determination():
     day = datetime(2026, 9, 10, tzinfo=UTC)
     cid = _ticker(day, 73)
     _held(b, cid, day, "f-edge")
-    edge = day + timedelta(days=1) + R.VENUE_SETTLEMENT_BOUND
+    edge = day + timedelta(days=1) + VENUE_SETTLEMENT_BOUND
     assert b.grade(look=edge).unresolved == []
     assert b.grade(look=edge + timedelta(seconds=1)).unresolved == [
         f"{cid} (no determination in the store)"
@@ -713,7 +713,7 @@ def test_a_checkpoint_position_on_a_finalized_market_fails_even_when_the_ledger_
 def test_the_constants_are_the_rulings_as_literals():
     """The tests below use literals, never the production names, so a changed constant
     fails here and cannot carry its own tests along with it."""
-    assert R.VENUE_SETTLEMENT_BOUND == timedelta(days=10)
+    assert VENUE_SETTLEMENT_BOUND == timedelta(days=10)
     assert R.STALE_SETTLE == timedelta(hours=72)
     assert R.WINDOW == timedelta(days=30)
     assert (R.FLOOR_SETTLES, R.FLOOR_DATES) == (60, 7)

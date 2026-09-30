@@ -224,7 +224,6 @@ EXPECTED_XFAILS = frozenset(
     {
         "test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict",
         "test_b3_the_orphan_query_counts_a_scalar_capture",
-        "test_b4_a_verdict_published_after_24h_is_captured_and_used",
     }
 )
 
@@ -369,12 +368,6 @@ def _late(markets: dict[str, dict[str, Any]]) -> tuple[datetime, set[str]]:
         pytest.param(r4.TestB4HoldForRevision.DEN, id="KXHIGHDEN-25AUG16-at-61.62h"),
         pytest.param(r4.TestB4HoldForRevision.MIA, id="KXHIGHMIA-26APR11-at-211.11h-scalar"),
     ],
-)
-@pytest.mark.xfail(
-    strict=True,
-    raises=RequirementUnmet,
-    reason="#2395: a record-only row is not dead-lettered and stays capturable past 24h, "
-    "up to VENUE_SETTLEMENT_BOUND (with #2393 for the scalar legs of KXHIGHMIA-26APR11)",
 )
 def test_b4_a_verdict_published_after_24h_is_captured_and_used(
     sibyl_db: Any, monkeypatch: pytest.MonkeyPatch, case: tuple[str, list[float]]

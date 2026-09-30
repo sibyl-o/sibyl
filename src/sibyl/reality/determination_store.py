@@ -37,7 +37,7 @@ import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
 
 from sibyl.reality.kalshi_determination import VenueDetermination
@@ -574,6 +574,28 @@ UNFINALIZED_MAX_WAIT = timedelta(hours=24)
 #: settled in between, and the tail is the same.) REVISIT: re-measure and restate this if
 #: any finalization lands later than 9 days after the target day's end.
 VENUE_SETTLEMENT_BOUND = timedelta(days=10)
+
+
+def target_day_end(ticker: str) -> datetime | None:
+    """The END (UTC) of the day a weather ticker names; None when it names none. The anchor
+    of the weather settler's waits and of VENUE_SETTLEMENT_BOUND, defined once for the
+    settler and ``scripts/check_r3.py`` (#2395)."""
+    from sibyl.domains.weather.parser import WeatherContractParser
+
+    meta = WeatherContractParser().parse(ticker)
+    target = meta.extra.get("target_date") if meta is not None else None
+    if not target:
+        return None
+    day = datetime.fromisoformat(target).replace(tzinfo=UTC)
+    return day + timedelta(days=1)
+
+
+def past_venue_settlement_bound(ticker: str, at: datetime) -> bool | None:
+    """Has the venue's time to finalize this market run out at ``at``? None: the ticker
+    names no target day, so no bound can be placed."""
+    end = target_day_end(ticker)
+    return None if end is None else at > end + VENUE_SETTLEMENT_BOUND
+
 
 #: The settle reasons a settler writes for a verdict copied from the venue. Both mean
 #: "inherited"; the second says the copy was taken before the venue finalized it.

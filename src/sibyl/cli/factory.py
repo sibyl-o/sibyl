@@ -6188,9 +6188,12 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     contract is PENDING, never guessed — see the PENDING paragraph below, which is
     what makes waiting free rather than a dead-letter.
 
-    The waiting itself is bounded at 24h past the target day's UTC end, because a
-    contract the venue will never rule on is not "not yet" and parking it forever
-    disarms the dead-letter guard. The one thing that must NOT start that clock is our
+    The waiting itself is bounded at ``VENUE_SETTLEMENT_BOUND`` (10 days) past the target
+    day's UTC end, because a contract the venue will never rule on is not "not yet" and
+    parking it forever disarms the dead-letter guard. It was 24h until #2395. The venue
+    publishes up to 211h late, and a dead-lettered row also leaves the capture, so a
+    24h bound meant the late verdict was never fetched. Past 24h the wait is only
+    announced. The one thing that must NOT start that clock is our
     own failure to read: a lookup error sets ``lookup_failed`` and every candidate is
     held PENDING without the window being consulted at all, since a failure says
     nothing about these contracts — including whether we have waited long enough to
@@ -6272,7 +6275,10 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     from sibyl.reality.determination_store import (
         SETTLE_REASON_UNFINALIZED,
         UNFINALIZED_MAX_WAIT,
+        VENUE_SETTLEMENT_BOUND,
+        past_venue_settlement_bound,
         settleable,
+        target_day_end,
         venue_verdicts,
     )
 
@@ -6478,24 +6484,20 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
         # sweep instant is what makes the margin real: no station in CITY_STATIONS is
         # more than 10h behind UTC, so the station-local day has always closed by
         # then, and the contract still gets at least ~14h of asking after it does —
-        # about twice the worst wait ever observed. A contract past that is not slow,
-        # it is stuck, and the capture path has ~7x throughput headroom so a backlog
-        # is not the explanation.
+        # about twice the worst wait ever observed over that sample. The venue's
+        # archive has a longer tail (#2395: 17 of 3,414 events past 24h, the latest
+        # at 211.11h), so for a verdict that has not arrived at all 24h is now a
+        # warning, and the wait runs to VENUE_SETTLEMENT_BOUND (the branch below).
+        # Contradictory and unreadable verdicts still stop pending at 24h.
         verdict_wait = _dt.timedelta(hours=24)
 
         for (city, target_date), entries in grouped.items():
             obs = observations.get((city, target_date))
-            try:
-                day_end_utc = _dt.datetime.combine(
-                    date.fromisoformat(target_date) + _dt.timedelta(days=1),
-                    _dt.time.min,
-                    tzinfo=UTC,
-                )
-                still_worth_waiting = swept_at - day_end_utc <= verdict_wait
-            except ValueError:
-                # An unparseable date cannot be waited on. Unresolvable, not pending —
-                # the same call the grouping gate above already makes for this shape.
-                still_worth_waiting = False
+            # One definition of the day's end, shared with VENUE_SETTLEMENT_BOUND and R3
+            # (#2395). Every contract in a group names the same day. None (no day to
+            # anchor on) cannot be waited on: unresolvable, not pending.
+            day_end_utc = target_day_end(entries[0][0])
+            still_worth_waiting = day_end_utc is not None and swept_at - day_end_utc <= verdict_wait
             for cid, meta in entries:
                 # The next two states share a disposition, and the reason is worth
                 # stating once: BOTH ARE ABSORBING ONCE FINAL. `venue_determination` is
@@ -6555,17 +6557,32 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 if decision is None:
                     # The venue has not ruled yet — median 6.37h out. "Not yet" is
                     # exactly what PENDING means, and it is what makes waiting for the
-                    # venue free instead of a dead-letter — but only inside the window
-                    # above. Past it, stop claiming it will resolve: leave it out of
-                    # `pending` so the sweep's dead-letter accounting can see it.
+                    # venue free instead of a dead-letter. Past `verdict_wait` it is still
+                    # "not yet" (#2395): the venue may hold a verdict for a revision, and
+                    # 17 of 3,414 archived events settled later than 24h (the latest at
+                    # 211.11h). A dead-lettered row also drops out of the capture, so the
+                    # late verdict would never be fetched. The wait therefore runs to
+                    # VENUE_SETTLEMENT_BOUND, and 24h only announces it. Past the bound,
+                    # stop claiming it will resolve: leave it out of `pending` so the
+                    # sweep's dead-letter accounting can see it.
                     if still_worth_waiting:
                         pending.add(cid)
-                    else:
+                    elif past_venue_settlement_bound(cid, swept_at) is False:
+                        pending.add(cid)
                         logger.warning(
                             "weather settle: no venue verdict for %s more than %s after "
-                            "its target day ended — no longer waiting on it",
+                            "its target day ended — still asking, up to %s after it",
                             cid,
                             verdict_wait,
+                            VENUE_SETTLEMENT_BOUND,
+                        )
+                    else:
+                        logger.warning(
+                            "weather settle: no venue verdict for %s, past "
+                            "VENUE_SETTLEMENT_BOUND (%s after its target day ended) — "
+                            "unresolved, no longer waiting on it",
+                            cid,
+                            VENUE_SETTLEMENT_BOUND,
                         )
                     continue
                 outcome, settle_reason = decision

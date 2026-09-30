@@ -696,9 +696,9 @@ class TestWeatherSettler:
 
         A contract the venue will never rule on — rotated out of its API, answering 404
         forever — is not "not yet", it is stuck, and calling it pending would park it in
-        the sweep permanently. So the wait is bounded at 24h past the target day's UTC
-        end: roughly twice the worst lag ever observed (max 7.07h over 1,008 contracts),
-        and long after every station-local day has closed.
+        the sweep permanently. So the wait is bounded at VENUE_SETTLEMENT_BOUND past the
+        target day's UTC end (#2395; it was 24h, which gave up on verdicts the venue
+        really does publish up to 211h late).
 
         Same contract and same absent verdict as the test above; only the clock moves.
         That is the point — the two differ in nothing but how long we have waited.
@@ -706,6 +706,7 @@ class TestWeatherSettler:
         import logging
 
         from sibyl.domains.weather.data.nws_fetcher import ObservationData
+        from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
 
         cid = "KXLOWDEN-26AUG14-B38.5"
         iso = "2026-08-14"
@@ -720,9 +721,13 @@ class TestWeatherSettler:
         self._patch_fetch(monkeypatch, {("DEN", iso): obs})
 
         settle = factory_mod._make_weather_settler(
-            # 25h past the target day's UTC end — one hour past the bound.
+            # One microsecond past the bound.
             self._db({}),
-            now_fn=lambda: datetime(2026, 8, 16, 1, 0, tzinfo=UTC),
+            now_fn=lambda: (
+                datetime(2026, 8, 15, tzinfo=UTC)
+                + VENUE_SETTLEMENT_BOUND
+                + timedelta(microseconds=1)
+            ),
         )
         with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
             batch = settle({cid})
@@ -732,10 +737,52 @@ class TestWeatherSettler:
             "dead-letter accounting can see it"
         )
         assert any(
-            "no venue verdict" in r.getMessage() and cid in r.getMessage()
+            "no venue verdict" in r.getMessage()
+            and cid in r.getMessage()
+            and "past VENUE_SETTLEMENT_BOUND" in r.getMessage()
             for r in caplog.records
             if r.levelno >= logging.WARNING
-        ), "giving up must be announced, and must name the contract"
+        ), "giving up must be announced, name the contract, and name why"
+
+    @pytest.mark.parametrize(
+        ("late", "announced"),
+        [
+            (timedelta(hours=24), False),
+            (timedelta(hours=24, microseconds=1), True),
+            # KXHIGHDEN-25AUG16's late cells: the venue settled them 61.62h after the day.
+            (timedelta(hours=61, minutes=37), True),
+            (None, True),  # VENUE_SETTLEMENT_BOUND itself: the bound is inclusive
+        ],
+        ids=["24h", "24h+1us", "61h37m", "the-bound"],
+    )
+    def test_past_the_24h_wait_a_missing_verdict_stays_pending_up_to_the_bound(
+        self, monkeypatch, caplog, late, announced
+    ):
+        """#2395: the venue may hold a verdict for a revision, and 17 of 3,414 archived
+        events settled more than 24h after their target day (the latest 211.11h). Past the
+        24h wait a row with no verdict is still PENDING, never a dead-letter miss, so the
+        sweep keeps asking the venue for it. The 24h mark now only announces the wait."""
+        import logging
+
+        from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        self._patch_fetch(monkeypatch, {("DEN", "2026-08-14"): None})
+        at = datetime(2026, 8, 15, tzinfo=UTC) + (VENUE_SETTLEMENT_BOUND if late is None else late)
+        settle = factory_mod._make_weather_settler(self._db({}), now_fn=lambda: at)
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = settle({cid})
+        assert list(batch) == []
+        assert batch.pending == {cid}
+        warned = [
+            r.getMessage()
+            for r in caplog.records
+            if r.levelno >= logging.WARNING and "no venue verdict" in r.getMessage()
+        ]
+        if announced:
+            assert len(warned) == 1 and cid in warned[0] and "still asking" in warned[0], warned
+        else:
+            assert warned == []
 
     def test_a_failed_lookup_pends_everything_even_past_the_wait_window(self, monkeypatch, caplog):
         """ "The database did not answer" must never read as "the venue has not ruled".

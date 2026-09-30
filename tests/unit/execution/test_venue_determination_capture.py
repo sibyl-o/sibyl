@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from sibyl.execution.live_trader import LiveTrader, LiveTraderConfig
 from sibyl.execution.trade_executor import TradeExecutor
 from sibyl.learning.settlement_bus import SettlementBus
@@ -883,7 +885,19 @@ class TestAHeldPositionSettlesOnceTheVenueFinalizes:
     closes the position. Only the network (the venue, NWS) and the SQL engine are
     stood in for."""
 
-    def test_the_position_settles_after_the_venue_finalizes(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize(
+        "hour",
+        [
+            # 14:00Z on 09-24: past Denver's local close of 09-23 (06:00Z), inside the
+            # settler's 24h wait for a verdict.
+            (9, 24, 14, 0),
+            # 13:46Z on 09-26, 61h46m after the day: past the 24h wait, inside
+            # VENUE_SETTLEMENT_BOUND. The held path is the same on both sides of 24h (#2395).
+            (9, 26, 13, 46),
+        ],
+        ids=["inside-24h", "past-24h"],
+    )
+    def test_the_position_settles_after_the_venue_finalizes(self, monkeypatch, tmp_path, hour):
         import datetime as _dt
 
         import sibyl.cli.factory as factory_mod
@@ -916,10 +930,9 @@ class TestAHeldPositionSettlesOnceTheVenueFinalizes:
         monkeypatch.setattr(NWSFetcher, "close", _close, raising=True)
 
         events: list = []
-        # 14:00Z on 09-24: past Denver's local close of 09-23 (06:00Z), inside the
-        # settler's 24h wait for a verdict.
+        month, day, hh, mm = hour
         settler = factory_mod._make_weather_settler(
-            table, now_fn=lambda: _dt.datetime(2026, 9, 24, 14, 0, tzinfo=_dt.UTC)
+            table, now_fn=lambda: _dt.datetime(2026, month, day, hh, mm, tzinfo=_dt.UTC)
         )
         trader = _weather_trader([_row(HELD), _row(UNHELD)], events, settler=settler)
         tracker = PnLTracker(initial_equity_cents=100_000_000)
