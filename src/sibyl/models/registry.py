@@ -154,6 +154,10 @@ class TransitionSideEffectFailed(Exception):
 #: PostgreSQL's unique_violation: a partial unique index caught a concurrent claimant.
 _UNIQUE_VIOLATION = "23505"
 
+#: ``transition(require_tier_empty=True)``'s advisory-lock key: this prefix, then
+#: ``<domain>:<to>``, hashed (``hashtext``).
+_TIER_LOCK_PREFIX = "model_registry_tier:"
+
 
 class ModelRegistry:
     """Model registry with JSON or PostgreSQL backend.
@@ -344,6 +348,21 @@ class ModelRegistry:
         - the row is still ``expected`` AND still ``version``. ``register()``'s upsert can
           rewrite both, so the version from the caller's decision is bound;
         - with ``require_tier_empty``, no row of the domain holds ``to``.
+
+        ``require_tier_empty`` on PG takes ``pg_advisory_xact_lock`` keyed on
+        ``(domain, to)`` after the source row's ``FOR UPDATE`` and before the tier check.
+        ``FOR UPDATE`` on an EMPTY tier locks nothing, so without the lock two writers could
+        both read the tier empty and both write. The lock SERIALISES ``require_tier_empty``
+        writers that go through ``transition()``, per (domain, tier), whatever the tier's
+        index: the second one's check runs after the first commits and sees its holder.
+        Writers that BYPASS ``transition()`` (``promote()``, a manual CLI promote, a raw
+        UPDATE) do not take it and are NOT serialised by it. The two tiers 072 indexes
+        (one ``paper_active`` per domain, one WEATHER ``shadow_production``) refuse a second
+        holder regardless (a unique violation → False). The lock order is fixed (the source
+        row, then the tier lock), so two transitions cannot deadlock on it. Production
+        callers with ``require_tier_empty`` at RSI S3a-1:
+        ``WeatherTournament._flip_to_shadow`` (weather ``shadow_production``); S3a-2 adds
+        the canary's Edge A (``paper_active``).
 
         The transition log row (``model_registry_transitions``) is written in the same
         transaction. It is the durable record of, e.g., when a θ entered paper_active.
@@ -820,8 +839,15 @@ class ModelRegistry:
                         raise _NotDone(f"{model_id} v{version} is not {expected}")
                     domain = row[0]
                     if require_tier_empty:
-                        # FOR UPDATE locks nothing on an EMPTY tier: the partial unique
-                        # index (072) is the backstop against a concurrent claimant.
+                        # FOR UPDATE locks nothing on an EMPTY tier, so every
+                        # require_tier_empty transition into (domain, to) queues on this
+                        # lock first; the check below then sees a committed winner. The
+                        # partial unique indexes (072) back the two tiers they cover
+                        # against writers that bypass transition().
+                        cur.execute(
+                            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+                            (f"{_TIER_LOCK_PREFIX}{domain}:{to}",),
+                        )
                         cur.execute(
                             "SELECT model_id FROM model_registry "
                             "WHERE domain = %s AND status = %s AND model_id <> %s FOR UPDATE",

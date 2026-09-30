@@ -129,6 +129,10 @@ class _PgDb:
         #: a concurrent claimant commits into the target tier just before our UPDATE.
         self.race: tuple[str, str] | None = None
         self.down = False
+        #: every statement's kind, in order, across transactions (the lock's position).
+        self.statements: list[str] = []
+        #: the advisory-lock keys taken.
+        self.locks: list[str] = []
 
     @contextmanager
     def transaction(self) -> Any:
@@ -150,6 +154,16 @@ class _PgConn:
         yield _PgCursor(self)
 
 
+_KINDS = (
+    ("SELECT pg_advisory_xact_lock", "lock"),
+    ("SELECT domain FROM model_registry", "source"),
+    ("SELECT model_id FROM model_registry", "holder"),
+    ("UPDATE model_registry", "update"),
+    ("INSERT INTO model_registry_transitions", "log"),
+    ("INSERT INTO promotion_trial_registry", "then"),
+)
+
+
 class _PgCursor:
     def __init__(self, conn: _PgConn) -> None:
         self.c, self._one, self.rowcount = conn, None, 0
@@ -157,7 +171,13 @@ class _PgCursor:
     def execute(self, query: str, params: Any = None) -> None:
         q = " ".join(query.split())
         rows = self.c.rows
-        if q.startswith("SELECT domain FROM model_registry"):
+        kind = next(
+            (k for p, k in _KINDS if q.startswith(p)), None
+        )  # fmt: skip
+        self.c.db.statements.append(kind or q[:40])
+        if q.startswith("SELECT pg_advisory_xact_lock(hashtext(%s))"):
+            self.c.db.locks.append(params[0])
+        elif q.startswith("SELECT domain FROM model_registry"):
             mid, status, version = params
             r = rows.get(mid)
             ok = r is not None and r["status"] == status and r["version"] == version
@@ -369,3 +389,46 @@ def test_the_json_backend_refuses_then(reg: ModelRegistry) -> None:
               then=lambda cur: None)  # fmt: skip
     assert reg.get("theta_b").status == "experimental"
     assert reg.transitions("theta_b", 1) == []
+
+
+# ── the tier lock: require_tier_empty serialises on (domain, to) (panel round 1) ────────
+
+
+def test_pg_require_tier_empty_takes_the_tier_lock_between_the_source_and_the_check() -> None:
+    """FOR UPDATE on an EMPTY tier locks nothing. The advisory lock on (domain, to) is
+    taken AFTER the source row's FOR UPDATE (a fixed order: no deadlock) and BEFORE the
+    tier check, so a second writer's check runs after the first commits."""
+    reg, db = _pg(_rows())
+    assert _move(reg, "theta_a", expected="shadow_production", to="paper_active",
+                 require_tier_empty=True)  # fmt: skip
+    assert db.statements == ["source", "lock", "holder", "update", "log"]
+    assert db.locks == ["model_registry_tier:weather:paper_active"]
+
+
+def test_pg_control_no_tier_lock_without_require_tier_empty() -> None:
+    reg, db = _pg(_rows())
+    assert _move(reg, "theta_a", expected="shadow_production", to="deprecated")
+    assert db.statements == ["source", "update", "log"] and db.locks == []
+
+
+def test_pg_a_missing_log_table_raises_it_is_not_a_lost_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The code deployed before 072: the log INSERT fails with undefined_table (42P01).
+    Only 23505 is "a concurrent claimant, False"; this RAISES, and nothing moved."""
+
+    class _UndefinedTable(Exception):
+        pgcode = "42P01"
+
+    reg, db = _pg(_rows())
+    real = _PgCursor.execute
+
+    def execute(self: Any, query: str, params: Any = None) -> None:
+        if " ".join(query.split()).startswith("INSERT INTO model_registry_transitions"):
+            raise _UndefinedTable('relation "model_registry_transitions" does not exist')
+        real(self, query, params)
+
+    monkeypatch.setattr(_PgCursor, "execute", execute)
+    with pytest.raises(_UndefinedTable):
+        _move(reg, "theta_b", expected="experimental", to="deprecated")
+    assert db.rows["theta_b"]["status"] == "experimental" and db.log == []

@@ -28,15 +28,25 @@ WHAT THIS ADDS
   the durable record of, e.g., when a θ entered paper_active; `model_registry` itself
   keeps no status-change timestamp.
 - Both are append-only by trigger (UPDATE, DELETE and TRUNCATE raise), as in 063.
-- Two partial UNIQUE indexes on `model_registry`, the backstop for
-  `transition(require_tier_empty=True)`, since `FOR UPDATE` on an empty tier locks nothing:
+- Two partial UNIQUE indexes on `model_registry`. `transition(require_tier_empty=True)`
+  serialises its own writers on an advisory lock (`FOR UPDATE` on an empty tier locks
+  nothing); these indexes refuse a second holder on the two tiers they cover even from a
+  writer that bypasses `transition()`:
   - at most one `paper_active` row per domain. Measured on gmk 2026-09-27T14:16:43Z,
     read-only: 0 paper_active rows in any domain.
   - at most one WEATHER `shadow_production` row. Weather held 0 then. NOT global:
     hedging holds 3 legitimate per-underlying shadows (deep_hedger_btc/eth/spy).
+
+DOWNGRADE
+---------
+REFUSES while either table holds a row: those rows are durable records (the first look-1
+decisions, the tier-transition log) that a downgrade would destroy. Export them first,
+then set `SIBYL_MIGRATION_072_DROP_POPULATED=1` to drop them (the tables go CASCADE).
 """
 
 from __future__ import annotations
+
+import os
 
 from alembic import op
 
@@ -46,6 +56,31 @@ branch_labels = None
 depends_on = None
 
 _TABLES = ("live_gate_decisions", "model_registry_transitions")
+
+#: Set to "1" to let the downgrade drop POPULATED tables (see DOWNGRADE above).
+DROP_POPULATED_ENV = "SIBYL_MIGRATION_072_DROP_POPULATED"
+
+_REFUSE_IF_POPULATED = """
+    DO $$
+    DECLARE
+        n_decisions bigint := 0;
+        n_transitions bigint := 0;
+    BEGIN
+        IF to_regclass('live_gate_decisions') IS NOT NULL THEN
+            SELECT count(*) INTO n_decisions FROM live_gate_decisions;
+        END IF;
+        IF to_regclass('model_registry_transitions') IS NOT NULL THEN
+            SELECT count(*) INTO n_transitions FROM model_registry_transitions;
+        END IF;
+        IF n_decisions > 0 OR n_transitions > 0 THEN
+            RAISE EXCEPTION
+                '072 downgrade REFUSED: live_gate_decisions holds % row(s) and '
+                'model_registry_transitions % row(s), durable records a downgrade would '
+                'destroy. Export them, then set SIBYL_MIGRATION_072_DROP_POPULATED=1.',
+                n_decisions, n_transitions;
+        END IF;
+    END $$
+"""
 
 
 def upgrade() -> None:
@@ -146,6 +181,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    if os.environ.get(DROP_POPULATED_ENV) != "1":
+        op.execute(_REFUSE_IF_POPULATED)  # raises, and drops nothing, while rows exist
     # SAFETY: 072's own additive objects only, created empty (the two indexes carry no
     # data). Nothing earlier depends on them.
     op.execute("DROP INDEX IF EXISTS idx_model_registry_weather_shadow")

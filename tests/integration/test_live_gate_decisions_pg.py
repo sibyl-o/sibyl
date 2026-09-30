@@ -9,13 +9,19 @@ What the unit fakes model and only PostgreSQL can prove:
   row in the same transaction, and a TRUE two-connection race, where the partial unique
   index turns the loser into False (pgcode 23505);
 - ``transition(then=...)`` (RSI S3a-1 (b)): the weather flip's pre-registration commits
-  with it, and a failing one leaves nothing.
+  with it, and a failing one leaves nothing;
+- the collisions, FORCED (a hook pauses a writer right after its tier check):
+  ``require_tier_empty`` writers queue on the (domain, tier) advisory lock, and a writer
+  that bypasses ``transition()`` is refused by 072's index;
+- 072 against a POPULATED registry in gmk's shape, and its refusal of two paper_active in
+  one domain; the downgrade's refusal while either table holds a row; and a weather flip
+  with no 072 at all, which fails closed.
 
 It never touches the shared database's own tables. It runs in a throwaway schema
 ``s3a1_itest_<hex>``, holding copies of ``model_registry``, ``research_verdicts`` and
 ``promotion_trial_registry`` (``LIKE public.… INCLUDING ALL``), where migration 072's own
-``upgrade()`` runs. Every connection sets that search path, and the schema is dropped at
-the end. ``LIKE`` copies a ``serial`` column's default, which still names the PUBLIC
+``upgrade()`` runs. Every connection's search path is that schema ALONE (never
+``public``, where CI has applied 072 itself), and the schema is dropped at the end. ``LIKE`` copies a ``serial`` column's default, which still names the PUBLIC
 sequence, so each such column is re-pointed at a schema-local sequence first: a copy never
 advances a shared sequence.
 """
@@ -55,7 +61,7 @@ class _SchemaDb:
 
         conn = psycopg2.connect(self.url)
         with conn.cursor() as cur:
-            cur.execute(f"SET search_path TO {self.schema}, public")
+            cur.execute(f"SET search_path TO {self.schema}")
         conn.commit()
         return conn
 
@@ -118,7 +124,8 @@ def _local_sequences(cur: Any, schema: str, table: str) -> None:
 
 
 class _Op:
-    """Just enough of alembic's ``op`` to run 072's ``upgrade()`` on one cursor."""
+    """Just enough of alembic's ``op`` to run 072's ``upgrade()`` / ``downgrade()`` on one
+    cursor."""
 
     def __init__(self, cur: Any) -> None:
         self.cur = cur
@@ -127,9 +134,28 @@ class _Op:
         self.cur.execute(sql)
 
 
-@pytest.fixture
-def sdb() -> Any:
-    """A FRESH throwaway schema per test: order-independent (pytest-randomly reorders)."""
+def _m072() -> Any:
+    spec = importlib.util.spec_from_file_location(
+        "m072", _REPO / "migrations" / "versions" / "072_live_gate_decisions.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def _run_072(sdb: Any, step: str) -> None:
+    """Run 072's ``upgrade`` or ``downgrade`` in ``sdb``'s schema, in one transaction."""
+    mod = _m072()
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        mod.op = _Op(cur)
+        getattr(mod, step)()
+
+
+@contextmanager
+def _schema_ctx(*, populate: Any = None, run_072: bool = True) -> Any:
+    """A throwaway schema: the copies (with schema-local sequences), then ``populate(sdb)``
+    if given, then 072's ``upgrade()`` unless ``run_072`` is False. Dropped at the end,
+    whatever happened."""
     psycopg2 = pytest.importorskip("psycopg2")
     from sibyl.db import SibylDatabaseConfig
 
@@ -139,6 +165,7 @@ def sdb() -> Any:
     except Exception as exc:  # noqa: BLE001
         _unavailable(f"no database: {type(exc).__name__}")
     schema = f"s3a1_itest_{uuid.uuid4().hex[:10]}"
+    sdb = _SchemaDb(url, schema)
     try:
         with admin.cursor() as cur:
             for table in _COPIED:
@@ -146,25 +173,71 @@ def sdb() -> Any:
                 if cur.fetchone()[0] is None:
                     _unavailable(f"public.{table} absent (its migration is not applied)")
             cur.execute(f"CREATE SCHEMA {schema}")
-            cur.execute(f"SET search_path TO {schema}, public")
             for table in _COPIED:
                 cur.execute(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
                 _local_sequences(cur, schema, table)
-            spec = importlib.util.spec_from_file_location(
-                "m072", _REPO / "migrations" / "versions" / "072_live_gate_decisions.py"
-            )
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)  # type: ignore[union-attr]
-            mod.op = _Op(cur)
-            mod.upgrade()
         admin.commit()
-        yield _SchemaDb(url, schema)
+        if populate is not None:
+            populate(sdb)
+        if run_072:
+            _run_072(sdb, "upgrade")
+        yield sdb
     finally:
         admin.rollback()
         with admin.cursor() as cur:
             cur.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
         admin.commit()
         admin.close()
+
+
+@pytest.fixture
+def sdb() -> Any:
+    """A FRESH throwaway schema per test: order-independent (pytest-randomly reorders)."""
+    with _schema_ctx() as db:
+        yield db
+
+
+class _Hooked(_SchemaDb):
+    """``_SchemaDb`` whose cursors call ``hook(statement)`` after every statement: a test
+    pauses a writer at an exact point of its transaction."""
+
+    def __init__(self, url: str, schema: str, hook: Any) -> None:
+        super().__init__(url, schema)
+        self.hook = hook
+
+    @contextmanager
+    def transaction(self) -> Any:
+        with super().transaction() as conn:
+            yield _HookedConn(conn, self.hook)
+
+
+class _HookedConn:
+    def __init__(self, conn: Any, hook: Any) -> None:
+        self._conn, self._hook = conn, hook
+
+    @contextmanager
+    def cursor(self, *a: Any, **kw: Any) -> Any:
+        with self._conn.cursor(*a, **kw) as cur:
+            yield _HookedCursor(cur, self._hook)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._conn, name)
+
+
+class _HookedCursor:
+    def __init__(self, cur: Any, hook: Any) -> None:
+        self._cur, self._hook = cur, hook
+
+    def execute(self, query: str, params: Any = None) -> None:
+        self._cur.execute(query, params)
+        self._hook(" ".join(query.split()))
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cur, name)
+
+
+#: transition()'s tier check (the statement after which the forced tests pause a writer).
+_TIER_CHECK = "SELECT model_id FROM model_registry WHERE domain"
 
 
 def _register(
@@ -338,47 +411,122 @@ def test_require_tier_empty_holds_where_no_index_backs_it_on_real_pg(sdb: Any) -
     assert (reg.get(b).status, reg.get(holder).status) == ("experimental", "shadow_production")
 
 
-def test_a_true_two_connection_race_has_one_winner_and_one_false(sdb: Any) -> None:
-    """Both writers check the EMPTY paper_active tier (FOR UPDATE locks nothing there) and
-    both UPDATE. The partial unique index serializes them: one commits, and the other
-    hits unique_violation, which transition() turns into False. Never two holders."""
+def _transition_in_thread(sdb: Any, hook: Any, results: dict[str, Any], model_id: str,
+                          **kw: Any) -> threading.Thread:  # fmt: skip
+    from sibyl.models.registry import ModelRegistry
+
+    def run() -> None:
+        try:
+            results[model_id] = ModelRegistry(
+                backend="pg", db=_Hooked(sdb.url, sdb.schema, hook)
+            ).transition(model_id, version=1, by="race", **kw)
+        except Exception as exc:  # noqa: BLE001
+            results[model_id] = exc
+
+    th = threading.Thread(target=run)
+    th.start()
+    return th
+
+
+def test_two_require_tier_empty_writers_are_serialised_by_the_tier_lock_on_real_pg(
+    sdb: Any,
+) -> None:
+    """FORCED: writer A is paused right after its tier check (it saw the tier empty),
+    holding the (domain, tier) advisory lock. Writer B cannot reach its own check: it
+    queues on the lock, and after A commits its check sees A. On crypto's shadow tier,
+    which NO index backs, the lock is the only thing between them and two holders."""
+    a, b = _uid("crypto_ra"), _uid("crypto_rb")
+    _register(sdb, a, "experimental", domain="crypto")
+    _register(sdb, b, "experimental", domain="crypto")
+    a_checked, release_a, b_checked = threading.Event(), threading.Event(), threading.Event()
+
+    def hook_a(q: str) -> None:
+        if q.startswith(_TIER_CHECK):
+            a_checked.set()
+            assert release_a.wait(30)
+
+    def hook_b(q: str) -> None:
+        if q.startswith(_TIER_CHECK):
+            b_checked.set()
+
+    results: dict[str, Any] = {}
+    kw = {"expected": "experimental", "to": "shadow_production", "require_tier_empty": True}
+    ta = _transition_in_thread(sdb, hook_a, results, a, **kw)
+    assert a_checked.wait(30)
+    tb = _transition_in_thread(sdb, hook_b, results, b, **kw)
+    b_checked_while_a_held = b_checked.wait(2)
+    release_a.set()
+    ta.join(60)
+    tb.join(60)
+    assert not b_checked_while_a_held, "B's tier check ran while A held the tier lock"
+    assert results == {a: True, b: False}, results
+    holders = sdb.fetch_all_dicts(
+        "SELECT model_id FROM model_registry WHERE domain = 'crypto' "
+        "AND status = 'shadow_production'"
+    )
+    assert holders == [{"model_id": a}]
+
+
+def test_a_writer_bypassing_transition_is_refused_by_the_index_on_real_pg(sdb: Any) -> None:
+    """FORCED: A (a transition() into weather paper_active) is paused right after its tier
+    check saw it empty. A writer that bypasses transition() (a raw UPDATE, as promote() or
+    a manual CLI promote would do) takes no lock and commits θ_b into paper_active. A's
+    UPDATE then hits 072's partial unique index: unique_violation, False, rolled back.
+    Never two holders."""
+    import psycopg2  # noqa: F401 (the driver the fixture connected with)
+
     from sibyl.models.registry import ModelRegistry
 
     a, b = _uid("theta_ra"), _uid("theta_rb")
     _register(sdb, a, "shadow_production")
     _register(sdb, b, "experimental")
-    barrier = threading.Barrier(2)
+    a_checked, release_a = threading.Event(), threading.Event()
+
+    def hook_a(q: str) -> None:
+        if q.startswith(_TIER_CHECK):
+            a_checked.set()
+            assert release_a.wait(30)
+
     results: dict[str, Any] = {}
+    ta = _transition_in_thread(sdb, hook_a, results, a, expected="shadow_production",
+                               to="paper_active", require_tier_empty=True)  # fmt: skip
+    assert a_checked.wait(30)
+    sdb.execute("UPDATE model_registry SET status = 'paper_active' WHERE model_id = %s", (b,))
+    release_a.set()
+    ta.join(60)
+    assert results == {a: False}, results
+    reg = ModelRegistry(backend="pg", db=sdb)
+    assert (reg.get(a).status, reg.get(b).status) == ("shadow_production", "paper_active")
+    assert reg.transitions(a, 1) == []
 
-    class _Gated(_SchemaDb):
-        @contextmanager
-        def transaction(self) -> Any:
-            with super().transaction() as conn:
-                barrier.wait(timeout=30)  # both transactions are open before either writes
-                yield conn
 
-    def run(model_id: str, expected: str) -> None:
-        try:
-            results[model_id] = ModelRegistry(backend="pg", db=_Gated(sdb.url, sdb.schema)).transition(
-                model_id, version=1, expected=expected, to="paper_active",
-                require_tier_empty=True, by="race",
-            )  # fmt: skip
-        except Exception as exc:  # noqa: BLE001
-            results[model_id] = exc
+def test_the_weather_shadow_index_refuses_a_second_weather_shadow_on_real_pg(sdb: Any) -> None:
+    """072's weather index, exercised: a second weather shadow_production row is refused,
+    by a raw UPDATE (unique_violation) and through transition() (False). CONTROL: it is
+    weather-only, so crypto and hedging take several shadows."""
+    import psycopg2
 
-    threads = [
-        threading.Thread(target=run, args=(a, "shadow_production")),
-        threading.Thread(target=run, args=(b, "experimental")),
-    ]
-    for th in threads:
-        th.start()
-    for th in threads:
-        th.join(timeout=60)
-    assert sorted(results.values(), key=str) == [False, True], results
-    holders = sdb.fetch_all_dicts(
-        "SELECT model_id FROM model_registry WHERE domain = 'weather' AND status = 'paper_active'"
+    from sibyl.models.registry import ModelRegistry
+
+    reg = ModelRegistry(backend="pg", db=sdb)
+    a, b = _uid("theta_s1"), _uid("theta_s2")
+    _register(sdb, a, "shadow_production")
+    _register(sdb, b, "experimental")
+    with pytest.raises(psycopg2.errors.UniqueViolation):
+        sdb.execute("UPDATE model_registry SET status = 'shadow_production' WHERE model_id = %s",
+                    (b,))  # fmt: skip
+    assert reg.transition(b, version=1, expected="experimental", to="shadow_production",
+                          by="t") is False  # fmt: skip
+    assert reg.get(b).status == "experimental"
+    for domain, n in (("crypto", 2), ("hedging", 3)):
+        for i in range(n):
+            _register(sdb, _uid(f"{domain}_{i}"), "shadow_production", domain=domain)
+    counts = sdb.fetch_all_dicts(
+        "SELECT domain, count(*) AS n FROM model_registry WHERE status = 'shadow_production' "
+        "GROUP BY domain ORDER BY domain"
     )
-    assert len(holders) == 1, holders
+    assert counts == [{"domain": "crypto", "n": 2}, {"domain": "hedging", "n": 3},
+                      {"domain": "weather", "n": 1}]  # fmt: skip
 
 
 # ── transition(then=...): the weather flip and its pre-registration (RSI S3a-1 (b)) ─────
@@ -457,3 +605,141 @@ def test_the_copies_never_draw_from_a_shared_sequence(sdb: Any) -> None:
     )
     assert {r["table_name"] for r in rows} >= {"research_verdicts", "promotion_trial_registry"}
     assert {r["seq_schema"] for r in rows} == {sdb.schema}, rows
+
+
+# ── 072 against real data, its downgrade, and no 072 at all (panel round 1) ──────────────
+
+#: gmk's model_registry, rows per (domain, status), 963 rows: a read-only count
+#: (``SELECT domain, status, count(*) FROM model_registry GROUP BY 1, 2`` in sibyl-db-1) at
+#: 2026-09-30 03:26:31Z. No paper_active anywhere, no weather shadow; hedging holds 3
+#: shadows. 072 must apply to exactly this.
+_GMK_SHAPE = {
+    ("crypto", "deprecated"): 246, ("crypto", "experimental"): 307, ("crypto", "failed"): 3,
+    ("crypto", "production"): 1, ("crypto", "shadow_production"): 1,
+    ("economics", "deprecated"): 5, ("economics", "production"): 1,
+    ("equities", "deprecated"): 58, ("equities", "experimental"): 21,
+    ("equities", "production"): 1,
+    ("hedging", "experimental"): 1, ("hedging", "shadow_production"): 3,
+    ("mlb", "deprecated"): 6, ("mlb", "experimental"): 73,
+    ("nfl", "deprecated"): 18, ("nfl", "experimental"): 47, ("nfl", "production"): 1,
+    ("nhl", "deprecated"): 3, ("nhl", "experimental"): 16, ("nhl", "production"): 1,
+    ("rstrat", "experimental"): 40,
+    ("weather", "deprecated"): 1, ("weather", "experimental"): 12, ("weather", "production"): 1,
+}  # fmt: skip
+
+
+def _populate(shape: dict[tuple[str, str], int]) -> Any:
+    """Rows in ``shape``, through the registry's own upsert, in ONE transaction."""
+    from sibyl.models.registry import ModelEntry, ModelRegistry
+
+    def populate(sdb: Any) -> None:
+        with sdb.transaction() as conn, conn.cursor() as cur:
+            for (domain, status), n in shape.items():
+                for i in range(n):
+                    mid = f"{domain}_{status}_{i}"
+                    entry = ModelEntry(
+                        model_id=mid, domain=domain, version=1, path=f"models/{mid}",
+                        status=status, trained_at="2026-09-28T06:42:00+00:00",
+                        registered_at="2026-09-28T06:42:00+00:00", n_features=1,
+                        features=["x"],
+                    )  # fmt: skip
+                    cur.execute(ModelRegistry._UPSERT_SQL, ModelRegistry._upsert_params(entry))
+
+    return populate
+
+
+def _exists(sdb: Any, name: str) -> bool:
+    row = sdb.fetch_one_dict("SELECT to_regclass(%s) AS r", (f"{sdb.schema}.{name}",))
+    return row["r"] is not None
+
+
+def test_072_applies_to_a_registry_in_gmks_shape_and_moves_no_row() -> None:
+    with _schema_ctx(populate=_populate(_GMK_SHAPE)) as sdb:
+        counts = sdb.fetch_all_dicts(
+            "SELECT domain, status, count(*) AS n FROM model_registry GROUP BY domain, status"
+        )
+        assert {(r["domain"], r["status"]): r["n"] for r in counts} == _GMK_SHAPE
+        assert _exists(sdb, "idx_model_registry_domain_paper_active")
+        assert _exists(sdb, "idx_model_registry_weather_shadow")
+        assert _exists(sdb, "live_gate_decisions") and _exists(sdb, "model_registry_transitions")
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [{("weather", "paper_active"): 2}, {("weather", "shadow_production"): 2}],
+    ids=["two-paper-active", "two-weather-shadows"],
+)
+def test_072_refuses_a_registry_its_indexes_cannot_hold(shape: dict[tuple[str, str], int]) -> None:
+    """A registry already holding two rows in an indexed tier: the upgrade FAILS (the index
+    cannot build) instead of quietly leaving the tier unguarded."""
+    import psycopg2
+
+    with pytest.raises(psycopg2.errors.UniqueViolation):
+        with _schema_ctx(populate=_populate(shape)):
+            pass
+
+
+@pytest.mark.parametrize("table", ["live_gate_decisions", "model_registry_transitions"])
+def test_the_downgrade_refuses_while_either_table_holds_a_row(
+    sdb: Any, monkeypatch: pytest.MonkeyPatch, table: str
+) -> None:
+    import psycopg2
+
+    from sibyl.autopilot import look1_decisions as L
+
+    env = _m072().DROP_POPULATED_ENV
+    monkeypatch.delenv(env, raising=False)
+    if table == "live_gate_decisions":
+        assert L.record_first(sdb, _record(_uid("theta_dg"), "PASS"))
+        counts = "holds 1 row(s) and model_registry_transitions 0 row(s)"
+    else:
+        sdb.execute(
+            "INSERT INTO model_registry_transitions (model_id, model_version, domain, "
+            "from_status, to_status, written_by) VALUES ('m', 1, 'weather', 'a', 'b', 't')"
+        )
+        counts = "holds 0 row(s) and model_registry_transitions 1 row(s)"
+    with pytest.raises(psycopg2.Error, match="072 downgrade REFUSED") as refused:
+        _run_072(sdb, "downgrade")
+    assert counts in str(refused.value)
+    for name in ("live_gate_decisions", "model_registry_transitions",
+                 "idx_model_registry_domain_paper_active", "idx_model_registry_weather_shadow"):  # fmt: skip
+        assert _exists(sdb, name), f"{name} was dropped by a REFUSED downgrade"
+    monkeypatch.setenv(env, "1")  # the documented override: export first, then drop
+    _run_072(sdb, "downgrade")
+    assert not _exists(sdb, "live_gate_decisions")
+    assert not _exists(sdb, "model_registry_transitions")
+    assert not _exists(sdb, "idx_model_registry_weather_shadow")
+
+
+def test_control_the_downgrade_of_empty_tables_needs_no_override(
+    sdb: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv(_m072().DROP_POPULATED_ENV, raising=False)
+    _run_072(sdb, "downgrade")
+    assert not _exists(sdb, "live_gate_decisions")
+    assert not _exists(sdb, "idx_model_registry_domain_paper_active")
+
+
+def test_without_072_a_weather_flip_fails_closed_on_real_pg() -> None:
+    """The code deployed before its migration: the flip's log INSERT hits an undefined
+    table, which is NOT a unique violation, so it RAISES (the tournament's
+    ``registry.promote failed`` branch, driven in test_weather_transactional_flip), and the
+    whole transaction rolls back: the θ stays experimental, with no trial row."""
+    import psycopg2
+
+    from sibyl.autopilot.live_confirmation import pre_register_trial_on
+    from sibyl.models.registry import ModelRegistry
+
+    with _schema_ctx(run_072=False) as sdb:
+        assert not _exists(sdb, "model_registry_transitions")
+        reg = ModelRegistry(backend="pg", db=sdb)
+        a = _uid("theta_no072")
+        _register(sdb, a, "experimental")
+        with pytest.raises(psycopg2.errors.UndefinedTable):
+            reg.transition(
+                a, version=1, expected="experimental", to="shadow_production",
+                require_tier_empty=True, by="auto:tournament",
+                then=lambda cur: pre_register_trial_on(cur, **_trial_kw(a)),
+            )  # fmt: skip
+        assert reg.get(a).status == "experimental"
+        assert _trials(sdb, a) == []
