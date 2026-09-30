@@ -425,6 +425,9 @@ class _Store:
     def __init__(self) -> None:
         self.rows: dict[int, dict[str, Any]] = {}
         self.fail_close = False
+        #: the close is accepted but not scheduled (e.g. the row left the active states
+        #: under us): no error, and nothing is on the close path
+        self.ignore_close = False
 
     def record(self, *, signature_hash: str, event_type: str, domain: Any, **kw: Any) -> Any:
         from sibyl.monitoring.incident_store import IncidentUpsert
@@ -449,6 +452,8 @@ class _Store:
     def schedule_close(self, incident_id: int) -> bool:
         if self.fail_close:
             raise ConnectionError("incidents: connection reset")
+        if self.ignore_close:
+            return False
         self.rows[incident_id]["closing"] = True
         return True
 
@@ -505,3 +510,18 @@ def test_an_incident_store_failing_the_close_keeps_the_recovery_pending(
     assert _weather(tmp_path)["recovery_pending"] is False
     (incident,) = real_ingress.active_incidents("flip_write_failed", "weather")
     assert real_ingress.rows[incident]["closing"] is True
+
+
+def test_a_recovery_delivered_without_its_close_scheduled_stays_pending(
+    tmp_path: Path, real_ingress: _Store
+) -> None:
+    """The ingress raised nothing and Slack took it, yet no open row is on the close
+    path: only reading the store back can tell. Pending until it is."""
+    _real(tmp_path, [_failed(5), _failed(12)])
+    rows = [_failed(5), _failed(12), _passed(19)]
+    real_ingress.ignore_close = True
+    _real(tmp_path, rows)
+    assert _weather(tmp_path)["recovery_pending"] is True
+    real_ingress.ignore_close = False
+    _real(tmp_path, rows)
+    assert _weather(tmp_path)["recovery_pending"] is False

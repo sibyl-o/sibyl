@@ -116,9 +116,13 @@ def test_one_round_that_archives_both_kinds_is_one_failed_round() -> None:
     """Item 5(a): a θ whose flip failed, then another θ whose pre-registration failed, in
     ONE weekly run: two archive rows (both kept as evidence), ONE failed round."""
     run = "2026-10-05T06:30:00+00:00"
+    second = {
+        **_failed(5, kind="preregistration_failed", theta="b"),
+        "decided_at": "2026-10-05T06:42:03+00:00",
+    }  # its own now(), seconds later
     rows = [
         _keyed(_failed(5, kind="registry_write_failed", theta="a"), run, 1),
-        _keyed(_failed(5, kind="preregistration_failed", theta="b"), run, 2),
+        _keyed(second, run, 2),
     ]
     s = W.flip_streaks(rows)["weather"]
     assert s.count == 1 and not s.pages
