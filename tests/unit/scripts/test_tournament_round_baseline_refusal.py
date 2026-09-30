@@ -352,35 +352,73 @@ def test_dry_run_refuses_and_writes_nothing(tmp_path, monkeypatch, env, capsys):
     assert _files(tmp_path) == before
 
 
-@pytest.mark.parametrize(
+_TICKET_LIMITS = pytest.mark.parametrize(
     "limit", [[], ["--max-tickets", "3"], ["--max-tickets", "0"]], ids=["default", "3", "0"]
 )
-@pytest.mark.parametrize(
+_TICKET_FLAGS = pytest.mark.parametrize(
     "flag", [[], ["--skip-promote"], ["--dry-run"]], ids=["plain", "skip", "dry"]
 )
-def test_ticket_mode_refuses_before_a_pending_ticket_is_claimed(
+
+
+def _stub_the_round(monkeypatch: pytest.MonkeyPatch, mod: Any, tournament_cls: Any) -> list[str]:
+    """Record every step past the refusal, each stub returning what the real step returns
+    (tau: a None stub made the TK mutant die on a TypeError, not on the rc it asserts)."""
+    calls: list[str] = []
+    returns = {
+        "run": [],
+        "score_active_challengers": [],
+        "record_family_matrix": "",
+        "maybe_auto_promote": {"n_entries": 0, "n_promoted": 0},
+        "complete_pending_tickets": {},
+    }
+    for fn, value in returns.items():
+        monkeypatch.setattr(mod, fn, lambda *a, _fn=fn, _v=value, **k: calls.append(_fn) or _v)
+    monkeypatch.setattr(
+        tournament_cls, "prune_underperformers", lambda self, **k: calls.append("prune") or []
+    )
+    return calls
+
+
+@_TICKET_LIMITS
+@_TICKET_FLAGS
+def test_weather_ticket_mode_is_refused_at_parse_time_before_the_bar_is_asked(
     tmp_path, monkeypatch, env, capsys, limit, flag
 ):
-    """M1's record is one per WEEKLY run (PR-A). A ticket-mode run on a state with no bar
-    refuses, rc 1, with a ticket PENDING, whatever its limit and flags: no queue is
-    opened (so nothing is claimed), nothing is scored, pruned or promoted, and no
-    family_run row is appended."""
+    """#2423: weather runs only with --all-active. Ticket mode is refused by parser.error,
+    rc 2, before this refusal is reached: nothing is opened, scored, pruned or promoted,
+    and no family_run row is appended."""
     mod = _round_script()
     env["queue"].return_value.claim_next.return_value = MagicMock(challenger_name="wx_pending")
-    calls: list[str] = []
-    for fn in (
-        "run",
-        "score_active_challengers",
-        "record_family_matrix",
-        "maybe_auto_promote",
-        "complete_pending_tickets",
-    ):
-        monkeypatch.setattr(mod, fn, lambda *a, _fn=fn, **k: calls.append(_fn))
-    monkeypatch.setattr(
-        WeatherTournament, "prune_underperformers", lambda self, **k: calls.append("prune") or []
+    calls = _stub_the_round(monkeypatch, mod, WeatherTournament)
+    with pytest.raises(SystemExit) as raised:
+        _main(monkeypatch, ["--domain", "weather", *limit, *flag, "--as-of", AS_OF])
+    assert raised.value.code == 2
+    err = capsys.readouterr().err
+    assert mod.WEATHER_TICKET_MODE_REFUSAL in err and "REFUSED domain=" not in err
+    env["queue"].assert_not_called()
+    assert calls == [] and env["rows"] == []
+
+
+@_TICKET_LIMITS
+@_TICKET_FLAGS
+def test_ticket_mode_on_a_domain_with_no_bar_refuses_before_a_pending_ticket_is_claimed(
+    tmp_path, monkeypatch, env, capsys, limit, flag
+):
+    """(a) is not weather-only: a ticket-mode run of a domain with no bar (crypto built
+    without its static bar) refuses, rc 1, with a ticket PENDING, whatever its limit and
+    flags: no queue is opened, nothing is scored, pruned or promoted, and no row is
+    appended. With type-correct stubs, the TK mutant (a positive limit escapes the
+    refusal) dies on the rc."""
+    mod = _round_script()
+    monkeypatch.setitem(
+        env["tr"]._FACTORIES,
+        "crypto",
+        lambda: CryptoTournament(state_path=tmp_path / "c.json", baseline_ic=None),
     )
-    assert _main(monkeypatch, ["--domain", "weather", *limit, *flag, "--as-of", AS_OF]) == 1
-    assert "REFUSED domain=weather" in capsys.readouterr().err
+    env["queue"].return_value.claim_next.return_value = MagicMock(challenger_name="cr_pending")
+    calls = _stub_the_round(monkeypatch, mod, CryptoTournament)
+    assert _main(monkeypatch, ["--domain", "crypto", *limit, *flag, "--as-of", AS_OF]) == 1
+    assert "REFUSED domain=crypto" in capsys.readouterr().err
     env["queue"].assert_not_called()
     assert calls == [] and env["rows"] == []
 
