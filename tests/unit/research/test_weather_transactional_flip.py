@@ -308,3 +308,57 @@ def test_control_no_other_tournament_overrides_the_flip():
             out.add(cls)
         stack.extend(cls.__subclasses__())
     assert {c for c in out if "_flip_to_shadow" in c.__dict__} == {WeatherTournament}
+
+
+def test_the_flip_is_bound_to_the_version_the_loop_read(tmp_path, monkeypatch):
+    """F7. The loop read the θ at v1 and its decision is about v1. Another writer
+    re-registers it at v2 BEFORE the flip is even built. A flip that re-read the version
+    there would move v2, a model no gate judged; bound to the loop's read, it is refused."""
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    version = int(reg.get(spec.name).version)
+    tx = _TxRegistry(reg)
+    real = t._flip_to_shadow
+
+    def rewritten_first(model_id: str, *a: Any, **kw: Any) -> Any:
+        reg.register(replace(reg.get(model_id), version=version + 1))  # after the loop's read
+        return real(model_id, *a, **kw)
+
+    monkeypatch.setattr(t, "_flip_to_shadow", rewritten_first)
+    d = _decide(t, tx)[spec.name]
+    assert (reg.get(spec.name).status, int(reg.get(spec.name).version)) == (
+        "experimental", version + 1,
+    )  # fmt: skip
+    assert d.promoted is False and d.reason.code == ReasonCode.TRANSITION_REFUSED, d.reason
+    assert tx.prereg_rows == []
+
+
+class _MovesAtTheSecondRead:
+    """#2410's verdict residual, exactly: S3-pre's hook reads the θ experimental, and by
+    the base loop's own read (the second ``get``) another writer has moved it."""
+
+    def __init__(self, tx: _TxRegistry, model_id: str, to: str) -> None:
+        self._tx, self._model_id, self._to, self._n = tx, model_id, to, 0
+
+    def get(self, model_id: str) -> Any:
+        if model_id == self._model_id:
+            self._n += 1
+            if self._n == 2:
+                self._tx._reg.promote(model_id, self._to)
+        return self._tx.get(model_id)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tx, name)
+
+
+def test_the_verdict_residual_a_move_between_the_hook_and_the_loop_read(tmp_path, monkeypatch):
+    """#2410's verdict (issuecomment-5898289332): "a status change between the hook's read
+    and the base loop's read could promote a θ that just left experimental". On 799a7ec99
+    the loop promoted it from paper_active into shadow; the conditional flip refuses."""
+    wp, t, reg, specs = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    (spec,) = specs.values()
+    tx = _TxRegistry(reg)
+    d = _decide(t, _MovesAtTheSecondRead(tx, spec.name, "paper_active"))[spec.name]
+    assert reg.get(spec.name).status == "paper_active"
+    assert d.promoted is False and d.reason.code == ReasonCode.TRANSITION_REFUSED, d.reason
+    assert tx.prereg_rows == []
