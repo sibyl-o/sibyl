@@ -199,7 +199,9 @@ class PrecipTimingScanner(TradingStrategy):
                 quantity=quantity,
                 price_cents=entry.price_cents,
                 edge_cents=edge,
-                model_prob=adjusted_prob,
+                # SIDE-RELATIVE, as the settle bus and the ensemble read it; the P(YES) rides in
+                # `forecast_prob`, which the ledger records (#2165).
+                model_prob=entry.side_prob(adjusted_prob),
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
                 metadata={
@@ -211,6 +213,7 @@ class PrecipTimingScanner(TradingStrategy):
                         else "steady"
                     ),
                     "city": city,
+                    "forecast_prob": float(adjusted_prob),
                 },
             )
         ]

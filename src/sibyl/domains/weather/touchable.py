@@ -44,6 +44,14 @@ class TouchableEntry:
     edge_cents: int
     kelly_fraction: float
 
+    def side_prob(self, p_yes: float) -> float:
+        """``p_yes`` on the side this entry trades: a Signal's ``model_prob`` is
+        SIDE-RELATIVE (the bus contract, ``SettlementEvent.prob_yes``, which flips a
+        ``side="no"`` value back; ``SignalEnsembleStrategy`` relies on it). P(YES) for a
+        YES entry, 1 - P(YES) for a NO one. #2165: four weather strategies emitted P(YES)
+        with side NO, so every NO bet they won scored as a confident miss."""
+        return float(p_yes) if self.side_yes else 1.0 - float(p_yes)
+
 
 def touchable_entry(
     *,

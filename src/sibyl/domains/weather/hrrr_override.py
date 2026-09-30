@@ -289,7 +289,9 @@ class HRRROverrideStrategy(TradingStrategy):
                 # The edge this order can capture — the one gated on above and sized from.
                 # The mid-based `edge` is a pre-filter only; no order trades at the mid.
                 edge_cents=total_edge,
-                model_prob=blended_prob,
+                # SIDE-RELATIVE, as the settle bus and the ensemble read it; the P(YES) rides in
+                # `forecast_prob`, which the ledger records (#2165).
+                model_prob=entry.side_prob(blended_prob),
                 confidence=prediction.get("confidence", 0.5),
                 strategy=self.name,
                 metadata={
@@ -300,6 +302,7 @@ class HRRROverrideStrategy(TradingStrategy):
                     "hrrr_weight": w,
                     "base_prob": base_prob,
                     "order_prob": order_prob,
+                    "forecast_prob": float(blended_prob),
                 },
             )
         ]
