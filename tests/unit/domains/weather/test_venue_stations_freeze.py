@@ -66,3 +66,13 @@ def test_the_scanner_ignores_what_is_not_an_import_of_it(tmp_path, source):
     pkg.mkdir(parents=True)
     (pkg / "consumer.py").write_text(source)
     assert vs.importers_of_table(tmp_path) == set()
+
+
+def test_a_two_level_relative_import_is_resolved_from_its_own_package(tmp_path):
+    pkg = tmp_path / "sibyl" / "domains" / "weather" / "sub"
+    pkg.mkdir(parents=True)
+    (pkg / "consumer.py").write_text("from .. import venue_stations\n")
+    (pkg / "sibling.py").write_text(
+        "from . import venue_stations\n"
+    )  # sub.venue_stations: not the table
+    assert vs.importers_of_table(tmp_path) == {"sibyl/domains/weather/sub/consumer.py"}

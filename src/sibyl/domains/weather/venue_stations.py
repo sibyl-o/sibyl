@@ -382,7 +382,7 @@ def _imports_table(tree: ast.AST, module: str, is_package: bool) -> bool:
             base = node.module or ""
             if node.level:
                 anchor = package.split(".")
-                anchor = anchor[: len(anchor) - (node.level - 1)] if node.level > 1 else anchor
+                anchor = anchor[: len(anchor) - (node.level - 1)]
                 base = ".".join([*anchor, *([node.module] if node.module else [])])
             if base == TABLE_MODULE or base.startswith(TABLE_MODULE + "."):
                 return True

@@ -79,47 +79,49 @@ def _rules(series, old, new):
     return {series: SNAPSHOT["series"][series]["rules_primary"].replace(old, new)}
 
 
-@pytest.mark.parametrize(
-    ("label", "venue"),
-    [
-        ("station code", lambda: _venue(rules=_rules("KXHIGHCHI", "(CLIMDW)", "(CLIORD)"))),
-        (
-            "source text",
-            lambda: _venue(
-                rules=_rules("KXHIGHNY", "The Weather Company", "the National Weather Service")
-            ),
-        ),  # fmt: skip
-        (
-            "city phrase",
-            lambda: _venue(
-                rules=_rules("KXHIGHDEN", "recorded at Denver", "recorded at Denver Intl")
-            ),
-        ),  # fmt: skip
-        ("settlement source", lambda: _venue(sources={"KXHIGHLAX": ["National Weather Service"]})),
-        (
-            "unreadable text",
-            lambda: _venue(rules={"KXHIGHMIA": "The market resolves on the high temperature."}),
-        ),  # fmt: skip
-        ("removed series", lambda: _venue(closed=("KXHIGHTBOS",))),
-        ("known-inactive series now active", lambda: _venue(opened=("KXHIGHTEGLL",))),
-        (
-            "brand-new series",
-            lambda: _venue(
-                extra={
-                    "KXHIGHTXYZ": {
-                        "sample_market": "KXHIGHTXYZ-26OCT01-T80",
-                        "rules_primary": SNAPSHOT["series"]["KXHIGHNY"]["rules_primary"],
-                        "settlement_sources": ["The Weather Company"],
-                    }
-                }
-            ),
-        ),  # fmt: skip
-    ],
-)
-def test_every_drift_is_critical(label, venue):
+_NY_RULES = SNAPSHOT["series"]["KXHIGHNY"]["rules_primary"]
+_NEW = {"sample_market": "KXHIGHTXYZ-26OCT01-T80", "rules_primary": _NY_RULES, "settlement_sources": ["The Weather Company"]}  # fmt: skip
+_DRIFTS = [
+    (
+        "KXHIGHCHI",
+        "station_or_source",
+        lambda: _venue(rules=_rules("KXHIGHCHI", "(CLIMDW)", "(CLIORD)")),
+    ),  # fmt: skip
+    (
+        "KXHIGHNY",
+        "station_or_source",
+        lambda: _venue(
+            rules=_rules("KXHIGHNY", "The Weather Company", "the National Weather Service")
+        ),
+    ),  # fmt: skip
+    (
+        "KXHIGHDEN",
+        "station_or_source",
+        lambda: _venue(rules=_rules("KXHIGHDEN", "recorded at Denver", "recorded at Denver Intl")),
+    ),  # fmt: skip
+    (
+        "KXHIGHLAX",
+        "settlement_sources",
+        lambda: _venue(sources={"KXHIGHLAX": ["National Weather Service"]}),
+    ),  # fmt: skip
+    (
+        "KXHIGHMIA",
+        "unparseable_rules",
+        lambda: _venue(rules={"KXHIGHMIA": "The market resolves on the high temperature."}),
+    ),  # fmt: skip
+    ("KXHIGHTBOS", "removed_series", lambda: _venue(closed=("KXHIGHTBOS",))),
+    ("KXHIGHTEGLL", "new_series", lambda: _venue(opened=("KXHIGHTEGLL",))),
+    ("KXHIGHTXYZ", "new_series", lambda: _venue(extra={"KXHIGHTXYZ": _NEW})),
+]
+
+
+@pytest.mark.parametrize(("series", "kind", "venue"), _DRIFTS)
+def test_every_drift_is_critical_and_named_by_kind(series, kind, venue):
     crit = _critical(_run(venue()))
-    assert len(crit) == 1, label
+    assert len(crit) == 1
     assert crit[0].measured["drift_count"] == 1
+    assert crit[0].measured["drift"][series]["kind"] == kind
+    assert series in crit[0].headline
 
 
 def test_the_critical_names_the_series_and_both_values():
@@ -148,6 +150,9 @@ def test_non_daily_and_low_series_are_not_its_business():
     listing_fetch = fetch
 
     def with_noise(url):
+        # Both noise series trade: only the daily-HIGH filter keeps them out.
+        if "series_ticker=KXHIGHNYW&" in url or "series_ticker=KXLOWTNYC&" in url:
+            return {"markets": [{"ticker": "X-26OCT01-T80", "rules_primary": _NY_RULES}]}
         out = listing_fetch(url)
         if "/series?" in url:
             out = copy.deepcopy(out)
@@ -217,3 +222,28 @@ def test_importing_the_probe_does_not_load_the_weather_domain():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+def test_requests_are_paced_by_pause_s(monkeypatch):
+    slept = []
+    monkeypatch.setattr(vr.time, "sleep", slept.append)
+    fetch = _venue()
+    list(vr.VenueRulesProbe(fetch_json=fetch, pause_s=0.5).run())
+    assert slept == [0.5] * (len(fetch.calls) - 1)
+
+
+def test_a_paginated_listing_is_read_to_the_end():
+    fetch = _venue()
+
+    def paged(url):
+        if "/series?" in url:
+            series = fetch(url)["series"]
+            half = len(series) // 2
+            if "cursor=" in url:
+                return {"series": series[half:]}
+            return {"series": series[:half], "cursor": "page2"}
+        return fetch(url)
+
+    findings = _run(paged)
+    assert _critical(findings) == []
+    assert findings[0].measured["daily_high_series_listed"] == 48
