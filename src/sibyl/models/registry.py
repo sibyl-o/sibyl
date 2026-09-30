@@ -374,6 +374,12 @@ class ModelRegistry:
         to run it in and REFUSES it (``ValueError``): a caller cannot get a non-atomic
         write while believing it atomic.
 
+        The JSON backend is BEST EFFORT, and every call says so (a WARNING naming the
+        backend). Its conditions hold only against THIS process's in-memory snapshot of the
+        registry, and its write is not atomic across processes: a concurrent writer's
+        update can be lost (the last file write wins), and there is no advisory lock and no
+        unique index. Production is the PG backend.
+
         Returns True when written, and False when a precondition does not hold (the
         source moved, the tier is occupied) or a partial unique index caught a
         concurrent claimant (a WARNING). Anything else, e.g. the database being down,
@@ -399,6 +405,16 @@ class ModelRegistry:
                 reason=reason,
                 then=then,
             )
+        logger.warning(
+            "registry transition %s v%s %s -> %s on the %s backend: BEST EFFORT (conditional "
+            "only on this process's snapshot, not atomic across processes; a concurrent "
+            "writer's update can be lost)",
+            model_id,
+            version,
+            expected,
+            to,
+            self._backend,
+        )
         entry = self._entries.get(model_id)
         if entry is None or entry.status != expected or int(entry.version) != int(version):
             return False

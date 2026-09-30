@@ -109,17 +109,52 @@ def test_the_fence_refuses_unless_the_canary_service_is_inactive(state: str) -> 
     assert db.reads == 0 and db.store == {}
 
 
+def _systemctl(load: str, active: str, active_rc: int) -> Any:
+    """A fake ``subprocess.run`` answering ``systemctl show -p LoadState`` and
+    ``systemctl is-active`` as systemd does."""
+
+    def run(argv: list[str], **kw: Any) -> Any:
+        if argv[1] == "show":
+            return subprocess.CompletedProcess(argv, 0, stdout=load + "\n")
+        assert argv[1] == "is-active", argv
+        return subprocess.CompletedProcess(argv, active_rc, stdout=active + "\n")
+
+    return run
+
+
 def test_without_systemctl_the_fence_fails_closed() -> None:
     def no_systemctl(*a: Any, **k: Any) -> Any:
         raise FileNotFoundError("systemctl")
 
     assert B.canary_service_state(run=no_systemctl).startswith("unknown:")
 
-    def says(out: str) -> Any:
-        return lambda *a, **k: subprocess.CompletedProcess(a, 3, stdout=out + "\n")
 
-    assert B.canary_service_state(run=says("inactive")) == "inactive"
-    assert B.canary_service_state(run=says("active")) == "active"
+def test_the_fence_opens_only_for_a_loaded_inactive_unit() -> None:
+    assert B.canary_service_state(run=_systemctl("loaded", "inactive", 3)) == "inactive"
+
+
+@pytest.mark.parametrize(
+    ("load", "active", "rc", "named"),
+    [
+        # tau's verify: a unit that does not exist prints "inactive" (rc 4) to is-active
+        ("not-found", "inactive", 4, "LoadState=not-found"),
+        # a MASKED unit answers "inactive" with rc 3: only the LoadState check refuses it
+        ("masked", "inactive", 3, "LoadState=masked"),
+        ("loaded", "inactive", 4, "inactive (is-active rc=4)"),
+        ("loaded", "active", 0, "active (is-active rc=0)"),
+        ("loaded", "activating", 3, "activating (is-active rc=3)"),
+        ("loaded", "failed", 3, "failed (is-active rc=3)"),
+    ],
+    ids=["missing-unit", "masked", "inactive-but-rc4", "active", "activating", "failed"],
+)
+def test_the_fence_refuses_anything_else_and_names_it(
+    load: str, active: str, rc: int, named: str
+) -> None:
+    state = B.canary_service_state(run=_systemctl(load, active, rc))
+    assert state != "inactive" and named in state
+    db = _Db([_archived()])
+    assert B.main(["--apply"], _db=db, _state=state) == 2
+    assert db.store == {}
 
 
 def test_a_dry_run_writes_nothing() -> None:

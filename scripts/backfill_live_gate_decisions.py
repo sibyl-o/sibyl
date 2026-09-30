@@ -7,8 +7,9 @@ decision only to ``research_verdicts`` (``stage = 'live_look1'``). S3a's actuato
 ``ON CONFLICT DO NOTHING`` (the first record wins), so no first decision is lost across
 the cutover.
 
-FENCED: it REFUSES unless ``sibyl-autopilot-canary.service`` is ``inactive`` (F9: stopping
-the timer does not stop an in-flight oneshot). The operator stops the timer, waits for
+FENCED: it REFUSES unless ``sibyl-autopilot-canary.service`` is LOADED and ``inactive`` (F9:
+stopping the timer does not stop an in-flight oneshot; a unit that does not exist is not
+"inactive"). The operator stops the timer, waits for
 the service to be inactive, runs this, then restarts the timer. Where ``systemctl`` cannot
 answer (not on gmk), it refuses: the fence fails closed.
 
@@ -76,18 +77,32 @@ _INSERT_STORE = """
 
 
 def canary_service_state(run: Any = subprocess.run) -> str:
-    """``systemctl is-active <canary>``'s answer, or ``unknown: ...`` when it cannot answer."""
+    """``"inactive"`` ONLY when the SYSTEM-scope canary unit exists and is inactive: its
+    ``LoadState`` is ``loaded`` AND ``systemctl is-active`` prints ``inactive`` with exit
+    code 3. Anything else comes back as a named reason, and the fence refuses it.
+
+    ``is-active`` alone is not enough: for a unit that does not exist it ALSO prints
+    ``inactive`` (exit code 4), which would open the fence on a typo or a renamed unit. The
+    live canary is the system-scope unit (its timer is enabled there; gmk's user-scope
+    copy is disabled, read-only 2026-09-30T03:29Z)."""
     try:
-        proc = run(
+        load = run(
+            ["systemctl", "show", "-p", "LoadState", "--value", CANARY_SERVICE],
+            capture_output=True, text=True, timeout=15, check=False,
+        )  # fmt: skip
+        active = run(
             ["systemctl", "is-active", CANARY_SERVICE],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
+            capture_output=True, text=True, timeout=15, check=False,
+        )  # fmt: skip
     except (OSError, subprocess.SubprocessError) as exc:
         return f"unknown: {type(exc).__name__}: {exc}"
-    return (proc.stdout or "").strip() or f"unknown: rc={proc.returncode}"
+    load_state = (load.stdout or "").strip()
+    if load.returncode != 0 or load_state != "loaded":
+        return f"not loaded: LoadState={load_state or '?'} (rc={load.returncode})"
+    state = (active.stdout or "").strip()
+    if state == "inactive" and active.returncode == 3:
+        return "inactive"
+    return f"{state or 'unknown'} (is-active rc={active.returncode})"
 
 
 def _as_dict(value: Any) -> dict[str, Any]:

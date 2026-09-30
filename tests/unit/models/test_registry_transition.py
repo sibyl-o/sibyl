@@ -432,3 +432,15 @@ def test_pg_a_missing_log_table_raises_it_is_not_a_lost_race(
     with pytest.raises(_UndefinedTable):
         _move(reg, "theta_b", expected="experimental", to="deprecated")
     assert db.rows["theta_b"]["status"] == "experimental" and db.log == []
+
+
+def test_the_json_backend_warns_every_caller_it_is_best_effort(
+    reg: ModelRegistry, caplog: pytest.LogCaptureFixture
+) -> None:
+    """tau's verify: the WARNING was the weather flip's alone; the canary's revoke and
+    retire will call transition() too. On JSON, every call says it is best effort."""
+    with caplog.at_level("WARNING", logger="sibyl.models.registry"):
+        assert _move(reg, "theta_a", expected="shadow_production", to="deprecated")
+        assert _move(reg, "theta_a", expected="experimental", to="deprecated") is False
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2 and all("json backend: BEST EFFORT" in m for m in warnings)
