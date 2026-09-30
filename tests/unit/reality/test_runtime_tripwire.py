@@ -1,7 +1,7 @@
 """The runtime tripwire (conftest.py): what it catches, and that sibyl.reality runs under it.
 
 The AST check bounds accidental coupling by the constructs it names; the tripwire covers
-the imports a reality test executes through the finders while it is armed (its residuals
+the loads a reality test executes through sys.meta_path while it is armed (its residuals
 are named in conftest.py). Each test here arms it (the autouse fixture, the collection
 arm, or the context manager directly) and says what it must record.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import runpy
 import sys
 import types
 from pathlib import Path
@@ -87,16 +88,34 @@ def test_asking_whether_a_forbidden_name_is_a_module_loads_nothing(reality_tripw
     assert reality_tripwire.tripped == []
 
 
-def test_a_load_through_the_wires_own_spec_is_recorded_even_when_swallowed(reality_tripwire):
+def test_a_load_through_the_wires_own_spec_raises_and_is_recorded_even_when_swallowed(
+    reality_tripwire,
+):
     """Round 5: find_spec consults the finders, so it hands back the wire's spec, and calling
-    that loader's exec_module directly never runs create_module. The raise can be
-    swallowed; the record is what fails the test, so exec_module records too."""
+    that loader's exec_module directly never runs create_module. It raises, and the raise
+    can be swallowed; the record is what fails the test, so exec_module records too."""
     spec = importlib.util.find_spec("sibyl.learning")
     assert spec is not None and isinstance(spec.loader, Tripwire)
+    with pytest.raises(RealityTripwire):
+        spec.loader.exec_module(types.ModuleType("sibyl.learning"))
+    assert reality_tripwire.tripped == ["sibyl.learning"]
     try:
         spec.loader.exec_module(types.ModuleType("sibyl.learning"))
     except BaseException:
         pass
+    assert reality_tripwire.tripped == ["sibyl.learning", "sibyl.learning"]
+    reality_tripwire.tripped.clear()
+
+
+def test_running_a_forbidden_module_with_runpy_raises_and_is_recorded(reality_tripwire):
+    """runpy asks the finders too, then the loader for its code: that refuses and records,
+    rather than failing on a missing get_code (an AttributeError, an ordinary Exception a
+    caller's `except Exception` would swallow unrecorded)."""
+    with pytest.raises(RealityTripwire):
+        try:
+            runpy.run_module("sibyl.learning")
+        except Exception:
+            pass
     assert reality_tripwire.tripped == ["sibyl.learning"]
     reality_tripwire.tripped.clear()
 

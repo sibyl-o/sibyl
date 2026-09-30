@@ -1,11 +1,12 @@
 """A RUNTIME tripwire for sibyl.reality's independence from the settle path.
 
-What it guarantees: while it is armed, an import of sibyl.learning or sibyl.research (or
-any submodule) that goes through the import system's finders fails the test, or the
-module's collection, and is recorded even if caught. The residuals below are what it
-cannot see. The AST check in test_independence.py bounds accidental coupling by the
-constructs it names, and three rounds showed that list does not converge; this covers the
-imports reality's own tests EXECUTE through the finders while it is armed.
+What it guarantees: while it is armed, a load of sibyl.learning or sibyl.research (or any
+submodule) whose spec is found through sys.meta_path, where its finder is first, fails
+the test, or the module's collection, and is recorded even if caught: an import, a
+find_spec whose loader is then run, runpy. The residuals below are what it cannot see.
+The AST check in test_independence.py bounds accidental coupling by the constructs it
+names, and three rounds showed that list does not converge; this covers the loads
+reality's own tests EXECUTE through sys.meta_path while it is armed.
 
 - Modules another test already imported are HIDDEN for the test's duration (removed from
   sys.modules and from the `sibyl` package's attributes, restored after), so an import of
@@ -27,9 +28,14 @@ executes armed. No non-exempt test under tests/unit/reality loads either package
 when this landed: the whole directory collects and passes with the tripwire on). A test
 that must is marked `@pytest.mark.reality_tripwire_exempt("<why>")`.
 
-Residuals, named (the tripwire sees NAMES through the import system, only while armed):
-- a load by PATH under another name: ``spec_from_file_location("x", ".../sibyl/learning/
-  m.py")`` + ``exec_module`` never asks a finder for a forbidden name;
+Residuals, named (the tripwire sees NAMES asked of sys.meta_path, only while armed):
+- any spec built, or source executed, WITHOUT consulting sys.meta_path, under ANY name,
+  the forbidden name itself included: ``spec_from_file_location``, ``PathFinder`` or
+  ``FileFinder`` ``find_spec`` called directly, then ``exec_module``; or ``exec`` of the
+  source;
+- a reload of a retained module hidden from sys.modules: ``importlib.reload`` refuses it
+  (ImportError, an ordinary Exception) before asking any finder, so nothing forbidden
+  runs, and nothing is recorded;
 - a SUBPROCESS: the child has its own import system and its own sys.meta_path;
 - sys.meta_path MUTATION: code that removes or reorders the finder, or inserts one ahead
   of it;
@@ -39,6 +45,10 @@ Residuals, named (the tripwire sees NAMES through the import system, only while 
   above, or by code outside this directory) stays usable without another import;
 - a test-owned THREAD still running after the test's teardown checked the record;
 - this conftest's own imports, which run before either arming (stdlib and pytest only).
+
+One side effect, only after a test that already failed: a reload the wire refused (the
+module put back in sys.modules first) leaves that module's ``__loader__`` pointing at the
+Tripwire after teardown.
 
 The exempt marker skips both the hiding and the check: it is for a test that must load
 the settle path, named with its reason, never a way around the tripwire.
@@ -95,6 +105,10 @@ class Tripwire(importlib.abc.MetaPathFinder, importlib.abc.Loader):
         # Reached without create_module when a caller runs this spec's loader itself:
         # find_spec hands out the wire's spec.
         raise self._trip(module.__name__)
+
+    def get_code(self, fullname: str) -> Any:
+        # runpy asks the loader for the module's code instead of loading it.
+        raise self._trip(fullname)
 
 
 def assert_untripped(wire: Tripwire) -> None:

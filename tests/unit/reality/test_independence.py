@@ -1513,12 +1513,13 @@ class TestAnAllowlistNotADenylist:
     (the rules in _independence_violations). Over those constructs it is still a denylist,
     and three rounds showed it does not converge: each round's panel found classes the last
     had not named (round 3's adjudication, seven). So:
-    - the RUNTIME tripwire (tests/unit/reality/conftest.py) covers the imports reality's own
-      tests EXECUTE through the finders while it is armed (around each test, and around
-      each test module's collection): an import of sibyl.learning or sibyl.research there
+    - the RUNTIME tripwire (tests/unit/reality/conftest.py) covers the loads reality's own
+      tests EXECUTE through sys.meta_path while it is armed (around each test, and around
+      each test module's collection): a load of sibyl.learning or sibyl.research there
       fails the test or the collection, and is recorded even if caught. Its residuals
-      (loads by path, subprocesses, meta_path mutation, fixture windows outside the
-      arming, retained references, test-owned threads) are named in conftest.py;
+      (specs built or source executed without consulting sys.meta_path, under any name;
+      subprocesses; meta_path mutation; fixture windows outside the arming; retained
+      references; test-owned threads; a refused reload) are named in conftest.py;
     - deliberate evasion outside both is caught by review.
 
     Known RESIDUAL classes, blind to this check (the tripwire catches them only on a path a
