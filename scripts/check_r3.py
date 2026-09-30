@@ -25,8 +25,12 @@ evidence, never an input):
 * **Freshness:** a book whose newest settle is older than 72 h at the look is INSUFFICIENT
   ("settler stale"). Weather settles daily across five stations; three days of silence is
   a dead settler or a stranded book.
-* **Positions on finalized markets:** a position the checkpoint (or the ledger) still holds
-  on a market the venue has finalized is a FAIL.
+* **Positions on finalized markets (not windowed):** a position the checkpoint or the ledger
+  still holds on a market the venue has finalized is a FAIL. "Finalized" is the
+  determination store's word, whichever Kalshi endpoint it was captured from (the live
+  /markets 404s an old market; the store's writer reads /historical/markets). A held
+  position with no final determination once the venue's time is up (the bound above, or no
+  day in the ticker) is an ADR-031 coverage FAIL, named, never a silent pass.
 * **The cash identity, over all history:** the checkpoint's initial equity equals the config
   bankroll plus every ``_BANKROLL_`` row of the ledger, and folding the ledger reproduces
   the checkpoint's cash and realized P&L. It proves the deposit accounting and that ledger
@@ -145,6 +149,8 @@ class BookResult:
     #: every failing settle, named
     failing: list[dict[str, Any]] = field(default_factory=list)
     stranded: list[str] = field(default_factory=list)
+    #: held positions past the venue's settlement bound with no final determination
+    unresolved: list[str] = field(default_factory=list)
     identity: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -157,6 +163,7 @@ class BookResult:
             "newest_settle": self.newest_settle,
             "failing": self.failing,
             "stranded": self.stranded,
+            "unresolved": self.unresolved,
             "identity": self.identity,
         }
 
@@ -188,6 +195,17 @@ def _final(cid: str, verdicts: VenueVerdicts) -> bool:
         and cid not in verdicts.unfinalized
         and cid not in verdicts.contradictory
     )
+
+
+def _why_not_final(cid: str, verdicts: VenueVerdicts) -> str:
+    """Why the store holds no final determination for ``cid``, in the report's words."""
+    if cid in verdicts.contradictory:
+        return "its captures contradict each other"
+    if cid in verdicts.unreadable:
+        return "the venue's answer is unreadable"
+    if cid in verdicts.decided:
+        return "decided on determined captures only, never finalized"
+    return "no determination in the store"
 
 
 def grade_book(
@@ -264,12 +282,28 @@ def grade_book(
     elif look - newest > STALE_SETTLE:
         insufficient.append(f"settler stale (newest settle {newest.isoformat()})")
 
-    stranded = sorted(
-        {cid for cid in checkpoint.open_position_ids if _final(cid, verdicts)} | set(rec.stranded)
-    )
+    # The positions leg is NOT windowed. "Finalized" is the determination store's word,
+    # whichever Kalshi endpoint it was captured from: the live /markets 404s a settled
+    # market after about 2-3 months, and the store's writer takes it from
+    # /historical/markets then (tau's ruling, 2026-09-30). A held position whose market
+    # the store has not finalized once the venue's time is up (VENUE_SETTLEMENT_BOUND past
+    # the target day, or no day in the ticker) is an ADR-031 coverage failure, named:
+    # never a silent pass, never INSUFFICIENT.
+    held = checkpoint.open_position_ids | rec.tracker.open_position_ids
+    stranded = sorted({cid for cid in held if _final(cid, verdicts)} | set(rec.stranded))
     if stranded:
         fails.append(
             f"{len(stranded)} position(s) held on a finalized market: {', '.join(stranded)}"
+        )
+    unresolved = [
+        f"{cid} ({_why_not_final(cid, verdicts)})"
+        for cid in sorted(held - set(stranded))
+        if _past_the_settlement_bound(cid, look) is not False
+    ]
+    if unresolved:
+        fails.append(
+            f"{len(unresolved)} position(s) held past the venue's settlement bound on a market "
+            f"with no final determination (an ADR-031 coverage failure): {', '.join(unresolved)}"
         )
 
     reseeded = sum(
@@ -312,6 +346,7 @@ def grade_book(
         newest_settle=newest.isoformat() if newest else None,
         failing=failing,
         stranded=stranded,
+        unresolved=unresolved,
         identity=identity,
     )
 

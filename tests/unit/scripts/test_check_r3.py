@@ -559,6 +559,113 @@ def test_a_position_on_a_market_not_finally_decided_is_not_stranded(why):
     assert r.stranded == [] and r.state is R.State.PASS, r.reasons
 
 
+# ── positions past the settlement bound (tau's ruling, 2026-09-30) ───────────────────────
+#
+# Kalshi's LIVE /markets 404s a settled market after about 2-3 months; the archive,
+# /trade-api/v2/historical/markets, still serves it (KXHIGHCHI-26JUL15-T96: 404 live;
+# archive finalized, result yes; verified by sibyl-26, 2026-09-30T01:22Z). check_r3 never
+# calls Kalshi: it decides "finalized" from the determination store (venue_verdicts over
+# venue_determination), so the archive consult belongs to the store's writer. At THIS
+# decision point the ruling reads: a held position on a market the store has finalized
+# (from either source) is stranded; one the store holds no final determination for, once
+# the venue's time is up (VENUE_SETTLEMENT_BOUND past the target day, or no day in the
+# ticker), is an ADR-031 coverage FAIL, named. It is never a silent pass, and never
+# INSUFFICIENT. The positions leg is not windowed.
+
+OLD = LOOK - timedelta(days=80)  # target day ~80 days back: the live endpoint's 404 regime
+
+
+def _held(b: Book, cid: str, at: datetime, key: str) -> None:
+    b.events.append(fill(cid, "yes", 40, 1, key, at))
+
+
+def test_an_old_position_the_store_finalized_from_the_archive_is_stranded():
+    """Live-404, archive-finalized: the store holds the archive's finalized capture."""
+    b = passing()
+    cid = _ticker(OLD, 71)
+    _held(b, cid, OLD, "f-old-final")
+    b.decided[cid] = True  # finalized (not in unfinalized)
+    r = b.grade()
+    assert r.state is R.State.FAIL and r.stranded == [cid]
+
+
+@pytest.mark.parametrize(
+    ("store", "why"),
+    [
+        ("absent", "no determination in the store"),
+        ("determined-only", "decided on determined captures only, never finalized"),
+        ("contradicted", "its captures contradict each other"),
+        ("unreadable", "the venue's answer is unreadable"),
+    ],
+)
+def test_an_old_position_with_no_final_determination_is_a_named_coverage_fail(store, why):
+    """Live-404, archive-not-found (``absent``), and every other way the store can lack a
+    final verdict once the venue's time is up: FAIL, named, never a silent pass."""
+    b = passing()
+    cid = _ticker(OLD, 72)
+    _held(b, cid, OLD, "f-old-open")
+    if store == "determined-only":
+        b.decided[cid] = True
+        b.unfinalized[cid] = OLD + timedelta(days=1)
+    elif store == "contradicted":
+        b.decided[cid] = True
+        b.contradictory.add(cid)
+    elif store == "unreadable":
+        b.unreadable.add(cid)
+    r = b.grade()
+    assert r.state is R.State.FAIL, r.reasons
+    assert r.stranded == [] and r.unresolved == [f"{cid} ({why})"]
+    assert any("past the venue's settlement bound" in x and "ADR-031 coverage" in x
+               and f"{cid} ({why})" in x for x in r.reasons), r.reasons  # fmt: skip
+
+
+def test_a_held_position_whose_ticker_names_no_day_is_a_named_coverage_fail():
+    b = passing()
+    _held(b, "KXWEIRD-NODATE", LOOK - timedelta(days=1), "f-nd-open")
+    r = b.grade()
+    assert r.state is R.State.FAIL and r.unresolved == [
+        "KXWEIRD-NODATE (no determination in the store)"
+    ]
+
+
+def test_the_bound_is_the_edge_for_a_held_position_with_no_determination():
+    """Target day D ends at D+1 00:00 UTC; the venue has until +10 days. At the edge it is
+    still within the venue's time; one second past, it FAILs."""
+    b = passing()
+    day = datetime(2026, 9, 10, tzinfo=UTC)
+    cid = _ticker(day, 73)
+    _held(b, cid, day, "f-edge")
+    edge = day + timedelta(days=1) + R.VENUE_SETTLEMENT_BOUND
+    assert b.grade(look=edge).unresolved == []
+    assert b.grade(look=edge + timedelta(seconds=1)).unresolved == [
+        f"{cid} (no determination in the store)"
+    ]
+
+
+@pytest.mark.parametrize("side", ["checkpoint only", "ledger only"])
+def test_either_holder_is_read_for_an_unresolved_position(side):
+    """The checkpoint's open positions and the ledger's open lots are both read."""
+    b = passing()
+    cid = _ticker(OLD, 74)
+    held = fill(cid, "yes", 40, 1, "f-one-side", OLD)
+    if side == "checkpoint only":
+        r = b.grade(checkpoint=fold_to_tracker([*b.events, held], BANKROLL))
+    else:
+        ck = b.checkpoint()
+        b.events.append(held)
+        r = b.grade(checkpoint=ck)
+    assert f"{cid} (no determination in the store)" in r.unresolved, r.reasons
+
+
+def test_control_a_recent_position_with_no_determination_is_not_a_fail():
+    """Within the venue's time, no capture yet is normal (the market may still be open)."""
+    b = passing()
+    cid = _ticker(LOOK - timedelta(days=1), 75)
+    _held(b, cid, LOOK - timedelta(days=1), "f-recent")
+    r = b.grade()
+    assert r.state is R.State.PASS and r.unresolved == [], r.reasons
+
+
 def test_the_production_reader_reads_the_ledger_strictly():
     """tau's ruling 5, at the seam the scorecard runs: a failed query raises out of the
     reader (and the book is a named FAIL), never an empty book."""
