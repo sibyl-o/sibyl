@@ -21,9 +21,11 @@ imports reality's own tests EXECUTE through the finders while it is armed.
 It is armed twice: around every test (the autouse fixture), and around the COLLECTION of
 every test module under this directory (``pytest_make_collect_report``), so a top-level
 import in a test module, which runs before any fixture, fails that module's collection.
-No test under tests/unit/reality loads either package (measured when this landed: the whole
-directory collects and passes with the tripwire on). A test that must is marked
-`@pytest.mark.reality_tripwire_exempt("<why>")`.
+And every sibyl.reality module, the package included, is re-imported FRESH under it
+(test_runtime_tripwire.py), so one another directory imported first, unarmed, still
+executes armed. No non-exempt test under tests/unit/reality loads either package (measured
+when this landed: the whole directory collects and passes with the tripwire on). A test
+that must is marked `@pytest.mark.reality_tripwire_exempt("<why>")`.
 
 Residuals, named (the tripwire sees NAMES through the import system, only while armed):
 - a load by PATH under another name: ``spec_from_file_location("x", ".../sibyl/learning/
@@ -77,15 +79,22 @@ class Tripwire(importlib.abc.MetaPathFinder, importlib.abc.Loader):
             return None
         return importlib.util.spec_from_loader(fullname, self)
 
-    def create_module(self, spec: Any) -> Any:
-        self.tripped.append(spec.name)
-        raise RealityTripwire(
-            f"{spec.name} loaded while a sibyl.reality test ran "
+    def _trip(self, name: str) -> RealityTripwire:
+        """RECORD, then hand back the error to raise: the raise can be swallowed, the
+        record cannot."""
+        self.tripped.append(name)
+        return RealityTripwire(
+            f"{name} loaded while a sibyl.reality test ran "
             "(the runtime tripwire, tests/unit/reality/conftest.py)"
         )
 
-    def exec_module(self, module: Any) -> None:  # pragma: no cover - create_module raises
-        raise RealityTripwire(module.__name__)
+    def create_module(self, spec: Any) -> Any:
+        raise self._trip(spec.name)
+
+    def exec_module(self, module: Any) -> None:
+        # Reached without create_module when a caller runs this spec's loader itself:
+        # find_spec hands out the wire's spec.
+        raise self._trip(module.__name__)
 
 
 def assert_untripped(wire: Tripwire) -> None:
@@ -132,7 +141,8 @@ def _armed_by_hand() -> Iterator[Tripwire]:
     try:
         yield wire
     finally:
-        sys.meta_path.remove(wire)
+        with contextlib.suppress(ValueError):  # already removed: nothing to undo
+            sys.meta_path.remove(wire)
         sys.modules.update(hidden)
         for attr, value in attrs.items():
             setattr(sibyl, attr, value)

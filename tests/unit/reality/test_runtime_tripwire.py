@@ -11,12 +11,13 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import sys
+import types
 from pathlib import Path
 
 import pytest
 
 from .conftest import RealityTripwire, Tripwire, assert_untripped, tripwire
-from .test_independence import _independence_violations
+from .test_independence import REALITY_MODULES, _independence_violations, _module_name
 
 
 def _load(path: Path, name: str):
@@ -86,6 +87,20 @@ def test_asking_whether_a_forbidden_name_is_a_module_loads_nothing(reality_tripw
     assert reality_tripwire.tripped == []
 
 
+def test_a_load_through_the_wires_own_spec_is_recorded_even_when_swallowed(reality_tripwire):
+    """Round 5: find_spec consults the finders, so it hands back the wire's spec, and calling
+    that loader's exec_module directly never runs create_module. The raise can be
+    swallowed; the record is what fails the test, so exec_module records too."""
+    spec = importlib.util.find_spec("sibyl.learning")
+    assert spec is not None and isinstance(spec.loader, Tripwire)
+    try:
+        spec.loader.exec_module(types.ModuleType("sibyl.learning"))
+    except BaseException:
+        pass
+    assert reality_tripwire.tripped == ["sibyl.learning"]
+    reality_tripwire.tripped.clear()
+
+
 def test_a_swallowed_trip_still_fails_at_teardown():
     wire = Tripwire()
     wire.tripped.append("sibyl.learning")
@@ -94,15 +109,65 @@ def test_a_swallowed_trip_still_fails_at_teardown():
     assert_untripped(Tripwire())  # and a clean record passes
 
 
-@pytest.mark.parametrize(
-    "module", ["sibyl.reality.determination_store", "sibyl.reality.kalshi_determination"]
-)
-def test_control_the_package_itself_loads_under_the_tripwire(monkeypatch, reality_tripwire, module):
-    """MUST SURVIVE. Each reality module loaded FRESH (not from the cache) under the
-    tripwire: nothing it imports reaches the settle path."""
+def _fresh_import(monkeypatch: pytest.MonkeyPatch, module: str) -> types.ModuleType:
+    """Import `module` again, executing it, not returning the cached object; undoing
+    `monkeypatch` restores both sys.modules and the parent package's attribute, so no
+    later test sees two module objects."""
+    parent_name, _, leaf = module.rpartition(".")
+    parent = importlib.import_module(parent_name)
     monkeypatch.delitem(sys.modules, module, raising=False)
-    importlib.import_module(module)
+    monkeypatch.delattr(parent, leaf, raising=False)
+    return importlib.import_module(module)
+
+
+@pytest.mark.parametrize("module", [_module_name(p) for p in REALITY_MODULES])
+def test_control_the_package_itself_loads_under_the_tripwire(monkeypatch, reality_tripwire, module):
+    """MUST SURVIVE. The package and every module in it (ENUMERATED, as the AST check's
+    are) loaded FRESH under the tripwire: one another directory imported first, unarmed,
+    is re-executed armed, and nothing it imports reaches the settle path."""
+    _fresh_import(monkeypatch, module)
     assert reality_tripwire.tripped == []
+
+
+def test_the_fresh_import_executes_the_module_and_leaves_one_object():
+    module = "sibyl.reality.determination_store"
+    cached = importlib.import_module(module)
+    parent = sys.modules["sibyl.reality"]
+    with pytest.MonkeyPatch.context() as mp:
+        fresh = _fresh_import(mp, module)
+        assert fresh is not cached, "returned the cached object: nothing was executed"
+        assert sys.modules[module] is fresh and parent.determination_store is fresh
+    assert sys.modules[module] is cached and parent.determination_store is cached
+
+
+def test_the_fixtures_arm_tolerates_its_finder_already_removed(monkeypatch):
+    """Code under test may remove the finder (a named residual): leaving the arm must not
+    then raise ValueError over the test's own outcome."""
+    with tripwire(monkeypatch) as wire:
+        sys.meta_path.remove(wire)
+    assert wire not in sys.meta_path
+
+
+@pytest.mark.reality_tripwire_exempt(
+    "it loads sibyl.learning to check the collection arm restores it after its finder went"
+)
+def test_the_collection_arm_restores_what_it_hid_when_its_finder_was_removed():
+    """The collection arm's exit, like the fixture's, tolerates a finder already removed,
+    and still puts back what it hid."""
+    import sibyl
+    import sibyl.learning
+
+    from .conftest import _armed_by_hand
+
+    before, attr = sys.modules["sibyl.learning"], sibyl.learning
+    raised = None
+    try:
+        with _armed_by_hand() as wire:
+            sys.meta_path.remove(wire)
+    except ValueError as exc:
+        raised = exc
+    assert raised is None, raised
+    assert sys.modules["sibyl.learning"] is before and sibyl.learning is attr
 
 
 def test_the_fixture_fails_a_test_that_swallowed_a_trip(tmp_path):
