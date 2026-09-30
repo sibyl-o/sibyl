@@ -6,36 +6,37 @@ weather round). For each domain, :func:`sibyl.monitoring.flip_write_watch.flip_s
 counts the failed flip ROUNDS since the last successful flip (``REGISTRY_WRITE_FAILED`` /
 ``PREREGISTRATION_FAILED``, read from the verdict archive's ``write_failure`` evidence).
 
-1. PAGE ON ENTRY AND ON EACH NEW FAILURE, never on a quiet day. A streak of ``PAGE_AT``
-   (2) or more fires ``flip_write_failed`` (critical) when it first pages and again only
-   when a NEW failure joins it (the failure watermark advances). Critical routes to the
-   Slack pages channel (``SLACK_CHANNEL_PAGES``, with the operator mention) and to an
-   incident (``IncidentIngress`` → ``IncidentStore`` → a deduped GitHub issue). A day with
-   no new attempt sends nothing, so a standing streak is not re-sent daily and an
-   operator's close is not re-opened without new evidence. The message is FIXED per
-   domain (the codes are in the details), so one domain's pages are one incident.
-2. A streak of 1 is logged, not paged: one 42P01 right after a deploy is expected once.
-3. RECOVERY NEEDS A FULL CLEAR: the streak is 0 AND the latest attempt is a PASS newer
-   than the page's failure watermark. Then ``flip_write_recovered`` (info) fires, and it
-   stays PENDING (re-sent each run, with a WARNING) until the INCIDENT side acknowledges
-   it: every open ``flip_write_failed`` row of the domain has its close scheduled, read
-   back from the incident store. A webhook's ``True`` is not that: it covers Slack, and
-   it returns True without calling the incident hook when no channel applies. The fault
-   is TTL-excluded, so a lost recovery would orphan the incident forever. With incidents
-   disabled there is nothing to acknowledge; unreachable, the recovery stays pending.
-4. AN UNRESOLVED DOMAIN (paged, or its recovery pending) is carried forward from the
-   artifact whatever the lookback window drops, and resolved only by a qualifying PASS.
-   With no artifact (lost), a domain whose window shows failures then a PASS recovers if
-   the incident store still holds an unscheduled incident for it.
-5. MALFORMED EVIDENCE (``auto_promote`` rows whose ``write_failure`` is not an object, or
-   has no known ``kind``) is counted and WARNED about: the watch cannot see such rows.
-6. The verdict goes to ``data/flip_write_watch.json`` (atomic tmp+rename) on every run,
-   a detector crash included: alerting is best-effort, the finding is not.
+THE INCIDENT STORE IS THE TRUTH (round 3). Each run reads, per domain, the LATEST
+``flip_write_failed`` incident in any state (``IncidentStore.latest_incidents``): whether
+it is open, whether its close is scheduled, and the failure ``verdict_id`` it was last
+paged for (``payload.details.failure_verdict_id``, refreshed by every re-fire). Nothing
+local is a decision input: ``data/flip_write_watch.json`` is a write-only cache for the
+operator. So a send that fails, or does not land in the store, changes nothing, and the
+next run decides the same way again.
+
+1. PAGE when a domain's streak is ``PAGE_AT`` (2) or more AND its latest incident was not
+   already paged for the newest failure (no incident, or the newest failure's
+   ``verdict_id`` > the recorded one). ``flip_write_failed`` (critical) goes to the Slack
+   pages channel (``SLACK_CHANNEL_PAGES``, with the operator mention) and to the incident
+   ingress, driven directly. So a streak standing with no new attempt is not re-sent, an
+   operator's close with no new failure is not re-opened, and a new failure pages again
+   (a bump, or a new incident after a close). One fixed message per domain, the codes in
+   the details: one incident per domain.
+2. A streak of 1 is logged, not paged.
+3. RECOVER when the latest incident is OPEN with its close not yet scheduled AND the full
+   clear holds NOW: the streak is 0 AND the last PASS's ``verdict_id`` > the recorded
+   failure. ``flip_write_recovered`` (info) schedules the close; it is re-sent every run
+   until the store shows the close scheduled (or the row closed). A recovery is never
+   sent while the clear is false.
+4. An open incident's paged failure bounds the archive scan from below, however old: a
+   window expiry never closes anything.
+5. Malformed ``write_failure`` evidence is counted and WARNED about.
 
 Exit codes (``monitoring/exit_contract.py``): 0 no streak pages, ``DETECTED_EXIT_CODE``
 (42) a streak pages now (whether or not anything was sent this run: the finding stands),
-1 the watch itself broke (the archive unreadable, or the detector raised). The unit
-declares ``SuccessExitStatus=0 42``.
+1 the watch broke: the archive or the incident store unreadable, incidents disabled (the
+truth is unavailable), or the detector raised. On 1 nothing is sent. The unit declares
+``SuccessExitStatus=0 42``.
 """
 
 from __future__ import annotations
@@ -57,7 +58,6 @@ from sibyl.monitoring.flip_write_watch import (
     PAGE_AT,
     Streak,
     flip_streaks,
-    instant,
     read_attempts,
     read_malformed,
 )
@@ -68,9 +68,6 @@ DEFAULT_ARTIFACT = "data/flip_write_watch.json"
 
 #: ``(event_type, message, details, severity) -> delivered``.
 Notify = Callable[[str, str, dict[str, Any], str], bool]
-#: ``domain -> True`` (the incident side holds no unscheduled flip_write_failed row for
-#: it, or incidents are disabled), ``False`` (it does), ``None`` (cannot be observed).
-Ack = Callable[[str], "bool | None"]
 
 
 def _no_hook(*_: Any, **__: Any) -> None:
@@ -80,7 +77,7 @@ def _no_hook(*_: Any, **__: Any) -> None:
 def _webhook_notify(event_type: str, message: str, details: dict[str, Any], severity: str) -> bool:
     """Slack through the webhook stack, and the incident side through the ingress
     DIRECTLY (``notify_sync`` skips its hook when no Slack channel applies, and swallows
-    the hook's errors). True only when both were delivered."""
+    the hook's errors). True only when both took it."""
     from sibyl.monitoring import incident_hook
     from sibyl.monitoring.incident_ingress import _extract_entity
     from sibyl.monitoring.webhooks import WebhookNotifier
@@ -88,84 +85,43 @@ def _webhook_notify(event_type: str, message: str, details: dict[str, Any], seve
     slack = WebhookNotifier.from_env(incident_hook=_no_hook).notify_sync(
         event_type, message, details, severity=severity
     )
-    if incident_hook.incidents_enabled():
-        ingress = incident_hook.get_ingress()
-        if ingress is None:
-            logger.warning("flip-write watch: incidents are enabled but unreachable")
-            return False
-        ingress.handle(
-            event_type=event_type,
-            message=message,
-            severity=severity,
-            domain=details.get("domain"),
-            entity=_extract_entity(details),
-            details=details,
-        )
+    ingress = incident_hook.get_ingress()
+    if ingress is None:
+        logger.warning("flip-write watch: the incident ingress is unreachable")
+        return False
+    ingress.handle(
+        event_type=event_type,
+        message=message,
+        severity=severity,
+        domain=details.get("domain"),
+        entity=_extract_entity(details),
+        details=details,
+    )
     return bool(slack)
 
 
-def _incident_ack(domain: str) -> bool | None:
+def _incident_store() -> Any:
+    """The incident store, or raise: the watch's truth must be readable."""
     from sibyl.monitoring import incident_hook
 
     if not incident_hook.incidents_enabled():
-        return True
+        raise RuntimeError(
+            "SIBYL_INCIDENTS_ENABLED is off: the incident store is this watch's truth"
+        )
     ingress = incident_hook.get_ingress()
     if ingress is None:
-        return None
-    return not ingress.store.unacknowledged_incidents(EVENT_FAILED, domain)
+        raise RuntimeError("incidents are enabled but the ingress is unreachable")
+    return ingress.store
 
 
 def _send(notify: Notify, event_type: str, message: str, details: dict[str, Any],
           severity: str) -> bool:  # fmt: skip
-    """True only when delivery succeeded. Never raises: a dead Slack or PG must not make
-    a failing write path look healthy."""
+    """True only when delivery succeeded. Never raises: the store decides again next run."""
     try:
         return bool(notify(event_type, message, details, severity))
     except Exception:  # noqa: BLE001 — alerting is best-effort, the finding is not
         logger.warning("flip-write watch: %s dispatch failed", event_type, exc_info=True)
         return False
-
-
-def _acknowledged(ack: Ack, domain: str) -> bool | None:
-    try:
-        return ack(domain)
-    except Exception:  # noqa: BLE001 — an unreadable store acknowledges nothing
-        logger.warning("flip-write watch: the incident store could not be read", exc_info=True)
-        return None
-
-
-def _load_state(path: Path) -> dict[str, Any] | None:
-    """The previous run's per-domain state, or None when there is none or it does not
-    have the expected shape (a WARNING): an unreadable state is an unknown past."""
-    try:
-        data = json.loads(path.read_text())
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError):
-        logger.warning("flip-write watch: %s is unreadable; no previous state", path)
-        return None
-    domains = data.get("domains") if isinstance(data, dict) else None
-    if not isinstance(domains, dict):
-        logger.warning("flip-write watch: %s has no domain map; no previous state", path)
-        return None
-    for domain, st in domains.items():
-        ok = (
-            isinstance(st, dict)
-            and isinstance(st.get("paged", False), bool)
-            and isinstance(st.get("recovery_pending", False), bool)
-            and (st.get("watermark") is None or isinstance(st.get("watermark"), str))
-        )
-        if ok and st.get("watermark") is not None:
-            try:
-                instant(st["watermark"])
-            except (TypeError, ValueError):
-                ok = False
-        if not ok:
-            logger.warning(
-                "flip-write watch: %s's state for %r is malformed; no previous state", path, domain
-            )
-            return None
-    return dict(domains)
 
 
 def _write_artifact(path: Path, payload: dict[str, Any]) -> None:
@@ -187,87 +143,78 @@ def _recovered_message(domain: str) -> str:
     return f"{domain}: a flip into shadow succeeded again; the flip write path is healthy."
 
 
-def _evaluate(
-    domain: str,
-    streak: Streak | None,
-    prev: dict[str, Any] | None,
-    notify: Notify,
-    ack: Ack,
-    *,
-    past_known: bool,
-) -> tuple[dict[str, Any], bool]:
-    """This domain's new state, and whether a streak pages now. ``past_known`` is False
-    when there is no previous artifact at all (lost, or a first run)."""
-    before = prev or {}
-    paged, pending = bool(before.get("paged")), bool(before.get("recovery_pending"))
-    mark = before.get("watermark")
-    state: dict[str, Any] = {
-        "streak": 0,
-        "last_success_at": None,
-        "failures": [],
-        "paged": paged,
-        "watermark": mark,
-        "recovery_pending": pending,
-    }
-    if streak is not None:
-        state["streak"] = streak.count
-        state["last_success_at"] = streak.last_success_at
-        state["failures"] = [
-            {"decided_at": f.decided_at, "subject_id": f.subject_id, "round": f.round_id,
-             **dict(f.evidence or {})}
-            for f in streak.failures
-        ]  # fmt: skip
+def _recorded(incident: dict[str, Any] | None) -> int | None:
+    """The failure ``verdict_id`` the incident was last paged for, or None."""
+    if not incident:
+        return None
+    details = (incident.get("payload") or {}).get("details") or {}
+    value = details.get("failure_verdict_id")
+    return int(value) if isinstance(value, int) and not isinstance(value, bool) else None
 
-    if streak is not None and streak.pages and streak.watermark is not None:
-        new = not paged or mark is None or instant(streak.watermark) > instant(mark)
-        state.update(paged=True, recovery_pending=False)
-        if new:
+
+def _evaluate(domain: str, streak: Streak | None, incident: dict[str, Any] | None,
+              notify: Notify) -> tuple[dict[str, Any], bool, str | None]:  # fmt: skip
+    """This domain's cache entry, whether a streak pages now, and what was sent."""
+    recorded = _recorded(incident)
+    state: dict[str, Any] = {
+        "streak": streak.count if streak else 0,
+        "last_success_at": streak.last_success_at if streak else None,
+        "incident": (
+            None
+            if incident is None
+            else {
+                "id": incident.get("id"),
+                "state": incident.get("state"),
+                "closing": incident.get("closing"),
+                "failure_verdict_id": recorded,
+            }
+        ),
+        "failures": [
+            {"decided_at": f.decided_at, "verdict_id": f.verdict_id, "subject_id": f.subject_id,
+             "round": f.round_id, **dict(f.evidence or {})}
+            for f in (streak.failures if streak else ())
+        ],
+    }  # fmt: skip
+
+    if streak is not None and streak.pages:
+        newest = streak.newest_failure_id
+        if incident is None or recorded is None or (newest is not None and newest > recorded):
             codes = sorted({str(f.get("pgcode") or f.get("exc_type")) for f in state["failures"]})
             state["page_sent"] = _send(
                 notify, EVENT_FAILED, _failed_message(domain),
                 {"domain": domain, "streak": streak.count, "codes": codes,
-                 "watermark": streak.watermark, "failures": state["failures"]},
+                 "failure_verdict_id": newest, "failures": state["failures"]},
                 "critical",
             )  # fmt: skip
-            state["watermark"] = streak.watermark
-        return state, True
+            return state, True, EVENT_FAILED
+        state["page"] = "standing"
+        return state, True, None
 
     if streak is not None and streak.count == 1:
         logger.warning(
             "flip-write watch: %s has 1 failed flip round (pages at %d)", domain, PAGE_AT
         )
+    open_unscheduled = (
+        incident is not None and bool(incident.get("active")) and not incident.get("closing")
+    )
     clear = (
         streak is not None
         and streak.count == 0
-        and streak.last_success_at is not None
-        and (mark is None or instant(streak.last_success_at) > instant(mark))
+        and streak.last_success_id is not None
+        and (recorded is None or streak.last_success_id > recorded)
     )
-    unknown_past = (
-        not past_known
-        and clear
-        and streak is not None
-        and streak.failures_seen > 0
-        and _acknowledged(ack, domain) is False
-    )
-    if (paged and clear) or pending or unknown_past:
-        delivered = _send(
+    if open_unscheduled and clear and streak is not None:
+        state["recovery_sent"] = _send(
             notify, EVENT_RECOVERED, _recovered_message(domain),
-            {"domain": domain,
-             "last_success_at": streak.last_success_at if streak is not None else None},
+            {"domain": domain, "last_success_at": streak.last_success_at,
+             "last_success_verdict_id": streak.last_success_id,
+             "cleared_failure_verdict_id": recorded},
             "info",
         )  # fmt: skip
-        acked = _acknowledged(ack, domain) if delivered else False
-        done = delivered and acked is True
-        if not done:
-            logger.warning(
-                "flip-write watch: %s's recovery is not acknowledged yet (delivered=%s, "
-                "incident side=%s); retried next run",
-                domain,
-                delivered,
-                acked,
-            )
-        state.update(paged=False, recovery_pending=not done, recovery_sent=delivered)
-    return state, False
+        return state, False, EVENT_RECOVERED
+    if open_unscheduled:
+        state["open_incident"] = "waits for a full clear"
+    return state, False, None
 
 
 def _positive_int(text: str) -> int:
@@ -277,37 +224,72 @@ def _positive_int(text: str) -> int:
     return value
 
 
-def main(argv: list[str] | None = None, *, _db: Any = None, _notify: Notify | None = None,
-         _ack: Ack | None = None) -> int:  # fmt: skip
+def _verify(store: Any, sent: dict[str, str], streaks: dict[str, Streak]) -> None:
+    """WARN when a send is not visible in the store: nothing advanced, and the next run
+    decides the same way again (the retry)."""
+    try:
+        after = {r["domain"]: r for r in store.latest_incidents(EVENT_FAILED)}
+    except Exception:  # noqa: BLE001 — the next run's read is the check that matters
+        logger.warning("flip-write watch: could not re-read the incident store", exc_info=True)
+        return
+    for domain, event in sorted(sent.items()):
+        incident = after.get(domain)
+        if event == EVENT_FAILED:
+            landed = (
+                incident is not None
+                and incident.get("active")
+                and (_recorded(incident) == streaks[domain].newest_failure_id)
+            )
+        else:
+            landed = incident is None or not incident.get("active") or incident.get("closing")
+        if not landed:
+            logger.warning(
+                "flip-write watch: %s's %s is not visible in the incident store; it is "
+                "retried next run",
+                domain,
+                event,
+            )
+
+
+def main(argv: list[str] | None = None, *, _db: Any = None,
+         _notify: Notify | None = None) -> int:  # fmt: skip
     ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     ap.add_argument("--artifact", default=DEFAULT_ARTIFACT)
     ap.add_argument("--lookback-days", type=_positive_int, default=LOOKBACK_DAYS)
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
+    artifact = Path(args.artifact)
+    payload: dict[str, Any] = {
+        "as_of": datetime.now(UTC).isoformat(),
+        "lookback_days": args.lookback_days,
+        "page_at": PAGE_AT,
+    }
+
+    def broke(what: str, exc: BaseException | None = None) -> int:
+        logger.error("flip-write watch: %s; nothing is sent", what, exc_info=exc is not None)
+        payload["error"] = what if exc is None else f"{what}: {type(exc).__name__}: {exc}"
+        _write_cache(artifact, payload)
+        return 1
+
+    try:
+        store = _incident_store()
+        latest = {r["domain"]: r for r in store.latest_incidents(EVENT_FAILED)}
+    except Exception as exc:  # noqa: BLE001 — without the truth, nothing is decided
+        return broke("the incident store could not be read", exc)
+    reach = [r for i in latest.values() if i.get("active") and (r := _recorded(i)) is not None]
     try:
         db = _db
         if db is None:
             from sibyl.db import get_db
 
             db = get_db()
-        rows = read_attempts(db, args.lookback_days)
+        rows = read_attempts(db, args.lookback_days, min(reach) if reach else None)
         malformed = read_malformed(db, args.lookback_days)
-    except Exception:  # noqa: BLE001 — an unreadable archive cannot rule a streak out
-        logger.error("flip-write watch: the verdict archive could not be read", exc_info=True)
-        return 1
+    except Exception as exc:  # noqa: BLE001 — an unreadable archive cannot rule a streak out
+        return broke("the verdict archive could not be read", exc)
 
-    artifact = Path(args.artifact)
-    previous = _load_state(artifact)
-    notify = _notify or _webhook_notify
-    ack = _ack or _incident_ack
-    payload: dict[str, Any] = {
-        "as_of": datetime.now(UTC).isoformat(),
-        "lookback_days": args.lookback_days,
-        "page_at": PAGE_AT,
-        "malformed_write_failures": malformed,
-        "domains": dict(previous or {}),
-    }
+    payload["malformed_write_failures"] = malformed
     for domain, n in sorted(malformed.items()):
         logger.warning(
             "flip-write watch: %s has %d auto_promote verdict(s) whose write_failure the "
@@ -315,34 +297,35 @@ def main(argv: list[str] | None = None, *, _db: Any = None, _notify: Notify | No
             domain,
             n,
         )
-    code = 0
+    notify = _notify or _webhook_notify
     try:
         streaks = flip_streaks(rows)
         domains: dict[str, Any] = {}
+        sent: dict[str, str] = {}
         pages = False
-        for domain in sorted(set(streaks) | set(previous or {})):
-            prev = (previous or {}).get(domain)
-            streak = streaks.get(domain)
-            if streak is None and not (
-                prev and (prev.get("paged") or prev.get("recovery_pending"))
-            ):
-                continue  # resolved, and nothing of it left in the window
-            domains[domain], paged = _evaluate(
-                domain, streak, prev, notify, ack, past_known=previous is not None
+        open_domains = {d for d, i in latest.items() if i.get("active")}
+        for domain in sorted(set(streaks) | open_domains):
+            domains[domain], paged, event = _evaluate(
+                domain, streaks.get(domain), latest.get(domain), notify
             )
             pages = pages or paged
-        payload["domains"] = domains
-        code = DETECTED_EXIT_CODE if pages else 0
-    except Exception as exc:  # noqa: BLE001 — the artifact still records the broken run
-        logger.error("flip-write watch: the detector raised", exc_info=True)
-        payload["error"] = f"{type(exc).__name__}: {exc}"
-        code = 1
+            if event is not None:
+                sent[domain] = event
+    except Exception as exc:  # noqa: BLE001 — the cache still records the broken run
+        return broke("the detector raised", exc)
+    if sent:
+        _verify(store, sent, streaks)
+    payload["domains"] = domains
+    _write_cache(artifact, payload)
+    print(json.dumps(payload, indent=2, default=str))
+    return DETECTED_EXIT_CODE if pages else 0
+
+
+def _write_cache(path: Path, payload: dict[str, Any]) -> None:
     try:
-        _write_artifact(artifact, payload)
+        _write_artifact(path, payload)
     except OSError:
         logger.error("flip-write watch: the artifact could not be written", exc_info=True)
-    print(json.dumps(payload, indent=2, default=str))
-    return code
 
 
 if __name__ == "__main__":

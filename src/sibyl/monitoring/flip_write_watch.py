@@ -46,9 +46,12 @@ FAILED_KINDS: tuple[str, ...] = ("registry_write_failed", "preregistration_faile
 #: Consecutive failed ROUNDS in one domain that page. One is expected now and then.
 PAGE_AT = 2
 
-#: How far back the archive is read. The runner carries an unresolved page forward
-#: from its own state whatever this window drops.
+#: How far back the archive is read. An OPEN incident extends the scan back to the
+#: failure it was paged for, however old: a window expiry never closes anything.
 LOOKBACK_DAYS = 180
+
+#: No open incident to reach back to (the largest bigint: selects nothing extra).
+_NO_REACH = 9_223_372_036_854_775_807
 
 #: The incident pair (``webhooks.ALL_EVENT_TYPES``; ``incident_policy.RECOVERY_PAIRS``).
 EVENT_FAILED = "flip_write_failed"
@@ -61,7 +64,7 @@ ATTEMPTS_SQL = f"""
            reason_detail->'write_failure' AS write_failure
     FROM research_verdicts
     WHERE stage = 'auto_promote'
-      AND decided_at >= now() - make_interval(days => %s)
+      AND (decided_at >= now() - make_interval(days => %s) OR verdict_id >= %s)
       AND (reason_detail->'write_failure'->>'kind' IN ({_KINDS_SQL})
            OR outcome = 'PASS')
     ORDER BY domain, decided_at, verdict_id
@@ -142,6 +145,9 @@ class Streak:
     last_success_at: str | None = None
     #: Failed attempts seen in the window at all, before or after the last success.
     failures_seen: int = 0
+    #: The last successful flip's ``verdict_id``: a full clear needs it NEWER than the
+    #: failure the incident was paged for.
+    last_success_id: int | None = None
 
     @property
     def rounds(self) -> tuple[str, ...]:
@@ -157,15 +163,18 @@ class Streak:
         return self.count >= PAGE_AT
 
     @property
-    def watermark(self) -> str | None:
-        """The newest failure's ``decided_at``: a page covers the failures up to here."""
-        return self.failures[-1].decided_at if self.failures else None
+    def newest_failure_id(self) -> int | None:
+        """The newest failure's ``verdict_id``: what a page is for (the incident records
+        it). Two failures at one instant are still two ids."""
+        ids = [f.verdict_id for f in self.failures if f.verdict_id is not None]
+        return max(ids) if ids else None
 
 
 @dataclass
 class _Acc:
     failures: list[Attempt] = field(default_factory=list)
     last_success_at: str | None = None
+    last_success_id: int | None = None
     failures_seen: int = 0
 
 
@@ -185,16 +194,23 @@ def flip_streaks(rows: Iterable[Mapping[str, Any]]) -> dict[str, Streak]:
         else:
             d.failures.clear()
             d.last_success_at = a.decided_at
+            d.last_success_id = a.verdict_id
     return {
-        domain: Streak(domain, tuple(d.failures), d.last_success_at, d.failures_seen)
+        domain: Streak(
+            domain, tuple(d.failures), d.last_success_at, d.failures_seen, d.last_success_id
+        )
         for domain, d in acc.items()
     }
 
 
-def read_attempts(db: Any, lookback_days: int = LOOKBACK_DAYS) -> list[dict[str, Any]]:
-    """The window's flip attempts (read-only). Raises when the archive cannot be read:
-    an unreadable archive cannot rule a streak out."""
-    return list(db.fetch_all_dicts(ATTEMPTS_SQL, (int(lookback_days),)) or [])
+def read_attempts(
+    db: Any, lookback_days: int = LOOKBACK_DAYS, reach_back_to: int | None = None
+) -> list[dict[str, Any]]:
+    """The window's flip attempts, plus every attempt from ``reach_back_to`` (an open
+    incident's paged failure ``verdict_id``) on, however old (read-only). Raises when the
+    archive cannot be read: an unreadable archive cannot rule a streak out."""
+    reach = _NO_REACH if reach_back_to is None else int(reach_back_to)
+    return list(db.fetch_all_dicts(ATTEMPTS_SQL, (int(lookback_days), reach)) or [])
 
 
 def read_malformed(db: Any, lookback_days: int = LOOKBACK_DAYS) -> dict[str, int]:

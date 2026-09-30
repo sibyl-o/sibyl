@@ -147,9 +147,25 @@ def test_a_tie_on_decided_at_is_broken_by_verdict_id_whatever_the_input_order() 
         assert s.count == 1 and s.last_success_at == T.format(12)
 
 
-def test_the_watermark_is_the_newest_failure() -> None:
-    s = W.flip_streaks([_failed(12), _failed(5)])["weather"]
-    assert s.watermark == T.format(12)
+def test_the_watermark_is_the_newest_failure_s_verdict_id_even_at_one_instant() -> None:
+    """Round 3: by verdict_id, not timestamp: two failures at one instant are two ids."""
+    rows = [_keyed(_failed(12), "r2", 120), _keyed(_failed(12, theta="b"), "r2", 121),
+            _keyed(_failed(5), "r1", 50)]  # fmt: skip
+    s = W.flip_streaks(rows)["weather"]
+    assert s.newest_failure_id == 121
+
+
+def test_the_last_success_id_is_the_last_pass_s() -> None:
+    ok = {**_passed(19), "verdict_id": 191, "idempotency_key": "auto_promote|weather|y|3|p|bar:d"}
+    s = W.flip_streaks([_keyed(_failed(12), "r2", 120), ok])["weather"]
+    assert (s.count, s.last_success_id) == (0, 191)
+
+
+def test_the_attempts_query_reaches_back_to_an_open_incident_s_failure() -> None:
+    """A window expiry never closes anything: the scan's second arm is the paged
+    failure's verdict_id (pinned for real on PG)."""
+    sql = " ".join(W.ATTEMPTS_SQL.split())
+    assert "AND (decided_at >= now() - make_interval(days => %s) OR verdict_id >= %s)" in sql
 
 
 class _MalformedDb:

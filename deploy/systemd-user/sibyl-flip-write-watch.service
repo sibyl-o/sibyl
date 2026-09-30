@@ -2,6 +2,11 @@
 Description=Sibyl flip-write watch: page on a repeated infrastructure failure at a flip into shadow (#2427)
 After=network-online.target
 Wants=network-online.target
+# The watch's own failure (exit 1: the archive or the incident store unreadable,
+# incidents disabled, the detector raised) sends nothing by construction, so it must be
+# SEEN elsewhere: an instant critical alert (scripts/unit_failure_alert.py, event
+# "system", with the unit's status and journal tail), as sibyl-verdict-shepherd does.
+OnFailure=sibyl-alert@%N.service
 
 # RSI S3a-1 records a failed WRITE at the weather flip into shadow (an outage, migration
 # 072 not yet applied, a missing grant, a bug) as REGISTRY_WRITE_FAILED or
