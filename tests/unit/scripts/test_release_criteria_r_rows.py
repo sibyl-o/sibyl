@@ -445,6 +445,13 @@ def test_r3_a_reachable_instrument_answering_badly_fails(
     assert status == "FAIL" and why in detail, detail
 
 
+def test_r3_reads_the_probes_last_json_line(tmp_path: Path) -> None:
+    """As R1 does: anything the remote shell prints first (a login banner that happens to
+    be JSON) is ignored; the probe's line is the last."""
+    status, detail = _r3(tmp_path, '{"banner": "welcome"}\n' + PROD_R3)
+    assert status == "FAIL" and detail.startswith("INSUFFICIENT — never PASS"), detail
+
+
 def test_r3_not_deployed_on_gmk_is_not_instrumented(tmp_path: Path) -> None:
     status, detail = _r3(tmp_path, '{"error": "not deployed"}\n')
     assert status == "NOT INSTRUMENTED"
