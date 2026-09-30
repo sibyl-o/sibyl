@@ -30,6 +30,7 @@ def extract_entity(details: dict[str, Any]) -> str | None:
 
 _extract_entity = extract_entity  # the historical private name
 
+
 class IncidentIngress:
     def __init__(
         self,
