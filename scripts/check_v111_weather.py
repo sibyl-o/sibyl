@@ -132,8 +132,9 @@ WHERE trial_id = %s AND model_id = %s AND model_version = %s AND domain = 'weath
   AND metric_kind = '{M4_METRIC}'
 """
 
-#: The canary's writer label on the look-1 record (``retrain_loop._archive_look1``;
-#: pinned against the writer by a test).
+#: The canary's writer label on the look-1 record: ``retrain_loop._archive_look1``'s, and
+#: the archive copy RSI S3a-1's store writes (``look1_decisions.record_first``). Each
+#: writer is pinned against the probe by a test.
 LOOK1_WRITER = "auto:canary"
 
 #: The FIRST archived look-1 of a trial, carrying the database's JSON type of its
@@ -148,7 +149,8 @@ LIMIT 1
 
 
 def look1_key(model_id: str, version: int) -> str:
-    """The canary's per-trial key for the first look-1 record (retrain_loop._archive_look1)."""
+    """The canary's per-trial key for the first look-1 record (retrain_loop._archive_look1,
+    and ``look1_decisions.decision_key`` for the store's archive copy)."""
     return f"live_look1:{M4_METRIC}:{model_id}:v{int(version)}"
 
 
@@ -692,8 +694,8 @@ _INT4_MAX = 2**31 - 1
 _INT8_MAX = 2**63 - 1
 
 
-def _as_positive_int(v: Any, upper: int) -> int | None:
-    """A positive integer up to ``upper``, as stamped: an int, or its ASCII decimal text
+def _as_bounded_int(v: Any, lower: int, upper: int) -> int | None:
+    """An integer in ``[lower, upper]``, as stamped: an int, or its ASCII decimal text
     (``->>`` returns text). Anything else is None, never a raise: ``"²".isdigit()`` is True
     but ``int("²")`` raises, which would have failed the whole M4 read."""
     if isinstance(v, bool):
@@ -704,17 +706,18 @@ def _as_positive_int(v: Any, upper: int) -> int | None:
         n = int(v)  # bounded first: int("9" * 5000) raises (the str-digits limit)
     else:
         return None
-    return n if 1 <= n <= upper else None
+    return n if lower <= n <= upper else None
 
 
 def _as_version(v: Any) -> int | None:
-    """A registry version as the flip stamped it, or None."""
-    return _as_positive_int(v, _INT4_MAX)
+    """A registry version as the flip stamped it, or None. Version 0 is a real version
+    (the weather flip binds any integer >= 0; crypto_v16b is v0)."""
+    return _as_bounded_int(v, 0, _INT4_MAX)
 
 
 def _as_trial_id(v: Any) -> int | None:
-    """A frozen trial's id as the flip stamped it, or None."""
-    return _as_positive_int(v, _INT8_MAX)
+    """A frozen trial's id as the flip stamped it, or None (a BIGSERIAL starts at 1)."""
+    return _as_bounded_int(v, 1, _INT8_MAX)
 
 
 def _trial_of(rows: list[Any]) -> tuple[dict[str, Any] | None, str | None]:

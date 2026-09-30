@@ -468,6 +468,36 @@ def pre_register_trial_on(
     (RSI S3a-1 (b): the weather flip and its pre-registration commit together or not at
     all). It RAISES on any error, so the caller's transaction rolls back; the log line is
     written before the caller commits, so "CREATED" means "created if the flip commits"."""
+    return (
+        pre_register_trial_id_on(
+            cur,
+            model_id=model_id,
+            model_version=model_version,
+            domain=domain,
+            incumbent_id=incumbent_id,
+            incumbent_version=incumbent_version,
+            config=config,
+            metric_kind=metric_kind,
+        )
+        is not None
+    )
+
+
+def pre_register_trial_id_on(
+    cur: Any,
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    incumbent_id: str,
+    incumbent_version: int,
+    config: LiveGateConfig,
+    metric_kind: str | None = None,
+) -> int | None:
+    """:func:`pre_register_trial_on`, returning the id of the trial THIS call created (the
+    INSERT's own ``RETURNING trial_id``), or None on a conflict, exactly as
+    :func:`pre_register_trial_id` does: the weather flip stamps that id on its verdict from
+    inside its own transaction (ADR-026 M4, PR-B round 5). It RAISES on any error."""
     params = _prereg_params(
         model_id=model_id,
         model_version=model_version,
@@ -478,9 +508,9 @@ def pre_register_trial_on(
         metric_kind=metric_kind,
     )
     cur.execute(_PREREG_INSERT, params)
-    created = cur.fetchone() is not None
-    _log_prereg(created, params, config)
-    return created
+    row = cur.fetchone()
+    _log_prereg(row is not None, params, config)
+    return int(row[0]) if row is not None else None
 
 
 def read_pre_registration(

@@ -622,14 +622,16 @@ class AutoPromoteDecision:
     model_id: str | None
     promoted: bool
     reason: str  # rejection rule, or "auto:strict_gates" on pass
-    #: The registry version the flip froze, read ONCE at the flip and carried by both the
-    #: pre-registered live trial and this promotion's verdict (the M4 chain's identity).
-    #: None for a rejection, or when the read failed.
+    #: The registry version the weather flip was BOUND to (the version the loop read,
+    #: ``_flip_to_shadow``), carried by the trial the flip froze and by this promotion's
+    #: verdict: the M4 chain's identity. None for a rejection, and for a domain whose flip
+    #: records none.
     model_version: int | None = None
     #: The id of the live trial THIS flip created (``promotion_trial_registry.trial_id``,
-    #: the pre-registration's own ``RETURNING``): M4 binds a promotion to that trial, so one
-    #: registered later, or an earlier flip's (a conflict), is never borrowed. None for a
-    #: rejection, a conflict, or when no trial was frozen.
+    #: the pre-registration's own ``RETURNING``; on the PG registry, inside the flip's own
+    #: transaction): M4 binds a promotion to that trial, so one registered later, or an
+    #: earlier flip's (a conflict), is never borrowed. None for a rejection, a conflict,
+    #: or when no trial was frozen.
     trial_id: int | None = None
 
 
@@ -1821,9 +1823,13 @@ class Tournament:
         *,
         _db: Any = None,
         challenger_version: int | None = None,
-    ) -> None:
+    ) -> int | None:
         """Pre-register the ADR-021 live-gate trial at the shadow_production flip, for
-        ``challenger_version`` (the version the flip is bound to; None: read here).
+        ``challenger_version`` (the version the flip is bound to; None: read here), and
+        return the id of the trial THIS call's INSERT created (its own ``RETURNING``), or
+        None: every early return, every failure, and a conflict. A conflict means an
+        EARLIER flip already froze this (model, version); its trial is never stamped on
+        this promotion, which M4 then fails by name (PR-B round 4).
 
         Crypto and weather: equities challengers earn shadow via the retrain loop,
         which pre-registers there (``retrain_loop._pre_register_shadow_trial``); the
@@ -1842,13 +1848,13 @@ class Tournament:
         only the JSON backend's best-effort path does.
         """
         if _LIVE_TRIAL_FALLBACK_INCUMBENT.get(self.domain) is None:
-            return
+            return None
         # Test fixtures (SIBYL_TEST_MODE=1) must never reach a real PG registry DB;
         # tests exercise this path by injecting ``_db`` explicitly.
         if _db is None and os.environ.get("SIBYL_TEST_MODE") == "1":
             return None
         try:
-            from sibyl.autopilot.live_confirmation import pre_register_trial
+            from sibyl.autopilot.live_confirmation import pre_register_trial_id
             from sibyl.autopilot.retrain_loop import _resolve_registry_db
 
             db = _resolve_registry_db(registry, _db)
@@ -1859,8 +1865,8 @@ class Tournament:
                     self.domain,
                     model_id,
                 )
-                return
-            pre_register_trial(
+                return None
+            return pre_register_trial_id(
                 db,
                 **self._live_trial_params(
                     model_id, spec, registry, challenger_version=challenger_version
@@ -1873,6 +1879,7 @@ class Tournament:
                 model_id,
                 exc_info=True,
             )
+            return None
 
     def _archive_db(self, _db: Any, _registry: Any, n: int, what: str) -> Any:
         """The DB an archive write goes to, or None (and why, logged) when there is none.
@@ -1964,6 +1971,7 @@ class Tournament:
         current: Any,
         reason: str,
         _prereg_db: Any = None,
+        identity: dict[str, Any] | None = None,
     ) -> Reason | None:
         """Move the selected challenger into shadow_production. None when it moved, else
         the Reason it did not; an outage raises (the loop's ``registry.promote failed``).
@@ -1971,6 +1979,8 @@ class Tournament:
         Every domain but weather keeps today's order: ``promote`` (which deprecates the
         tier's holder), then the fail-soft pre-registration, which never blocks the flip.
         ``current`` (the row the loop read) is unused here; weather binds its version.
+        ``identity`` is left empty here: only weather's verdict records the flip's
+        identity (its version and trial id), which ADR-026 M4 reads.
         """
         registry.promote(model_id, to_status="shadow_production")
         self._pre_register_live_trial(model_id, spec, registry, _db=_prereg_db)
@@ -2629,9 +2639,13 @@ class Tournament:
                 # flips happen here, not in the retrain loop). The hook keeps today's
                 # fail-soft order for every domain but weather, whose flip is conditional
                 # and commits WITH its pre-registration (RSI S3a-1 (b)).
+                # The flip fills ``identity`` when it moves the θ: the version it was bound
+                # to and the id of the trial ITS pre-registration created (weather's; ADR-026
+                # M4 binds the promotion's verdict to exactly that trial).
+                identity: dict[str, Any] = {}
                 refused = self._flip_to_shadow(
                     model_id, spec, registry, current=current, reason=reason,
-                    _prereg_db=_prereg_db,
+                    _prereg_db=_prereg_db, identity=identity,
                 )  # fmt: skip
                 if refused is not None:
                     decisions.append(
@@ -2649,6 +2663,8 @@ class Tournament:
                         model_id=model_id,
                         promoted=True,
                         reason=reason,
+                        model_version=identity.get("model_version"),
+                        trial_id=identity.get("trial_id"),
                     )
                 )
                 logger.info(
@@ -4172,6 +4188,7 @@ class WeatherTournament(Tournament):
         current: Any,
         reason: str,
         _prereg_db: Any = None,
+        identity: dict[str, Any] | None = None,
     ) -> Reason | None:
         """RSI S3a-1 (b): the weather flip is CONDITIONAL, and commits WITH its
         pre-registration or not at all (S3 design v3.2.1 §7).
@@ -4197,6 +4214,12 @@ class WeatherTournament(Tournament):
         A registry with no transaction (the JSON backend) gets the conditional flip, then
         the fail-soft pre-registration, and a WARNING naming the backend: best effort,
         never presented as atomic. A registry with no ``transition`` at all is refused.
+
+        When the θ moved, ``identity`` receives the version the flip was bound to and the
+        id of the trial ITS pre-registration created (the INSERT's own ``RETURNING``, read
+        inside the flip's transaction on PG), or None for the id on a conflict or a
+        best-effort failure: the promotion's verdict carries both, and ADR-026 M4 binds to
+        exactly that trial (PR-B round 5).
         """
         version = getattr(current, "version", None)
         if current is None or version is None or not hasattr(registry, "transition"):
@@ -4219,8 +4242,9 @@ class WeatherTournament(Tournament):
             "by": "auto:tournament",
             "reason": str(reason),
         }
+        trial_id: int | None = None
         if backend == "pg":
-            from sibyl.autopilot.live_confirmation import pre_register_trial_on
+            from sibyl.autopilot.live_confirmation import pre_register_trial_id_on
             from sibyl.models.registry import TransitionSideEffectFailed
 
             try:
@@ -4229,14 +4253,20 @@ class WeatherTournament(Tournament):
                 )
             except Exception as exc:  # noqa: BLE001 — no trial, no flip
                 return self._preregistration_failed(model_id, version, exc)
+            created: list[int | None] = []
+
+            def pre_register(cur: Any) -> None:
+                # The id THIS flip's INSERT returned, or None on a conflict (an earlier
+                # flip froze this (model, version); its trial is never this promotion's).
+                created.append(pre_register_trial_id_on(cur, **trial))
+
             try:
-                flipped = registry.transition(
-                    model_id, **flip, then=lambda cur: pre_register_trial_on(cur, **trial)
-                )
+                flipped = registry.transition(model_id, **flip, then=pre_register)
             except TransitionSideEffectFailed as exc:
                 return self._preregistration_failed(model_id, version, exc)
             except Exception as exc:  # noqa: BLE001 — infrastructure, never a judgement
                 return self._write_failed(model_id, version, exc)
+            trial_id = created[-1] if created else None
         else:
             logger.warning(
                 "weather auto-promote: the %s registry backend has no transaction, so %s's "
@@ -4249,7 +4279,9 @@ class WeatherTournament(Tournament):
             except Exception as exc:  # noqa: BLE001 — infrastructure, never a judgement
                 return self._write_failed(model_id, version, exc)
             if flipped:
-                self._pre_register_live_trial(model_id, spec, registry, _db=_prereg_db)
+                trial_id = self._pre_register_live_trial(
+                    model_id, spec, registry, _db=_prereg_db, challenger_version=version
+                )
         if not flipped:
             return Reason(
                 ReasonCode.TRANSITION_REFUSED,
@@ -4257,6 +4289,8 @@ class WeatherTournament(Tournament):
                 "shadow_production was refused (no longer experimental at that version, "
                 "or the weather shadow tier is held); nothing moved",
             )
+        if identity is not None:
+            identity.update(model_version=version, trial_id=trial_id)
         return None
 
     def _write_failed(self, model_id: str, version: int, exc: Exception) -> Reason:

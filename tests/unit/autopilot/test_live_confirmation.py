@@ -1050,6 +1050,31 @@ def test_pre_register_trial_on_is_the_same_trial_on_the_callers_cursor() -> None
     assert row["incumbent_id"] == "weather_v2" and row["metric_kind"] == "weather_event_brier_look1"
 
 
+def test_both_writers_return_the_id_their_own_insert_created() -> None:
+    """PR-B round 5: ``pre_register_trial_id`` and its cursor twin (the weather flip's
+    ``then=``) return the INSERT's own ``RETURNING trial_id``, and None on a conflict,
+    never the id of the row an EARLIER call froze. The bool writers keep their answer."""
+    from sibyl.autopilot.live_confirmation import (
+        pre_register_trial_id,
+        pre_register_trial_id_on,
+        pre_register_trial_on,
+    )
+
+    cfg = LiveGateConfig(min_n=60, superiority_n=60, epsilon_degradation=0.02, margin=0.02)
+    kw = {"model_id": "theta_a", "model_version": 3, "domain": "weather",
+          "incumbent_id": "weather_v2", "incumbent_version": 2, "config": cfg}  # fmt: skip
+    via_db, via_cur = FakeDb(), FakeDb()
+    assert pre_register_trial_id(via_db, **kw) == 1
+    assert pre_register_trial_id(via_db, **{**kw, "model_id": "theta_b"}) == 2
+    assert pre_register_trial_id(via_db, **kw) is None  # theta_a's trial is id 1: not this call's
+    cur = _Cursor(via_cur)
+    assert pre_register_trial_id_on(cur, **kw) == 1
+    assert pre_register_trial_id_on(cur, **{**kw, "model_id": "theta_b"}) == 2
+    assert pre_register_trial_id_on(cur, **kw) is None
+    assert pre_register_trial_on(cur, **{**kw, "model_id": "theta_c"}) is True
+    assert pre_register_trial_on(cur, **kw) is False
+
+
 def test_pre_register_trial_on_raises_so_the_callers_transaction_rolls_back() -> None:
     from sibyl.autopilot.live_confirmation import pre_register_trial_on
 

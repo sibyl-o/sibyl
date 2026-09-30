@@ -577,29 +577,92 @@ def test_the_classifier_reads_a_record_the_canary_actually_wrote():
     assert out["status"] == "PASS", out
 
 
+def test_r5_the_probe_reads_what_the_look1_store_archives(monkeypatch):
+    """Round 5 (tau): RSI S3a-1's look-1 store (``look1_decisions.record_first``) writes
+    the FIRST decision and its ``research_verdicts`` archive copy in one transaction. The
+    probe's key, writer label and stage are the ones that copy carries, and the classifier
+    reads the copy's reason_detail (the event set and window where M4 looks) as a PASS."""
+    from sibyl.autopilot import look1_decisions as L
+    from unit.autopilot.test_look1_decisions import _PgLike
+
+    archived: list[dict[str, Any]] = []
+    real = L.insert_verdict_on
+
+    def spy(cur: Any, **kw: Any) -> Any:
+        archived.append(kw)
+        return real(cur, **kw)
+
+    monkeypatch.setattr(L, "insert_verdict_on", spy)
+    record = L.Look1Record(
+        domain="weather", model_id="weather_blend_x", model_version=1,
+        metric_kind=P.M4_METRIC, outcome="PASS", reason_code="pass_superiority",
+        event_set_sha256=SHA, window_start=WINDOW[0], window_end=WINDOW[1],
+        detail={"delta_ci_low": 0.004, "bar": {"min_n": 60}, "n_observations": 61},
+    )  # fmt: skip
+    assert L.record_first(_PgLike(), record) is True
+    (kw,) = archived
+    assert kw["idempotency_key"] == P.look1_key("weather_blend_x", 1) == record.key
+    assert kw["written_by"] == P.LOOK1_WRITER and kw["stage"] == "live_look1"
+    look1 = {"outcome": kw["outcome"], "reason_code": kw["reason_code"],
+             "reason_detail": kw["reason_detail"],
+             "decided_at": "2026-11-02T07:00:00+00:00"}  # fmt: skip
+    out = _m4(_promo(look1=look1))
+    assert out["status"] == "PASS", out
+
+
 @pytest.mark.parametrize(
     ("value", "want"),
-    [(1, 1), (3, 3), ("7", 7), (0, None), (-1, None), (True, None), ("0", None), (1.0, None),
-     ("²", None), ("１", None), ("2147483647", 2147483647), ("2147483648", None),
-     (2**31, None)],
-    ids=["one", "three", "text", "zero", "negative", "bool", "text-zero", "float",
-         "superscript", "fullwidth", "int4-max", "past-int4", "int-past-int4"],
+    [(1, 1), (3, 3), ("7", 7), (0, 0), ("0", 0), (-1, None), ("-1", None), (True, None),
+     (False, None), (1.0, None), ("²", None), ("１", None), ("2147483647", 2147483647),
+     ("2147483648", None), (2**31, None)],
+    ids=["one", "three", "text", "zero", "text-zero", "negative", "text-negative", "bool",
+         "bool-false", "float", "superscript", "fullwidth", "int4-max", "past-int4",
+         "int-past-int4"],
 )  # fmt: skip
-def test_r2_a_version_is_only_a_positive_integer(value, want):
+def test_r5_a_version_is_a_nonnegative_integer(value, want):
     """``->>`` returns text; an int from another driver or cast is read the same way, and
-    nothing that is not a positive INTEGER column value is a version. Round 3 (GLM,
-    OpenAI): ``"²".isdigit()`` is True and ``int("²")`` raises."""
+    nothing that is not an INTEGER column value >= 0 is a version. Round 3 (GLM,
+    OpenAI): ``"²".isdigit()`` is True and ``int("²")`` raises. Round 5 (tau): version 0
+    is a real version (the weather flip binds any integer >= 0; crypto_v16b is v0), and
+    rounds 2-4 refused it: 0 and -1 are pinned on both sides."""
     assert P._as_version(value) == want
 
 
 @pytest.mark.parametrize(
     ("value", "want"),
-    [("7", 7), (str(2**63 - 1), 2**63 - 1), (str(2**63), None), ("²", None), ("", None),
-     (None, None), (0, None)],
-    ids=["text", "int8-max", "past-int8", "superscript", "empty", "none", "zero"],
+    [("7", 7), (1, 1), ("1", 1), (str(2**63 - 1), 2**63 - 1), (str(2**63), None),
+     ("²", None), ("", None), (None, None), (0, None), ("0", None), (-1, None)],
+    ids=["text", "one", "text-one", "int8-max", "past-int8", "superscript", "empty", "none",
+         "zero", "text-zero", "negative"],
 )  # fmt: skip
 def test_r3_a_trial_id_is_only_a_positive_bigint(value, want):
+    """A BIGSERIAL starts at 1: 1 is the least trial id, 0 is none (round 5 pins both)."""
     assert P._as_trial_id(value) == want
+
+
+def test_r5_a_version_0_chain_passes(monkeypatch):
+    """Round 5 (tau): a θ promoted at version 0, its trial frozen at v0 and its look-1
+    passed, is a genuine chain: M4 PASSes. Rounds 2-4 read "0" as no version and failed
+    it as NO_TRIAL_AT_FLIP."""
+    db = _FakeDb(promotions=[_promotion("0")], trials={(NAME, 0): [_trial(0)]},
+                 look1s={_key(0): [_look1_row()]})  # fmt: skip
+    facts, seen = _gather(monkeypatch, db, lambda **kw: _SAME)
+    (promo,) = facts["promotions"]
+    assert promo["model_version"] == 0 and promo["problem"] is None, promo
+    (kw,) = seen
+    assert kw["challenger_version"] == 0
+    assert P.classify_m4(facts)["status"] == "PASS"
+
+
+def test_r5_a_negative_version_fails_that_promotion_by_name(monkeypatch):
+    """A stamp of -1 is no version: that promotion FAILs by name, and nothing is read for
+    it (no trial, no look-1)."""
+    db = _FakeDb(promotions=[_promotion("-1", trial_id="5")], trials={}, look1s={})
+    facts, seen = _gather(monkeypatch, db, lambda **kw: pytest.fail("recomputed"))
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL", out
+    assert NAME in out["detail"] and "no model_version: '-1'" in out["detail"], out
+    assert seen == [] and [sql for sql, _ in db.calls if "promotion_trial_registry" in sql] == []
 
 
 # ── PR-B round 3 (tau, 2026-09-30): bound to the TRIAL frozen at the flip ─────────────
