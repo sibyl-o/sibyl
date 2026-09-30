@@ -4600,7 +4600,10 @@ class WeatherTournament(Tournament):
             # collapses into one attempt, and a run on another day is a new one.
             run = self.run_as_of
             if not run:
-                run = datetime.now(UTC).date().isoformat()
+                from sibyl.civil import Basis, civil_day
+
+                # The round's day, on a declared basis: the UTC day of the call.
+                run = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC).isoformat()
                 logger.warning(
                     "verdict archive: no run_as_of for %s's %s; keyed on the wall-clock date "
                     "(%s) so the attempt is never swallowed",
