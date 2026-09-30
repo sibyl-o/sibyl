@@ -215,11 +215,13 @@ def test_an_error_finding_is_broken_never_found(monkeypatch, severities, page_se
             assert f"[{sev.label}] finding {j}" in message
 
 
-def test_an_empty_skip_reason_is_still_a_skip(monkeypatch):
-    rc, notifier = _main(monkeypatch, _Probe(raises=SkipProbe("")))
+@pytest.mark.parametrize("severities", [(), (Severity.OK,)], ids=["alone", "after-an-ok-finding"])
+def test_an_empty_skip_reason_is_still_a_skip(monkeypatch, severities):
+    # An empty reason is falsey; after an OK finding, a truthiness test would exit CLEAN.
+    rc, notifier = _main(monkeypatch, _Probe(severities, raises=SkipProbe("")))
     assert rc == 1
     ((_event, message, _details, severity),) = notifier.calls
-    assert severity == "warning" and "could not run" in message
+    assert severity == "warning" and "could not run to completion: skipped" in message
 
 
 def test_an_unknown_probe_pages_that_it_is_not_registered(monkeypatch, capsys):

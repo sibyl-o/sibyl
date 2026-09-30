@@ -366,7 +366,16 @@ def test_a_paginated_listing_is_read_to_the_end():
         {"series": None},
         {"series": "KXHIGHCHI"},
         {"series": [], "cursor": "next"},  # a cursor on an empty page
-        {"series": [{"ticker": "KXHIGHCHI", "frequency": "daily"}]},  # below the snapshot
+        # Below the snapshot, and otherwise well-formed: only the floor can refuse it.
+        {
+            "series": [
+                {
+                    "ticker": "KXHIGHCHI",
+                    "frequency": "daily",
+                    "settlement_sources": [{"name": "The Weather Company"}],
+                }
+            ]
+        },
     ],
     ids=["empty", "null", "not-a-list", "cursor-on-empty-page", "fewer-than-the-snapshot"],
 )
@@ -499,9 +508,10 @@ def _http(code):
     [
         [urllib.error.URLError("down"), urllib.error.URLError("down")],
         [_http(503), _http(429)],
+        [_http(500)],  # the bound itself
         [TimeoutError("timed out")],
     ],
-    ids=["network", "5xx-then-429", "timeout"],
+    ids=["network", "5xx-then-429", "500", "timeout"],
 )
 def test_a_transient_failure_is_retried_with_backoff(monkeypatch, failures):
     slept = []
@@ -536,11 +546,12 @@ def test_a_client_error_is_not_retried(code):
 
 def test_settlement_sources_compare_as_a_set_of_names(monkeypatch, tmp_path):
     snap = copy.deepcopy(SNAPSHOT)
-    snap["series"]["KXHIGHLAX"]["settlement_sources"] = ["The Weather Company", "NWS"]
+    snap["series"]["KXHIGHLAX"]["settlement_sources"] = ["NWS", "The Weather Company"]
     path = tmp_path / "snapshot.json"
     path.write_text(json.dumps(snap))
     monkeypatch.setattr(vs, "SNAPSHOT_PATH", path)
-    fetch = _venue(sources={"KXHIGHLAX": ["NWS", "", "The Weather Company"]})
+    # The venue's order is neither the snapshot's nor sorted, and carries an empty name.
+    fetch = _venue(sources={"KXHIGHLAX": ["The Weather Company", "", "NWS"]})
     assert _critical(_run(fetch)) == []
 
 
@@ -572,15 +583,29 @@ def test_the_frequency_match_ignores_case():
     assert [f.severity for f in findings] == [Severity.OK]
 
 
-def test_a_repeating_cursor_is_error():
+def test_a_repeating_cursor_is_error_at_the_first_repeat():
     fetch = _venue()
+    pages = []
 
     def loop(url):
         if "/series?" in url:
+            pages.append(url)
             return {"series": fetch(url)["series"], "cursor": "again"}
         return fetch(url)
 
     assert _result(loop).error is not None
+    assert len(pages) == 2  # not MAX_PAGES: the repeat itself is the failure
+
+
+def test_a_cursor_on_an_empty_page_is_error_even_if_the_next_page_is_whole():
+    fetch = _venue()
+
+    def empty_then_whole(url):
+        if "/series?" in url and "cursor=" not in url:
+            return {"series": [], "cursor": "p2"}
+        return fetch(url)
+
+    assert _result(empty_then_whole).error is not None
 
 
 def test_pagination_is_bounded():

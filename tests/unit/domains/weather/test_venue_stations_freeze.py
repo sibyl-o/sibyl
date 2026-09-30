@@ -63,6 +63,7 @@ _T = "sibyl.domains.weather.venue_stations"
         f"from importlib import import_module as load\nm = load('{_T}')\n",
         f"import importlib\nm = importlib.import_module(name='{_T}')\n",
         "import importlib\nm = importlib.import_module(package='sibyl.domains.weather', name='.venue_stations')\n",
+        "import importlib\nm = importlib.import_module('..venue_stations', 'sibyl.domains.weather.sub')\n",
     ],
 )  # fmt: skip
 def test_the_scanner_sees_every_literal_import_form(tmp_path, source):
