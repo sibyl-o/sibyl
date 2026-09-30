@@ -256,6 +256,11 @@ def _decisions_and_promotions(tmp_path, monkeypatch, write: Any) -> tuple[list[A
     monkeypatch.setattr(reg, "promote",
                         lambda m, to_status="production": (promoted.append((m, to_status)),
                                                            real_promote(m, to_status=to_status))[1])  # fmt: skip
+    # The weather flip is a conditional transition (RSI S3a-1 (b)), not a promote.
+    real_transition = reg.transition
+    monkeypatch.setattr(reg, "transition",
+                        lambda m, **kw: (promoted.append((m, kw["to"])),
+                                         real_transition(m, **kw))[1])  # fmt: skip
     # Plain tuples: dataclasses.asdict deep-copies Reason (a str with an enum slot) and
     # cannot rebuild it.
     decisions = [
@@ -295,6 +300,10 @@ def test_the_write_comes_after_every_decision_is_final(tmp_path, monkeypatch):
     monkeypatch.setattr(reg, "promote",
                         lambda m, to_status="production": (events.append("promote"),
                                                            real_promote(m, to_status=to_status))[1])  # fmt: skip
+    # The weather flip is a conditional transition (RSI S3a-1 (b)), not a promote.
+    real_transition = reg.transition
+    monkeypatch.setattr(reg, "transition",
+                        lambda m, **kw: (events.append("promote"), real_transition(m, **kw))[1])  # fmt: skip
     _decide(t, reg)
     assert "promote" in events and events[-1] == "family_run"
 
