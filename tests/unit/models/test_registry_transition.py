@@ -124,6 +124,8 @@ class _PgDb:
     def __init__(self, rows: dict[str, dict[str, Any]]) -> None:
         self.rows = rows
         self.log: list[tuple[Any, ...]] = []
+        #: promotion_trial_registry rows, written by a ``then`` inside the transaction.
+        self.trials: list[tuple[Any, ...]] = []
         #: a concurrent claimant commits into the target tier just before our UPDATE.
         self.race: tuple[str, str] | None = None
         self.down = False
@@ -133,15 +135,15 @@ class _PgDb:
         if self.down:
             raise _Outage("could not connect to server")
         rows = {k: dict(v) for k, v in self.rows.items()}
-        log = list(self.log)
-        conn = _PgConn(self, rows, log)
+        log, trials = list(self.log), list(self.trials)
+        conn = _PgConn(self, rows, log, trials)
         yield conn  # an exception propagates: nothing below runs (rolled back)
-        self.rows, self.log = rows, log
+        self.rows, self.log, self.trials = rows, log, trials
 
 
 class _PgConn:
-    def __init__(self, db: _PgDb, rows: dict[str, dict[str, Any]], log: list) -> None:
-        self.db, self.rows, self.log = db, rows, log
+    def __init__(self, db: _PgDb, rows: dict[str, dict[str, Any]], log: list, trials: list) -> None:
+        self.db, self.rows, self.log, self.trials = db, rows, log, trials
 
     @contextmanager
     def cursor(self) -> Any:
@@ -189,6 +191,9 @@ class _PgCursor:
             r["status"], self.rowcount = to, 1
         elif q.startswith("INSERT INTO model_registry_transitions"):
             self.c.log.append(params)
+        elif q.startswith("INSERT INTO promotion_trial_registry"):
+            self.c.trials.append(params)
+            self._one = (len(self.c.trials),)
         else:
             raise AssertionError(f"unexpected SQL: {q[:80]}")
 
@@ -288,3 +293,79 @@ def test_pg_an_outage_raises_it_is_not_a_no() -> None:
     db.down = True
     with pytest.raises(_Outage):
         _move(reg, "theta_a", expected="shadow_production", to="deprecated")
+
+
+# ── then: a write inside the transition's transaction (RSI S3a-1 (b)) ───────────────
+
+
+def _trial(cur: Any) -> None:
+    cur.execute("INSERT INTO promotion_trial_registry (model_id) VALUES (%s)", ("theta_b",))
+
+
+def test_pg_then_commits_with_the_transition_on_its_cursor_after_the_log_row() -> None:
+    reg, db = _pg(_rows())
+    seen: list[int] = []
+
+    def then(cur: Any) -> None:
+        seen.append(len(cur.c.log))  # the log row is already written
+        _trial(cur)
+
+    assert _move(reg, "theta_b", expected="experimental", to="deprecated",
+                 require_tier_empty=False, then=then)  # fmt: skip
+    assert seen == [1]
+    assert db.rows["theta_b"]["status"] == "deprecated"
+    assert len(db.log) == 1 and db.trials == [("theta_b",)]
+
+
+def test_pg_a_failing_then_rolls_back_the_status_and_the_log_row() -> None:
+    from sibyl.models.registry import TransitionSideEffectFailed
+
+    reg, db = _pg(_rows())
+
+    def then(cur: Any) -> None:
+        _trial(cur)
+        raise RuntimeError("permission denied for table promotion_trial_registry")
+
+    with pytest.raises(TransitionSideEffectFailed) as failed:
+        _move(reg, "theta_b", expected="experimental", to="deprecated", then=then)
+    assert isinstance(failed.value.__cause__, RuntimeError)
+    assert db.rows["theta_b"]["status"] == "experimental"
+    assert db.log == [] and db.trials == []
+
+
+def test_pg_a_unique_violation_inside_then_is_not_a_lost_race(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A 23505 raised by ``then`` is ITS failure, never "a concurrent claimant took the
+    tier": that would turn a failed pre-registration into a quiet False."""
+    from sibyl.models.registry import TransitionSideEffectFailed
+
+    reg, db = _pg(_rows())
+
+    def then(cur: Any) -> None:
+        raise _UniqueViolation("duplicate key value violates unique constraint")
+
+    with (
+        caplog.at_level("WARNING", logger="sibyl.models.registry"),
+        pytest.raises(TransitionSideEffectFailed),
+    ):
+        _move(reg, "theta_b", expected="experimental", to="deprecated", then=then)
+    assert db.rows["theta_b"]["status"] == "experimental" and db.log == []
+    assert not any("concurrent claimant" in r.getMessage() for r in caplog.records)
+
+
+def test_pg_then_never_runs_when_the_transition_is_refused() -> None:
+    reg, db = _pg(_rows())
+    calls: list[Any] = []
+    assert _move(reg, "theta_b", expected="shadow_production", to="deprecated",
+                 then=calls.append) is False  # fmt: skip
+    assert calls == [] and db.trials == []
+
+
+def test_the_json_backend_refuses_then(reg: ModelRegistry) -> None:
+    """It has no transaction: a caller must never believe a JSON write was atomic."""
+    with pytest.raises(ValueError, match="the json registry backend has none"):
+        _move(reg, "theta_b", expected="experimental", to="deprecated",
+              then=lambda cur: None)  # fmt: skip
+    assert reg.get("theta_b").status == "experimental"
+    assert reg.transitions("theta_b", 1) == []

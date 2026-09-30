@@ -7,12 +7,17 @@ What the unit fakes model and only PostgreSQL can prove:
   transaction, and a failing archive insert leaves neither;
 - ``transition()`` against the real SQL: version binding, ``require_tier_empty``, the log
   row in the same transaction, and a TRUE two-connection race, where the partial unique
-  index turns the loser into False (pgcode 23505).
+  index turns the loser into False (pgcode 23505);
+- ``transition(then=...)`` (RSI S3a-1 (b)): the weather flip's pre-registration commits
+  with it, and a failing one leaves nothing.
 
 It never touches the shared database's own tables. It runs in a throwaway schema
-``s3a1_itest_<hex>``, holding copies of ``model_registry`` and ``research_verdicts``
-(``LIKE public.… INCLUDING ALL``), where migration 072's own ``upgrade()`` runs. Every
-connection sets that search path, and the schema is dropped at the end.
+``s3a1_itest_<hex>``, holding copies of ``model_registry``, ``research_verdicts`` and
+``promotion_trial_registry`` (``LIKE public.… INCLUDING ALL``), where migration 072's own
+``upgrade()`` runs. Every connection sets that search path, and the schema is dropped at
+the end. ``LIKE`` copies a ``serial`` column's default, which still names the PUBLIC
+sequence, so each such column is re-pointed at a schema-local sequence first: a copy never
+advances a shared sequence.
 """
 
 from __future__ import annotations
@@ -94,6 +99,24 @@ class _SchemaDb:
             cur.execute(query, params)
 
 
+_COPIED = ("model_registry", "research_verdicts", "promotion_trial_registry")
+
+
+def _local_sequences(cur: Any, schema: str, table: str) -> None:
+    """Re-point every ``nextval(...)`` default of the copy at a sequence in ``schema``."""
+    cur.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_schema = %s "
+        "AND table_name = %s AND column_default LIKE 'nextval(%%'",
+        (schema, table),
+    )
+    for (column,) in cur.fetchall():
+        seq = f"{schema}.{table}_{column}_seq"
+        cur.execute(f"CREATE SEQUENCE {seq} OWNED BY {schema}.{table}.{column}")
+        cur.execute(
+            f"ALTER TABLE {schema}.{table} ALTER COLUMN {column} SET DEFAULT nextval('{seq}')"
+        )
+
+
 class _Op:
     """Just enough of alembic's ``op`` to run 072's ``upgrade()`` on one cursor."""
 
@@ -118,14 +141,15 @@ def sdb() -> Any:
     schema = f"s3a1_itest_{uuid.uuid4().hex[:10]}"
     try:
         with admin.cursor() as cur:
-            for table in ("model_registry", "research_verdicts"):
+            for table in _COPIED:
                 cur.execute("SELECT to_regclass(%s)", (f"public.{table}",))
                 if cur.fetchone()[0] is None:
                     _unavailable(f"public.{table} absent (its migration is not applied)")
             cur.execute(f"CREATE SCHEMA {schema}")
             cur.execute(f"SET search_path TO {schema}, public")
-            for table in ("model_registry", "research_verdicts"):
+            for table in _COPIED:
                 cur.execute(f"CREATE TABLE {schema}.{table} (LIKE public.{table} INCLUDING ALL)")
+                _local_sequences(cur, schema, table)
             spec = importlib.util.spec_from_file_location(
                 "m072", _REPO / "migrations" / "versions" / "072_live_gate_decisions.py"
             )
@@ -355,3 +379,81 @@ def test_a_true_two_connection_race_has_one_winner_and_one_false(sdb: Any) -> No
         "SELECT model_id FROM model_registry WHERE domain = 'weather' AND status = 'paper_active'"
     )
     assert len(holders) == 1, holders
+
+
+# ── transition(then=...): the weather flip and its pre-registration (RSI S3a-1 (b)) ─────
+
+
+def _trial_kw(model_id: str) -> dict[str, Any]:
+    from sibyl.autopilot.live_confirmation import LiveGateConfig
+
+    return {"model_id": model_id, "model_version": 1, "domain": "weather",
+            "incumbent_id": "weather_v2", "incumbent_version": 2,
+            "config": LiveGateConfig(min_n=60, superiority_n=60)}  # fmt: skip
+
+
+def _trials(sdb: Any, model_id: str) -> list[dict[str, Any]]:
+    return sdb.fetch_all_dicts(
+        "SELECT model_id, incumbent_id, metric_kind FROM promotion_trial_registry "
+        "WHERE model_id = %s",
+        (model_id,),
+    )
+
+
+def test_the_flip_and_its_pre_registration_commit_together_on_real_pg(sdb: Any) -> None:
+    from sibyl.autopilot.live_confirmation import pre_register_trial_on
+    from sibyl.models.registry import ModelRegistry
+
+    reg = ModelRegistry(backend="pg", db=sdb)
+    a = _uid("theta_flip")
+    _register(sdb, a, "experimental")
+    assert reg.transition(
+        a, version=1, expected="experimental", to="shadow_production", require_tier_empty=True,
+        by="auto:tournament", then=lambda cur: pre_register_trial_on(cur, **_trial_kw(a)),
+    )  # fmt: skip
+    assert reg.get(a).status == "shadow_production"
+    assert [t.to_status for t in reg.transitions(a, 1)] == ["shadow_production"]
+    assert _trials(sdb, a) == [
+        {"model_id": a, "incumbent_id": "weather_v2", "metric_kind": "weather_event_brier_look1"}
+    ]
+
+
+def test_a_failing_pre_registration_leaves_nothing_on_real_pg(sdb: Any) -> None:
+    """The trial row is written, then a real server-side error: the status, the log row
+    and the trial row all roll back together."""
+    from sibyl.autopilot.live_confirmation import pre_register_trial_on
+    from sibyl.models.registry import ModelRegistry, TransitionSideEffectFailed
+
+    reg = ModelRegistry(backend="pg", db=sdb)
+    a = _uid("theta_noflip")
+    _register(sdb, a, "experimental")
+
+    def then(cur: Any) -> None:
+        pre_register_trial_on(cur, **_trial_kw(a))
+        cur.execute("SELECT 1/0")
+
+    with pytest.raises(TransitionSideEffectFailed):
+        reg.transition(a, version=1, expected="experimental", to="shadow_production",
+                       require_tier_empty=True, by="auto:tournament", then=then)  # fmt: skip
+    assert reg.get(a).status == "experimental"
+    assert reg.transitions(a, 1) == [] and _trials(sdb, a) == []
+
+
+def test_the_copies_never_draw_from_a_shared_sequence(sdb: Any) -> None:
+    """The fixture's own guard: every sequence a copy's column default depends on lives in
+    the throwaway schema, so the tests above never advance the shared database's. Resolved
+    through pg_depend: a regclass PRINTS unqualified whenever it is on the search path."""
+    rows = sdb.fetch_all_dicts(
+        "SELECT c.relname AS table_name, sn.nspname AS seq_schema "
+        "FROM pg_attrdef d "
+        "JOIN pg_class c ON c.oid = d.adrelid "
+        "JOIN pg_namespace n ON n.oid = c.relnamespace "
+        "JOIN pg_depend dep ON dep.classid = 'pg_attrdef'::regclass AND dep.objid = d.oid "
+        "  AND dep.refclassid = 'pg_class'::regclass "
+        "JOIN pg_class s ON s.oid = dep.refobjid AND s.relkind = 'S' "
+        "JOIN pg_namespace sn ON sn.oid = s.relnamespace "
+        "WHERE n.nspname = %s",
+        (sdb.schema,),
+    )
+    assert {r["table_name"] for r in rows} >= {"research_verdicts", "promotion_trial_registry"}
+    assert {r["seq_schema"] for r in rows} == {sdb.schema}, rows

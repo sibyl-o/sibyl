@@ -145,6 +145,12 @@ class _NotDone(Exception):
     """A transition's precondition does not hold: nothing is written (rolled back)."""
 
 
+class TransitionSideEffectFailed(Exception):
+    """A transition's ``then`` write failed inside its transaction: NOTHING is written,
+    neither the status nor the log row. Its own type, so a unique violation inside
+    ``then`` can never read as a lost race; the cause is chained."""
+
+
 #: PostgreSQL's unique_violation: a partial unique index caught a concurrent claimant.
 _UNIQUE_VIOLATION = "23505"
 
@@ -328,6 +334,7 @@ class ModelRegistry:
         require_tier_empty: bool = False,
         by: str,
         reason: str | None = None,
+        then: Callable[[Any], None] | None = None,
     ) -> bool:
         """Move ``model_id`` from ``expected`` to ``to``, CONDITIONALLY, and record it.
 
@@ -341,6 +348,13 @@ class ModelRegistry:
         The transition log row (``model_registry_transitions``) is written in the same
         transaction. It is the durable record of, e.g., when a θ entered paper_active.
 
+        ``then(cur)`` (PG only) runs on the transition's own cursor after the log row, so
+        its write commits with the transition or not at all (RSI S3a-1 (b): the weather
+        flip and its pre-registration). If it raises, everything rolls back and
+        :class:`TransitionSideEffectFailed` is raised. The JSON backend has no transaction
+        to run it in and REFUSES it (``ValueError``): a caller cannot get a non-atomic
+        write while believing it atomic.
+
         Returns True when written, and False when a precondition does not hold (the
         source moved, the tier is occupied) or a partial unique index caught a
         concurrent claimant (a WARNING). Anything else, e.g. the database being down,
@@ -348,6 +362,12 @@ class ModelRegistry:
         """
         if to not in VALID_STATUSES:
             msg = f"Invalid status '{to}'. Valid: {VALID_STATUSES}"
+            raise ValueError(msg)
+        if then is not None and self._backend != "pg":
+            msg = (
+                f"transition(then=...) needs one transaction; the {self._backend} registry "
+                "backend has none"
+            )
             raise ValueError(msg)
         if self._backend == "pg":
             return self._pg_transition(
@@ -358,6 +378,7 @@ class ModelRegistry:
                 require_tier_empty=require_tier_empty,
                 by=by,
                 reason=reason,
+                then=then,
             )
         entry = self._entries.get(model_id)
         if entry is None or entry.status != expected or int(entry.version) != int(version):
@@ -783,6 +804,7 @@ class ModelRegistry:
         require_tier_empty: bool,
         by: str,
         reason: str | None,
+        then: Callable[[Any], None] | None = None,
     ) -> bool:
         db = self._get_db()
         try:
@@ -821,6 +843,14 @@ class ModelRegistry:
                         "VALUES (%s, %s, %s, %s, %s, %s, %s)",
                         (model_id, version, domain, expected, to, by, reason),
                     )
+                    if then is not None:
+                        try:
+                            then(cur)
+                        except Exception as exc:
+                            raise TransitionSideEffectFailed(
+                                f"{model_id} v{version} {expected} -> {to}: its "
+                                f"in-transaction write failed ({type(exc).__name__}: {exc})"
+                            ) from exc
         except _NotDone as why:
             logger.info("registry transition %s -> %s not done: %s", expected, to, why)
             return False

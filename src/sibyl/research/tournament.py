@@ -425,6 +425,14 @@ class ReasonCode(StrEnum):
     #: The passer is not ``experimental`` (paper_active, production, deprecated, ...):
     #: an auto-promote to shadow_production moves only an experimental θ.
     NOT_EXPERIMENTAL = "not_experimental"
+    #: RSI S3a-1 (b), weather only: the flip itself is CONDITIONAL
+    #: (``ModelRegistry.transition``). Refused when, at the write, the θ is no longer
+    #: ``experimental`` at the version read, or the shadow tier is held (a status change or
+    #: a concurrent writer after the reads above). Nothing moved. INSUFFICIENT.
+    TRANSITION_REFUSED = "transition_refused"
+    #: The pre-registration write failed inside the flip's transaction, so the flip rolled
+    #: back with it: the θ stays experimental and is retried next round. INSUFFICIENT.
+    PREREGISTRATION_FAILED = "preregistration_failed"
     PAIRED_GATE_PASS = "paired_gate_pass"
     BACKTEST_GATE_HOLD = "backtest_gate_hold"
     BACKTEST_GATE_PASS = "backtest_gate_pass"
@@ -1809,8 +1817,7 @@ class Tournament:
         failure must NEVER block the flip (a missing pre-registration only makes the
         live gate INSUFFICIENT, never a wrong promotion).
         """
-        fallback_incumbent = _LIVE_TRIAL_FALLBACK_INCUMBENT.get(self.domain)
-        if fallback_incumbent is None:
+        if _LIVE_TRIAL_FALLBACK_INCUMBENT.get(self.domain) is None:
             return
         # Test fixtures (SIBYL_TEST_MODE=1) must never reach a real PG registry DB;
         # tests exercise this path by injecting ``_db`` explicitly.
@@ -1818,11 +1825,7 @@ class Tournament:
             return
         try:
             from sibyl.autopilot.live_confirmation import pre_register_trial
-            from sibyl.autopilot.retrain_loop import (
-                AutopilotConfig,
-                _live_gate_config,
-                _resolve_registry_db,
-            )
+            from sibyl.autopilot.retrain_loop import _resolve_registry_db
 
             db = _resolve_registry_db(registry, _db)
             if db is None:
@@ -1833,28 +1836,7 @@ class Tournament:
                     model_id,
                 )
                 return
-            incumbent_id = spec.get("parent_model_id") or fallback_incumbent
-            # validator_outcomes pairing keys on model_id only (rows carry no
-            # version) — the versions here are trial provenance, never a filter.
-            incumbent_version = 1
-            challenger_version = 1
-            if hasattr(registry, "get"):
-                inc_entry = registry.get(incumbent_id)
-                if inc_entry is not None:
-                    incumbent_version = int(getattr(inc_entry, "version", 1) or 1)
-                ch_entry = registry.get(model_id)
-                if ch_entry is not None:
-                    challenger_version = int(getattr(ch_entry, "version", 1) or 1)
-            domain_cfg = AutopilotConfig.load("configs/autopilot.toml").for_domain(self.domain)
-            pre_register_trial(
-                db,
-                model_id=model_id,
-                model_version=challenger_version,
-                domain=self.domain,
-                incumbent_id=incumbent_id,
-                incumbent_version=incumbent_version,
-                config=_live_gate_config(domain_cfg),
-            )
+            pre_register_trial(db, **self._live_trial_params(model_id, spec, registry))
         except Exception:  # noqa: BLE001 — pre-registration is never load-bearing
             logger.warning(
                 "live-gate: failed to pre-register %s shadow trial for %s; continuing",
@@ -1904,6 +1886,63 @@ class Tournament:
         if db is None:
             logger.debug("verdict archive: no DB handle; skipping %d %s", n, what)
         return db
+
+    def _live_trial_params(
+        self,
+        model_id: str,
+        spec: dict[str, Any],
+        registry: Any,
+        *,
+        challenger_version: int | None = None,
+    ) -> dict[str, Any]:
+        """The trial :func:`pre_register_trial` freezes: the challenger at its registry
+        version (or ``challenger_version``, the one a conditional flip is bound to), the
+        FROZEN incumbent (``spec.parent_model_id`` or the domain's fallback) at its
+        version, and the domain's live-gate config. Raises on any error."""
+        from sibyl.autopilot.retrain_loop import AutopilotConfig, _live_gate_config
+
+        incumbent_id = spec.get("parent_model_id") or _LIVE_TRIAL_FALLBACK_INCUMBENT[self.domain]
+        # validator_outcomes pairing keys on model_id only (rows carry no
+        # version) — the versions here are trial provenance, never a filter.
+        incumbent_version = 1
+        if hasattr(registry, "get"):
+            inc_entry = registry.get(incumbent_id)
+            if inc_entry is not None:
+                incumbent_version = int(getattr(inc_entry, "version", 1) or 1)
+            if challenger_version is None:
+                ch_entry = registry.get(model_id)
+                if ch_entry is not None:
+                    challenger_version = int(getattr(ch_entry, "version", 1) or 1)
+        domain_cfg = AutopilotConfig.load("configs/autopilot.toml").for_domain(self.domain)
+        return {
+            "model_id": model_id,
+            "model_version": challenger_version or 1,
+            "domain": self.domain,
+            "incumbent_id": incumbent_id,
+            "incumbent_version": incumbent_version,
+            "config": _live_gate_config(domain_cfg),
+        }
+
+    def _flip_to_shadow(
+        self,
+        model_id: str,
+        spec: dict[str, Any],
+        registry: Any,
+        *,
+        current: Any,
+        reason: str,
+        _prereg_db: Any = None,
+    ) -> Reason | None:
+        """Move the selected challenger into shadow_production. None when it moved, else
+        the Reason it did not; an outage raises (the loop's ``registry.promote failed``).
+
+        Every domain but weather keeps today's order: ``promote`` (which deprecates the
+        tier's holder), then the fail-soft pre-registration, which never blocks the flip.
+        ``current`` (the row the loop read) is unused here; weather binds its version.
+        """
+        registry.promote(model_id, to_status="shadow_production")
+        self._pre_register_live_trial(model_id, spec, registry, _db=_prereg_db)
+        return None
 
     def _record_verdicts(
         self,
@@ -2488,6 +2527,7 @@ class Tournament:
             # formula challengers hard-fail here today (safe) until that
             # registration is wired — flagged for human.
             registry_has_get = hasattr(registry, "get")
+            current = None
             current_status = None
             registered = True
             if registry_has_get:
@@ -2552,7 +2592,25 @@ class Tournament:
                 )
                 continue
             try:
-                registry.promote(model_id, to_status="shadow_production")
+                # ADR-021: freeze the live-gate trial (incumbent + metric + thresholds) the
+                # moment the challenger earns shadow_production (crypto's and weather's
+                # flips happen here, not in the retrain loop). The hook keeps today's
+                # fail-soft order for every domain but weather, whose flip is conditional
+                # and commits WITH its pre-registration (RSI S3a-1 (b)).
+                refused = self._flip_to_shadow(
+                    model_id, spec, registry, current=current, reason=reason,
+                    _prereg_db=_prereg_db,
+                )  # fmt: skip
+                if refused is not None:
+                    decisions.append(
+                        AutoPromoteDecision(
+                            challenger_name=entry.challenger_name,
+                            model_id=model_id,
+                            promoted=False,
+                            reason=refused,
+                        )
+                    )
+                    continue
                 decisions.append(
                     AutoPromoteDecision(
                         challenger_name=entry.challenger_name,
@@ -2567,11 +2625,6 @@ class Tournament:
                     model_id,
                     reason,
                 )
-                # ADR-021: freeze the live-gate trial (incumbent + metric +
-                # thresholds) the moment the challenger earns shadow_production —
-                # crypto's flip happens here, not in the retrain loop. Fail-soft:
-                # never blocks the flip.
-                self._pre_register_live_trial(model_id, spec, registry, _db=_prereg_db)
                 # Best-effort lesson row — Mac sessions can query
                 # "auto-promotions this week" via sibyl_lessons(kind=
                 # 'auto_promotion'). Never blocks the promotion path.
@@ -3064,6 +3117,9 @@ _PROTECTED_HOOKS = (
     "_verdict_bar",
     "_verdict_key",
     "prune_underperformers",
+    # RSI S3a-1 (b): an override could flip through `promote` again, sweeping the shadow
+    # tier's holder and leaving the θ without its pre-registered trial.
+    "_flip_to_shadow",
 )
 
 
@@ -3215,6 +3271,8 @@ class WeatherTournament(Tournament):
             ReasonCode.SHADOW_OCCUPIED,
             ReasonCode.REGISTRY_UNREADABLE,
             ReasonCode.NOT_EXPERIMENTAL,
+            ReasonCode.TRANSITION_REFUSED,
+            ReasonCode.PREREGISTRATION_FAILED,
         }
     )
 
@@ -4068,6 +4126,107 @@ class WeatherTournament(Tournament):
                     "only an experimental θ",
                 )
         return withheld
+
+    def _flip_to_shadow(
+        self,
+        model_id: str,
+        spec: dict[str, Any],
+        registry: Any,
+        *,
+        current: Any,
+        reason: str,
+        _prereg_db: Any = None,
+    ) -> Reason | None:
+        """RSI S3a-1 (b): the weather flip is CONDITIONAL, and commits WITH its
+        pre-registration or not at all (S3 design v3.2.1 §7).
+
+        The hook and the loop READ the tier and the θ's status; the flip WRITES later. A
+        status change or a concurrent writer in between (the residual recorded in #2410's
+        verdict) must not move the θ, and ``promote`` would, sweeping the tier's holder
+        besides. So the flip is ``transition(expected="experimental", version=<the version
+        the loop read>, require_tier_empty=True)``, which re-checks all of it inside its
+        own transaction and returns False (``TRANSITION_REFUSED``) instead.
+
+        The pre-registration is the INSERT of the trial the θ's single look-1 is judged
+        against. Every other domain writes it after the flip, fail-soft. For weather it
+        runs inside the flip's transaction (``then``): if it fails, nothing moves
+        (``PREREGISTRATION_FAILED``, a WARNING) and the θ, still experimental, is retried
+        next round. A shadow θ without its trial would wait out ``LOOK1_MAX_WAIT`` for
+        nothing. On the PG registry it lands in the registry's own database; an injected
+        ``_prereg_db`` is not used on this path. An outage raises, to the loop's
+        ``registry.promote failed``.
+
+        A registry with no transaction (the JSON backend) gets the conditional flip, then
+        the fail-soft pre-registration, and a WARNING naming the backend: best effort,
+        never presented as atomic. A registry with no ``transition`` at all is refused.
+        """
+        version = getattr(current, "version", None)
+        if current is None or version is None or not hasattr(registry, "transition"):
+            return Reason(
+                ReasonCode.TRANSITION_REFUSED,
+                f"{model_id}: no version was read or the registry has no conditional "
+                "transition; a weather θ enters shadow only through one",
+            )
+        version = int(version)
+        backend = getattr(registry, "_backend", None)
+        flip: dict[str, Any] = {
+            "version": version,
+            "expected": "experimental",
+            "to": "shadow_production",
+            "require_tier_empty": True,
+            "by": "auto:tournament",
+            "reason": str(reason),
+        }
+        if backend == "pg":
+            from sibyl.autopilot.live_confirmation import pre_register_trial_on
+            from sibyl.models.registry import TransitionSideEffectFailed
+
+            try:
+                trial = self._live_trial_params(
+                    model_id, spec, registry, challenger_version=version
+                )
+            except Exception as exc:  # noqa: BLE001 — no trial, no flip
+                return self._preregistration_failed(model_id, version, exc)
+            try:
+                flipped = registry.transition(
+                    model_id, **flip, then=lambda cur: pre_register_trial_on(cur, **trial)
+                )
+            except TransitionSideEffectFailed as exc:
+                return self._preregistration_failed(model_id, version, exc)
+        else:
+            logger.warning(
+                "weather auto-promote: the %s registry backend has no transaction, so %s's "
+                "flip and its pre-registration are NOT atomic (best effort)",
+                backend or type(registry).__name__,
+                model_id,
+            )
+            flipped = registry.transition(model_id, **flip)
+            if flipped:
+                self._pre_register_live_trial(model_id, spec, registry, _db=_prereg_db)
+        if not flipped:
+            return Reason(
+                ReasonCode.TRANSITION_REFUSED,
+                f"{model_id} v{version}: the conditional flip experimental -> "
+                "shadow_production was refused (no longer experimental at that version, "
+                "or the weather shadow tier is held); nothing moved",
+            )
+        return None
+
+    @staticmethod
+    def _preregistration_failed(model_id: str, version: int, exc: Exception) -> Reason:
+        logger.warning(
+            "weather auto-promote: %s v%s's pre-registration could not be written (%s: %s); "
+            "nothing moved and the θ stays experimental (retried next round)",
+            model_id,
+            version,
+            type(exc).__name__,
+            exc,
+        )
+        return Reason(
+            ReasonCode.PREREGISTRATION_FAILED,
+            f"{model_id} v{version}: its pre-registration could not be written "
+            f"({type(exc).__name__}); nothing moved",
+        )
 
     def _candidate_n_active(self, leaderboard: list[LeaderboardEntry]) -> int:
         """The base count, computed ONCE per :meth:`auto_promote_eligible` run: the base
