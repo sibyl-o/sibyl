@@ -18,10 +18,12 @@ Usage:
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import logging
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, cast
 
 from sibyl.civil import Basis, civil_day
@@ -50,12 +52,39 @@ def _int_key_dict(d: dict[Any, float] | None) -> dict[int, float] | None:
     return {int(k): float(v) for k, v in d.items()}
 
 
+def _canonical_path(path: str) -> str:
+    """``path`` normalised lexically (".." collapsed; symlinks are not followed and the
+    file need not exist yet), and relative to the process cwd when it lies under it (the
+    units run from the repo root). Spellings of one path (./data/x.json,
+    data/sub/../x.json, data/x.json, its absolute form) give one string."""
+    p = Path(os.path.normpath(path))
+    if p.is_absolute():
+        try:
+            p = p.relative_to(Path.cwd())
+        except ValueError:
+            pass
+    return p.as_posix()
+
+
+def _book_key(kind: str, path: str) -> str:
+    """One file-name component per book: ``<kind>.<basename>.<digest>``, where kind is
+    ``ckpt`` (a checkpoint path) or ``cfg`` (a config path) and the digest is the first
+    12 hex of sha256 over the WHOLE canonical path, a leading "/" included. Readable,
+    and distinct paths give distinct keys: data/a__b.json, data/a/b.json and
+    data__a/b.json are three books, and so are /abs/x.json and abs/x.json."""
+    canonical = _canonical_path(path)
+    digest = hashlib.sha256(canonical.encode()).hexdigest()[:12]
+    return f"{kind}.{PurePosixPath(canonical).name}.{digest}"
+
+
 def create_settlement_subscribers(
     domain_names: list[str],
     alert_manager: AlertManager | None = None,
     registry: DomainRegistry | None = None,
     *,
     enable_pg_bus: bool = True,
+    book_checkpoint: str | None = None,
+    book_config: str | None = None,
 ) -> tuple[Any, list[Any]]:
     """Create a SettlementBus (or PgEventBus) with subscribers.
 
@@ -63,17 +92,38 @@ def create_settlement_subscribers(
         domain_names: List of active domain names.
         alert_manager: Optional alert manager to pass to the tracker.
         enable_pg_bus: If True, use PgEventBus for cross-process delivery.
+        book_checkpoint: The book's checkpoint path. It keys the bus's retry file and
+            the tracker's file per BOOK.
+        book_config: The book's config path (``--config``), the key when there is no
+            checkpoint. With neither, nothing is persisted (a WARNING says so).
 
     Returns:
         Tuple of (bus, list of subscribers).
     """
     from sibyl.learning.model_tracker import PerModelTracker
 
-    # Persistence path so the retry queue survives restarts (May 2 audit
-    # P1.7). Per-domain-set path keeps two trader processes from racing on
-    # the same file. Filename: data/settlement_bus_retry/<sorted-domains>.jsonl
+    # The bus's retry file (May 2 audit P1.7) and the tracker's file are per BOOK
+    # (#2165 c): two books of one domain run in two processes, and keyed by the domain
+    # set they shared one file, each rewriting it from its own state. The key is the
+    # checkpoint path, else the config path (_book_key); a process with neither
+    # persists nothing, since the bare domain file would be shared by every such
+    # process. The retry queue is persisted but NOT replayed: replay_events() has no
+    # caller (#2418).
     domain_key = "_".join(sorted(domain_names)) if domain_names else "default"
-    bus_persistence = Path("data") / "settlement_bus_retry" / f"{domain_key}.jsonl"
+    if book_checkpoint:
+        book: str | None = _book_key("ckpt", book_checkpoint)
+    elif book_config:
+        book = _book_key("cfg", book_config)
+    else:
+        book = None
+        logger.warning(
+            "settlement state for %s is NOT persisted: no checkpoint_path and no config "
+            "path to key its book by (#2165); its retry queue and tracker are in memory",
+            domain_key,
+        )
+    bus_persistence = (
+        Path("data") / "settlement_bus_retry" / f"{domain_key}@{book}.jsonl" if book else None
+    )
 
     if enable_pg_bus:
         try:
@@ -91,11 +141,17 @@ def create_settlement_subscribers(
         bus = SettlementBus(persistence_path=bus_persistence)
     subscribers: list[Any] = []
 
-    # Per-model tracker (always). Rolling Brier / accuracy survives
-    # restart via per-domain-set persist file (May 2 audit P2B/P2E).
+    # Per-model tracker (always). Rolling Brier / accuracy survives restart via its
+    # persist file (May 2 audit P2B/P2E), keyed per BOOK like the retry file. Each
+    # process's tracker counts only its own book's settlements: the PG bus delivers
+    # other processes' events only after PgEventBus.start(), which no trader calls. Keyed
+    # per domain set, the two weather books both rewrote one weather.json, so the last
+    # writer's counts replaced the other's (#2165 c).
     tracker = PerModelTracker(
         alert_manager=alert_manager,
-        persist_path=Path("data") / "per_model_tracker" / f"{domain_key}.json",
+        persist_path=Path("data") / "per_model_tracker" / f"{domain_key}@{book}.json"
+        if book
+        else None,
     )
     bus.subscribe(tracker)
     subscribers.append(tracker)
@@ -3445,6 +3501,7 @@ def create_live_trader(
     domain: str = "nfl",
     exchange: str = "kalshi",
     paper: bool = True,
+    config_path: str | None = None,
 ) -> LiveTrader:
     """Create a fully wired LiveTrader from configuration.
 
@@ -3456,6 +3513,8 @@ def create_live_trader(
         domain: Primary domain plugin name (can be comma-separated for multi-domain).
         exchange: Exchange name (ignored when paper=True).
         paper: If True, use PaperMarketClient.
+        config_path: The ``--config`` file ``config`` was loaded from. It keys the
+            book's settlement state when the config names no checkpoint (#2165 c).
 
     Returns:
         A LiveTrader ready for start() -> run() -> stop().
@@ -3560,6 +3619,8 @@ def create_live_trader(
         domain_names,
         alert_manager=alert_manager,
         registry=registry,
+        book_checkpoint=config.trader.checkpoint_path or None,
+        book_config=config_path,
     )
 
     # Strategy selector: contextual bandit (learns from settlements)
@@ -4312,6 +4373,7 @@ def create_streaming_trader(
     domain: str = "nfl",
     exchange: str = "kalshi",
     paper: bool = True,
+    config_path: str | None = None,
 ) -> Any:
     """Create a StreamingTrader wrapping a LiveTrader.
 
@@ -4328,6 +4390,7 @@ def create_streaming_trader(
         domain: Domain plugin name.
         exchange: Exchange name.
         paper: Paper trading mode.
+        config_path: The ``--config`` file, passed to :func:`create_live_trader`.
 
     Returns:
         A StreamingTrader ready for start() -> run() -> stop().
@@ -4341,6 +4404,7 @@ def create_streaming_trader(
         domain=domain,
         exchange=exchange,
         paper=paper,
+        config_path=config_path,
     )
 
     # Build StreamingConfig from schema

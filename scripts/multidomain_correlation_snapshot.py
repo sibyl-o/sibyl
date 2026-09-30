@@ -10,8 +10,9 @@ Reads ``data/walkforward/<domain>.json`` (produced by
     on the equal-weighted portfolio. >1 indicates real diversification;
     closer to 1 means the domains move together (concentration).
 
-Writes ``data/multidomain/correlation_<week>.json`` for the dashboard
-"per-week portfolio diversification + correlation drift" panel.
+Writes ``data/multidomain/correlation_<week>.json``. Nothing reads it: no dashboard
+panel and nothing in ``src/``. It keys a series by the file stem, so since #2165 (c)
+each book is its own "domain" here (#2422 names the fix and its trigger).
 
 Why this instead of ``MultiDomainBacktester`` directly:
     The backtester needs per-prediction lists by domain, which we
@@ -118,7 +119,7 @@ def compute_snapshot(
     *,
     trailing_weeks: int = DEFAULT_TRAILING_WEEKS,
 ) -> dict:
-    """Build the snapshot dict for dashboard consumption."""
+    """Build the snapshot dict written to data/multidomain/."""
     # Find the union of recent weeks across all domains, take the last
     # `trailing_weeks` of them (deterministic ordering).
     all_weeks: set[str] = set()

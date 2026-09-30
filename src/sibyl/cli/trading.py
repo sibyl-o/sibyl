@@ -157,6 +157,7 @@ def run_impl(
                 domain=domain,
                 exchange=exchange,
                 paper=is_paper,
+                config_path=config,
             )
             console.print("  Streaming: [cyan]enabled[/]")
         else:
@@ -168,6 +169,7 @@ def run_impl(
                 domain=domain,
                 exchange=exchange,
                 paper=is_paper,
+                config_path=config,
             )
     except Exception as e:
         console.print(f"[red]Failed to create trader: {e}[/]")
@@ -659,6 +661,7 @@ def soak_impl(
             domain=domain,
             exchange="kalshi",
             paper=True,
+            config_path=config,
         )
     except Exception as e:
         console.print(f"[red]Failed to create trader: {e}[/]")
