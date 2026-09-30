@@ -626,6 +626,11 @@ class AutoPromoteDecision:
     #: pre-registered live trial and this promotion's verdict (the M4 chain's identity).
     #: None for a rejection, or when the read failed.
     model_version: int | None = None
+    #: The id of the live trial frozen AT the flip (``promotion_trial_registry.trial_id``),
+    #: recorded only when the pre-registration wrote or found it: M4 binds a promotion to
+    #: that trial, so one registered later, even at the same version, is never borrowed.
+    #: None for a rejection, or when no trial was frozen.
+    trial_id: int | None = None
 
 
 # ---------------------------------------------------------------------
@@ -1841,7 +1846,7 @@ class Tournament:
         # Test fixtures (SIBYL_TEST_MODE=1) must never reach a real PG registry DB;
         # tests exercise this path by injecting ``_db`` explicitly.
         if _db is None and os.environ.get("SIBYL_TEST_MODE") == "1":
-            return
+            return None
         try:
             from sibyl.autopilot.live_confirmation import pre_register_trial
             from sibyl.autopilot.retrain_loop import _resolve_registry_db
@@ -4311,11 +4316,14 @@ class WeatherTournament(Tournament):
     def _verdict_detail(self, decision: AutoPromoteDecision) -> dict[str, Any]:
         """The paired gate's snapshot on every weather verdict that reached it (D6): K,
         each streak round's event-set hash, method and bound, and the R2 verdict. A
-        promotion also records the registry version its flip froze with the live trial,
-        the identity the scorecard's M4 joins on (PR-B round 2)."""
+        promotion also records the registry version its flip read and, when the flip froze
+        one, the live trial's id: the identity the scorecard's M4 binds to (PR-B rounds 2
+        and 3)."""
         detail: dict[str, Any] = {}
         if decision.model_version is not None:
             detail["model_version"] = decision.model_version
+        if decision.trial_id is not None:
+            detail["trial_id"] = decision.trial_id
         run = self._gate_run
         if run is None:
             return detail

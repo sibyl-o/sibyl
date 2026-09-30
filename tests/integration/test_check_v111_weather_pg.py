@@ -272,23 +272,40 @@ SHA = "ab" * 32
 
 
 class _Tx(_Cursor):
-    """The probe's ``fetch_all`` and the writers' ``execute_returning``, on one cursor."""
+    """The probe's ``fetch_all`` and the writers' ``execute_returning`` /
+    ``fetch_one_dict``, on one cursor."""
 
     def execute_returning(self, sql: str, params: tuple = ()) -> Any:
         self.cur.execute(sql, params)
         return self.cur.fetchone()
 
+    def fetch_one_dict(self, sql: str, params: tuple = ()) -> dict[str, Any] | None:
+        self.cur.execute(sql, params)
+        row = self.cur.fetchone()
+        return (
+            None
+            if row is None
+            else dict(zip([c[0] for c in self.cur.description], row, strict=True))
+        )
 
-def _write_promotion(tx: _Tx, digest: str, model_id: str, version: int) -> None:
+
+def _write_promotion(
+    tx: _Tx, digest: str, model_id: str, version: int, trial_id: int | None
+) -> None:
+    """The tournament's auto_promote shape. ``trial_id`` is what the flip stamps when it
+    froze a trial, and None (not stamped) when its pre-registration failed."""
     from sibyl.research.verdicts import INSERTED, write_verdict
 
+    detail: dict[str, Any] = {"model_id": model_id, "model_version": version,
+                              "paired_gate": {"code": P.PAIRED_GATE_PASS}}  # fmt: skip
+    if trial_id is not None:
+        detail["trial_id"] = trial_id
     out = write_verdict(
         tx, subject_kind="challenger", subject_id=model_id, domain="weather",
         definition={"parent_model_id": "weather_v2", "feature_subset": None,
                     "feature_additions": [], "hyperparams": {}},
         outcome="PASS", stage="auto_promote", reason_code="paired gate: pass",
-        reason_detail={"model_id": model_id, "model_version": version,
-                       "paired_gate": {"code": P.PAIRED_GATE_PASS}},
+        reason_detail=detail,
         bar={"bar_digest": digest}, idempotency_key=f"test:{uuid.uuid4()}",
         source="tournament", written_by="auto:tournament",
         write_trigger="tournament.py:auto_promote",
@@ -296,14 +313,25 @@ def _write_promotion(tx: _Tx, digest: str, model_id: str, version: int) -> None:
     assert out.status == INSERTED, out
 
 
-def _write_trial(tx: _Tx, model_id: str, version: int, metric_kind: str | None = None) -> None:
-    from sibyl.autopilot.live_confirmation import LiveGateConfig, pre_register_trial
+def _write_trial(tx: _Tx, model_id: str, version: int, metric_kind: str | None = None) -> int:
+    """The writer's own pre-registration, then its read-back of the frozen trial's id (the
+    id the flip stamps)."""
+    from sibyl.autopilot.live_confirmation import (
+        LiveGateConfig,
+        frozen_trial_id,
+        pre_register_trial,
+    )
 
     assert pre_register_trial(
         tx, model_id=model_id, model_version=version, domain="weather",
         incumbent_id="weather_v2", incumbent_version=2,
         config=LiveGateConfig(min_n=60, superiority_n=60), metric_kind=metric_kind,
     )  # fmt: skip
+    trial_id = frozen_trial_id(
+        tx, model_id=model_id, model_version=version, domain="weather", metric_kind=metric_kind
+    )
+    assert trial_id is not None
+    return trial_id
 
 
 def _write_look1(tx: _Tx, model_id: str, version: int, code: str, outcome: str) -> None:
@@ -364,8 +392,7 @@ def test_m4_a_genuine_chain_through_postgres_passes(sibyl_db, monkeypatch):
     name = _name()
 
     def writes(tx: _Tx, digest: str) -> None:
-        _write_promotion(tx, digest, name, 1)
-        _write_trial(tx, name, 1)
+        _write_promotion(tx, digest, name, 1, _write_trial(tx, name, 1))
         _write_look1(tx, name, 1, P.LOOK1_PASS, "PASS")
 
     facts, seen = _m4(sibyl_db, monkeypatch, writes)
@@ -385,8 +412,7 @@ def test_m4_b5_through_postgres_the_promotions_own_trial_decides(sibyl_db, monke
     name = _name()
 
     def writes(tx: _Tx, digest: str) -> None:
-        _write_promotion(tx, digest, name, 1)
-        _write_trial(tx, name, 1)
+        _write_promotion(tx, digest, name, 1, _write_trial(tx, name, 1))
         _write_look1(tx, name, 1, "fail_inferiority", "FAIL")
         _write_trial(tx, name, 2)
         _write_look1(tx, name, 2, P.LOOK1_PASS, "PASS")
@@ -404,8 +430,8 @@ def test_m4_a_trial_of_another_metric_is_no_trial(sibyl_db, monkeypatch):
     name = _name()
 
     def writes(tx: _Tx, digest: str) -> None:
-        _write_promotion(tx, digest, name, 1)
-        _write_trial(tx, name, 1, metric_kind="rank_ic")
+        # The flip stamped the id of a trial frozen on another metric.
+        _write_promotion(tx, digest, name, 1, _write_trial(tx, name, 1, metric_kind="rank_ic"))
         _write_look1(tx, name, 1, P.LOOK1_PASS, "PASS")
 
     facts, seen = _m4(sibyl_db, monkeypatch, writes)
@@ -431,7 +457,7 @@ def test_m4_b4_through_postgres_a_later_versions_trial_is_never_borrowed(sibyl_d
     name = _name()
 
     def writes(tx: _Tx, digest: str) -> None:
-        _write_promotion(tx, digest, name, 1)
+        _write_promotion(tx, digest, name, 1, None)  # the freeze failed: no id stamped
         _write_trial(tx, name, 2)
         _write_look1(tx, name, 2, P.LOOK1_PASS, "PASS")
 
@@ -480,8 +506,7 @@ def test_m4_a_look1_at_the_canarys_key_by_another_writer_is_not_a_look1(sibyl_db
     name = _name()
 
     def writes(tx: _Tx, digest: str) -> None:
-        _write_promotion(tx, digest, name, 1)
-        _write_trial(tx, name, 1)
+        _write_promotion(tx, digest, name, 1, _write_trial(tx, name, 1))
         out = write_verdict(
             tx, subject_kind="model", subject_id=name, subject_version=1, domain="weather",
             definition={}, outcome="PASS", stage="live_look1", reason_code=P.LOOK1_PASS,
@@ -494,4 +519,56 @@ def test_m4_a_look1_at_the_canarys_key_by_another_writer_is_not_a_look1(sibyl_db
     facts, seen = _m4(sibyl_db, monkeypatch, writes)
     out = P.classify_m4(facts)
     assert out["status"] == "FAIL" and "look-1 not archived yet" in out["detail"], out
+    assert seen == []
+
+
+def test_m4_r3_a_same_version_trial_registered_after_a_failed_freeze_fails(sibyl_db, monkeypatch):
+    """OpenAI's round-3 repro on real rows: the flip's pre-registration failed, so the
+    promotion stamps no trial id; v1's trial is registered later (e.g. Nov 8) and its
+    first look-1 passes. Keyed by (model_id, version), M4 PASSed. Bound to the trial frozen
+    AT the flip, there is none: FAIL, by name, and nothing is recomputed."""
+    name = _name()
+
+    def writes(tx: _Tx, digest: str) -> None:
+        _write_promotion(tx, digest, name, 1, None)
+        _write_trial(tx, name, 1)  # registered after the flip, at the SAME version
+        _write_look1(tx, name, 1, P.LOOK1_PASS, "PASS")
+
+    facts, seen = _m4(sibyl_db, monkeypatch, writes)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL", out
+    assert P.NO_TRIAL_AT_FLIP in out["detail"] and "no frozen trial id" in out["detail"], out
+    assert seen == []
+
+
+def test_m4_r3_a_stamped_id_of_another_trial_is_not_borrowed(sibyl_db, monkeypatch):
+    """The stamped id names ANOTHER model's trial, while this model's v1 trial exists
+    (registered later) and passes look-1. The trial read is bound by the id AND the model
+    and version, so it finds nothing: FAIL, by name."""
+    name, other = _name(), _name()
+
+    def writes(tx: _Tx, digest: str) -> None:
+        _write_promotion(tx, digest, name, 1, _write_trial(tx, other, 1))
+        _write_trial(tx, name, 1)
+        _write_look1(tx, name, 1, P.LOOK1_PASS, "PASS")
+
+    facts, seen = _m4(sibyl_db, monkeypatch, writes)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL" and P.NO_TRIAL_AT_FLIP in out["detail"], out
+    assert seen == []
+
+
+def test_m4_r3_a_stamped_id_of_this_models_other_version_is_not_borrowed(sibyl_db, monkeypatch):
+    """The stamped id is this model's trial, but at ANOTHER version (v2), while the
+    promotion is v1 and v1's look-1 passes. The trial read is bound by the version too, so
+    it finds nothing: FAIL, by name (the round-3 sweep's surviving mutant)."""
+    name = _name()
+
+    def writes(tx: _Tx, digest: str) -> None:
+        _write_promotion(tx, digest, name, 1, _write_trial(tx, name, 2))
+        _write_look1(tx, name, 1, P.LOOK1_PASS, "PASS")
+
+    facts, seen = _m4(sibyl_db, monkeypatch, writes)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL" and P.NO_TRIAL_AT_FLIP in out["detail"], out
     assert seen == []

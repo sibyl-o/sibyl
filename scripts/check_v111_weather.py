@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeGuard
@@ -106,11 +107,14 @@ ORDER BY verdict_id DESC
 """
 
 
-#: Each gate promotion with the registry version it froze (``model_version``, stamped at
-#: the flip beside the trial it pre-registered: PR-B round 2, tau's option A). The chain
-#: promotion -> trial -> look-1 is keyed by (model_id, version), never by model alone.
+#: Each gate promotion with the registry version its flip read (``model_version``) and the
+#: id of the live trial frozen AT the flip (``trial_id``, stamped only when the flip froze
+#: one: PR-B round 3). The chain promotion -> trial -> look-1 is bound to THAT trial, never
+#: to the model or its version alone: a trial registered later, even at the same version,
+#: has no promotion naming it.
 _PROMOTIONS_SQL = f"""
-SELECT subject_id, reason_detail->>'model_id', reason_detail->>'model_version', decided_at
+SELECT subject_id, reason_detail->>'model_id', reason_detail->>'model_version',
+       reason_detail->>'trial_id', decided_at
 FROM research_verdicts
 WHERE domain = 'weather' AND stage = 'auto_promote' AND outcome = 'PASS'
   AND written_by = 'auto:tournament'
@@ -119,23 +123,25 @@ WHERE domain = 'weather' AND stage = 'auto_promote' AND outcome = 'PASS'
 ORDER BY decided_at, verdict_id
 """
 
-#: THIS promotion's trial: its (model_id, version), which the table's natural key makes
-#: unique per metric. Never the model's newest trial (a later version's PASS is not this
-#: promotion's).
+#: THIS promotion's trial: the id its flip stamped, confirmed to be this model at this
+#: version on S2′'s metric (``trial_id`` is the primary key, so at most one row).
 _TRIAL_SQL = f"""
 SELECT model_version, registered_at, min_n, incumbent_id, incumbent_version
 FROM promotion_trial_registry
-WHERE model_id = %s AND model_version = %s AND domain = 'weather'
+WHERE trial_id = %s AND model_id = %s AND model_version = %s AND domain = 'weather'
   AND metric_kind = '{M4_METRIC}'
-ORDER BY trial_id
 """
+
+#: The canary's writer label on the look-1 record (``retrain_loop._archive_look1``;
+#: pinned against the writer by a test).
+LOOK1_WRITER = "auto:canary"
 
 #: The FIRST archived look-1 of a trial, carrying the database's JSON type of its
 #: reason_detail: a jsonb string holding a record's text is a string, never a record.
-_LOOK1_SQL = """
+_LOOK1_SQL = f"""
 SELECT outcome, reason_code, jsonb_typeof(reason_detail), reason_detail, decided_at
 FROM research_verdicts
-WHERE idempotency_key = %s AND written_by = 'auto:canary'
+WHERE idempotency_key = %s AND written_by = '{LOOK1_WRITER}'
 ORDER BY decided_at, verdict_id
 LIMIT 1
 """
@@ -562,6 +568,13 @@ def read_run(db: Any, digest: str = PINNED_BAR_DIGEST) -> dict[str, Any]:
 
 NO_TRIAL_AT_FLIP = "promoted, but no trial frozen at the flip"
 
+#: ``weather_paired_gate.event_set_sha256``: a sha256 hexdigest, lowercase.
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_sha256(v: Any) -> bool:
+    return isinstance(v, str) and _SHA256_HEX.fullmatch(v) is not None
+
 
 def _one_m4(p: dict[str, Any]) -> tuple[str, str]:
     """One promotion's M4 status and detail."""
@@ -570,7 +583,10 @@ def _one_m4(p: dict[str, Any]) -> tuple[str, str]:
         return "FAIL", f"{name}: {p['problem']}"
     trial = p.get("trial")
     if not trial:
-        return "FAIL", f"{name}: {NO_TRIAL_AT_FLIP} (v{p.get('model_version')})"
+        return "FAIL", (
+            f"{name}: {NO_TRIAL_AT_FLIP} (v{p.get('model_version')}, trial {p.get('trial_id')}: "
+            "no such trial of this model and version on S2′'s metric)"
+        )
     look1 = p.get("look1")
     if not look1:
         return "FAIL", f"{name}: look-1 not archived yet (pending, not met)"
@@ -578,6 +594,13 @@ def _one_m4(p: dict[str, Any]) -> tuple[str, str]:
     if not isinstance(archived, dict) or not isinstance(archived.get("window"), list):
         why = look1.get("malformed") or "reason_detail/window not the canary's shape"
         return "FAIL", f"{name}: corrupt look-1 record ({why})"
+    if not _is_sha256(archived.get("event_set_sha256")):
+        # Whatever wrote the archive (a copy that dropped the stored hash, a detail that
+        # never had one): with no hash there is nothing to reproduce, so never a PASS.
+        return "FAIL", (
+            f"{name}: corrupt look-1 record (event_set_sha256 "
+            f"{archived.get('event_set_sha256')!r} is not a sha256)"
+        )
     code = look1.get("reason_code")
     if look1.get("outcome") != "PASS" or code != LOOK1_PASS:
         return "FAIL", (
@@ -589,6 +612,12 @@ def _one_m4(p: dict[str, Any]) -> tuple[str, str]:
         why = redo.get("error") if isinstance(redo, dict) else None
         return "SKIP", f"{name}: look-1 PASS, but the recompute could not run: {why}"
     a_sha, b_sha = archived.get("event_set_sha256"), redo.get("event_set_sha256")
+    if redo.get("look1_reached") is True and not _is_sha256(b_sha):
+        # It reached look-1 but names no event set: it cannot confirm (a recompute that no
+        # longer reaches look-1 is DRIFT below, whatever its hash).
+        return "SKIP", (
+            f"{name}: look-1 PASS, but the recompute returned no event_set_sha256 ({b_sha!r})"
+        )
     a_win, b_win = list(archived["window"]), list(redo.get("window") or [])
     # The windows are instants: a DB session in another time zone prints another
     # offset for the same frozen registration, so strings never decide DRIFT.
@@ -620,11 +649,14 @@ def classify_m4(facts: dict[str, Any] | None) -> dict[str, str]:
             "no bar-v3 paired-gate promotion yet (pending; earliest ~2026-11-02: three passing "
             "rounds, then 60 post-flip events on ≥7 target dates)",
         )
-    # A promotion archived more than once (a re-run) is one promotion: one per (model_id,
-    # version). A later promotion of the same model at another version is another one.
+    # A promotion archived more than once (a re-run) is one promotion: one per frozen trial
+    # (model_id, trial_id). A promotion that names no trial, or has any other problem, is
+    # never merged with another: each such one FAILs by name.
     seen: dict[Any, dict[str, Any]] = {}
     for p in promotions:
-        seen.setdefault((p.get("model_id"), p.get("model_version")), p)
+        trial_id = p.get("trial_id")
+        bound = trial_id is not None and not p.get("problem")
+        seen.setdefault((p.get("model_id"), trial_id) if bound else id(p), p)
     results = [_one_m4(p) for p in seen.values()]
     for status in ("PASS", "SKIP"):
         hits = [d for s, d in results if s == status]
@@ -633,22 +665,39 @@ def classify_m4(facts: dict[str, Any] | None) -> dict[str, str]:
     return _r("FAIL", "; ".join(d for _, d in results))
 
 
-def _as_version(v: Any) -> int | None:
-    """A registry version as the flip stamped it: a positive int, or its decimal text
-    (``->>`` returns text). Anything else is no version."""
+#: The columns' ranges: model_version is INTEGER, trial_id BIGSERIAL (migration 044).
+_INT4_MAX = 2**31 - 1
+_INT8_MAX = 2**63 - 1
+
+
+def _as_positive_int(v: Any, upper: int) -> int | None:
+    """A positive integer up to ``upper``, as stamped: an int, or its ASCII decimal text
+    (``->>`` returns text). Anything else is None, never a raise: ``"²".isdigit()`` is True
+    but ``int("²")`` raises, which would have failed the whole M4 read."""
     if isinstance(v, bool):
         return None
     if isinstance(v, int):
-        return v if v >= 1 else None
-    if isinstance(v, str) and v.isdigit():
+        n = v
+    elif isinstance(v, str) and v.isascii() and v.isdigit():
         n = int(v)
-        return n if n >= 1 else None
-    return None
+    else:
+        return None
+    return n if 1 <= n <= upper else None
+
+
+def _as_version(v: Any) -> int | None:
+    """A registry version as the flip stamped it, or None."""
+    return _as_positive_int(v, _INT4_MAX)
+
+
+def _as_trial_id(v: Any) -> int | None:
+    """A frozen trial's id as the flip stamped it, or None."""
+    return _as_positive_int(v, _INT8_MAX)
 
 
 def _trial_of(rows: list[Any]) -> tuple[dict[str, Any] | None, str | None]:
-    """This promotion's trial from its (model_id, version) rows, decoded ON ITS OWN: a
-    malformed row fails this promotion, never the whole M4 read."""
+    """This promotion's trial from its row, decoded ON ITS OWN: a malformed row fails
+    this promotion, never the whole M4 read."""
     for row in rows:
         try:
             version, registered_at, min_n, inc_id, inc_version = row
@@ -690,33 +739,39 @@ def _look1_of(rows: list[Any]) -> dict[str, Any] | None:
 def gather_m4(db: Any, *, registry: Any = None) -> dict[str, Any]:
     """The M4 facts, read-only, or ``{"error": ...}``.
 
-    Each promotion is read as ONE chain keyed by the (model_id, version) its flip stamped:
-    that trial, and that trial's first look-1. A promotion with no version, no trial at
-    that version, or a malformed trial row fails by itself (``problem``); it never borrows
-    another trial and never fails the whole read. The recompute runs only for a look-1
+    Each promotion is read as ONE chain bound to the trial its flip froze: the trial id
+    the flip stamped (confirmed to be this model at this version), and that trial's first
+    look-1. A promotion that records no version or no trial id (the flip froze none), a
+    stamped id that is not such a trial, or a malformed trial row fails by itself
+    (``problem``): it never borrows another trial, not even one registered later at the
+    same version, and never fails the whole read. The recompute runs only for a look-1
     PASS (anything else decides M4 by itself), and its refusal or fault is that
     promotion's ``{"error": ...}``, never a raise."""
     try:
         promotions = []
         seen: set[tuple[str, int]] = set()
-        for subject, model_id, version_text, promoted_at in db.fetch_all(
+        for subject, model_id, version_text, trial_text, promoted_at in db.fetch_all(
             _PROMOTIONS_SQL, (PINNED_BAR_DIGEST,)
         ):
             name = model_id or subject
-            version = _as_version(version_text)
+            version, trial_id = _as_version(version_text), _as_trial_id(trial_text)
             p: dict[str, Any] = {"model_id": name, "model_version": version,
-                                 "promoted_at": str(promoted_at), "trial": None, "look1": None,
-                                 "recompute": None, "problem": None}  # fmt: skip
-            if version is None:
-                p["problem"] = (
-                    f"{NO_TRIAL_AT_FLIP} (the promotion records no model_version: {version_text!r})"
+                                 "trial_id": trial_id, "promoted_at": str(promoted_at),
+                                 "trial": None, "look1": None, "recompute": None,
+                                 "problem": None}  # fmt: skip
+            if version is None or trial_id is None:
+                missing = (
+                    f"no model_version: {version_text!r}"
+                    if version is None
+                    else f"no frozen trial id: {trial_text!r}"
                 )
+                p["problem"] = f"{NO_TRIAL_AT_FLIP} (the promotion records {missing})"
                 promotions.append(p)
                 continue
-            if (name, version) in seen:
+            if (name, trial_id) in seen:
                 continue  # the same promotion archived again (a re-run)
-            seen.add((name, version))
-            trial, problem = _trial_of(db.fetch_all(_TRIAL_SQL, (name, version)))
+            seen.add((name, trial_id))
+            trial, problem = _trial_of(db.fetch_all(_TRIAL_SQL, (trial_id, name, version)))
             p["trial"], p["problem"] = trial, problem
             if trial is not None:
                 p["look1"] = _look1_of(db.fetch_all(_LOOK1_SQL, (look1_key(name, version),)))

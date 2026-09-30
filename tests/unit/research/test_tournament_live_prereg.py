@@ -10,6 +10,7 @@ domains are untouched.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -55,10 +56,13 @@ class FakeRegistry:
 
 
 class FakePreregDb:
-    """Captures the promotion_trial_registry INSERT (ON CONFLICT DO NOTHING)."""
+    """Captures the promotion_trial_registry INSERT (ON CONFLICT DO NOTHING) and answers
+    the read-back of the frozen trial's id: row i's trial_id is i + 1, found by the
+    natural key (model_id, model_version, domain, metric_kind)."""
 
-    def __init__(self, *, fail: bool = False) -> None:
+    def __init__(self, *, fail: bool = False, fail_read: bool = False) -> None:
         self.fail = fail
+        self.fail_read = fail_read
         self.rows: list[tuple[Any, ...]] = []
 
     def execute_returning(
@@ -67,8 +71,21 @@ class FakePreregDb:
         if self.fail:
             raise RuntimeError("PG down")
         assert params is not None
+        if any(r[:4] == params[:4] for r in self.rows):
+            return None  # ON CONFLICT DO NOTHING: the first frozen trial stands
         self.rows.append(params)
         return (len(self.rows),)
+
+    def fetch_one_dict(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> dict[str, Any] | None:
+        if self.fail_read:
+            raise RuntimeError("read failed")
+        assert params is not None and "SELECT trial_id" in query
+        for i, row in enumerate(self.rows):
+            if row[:4] == params:
+                return {"trial_id": i + 1}
+        return None
 
 
 @pytest.fixture
@@ -344,8 +361,40 @@ def test_the_weather_promotion_verdict_carries_the_version_its_trial_froze(
     (verdict,) = [w for w in written if w["stage"] == "auto_promote" and w["outcome"] == "PASS"]
     frozen = trial[1]
     assert verdict["reason_detail"]["model_version"] == frozen == reg.get(promoted.model_id).version
-    assert "model_version" not in verdict["idempotency_key"]
-    assert "model_version" not in verdict["bar"]
+    # Round 3: and the id of THE trial frozen at the flip (the fake's row 0 is id 1).
+    assert verdict["reason_detail"]["trial_id"] == promoted.trial_id == 1
+    # Neither stamp enters the key or the bar: built with and without them, they are equal.
+    board = {e.challenger_name: e for e in t.compute_leaderboard()}
+    entry, spec = board[promoted.challenger_name], t.state.challengers[promoted.challenger_name]
+    bare = replace(promoted, model_version=None, trial_id=None)
+    stamped_key = t._verdict_key(promoted, entry, spec, "auto_promote")
+    assert stamped_key == t._verdict_key(bare, entry, spec, "auto_promote")
+    assert verdict["idempotency_key"] == stamped_key
+    assert verdict["bar"] == t._verdict_bar()
+
+
+@pytest.mark.parametrize("failure", ["insert", "read-back"])
+def test_a_flip_that_froze_no_trial_records_no_trial_id(tmp_path, monkeypatch, failure) -> None:  # noqa: ANN001
+    """The verify's round-3 repro: the fail-soft pre-registration FAILED at the flip, so
+    no trial was frozen AT it. The verdict must not claim one: it records no trial_id (the
+    version it read stays), and a trial registered later, even at the same version, has
+    no promotion naming it. Red on round 2, which stamped regardless."""
+    import sibyl.research.verdicts as V
+
+    from .test_weather_paired_gate import _good25, _v3_tour
+
+    written: list[dict[str, Any]] = []
+    monkeypatch.setattr(V, "record_verdict", lambda db, **kw: written.append(kw) or 1)
+    _, t, reg, _ = _v3_tour(tmp_path, monkeypatch, {(0.5, 0.5): _good25()})
+    db = FakePreregDb(fail=failure == "insert", fail_read=failure == "read-back")
+    decisions = t.auto_promote_eligible(
+        t.compute_leaderboard(), reg, _verdict_db=object(), _prereg_db=db
+    )
+    (promoted,) = [d for d in decisions if d.promoted]
+    (verdict,) = [w for w in written if w["stage"] == "auto_promote" and w["outcome"] == "PASS"]
+    assert promoted.trial_id is None
+    assert "trial_id" not in verdict["reason_detail"]
+    assert verdict["reason_detail"]["model_version"] == reg.get(promoted.model_id).version
 
 
 def test_the_stamp_is_the_version_the_loop_read_not_a_later_read(tmp_path, monkeypatch) -> None:  # noqa: ANN001

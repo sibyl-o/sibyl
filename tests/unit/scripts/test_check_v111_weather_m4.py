@@ -52,6 +52,7 @@ def _promo(name: str = "weather_blend_x", *, trial: bool = True, look1: Any = "p
     return {
         "model_id": name,
         "model_version": 1,
+        "trial_id": 7,
         "promoted_at": "2026-10-19T06:45:00+00:00",
         "trial": {
             "model_version": 1,
@@ -262,9 +263,11 @@ def test_every_classify_branch_carries_m4(detail, newest, now, extra, branch):
 
 class _FakeDb:
     """The three M4 reads, routed by their SQL. Rows are in each SELECT's column order:
-    promotions (subject_id, model_id, model_version text, decided_at); trials keyed by
-    (model_id, version); look-1 rows (outcome, reason_code, jsonb_typeof, reason_detail,
-    decided_at), keyed by the idempotency key."""
+    promotions (subject_id, model_id, model_version text, trial_id text, decided_at);
+    trials keyed by (model_id, version), each at trial id ``_tid(version)`` (the natural
+    key is unique, so one id per key), answered only when asked by THAT id; look-1 rows
+    (outcome, reason_code, jsonb_typeof, reason_detail, decided_at), keyed by the
+    idempotency key."""
 
     def __init__(self, promotions, trials, look1s):
         self.promotions, self.trials, self.look1s = promotions, trials, look1s
@@ -275,7 +278,8 @@ class _FakeDb:
         if "stage = 'auto_promote'" in sql:
             return self.promotions
         if "FROM promotion_trial_registry" in sql:
-            return self.trials.get(tuple(params), [])
+            trial_id, name, version = params
+            return self.trials.get((name, version), []) if trial_id == _tid(version) else []
         if "idempotency_key = %s" in sql:
             return self.look1s.get(params[0], [])
         raise AssertionError(f"unexpected SQL: {sql}")
@@ -294,8 +298,21 @@ FLIP = "2026-10-19T06:45:00+00:00"
 NAME = "weather_blend_x"
 
 
-def _promotion(version: Any = "1", name: str = NAME, at: str = FLIP) -> tuple[Any, ...]:
-    return (name, name, version, at)
+def _tid(version: Any) -> int:
+    """The trial id the fake gives the trial at ``version``."""
+    return 6 + int(version)
+
+
+_AUTO: Any = object()
+
+
+def _promotion(version: Any = "1", name: str = NAME, at: str = FLIP,
+               trial_id: Any = _AUTO) -> tuple[Any, ...]:  # fmt: skip
+    """A gate promotion as the read returns it. By default it names the trial frozen for
+    its version (``_tid``), as a flip whose pre-registration succeeded does."""
+    if trial_id is _AUTO:
+        trial_id = str(_tid(version)) if isinstance(version, str) and version.isdigit() else "7"
+    return (name, name, version, trial_id, at)
 
 
 def _trial(version: int = 1, registered: str | None = None) -> tuple[Any, ...]:
@@ -340,11 +357,12 @@ def test_gather_m4_reads_promotion_trial_and_first_look1_then_recomputes(monkeyp
         assert clause in promo_sql, clause
     assert db.calls[0][1] == (P.PINNED_BAR_DIGEST,)
     trial_call = next((sql, prm) for sql, prm in db.calls if "promotion_trial_registry" in sql)
-    assert trial_call[1] == (NAME, 1), "the trial is joined on (model_id, version)"
+    assert trial_call[1] == (7, NAME, 1), "the trial is bound by its id, model and version"
     look1_sql = next(sql for sql, _ in db.calls if "idempotency_key = %s" in sql)
-    # The FIRST record: oldest first, never newest.
+    # Which look-1 record is FIRST is pinned by behaviour, not by this text:
+    # test_r2_the_first_of_two_look1_records_decides, and on Postgres the UNIQUE
+    # idempotency_key (tau, round 2: the ORDER BY text pin is dropped).
     assert "written_by = 'auto:canary'" in look1_sql
-    assert "ORDER BY decided_at, verdict_id" in look1_sql and "DESC" not in look1_sql
     assert "jsonb_typeof(reason_detail)" in look1_sql
 
 
@@ -548,6 +566,8 @@ def test_the_classifier_reads_a_record_the_canary_actually_wrote():
     assert status == rl._LOOK1_INSERTED
     (kw,) = written
     assert kw["idempotency_key"] == P.look1_key("weather_blend_x", 1)
+    # Round 3 (Kimi): the writer label and stage the probe filters on are the WRITER's.
+    assert kw["written_by"] == P.LOOK1_WRITER and kw["stage"] == "live_look1"
     look1 = {"outcome": kw["outcome"], "reason_code": kw["reason_code"],
              "reason_detail": kw["reason_detail"], "decided_at": None}  # fmt: skip
     out = _m4(_promo(look1=look1))
@@ -556,10 +576,142 @@ def test_the_classifier_reads_a_record_the_canary_actually_wrote():
 
 @pytest.mark.parametrize(
     ("value", "want"),
-    [(1, 1), (3, 3), ("7", 7), (0, None), (-1, None), (True, None), ("0", None), (1.0, None)],
-    ids=["one", "three", "text", "zero", "negative", "bool", "text-zero", "float"],
-)
+    [(1, 1), (3, 3), ("7", 7), (0, None), (-1, None), (True, None), ("0", None), (1.0, None),
+     ("²", None), ("１", None), ("2147483647", 2147483647), ("2147483648", None),
+     (2**31, None)],
+    ids=["one", "three", "text", "zero", "negative", "bool", "text-zero", "float",
+         "superscript", "fullwidth", "int4-max", "past-int4", "int-past-int4"],
+)  # fmt: skip
 def test_r2_a_version_is_only_a_positive_integer(value, want):
     """``->>`` returns text; an int from another driver or cast is read the same way, and
-    nothing that is not a positive integer is a version."""
+    nothing that is not a positive INTEGER column value is a version. Round 3 (GLM,
+    OpenAI): ``"²".isdigit()`` is True and ``int("²")`` raises."""
     assert P._as_version(value) == want
+
+
+@pytest.mark.parametrize(
+    ("value", "want"),
+    [("7", 7), (str(2**63 - 1), 2**63 - 1), (str(2**63), None), ("²", None), ("", None),
+     (None, None), (0, None)],
+    ids=["text", "int8-max", "past-int8", "superscript", "empty", "none", "zero"],
+)  # fmt: skip
+def test_r3_a_trial_id_is_only_a_positive_bigint(value, want):
+    assert P._as_trial_id(value) == want
+
+
+# ── PR-B round 3 (tau, 2026-09-30): bound to the TRIAL frozen at the flip ─────────────
+
+
+def test_r3_a_same_version_trial_registered_after_a_failed_freeze_is_never_borrowed(
+    monkeypatch,
+):
+    """OpenAI's repro against b7adf0f5f: the gate promoted v1 and its fail-soft
+    pre-registration FAILED, so the promotion names no trial; v1 was registered later and
+    its first look-1 passes. Keyed by (model_id, version) that PASSed. Bound to the trial
+    frozen AT the flip, there is none: FAIL, by name."""
+    db = _FakeDb(
+        promotions=[_promotion("1", trial_id=None)],
+        trials={(NAME, 1): [_trial(1, "2026-11-08T06:45:00+00:00")]},
+        look1s={_key(1): [_look1_row()]},
+    )  # fmt: skip
+    facts, seen = _gather(monkeypatch, db, lambda **kw: _SAME)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL", out
+    assert P.NO_TRIAL_AT_FLIP in out["detail"] and "no frozen trial id" in out["detail"], out
+    assert seen == []
+
+
+def test_r3_a_stamped_id_that_is_not_this_trial_is_no_trial(monkeypatch):
+    """The stamped id must be THIS model's trial at THIS version on S2′'s metric."""
+    db = _FakeDb(promotions=[_promotion("1", trial_id="99")], trials={(NAME, 1): [_trial(1)]},
+                 look1s={_key(1): [_look1_row()]})  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL" and "trial 99" in out["detail"], out
+
+
+@pytest.mark.parametrize(("version", "trial_id"), [("²", "7"), ("1", "²"), ("2147483648", "7"),
+                                                    ("1", str(2**63))],
+                         ids=["version-superscript", "trial-superscript", "version-past-int4",
+                              "trial-past-int8"])  # fmt: skip
+def test_r3_a_malformed_promotion_fails_alone_and_a_genuine_one_still_passes(
+    monkeypatch, version, trial_id
+):
+    """One corrupt promotion used to raise inside the read and SKIP all of M4."""
+    other = "weather_blend_y"
+    db = _FakeDb(
+        promotions=[_promotion(version, trial_id=trial_id), _promotion("1", name=other)],
+        trials={(NAME, 1): [_trial(1)], (other, 1): [_trial(1)]},
+        look1s={_key(1): [_look1_row()], _key(1, other): [_look1_row()]},
+    )  # fmt: skip
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert "error" not in facts, facts
+    bad = next(p for p in facts["promotions"] if p["model_id"] == NAME)
+    assert P.NO_TRIAL_AT_FLIP in (bad["problem"] or ""), bad
+    out = P.classify_m4(facts)
+    assert out["status"] == "PASS" and other in out["detail"], out
+
+
+@pytest.mark.parametrize("missing", ["trial_id", "model_version"])
+def test_r3_promotions_that_name_no_trial_each_fail_by_name(monkeypatch, missing):
+    """DeepSeek: they were merged into one by the (model_id, version) dedupe. Each is its
+    own flip that froze nothing, so each FAILs by name."""
+    later = "2026-11-30T06:45:00+00:00"
+    if missing == "trial_id":
+        promos = [_promotion("1", trial_id=None), _promotion("2", trial_id=None, at=later)]
+    else:
+        promos = [_promotion(None), _promotion(None, at=later)]
+    db = _FakeDb(promotions=promos, trials={}, look1s={})
+    facts, _ = _gather(monkeypatch, db, lambda **kw: _SAME)
+    assert len(facts["promotions"]) == 2
+    out = P.classify_m4(facts)
+    assert out["status"] == "FAIL" and out["detail"].count(P.NO_TRIAL_AT_FLIP) == 2, out
+
+
+# ── the S3a-1 hazard (tau, 2026-09-30): the archived look-1's hash missing or conflicting ──
+# S3a-1's panel found look1_decisions copying the canary's detail but never the STORED
+# event_set_sha256 (fixed on e2's side at 3070f0c26). M4 part (d) reads the archive's
+# hash, so it must be robust whatever the writer: no hash is a named FAIL, never a PASS
+# (even when the recompute also produced none) and never a crash; a hash that disagrees
+# with the recompute is DRIFT, named.
+
+
+@pytest.mark.parametrize(
+    "sha", [None, "", "not-a-hash", "A" * 64, "a" * 63, 12345],
+    ids=["none", "empty", "text", "uppercase", "short", "number"],
+)  # fmt: skip
+def test_s3a1_an_archived_look1_without_a_hash_is_a_named_fail(sha):
+    look1 = _look1()
+    look1["reason_detail"]["event_set_sha256"] = sha
+    # The recompute "agrees", so a bare equality would PASS None == None.
+    out = _m4(_promo(look1=look1, recompute=_recompute(sha=sha)))
+    assert out["status"] == "FAIL", out
+    assert "corrupt look-1 record" in out["detail"] and "event_set_sha256" in out["detail"], out
+
+
+def test_s3a1_an_archived_look1_missing_the_hash_key_is_a_named_fail():
+    look1 = _look1()
+    del look1["reason_detail"]["event_set_sha256"]
+    out = _m4(_promo(look1=look1))
+    assert out["status"] == "FAIL" and "corrupt look-1 record" in out["detail"], out
+
+
+def test_s3a1_a_conflicting_archived_hash_is_named_drift():
+    """The archive names another hash than the ledger reproduces (the store's)."""
+    out = _m4(_promo(look1=_look1(sha="c" * 64)))
+    assert out["status"] == "FAIL" and "DRIFT" in out["detail"], out
+    assert f"sha {'c' * 16}→{SHA[:16]}" in out["detail"], out
+
+
+@pytest.mark.parametrize("sha", [None, "", "x"], ids=["none", "empty", "text"])
+def test_a_recompute_without_a_hash_cannot_confirm(sha):
+    """A recompute that returns no hash cannot confirm (SKIP), and is never a PASS."""
+    out = _m4(_promo(recompute=_recompute(sha=sha)))
+    assert out["status"] == "SKIP" and "event_set_sha256" in out["detail"], out
+
+
+def test_a_recompute_that_no_longer_reaches_look1_is_drift_whatever_its_hash():
+    """The ledger lost look-1's events: the recompute has no event set (no hash) AND no
+    longer reaches look-1. That is DRIFT (a FAIL), never a SKIP for the missing hash."""
+    out = _m4(_promo(recompute=_recompute(sha=None, reached=False)))
+    assert out["status"] == "FAIL" and "DRIFT" in out["detail"], out

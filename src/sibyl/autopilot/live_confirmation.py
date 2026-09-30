@@ -452,6 +452,33 @@ def pre_register_trial_on(
     return created
 
 
+#: The trial frozen for one natural key; the UNIQUE key makes it at most one row.
+_PREREG_TRIAL_ID = """
+    SELECT trial_id
+    FROM promotion_trial_registry
+    WHERE model_id = %s AND model_version = %s AND domain = %s AND metric_kind = %s
+"""
+
+
+def frozen_trial_id(
+    db: _DbLike,
+    *,
+    model_id: str,
+    model_version: int,
+    domain: str,
+    metric_kind: str | None = None,
+) -> int | None:
+    """The id of THE trial frozen for ``(model_id, model_version, domain, metric_kind)``,
+    whether :func:`pre_register_trial` just wrote it or it already existed, or None.
+
+    A promotion records this id so a reader binds to the trial that was frozen AT the
+    flip; a trial registered later, even at the same version, has no promotion naming
+    it (ADR-026 M4, PR-B round 3)."""
+    mk = metric_kind or metric_kind_for_domain(domain)
+    row = db.fetch_one_dict(_PREREG_TRIAL_ID, (model_id, int(model_version), domain, mk))
+    return int(row["trial_id"]) if row else None
+
+
 def read_pre_registration(
     db: _DbLike,
     *,
