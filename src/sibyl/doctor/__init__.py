@@ -41,8 +41,8 @@ from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
 # on gmk it would push a fact table into the daily digest. Its surface is
 # `sibyl doctor state`, which has its own exit contract (0 = read completed).
 #
-# `VenueRulesProbe` is last: it is the only probe that reads the network (about 49 paced
-# public GETs, about a minute), and a slow venue must not delay the host-level answers.
+# `VenueRulesProbe` is last: it is the only probe that reads the network (about 57 paced
+# public GETs, about 70 seconds), and a slow venue must not delay the host-level answers.
 _PROBE_TYPES: tuple[type[Probe], ...] = (
     UnitsProbe,
     CapacityProbe,

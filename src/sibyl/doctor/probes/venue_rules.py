@@ -10,10 +10,16 @@ stays invisible until something reads the venue. This probe is that read, daily.
 
 WHAT IT READS. Public, unauthenticated GETs: one listing of the Climate and Weather series,
 then one open market per daily-HIGH series (its ``rules_primary``), paced at least
-``pause_s`` (1.2 s) apart. That is about 49 requests, about a minute, from the doctor
-digest. No API key is used, so it spends none of the trading account's authenticated
-token budget (docs.kalshi.com/getting_started/rate_limits, read 2026-09-30, documents
-budgets for authenticated requests only).
+``pause_s`` (1.2 s) apart. That is about 57 requests, about 70 seconds, from the doctor
+digest. A daily-HIGH series is any DAILY series whose ticker contains ``HIGH``, not only
+the ``KXHIGH`` prefix. The venue also lists legacy shells (HIGHNY and similar, whose
+events it serves under the KX series) and retired or alternate names (KXDENHIGH,
+KXHOUHIGH, KXDVHIGH). They have no open market today (the snapshot records that), so none
+pages; if one reopens, it is a new series.
+
+No API key is used, so it spends none of the trading account's authenticated token
+budget (docs.kalshi.com/getting_started/rate_limits, read 2026-09-30, documents budgets
+for authenticated requests only).
 
 WHAT IT COMPARES, against ``venue_rules_snapshot.json`` (the snapshot the station table
 is pinned to), per series:
@@ -92,7 +98,7 @@ class VenueRulesProbe:
             page = self._get(url)
             for s in page.get("series") or []:
                 ticker = str(s.get("ticker") or "")
-                if ticker.startswith("KXHIGH") and s.get("frequency") == "daily":
+                if "HIGH" in ticker and s.get("frequency") == "daily":
                     listing[ticker] = s
             cursor = page.get("cursor") or ""
             if not cursor:
