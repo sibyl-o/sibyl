@@ -241,6 +241,22 @@ def test_a_relative_path_out_of_the_root_is_the_absolute_file_it_names(
     }
 
 
+@pytest.mark.parametrize("other", ["/data/x.json", "2/data/x.json", "data/x.json"])
+def test_the_root_is_stripped_only_at_a_path_boundary(tmp_path, other):
+    """`/home/sibyl/sibyl2/` is not under `/home/sibyl/sibyl/`: stripping the root as a
+    bare string prefix would turn it into `/data/x.json` or `2/data/x.json` and merge it
+    with a config naming either."""
+    assert _canonical("/home/sibyl/sibyl2/data/x.json") == "/home/sibyl/sibyl2/data/x.json"
+    root = _repo(
+        tmp_path,
+        {
+            "configs/a.toml": '[trader]\ncheckpoint_path = "/home/sibyl/sibyl2/data/x.json"\n',
+            "configs/b.toml": f'[trader]\ncheckpoint_path = "{other}"\n',
+        },
+    )
+    assert _shared(_owners(root)) == {}
+
+
 @pytest.mark.parametrize(
     "other",
     [
