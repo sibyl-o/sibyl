@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# scripts/quarantine_weather_post_cutoff_quotes.py
+"""Flag the weather cohort legs whose QUOTE was observed after the forecast cutoff.
+
+WHY
+---
+The weather tournament scores a θ on the latest pass recorded BEFORE the event's forecast
+cutoff (10:00 station-local on the target date, ``weather_fitness.FORECAST_CUTOFF_LOCAL``).
+The recording writer stamps a pass's ``predicted_at`` once, then GAP-FILLS legs it had not
+recorded yet, carrying each gap-filled leg's quote (``quote_bid_cents`` /
+``quote_ask_cents``, observed at ``quote_observed_at``). So a pass predicted before the
+cutoff can carry a leg whose market quote was observed AFTER it. The market had by then
+seen part of the day's temperature: a look-ahead. θ blends the model with that mid, so
+the leak favours θ.
+
+The scorer's own cutoff check reads ``predicted_at`` only, so it cannot see this. The
+fix for NEW rows is in the writer. This script corrects the rows already written, with
+the house mechanism: migration 052's ``quarantined`` flag. The flag excludes a row from
+the scorer's cohort (``weather_fitness._COHORT_SQL``: ``AND NOT COALESCE(quarantined,
+FALSE)``) WITHOUT deleting it. The scorer then treats the leg as unpriced: its
+probability goes to the rest of the ladder, and the event is still scored.
+
+It is a DATA correction, not a change to the pre-registered rule. The v3 bar has scored no
+round yet (the first is Mon 2026-10-05), so excluding these rows beforehand changes no
+decision already made.
+
+THE ORACLE IS THE SCORER'S OWN
+------------------------------
+- The event's target date and city come from ``weather_fitness._parse_event_key``.
+- The cutoff instant comes from ``weather_fitness.forecast_cutoff_utc`` (10:00 in the
+  station's own time zone).
+- The cohort is the scorer's own: ``COHORT_STRATEGY``, record-only, not backtest, not
+  quarantined, predicted at or after ``WEATHER_FITNESS_EPOCH_UTC``.
+
+All are imported, never retyped, so this script and the scorer cannot disagree about
+which instant is the cutoff or which rows are scored.
+
+A row is flagged iff ``predicted_at < cutoff <= quote_observed_at``: a pre-cutoff pass
+carrying a quote observed at or after the cutoff. Rows are left alone when:
+- they were predicted at or after the cutoff (the scorer already excludes them,
+  ``after_forecast_cutoff``);
+- they have no quote time;
+- their event cannot be placed on a station's calendar (reported, for manual review).
+
+WHAT IT TOUCHES
+---------------
+``quarantined`` and ``quarantine_reason`` on the selected rows, by primary key, and
+nothing else: no other column, no other table, no series purge. Idempotent: an
+already-quarantined row is neither selected nor written, so a second ``--apply`` flags 0
+rows. ``--restore --apply`` un-flags exactly the rows carrying :data:`REASON`.
+
+Run on gmk (needs /etc/sibyl/env for PG)::
+
+    set -a; . /etc/sibyl/env; set +a
+    .venv/bin/python scripts/quarantine_weather_post_cutoff_quotes.py                    # dry-run
+    .venv/bin/python scripts/quarantine_weather_post_cutoff_quotes.py --apply            # flag
+    .venv/bin/python scripts/quarantine_weather_post_cutoff_quotes.py --restore --apply  # undo
+
+Exit code: 0 (a report tool); 1 when ``--apply`` wrote fewer rows than it selected.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from sibyl.research.weather_fitness import (  # noqa: E402
+    COHORT_STRATEGY,
+    WEATHER_FITNESS_EPOCH_UTC,
+    _parse_event_key,
+    forecast_cutoff_utc,
+)
+
+#: Stamped into ``quarantine_reason`` on every row this script flags, and the ONLY key
+#: ``--restore`` matches on. A PERMANENT on-disk key: never edit it after a flag run.
+REASON = "weather: quote observed after the forecast cutoff (look-ahead)"
+
+DOMAIN = "weather"
+
+#: The scorer's cohort (``weather_fitness._COHORT_SQL``'s filters, less its settlement
+#: window), restricted to rows that carry a quote time. Unsettled rows are included:
+#: they will be scored once they settle.
+_SCAN = (
+    "SELECT prediction_id, contract_id, event_ticker, predicted_at, quote_observed_at "
+    "FROM alpha_event_ledger "
+    "WHERE domain = %(domain)s "
+    "AND strategy = %(strategy)s "
+    "AND record_only "
+    "AND NOT is_backtest "
+    "AND NOT COALESCE(quarantined, FALSE) "
+    "AND predicted_at >= %(epoch)s "
+    "AND quote_observed_at IS NOT NULL "
+    "ORDER BY event_ticker, contract_id, predicted_at, prediction_id"
+)
+
+#: Flag by primary key. ``NOT COALESCE(quarantined, FALSE)`` is repeated: the scan and the
+#: write are separate statements, and a row another pass flagged in between keeps its
+#: own reason.
+_FLAG = (
+    "UPDATE alpha_event_ledger "
+    "SET quarantined = TRUE, quarantine_reason = %(reason)s "
+    "WHERE prediction_id = ANY(%(ids)s::uuid[]) "
+    "AND NOT COALESCE(quarantined, FALSE)"
+)
+
+_COUNT_FLAGGED = (
+    "SELECT count(*) AS n FROM alpha_event_ledger "
+    "WHERE prediction_id = ANY(%(ids)s::uuid[]) AND quarantine_reason = %(reason)s"
+)
+
+_RESTORE = (
+    "UPDATE alpha_event_ledger "
+    "SET quarantined = FALSE, quarantine_reason = NULL "
+    "WHERE quarantine_reason = %(reason)s"
+)
+
+_COUNT_RESTORABLE = (
+    "SELECT count(*) AS n FROM alpha_event_ledger WHERE quarantine_reason = %(reason)s"
+)
+
+
+def _aware(ts: Any) -> datetime | None:
+    """A TIMESTAMPTZ arrives aware; a naive value is read as UTC, so a comparison never
+    raises mid-scan."""
+    if not isinstance(ts, datetime):
+        return None
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=UTC)
+
+
+@dataclass
+class Scan:
+    """One scan's split of the scanned rows."""
+
+    to_flag: list[dict[str, Any]] = field(default_factory=list)
+    quote_before_cutoff: int = 0
+    predicted_after_cutoff: int = 0
+    unplaceable: list[dict[str, Any]] = field(default_factory=list)
+
+    def by_city_date(self) -> Counter[tuple[str, str]]:
+        return Counter((r["city"], r["target"]) for r in self.to_flag)
+
+
+def classify(rows: list[dict[str, Any]]) -> Scan:
+    """Split scanned rows. A row is look-ahead iff its event places on a station's
+    calendar and ``predicted_at < cutoff <= quote_observed_at``. Pure: no database."""
+    scan = Scan()
+    for r in rows:
+        parsed = _parse_event_key(str(r.get("event_ticker") or ""))
+        cutoff = forecast_cutoff_utc(*parsed) if parsed is not None else None
+        predicted, quoted = _aware(r.get("predicted_at")), _aware(r.get("quote_observed_at"))
+        if parsed is None or cutoff is None or predicted is None or quoted is None:
+            scan.unplaceable.append(r)
+            continue
+        if predicted >= cutoff:
+            scan.predicted_after_cutoff += 1
+        elif quoted >= cutoff:
+            target, city = parsed
+            scan.to_flag.append(
+                {**r, "cutoff": cutoff, "city": city, "target": str(target),
+                 "predicted": predicted, "quoted": quoted}
+            )  # fmt: skip
+        else:
+            scan.quote_before_cutoff += 1
+    return scan
+
+
+def _restore(db: Any, *, apply: bool) -> int:
+    (row,) = db.fetch_all_dicts(_COUNT_RESTORABLE, {"reason": REASON})
+    n = int(row["n"])
+    print(f"restore: {n} row(s) carry quarantine_reason={REASON!r}")
+    if not apply:
+        print("restore: DRY-RUN (pass --apply to un-flag them)")
+        return 0
+    if n:
+        db.execute(_RESTORE, {"reason": REASON})
+        print(f"restore: un-flagged {n} row(s)")
+    return 0
+
+
+def run(db: Any, *, apply: bool = False, restore: bool = False) -> int:
+    """The whole pass on ``db`` (``fetch_all_dicts`` and ``execute``)."""
+    if restore:
+        return _restore(db, apply=apply)
+    rows = db.fetch_all_dicts(
+        _SCAN, {"domain": DOMAIN, "strategy": COHORT_STRATEGY, "epoch": WEATHER_FITNESS_EPOCH_UTC}
+    )
+    scan = classify(rows)
+    print(
+        f"quarantine scan: {DOMAIN} cohort {COHORT_STRATEGY!r}, predicted since "
+        f"{WEATHER_FITNESS_EPOCH_UTC.isoformat()}, un-quarantined, with a quote time"
+    )
+    print(f"  scanned rows: {len(rows)}")
+    print(f"  quote observed before the cutoff (kept): {scan.quote_before_cutoff}")
+    print(
+        "  predicted at or after the cutoff (kept; the scorer already excludes them): "
+        f"{scan.predicted_after_cutoff}"
+    )
+    print(f"  unplaceable event (kept; review manually): {len(scan.unplaceable)}")
+    for r in scan.unplaceable:
+        print(f"    {r.get('prediction_id')} {r.get('contract_id')} {r.get('event_ticker')!r}")
+    print(f"  LOOK-AHEAD, to quarantine: {len(scan.to_flag)}")
+    for (city, target), n in sorted(scan.by_city_date().items()):
+        print(f"    {city} {target}: {n}")
+    for r in scan.to_flag:
+        print(
+            f"    {r['prediction_id']} {r['contract_id']} "
+            f"predicted_at={r['predicted'].isoformat()} "
+            f"quote_observed_at={r['quoted'].isoformat()} cutoff={r['cutoff'].isoformat()}"
+        )
+    if not apply:
+        print("  DRY-RUN: pass --apply to flag them")
+        return 0
+    if not scan.to_flag:
+        print("  nothing new to flag")
+        return 0
+    ids = [str(r["prediction_id"]) for r in scan.to_flag]
+    db.execute(_FLAG, {"reason": REASON, "ids": ids})
+    (row,) = db.fetch_all_dicts(_COUNT_FLAGGED, {"reason": REASON, "ids": ids})
+    flagged = int(row["n"])
+    print(f"  flagged {flagged} of {len(ids)} row(s) quarantined, reason={REASON!r}")
+    return 0 if flagged == len(ids) else 1
+
+
+def _open_db() -> Any:
+    """``SibylDatabase.from_env()``: the bare constructor defaults to an empty password."""
+    from sibyl.db import SibylDatabase
+
+    return SibylDatabase.from_env()
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    ap.add_argument("--apply", action="store_true", help="write (default: dry-run)")
+    ap.add_argument("--restore", action="store_true", help="UN-FLAG the rows this script flagged")
+    args = ap.parse_args(argv)
+    return run(_open_db(), apply=args.apply, restore=args.restore)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
