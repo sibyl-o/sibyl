@@ -1447,6 +1447,10 @@ check_r2() {
 #   (a reachable instrument answering badly is a broken gate input, as in R1);
 #   unreachable (ssh 255) or no output → SKIP; --no-remote → SKIP.
 R3_PROBE="scripts/check_r3.py"
+# ADR-026 §R3 (accepted text): leg (a), against the venue's own statement, is a named
+# limit the SCORECARD prints by name. Every R3/weather row names it, whatever its status.
+R3_LEG_A="leg (a), the venue statement: NOT APPLICABLE for paper books"
+r3_put() { r_put R3 weather "$1" "$2; $R3_LEG_A"; }
 R3_OTHER_DOMAINS_NOTE="no reconciliation of positions/fills/cash/realized P&L against the venue's own record exists ($R3_PROBE reconciles the paper weather books only; ADR-031 form 1.2 unbuilt; sibyl-positions-reconcile mirrors the broker into both sides — not R3)"
 
 # The probe runs remotely as `bash -s`; the first positional argument is a label only
@@ -1479,22 +1483,22 @@ PROBE
 
 # Classify the probe's line (compact JSON, or empty) into R3/weather.
 r3_classify() {
-    local line="$1" err fields state books floor lega mismatch
+    local line="$1" err fields state books floor mismatch
     if [ -z "$line" ]; then
-        r_put R3 weather SKIP "$REMOTE_HOST R3 probe produced no output (ssh/env/venv?)"
+        r3_put SKIP "$REMOTE_HOST R3 probe produced no output (ssh/env/venv?)"
         return
     fi
     err=$(printf '%s' "$line" | jq -r '.error // empty' 2>/dev/null)
     if [ "$err" = "not deployed" ]; then
-        r_put R3 weather "NOT INSTRUMENTED" "$R3_PROBE is not deployed on $REMOTE_HOST — the instrument is in the repo but has not run where the books live"
+        r3_put "NOT INSTRUMENTED" "$R3_PROBE is not deployed on $REMOTE_HOST — the instrument is in the repo but has not run where the books live"
         return
     fi
     if [ -n "$err" ]; then
-        r_put R3 weather FAIL "$R3_PROBE wrote no report on $REMOTE_HOST: $err"
+        r3_put FAIL "$R3_PROBE wrote no report on $REMOTE_HOST: $err"
         return
     fi
-    # The book list goes BEFORE the leg-(a) text: tab is IFS whitespace, so an empty
-    # field anywhere but the end would shift every field after it.
+    # No field may be empty: tab is IFS whitespace, so an empty field anywhere but the
+    # end would shift every field after it (the book list and the floor never are).
     fields=$(printf '%s' "$line" | jq -r '
         if (.state | type) != "string" or (.books | type) != "array" or (.books | length) == 0
            or ([.books[] | select((.book | type) != "string" or (.state | type) != "string")]
@@ -1508,24 +1512,23 @@ r3_classify() {
                   + (if ((.reasons // []) | length) > 0
                      then " (" + ((.reasons // []) | map(tostring) | join("; ")) + ")" else "" end)
                 ] | join("; ")),
-               ("floor \(.floor.settles // "?") on \(.floor.dates // "?")"),
-               (.leg_a // "")
+               ("floor \(.floor.settles // "?") on \(.floor.dates // "?")")
              ] | @tsv end' 2>/dev/null)
     if [ -z "$fields" ] || [ "$fields" = bad ]; then
-        r_put R3 weather FAIL "unparseable R3 report from $REMOTE_HOST — a reachable instrument answering in an unknown shape is a broken gate input"
+        r3_put FAIL "unparseable R3 report from $REMOTE_HOST — a reachable instrument answering in an unknown shape is a broken gate input"
         return
     fi
-    IFS=$'\t' read -r state mismatch books floor lega <<<"$fields"
+    IFS=$'\t' read -r state mismatch books floor <<<"$fields"
     case "$state" in
         PASS)
             if [ "$mismatch" != 0 ]; then
-                r_put R3 weather FAIL "the R3 report does not agree with itself: overall PASS over a book that is not PASS ($books)"
+                r3_put FAIL "the R3 report does not agree with itself: overall PASS over a book that is not PASS ($books)"
             else
-                r_put R3 weather PASS "$books ($floor; 30-day window); leg (a) $lega"
+                r3_put PASS "$books ($floor; 30-day window)"
             fi ;;
-        FAIL) r_put R3 weather FAIL "$books" ;;
-        INSUFFICIENT) r_put R3 weather FAIL "INSUFFICIENT — never PASS: $books ($floor)" ;;
-        *) r_put R3 weather FAIL "unknown R3 state '${state:0:24}' from $REMOTE_HOST — not a verdict R3 knows" ;;
+        FAIL) r3_put FAIL "$books" ;;
+        INSUFFICIENT) r3_put FAIL "INSUFFICIENT — never PASS: $books ($floor)" ;;
+        *) r3_put FAIL "unknown R3 state '${state:0:24}' from $REMOTE_HOST — not a verdict R3 knows" ;;
     esac
 }
 
@@ -1536,13 +1539,13 @@ check_r3() {
         r_put R3 "$d" "NOT INSTRUMENTED" "$R3_OTHER_DOMAINS_NOTE"
     done
     if [ "$USE_REMOTE" = 0 ]; then
-        r_put R3 weather SKIP "R3 probe skipped (--no-remote)"
+        r3_put SKIP "R3 probe skipped (--no-remote)"
         return
     fi
     out=$(r3_probe_script | run_remote "bash -s -- r3-weather $REMOTE_REPO")
     rc=$?
     if [ "$rc" -eq 255 ]; then
-        r_put R3 weather SKIP "$REMOTE_HOST unreachable for the R3 probe (ssh rc=255)"
+        r3_put SKIP "$REMOTE_HOST unreachable for the R3 probe (ssh rc=255)"
         return
     fi
     line=$(printf '%s\n' "$out" | jq -c -R 'fromjson? | select(type == "object")' 2>/dev/null | tail -1)

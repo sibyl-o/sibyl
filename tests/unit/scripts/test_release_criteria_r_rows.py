@@ -356,6 +356,11 @@ def test_r1_probe_is_read_only_and_asks_for_every_domain(tmp_path: Path) -> None
 # --------------------------------------------------------------------------
 
 
+#: ADR-026 §R3 (accepted text): "PENDING (the R3 check): the scorecard is to print it by
+#: name". The R3/weather row names leg (a) on EVERY outcome it prints (tau, 2026-09-30).
+LEG_A = "leg (a), the venue statement: NOT APPLICABLE for paper books"
+
+
 def _r3_line(state: str = "PASS", books: list | None = None, **over) -> str:
     base = json.loads(PROD_R3)
     base["state"] = state
@@ -399,7 +404,7 @@ def test_r3_passes_only_when_every_book_passes(tmp_path: Path) -> None:
         "paper-weather PASS: 71 reconciled on 8 dates; "
         "paper-weather-ensemble PASS: 252 reconciled on 17 dates"
     ), detail
-    assert "floor 60 on 7" in detail and "leg (a) NOT APPLICABLE (paper)" in detail
+    assert "floor 60 on 7" in detail and detail.endswith(LEG_A)
 
 
 def test_r3_insufficient_is_never_pass(tmp_path: Path) -> None:
@@ -452,6 +457,35 @@ def test_r3_reads_the_probes_last_json_line(tmp_path: Path) -> None:
     assert status == "FAIL" and detail.startswith("INSUFFICIENT — never PASS"), detail
 
 
+@pytest.mark.parametrize(
+    ("line", "rc", "status"),
+    [
+        (json.dumps(dict(json.loads(PROD_R3), state="PASS", books=[
+            {"book": "paper-weather", "state": "PASS", "reasons": [],
+             "counts": {"reconciled": 71}, "settle_dates": 8}])) + "\n", 0, "PASS"),
+        (json.dumps(dict(json.loads(PROD_R3), state="FAIL")) + "\n", 0, "FAIL"),
+        (PROD_R3, 0, "FAIL"),  # INSUFFICIENT
+        (json.dumps(dict(json.loads(PROD_R3), state="GREEN")) + "\n", 0, "FAIL"),
+        ('{"error": "no JSON report (x)"}\n', 0, "FAIL"),
+        ('{"books": 1}\n', 0, "FAIL"),
+        ('{"error": "not deployed"}\n', 0, "NOT INSTRUMENTED"),
+        ("", 255, "SKIP"),
+        ("", 0, "SKIP"),
+    ],
+    ids=["pass", "fail", "insufficient", "unknown-state", "no-report", "unparseable",
+         "not-deployed", "unreachable", "silent"],
+)  # fmt: skip
+def test_the_r3_row_names_leg_a_on_every_outcome(
+    tmp_path: Path, line: str, rc: int, status: str
+) -> None:
+    """ADR-026's accepted text: the scorecard prints leg (a) by name. Every R3/weather row
+    the scorecard can print ends by naming it, never only on a PASS."""
+    got, detail = _r3(tmp_path, line, r3_rc=rc)
+    assert got == status, detail
+    assert detail.endswith(f"; {LEG_A}"), detail
+    assert detail.count(LEG_A) == 1
+
+
 def test_r3_not_deployed_on_gmk_is_not_instrumented(tmp_path: Path) -> None:
     status, detail = _r3(tmp_path, '{"error": "not deployed"}\n')
     assert status == "NOT INSTRUMENTED"
@@ -465,7 +499,7 @@ def test_r3_not_deployed_on_gmk_is_not_instrumented(tmp_path: Path) -> None:
 ], ids=["unreachable", "silent", "unreachable-wins"])  # fmt: skip
 def test_r3_could_not_run_is_skip(tmp_path: Path, out: str, rc: int, why: str) -> None:
     status, detail = _r3(tmp_path, out, r3_rc=rc)
-    assert (status, detail) == ("SKIP", why)
+    assert (status, detail) == ("SKIP", f"{why}; {LEG_A}")
 
 
 def test_r3_no_remote_is_skip_and_other_domains_are_not_instrumented(tmp_path: Path) -> None:
@@ -477,7 +511,7 @@ def test_r3_no_remote_is_skip_and_other_domains_are_not_instrumented(tmp_path: P
         ),
     )
     rows = dict(zip(_DOMAINS, (line.split("\t", 1) for line in out.splitlines())))
-    assert rows["weather"] == ["SKIP", "R3 probe skipped (--no-remote)"]
+    assert rows["weather"] == ["SKIP", f"R3 probe skipped (--no-remote); {LEG_A}"]
     for d in _DOMAINS[1:]:
         assert (
             rows[d][0] == "NOT INSTRUMENTED"
