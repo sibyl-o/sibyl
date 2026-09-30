@@ -577,10 +577,27 @@ def test_an_unreadable_seed_script_omits_the_name_and_still_refuses(
     monkeypatch.setattr(mod, "SEED_SCRIPT", str(bad))
     assert _main(monkeypatch, _gmk_argv(tmp_path)) == 1
     err = capsys.readouterr().err
+    assert "[tour-round] REFUSED domain=weather:" in err
     assert f"no baseline challenger in {V3}, so no bar exists" in err
-    assert "expected" not in err
+    # The NAME's value, not the word "expected": a logging handler leaked by an earlier
+    # test on the same xdist worker can print "--- Logging error ---" with a traceback
+    # naming `_expected_baseline_name` into this stderr (#2446).
+    assert BASE not in err
     (tomb,) = _refusals(env["rows"])
     assert tomb["reason_detail"]["challenger"] is None
+
+
+def test_control_a_readable_seed_script_names_the_expected_baseline(
+    tmp_path, monkeypatch, env, capsys
+):
+    """The assertion above can fail: with the seed script readable, the refusal carries
+    the name's value."""
+    assert _main(monkeypatch, _gmk_argv(tmp_path)) == 1
+    err = capsys.readouterr().err
+    assert "[tour-round] REFUSED domain=weather:" in err
+    assert BASE in err
+    (tomb,) = _refusals(env["rows"])
+    assert tomb["reason_detail"]["challenger"] == BASE
 
 
 # ── the seed stays idempotent on weather's path ─────────────────────────────────────
