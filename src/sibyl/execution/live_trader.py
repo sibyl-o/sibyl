@@ -397,6 +397,11 @@ def _wx_snapshot_key(forecast: tuple[float, float], first_seen: datetime) -> str
     return f"t{forecast[0]:.2f}s{forecast[1]:.2f}-{first_seen:%Y%m%dT%H%M%S.%f}"
 
 
+def _wx_baseline_now() -> datetime:
+    """The weather baseline recorder's clock. One call per pass; tests pin it."""
+    return datetime.now(UTC)
+
+
 def _ledger_quote_fields(signal: Any) -> tuple[int | None, int | None, datetime | None]:
     """``(quote_bid_cents, quote_ask_cents, quote_observed_at)`` off a signal's metadata.
 
@@ -6774,7 +6779,7 @@ class LiveTrader:
                 fresh=bool(info.get("fresh")),
             )
 
-        now = datetime.now(UTC)
+        now = _wx_baseline_now()
         signals: list[Signal] = []
         funnel: dict[str, int] = {}
         #: event -> the pair this pass wrote under; persisted below ONLY for
