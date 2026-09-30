@@ -308,10 +308,11 @@ def test_the_round_script_attaches_its_as_of_on_the_weekly_run_only(
     tmp_path, monkeypatch, mode, expected
 ):
     """maybe_auto_promote receives a tournament whose run_as_of is the run's as_of in the
-    weekly all-active run, and None in ticket mode. gmk also runs a DAILY ticket-mode
-    unit (sibyl-tournament-weather.service) whose promote step reads the same state and
-    scores no round: it must not append a family_run row every day, because M1's record
-    is one per weekly run."""
+    weekly all-active run. gmk also ran a DAILY ticket-mode unit
+    (sibyl-tournament-weather.service) whose promote step read the same state and scored no
+    round: it must not append a family_run row every day, because M1's record is one per
+    weekly run. The script now REFUSES weather ticket mode outright (rc 2, before anything
+    is read), so that run never reaches the promote step at all."""
     from .test_weather_challenger import _round_script
 
     mod = _round_script()
@@ -342,5 +343,16 @@ def test_the_round_script_attaches_its_as_of_on_the_weekly_run_only(
     monkeypatch.setattr(sys, "argv",
                         ["tournament_round.py", "--domain", "weather", *mode, "--as-of", AS_OF])  # fmt: skip
     monkeypatch.setattr(tr, "_INSTANCES", {})
+    if expected is None:
+        # Refused, and it leaves no trace: no verdict row of any kind (a family_run row
+        # or its refusal tombstone, both record_verdict calls), no promote call, and every
+        # file under the run's cwd (the v3 state included) byte-identical.
+        rows = _capture(monkeypatch)
+        before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+        with pytest.raises(SystemExit) as refused:
+            mod.main()
+        assert refused.value.code == 2 and seen == [] and rows == []
+        assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+        return
     assert mod.main() == 0
-    assert seen == [AS_OF if expected == "AS_OF" else None]
+    assert seen == [AS_OF]
