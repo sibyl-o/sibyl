@@ -1759,6 +1759,22 @@ def test_r3_a_page_slack_refused_but_the_store_took_is_warned_not_re_sent(
     assert pages.events() == ["single_look_stuck"]  # the store is the truth: not re-sent
 
 
+def test_r3_an_incident_the_operator_closed_gets_no_recovery(
+    registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
+) -> None:
+    """A recovery is for an ACTIVE incident only: after the operator's close, the clear
+    sends nothing (there is nothing left to close)."""
+    _world(registry, tmp_path)
+    db = _Db(FLIP)
+    _prereg(db)
+    _run(registry, tmp_path, db, _fault(), now=FLIP + timedelta(days=3))
+    (incident,) = pages.store.active_incidents("single_look_stuck", "weather")
+    pages.store.operator_close(incident)
+    r = _run(registry, tmp_path, db, _pre_look1(), now=FLIP + timedelta(days=4))
+    assert pages.events() == ["single_look_stuck"]
+    assert "recovery" not in r["shadow"]
+
+
 def test_r3_the_operator_s_close_stands_until_the_evidence_changes(
     registry: ModelRegistry, tmp_path: Path, state_path: Path, pages: _Pages
 ) -> None:

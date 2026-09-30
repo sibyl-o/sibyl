@@ -60,13 +60,20 @@ class _WindowedDB(_FakeDB):
     at or after the scorer's epoch, for the baseline cohort's strategy only.
 
     And the venue's side AS OF the instant it is asked about, as the SQL does
-    (``fetched_at <= as_of``): ``captured_at`` maps a ticker to when its capture was
-    fetched; a ticker absent from it was captured before anything here."""
+    (``fetched_at <= as_of``): ``captured_at`` maps a ticker to its FIRST capture (the leg
+    is known from then), ``verdict_at`` to the capture carrying its verdict (default: the
+    first); a ticker absent from both was captured, with its verdict, before anything
+    here."""
 
     captured_at: dict[str, datetime] = field(default_factory=dict)
+    verdict_at: dict[str, datetime] = field(default_factory=dict)
 
     def _known(self, ticker: str, as_of: datetime) -> bool:
         return self.captured_at.get(ticker, datetime.min.replace(tzinfo=UTC)) <= as_of
+
+    def _said(self, ticker: str, as_of: datetime) -> bool:
+        at = self.verdict_at.get(ticker, self.captured_at.get(ticker))
+        return (at or datetime.min.replace(tzinfo=UTC)) <= as_of
 
     def fetch_all_dicts(self, query, params=None):  # noqa: ANN001, ANN201
         from sibyl.reality import determination_store as ds
@@ -77,8 +84,8 @@ class _WindowedDB(_FakeDB):
             return [r for r in rows if self._known(r["ticker"], as_of)]
         if query is ds._VERDICTS_FOR_TICKERS_AS_OF:
             domain, keys, as_of = params
-            known = [k for k in keys if self._known(k, as_of)]
-            return super().fetch_all_dicts(ds._VERDICTS_FOR_TICKERS, (domain, known))
+            said = [k for k in keys if self._said(k, as_of)]
+            return super().fetch_all_dicts(ds._VERDICTS_FOR_TICKERS, (domain, said))
         rows = super().fetch_all_dicts(query, params)
         if query is wf._COHORT_SQL:
             strategy, start, end, epoch = params
@@ -1272,5 +1279,26 @@ def test_a_venue_leg_first_captured_after_the_look_never_moves_look1(market_thet
     db.captures[extra] = ["no"]
     db.captured_at[extra] = LOOK1 + timedelta(days=3)
     got = _compare(db, market_theta)
+    # the WINDOW too: with the leg admitted, the event drops out at the 14th look and comes
+    # back once its verdict lands, so look-1 slides to that later look with the SAME events
+    assert got.verdict_inputs["window"] == base.verdict_inputs["window"]
     assert got.verdict_inputs["n_events"] == 60
     assert got.verdict_inputs["event_set_sha256"] == base.verdict_inputs["event_set_sha256"]
+
+
+def test_a_leg_seen_open_before_the_look_and_settled_after_it_never_moves_look1(
+    market_theta,
+) -> None:
+    """#2395's own case: the leg's first capture (the market still open, no verdict) is
+    before the look, its verdict after. The legs statement knows the leg; only the VERDICT
+    bound keeps its verdict out, so the event stays undecided at the look, as it was."""
+    unsaid = _compare(_with_late(None), market_theta)
+    late = _late_event()
+    db = _merge(_events(WINNERS), late)
+    for t in late.captures:
+        db.captured_at[t] = LOOK1 - timedelta(days=1)
+        db.verdict_at[t] = LOOK1 + timedelta(days=3)
+    got = _compare(db, market_theta)
+    assert got.verdict_inputs["window"] == [FLIP.isoformat(), LOOK1.isoformat()]
+    assert got.verdict_inputs["n_events"] == 60
+    assert got.verdict_inputs["event_set_sha256"] == unsaid.verdict_inputs["event_set_sha256"]
