@@ -79,9 +79,22 @@ single source of truth going forward.
     metric names no scalar: `SCALAR_BASIS` in `weather_crps.py`), only its series-level
     checks are left out.
   - **M6/M9:** the release's version, and the binding amendment's status line.
-  - **M4** stays SKIP until its reader lands.
+  - **M4** reads the same probe (the entry below).
   - The released bindings (`M1/options`, `M2/options`, `M4/mlb`) print uncounted and no
     longer run.
+
+- **`just release-check-v11` reads M4 for weather** (ADR-026 Amendment 2026-09-26, the M4
+  reader). The same read-only probe reads each bar-v3 promotion, and M4 is met by ONE
+  that is confirmed forward:
+  - a gate-made promotion (outcome PASS, `paired_gate.code` `paired_gate_pass`, written by
+    `auto:tournament`);
+  - its trial frozen at the flip, with metric `weather_event_brier_look1`;
+  - its FIRST archived look-1 record reading `pass_superiority`;
+  - look-1 recomputed from the ledger by S2′'s stateless `weather_live_comparison`,
+    reproducing the archived window (compared as instants) and event set. A mismatch is
+    DRIFT, a FAIL and never a re-decision.
+  - M4 is attached to the probe's output once, outside the M1–M3 branches, so a
+    refused, stale, future-dated or corrupt run still carries it.
 
 - **`just release-check-v11` now scores ADR-026's R1–R4 reality-contact
   preconditions (#2318).** One row per criterion per domain, an `ANCHOR` row

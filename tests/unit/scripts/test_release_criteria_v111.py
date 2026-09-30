@@ -28,12 +28,18 @@ _DOMAINS = ["weather", "nfl", "crypto", "economics", "mlb", "nhl", "equities", "
 _ROW = re.compile(r"^(\S+)\s+(NOT INSTRUMENTED|PASS|FAIL|WARN|SKIP|VOID)\s+(.*)$")
 
 
-def _probe_json(m1=("PASS", "run x: 1 of 12 judged"), m2=("PASS", "m2 ok"), m3=("PASS", "m3 ok")):
+def _probe_json(
+    m1=("PASS", "run x: 1 of 12 judged"),
+    m2=("PASS", "m2 ok"),
+    m3=("PASS", "m3 ok"),
+    m4=("FAIL", "no bar-v3 paired-gate promotion yet"),
+):
     return json.dumps(
         {
             "m1": {"status": m1[0], "detail": m1[1]},
             "m2": {"status": m2[0], "detail": m2[1]},
             "m3": {"status": m3[0], "detail": m3[1]},
+            "m4": {"status": m4[0], "detail": m4[1]},
             "facts": {},
         }
     )
@@ -202,18 +208,68 @@ def test_anchor_is_skip_when_only_skips_block_the_release_domain(tmp_path: Path)
 
 
 def _m123(tmp_path: Path, probe: str, *args: str) -> dict:
-    proc = _sourced(tmp_path, "check_m1; check_m2; check_m3\n" + _PRINT_ROWS, *args, probe=probe)
+    snippet = "check_m1; check_m2; check_m3; check_m4\n" + _PRINT_ROWS
+    proc = _sourced(tmp_path, snippet, *args, probe=probe)
     assert proc.returncode == 0, proc.stderr
     return _rows(proc.stdout)
 
 
-def test_m1_to_m3_take_the_probes_classification(tmp_path: Path) -> None:
-    rows = _m123(
-        tmp_path, "noise\n" + _probe_json(m2=("FAIL", "no judged θ"), m3=("SKIP", "unread"))
+def test_m1_to_m4_take_the_probes_classification(tmp_path: Path) -> None:
+    probe = _probe_json(
+        m2=("FAIL", "no judged θ"), m3=("SKIP", "unread"), m4=("PASS", "weather_blend_x: look-1")
     )
+    rows = _m123(tmp_path, "noise\n" + probe)
     assert rows["M1"] == ("PASS", "run x: 1 of 12 judged")
     assert rows["M2"] == ("FAIL", "no judged θ")
     assert rows["M3"] == ("SKIP", "unread")
+    assert rows["M4"] == ("PASS", "weather_blend_x: look-1")
+
+
+def test_a_probe_line_without_m4_is_not_the_probes_answer(tmp_path: Path) -> None:
+    """An older probe's line (no m4) is not parsed as this probe's result."""
+    old = json.dumps({m: {"status": "PASS", "detail": "x"} for m in ("m1", "m2", "m3")})
+    rows = _m123(tmp_path, old)
+    assert rows["M4"][0] == "SKIP" and "no parseable result" in rows["M4"][1]
+
+
+_E2E_RUN = "2026-10-12T06:42:05+00:00"
+
+
+@pytest.mark.parametrize(
+    ("facts", "text"),
+    [
+        ({"row": {"reason_detail": {"as_of": _E2E_RUN, "refused": "no_baseline_round",
+                                    "detail": "no baseline round"}, "bar": {}}},
+         "refused: no baseline round"),
+        ({"row": None,
+          "corrupt_row": {"verdict_id": 11, "as_of": "not-a-date", "newer_than": 10}},
+         "corrupt family_run record: verdict 11"),
+    ],
+    ids=["refused-run", "corrupt-newest-write"],
+)  # fmt: skip
+def test_a_failed_run_reaches_the_scorecard_as_fail_through_the_real_probe(
+    tmp_path: Path, monkeypatch, capsys, facts, text
+) -> None:
+    """The REAL probe's output for a refused run, and for a corrupt newest write, fed to
+    the shell: M1-M3 FAIL naming it and M4 is the probe's own. A probe line missing m4
+    would read as "no parseable result" and SKIP all four (the PR-B restacks onto PR-A
+    rounds 3 and 4)."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "check_v111_weather_e2e", _REPO / "scripts" / "check_v111_weather.py"
+    )
+    assert spec is not None and spec.loader is not None
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    facts = {**facts, "registry": {}, "k_registry": 12, "newest_weekly_run": _E2E_RUN,
+             "now": _E2E_RUN, "m4": {"promotions": []}}  # fmt: skip
+    monkeypatch.setattr(probe, "gather", lambda: facts)
+    assert probe.main() == 0
+    rows = _m123(tmp_path, capsys.readouterr().out)
+    for m in ("M1", "M2", "M3"):
+        assert rows[m][0] == "FAIL" and text in rows[m][1], rows[m]
+    assert rows["M4"] == ("FAIL", probe.classify_m4(facts["m4"])["detail"])
 
 
 def test_the_probe_runs_once_read_only_from_heads_blob(tmp_path: Path) -> None:
@@ -231,7 +287,7 @@ def test_the_probe_runs_once_read_only_from_heads_blob(tmp_path: Path) -> None:
 @pytest.mark.parametrize("probe", ["", "not json\n", '{"m1": {"status": "PASS"}}'])
 def test_an_unparseable_probe_is_skip_never_a_verdict(tmp_path: Path, probe: str) -> None:
     rows = _m123(tmp_path, probe)
-    for m in ("M1", "M2", "M3"):
+    for m in ("M1", "M2", "M3", "M4"):
         assert rows[m][0] == "SKIP" and "no parseable result" in rows[m][1], rows[m]
 
 
@@ -246,10 +302,10 @@ def test_no_remote_skips_the_probe_without_ssh(tmp_path: Path) -> None:
     assert not (tmp_path / "ssh_calls.log").exists()
 
 
-def test_m4_is_skip_until_its_reader_is_built(tmp_path: Path) -> None:
-    proc = _sourced(tmp_path, "check_m4\n" + _PRINT_ROWS)
-    status, detail = _rows(proc.stdout)["M4"]
-    assert status == "SKIP" and "is not built yet" in detail and "M4 PENDING" in detail
+def test_m4_runs_on_the_same_single_probe_call(tmp_path: Path) -> None:
+    _m123(tmp_path, _probe_json())
+    calls = (tmp_path / "ssh_calls.log").read_text().splitlines()
+    assert len([c for c in calls if "v111-weather" in c]) == 1
 
 
 # --------------------------------------------------------------------------

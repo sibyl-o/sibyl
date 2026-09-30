@@ -466,6 +466,52 @@ def test_a_retired_theta_is_refused(market_theta) -> None:
     assert isinstance(out, str) and out.startswith("RETIRED")
 
 
+def test_a_retired_theta_is_reproduced_on_request(market_theta) -> None:
+    """PR-B round 2 (item 4): the scorecard's M4 replays the ARCHIVED look-1 whatever the
+    θ's status is now. A reproduction read skips ONLY the retirement refusal, and it is
+    the same comparison as before the retirement."""
+    name, _version, reg = market_theta
+    events = _events([0.25] * 60)
+    before = _compare(events, market_theta)
+    assert not isinstance(before, str), before
+    reg.promote(name, "deprecated")
+    assert _compare(events, market_theta).startswith("RETIRED")  # the gate's own read
+    after = _compare(events, market_theta, for_reproduction=True)
+    assert not isinstance(after, str), after
+    assert after.verdict_inputs == before.verdict_inputs
+
+
+def test_the_live_gate_can_never_ask_for_a_reproduction() -> None:
+    """tau (item 4): ``for_reproduction`` is the scorecard's read-only replay. No call in
+    src/ may pass it, or splat keywords into the comparison (a splat could carry it)."""
+    import ast
+    from pathlib import Path
+
+    root = Path(wlg.__file__).resolve().parents[3]
+
+    def calls(path: Path) -> list[ast.Call]:
+        found = []
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+                if name == "weather_live_comparison":
+                    found.append(node)
+        return found
+
+    offenders, n_src = [], 0
+    for path in (root / "src").rglob("*.py"):
+        for node in calls(path):
+            n_src += 1
+            if any(k.arg is None or k.arg == "for_reproduction" for k in node.keywords):
+                offenders.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert n_src >= 1, "the live gate's call was not found: the scan proves nothing"
+    assert offenders == []
+    # CONTROL: the scorecard's probe does pass it, so the scan can see the keyword.
+    (probe,) = calls(root / "scripts" / "check_v111_weather.py")
+    assert any(k.arg == "for_reproduction" for k in probe.keywords)
+
+
 def test_the_incumbent_must_be_the_familys_parent(market_theta) -> None:
     out = _compare(_events([0.25] * 60), market_theta, incumbent_id="weather_v1")
     assert isinstance(out, str) and "is not the family's parent 'weather_v2'" in out

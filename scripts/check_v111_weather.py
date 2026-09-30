@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ADR-026 v1.1.1 (weather): the facts behind M1, M2 and M3, read-only, as one JSON line.
+"""ADR-026 v1.1.1 (weather): the facts behind M1-M4, read-only, as one JSON line.
 
 The scorecard (``scripts/verify_release_criteria.sh --v11``) pipes THIS file, as its
 checkout's HEAD blob, into gmk's venv (``git show HEAD:scripts/check_v111_weather.py |
@@ -10,9 +10,15 @@ copy on gmk. It reads, with ``default_transaction_read_only=on``:
   bar-v3 digest, the newest run picked in Python (:func:`pick_run`). The weekly weather
   run archives one per run (ADR-026 M1);
 - the registry's weather family: each digest, its status, and K (the family trial
-  count, retired rows included).
+  count, retired rows included);
+- for M4, each bar-v3 paired-gate promotion (the ``auto_promote`` PASS rows the
+  tournament writes), its trial frozen at the flip (``promotion_trial_registry``), and
+  its FIRST archived look-1 record (the canary writes it once per trial). For a look-1
+  PASS it recomputes look-1 from the ledger with S2′'s stateless
+  ``weather_live_comparison`` and compares the window and the event set: a mismatch is
+  DRIFT, never a re-decision.
 
-It prints ``{"m1": {...}, "m2": {...}, "m3": {...}, "facts": {...}}``. Each criterion
+It prints ``{"m1": {...}, "m2": {...}, "m3": {...}, "m4": {...}, "facts": {...}}``. Each criterion
 carries a status (PASS / FAIL / SKIP) and a detail. A read that fails is SKIP, never
 FAIL: a probe that could not complete has found nothing (#2378). The pure
 :func:`classify` is what the tests drive.
@@ -22,6 +28,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeGuard
@@ -75,6 +82,15 @@ REFUSED_PREFIX = "refused:"
 #: which element may be None; a None anywhere else is not the writer's record.
 _COVERAGE_NONE_OK = {"none": (True, True), "bonferroni": (True, False)}
 
+#: M4 (ADR-026 Amendment 2026-09-26): S2′'s look-1 metric and the only look-1 verdict
+#: that confirms (weather_live_gate.WEATHER_LIVE_METRIC_KIND; live_confirmation.
+#: PASS_SUPERIORITY). Pinned as literals and compared with the modules by a test.
+M4_METRIC = "weather_event_brier_look1"
+LOOK1_PASS = "pass_superiority"
+#: The paired gate's stable code on a bar-v3 promotion. The ``reason_code`` column holds
+#: the gate's display text; the code is in ``reason_detail.paired_gate.code``.
+PAIRED_GATE_PASS = "paired_gate_pass"
+
 #: Every WHERE-matched row, with NO cast (tau, round 4). The order and each row's validity
 #: are decided in Python (:func:`pick_run`): a cast in SQL either aborts the read on a bad
 #: value or, guarded, sorts the bad row away behind an older valid one. The row carries
@@ -91,8 +107,76 @@ ORDER BY verdict_id DESC
 """
 
 
+#: Each gate promotion with the registry version its flip read (``model_version``) and the
+#: id of the live trial frozen AT the flip (``trial_id``, stamped only when the flip froze
+#: one: PR-B round 3). The chain promotion -> trial -> look-1 is bound to THAT trial, never
+#: to the model or its version alone: a trial registered later, even at the same version,
+#: has no promotion naming it.
+_PROMOTIONS_SQL = f"""
+SELECT subject_id, reason_detail->>'model_id', reason_detail->>'model_version',
+       reason_detail->>'trial_id', decided_at
+FROM research_verdicts
+WHERE domain = 'weather' AND stage = 'auto_promote' AND outcome = 'PASS'
+  AND written_by = 'auto:tournament'
+  AND reason_detail->'paired_gate'->>'code' = '{PAIRED_GATE_PASS}'
+  AND bar->>'bar_digest' = %s
+ORDER BY decided_at, verdict_id
+"""
+
+#: THIS promotion's trial: the id its flip stamped, confirmed to be this model at this
+#: version on S2′'s metric (``trial_id`` is the primary key, so at most one row).
+_TRIAL_SQL = f"""
+SELECT model_version, registered_at, min_n, incumbent_id, incumbent_version
+FROM promotion_trial_registry
+WHERE trial_id = %s AND model_id = %s AND model_version = %s AND domain = 'weather'
+  AND metric_kind = '{M4_METRIC}'
+"""
+
+#: The canary's writer label and stage on the look-1 record: ``retrain_loop._archive_look1``'s
+#: (the LIVE writer), and the archive copy RSI S3a-1's store writes
+#: (``look1_decisions.record_first``, no production caller yet). Each writer is pinned
+#: against the probe by a test.
+LOOK1_WRITER = "auto:canary"
+LOOK1_STAGE = "live_look1"
+
+#: The FIRST archived look-1 of a trial, carrying the database's JSON type of its
+#: reason_detail: a jsonb string holding a record's text is a string, never a record.
+_LOOK1_SQL = f"""
+SELECT outcome, reason_code, jsonb_typeof(reason_detail), reason_detail, decided_at
+FROM research_verdicts
+WHERE idempotency_key = %s AND written_by = '{LOOK1_WRITER}' AND stage = '{LOOK1_STAGE}'
+  AND domain = 'weather'
+ORDER BY decided_at, verdict_id
+LIMIT 1
+"""
+
+
+def look1_key(model_id: str, version: int) -> str:
+    """The canary's per-trial key for the first look-1 record (retrain_loop._archive_look1,
+    and ``look1_decisions.decision_key`` for the store's archive copy). It names a trial by
+    (model_id, version) alone: safe because a trial's natural key (model_id, model_version,
+    domain, metric_kind) is UNIQUE (migration 044), and the metric is S2′'s, so one key is
+    one trial."""
+    return f"live_look1:{M4_METRIC}:{model_id}:v{int(version)}"
+
+
 def _r(status: str, detail: str) -> dict[str, str]:
     return {"status": status, "detail": detail}
+
+
+def _instant(v: Any) -> datetime | None:
+    """An aware UTC instant from a driver's datetime or its text, else None. A naive
+    datetime is read as UTC (the database hands timestamptz back aware; a naive one is a
+    cast's or a test's). Never raises: a datetime at the calendar's edge whose offset
+    carries it past year 1 or 9999 in UTC (``0001-01-01T00:00:00+01:00``) is None, as
+    :func:`_utc` makes the same text None (tau, round 6: it crashed the WHOLE
+    classification, a genuine PASS beside it included)."""
+    if isinstance(v, datetime):
+        try:
+            return v.astimezone(UTC) if v.tzinfo else v.replace(tzinfo=UTC)
+        except (OverflowError, ValueError):
+            return None
+    return _utc(v)
 
 
 def _utc(v: Any) -> datetime | None:
@@ -216,10 +300,17 @@ def _refusal(row: dict[str, Any], detail: Any) -> str | None:
 
 
 def classify(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
-    """M1, M2 and M3 from the probe's facts. Pure: no I/O."""
+    """M1-M4 from the probe's facts. Pure: no I/O. M4 is attached HERE, once, so no
+    M1-M3 branch can drop it: the scorecard keeps only a probe line carrying all four,
+    and two PR-B restacks each brought in early returns without it."""
     if facts.get("error"):
         why = f"the v1.1.1 weather probe could not read: {facts['error']}"
-        return {m: _r("SKIP", why) for m in ("m1", "m2", "m3")}
+        return {m: _r("SKIP", why) for m in ("m1", "m2", "m3", "m4")}
+    return {**_classify_m123(facts), "m4": classify_m4(facts.get("m4"))}
+
+
+def _classify_m123(facts: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """M1, M2 and M3 from the probe's facts, past the read error. Pure: no I/O."""
     corrupt = facts.get("corrupt_row")
     if corrupt:
         newer = corrupt.get("newer_than")
@@ -498,6 +589,278 @@ def read_run(db: Any, digest: str = PINNED_BAR_DIGEST) -> dict[str, Any]:
     return pick_run(list(db.fetch_all(_ROWS_SQL, (digest,))))
 
 
+NO_TRIAL_AT_FLIP = "promoted, but no trial frozen at the flip"
+
+#: ``weather_paired_gate.event_set_sha256``: a sha256 hexdigest, lowercase.
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_sha256(v: Any) -> bool:
+    return isinstance(v, str) and _SHA256_HEX.fullmatch(v) is not None
+
+
+def _one_m4(p: dict[str, Any]) -> tuple[str, str]:
+    """One promotion's M4 status and detail."""
+    name = p.get("model_id")
+    if p.get("problem"):
+        return "FAIL", f"{name}: {p['problem']}"
+    trial = p.get("trial")
+    if not trial:
+        return "FAIL", (
+            f"{name}: {NO_TRIAL_AT_FLIP} (v{p.get('model_version')}, trial {p.get('trial_id')}: "
+            "no such trial of this model and version on S2′'s metric)"
+        )
+    # Causality. Both instants are the database's own now() (the trial's registered_at
+    # DEFAULT, the verdict's decided_at DEFAULT; no writer supplies either), so a trial
+    # frozen AT the flip was registered no later than the promotion was decided.
+    registered, promoted = _instant(trial.get("registered_at")), _instant(p.get("promoted_at"))
+    if registered is None or promoted is None or registered > promoted:
+        return "FAIL", (
+            f"{name}: {NO_TRIAL_AT_FLIP} (trial {p.get('trial_id')} registered "
+            f"{trial.get('registered_at')}, after the promotion decided {p.get('promoted_at')})"
+        )
+    look1 = p.get("look1")
+    if not look1:
+        return "FAIL", f"{name}: look-1 not archived yet (pending, not met)"
+    decided = _instant(look1.get("decided_at"))
+    if decided is None or decided < registered:
+        return "FAIL", (
+            f"{name}: corrupt look-1 record (decided {look1.get('decided_at')}, before its "
+            f"trial was registered {trial.get('registered_at')})"
+        )
+    archived = look1.get("reason_detail")
+    if not isinstance(archived, dict) or not isinstance(archived.get("window"), list):
+        why = look1.get("malformed") or "reason_detail/window not the canary's shape"
+        return "FAIL", f"{name}: corrupt look-1 record ({why})"
+    if not _is_sha256(archived.get("event_set_sha256")):
+        # Whatever wrote the archive (a copy that dropped the stored hash, a detail that
+        # never had one): with no hash there is nothing to reproduce, so never a PASS.
+        return "FAIL", (
+            f"{name}: corrupt look-1 record (event_set_sha256 "
+            f"{archived.get('event_set_sha256')!r} is not a sha256)"
+        )
+    code = look1.get("reason_code")
+    if look1.get("outcome") != "PASS" or code != LOOK1_PASS:
+        return "FAIL", (
+            f"{name}: the first look-1 record reads {code} ({look1.get('outcome')}); the θ "
+            "is revoked, and M4 waits for the next promotion"
+        )
+    redo = p.get("recompute")
+    if not isinstance(redo, dict) or redo.get("error") or "event_set_sha256" not in redo:
+        why = redo.get("error") if isinstance(redo, dict) else None
+        return "SKIP", f"{name}: look-1 PASS, but the recompute could not run: {why}"
+    a_sha, b_sha = archived.get("event_set_sha256"), redo.get("event_set_sha256")
+    if redo.get("look1_reached") is True and not _is_sha256(b_sha):
+        # It reached look-1 but names no event set: it cannot confirm (a recompute that no
+        # longer reaches look-1 is DRIFT below, whatever its hash).
+        return "SKIP", (
+            f"{name}: look-1 PASS, but the recompute returned no event_set_sha256 ({b_sha!r})"
+        )
+    a_win, b_win = list(archived["window"]), list(redo.get("window") or [])
+    # The windows are instants: a DB session in another time zone prints another
+    # offset for the same frozen registration, so strings never decide DRIFT.
+    same_window = len(a_win) == len(b_win) == 2 and all(
+        _utc(a) is not None and _utc(a) == _utc(b) for a, b in zip(a_win, b_win, strict=True)
+    )
+    if redo.get("look1_reached") is not True or a_sha != b_sha or not same_window:
+        return "FAIL", (
+            f"{name}: DRIFT — the ledger no longer reproduces the archived look-1 "
+            f"(sha {str(a_sha)[:16]}→{str(b_sha)[:16]}, window {a_win}→{b_win}, "
+            f"look-1 reached {redo.get('look1_reached')}); not met, never a re-decision"
+        )
+    return "PASS", (
+        f"{name}: look-1 {LOOK1_PASS} (first record), reproduced from the ledger "
+        f"(window {a_win}, sha {str(a_sha)[:16]})"
+    )
+
+
+def classify_m4(facts: dict[str, Any] | None) -> dict[str, str]:
+    """M4 from the promotion facts. ONE confirmed promotion meets it. Pure: no I/O."""
+    if not facts:
+        return _r("SKIP", "the M4 facts were not read")
+    if facts.get("error"):
+        return _r("SKIP", f"the M4 reads failed: {facts['error']}")
+    promotions = facts.get("promotions") or []
+    if not promotions:
+        return _r(
+            "FAIL",
+            "no bar-v3 paired-gate promotion yet (pending; earliest ~2026-11-02: three passing "
+            "rounds, then 60 post-flip events on ≥7 target dates)",
+        )
+    # A promotion archived more than once (a re-run) is one promotion: one per BOUND chain
+    # (model_id, version, trial_id). A promotion that is not bound (no trial read for its
+    # stamp) or has any other problem is never merged with another: each FAILs by name.
+    seen: dict[Any, dict[str, Any]] = {}
+    for p in promotions:
+        bound = bool(p.get("trial")) and not p.get("problem")
+        key = (p.get("model_id"), p.get("model_version"), p.get("trial_id"))
+        seen.setdefault(key if bound else id(p), p)
+    results = [_one_m4(p) for p in seen.values()]
+    for status in ("PASS", "SKIP"):
+        hits = [d for s, d in results if s == status]
+        if hits:
+            return _r(status, "; ".join(hits))
+    return _r("FAIL", "; ".join(d for _, d in results))
+
+
+#: The columns' ranges: model_version is INTEGER, trial_id BIGSERIAL (migration 044).
+_INT4_MAX = 2**31 - 1
+_INT8_MAX = 2**63 - 1
+
+
+def _as_bounded_int(v: Any, lower: int, upper: int) -> int | None:
+    """An integer in ``[lower, upper]``, as stamped: an int, or its ASCII decimal text
+    (``->>`` returns text). Anything else is None, never a raise: ``"²".isdigit()`` is True
+    but ``int("²")`` raises, which would have failed the whole M4 read."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        n = v
+    elif isinstance(v, str) and v.isascii() and v.isdigit() and len(v) <= len(str(upper)):
+        n = int(v)  # bounded first: int("9" * 5000) raises (the str-digits limit)
+    else:
+        return None
+    return n if lower <= n <= upper else None
+
+
+def _as_version(v: Any) -> int | None:
+    """A registry version as the flip stamped it, or None. Version 0 is a real version
+    (the weather flip binds any integer >= 0; crypto_v16b is v0)."""
+    return _as_bounded_int(v, 0, _INT4_MAX)
+
+
+def _as_trial_id(v: Any) -> int | None:
+    """A frozen trial's id as the flip stamped it, or None (a BIGSERIAL starts at 1)."""
+    return _as_bounded_int(v, 1, _INT8_MAX)
+
+
+def _trial_of(rows: list[Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """This promotion's trial from its row, decoded ON ITS OWN: a malformed row fails
+    this promotion, never the whole M4 read."""
+    for row in rows:
+        try:
+            version, registered_at, min_n, inc_id, inc_version = row
+            trial = {"model_version": int(version), "registered_at": registered_at,
+                     "min_n": int(min_n), "incumbent_id": inc_id,
+                     "incumbent_version": int(inc_version)}  # fmt: skip
+        except (TypeError, ValueError) as exc:
+            return None, f"the trial row is malformed ({type(exc).__name__}: {exc})"
+        if not isinstance(registered_at, datetime) or not isinstance(inc_id, str):
+            return None, f"the trial row is malformed (registered_at {registered_at!r})"
+        return trial, None
+    return None, None
+
+
+def _look1_of(rows: list[Any]) -> dict[str, Any] | None:
+    """The FIRST look-1 row (the SQL orders oldest first). Its reason_detail is read as
+    the object the DATABASE typed it: a str is decoded only when the database says
+    ``object`` (a driver that returns jsonb as text), never a second time."""
+    if not rows:
+        return None
+    outcome, code, detail_type, detail, decided_at = rows[0]
+    look1: dict[str, Any] = {"outcome": outcome, "reason_code": code, "reason_detail": None,
+                             "decided_at": str(decided_at)}  # fmt: skip
+    if detail_type != "object":
+        look1["malformed"] = f"reason_detail is a JSON {detail_type}, not an object"
+        return look1
+    if isinstance(detail, str):
+        try:
+            detail = json.loads(detail)
+        except ValueError:
+            detail = None
+    if isinstance(detail, dict):
+        look1["reason_detail"] = detail
+    else:
+        look1["malformed"] = "reason_detail typed object by the database, but not one as read"
+    return look1
+
+
+def gather_m4(db: Any, *, registry: Any = None) -> dict[str, Any]:
+    """The M4 facts, read-only, or ``{"error": ...}``.
+
+    Each promotion is read as ONE chain bound to the trial its flip froze: the trial id
+    the flip stamped (confirmed to be this model at this version), and that trial's first
+    look-1. A promotion that records no version or no trial id (the flip froze none), a
+    stamped id that is not such a trial, or a malformed trial row fails by itself
+    (``problem``): it never borrows another trial, not even one registered later at the
+    same version, and never fails the whole read. The recompute runs only for a look-1
+    PASS (anything else decides M4 by itself), and its refusal or fault is that
+    promotion's ``{"error": ...}``, never a raise.
+
+    The writer-trust boundary: the binding is only as good as the stamp. A LATER
+    promotion row written as ``auto:tournament`` with the gate's code and the pinned bar,
+    naming an OLDER trial of the same model and version, binds to it and can pass. The
+    reader cannot prove which flip created a trial beyond what the writer stamped; the
+    writer stamps only the id its own INSERT returned (PR-B rounds 4-5)."""
+    try:
+        promotions = []
+        seen: set[tuple[str, int, int]] = set()
+        for subject, model_id, version_text, trial_text, promoted_at in db.fetch_all(
+            _PROMOTIONS_SQL, (PINNED_BAR_DIGEST,)
+        ):
+            name = model_id or subject
+            version, trial_id = _as_version(version_text), _as_trial_id(trial_text)
+            p: dict[str, Any] = {"model_id": name, "model_version": version,
+                                 "trial_id": trial_id, "promoted_at": str(promoted_at),
+                                 "trial": None, "look1": None, "recompute": None,
+                                 "problem": None}  # fmt: skip
+            if version is None or trial_id is None:
+                missing = (
+                    f"no model_version: {version_text!r}"
+                    if version is None
+                    else f"no frozen trial id: {trial_text!r}"
+                )
+                p["problem"] = f"{NO_TRIAL_AT_FLIP} (the promotion records {missing})"
+                promotions.append(p)
+                continue
+            # The binding is validated BEFORE any dedupe: a stamp that is not this model's
+            # trial at this version fails by itself, never swallowed as a re-run of the
+            # chain it names (and never swallowing a valid chain archived after it).
+            trial, problem = _trial_of(db.fetch_all(_TRIAL_SQL, (trial_id, name, version)))
+            p["trial"], p["problem"] = trial, problem
+            if trial is None:
+                promotions.append(p)
+                continue
+            if (name, version, trial_id) in seen:
+                continue  # the same BOUND promotion archived again (a re-run)
+            seen.add((name, version, trial_id))
+            p["look1"] = _look1_of(db.fetch_all(_LOOK1_SQL, (look1_key(name, version),)))
+            look1 = p["look1"]
+            if look1 and look1["outcome"] == "PASS" and isinstance(look1["reason_detail"], dict):
+                p["recompute"] = _recompute(db, name, trial, registry, datetime.now(UTC))
+            promotions.append(p)
+        return {"promotions": promotions}
+    except Exception as exc:  # noqa: BLE001 — a probe that cannot read is SKIP, never FAIL
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _recompute(db: Any, name: str, trial: Any, registry: Any, now: Any) -> Any:
+    """Look-1 reproduced from the ledger by S2′'s own function, READ-ONLY and whatever the
+    θ's status is now (``for_reproduction``): only look-1 counts, so a θ retired after a
+    look-1 PASS is still confirmed when the ledger reproduces its window."""
+    try:
+        from sibyl.research import weather_live_gate as wlg
+
+        out = wlg.weather_live_comparison(
+            db,
+            challenger_id=name,
+            challenger_version=trial["model_version"],
+            incumbent_id=trial["incumbent_id"],
+            incumbent_version=trial["incumbent_version"],
+            registered_at=trial["registered_at"],
+            as_of=now,
+            min_n=trial["min_n"],
+            registry=registry,
+            for_reproduction=True,
+        )
+        if isinstance(out, str):
+            return {"error": out}
+        inputs = out.verdict_inputs or {}
+        return {k: inputs.get(k) for k in ("window", "event_set_sha256", "look1_reached")}
+    except Exception as exc:  # noqa: BLE001 — cannot confirm is SKIP, never FAIL
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 def gather() -> dict[str, Any]:
     """The facts, read-only. Any failure is ``{"error": ...}``, never a raise."""
     try:
@@ -513,6 +876,7 @@ def gather() -> dict[str, Any]:
         registry = ModelRegistry()
         family = wp._family_rows(registry)
         return {
+            "m4": gather_m4(db),
             **run,
             "registry": {
                 (e.metrics or {}).get("config_hash") or f"row:{mid}": e.status

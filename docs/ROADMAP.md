@@ -263,8 +263,8 @@ body of v1.1.
 You cannot promote a DL expert (v1.3+) on a `$0`-by-construction measurement — this rung is
 the foundation everything above it stands on.
 - **Mechanical form:** **ADR-026** (`docs/adr/026-v1.1-readiness.md`, Amendment 2026-09-26).
-- **Runnable as** `just release-check-v11`, which scores v1.1.1's weather bindings. The M4 reader
-  and the R3 check are still PENDING.
+- **Runnable as** `just release-check-v11`, which scores v1.1.1's weather bindings. The R3 check
+  is still PENDING.
 
 *History (superseded 2026-09-26).* The July-arc exit, quoted verbatim:
 

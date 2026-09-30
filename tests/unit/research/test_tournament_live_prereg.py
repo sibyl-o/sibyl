@@ -55,7 +55,12 @@ class FakeRegistry:
 
 
 class FakePreregDb:
-    """Captures the promotion_trial_registry INSERT (ON CONFLICT DO NOTHING)."""
+    """Captures the promotion_trial_registry INSERT (ON CONFLICT DO NOTHING RETURNING
+    trial_id). Row i's trial_id is 100 + i: offset, so no trial id equals a registry
+    version by coincidence (round 4: with id 1 == version 1 a swapped stamp survived). A
+    second insert of the same natural key returns no row, as ON CONFLICT DO NOTHING does."""
+
+    FIRST_ID = 100
 
     def __init__(self, *, fail: bool = False) -> None:
         self.fail = fail
@@ -67,8 +72,21 @@ class FakePreregDb:
         if self.fail:
             raise RuntimeError("PG down")
         assert params is not None
+        if any(r[:4] == params[:4] for r in self.rows):
+            return None  # ON CONFLICT DO NOTHING: the first frozen trial stands
         self.rows.append(params)
-        return (len(self.rows),)
+        return (self.FIRST_ID + len(self.rows) - 1,)
+
+
+class _KeyTaken(FakePreregDb):
+    """Every natural key already frozen by an earlier flip: the INSERT returns no row."""
+
+    def execute_returning(
+        self, query: str, params: tuple[Any, ...] | None = None
+    ) -> tuple[Any, ...] | None:
+        assert params is not None
+        self.rows.append(params)
+        return None
 
 
 @pytest.fixture
