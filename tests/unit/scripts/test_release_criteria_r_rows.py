@@ -271,8 +271,9 @@ def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     # R4/weather is DERIVED from the R4 fixture registry (tau's ruling, 2026-09-30), never
     # a hard-coded string: FAIL naming each unhandled branch and its issue.
     assert rows["R4/weather"][0] == "FAIL", rows["R4/weather"]
-    assert "B6 #2394" in rows["R4/weather"][1] and "B9 #2397" in rows["R4/weather"][1]
+    assert "B9 #2397" in rows["R4/weather"][1]
     assert "B3 #2393" not in rows["R4/weather"][1], "B3 was fixed by #2393"
+    assert "B6 #2394" not in rows["R4/weather"][1], "B6 was fixed by #2394"
     for d in _DOMAINS:
         if d != "weather":
             assert rows[f"R4/{d}"][0] == "NOT INSTRUMENTED", d

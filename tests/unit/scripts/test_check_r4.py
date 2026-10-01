@@ -79,9 +79,12 @@ def test_fixing_one_branch_removes_exactly_it_from_the_list(tmp_path):
         return text.replace(b9, "")
 
     report = R4.read(_tree(tmp_path, drop_b9), ref=None)
-    assert report.state == "PASS"
-    # B9 was the last one open: its fix leaves none, so R4 PASSes.
+    # B9 was the last one open: dropping it from the registry leaves none open. Its
+    # xfail MARK is still there, so R4 still FAILs, on that inconsistency alone (a real
+    # fix removes both; ``test_zero_unhandled_branches_is_a_pass`` pins the PASS).
+    assert report.state == "FAIL"
     assert _open(report) == []
+    assert report.problems and all("TestB9SourceSubstitution" in p for p in report.problems)
 
 
 def test_control_an_unrelated_edit_changes_nothing(tmp_path):

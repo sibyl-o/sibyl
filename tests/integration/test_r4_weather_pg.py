@@ -222,8 +222,10 @@ def test_a_failure_mid_transaction_leaves_no_row(sibyl_db):
 
 
 #: Every R4 xfail in this file (see the unit half's discipline tests for the rest). B3
-#: (#2393) and B6 (#2394) were its two; both are handled, so none remains.
-EXPECTED_XFAILS: frozenset[str] = frozenset()
+#: (#2393) and B6 (#2394) were its two; both are handled, so none remains. A PLAIN
+#: assignment: scripts/check_r4.py reads the registry as an ``ast.Assign``, and an
+#: annotated one reads as "no readable EXPECTED_XFAILS" (R4 then FAILs closed).
+EXPECTED_XFAILS = frozenset()
 
 
 def test_every_collected_xfail_expects_only_the_requirement(request):
