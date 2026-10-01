@@ -21,6 +21,7 @@ import subprocess
 from collections.abc import Callable
 from typing import Any
 
+from sibyl.autopilot.retrain_freeze import FreezeConfigUnavailable, current_freeze
 from sibyl.research.queue import ResearchQueue
 
 logger = logging.getLogger(__name__)
@@ -92,6 +93,38 @@ def consume_pending_retrains(
                 results.append(
                     {"ticket_id": ticket.ticket_id, "status": "observed", "domain": domain}
                 )
+                continue
+
+            # The retrain freeze (monday audit S5, R1 W6): a frozen domain is not
+            # dispatched, and its ticket closes as frozen / freeze_expired, never
+            # "retrained". A freeze config that cannot be loaded is no dispatch either:
+            # the ticket is requeued so the drift episode is not lost.
+            try:
+                freeze = current_freeze(domain)
+            except FreezeConfigUnavailable as exc:
+                queue.fail(ticket.ticket_id, f"not dispatched: {exc}", retry=True)
+                results.append(
+                    {
+                        "ticket_id": ticket.ticket_id,
+                        "status": "requeued",
+                        "domain": domain,
+                        "error": str(exc),
+                    }
+                )
+                logger.error("RETRAIN ticket %d not dispatched: %s", ticket.ticket_id, exc)
+                # STOP the drain (R2 pin): the config is unavailable for every ticket, and
+                # `claim_next` hands the requeued ticket straight back, so continuing spent
+                # its whole retry budget in one run and DEAD-LETTERED it.
+                break
+            if freeze is not None:
+                queue.complete(
+                    ticket.ticket_id,
+                    {"status": freeze.decision, "domain": domain, "detail": freeze.message},
+                )
+                results.append(
+                    {"ticket_id": ticket.ticket_id, "status": freeze.decision, "domain": domain}
+                )
+                logger.warning("RETRAIN ticket %d %s: %s", ticket.ticket_id, domain, freeze.message)
                 continue
 
             try:

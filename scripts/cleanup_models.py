@@ -68,6 +68,52 @@ FAILED_DELETE_AFTER_DAYS: int = 30
 # "keep last 5" guarantee intact on a steady-state cadence.
 EXPERIMENTAL_GRACE_PERIOD_HOURS: int = 24
 
+# A PRE-REGISTERED challenger family is outside EVERY retention pass. Its θ rows are the
+# family's multiple-testing record: ``weather_predictor.family_trial_count`` counts them
+# and is never reset, and each row's path holds the θ's params.json provenance. On gmk,
+# 2026-10-01 13:58Z, the keep-5 rule archived 7 of ``weather_logit_blend_v1``'s 12 θ and
+# rewrote their registry paths to a relative ``models/_archive/<θ>``. A θ the canary
+# retires goes to ``deprecated`` (archived after 90 d) and one marked ``failed`` would be
+# DELETED after 30 d, so all three passes skip it (R1 W4). The tag is copied here, not
+# imported (the predictor's import pulls the scorer, ~2.7 s, into a daily cleanup); a
+# test pins it equal to ``weather_predictor.FAMILY_TAG``. These rows never count toward
+# ``keep_n`` either.
+PROTECTED_FAMILY_TAGS: frozenset[str] = frozenset({"weather_logit_blend_v1"})
+
+
+def _served_dirs(domain: str) -> list[Path] | None:
+    """The ``model_dir``s a serving book of ``domain`` loads (wxfreeze R2), or None when they
+    cannot be read: then NOTHING in the domain is touched (fail closed).
+
+    A book pins its dir in its config, not the registry (``models/weather_v2``). So a
+    manual promote that demoted weather_v2 to ``deprecated``, or an ``experimental``
+    weather_v2 row past the newest 5, would otherwise move the served dir to ``_archive``.
+    """
+    try:
+        from sibyl.autopilot.retrain_freeze import serving_model_dirs
+
+        return serving_model_dirs(domain)
+    except Exception:  # noqa: BLE001 — an unreadable book config protects, never exposes
+        logger.warning(
+            "cleanup: the serving model dirs of %s cannot be read; touching nothing in it",
+            domain,
+            exc_info=True,
+        )
+        return None
+
+
+def _is_protected(entry: Any, repo: Path, served: list[Path] | None) -> bool:
+    """No retention pass touches the row: a pre-registered family's (R1 W4), one whose path
+    is, or is inside, a ``model_dir`` a serving book loads (R2), or any row of a domain
+    whose served dirs cannot be read (``served`` None)."""
+    if PROTECTED_FAMILY_TAGS.intersection(entry.tags or []):
+        return True
+    if served is None:
+        return True
+    path = _model_path(repo, entry.path).resolve()
+    return any(path == s or s in path.parents for s in served)
+
+
 # Domains we sweep. Sourced from CLAUDE.md "7 domains" + "futures"
 # (ADR-003) + the "sector" historic experimental entry. Adding a
 # domain later is one line.
@@ -240,9 +286,10 @@ def archive_aged_deprecated(
     """Archive deprecated entries older than DEPRECATED_ARCHIVE_AFTER_DAYS."""
     cutoff_days = DEPRECATED_ARCHIVE_AFTER_DAYS
     results: list[dict[str, Any]] = []
+    served = _served_dirs(domain)
     for entry in registry.list_all(domain=domain, status="deprecated"):
-        # Skip already-archived (path already under _archive/)
-        if entry.path.startswith("models/_archive/"):
+        # Skip already-archived (path already under _archive/), a family's θ, a served dir
+        if entry.path.startswith("models/_archive/") or _is_protected(entry, repo, served):
             continue
         when = _parse_iso(entry.trained_at) or _parse_iso(entry.registered_at)
         if _age_days(when, now) >= cutoff_days:
@@ -261,7 +308,10 @@ def delete_aged_failed(
     """Delete failed entries older than FAILED_DELETE_AFTER_DAYS."""
     cutoff_days = FAILED_DELETE_AFTER_DAYS
     results: list[dict[str, Any]] = []
+    served = _served_dirs(domain)
     for entry in registry.list_all(domain=domain, status="failed"):
+        if _is_protected(entry, repo, served):
+            continue
         when = _parse_iso(entry.trained_at) or _parse_iso(entry.registered_at)
         if _age_days(when, now) >= cutoff_days:
             results.append(_delete_one(repo, entry, dry_run=dry_run))
@@ -293,8 +343,13 @@ def trim_experimental(
     (which is permanent-retention).
     """
     entries = registry.list_all(domain=domain, status="experimental")
-    # Skip already-archived (path under _archive/)
-    candidates = [e for e in entries if not e.path.startswith("models/_archive/")]
+    # Skip already-archived (path under _archive/), a pre-registered family's θ, a served dir
+    served = _served_dirs(domain)
+    candidates = [
+        e
+        for e in entries
+        if not e.path.startswith("models/_archive/") and not _is_protected(e, repo, served)
+    ]
     if len(candidates) <= keep_n:
         return []
     now = now or datetime.now(UTC)

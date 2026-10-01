@@ -30,7 +30,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -58,6 +58,12 @@ from sibyl.autopilot.overfitting_gate import (
     pbo_verdict_reason,
 )
 from sibyl.autopilot.promotion_gate import PromotionDecision, decide
+from sibyl.autopilot.retrain_freeze import (
+    FREEZE_KEYS,
+    SERVING_BOOK_CONFIGS,
+    freeze_from,
+    parse_retrain_freeze,
+)
 from sibyl.domains.crypto.offline_gate import evaluate_crypto_offline_gate
 
 if TYPE_CHECKING:
@@ -374,6 +380,47 @@ def _parse_train_timeout(raw: Any, *, where: str) -> int | None:
     return value
 
 
+#: The keys each section of the autopilot config may hold (R1 W3). Anything else is
+#: refused at load: a misspelled ``retrain_freeze_until``, or a freeze pair under
+#: ``[defaults]``, would otherwise be ignored and freeze nothing.
+_DEFAULTS_KEYS: frozenset[str] = frozenset(
+    {
+        "min_improvement_pct",
+        "min_shadow_weeks",
+        "canary_metric",
+        "retrain_cadence_days",
+        "backtest_window_days",
+        "backtest_timeout_seconds",
+        "train_timeout_seconds",
+        "dry_run",
+        "audit_path",
+        "live_gate_mode",
+        "live_min_n",
+        "live_superiority_n",
+        "live_epsilon_degradation",
+        "live_margin",
+        "live_max_mismatch_frac",
+    }
+)
+_DOMAIN_KEYS: frozenset[str] = (_DEFAULTS_KEYS - {"dry_run", "audit_path"}) | {
+    "evaluate_newest",
+    *FREEZE_KEYS,
+}
+
+
+def _check_keys(section: Any, allowed: frozenset[str], *, where: str) -> None:
+    if not isinstance(section, dict):
+        raise ValueError(f"{where} must be a table, got {type(section).__name__}")
+    unknown = sorted(set(section) - allowed)
+    if unknown:
+        hint = (
+            " (the retrain freeze is per-domain: put it under [domains.<d>])"
+            if set(unknown) & set(FREEZE_KEYS)
+            else ""
+        )
+        raise ValueError(f"{where}: unknown key(s) {unknown}{hint}")
+
+
 @dataclass
 class _DomainConfig:
     min_improvement_pct: float = 0.05
@@ -407,6 +454,15 @@ class _DomainConfig:
     # models 3-4x/day with zero consumers — flywheel audit #5). Off by default
     # so every other domain keeps training-its-own-candidate behaviour.
     evaluate_newest: bool = False
+    # A dated RETRAIN freeze (monday audit S5, 2026-10-01). Before this UTC date run_once
+    # records ``frozen`` with the reason; ON OR AFTER it, ``freeze_expired`` with a
+    # WARNING. Neither calls the trainer: the date never resumes training by itself (it
+    # would be a time bomb under a look-1 that slipped), only removing BOTH keys does.
+    # Retrain only: canary_check does not read it. ``None`` = not frozen. Validated by
+    # retrain_freeze.parse_retrain_freeze; every other training door reads the same
+    # policy through retrain_freeze.current_freeze.
+    retrain_frozen_until: date | None = None
+    retrain_frozen_reason: str = ""
     # ── ADR-021 PR-C: Layer-1 live-settled confirmation gate ─────────────────
     # ``advisory`` (default): the live gate computes + logs + attaches its verdict
     # but NEVER changes the promote outcome (min_shadow_weeks + canary metric still
@@ -472,16 +528,22 @@ class AutopilotConfig:
     domains: dict[str, _DomainConfig] = field(default_factory=dict)
 
     @classmethod
-    def load(cls, path: str | Path | None = None) -> AutopilotConfig:
+    def load(cls, path: str | Path | None = None, *, required: bool = False) -> AutopilotConfig:
         """Read a TOML config file, returning a populated AutopilotConfig.
 
-        Missing file → returns the all-defaults config. Bad TOML raises.
+        Missing file → the all-defaults config, unless ``required``: then it raises
+        ``FileNotFoundError``, because the defaults hold no retrain freeze (R1 W2). Bad
+        TOML raises, and so does a key a section does not allow (R1 W3).
         """
         cfg = cls()
         if path is None:
+            if required:
+                raise FileNotFoundError("no autopilot config path given")
             return cfg
         p = Path(path)
         if not p.is_file():
+            if required:
+                raise FileNotFoundError(f"autopilot config {p} not found")
             logger.warning("Autopilot config %s not found, using defaults", p)
             return cfg
 
@@ -490,7 +552,9 @@ class AutopilotConfig:
         with p.open("rb") as fh:
             raw = tomllib.load(fh)
 
+        _check_keys(raw, frozenset({"defaults", "domains"}), where=f"{p}")
         defaults = raw.get("defaults", {})
+        _check_keys(defaults, _DEFAULTS_KEYS, where="[defaults]")
         cfg.min_improvement_pct = float(
             defaults.get("min_improvement_pct", cfg.min_improvement_pct)
         )
@@ -523,10 +587,28 @@ class AutopilotConfig:
         )
 
         per_domain = raw.get("domains", {})
+        _check_keys(per_domain, frozenset(_VALID_DOMAINS), where="[domains]")
+        if required:
+            # R2 hardening: the config the retrain freeze lives in names EVERY domain, so
+            # an empty, comment-only or defaults-only file (or one that lost weather) is
+            # refused, never read as "no freeze".
+            missing = sorted(set(_VALID_DOMAINS) - set(per_domain))
+            if missing:
+                raise ValueError(f"{p}: [domains] must name every domain; missing {missing}")
         for dname, overrides in per_domain.items():
-            if dname not in _VALID_DOMAINS:
-                logger.warning("Ignoring unknown domain '%s' in autopilot config", dname)
-                continue
+            _check_keys(overrides, _DOMAIN_KEYS, where=f"[domains.{dname}]")
+            frozen_until, frozen_reason = parse_retrain_freeze(
+                overrides, where=f"[domains.{dname}]"
+            )
+            if frozen_until is not None and dname not in SERVING_BOOK_CONFIGS:
+                # R2: only a domain whose training boundary is guarded may be frozen. Its
+                # other trainers (the sports weekly retrains, the on-completion and
+                # on-freshness scripts, the nfl train unit) never read the pair, so a
+                # freeze here would be silently partial: refused, loudly.
+                raise ValueError(
+                    f"[domains.{dname}]: a retrain freeze is enforced only for "
+                    f"{sorted(SERVING_BOOK_CONFIGS)}; {dname}'s trainers would ignore it"
+                )
             cfg.domains[dname] = _DomainConfig(
                 min_improvement_pct=float(
                     overrides.get("min_improvement_pct", cfg.min_improvement_pct)
@@ -547,6 +629,8 @@ class AutopilotConfig:
                     where=f"[domains.{dname}]",
                 ),
                 evaluate_newest=bool(overrides.get("evaluate_newest", False)),
+                retrain_frozen_until=frozen_until,
+                retrain_frozen_reason=frozen_reason,
                 live_gate_mode=str(overrides.get("live_gate_mode", cfg.live_gate_mode)),
                 live_min_n=int(overrides.get("live_min_n", cfg.live_min_n)),
                 live_superiority_n=int(overrides.get("live_superiority_n", cfg.live_superiority_n)),
@@ -1638,6 +1722,27 @@ def run_once(
         timestamp=now.isoformat(),
         dry_run=config.dry_run,
     )
+
+    # A dated retrain freeze (monday audit S5; the policy is retrain_freeze's): nothing
+    # trains, nothing is evaluated, and the audit trail says why. Past its date it is
+    # EXPIRED and still holds, loudly: only removing both keys resumes training.
+    freeze = freeze_from(
+        domain, domain_cfg.retrain_frozen_until, domain_cfg.retrain_frozen_reason, now
+    )
+    if freeze is not None:
+        outcome.decision = freeze.decision
+        outcome.reason = freeze.message
+        logger.log(
+            logging.WARNING if freeze.expired else logging.INFO,
+            "autopilot retrain %s: %s",
+            domain,
+            outcome.reason,
+        )
+        _append_audit(
+            audit,
+            {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()},
+        )
+        return outcome
 
     if domain_cfg.evaluate_newest:
         # ── Steps 1-2 (eval-newest): skip training; pick the newest model the

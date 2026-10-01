@@ -31,6 +31,18 @@ def _load_module():
     return module
 
 
+@pytest.fixture(autouse=True)
+def _served_dirs_outside_every_test_repo(tmp_path_factory, monkeypatch):
+    """The passes skip a served model_dir, read from the serving books' configs (wxfreeze
+    R2). Pin those to a dir no test repo holds, so a deployed /etc/sibyl twin, readable or
+    not, never changes these tests."""
+    from sibyl.autopilot import retrain_freeze as rf
+
+    book = tmp_path_factory.mktemp("books") / "paper_weather.toml"
+    book.write_text('[domains.weather]\nmodel_dir = "/nonexistent/served/weather_v2"\n')
+    monkeypatch.setattr(rf, "SERVING_BOOK_CONFIGS", {"weather": ((book, True),)})
+
+
 @pytest.fixture
 def cleanup():
     return _load_module()
@@ -402,6 +414,130 @@ class TestTrimExperimental:
         assert results == []
 
 
+# ── the pre-registered weather family is outside the trim ──────────
+
+
+def _theta_rows(
+    registry: ModelRegistry,
+    repo: Path,
+    n: int,
+    *,
+    tags: list[str],
+    status: str = "experimental",
+    trained_days_ago: int = 4,
+    prefix: str = "weather_blend_",
+) -> list[str]:
+    """``n`` weather θ rows shaped as ``weather_predictor.register_weather_challenger``
+    writes them: experimental, an ABSOLUTE path (``--models-root <abs>``), past the grace
+    period. Returns their paths."""
+    paths = []
+    for i in range(n):
+        e = _make_entry(
+            model_id=f"{prefix}{i:02d}",
+            domain="weather",
+            status=status,
+            trained_days_ago=trained_days_ago,
+            repo=repo,
+        )
+        e.path = str(repo / e.path)
+        e.tags = list(tags)
+        _register(registry, e)
+        paths.append(e.path)
+    return paths
+
+
+class TestFamilyExemption:
+    """gmk, 2026-10-01 13:58Z: ``trim_experimental`` archived 7 of the 12 θ of
+    ``weather_logit_blend_v1`` (keep 5 per domain) and rewrote their registry path to a
+    RELATIVE ``models/_archive/<θ>``. The family's rows are its multiple-testing record
+    (``family_trial_count`` counts them, never reset) through look-1 and after."""
+
+    def test_the_family_tag_is_the_predictors_own(self, cleanup):
+        from sibyl.research import weather_predictor as wp
+
+        assert wp.FAMILY_TAG == "weather_logit_blend_v1"
+        assert wp.FAMILY_TAG in cleanup.PROTECTED_FAMILY_TAGS
+
+    @pytest.mark.parametrize(
+        "arrangement",
+        ["as-registered", "family-only", "reordered", "extra-tags"],
+    )
+    def test_twelve_family_thetas_are_never_trimmed(self, cleanup, repo, registry, arrangement):
+        from sibyl.research import weather_predictor as wp
+
+        tags = {
+            "as-registered": [wp.CHALLENGER_TAG, wp.FAMILY_TAG],
+            "family-only": [wp.FAMILY_TAG],
+            "reordered": [wp.FAMILY_TAG, wp.CHALLENGER_TAG],
+            "extra-tags": ["dl_expert", wp.FAMILY_TAG, "x"],
+        }[arrangement]
+        paths = _theta_rows(registry, repo, 12, tags=tags)
+        assert cleanup.trim_experimental(repo, registry, "weather", dry_run=False) == []
+        rows = {e.model_id: e for e in registry.list_all(domain="weather")}
+        assert sorted(e.path for e in rows.values()) == sorted(paths)
+        assert all(Path(p).is_dir() for p in paths)
+        assert not (repo / "models" / "_archive").exists()
+
+    def test_control_the_same_rows_untagged_are_trimmed_to_five(self, cleanup, repo, registry):
+        from sibyl.research import weather_predictor as wp
+
+        _theta_rows(registry, repo, 12, tags=[wp.CHALLENGER_TAG])
+        assert len(cleanup.trim_experimental(repo, registry, "weather", dry_run=False)) == 7
+
+    def test_family_rows_neither_count_toward_nor_shield_the_rest(self, cleanup, repo, registry):
+        """12 family θ beside 7 other weather experimental rows: the 7 are trimmed to 5 as
+        if the family were not there, and the family stays where it is."""
+        from sibyl.research import weather_predictor as wp
+
+        paths = _theta_rows(registry, repo, 12, tags=[wp.CHALLENGER_TAG, wp.FAMILY_TAG])
+        for i in range(7):
+            _register(
+                registry,
+                _make_entry(
+                    model_id=f"weather_other_{i}",
+                    domain="weather",
+                    status="experimental",
+                    trained_days_ago=30 - i,
+                    repo=repo,
+                ),
+            )
+        results = cleanup.trim_experimental(repo, registry, "weather", dry_run=False)
+        assert {r["model_id"] for r in results} == {"weather_other_0", "weather_other_1"}
+        assert all(Path(p).is_dir() for p in paths)
+
+    @pytest.mark.parametrize(
+        ("status", "days", "action"),
+        [("failed", 40, "deleted_failed"), ("deprecated", 100, "archived_deprecated")],
+        ids=["failed-past-30d", "deprecated-past-90d"],
+    )
+    def test_no_pass_removes_a_family_row_whatever_its_status(
+        self, cleanup, repo, registry, status, days, action
+    ):
+        """R1 W4: a θ the canary retires goes to ``deprecated`` (archived after 90 d), and
+        one marked ``failed`` would be DELETED after 30 d. The family's row survives
+        run_cleanup in place; the untagged CONTROL beside it is removed."""
+        from sibyl.research import weather_predictor as wp
+
+        family = _theta_rows(
+            registry, repo, 1, tags=[wp.FAMILY_TAG], status=status, trained_days_ago=days
+        )
+        _theta_rows(
+            registry,
+            repo,
+            1,
+            tags=[wp.CHALLENGER_TAG],
+            status=status,
+            trained_days_ago=days,
+            prefix="weather_other_",
+        )
+        summary = cleanup.run_cleanup(
+            repo, registry, now=datetime.now(UTC), dry_run=False, domains=("weather",)
+        )
+        assert {r["model_id"] for r in summary[action]} == {"weather_other_00"}
+        assert Path(family[0]).is_dir()
+        assert registry.get("weather_blend_00").path == family[0]
+
+
 # ── run_cleanup orchestrator ────────────────────────────────────────
 
 
@@ -492,3 +628,81 @@ class TestPolicyConstants:
             "futures",
             "sector",
         }
+
+
+class TestAServedModelDirIsNeverTouched:
+    """wxfreeze R2: a book pins its dir in config (models/weather_v2), not the registry.
+    A weather_v2 row demoted to deprecated by a manual promote, or experimental past the
+    newest 5, would have moved the SERVED dir to _archive."""
+
+    @staticmethod
+    def _serve(monkeypatch, tmp_path, model_dir):
+        from sibyl.autopilot import retrain_freeze as rf
+
+        book = tmp_path / "book.toml"
+        book.write_text(f'[domains.weather]\nmodel_dir = "{model_dir}"\n')
+        monkeypatch.setattr(rf, "SERVING_BOOK_CONFIGS", {"weather": ((book, True),)})
+
+    def test_a_demoted_served_row_is_not_archived(
+        self, cleanup, repo, registry, monkeypatch, tmp_path
+    ):
+        self._serve(monkeypatch, tmp_path, repo / "models" / "weather_v2")
+        for mid in ("weather_v2", "weather_v1"):
+            _register(registry, _make_entry(model_id=mid, domain="weather", status="deprecated",
+                                            trained_days_ago=150, repo=repo))  # fmt: skip
+        out = cleanup.archive_aged_deprecated(
+            repo, registry, "weather", now=datetime.now(UTC), dry_run=False
+        )
+        assert {r["model_id"] for r in out} == {"weather_v1"}  # CONTROL: the unserved one
+        assert (repo / "models" / "weather_v2").is_dir()
+
+    def test_an_experimental_served_row_is_never_trimmed(
+        self, cleanup, repo, registry, monkeypatch, tmp_path
+    ):
+        self._serve(monkeypatch, tmp_path, repo / "models" / "weather_v2")
+        _register(registry, _make_entry(model_id="weather_v2", domain="weather",
+                                        status="experimental", trained_days_ago=60, repo=repo))  # fmt: skip
+        for i in range(7):
+            _register(registry, _make_entry(model_id=f"weather_x{i}", domain="weather",
+                                            status="experimental", trained_days_ago=30 - i, repo=repo))  # fmt: skip
+        out = cleanup.trim_experimental(repo, registry, "weather", dry_run=False)
+        assert {r["model_id"] for r in out} == {"weather_x0", "weather_x1"}
+        assert (repo / "models" / "weather_v2").is_dir()
+
+    def test_an_unreadable_book_config_touches_nothing_in_its_domain(
+        self, cleanup, repo, registry, monkeypatch, tmp_path
+    ):
+        from sibyl.autopilot import retrain_freeze as rf
+
+        monkeypatch.setattr(
+            rf, "SERVING_BOOK_CONFIGS", {"weather": ((tmp_path / "gone.toml", True),)}
+        )
+        for dom in ("weather", "crypto"):
+            for i in range(7):
+                _register(registry, _make_entry(model_id=f"{dom}_x{i}", domain=dom,
+                                                status="experimental", trained_days_ago=30 - i, repo=repo))  # fmt: skip
+        summary = cleanup.run_cleanup(repo, registry, now=datetime.now(UTC), dry_run=False,
+                                      domains=("weather", "crypto"))  # fmt: skip
+        trimmed = {r["model_id"] for r in summary["trimmed_experimental"]}
+        assert trimmed == {"crypto_x0", "crypto_x1"}  # weather untouched; crypto as usual
+
+    def test_a_row_inside_a_served_dir_is_never_touched(
+        self, cleanup, repo, registry, monkeypatch, tmp_path
+    ):
+        """Sweep survivor: a row registered INSIDE the served dir (its Bayesian sub-dir,
+        say) is protected too, not only the dir itself. CONTROL: a sibling dir is not."""
+        self._serve(monkeypatch, tmp_path, repo / "models" / "weather_v2")
+        for mid, rel in (
+            ("wx_nested", "models/weather_v2/bayesian"),
+            ("wx_sibling", "models/weather_v2b"),
+        ):
+            e = _make_entry(model_id=mid, domain="weather", status="deprecated", trained_days_ago=150,
+                            repo=repo)  # fmt: skip
+            e.path = rel
+            (repo / rel).mkdir(parents=True, exist_ok=True)
+            _register(registry, e)
+        out = cleanup.archive_aged_deprecated(
+            repo, registry, "weather", now=datetime.now(UTC), dry_run=False
+        )
+        assert {r["model_id"] for r in out} == {"wx_sibling"}
+        assert (repo / "models" / "weather_v2" / "bayesian").is_dir()

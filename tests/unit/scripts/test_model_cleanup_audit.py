@@ -217,3 +217,43 @@ class TestRun:
         summary = json.loads(out_lines[-1])
         assert summary["n_entries"] == 1
         assert summary["n_applied"] == 0  # dry-run
+
+
+class TestThePreRegisteredFamilyIsNeverTouched:
+    """wxfreeze R2 (two agents converged): `_is_protected` ignored tags, so `--execute`
+    trimmed, archived and rmtree'd weather_logit_blend_v1 θ. The same rule as
+    cleanup_models: a family row is never touched, whatever its status."""
+
+    FAMILY = ["weather_challenger", "weather_logit_blend_v1"]
+
+    def _registry(self, tags):
+        reg = {}
+        for i in range(12):  # past the keep-5 trim
+            reg[f"wx_theta_{i:02d}"] = {**_entry(domain="weather", age_days=10 + i), "tags": tags}
+        reg["wx_retired"] = {
+            **_entry(status="deprecated", domain="weather", age_days=120),
+            "tags": tags,
+        }
+        reg["wx_failed"] = {**_entry(status="failed", domain="weather", age_days=45), "tags": tags}
+        return reg
+
+    def test_the_tag_is_cleanup_models_own(self):
+        spec = importlib.util.spec_from_file_location(
+            "cleanup_models_pin", _SCRIPT_PATH.parent / "cleanup_models.py"
+        )
+        assert spec is not None and spec.loader is not None
+        cm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cm)
+        assert mca.PROTECTED_FAMILY_TAGS == cm.PROTECTED_FAMILY_TAGS
+        assert "weather_logit_blend_v1" in mca.PROTECTED_FAMILY_TAGS
+
+    def test_no_rule_acts_on_a_family_row(self):
+        actions = mca.collect_actions(self._registry(self.FAMILY), now=datetime.now(UTC))
+        assert actions == []
+
+    def test_control_the_same_rows_untagged_are_trimmed_archived_and_deleted(self):
+        actions = mca.collect_actions(self._registry(["weather_challenger"]), now=datetime.now(UTC))
+        by_rule = {a.rule: {x.name for x in actions if x.rule == a.rule} for a in actions}
+        assert by_rule["failed"] == {"wx_failed"}
+        assert by_rule["deprecated"] == {"wx_retired"}
+        assert len(by_rule["experimental"]) == 12 - mca.EXPERIMENTAL_KEEP_TOP_N

@@ -18,9 +18,14 @@ guarantees:
 | `production` | Currently routing live or paper orders | **Permanent** — never archive without ADR |
 | `shadow_production` | Running in parallel with prod for soak validation | **Permanent** until promoted or rejected |
 | `candidate` | Auto-promoted from experimental on metric gate; awaiting full 6-metric review | Keep until decision (typically <30 days) |
-| `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older |
+| `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older. A pre-registered challenger family's θ rows are outside this rule, never counted toward the 5 (see below) |
 | `deprecated` | Superseded by a newer version, kept for reproducibility | **Archive after 90 days** (move directory to `models/_archive/`, retain registry entry) |
 | `failed` | Training crashed or metrics catastrophically bad | **Delete after 30 days** (registry entry kept with reason) |
+
+**Pre-registered challenger families are outside every rule above.** A row tagged with a
+tag in `scripts/cleanup_models.PROTECTED_FAMILY_TAGS` (today `weather_logit_blend_v1`) is
+never trimmed, archived or deleted, whatever its status: the family's rows are its
+multiple-testing record, and each path holds a θ's params.json provenance.
 
 ## Per-domain inventory (snapshot 2026-05-09)
 
@@ -49,14 +54,17 @@ Run once per quarter, or after a model promotion event:
 
 ### 1. Identify deprecated artifacts older than 90 days
 
+The daily `sibyl-cleanup-models` unit runs `scripts/cleanup_models.py`. The manual
+audit is `scripts/model_cleanup_audit.py`, a dry run unless `--execute`:
+
 ```bash
-uv run python scripts/model_cleanup_audit.py --status deprecated --age-days 90
+uv run python scripts/model_cleanup_audit.py --rules deprecated            # list
+uv run python scripts/model_cleanup_audit.py --rules deprecated --execute  # act
 ```
 
-(That script doesn't exist yet — write it when this policy gets its
-first execution. Pattern: walk `models/registry.json`, filter by
-status + `metadata.training_date` or directory mtime, list candidates
-for archival.)
+Both skip a pre-registered challenger family's rows (`PROTECTED_FAMILY_TAGS`, pinned
+equal across the two scripts). The daily one also skips a row whose path is a
+`model_dir` a serving book loads (`retrain_freeze.serving_model_dirs`).
 
 ### 2. Move to `models/_archive/<original_name>/`
 

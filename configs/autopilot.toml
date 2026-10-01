@@ -262,6 +262,23 @@ canary_metric = "ic"
 backtest_window_days = 90
 # GFS-Ensemble bias correction trains in minutes — see [domains.nfl].
 train_timeout_seconds = 1800
+# RETRAIN FROZEN THROUGH LOOK-1 (monday audit S5, 2026-10-01). weather_v2 is the incumbent
+# the weather_logit_blend_v1 θ are transforms of and are gated against (the paired gate
+# below scores the promoted θ's gain over weather_v2), and look-1 decides once; a
+# retrained incumbent would move that bar mid-trial. Until this key, the freeze held only
+# because the weather trainer registers no row. Look-1 is about Oct 31 if the flip comes
+# at the earliest the code allows (Oct 19); the date leaves a month for a later flip.
+# THE DATE NEVER RESUMES TRAINING: from Nov 30 (UTC) the retrain records `freeze_expired`
+# with a WARNING and still does not train. To resume, remove BOTH keys, after approval,
+# once look-1 has decided. Every door that trains WEATHER reads this pair through
+# sibyl.autopilot.retrain_freeze: the weekly retrain (a --config override included), the
+# drift-ticket consumer, the supervisor, `sibyl train weather` (which, while frozen,
+# refuses to write a model_dir a serving book loads) and `sibyl train bayesian` (its
+# default weather train is refused). Weather is the only domain that may be frozen: the
+# loader refuses the pair anywhere else. Retrain only: the canary (the S3a-2a single-look
+# lanes) is not frozen.
+retrain_frozen_until = 2026-11-30
+retrain_frozen_reason = "weather_v2 is the incumbent weather_logit_blend_v1 is gated against; frozen through look-1 (monday audit S5, 2026-10-01)"
 # ADR-021 weather live gate (RSI S2', research/weather_live_gate.py). The unit is a
 # weather EVENT scored on the baseline cohort's cells recorded after the trial's frozen
 # registration; the quantity is the mean per-event Brier gain of the promoted θ over

@@ -15,6 +15,7 @@ reading a drifted snapshot.
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -225,6 +226,12 @@ def test_an_empty_skip_reason_is_still_a_skip(monkeypatch, severities):
 
 
 def test_an_unknown_probe_pages_that_it_is_not_registered(monkeypatch, capsys):
+    # #2446: main()'s logging.basicConfig is a no-op when the root logger already holds a
+    # handler. An earlier test on the same xdist worker can leave one bound to its own
+    # captured (now closed) stream, so main()'s ERROR printed "--- Logging error ---" and a
+    # Traceback into THIS test's stderr. An empty root logger for the test makes main()
+    # configure its own handler, as it does in production; monkeypatch restores the list.
+    monkeypatch.setattr(logging.root, "handlers", [])
     notifier = _Notifier()
 
     def unknown(name):

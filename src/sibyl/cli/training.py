@@ -149,6 +149,29 @@ def _train_bayesian(
     if output_dir and not output_dir.endswith("/bayesian"):
         out = str(Path(output_dir) / "bayesian")
 
+    # The retrain freeze (R2): `sibyl train bayesian` reached `_train_bayesian("weather")`
+    # outside the weather boundary and auto-registered a row while frozen. A guarded
+    # domain is routed through the same guard (a served dir, or an unloadable config, is
+    # refused), and while it is frozen its DEFAULT Bayesian train is refused too; only an
+    # explicit research --output may run, as it may for `sibyl train weather`.
+    from sibyl.autopilot.retrain_freeze import (
+        SERVING_BOOK_CONFIGS,
+        TrainingRefused,
+        guard_training_output,
+    )
+
+    if domain in SERVING_BOOK_CONFIGS:
+        try:
+            freeze = guard_training_output(domain, Path(out).parent)
+            if freeze is not None and output_dir is None:
+                raise TrainingRefused(
+                    f"refusing {domain}'s default Bayesian train (it registers a model): "
+                    f"{freeze.message}"
+                )
+        except TrainingRefused as exc:
+            console.print(f"[red]Refusing to train {domain} (Bayesian): {exc}[/]")
+            raise typer.Exit(1) from exc
+
     # Build command based on arg convention
     cmd: list[str] = ["Rscript", str(script_path)]
     arg_style = spec["arg_style"]
@@ -737,6 +760,19 @@ def _train_weather(
 ) -> None:
     """Train weather models from historical data."""
     import asyncio
+
+    from sibyl.autopilot.retrain_freeze import TrainingRefused, guard_training_output
+
+    # THE WEATHER TRAINING BOUNDARY (monday audit S5, R1 W1): every door that trains
+    # weather reaches here. While the domain is frozen, nothing writes a model_dir a
+    # serving book loads (models/weather_v2 is the XGBoost default); a config that cannot
+    # be loaded refuses every weather train.
+    target = output or ("models/weather_v2" if xgboost else "models/weather_v1")
+    try:
+        guard_training_output("weather", target)
+    except TrainingRefused as exc:
+        console.print(f"[red]Refusing to train weather: {exc}[/]")
+        raise typer.Exit(1) from exc
 
     if xgboost:
         from sibyl.domains.weather.trainer import WeatherModelTrainer
