@@ -1472,7 +1472,7 @@ class TestAReleasedReviewIsNotCertifiedOnItsPreReviewVerdict:
     @pytest.mark.parametrize("review_result", ["", "yes"])
     @pytest.mark.parametrize("pre", ["finalized", "determined"])
     @pytest.mark.parametrize("released_by", ["", None])
-    def test_released_by_a_finalized_capture_with_no_result_is_unreadable(
+    def test_released_by_a_finalized_capture_with_no_result_has_no_verdict(
         self, settle_reason, review_result, pre, released_by
     ):
         dets = [
@@ -1481,7 +1481,9 @@ class TestAReleasedReviewIsNotCertifiedOnItsPreReviewVerdict:
             self._cap(released_by, "finalized", 2),
         ]
         state, mod = self._classify(dets, settle_reason)
-        assert state == mod.UNREADABLE
+        # named apart from an unreadable verdict (round 3 R3-REG-1): R1 counts it uncovered
+        assert state == mod.REVIEW_NO_VERDICT == "venue_review_released_no_verdict"
+        assert mod.REVIEW_NO_VERDICT in mod._FAILING_STATES
         # CONTROL: released by a USABLE finalized YES, the row is certified again.
         dets[-1] = self._cap("yes", "finalized", 2)
         control, _ = self._classify(dets, settle_reason)
@@ -1524,6 +1526,24 @@ class TestAReleasedReviewIsNotCertifiedOnItsPreReviewVerdict:
         assert self._classify(dets)[0] == mod.AGREE
         dets[-1] = self._cap("", "DISPUTED", 1)
         assert self._classify(dets)[0] == mod.UNDER_REVIEW
+
+    @pytest.mark.parametrize(
+        ("result", "status", "priced"),
+        [
+            ("scalar", "finalized", True),
+            ("SCALAR", "FINALIZED", True),
+            (" scalar", "finalized", False),
+            ("scalar", "finalized ", False),
+        ],
+        ids=["CONTROL", "CONTROL-case-folded", "padded-result", "padded-status"],
+    )
+    def test_a_price_cell_reads_status_and_result_by_the_one_rule(self, result, status, priced):
+        """Round 3 low: one rule for every status and result the check reads, the store's
+        (``lower()``, unstripped): a padded ``scalar`` or ``finalized`` is no price cell
+        there (``lower(d.venue_result) = 'scalar'``), so it is none here."""
+        mod = _mod()
+        dets = [_det(self.C, result, venue_status=status)]
+        assert mod._finalized_scalar_contracts(dets) == ({self.C} if priced else set())
 
 
 class TestTheOrphanCaveatNamesAMarketUnderReview:

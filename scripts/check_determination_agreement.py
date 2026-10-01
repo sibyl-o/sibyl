@@ -228,6 +228,15 @@ INHERITED_MISMATCH = "inherited_but_disagrees"
 UNDER_REVIEW = "venue_under_review"
 _REVIEW_STATUSES = frozenset({"disputed", "amended"})
 
+#: The venue's outcome review was RELEASED by a later ``finalized`` capture, and none of
+#: those later finalized captures is USABLE (a finalized ``''`` or NULL result: #2394 round
+#: 2 H1). The committee finalized and said nothing a row can be checked against, so no
+#: determination of record exists after the review: a FAILING state, and UNCOVERED for
+#: R1 like ``UNDER_REVIEW`` (round 3 R3-REG-1), never the pre-review verdict. Until round
+#: 3 it read ``unreadable_verdict``, which R1 counts covered (an unreadable verdict HAS a
+#: determination), so a reviewed row passed R1 on the verdict the review set aside.
+REVIEW_NO_VERDICT = "venue_review_released_no_verdict"
+
 _FAILING_STATES = frozenset(
     {
         MISMATCH,
@@ -241,6 +250,7 @@ _FAILING_STATES = frozenset(
         INHERITED_UNVERIFIABLE,
         INHERITED_MISMATCH,
         UNDER_REVIEW,
+        REVIEW_NO_VERDICT,
     }
 )
 
@@ -379,13 +389,12 @@ class AgreementReport:
 
 def _finalized_scalar_contracts(determinations: list[dict[str, Any]]) -> set[str]:
     """Contracts with a usable capture the venue FINALIZED at a price, a "last fair price"
-    settle (``result='scalar'``, #2393)."""
+    settle (``result='scalar'``, #2393). Read by the one rule for a status or a result
+    (``_status`` / ``_result``)."""
     return {
         str(d.get("requested_ticker") or "")
         for d in determinations
-        if _usable(d)
-        and str(d.get("venue_result") or "").strip().lower() == "scalar"
-        and str(d.get("venue_status") or "").strip().lower() == "finalized"
+        if _usable(d) and _result(d) == "scalar" and _status(d) == "finalized"
     } - {""}
 
 
@@ -405,9 +414,16 @@ def _usable(determination: dict[str, Any]) -> bool:
 
 
 def _status(determination: dict[str, Any]) -> str:
-    # `lower()` and nothing else, as the store's SQL reads it (`lower(d.venue_status)`):
-    # a padded status is not a review there, so it is not one here (#2394 round 2).
+    # ONE rule for every status this check reads (#2394 round 3 low): `lower()` and
+    # nothing else, as the store's SQL reads it (`lower(d.venue_status)`): a padded
+    # status is not a review, or a finalization, there, so it is not one here.
     return str(determination.get("venue_status") or "").lower()
+
+
+def _result(determination: dict[str, Any]) -> str:
+    # The same rule for a result the store matches by value (`lower(d.venue_result) =
+    # 'scalar'`).
+    return str(determination.get("venue_result") or "").lower()
 
 
 def _review(determinations: list[dict[str, Any]]) -> tuple[str | None, str | None]:
@@ -420,11 +436,12 @@ def _review(determinations: list[dict[str, Any]]) -> tuple[str | None, str | Non
       does not release). A finalized capture whose ``fetched_at`` is not a datetime
       cannot be ordered, so it cannot release; a review capture of unreadable time keeps
       the market under review (fail closed).
-    - RELEASED, BUT NOT BY A VERDICT (``UNREADABLE``, #2394 round 2 H1): a later finalized
-      capture exists, and none of them is USABLE (a finalized ``''`` or NULL). The
-      committee finalized and said nothing a row can be checked against. So the
-      pre-review verdict is never certified, as the store reads it (step 3 of
-      ``VenueVerdicts``' order). Only a later USABLE finalized capture lets the ordinary
+    - RELEASED, BUT NOT BY A VERDICT (``REVIEW_NO_VERDICT``, #2394 round 2 H1, named
+      apart in round 3): a later finalized capture exists, and none of them is USABLE (a
+      finalized ``''`` or NULL). The committee finalized and said nothing a row can be
+      checked against. So the pre-review verdict is never certified (the store reads it
+      ``unreadable``, step 3 of ``VenueVerdicts``' order), and R1 counts the row
+      uncovered. Only a later USABLE finalized capture lets the ordinary
       classification run, over ALL the usable finalized captures: finalized YES ->
       review -> finalized NO then reads ``captures_contradict``.
     """
@@ -452,7 +469,7 @@ def _review(determinations: list[dict[str, Any]]) -> tuple[str | None, str | Non
             "has no later finalized capture"
         )
     if not any(_later_finalized(d) and _usable(d) for d in confirmed):
-        return UNREADABLE, (
+        return REVIEW_NO_VERDICT, (
             f"the venue's outcome review ({statuses}, latest at {last_review.isoformat()}) "
             "was finalized with no usable result, so no verdict exists after it"
         )
@@ -477,8 +494,8 @@ def _classify(
 
     A market under the venue's outcome review is ``UNDER_REVIEW`` before any of that
     (#2394): there is no final verdict yet to compare or copy. One the review released
-    with no usable finalized capture after it is ``UNREADABLE``, never its pre-review
-    verdict (round 2 H1).
+    with no usable finalized capture after it is ``REVIEW_NO_VERDICT``, never its
+    pre-review verdict (round 2 H1, round 3).
     """
     review_state, review_detail = _review(determinations)
     if review_state is not None:
@@ -521,7 +538,7 @@ def _classify(
     # `determined` capture that differs is the venue's own restatement, not a
     # contradiction. Only finalized captures that disagree with EACH OTHER are.
     def _with_status(status: str) -> list[dict[str, Any]]:
-        return [d for d in usable if str(d.get("venue_status") or "").lower() == status]
+        return [d for d in usable if _status(d) == status]
 
     final, determined = _with_status("finalized"), _with_status("determined")
     if final:

@@ -1698,7 +1698,7 @@ def test_a_missing_r2_command_fails_r2(tmp_path: Path) -> None:
         ("none", "PASS", "PASS"),
         ("open", "NOT INSTRUMENTED", "FAIL"),
         ("released", "PASS", "PASS"),
-        ("released-empty", "PASS", "FAIL"),
+        ("released-empty", "NOT INSTRUMENTED", "FAIL"),
     ],
 )
 def test_a_market_under_outcome_review_is_uncovered_through_the_real_report(
@@ -1715,14 +1715,18 @@ def test_a_market_under_outcome_review_is_uncovered_through_the_real_report(
     assert report["verdict"] == verdict, report["reasons"]
     assert sum(report["state_counts"].values()) == report["expected_rows"] == 4
     assert report["state_counts"].get("venue_under_review", 0) == (review == "open")
-    # round 2 H1: released by an EMPTY finalization the row is unreadable, never the
-    # pre-review YES: the check's own verdict FAILs on it. R1 still counts it covered (an
-    # unreadable verdict HAS a determination; it is R2's to judge, never R1's).
-    assert report["state_counts"].get("unreadable_verdict", 0) == (review == "released-empty")
+    # round 2 H1: released by an EMPTY finalization the row has no verdict, never the
+    # pre-review YES: the check's own verdict FAILs on it. Round 3 (R3-REG-1): it is named
+    # apart from an unreadable verdict, and R1 counts it UNCOVERED like an open review (no
+    # determination of record exists after the review).
+    assert report["state_counts"].get("venue_review_released_no_verdict", 0) == (
+        review == "released-empty"
+    )
+    assert report["state_counts"].get("unreadable_verdict", 0) == 0
     assert report["state_counts"].get("agree", 0) == (
         3 if review in ("open", "released-empty") else 4
     )
     status, detail = _r1(tmp_path, line)
     assert status == r1, (status, detail, line)
-    if review == "open":
+    if review in ("open", "released-empty"):
         assert "3/4 settled rows" in detail

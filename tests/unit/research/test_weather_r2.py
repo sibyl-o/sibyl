@@ -449,3 +449,27 @@ def test_p_w12_an_unexpected_r2b_bad_is_never_pass(value):
         parsed["R2b_bad"] = value
     status, detail, ok = W.classify_r2(parsed)
     assert status != "PASS" and ok is False and "R2b-columns" in detail
+
+
+def test_every_verdict_cte_reads_the_outcome_review_chronology():
+    """#2394 round 3 (R3-REG-1): each of R2a, R2b and R2c reads its verdicts (``u``) after
+    the ticker's LATEST review only from later usable finalized captures, so a pre-review
+    verdict is never compared or certified. What the clause DOES is pinned on PostgreSQL
+    (tests/integration/test_r2_weather_review_pg.py); this keeps a unit run from missing a
+    copy that lost it."""
+    sql = (REPO / W.R2_SQL).read_text()
+    review = (
+        "WITH rv AS (\n"
+        "  SELECT requested_ticker, max(fetched_at) AS last_review\n"
+        "  FROM venue_determination\n"
+        "  WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'\n"
+        "    AND lower(venue_status) IN ('disputed', 'amended')\n"
+    )
+    after = (
+        "    AND (rv.last_review IS NULL\n"
+        "         OR (lower(d.venue_status) = 'finalized' AND d.fetched_at > rv.last_review))\n"
+    )
+    assert sql.count("u AS (") == 3
+    assert sql.count(review) == 3
+    assert sql.count("LEFT JOIN rv ON rv.requested_ticker = d.requested_ticker") == 3
+    assert sql.count(after) == 3
