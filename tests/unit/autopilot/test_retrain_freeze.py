@@ -159,9 +159,25 @@ def test_the_date_is_read_as_the_utc_date_of_an_aware_clock(
             'retrain_frozen_reason = "r"\n',
             "date",
         ),
-        ('[domains.weather]\nretrain_frozen_reason = "r"\n', "without retrain_frozen_until"),
+        ('[domains.weather]\nretrain_frozen_reason = "r"\n', "retrain_frozen_reason without"),
+        # R1 W5: PRESENCE decides, so a present but blank reason alone is not "no freeze".
+        ('[domains.weather]\nretrain_frozen_reason = ""\n', "retrain_frozen_reason without"),
+        ('[domains.weather]\nretrain_frozen_reason = "  "\n', "retrain_frozen_reason without"),
+        (
+            "[domains.weather]\nretrain_frozen_until = 2026-11-30\nretrain_frozen_reason = 7\n",
+            "reason",
+        ),
     ],
-    ids=["no-reason", "blank-reason", "a-string", "a-datetime", "a-reason-alone"],
+    ids=[
+        "no-reason",
+        "blank-reason",
+        "a-string",
+        "a-datetime",
+        "a-reason-alone",
+        "an-empty-reason-alone",
+        "a-blank-reason-alone",
+        "a-non-string-reason",
+    ],
 )
 def test_a_freeze_without_a_reason_or_a_date_is_refused_at_load(
     tmp_path: Path, body: str, match: str

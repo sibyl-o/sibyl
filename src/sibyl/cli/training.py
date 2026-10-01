@@ -738,6 +738,19 @@ def _train_weather(
     """Train weather models from historical data."""
     import asyncio
 
+    from sibyl.autopilot.retrain_freeze import TrainingRefused, guard_training_output
+
+    # THE WEATHER TRAINING BOUNDARY (monday audit S5, R1 W1): every door that trains
+    # weather reaches here. While the domain is frozen, nothing writes a model_dir a
+    # serving book loads (models/weather_v2 is the XGBoost default); a config that cannot
+    # be loaded refuses every weather train.
+    target = output or ("models/weather_v2" if xgboost else "models/weather_v1")
+    try:
+        guard_training_output("weather", target)
+    except TrainingRefused as exc:
+        console.print(f"[red]Refusing to train weather: {exc}[/]")
+        raise typer.Exit(1) from exc
+
     if xgboost:
         from sibyl.domains.weather.trainer import WeatherModelTrainer
 

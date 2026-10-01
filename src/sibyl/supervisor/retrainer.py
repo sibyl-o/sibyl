@@ -125,6 +125,36 @@ class SupervisorRetrainer:
                 return {"status": "empty", "detail": "No pending refits"}
 
             domain = refit.domain
+            # The retrain freeze (monday audit S5, R1 W1): this path trains and then
+            # PROMOTES, so a frozen domain is never dispatched, and a freeze config that
+            # cannot be loaded refuses too. The refit is recorded, not silently dropped.
+            from sibyl.autopilot.retrain_freeze import FreezeConfigUnavailable, current_freeze
+
+            try:
+                freeze = current_freeze(domain)
+            except FreezeConfigUnavailable as exc:
+                logger.error("Not retraining %s: %s", domain, exc)
+                state.record_refit_completion(
+                    {
+                        "domain": domain,
+                        "status": "freeze_config_unavailable",
+                        "detail": str(exc),
+                        "completed_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                return {"status": "freeze_config_unavailable", "domain": domain, "detail": str(exc)}
+            if freeze is not None:
+                logger.warning("Not retraining %s: %s", domain, freeze.message)
+                state.record_refit_completion(
+                    {
+                        "domain": domain,
+                        "status": freeze.decision,
+                        "detail": freeze.message,
+                        "completed_at": datetime.now(UTC).isoformat(),
+                    }
+                )
+                return {"status": freeze.decision, "domain": domain, "detail": freeze.message}
+
             output_dir = Path(f"models/{domain}_staged")
             output_dir.mkdir(parents=True, exist_ok=True)
 

@@ -45,10 +45,26 @@ def _resolve_domains(domain: str | None, all_domains: bool) -> list[str]:
     return [domain]
 
 
-def _load_config(config_path: str | None, dry_run_override: bool) -> AutopilotConfig:
+def _load_config(
+    config_path: str | None, dry_run_override: bool, *, required: bool = False
+) -> AutopilotConfig:
+    """A relative ``--config`` resolves from the repo root, never the cwd (R1 W2).
+    ``required``: a config that cannot be loaded exits 1 instead of falling back to the
+    defaults, which hold no retrain freeze."""
+    import tomllib
+
+    from sibyl.autopilot.retrain_freeze import resolve_config_path
     from sibyl.autopilot.retrain_loop import AutopilotConfig
 
-    cfg = AutopilotConfig.load(config_path)
+    path = resolve_config_path(config_path)
+    try:
+        cfg = AutopilotConfig.load(path, required=required)
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+        if not required:
+            raise
+        console.print(f"[red]Refusing to retrain: the autopilot config {path} cannot be loaded[/]")
+        console.print(f"[red]{type(exc).__name__}: {exc}[/]")
+        raise typer.Exit(1) from exc
     if dry_run_override:
         cfg.dry_run = True
     return cfg
@@ -83,7 +99,7 @@ def retrain_cmd(
     from sibyl.autopilot.retrain_loop import run_once
     from sibyl.models.registry import ModelRegistry
 
-    cfg = _load_config(config, dry_run)
+    cfg = _load_config(config, dry_run, required=True)
     domains = _resolve_domains(domain, all_domains)
     registry = ModelRegistry()
 
