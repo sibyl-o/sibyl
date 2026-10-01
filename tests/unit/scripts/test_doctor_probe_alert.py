@@ -249,6 +249,35 @@ def test_an_unknown_probe_pages_that_it_is_not_registered(monkeypatch, capsys, r
     assert "Traceback" not in capsys.readouterr().err
 
 
+def test_the_2446_isolation_leaves_the_root_logger_as_it_found_it(capsys):
+    """#2394 round 3 pin: the test above drives main() with an EMPTY root logger (so
+    main()'s basicConfig really configures, setting the root level to INFO), and then
+    hands back the root logger's handler list AND its level. Run here with a stand-in
+    pytest ``request`` and its own MonkeyPatch, from a WARNING root: drop the empty list
+    and basicConfig is a no-op (the level stays WARNING); drop the finalizer and INFO
+    leaks to every later test on the worker."""
+    from types import SimpleNamespace
+
+    level, handlers = logging.root.level, logging.root.handlers
+    logging.root.setLevel(logging.WARNING)
+    mp = pytest.MonkeyPatch()
+    finalizers: list = []
+    try:
+        try:
+            test_an_unknown_probe_pages_that_it_is_not_registered(
+                mp, capsys, SimpleNamespace(addfinalizer=finalizers.append)
+            )
+            assert logging.root.level == logging.INFO  # main() configured its own handler
+        finally:
+            for fin in reversed(finalizers):
+                fin()
+            mp.undo()
+        assert logging.root.level == logging.WARNING
+        assert logging.root.handlers is handlers
+    finally:
+        logging.root.setLevel(level)
+
+
 def test_no_alert_never_pages_and_keeps_the_exit_contract(monkeypatch):
     monkeypatch.setattr(alert, "_notifier", lambda: pytest.fail("--no-alert paged"))
     for severities, expected in (((Severity.OK,), 0), ((Severity.CRITICAL,), 42), ((), 1)):
