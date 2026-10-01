@@ -614,6 +614,8 @@ class TestTheLastFairPrice:
             ("0." + "99" + "0" * 40, 99),  # trailing zeros past the 28-digit context
             ("0." + "0" * 48, 0),  # zero, however spelled: never a "finer than a cent"
             ("0E+999999999", 0),  # and never a 10**huge
+            # Round 2: a coefficient past int()'s 4,300-digit limit is still exact cents.
+            ("0.99" + "0" * 5000, 99),
         ],
     )
     def test_an_exact_cent_value_parses(self, value, cents):
@@ -645,6 +647,7 @@ class TestTheLastFairPrice:
             "0." + "9" * 40,
             "1E-999999999",  # finer than a cent, and no 10**huge is ever built
             "1E+999999999",
+            "0.99" + "0" * 5000 + "1",  # round 2: a long sub-cent value, refused, not raised
         ],
     )
     def test_anything_else_is_refused(self, value):

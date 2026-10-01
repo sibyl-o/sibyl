@@ -450,8 +450,11 @@ def _drive_healer(w: World, book, monkeypatch) -> list:
     return calls
 
 
-def test_a_gap_book_is_rebaselined_in_one_recorded_batch(tmp_path) -> None:
+@pytest.mark.parametrize("j_final", ["none", "last-fair-price"])
+def test_a_gap_book_is_rebaselined_in_one_recorded_batch(tmp_path, j_final) -> None:
     w = world(tmp_path, gap_book=True)
+    if j_final == "last-fair-price":  # #2393 round 2 (F2-R2-P1): the reason names the price
+        w.store.fractional[J] = 99
     (book,) = w.books
     rc, text = w.run("--plan-out", str(tmp_path / "plan.json"))
     assert rc == 0, text
@@ -460,7 +463,8 @@ def test_a_gap_book_is_rebaselined_in_one_recorded_batch(tmp_path) -> None:
     assert rc == 0, text
     ((batch, reason, displaced),) = w.store.quarantine
     assert batch == "batch-fixed" and displaced == 7  # 5 history rows + J + the restatement
-    assert f"{J} (cost 100c, no venue verdict)" in reason
+    want = "venue last fair price 99c" if j_final == "last-fair-price" else "no venue verdict"
+    assert f"{J} (cost 100c, {want})" in reason
     # the checkpoint took -123 that the ledger never saw: fold - checkpoint = +123
     assert "equal cash/realized shift (fold-checkpoint) 123c" in reason
     assert "see #2376 and the 0701 backup" in reason

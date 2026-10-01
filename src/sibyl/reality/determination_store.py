@@ -566,16 +566,22 @@ def settlement_value_cents(value: object) -> int | None:
     if not dollars.is_finite() or not Decimal(0) <= dollars <= Decimal(1):
         return None
     _sign, digits, exponent = dollars.as_tuple()
-    coefficient = int("".join(map(str, digits)))
-    if coefficient == 0:
+    if not any(digits):
         return 0  # any spelling of zero ('0', '0.0000', '0E+5')
     shift = int(exponent) + 2  # cents = coefficient * 10**shift; <= 2, since 0 < dollars <= 1
     if shift >= 0:
-        return coefficient * 10**shift
+        # At most 3 digits here (a coefficient times 10**exponent, exponent >= -2, is <= 1).
+        scale: int = 10**shift  # shift >= 0, so an int (typed: int ** int is Any to mypy)
+        return int("".join(map(str, digits))) * scale
     if -shift > len(digits):
         return None  # finer than a cent, and never a 10**huge for an extreme exponent
-    cents, remainder = divmod(coefficient, 10**-shift)
-    return cents if remainder == 0 else None
+    # The digits past the cent must all be zero, checked BEFORE any int(): a coefficient
+    # of thousands of digits ('0.99' then 5,000 zeros) is still 99, and int() of a string
+    # past 4,300 digits raises (round 2). Only the cent digits (at most 3) are converted.
+    kept, dropped = digits[:shift], digits[shift:]
+    if any(dropped):
+        return None
+    return int("".join(map(str, kept)))
 
 
 def venue_verdicts(
@@ -693,12 +699,14 @@ def venue_verdicts(
                     conflicted.add(ticker)
                     continue
                 # A "last fair price" settle (#2393): the venue FINALIZED the market at a
-                # price, not yes/no. It is fractional only when every finalized scalar
-                # capture states ONE value that is a whole number of cents in [0, 1]. Any
-                # other shape (no value, a pre-073 NULL, two values, excess precision, a
-                # determined-only scalar) stays unreadable, named, below. Finality is the
-                # query's: `final_scalar_values` aggregates FINALIZED captures only, so a
-                # determined-only scalar carries none and cannot become fractional here.
+                # price, not yes/no. It is fractional only when the finalized scalar
+                # captures' recorded values all parse EXACTLY to one whole-cent price in
+                # [0, 100]. The query drops NULLs, so a pre-073 NULL beside a value is "not
+                # recorded" and the value stands (99); NULLs only (no value at all), two
+                # distinct parsed cent values, a value that does not parse (excess
+                # precision included) or a determined-only scalar stay unreadable, named,
+                # below. Finality is the query's: `final_scalar_values` aggregates FINALIZED
+                # captures only, so a determined-only scalar carries none.
                 if verdicts == {"scalar"}:
                     # Unanimity is over the PARSED cents (round 1, F5): '0.99' and '0.9900'
                     # are one price. A member that does not parse keeps None in the set, so

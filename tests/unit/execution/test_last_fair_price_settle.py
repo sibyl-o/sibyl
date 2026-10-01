@@ -298,3 +298,110 @@ def test_control_whole_cents_in_range_are_kept_both_bounds_included(cents):
     from sibyl.execution.live_trader import settlement_fractional_payouts
 
     assert settlement_fractional_payouts(SettlementBatch(fractional={CID: cents})) == {CID: cents}
+
+
+# ── round 2 (#2393): the checkpoint save, counted ─────────────────────────────────────
+
+CID2 = "KXHIGHMIA-26APR11-B78.5"
+
+
+def _saving_trader(monkeypatch, tracker, batch, saves, ledger=None, save=None):
+    import sibyl.learning.paper_ledger as pl
+
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    sink = ledger if ledger is not None else []
+    monkeypatch.setattr(pl, "append_event", lambda ev, db=None: sink.append(ev))
+    trader = sweep_seam._bare_trader()
+    trader._pnl_tracker = tracker
+    trader._settlement_bus = None
+    monkeypatch.setattr(trader, "_ledger_domain_for", lambda cid: "weather")
+    monkeypatch.setattr(trader, "_ledger_account", lambda: "paper")
+    monkeypatch.setattr(trader, "_append_settlement_record", lambda rec: None)
+    monkeypatch.setattr(trader, "_write_validator_outcome_row", lambda **kw: None, raising=False)
+
+    def counted_save():
+        saves.append(sorted(trader._pnl_tracker.open_position_ids))
+        if save is not None:
+            save(trader)
+
+    monkeypatch.setattr(trader, "_save_full_checkpoint", counted_save)
+    trader._contract_settler = lambda ids: batch
+    return trader
+
+
+def test_two_fractional_settles_save_one_checkpoint_and_book_once_across_a_restart(
+    tmp_path, monkeypatch
+):
+    """Round 2: ``if booked_fractional == 1`` survived the round-1 tests (one contract each).
+    Two contracts in one batch: ONE save, after both, and a restart books neither again."""
+    ckpt, ledger, saves = tmp_path / "state.json", [], []
+    t = PnLTracker(initial_equity_cents=100_000)
+    t.record_fill(CID, Side.YES, ENTRY, QTY)
+    t.record_fill(CID2, Side.NO, ENTRY, QTY)
+    batch = SettlementBatch(fractional={CID: 99, CID2: 1})
+
+    def write(trader):
+        trader._pnl_tracker.save_checkpoint(ckpt)
+
+    _saving_trader(monkeypatch, t, batch, saves, ledger, save=write)._settle_expired()
+    assert saves == [[]], "one save, after both settled"
+    restored = PnLTracker.from_checkpoint(ckpt)
+    assert restored.open_position_ids == set()
+    _saving_trader(monkeypatch, restored, batch, saves, ledger, save=write)._settle_expired()
+    settles = sorted((e.contract_id, e.price_cents) for e in ledger if e.event_type == "settlement")
+    assert settles == [(CID2, 1), (CID, 99)]
+    assert saves == [[]], "the restarted process had nothing to book, so it saved nothing"
+
+
+def test_a_failing_save_warns_and_the_settle_stands(monkeypatch, caplog):
+    import logging
+
+    saves: list = []
+
+    def boom(trader):
+        raise OSError("disk full")
+
+    trader = _saving_trader(
+        monkeypatch, _tracker(), SettlementBatch(fractional={CID: 99}), saves, save=boom
+    )
+    with caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"):
+        trader._settle_expired()  # does not raise
+    assert len(saves) == 1
+    assert trader._pnl_tracker.realized_pnl_cents == (99 - ENTRY) * QTY
+    assert any("last-fair-price settlement" in r.getMessage() for r in caplog.records)
+
+
+def test_no_save_when_no_fractional_settle_booked(monkeypatch):
+    # A price for a contract this book does not hold books nothing, so it saves nothing.
+    saves: list = []
+    trader = _saving_trader(
+        monkeypatch, _tracker(), SettlementBatch(fractional={"NOT-HELD": 99}), saves
+    )
+    trader._settle_expired()
+    assert saves == []
+    assert CID in trader._pnl_tracker.open_position_ids
+
+
+# ── round 2: each CONSUMER goes through the payout guard, not just the helper ──────────
+
+
+def test_settle_expired_reads_payouts_through_the_guard(monkeypatch):
+    # A raw 99.5 would reach the tracker, which raises: the guard skips it instead.
+    trader = sweep_seam._bare_trader()
+    trader._pnl_tracker = _tracker()
+    trader._settlement_bus = None
+    trader._contract_settler = lambda ids: SettlementBatch(fractional={CID: 99.5})
+    trader._settle_expired()
+    assert CID in trader._pnl_tracker.open_position_ids
+    assert CID not in trader._settled_contract_ids
+
+
+def test_the_forecast_sweep_reads_payouts_through_the_guard(monkeypatch):
+    # A bool is not a price: the record-only row is NOT excluded as a last fair price.
+    events: list = []
+    sweep_seam._patch_capture(monkeypatch, events, captured_batches=[])
+    trader = sweep_seam._weather_trader(
+        [sweep_seam._row(CID)], events, settler=lambda ids: SettlementBatch(fractional={CID: True})
+    )
+    trader._settle_signal_forecasts()
+    assert CID not in trader._forecast_fractional.get("weather", set())

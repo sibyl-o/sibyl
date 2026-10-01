@@ -1712,14 +1712,17 @@ def test_the_composer_carries_a_last_fair_price_beside_a_plain_list_settler():
     assert (out.pending, out.fractional) == (frozenset({"W-WAIT"}), {"W-PRICE": 99})
 
 
-def test_two_settlers_pricing_one_contract_differently_book_neither(caplog):
+@pytest.mark.parametrize(
+    "prices", [(99, 98), (98, 99), (99, 98, 99)], ids=["99-98", "98-99", "99-98-99"]
+)
+def test_settlers_pricing_one_contract_differently_book_none_in_any_order(prices, caplog):
     # F7: last-wins would book whichever settler ran last. Conflicting cents are dropped
-    # and named (fail closed); the same price from two settlers is one price.
+    # and named (fail closed), whichever order they arrive in (round 2: a '!=' -> '>'
+    # mutant survived one order); the same price from every settler is one price.
     from sibyl.execution.live_trader import SettlementBatch
 
-    a = lambda ids: SettlementBatch(fractional={"X": 99, "SAME": 40})  # noqa: E731
-    b = lambda ids: SettlementBatch(fractional={"X": 98, "SAME": 40})  # noqa: E731
+    settlers = [(lambda ids, c=c: SettlementBatch(fractional={"X": c, "SAME": 40})) for c in prices]
     with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
-        out = factory_mod._compose_settlers([a, b])({"X", "SAME"})
+        out = factory_mod._compose_settlers(settlers)({"X", "SAME"})
     assert out.fractional == {"SAME": 40}
-    assert any("X has conflicting" in r.getMessage() for r in caplog.records)
+    assert sum("X has conflicting" in r.getMessage() for r in caplog.records) == 1

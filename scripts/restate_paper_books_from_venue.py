@@ -820,7 +820,10 @@ def rebaseline_reason(book: Book, g: Gap, verdicts: VenueVerdicts, rec: Reconcil
     lots = []
     for cid, cost in g.log_only_open:
         v = verdicts.decided.get(cid)
-        verdict = "no venue verdict" if v is None else ("YES" if v else "NO")
+        if cid in verdicts.fractional:  # finalized at a price (#2393)
+            verdict = f"venue last fair price {verdicts.fractional[cid]}c"
+        else:
+            verdict = "no venue verdict" if v is None else ("YES" if v else "NO")
         lots.append(f"{cid} (cost {cost}c, {verdict})")
     shift = (
         g.realized_cents
