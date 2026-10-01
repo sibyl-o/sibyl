@@ -367,6 +367,7 @@ class TestBackfill:
         monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", _uncaptured)
         # The re-ask arm (#2396) answers nothing unless a test says otherwise.
         monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda *a, **kw: [])
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda *a, **kw: [])
 
     def test_a_settled_contract_with_no_verdict_is_re_asked(self, monkeypatch):
         # The permanent hole: a row that settles BEFORE the venue finalises (before
@@ -1232,13 +1233,58 @@ class TestAFinalizedMarketIsAskedAgain:
         )
 
         def _reask(domain, *, finalized_since, asked_before, limit, db=None):
-            calls.append((domain, finalized_since, asked_before, limit))
-            return ["B", "C"]
+            calls.append(("reask", domain, finalized_since, asked_before, limit))
+            return ["B", "C", "R"]
+
+        def _review(domain, *, review_since, asked_before, limit, db=None):
+            calls.append(("review", domain, review_since, asked_before, limit))
+            return ["A", "R"]
 
         monkeypatch.setattr(store_mod, "finalized_due_for_reask", _reask)
+        monkeypatch.setattr(store_mod, "review_due_for_reask", _review)
         trader = _weather_trader([], [])
-        assert trader._determination_backfill_candidates("weather") == (["A", "B"], ["C"])
-        ((domain, since, asked_before, limit),) = calls
-        assert (domain, limit) == ("weather", 200 - 2)
-        assert since == self.WALL - timedelta(days=45)
-        assert asked_before == self.WALL - timedelta(days=7)
+        assert trader._determination_backfill_candidates("weather") == (
+            ["A", "B"],
+            ["R"],
+            ["C"],
+        )
+        (review, reask) = calls
+        # the review arm: VENUE_SETTLEMENT_BOUND back, 24 h cadence, the room after uncaptured
+        assert review == ("review", "weather", self.WALL - store_mod.VENUE_SETTLEMENT_BOUND,
+                          self.WALL - timedelta(hours=24), 200 - 2)  # fmt: skip
+        # the finalized re-ask: 45 days, 7-day cadence, the room after both earlier arms
+        assert reask == ("reask", "weather", self.WALL - timedelta(days=45),
+                         self.WALL - timedelta(days=7), 200 - 2 - 1)  # fmt: skip
+
+    def test_an_outstanding_review_is_asked_past_its_finalized_re_ask_window(self, monkeypatch):
+        """#2394 panel G4: a review captured late in a finalized market's 45-day re-ask
+        window still gets its follow-up. The review arm's SQL decided it is due, so the
+        in-process finalized rule (window, 7-day cadence) never holds it back: here the
+        ticker is TERMINAL in this process and its store anchor is 50 days old."""
+        from datetime import timedelta
+
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(monkeypatch, anchor_age=timedelta(days=50))
+        trader._determination_terminal.add("KX-REVIEWED")
+        trader._determination_last_attempt["KX-REVIEWED"] = clock.now - 2 * 86400.0
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda d, **kw: ["KX-REVIEWED"])
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("KX-REVIEWED",)]
+
+    def test_a_fresh_process_takes_the_review_arm_after_the_uncaptured_and_before_re_asks(
+        self, monkeypatch
+    ):
+        """A restart remembers nothing: the review arm is durable (SQL), and it takes the
+        budget after the uncaptured contracts and before the finalized re-asks."""
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, _, _ = self._world(monkeypatch)
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 2)
+        monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", lambda d, **kw: ["Z-U"])
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda d, **kw: ["Y-REVIEW"])
+        monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda d, **kw: ["A-R"])
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("Y-REVIEW", "Z-U")]  # the fake sorts the batch it is handed
+        assert set(trader._determination_last_attempt) == {"Y-REVIEW", "Z-U"}

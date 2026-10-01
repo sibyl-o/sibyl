@@ -299,6 +299,52 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
 """
 
 
+# An OUTSTANDING outcome review is asked about AGAIN on its own cadence (#2394 panel G4).
+# The venue's Rule 7.1(b): the committee determines "a final Market Outcome within a 24
+# hour period after the Outcome Review Process is initiated", and settlement follows. A
+# review captured late in a finalized market's re-ask window (#2396) would otherwise get no
+# follow-up and stay ``under_review`` for good. So a settled row whose ticker has a review
+# no later finalized capture answers is due once its LAST capture of any kind is older
+# than ``asked_before`` (24 h), while the episode's FIRST outstanding review is at or after
+# ``review_since`` (``VENUE_SETTLEMENT_BOUND`` back): bounded from the start of the
+# review, so a venue that keeps answering ``disputed`` cannot extend it. The predicates are
+# the verdict statement's own, aliased (``_REVIEW_ROW_SQL`` / ``_FINAL_ROW_SQL``).
+_OUTSTANDING_REVIEW_START_SQL = f"""(
+       SELECT min(r.fetched_at)
+         FROM venue_determination r
+        WHERE r.requested_ticker = l.contract_id
+          AND {_REVIEW_ROW_SQL.replace("d.", "r.")}
+          AND NOT EXISTS (
+              SELECT 1
+                FROM venue_determination f
+               WHERE f.requested_ticker = r.requested_ticker
+                 AND {_FINAL_ROW_SQL.replace("d.", "f.")}
+                 AND f.fetched_at > r.fetched_at
+          )
+   )"""
+_REVIEW_DUE_FOR_REASK = f"""
+SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
+  FROM alpha_event_ledger l
+ WHERE l.domain = %s
+   AND l.settled_at IS NOT NULL
+   AND NOT COALESCE(l.is_backtest, FALSE)
+   AND {_OUTSTANDING_REVIEW_START_SQL} >= %s
+   AND NOT EXISTS (
+       SELECT 1
+         FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id
+          AND d.fetched_at > %s
+   )
+ GROUP BY l.contract_id
+ ORDER BY
+       (SELECT max(d.fetched_at)
+          FROM venue_determination d
+         WHERE d.requested_ticker = l.contract_id) ASC,
+       newest_settled_at DESC
+ LIMIT %s
+"""
+
+
 class _DbLike(Protocol):
     def execute(self, query: str, params: tuple[Any, ...] | None = ...) -> None: ...
 
@@ -480,6 +526,32 @@ def finalized_due_for_reask(
         )
     except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
         logger.warning("finalized_due_for_reask: lookup failed (domain=%s)", domain, exc_info=True)
+        return []
+    return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
+
+
+def review_due_for_reask(
+    domain: str,
+    *,
+    review_since: datetime,
+    asked_before: datetime,
+    limit: int,
+    db: _DbLike | None = None,
+) -> list[str]:
+    """Settled contracts under an OUTSTANDING outcome review that are due a re-ask
+    (#2394 panel G4; see ``_REVIEW_DUE_FOR_REASK``), least recently asked first. Venue
+    identifiers to ASK about, never answers. Fail-soft: any error returns ``[]``."""
+    if limit <= 0:
+        return []
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return []
+        rows = handle.fetch_all_dicts(
+            _REVIEW_DUE_FOR_REASK, (domain, review_since, asked_before, int(limit))
+        )
+    except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
+        logger.warning("review_due_for_reask: lookup failed (domain=%s)", domain, exc_info=True)
         return []
     return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
 

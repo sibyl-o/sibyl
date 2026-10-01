@@ -173,3 +173,57 @@ def test_least_recently_asked_first_under_the_limit() -> None:
             _captured(sdb, contract, NOW - timedelta(days=days))
         assert _due(sdb) == ["KXT-OLDEST", "KXT-MIDDLE", "KXT-NEWER"]
         assert _due(sdb, limit=1) == ["KXT-OLDEST"]
+
+
+# ══ #2394 panel G4: an OUTSTANDING outcome review is re-asked on its own cadence ═══════
+
+
+def _review_due(sdb: _SchemaDb, *, limit: int = 100) -> list[str]:
+    from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND, review_due_for_reask
+
+    return review_due_for_reask(
+        "weather",
+        review_since=NOW - VENUE_SETTLEMENT_BOUND,
+        asked_before=NOW - timedelta(hours=24),
+        limit=limit,
+        db=sdb,
+    )
+
+
+def test_an_outstanding_review_is_due_once_a_day_from_both_sides() -> None:
+    """Finalized long ago (past #2396's 45-day window), then disputed: due once its last
+    capture is 24 h old, AT the bound included, not a microsecond before it."""
+    with _schema() as sdb:
+        for contract, asked in (("KXT-DUE", NOW - timedelta(days=2)),
+                                ("KXT-AT", NOW - timedelta(hours=24)),
+                                ("KXT-JUST", NOW - timedelta(hours=24) + US)):  # fmt: skip
+            _settled(sdb, contract, NOW - timedelta(days=60))
+            _captured(sdb, contract, NOW - timedelta(days=59))
+            _captured(sdb, contract, asked, status="disputed")
+        assert set(_review_due(sdb)) == {"KXT-DUE", "KXT-AT"}
+
+
+def test_the_review_episode_is_bounded_from_its_first_review_from_both_sides() -> None:
+    """VENUE_SETTLEMENT_BOUND from the FIRST outstanding review: a venue that keeps
+    answering `disputed` cannot extend it."""
+    from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
+
+    with _schema() as sdb:
+        start = NOW - VENUE_SETTLEMENT_BOUND
+        for contract, first in (("KXT-IN", start), ("KXT-OUT", start - US)):
+            _settled(sdb, contract, NOW - timedelta(days=60))
+            _captured(sdb, contract, NOW - timedelta(days=59))
+            _captured(sdb, contract, first, status="disputed")
+            _captured(sdb, contract, NOW - timedelta(days=2), status="disputed")  # re-disputed
+        assert _review_due(sdb) == ["KXT-IN"]
+
+
+def test_a_released_or_unconfirmed_review_is_not_due() -> None:
+    with _schema() as sdb:
+        _settled(sdb, "KXT-RELEASED", NOW - timedelta(days=20))
+        _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=5), status="disputed")
+        _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=3))  # finalized after: released
+        _settled(sdb, "KXT-FAILED", NOW - timedelta(days=20))
+        _captured(sdb, "KXT-FAILED", NOW - timedelta(days=19))
+        _captured(sdb, "KXT-FAILED", NOW - timedelta(days=3), status="disputed", fetch_error="503")
+        assert _review_due(sdb) == []
