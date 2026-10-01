@@ -9,9 +9,13 @@ legs below are real TRAIN legs of KXHIGHAUS-26JUL01, with the venue's own fields
     B93.5  between  floor 93, cap 94
     T93    less     cap 93   ("less than 93")
 
+The standalone strategy is refused too (fail closed; the follow-up is #2466). The class and
+its own tests stay.
+
 The CONTROLS pass on the code before the fix and after it: the same fixture still makes the
-standalone harvester fire (so a quiet book is the wiring, not a dead fixture), and the book's
-other four children are untouched.
+harvester CLASS fire (so a quiet book is the wiring, not a dead fixture), and the book's other
+four children are untouched. Their individual outputs do not change; the AGGREGATE does: the
+book now votes over 4, so a lone child's signal carries agreement 1/4 (it was 1/5).
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ import pytest
 
 from sibyl.domains.weather.parser import WeatherContractParser
 from sibyl.markets.base import MarketData, Side
+from sibyl.trading.signal import Signal
 
 pytestmark = pytest.mark.anyio
 
@@ -94,12 +99,53 @@ def test_the_book_is_built_without_tail_harvester() -> None:
     assert [s.name for s in book.strategies] == OTHER_CHILDREN
 
 
+def test_the_standalone_strategy_is_refused() -> None:
+    with pytest.raises(ValueError, match="#2466") as err:
+        _build("tail_harvester", _ensemble(80.0, 84.0, 92.0, 100.0))
+    assert "strike_type" in str(err.value)
+
+
+async def test_the_book_votes_over_four_children() -> None:
+    """One child signals and the other children stay silent: the aggregate's agreement is
+    1/4 and its confidence is the child's x 1/4 (signal_ensemble._combine_signals)."""
+    ticker = "KXHIGHAUS-26JUL01-B93.5"
+    book = _build("weather_ensemble", _ensemble(80.0, 84.0, 92.0, 100.0))
+    lone = Signal(
+        contract_id=ticker,
+        side=Side.YES,
+        quantity=10,
+        price_cents=40,
+        edge_cents=8,
+        model_prob=0.48,
+        confidence=0.8,
+        strategy="cycle_sniper",
+        domain="weather",
+    )
+
+    async def speaks(*_args, **_kwargs):
+        return [lone]
+
+    async def silent(*_args, **_kwargs):
+        return []
+
+    for child in book.strategies:
+        child.on_market_data = speaks if child.name == "cycle_sniper" else silent
+
+    signals = await book.on_market_data(ticker, _md(ticker))
+    assert len(signals) == 1
+    assert signals[0].metadata["vote_agreement"] == pytest.approx(0.25)
+    assert signals[0].confidence == pytest.approx(0.8 * 0.25)
+    assert signals[0].metadata["contributing_strategies"] == ["cycle_sniper"]
+
+
 # ---------------------------------------------------------------- controls (pass before AND after)
 
 
 @pytest.mark.parametrize(("ticker", "ensemble", "tail"), CASES)
-async def test_control_the_fixture_fires_the_standalone_harvester(ticker, ensemble, tail) -> None:
-    harvester = _build("tail_harvester", ensemble)
+async def test_control_the_fixture_fires_the_harvester_class(ticker, ensemble, tail) -> None:
+    from sibyl.domains.weather.tail_harvester import EnsembleTailHarvester, TailHarvesterConfig
+
+    harvester = EnsembleTailHarvester(config=TailHarvesterConfig(), registry=_Registry(ensemble))
     signals = await harvester.on_market_data(ticker, _md(ticker))
     assert len(signals) == 1
     assert signals[0].side == Side.YES
