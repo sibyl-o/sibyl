@@ -616,7 +616,11 @@ class VenueVerdicts:
     * in ``under_review`` — the venue put the market under OUTCOME REVIEW (a capture at
       ``disputed`` or ``amended``, Rule 7.1) and no LATER ``finalized`` capture has
       followed (#2394). A named block: never decided, never on the 24 h fallback, and
-      never a contradiction or unreadable, whatever the pre-review captures say;
+      never a contradiction or unreadable, whatever the pre-review captures say.
+      RELEASED IS NOT SCOREABLE: once a later finalized capture follows, the ticker is
+      classified from ALL its usable finalized captures, so finalized ``yes`` → review
+      → finalized ``no`` is ``contradictory``, and a release with no usable finalized
+      capture after the review (a finalized ``''``) is ``unreadable``;
     * in none of these — the venue has not ruled yet.
 
     ``lookup_failed`` is orthogonal to all four and is the one that bites. Without
