@@ -57,6 +57,8 @@ class _FakeDB:
     also_captured: set[str] = field(default_factory=set)
     fail_verdicts: bool = False
     determined_since: dict[str, datetime] = field(default_factory=dict)
+    #: ticker -> its latest capture at a REVIEW status (#2394); the verdict row says so
+    reviewed_at: dict[str, datetime] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
     cohort_params: tuple[Any, ...] | None = None
 
@@ -96,6 +98,7 @@ class _FakeDB:
                     "final_scalar_values": None
                     if t in self.determined_since or t not in self.scalar_values
                     else list(dict.fromkeys(self.scalar_values[t])),
+                    "last_review_at": self.reviewed_at.get(t),
                 }
                 for t in keys
                 if t in self.captures
@@ -502,6 +505,23 @@ def test_a_contradictory_leg_excludes_its_event():
         },
     )
     assert "event_contradictory=2" in _score(db).notes
+
+
+def test_a_leg_under_outcome_review_excludes_its_event_named():
+    """#2394 (R4 B6): one leg under the venue's review, the other two clean: the event is
+    not labelled from its pre-review verdicts, and the exclusion is named."""
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)],
+        captures={
+            "KXHIGHNY-26SEP22-B67.5": ["yes"],
+            "KXHIGHNY-26SEP22-B69.5": ["no"],
+            "KXHIGHNY-26SEP22-T70": ["no"],
+        },
+        reviewed_at={"KXHIGHNY-26SEP22-B67.5": datetime(2026, 9, 23, 21, tzinfo=UTC)},
+    )
+    notes = _score(db).notes
+    assert "event_under_review=2" in notes
+    assert "event_contradictory" not in notes and "event_undecided" not in notes
 
 
 def test_an_unreadable_leg_excludes_its_event():

@@ -398,6 +398,11 @@ def load_weather_fitness_rows(
 
     for event_key, rows in passes.items():
         legs = legs_by_event.get(venue_event[event_key], set()) | priced_legs[event_key]
+        # Under the venue's OUTCOME REVIEW (#2394, Rule 7.1): no label until a later
+        # finalized capture, whatever the pre-review captures say. Named, and first.
+        if legs & verdicts.under_review:
+            pop.excluded["event_under_review"] += len(rows)
+            continue
         if legs & verdicts.contradictory:
             pop.excluded["event_contradictory"] += len(rows)
             continue

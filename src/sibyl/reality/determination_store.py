@@ -125,6 +125,21 @@ _DETERMINED_SQL = "lower(d.venue_status) = 'determined'"
 # determined ones, so a determined ``yes`` beside an open ``no`` was a contradiction to
 # one reader and a verdict to the other). ``fetched_at`` is ``NOT NULL`` (migration 069),
 # so ``first_unfinalized_at`` is present whenever ``determined_verdicts`` is.
+#
+# OUTCOME REVIEW (#2394, R4 B6). The venue's Rule 7.1(a): "Settlement will occur on the
+# date that the Outcome Review Committee reaches a determination on the Contract's final
+# Market Outcome"; 7.1(c): its determinations "are final". Its API reports the review as
+# the market statuses ``disputed`` and ``amended`` (``Market.status``, OpenAPI v3.31.0).
+# Ruling (tau, 2026-09-27): a capture at a review status BLOCKS labelling, the 24 h
+# fallback included, until a LATER ``finalized`` capture. ``last_review_at`` and
+# ``last_final_at`` say whether one followed. A review row is admitted WHATEVER its
+# ``result`` (the schema allows ``''``, and a review is the status, not the answer), but
+# only a confirmed, error-free capture of this market: the other FILTERs keep their
+# verdict-bearing rows, since a review row is neither finalized nor determined.
+_REVIEW_SQL = "lower(d.venue_status) IN ('disputed', 'amended')"
+_REVIEW_ROW_SQL = f"(d.fetch_error IS NULL AND d.attachment = 'confirmed' AND {_REVIEW_SQL})"
+
+
 def _verdicts_sql(as_of_clause: str) -> str:
     return f"""
 SELECT d.requested_ticker AS ticker,
@@ -135,17 +150,21 @@ SELECT d.requested_ticker AS ticker,
        array_agg(DISTINCT d.venue_settlement_value)
            FILTER (WHERE {_FINALIZED_SQL} AND lower(d.venue_result) = 'scalar'
                      AND d.venue_settlement_value IS NOT NULL)
-           AS final_scalar_values
+           AS final_scalar_values,
+       max(d.fetched_at) FILTER (WHERE {_REVIEW_SQL}) AS last_review_at,
+       max(d.fetched_at) FILTER (WHERE {_FINALIZED_SQL}) AS last_final_at
   FROM venue_determination d
  WHERE d.domain = %s
    AND d.requested_ticker = ANY(%s)
-   AND {_USABLE_SQL}{as_of_clause}
+   AND ({_USABLE_SQL}        OR {_REVIEW_ROW_SQL})
+{as_of_clause}
  GROUP BY d.requested_ticker
 """
 
 
-#: Every current caller's statement: the one before ``as_of`` existed, plus #2393's
-#: ``final_scalar_values`` aggregate (its sha256 pin moved with that change, and only it).
+#: Every current caller's statement (``as_of`` None): the one before ``as_of`` existed,
+#: plus #2393's ``final_scalar_values`` and #2394's review columns. Its sha256 pin moves
+#: with each such deliberate change.
 _VERDICTS_FOR_TICKERS = _verdicts_sql("")
 #: The same verdicts AS OF an instant: only captures fetched at or before it. A reader
 #: that must reproduce what the venue had said by a past instant (the weather live gate's
@@ -513,7 +532,11 @@ class VenueVerdicts:
       the venue DID answer. Measured 2026-09-22: zero such rows exist in 5,713
       captures — the venue only ever writes ``''``, ``yes`` or ``no`` — so this is a
       guard against a venue that changes, not a path anything travels today;
-    * in none of the three — the venue has not ruled yet.
+    * in ``under_review`` — the venue put the market under OUTCOME REVIEW (a capture at
+      ``disputed`` or ``amended``, Rule 7.1) and no LATER ``finalized`` capture has
+      followed (#2394). A named block: never decided, never on the 24 h fallback, and
+      never a contradiction or unreadable, whatever the pre-review captures say;
+    * in none of these — the venue has not ruled yet.
 
     ``lookup_failed`` is orthogonal to all four and is the one that bites. Without
     it, "the database did not answer" and "the venue has not ruled" are the same
@@ -538,6 +561,9 @@ class VenueVerdicts:
     #: whole cents (``'0.9900'`` -> 99). Never in ``decided``: a 0.99 is not a yes, and
     #: the event Brier's one-YES partition cannot take it (tau's ruling, 2026-09-27).
     fractional: dict[str, int] = field(default_factory=dict)
+    #: Tickers under the venue's outcome review with no later finalized capture
+    #: (#2394): BLOCKED, and in none of the other sets.
+    under_review: frozenset[str] = frozenset()
 
 
 def settlement_value_cents(value: object) -> int | None:
@@ -643,6 +669,7 @@ def venue_verdicts(
     illegible: set[str] = set()
     unfinalized: dict[str, datetime] = {}
     fractional: dict[str, int] = {}
+    reviewed: set[str] = set()
     try:
         handle = db if db is not None else DeterminationStore()._db
         if handle is None:
@@ -671,6 +698,13 @@ def venue_verdicts(
             try:
                 ticker = str(row.get("ticker") or "")
                 if not ticker:
+                    continue
+                # OUTCOME REVIEW FIRST (#2394): a review with no LATER finalized capture
+                # blocks whatever the captures before it said (a determined verdict, a
+                # finalized one, a contradiction). Equal instants are not "later".
+                review_at, final_at = row.get("last_review_at"), row.get("last_final_at")
+                if review_at is not None and (final_at is None or not final_at > review_at):
+                    reviewed.add(ticker)
                     continue
                 # `strip()` is the call doing real work here, not `lower()`: `DISTINCT`
                 # is byte-exact, so `'yes'` and `' yes '` aggregate as TWO elements and
@@ -758,6 +792,7 @@ def venue_verdicts(
         unreadable=frozenset(illegible),
         unfinalized=unfinalized,
         fractional=fractional,
+        under_review=frozenset(reviewed),
     )
 
 

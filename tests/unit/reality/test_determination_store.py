@@ -772,10 +772,12 @@ class TestVenueVerdictsAsOf:
     verify). ``as_of=None``, every other caller, must be exactly what it was: the same
     statement byte for byte, the same parameters, the same reading of what comes back."""
 
-    #: sha256 of ``_VERDICTS_FOR_TICKERS``: the statement ``as_of=None`` must send. It was
-    #: 4ea8d3f2… on main (c02b44c20), before ``as_of`` existed; #2393 added the
-    #: ``final_scalar_values`` aggregate deliberately, so this is its statement now.
-    MAIN_SHA256 = "8776bed4e63f840611993f5cbb0c1b4ca0ae0209d86da9c37ccb26b99b250686"
+    #: sha256 of ``_VERDICTS_FOR_TICKERS``, the statement every caller (``as_of=None``)
+    #: sends. A change to it must be deliberate and moves this pin with it: S3a-2a pinned
+    #: main's bytes (4ea8d3f2..., c02b44c20) when ``as_of`` arrived; #2393 added the
+    #: ``final_scalar_values`` aggregate (8776bed4...); #2394 (R4 B6) added the outcome
+    #: review aggregates and admits review rows. RE-DERIVED from the merged statement.
+    MAIN_SHA256 = "1c9fb81ea10426930c079eea83894b32301e72e88eff89c662d2f175fbcbba0d"
     AT = datetime(2026, 10, 15, tzinfo=UTC)
     KEYS = ["FINAL", "DETERMINED", "CLASH", "GARBLED", "RESTATED"]
     #: A mixed return: finalized, determined-only, contradictory, unreadable, restated.
@@ -911,3 +913,86 @@ class TestFinalizedDueForReask:
                 raise ConnectionError("down")
 
         assert ds.first_finalized_at(["KX-1"], db=_Db()) is None
+
+
+class TestOutcomeReview:
+    """#2394 (R4 B6). Rule 7.1(a): "Settlement will occur on the date that the Outcome
+    Review Committee reaches a determination"; the API shows the review as ``disputed`` /
+    ``amended``. A review capture with no LATER finalized one blocks labelling, named,
+    whatever the captures before it said. (The status FILTER is SQL: its real-Postgres half
+    is ``tests/integration/test_r4_weather_pg.py``'s B6.)"""
+
+    T = datetime(2026, 9, 27, 11, tzinfo=UTC)
+
+    @staticmethod
+    def _read(rows):
+        from sibyl.reality.determination_store import venue_verdicts
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                return rows
+
+        return venue_verdicts([r["ticker"] for r in rows], domain="weather", db=_Db())
+
+    @pytest.mark.parametrize(
+        ("final_at", "blocked"),
+        [
+            (None, True),
+            (datetime(2026, 9, 27, 10, tzinfo=UTC), True),  # finalized BEFORE the review
+            (datetime(2026, 9, 27, 11, tzinfo=UTC), True),  # AT the review: not later
+            (datetime(2026, 9, 27, 11, 0, 0, 1, tzinfo=UTC), False),  # a microsecond later
+        ],
+        ids=["never-finalized", "finalized-before", "finalized-at-the-same-instant", "later"],
+    )
+    def test_only_a_later_finalized_capture_releases_the_review(self, final_at, blocked):
+        row = {
+            "ticker": "X",
+            "final_verdicts": ["no"] if final_at else None,
+            "determined_verdicts": None if final_at else ["yes"],
+            "first_unfinalized_at": None if final_at else self.T - timedelta(hours=30),
+            "last_review_at": self.T,
+            "last_final_at": final_at,
+        }
+        v = self._read([row])
+        if blocked:
+            assert v.under_review == frozenset({"X"})
+            assert v.decided == {} and v.unfinalized == {}
+            assert v.contradictory == frozenset() and v.unreadable == frozenset()
+        else:
+            assert v.under_review == frozenset() and v.decided == {"X": False}
+
+    def test_a_review_outranks_a_contradiction_and_an_unreadable_value(self):
+        v = self._read(
+            [
+                {"ticker": "CLASH", "final_verdicts": ["yes", "no"], "last_review_at": self.T},
+                {"ticker": "VOID", "final_verdicts": ["void"], "last_review_at": self.T},
+            ]
+        )
+        assert v.under_review == frozenset({"CLASH", "VOID"})
+        assert v.contradictory == frozenset() and v.unreadable == frozenset()
+
+    def test_a_review_only_ticker_is_blocked_never_unreadable(self):
+        """A review capture with an empty result reaches the reader (the statement admits
+        review rows whatever their result): blocked by name, not 'unreadable'."""
+        v = self._read([{"ticker": "R", "last_review_at": self.T}])
+        assert v.under_review == frozenset({"R"}) and v.unreadable == frozenset()
+
+    def test_settleable_never_falls_back_across_a_review(self):
+        from sibyl.reality.determination_store import settleable
+
+        v = self._read(
+            [
+                {
+                    "ticker": "D",
+                    "determined_verdicts": ["yes"],
+                    "first_unfinalized_at": self.T - timedelta(hours=30),
+                    "last_review_at": self.T,
+                }
+            ]
+        )
+        assert settleable(v, "D", now=self.T + timedelta(days=3)) is None
+
+    def test_control_without_a_review_nothing_changes(self):
+        """The shape every unit fake returns (no review keys): decided as before."""
+        v = self._read([{"ticker": "F", "final_verdicts": ["yes"]}])
+        assert v.decided == {"F": True} and v.under_review == frozenset()
