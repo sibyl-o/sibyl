@@ -405,18 +405,28 @@ def _usable(determination: dict[str, Any]) -> bool:
 
 
 def _status(determination: dict[str, Any]) -> str:
-    return str(determination.get("venue_status") or "").strip().lower()
+    # `lower()` and nothing else, as the store's SQL reads it (`lower(d.venue_status)`):
+    # a padded status is not a review there, so it is not one here (#2394 round 2).
+    return str(determination.get("venue_status") or "").lower()
 
 
-def _under_review(determinations: list[dict[str, Any]]) -> str | None:
-    """Why the market is under the venue's outcome review, or ``None`` when it is not.
+def _review(determinations: list[dict[str, Any]]) -> tuple[str | None, str | None]:
+    """``(state, detail)`` for the venue's outcome review, or ``(None, None)``.
 
     Only a confirmed, error-free capture is the venue's word on THIS market: a failed
-    fetch or another market's answer neither opens a review nor releases one. A review
-    is released only by a finalized capture fetched STRICTLY later than the latest review
-    capture (an equal instant is not later). A finalized capture whose ``fetched_at`` is
-    not a datetime cannot be ordered, so it cannot release; a review capture of
-    unreadable time keeps the market under review (fail closed).
+    fetch or another market's answer neither opens a review nor releases one.
+    - OPEN (``UNDER_REVIEW``): no finalized capture fetched STRICTLY later than the
+      latest review capture (an equal instant is not later; a later ``determined`` one
+      does not release). A finalized capture whose ``fetched_at`` is not a datetime
+      cannot be ordered, so it cannot release; a review capture of unreadable time keeps
+      the market under review (fail closed).
+    - RELEASED, BUT NOT BY A VERDICT (``UNREADABLE``, #2394 round 2 H1): a later finalized
+      capture exists, and none of them is USABLE (a finalized ``''`` or NULL). The
+      committee finalized and said nothing a row can be checked against. So the
+      pre-review verdict is never certified, as the store reads it (step 3 of
+      ``VenueVerdicts``' order). Only a later USABLE finalized capture lets the ordinary
+      classification run, over ALL the usable finalized captures: finalized YES ->
+      review -> finalized NO then reads ``captures_contradict``.
     """
     confirmed = [
         d
@@ -425,23 +435,28 @@ def _under_review(determinations: list[dict[str, Any]]) -> str | None:
     ]
     reviews = [d for d in confirmed if _status(d) in _REVIEW_STATUSES]
     if not reviews:
-        return None
+        return None, None
     review_times = [d.get("fetched_at") for d in reviews]
     if not all(isinstance(t, datetime) for t in review_times):
-        return "a capture at an outcome-review status has no readable fetched_at"
+        return UNDER_REVIEW, "a capture at an outcome-review status has no readable fetched_at"
     last_review = max(t for t in review_times if isinstance(t, datetime))
-    finals = [
-        t
-        for d in confirmed
-        if _status(d) == "finalized" and isinstance(t := d.get("fetched_at"), datetime)
-    ]
-    if finals and max(finals) > last_review:
-        return None
+
+    def _later_finalized(d: dict[str, Any]) -> bool:
+        t = d.get("fetched_at")
+        return _status(d) == "finalized" and isinstance(t, datetime) and t > last_review
+
     statuses = ", ".join(sorted({_status(d) for d in reviews}))
-    return (
-        f"the venue's outcome review ({statuses}, latest at {last_review.isoformat()}) "
-        "has no later finalized capture"
-    )
+    if not any(_later_finalized(d) for d in confirmed):
+        return UNDER_REVIEW, (
+            f"the venue's outcome review ({statuses}, latest at {last_review.isoformat()}) "
+            "has no later finalized capture"
+        )
+    if not any(_later_finalized(d) and _usable(d) for d in confirmed):
+        return UNREADABLE, (
+            f"the venue's outcome review ({statuses}, latest at {last_review.isoformat()}) "
+            "was finalized with no usable result, so no verdict exists after it"
+        )
+    return None, None
 
 
 def _classify(
@@ -461,11 +476,13 @@ def _classify(
     ``INHERITED``, rather than counting as an ``AGREE`` the venue gave itself.
 
     A market under the venue's outcome review is ``UNDER_REVIEW`` before any of that
-    (#2394): there is no final verdict yet to compare or copy.
+    (#2394): there is no final verdict yet to compare or copy. One the review released
+    with no usable finalized capture after it is ``UNREADABLE``, never its pre-review
+    verdict (round 2 H1).
     """
-    review = _under_review(determinations)
-    if review is not None:
-        return UNDER_REVIEW, None, review
+    review_state, review_detail = _review(determinations)
+    if review_state is not None:
+        return review_state, None, review_detail
 
     inherited = str(row.get("settle_reason") or "") in INHERITED_SETTLE_REASONS
     if inherited and not any(_usable(d) for d in determinations):

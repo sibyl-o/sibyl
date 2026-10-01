@@ -1234,6 +1234,9 @@ def _r1_probe_line_through_main(
         joined.append(cap("KXHIGHMIA-26SEP29-B78.5", "", "r1", status="disputed", hours_ago=1))
         if review == "released":
             joined.append(cap("KXHIGHMIA-26SEP29-B78.5", "yes", "r2", hours_ago=0.5))
+        if review == "released-empty":
+            # round 2 H1: the committee finalized with an EMPTY result after the review.
+            joined.append(cap("KXHIGHMIA-26SEP29-B78.5", "", "r2", hours_ago=0.5))
     freshness = list(joined)
     if with_scalar:
         # A last-fair-price cell: its record-only row is excluded (never settled), so only
@@ -1691,7 +1694,12 @@ def test_a_missing_r2_command_fails_r2(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("review", "r1", "verdict"),
-    [("none", "PASS", "PASS"), ("open", "NOT INSTRUMENTED", "FAIL"), ("released", "PASS", "PASS")],
+    [
+        ("none", "PASS", "PASS"),
+        ("open", "NOT INSTRUMENTED", "FAIL"),
+        ("released", "PASS", "PASS"),
+        ("released-empty", "PASS", "FAIL"),
+    ],
 )
 def test_a_market_under_outcome_review_is_uncovered_through_the_real_report(
     monkeypatch, tmp_path, review, r1, verdict
@@ -1707,6 +1715,13 @@ def test_a_market_under_outcome_review_is_uncovered_through_the_real_report(
     assert report["verdict"] == verdict, report["reasons"]
     assert sum(report["state_counts"].values()) == report["expected_rows"] == 4
     assert report["state_counts"].get("venue_under_review", 0) == (review == "open")
+    # round 2 H1: released by an EMPTY finalization the row is unreadable, never the
+    # pre-review YES: the check's own verdict FAILs on it. R1 still counts it covered (an
+    # unreadable verdict HAS a determination; it is R2's to judge, never R1's).
+    assert report["state_counts"].get("unreadable_verdict", 0) == (review == "released-empty")
+    assert report["state_counts"].get("agree", 0) == (
+        3 if review in ("open", "released-empty") else 4
+    )
     status, detail = _r1(tmp_path, line)
     assert status == r1, (status, detail, line)
     if review == "open":

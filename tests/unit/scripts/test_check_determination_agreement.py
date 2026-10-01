@@ -1449,3 +1449,78 @@ class TestTheOutcomeReviewIsNotCertified:
         assert sum(report.state_counts.values()) == report.expected_rows == 2
         assert report.verdict == mod.FAIL
         assert any("venue_under_review" in r for r in report.reasons), report.reasons
+
+
+class TestAReleasedReviewIsNotCertifiedOnItsPreReviewVerdict:
+    """#2394 round 2 H1: finalized/determined YES -> review -> finalized '' read the OLD YES
+    (``agree`` / ``inherited_from_venue``). The store reads it ``unreadable`` (step 3 of
+    ``VenueVerdicts``' order); so does the check now, independently (ADR-031)."""
+
+    C = "KXHIGHCHI-26SEP16-B75.5"
+    T0 = NOW - timedelta(hours=6)
+
+    def _cap(self, result, status, hours, **kw):
+        return _det(
+            self.C, result, venue_status=status, fetched_at=self.T0 + timedelta(hours=hours), **kw
+        )
+
+    def _classify(self, dets, settle_reason="forecast"):
+        mod = _mod()
+        return mod._classify(_row(self.C, True, settle_reason=settle_reason), dets)[0], mod
+
+    @pytest.mark.parametrize("settle_reason", ["forecast", "venue_determination"])
+    @pytest.mark.parametrize("review_result", ["", "yes"])
+    @pytest.mark.parametrize("pre", ["finalized", "determined"])
+    @pytest.mark.parametrize("released_by", ["", None])
+    def test_released_by_a_finalized_capture_with_no_result_is_unreadable(
+        self, settle_reason, review_result, pre, released_by
+    ):
+        dets = [
+            self._cap("yes", pre, 0),
+            self._cap(review_result, "disputed", 1),
+            self._cap(released_by, "finalized", 2),
+        ]
+        state, mod = self._classify(dets, settle_reason)
+        assert state == mod.UNREADABLE
+        # CONTROL: released by a USABLE finalized YES, the row is certified again.
+        dets[-1] = self._cap("yes", "finalized", 2)
+        control, _ = self._classify(dets, settle_reason)
+        assert control == (mod.AGREE if settle_reason == "forecast" else mod.INHERITED)
+
+    def test_released_into_a_price_never_certifies_a_yes(self):
+        """After B3 the store reads a scalar release as ``fractional`` (or a contradiction
+        beside a pre-review YES). The check never certifies a binary YES there."""
+        mod = _mod()
+        yes_then_price = [
+            self._cap("yes", "finalized", 0),
+            self._cap("", "disputed", 1),
+            self._cap("scalar", "finalized", 2),
+        ]
+        assert self._classify(yes_then_price)[0] == mod.UNSTABLE
+        price_then_price = [
+            self._cap("scalar", "finalized", 0),
+            self._cap("", "disputed", 1),
+            self._cap("scalar", "finalized", 2),
+        ]
+        assert self._classify(price_then_price)[0] == mod.UNREADABLE
+
+    def test_a_later_determined_capture_does_not_release(self):
+        """P1(a): the mutant that let a later ``determined`` capture release survived 632
+        tests. CONTROL: the same timeline with a later ``finalized`` is released."""
+        mod = _mod()
+        dets = [
+            self._cap("yes", "finalized", 0),
+            self._cap("", "disputed", 1),
+            self._cap("yes", "determined", 2),
+        ]
+        assert self._classify(dets)[0] == mod.UNDER_REVIEW
+        dets[-1] = self._cap("yes", "finalized", 2)
+        assert self._classify(dets)[0] == mod.AGREE
+
+    def test_a_padded_status_is_not_a_review_as_in_the_store(self):
+        """The store compares ``lower(d.venue_status)``, unstripped; so does the check."""
+        mod = _mod()
+        dets = [self._cap("yes", "finalized", 0), self._cap("", " disputed", 1)]
+        assert self._classify(dets)[0] == mod.AGREE
+        dets[-1] = self._cap("", "DISPUTED", 1)
+        assert self._classify(dets)[0] == mod.UNDER_REVIEW
