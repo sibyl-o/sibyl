@@ -30,7 +30,7 @@ import re
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -374,6 +374,32 @@ def _parse_train_timeout(raw: Any, *, where: str) -> int | None:
     return value
 
 
+def _parse_retrain_freeze(
+    raw_until: Any, raw_reason: Any, *, where: str
+) -> tuple[date | None, str]:
+    """Validate a ``retrain_frozen_until`` / ``retrain_frozen_reason`` pair.
+
+    A freeze is an operator decision, so it is refused at LOAD time unless it is
+    complete: a TOML date literal and a non-blank reason. A reason with no date freezes
+    nothing and is refused too, so a half-written freeze never reads as one. tomllib
+    returns a date-time as ``datetime``, a ``date`` subclass, so it is refused first: the
+    freeze is a whole UTC date.
+    """
+    reason = str(raw_reason or "").strip()
+    if raw_until is None:
+        if reason:
+            raise ValueError(f"{where}: retrain_frozen_reason without retrain_frozen_until")
+        return None, ""
+    if isinstance(raw_until, datetime) or not isinstance(raw_until, date):
+        raise ValueError(
+            f"{where}: retrain_frozen_until must be a TOML date literal such as 2026-11-30 "
+            f"(got {raw_until!r})"
+        )
+    if not reason:
+        raise ValueError(f"{where}: retrain_frozen_until needs a non-blank retrain_frozen_reason")
+    return raw_until, reason
+
+
 @dataclass
 class _DomainConfig:
     min_improvement_pct: float = 0.05
@@ -407,6 +433,12 @@ class _DomainConfig:
     # models 3-4x/day with zero consumers — flywheel audit #5). Off by default
     # so every other domain keeps training-its-own-candidate behaviour.
     evaluate_newest: bool = False
+    # A dated RETRAIN freeze (monday audit S5, 2026-10-01): through this UTC date,
+    # inclusive, run_once records ``frozen`` with the reason and never calls the trainer.
+    # Retrain only: canary_check does not read it. ``None`` = not frozen. Validated by
+    # _parse_retrain_freeze (a date literal plus a non-blank reason, or neither).
+    retrain_frozen_until: date | None = None
+    retrain_frozen_reason: str = ""
     # ── ADR-021 PR-C: Layer-1 live-settled confirmation gate ─────────────────
     # ``advisory`` (default): the live gate computes + logs + attaches its verdict
     # but NEVER changes the promote outcome (min_shadow_weeks + canary metric still
@@ -527,6 +559,11 @@ class AutopilotConfig:
             if dname not in _VALID_DOMAINS:
                 logger.warning("Ignoring unknown domain '%s' in autopilot config", dname)
                 continue
+            frozen_until, frozen_reason = _parse_retrain_freeze(
+                overrides.get("retrain_frozen_until"),
+                overrides.get("retrain_frozen_reason"),
+                where=f"[domains.{dname}]",
+            )
             cfg.domains[dname] = _DomainConfig(
                 min_improvement_pct=float(
                     overrides.get("min_improvement_pct", cfg.min_improvement_pct)
@@ -547,6 +584,8 @@ class AutopilotConfig:
                     where=f"[domains.{dname}]",
                 ),
                 evaluate_newest=bool(overrides.get("evaluate_newest", False)),
+                retrain_frozen_until=frozen_until,
+                retrain_frozen_reason=frozen_reason,
                 live_gate_mode=str(overrides.get("live_gate_mode", cfg.live_gate_mode)),
                 live_min_n=int(overrides.get("live_min_n", cfg.live_min_n)),
                 live_superiority_n=int(overrides.get("live_superiority_n", cfg.live_superiority_n)),
@@ -1638,6 +1677,22 @@ def run_once(
         timestamp=now.isoformat(),
         dry_run=config.dry_run,
     )
+
+    # A dated retrain freeze (monday audit S5): through its UTC date, nothing trains,
+    # nothing is evaluated, and the audit trail says why.
+    frozen_until = domain_cfg.retrain_frozen_until
+    if frozen_until is not None and now.astimezone(UTC).date() <= frozen_until:
+        outcome.decision = "frozen"
+        outcome.reason = (
+            f"retrain frozen through {frozen_until.isoformat()} (UTC): "
+            f"{domain_cfg.retrain_frozen_reason}"
+        )
+        logger.info("autopilot retrain %s: %s", domain, outcome.reason)
+        _append_audit(
+            audit,
+            {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()},
+        )
+        return outcome
 
     if domain_cfg.evaluate_newest:
         # ── Steps 1-2 (eval-newest): skip training; pick the newest model the
