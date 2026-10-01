@@ -54,14 +54,17 @@ Run once per quarter, or after a model promotion event:
 
 ### 1. Identify deprecated artifacts older than 90 days
 
+The daily `sibyl-cleanup-models` unit runs `scripts/cleanup_models.py`. The manual
+audit is `scripts/model_cleanup_audit.py`, a dry run unless `--execute`:
+
 ```bash
-uv run python scripts/model_cleanup_audit.py --status deprecated --age-days 90
+uv run python scripts/model_cleanup_audit.py --rules deprecated            # list
+uv run python scripts/model_cleanup_audit.py --rules deprecated --execute  # act
 ```
 
-(That script doesn't exist yet — write it when this policy gets its
-first execution. Pattern: walk `models/registry.json`, filter by
-status + `metadata.training_date` or directory mtime, list candidates
-for archival.)
+Both skip a pre-registered challenger family's rows (`PROTECTED_FAMILY_TAGS`, pinned
+equal across the two scripts). The daily one also skips a row whose path is a
+`model_dir` a serving book loads (`retrain_freeze.serving_model_dirs`).
 
 ### 2. Move to `models/_archive/<original_name>/`
 

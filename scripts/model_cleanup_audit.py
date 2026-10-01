@@ -64,6 +64,10 @@ ARCHIVE_DIRNAME: Final[str] = "_archive"
 # strongest "forever" guarantee from CLEANUP_POLICY.md.
 PROTECTED_STATUSES: Final[frozenset[str]] = frozenset({"production", "shadow_production"})
 
+# Pre-registered challenger families (a copy of cleanup_models.PROTECTED_FAMILY_TAGS,
+# pinned equal by a test): rows tagged with one are never touched.
+PROTECTED_FAMILY_TAGS: Final[frozenset[str]] = frozenset({"weather_logit_blend_v1"})
+
 # Hand-curated list of Bayesian models that encode irreproducible Stan
 # posterior draws (see CLEANUP_POLICY.md §"What stays forever"). The
 # policy says ALL ``*_bayesian_v1`` — using a substring match is
@@ -143,6 +147,11 @@ def _is_protected(name: str, entry: dict[str, Any]) -> bool:
     if entry.get("status") in PROTECTED_STATUSES:
         return True
     if name in BAYESIAN_FOREVER:
+        return True
+    # A pre-registered challenger family's row, whatever its status (wxfreeze R2): the
+    # same rule cleanup_models applies, so `--execute` never trims, archives or deletes a
+    # family θ's provenance.
+    if PROTECTED_FAMILY_TAGS.intersection(entry.get("tags") or []):
         return True
     # Already archived — leave alone.
     if entry.get("archived_at"):
