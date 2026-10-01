@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -25,6 +26,13 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "paper_weather_fx.py"
 FORECAST_HIGH_F = 78.0
 FORECAST_LOW_F = 60.0
+# The instant the runner's ladder is minted at. The scanner builds it from the clock with no
+# forecast (`contract_generator.generate_paper_contracts`), so the ladder is SEASONAL: the
+# summer one (highs T70..T100, lows T50..T75) for months 4-9, the winter one (highs
+# T20..T50, lows T10..T35) otherwise. The tests below pin summer legs around a 78/60F
+# forecast. Read off the live clock they passed through September and failed from
+# 2026-10-01T00:00Z, so the ladder is pinned here instead.
+AS_OF = datetime(2026, 9, 15, 12, 0, tzinfo=UTC)
 
 
 def _load_script() -> Any:
@@ -68,12 +76,52 @@ def trader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     module = _load_script()
     monkeypatch.setattr(module.signal, "signal", lambda *_a, **_k: None)
     monkeypatch.setattr(forecast_service, "WeatherForecastService", _FakeForecastService)
-    return module.ForecastExPaperTrader(
+    trader = module.ForecastExPaperTrader(
         model_dir=str(tmp_path / "no_model"),  # CDF path only: deterministic
         horizon_days=1,
         cities=["NYC"],
         checkpoint_path=str(tmp_path / "state.json"),
     )
+    # The runner asks the scanner with no `as_of` (the live clock); mint at AS_OF instead.
+    mint = trader._scanner.generate_candidates
+    monkeypatch.setattr(
+        trader._scanner,
+        "generate_candidates",
+        lambda **kwargs: mint(**{"as_of": AS_OF, **kwargs}),
+    )
+    return trader
+
+
+def _ladders(candidates: list[Any]) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = {}
+    for c in candidates:
+        if c.contract_type in ("daily_high", "daily_low"):
+            out.setdefault(c.contract_type, []).append(float(c.threshold))
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def test_the_fixture_mints_the_summer_ladder_whatever_the_date(trader: Any) -> None:
+    """The precondition every direction assertion below rests on, stated so a moved ladder
+    fails here by name rather than as a KeyError."""
+    ladders = _ladders(trader._scanner.generate_candidates(horizon_days=1))
+    assert ladders == {
+        "daily_high": [70.0, 75.0, 80.0, 85.0, 90.0, 95.0, 100.0],
+        "daily_low": [50.0, 55.0, 60.0, 65.0, 70.0, 75.0],
+    }
+
+
+def test_control_an_october_instant_mints_the_winter_ladder() -> None:
+    """CONTROL: why the pin exists. The same scanner at an October instant mints the winter
+    ladder, which holds none of the legs the direction tests read."""
+    from sibyl.domains.weather.forecastex_scanner import ForecastExWeatherScanner
+
+    october = ForecastExWeatherScanner(cities=["NYC"]).generate_candidates(
+        horizon_days=1, as_of=datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    )
+    assert _ladders(october) == {
+        "daily_high": [20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0],
+        "daily_low": [10.0, 15.0, 20.0, 25.0, 30.0, 35.0],
+    }
 
 
 def _temperature_signals(trader: Any) -> dict[tuple[str, float], dict]:
