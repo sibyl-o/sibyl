@@ -304,6 +304,16 @@ def test_no_alert_suppresses_the_page_only_a_broken_run_still_exits_1(monkeypatc
     assert alert.main(["--probe", probe.name, "--no-alert"]) == alert.BROKEN_EXIT_CODE == 1
 
 
+def test_an_unknown_probe_under_no_alert_is_broken_and_pages_no_one(monkeypatch):
+    # #2397 round 1: a unit naming a probe the registry lacks must FAIL in its baseline week.
+    def unknown(name):
+        raise KeyError(name)
+
+    monkeypatch.setattr(alert, "_notifier", lambda: pytest.fail("--no-alert paged"))
+    monkeypatch.setattr(alert, "_probe_for", unknown)
+    assert alert.main(["--probe", "no_such_probe", "--no-alert"]) == alert.BROKEN_EXIT_CODE == 1
+
+
 @pytest.mark.parametrize(
     "probe",
     [

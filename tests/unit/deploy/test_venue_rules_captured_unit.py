@@ -1,8 +1,9 @@
-"""The captured venue-rules check runs daily, on its own, and pages no one yet (#2397).
+"""The captured venue-rules check runs daily, on its own, and does not page yet (#2397).
 
 ``sibyl-venue-rules-captured`` runs the ``venue_rules_captured`` probe under the generic
-pager with ``--no-alert``: a baseline week before it may page (tau, 2026-10-01). These
-tests pin the wiring. Parse-only; they never start a unit.
+pager with ``--no-alert``: a baseline week before it may page (tau, 2026-10-01). A broken
+run still fails the unit (exit 1). These tests pin the wiring. Parse-only; they never
+start a unit.
 """
 
 from __future__ import annotations
@@ -98,3 +99,10 @@ def test_the_timer_fires_daily_after_the_network_check_in_an_explicit_zone():
     assert _values(TIMER, "Timer", "Persistent") == ["true"]
     assert _values(TIMER, "Timer", "Unit") == ["sibyl-venue-rules-captured.service"]
     assert _values(TIMER, "Install", "WantedBy") == ["timers.target"]
+
+
+def test_the_journal_identity_and_the_hardening_are_pinned():
+    # The baseline week is read from this unit's journal, by its identifier.
+    assert _values(SERVICE, "Service", "SyslogIdentifier") == ["sibyl-venue-rules-captured"]
+    assert _values(SERVICE, "Service", "NoNewPrivileges") == ["yes"]
+    assert _values(TIMER, "Timer", "RandomizedDelaySec") == ["120"]

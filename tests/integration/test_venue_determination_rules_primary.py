@@ -216,23 +216,34 @@ def _probe_rows(tx: _Tx) -> list[dict[str, Any]]:
     return tx.fetch_all_dicts(vr.CAPTURED_ROWS_SQL, (NOW - vr.CAPTURED_WINDOW,))
 
 
-def test_the_probe_reads_every_capture_of_a_ticker_seen_in_the_window_and_nothing_else(
+def test_the_probe_reads_every_clean_capture_of_a_ticker_seen_in_the_window_and_nothing_else(
     sibyl_db,
 ):
-    seen, old_only, crypto, broken = _ticker(), _ticker(), _ticker(), _ticker()
+    seen, old_only, mixed, reach, crypto, broken = (_ticker() for _ in range(6))
+    hour, old = NOW - timedelta(hours=1), NOW - timedelta(days=20)
     with _transaction(sibyl_db) as tx:
-        _seed(tx, seen, "before the window", NOW - timedelta(days=20))  # read: seen later
-        _seed(tx, seen, "in the window", NOW - timedelta(hours=1))
-        _seed(tx, old_only, "never again", NOW - timedelta(days=20))  # not seen: not read
-        _seed(tx, crypto, "another domain", NOW - timedelta(hours=1), domain="crypto")
-        _seed(tx, broken, "unusable", NOW - timedelta(hours=1), fetch_error="HTTP 500")
-        _seed(tx, broken, "unconfirmed", NOW - timedelta(hours=1), attachment="unverifiable")
-        _seed(tx, broken, "no verdict", NOW - timedelta(hours=1), venue_result="")
+        _seed(tx, seen, "before the window", old)  # read: the ticker is seen later
+        _seed(tx, seen, "in the window", hour)
+        _seed(tx, old_only, "never again", old)  # not seen in the window: not read
+        # Round 1, K9: a row that kills each domain filter on its own.
+        _seed(tx, mixed, "weather side", hour)  # the outer filter keeps this one...
+        _seed(tx, mixed, "crypto side", hour, domain="crypto")  # ...and drops this one
+        _seed(tx, reach, "old weather", old)  # read only if a crypto capture could
+        _seed(tx, reach, "new crypto", hour, domain="crypto")  # make the ticker "seen"
+        _seed(tx, crypto, "another domain", hour, domain="crypto")
+        # Clean means a fetch that succeeded for OUR ticker, whatever the verdict (K1).
+        _seed(tx, broken, "unusable", hour, fetch_error="HTTP 500")
+        _seed(tx, broken, "unconfirmed", hour, attachment="unverifiable")
+        _seed(tx, broken, "no verdict", hour, venue_result="")  # an OPEN market: read
         rows = _probe_rows(tx)
-    assert [(r["ticker"], r["rules"]) for r in rows] == [
-        (seen, "before the window"),
-        (seen, "in the window"),
-    ]
+    assert sorted((r["ticker"], r["rules"]) for r in rows) == sorted(
+        [
+            (seen, "before the window"),
+            (seen, "in the window"),
+            (mixed, "weather side"),
+            (broken, "no verdict"),
+        ]
+    )
 
 
 def test_the_probe_finds_a_changed_market_on_a_real_table(sibyl_db):
@@ -244,8 +255,11 @@ def test_the_probe_finds_a_changed_market_on_a_real_table(sibyl_db):
     with _transaction(sibyl_db) as tx:
         _record(tx, _decode(leg, t))  # fetched now: before the probe's window
         _seed(tx, t, leg["rules_primary"], NOW - timedelta(hours=2))
-        _seed(tx, t, leg["rules_primary"].replace("maximum", "average"), NOW - timedelta(hours=1))
+        moved = leg["rules_primary"].replace("(CLIMDW)", "(CLIORD)")  # a station swap
+        _seed(tx, t, moved, NOW - timedelta(hours=1))
         (result,) = run_probes([vr.VenueRulesCapturedProbe(db=tx, clock=lambda: NOW)])
     (critical,) = [f for f in result.findings if f.severity == Severity.CRITICAL]
-    (entry,) = critical.measured["drift"]["KXHIGHCHI"]
-    assert (entry["kind"], entry["tickers"]) == ("rules_changed_in_market", [t])
+    entries = {e["kind"]: e for e in critical.measured["drift"]["KXHIGHCHI"]}
+    changed = entries["rules_changed_in_market"]
+    assert changed["tickers"] == [t]
+    assert changed["texts"][t] == sorted({leg["rules_primary"], moved})
