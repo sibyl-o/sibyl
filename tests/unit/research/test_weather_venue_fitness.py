@@ -51,6 +51,9 @@ class _FakeDB:
 
     cohort: list[dict[str, Any]]
     captures: dict[str, list[str]] = field(default_factory=dict)
+    #: ticker -> the ``venue_settlement_value`` strings of its finalized ``scalar``
+    #: captures (#2393), as ``final_scalar_values`` aggregates them.
+    scalar_values: dict[str, list[str | None]] = field(default_factory=dict)
     also_captured: set[str] = field(default_factory=set)
     fail_verdicts: bool = False
     determined_since: dict[str, datetime] = field(default_factory=dict)
@@ -90,6 +93,9 @@ class _FakeDB:
                     if t in self.determined_since
                     else None,
                     "first_unfinalized_at": self.determined_since.get(t),
+                    "final_scalar_values": None
+                    if t in self.determined_since or t not in self.scalar_values
+                    else list(dict.fromkeys(self.scalar_values[t])),
                 }
                 for t in keys
                 if t in self.captures
@@ -169,6 +175,8 @@ def _db_of(*events: tuple[list[dict[str, Any]], dict[str, list[str]]]) -> _FakeD
     for cohort, captures in events:
         db.cohort += cohort
         db.captures.update(captures)
+        # A capture map may carry the scalar captures' settlement values (#2393).
+        db.scalar_values.update(getattr(captures, "scalar_values", {}))
     return db
 
 

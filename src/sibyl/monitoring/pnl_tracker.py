@@ -784,6 +784,52 @@ class PnLTracker:
         )
         return self._realized_pnl_cents - realized_before
 
+    def settle_contract_at(self, contract_id: str, yes_payout_cents: int) -> int | None:
+        """Settle an expired binary contract at the venue's PRICE, not 100/0 (#2393).
+
+        A "last fair price" settle pays a YES contract ``yes_payout_cents`` and a NO
+        contract ``100 - yes_payout_cents``, per contract, in whole cents (KXHIGHMIA-26APR11
+        paid 99 and 1). Realized = payout - the EXACT FIFO cost basis, as
+        :meth:`settle_contract` books it. Returns the realized P&L, or ``None`` when there
+        is no open YES/NO position; a directional (BUY/SELL) position is refused, as
+        :meth:`record_settlement` refuses it. A payout that is not an int in [0, 100]
+        raises: money here is never a float and never out of range.
+        """
+        if (
+            isinstance(yes_payout_cents, bool)
+            or not isinstance(yes_payout_cents, int)
+            or not 0 <= yes_payout_cents <= 100
+        ):
+            raise ValueError(
+                f"settle_contract_at: yes_payout_cents must be an int in [0, 100], "
+                f"got {yes_payout_cents!r}"
+            )
+        pos = self._positions.get(contract_id)
+        if pos is None or pos.quantity <= 0:
+            return None
+        if pos.side not in (Side.YES, Side.NO):
+            logger.error(
+                "settle_contract_at called on DIRECTIONAL position %s (side=%s) — only a "
+                "YES/NO contract settles at a venue price",
+                contract_id,
+                pos.side.value,
+            )
+            return None
+        total_cost = sum(price * qty for price, qty in pos.fills_fifo)
+        total_qty = sum(qty for _, qty in pos.fills_fifo)
+        if total_qty <= 0:
+            return None
+        per_contract = yes_payout_cents if pos.side == Side.YES else 100 - yes_payout_cents
+        payout = per_contract * total_qty
+        pnl = payout - total_cost
+        self._realized_pnl_cents += pnl
+        self._cash_cents += payout
+        self._trade_count += 1
+        if pnl > 0:
+            self._winning_trades += 1
+        del self._positions[contract_id]
+        return pnl
+
     def preview_settlement(self, contract_id: str, market_outcome_yes: bool) -> int | None:
         """What :meth:`settle_contract` WOULD book for this outcome, changing nothing.
 
@@ -804,6 +850,22 @@ class PnLTracker:
             return 0
         favorable = market_outcome_yes if pos.side == Side.YES else not market_outcome_yes
         return (100 * total_qty if favorable else 0) - total_cost
+
+    def preview_settlement_at(self, contract_id: str, yes_payout_cents: int) -> int | None:
+        """What :meth:`settle_contract_at` WOULD book at this YES price, changing nothing:
+        a "last fair price" settle priced for R3 (#2393). ``0`` for a directional position
+        and ``None`` with none open, as :meth:`preview_settlement`."""
+        pos = self._positions.get(contract_id)
+        if pos is None or pos.quantity <= 0:
+            return None
+        total_cost = sum(price * qty for price, qty in pos.fills_fifo)
+        total_qty = sum(qty for _, qty in pos.fills_fifo)
+        if total_qty <= 0:
+            return None
+        if pos.side in (Side.BUY, Side.SELL):
+            return 0
+        per_contract = yes_payout_cents if pos.side == Side.YES else 100 - yes_payout_cents
+        return per_contract * total_qty - total_cost
 
     # ------------------------------------------------------------------
     # Summary

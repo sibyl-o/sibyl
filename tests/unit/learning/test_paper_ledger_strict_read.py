@@ -211,7 +211,9 @@ FOLD_BRANCH_CASES = {
     ("fill", "skip"): _ev("fill", side="corrupt-side"),
     ("adjustment", "moves nothing without realized"): _ev("adjustment", realized_pnl_cents=None),
     ("mtm", "moves nothing without realized"): _ev("mtm", realized_pnl_cents=None),
-    ("settlement", "price encoding"): _ev("settlement", price_cents=50),
+    # A settlement price is what the venue paid a YES contract, an int in [0, 100]: 0/100
+    # for yes/no, 1..99 for a last fair price (#2393). 150 is still a misread.
+    ("settlement", "price encoding"): _ev("settlement", price_cents=150),
     # With an int realized, so only the unknown-type rule can refuse it (tau's verify: a
     # realized-less case was refused by the realized rule first, masking the type rule).
     ("*", "unknown type"): _ev("adjustment", event_type="refund", realized_pnl_cents=5),
@@ -244,12 +246,14 @@ def test_every_fold_skip_branch_has_a_strict_refusal():
         _ev("adjustment", contract_id=pl.BANKROLL_CONTRACT_ID, price_cents="141397",
             realized_pnl_cents=None),
         _ev("adjustment", contract_id=pl.BANKROLL_CONTRACT_ID + "-x", realized_pnl_cents=None),
+        _ev("settlement", price_cents=101), _ev("settlement", price_cents=-1),
     ],
     ids=["qty-0", "qty-negative", "qty-str", "qty-bool", "fill-price-0", "fill-price-100",
          "fill-price-150", "fee-negative", "fee-none", "settle-price-none", "realized-str",
          "naive-time", "no-time", "empty-contract", "no-contract", "empty-key",
          "settle-realized-none", "settle-realized-str", "bankroll-price-none",
-         "bankroll-price-str", "bankroll-prefix-is-not-bankroll"],
+         "bankroll-price-str", "bankroll-prefix-is-not-bankroll", "settle-price-101",
+         "settle-price-minus-1"],
 )  # fmt: skip
 def test_the_strict_reader_refuses_a_row_the_fold_would_misread(ev):
     with pytest.raises(pl.MalformedLedgerEvent):
@@ -264,9 +268,13 @@ def test_the_strict_reader_refuses_a_row_the_fold_would_misread(ev):
         _ev("adjustment"), _ev("mtm"),
         _ev("adjustment", contract_id=pl.BANKROLL_CONTRACT_ID, price_cents=141397,
             realized_pnl_cents=None, idempotency_key="paper-weather:bankroll_reseed:a1"),
+        # A last fair price settle (#2393): the venue paid 99c / 1c a YES contract.
+        _ev("settlement", price_cents=99, realized_pnl_cents=590),
+        _ev("settlement", price_cents=1, realized_pnl_cents=-390),
     ],
     ids=["fill", "fill-no-at-1", "fill-at-99", "settle-yes", "settle-no", "adjustment",
-         "mtm", "bankroll-reseed-row"],
+         "mtm", "bankroll-reseed-row", "settle-last-fair-price-99",
+         "settle-last-fair-price-1"],
 )  # fmt: skip
 def test_control_every_row_shape_the_real_ledgers_hold_is_accepted(ev):
     """The shapes gmk's weather ledgers hold (7,124 rows at 2026-09-29 18:58Z: fill sides

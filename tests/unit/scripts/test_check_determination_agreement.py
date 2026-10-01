@@ -598,7 +598,7 @@ class TestLoadDoesNotNarrow:
         ledger_rows, dets, orphans = mod._load(db, "weather", NOW - timedelta(hours=720))
         assert len(ledger_rows) == 5
         assert {r["contract_id"] for r in ledger_rows} == {f"C{i}" for i in range(5)}
-        assert orphans == 0
+        assert orphans == frozenset()
 
     def test_load_issues_the_ledger_query_first_and_keys_determinations_off_it(self):
         mod = _mod()
@@ -1262,3 +1262,85 @@ class TestUnlabelledVenueCopiesAreCountedNotFailed:
         monkeypatch.setattr(mod, "_utcnow", lambda: LATER_NOW)
         assert mod.main([]) == 0
         assert "WARN" not in capsys.readouterr().out
+
+
+class TestTheLastFairPriceCount:
+    """#2393: finalized scalar captures, counted per CONTRACT in their own report field, and
+    never in ``state_counts`` (a per-row partition R1 sums)."""
+
+    def test_the_render_shows_the_count(self):
+        mod, report = _evaluate([_row("A", True)], [_det("A", "yes"), _det("S", "scalar")])
+        assert report.venue_settled_scalar == 1
+        assert "venue settled at a price  : 1 contract(s)" in mod._render(report, window_hours=720)
+
+    @pytest.mark.parametrize(
+        "det",
+        [
+            _det("S", "scalar", venue_status="determined"),
+            _det("S", "scalar", fetch_error="HTTP 500"),
+            _det("S", "scalar", attachment="unverifiable"),
+        ],
+        ids=["determined-only", "failed-fetch", "unverifiable"],
+    )
+    def test_only_a_usable_finalized_scalar_counts(self, det):
+        _, report = _evaluate([_row("A", True)], [_det("A", "yes"), det])
+        assert report.venue_settled_scalar == 0
+
+    def test_it_counts_contracts_not_captures_and_stays_out_of_the_row_partition(self):
+        dets = [
+            _det("A", "yes"),
+            _det("S", "scalar", determination_id="s1"),
+            _det("S", "scalar", determination_id="s2"),
+        ]
+        _, report = _evaluate([_row("A", True)], dets)
+        assert report.venue_settled_scalar == 1
+        assert sum(report.state_counts.values()) == report.expected_rows == 1
+
+
+class TestTheOrphanCaveatCountsSettlerFailuresOnly:
+    """#2393 round 2: a last-fair-price cell has no settled ledger row by design (its
+    record-only row is excluded), so it is not counted as a market the settler left open."""
+
+    @staticmethod
+    def _reasons(monkeypatch, tmp_path, orphans, freshness):
+        import json as _json
+
+        db = _FakeDb(  # both arms agree: a PASS, the only verdict that carries the caveat
+            ledger=[_row("A", True), _row("B", False, prediction_id="p2")],
+            determinations=[_det("A", "yes"), _det("B", "no")],
+            freshness=freshness,
+            orphans=[{"requested_ticker": t} for t in orphans],
+        )
+        out = tmp_path / "r.json"
+        assert TestMainEndToEnd._run(monkeypatch, db, ["--json", str(out)]) == 0
+        report = _json.loads(out.read_text())
+        return report["venue_settled_ledger_open"], [
+            r for r in report["reasons"] if r.startswith("CAVEAT")
+        ]
+
+    def test_an_excluded_priced_cell_alone_raises_no_caveat(self, monkeypatch, tmp_path):
+        total, caveats = self._reasons(
+            monkeypatch, tmp_path, ["S"], [_det("S", "scalar", determination_id="s1")]
+        )
+        assert (total, caveats) == (1, [])
+
+    def test_a_settler_orphan_is_counted_and_the_priced_cell_named_apart(
+        self, monkeypatch, tmp_path
+    ):
+        total, (caveat,) = self._reasons(
+            monkeypatch, tmp_path, ["S", "O"], [_det("S", "scalar", determination_id="s1")]
+        )
+        assert total == 2
+        assert caveat.startswith("CAVEAT: 1 market(s)")
+        assert "Not counted: 1 last-fair-price cell(s)" in caveat
+
+    def test_control_a_determined_only_scalar_orphan_is_still_a_settler_orphan(
+        self, monkeypatch, tmp_path
+    ):
+        _, (caveat,) = self._reasons(
+            monkeypatch,
+            tmp_path,
+            ["S"],
+            [_det("S", "scalar", determination_id="s1", venue_status="determined")],
+        )
+        assert caveat.startswith("CAVEAT: 1 market(s)") and "Not counted" not in caveat

@@ -49,22 +49,23 @@ def _open(report) -> list[tuple[str, int]]:
     return [(b.branch, b.issue) for b in report.open]
 
 
-def test_at_head_it_fails_naming_the_three_unhandled_branches():
-    """Today's registry (B4 was fixed by #2395, B8 by #2396). This test is EXPECTED to
-    change when a branch is fixed: the fix removes its xfail, and this list shrinks with it."""
+def test_at_head_it_fails_naming_the_unhandled_branches():
+    """Today's registry (B4 was fixed by #2395, B8 by #2396, B3 by #2393). This test is
+    EXPECTED to change when a branch is fixed: the fix removes its xfail, and this list
+    shrinks with it."""
     report = R4.read(REPO, ref=None)
     assert report.state == "FAIL", report
-    assert _open(report) == [("B3", 2393), ("B6", 2394), ("B9", 2397)]
+    assert _open(report) == [("B6", 2394), ("B9", 2397)]
     assert report.problems == []
 
 
 def test_the_row_names_each_branch_its_issue_and_its_test_count():
     state, detail = R4.row(R4.read(REPO, ref=None))
     assert state == "FAIL"
-    assert "B3 #2393 (4 tests)" in detail
+    assert "B3" not in detail
     assert "B6 #2394 (1 test)" in detail
     assert "B9 #2397 (1 test)" in detail and "B8 #2396" not in detail
-    assert "3 unhandled settlement-rule branch(es)" in detail
+    assert "2 unhandled settlement-rule branch(es)" in detail
 
 
 def test_fixing_one_branch_removes_exactly_it_from_the_list(tmp_path):
@@ -80,7 +81,7 @@ def test_fixing_one_branch_removes_exactly_it_from_the_list(tmp_path):
 
     report = R4.read(_tree(tmp_path, drop_b9), ref=None)
     assert report.state == "FAIL"
-    assert _open(report) == [("B3", 2393), ("B6", 2394)]
+    assert _open(report) == [("B6", 2394)]
 
 
 def test_control_an_unrelated_edit_changes_nothing(tmp_path):

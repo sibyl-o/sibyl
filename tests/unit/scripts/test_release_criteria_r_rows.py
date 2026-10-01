@@ -271,7 +271,8 @@ def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     # R4/weather is DERIVED from the R4 fixture registry (tau's ruling, 2026-09-30), never
     # a hard-coded string: FAIL naming each unhandled branch and its issue.
     assert rows["R4/weather"][0] == "FAIL", rows["R4/weather"]
-    assert "B3 #2393" in rows["R4/weather"][1] and "B9 #2397" in rows["R4/weather"][1]
+    assert "B6 #2394" in rows["R4/weather"][1] and "B9 #2397" in rows["R4/weather"][1]
+    assert "B3 #2393" not in rows["R4/weather"][1], "B3 was fixed by #2393"
     for d in _DOMAINS:
         if d != "weather":
             assert rows[f"R4/{d}"][0] == "NOT INSTRUMENTED", d
@@ -1171,6 +1172,100 @@ def test_check_r1_fails_a_domain_the_probe_did_not_answer_for(tmp_path: Path) ->
     partial = "".join(line + "\n" for line in PROD_R1.splitlines() if '"nfl"' not in line)
     assert _r(tmp_path, "R1", "nfl", "check_r1", r1=partial)[0] == "FAIL"
     assert _r(tmp_path, "R1", "weather", "check_r1", r1=partial)[0] == "PASS"
+
+
+# #2393 round 1 (F1): a finalized last-fair-price capture must not turn R1 red. The real
+# agreement check runs end to end (its own SQL constants answered by a fake db), its JSON
+# goes through the probe's own key filter (r1_probe_script's ``keep``), and the real
+# r1_classify reads it.
+
+
+def _agreement_module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "check_determination_agreement", _REPO / "scripts" / "check_determination_agreement.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # its dataclasses resolve their module by name
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _r1_probe_line_through_main(monkeypatch, tmp_path: Path, *, with_scalar: bool):
+    from datetime import UTC, datetime, timedelta
+
+    mod = _agreement_module()
+    now = datetime(2026, 10, 1, 12, tzinfo=UTC)
+
+    def cap(ticker, result, did):
+        return {
+            "determination_id": did, "requested_ticker": ticker, "venue_ticker": ticker,
+            "venue_result": result, "venue_status": "finalized", "attachment": "confirmed",
+            "fetched_at": now - timedelta(hours=2), "http_status": 200, "fetch_error": None,
+        }  # fmt: skip
+
+    def row(cid, outcome, pid):
+        return {
+            "prediction_id": pid, "contract_id": cid, "model_id": "m", "model_version": "1",
+            "outcome": outcome, "settled_at": now - timedelta(hours=3),
+            "settle_reason": "forecast", "quarantined": False, "quarantine_reason": None,
+        }  # fmt: skip
+
+    ledger = [
+        row("KXHIGHMIA-26SEP29-B76.5", False, "p1"),
+        row("KXHIGHMIA-26SEP29-B78.5", True, "p2"),
+        row("KXHIGHCHI-26SEP29-B70.5", False, "p3"),
+        row("KXHIGHCHI-26SEP29-B72.5", True, "p4"),
+    ]
+    joined = [
+        cap("KXHIGHMIA-26SEP29-B76.5", "no", "d1"),
+        cap("KXHIGHMIA-26SEP29-B78.5", "yes", "d2"),
+        cap("KXHIGHCHI-26SEP29-B70.5", "no", "d3"),
+        cap("KXHIGHCHI-26SEP29-B72.5", "yes", "d4"),
+    ]
+    freshness = list(joined)
+    if with_scalar:
+        # A last-fair-price cell: its record-only row is excluded (never settled), so only
+        # the domain-wide freshness read sees its capture.
+        freshness.append(cap("KXHIGHNY-26SEP29-B80.5", "scalar", "d5"))
+
+    class _Db:
+        def fetch_all_dicts(self, sql, params=None):
+            if sql is mod._LEDGER_SQL:
+                return [dict(r) for r in ledger]
+            if sql is mod._DETERMINATION_SQL:
+                return [dict(d) for d in joined if d["requested_ticker"] in params[0]]
+            if sql is mod._FRESHNESS_SQL:
+                return [dict(d) for d in freshness]
+            if sql is mod._VENUE_SETTLED_SQL:
+                return []
+            raise AssertionError(sql)
+
+    import sibyl.db as sibyl_db
+
+    monkeypatch.setattr(sibyl_db, "get_db", lambda: _Db())
+    monkeypatch.setattr(mod, "_utcnow", lambda: now)
+    out = tmp_path / "r1.json"
+    mod.main(["--domain", "weather", "--since-hours", "720", "--json", str(out)])
+    report = json.loads(out.read_text())
+    keep = ("expected_rows", "state_counts", "capture_age_hours", "capture_age_unmeasurable")
+    script_keep = (
+        'keep = ("expected_rows", "state_counts", "capture_age_hours", "capture_age_unmeasurable")'
+    )
+    assert script_keep in _SCRIPT.read_text(), "the R1 probe's key filter moved"
+    assert script_keep == "keep = " + json.dumps(list(keep)).replace("[", "(").replace("]", ")")
+    return json.dumps(dict({k: report.get(k) for k in keep}, domain="weather")), report
+
+
+@pytest.mark.parametrize("with_scalar", [False, True], ids=["control", "scalar-capture"])
+def test_a_finalized_scalar_capture_keeps_r1_passing(monkeypatch, tmp_path, with_scalar):
+    line, report = _r1_probe_line_through_main(monkeypatch, tmp_path, with_scalar=with_scalar)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert sum(report["state_counts"].values()) == report["expected_rows"] == 4
+    assert report["venue_settled_scalar"] == (1 if with_scalar else 0)
+    status, detail = _r1(tmp_path, line)
+    assert status == "PASS", (status, detail, line)
 
 
 def test_check_r1_with_no_probe_output_is_skip(tmp_path: Path) -> None:

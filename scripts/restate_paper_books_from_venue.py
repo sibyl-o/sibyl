@@ -486,7 +486,10 @@ def _stranded_equity_move(
         sim.record_adjustment(r.amount_cents, key=r.key)
     before = sim.total_equity_cents
     for cid in stranded:
-        sim.settle_contract(cid, verdicts.decided[cid])
+        if cid in verdicts.fractional:  # a "last fair price" settle (#2393): at that price
+            sim.settle_contract_at(cid, verdicts.fractional[cid])
+        else:
+            sim.settle_contract(cid, verdicts.decided[cid])
     return sim.total_equity_cents - before
 
 
@@ -616,9 +619,12 @@ def plan_book(
     stranded = tuple(
         cid
         for cid in sorted(restated.open_position_ids)
-        if cid in verdicts.decided
-        and cid not in verdicts.unfinalized
-        and cid not in verdicts.contradictory
+        if (
+            cid in verdicts.decided
+            and cid not in verdicts.unfinalized
+            and cid not in verdicts.contradictory
+        )
+        or cid in verdicts.fractional  # finalized at a price (#2393): final too
     )
 
     # THE DEPOSIT, RESUMABLE (round 2). This action's rows are its key and derived top-ups.
@@ -814,7 +820,10 @@ def rebaseline_reason(book: Book, g: Gap, verdicts: VenueVerdicts, rec: Reconcil
     lots = []
     for cid, cost in g.log_only_open:
         v = verdicts.decided.get(cid)
-        verdict = "no venue verdict" if v is None else ("YES" if v else "NO")
+        if cid in verdicts.fractional:  # finalized at a price (#2393)
+            verdict = f"venue last fair price {verdicts.fractional[cid]}c"
+        else:
+            verdict = "no venue verdict" if v is None else ("YES" if v else "NO")
         lots.append(f"{cid} (cost {cost}c, {verdict})")
     shift = (
         g.realized_cents

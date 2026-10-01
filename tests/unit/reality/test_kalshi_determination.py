@@ -154,6 +154,36 @@ class TestExpirationValue:
         assert det.venue_expiration_value == "77583.15"
         assert isinstance(det.venue_expiration_value, str)
 
+    def test_the_settlement_value_is_copied_verbatim(self):
+        # #2393: KXHIGHMIA-26APR11-B80.5 settled result='scalar' at '0.9900' (archive,
+        # 2026-09-27). The venue's bytes, never a float, and the verdict stays usable.
+        det = fetch_determination(
+            _Client(
+                [
+                    _Response(
+                        200,
+                        _market(
+                            ticker="T", result="scalar", status="finalized",
+                            expiration_value="", settlement_value_dollars="0.9900",
+                        ),
+                    )
+                ]
+            ),
+            "T",
+        )  # fmt: skip
+        assert det.venue_settlement_value == "0.9900"
+        assert (det.venue_result, det.is_usable) == ("scalar", True)
+
+    def test_a_non_string_settlement_value_is_dropped_and_named_never_fatal(self):
+        det = fetch_determination(
+            _Client(
+                [_Response(200, _market(ticker="T", result="no", settlement_value_dollars=0.0))]
+            ),
+            "T",
+        )
+        assert det.venue_settlement_value is None
+        assert det.is_usable and "settlement_value_dollars" in (det.scalar_anomaly or "")
+
     def test_trailing_zeros_survive(self):
         # The venue sent "75.00" for KXHIGHCHI-26SEP16-T78 (live probe 2026-09-20).
         # Any parse-and-reformat round trip loses the second decimal; this pins that

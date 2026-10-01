@@ -336,6 +336,16 @@ class AgreementReport:
     # means our settler is not resolving markets the venue has resolved.
     venue_settled_ledger_open: int = 0
 
+    # Informational, NOT part of the verdict (#2393): contracts the venue FINALIZED at a
+    # price, a "last fair price" settle (``result='scalar'``), among the usable captures
+    # this run read. Counted per CONTRACT, so NOT in ``state_counts``: that is a per-ROW
+    # partition of the ledger rows (``r1_classify`` sums it against ``expected_rows`` and
+    # FAILs an unknown key), and these cells have no settled row (a record-only row is
+    # excluded under ``venue_fractional_settle``, never settled). Broader than the store's
+    # ``VenueVerdicts.fractional`` by design: it shows the venue's verdict, whether or not
+    # its value parses to a payout.
+    venue_settled_scalar: int = 0
+
     # Informational, NOT part of the verdict (#2349): weather rows in the window settled
     # after `UNLABELLED_COPY_EPOCH` with `settle_reason` NULL. Each is a venue copy
     # compared as a derived verdict; the run WARNS when this is above zero.
@@ -352,6 +362,18 @@ class AgreementReport:
         )
         out["mismatch_examples"] = self.mismatch_examples
         return out
+
+
+def _finalized_scalar_contracts(determinations: list[dict[str, Any]]) -> set[str]:
+    """Contracts with a usable capture the venue FINALIZED at a price, a "last fair price"
+    settle (``result='scalar'``, #2393)."""
+    return {
+        str(d.get("requested_ticker") or "")
+        for d in determinations
+        if _usable(d)
+        and str(d.get("venue_result") or "").strip().lower() == "scalar"
+        and str(d.get("venue_status") or "").strip().lower() == "finalized"
+    } - {""}
 
 
 def _usable(determination: dict[str, Any]) -> bool:
@@ -556,6 +578,7 @@ def evaluate_agreement(
         )
 
     report.state_counts = dict(Counter(v.state for v in verdicts))
+    report.venue_settled_scalar = len(_finalized_scalar_contracts(usable_determinations))
     report.distinct_contracts_with_determination = len(contracts_with_determination)
     report.agreements = report.state_counts.get(AGREE, 0)
     report.mismatches = report.state_counts.get(MISMATCH, 0)
@@ -780,7 +803,7 @@ SELECT DISTINCT d.requested_ticker
    AND d.fetched_at >= %s
    AND d.fetch_error IS NULL
    AND d.attachment = 'confirmed'
-   AND d.venue_result IN ('yes', 'no')
+   AND d.venue_result IN ('yes', 'no', 'scalar')
    AND l.prediction_id IS NULL
 """
 
@@ -813,7 +836,11 @@ def _load(db: Any, domain: str, since: datetime) -> tuple[list[dict], list[dict]
         if str(row.get("determination_id")) not in known:
             determinations.append(row)
     orphans = db.fetch_all_dicts(_VENUE_SETTLED_SQL, (domain, since))
-    return ledger_rows, determinations, len(orphans)
+    return (
+        ledger_rows,
+        determinations,
+        frozenset(str(r.get("requested_ticker") or "") for r in orphans) - {""},
+    )
 
 
 def _render(report: AgreementReport, *, window_hours: float) -> str:
@@ -859,6 +886,8 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    age (hours)             : {report.settlement_age_hours}"
         + ("  [UNMEASURABLE]" if report.settlement_age_unmeasurable else ""),
         f"    venue-settled, ledger open: {report.venue_settled_ledger_open} (informational)",
+        f"    venue settled at a price  : {report.venue_settled_scalar} contract(s) (a last "
+        "fair price, result 'scalar'; informational)",
         f"    unlabelled venue copies   : {report.unlabelled_copies_after_epoch} "
         f"(settle_reason NULL/empty after {UNLABELLED_COPY_EPOCH.isoformat()}; informational"
         + (", WARN)" if report.unlabelled_copies_after_epoch else ")"),
@@ -921,16 +950,27 @@ def main(argv: list[str] | None = None) -> int:
         max_capture_age_hours=args.max_capture_age_hours,
         max_settlement_age_hours=args.max_settlement_age_hours,
     )
-    report.venue_settled_ledger_open = orphans
-    if orphans and report.verdict == PASS:
+    report.venue_settled_ledger_open = len(orphans)
+    # A last-fair-price cell (#2393) never gets a settled ledger row: its record-only row
+    # is excluded by design. It is an orphan the settler did NOT fail on, so the caveat
+    # counts it apart (it is in ``venue_settled_scalar`` too).
+    priced = orphans & _finalized_scalar_contracts(determinations)
+    unsettled = len(orphans) - len(priced)
+    if unsettled and report.verdict == PASS:
         # Not a verdict state — see the field's docstring — but a green run must
         # carry the caveat rather than print it under a heading nobody reads.
         report.reasons.append(
-            f"CAVEAT: {orphans} market(s) the venue settled carry no settled ledger "
+            f"CAVEAT: {unsettled} market(s) the venue settled carry no settled ledger "
             "row in this window. In-flight settlements land here legitimately; a "
             "persistently large value means our settler is not resolving markets "
             "the venue has resolved. Promoting this to a verdict state is an "
             "operator decision (see src/sibyl/reality/README.md)"
+            + (
+                f". Not counted: {len(priced)} last-fair-price cell(s), excluded from "
+                "settlement by design (#2393)"
+                if priced
+                else ""
+            )
         )
     if report.unlabelled_copies_after_epoch:
         # #2349. Whatever the verdict: a WARN, never a state. The verdict above never

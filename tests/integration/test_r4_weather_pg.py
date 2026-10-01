@@ -223,7 +223,6 @@ def test_a_failure_mid_transaction_leaves_no_row(sibyl_db):
 EXPECTED_XFAILS = frozenset(
     {
         "test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict",
-        "test_b3_the_orphan_query_counts_a_scalar_capture",
     }
 )
 
@@ -330,12 +329,6 @@ def _orphans_around_recording(sibyl_db: Any, ticker: str) -> tuple[int, int]:
     return before, after
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=RequirementUnmet,
-    reason="#2393: the agreement check's orphan count sees a finalized 'scalar' capture; "
-    "its query admits only venue_result IN ('yes', 'no')",
-)
 def test_b3_the_orphan_query_counts_a_scalar_capture(sibyl_db: Any) -> None:
     det = r4._decode(r4._listing(B3_EVENT, "archive_event")[B3_SCALAR])
     require((det.venue_result, det.venue_status, det.is_usable) == ("scalar", "finalized", True),

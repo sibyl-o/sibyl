@@ -80,6 +80,7 @@ class Book:
         self.unfinalized: dict[str, datetime] = {}
         self.contradictory: set[str] = set()
         self.unreadable: set[str] = set()
+        self.fractional: dict[str, int] = {}
         self._n = 0
 
     def agreeing(self, settled_at: datetime, *, yes: bool = True) -> str:
@@ -103,6 +104,7 @@ class Book:
             contradictory=frozenset(self.contradictory),
             unreadable=frozenset(self.unreadable),
             unfinalized=dict(self.unfinalized),
+            fractional=dict(self.fractional),
         )
 
     def checkpoint(self) -> PnLTracker:
@@ -579,15 +581,55 @@ def _held(b: Book, cid: str, at: datetime, key: str) -> None:
     b.events.append(fill(cid, "yes", 40, 1, key, at))
 
 
-def test_an_old_position_the_store_finalized_from_the_archive_is_stranded():
-    """Live-404, archive-finalized: the store holds the archive's finalized capture."""
+@pytest.mark.parametrize("final", ["yes-no", "last-fair-price"])
+def test_an_old_position_the_store_finalized_from_the_archive_is_stranded(final):
+    """Live-404, archive-finalized: the store holds the archive's finalized capture. A
+    market finalized at a price (#2393 round 1, F2) is final too, and named as such."""
     b = passing()
     cid = _ticker(OLD, 71)
     _held(b, cid, OLD, "f-old-final")
-    b.decided[cid] = True  # finalized (not in unfinalized)
+    if final == "yes-no":
+        b.decided[cid] = True  # finalized (not in unfinalized)
+    else:
+        b.fractional[cid] = 99
     r = b.grade()
     assert r.state is R.State.FAIL and r.stranded == [cid]
     assert r.unresolved == []  # stranded, and named once
+    named = any("venue's last fair price, 99c" in reason for reason in r.reasons)
+    assert named is (final == "last-fair-price"), r.reasons
+
+
+@pytest.mark.parametrize("final", ["yes-no", "last-fair-price"])
+def test_a_position_only_the_checkpoint_holds_on_a_finalized_market_is_stranded(final):
+    """The reconciliation's own stranded list covers the LEDGER's open lots; a position the
+    checkpoint holds and the ledger does not is check_r3's ``_final`` alone (#2393 round 1,
+    F2: a market finalized at a price is final there too)."""
+    from sibyl.markets.base import Side
+
+    b = passing()
+    cid = _ticker(LOOK - timedelta(days=2), 78)
+    if final == "yes-no":
+        b.decided[cid] = True
+    else:
+        b.fractional[cid] = 99
+    checkpoint = b.checkpoint()
+    checkpoint.record_fill(cid, Side.YES, 40, 1)
+    r = b.grade(checkpoint=checkpoint)
+    assert r.state is R.State.FAIL
+    assert cid in r.stranded, (r.stranded, r.reasons)
+
+
+@pytest.mark.parametrize("final", ["yes-no", "last-fair-price"])
+def test_a_recent_position_on_a_finalized_market_is_stranded(final):
+    b = passing()
+    cid = _ticker(LOOK - timedelta(days=2), 77)
+    _held(b, cid, LOOK - timedelta(days=2), "f-held")
+    if final == "yes-no":
+        b.decided[cid] = True
+    else:
+        b.fractional[cid] = 99
+    r = b.grade()
+    assert r.state is R.State.FAIL and r.stranded == [cid], (r.stranded, r.reasons)
 
 
 @pytest.mark.parametrize(

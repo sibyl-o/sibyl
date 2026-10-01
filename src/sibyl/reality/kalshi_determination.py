@@ -153,11 +153,16 @@ class VenueDetermination:
     #: string it arrived as. Defaulted so that constructing a determination without
     #: it stays legal; every code path in this module passes it explicitly.
     venue_expiration_value: str | None = None
-    #: Why the scalar is NULL when the venue DID send the key — set only when
-    #: ``expiration_value`` arrived as a non-string. Deliberately NOT folded into
-    #: ``fetch_error``: that would make ``is_usable`` False and discard a verdict
-    #: over a field nothing reads, which is the thing this class refuses to do.
-    #: Not persisted; 070 stores the scalar, not the story of its absence.
+    #: The venue's ``settlement_value_dollars`` — what it paid a YES contract — as the
+    #: string it arrived as (migration 073, #2393). ``None`` as for the scalar above.
+    venue_settlement_value: str | None = None
+    #: Why an OBSERVATION field is NULL when the venue DID send its key — set when
+    #: ``expiration_value`` or ``settlement_value_dollars`` (073, #2393) arrived as a
+    #: non-string. Deliberately NOT folded into ``fetch_error``: that would make
+    #: ``is_usable`` False and discard the venue's verdict over a field that is evidence
+    #: ABOUT the settlement, which is the thing this class refuses to do. (The money path
+    #: reads ``settlement_value_dollars``; a NULL there leaves a scalar verdict unreadable,
+    #: never paid.) Not persisted; the table stores the value, not the story of its absence.
     scalar_anomaly: str | None = None
 
     @property
@@ -214,8 +219,11 @@ class VenueDetermination:
 USABILITY_KEYS: tuple[str, ...] = ("ticker", "result", "status")
 
 #: Keys transcribed as evidence ABOUT the settlement rather than as the verdict itself.
-#: A type error here is reported and dropped, never fatal.
-OBSERVATION_KEYS: tuple[str, ...] = ("expiration_value",)
+#: A type error here is reported and dropped, never fatal. ``settlement_value_dollars``
+#: (migration 073, #2393) is what the venue PAID a YES contract: ``'1.0000'``/``'0.0000'``
+#: for a yes/no market, and for a "last fair price" settle (``result='scalar'``) the
+#: price itself, e.g. ``'0.9900'``. It is the one place the venue states that payout.
+OBSERVATION_KEYS: tuple[str, ...] = ("expiration_value", "settlement_value_dollars")
 
 #: The venue keys copied out, in order. DERIVED, deliberately: a new key cannot be
 #: transcribed without first being declared fatal or non-fatal above. An earlier
@@ -369,6 +377,7 @@ def _fetch_one(
             venue_result=fields["result"],
             venue_status=fields["status"],
             venue_expiration_value=fields["expiration_value"],
+            venue_settlement_value=fields["settlement_value_dollars"],
             scalar_anomaly=scalar_anomaly,
             fetched_at=datetime.now(UTC),
             source_url=url,
