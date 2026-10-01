@@ -116,7 +116,8 @@ VALID_STRATEGIES = (
     # factory. sibyl-paper-futures.service restart-stormed 2267 times
     # before this was caught (2026-05-18).
     "futures",
-    # Weather domain strategies: an ensemble of 5 plus its 5 components.
+    # Weather domain strategies: an ensemble of 4 plus 5 components (the
+    # ensemble excludes tail_harvester since 2026-10-01; see cli/factory.py).
     # create_strategy() in cli/factory.py builds each; the CLI validator
     # must accept them or `sibyl run --strategy weather_ensemble` is
     # rejected before reaching the factory (same class of bug as "futures"

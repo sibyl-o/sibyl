@@ -15,14 +15,21 @@ def test_create_strategy_builds_each_weather_strategy():
         assert strat is not None
 
 
-def test_weather_ensemble_is_signal_ensemble_of_five():
+def test_weather_ensemble_is_signal_ensemble_of_four_without_tail_harvester():
+    """tail_harvester prices letter geometry and is out of the book (2026-10-01);
+    see test_weather_ensemble_excludes_tail_harvester.py."""
     from sibyl.cli.factory import create_strategy
     from sibyl.config.schema import SibylConfig
     from sibyl.trading.signal_ensemble import SignalEnsembleStrategy
 
     strat = create_strategy("weather_ensemble", SibylConfig())
     assert isinstance(strat, SignalEnsembleStrategy)
-    assert len(strat.strategies) == 5
+    assert [s.name for s in strat.strategies] == [
+        "cycle_sniper",
+        "hrrr_override",
+        "pair_trader",
+        "precip_timing",
+    ]
 
 
 def test_ensemble_config_loads():

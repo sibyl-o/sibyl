@@ -1507,14 +1507,23 @@ def create_strategy(
         if name == "weather_ensemble":
             from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
 
-            # Pass-through config: 5 weather strategies are orthogonal (different
+            # tail_harvester is NOT a child of this book (2026-10-01 letter-parse audit).
+            # It prices every daily_high leg from registry.parse_contract -- the ticker-
+            # LETTER parse -- as an exceedance tail at the letter's threshold, and never
+            # reads the venue's strike_type. A `B` leg is a 1F `between` cell, so a cheap
+            # cell reads as a 10-25% tail and is bought YES (KXHIGHAUS-26JUL01-B93.5 at
+            # 10c: edge 12c, model 22%). It returns here only once it prices the venue's
+            # geometry; until then it runs nowhere live (no unit runs it standalone).
+            ensemble_children = ("cycle_sniper", "hrrr_override", "pair_trader", "precip_timing")
+
+            # Pass-through config: the weather strategies are orthogonal (different
             # signals / different contracts), so they rarely co-vote.  Setting
             # min_agreement=0.0 means agreement > 0.0 clears the vote gate
             # (see signal_ensemble.py line: `if agreement <= config.min_agreement: continue`),
             # so a single child's signal passes through.  require_unanimous_edge=False
             # allows signals without unanimous positive edge across children.
             return SignalEnsembleStrategy(
-                [b() for b in builders.values()],
+                [builders[child]() for child in ensemble_children],
                 config=EnsembleConfig(min_agreement=0.0, require_unanimous_edge=False),
             )
         return builders[name]()
