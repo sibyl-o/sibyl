@@ -433,10 +433,12 @@ class _DomainConfig:
     # models 3-4x/day with zero consumers — flywheel audit #5). Off by default
     # so every other domain keeps training-its-own-candidate behaviour.
     evaluate_newest: bool = False
-    # A dated RETRAIN freeze (monday audit S5, 2026-10-01): through this UTC date,
-    # inclusive, run_once records ``frozen`` with the reason and never calls the trainer.
-    # Retrain only: canary_check does not read it. ``None`` = not frozen. Validated by
-    # _parse_retrain_freeze (a date literal plus a non-blank reason, or neither).
+    # A dated RETRAIN freeze (monday audit S5, 2026-10-01). Before this UTC date run_once
+    # records ``frozen`` with the reason; ON OR AFTER it, ``freeze_expired`` with a
+    # WARNING. Neither calls the trainer: the date never resumes training by itself (it
+    # would be a time bomb under a look-1 that slipped), only deleting or editing the keys
+    # does. Retrain only: canary_check does not read it. ``None`` = not frozen. Validated
+    # by _parse_retrain_freeze (a date literal plus a non-blank reason, or neither).
     retrain_frozen_until: date | None = None
     retrain_frozen_reason: str = ""
     # ── ADR-021 PR-C: Layer-1 live-settled confirmation gate ─────────────────
@@ -1678,16 +1680,25 @@ def run_once(
         dry_run=config.dry_run,
     )
 
-    # A dated retrain freeze (monday audit S5): through its UTC date, nothing trains,
-    # nothing is evaluated, and the audit trail says why.
+    # A dated retrain freeze (monday audit S5): nothing trains, nothing is evaluated, and
+    # the audit trail says why. Past its date it is EXPIRED and still holds, loudly: only
+    # an edit of the keys resumes training, never the calendar.
     frozen_until = domain_cfg.retrain_frozen_until
-    if frozen_until is not None and now.astimezone(UTC).date() <= frozen_until:
-        outcome.decision = "frozen"
+    if frozen_until is not None:
+        expired = now.astimezone(UTC).date() >= frozen_until
+        outcome.decision = "freeze_expired" if expired else "frozen"
         outcome.reason = (
-            f"retrain frozen through {frozen_until.isoformat()} (UTC): "
-            f"{domain_cfg.retrain_frozen_reason}"
+            f"retrain freeze EXPIRED on {frozen_until.isoformat()} (UTC) and still holding: "
+            "delete or edit retrain_frozen_until to resume; "
+            if expired
+            else f"retrain frozen until {frozen_until.isoformat()} (UTC): "
+        ) + domain_cfg.retrain_frozen_reason
+        logger.log(
+            logging.WARNING if expired else logging.INFO,
+            "autopilot retrain %s: %s",
+            domain,
+            outcome.reason,
         )
-        logger.info("autopilot retrain %s: %s", domain, outcome.reason)
         _append_audit(
             audit,
             {"event": "autopilot_retrain", "ts": outcome.timestamp, **outcome.to_dict()},

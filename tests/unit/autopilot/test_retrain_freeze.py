@@ -4,8 +4,10 @@
 ``sibyl-autopilot-retrain``). ``[domains.weather]`` had no freeze, so weather_v2 stayed
 frozen through look-1 only because the weather trainer registers no row ("Trainer
 succeeded but no new model entry found", 2026-09-26). A trainer fix would have ended the
-freeze silently. The freeze is now a dated config fact with its reason. It skips the
-RETRAIN only: the canary carries the S3a-2a single-look lanes and runs untouched.
+freeze silently. The freeze is now a config fact with its reason and a date. The date
+only renames it (``frozen`` before, ``freeze_expired`` on or after, with a WARNING); it
+never resumes training, since look-1 can slip past any date. It skips the RETRAIN only:
+the canary carries the S3a-2a single-look lanes and runs untouched.
 """
 
 from __future__ import annotations
@@ -82,48 +84,65 @@ def test_the_next_weather_fire_never_calls_the_trainer(
 
 
 _FROZEN = '[domains.weather]\nretrain_frozen_until = 2026-11-30\nretrain_frozen_reason = "r"\n'
+_UNFROZEN = "[domains.weather]\ntrain_timeout_seconds = 1800\n"
+
+
+def _run(tmp_path: Path, registry: ModelRegistry, body: str, now: datetime):
+    calls: list[list[str]] = []
+    audit = tmp_path / "audit.jsonl"
+    out = run_once(
+        "weather",
+        _cfg(tmp_path, body),
+        registry,
+        train_runner=_recording_runner(calls),
+        audit_path=audit,
+        now=now,
+    )
+    return out, calls, audit
 
 
 @pytest.mark.parametrize(
-    ("now", "trains"),
+    ("now", "decision"),
     [
-        (datetime(2026, 11, 30, 23, 59, 59, 999999, tzinfo=UTC), False),
-        (datetime(2026, 12, 1, 0, 0, tzinfo=UTC), True),
+        (datetime(2026, 11, 29, 23, 59, 59, 999999, tzinfo=UTC), "frozen"),
+        (datetime(2026, 11, 30, 0, 0, tzinfo=UTC), "freeze_expired"),
+        (datetime(2027, 6, 1, 2, 1, tzinfo=UTC), "freeze_expired"),
     ],
-    ids=["last-instant-of-the-day-frozen", "the-next-day-trains"],
+    ids=["last-instant-before-the-date", "on-the-date", "months-later"],
 )
-def test_the_freeze_runs_through_its_date_from_both_sides(
-    registry: ModelRegistry, tmp_path: Path, now: datetime, trains: bool
+def test_the_date_changes_the_name_and_never_resumes_training(
+    registry: ModelRegistry,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    now: datetime,
+    decision: str,
 ) -> None:
-    calls: list[list[str]] = []
-    out = run_once(
-        "weather",
-        _cfg(tmp_path, _FROZEN),
-        registry,
-        train_runner=_recording_runner(calls),
-        audit_path=tmp_path / "audit.jsonl",
-        now=now,
-    )
-    assert bool(calls) is trains
-    assert (out.decision == "frozen") is not trains
+    """tau, 2026-10-01: a date that resumed training by itself is a time bomb (look-1 can
+    slip past it). Before the date: ``frozen``. On or after it: ``freeze_expired``, a
+    WARNING, and still no training."""
+    out, calls, audit = _run(tmp_path, registry, _FROZEN, now)
+    assert calls == []
+    assert out.decision == decision
+    assert json.loads(audit.read_text().splitlines()[-1])["decision"] == decision
+    warned = [r for r in caplog.records if r.levelname == "WARNING" and "EXPIRED" in r.message]
+    assert bool(warned) is (decision == "freeze_expired")
 
 
-def test_the_freeze_reads_the_utc_date_of_an_aware_clock(
+def test_control_deleting_the_keys_is_what_resumes_training(
     registry: ModelRegistry, tmp_path: Path
 ) -> None:
-    """19:00 EST on Nov 30 is Dec 1 in UTC: past a freeze through Nov 30."""
-    calls: list[list[str]] = []
-    local = datetime(2026, 11, 30, 19, 0, tzinfo=ZoneInfo("America/New_York"))
-    assert local.date() == date(2026, 11, 30) and local.astimezone(UTC).day == 1
-    run_once(
-        "weather",
-        _cfg(tmp_path, _FROZEN),
-        registry,
-        train_runner=_recording_runner(calls),
-        audit_path=tmp_path / "audit.jsonl",
-        now=local,
-    )
-    assert calls, "the freeze date is a UTC date"
+    out, calls, _ = _run(tmp_path, registry, _UNFROZEN, datetime(2027, 6, 1, tzinfo=UTC))
+    assert calls and out.decision == "train_failed"
+
+
+def test_the_date_is_read_as_the_utc_date_of_an_aware_clock(
+    registry: ModelRegistry, tmp_path: Path
+) -> None:
+    """19:00 EST on Nov 29 is Nov 30 in UTC: on the date, so expired."""
+    local = datetime(2026, 11, 29, 19, 0, tzinfo=ZoneInfo("America/New_York"))
+    assert local.date() == date(2026, 11, 29) and local.astimezone(UTC).day == 30
+    out, calls, _ = _run(tmp_path, registry, _FROZEN, local)
+    assert calls == [] and out.decision == "freeze_expired"
 
 
 @pytest.mark.parametrize(
