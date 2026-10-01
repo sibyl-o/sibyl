@@ -524,6 +524,52 @@ def test_a_leg_under_outcome_review_excludes_its_event_named():
     assert "event_contradictory" not in notes and "event_undecided" not in notes
 
 
+def test_a_review_on_an_unpriced_leg_excludes_its_whole_event_and_no_other():
+    """#2394 panel G6: the cohort never priced T70, but the venue lists it, and a review
+    on it still excludes the event (the event's LEGS are checked, not its priced rows).
+    The two unrelated events score exactly what they score without that event."""
+    review_at = datetime(2026, 9, 23, 21, tzinfo=UTC)
+    ev20 = _event(20, {"B67.5": 0.2, "B69.5": 0.7, "T70": 0.1}, "B69.5")
+    ev21 = _event(21, {"B67.5": 0.1, "B69.5": 0.2, "T70": 0.6}, "T70")
+    cohort22, captures22 = _event(22, {"B67.5": 0.6, "B69.5": 0.3}, "B67.5")
+    captures22["KXHIGHNY-26SEP22-T70"] = ["no"]  # listed and ruled, never priced
+
+    def db(reviewed: dict[str, datetime]) -> _FakeDB:
+        d = _db_of(ev20, ev21, (cohort22, captures22))
+        d.reviewed_at = reviewed
+        return d
+
+    control = _score(db({}))
+    assert "n_events=3 " in control.notes and "event_under_review" not in control.notes
+    r = _score(db({"KXHIGHNY-26SEP22-T70": review_at}))
+    assert "n_events=2 " in r.notes and "event_under_review=2" in r.notes, r.notes
+    alone = _score(_db_of(ev20, ev21))
+    assert r.ic == pytest.approx(alone.ic) and r.n_tickers == alone.n_tickers
+
+
+@pytest.mark.parametrize(
+    ("sibling", "named"),
+    [(["yes", "no"], "event_contradictory=2"), (["scalar"], "event_unreadable=2")],
+    ids=["contradictory", "unreadable"],
+)
+def test_a_review_outranks_a_broken_sibling_leg(sibling, named):
+    """#2394 panel G6: one leg under review, a sibling contradictory or unreadable: the
+    event is excluded as under review (the venue has not finished deciding it). The
+    CONTROL without the review names the sibling's state, so the order is what moved."""
+    captures = {
+        "KXHIGHNY-26SEP22-B67.5": ["no"],
+        "KXHIGHNY-26SEP22-B69.5": sibling,
+        "KXHIGHNY-26SEP22-T70": ["no"],
+    }
+    cohort = [_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)]
+    control = _score(_FakeDB(cohort=cohort, captures=captures)).notes
+    assert named in control and "event_under_review" not in control
+    reviewed = {"KXHIGHNY-26SEP22-B67.5": datetime(2026, 9, 23, 21, tzinfo=UTC)}
+    notes = _score(_FakeDB(cohort=cohort, captures=captures, reviewed_at=reviewed)).notes
+    assert "event_under_review=2" in notes
+    assert named.split("=")[0] not in notes
+
+
 def test_an_unreadable_leg_excludes_its_event():
     # "scalar" is the venue's own non-binary result: its enum is yes/no/scalar/'' and has
     # no "void" (this test used one). KXHIGHMIA-26APR11 settled two cells "scalar" at the
