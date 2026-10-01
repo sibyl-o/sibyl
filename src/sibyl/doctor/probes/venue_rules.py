@@ -68,7 +68,7 @@ import urllib.request
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from sibyl.doctor.probe import Finding, Severity
 
@@ -398,35 +398,50 @@ class VenueRulesProbe:
 #
 # The network half above reads the venue's CURRENT text once a day. Two things it cannot
 # see are on our own record since migration 074, which keeps each capture's
-# ``rules_primary`` verbatim (``venue_determination.venue_rules_primary``):
+# ``rules_primary`` verbatim (``venue_determination.venue_rules_primary``). Every clean
+# capture is read, whatever its verdict, so OPEN markets count (round 1, K1).
+#
+# Each text is read as a contract IDENTITY (``rules_identity``, round 2, M1): the station
+# phrase and its climate code, the WHOLE source phrase, the metric, the strike and the
+# unit, from every wording the venue has used (the TWC era and the NWS era's four forms;
+# 10,560 TRAIN markets parse, one identity per series). Spelling is normalised first.
 #
 # - ONE MARKET OVER TIME (``requested_ticker``), every era, its own reference. The venue
 #   may edit a market's rules mid-life (rule 7.2(a)) and its API serves only the current
-#   text, so this is visible only in our captures, and mostly while the market is OPEN:
-#   every clean capture is read, whatever its verdict (round 1, K1).
-#   - ``rules_changed_in_market`` (CRITICAL): the PARSED station or source differs between
-#     the market's captures.
+#   text, so this is visible only in our captures.
+#   - ``rules_changed_in_market`` (CRITICAL): a contract term moved, and the finding names
+#     which (a station by its code when it has one).
+#   - ``rules_changed_identity_unknown`` (CRITICAL): a text whose wording is unknown beside
+#     one that parses, or two unknown wordings whose day/strike-masked templates differ.
+#     An unknown wording is never reported as a moved station.
 #   - ``rules_text_varied_in_market`` (WARN): any other difference (a month spelled two
-#     ways, whitespace, a no-break space). Benign until shown otherwise; named, with both
-#     texts, never CRITICAL (round 1, K2). Text is parsed after normalising (NFC, every
-#     run of whitespace one space), so spacing alone never moves a station.
+#     ways, "recorded at" or "in", a city respelt around the same code, whitespace).
+#     ``spelling_only`` marks a whitespace/NFC-only change.
 # - AGAINST THE STATION TABLE, for a snapshot series whose target day is ON OR AFTER the
-#   snapshot's UTC capture day: such a market closes after the snapshot was read (a daily
-#   market closes after its own day ends), the network half's "closed after the snapshot"
-#   (round 1, K4). Earlier days settled under earlier wording (the NWS era, and 26AUG14's
-#   "Chicago(CLIMDW)") and are history, not drift.
-#   - ``captured_station_or_source`` (CRITICAL): a city, climate code or source other than
-#     the table's row.
-#   - ``captured_unparseable_rules`` (CRITICAL): text the table's own parser cannot read.
+#   snapshot's UTC capture day, and only for captures FETCHED AT OR AFTER the snapshot was
+#   read (round 2, M2: the table describes the venue from that read on):
+#   - ``captured_station_or_source`` (CRITICAL): a climate code other than the table row's,
+#     or a source phrase not EQUAL to it ("The Weather Company, using AccuWeather" is not
+#     "The Weather Company"). A city respelt around the same code is not a move.
+#   - ``captured_unparseable_rules`` (CRITICAL): a wording the identity parse does not know.
 #   The cut moves with the table: an approved venue move re-captures the snapshot and
-#   updates VENUE_STATIONS in one PR, so markets of the old station fall before the new
+#   updates VENUE_STATIONS in one PR, so the old station's markets fall before the new
 #   cut and never re-trip (round 1, K5; a test pins the snapshot's day to its read).
 # - COVERAGE (WARN, never OK): no captured market was checked against the table, or a
-#   table series has captures on or after the cut and none carries rules (round 1, K7).
+#   table series has captures since the read on or after the cut and none carries rules.
 #
-# Every finding carries the texts it rests on. Not a settle, flip or look-1 gate (tau,
-# 2026-10-01): the label is the venue's verdict, copied; a substitution moves the PRICER's
-# station, which this pages about.
+# Every finding carries the texts it rests on, bounded: each clipped to
+# ``_CAPTURED_TEXT_CHARS``, at most ``_CAPTURED_TEXTS`` per kind and series, the rest
+# counted (round 2, M5). Every market is named.
+#
+# PERSISTENCE: a finding reads the last 7 days of captures, and a market is re-captured
+# while it is open and, once finalized, re-asked weekly for 45 days (#2460). So one
+# market's varied texts keep the WARN up for as long as it keeps being captured, about 6-7
+# weeks at most, and the WARN can come and go between runs as the market's captures enter
+# and leave the window. It is a fact about the record, not a fault to clear.
+#
+# Not a settle, flip or look-1 gate (tau, 2026-10-01): the label is the venue's verdict,
+# copied; a substitution moves the PRICER's station, which this pages about.
 #
 # FAIL CLOSED: the check not happening is ERROR, never OK:
 # - a connection, query or missing-column error (074 not applied);
@@ -439,18 +454,25 @@ class VenueRulesProbe:
 # - a snapshot series' ticker naming no readable day.
 # Proven drift and warnings are yielded first.
 #
-# INDEPENDENT of what it audits (ADR-031): it reads the table directly, its clean-capture
-# predicate is its own (a test pins it to the store's usability predicate minus the
-# verdict), its day parse is its own (pinned to the weather parser's ``target_day_end`` on
-# the fixtures), and a test walks its import closure. The instrument it DOES use is the
-# station table, ``venue_stations``, and that table's parser.
+# INDEPENDENT of what it audits (ADR-031), as BEHAVIOUR: it reads the table directly, its
+# clean-capture predicate and its identity and day parses are its own (the predicate
+# pinned to the store's, the day to the weather parser's ``target_day_end``), and a test
+# runs it with the audited parser's and store's entry points poisoned. Honestly stated:
+# importing the station table runs the weather package's ``__init__``, which loads the
+# weather model and with it ``sibyl.domains.weather.parser``; it is loaded, never called.
+# Nothing from ``sibyl.reality`` is loaded.
 
 #: How far back (by ``fetched_at``) a run looks for captured tickers. Every capture of a
 #: ticker seen in the window is compared, older ones included.
 CAPTURED_WINDOW = timedelta(days=7)
 _CAPTURED_STATEMENT_TIMEOUT_MS = 30_000
-#: How many tickers a finding names (with their texts) per kind; the counts are whole.
+#: How many markets an ERROR names; the count is whole.
 _CAPTURED_NAMED = 10
+#: A finding's texts are bounded (round 2, M5: a re-render storm wrote a 136 KB journal
+#: line): each text clipped to this many characters, and this many texts per kind and
+#: series, the rest counted in ``texts_omitted``. Every market is still named.
+_CAPTURED_TEXT_CHARS = 500
+_CAPTURED_TEXTS = 20
 
 #: A CLEAN capture: the fetch succeeded and the venue echoed our ticker. Unlike the
 #: store's usability predicate it does NOT require a verdict: an OPEN market
@@ -508,6 +530,93 @@ def normalised_rules(text: str) -> str:
 
 def _series(ticker: str) -> str:
     return ticker.split("-", 1)[0]
+
+
+class RulesIdentity(NamedTuple):
+    """The contract terms one ``rules_primary`` text settles on (round 2, M1): everything
+    but the day, which rolls with every market."""
+
+    #: The phrase between "recorded at|in" and " for <day>", code included ("Chicago
+    #: (CLIMDW)", "Chicago Midway, IL").
+    station: str
+    #: The climate report code when the phrase names one ("CLIMDW"); None in the NWS era.
+    cli_code: str | None
+    #: The WHOLE source phrase after "according to" / "as reported by", never cut at a
+    #: comma ("The Weather Company, using AccuWeather" is not "The Weather Company").
+    source: str
+    #: "max", "min" or "avg" ("maximum" and "highest" are one metric).
+    metric: str
+    #: The strike as the text states it ("between 80-81", "less than 76").
+    strike: str
+    #: "F" unless the text says celsius.
+    unit: str
+
+    @property
+    def station_key(self) -> str:
+        """A station is its climate code when it has one: a city respelt around the same
+        code is not a move."""
+        return self.cli_code or self.station
+
+
+_METRICS = {
+    "maximum": "max",
+    "highest": "max",
+    "minimum": "min",
+    "lowest": "min",
+    "average": "avg",
+    "mean": "avg",
+}
+#: Every wording the venue has used, both eras (the TWC snapshot and fixtures; the TRAIN
+#: corpus's four NWS forms): "according to <source>" after the strike, or "as reported by
+#: <source>" after the day. Anchored at both ends: any other wording is unknown, never a
+#: guess.
+_IDENTITY = re.compile(
+    r"^If the (?P<metric>" + "|".join(_METRICS) + r") temperature "
+    r"recorded (?:at|in) (?P<station>.+?) for [A-Z][a-z]{2,8} \d{1,2}, \d{4}"
+    r"(?:, is (?P<strike_a>.+?)°(?P<unit_a> fahrenheit| celsius)? according to (?P<source_a>.+?)"
+    r"| as reported by (?P<source_b>.+?), is (?P<strike_b>.+?)°(?P<unit_b> fahrenheit| celsius)?)"
+    r", then the market resolves to Yes\.?$"
+)
+_STATION_CODE = re.compile(r"^(?P<city>.+?) ?\((?P<cli>CLI[A-Z]{3})\)$")
+
+
+def rules_identity(text: str | None) -> RulesIdentity | None:
+    """The :class:`RulesIdentity` of a ``rules_primary`` text, read after normalising its
+    spelling, or None when its wording is not one the venue has used."""
+    if not text:
+        return None
+    m = _IDENTITY.match(normalised_rules(text))
+    if m is None:
+        return None
+    code = _STATION_CODE.match(m["station"])
+    after_strike = m["source_a"] is not None
+    unit = (m["unit_a"] if after_strike else m["unit_b"]) or ""
+    return RulesIdentity(
+        station=m["station"],
+        cli_code=code["cli"] if code else None,
+        source=m["source_a"] if after_strike else m["source_b"],
+        metric=_METRICS[m["metric"]],
+        strike=m["strike_a"] if after_strike else m["strike_b"],
+        unit="C" if "celsius" in unit else "F",
+    )
+
+
+def moved_fields(identities: Iterable[RulesIdentity]) -> list[str]:
+    """Which contract terms differ among ``identities`` (the station by its code)."""
+    ids = list(identities)
+    keys = {
+        "station": lambda i: i.station_key,
+        "source": lambda i: i.source,
+        "metric": lambda i: i.metric,
+        "strike": lambda i: i.strike,
+        "unit": lambda i: i.unit,
+    }
+    return [name for name, key in keys.items() if len({key(i) for i in ids}) > 1]
+
+
+def _clip(text: str) -> str:
+    over = len(text) - _CAPTURED_TEXT_CHARS
+    return text if over <= 0 else f"{text[:_CAPTURED_TEXT_CHARS]}…[+{over} chars]"
 
 
 class _CapturedReadOnly:
@@ -568,23 +677,35 @@ class VenueRulesCapturedProbe:
         snapshot = vs.load_snapshot()
         # The cut's day is the snapshot's UTC capture day, a declared basis (ADR-029):
         # 2026-09-30T16:38:56Z is 2026-09-30 in every US zone too.
-        captured_on = civil_day(
-            _instant(snapshot["captured_at"], "the snapshot's captured_at"), Basis.INTERNAL_UTC
-        )
+        read_at = _instant(snapshot["captured_at"], "the snapshot's captured_at")
+        captured_on = civil_day(read_at, Basis.INTERNAL_UTC)
         since = self._clock() - CAPTURED_WINDOW
         with self._read_only() as ro:
             rows = ro.fetch_all_dicts(CAPTURED_ROWS_SQL, (since,))
-        yield from self._judge(vs, rows, since, captured_on)
+        yield from self._judge(vs, rows, since, captured_on, read_at)
 
     def _judge(
-        self, vs: Any, rows: list[dict[str, Any]], since: datetime, captured_on: date
+        self,
+        vs: Any,
+        rows: list[dict[str, Any]],
+        since: datetime,
+        captured_on: date,
+        read_at: datetime,
     ) -> Iterator[Finding]:
         texts: dict[str, set[str]] = {}
+        #: Texts of captures fetched AT OR AFTER the snapshot was read (round 2, M2): only
+        #: those are compared with the table, which describes the venue from that read on.
+        texts_since_read: dict[str, set[str]] = {}
+        fetched_since_read: set[str] = set()
         first_rules: dict[str, datetime] = {}
         for r in rows:
             series = _series(r["ticker"])
+            if r["fetched_at"] >= read_at:
+                fetched_since_read.add(r["ticker"])
             if r["rules"] is not None:
                 texts.setdefault(r["ticker"], set()).add(r["rules"])
+                if r["fetched_at"] >= read_at:
+                    texts_since_read.setdefault(r["ticker"], set()).add(r["rules"])
                 if series not in first_rules or r["fetched_at"] < first_rules[series]:
                     first_rules[series] = r["fetched_at"]
         regressed = sorted(
@@ -608,16 +729,7 @@ class VenueRulesCapturedProbe:
             series = _series(ticker)
             own = texts.get(ticker, set())
             if len(own) > 1:
-                parsed = {vs.parse_rules(normalised_rules(t)) for t in own}
-                if len(parsed) > 1:
-                    found = sorted((list(f) if f else None for f in parsed), key=str)
-                    self._add(drift, series, "rules_changed_in_market", ticker, own, found=found)
-                else:
-                    spelling_only = len({normalised_rules(t) for t in own}) == 1
-                    self._add(
-                        varied, series, "rules_text_varied_in_market", ticker, own,
-                        spelling_only=spelling_only,
-                    )  # fmt: skip
+                self._in_market(vs, drift, varied, series, ticker, own)
             row = vs.VENUE_STATIONS.get(series)
             if row is None:
                 continue
@@ -625,24 +737,32 @@ class VenueRulesCapturedProbe:
             if day is None:
                 undated.append(ticker)
                 continue
-            if day < captured_on:
+            if day < captured_on or ticker not in fetched_since_read:
                 continue
             on_or_after_cut[series] = on_or_after_cut.get(series, 0) + 1
-            if not own:
+            since_read = texts_since_read.get(ticker, set())
+            if not since_read:
                 continue
             checked_in[series] = checked_in.get(series, 0) + 1
-            want = (row.city, row.cli_code, row.source)
-            for text in sorted(own):
-                got = vs.parse_rules(normalised_rules(text))
+            want = [row.cli_code, row.source]
+            for text in sorted(since_read):
+                got = rules_identity(text)
                 if got is None:
                     self._add(
                         drift, series, "captured_unparseable_rules", ticker, {text},
-                        expected=list(want),
+                        expected=want,
                     )  # fmt: skip
-                elif got != want:
+                    continue
+                moved = [
+                    name
+                    for name, ok in (("station", got.cli_code == row.cli_code),
+                                     ("source", got.source == row.source))
+                    if not ok
+                ]  # fmt: skip
+                if moved:
                     self._add(
                         drift, series, "captured_station_or_source", ticker, {text},
-                        expected=list(want), found=[list(got)],
+                        expected=want, found=[[got.cli_code, got.source]], moved=moved,
                     )  # fmt: skip
         checked = sum(checked_in.values())
         unchecked = sorted(s for s in on_or_after_cut if not checked_in.get(s))
@@ -743,6 +863,42 @@ class VenueRulesCapturedProbe:
                 measured=measured,
             )
 
+    def _in_market(
+        self,
+        vs: Any,
+        drift: dict[str, list[dict[str, Any]]],
+        varied: dict[str, list[dict[str, Any]]],
+        series: str,
+        ticker: str,
+        own: set[str],
+    ) -> None:
+        """One market's texts against each other (round 2, M1). A moved contract term is
+        CRITICAL and named; a text whose wording is unknown, beside one that parses or
+        another unknown wording, is a DISTINCT CRITICAL (never "a moved station"); anything
+        else is the named spelling/wording WARN."""
+        ids = {t: rules_identity(t) for t in own}
+        parsed = {i for i in ids.values() if i is not None}
+        unknown = [t for t, i in ids.items() if i is None]
+        critical = False
+        if unknown and (
+            parsed or len({vs.rules_template(normalised_rules(t)) for t in unknown}) > 1
+        ):
+            self._add(drift, series, "rules_changed_identity_unknown", ticker, own)
+            critical = True
+        moved = moved_fields(parsed)
+        if moved:
+            found = sorted(list(i) for i in parsed)
+            self._add(
+                drift, series, "rules_changed_in_market", ticker, own, found=found, moved=moved
+            )
+            critical = True
+        if not critical:
+            spelling_only = len({normalised_rules(t) for t in own}) == 1
+            self._add(
+                varied, series, "rules_text_varied_in_market", ticker, own,
+                spelling_only=spelling_only,
+            )  # fmt: skip
+
     @staticmethod
     def _add(
         store: dict[str, list[dict[str, Any]]],
@@ -753,20 +909,40 @@ class VenueRulesCapturedProbe:
         *,
         expected: Any = None,
         found: list[Any] | None = None,
+        moved: list[str] | None = None,
         spelling_only: bool | None = None,
     ) -> None:
         entries = store.setdefault(series, [])
         entry = next((d for d in entries if d["kind"] == kind), None)
         if entry is None:
-            entry = {"kind": kind, "expected": expected, "found": [], "tickers": [], "texts": {}}
+            entry = {
+                "kind": kind,
+                "expected": expected,
+                "found": [],
+                "moved": [],
+                "tickers": [],
+                "texts": {},
+                "texts_omitted": 0,
+            }
             entries.append(entry)
         if ticker not in entry["tickers"]:
             entry["tickers"].append(ticker)
         for f in found or []:
             if f not in entry["found"]:
                 entry["found"].append(f)
-        if len(entry["texts"]) < _CAPTURED_NAMED or ticker in entry["texts"]:
-            entry["texts"][ticker] = sorted(set(entry["texts"].get(ticker, [])) | texts)
+        for m in moved or []:
+            if m not in entry["moved"]:
+                entry["moved"].append(m)
+        listed = entry["texts"].get(ticker, [])
+        for text in sorted(texts):
+            short = _clip(text)
+            if short in listed:
+                continue
+            if sum(len(v) for v in entry["texts"].values()) >= _CAPTURED_TEXTS:
+                entry["texts_omitted"] += 1
+                continue
+            listed = entry["texts"].setdefault(ticker, [])
+            listed.append(short)
         if spelling_only is not None:
             entry.setdefault("spelling_only", []).append(spelling_only)
 

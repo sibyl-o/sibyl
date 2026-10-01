@@ -146,15 +146,16 @@ def _seed(tx: _Tx, ticker: str, rules: str | None, at: datetime, **over: Any) ->
         "fetch_error": None,
         "attachment": "confirmed",
         "venue_result": "no",
+        "venue_status": "finalized",
     } | over
     tx.execute(
         "INSERT INTO venue_determination (determination_id, venue_ticker, requested_ticker, "
         "domain, venue, venue_result, venue_status, fetched_at, http_status, fetch_error, "
         "attachment, source_url, venue_rules_primary) VALUES (%s, %s, %s, %s, 'kalshi', %s, "
-        "'finalized', %s, 200, %s, %s, 'https://example.invalid', %s)",
+        "%s, %s, 200, %s, %s, 'https://example.invalid', %s)",
         (
-            str(uuid.uuid4()), ticker, ticker, row["domain"], row["venue_result"], at,
-            row["fetch_error"], row["attachment"], rules,
+            str(uuid.uuid4()), ticker, ticker, row["domain"], row["venue_result"],
+            row["venue_status"], at, row["fetch_error"], row["attachment"], rules,
         ),
     )  # fmt: skip
 
@@ -234,7 +235,9 @@ def test_the_probe_reads_every_clean_capture_of_a_ticker_seen_in_the_window_and_
         # Clean means a fetch that succeeded for OUR ticker, whatever the verdict (K1).
         _seed(tx, broken, "unusable", hour, fetch_error="HTTP 500")
         _seed(tx, broken, "unconfirmed", hour, attachment="unverifiable")
-        _seed(tx, broken, "no verdict", hour, venue_result="")  # an OPEN market: read
+        # An OPEN market (no verdict, status 'active'): read. A filter on the verdict or
+        # on the status would drop it (round 2, M4).
+        _seed(tx, broken, "no verdict", hour, venue_result="", venue_status="active")
         rows = _probe_rows(tx)
     assert sorted((r["ticker"], r["rules"]) for r in rows) == sorted(
         [
