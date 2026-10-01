@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -227,3 +228,63 @@ def test_a_released_or_unconfirmed_review_is_not_due() -> None:
         _captured(sdb, "KXT-FAILED", NOW - timedelta(days=19))
         _captured(sdb, "KXT-FAILED", NOW - timedelta(days=3), status="disputed", fetch_error="503")
         assert _review_due(sdb) == []
+
+
+# ══ #2394 panel G2: remediation neither corrects nor releases during a review ══════════
+
+
+def _remediation() -> Any:
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts" / "remediate_weather_from_venue.py"
+    spec = importlib.util.spec_from_file_location("remediate_wx_g2", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ledger(sdb: _SchemaDb, contract: str, *, outcome: bool, reason: str | None = None) -> None:
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+            "contract_id, predicted_prob, predicted_at, settled_at, outcome, quarantined, "
+            "quarantine_reason, is_backtest) VALUES (%s, 'weather_v2', 2, 'weather', %s, 0.5, "
+            "%s, %s, %s, %s, %s, FALSE)",
+            (str(uuid.uuid4()), contract, NOW - timedelta(days=3), NOW - timedelta(days=2),
+             outcome, reason is not None, reason),
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("reviewed", [True, False], ids=["under-review", "control-no-review"])
+def test_remediation_skips_a_ticker_under_outcome_review(reviewed: bool) -> None:
+    """Finalized YES, then disputed with an EMPTY result (it drops out of `_USABLE`): the
+    newest usable capture is the pre-review YES. Under review, the disagreeing ledger row
+    is not offered for correction and the quarantined one is not released; without the
+    review (the CONTROL) both are."""
+    script = _remediation()
+    with _schema() as sdb:
+        _captured(sdb, "KXT-WRONG", NOW - timedelta(days=2))  # finalized YES
+        _ledger(sdb, "KXT-WRONG", outcome=False)
+        _captured(sdb, "KXT-HELD", NOW - timedelta(days=2))
+        _ledger(sdb, "KXT-HELD", outcome=True, reason="weather: venue returned HTTP 404 (x)")
+        if reviewed:
+            for contract in ("KXT-WRONG", "KXT-HELD"):
+                with sdb.transaction() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO venue_determination (determination_id, venue_ticker, "
+                        "requested_ticker, domain, venue, venue_result, venue_status, "
+                        "fetched_at, http_status, fetch_error, attachment, source_url) "
+                        "VALUES (%s, %s, %s, 'weather', 'kalshi', '', 'disputed', %s, 200, "
+                        "NULL, 'confirmed', 'https://example.invalid')",
+                        (str(uuid.uuid4()), contract, contract, NOW - timedelta(days=1)),
+                    )
+        offered = {r["contract_id"] for r in sdb.fetch_all_dicts(
+            script._LEDGER_VS_VENUE_SQL, ("weather", "weather"))}  # fmt: skip
+        like = tuple(f"{pre}%" for pre in script._OWNED_REASON_PREFIXES)
+        released = sdb.fetch_all_dicts(
+            script._UNQUARANTINE_SQL, ("weather", like[0], like[1], "weather", "weather")
+        )
+        assert ("KXT-WRONG" in offered) is (not reviewed)
+        assert (len(released) == 1) is (not reviewed)

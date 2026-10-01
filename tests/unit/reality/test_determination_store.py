@@ -354,6 +354,13 @@ class TestTheBackfillAsksUntilTheVenueFinalizes:
         assert script._FINALIZED == mod._FINALIZED_SQL
         assert mod._FINALIZED_SQL in mod._UNCAPTURED_SETTLED
         assert script._FINALIZED in script._UNCAPTURED_SQL
+        # ... and the outcome-review chronology (#2394 panel G2), excluded from BOTH the
+        # correction and the release (the stuck invariant shares the release predicate).
+        assert script._REVIEW_ROW == mod._REVIEW_ROW_SQL.replace("d.", "r.")
+        assert script._FINAL_ROW == mod._FINAL_ROW_SQL.replace("d.", "f.")
+        assert script._UNDER_REVIEW_EXISTS in script._LEDGER_VS_VENUE_SQL
+        assert script._UNDER_REVIEW_EXISTS in script._UNQUARANTINE_SQL
+        assert script._UNDER_REVIEW_EXISTS in script._STUCK_INVARIANT_SQL
 
 
 class TestVenueVerdictsClassification:

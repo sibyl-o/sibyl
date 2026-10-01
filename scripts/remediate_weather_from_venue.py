@@ -128,6 +128,30 @@ _FINALIZED = "lower(d.venue_status) = 'finalized'"
 # is case-sensitive, so a venue that ever answered `'YES'` would be invisible.
 _BINARY_VERDICT = "lower(d.venue_result) IN ('yes','no')"
 
+# A market under the venue's OUTCOME REVIEW (#2394; Rule 7.1(a): settlement occurs on the
+# Outcome Review Committee's determination): a confirmed, error-free capture at `disputed`
+# or `amended` that no LATER confirmed, error-free `finalized` capture answers. The same
+# chronology as `determination_store` (its `_REVIEW_ROW_SQL` / `_FINAL_ROW_SQL`, aliased),
+# copied for the reason `_FINALIZED` is and pinned equal by the same test. Such a ticker is
+# neither corrected nor released: a review capture with an empty result drops out of
+# `_USABLE`, so without this the newest USABLE capture would be the pre-review verdict.
+_REVIEW_ROW = (
+    "(r.fetch_error IS NULL AND r.attachment = 'confirmed' "
+    "AND lower(r.venue_status) IN ('disputed', 'amended'))"
+)
+_FINAL_ROW = (
+    "(f.fetch_error IS NULL AND f.attachment = 'confirmed' AND lower(f.venue_status) = 'finalized')"
+)
+_UNDER_REVIEW_EXISTS = f"""
+        SELECT 1 FROM venue_determination r
+        WHERE r.requested_ticker = l.contract_id AND {_REVIEW_ROW}
+          AND NOT EXISTS (
+            SELECT 1 FROM venue_determination f
+            WHERE f.requested_ticker = r.requested_ticker AND {_FINAL_ROW}
+              AND f.fetched_at > r.fetched_at
+          )
+"""
+
 # Reason strings this script has EVER written. Un-quarantine must recognise all of them,
 # and must never touch a quarantine some other process owns (notably
 # `weather_settle:iem_delta_gt_3f`, 166 rows).
@@ -205,6 +229,7 @@ _LEDGER_VS_VENUE_SQL = f"""
     WHERE l.domain = %s
       AND l.settled_at IS NOT NULL
       AND NOT COALESCE(l.is_backtest, FALSE)
+      AND NOT EXISTS ({_UNDER_REVIEW_EXISTS})
     ORDER BY l.contract_id
 """
 
@@ -301,6 +326,7 @@ _RELEASE_WHERE = f"""
           AND {_USABLE} AND {_BINARY_VERDICT}
       )
       AND NOT EXISTS ({_CONTRADICTORY_EXISTS})
+      AND NOT EXISTS ({_UNDER_REVIEW_EXISTS})
 """
 
 _UNQUARANTINE_SQL = f"""
