@@ -138,12 +138,21 @@ decode path refused to coerce. The table cannot tell you which — that lives on
 `VenueDetermination.scalar_anomaly` in memory and in a WARNING log, deliberately unpersisted
 because nothing in SQL consumes it. Do not read NULL as "the venue published no scalar".
 
-One more blind spot, inherited from 069 and made load-bearing by this column: the venue
-RESTATING a settlement after it FINALIZES is invisible here. Since #2326 `_UNCAPTURED_SETTLED`
-re-asks a contract whose only clean verdict is `determined`, until a `finalized` capture lands.
-A change between `determined` and `finalized` is therefore captured, and `venue_verdicts`
-lets the finalized capture win. After that the contract is never re-offered, so if Kalshi
-corrects a mis-transcription post-finalization, this table keeps the first finalized, stale scalar.
+The venue RESTATING a settlement after it FINALIZES (inherited from 069, made load-bearing by
+this column). Since #2326 `_UNCAPTURED_SETTLED` re-asks a contract whose only clean verdict is
+`determined`, until a `finalized` capture lands; `venue_verdicts` lets the finalized capture
+win. Since #2396 (R4 B8) a FINALIZED contract is asked AGAIN as well: the venue's Rule
+5.17(g)(3) provides for a post-settlement "expiration value adjustment" and names no time
+limit. In-process a finalized ticker is re-asked once per `_FINALIZED_REASK_S` (7 days) for
+`_DETERMINATION_BACKFILL_DAYS` (45) after its first finalized capture. After a restart the
+backfill's re-ask arm (`finalized_due_for_reask`: a settled row inside the 45-day window with a
+usable finalized capture, last asked over 7 days ago) does the same through the same capture
+path. A later finalized answer that DIFFERS is two disagreeing finalized captures:
+`venue_verdicts` reports the ticker `contradictory` and the agreement check
+`captures_contradict`. That is visible, never resolved by recency, and no settled ledger row is
+edited (a paper book's correction is the operator's #2358 restatement, an append-only
+`adjustment` event). Each re-ask appends a row, so the newest scalar is in the table too. Past
+the window the contract is no longer asked, and a restatement after that is still invisible.
 
 ## Verdict agreement is not event agreement — the residual, stated plainly
 

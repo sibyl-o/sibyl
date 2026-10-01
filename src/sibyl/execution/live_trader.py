@@ -638,6 +638,13 @@ _DETERMINATION_CAPTURE_FLAG = "SIBYL_VENUE_DETERMINATION_CAPTURE"
 # difference between an instrument and a fail-open one.
 _DETERMINATION_MAX_PER_SWEEP = 25
 _DETERMINATION_RECAPTURE_S = 3600.0
+# ... and a TERMINAL (finalized) ticker is still asked AGAIN, slowly (#2396, R4 B8): the
+# venue's Rule 5.17(g)(3) provides for a post-settlement "expiration value adjustment"
+# with no time limit, so a finalized verdict is re-asked at most once per this interval
+# while it is inside the backfill window (``_DETERMINATION_BACKFILL_DAYS`` after its
+# first finalized capture here; the backfill's re-ask arm bounds it by settlement the
+# same way). A later answer that differs reads as a contradiction, never silently.
+_FINALIZED_REASK_S = 7 * 86400.0
 # Wall-clock budget for one capture pass. The fetch is SYNCHRONOUS inside the
 # settle sweep, and a venue that hangs costs 4 attempts x 10s per ticker: an
 # unbudgeted pass of 25 would stall weather settlement for ~16 minutes. "Never
@@ -1058,6 +1065,9 @@ class LiveTrader:
         # which appends a second row: append-only by design, and two captures that
         # DISAGREE are evidence the agreement check reports rather than hides.
         self._determination_terminal: set[str] = set()
+        # When each terminal ticker was first captured finalized (monotonic seconds):
+        # it is re-asked every `_FINALIZED_REASK_S` until the backfill window ends (#2396).
+        self._determination_finalized_at: dict[str, float] = {}
         self._determination_last_attempt: dict[str, float] = {}
         # One log line the first time the kill switch suppresses a capture. A
         # silent producer and a working one look identical in the journal, and an
@@ -5211,12 +5221,26 @@ class LiveTrader:
         it produces ever reaches a stored column.
         """
         try:
-            from sibyl.reality.determination_store import uncaptured_settled_tickers
+            from sibyl.reality.determination_store import (
+                finalized_due_for_reask,
+                uncaptured_settled_tickers,
+            )
 
-            since = datetime.now(UTC) - timedelta(days=_DETERMINATION_BACKFILL_DAYS)
-            return uncaptured_settled_tickers(
+            now = datetime.now(UTC)
+            since = now - timedelta(days=_DETERMINATION_BACKFILL_DAYS)
+            uncaptured = uncaptured_settled_tickers(
                 domain, since=since, limit=_DETERMINATION_BACKFILL_LIMIT
             )
+            # The re-ask arm (#2396) comes AFTER: a contract with no verdict at all is
+            # the larger hole, and the budget drains in this order.
+            reask = finalized_due_for_reask(
+                domain,
+                since=since,
+                asked_before=now - timedelta(seconds=_FINALIZED_REASK_S),
+                limit=_DETERMINATION_BACKFILL_LIMIT,
+            )
+            seen = set(uncaptured)
+            return uncaptured + [cid for cid in reask if cid not in seen]
         except Exception:
             logger.debug(
                 "venue determination: backfill lookup failed (domain=%s)", domain, exc_info=True
@@ -5257,9 +5281,12 @@ class LiveTrader:
           check's denominator either. See `src/sibyl/reality/README.md` for that
           limit, which is not closed here.
         * a ticker the venue has already answered with a non-empty ``result`` AND a
-          ``finalized`` status is TERMINAL and never re-asked; a finalized verdict is
-          fixed. A ``determined`` answer is NOT terminal — it is re-asked like any
-          other until the venue finalizes it (#2326; see ``CaptureSummary``).
+          ``finalized`` status is TERMINAL: it leaves the hourly cadence, and is
+          re-asked only once per ``_FINALIZED_REASK_S`` while within
+          ``_DETERMINATION_BACKFILL_DAYS`` of its first finalized capture (#2396: the
+          venue may adjust a settled market, Rule 5.17(g)(3)). A ``determined`` answer
+          is NOT terminal — it is re-asked like any other until the venue finalizes it
+          (#2326; see ``CaptureSummary``).
         * everything else is re-asked at most once per ``_DETERMINATION_RECAPTURE_S``.
           Crucially, "the venue has not settled this yet" is NOT terminal — marking
           it so would leave the contract permanently uncaptured the moment it did
@@ -5284,15 +5311,18 @@ class LiveTrader:
             return
         now_s = time.monotonic()
 
+        def _due(cid: str) -> bool:
+            since_last = now_s - self._determination_last_attempt.get(cid, float("-inf"))
+            if cid not in self._determination_terminal:
+                return since_last >= _DETERMINATION_RECAPTURE_S
+            first = self._determination_finalized_at.get(cid, now_s)
+            return (
+                now_s - first <= _DETERMINATION_BACKFILL_DAYS * 86400.0
+                and since_last >= _FINALIZED_REASK_S
+            )
+
         def _eligible(cids: Iterable[str]) -> list[str]:
-            picked = [
-                cid
-                for cid in cids
-                if cid
-                and cid not in self._determination_terminal
-                and now_s - self._determination_last_attempt.get(cid, float("-inf"))
-                >= _DETERMINATION_RECAPTURE_S
-            ]
+            picked = [cid for cid in cids if cid and _due(cid)]
             # Oldest attempt first (never-attempted sorts first via -inf), then by
             # id so the ordering is deterministic for a fixed attempt history.
             picked.sort(
@@ -5340,6 +5370,7 @@ class LiveTrader:
         # store already classified, per ticker, in `record_many`.
         for cid in summary.terminal_tickers:
             self._determination_terminal.add(cid)
+            self._determination_finalized_at.setdefault(cid, now_s)
 
         if summary.n_failed or summary.n_fetch_error or summary.n_unverifiable:
             logger.warning(

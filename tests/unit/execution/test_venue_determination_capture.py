@@ -365,6 +365,8 @@ class TestBackfill:
             return list(tickers)
 
         monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", _uncaptured)
+        # The re-ask arm (#2396) answers nothing unless a test says otherwise.
+        monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda *a, **kw: [])
 
     def test_a_settled_contract_with_no_verdict_is_re_asked(self, monkeypatch):
         # The permanent hole: a row that settles BEFORE the venue finalises (before
@@ -1053,3 +1055,89 @@ class TestARecordOnlyRowIsAskedUpToTheBound:
         before = self._asks(table)
         trader._settle_signal_forecasts()
         assert self._asks(table) == before + (0 if dead else 1)
+
+
+class TestAFinalizedMarketIsAskedAgain:
+    """#2396 (R4 B8): the venue's Rule 5.17(g)(3) provides for a post-settlement
+    "expiration value adjustment" with no time limit. A FINALIZED ticker leaves the hourly
+    cadence but is asked again once per ``_FINALIZED_REASK_S``, while within
+    ``_DETERMINATION_BACKFILL_DAYS`` of its FIRST finalized capture."""
+
+    class _Clock:
+        """``time`` with a settable ``monotonic()`` (everything else is the real one)."""
+
+        def __init__(self) -> None:
+            self.now = 1_000_000.0
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def __getattr__(self, name):
+            import time
+
+            return getattr(time, name)
+
+    def _finalized(self, monkeypatch):
+        import sibyl.execution.live_trader as lt
+
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        TestBackfill._patch_backfill(monkeypatch, [])
+        clock = self._Clock()
+        monkeypatch.setattr(lt, "time", clock)
+        trader = _weather_trader([_row(WX1)], events)
+        trader._capture_venue_determinations("weather", {WX1})
+        assert batches == [(WX1,)] and WX1 in trader._determination_terminal
+        return trader, batches, clock
+
+    @pytest.mark.parametrize(("elapsed", "asked"), [(7 * 86400.0 - 0.001, False),
+                                                   (7 * 86400.0, True)],
+                             ids=["a-millisecond-early", "on-the-interval"])  # fmt: skip
+    def test_the_re_ask_interval_from_both_sides(self, monkeypatch, elapsed, asked):
+        trader, batches, clock = self._finalized(monkeypatch)
+        clock.now += elapsed
+        trader._capture_venue_determinations("weather", {WX1})
+        assert (len(batches) == 2) is asked
+
+    @pytest.mark.parametrize(("elapsed", "asked"), [(45 * 86400.0, True),
+                                                   (45 * 86400.0 + 0.001, False)],
+                             ids=["on-the-window", "a-millisecond-past"])  # fmt: skip
+    def test_the_window_from_both_sides(self, monkeypatch, elapsed, asked):
+        trader, batches, clock = self._finalized(monkeypatch)
+        clock.now += elapsed
+        trader._capture_venue_determinations("weather", {WX1})
+        assert (len(batches) == 2) is asked
+
+    def test_a_re_ask_never_restarts_the_window(self, monkeypatch):
+        """The window runs from the FIRST finalized capture: a re-ask at day 38 that is
+        finalized again does not buy another 45 days."""
+        trader, batches, clock = self._finalized(monkeypatch)
+        clock.now += 38 * 86400.0
+        trader._capture_venue_determinations("weather", {WX1})
+        clock.now += 7 * 86400.0 + 0.001  # 45 days and a millisecond after the first
+        trader._capture_venue_determinations("weather", {WX1})
+        assert len(batches) == 2
+
+    def test_the_backfill_offers_the_re_asks_after_the_uncaptured(self, monkeypatch):
+        """The re-ask arm reuses the backfill: contracts with no verdict first, then the
+        finalized ones due for a re-ask (deduplicated), asked before now - 7 days."""
+        from datetime import timedelta
+
+        import sibyl.reality.determination_store as store_mod
+
+        calls: list = []
+        monkeypatch.setattr(
+            store_mod, "uncaptured_settled_tickers", lambda domain, **kw: ["A", "B"]
+        )
+
+        def _reask(domain, *, since, asked_before, limit, db=None):
+            calls.append((domain, since, asked_before, limit))
+            return ["B", "C"]
+
+        monkeypatch.setattr(store_mod, "finalized_due_for_reask", _reask)
+        trader = _weather_trader([], [])
+        assert trader._determination_backfill_candidates("weather") == ["A", "B", "C"]
+        ((domain, since, asked_before, limit),) = calls
+        assert domain == "weather" and limit == 200
+        assert asked_before - since == timedelta(days=45 - 7)

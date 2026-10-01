@@ -63,10 +63,28 @@ class _WindowedDB(_FakeDB):
     (``fetched_at <= as_of``): ``captured_at`` maps a ticker to its FIRST capture (the leg
     is known from then), ``verdict_at`` to the capture carrying its verdict (default: the
     first); a ticker absent from both was captured, with its verdict, before anything
-    here."""
+    here. ``corrections`` are LATER finalized captures of a ticker, ``(result, fetched_at)``
+    (a re-ask after finalization, #2396): counted from their own instant."""
 
     captured_at: dict[str, datetime] = field(default_factory=dict)
     verdict_at: dict[str, datetime] = field(default_factory=dict)
+    corrections: dict[str, list[tuple[str, datetime]]] = field(default_factory=dict)
+
+    def _verdicts(self, domain: str, keys: list[str], as_of: datetime | None) -> list[dict]:
+        """The verdict statement's answer with each correction fetched by ``as_of`` (all of
+        them when None) counted beside the ticker's own captures."""
+        from sibyl.reality import determination_store as ds
+
+        saved = self.captures
+        self.captures = {
+            t: list(v)
+            + [r for r, at in self.corrections.get(t, []) if as_of is None or at <= as_of]
+            for t, v in saved.items()
+        }
+        try:
+            return super().fetch_all_dicts(ds._VERDICTS_FOR_TICKERS, (domain, keys))
+        finally:
+            self.captures = saved
 
     def _known(self, ticker: str, as_of: datetime) -> bool:
         return self.captured_at.get(ticker, datetime.min.replace(tzinfo=UTC)) <= as_of
@@ -84,8 +102,10 @@ class _WindowedDB(_FakeDB):
             return [r for r in rows if self._known(r["ticker"], as_of)]
         if query is ds._VERDICTS_FOR_TICKERS_AS_OF:
             domain, keys, as_of = params
-            said = [k for k in keys if self._said(k, as_of)]
-            return super().fetch_all_dicts(ds._VERDICTS_FOR_TICKERS, (domain, said))
+            return self._verdicts(domain, [k for k in keys if self._said(k, as_of)], as_of)
+        if query is ds._VERDICTS_FOR_TICKERS:
+            domain, keys = params
+            return self._verdicts(domain, list(keys), None)
         rows = super().fetch_all_dicts(query, params)
         if query is wf._COHORT_SQL:
             strategy, start, end, epoch = params
@@ -1337,3 +1357,33 @@ def test_the_24h_wait_is_measured_to_the_look_never_the_wall_clock(
         assert pc.verdict_inputs["n_events"] == 60
         assert pc.verdict_inputs["event_set_sha256"] == unsaid.verdict_inputs["event_set_sha256"]
     assert _decide(runs[0]).verdict == _decide(runs[1]).verdict
+
+
+# ═══ #2396 (R4 B8): a finalized market re-asked later, and look-1 ═══════════════════
+
+
+@pytest.mark.parametrize(
+    ("corrected_at", "moves"),
+    [
+        (LOOK1 - timedelta(hours=1), True),  # CONTROL: said before the look, it counts there
+        (LOOK1 + timedelta(microseconds=1), False),
+        (LOOK1 + timedelta(days=3), False),  # a weekly re-ask, days after the look
+    ],
+    ids=["before-the-look", "one-microsecond-after", "days-after"],
+)
+def test_a_post_finalization_correction_after_the_look_never_moves_look1(
+    market_theta, corrected_at, moves
+) -> None:
+    """The re-ask (#2396) can capture a finalized market's result CHANGED by the venue:
+    two finalized captures that disagree, so the ticker reads contradictory and its event
+    drops out. Captured AFTER the look, the look's as-of bound keeps it out of look-1's
+    event set; captured before, it is part of what the venue had said by then."""
+    base = _compare(_events(WINNERS), market_theta)
+    db = _events(WINNERS)
+    db.corrections[db.cohort[0]["contract_id"]] = [("no", corrected_at)]
+    got = _compare(db, market_theta)
+    same = got.verdict_inputs["event_set_sha256"] == base.verdict_inputs["event_set_sha256"]
+    assert same is (not moves)
+    if not moves:
+        assert got.verdict_inputs["window"] == base.verdict_inputs["window"]
+        assert got.verdict_inputs["n_events"] == 60

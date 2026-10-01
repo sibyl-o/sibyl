@@ -217,6 +217,45 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
  LIMIT %s
 """
 
+# A FINALIZED market is asked AGAIN (#2396, R4 B8). The venue's rulebook provides for a
+# post-settlement "expiration value adjustment" (Rule 5.17(g)(3)) and names no time limit,
+# and whether the API's ``result`` then changes is unverified, so a finalized verdict is
+# not treated as fixed forever: the same capture path re-asks it, at most once per
+# ``asked_before`` interval, while its settled row is inside the backfill's window. A
+# later finalized answer that DIFFERS is then two disagreeing finalized captures, which
+# ``venue_verdicts`` reports ``contradictory`` (and the agreement check
+# ``captures_contradict``): visible, never resolved by recency. Rows are the ones
+# ``_UNCAPTURED_SETTLED`` excludes (a usable finalized capture exists), least recently
+# asked first.
+_FINALIZED_DUE_FOR_REASK = f"""
+SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
+  FROM alpha_event_ledger l
+ WHERE l.domain = %s
+   AND l.settled_at IS NOT NULL
+   AND NOT COALESCE(l.is_backtest, FALSE)
+   AND l.settled_at >= %s
+   AND EXISTS (
+       SELECT 1
+         FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id
+          AND {_USABLE_SQL}
+          AND {_FINALIZED_SQL}
+   )
+   AND NOT EXISTS (
+       SELECT 1
+         FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id
+          AND d.fetched_at > %s
+   )
+ GROUP BY l.contract_id
+ ORDER BY
+       (SELECT max(d.fetched_at)
+          FROM venue_determination d
+         WHERE d.requested_ticker = l.contract_id) ASC,
+       newest_settled_at DESC
+ LIMIT %s
+"""
+
 
 class _DbLike(Protocol):
     def execute(self, query: str, params: tuple[Any, ...] | None = ...) -> None: ...
@@ -370,6 +409,31 @@ def uncaptured_settled_tickers(
         logger.warning(
             "uncaptured_settled_tickers: lookup failed (domain=%s)", domain, exc_info=True
         )
+        return []
+    return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
+
+
+def finalized_due_for_reask(
+    domain: str,
+    *,
+    since: datetime,
+    asked_before: datetime,
+    limit: int,
+    db: _DbLike | None = None,
+) -> list[str]:
+    """Settled contracts the venue has FINALIZED, last asked before ``asked_before``: the
+    re-ask set (#2396; see ``_FINALIZED_DUE_FOR_REASK``). ``since`` bounds the settled rows
+    as the backfill's does. Venue identifiers to ASK about, never answers. Fail-soft like
+    :func:`uncaptured_settled_tickers`: any error returns ``[]``."""
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return []
+        rows = handle.fetch_all_dicts(
+            _FINALIZED_DUE_FOR_REASK, (domain, since, asked_before, int(limit))
+        )
+    except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
+        logger.warning("finalized_due_for_reask: lookup failed (domain=%s)", domain, exc_info=True)
         return []
     return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
 

@@ -691,3 +691,38 @@ class TestVenueVerdictsAsOf:
 
         with pytest.raises(ValueError, match="tz-aware"):
             venue_verdicts(["X"], domain="weather", db=self._Rec([]), as_of=datetime(2026, 10, 15))
+
+
+class TestFinalizedDueForReask:
+    """#2396: the backfill's re-ask arm. Fail-soft like the uncaptured arm."""
+
+    def test_it_asks_the_statement_with_its_bounds(self):
+        from sibyl.reality import determination_store as ds
+
+        seen: list = []
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                seen.append((query, params))
+                return [{"contract_id": "KX-1"}, {"contract_id": None}]
+
+        since = datetime(2026, 8, 17, tzinfo=UTC)
+        before = datetime(2026, 9, 24, tzinfo=UTC)
+        out = ds.finalized_due_for_reask(
+            "weather", since=since, asked_before=before, limit=7, db=_Db()
+        )
+        assert out == ["KX-1"]
+        assert seen == [(ds._FINALIZED_DUE_FOR_REASK, ("weather", since, before, 7))]
+
+    def test_a_failed_lookup_is_empty_never_a_raise(self):
+        from sibyl.reality import determination_store as ds
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                raise ConnectionError("down")
+
+        t0 = datetime(2026, 9, 1, tzinfo=UTC)
+        assert (
+            ds.finalized_due_for_reask("weather", since=t0, asked_before=t0, limit=1, db=_Db())
+            == []
+        )
