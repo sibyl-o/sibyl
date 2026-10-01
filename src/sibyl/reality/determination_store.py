@@ -578,6 +578,7 @@ SELECT r.requested_ticker AS ticker,
        SELECT 1
          FROM venue_determination f
         WHERE f.requested_ticker = r.requested_ticker
+          AND f.domain = r.domain
           AND {_FINAL_ROW_SQL.replace("d.", "f.")}
           AND f.fetched_at > r.fetched_at
    )

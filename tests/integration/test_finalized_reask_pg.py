@@ -291,14 +291,22 @@ def test_remediation_skips_a_ticker_under_outcome_review(reviewed: bool) -> None
 
 
 def _cap(sdb: _SchemaDb, contract: str, at: datetime, status: str, result: str | None,
-         *, requested: str | None = None) -> None:  # fmt: skip
+         *, requested: str | None = None, domain: str = "weather") -> None:  # fmt: skip
     with sdb.transaction() as conn, conn.cursor() as cur:
         cur.execute(
             "INSERT INTO venue_determination (determination_id, venue_ticker, "
             "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
-            "http_status, fetch_error, attachment, source_url) VALUES (%s, %s, %s, 'weather', "
+            "http_status, fetch_error, attachment, source_url) VALUES (%s, %s, %s, %s, "
             "'kalshi', %s, %s, %s, 200, NULL, 'confirmed', 'https://example.invalid')",
-            (str(uuid.uuid4()), requested or contract, requested or contract, result, status, at),
+            (
+                str(uuid.uuid4()),
+                requested or contract,
+                requested or contract,
+                domain,
+                result,
+                status,
+                at,
+            ),
         )
 
 
@@ -318,6 +326,9 @@ _REVIEW_AT = NOW - timedelta(days=1)
         ("finalized", ("other-ticker", "yes", timedelta(hours=12)), False, True),
         ("finalized", ("finalized", "yes", timedelta(microseconds=1)), True, False),
         ("finalized", ("no-review", None, None), True, False),
+        # domain scope (round 2 low): only THIS domain's captures open or release a review
+        ("finalized", ("other-domain-review", None, None), True, False),
+        ("finalized", ("other-domain-release", "yes", timedelta(hours=12)), False, True),
     ],
     ids=[
         "open",
@@ -329,6 +340,8 @@ _REVIEW_AT = NOW - timedelta(days=1)
         "another-tickers-finalized",
         "CONTROL-released-a-microsecond-later",
         "CONTROL-no-review",
+        "another-domains-review-holds-nothing",
+        "another-domains-finalized-releases-nothing",
     ],
 )
 def test_only_a_later_usable_finalized_capture_lets_remediation_act(pre, release, acts, held):
@@ -348,8 +361,12 @@ def test_only_a_later_usable_finalized_capture_lets_remediation_act(pre, release
         _ledger(sdb, "KXT-HELD", outcome=True, reason="weather: venue returned HTTP 404 (x)")
         kind = release[0] if release else None
         for c in ("KXT-WRONG", "KXT-HELD"):
-            if kind != "no-review":
+            if kind == "other-domain-review":
+                _cap(sdb, c, _REVIEW_AT, "disputed", "", domain="crypto")
+            elif kind != "no-review":
                 _cap(sdb, c, _REVIEW_AT, "disputed", "")
+            if kind == "other-domain-release":
+                _cap(sdb, c, _REVIEW_AT + release[2], "finalized", "yes", domain="crypto")
             if kind == "finalized":
                 _cap(sdb, c, _REVIEW_AT + release[2], "finalized", release[1])
             elif kind == "other-ticker":
@@ -388,6 +405,12 @@ def test_outstanding_review_timing_reads_the_episode_and_the_last_capture() -> N
         _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=2))  # finalized later
         _captured(sdb, "KXT-FAILED", NOW - timedelta(days=3), status="disputed", fetch_error="x")
         _cap(sdb, "KXT-NONE", NOW - timedelta(days=3), "finalized", "yes")
+        # a finalized capture at the review's own instant is not LATER: still outstanding
+        _captured(sdb, "KXT-SAME", NOW - timedelta(days=3), status="disputed")
+        _captured(sdb, "KXT-SAME", NOW - timedelta(days=3))
+        # another domain's finalized capture releases nothing (the store reads one domain)
+        _captured(sdb, "KXT-XDOM", NOW - timedelta(days=3), status="disputed")
+        _cap(sdb, "KXT-XDOM", NOW - timedelta(days=2), "finalized", "yes", domain="crypto")
         with sdb.transaction() as conn, conn.cursor() as cur:
             for contract, attachment, domain in (("KXT-UNVERIFIABLE", "unverifiable", "weather"),
                                                  ("KXT-CRYPTO", "confirmed", "crypto")):  # fmt: skip
@@ -401,7 +424,11 @@ def test_outstanding_review_timing_reads_the_episode_and_the_last_capture() -> N
                 )  # fmt: skip
         got = outstanding_review_timing(
             ["KXT-OPEN", "KXT-RELEASED", "KXT-FAILED", "KXT-NONE", "KXT-UNVERIFIABLE",
-             "KXT-CRYPTO"], domain="weather", db=sdb)  # fmt: skip
+             "KXT-CRYPTO", "KXT-SAME", "KXT-XDOM"], domain="weather", db=sdb)  # fmt: skip
         # the episode's first OUTSTANDING review (day 3), the last capture of any kind (day 1,
         # the failed fetch included: the 24 h cadence runs from the last ASK)
-        assert got == {"KXT-OPEN": (NOW - timedelta(days=3), NOW - timedelta(days=1))}
+        assert got == {
+            "KXT-OPEN": (NOW - timedelta(days=3), NOW - timedelta(days=1)),
+            "KXT-SAME": (NOW - timedelta(days=3), NOW - timedelta(days=3)),
+            "KXT-XDOM": (NOW - timedelta(days=3), NOW - timedelta(days=2)),
+        }
