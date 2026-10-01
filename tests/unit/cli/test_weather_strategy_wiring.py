@@ -6,11 +6,12 @@ import pytest
 
 
 def test_create_strategy_builds_each_weather_strategy():
+    """tail_harvester is refused (#2466); test_weather_ensemble_excludes_tail_harvester.py."""
     from sibyl.cli.factory import create_strategy
     from sibyl.config.schema import SibylConfig
 
     cfg = SibylConfig()
-    for name in ("cycle_sniper", "hrrr_override", "tail_harvester", "pair_trader", "precip_timing"):
+    for name in ("cycle_sniper", "hrrr_override", "pair_trader", "precip_timing"):
         strat = create_strategy(name, cfg)
         assert strat is not None
 
