@@ -651,3 +651,48 @@ def test_b11_each_shape_reaches_the_scorer_as_no_verdict(sibyl_db: Any, shape: s
 def test_b11_control_the_same_leg_with_its_verdict_is_scored(sibyl_db: Any) -> None:
     r = _score_recorded(sibyl_db, "finalized")
     assert r.n_observations == 3, r.notes
+
+
+@pytest.mark.parametrize(
+    ("later_value", "expected"),
+    [("0.9900", 99), ("0.98", None)],
+    ids=["the-same-price-is-fractional", "a-different-price-is-unreadable"],
+)
+def test_b6_a_price_under_review_is_blocked_then_reads_the_venues_exact_cents(
+    sibyl_db: Any, later_value: str, expected: int | None
+) -> None:
+    """#2394 round 2 P2 (OpenAI-6, GLM-1, Kimi-1), on real PostgreSQL through the REAL
+    statement: a market FINALIZED at a last fair price ('scalar', 0.9900), then put under
+    review, is ``under_review``, never ``fractional``; as of an instant before the
+    release it still is. A later finalized capture at the same price releases it into
+    ``fractional`` at exactly 99 cents. At a different price the two finalized prices
+    disagree, so it is ``unreadable`` (B3's rule), never a guessed price."""
+    from sibyl.reality.determination_store import venue_verdicts
+
+    ticker = f"KXTESTR4B6{uuid.uuid4().hex[:8].upper()}-B68.5"
+
+    def ins(tx: _Tx, result: str, status: str, at: datetime, value: str | None) -> None:
+        tx.execute(
+            "INSERT INTO venue_determination (determination_id, venue_ticker, "
+            "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
+            "http_status, fetch_error, attachment, source_url, venue_settlement_value) "
+            "VALUES (%s, %s, %s, %s, 'kalshi', %s, %s, %s, 200, NULL, 'confirmed', "
+            "'https://example.invalid', %s)",
+            (str(uuid.uuid4()), ticker, ticker, DOMAIN, result, status, at, value),
+        )
+
+    with _transaction(sibyl_db) as tx:
+        ins(tx, "scalar", "finalized", T0, "0.9900")
+        ins(tx, "", "disputed", T0 + timedelta(hours=1), None)
+        reviewed = venue_verdicts([ticker], domain=DOMAIN, db=tx)
+        ins(tx, "scalar", "finalized", T0 + timedelta(hours=2), later_value)
+        released = venue_verdicts([ticker], domain=DOMAIN, db=tx)
+        before = venue_verdicts([ticker], domain=DOMAIN, db=tx, as_of=T0 + timedelta(hours=1.5))
+    require(not (reviewed.lookup_failed or released.lookup_failed), "a verdict read failed")
+    assert reviewed.under_review == frozenset({ticker}) and reviewed.fractional == {}
+    assert before.under_review == frozenset({ticker}) and before.fractional == {}
+    assert released.under_review == frozenset()
+    if expected is None:
+        assert released.fractional == {} and released.unreadable == frozenset({ticker})
+    else:
+        assert released.fractional == {ticker: expected}

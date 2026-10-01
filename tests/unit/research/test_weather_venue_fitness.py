@@ -1247,3 +1247,35 @@ def test_the_market_rest_price_is_the_exact_half_cent_residual(quotes, rest):
         wf.FitnessPopulation(),
     )
     assert cell.mid_yes == rest
+
+
+def test_a_reviewed_event_leaves_the_paired_population_and_nothing_else_moves():
+    """#2394 round 2 P2 (OpenAI-5): G6 with QUOTES. Three fully priced, fully quoted
+    events; the CONTROL scores all three, paired with the market. A review on one leg of
+    the 2026-09-22 event removes exactly that event from the paired population, and the
+    model and market metrics equal the unrelated-events-only population's."""
+    import re
+
+    review_at = datetime(2026, 9, 23, 21, tzinfo=UTC)
+    prices = {"B67.5": 0.2, "B69.5": 0.7, "T70": 0.1}
+    mids = {"B67.5": 15, "B69.5": 70, "T70": 15}
+    ev20 = _event(20, prices, "B69.5", mids=mids)
+    ev21 = _event(21, prices, "T70", mids=mids)
+    ev22 = _event(22, prices, "B67.5", mids=mids)
+
+    def notes(db):
+        n = _score(db).notes
+        return n, dict(re.findall(r"(\w+)=([\w.]+)", n))
+
+    control, c = notes(_db_of(ev20, ev21, ev22))
+    assert c["n_events"] == "3" and c["n_quoted_events"] == "3", control
+    db = _db_of(ev20, ev21, ev22)
+    db.reviewed_at = {"KXHIGHNY-26SEP22-B69.5": review_at}
+    reviewed, r = notes(db)
+    alone, a = notes(_db_of(ev20, ev21))
+    assert r["event_under_review"] == "3"  # the event's three priced rows
+    assert (
+        (r["n_events"], r["n_quoted_events"]) == ("2", "2") == (a["n_events"], a["n_quoted_events"])
+    )
+    for k in ("brier", "market_brier", "base_rate_brier", "pred_std"):
+        assert r[k] == a[k], (k, reviewed, alone)

@@ -1035,6 +1035,15 @@ class TestOutcomeReviewRelease:
         v = self._read([{"ticker": "G", "last_final_at": self.T, "any_usable": False}])
         assert (v.decided, v.unreadable, v.under_review) == ({}, frozenset(), frozenset())
 
+    def test_a_review_released_only_by_rows_with_no_result_is_unreadable_never_absent(self):
+        """Round 2 (unpaired half of the absent guard): the same admitted-only shape WITH a
+        review that a later finalized '' released is ``unreadable``. Dropping the guard's
+        ``review_at is None`` half would read it as absent."""
+        row = {"ticker": "G", "last_review_at": self.T, "last_final_at": self.T + timedelta(hours=1),
+               "any_usable": False}  # fmt: skip
+        v = self._read([row])
+        assert v.unreadable == frozenset({"G"}) and v.under_review == frozenset()
+
     def test_a_price_settle_under_review_is_under_review_never_fractional(self):
         """Post-rebase (a), B6 over B3 (#2393): the venue settled at a last fair price,
         then put the market under review. The review outranks the price; a later
