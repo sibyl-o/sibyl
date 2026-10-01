@@ -28,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 # The module, never its Test* class: a class bound here is collected (and run) here too.
-from tests.unit.execution import test_venue_determination_capture as _capture
+from . import test_venue_determination_capture as _capture
 
 S0 = datetime(2026, 10, 1, 12, tzinfo=UTC)
 HEALTHY = "KXHIGHCHI-26OCT12-B75.5"
