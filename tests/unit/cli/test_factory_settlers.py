@@ -610,8 +610,13 @@ class TestWeatherSettler:
         Captures are FINALIZED unless the ticker is in ``determined_since``, which maps
         it to the time its first (only-``determined``) capture was fetched — the query
         splits the verdicts by status and returns that time beside them (#2325, #2326).
+
+        A ``verdicts`` map may carry ``scalar_values`` (ticker -> the settlement values
+        of its finalized ``scalar`` captures, #2393), returned as the query's
+        ``final_scalar_values``.
         """
         pending_final = determined_since or {}
+        scalar_values: dict[str, list[str | None]] = getattr(verdicts, "scalar_values", {})
 
         class _Db:
             def fetch_all_dicts(self, query, params=None):
@@ -622,6 +627,9 @@ class TestWeatherSettler:
                         "final_verdicts": None if t in pending_final else list(v),
                         "determined_verdicts": list(v) if t in pending_final else None,
                         "first_unfinalized_at": pending_final.get(t),
+                        "final_scalar_values": None
+                        if t in pending_final or t not in scalar_values
+                        else list(dict.fromkeys(scalar_values[t])),
                     }
                     for t, v in verdicts.items()
                     if t in requested
@@ -862,6 +870,35 @@ class TestWeatherSettler:
         assert batch.pending == {"KXLOWDEN-26AUG14-B38.5"}
         assert not any("still waiting" in r.getMessage() for r in caplog.records)
         assert not any("still asking" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.parametrize(
+        "now",
+        [datetime(2026, 8, 15, 12, 0, tzinfo=UTC), datetime(2026, 8, 18, 0, 0, tzinfo=UTC)],
+        ids=["inside-24h", "past-24h"],
+    )
+    def test_a_last_fair_price_travels_out_of_band_only(self, monkeypatch, caplog, now):
+        """#2393: a finalized scalar verdict with one exact value is FRACTIONAL: not a
+        yes/no item, not pending (nothing about it is unresolved), announced once per
+        process, whichever side of the 24h wait it lands on."""
+        import logging
+
+        class _Captures(dict):
+            scalar_values: dict[str, list[str]]
+
+        cid = "KXLOWDEN-26AUG14-B38.5"
+        verdicts = _Captures({cid: ["scalar"]})
+        verdicts.scalar_values = {cid: ["0.9900"]}
+        self._patch_fetch(monkeypatch, {("DEN", "2026-08-14"): None})
+        settle = factory_mod._make_weather_settler(self._db(verdicts), now_fn=lambda: now)
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            first, second = settle({cid}), settle({cid})
+        for batch in (first, second):
+            assert list(batch) == []
+            assert batch.pending == set()
+            assert batch.fractional == {cid: 99}
+        said = [r.getMessage() for r in caplog.records if "last fair price" in r.getMessage()]
+        assert len(said) == 1 and cid in said[0] and "99¢" in said[0], said
+        assert not any("no venue verdict" in r.getMessage() for r in caplog.records)
 
     def test_a_contract_whose_day_cannot_be_bounded_is_named_as_such(self, monkeypatch, caplog):
         """#2395 round 1, F3: unreachable while grouping requires a parseable date, and if

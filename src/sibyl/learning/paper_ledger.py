@@ -1020,10 +1020,10 @@ def strict_event_problem(ev: LedgerEvent) -> str | None:
         if not _is_int(ev.fee_cents) or ev.fee_cents < 0:
             return f"fill fee_cents {ev.fee_cents!r} is not a non-negative integer"
     elif ev.event_type == "settlement":
-        if not _is_int(ev.price_cents) or ev.price_cents not in (0, 100):
+        if not _is_int(ev.price_cents) or not 0 <= ev.price_cents <= 100:
             return (
-                f"settlement price_cents {ev.price_cents!r} is not 0 (NO) or 100 (YES); the "
-                "fold reads >= 100 as YES and anything else as NO"
+                f"settlement price_cents {ev.price_cents!r} is not what the venue paid a YES "
+                "contract: 0 (NO), 100 (YES), or 1-99 for a last fair price settle (#2393)"
             )
         if not _is_int(ev.realized_pnl_cents):  # the booked P&L a reconciliation reads
             return f"settlement realized_pnl_cents {ev.realized_pnl_cents!r} is not an integer"
@@ -1116,11 +1116,18 @@ def apply_ledger_event(tracker: PnLTracker, ev: LedgerEvent) -> None:
         # and skipping it silently drops real money from the fold. Tried and
         # reverted 2026-08-29; `test_fold_settlement_no_side_loss_matches_live`
         # is the test that catches it.
-        market_outcome_yes = ev.price_cents >= 100
+        #
+        # `price_cents` is what the venue paid a YES contract: 100 or 0 for a yes/no
+        # market, and 1..99 for a "last fair price" settle (#2393), replayed at that
+        # price exactly as `LiveTrader._settle_expired` booked it. Reading a 99 as
+        # `>= 100` would replay a 99c settle as NO.
         # No-op when the position isn't folded in (settle_contract returns
         # None on missing/closed position) — keeps the fold robust to a
         # settlement whose opening fills predate the log's seed.
-        tracker.settle_contract(ev.contract_id, market_outcome_yes)
+        if 0 < ev.price_cents < 100:
+            tracker.settle_contract_at(ev.contract_id, ev.price_cents)
+        else:
+            tracker.settle_contract(ev.contract_id, ev.price_cents >= 100)
     elif ev.event_type == "adjustment":
         # Realized P&L with no per-lot fill detail (equities notional book,
         # ADR-013 phase 3). Books realized + cash directly. A row with no

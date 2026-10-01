@@ -734,14 +734,27 @@ class SettlementBatch(list[SettlementItem]):
     "Settled wrong" had become "never settled".
     """
 
-    def __init__(self, items: Any = (), *, pending: Any = ()) -> None:
+    def __init__(self, items: Any = (), *, pending: Any = (), fractional: Any = None) -> None:
         super().__init__(items)
         self.pending: frozenset[str] = frozenset(str(c) for c in pending)
+        #: Contracts the venue settled at a PRICE, not yes/no (#2393), mapped to what it
+        #: paid a YES contract in whole cents. OUT OF BAND for the same reason as
+        #: ``pending``: an unaware consumer reads items positionally, so a list item
+        #: here would be booked as a fabricated yes/no. An unaware consumer sees nothing
+        #: and settles nothing, the old behaviour; ``_settle_expired`` books a held
+        #: position at the price, and the forecast sweep excludes the record-only row.
+        self.fractional: dict[str, int] = dict(fractional or {})
 
 
 def settlement_pending_ids(settlements: Any) -> frozenset[str]:
     """The ``pending`` ids of a settler result — empty for a plain list."""
     return frozenset(str(c) for c in getattr(settlements, "pending", ()))
+
+
+def settlement_fractional_payouts(settlements: Any) -> dict[str, int]:
+    """The ``fractional`` payouts (cid -> YES cents) of a settler result — empty for a
+    plain list."""
+    return {str(c): int(v) for c, v in (getattr(settlements, "fractional", None) or {}).items()}
 
 
 # Stop re-polling Kalshi for a scalar-bracket event that has been expired this long
@@ -1124,6 +1137,11 @@ class LiveTrader:
         # across deploys. _forecast_dead_letter_total counts entries for ops.
         self._forecast_settle_misses: dict[str, dict[str, int]] = {}
         self._forecast_dead_letter: dict[str, set[str]] = {}
+        # Record-only contracts the venue settled at a last fair price (#2393), per domain:
+        # EXCLUDED under SETTLE_REASON_FRACTIONAL, never settled (a 99c is not a yes/no
+        # label) and never dead-lettered (nothing about them is unresolved). In-process
+        # like the dead-letter; a restart re-learns each one from its capture.
+        self._forecast_fractional: dict[str, set[str]] = {}
         self._forecast_dead_letter_total = 0
         # Pending (not-yet-resolvable) visibility, PR #2162: the per-domain set of
         # forecast contract ids the settler reported as PENDING on the last sweep
@@ -1729,7 +1747,12 @@ class LiveTrader:
             logger.debug("shadow paper-ledger append failed", exc_info=True)
 
     def _shadow_ledger_settlement(
-        self, contract_id: str, market_outcome_yes: bool, pnl_cents: int
+        self,
+        contract_id: str,
+        market_outcome_yes: bool,
+        pnl_cents: int,
+        *,
+        yes_payout_cents: int | None = None,
     ) -> None:
         """Append a settlement to the shadow paper-ledger event log.
 
@@ -1780,7 +1803,14 @@ class LiveTrader:
                     contract_id=contract_id,
                     side="",  # settle_contract derives favorability from the held lot
                     quantity=0,
-                    price_cents=100 if market_outcome_yes else 0,
+                    # What the venue paid a YES contract: 100/0 for yes/no, the price
+                    # itself for a last fair price settle (#2393). The fold replays a
+                    # 1..99 price at that value (paper_ledger.apply_ledger_event).
+                    price_cents=(
+                        yes_payout_cents
+                        if yes_payout_cents is not None
+                        else (100 if market_outcome_yes else 0)
+                    ),
                     realized_pnl_cents=pnl_cents,
                     occurred_at=occurred,
                     idempotency_key=idempotency_key("settlement", contract_id, occurred),
@@ -4635,6 +4665,38 @@ class LiveTrader:
             )
         self._position_settle_pending = set(pending)
 
+        # A "last fair price" settle (#2393): the venue paid a PRICE, not yes/no. Booked
+        # at that price, in whole cents, on the tracker, the paper client and the shadow
+        # ledger alike. No SettlementEvent is published: the event carries a yes/no
+        # outcome that would label the ledger row, and a 99c is not a yes. The row stays
+        # excluded under SETTLE_REASON_FRACTIONAL, as the record-only rows are.
+        for contract_id, yes_cents in sorted(settlement_fractional_payouts(settlements).items()):
+            if contract_id not in position_ids:
+                continue
+            pnl = self._pnl_tracker.settle_contract_at(contract_id, yes_cents)
+            if hasattr(self._client, "settle_contract_at"):
+                try:
+                    self._client.settle_contract_at(contract_id, yes_cents)
+                except Exception:
+                    logger.warning(
+                        "paper settle_contract_at failed for %s", contract_id, exc_info=True
+                    )
+            self._settled_contract_ids.add(contract_id)
+            if contract_id in self._config.contract_ids:
+                self._config.contract_ids.remove(contract_id)
+            self._signal_registry.pop(contract_id, None)
+            if pnl is not None:
+                logger.info(
+                    "Settled expired %s at the venue's last fair price, %d¢ a YES "
+                    "contract (%+d¢, venue_fractional_settle)",
+                    contract_id,
+                    yes_cents,
+                    pnl,
+                )
+                self._shadow_ledger_settlement(
+                    contract_id, yes_cents >= 100, pnl, yes_payout_cents=yes_cents
+                )
+
         for _settlement_item in settlements:
             # Settlers yield ``(contract_id, outcome)`` or — for a domain that resolves
             # against a continuous truth (weather) — ``(contract_id, outcome,
@@ -5462,7 +5524,10 @@ class LiveTrader:
         # are excluded from the settler CALL only — the ledger query above still
         # returns them (rows stay open + visible; a restart clears the set).
         dead = self._forecast_dead_letter.setdefault(domain, set())
-        attempted = set(idents_by_cid) - dead
+        # A last-fair-price contract (#2393) is excluded under its NAME, never retried as
+        # if it might still resolve to yes/no; see `_forecast_fractional`.
+        excluded = self._forecast_fractional.setdefault(domain, set())
+        attempted = set(idents_by_cid) - dead - excluded
 
         # ADR-031 §1.0: capture the VENUE's own determination for these contracts
         # BEFORE our settler runs, and independently of what it returns. Ordering is
@@ -5514,9 +5579,27 @@ class LiveTrader:
                 sorted(pending - prev_pending)[:5],
             )
         self._forecast_settle_pending[domain] = set(pending)
+        # The venue settled these at a PRICE (#2393). A record-only row is not settled
+        # (a 99c is not a yes/no label, and a NULL outcome reads as NO to readers that
+        # only filter `settled_at`); it is excluded under the reason's name. Not a miss
+        # either: nothing about it is unresolved, so it never dead-letters.
+        fractional = set(settlement_fractional_payouts(settlements)) & attempted
+        if fractional - excluded:
+            from sibyl.reality.determination_store import SETTLE_REASON_FRACTIONAL
+
+            for cid in sorted(fractional - excluded):
+                logger.info(
+                    "signal settle: %s (domain=%s) settled at the venue's last fair price — "
+                    "its record-only rows are EXCLUDED as %s, never labelled yes/no and "
+                    "not dead-lettered",
+                    cid,
+                    domain,
+                    SETTLE_REASON_FRACTIONAL,
+                )
+            excluded.update(fractional)
         misses = self._forecast_settle_misses.setdefault(domain, {})
         for cid in attempted:
-            if cid in resolved or cid in pending:
+            if cid in resolved or cid in pending or cid in fractional:
                 misses.pop(cid, None)
                 continue
             n_miss = misses.get(cid, 0) + 1

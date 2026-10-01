@@ -219,6 +219,7 @@ ALLOWED_MODULES: dict[str, str] = {
     "collections.abc": "Iterable / Iterator type hints",
     "dataclasses": "the value types",
     "datetime": "timestamps",
+    "decimal": "the venue's settlement value parsed to exact cents, never a float (#2393)",
     "httpx": "the venue's HTTP API: the decode path's one network client",
     "logging": "module loggers",
     "time": "request pacing",

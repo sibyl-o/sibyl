@@ -334,7 +334,12 @@ def reconcile_book(
 def _price_settle(tracker: PnLTracker, ev: LedgerEvent, verdicts: VenueVerdicts) -> SettleRecord:
     """Classify one settlement row against the tracker state just before it applies."""
     cid = ev.contract_id
-    booked = tracker.preview_settlement(cid, ev.price_cents >= 100)
+    # A 1..99 row is a "last fair price" settle (#2393), booked at that price.
+    booked = (
+        tracker.preview_settlement_at(cid, ev.price_cents)
+        if 0 < ev.price_cents < 100
+        else tracker.preview_settlement(cid, ev.price_cents >= 100)
+    )
     klass: SettleClass
     venue_cents: int | None = None
     venue_yes: bool | None = None
@@ -351,6 +356,11 @@ def _price_settle(tracker: PnLTracker, ev: LedgerEvent, verdicts: VenueVerdicts)
         pnl_no = tracker.preview_settlement(cid, False)
         if pnl_yes == pnl_no:
             klass = SettleClass.NON_DISCRIMINATING
+        elif cid in verdicts.fractional:
+            # The venue settled at a PRICE (#2393): the venue's P&L is the position priced
+            # at it, whatever the row booked. venue_yes stays None (it is not yes/no).
+            venue_cents = tracker.preview_settlement_at(cid, verdicts.fractional[cid])
+            klass = SettleClass.AGREE if venue_cents == booked else SettleClass.DISAGREE
         else:
             why_not, yes = _final_verdict(verdicts, cid)
             if why_not is not None:

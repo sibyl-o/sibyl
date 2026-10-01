@@ -27,11 +27,11 @@ an edited fixture fails. A SYNTHETIC case (B1, B4, B6, B7, B8, B11b, B13) is bui
 test from a copy of a real payload, and names each field it changes and why. Nothing here
 invents a ladder: a fixture that does not model the source cannot catch a convention bug.
 
-HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B4 since #2395, B5, B7, B8 since #2396,
-B10, B12, B13, the scorer half of B11) has tests that pass today and pin today's behaviour,
-each with a CONTROL showing the test can tell the difference. An unhandled one (B3 #2393,
-B6 #2394, B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)`` asserting the
-REQUIRED behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
+HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B3 since #2393, B4 since #2395, B5, B7,
+B8 since #2396, B10, B12, B13, the scorer half of B11) has tests that pass today and pin
+today's behaviour, each with a CONTROL showing the test can tell the difference. An
+unhandled one (B6 #2394, B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)``
+asserting the REQUIRED behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
 deliberate and narrow: only an assertion inside the test's ``with _requirement():`` block
 is the expected failure. Any other AssertionError (a seam's guard, a fake's "unexpected
 statement", a precondition written as ``assert``), a crash, or a broken precondition
@@ -187,16 +187,27 @@ def _decode(market: dict[str, Any]) -> VenueDetermination:
     return fetch_determination(client, market["ticker"], throttle_s=0.0)
 
 
-def _final_captures(markets: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
+class _Captures(dict[str, list[str]]):
+    """``{ticker: [venue_result]}`` plus ``scalar_values``: for each ``scalar`` capture, the
+    ``venue_settlement_value`` the real decode stored (#2393), which the verdict query
+    returns as ``final_scalar_values``. The settler's and the scorer's seams read both."""
+
+    scalar_values: dict[str, list[str | None]]
+
+
+def _final_captures(markets: dict[str, dict[str, Any]]) -> _Captures:
     """``{ticker: [venue_result]}`` for markets decoded as usable FINALIZED captures, the
     shape the settler's and the scorer's seams take. The value is what the real decode
     path stored, not what the fixture says."""
-    out: dict[str, list[str]] = {}
+    out = _Captures()
+    out.scalar_values = {}
     for ticker, market in markets.items():
         det = _decode(market)
         _require(det.is_usable, f"{ticker} did not decode as a usable capture")
         _require((det.venue_status or "").lower() == "finalized", f"{ticker} is not finalized")
         out[ticker] = [str(det.venue_result)]
+        if str(det.venue_result).lower() == "scalar":
+            out.scalar_values[ticker] = [det.venue_settlement_value]
     return out
 
 
@@ -853,7 +864,10 @@ class TestB2FallbackSource:
 
 class TestB3LastFairPrice:
     """KXHIGHMIA-26APR11: B80.5 and B78.5 settled ``result='scalar'`` at 0.99 / 0.01, four
-    cells ``no``, none ``yes``, 211.11 h after the target day ended. UNHANDLED (#2393).
+    cells ``no``, none ``yes``, 211.11 h after the target day ended. HANDLED since #2393:
+    the capture keeps ``settlement_value_dollars`` (migration 073), the event is excluded
+    as ``venue_fractional_settle``, a held position is booked at the venue's price, and
+    the agreement check names the scalar captures.
 
     "Whether or not the scalar legs were captured" (the ruling) has two halves. Captured:
     the scorer must name the exclusion ``venue_fractional_settle`` (below). Not captured:
@@ -894,12 +908,6 @@ class TestB3LastFairPrice:
         assert with_b3.n_observations == 2
         assert with_b3.ic == pytest.approx(without.ic)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=_RequirementUnmet,
-        reason="#2393: a last-fair-price event is excluded under ONE named class, "
-        "venue_fractional_settle, not as a generic unreadable/undecided event",
-    )
     def test_the_scorer_names_a_fractional_settle(self) -> None:
         r = _score(
             scorer_seam._db_of(
@@ -930,12 +938,6 @@ class TestB3LastFairPrice:
         trader._settle_expired()
         return tracker
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=_RequirementUnmet,
-        reason="#2393: a held position on a result='scalar' cell is booked at the venue's "
-        "settlement value, not left open with a warning every cycle",
-    )
     def test_a_held_position_on_a_scalar_cell_is_paid_the_venues_value(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -967,12 +969,6 @@ class TestB3LastFairPrice:
         assert held not in tracker.open_position_ids
         assert tracker.realized_pnl_cents == -self.ENTRY_CENTS * self.QTY
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=_RequirementUnmet,
-        reason="#2393: check_determination_agreement surfaces a 'scalar' capture as a named "
-        "state; today the unsettled scalar cells are outside its denominator",
-    )
     def test_the_agreement_check_surfaces_the_scalar_capture(self) -> None:
         markets = self._markets()
         dets = [agreement_seam._det(t, m["result"]) for t, m in markets.items()]
@@ -1771,9 +1767,6 @@ class TestTheXfailDiscipline:
     #: these, and one of these that is collected must carry it.
     EXPECTED_XFAILS = frozenset(
         {
-            "TestB3LastFairPrice.test_the_scorer_names_a_fractional_settle",
-            "TestB3LastFairPrice.test_a_held_position_on_a_scalar_cell_is_paid_the_venues_value",
-            "TestB3LastFairPrice.test_the_agreement_check_surfaces_the_scalar_capture",
             "TestB9SourceSubstitution.test_the_capture_records_the_named_station",
         }
     )

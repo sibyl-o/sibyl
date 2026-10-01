@@ -169,6 +169,11 @@ MISSING_NO_VERDICT = "missing:venue_reported_no_verdict"
 UNREADABLE = "unreadable_verdict"
 UNSTABLE = "captures_contradict"
 OURS_MISSING = "our_outcome_is_null"
+#: A market the venue FINALIZED at a price, a "last fair price" settle (``result='scalar'``,
+#: #2393), counted per CONTRACT among the captures this run read. Its cells carry no yes/no
+#: label (a record-only row is excluded, never settled), so they sit outside the row
+#: denominator; this state is how the run still shows them. Informational, not failing.
+VENUE_SETTLED_SCALAR = "venue_settled_scalar"
 
 #: The row TOOK its outcome from the venue and still holds the verdict its capture
 #: shows. Counting it as an agreement would count the venue agreeing with itself, so
@@ -556,6 +561,14 @@ def evaluate_agreement(
         )
 
     report.state_counts = dict(Counter(v.state for v in verdicts))
+    scalar_contracts = {
+        str(d.get("requested_ticker") or "")
+        for d in usable_determinations
+        if str(d.get("venue_result") or "").strip().lower() == "scalar"
+        and str(d.get("venue_status") or "").strip().lower() == "finalized"
+    } - {""}
+    if scalar_contracts:
+        report.state_counts[VENUE_SETTLED_SCALAR] = len(scalar_contracts)
     report.distinct_contracts_with_determination = len(contracts_with_determination)
     report.agreements = report.state_counts.get(AGREE, 0)
     report.mismatches = report.state_counts.get(MISMATCH, 0)
@@ -780,7 +793,7 @@ SELECT DISTINCT d.requested_ticker
    AND d.fetched_at >= %s
    AND d.fetch_error IS NULL
    AND d.attachment = 'confirmed'
-   AND d.venue_result IN ('yes', 'no')
+   AND d.venue_result IN ('yes', 'no', 'scalar')
    AND l.prediction_id IS NULL
 """
 

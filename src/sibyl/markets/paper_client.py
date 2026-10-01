@@ -716,6 +716,30 @@ class PaperMarketClient(MarketClient):
         Returns:
             List of (position_key, payout_cents) for settled positions.
         """
+        return self._settle_at(
+            contract_id, 100 if outcome_yes else 0, "YES" if outcome_yes else "NO"
+        )
+
+    def settle_contract_at(self, contract_id: str, yes_payout_cents: int) -> list[tuple[str, int]]:
+        """Settle a contract at the venue's PRICE, a "last fair price" (#2393): a YES
+        contract is paid ``yes_payout_cents`` and a NO contract ``100 - yes_payout_cents``,
+        whole cents. Mirrors ``PnLTracker.settle_contract_at`` so the two books agree."""
+        if (
+            isinstance(yes_payout_cents, bool)
+            or not isinstance(yes_payout_cents, int)
+            or not 0 <= yes_payout_cents <= 100
+        ):
+            raise ValueError(
+                f"settle_contract_at: yes_payout_cents must be an int in [0, 100], "
+                f"got {yes_payout_cents!r}"
+            )
+        return self._settle_at(contract_id, yes_payout_cents, f"{yes_payout_cents}¢ a YES contract")
+
+    def _settle_at(
+        self, contract_id: str, yes_payout_cents: int, outcome_label: str
+    ) -> list[tuple[str, int]]:
+        """Settle ``contract_id``: a YES contract is paid ``yes_payout_cents`` (100/0 for a
+        yes/no market), a NO contract the rest of 100, any other side nothing."""
         payouts = []
 
         # Cancel any resting orders
@@ -732,14 +756,15 @@ class PaperMarketClient(MarketClient):
         # Settle positions
         position = self._positions.get(contract_id)
         if position and position.quantity > 0:
-            if (position.side == Side.YES and outcome_yes) or (
-                position.side == Side.NO and not outcome_yes
-            ):
-                # Winner: receive 100¢ per contract
-                payout = 100 * position.quantity
+            # YES is paid the YES payout, NO the rest of 100, any other side nothing (a
+            # yes/no market: 100 to the winner, 0 to the loser, exactly as before).
+            if position.side == Side.YES:
+                per_contract = yes_payout_cents
+            elif position.side == Side.NO:
+                per_contract = 100 - yes_payout_cents
             else:
-                # Loser: receive nothing (cost was already deducted)
-                payout = 0
+                per_contract = 0
+            payout = per_contract * position.quantity
 
             self._balance_cents += payout
             payouts.append((contract_id, payout))
@@ -749,7 +774,7 @@ class PaperMarketClient(MarketClient):
                 position.side.value,
                 position.quantity,
                 payout,
-                "YES" if outcome_yes else "NO",
+                outcome_label,
             )
             position.quantity = 0
 

@@ -141,6 +141,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from sibyl.domains.weather.city_codes import normalize_city
 from sibyl.domains.weather.station_tz import city_timezone
 from sibyl.reality.determination_store import (
+    SETTLE_REASON_FRACTIONAL,
     SETTLE_REASON_UNFINALIZED,
     settleable,
     venue_verdicts,
@@ -399,6 +400,12 @@ def load_weather_fitness_rows(
         legs = legs_by_event.get(venue_event[event_key], set()) | priced_legs[event_key]
         if legs & verdicts.contradictory:
             pop.excluded["event_contradictory"] += len(rows)
+            continue
+        # A "last fair price" settle (#2393): the venue paid a price on some leg, so the
+        # event has no one-YES partition to score (tau's ruling, 2026-09-27). Excluded
+        # under its OWN name, not as an unreadable or undecided event.
+        if legs & verdicts.fractional.keys():
+            pop.excluded[SETTLE_REASON_FRACTIONAL] += len(rows)
             continue
         if legs & verdicts.unreadable:
             pop.excluded["event_unreadable"] += len(rows)

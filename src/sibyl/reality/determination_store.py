@@ -38,6 +38,7 @@ import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
 from sibyl.reality.kalshi_determination import VenueDetermination
@@ -49,8 +50,9 @@ INSERT INTO venue_determination (
     determination_id, venue_ticker, venue_result, venue_status,
     venue_expiration_value,
     fetched_at, http_status, fetch_error, source_url,
-    venue, requested_ticker, domain, attachment
-) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    venue, requested_ticker, domain, attachment,
+    venue_settlement_value
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 
 
@@ -129,7 +131,11 @@ SELECT d.requested_ticker AS ticker,
        array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL}) AS final_verdicts,
        array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_DETERMINED_SQL})
            AS determined_verdicts,
-       min(d.fetched_at) FILTER (WHERE {_DETERMINED_SQL}) AS first_unfinalized_at
+       min(d.fetched_at) FILTER (WHERE {_DETERMINED_SQL}) AS first_unfinalized_at,
+       array_agg(DISTINCT d.venue_settlement_value)
+           FILTER (WHERE {_FINALIZED_SQL} AND lower(d.venue_result) = 'scalar'
+                     AND d.venue_settlement_value IS NOT NULL)
+           AS final_scalar_values
   FROM venue_determination d
  WHERE d.domain = %s
    AND d.requested_ticker = ANY(%s)
@@ -344,6 +350,7 @@ class DeterminationStore:
                     determination.requested_ticker,
                     domain,
                     determination.attachment,
+                    determination.venue_settlement_value,
                 ),
             )
         except Exception:  # noqa: BLE001 — psycopg2 raises a wide family here and a
@@ -525,6 +532,35 @@ class VenueVerdicts:
     #: ticker with any finalized capture is judged on its finalized captures alone and
     #: never appears here. See :func:`settleable` for what a settler may do with these.
     unfinalized: dict[str, datetime] = field(default_factory=dict)
+    #: Tickers the venue FINALIZED at a price rather than yes/no: a "last fair price"
+    #: settle (``result='scalar'``, #2393), mapped to what it paid a YES contract, in
+    #: whole cents (``'0.9900'`` -> 99). Never in ``decided``: a 0.99 is not a yes, and
+    #: the event Brier's one-YES partition cannot take it (tau's ruling, 2026-09-27).
+    fractional: dict[str, int] = field(default_factory=dict)
+
+
+def settlement_value_cents(value: object) -> int | None:
+    """The venue's ``settlement_value_dollars`` as WHOLE cents, or ``None`` (#2393).
+
+    Exact or nothing, never a float. Accepted: a string that is a Decimal of a whole
+    number of cents in [0, 1], trailing zeros fine (``'0.9900'`` -> 99, ``'1.0000'`` ->
+    100, ``'0'`` -> 0). Refused: more precision than a cent (``'0.995'``), out of range
+    (``'1.01'``, ``'-0.01'``), empty, padded, non-numeric, not finite, or not a string.
+    A refused value leaves its capture unreadable, never rounded into a payout.
+    """
+    # An empty string needs no test of its own: Decimal("") raises InvalidOperation below.
+    if not isinstance(value, str) or value != value.strip():
+        return None
+    try:
+        dollars = Decimal(value)
+    except InvalidOperation:
+        return None
+    if not dollars.is_finite() or not Decimal(0) <= dollars <= Decimal(1):
+        return None
+    cents = dollars * 100
+    if cents != cents.to_integral_value():
+        return None
+    return int(cents)
 
 
 def venue_verdicts(
@@ -585,6 +621,7 @@ def venue_verdicts(
     conflicted: set[str] = set()
     illegible: set[str] = set()
     unfinalized: dict[str, datetime] = {}
+    fractional: dict[str, int] = {}
     try:
         handle = db if db is not None else DeterminationStore()._db
         if handle is None:
@@ -640,6 +677,19 @@ def venue_verdicts(
                 if len(verdicts) > 1:
                     conflicted.add(ticker)
                     continue
+                # A "last fair price" settle (#2393): the venue FINALIZED the market at a
+                # price, not yes/no. It is fractional only when every finalized scalar
+                # capture states ONE value that is a whole number of cents in [0, 1]. Any
+                # other shape (no value, a pre-073 NULL, two values, excess precision, a
+                # determined-only scalar) stays unreadable, named, below. Finality is the
+                # query's: `final_scalar_values` aggregates FINALIZED captures only, so a
+                # determined-only scalar carries none and cannot become fractional here.
+                if verdicts == {"scalar"}:
+                    values = set(row.get("final_scalar_values") or [])
+                    cents = settlement_value_cents(next(iter(values))) if len(values) == 1 else None
+                    if cents is not None:
+                        fractional[ticker] = cents
+                        continue
                 # Empty when every usable capture is at some OTHER status (NULL,
                 # `active`, `closed`): the venue answered, but not with a settled
                 # verdict. Withheld as illegible, never ignored — the agreement check
@@ -679,6 +729,7 @@ def venue_verdicts(
         contradictory=frozenset(conflicted),
         unreadable=frozenset(illegible),
         unfinalized=unfinalized,
+        fractional=fractional,
     )
 
 
@@ -723,6 +774,12 @@ def past_venue_settlement_bound(day_end: datetime | None, at: datetime) -> bool 
 SETTLE_REASON_FINAL = "venue_determination"
 SETTLE_REASON_UNFINALIZED = "venue_determined_unfinalized"
 INHERITED_SETTLE_REASONS = frozenset({SETTLE_REASON_FINAL, SETTLE_REASON_UNFINALIZED})
+#: The venue's "last fair price" settle (#2393), a price in ``VenueVerdicts.fractional``.
+#: NOT an inherited yes/no and not in the set above: it books a HELD position at the
+#: venue's price and labels nothing. A record-only row on such a cell is excluded under
+#: this name, never settled with a fabricated or NULL outcome; the scorer excludes its
+#: event under the same name.
+SETTLE_REASON_FRACTIONAL = "venue_fractional_settle"
 
 
 def settleable(verdicts: VenueVerdicts, ticker: str, *, now: datetime) -> tuple[bool, str] | None:

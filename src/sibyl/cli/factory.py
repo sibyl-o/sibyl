@@ -3410,6 +3410,7 @@ def _compose_settlers(settlers: list[Callable[..., Any]]) -> Callable[[set[str]]
             result = s(position_ids)
             out.extend(result)
             pending.update(getattr(result, "pending", ()))
+            out.fractional.update(getattr(result, "fractional", None) or {})
         out.pending = frozenset(pending)
         return out
 
@@ -6273,6 +6274,7 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     from sibyl.domains.weather.data.nws_fetcher import CITY_STATIONS, NWSFetcher
     from sibyl.domains.weather.parser import WeatherContractParser, target_day_end
     from sibyl.reality.determination_store import (
+        SETTLE_REASON_FRACTIONAL,
         SETTLE_REASON_UNFINALIZED,
         UNFINALIZED_MAX_WAIT,
         VENUE_SETTLEMENT_BOUND,
@@ -6287,6 +6289,8 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
     # per-sweep warning per contract would be ~2,600 lines each at a 300 s poll. Each one
     # is announced once here, and every sweep logs one aggregate INFO line instead.
     announced_late: set[str] = set()
+    # Contracts already announced as settled at a last fair price (#2393), once per process.
+    announced_fractional: set[str] = set()
 
     # `_resolve_outcome` used to live here and decided YES/NO from the ticker letter.
     # It is gone rather than corrected: see this factory's docstring for why reading
@@ -6331,6 +6335,8 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
         swept_at = clock()
 
         settlements: list[tuple[str, bool, float | None, str]] = []
+        # Contracts the venue settled at a price, not yes/no (#2393): cid -> YES cents.
+        fractional: dict[str, int] = {}
         # Ids whose station-local day is still running, OR whose venue verdict has not
         # been captured yet — see the PENDING paragraph in this factory's docstring.
         # Not a miss, not a settlement.
@@ -6558,6 +6564,23 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                     if still_worth_waiting:
                         pending.add(cid)
                     continue
+                if cid in verdicts.fractional:
+                    # The venue FINALIZED this market at a price, a "last fair price"
+                    # settle (#2393): not yes/no, so it is never a list item (an
+                    # unaware consumer would book it as one). It travels out of band;
+                    # a held position is booked at the price, a record-only row is
+                    # excluded under SETTLE_REASON_FRACTIONAL.
+                    fractional[cid] = verdicts.fractional[cid]
+                    if cid not in announced_fractional:
+                        announced_fractional.add(cid)
+                        logger.warning(
+                            "weather settle: %s settled at the venue's last fair price, "
+                            "%d¢ a YES contract (%s), not yes/no",
+                            cid,
+                            verdicts.fractional[cid],
+                            SETTLE_REASON_FRACTIONAL,
+                        )
+                    continue
                 decision = settleable(verdicts, cid, now=swept_at)
                 if decision is None and cid in verdicts.unfinalized:
                     # The venue has DETERMINED this market but not yet finalized it
@@ -6652,7 +6675,7 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 max(waiting_late) / _dt.timedelta(hours=1),
                 VENUE_SETTLEMENT_BOUND,
             )
-        return SettlementBatch(settlements, pending=pending)
+        return SettlementBatch(settlements, pending=pending, fractional=fractional)
 
     return _settle
 
