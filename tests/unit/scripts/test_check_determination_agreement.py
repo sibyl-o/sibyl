@@ -1524,3 +1524,31 @@ class TestAReleasedReviewIsNotCertifiedOnItsPreReviewVerdict:
         assert self._classify(dets)[0] == mod.AGREE
         dets[-1] = self._cap("", "DISPUTED", 1)
         assert self._classify(dets)[0] == mod.UNDER_REVIEW
+
+
+class TestTheOrphanCaveatNamesAMarketUnderReview:
+    """#2394 round 2 low: a venue-settled market with no settled ledger row because the
+    venue put it under review is pending by design. It is not a settler orphan, and a
+    priced one is not a #2393 exclusion."""
+
+    _reasons = staticmethod(TestTheOrphanCaveatCountsSettlerFailuresOnly._reasons)
+
+    def _reviewed(self, ticker, result):
+        return [
+            _det(
+                ticker, result, determination_id=f"{ticker}1", fetched_at=FRESH - timedelta(hours=1)
+            ),
+            _det(ticker, "", determination_id=f"{ticker}2", venue_status="disputed"),
+        ]
+
+    def test_a_reviewed_priced_cell_is_named_under_review_never_2393(self, monkeypatch, tmp_path):
+        total, (caveat,) = self._reasons(
+            monkeypatch, tmp_path, ["S", "O"], self._reviewed("S", "scalar")
+        )
+        assert total == 2 and caveat.startswith("CAVEAT: 1 market(s)")
+        assert "1 market(s) under the venue's outcome review" in caveat
+        assert "last-fair-price" not in caveat
+
+    def test_a_reviewed_binary_orphan_alone_raises_no_caveat(self, monkeypatch, tmp_path):
+        total, caveats = self._reasons(monkeypatch, tmp_path, ["R"], self._reviewed("R", "yes"))
+        assert (total, caveats) == (1, [])

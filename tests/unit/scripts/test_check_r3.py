@@ -81,6 +81,7 @@ class Book:
         self.contradictory: set[str] = set()
         self.unreadable: set[str] = set()
         self.fractional: dict[str, int] = {}
+        self.under_review: set[str] = set()
         self._n = 0
 
     def agreeing(self, settled_at: datetime, *, yes: bool = True) -> str:
@@ -105,6 +106,7 @@ class Book:
             unreadable=frozenset(self.unreadable),
             unfinalized=dict(self.unfinalized),
             fractional=dict(self.fractional),
+            under_review=frozenset(self.under_review),
         )
 
     def checkpoint(self) -> PnLTracker:
@@ -639,6 +641,7 @@ def test_a_recent_position_on_a_finalized_market_is_stranded(final):
         ("determined-only", "decided on determined captures only, never finalized"),
         ("contradicted", "its captures contradict each other"),
         ("unreadable", "the venue's answer is unreadable"),
+        ("under-review", "the venue's outcome review is outstanding (#2394)"),
     ],
 )
 def test_an_old_position_with_no_final_determination_is_a_named_coverage_fail(store, why):
@@ -655,6 +658,8 @@ def test_an_old_position_with_no_final_determination_is_a_named_coverage_fail(st
         b.contradictory.add(cid)
     elif store == "unreadable":
         b.unreadable.add(cid)
+    elif store == "under-review":
+        b.under_review.add(cid)  # round 2 low: named, never "no determination"
     r = b.grade()
     assert r.state is R.State.FAIL, r.reasons
     assert r.stranded == [] and r.unresolved == [f"{cid} ({why})"]

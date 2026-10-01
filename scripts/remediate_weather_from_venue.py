@@ -77,7 +77,9 @@ Exit codes::
     0  ran; nothing left to correct and no contradiction needs a human. NOT "the ledger
        agrees with every usable determination": a usable, binary capture the venue has not
        FINALIZED is counted under `not_finalized:` and skipped, so a real disagreement can
-       sit behind an exit 0 until the venue settles it. Re-run after it does.
+       sit behind an exit 0 until the venue settles it. Re-run after it does. A market
+       under the venue's OUTCOME REVIEW (#2394) is held the same way, named in the report
+       ("UNDER OUTCOME REVIEW, held"), until a later usable finalized capture.
     2  ran; found rows to correct, or contradictory captures needing resolution
     1  BROKEN -- could not measure
 """

@@ -1031,8 +1031,15 @@ def main(argv: list[str] | None = None) -> int:
     # A last-fair-price cell (#2393) never gets a settled ledger row: its record-only row
     # is excluded by design. It is an orphan the settler did NOT fail on, so the caveat
     # counts it apart (it is in ``venue_settled_scalar`` too).
-    priced = orphans & _finalized_scalar_contracts(determinations)
-    unsettled = len(orphans) - len(priced)
+    # A market under the venue's outcome review (#2394) has no settled ledger row BY
+    # DESIGN (the settler pends it), so it is named apart and counted neither as a
+    # settler orphan nor as a #2393 price cell (round 2 low).
+    caps: dict[str, list[dict[str, Any]]] = {}
+    for d in determinations:
+        caps.setdefault(str(d.get("requested_ticker") or ""), []).append(d)
+    reviewed = {t for t in orphans if _review(caps.get(t, []))[0] == UNDER_REVIEW}
+    priced = (orphans - reviewed) & _finalized_scalar_contracts(determinations)
+    unsettled = len(orphans) - len(priced) - len(reviewed)
     if unsettled and report.verdict == PASS:
         # Not a verdict state — see the field's docstring — but a green run must
         # carry the caveat rather than print it under a heading nobody reads.
@@ -1046,6 +1053,12 @@ def main(argv: list[str] | None = None) -> int:
                 f". Not counted: {len(priced)} last-fair-price cell(s), excluded from "
                 "settlement by design (#2393)"
                 if priced
+                else ""
+            )
+            + (
+                f". Not counted: {len(reviewed)} market(s) under the venue's outcome "
+                "review, pending by design (#2394)"
+                if reviewed
                 else ""
             )
         )

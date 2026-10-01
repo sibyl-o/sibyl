@@ -1095,8 +1095,9 @@ r_detail() { local v="RDETAIL_${1}_${2}"; printf '%s' "${!v:-}"; }
 # Uncovered = settled rows with NO usable determination: the four missing:*
 # states plus inherited_but_unverifiable. unreadable_verdict,
 # captures_contradict and our_outcome_is_null HAVE a determination; they are
-# R2's to judge, never R1's. The five names are identical in gmk's deployed copy
-# (ae456b1ca) and on main. venue_under_review (#2394, panel R1 G1) is uncovered
+# R2's to judge, never R1's. Those five names are identical in gmk's deployed copy
+# (ae456b1ca) and on main; the sixth, venue_under_review (#2394, panel R1 G1), is new
+# with this check and arrives on gmk with it. venue_under_review is uncovered
 # too: the venue put the market under its outcome review and has not finalized
 # since, so no determination of record exists yet, and the row cannot be
 # certified (before it, finalized YES -> disputed read agree and counted covered).

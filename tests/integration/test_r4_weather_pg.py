@@ -282,8 +282,8 @@ def test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict(
 
 def test_b6_control_without_a_review_the_24h_fallback_settles(sibyl_db: Any) -> None:
     """The same determined capture with no review status: past 24 h it settles under the
-    named fallback, today and after #2394. So the xfail above tests the REVIEW, not the
-    fallback."""
+    named fallback, today and after #2394. So the review test above (B6's former strict
+    xfail) tests the REVIEW, not the fallback."""
     from sibyl.reality.determination_store import SETTLE_REASON_UNFINALIZED
 
     ticker, v, settle = _verdicts(sibyl_db, (REVIEW[0],))

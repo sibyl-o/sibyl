@@ -178,7 +178,9 @@ _VERDICTS_FOR_TICKERS = _verdicts_sql("")
 #: The same verdicts AS OF an instant: only captures fetched at or before it. A reader
 #: that must reproduce what the venue had said by a past instant (the weather live gate's
 #: look-1) uses this; a capture made later cannot move it.
-_VERDICTS_FOR_TICKERS_AS_OF = _verdicts_sql("   AND d.fetched_at <= %s")  # _USABLE_SQL ends "\n"
+# The as-of clause is its own line: the WHERE line before it ends in the f-string's own
+# newline (since #2394 that line is `... OR {_FINAL_ROW_SQL})`).
+_VERDICTS_FOR_TICKERS_AS_OF = _verdicts_sql("   AND d.fetched_at <= %s")
 
 
 # Which SETTLED contracts still have no usable determination. This is a query for

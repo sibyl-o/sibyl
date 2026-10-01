@@ -225,13 +225,16 @@ def test_an_empty_skip_reason_is_still_a_skip(monkeypatch, severities):
     assert severity == "warning" and "could not run to completion: skipped" in message
 
 
-def test_an_unknown_probe_pages_that_it_is_not_registered(monkeypatch, capsys):
+def test_an_unknown_probe_pages_that_it_is_not_registered(monkeypatch, capsys, request):
     # #2446: main()'s logging.basicConfig is a no-op when the root logger already holds a
     # handler. An earlier test on the same xdist worker can leave one bound to its own
     # captured (now closed) stream, so main()'s ERROR printed "--- Logging error ---" and a
     # Traceback into THIS test's stderr. An empty root logger for the test makes main()
     # configure its own handler, as it does in production; monkeypatch restores the list.
+    # basicConfig also sets the root LEVEL (INFO): restored through setLevel, which
+    # clears the loggers' level caches, so no later test on the worker inherits it.
     monkeypatch.setattr(logging.root, "handlers", [])
+    request.addfinalizer(lambda level=logging.root.level: logging.root.setLevel(level))
     notifier = _Notifier()
 
     def unknown(name):
