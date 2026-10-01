@@ -6,9 +6,10 @@ Wants=network-online.target
 # WHAT. The captured half of the venue-rules check (src/sibyl/doctor/probes/venue_rules.py,
 # VenueRulesCapturedProbe): migration 074 keeps every capture's rules_primary, and this
 # reads back every clean capture, open markets included. CRITICAL when one market's PARSED
-# station or source changed (rules_changed_in_market), or a market on or after the
-# snapshot's day names a station or source other than the station table's
-# (captured_station_or_source / captured_unparseable_rules). WARN for any other text change
+# contract terms changed (rules_changed_in_market / rules_changed_identity_unknown), a text
+# names another day than its ticker (rules_day_not_ticker_day), or a market on or after the
+# snapshot's day names a station, source, metric or unit other than the table's
+# (captured_terms_differ / captured_unparseable_rules). WARN for any other text change
 # in a market (rules_text_varied_in_market) or when nothing was checked against the table.
 # Read-only; the database only, no venue request.
 #

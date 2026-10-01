@@ -7,8 +7,9 @@ phrase, the metric, the strike, the unit):
   CRITICAL ``rules_changed_identity_unknown`` when a text's wording is unknown beside another;
   WARN ``rules_text_varied_in_market`` for any other text difference;
 - against the station table, for markets on or after the snapshot's day, captures fetched
-  at or after the snapshot's read only: CRITICAL ``captured_station_or_source`` (by climate
-  code and the whole source phrase) / ``captured_unparseable_rules``;
+  at or after the snapshot's read only: CRITICAL ``captured_terms_differ`` (the climate
+  code, the whole source phrase, the metric, the unit) / ``captured_unparseable_rules``;
+- the day a text names against its ticker's: CRITICAL ``rules_day_not_ticker_day``;
 - coverage: WARN, never OK, when nothing was checked against the table.
 The check not happening is ERROR, never OK. Driven against a fake database answering the
 probe's own statement; that statement runs on Postgres in
@@ -20,6 +21,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from datetime import UTC, date, datetime, timedelta
@@ -74,12 +76,33 @@ def _train_leg_with(word: str) -> str:
     raise AssertionError(f"no train leg spells {word!r}")
 
 
-def _row(ticker: str, rules: str | None, hours_ago: float = 1.0) -> dict:
-    return {"ticker": ticker, "fetched_at": NOW - timedelta(hours=hours_ago), "rules": rules}
+_DAY_PHRASE = re.compile(r"\bfor (?P<mon>[A-Za-z]{3,9}) (?P<dd>\d{1,2}), (?P<yy>\d{4})")
 
 
-def _at(ticker: str, rules: str | None, at: datetime) -> dict:
-    return {"ticker": ticker, "fetched_at": at, "rules": rules}
+def _redate(text: str | None, ticker: str) -> str | None:
+    """The text naming ITS ticker's day, in the text's own style ("Oct 1" or "June 09"):
+    the venue's texts do (10,560 of 10,560 TRAIN markets), so a fixture must too. A test of
+    the day check passes ``as_is=True``."""
+    day = vr.ticker_day(ticker)
+    if text is None or day is None:
+        return text
+
+    def sub(m: re.Match[str]) -> str:
+        mon = day.strftime("%B" if len(m["mon"]) > 3 else "%b")
+        dd = f"{day.day:02d}" if m["dd"].startswith("0") else str(day.day)
+        return f"for {mon} {dd}, {day.year}"
+
+    return _DAY_PHRASE.sub(sub, text, count=1)
+
+
+def _row(ticker: str, rules: str | None, hours_ago: float = 1.0, *, as_is: bool = False) -> dict:
+    text = rules if as_is else _redate(rules, ticker)
+    return {"ticker": ticker, "fetched_at": NOW - timedelta(hours=hours_ago), "rules": text}
+
+
+def _at(ticker: str, rules: str | None, at: datetime, *, as_is: bool = False) -> dict:
+    text = rules if as_is else _redate(rules, ticker)
+    return {"ticker": ticker, "fetched_at": at, "rules": text}
 
 
 class _Db:
@@ -166,10 +189,11 @@ def test_the_snapshots_texts_parse_to_the_tables_code_and_source():
         ident = vr.rules_identity(row["rules_primary"])
         assert ident is not None, series
         table = vs.VENUE_STATIONS[series]
-        assert (ident.cli_code, ident.source, ident.metric) == (
+        assert (ident.cli_code, ident.source, ident.metric, ident.unit) == (
             table.cli_code,
-            table.source,
+            table.source.casefold(),
             "max",
+            "F",
         ), series
 
 
@@ -187,20 +211,20 @@ def test_the_train_sample_parses_to_exactly_one_identity_per_series():
 def test_both_eras_parse_to_their_whole_station_and_source():
     nws, twc = vr.rules_identity(CHI_26AUG13), vr.rules_identity(CHI_26AUG14)
     assert (nws.station, nws.cli_code, nws.source) == (
-        "Chicago Midway, IL",
+        "chicago midway, il",
         None,
-        "the National Weather Service's Climatological Report (Daily)",
+        "the national weather service's climatological report (daily)",
     )
     assert (twc.station, twc.cli_code, twc.source) == (
-        "Chicago(CLIMDW)",
+        "chicago(climdw)",
         "CLIMDW",
-        "The Weather Company",
+        "the weather company",
     )
     assert vr.moved_fields([nws, twc]) == ["station", "source"]
 
 
 def test_the_source_is_the_whole_phrase_not_its_first_comma():
-    assert vr.rules_identity(CHI_ACCU).source == "The Weather Company, using AccuWeather"
+    assert vr.rules_identity(CHI_ACCU).source == "the weather company, using accuweather"
 
 
 def test_an_unknown_wording_is_none_never_a_guess():
@@ -317,7 +341,7 @@ from sibyl.doctor.probes import venue_rules as vr
 from sibyl.domains.weather import venue_stations as vs
 now = datetime(2026, 10, 8, 12, tzinfo=UTC)
 text = vs.load_snapshot()["series"]["KXHIGHCHI"]["rules_primary"]
-row = {"ticker": "KXHIGHCHI-26OCT02-B70.5", "fetched_at": now - timedelta(hours=1), "rules": text}
+row = {"ticker": "KXHIGHCHI-26OCT01-B69.5", "fetched_at": now - timedelta(hours=1), "rules": text}
 class Db:
     def fetch_all_dicts(self, q, p=None):
         return [dict(row)]
@@ -457,7 +481,8 @@ def test_a_moved_contract_term_in_one_market_is_critical_and_named(ticker, old, 
     entry = _kinds(result)["rules_changed_in_market"]
     assert entry["tickers"] == [ticker]
     assert entry["moved"] == moved
-    assert entry["texts"][ticker] == sorted({old, new}), "both texts travel with the finding"
+    both = sorted({_redate(old, ticker), _redate(new, ticker)})
+    assert entry["texts"][ticker] == both, "both texts travel with the finding"
 
 
 @pytest.mark.parametrize(
@@ -479,7 +504,7 @@ def test_a_text_change_that_keeps_every_term_is_a_named_warning(new, spelling_on
     entry = _varied(result)
     assert entry["kind"] == "rules_text_varied_in_market"
     assert entry["tickers"] == [POST]
-    assert entry["texts"][POST] == sorted({CHI_TODAY, new})
+    assert entry["texts"][POST] == sorted({_redate(CHI_TODAY, POST), _redate(new, POST)})
     assert entry["spelling_only"] == [spelling_only]
 
 
@@ -506,7 +531,9 @@ def test_an_unknown_wording_beside_another_text_is_its_own_critical(texts):
     kinds = _kinds(_result(rows))
     assert "rules_changed_identity_unknown" in kinds
     assert "rules_changed_in_market" not in kinds, "None is never a moved station"
-    assert kinds["rules_changed_identity_unknown"]["texts"][POST] == sorted(texts)
+    assert kinds["rules_changed_identity_unknown"]["texts"][POST] == sorted(
+        _redate(t, POST) for t in texts
+    )
 
 
 def test_two_unknown_wordings_that_differ_only_in_strike_and_day_are_a_warning():
@@ -528,12 +555,12 @@ def test_a_no_break_space_never_moves_the_parsed_station():
 
 
 def test_a_post_snapshot_market_naming_another_station_is_critical_with_its_text():
-    entry = _kinds(_result([_row(POST, CHI_ORD)]))["captured_station_or_source"]
+    entry = _kinds(_result([_row(POST, CHI_ORD)]))["captured_terms_differ"]
     assert entry["tickers"] == [POST]
-    assert entry["expected"] == ["CLIMDW", "The Weather Company"]
-    assert entry["found"] == [["CLIORD", "The Weather Company"]]
+    assert entry["expected"] == ["CLIMDW", "the weather company", "max", "F"]
+    assert entry["found"] == [["CLIORD", "the weather company", "max", "F"]]
     assert entry["moved"] == ["station"]
-    assert entry["texts"] == {POST: [CHI_ORD]}
+    assert entry["texts"] == {POST: [_redate(CHI_ORD, POST)]}, "the raw text, not the key"
 
 
 @pytest.mark.parametrize(
@@ -543,19 +570,19 @@ def test_a_post_snapshot_market_naming_another_station_is_critical_with_its_text
 )
 def test_a_single_capture_naming_another_source_phrase_is_critical(text):
     # Round 2, M1: a reproduced OK on "The Weather Company, using AccuWeather".
-    entry = _kinds(_result([_row(POST, text)]))["captured_station_or_source"]
+    entry = _kinds(_result([_row(POST, text)]))["captured_terms_differ"]
     assert entry["moved"] == ["source"]
 
 
 def test_an_nws_era_text_after_the_snapshot_names_another_station_and_source():
-    entry = _kinds(_result([_row(POST, CHI_26AUG13)]))["captured_station_or_source"]
+    entry = _kinds(_result([_row(POST, CHI_26AUG13)]))["captured_terms_differ"]
     assert entry["moved"] == ["station", "source"]
 
 
 def test_a_post_snapshot_market_with_an_unknown_wording_is_critical():
     entry = _kinds(_result([_row(POST, GARBLED)]))["captured_unparseable_rules"]
     assert entry["tickers"] == [POST]
-    assert entry["texts"] == {POST: [GARBLED]}
+    assert entry["texts"] == {POST: [_redate(GARBLED, POST)]}
 
 
 def test_a_city_respelt_around_the_same_code_is_not_a_move():
@@ -565,7 +592,7 @@ def test_a_city_respelt_around_the_same_code_is_not_a_move():
 
 def test_the_finding_names_the_series_and_the_kind():
     finding = _critical(_result([_row(POST, CHI_ORD)]))
-    assert "KXHIGHCHI" in finding.headline and "captured_station_or_source" in finding.headline
+    assert "KXHIGHCHI" in finding.headline and "captured_terms_differ" in finding.headline
     assert finding.measured["drift_count"] == 1
 
 
@@ -602,7 +629,7 @@ def test_a_market_captured_in_advance_is_compared_on_its_captures_after_the_read
     early_only = [_at(ahead, CHI_ORD, read - timedelta(hours=20)), control]
     assert _result(early_only).severity == Severity.OK
     later = [*early_only, _at(ahead, CHI_ORD, read + timedelta(hours=1))]
-    assert _kinds(_result(later))["captured_station_or_source"]["tickers"] == [ahead]
+    assert _kinds(_result(later))["captured_terms_differ"]["tickers"] == [ahead]
 
 
 def test_a_markets_captures_before_the_read_never_reach_the_table_check(monkeypatch):
@@ -678,7 +705,7 @@ def test_train_era_texts_are_never_compared_with_the_twc_table():
     coverage WARN says nothing was checked against the table."""
     rows = [_row(leg["ticker"], leg["rules_primary"]) for legs in _TRAIN.values() for leg in legs]
     assert {vr.rules_identity(r["rules"]).source for r in rows} == {
-        "the National Weather Service's Climatological Report (Daily)"
+        "the national weather service's climatological report (daily)"
     }
     result = _result(rows)
     assert _at_severity(result, Severity.CRITICAL) == []
@@ -725,7 +752,7 @@ def test_a_table_series_with_captures_but_no_rules_text_is_named():
 
 def test_a_finding_names_every_market_and_bounds_its_texts():
     tickers = [f"KXHIGHCHI-26OCT{d:02d}-B70.5" for d in range(2, 27)]  # 25 markets
-    entry = _kinds(_result([_row(t, CHI_ORD) for t in tickers]))["captured_station_or_source"]
+    entry = _kinds(_result([_row(t, CHI_ORD) for t in tickers]))["captured_terms_differ"]
     assert entry["tickers"] == tickers
     assert sum(len(v) for v in entry["texts"].values()) == 20
     assert entry["texts_omitted"] == 5
@@ -735,6 +762,7 @@ def test_a_long_text_is_clipped_in_the_finding():
     long = GARBLED + " " + "x" * 2000
     entry = _kinds(_result([_row(POST, long)]))["captured_unparseable_rules"]
     (shown,) = entry["texts"][POST]
+    long = _redate(long, POST)
     assert shown == long[:500] + f"…[+{len(long) - 500} chars]"
 
 
@@ -752,8 +780,8 @@ def test_a_markets_second_text_is_kept_while_the_cap_has_room():
     last = "KXHIGHCHI-26OCT11-B70.5"
     other = CHI_TODAY.replace("(CLIMDW)", "(CLIXYZ)")
     rows = [_row(t, CHI_ORD) for t in tickers] + [_row(last, CHI_ORD, 30), _row(last, other, 1)]
-    entry = _kinds(_result(rows))["captured_station_or_source"]
-    assert entry["texts"][last] == sorted([CHI_ORD, other])
+    entry = _kinds(_result(rows))["captured_terms_differ"]
+    assert entry["texts"][last] == sorted([_redate(CHI_ORD, last), _redate(other, last)])
 
 
 # ── ERROR: the check did not happen ────────────────────────────────────────────────────
@@ -805,7 +833,7 @@ def test_a_drift_already_proven_is_reported_before_the_error():
     rows = [_row(POST, CHI_ORD, 5), _row("KXHIGHCHI-26OCT03-B70.5", None, 1)]
     result = _result(rows)
     assert result.severity == Severity.ERROR
-    assert _kinds(result)["captured_station_or_source"]["tickers"] == [POST]
+    assert _kinds(result)["captured_terms_differ"]["tickers"] == [POST]
 
 
 def test_a_table_series_ticker_with_no_readable_day_is_error():
@@ -895,3 +923,195 @@ def test_the_series_first_rules_capture_is_the_earliest_whatever_the_row_order()
     result = _result(rows)
     assert result.severity == Severity.ERROR
     assert "KXHIGHCHI-26OCT04-B70.5" in (result.error or "")
+
+
+# ── round 3: the table check covers every term; typography is spelling; the day ────────
+
+TYPOGRAPHY = {
+    "case": CHI_TODAY.replace("The Weather Company", "the Weather Company"),
+    "curly-quoted-source": CHI_TODAY.replace(
+        "according to The Weather Company", "according to “The Weather Company”"
+    ),
+    "zero-width-space": CHI_TODAY.replace("Weather Company", "Weather​ Company"),
+    "space-before-degree": CHI_TODAY.replace("70°", "70 °"),
+    "en-dash": CHI_TODAY.replace("69-70", "69–70"),
+    "spaced-hyphen": CHI_TODAY.replace("69-70", "69 - 70"),
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "moved"),
+    [
+        (CHI_TODAY.replace("maximum", "average"), ["metric"]),
+        (CHI_TODAY.replace("maximum", "minimum"), ["metric"]),
+        (CHI_TODAY.replace("maximum", "mean"), ["metric"]),
+        (CHI_TODAY.replace("° fahrenheit", "° celsius"), ["unit"]),
+    ],
+    ids=["average", "minimum", "mean", "celsius"],
+)
+def test_a_single_capture_with_another_metric_or_unit_than_the_snapshot_is_critical(text, moved):
+    # Round 3: the table rows hold the station and source; the snapshot's own text holds
+    # the metric and unit, ('max', 'F') for all 24 series.
+    entry = _kinds(_result([_row(POST, text)]))["captured_terms_differ"]
+    assert entry["moved"] == moved
+
+
+@pytest.mark.parametrize("variant", list(TYPOGRAPHY), ids=list(TYPOGRAPHY))
+def test_typography_is_spelling_in_a_market_and_against_the_table(variant):
+    text = TYPOGRAPHY[variant]
+    assert vr.rules_identity(text) == vr.rules_identity(CHI_TODAY)
+    assert _result([_row(POST, text)]).severity == Severity.OK
+    in_market = _result([_row(POST, CHI_TODAY, 30), _row(POST, text, 1)])
+    assert _at_severity(in_market, Severity.CRITICAL) == []
+    assert _varied(in_market)["tickers"] == [POST]
+
+
+def test_a_curly_apostrophe_in_an_nws_source_is_spelling():
+    curly = CHI_26AUG13.replace("Service's", "Service’s")
+    assert vr.rules_identity(curly) == vr.rules_identity(CHI_26AUG13)
+
+
+@pytest.mark.parametrize(
+    ("variant", "kind"),
+    [("case", None), ("zero-width-space", None), ("curly-quoted-source", "rules_wording_changed")],
+    ids=["case", "zero-width-space", "curly-quoted-source"],
+)
+def test_the_network_half_reads_the_same_typography_as_the_same_station_and_source(variant, kind):
+    """The halves agree on the station and the source. The network half's wording template
+    keeps quote marks as words (it compares wording across a series), so a quoted source is
+    a wording change there and spelling here; case and a zero-width space are neither."""
+    want = _SNAPSHOT["series"]["KXHIGHCHI"]
+    leg = {
+        "ticker": POST,
+        "rules_primary": TYPOGRAPHY[variant],
+        "strike_type": "between",  # the leg's own fields, as the venue serves them
+        "floor_strike": 69,
+        "cap_strike": 70,
+    }
+    found = vr.VenueRulesProbe._compare(vs, want, [leg])
+    assert (found or {}).get("kind") == kind, found
+
+
+def test_a_strike_worded_otherwise_is_an_unknown_wording_not_a_moved_strike():
+    other = CHI_TODAY.replace("between 69-70", "between 69 and 70")
+    assert vr.rules_identity(other) is None
+    kinds = _kinds(_result([_row(POST, CHI_TODAY, 30), _row(POST, other, 1)]))
+    assert "rules_changed_identity_unknown" in kinds and "rules_changed_in_market" not in kinds
+
+
+def test_the_strike_is_numbers_so_a_real_edit_stays_critical():
+    moved = _kinds(
+        _result([_row(POST, CHI_TODAY, 30), _row(POST, CHI_TODAY.replace("69-70", "70-71"), 1)])
+    )["rules_changed_in_market"]["moved"]
+    assert moved == ["strike"]
+
+
+def test_a_text_naming_another_day_than_its_ticker_is_critical():
+    # A single off-day capture: the text says Oct 1, the ticker Oct 2.
+    entry = _kinds(_result([_row(POST, CHI_TODAY, as_is=True)]))["rules_day_not_ticker_day"]
+    assert (entry["expected"], entry["found"], entry["tickers"]) == (
+        "2026-10-02",
+        ["2026-10-01"],
+        [POST],
+    )
+
+
+def test_a_long_month_text_naming_another_day_is_critical():
+    # The legacy series spell the month in full ("for June 09, 2026").
+    june = _train_leg_with("June")
+    ticker = "KXHIGHCHI-26JUN03-B80.5"
+    text = _redate(june, "KXHIGHCHI-26JUN04-B80.5")  # names June 04 on a June 3 ticker
+    entry = _kinds(_result([_row(ticker, text, as_is=True), _row(POST, CHI_TODAY)]))[
+        "rules_day_not_ticker_day"
+    ]
+    assert entry["found"] == ["2026-06-04"]
+
+
+def test_the_day_moving_inside_a_market_is_critical():
+    oct1 = "KXHIGHCHI-26OCT01-B69.5"
+    rows = [
+        _row(oct1, CHI_TODAY, 30, as_is=True),  # names Oct 1: its own day
+        _row(oct1, CHI_TODAY.replace("Oct 1", "Oct 2"), 1, as_is=True),
+    ]
+    entry = _kinds(_result(rows))["rules_day_not_ticker_day"]
+    assert entry["found"] == ["2026-10-02"] and entry["tickers"] == [oct1]
+
+
+def test_control_a_text_naming_its_tickers_day_is_not_flagged():
+    oct1 = "KXHIGHCHI-26OCT01-B69.5"
+    assert _result([_row(oct1, CHI_TODAY, as_is=True)]).severity == Severity.OK
+
+
+# ── round 3: the read bound is an instant, whatever the offset a capture is written in ──
+
+
+def test_the_read_bound_compares_instants_not_wall_clocks(monkeypatch):
+    from datetime import timezone
+
+    _read_at(monkeypatch, "2026-10-05T16:00:00Z")
+    day = "KXHIGHCHI-26OCT05-B70.5"
+    control = _row("KXHIGHCHI-26OCT06-B70.5", CHI_TODAY)
+    # 12:30 at UTC-4 is 16:30Z: after the read, though its wall clock reads before 16:00.
+    after = datetime(2026, 10, 5, 12, 30, tzinfo=timezone(timedelta(hours=-4)))
+    assert _result([_at(day, CHI_ORD, after), control]).severity == Severity.CRITICAL
+    # 17:00 at UTC+2 is 15:00Z: before the read, though its wall clock reads after 16:00.
+    before = datetime(2026, 10, 5, 17, 0, tzinfo=timezone(timedelta(hours=2)))
+    assert _result([_at(day, CHI_ORD, before), control]).severity == Severity.OK
+
+
+# ── round 3: the poison test also walks the unknown-wording and coverage paths ──────────
+
+
+def test_the_unknown_wording_and_coverage_paths_hold_with_the_audited_code_poisoned(monkeypatch):
+    import sibyl.domains.weather.parser as parser
+    import sibyl.reality.determination_store as ds
+
+    def poison(*a, **k):
+        raise AssertionError("the probe called the code it audits")
+
+    cases = [
+        [_row(POST, GARBLED)],  # captured_unparseable_rules
+        [_row(POST, CHI_TODAY, 30), _row(POST, GARBLED, 1)],  # identity unknown
+        [_row("KXHIGHCHI-26AUG13-B80.5", CHI_26AUG13)],  # coverage WARN
+    ]
+
+    def verdicts():
+        return [
+            (r.severity, r.error, [f.headline for f in r.findings]) for r in map(_result, cases)
+        ]
+
+    clean = verdicts()
+    for target, name in [
+        (parser, "target_day_end"),
+        (parser.WeatherContractParser, "parse"),
+        (ds, "venue_verdicts"),
+        (ds.DeterminationStore, "record"),
+    ]:
+        monkeypatch.setattr(target, name, poison)
+    assert verdicts() == clean
+    assert [v[0] for v in clean] == [Severity.CRITICAL, Severity.CRITICAL, Severity.WARN]
+
+
+# ── round 3: a finding keeps distinct texts, and stays bounded across series ────────────
+
+
+def test_two_texts_that_clip_alike_are_both_kept():
+    head = GARBLED + "x" * 600
+    a, b = head + "a", head + "b"
+    entry = _kinds(_result([_row(POST, a, 30), _row(POST, b, 1)]))["captured_unparseable_rules"]
+    assert len(entry["texts"][POST]) == 2
+
+
+def test_a_venue_wide_change_is_bounded_per_finding():
+    series = ["KXHIGHCHI", "KXHIGHNY", "KXHIGHDEN", "KXHIGHLAX"]
+    rows = []
+    for s in series:
+        text = _SNAPSHOT["series"][s]["rules_primary"]
+        code = vs.VENUE_STATIONS[s].cli_code
+        moved = text.replace(f"({code})", "(CLIXYZ)")
+        rows += [_row(f"{s}-26OCT{d:02d}-B70.5", moved) for d in range(2, 22)]  # 20 each
+    drift = _critical(_result(rows)).measured["drift"]
+    stored = sum(len(v) for s in series for e in drift[s] for v in e["texts"].values())
+    omitted = sum(e["texts_omitted"] for s in series for e in drift[s])
+    assert (stored, omitted) == (60, 20)
+    assert all(len(e["tickers"]) == 20 for s in series for e in drift[s]), "every market named"

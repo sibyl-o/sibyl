@@ -254,7 +254,8 @@ def test_the_probe_finds_a_changed_market_on_a_real_table(sibyl_db):
     from sibyl.doctor.probe import Severity
     from sibyl.doctor.probes import venue_rules as vr
 
-    leg, t = _fixture_leg(), _ticker()
+    # The ticker names the day its text names (Aug 14), so only the station swap is seen.
+    leg, t = _fixture_leg(), _ticker("26AUG14")
     with _transaction(sibyl_db) as tx:
         _record(tx, _decode(leg, t))  # fetched now: before the probe's window
         _seed(tx, t, leg["rules_primary"], NOW - timedelta(hours=2))
@@ -263,6 +264,7 @@ def test_the_probe_finds_a_changed_market_on_a_real_table(sibyl_db):
         (result,) = run_probes([vr.VenueRulesCapturedProbe(db=tx, clock=lambda: NOW)])
     (critical,) = [f for f in result.findings if f.severity == Severity.CRITICAL]
     entries = {e["kind"]: e for e in critical.measured["drift"]["KXHIGHCHI"]}
+    assert "rules_day_not_ticker_day" not in entries, entries
     changed = entries["rules_changed_in_market"]
     assert changed["tickers"] == [t]
     assert changed["texts"][t] == sorted({leg["rules_primary"], moved})
