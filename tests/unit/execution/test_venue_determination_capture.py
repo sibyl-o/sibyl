@@ -1236,8 +1236,8 @@ class TestAFinalizedMarketIsAskedAgain:
             store_mod, "uncaptured_settled_tickers", lambda domain, **kw: ["A", "B"]
         )
 
-        def _reask(domain, *, finalized_since, asked_before, limit, db=None):
-            calls.append(("reask", domain, finalized_since, asked_before, limit))
+        def _reask(domain, *, finalized_since, review_since, asked_before, limit, db=None):
+            calls.append(("reask", domain, finalized_since, review_since, asked_before, limit))
             return ["B", "C", "R"]
 
         def _review(domain, *, review_since, asked_before, limit, db=None):
@@ -1256,8 +1256,10 @@ class TestAFinalizedMarketIsAskedAgain:
         # the review arm: VENUE_SETTLEMENT_BOUND back, 24 h cadence, its OWN full limit
         assert review == ("review", "weather", self.WALL - store_mod.VENUE_SETTLEMENT_BOUND,
                           self.WALL - timedelta(hours=24), 200)  # fmt: skip
-        # the finalized re-ask: 45 days, 7-day cadence, its OWN full limit
+        # the finalized re-ask: 45 days, the review arm's bound (a review inside it is the
+        # review arm's, the ownership rule), 7-day cadence, its OWN full limit
         assert reask == ("reask", "weather", self.WALL - timedelta(days=45),
+                         self.WALL - store_mod.VENUE_SETTLEMENT_BOUND,
                          self.WALL - timedelta(days=7), 200)  # fmt: skip
 
     def test_an_outstanding_review_is_asked_past_its_finalized_re_ask_window(self, monkeypatch):
@@ -1312,8 +1314,12 @@ class TestAnOutstandingReviewKeepsItsOwnTiming:
         reads: list = []
 
         def _read(tickers, *, domain, db=None):
-            reads.append((sorted(tickers), domain))
-            return dict(timing)
+            # HONEST (round 3 H3-r3-2): like ``_OUTSTANDING_REVIEW_TIMING``'s
+            # ``requested_ticker = ANY(%s)``, it answers only for the tickers it is asked
+            # about, so a ticker an arm leaves out of the read set has no review timing.
+            asked = set(tickers)
+            reads.append((sorted(asked), domain))
+            return {k: v for k, v in timing.items() if k in asked}
 
         monkeypatch.setattr(store_mod, "outstanding_review_timing", _read)
         return reads
@@ -1449,3 +1455,138 @@ class TestAnOutstandingReviewKeepsItsOwnTiming:
         )
         trader._capture_venue_determinations("weather", {WX1})
         assert (batches == [(WX1,)]) is asked
+
+    # ── round 3: every arm's half of the read set (H3-r3-2) ─────────────────────────────
+
+    @pytest.mark.parametrize(
+        ("arm", "timing", "asked"),
+        [
+            ("uncaptured", None, True),
+            ("uncaptured", (_td(days=2), _td(hours=23)), False),
+            ("uncaptured", (_td(days=11), _td(hours=25)), False),
+            ("review", None, True),
+            ("review", (_td(days=2), _td(hours=23)), False),
+            ("review", (_td(days=11), _td(hours=25)), False),
+            ("reask", None, True),
+            ("reask", (_td(days=2), _td(hours=23)), False),
+            # past the bound the re-ask arm owns it (R3-REG-2): its own rule, hourly here
+            # (not terminal in this process)
+            ("reask", (_td(days=11), _td(hours=25)), True),
+        ],
+        ids=[
+            "uncaptured-CONTROL-no-review", "uncaptured-before-24h", "uncaptured-past-the-bound",
+            "review-CONTROL-timing-absent", "review-before-24h", "review-past-the-bound",
+            "reask-CONTROL-no-review", "reask-before-24h", "reask-past-the-bound-is-its-own",
+        ],
+    )  # fmt: skip
+    def test_each_arm_reads_its_tickers_review_timing(self, monkeypatch, arm, timing, asked):
+        """An honest timing read answers only for the tickers it is asked about, so each
+        arm's half of the read set is pinned: drop an arm from it and that arm's
+        before-24h case is asked. Attempted 2 h ago in this process."""
+        import sibyl.reality.determination_store as store_mod
+
+        reader = {
+            "uncaptured": "uncaptured_settled_tickers",
+            "review": "review_due_for_reask",
+            "reask": "finalized_due_for_reask",
+        }[arm]
+        trader, batches, clock, _ = self._world(monkeypatch)
+        monkeypatch.setattr(store_mod, reader, lambda d, **kw: ["KX-ARM"])
+        trader._determination_last_attempt["KX-ARM"] = clock.now - 2 * 3600.0
+        self._timing(
+            monkeypatch,
+            {} if timing is None else {"KX-ARM": (self.WALL - timing[0], self.WALL - timing[1])},
+        )
+        trader._capture_venue_determinations("weather", set())
+        assert (batches == [("KX-ARM",)]) is asked
+
+    # ── round 3 R3-REG-2: past the bound, the re-ask arm owns an outstanding review ──────
+
+    @pytest.mark.parametrize(
+        ("first_fin_d", "first_review_d", "last_capture_d", "in_process_ago_d"),
+        [(20, 19, 8, 8), (13, 12, 12, None), (13, 12, 8, None)],
+        ids=["venue-slow", "capture-outage", "after-restart"],
+    )
+    @pytest.mark.parametrize("reviewed", [False, True], ids=["CONTROL-no-review", "outstanding"])
+    def test_the_re_ask_arm_still_reaches_a_finalized_ticker_past_the_review_bound(
+        self, monkeypatch, first_fin_d, first_review_d, last_capture_d, in_process_ago_d, reviewed
+    ):
+        """The reviewer's demo, ported. A settled, FINALIZED ticker whose review the store
+        still reads as outstanding, past VENUE_SETTLEMENT_BOUND from its first review: the
+        review arm's SQL no longer offers it, so the #2396 re-ask arm is the only one that
+        does, and the sweep asks it on that arm's terminal rule. Without the review (the
+        CONTROL) it is asked the same way."""
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(
+            monkeypatch, anchors={"KX-REV": self.WALL - self._td(days=first_fin_d)}
+        )
+        monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda d, **kw: ["KX-REV"])
+        self._timing(
+            monkeypatch,
+            {"KX-REV": (self.WALL - self._td(days=first_review_d),
+                        self.WALL - self._td(days=last_capture_d))} if reviewed else {},
+        )  # fmt: skip
+        trader._determination_terminal.add("KX-REV")
+        if in_process_ago_d is not None:
+            trader._determination_last_attempt["KX-REV"] = clock.now - in_process_ago_d * 86400.0
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("KX-REV",)]
+
+    @pytest.mark.parametrize(
+        ("anchor_days", "in_process_ago_d", "asked"),
+        [(44, 7, True), (46, 7, False), (44, 6, False)],
+        ids=["CONTROL-inside-window-on-cadence", "past-its-45-day-window", "inside-7-days"],
+    )
+    def test_past_the_bound_a_review_takes_the_terminal_rule_not_a_free_pass(
+        self, monkeypatch, anchor_days, in_process_ago_d, asked
+    ):
+        """Past the bound the re-ask arm's ticker is held by the TERMINAL rule (45 days
+        from the first finalized capture, once per 7 days), the same as any finalized
+        ticker: never asked just because it is under review."""
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(
+            monkeypatch, anchors={"KX-REV": self.WALL - self._td(days=anchor_days)}
+        )
+        monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda d, **kw: ["KX-REV"])
+        self._timing(
+            monkeypatch,
+            {"KX-REV": (self.WALL - self._td(days=12), self.WALL - self._td(days=8))},
+        )
+        trader._determination_terminal.add("KX-REV")
+        trader._determination_last_attempt["KX-REV"] = clock.now - in_process_ago_d * 86400.0
+        trader._capture_venue_determinations("weather", set())
+        assert (batches == [("KX-REV",)]) is asked
+
+    # ── round 3 H2-r3-2: the review arm's fallback when the timing read FAILS ────────────
+
+    def _unread(self, monkeypatch):
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(monkeypatch)
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda d, **kw: ["KX-REV"])
+        monkeypatch.setattr(store_mod, "outstanding_review_timing", lambda *a, **kw: None)
+        return trader, batches, clock
+
+    @pytest.mark.parametrize(
+        ("ago", "asked"), [(3599.0, False), (3600.0, True)], ids=["3599s", "3600s"]
+    )
+    def test_an_unread_timing_leaves_the_review_arm_its_hourly_throttle(
+        self, monkeypatch, ago, asked
+    ):
+        """The review arm's SQL keeps offering a ticker whose captured row never lands, and
+        the timing read failed: the in-process hourly throttle alone holds it, from both
+        sides."""
+        trader, batches, clock = self._unread(monkeypatch)
+        trader._determination_last_attempt["KX-REV"] = clock.now - ago
+        trader._capture_venue_determinations("weather", set())
+        assert (batches == [("KX-REV",)]) is asked
+
+    def test_a_review_whose_row_never_lands_is_asked_once_in_twelve_sweeps(self, monkeypatch):
+        """12 sweeps, 5 minutes apart (55 minutes): one ask, not twelve."""
+        trader, batches, clock = self._unread(monkeypatch)
+        for _ in range(12):
+            trader._capture_venue_determinations("weather", set())
+            clock.now += 300.0
+        assert batches == [("KX-REV",)]

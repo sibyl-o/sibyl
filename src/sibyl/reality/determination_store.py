@@ -228,9 +228,49 @@ _VERDICTS_FOR_TICKERS_AS_OF = _verdicts_sql("   AND d.fetched_at <= %s")
 # round 2, GLM). Ordering on the newest attempt is a queue: a ticker just asked goes to
 # the back, whatever it was answered. Measured 2026-09-24 22:28Z: the 45-day weather set
 # was 18 `determined`-only tickers, 0 never asked, 0 error-only — the order decides
-# nothing today and is here for the day it does. The subquery joins on
-# `requested_ticker` alone, like the `NOT EXISTS`: the ticker is the venue's global
-# identifier and `domain` is our label (see `DeterminationStore.record`).
+# nothing today and is here for the day it does. The subquery reads the ledger row's own
+# domain, like the `NOT EXISTS` (#2394 round 3): the verdict statement
+# (``_VERDICTS_FOR_TICKERS``) reads one domain's captures, so eligibility reads the same
+# rows, and another domain's capture neither satisfies nor orders this one's. The ORDER BY
+# subquery reads ``l.domain`` after aggregation, so each arm groups by it too: one value
+# under ``l.domain = %s``, so the groups are the contracts, as before.
+#
+# WHO OWNS A REVIEWED TICKER (#2394 round 3, one rule for the three arms). An OUTSTANDING
+# outcome review (``_OUTSTANDING_REVIEW_START_SQL``: the episode's first review capture that no
+# later finalized capture answers) is asked by the REVIEW arm alone while it is inside
+# ``VENUE_SETTLEMENT_BOUND`` of that start. The uncaptured arm never holds it (inside or past
+# the bound): past the bound nobody asks a never-finalized market again, and holding it kept
+# a frozen head on that arm's ORDER BY / LIMIT that walled the arm off. The finalized re-ask
+# arm (#2396) owns it again PAST the bound (its 7-day cadence, 45 days from the first
+# finalized capture), so a review the venue never answered within the bound is still asked,
+# never left ``under_review`` with nobody asking. Every correlated capture read is scoped to
+# the ledger row's domain.
+#
+# An OUTSTANDING outcome review is asked about AGAIN on its own cadence (#2394 panel G4).
+# The venue's Rule 7.1(b): the committee determines "a final Market Outcome within a 24
+# hour period after the Outcome Review Process is initiated", and settlement follows. A
+# review captured late in a finalized market's re-ask window (#2396) would otherwise get no
+# follow-up and stay ``under_review`` for good. So a settled row whose ticker has a review
+# no later finalized capture answers is due once its LAST capture of any kind is older
+# than ``asked_before`` (24 h), while the episode's FIRST outstanding review is at or after
+# ``review_since`` (``VENUE_SETTLEMENT_BOUND`` back): bounded from the start of the
+# review, so a venue that keeps answering ``disputed`` cannot extend it. The predicates are
+# the verdict statement's own, aliased (``_REVIEW_ROW_SQL`` / ``_FINAL_ROW_SQL``).
+_OUTSTANDING_REVIEW_START_SQL = f"""(
+       SELECT min(r.fetched_at)
+         FROM venue_determination r
+        WHERE r.requested_ticker = l.contract_id
+          AND r.domain = l.domain
+          AND {_REVIEW_ROW_SQL.replace("d.", "r.")}
+          AND NOT EXISTS (
+              SELECT 1
+                FROM venue_determination f
+               WHERE f.requested_ticker = r.requested_ticker
+                 AND f.domain = r.domain
+                 AND {_FINAL_ROW_SQL.replace("d.", "f.")}
+                 AND f.fetched_at > r.fetched_at
+          )
+   )"""
 _UNCAPTURED_SETTLED = f"""
 SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
@@ -242,14 +282,17 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
        SELECT 1
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
+          AND d.domain = l.domain
           AND {_USABLE_SQL}
           AND {_FINALIZED_SQL}
    )
- GROUP BY l.contract_id
+   AND {_OUTSTANDING_REVIEW_START_SQL} IS NULL
+ GROUP BY l.contract_id, l.domain
  ORDER BY
        (SELECT max(d.fetched_at)
           FROM venue_determination d
-         WHERE d.requested_ticker = l.contract_id) ASC NULLS FIRST,
+         WHERE d.requested_ticker = l.contract_id
+           AND d.domain = l.domain) ASC NULLS FIRST,
        newest_settled_at DESC
  LIMIT %s
 """
@@ -275,6 +318,7 @@ _FIRST_FINALIZED_SQL = f"""(
        SELECT min(d.fetched_at)
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
+          AND d.domain = l.domain
           AND {_USABLE_SQL}
           AND {_FINALIZED_SQL}
    )"""
@@ -285,45 +329,25 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
    AND l.settled_at IS NOT NULL
    AND NOT COALESCE(l.is_backtest, FALSE)
    AND {_FIRST_FINALIZED_SQL} >= %s
+   AND COALESCE({_OUTSTANDING_REVIEW_START_SQL} < %s, TRUE)
    AND NOT EXISTS (
        SELECT 1
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
+          AND d.domain = l.domain
           AND d.fetched_at > %s
    )
- GROUP BY l.contract_id
+ GROUP BY l.contract_id, l.domain
  ORDER BY
        (SELECT max(d.fetched_at)
           FROM venue_determination d
-         WHERE d.requested_ticker = l.contract_id) ASC,
+         WHERE d.requested_ticker = l.contract_id
+           AND d.domain = l.domain) ASC,
        newest_settled_at DESC
  LIMIT %s
 """
 
 
-# An OUTSTANDING outcome review is asked about AGAIN on its own cadence (#2394 panel G4).
-# The venue's Rule 7.1(b): the committee determines "a final Market Outcome within a 24
-# hour period after the Outcome Review Process is initiated", and settlement follows. A
-# review captured late in a finalized market's re-ask window (#2396) would otherwise get no
-# follow-up and stay ``under_review`` for good. So a settled row whose ticker has a review
-# no later finalized capture answers is due once its LAST capture of any kind is older
-# than ``asked_before`` (24 h), while the episode's FIRST outstanding review is at or after
-# ``review_since`` (``VENUE_SETTLEMENT_BOUND`` back): bounded from the start of the
-# review, so a venue that keeps answering ``disputed`` cannot extend it. The predicates are
-# the verdict statement's own, aliased (``_REVIEW_ROW_SQL`` / ``_FINAL_ROW_SQL``).
-_OUTSTANDING_REVIEW_START_SQL = f"""(
-       SELECT min(r.fetched_at)
-         FROM venue_determination r
-        WHERE r.requested_ticker = l.contract_id
-          AND {_REVIEW_ROW_SQL.replace("d.", "r.")}
-          AND NOT EXISTS (
-              SELECT 1
-                FROM venue_determination f
-               WHERE f.requested_ticker = r.requested_ticker
-                 AND {_FINAL_ROW_SQL.replace("d.", "f.")}
-                 AND f.fetched_at > r.fetched_at
-          )
-   )"""
 _REVIEW_DUE_FOR_REASK = f"""
 SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
@@ -335,13 +359,15 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
        SELECT 1
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
+          AND d.domain = l.domain
           AND d.fetched_at > %s
    )
- GROUP BY l.contract_id
+ GROUP BY l.contract_id, l.domain
  ORDER BY
        (SELECT max(d.fetched_at)
           FROM venue_determination d
-         WHERE d.requested_ticker = l.contract_id) ASC,
+         WHERE d.requested_ticker = l.contract_id
+           AND d.domain = l.domain) ASC,
        newest_settled_at DESC
  LIMIT %s
 """
@@ -508,15 +534,18 @@ def finalized_due_for_reask(
     domain: str,
     *,
     finalized_since: datetime,
+    review_since: datetime,
     asked_before: datetime,
     limit: int,
     db: _DbLike | None = None,
 ) -> list[str]:
     """Settled contracts the venue has FINALIZED, first at or after ``finalized_since`` and
     last asked before ``asked_before``: the re-ask set (#2396; see
-    ``_FINALIZED_DUE_FOR_REASK``), in its persisted least-recently-asked order. Venue
-    identifiers to ASK about, never answers. Fail-soft like
-    :func:`uncaptured_settled_tickers`: any error returns ``[]``."""
+    ``_FINALIZED_DUE_FOR_REASK``), in its persisted least-recently-asked order. A ticker
+    under an outstanding review that started at or after ``review_since`` is the review
+    arm's, so it is left out; past that bound the re-ask arm owns it again (the ownership
+    rule above ``_UNCAPTURED_SETTLED``). Venue identifiers to ASK about, never answers.
+    Fail-soft like :func:`uncaptured_settled_tickers`: any error returns ``[]``."""
     if limit <= 0:
         return []
     try:
@@ -524,7 +553,8 @@ def finalized_due_for_reask(
         if handle is None:
             return []
         rows = handle.fetch_all_dicts(
-            _FINALIZED_DUE_FOR_REASK, (domain, finalized_since, asked_before, int(limit))
+            _FINALIZED_DUE_FOR_REASK,
+            (domain, finalized_since, review_since, asked_before, int(limit)),
         )
     except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
         logger.warning("finalized_due_for_reask: lookup failed (domain=%s)", domain, exc_info=True)
@@ -561,15 +591,18 @@ def review_due_for_reask(
 # The TIMING of each OUTSTANDING outcome review among ``tickers`` (#2394 round 2 H3): its
 # first outstanding review capture (the episode's start, from which
 # ``VENUE_SETTLEMENT_BOUND`` runs) and the ticker's last capture of any kind (the 24 h
-# cadence runs from it). The same chronology as ``_REVIEW_DUE_FOR_REASK``. It is read for
-# EVERY capture candidate, so the review's rule holds whichever arm holds the ticker: an
-# open contract, or one still in the uncaptured arm (determined -> disputed).
+# cadence runs from it). The same chronology, and the same domain scope, as
+# ``_REVIEW_DUE_FOR_REASK`` (grouped by ``r.domain`` too, which its last-capture subquery
+# reads: one value under ``r.domain = %s``). It is read for EVERY capture candidate, so the
+# review's rule holds whichever arm offers the ticker: an open contract, the review arm, or
+# the re-ask arm past the bound (the ownership rule above ``_UNCAPTURED_SETTLED``).
 _OUTSTANDING_REVIEW_TIMING = f"""
 SELECT r.requested_ticker AS ticker,
        min(r.fetched_at) AS first_review_at,
        (SELECT max(x.fetched_at)
           FROM venue_determination x
-         WHERE x.requested_ticker = r.requested_ticker) AS last_capture_at
+         WHERE x.requested_ticker = r.requested_ticker
+           AND x.domain = r.domain) AS last_capture_at
   FROM venue_determination r
  WHERE r.requested_ticker = ANY(%s)
    AND r.domain = %s
@@ -582,7 +615,7 @@ SELECT r.requested_ticker AS ticker,
           AND {_FINAL_ROW_SQL.replace("d.", "f.")}
           AND f.fetched_at > r.fetched_at
    )
- GROUP BY r.requested_ticker
+ GROUP BY r.requested_ticker, r.domain
 """
 
 

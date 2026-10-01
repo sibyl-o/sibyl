@@ -650,7 +650,8 @@ _FINALIZED_REASK_S = 7 * 86400.0
 # An OUTSTANDING outcome review (#2394 panel G4) is re-asked on its OWN cadence, whatever
 # its finalized market's #2396 window says: the venue's Rule 7.1(b) gives its committee
 # 24 h to decide, so at most once per this interval, for VENUE_SETTLEMENT_BOUND from the
-# review (``review_due_for_reask``).
+# review (``review_due_for_reask``). Past that bound the #2396 re-ask arm owns it again
+# (the ownership rule in ``_determination_backfill_candidates``).
 _REVIEW_REASK_S = 24 * 3600.0
 
 
@@ -5333,6 +5334,19 @@ class LiveTrader:
         sweep and starved a due review, or a due re-ask, out of its window. Priority is the
         sweep's order of the arms, cut AFTER eligibility, never the fetch. Venue
         identifiers to ASK about; no value any produces ever reaches a stored column.
+
+        WHO OWNS A TICKER UNDER AN OUTSTANDING REVIEW (#2394 round 3; one rule, in the SQL
+        and in ``_capture_venue_determinations``' ``_due``):
+
+        * inside ``VENUE_SETTLEMENT_BOUND`` of the episode's first review: the REVIEW arm
+          alone, on the review's 24 h cadence. The re-ask SQL leaves it out
+          (``review_since``).
+        * past the bound: the RE-ASK arm, on the #2396 terminal rule (7-day cadence, 45
+          days from the first finalized capture), so a review the venue never answered
+          inside the bound is still asked. A never-finalized ticker is not in that arm, so
+          past the bound nobody asks it.
+        * the UNCAPTURED arm never holds one, inside or past the bound: a frozen
+          past-bound head on its ORDER BY / LIMIT walled the arm off (round 3 H3).
         """
         try:
             from sibyl.reality.determination_store import (
@@ -5362,6 +5376,7 @@ class LiveTrader:
             reask = finalized_due_for_reask(
                 domain,
                 finalized_since=since,
+                review_since=now - VENUE_SETTLEMENT_BOUND,
                 asked_before=now - timedelta(seconds=_FINALIZED_REASK_S),
                 limit=_DETERMINATION_BACKFILL_LIMIT,
             )
@@ -5417,9 +5432,14 @@ class LiveTrader:
           Crucially, "the venue has not settled this yet" is NOT terminal — marking
           it so would leave the contract permanently uncaptured the moment it did
           settle, which is the fail-open shape this instrument exists to detect.
+        * a ticker under an OUTSTANDING outcome review keeps the review's timing whichever
+          arm offers it, inside ``VENUE_SETTLEMENT_BOUND``; past it, only the re-ask arm
+          asks it, on the terminal rule (the ownership rule in
+          ``_determination_backfill_candidates``).
         * at most ``_DETERMINATION_MAX_PER_SWEEP`` fetches per pass, the arms in order
-          (open, then the uncaptured backfill, then the re-asks; never one cross-arm
-          sort), each least-recently-attempted first, then its own stable order. A
+          (open, then the uncaptured backfill, then the outstanding reviews, then the
+          re-asks; never one cross-arm sort), each least-recently-attempted first, then
+          its own stable order. A
           ticker's attempt is stamped as its fetch is consumed, so whatever the
           wall-clock budget cuts off stays eligible next sweep (#2447).
         """
@@ -5457,11 +5477,11 @@ class LiveTrader:
 
             anchors = first_finalized_at(terminal) or {}
         wall_now = _determination_wall_now()
-        # An OUTSTANDING outcome review keeps ITS OWN timing whichever arm holds the ticker
-        # (#2394 round 2 H3): an open contract would fall back to the finalized 7-day /
-        # 45-day rule, and one still in the uncaptured arm (determined -> disputed) to
-        # the hourly ask with no episode bound. Read for every candidate, once; an
-        # unreadable read leaves the arms' own rules (the review arm's SQL still decides).
+        # An OUTSTANDING outcome review keeps ITS OWN timing whichever arm offers the
+        # ticker (#2394 round 2 H3): an open contract would otherwise fall to the hourly
+        # ask with no episode bound, and the SQL arms are read at a different instant from
+        # this. Read for every candidate, once; an unreadable read leaves the arms' own
+        # rules (the review arm's SQL still decides).
         from sibyl.reality.determination_store import (
             VENUE_SETTLEMENT_BOUND,
             outstanding_review_timing,
@@ -5471,19 +5491,24 @@ class LiveTrader:
             outstanding_review_timing({*open_ids, *uncaptured, *review, *reask}, domain=domain)
             or {}
         )
+        reask_set = set(reask)
 
         def _due(cid: str) -> bool:
             since_last = now_s - self._determination_last_attempt.get(cid, float("-inf"))
             if cid in reviews:
-                # Rule 7.1(b): once per 24 h after the last capture, for
-                # VENUE_SETTLEMENT_BOUND from the episode's first review, and never twice
-                # in one process within the hourly throttle.
+                # The ownership rule (``_determination_backfill_candidates``). Inside
+                # VENUE_SETTLEMENT_BOUND of the episode's first review, Rule 7.1(b): once
+                # per 24 h after the last capture, and never twice in one process within
+                # the hourly throttle. Past it, only the re-ask arm asks it, on the
+                # #2396 terminal rule below (#2394 round 3 R3-REG-2).
                 first_review, last_capture = reviews[cid]
-                return (
-                    wall_now - first_review <= VENUE_SETTLEMENT_BOUND
-                    and wall_now - last_capture >= timedelta(seconds=_REVIEW_REASK_S)
-                    and since_last >= _DETERMINATION_RECAPTURE_S
-                )
+                if wall_now - first_review <= VENUE_SETTLEMENT_BOUND:
+                    return (
+                        wall_now - last_capture >= timedelta(seconds=_REVIEW_REASK_S)
+                        and since_last >= _DETERMINATION_RECAPTURE_S
+                    )
+                if cid not in reask_set:
+                    return False
             if cid not in self._determination_terminal:
                 return since_last >= _DETERMINATION_RECAPTURE_S
             first = anchors.get(cid)
