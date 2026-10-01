@@ -18,9 +18,14 @@ guarantees:
 | `production` | Currently routing live or paper orders | **Permanent** — never archive without ADR |
 | `shadow_production` | Running in parallel with prod for soak validation | **Permanent** until promoted or rejected |
 | `candidate` | Auto-promoted from experimental on metric gate; awaiting full 6-metric review | Keep until decision (typically <30 days) |
-| `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older. A pre-registered challenger family's θ rows (tag in `cleanup_models.PROTECTED_FAMILY_TAGS`, today `weather_logit_blend_v1`) are outside this rule: never trimmed, never counted toward the 5 |
+| `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older. A pre-registered challenger family's θ rows are outside this rule, never counted toward the 5 (see below) |
 | `deprecated` | Superseded by a newer version, kept for reproducibility | **Archive after 90 days** (move directory to `models/_archive/`, retain registry entry) |
 | `failed` | Training crashed or metrics catastrophically bad | **Delete after 30 days** (registry entry kept with reason) |
+
+**Pre-registered challenger families are outside every rule above.** A row tagged with a
+tag in `scripts/cleanup_models.PROTECTED_FAMILY_TAGS` (today `weather_logit_blend_v1`) is
+never trimmed, archived or deleted, whatever its status: the family's rows are its
+multiple-testing record, and each path holds a θ's params.json provenance.
 
 ## Per-domain inventory (snapshot 2026-05-09)
 

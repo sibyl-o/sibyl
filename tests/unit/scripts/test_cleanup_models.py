@@ -405,17 +405,26 @@ class TestTrimExperimental:
 # ── the pre-registered weather family is outside the trim ──────────
 
 
-def _theta_rows(registry: ModelRegistry, repo: Path, n: int, *, tags: list[str]) -> list[str]:
+def _theta_rows(
+    registry: ModelRegistry,
+    repo: Path,
+    n: int,
+    *,
+    tags: list[str],
+    status: str = "experimental",
+    trained_days_ago: int = 4,
+    prefix: str = "weather_blend_",
+) -> list[str]:
     """``n`` weather θ rows shaped as ``weather_predictor.register_weather_challenger``
     writes them: experimental, an ABSOLUTE path (``--models-root <abs>``), past the grace
     period. Returns their paths."""
     paths = []
     for i in range(n):
         e = _make_entry(
-            model_id=f"weather_blend_{i:02d}",
+            model_id=f"{prefix}{i:02d}",
             domain="weather",
-            status="experimental",
-            trained_days_ago=4,
+            status=status,
+            trained_days_ago=trained_days_ago,
             repo=repo,
         )
         e.path = str(repo / e.path)
@@ -437,10 +446,20 @@ class TestFamilyExemption:
         assert wp.FAMILY_TAG == "weather_logit_blend_v1"
         assert wp.FAMILY_TAG in cleanup.PROTECTED_FAMILY_TAGS
 
-    def test_twelve_family_thetas_are_never_trimmed(self, cleanup, repo, registry):
+    @pytest.mark.parametrize(
+        "arrangement",
+        ["as-registered", "family-only", "reordered", "extra-tags"],
+    )
+    def test_twelve_family_thetas_are_never_trimmed(self, cleanup, repo, registry, arrangement):
         from sibyl.research import weather_predictor as wp
 
-        paths = _theta_rows(registry, repo, 12, tags=[wp.CHALLENGER_TAG, wp.FAMILY_TAG])
+        tags = {
+            "as-registered": [wp.CHALLENGER_TAG, wp.FAMILY_TAG],
+            "family-only": [wp.FAMILY_TAG],
+            "reordered": [wp.FAMILY_TAG, wp.CHALLENGER_TAG],
+            "extra-tags": ["dl_expert", wp.FAMILY_TAG, "x"],
+        }[arrangement]
+        paths = _theta_rows(registry, repo, 12, tags=tags)
         assert cleanup.trim_experimental(repo, registry, "weather", dry_run=False) == []
         rows = {e.model_id: e for e in registry.list_all(domain="weather")}
         assert sorted(e.path for e in rows.values()) == sorted(paths)
@@ -473,6 +492,38 @@ class TestFamilyExemption:
         results = cleanup.trim_experimental(repo, registry, "weather", dry_run=False)
         assert {r["model_id"] for r in results} == {"weather_other_0", "weather_other_1"}
         assert all(Path(p).is_dir() for p in paths)
+
+    @pytest.mark.parametrize(
+        ("status", "days", "action"),
+        [("failed", 40, "deleted_failed"), ("deprecated", 100, "archived_deprecated")],
+        ids=["failed-past-30d", "deprecated-past-90d"],
+    )
+    def test_no_pass_removes_a_family_row_whatever_its_status(
+        self, cleanup, repo, registry, status, days, action
+    ):
+        """R1 W4: a θ the canary retires goes to ``deprecated`` (archived after 90 d), and
+        one marked ``failed`` would be DELETED after 30 d. The family's row survives
+        run_cleanup in place; the untagged CONTROL beside it is removed."""
+        from sibyl.research import weather_predictor as wp
+
+        family = _theta_rows(
+            registry, repo, 1, tags=[wp.FAMILY_TAG], status=status, trained_days_ago=days
+        )
+        _theta_rows(
+            registry,
+            repo,
+            1,
+            tags=[wp.CHALLENGER_TAG],
+            status=status,
+            trained_days_ago=days,
+            prefix="weather_other_",
+        )
+        summary = cleanup.run_cleanup(
+            repo, registry, now=datetime.now(UTC), dry_run=False, domains=("weather",)
+        )
+        assert {r["model_id"] for r in summary[action]} == {"weather_other_00"}
+        assert Path(family[0]).is_dir()
+        assert registry.get("weather_blend_00").path == family[0]
 
 
 # ── run_cleanup orchestrator ────────────────────────────────────────
