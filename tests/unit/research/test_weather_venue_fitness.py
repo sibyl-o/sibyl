@@ -548,24 +548,31 @@ def test_a_review_on_an_unpriced_leg_excludes_its_whole_event_and_no_other():
 
 
 @pytest.mark.parametrize(
-    ("sibling", "named"),
-    [(["yes", "no"], "event_contradictory=2"), (["scalar"], "event_unreadable=2")],
-    ids=["contradictory", "unreadable"],
+    ("sibling", "prices", "named"),
+    [
+        (["yes", "no"], {}, "event_contradictory=2"),
+        (["scalar"], {}, "event_unreadable=2"),
+        (["scalar"], {"KXHIGHNY-26SEP22-B69.5": ["0.9900"]}, "venue_fractional_settle=2"),
+    ],
+    ids=["contradictory", "unreadable", "fractional"],
 )
-def test_a_review_outranks_a_broken_sibling_leg(sibling, named):
-    """#2394 panel G6: one leg under review, a sibling contradictory or unreadable: the
-    event is excluded as under review (the venue has not finished deciding it). The
-    CONTROL without the review names the sibling's state, so the order is what moved."""
+def test_a_review_outranks_a_broken_sibling_leg(sibling, prices, named):
+    """#2394 panel G6: one leg under review, a sibling contradictory, unreadable or (B3,
+    #2393) settled at a last fair price: the event is excluded as under review (the venue
+    has not finished deciding it). The CONTROL without the review names the sibling's
+    state, so the order is what moved."""
     captures = {
         "KXHIGHNY-26SEP22-B67.5": ["no"],
         "KXHIGHNY-26SEP22-B69.5": sibling,
         "KXHIGHNY-26SEP22-T70": ["no"],
     }
     cohort = [_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)]
-    control = _score(_FakeDB(cohort=cohort, captures=captures)).notes
+    control = _score(_FakeDB(cohort=cohort, captures=captures, scalar_values=prices)).notes
     assert named in control and "event_under_review" not in control
     reviewed = {"KXHIGHNY-26SEP22-B67.5": datetime(2026, 9, 23, 21, tzinfo=UTC)}
-    notes = _score(_FakeDB(cohort=cohort, captures=captures, reviewed_at=reviewed)).notes
+    notes = _score(
+        _FakeDB(cohort=cohort, captures=captures, reviewed_at=reviewed, scalar_values=prices)
+    ).notes
     assert "event_under_review=2" in notes
     assert named.split("=")[0] not in notes
 

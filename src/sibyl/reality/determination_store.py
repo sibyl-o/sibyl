@@ -648,6 +648,14 @@ class VenueVerdicts:
     fractional: dict[str, int] = field(default_factory=dict)
     #: Tickers under the venue's outcome review with no later finalized capture
     #: (#2394): BLOCKED, and in none of the other sets.
+    #:
+    #: CLASSIFICATION ORDER, one outcome per ticker, the first match wins:
+    #: ``under_review``; absent (only admitted rows and no review); a released review
+    #: with no usable finalized capture after it -> ``unreadable``; ``contradictory``;
+    #: ``fractional`` (#2393); ``unreadable``; ``decided`` (and ``unfinalized`` when the
+    #: verdict is determined-only). So a market the venue settled at a price and then put
+    #: under review is ``under_review``, never ``fractional``; once a later finalized
+    #: capture releases it, its finalized captures decide again (a price -> ``fractional``).
     under_review: frozenset[str] = frozenset()
 
 

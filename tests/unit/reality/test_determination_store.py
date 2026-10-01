@@ -1035,6 +1035,27 @@ class TestOutcomeReviewRelease:
         v = self._read([{"ticker": "G", "last_final_at": self.T, "any_usable": False}])
         assert (v.decided, v.unreadable, v.under_review) == ({}, frozenset(), frozenset())
 
+    def test_a_price_settle_under_review_is_under_review_never_fractional(self):
+        """Post-rebase (a), B6 over B3 (#2393): the venue settled at a last fair price,
+        then put the market under review. The review outranks the price; a later
+        finalized capture at that price releases it into ``fractional``. CONTROL: the same
+        price with no review is fractional."""
+        later = self.T + timedelta(hours=5)
+        scalar = {"final_verdicts": ["scalar"], "final_scalar_values": ["0.9900"]}
+        v = self._read(
+            [
+                {"ticker": "UNDER", **scalar, "last_review_at": self.T,
+                 "last_final_at": self.T - timedelta(hours=1),
+                 "last_usable_final_at": self.T - timedelta(hours=1)},
+                {"ticker": "RELEASED", **scalar, "last_review_at": self.T,
+                 "last_final_at": later, "last_usable_final_at": later},
+                {"ticker": "PLAIN", **scalar},
+            ]
+        )  # fmt: skip
+        assert v.under_review == frozenset({"UNDER"})
+        assert v.fractional == {"RELEASED": 99, "PLAIN": 99}
+        assert v.decided == {} and v.unreadable == frozenset()
+
     def test_the_clocks_read_the_admission_predicates(self):
         """G5: ``last_review_at`` and ``last_final_at`` FILTER on the same predicates the
         WHERE admits. Today the WHERE makes a bare status FILTER equivalent; this pin keeps
