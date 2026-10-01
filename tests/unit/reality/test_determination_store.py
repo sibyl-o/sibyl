@@ -776,8 +776,9 @@ class TestVenueVerdictsAsOf:
     #: sends. A change to it must be deliberate and moves this pin with it: S3a-2a pinned
     #: main's bytes (4ea8d3f2..., c02b44c20) when ``as_of`` arrived; #2393 added the
     #: ``final_scalar_values`` aggregate (8776bed4...); #2394 (R4 B6) added the outcome
-    #: review aggregates and admits review rows. RE-DERIVED from the merged statement.
-    MAIN_SHA256 = "1c9fb81ea10426930c079eea83894b32301e72e88eff89c662d2f175fbcbba0d"
+    #: review aggregates and admits confirmed review and finalized rows. RE-DERIVED from
+    #: the merged statement's text, never copied.
+    MAIN_SHA256 = "4989468101e4e4cf014dba669938e00244d0e152d78513e6cb640e14e8bb7c21"
     AT = datetime(2026, 10, 15, tzinfo=UTC)
     KEYS = ["FINAL", "DETERMINED", "CLASH", "GARBLED", "RESTATED"]
     #: A mixed return: finalized, determined-only, contradictory, unreadable, restated.
@@ -952,6 +953,7 @@ class TestOutcomeReview:
             "first_unfinalized_at": None if final_at else self.T - timedelta(hours=30),
             "last_review_at": self.T,
             "last_final_at": final_at,
+            "last_usable_final_at": final_at,
         }
         v = self._read([row])
         if blocked:
@@ -996,3 +998,45 @@ class TestOutcomeReview:
         """The shape every unit fake returns (no review keys): decided as before."""
         v = self._read([{"ticker": "F", "final_verdicts": ["yes"]}])
         assert v.decided == {"F": True} and v.under_review == frozenset()
+
+
+class TestOutcomeReviewRelease:
+    """Panel round 1 (#2394): what a RELEASED review reads, and the B11 shape kept."""
+
+    T = datetime(2026, 9, 27, 11, tzinfo=UTC)
+
+    _read = staticmethod(TestOutcomeReview._read)
+
+    def test_released_by_a_finalized_capture_with_no_readable_result_is_unreadable(self):
+        """G3: a later finalized '' releases the block (``last_final_at`` reads every
+        confirmed finalized row), but the pre-review verdict never comes back: unreadable."""
+        later = self.T + timedelta(hours=5)
+        v = self._read([{"ticker": "X", "final_verdicts": ["yes"], "last_review_at": self.T,
+                         "last_final_at": later, "last_usable_final_at": self.T - timedelta(hours=1)}])  # fmt: skip
+        assert v.under_review == frozenset() and v.decided == {}
+        assert v.unreadable == frozenset({"X"})
+
+    def test_yes_review_then_no_reads_contradictory_released_is_not_scoreable(self):
+        later = self.T + timedelta(hours=5)
+        v = self._read([{"ticker": "X", "final_verdicts": ["yes", "no"], "last_review_at": self.T,
+                         "last_final_at": later, "last_usable_final_at": later}])  # fmt: skip
+        assert v.contradictory == frozenset({"X"}) and v.under_review == frozenset()
+
+    def test_only_admitted_rows_and_no_review_is_absent_as_before(self):
+        """A finalized capture with no result (R4 B11), now ADMITTED for the release clock:
+        with no usable row and no review it is absent, exactly as before."""
+        v = self._read([{"ticker": "G", "last_final_at": self.T, "any_usable": False}])
+        assert (v.decided, v.unreadable, v.under_review) == ({}, frozenset(), frozenset())
+
+    def test_the_clocks_read_the_admission_predicates(self):
+        """G5: ``last_review_at`` and ``last_final_at`` FILTER on the same predicates the
+        WHERE admits. Today the WHERE makes a bare status FILTER equivalent; this pin keeps
+        a later WHERE change from letting a failed fetch or another market's answer move
+        either clock."""
+        from sibyl.reality import determination_store as ds
+
+        s = ds._VERDICTS_FOR_TICKERS
+        assert f"FILTER (WHERE {ds._REVIEW_ROW_SQL}) AS last_review_at" in s
+        assert f"FILTER (WHERE {ds._FINAL_ROW_SQL}) AS last_final_at" in s
+        assert ds._REVIEW_ROW_SQL in s.split(" WHERE d.domain")[1]
+        assert ds._FINAL_ROW_SQL in s.split(" WHERE d.domain")[1]

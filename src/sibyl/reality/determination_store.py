@@ -132,18 +132,24 @@ _DETERMINED_SQL = "lower(d.venue_status) = 'determined'"
 # the market statuses ``disputed`` and ``amended`` (``Market.status``, OpenAPI v3.31.0).
 # Ruling (tau, 2026-09-27): a capture at a review status BLOCKS labelling, the 24 h
 # fallback included, until a LATER ``finalized`` capture. ``last_review_at`` and
-# ``last_final_at`` say whether one followed. A review row is admitted WHATEVER its
-# ``result`` (the schema allows ``''``, and a review is the status, not the answer), but
-# only a confirmed, error-free capture of this market: the other FILTERs keep their
-# verdict-bearing rows, since a review row is neither finalized nor determined.
+# ``last_final_at`` say whether one followed. Both read CONFIRMED, error-free captures of
+# this market WHATEVER their ``result`` (the schema allows ``''``; a review is the status,
+# and a finalized ``''`` or ``'scalar'`` still releases it, panel round 1 G3), and the
+# WHERE admits exactly those rows besides the usable ones. ``final_verdicts`` stays on
+# USABLE finalized rows, and ``any_usable`` tells a ticker with no usable row (absent, as
+# before) from one whose only rows are the admitted ones. A failed fetch or another
+# market's answer is never the venue's word on THIS market: it neither blocks nor releases.
+_CONFIRMED_SQL = "d.fetch_error IS NULL AND d.attachment = 'confirmed'"
 _REVIEW_SQL = "lower(d.venue_status) IN ('disputed', 'amended')"
-_REVIEW_ROW_SQL = f"(d.fetch_error IS NULL AND d.attachment = 'confirmed' AND {_REVIEW_SQL})"
+_REVIEW_ROW_SQL = f"({_CONFIRMED_SQL} AND {_REVIEW_SQL})"
+_FINAL_ROW_SQL = f"({_CONFIRMED_SQL} AND {_FINALIZED_SQL})"
 
 
 def _verdicts_sql(as_of_clause: str) -> str:
     return f"""
 SELECT d.requested_ticker AS ticker,
-       array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL}) AS final_verdicts,
+       array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL} AND {_USABLE_SQL})
+           AS final_verdicts,
        array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_DETERMINED_SQL})
            AS determined_verdicts,
        min(d.fetched_at) FILTER (WHERE {_DETERMINED_SQL}) AS first_unfinalized_at,
@@ -151,12 +157,15 @@ SELECT d.requested_ticker AS ticker,
            FILTER (WHERE {_FINALIZED_SQL} AND lower(d.venue_result) = 'scalar'
                      AND d.venue_settlement_value IS NOT NULL)
            AS final_scalar_values,
-       max(d.fetched_at) FILTER (WHERE {_REVIEW_SQL}) AS last_review_at,
-       max(d.fetched_at) FILTER (WHERE {_FINALIZED_SQL}) AS last_final_at
+       max(d.fetched_at) FILTER (WHERE {_REVIEW_ROW_SQL}) AS last_review_at,
+       max(d.fetched_at) FILTER (WHERE {_FINAL_ROW_SQL}) AS last_final_at,
+       max(d.fetched_at) FILTER (WHERE {_FINALIZED_SQL} AND {_USABLE_SQL})
+           AS last_usable_final_at,
+       bool_or({_USABLE_SQL}) AS any_usable
   FROM venue_determination d
  WHERE d.domain = %s
    AND d.requested_ticker = ANY(%s)
-   AND ({_USABLE_SQL}        OR {_REVIEW_ROW_SQL})
+   AND ({_USABLE_SQL}        OR {_REVIEW_ROW_SQL} OR {_FINAL_ROW_SQL})
 {as_of_clause}
  GROUP BY d.requested_ticker
 """
@@ -706,6 +715,11 @@ def venue_verdicts(
                 if review_at is not None and (final_at is None or not final_at > review_at):
                     reviewed.add(ticker)
                     continue
+                # Only ADMITTED rows (a finalized capture with no result, say) and no
+                # review: no usable capture, so absent, exactly as before they were
+                # admitted (the R4 B11 shape). A fake's row without the key is usable.
+                if review_at is None and not row.get("any_usable", True):
+                    continue
                 # `strip()` is the call doing real work here, not `lower()`: `DISTINCT`
                 # is byte-exact, so `'yes'` and `' yes '` aggregate as TWO elements and
                 # would read as a contradiction without it. SQL's `lower()` normalises
@@ -726,6 +740,17 @@ def venue_verdicts(
                 # finality tests caught `if not final:` read after the pop: every
                 # finalized verdict then looked unfinalized.
                 is_final = bool(final)
+                # A RELEASED review needs a USABLE finalized capture after it: the
+                # committee's word. Released only by a later finalized '' (or one with
+                # no usable result), the venue finalized but said nothing we can score,
+                # so never the pre-review verdict (a determined one, or a finalized one
+                # from before the review).
+                usable_final_at = row.get("last_usable_final_at")
+                if review_at is not None and not (
+                    usable_final_at is not None and usable_final_at > review_at
+                ):
+                    illegible.add(ticker)
+                    continue
                 verdicts = final or {
                     str(v).strip().lower() for v in (row.get("determined_verdicts") or [])
                 }

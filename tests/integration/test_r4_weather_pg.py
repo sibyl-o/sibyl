@@ -377,6 +377,42 @@ def test_b6_the_latest_finalized_capture_releases_a_review_between_two(sibyl_db:
     assert v.under_review == frozenset() and v.contradictory == frozenset({ticker})
 
 
+def test_b6_a_later_finalized_capture_with_no_result_releases_into_unreadable(
+    sibyl_db: Any,
+) -> None:
+    """Panel G3: the release clock reads every confirmed, error-free finalized row, so a
+    later finalized '' releases the block; the venue's word is then nothing we can score,
+    never the pre-review verdict."""
+    ticker, v = _review_read(sibyl_db, (*REVIEW, ("", "finalized", T0 + timedelta(hours=26))))
+    assert v.under_review == frozenset() and v.decided == {}
+    assert v.unreadable == frozenset({ticker})
+
+
+@pytest.mark.parametrize(
+    ("fetch_error", "attachment"),
+    [("http 503", "confirmed"), (None, "unverifiable")],
+    ids=["a-failed-fetch", "another-market's-answer"],
+)
+def test_b6_control_a_later_finalized_row_that_is_not_this_market_s_word_does_not_release(
+    sibyl_db: Any, fetch_error: Any, attachment: str
+) -> None:
+    ticker, v = _review_read(
+        sibyl_db,
+        (*REVIEW, ("no", "finalized", T0 + timedelta(hours=26), fetch_error, attachment)),
+    )
+    assert v.under_review == frozenset({ticker})
+
+
+def test_b6_control_a_finalized_capture_with_no_result_alone_is_still_absent(
+    sibyl_db: Any,
+) -> None:
+    """The R4 B11 shape (finalized, no result), now ADMITTED for the release clock: with no
+    review it is absent, exactly as before."""
+    ticker, v = _review_read(sibyl_db, (("", "finalized", T0),))
+    assert ticker not in v.decided and ticker not in v.unreadable
+    assert v.under_review == frozenset()
+
+
 def test_b6_a_later_determined_capture_does_not_release(sibyl_db: Any) -> None:
     """The ruling: only a LATER finalized capture releases the review."""
     ticker, v = _review_read(
