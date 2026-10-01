@@ -78,6 +78,23 @@ def test_non_domains_truncated_name_still_scopes_via_static_map() -> None:
     assert rc.classify_failure(name, SCRIPTS_DIFF) == rc.FLAKE
 
 
+@pytest.mark.parametrize("part", [1, 2, 3])
+def test_a_non_domains_part_is_scoped_like_non_domains(part: int) -> None:
+    # ci.yml splits non-domains into parts (2026-10-01); their check is `test (non-domains-K, K)`.
+    name = f"test (non-domains-{part}, {part})"
+    assert rc.classify_failure(name, TRADING_DIFF) == rc.GENUINE
+    assert rc.classify_failure(name, SCRIPTS_DIFF) == rc.FLAKE
+    assert rc.classify_failure(name, DOMAINS_DIFF) == rc.FLAKE
+
+
+@pytest.mark.parametrize(
+    "shard", ["non-domains-", "non-domains-0", "non-domains-x", "non-domainsx"]
+)
+def test_control_a_near_miss_token_still_escalates(shard: str) -> None:
+    # Only `non-domains-<N>` is a part; anything else stays an unknown shard -> GENUINE.
+    assert rc.classify_failure(f"test ({shard}, x)", SCRIPTS_DIFF) == rc.GENUINE
+
+
 @pytest.mark.parametrize("check", ["ocaml", "test-deep", "integration / integration"])
 def test_infra_flaky_shards_are_flake(check: str) -> None:
     assert rc.classify_failure(check, SCRIPTS_DIFF) == rc.FLAKE

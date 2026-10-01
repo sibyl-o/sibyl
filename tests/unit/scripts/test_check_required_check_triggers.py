@@ -35,7 +35,11 @@ _REQUIRED_CONTEXTS_ON_MAIN = {
     "config-validate",
     "ocaml",
     "test (domains, tests/unit/domains)",
-    "test (non-domains, tests/unit --ignore=tests/unit/domains)",
+    # The non-domains parts (ci.yml, 2026-10-01): branch protection must list these
+    # three in place of "test (non-domains, tests/unit --ignore=tests/unit/domains)".
+    "test (non-domains-1, 1)",
+    "test (non-domains-2, 2)",
+    "test (non-domains-3, 3)",
 }
 
 

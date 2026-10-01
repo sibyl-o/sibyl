@@ -61,7 +61,11 @@ REQUIRED_CHECK_WORKFLOWS: dict[str, tuple[str, ...]] = {
     "ci.yml": (
         "typecheck",
         "test (domains, tests/unit/domains)",
-        "test (non-domains, tests/unit --ignore=tests/unit/domains)",
+        # The non-domains parts (scripts/ci_test_shard.py, 2026-10-01). They replace
+        # "test (non-domains, tests/unit --ignore=tests/unit/domains)".
+        "test (non-domains-1, 1)",
+        "test (non-domains-2, 2)",
+        "test (non-domains-3, 3)",
     ),
     "test.yml": ("lint", "ocaml", "config-validate"),
 }

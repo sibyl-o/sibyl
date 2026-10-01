@@ -110,6 +110,7 @@ _RUN_ID_RE = re.compile(r"/runs/(\d+)")
 # with an ellipsis (under-scoping a truncated name would misclassify a genuine
 # break as a flake). Scope comes from the static _SHARD_SCOPE map below.
 _SCOPED_TEST_RE = re.compile(r"^test\s*\((?P<shard>[^,]+),", re.IGNORECASE)
+_NON_DOMAINS_PART_RE = re.compile(r"non-domains-[1-9][0-9]*")
 
 # Deterministic gates: they don't meaningfully flake, so a failure is real —
 # escalate, never auto-rerun-then-merge. Matched as case-insensitive substrings
@@ -246,7 +247,10 @@ def classify_failure(check_name: str, changed_paths: Iterable[str]) -> str:
     m = _SCOPED_TEST_RE.match(check_name.strip())
     if m:
         shard = m.group("shard").strip().lower()
-        if shard == "non-domains":
+        # `non-domains-<N>` are the parts ci.yml splits non-domains into (2026-10-01).
+        # Each runs a subset of the complement, so the complement is a conservative
+        # scope: a part is a flake only when the diff touches no non-domains code at all.
+        if shard == "non-domains" or _NON_DOMAINS_PART_RE.fullmatch(shard):
             return GENUINE if _touches_non_domains(changed) else FLAKE
         scope = _SHARD_SCOPE.get(shard)
         if scope is not None:
