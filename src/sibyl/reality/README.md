@@ -143,11 +143,15 @@ this column). Since #2326 `_UNCAPTURED_SETTLED` re-asks a contract whose only cl
 `determined`, until a `finalized` capture lands; `venue_verdicts` lets the finalized capture
 win. Since #2396 (R4 B8) a FINALIZED contract is asked AGAIN as well: the venue's Rule
 5.17(g)(3) provides for a post-settlement "expiration value adjustment" and names no time
-limit. In-process a finalized ticker is re-asked once per `_FINALIZED_REASK_S` (7 days) for
-`_DETERMINATION_BACKFILL_DAYS` (45) after its first finalized capture. After a restart the
-backfill's re-ask arm (`finalized_due_for_reask`: a settled row inside the 45-day window with a
-usable finalized capture, last asked over 7 days ago) does the same through the same capture
-path. A later finalized answer that DIFFERS is two disagreeing finalized captures:
+limit. A finalized ticker is re-asked once per `_FINALIZED_REASK_S` (7 days) for
+`_DETERMINATION_BACKFILL_DAYS` (45) after its FIRST usable finalized capture in this table: one
+durable anchor, read by `first_finalized_at` for the in-process check and by
+`_FIRST_FINALIZED_SQL` for the backfill's re-ask arm (`finalized_due_for_reask`: a settled row
+whose anchor is in the window, last asked over 7 days ago), so a restart never resets it and a
+row settled on a `determined` verdict long before it finalized is still covered. The re-ask arm
+takes the budget only after the open contracts and the uncaptured backfill, and only the room the
+uncaptured arm leaves; an attempt is stamped as its fetch is consumed, so what a budget cuts off
+stays eligible (#2447). A later finalized answer that DIFFERS is two disagreeing finalized captures:
 `venue_verdicts` reports the ticker `contradictory` and the agreement check
 `captures_contradict`. That is visible, never resolved by recency, and no settled ledger row is
 edited (a paper book's correction is the operator's #2358 restatement, an append-only

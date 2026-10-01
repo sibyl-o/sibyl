@@ -694,9 +694,10 @@ class TestVenueVerdictsAsOf:
 
 
 class TestFinalizedDueForReask:
-    """#2396: the backfill's re-ask arm. Fail-soft like the uncaptured arm."""
+    """#2396: the backfill's re-ask arm and its durable anchor. Fail-soft like the
+    uncaptured arm, but an unreadable anchor is None, never "no anchor"."""
 
-    def test_it_asks_the_statement_with_its_bounds(self):
+    def test_the_re_ask_statement_with_its_bounds(self):
         from sibyl.reality import determination_store as ds
 
         seen: list = []
@@ -709,12 +710,19 @@ class TestFinalizedDueForReask:
         since = datetime(2026, 8, 17, tzinfo=UTC)
         before = datetime(2026, 9, 24, tzinfo=UTC)
         out = ds.finalized_due_for_reask(
-            "weather", since=since, asked_before=before, limit=7, db=_Db()
+            "weather", finalized_since=since, asked_before=before, limit=7, db=_Db()
         )
         assert out == ["KX-1"]
         assert seen == [(ds._FINALIZED_DUE_FOR_REASK, ("weather", since, before, 7))]
+        assert (
+            ds.finalized_due_for_reask(
+                "weather", finalized_since=since, asked_before=before, limit=0, db=_Db()
+            )
+            == []
+        )
+        assert len(seen) == 1  # no room left: not even asked
 
-    def test_a_failed_lookup_is_empty_never_a_raise(self):
+    def test_a_failed_re_ask_lookup_is_empty_never_a_raise(self):
         from sibyl.reality import determination_store as ds
 
         class _Db:
@@ -723,6 +731,36 @@ class TestFinalizedDueForReask:
 
         t0 = datetime(2026, 9, 1, tzinfo=UTC)
         assert (
-            ds.finalized_due_for_reask("weather", since=t0, asked_before=t0, limit=1, db=_Db())
+            ds.finalized_due_for_reask(
+                "weather", finalized_since=t0, asked_before=t0, limit=1, db=_Db()
+            )
             == []
         )
+
+    def test_the_anchor_read(self):
+        from sibyl.reality import determination_store as ds
+
+        seen: list = []
+        t0 = datetime(2026, 9, 1, tzinfo=UTC)
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                seen.append((query, params))
+                return [
+                    {"ticker": "KX-1", "first_finalized_at": t0},
+                    {"ticker": "KX-2", "first_finalized_at": None},
+                ]
+
+        assert ds.first_finalized_at(["KX-2", "KX-1", "KX-1", ""], db=_Db()) == {"KX-1": t0}
+        assert seen == [(ds._FIRST_FINALIZED_AT, (["KX-1", "KX-2"],))]
+        assert ds.first_finalized_at([], db=_Db()) == {}
+        assert len(seen) == 1
+
+    def test_an_unreadable_anchor_is_none_never_empty(self):
+        from sibyl.reality import determination_store as ds
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                raise ConnectionError("down")
+
+        assert ds.first_finalized_at(["KX-1"], db=_Db()) is None

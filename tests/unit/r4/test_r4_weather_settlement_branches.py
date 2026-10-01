@@ -201,7 +201,9 @@ def _final_captures(markets: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
 
 
 class _RecordingDb:
-    """Records the store's INSERTs; the store under test is the real one."""
+    """Records the store's INSERTs; the store under test is the real one. It answers ONE
+    read, the durable re-ask anchor (#2396: ``first_finalized_at``), from the rows it has
+    recorded, column names read off the store's own INSERT statement."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
@@ -209,9 +211,34 @@ class _RecordingDb:
     def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
         self.calls.append((query, params or ()))
 
+    def _rows(self) -> list[dict[str, Any]]:
+        out = []
+        for query, params in self.calls:
+            m = re.search(r"INSERT INTO venue_determination \(([^)]*)\)", query)
+            if m:
+                names = [n.strip() for n in m.group(1).split(",")]
+                out.append(dict(zip(names, params, strict=True)))
+        return out
+
     def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+        import sibyl.reality.determination_store as store_mod
+
+        if query is store_mod._FIRST_FINALIZED_AT:
+            (asked,) = params
+            first: dict[str, Any] = {}
+            for r in self._rows():
+                usable = (
+                    r["fetch_error"] is None
+                    and r["attachment"] == "confirmed"
+                    and r["venue_result"] not in (None, "")
+                )
+                if usable and str(r["venue_status"]).lower() == "finalized":
+                    t = r["requested_ticker"]
+                    if t in asked and (t not in first or r["fetched_at"] < first[t]):
+                        first[t] = r["fetched_at"]
+            return [{"ticker": t, "first_finalized_at": at} for t, at in first.items()]
         # A misuse of the double, not the requirement: never an AssertionError (round 2).
-        raise _PreconditionError("nothing here reads through the recording db")
+        raise _PreconditionError("nothing here reads through the recording db (bar the anchor)")
 
 
 # ── settler (TestWeatherSettler's seam) ───────────────────────────────────────────
@@ -1195,9 +1222,11 @@ class TestB8AfterFinalization:
             for ticker in batch:
                 yield _decode(venue["market"])
 
+        recorded = _RecordingDb()  # ONE store across the passes: a re-ask reads its history
+
         class _Store(store_mod.DeterminationStore):
             def __init__(self, db: Any = None) -> None:
-                super().__init__(_RecordingDb())
+                super().__init__(recorded)
 
         clock = _ShiftedClock()
         monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)

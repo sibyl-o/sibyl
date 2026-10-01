@@ -641,10 +641,19 @@ _DETERMINATION_RECAPTURE_S = 3600.0
 # ... and a TERMINAL (finalized) ticker is still asked AGAIN, slowly (#2396, R4 B8): the
 # venue's Rule 5.17(g)(3) provides for a post-settlement "expiration value adjustment"
 # with no time limit, so a finalized verdict is re-asked at most once per this interval
-# while it is inside the backfill window (``_DETERMINATION_BACKFILL_DAYS`` after its
-# first finalized capture here; the backfill's re-ask arm bounds it by settlement the
-# same way). A later answer that differs reads as a contradiction, never silently.
+# for ``_DETERMINATION_BACKFILL_DAYS`` after its FIRST usable finalized capture in
+# ``venue_determination``: ONE durable anchor, read from the store, for the in-process
+# check and the backfill's re-ask arm alike (``first_finalized_at`` /
+# ``_FIRST_FINALIZED_SQL``), so a restart never resets it. A later answer that differs
+# reads as a contradiction, never silently.
 _FINALIZED_REASK_S = 7 * 86400.0
+
+
+def _determination_wall_now() -> datetime:
+    """The wall clock the re-ask window is measured on (a seam for the tests)."""
+    return datetime.now(UTC)
+
+
 # Wall-clock budget for one capture pass. The fetch is SYNCHRONOUS inside the
 # settle sweep, and a venue that hangs costs 4 attempts x 10s per ticker: an
 # unbudgeted pass of 25 would stall weather settlement for ~16 minutes. "Never
@@ -1065,9 +1074,6 @@ class LiveTrader:
         # which appends a second row: append-only by design, and two captures that
         # DISAGREE are evidence the agreement check reports rather than hides.
         self._determination_terminal: set[str] = set()
-        # When each terminal ticker was first captured finalized (monotonic seconds):
-        # it is re-asked every `_FINALIZED_REASK_S` until the backfill window ends (#2396).
-        self._determination_finalized_at: dict[str, float] = {}
         self._determination_last_attempt: dict[str, float] = {}
         # One log line the first time the kill switch suppresses a capture. A
         # silent producer and a working one look identical in the journal, and an
@@ -5213,12 +5219,25 @@ class LiveTrader:
                 )
                 return
 
-    def _determination_backfill_candidates(self, domain: str) -> list[str]:
-        """Settled contracts with no usable determination yet. Never raises.
+    def _stamped(self, determinations: Iterable[Any], now_s: float) -> Iterable[Any]:
+        """Stamp each ticker's attempt as its fetch is CONSUMED (#2447). The fetcher is a
+        generator that fetches one ticker per ``next()``, and ``_budgeted`` stops pulling
+        between tickers, so a ticker the budget never reached is never stamped and stays
+        eligible next sweep; stamping the whole batch up front suppressed it for a full
+        cooldown (7 days for a finalized one, long enough to age out of its window)."""
+        for determination in determinations:
+            self._determination_last_attempt[determination.requested_ticker] = now_s
+            yield determination
 
-        See ``_UNCAPTURED_SETTLED`` in ``sibyl/reality/determination_store.py``
-        for why this exists. It returns venue identifiers to ASK about; no value
-        it produces ever reaches a stored column.
+    def _determination_backfill_candidates(self, domain: str) -> tuple[list[str], list[str]]:
+        """The backfill's two ARMS, kept apart, each in its persisted order. Never raises.
+
+        ``uncaptured``: settled contracts with no usable finalized determination yet
+        (``_UNCAPTURED_SETTLED`` in ``sibyl/reality/determination_store.py`` says why).
+        ``reask``: settled contracts the venue has finalized, due for a re-ask (#2396),
+        asked for only the room the uncaptured arm leaves under the limit, so it can
+        never crowd that arm out. Venue identifiers to ASK about; no value either
+        produces ever reaches a stored column.
         """
         try:
             from sibyl.reality.determination_store import (
@@ -5226,26 +5245,24 @@ class LiveTrader:
                 uncaptured_settled_tickers,
             )
 
-            now = datetime.now(UTC)
+            now = _determination_wall_now()
             since = now - timedelta(days=_DETERMINATION_BACKFILL_DAYS)
             uncaptured = uncaptured_settled_tickers(
                 domain, since=since, limit=_DETERMINATION_BACKFILL_LIMIT
             )
-            # The re-ask arm (#2396) comes AFTER: a contract with no verdict at all is
-            # the larger hole, and the budget drains in this order.
             reask = finalized_due_for_reask(
                 domain,
-                since=since,
+                finalized_since=since,
                 asked_before=now - timedelta(seconds=_FINALIZED_REASK_S),
-                limit=_DETERMINATION_BACKFILL_LIMIT,
+                limit=_DETERMINATION_BACKFILL_LIMIT - len(uncaptured),
             )
             seen = set(uncaptured)
-            return uncaptured + [cid for cid in reask if cid not in seen]
+            return uncaptured, [cid for cid in reask if cid not in seen]
         except Exception:
             logger.debug(
                 "venue determination: backfill lookup failed (domain=%s)", domain, exc_info=True
             )
-            return []
+            return [], []
 
     def _capture_venue_determinations(self, domain: str, contract_ids: set[str]) -> None:
         """Append the venue's own determination for ``contract_ids`` (ADR-031 §1.0).
@@ -5283,16 +5300,20 @@ class LiveTrader:
         * a ticker the venue has already answered with a non-empty ``result`` AND a
           ``finalized`` status is TERMINAL: it leaves the hourly cadence, and is
           re-asked only once per ``_FINALIZED_REASK_S`` while within
-          ``_DETERMINATION_BACKFILL_DAYS`` of its first finalized capture (#2396: the
-          venue may adjust a settled market, Rule 5.17(g)(3)). A ``determined`` answer
+          ``_DETERMINATION_BACKFILL_DAYS`` of its first usable finalized capture IN THE
+          STORE (#2396: the venue may adjust a settled market, Rule 5.17(g)(3); one
+          durable anchor, which a restart never resets). A ``determined`` answer
           is NOT terminal — it is re-asked like any other until the venue finalizes it
           (#2326; see ``CaptureSummary``).
         * everything else is re-asked at most once per ``_DETERMINATION_RECAPTURE_S``.
           Crucially, "the venue has not settled this yet" is NOT terminal — marking
           it so would leave the contract permanently uncaptured the moment it did
           settle, which is the fail-open shape this instrument exists to detect.
-        * at most ``_DETERMINATION_MAX_PER_SWEEP`` fetches per pass, oldest-attempt
-          first, so a backlog drains over successive sweeps instead of bursting.
+        * at most ``_DETERMINATION_MAX_PER_SWEEP`` fetches per pass, the arms in order
+          (open, then the uncaptured backfill, then the re-asks; never one cross-arm
+          sort), each least-recently-attempted first, then its own stable order. A
+          ticker's attempt is stamped as its fetch is consumed, so whatever the
+          wall-clock budget cuts off stays eligible next sweep (#2447).
         """
         import os
 
@@ -5310,50 +5331,66 @@ class LiveTrader:
                 )
             return
         now_s = time.monotonic()
+        uncaptured, reask = self._determination_backfill_candidates(domain)
+        open_ids = {cid for cid in contract_ids if cid}
+        uncaptured = [cid for cid in uncaptured if cid not in open_ids]
+        reask = [cid for cid in reask if cid not in open_ids]
+        # A TERMINAL ticker's window runs from its first finalized capture IN THE STORE
+        # (#2396: one durable anchor, never an in-memory one a restart resets). An
+        # unreadable anchor keeps it out this pass: the backfill's re-ask arm still
+        # reaches it on the same clock.
+        terminal = [
+            c for c in (*open_ids, *uncaptured, *reask) if c in self._determination_terminal
+        ]
+        anchors: dict[str, datetime] = {}
+        if terminal:
+            from sibyl.reality.determination_store import first_finalized_at
+
+            anchors = first_finalized_at(terminal) or {}
+        wall_now = _determination_wall_now()
 
         def _due(cid: str) -> bool:
             since_last = now_s - self._determination_last_attempt.get(cid, float("-inf"))
             if cid not in self._determination_terminal:
                 return since_last >= _DETERMINATION_RECAPTURE_S
-            first = self._determination_finalized_at.get(cid, now_s)
+            first = anchors.get(cid)
             return (
-                now_s - first <= _DETERMINATION_BACKFILL_DAYS * 86400.0
+                first is not None
+                and wall_now - first <= timedelta(days=_DETERMINATION_BACKFILL_DAYS)
                 and since_last >= _FINALIZED_REASK_S
             )
 
-        def _eligible(cids: Iterable[str]) -> list[str]:
-            picked = [cid for cid in cids if cid and _due(cid)]
-            # Oldest attempt first (never-attempted sorts first via -inf), then by
-            # id so the ordering is deterministic for a fixed attempt history.
+        def _eligible(cids: list[str]) -> list[str]:
+            # Least recently attempted first (never attempted: -inf), then the arm's
+            # own STABLE order (a backfill arm's persisted SQL order; the open set's id).
+            rank = {cid: i for i, cid in enumerate(cids)}
+            picked = [cid for cid in cids if _due(cid)]
             picked.sort(
-                key=lambda cid: (self._determination_last_attempt.get(cid, float("-inf")), cid)
+                key=lambda cid: (
+                    self._determination_last_attempt.get(cid, float("-inf")),
+                    rank[cid],
+                )
             )
             return picked
 
-        # OPEN contracts take the budget FIRST. Dated weather tickers sort
-        # older-first, so a single merged pool would hand every slot to the
-        # backfill, and a deep backlog of contracts the venue can no longer answer
-        # would starve the live markets this instrument is actually watching. The
-        # backfill is a healer; it does not get to outrank what it heals.
-        open_eligible = _eligible(contract_ids)
-        backfill_eligible = [
-            cid
-            for cid in _eligible(self._determination_backfill_candidates(domain))
-            if cid not in contract_ids
-        ]
-        eligible = open_eligible + backfill_eligible
+        # The ARMS take the budget in order, never in one cross-arm sort (#2396 round 1:
+        # a merged sort let a re-ask outrank a contract with no verdict at all). OPEN
+        # contracts first: dated weather tickers sort older-first, so a merged pool would
+        # hand every slot to the backfill, and the backfill is a healer; it does not get to
+        # outrank what it heals. Then the UNCAPTURED arm, the larger hole; then the re-asks.
+        eligible = _eligible(sorted(open_ids)) + _eligible(uncaptured) + _eligible(reask)
         if not eligible:
             return
         batch = eligible[:_DETERMINATION_MAX_PER_SWEEP]
-        for cid in batch:
-            self._determination_last_attempt[cid] = now_s
 
         try:
             from sibyl.reality.determination_store import DeterminationStore
             from sibyl.reality.kalshi_determination import fetch_determinations
 
             store = DeterminationStore()
-            summary = store.record_many(self._budgeted(fetch_determinations(batch)), domain=domain)
+            summary = store.record_many(
+                self._budgeted(self._stamped(fetch_determinations(batch), now_s)), domain=domain
+            )
         except Exception:
             logger.warning(
                 "venue determination: capture pass failed (domain=%s, n=%d)",
@@ -5370,7 +5407,6 @@ class LiveTrader:
         # store already classified, per ticker, in `record_many`.
         for cid in summary.terminal_tickers:
             self._determination_terminal.add(cid)
-            self._determination_finalized_at.setdefault(cid, now_s)
 
         if summary.n_failed or summary.n_fetch_error or summary.n_unverifiable:
             logger.warning(

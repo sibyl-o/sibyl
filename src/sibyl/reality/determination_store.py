@@ -227,20 +227,27 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
 # ``captures_contradict``): visible, never resolved by recency. Rows are the ones
 # ``_UNCAPTURED_SETTLED`` excludes (a usable finalized capture exists), least recently
 # asked first.
+#
+# ONE DURABLE CLOCK (panel round 1): the window runs from the contract's FIRST usable
+# finalized capture in this table (``_FIRST_FINALIZED_SQL``), the same anchor the
+# in-process check reads (``first_finalized_at``). Never the ledger's ``settled_at``: a
+# row settled on a ``determined`` verdict whose first finalized capture lands 40 days
+# later would otherwise get no re-ask at all. A NULL anchor (never finalized) never
+# matches the ``>=``.
+_FIRST_FINALIZED_SQL = f"""(
+       SELECT min(d.fetched_at)
+         FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id
+          AND {_USABLE_SQL}
+          AND {_FINALIZED_SQL}
+   )"""
 _FINALIZED_DUE_FOR_REASK = f"""
 SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
  WHERE l.domain = %s
    AND l.settled_at IS NOT NULL
    AND NOT COALESCE(l.is_backtest, FALSE)
-   AND l.settled_at >= %s
-   AND EXISTS (
-       SELECT 1
-         FROM venue_determination d
-        WHERE d.requested_ticker = l.contract_id
-          AND {_USABLE_SQL}
-          AND {_FINALIZED_SQL}
-   )
+   AND {_FIRST_FINALIZED_SQL} >= %s
    AND NOT EXISTS (
        SELECT 1
          FROM venue_determination d
@@ -416,26 +423,63 @@ def uncaptured_settled_tickers(
 def finalized_due_for_reask(
     domain: str,
     *,
-    since: datetime,
+    finalized_since: datetime,
     asked_before: datetime,
     limit: int,
     db: _DbLike | None = None,
 ) -> list[str]:
-    """Settled contracts the venue has FINALIZED, last asked before ``asked_before``: the
-    re-ask set (#2396; see ``_FINALIZED_DUE_FOR_REASK``). ``since`` bounds the settled rows
-    as the backfill's does. Venue identifiers to ASK about, never answers. Fail-soft like
+    """Settled contracts the venue has FINALIZED, first at or after ``finalized_since`` and
+    last asked before ``asked_before``: the re-ask set (#2396; see
+    ``_FINALIZED_DUE_FOR_REASK``), in its persisted least-recently-asked order. Venue
+    identifiers to ASK about, never answers. Fail-soft like
     :func:`uncaptured_settled_tickers`: any error returns ``[]``."""
+    if limit <= 0:
+        return []
     try:
         handle = db if db is not None else DeterminationStore()._db
         if handle is None:
             return []
         rows = handle.fetch_all_dicts(
-            _FINALIZED_DUE_FOR_REASK, (domain, since, asked_before, int(limit))
+            _FINALIZED_DUE_FOR_REASK, (domain, finalized_since, asked_before, int(limit))
         )
     except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
         logger.warning("finalized_due_for_reask: lookup failed (domain=%s)", domain, exc_info=True)
         return []
     return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
+
+
+_FIRST_FINALIZED_AT = f"""
+SELECT d.requested_ticker AS ticker, min(d.fetched_at) AS first_finalized_at
+  FROM venue_determination d
+ WHERE d.requested_ticker = ANY(%s)
+   AND {_USABLE_SQL}
+   AND {_FINALIZED_SQL}
+ GROUP BY d.requested_ticker
+"""
+
+
+def first_finalized_at(
+    tickers: Iterable[str], *, db: _DbLike | None = None
+) -> dict[str, datetime] | None:
+    """Each ticker's FIRST usable finalized capture time, the durable anchor of its
+    re-ask window (#2396; the same as ``_FIRST_FINALIZED_SQL``). A ticker with none is
+    absent. None when the read FAILS: unknown, never "none"."""
+    keys = sorted({str(t) for t in tickers if t})
+    if not keys:
+        return {}
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return None
+        rows = handle.fetch_all_dicts(_FIRST_FINALIZED_AT, (keys,))
+        return {
+            str(r["ticker"]): r["first_finalized_at"]
+            for r in rows
+            if r.get("ticker") and isinstance(r.get("first_finalized_at"), datetime)
+        }
+    except Exception:  # noqa: BLE001 — a lookup must never break a settle
+        logger.warning("first_finalized_at: lookup failed", exc_info=True)
+        return None
 
 
 @dataclass(frozen=True)

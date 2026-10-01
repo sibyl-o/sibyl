@@ -1,8 +1,8 @@
 """#2396 (R4 B8): the backfill's re-ask arm, ``_FINALIZED_DUE_FOR_REASK``, on real PostgreSQL.
 
 A settled weather row whose contract the venue has FINALIZED is asked again once its last
-capture is older than ``asked_before``, while the row is inside the backfill's ``since``
-window. The rows go into a throwaway schema holding copies of ``alpha_event_ledger`` and
+capture is older than ``asked_before``, while its FIRST usable finalized capture (the one
+durable anchor, also read by ``first_finalized_at``) is at or after ``finalized_since``. The rows go into a throwaway schema holding copies of ``alpha_event_ledger`` and
 ``venue_determination`` (``LIKE ... INCLUDING ALL``: no foreign keys, no append-only
 trigger), dropped afterwards, so nothing lands in the shared tables.
 """
@@ -87,7 +87,7 @@ def _due(sdb: _SchemaDb, *, limit: int = 100) -> list[str]:
     from sibyl.reality.determination_store import finalized_due_for_reask
 
     return finalized_due_for_reask(
-        "weather", since=SINCE, asked_before=ASKED_BEFORE, limit=limit, db=sdb
+        "weather", finalized_since=SINCE, asked_before=ASKED_BEFORE, limit=limit, db=sdb
     )
 
 
@@ -104,7 +104,7 @@ def test_a_finalized_settled_market_is_due_once_its_last_capture_is_old_enough()
         for contract, (at, status, err) in cases.items():
             _settled(sdb, contract, NOW - timedelta(days=12))
             _captured(sdb, contract, at, status=status, fetch_error=err)
-        # Outside the arm: settled before the window; a backtest row; another domain.
+        # Outside the arm: first finalized before the window; a backtest row; another domain.
         _settled(sdb, "KXT-OLD", SINCE - US)
         _captured(sdb, "KXT-OLD", NOW - timedelta(days=50))
         _settled(sdb, "KXT-BACKTEST", NOW - timedelta(days=12), backtest=True)
@@ -114,13 +114,46 @@ def test_a_finalized_settled_market_is_due_once_its_last_capture_is_old_enough()
         assert set(_due(sdb)) == {"KXT-DUE", "KXT-AT"}
 
 
-def test_the_window_bound_from_both_sides() -> None:
+def test_the_window_runs_from_the_first_finalized_capture_from_both_sides() -> None:
     with _schema() as sdb:
-        _settled(sdb, "KXT-IN", SINCE)  # settled AT the window's start: in
-        _captured(sdb, "KXT-IN", NOW - timedelta(days=10))
-        _settled(sdb, "KXT-OUT", SINCE - US)
-        _captured(sdb, "KXT-OUT", NOW - timedelta(days=10))
+        _settled(sdb, "KXT-IN", NOW - timedelta(days=50))
+        _captured(sdb, "KXT-IN", SINCE)  # first finalized AT the window's start: in
+        _settled(sdb, "KXT-OUT", NOW - timedelta(days=50))
+        _captured(sdb, "KXT-OUT", SINCE - US)
+        # Re-asked finalized 9 days ago, FIRST finalized 50 days ago: the anchor is the
+        # first one (the earliest), so it is out, however recent its latest answer.
+        _settled(sdb, "KXT-REASKED", NOW - timedelta(days=51))
+        _captured(sdb, "KXT-REASKED", NOW - timedelta(days=50))
+        _captured(sdb, "KXT-REASKED", NOW - timedelta(days=9))
         assert _due(sdb) == ["KXT-IN"]
+
+
+def test_a_late_first_finalization_is_still_re_asked() -> None:
+    """Panel round 1 (OpenAI, Grok, Kimi): settled on a DETERMINED verdict 60 days ago, its
+    first FINALIZED capture 20 days ago. Anchored on the settlement, it got no re-ask at
+    all; anchored on the first finalized capture, it is inside its window. The converse:
+    settled 10 days ago but first finalized 46 days ago is out."""
+    with _schema() as sdb:
+        _settled(sdb, "KXT-LATE", NOW - timedelta(days=60))
+        _captured(sdb, "KXT-LATE", NOW - timedelta(days=59), status="determined")
+        _captured(sdb, "KXT-LATE", NOW - timedelta(days=20))
+        _captured(sdb, "KXT-LATE", NOW - timedelta(days=10))  # its latest ask
+        _settled(sdb, "KXT-EARLY", NOW - timedelta(days=10))
+        _captured(sdb, "KXT-EARLY", NOW - timedelta(days=46))
+        assert _due(sdb) == ["KXT-LATE"]
+
+
+def test_the_anchor_read_is_the_first_usable_finalized_capture() -> None:
+    from sibyl.reality.determination_store import first_finalized_at
+
+    with _schema() as sdb:
+        _captured(sdb, "KXT-A", NOW - timedelta(days=30), status="determined")
+        _captured(sdb, "KXT-A", NOW - timedelta(days=25), fetch_error="boom")  # unusable
+        _captured(sdb, "KXT-A", NOW - timedelta(days=20))
+        _captured(sdb, "KXT-A", NOW - timedelta(days=5))
+        _captured(sdb, "KXT-B", NOW - timedelta(days=3), status="determined")
+        got = first_finalized_at(["KXT-A", "KXT-B", "KXT-NONE"], db=sdb)
+        assert got == {"KXT-A": NOW - timedelta(days=20)}
 
 
 def test_a_newer_capture_of_any_kind_makes_it_not_due() -> None:
