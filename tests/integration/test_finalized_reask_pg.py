@@ -288,3 +288,82 @@ def test_remediation_skips_a_ticker_under_outcome_review(reviewed: bool) -> None
         )
         assert ("KXT-WRONG" in offered) is (not reviewed)
         assert (len(released) == 1) is (not reviewed)
+
+
+def _cap(sdb: _SchemaDb, contract: str, at: datetime, status: str, result: str | None,
+         *, requested: str | None = None) -> None:  # fmt: skip
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO venue_determination (determination_id, venue_ticker, "
+            "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
+            "http_status, fetch_error, attachment, source_url) VALUES (%s, %s, %s, 'weather', "
+            "'kalshi', %s, %s, %s, 200, NULL, 'confirmed', 'https://example.invalid')",
+            (str(uuid.uuid4()), requested or contract, requested or contract, result, status, at),
+        )
+
+
+_REVIEW_AT = NOW - timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("pre", "release", "acts", "held"),
+    [
+        ("finalized", None, False, True),
+        ("finalized", ("finalized", "", timedelta(hours=12)), False, True),
+        ("finalized", ("finalized", None, timedelta(hours=12)), False, True),
+        ("determined", ("finalized", "", timedelta(hours=12)), False, True),
+        # A price releases the review; the pre-review YES beside it is then CONTRADICTORY.
+        ("finalized", ("finalized", "scalar", timedelta(hours=12)), False, False),
+        ("finalized", ("finalized", "yes", timedelta(0)), False, True),
+        ("finalized", ("other-ticker", "yes", timedelta(hours=12)), False, True),
+        ("finalized", ("finalized", "yes", timedelta(microseconds=1)), True, False),
+        ("finalized", ("no-review", None, None), True, False),
+    ],
+    ids=[
+        "open",
+        "released-by-empty",
+        "released-by-null",
+        "determined-then-released-by-empty",
+        "released-into-a-price",
+        "finalized-at-the-same-instant",
+        "another-tickers-finalized",
+        "CONTROL-released-a-microsecond-later",
+        "CONTROL-no-review",
+    ],
+)
+def test_only_a_later_usable_finalized_capture_lets_remediation_act(pre, release, acts, held):
+    """#2394 round 2 H1 + P1(b), on real PostgreSQL. Pre-review YES, a review at
+    ``_REVIEW_AT`` (disputed, empty result), then the release under test. WRONG holds NO
+    (correctable to YES), HELD is quarantined under an owned reason. Remediation corrects
+    (offered and not contradictory, as ``main()`` filters) and releases ONLY when a later
+    USABLE finalized capture follows the review, or there was no review. A later finalized
+    '' / NULL, the same instant, or another ticker's finalized capture leaves both held by
+    the review; a price releases it into a contradiction. Either way the pre-review YES is
+    never written, and the report names the held tickers."""
+    script = _remediation()
+    with _schema() as sdb:
+        for c in ("KXT-WRONG", "KXT-HELD"):
+            _cap(sdb, c, _REVIEW_AT - timedelta(days=1), pre, "yes")
+        _ledger(sdb, "KXT-WRONG", outcome=False)
+        _ledger(sdb, "KXT-HELD", outcome=True, reason="weather: venue returned HTTP 404 (x)")
+        kind = release[0] if release else None
+        for c in ("KXT-WRONG", "KXT-HELD"):
+            if kind != "no-review":
+                _cap(sdb, c, _REVIEW_AT, "disputed", "")
+            if kind == "finalized":
+                _cap(sdb, c, _REVIEW_AT + release[2], "finalized", release[1])
+            elif kind == "other-ticker":
+                _cap(sdb, c, _REVIEW_AT + release[2], "finalized", "yes", requested=f"{c}-X")
+        offered = {r["contract_id"] for r in sdb.fetch_all_dicts(
+            script._LEDGER_VS_VENUE_SQL, ("weather", "weather"))}  # fmt: skip
+        contradictory = {r["requested_ticker"] for r in sdb.fetch_all_dicts(
+            script._CONTRADICTORY_SQL, ("weather", "weather"))}  # fmt: skip
+        like = tuple(f"{p}%" for p in script._OWNED_REASON_PREFIXES)
+        released = sdb.fetch_all_dicts(
+            script._UNQUARANTINE_SQL, ("weather", like[0], like[1], "weather", "weather")
+        )
+        named = {r["contract_id"] for r in sdb.fetch_all_dicts(
+            script._UNDER_REVIEW_SQL, ("weather",))}  # fmt: skip
+        assert ("KXT-WRONG" in offered - contradictory) is acts
+        assert (len(released) == 1) is acts
+        assert named == ({"KXT-WRONG", "KXT-HELD"} if held else set())
