@@ -5327,9 +5327,12 @@ class LiveTrader:
         (``_UNCAPTURED_SETTLED`` in ``sibyl/reality/determination_store.py`` says why).
         ``review``: settled contracts under an OUTSTANDING outcome review, due a re-ask on
         their own cadence (#2394 panel G4). ``reask``: settled contracts the venue has
-        finalized, due for a re-ask (#2396). Each later arm is asked for only the room the
-        earlier ones leave under the limit, so it can never crowd them out. Venue
-        identifiers to ASK about; no value any produces ever reaches a stored column.
+        finalized, due for a re-ask (#2396). The REVIEW arm is fetched with its OWN full
+        limit (#2394 round 2 H2): sized from the raw uncaptured count, 200 cooling-down
+        uncaptured tickers left it a limit of 0 every sweep and starved a due review out of
+        its window. Priority is the sweep's order of the arms, AFTER eligibility, never the
+        fetch. The re-ask arm takes the room the earlier two leave. Venue identifiers to ASK
+        about; no value any produces ever reaches a stored column.
         """
         try:
             from sibyl.reality.determination_store import (
@@ -5351,7 +5354,7 @@ class LiveTrader:
                     domain,
                     review_since=now - VENUE_SETTLEMENT_BOUND,
                     asked_before=now - timedelta(seconds=_REVIEW_REASK_S),
-                    limit=_DETERMINATION_BACKFILL_LIMIT - len(uncaptured),
+                    limit=_DETERMINATION_BACKFILL_LIMIT,
                 )
                 if cid not in seen
             ]
@@ -5360,7 +5363,7 @@ class LiveTrader:
                 domain,
                 finalized_since=since,
                 asked_before=now - timedelta(seconds=_FINALIZED_REASK_S),
-                limit=_DETERMINATION_BACKFILL_LIMIT - len(uncaptured) - len(review),
+                limit=max(0, _DETERMINATION_BACKFILL_LIMIT - len(uncaptured) - len(review)),
             )
             return uncaptured, review, [cid for cid in reask if cid not in seen]
         except Exception:
@@ -5454,9 +5457,33 @@ class LiveTrader:
 
             anchors = first_finalized_at(terminal) or {}
         wall_now = _determination_wall_now()
+        # An OUTSTANDING outcome review keeps ITS OWN timing whichever arm holds the ticker
+        # (#2394 round 2 H3): an open contract would fall back to the finalized 7-day /
+        # 45-day rule, and one still in the uncaptured arm (determined -> disputed) to
+        # the hourly ask with no episode bound. Read for every candidate, once; an
+        # unreadable read leaves the arms' own rules (the review arm's SQL still decides).
+        from sibyl.reality.determination_store import (
+            VENUE_SETTLEMENT_BOUND,
+            outstanding_review_timing,
+        )
+
+        reviews = (
+            outstanding_review_timing({*open_ids, *uncaptured, *review, *reask}, domain=domain)
+            or {}
+        )
 
         def _due(cid: str) -> bool:
             since_last = now_s - self._determination_last_attempt.get(cid, float("-inf"))
+            if cid in reviews:
+                # Rule 7.1(b): once per 24 h after the last capture, for
+                # VENUE_SETTLEMENT_BOUND from the episode's first review, and never twice
+                # in one process within the hourly throttle.
+                first_review, last_capture = reviews[cid]
+                return (
+                    wall_now - first_review <= VENUE_SETTLEMENT_BOUND
+                    and wall_now - last_capture >= timedelta(seconds=_REVIEW_REASK_S)
+                    and since_last >= _DETERMINATION_RECAPTURE_S
+                )
             if cid not in self._determination_terminal:
                 return since_last >= _DETERMINATION_RECAPTURE_S
             first = anchors.get(cid)
@@ -5466,7 +5493,11 @@ class LiveTrader:
                 and since_last >= _FINALIZED_REASK_S
             )
 
-        def _attempted_long_enough_ago(cid: str) -> bool:
+        def _review_arm_due(cid: str) -> bool:
+            # The review arm's SQL already decided it is due; the timing read agrees, or,
+            # unread, the hourly throttle alone holds it.
+            if cid in reviews:
+                return _due(cid)
             since_last = now_s - self._determination_last_attempt.get(cid, float("-inf"))
             return since_last >= _DETERMINATION_RECAPTURE_S
 
@@ -5489,11 +5520,13 @@ class LiveTrader:
         # hand every slot to the backfill, and the backfill is a healer; it does not get to
         # outrank what it heals. Then the UNCAPTURED arm, the larger hole; then an
         # OUTSTANDING REVIEW (#2394 G4: its SQL already decided it is due, so the finalized
-        # ticker's #2396 window and cadence never hold it back); then the re-asks.
+        # ticker's #2396 window and cadence never hold it back); then the re-asks. The
+        # budget is cut AFTER eligibility (round 2 H2), so cooling-down tickers never
+        # take a slot from a due one.
         eligible = (
             _eligible(sorted(open_ids))
             + _eligible(uncaptured)
-            + _eligible(review, due=_attempted_long_enough_ago)
+            + _eligible(review, due=_review_arm_due)
             + _eligible(reask)
         )
         if not eligible:

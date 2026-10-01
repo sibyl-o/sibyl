@@ -556,6 +556,59 @@ def review_due_for_reask(
     return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
 
 
+# The TIMING of each OUTSTANDING outcome review among ``tickers`` (#2394 round 2 H3): its
+# first outstanding review capture (the episode's start, from which
+# ``VENUE_SETTLEMENT_BOUND`` runs) and the ticker's last capture of any kind (the 24 h
+# cadence runs from it). The same chronology as ``_REVIEW_DUE_FOR_REASK``. It is read for
+# EVERY capture candidate, so the review's rule holds whichever arm holds the ticker: an
+# open contract, or one still in the uncaptured arm (determined -> disputed).
+_OUTSTANDING_REVIEW_TIMING = f"""
+SELECT r.requested_ticker AS ticker,
+       min(r.fetched_at) AS first_review_at,
+       (SELECT max(x.fetched_at)
+          FROM venue_determination x
+         WHERE x.requested_ticker = r.requested_ticker) AS last_capture_at
+  FROM venue_determination r
+ WHERE r.requested_ticker = ANY(%s)
+   AND r.domain = %s
+   AND {_REVIEW_ROW_SQL.replace("d.", "r.")}
+   AND NOT EXISTS (
+       SELECT 1
+         FROM venue_determination f
+        WHERE f.requested_ticker = r.requested_ticker
+          AND {_FINAL_ROW_SQL.replace("d.", "f.")}
+          AND f.fetched_at > r.fetched_at
+   )
+ GROUP BY r.requested_ticker
+"""
+
+
+def outstanding_review_timing(
+    tickers: Iterable[str], *, domain: str, db: _DbLike | None = None
+) -> dict[str, tuple[datetime, datetime]] | None:
+    """``{ticker: (first outstanding review capture, last capture of any kind)}`` for the
+    tickers under an OUTSTANDING outcome review (see ``_OUTSTANDING_REVIEW_TIMING``). A
+    ticker with none is absent. None when the read FAILS: unknown, never "none"."""
+    keys = sorted({str(t) for t in tickers if t})
+    if not keys:
+        return {}
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return None
+        rows = handle.fetch_all_dicts(_OUTSTANDING_REVIEW_TIMING, (keys, domain))
+        return {
+            str(r["ticker"]): (r["first_review_at"], r["last_capture_at"])
+            for r in rows
+            if r.get("ticker")
+            and isinstance(r.get("first_review_at"), datetime)
+            and isinstance(r.get("last_capture_at"), datetime)
+        }
+    except Exception:  # noqa: BLE001 — a lookup must never break a settle
+        logger.warning("outstanding_review_timing: lookup failed", exc_info=True)
+        return None
+
+
 _FIRST_FINALIZED_AT = f"""
 SELECT d.requested_ticker AS ticker, min(d.fetched_at) AS first_finalized_at
   FROM venue_determination d

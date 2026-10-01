@@ -367,3 +367,41 @@ def test_only_a_later_usable_finalized_capture_lets_remediation_act(pre, release
         assert ("KXT-WRONG" in offered - contradictory) is acts
         assert (len(released) == 1) is acts
         assert named == ({"KXT-WRONG", "KXT-HELD"} if held else set())
+
+
+# ══ #2394 round 2 H3: the review TIMING every capture candidate is read for ════════════
+
+
+def test_outstanding_review_timing_reads_the_episode_and_the_last_capture() -> None:
+    """``outstanding_review_timing`` on real PostgreSQL: an outstanding review answers
+    (its FIRST outstanding review capture, the ticker's LAST capture of any kind). Released,
+    failed-fetch, unverifiable and other-domain reviews, and an unreviewed ticker, are
+    absent."""
+    from sibyl.reality.determination_store import outstanding_review_timing
+
+    with _schema() as sdb:
+        _captured(sdb, "KXT-OPEN", NOW - timedelta(days=4))  # finalized YES
+        _captured(sdb, "KXT-OPEN", NOW - timedelta(days=3), status="disputed")
+        _captured(sdb, "KXT-OPEN", NOW - timedelta(days=2), status="amended")
+        _captured(sdb, "KXT-OPEN", NOW - timedelta(days=1), status="disputed", fetch_error="503")
+        _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=3), status="disputed")
+        _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=2))  # finalized later
+        _captured(sdb, "KXT-FAILED", NOW - timedelta(days=3), status="disputed", fetch_error="x")
+        _cap(sdb, "KXT-NONE", NOW - timedelta(days=3), "finalized", "yes")
+        with sdb.transaction() as conn, conn.cursor() as cur:
+            for contract, attachment, domain in (("KXT-UNVERIFIABLE", "unverifiable", "weather"),
+                                                 ("KXT-CRYPTO", "confirmed", "crypto")):  # fmt: skip
+                cur.execute(
+                    "INSERT INTO venue_determination (determination_id, venue_ticker, "
+                    "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
+                    "http_status, fetch_error, attachment, source_url) VALUES (%s, %s, %s, %s, "
+                    "'kalshi', '', 'disputed', %s, 200, NULL, %s, 'https://example.invalid')",
+                    (str(uuid.uuid4()), contract, contract, domain, NOW - timedelta(days=3),
+                     attachment),
+                )  # fmt: skip
+        got = outstanding_review_timing(
+            ["KXT-OPEN", "KXT-RELEASED", "KXT-FAILED", "KXT-NONE", "KXT-UNVERIFIABLE",
+             "KXT-CRYPTO"], domain="weather", db=sdb)  # fmt: skip
+        # the episode's first OUTSTANDING review (day 3), the last capture of any kind (day 1,
+        # the failed fetch included: the 24 h cadence runs from the last ASK)
+        assert got == {"KXT-OPEN": (NOW - timedelta(days=3), NOW - timedelta(days=1))}
