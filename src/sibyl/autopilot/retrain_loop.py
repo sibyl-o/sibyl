@@ -58,6 +58,7 @@ from sibyl.autopilot.overfitting_gate import (
     pbo_verdict_reason,
 )
 from sibyl.autopilot.promotion_gate import PromotionDecision, decide
+from sibyl.civil import Basis, civil_day
 from sibyl.domains.crypto.offline_gate import evaluate_crypto_offline_gate
 
 if TYPE_CHECKING:
@@ -1682,10 +1683,11 @@ def run_once(
 
     # A dated retrain freeze (monday audit S5): nothing trains, nothing is evaluated, and
     # the audit trail says why. Past its date it is EXPIRED and still holds, loudly: only
-    # an edit of the keys resumes training, never the calendar.
+    # an edit of the keys resumes training, never the calendar. The date is an operator's
+    # config date with no venue behind it: a UTC day, declared.
     frozen_until = domain_cfg.retrain_frozen_until
     if frozen_until is not None:
-        expired = now.astimezone(UTC).date() >= frozen_until
+        expired = civil_day(now, Basis.INTERNAL_UTC) >= frozen_until
         outcome.decision = "freeze_expired" if expired else "frozen"
         outcome.reason = (
             f"retrain freeze EXPIRED on {frozen_until.isoformat()} (UTC) and still holding: "
