@@ -18,7 +18,7 @@ guarantees:
 | `production` | Currently routing live or paper orders | **Permanent** — never archive without ADR |
 | `shadow_production` | Running in parallel with prod for soak validation | **Permanent** until promoted or rejected |
 | `candidate` | Auto-promoted from experimental on metric gate; awaiting full 6-metric review | Keep until decision (typically <30 days) |
-| `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older |
+| `experimental` | Active research; metrics may not yet meet promotion gate | **Keep last 5 per domain** by training date; archive older. A pre-registered challenger family's θ rows (tag in `cleanup_models.PROTECTED_FAMILY_TAGS`, today `weather_logit_blend_v1`) are outside this rule: never trimmed, never counted toward the 5 |
 | `deprecated` | Superseded by a newer version, kept for reproducibility | **Archive after 90 days** (move directory to `models/_archive/`, retain registry entry) |
 | `failed` | Training crashed or metrics catastrophically bad | **Delete after 30 days** (registry entry kept with reason) |
 

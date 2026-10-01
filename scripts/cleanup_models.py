@@ -68,6 +68,17 @@ FAILED_DELETE_AFTER_DAYS: int = 30
 # "keep last 5" guarantee intact on a steady-state cadence.
 EXPERIMENTAL_GRACE_PERIOD_HOURS: int = 24
 
+# A PRE-REGISTERED challenger family is outside the experimental trim. Its θ rows are
+# experimental for their whole life, and they are the family's multiple-testing record:
+# ``weather_predictor.family_trial_count`` counts them and is never reset, and each row's
+# path holds the θ's params.json provenance. On gmk, 2026-10-01 13:58Z, the keep-5 rule
+# archived 7 of ``weather_logit_blend_v1``'s 12 θ and rewrote their registry paths to a
+# relative ``models/_archive/<θ>``. The tag is copied here, not imported (the predictor's
+# import pulls the scorer, ~2.7 s, into a daily cleanup); a test pins it equal to
+# ``weather_predictor.FAMILY_TAG``. These rows neither count toward ``keep_n`` nor get
+# archived by it.
+PROTECTED_FAMILY_TAGS: frozenset[str] = frozenset({"weather_logit_blend_v1"})
+
 # Domains we sweep. Sourced from CLAUDE.md "7 domains" + "futures"
 # (ADR-003) + the "sector" historic experimental entry. Adding a
 # domain later is one line.
@@ -293,8 +304,13 @@ def trim_experimental(
     (which is permanent-retention).
     """
     entries = registry.list_all(domain=domain, status="experimental")
-    # Skip already-archived (path under _archive/)
-    candidates = [e for e in entries if not e.path.startswith("models/_archive/")]
+    # Skip already-archived (path under _archive/) and a pre-registered family's θ
+    candidates = [
+        e
+        for e in entries
+        if not e.path.startswith("models/_archive/")
+        and not PROTECTED_FAMILY_TAGS.intersection(e.tags or [])
+    ]
     if len(candidates) <= keep_n:
         return []
     now = now or datetime.now(UTC)

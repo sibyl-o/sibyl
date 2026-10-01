@@ -402,6 +402,79 @@ class TestTrimExperimental:
         assert results == []
 
 
+# ── the pre-registered weather family is outside the trim ──────────
+
+
+def _theta_rows(registry: ModelRegistry, repo: Path, n: int, *, tags: list[str]) -> list[str]:
+    """``n`` weather θ rows shaped as ``weather_predictor.register_weather_challenger``
+    writes them: experimental, an ABSOLUTE path (``--models-root <abs>``), past the grace
+    period. Returns their paths."""
+    paths = []
+    for i in range(n):
+        e = _make_entry(
+            model_id=f"weather_blend_{i:02d}",
+            domain="weather",
+            status="experimental",
+            trained_days_ago=4,
+            repo=repo,
+        )
+        e.path = str(repo / e.path)
+        e.tags = list(tags)
+        _register(registry, e)
+        paths.append(e.path)
+    return paths
+
+
+class TestFamilyExemption:
+    """gmk, 2026-10-01 13:58Z: ``trim_experimental`` archived 7 of the 12 θ of
+    ``weather_logit_blend_v1`` (keep 5 per domain) and rewrote their registry path to a
+    RELATIVE ``models/_archive/<θ>``. The family's rows are its multiple-testing record
+    (``family_trial_count`` counts them, never reset) through look-1 and after."""
+
+    def test_the_family_tag_is_the_predictors_own(self, cleanup):
+        from sibyl.research import weather_predictor as wp
+
+        assert wp.FAMILY_TAG == "weather_logit_blend_v1"
+        assert wp.FAMILY_TAG in cleanup.PROTECTED_FAMILY_TAGS
+
+    def test_twelve_family_thetas_are_never_trimmed(self, cleanup, repo, registry):
+        from sibyl.research import weather_predictor as wp
+
+        paths = _theta_rows(registry, repo, 12, tags=[wp.CHALLENGER_TAG, wp.FAMILY_TAG])
+        assert cleanup.trim_experimental(repo, registry, "weather", dry_run=False) == []
+        rows = {e.model_id: e for e in registry.list_all(domain="weather")}
+        assert sorted(e.path for e in rows.values()) == sorted(paths)
+        assert all(Path(p).is_dir() for p in paths)
+        assert not (repo / "models" / "_archive").exists()
+
+    def test_control_the_same_rows_untagged_are_trimmed_to_five(self, cleanup, repo, registry):
+        from sibyl.research import weather_predictor as wp
+
+        _theta_rows(registry, repo, 12, tags=[wp.CHALLENGER_TAG])
+        assert len(cleanup.trim_experimental(repo, registry, "weather", dry_run=False)) == 7
+
+    def test_family_rows_neither_count_toward_nor_shield_the_rest(self, cleanup, repo, registry):
+        """12 family θ beside 7 other weather experimental rows: the 7 are trimmed to 5 as
+        if the family were not there, and the family stays where it is."""
+        from sibyl.research import weather_predictor as wp
+
+        paths = _theta_rows(registry, repo, 12, tags=[wp.CHALLENGER_TAG, wp.FAMILY_TAG])
+        for i in range(7):
+            _register(
+                registry,
+                _make_entry(
+                    model_id=f"weather_other_{i}",
+                    domain="weather",
+                    status="experimental",
+                    trained_days_ago=30 - i,
+                    repo=repo,
+                ),
+            )
+        results = cleanup.trim_experimental(repo, registry, "weather", dry_run=False)
+        assert {r["model_id"] for r in results} == {"weather_other_0", "weather_other_1"}
+        assert all(Path(p).is_dir() for p in paths)
+
+
 # ── run_cleanup orchestrator ────────────────────────────────────────
 
 
