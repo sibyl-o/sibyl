@@ -216,6 +216,18 @@ INHERITED_UNVERIFIABLE = "inherited_but_unverifiable"
 #: than counting as an independent ``AGREE``.
 INHERITED_MISMATCH = "inherited_but_disagrees"
 
+#: The venue put this market under its OUTCOME REVIEW (#2394, panel R1 G1): a confirmed,
+#: error-free capture at status ``disputed`` or ``amended`` (Rule 7.1; ``Market.status``,
+#: OpenAPI v3.31.0) with no STRICTLY LATER confirmed, error-free ``finalized`` capture.
+#: The venue's word on the market is not final, so the row cannot be certified against
+#: it: a FAILING state, classified FIRST, whatever the captures before the review said.
+#: Before this state, finalized YES -> disputed read ``agree`` (or
+#: ``inherited_from_venue``) and R1 counted the row covered. The chronology is
+#: implemented HERE, independently of ``determination_store`` (ADR-031: the instrument
+#: does not import the reader it audits).
+UNDER_REVIEW = "venue_under_review"
+_REVIEW_STATUSES = frozenset({"disputed", "amended"})
+
 _FAILING_STATES = frozenset(
     {
         MISMATCH,
@@ -228,6 +240,7 @@ _FAILING_STATES = frozenset(
         OURS_MISSING,
         INHERITED_UNVERIFIABLE,
         INHERITED_MISMATCH,
+        UNDER_REVIEW,
     }
 )
 
@@ -391,6 +404,46 @@ def _usable(determination: dict[str, Any]) -> bool:
     )
 
 
+def _status(determination: dict[str, Any]) -> str:
+    return str(determination.get("venue_status") or "").strip().lower()
+
+
+def _under_review(determinations: list[dict[str, Any]]) -> str | None:
+    """Why the market is under the venue's outcome review, or ``None`` when it is not.
+
+    Only a confirmed, error-free capture is the venue's word on THIS market: a failed
+    fetch or another market's answer neither opens a review nor releases one. A review
+    is released only by a finalized capture fetched STRICTLY later than the latest review
+    capture (an equal instant is not later). A finalized capture whose ``fetched_at`` is
+    not a datetime cannot be ordered, so it cannot release; a review capture of
+    unreadable time keeps the market under review (fail closed).
+    """
+    confirmed = [
+        d
+        for d in determinations
+        if d.get("fetch_error") is None and d.get("attachment") == "confirmed"
+    ]
+    reviews = [d for d in confirmed if _status(d) in _REVIEW_STATUSES]
+    if not reviews:
+        return None
+    review_times = [d.get("fetched_at") for d in reviews]
+    if not all(isinstance(t, datetime) for t in review_times):
+        return "a capture at an outcome-review status has no readable fetched_at"
+    last_review = max(t for t in review_times if isinstance(t, datetime))
+    finals = [
+        t
+        for d in confirmed
+        if _status(d) == "finalized" and isinstance(t := d.get("fetched_at"), datetime)
+    ]
+    if finals and max(finals) > last_review:
+        return None
+    statuses = ", ".join(sorted({_status(d) for d in reviews}))
+    return (
+        f"the venue's outcome review ({statuses}, latest at {last_review.isoformat()}) "
+        "has no later finalized capture"
+    )
+
+
 def _classify(
     row: dict[str, Any], determinations: list[dict[str, Any]]
 ) -> tuple[str, str | None, str | None]:
@@ -406,7 +459,14 @@ def _classify(
     uncontradicted, readable verdict and a non-NULL outcome — and hold that verdict
     (else ``INHERITED_MISMATCH``). Only then does it leave the comparison as
     ``INHERITED``, rather than counting as an ``AGREE`` the venue gave itself.
+
+    A market under the venue's outcome review is ``UNDER_REVIEW`` before any of that
+    (#2394): there is no final verdict yet to compare or copy.
     """
+    review = _under_review(determinations)
+    if review is not None:
+        return UNDER_REVIEW, None, review
+
     inherited = str(row.get("settle_reason") or "") in INHERITED_SETTLE_REASONS
     if inherited and not any(_usable(d) for d in determinations):
         return (

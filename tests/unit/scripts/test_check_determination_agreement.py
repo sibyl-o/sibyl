@@ -1344,3 +1344,98 @@ class TestTheOrphanCaveatCountsSettlerFailuresOnly:
             [_det("S", "scalar", determination_id="s1", venue_status="determined")],
         )
         assert caveat.startswith("CAVEAT: 1 market(s)") and "Not counted" not in caveat
+
+
+class TestTheOutcomeReviewIsNotCertified:
+    """#2394 panel R1 G1: finalized YES -> disputed read ``agree`` (or
+    ``inherited_from_venue``) and R1 counted the row covered. The check now implements
+    the review chronology itself (ADR-031: not the store's reader) and names the row
+    ``venue_under_review``, a FAILING state classified first."""
+
+    C = "KXHIGHCHI-26SEP16-B75.5"
+    T0 = NOW - timedelta(hours=6)
+
+    def _caps(self, *spec, **kw):
+        """``spec``: (venue_result, venue_status, hours after T0)."""
+        return [
+            _det(self.C, r, venue_status=s, fetched_at=self.T0 + timedelta(hours=h), **kw)
+            for r, s, h in spec
+        ]
+
+    def _state(self, dets, *, settle_reason="forecast"):
+        mod = _mod()
+        return mod._classify(_row(self.C, True, settle_reason=settle_reason), dets)[0], mod
+
+    @pytest.mark.parametrize("settle_reason", ["forecast", "venue_determination"])
+    @pytest.mark.parametrize("result", ["", "yes", "no"])
+    def test_a_review_after_a_finalized_verdict_is_not_certified(self, settle_reason, result):
+        state, mod = self._state(
+            self._caps(("yes", "finalized", 0), (result, "disputed", 1)),
+            settle_reason=settle_reason,
+        )
+        assert state == mod.UNDER_REVIEW == "venue_under_review"
+        assert mod.UNDER_REVIEW in mod._FAILING_STATES
+
+    @pytest.mark.parametrize(
+        ("final_after", "under"),
+        [(None, True), (-1, True), (0, True), (1e-9, False), (2, False)],
+        ids=["never", "before", "same-instant", "a-microsecond-later", "later"],
+    )
+    def test_only_a_strictly_later_finalized_capture_releases(self, final_after, under):
+        dets = self._caps(("yes", "finalized", 0), ("", "disputed", 3))
+        if final_after is not None:
+            hours = 3 + (1 / 3_600_000_000 if final_after == 1e-9 else final_after)
+            dets += self._caps(("yes", "finalized", hours))
+        state, mod = self._state(dets)
+        assert (state == mod.UNDER_REVIEW) is under, state
+        if not under:
+            assert state == mod.AGREE
+
+    def test_amended_alone_is_under_review_and_named_ahead_of_no_verdict(self):
+        state, mod = self._state(self._caps(("", "amended", 0)))
+        assert state == mod.UNDER_REVIEW
+
+    def test_a_review_outranks_a_contradiction(self):
+        dets = self._caps(("yes", "finalized", 0), ("no", "finalized", 1), ("", "disputed", 2))
+        state, mod = self._state(dets)
+        assert state == mod.UNDER_REVIEW
+        # CONTROL: without the review the same captures contradict.
+        assert self._state(dets[:2])[0] == mod.UNSTABLE
+
+    @pytest.mark.parametrize(
+        "kw",
+        [{"fetch_error": "HTTP 503"}, {"attachment": "unverifiable"}],
+        ids=["failed-fetch", "another-market"],
+    )
+    def test_control_a_review_that_is_not_this_markets_word_is_no_review(self, kw):
+        dets = self._caps(("yes", "finalized", 0)) + self._caps(("", "disputed", 1), **kw)
+        state, mod = self._state(dets)
+        assert state == mod.AGREE
+
+    @pytest.mark.parametrize(
+        "kw",
+        [{"fetch_error": "HTTP 503"}, {"attachment": "unverifiable"}, {"fetched_at": None}],
+        ids=["failed-fetch", "another-market", "no-time"],
+    )
+    def test_a_finalized_capture_that_cannot_be_trusted_or_ordered_does_not_release(self, kw):
+        dets = self._caps(("yes", "finalized", 0), ("", "disputed", 1))
+        late = _det(self.C, "yes", fetched_at=self.T0 + timedelta(hours=2))
+        dets.append({**late, **kw})
+        state, mod = self._state(dets)
+        assert state == mod.UNDER_REVIEW
+
+    def test_a_review_of_unreadable_time_stays_under_review(self):
+        dets = self._caps(("yes", "finalized", 5))
+        dets.append(_det(self.C, "", venue_status="disputed", fetched_at=None))
+        state, mod = self._state(dets)
+        assert state == mod.UNDER_REVIEW
+
+    def test_the_report_fails_naming_the_state_and_the_rows_reconcile(self):
+        rows = [_row(self.C, True), _row("KXHIGHCHI-26SEP16-B77.5", False, prediction_id="p2")]
+        dets = self._caps(("yes", "finalized", 0), ("", "disputed", 1))
+        dets.append(_det("KXHIGHCHI-26SEP16-B77.5", "no"))
+        mod, report = _evaluate(rows, dets)
+        assert report.state_counts == {mod.UNDER_REVIEW: 1, mod.AGREE: 1}
+        assert sum(report.state_counts.values()) == report.expected_rows == 2
+        assert report.verdict == mod.FAIL
+        assert any("venue_under_review" in r for r in report.reasons), report.reasons

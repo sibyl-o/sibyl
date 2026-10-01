@@ -1096,21 +1096,24 @@ r_detail() { local v="RDETAIL_${1}_${2}"; printf '%s' "${!v:-}"; }
 # states plus inherited_but_unverifiable. unreadable_verdict,
 # captures_contradict and our_outcome_is_null HAVE a determination; they are
 # R2's to judge, never R1's. The five names are identical in gmk's deployed copy
-# (ae456b1ca) and on main.
+# (ae456b1ca) and on main. venue_under_review (#2394, panel R1 G1) is uncovered
+# too: the venue put the market under its outcome review and has not finalized
+# since, so no determination of record exists yet, and the row cannot be
+# certified (before it, finalized YES -> disputed read agree and counted covered).
 #
 # Threshold: 100% of the settled rows in the window (operator decision
 # 2026-09-24; the ADR states none). Below it — or with no settled rows at all —
 # the domain is NOT INSTRUMENTED (ADR-026 R1). A fully covered domain whose
 # newest usable capture is stale or of unmeasurable age FAILs: the instrument
 # exists, but the capture path cannot be shown alive.
-R1_UNCOVERED_STATES='["missing:no_capture","missing:fetch_error","missing:unverifiable_attachment","missing:venue_reported_no_verdict","inherited_but_unverifiable"]'
+R1_UNCOVERED_STATES='["missing:no_capture","missing:fetch_error","missing:unverifiable_attachment","missing:venue_reported_no_verdict","inherited_but_unverifiable","venue_under_review"]'
 # Every row state the agreement check can emit — its _FAILING_STATES plus the two
 # passing ones (agree, inherited_from_venue); a test pins this equal to the
 # check's own constants. The uncovered names above are read with `// 0` (the
 # check's Counter omits zero states), so a state it RENAMED would silently count
 # as covered: a key outside this vocabulary is an unknown shape and FAILs, and
 # the counts must sum to expected_rows (#2327 round 1).
-R1_KNOWN_STATES='["agree","mismatch","missing:no_capture","missing:fetch_error","missing:unverifiable_attachment","missing:venue_reported_no_verdict","unreadable_verdict","captures_contradict","our_outcome_is_null","inherited_from_venue","inherited_but_unverifiable","inherited_but_disagrees"]'
+R1_KNOWN_STATES='["agree","mismatch","missing:no_capture","missing:fetch_error","missing:unverifiable_attachment","missing:venue_reported_no_verdict","unreadable_verdict","captures_contradict","our_outcome_is_null","inherited_from_venue","inherited_but_unverifiable","inherited_but_disagrees","venue_under_review"]'
 R1_WINDOW_HOURS=720            # R2's window: the 30 days before the look
 R1_MAX_CAPTURE_AGE_HOURS=48    # the agreement script's own freshness limit
 R1_THRESHOLD_NOTE="threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24"
