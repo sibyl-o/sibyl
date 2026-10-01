@@ -289,6 +289,24 @@ def test_no_alert_never_pages_and_keeps_the_exit_contract(monkeypatch):
 @pytest.mark.parametrize(
     "probe",
     [
+        _Probe((Severity.ERROR,)),
+        _Probe(raises=RuntimeError("instrument broke")),
+        _Probe((Severity.CRITICAL,), raises=RuntimeError("broke after a finding")),
+        _Probe(raises=SkipProbe("no database here")),
+    ],
+    ids=["error-finding", "crash", "crash-after-a-finding", "skip"],
+)
+def test_no_alert_suppresses_the_page_only_a_broken_run_still_exits_1(monkeypatch, probe):
+    # #2397 (tau's condition 1): a unit in its --no-alert baseline week must still FAIL when
+    # the check did not happen, or the week's ERRORs are invisible in `sibyl doctor state`.
+    monkeypatch.setattr(alert, "_notifier", lambda: pytest.fail("--no-alert paged"))
+    monkeypatch.setattr(alert, "_probe_for", lambda name: probe)
+    assert alert.main(["--probe", probe.name, "--no-alert"]) == alert.BROKEN_EXIT_CODE == 1
+
+
+@pytest.mark.parametrize(
+    "probe",
+    [
         _Probe(raises=RuntimeError("instrument broke")),
         _Probe((Severity.CRITICAL,), raises=RuntimeError("broke after a finding")),
         _Probe(raises=SkipProbe("no network here")),

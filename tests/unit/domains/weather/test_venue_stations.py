@@ -101,6 +101,44 @@ def test_text_without_a_station_or_a_source_does_not_parse(text):
     assert vs.parse_rules(text) is None
 
 
+# ── The substitution's own text (#2397, tau's ruling 4): the detector must parse it ──
+# The committed 26AUG13/26AUG14 pair is the venue's record of the switch. 26AUG14 spells the
+# station with NO space before the code ("Chicago(CLIMDW)"); every later leg has one.
+
+_PAIR = (
+    Path(__file__).resolve().parents[3]
+    / "unit"
+    / "reality"
+    / "fixtures"
+    / "kxhighchi_26aug13_26aug14.json"
+)
+
+
+def _pair_leg(role: str, ticker: str) -> str:
+    markets = json.loads(_PAIR.read_text())["responses"][role]["response"]["markets"]
+    (text,) = [m["rules_primary"] for m in markets if m["ticker"] == ticker]
+    return text
+
+
+def test_the_first_twc_era_spelling_parses_to_the_tables_station():
+    text = _pair_leg("live_event_twc_era", "KXHIGHCHI-26AUG14-B80.5")
+    assert "Chicago(CLIMDW)" in text, "the fixture no longer holds the no-space spelling"
+    row = vs.VENUE_STATIONS["KXHIGHCHI"]
+    assert vs.parse_rules(text) == (row.city, row.cli_code, row.source)
+
+
+def test_control_the_nws_era_text_names_no_station_code_and_does_not_parse():
+    # Passes before and after: "Chicago Midway, IL ... National Weather Service" has no
+    # (CLIxxx) code, so the detector reports it as unparseable, never as a match.
+    text = _pair_leg("live_event_nws_era", "KXHIGHCHI-26AUG13-B80.5")
+    assert "Chicago Midway" in text
+    assert vs.parse_rules(text) is None
+
+
+def test_the_space_before_the_code_does_not_change_the_station():
+    assert vs.parse_rules(_NY.replace(" (CLINYC)", "(CLINYC)")) == vs.parse_rules(_NY)
+
+
 # ── Q10/Q9 (panel round 2): the template and the strike check, on the venue's REAL text ──
 # fixtures/venue_rules_train_sample.json: real TRAIN-era legs (May 5 - Jul 31, 2026) from the
 # v4 archive walk. Over the WHOLE TRAIN archive (10,560 legs, 20 series) rules_template gives

@@ -342,7 +342,9 @@ VENUE_STATIONS: dict[str, VenueStation] = {
     ),
 }
 
-_STATION = re.compile(r"recorded at (?P<city>.+?) \((?P<cli>CLI[A-Z]{3})\)")
+#: The venue has spelled the station both ways: "Chicago(CLIMDW)" on the first TWC-era
+#: event (26AUG14) and "Chicago (CLIMDW)" since. Both are the same station (#2397).
+_STATION = re.compile(r"recorded at (?P<city>.+?) ?\((?P<cli>CLI[A-Z]{3})\)")
 _SOURCE = re.compile(r"according to (?P<source>[^,.]+)")
 
 

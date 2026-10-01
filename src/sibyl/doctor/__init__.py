@@ -20,7 +20,7 @@ from sibyl.doctor.probes.ledger import LedgerProbe
 from sibyl.doctor.probes.parity import ParityProbe
 from sibyl.doctor.probes.state import StateProbe
 from sibyl.doctor.probes.units import UnitsProbe
-from sibyl.doctor.probes.venue_rules import VenueRulesProbe
+from sibyl.doctor.probes.venue_rules import VenueRulesCapturedProbe, VenueRulesProbe
 from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
 
 # Order matters for output: cheapest and most-often-decisive first. During an
@@ -43,12 +43,14 @@ from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
 #
 # `VenueRulesProbe` is last: it is the only probe that reads the network (about 57 paced
 # public GETs, about 70 seconds), and a slow venue must not delay the host-level answers.
+# `VenueRulesCapturedProbe` (its captured half, #2397) reads only the database.
 _PROBE_TYPES: tuple[type[Probe], ...] = (
     UnitsProbe,
     CapacityProbe,
     LedgerProbe,
     ParityProbe,
     WeatherStraddleProbe,
+    VenueRulesCapturedProbe,
     VenueRulesProbe,
 )
 
@@ -83,6 +85,7 @@ __all__ = [
     "all_probes",
     "SkipProbe",
     "UnitsProbe",
+    "VenueRulesCapturedProbe",
     "VenueRulesProbe",
     "WeatherStraddleProbe",
     "get_probe",

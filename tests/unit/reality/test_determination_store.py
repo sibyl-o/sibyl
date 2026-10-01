@@ -100,6 +100,24 @@ class TestAppendOnly:
         assert params[at["venue_expiration_value"]] == ""
         assert params[at["venue_result"]] == "no"
 
+    def test_insert_carries_the_rules_text_in_its_own_column(self):
+        # #2397 (R4 B9): the market's own statement of its station and source, verbatim,
+        # beside the verdict it explains. Still ONE execute per capture.
+        rules = (
+            "If the maximum temperature recorded at Chicago(CLIMDW) for Aug 14, 2026, is "
+            "between 80-81\u00b0 fahrenheit according to The Weather Company, then the market "
+            "resolves to Yes."
+        )
+        db = _FakeDb()
+        det = _det(venue_rules_primary=rules, venue_settlement_value="0.0000")
+        assert DeterminationStore(db).record(det, domain="weather") is True
+        assert len(db.calls) == 1
+        query, params = db.calls[0]
+        at = _column_index(query)
+        assert params[at.get("venue_rules_primary", -1)] == rules
+        assert params[at["venue_settlement_value"]] == "0.0000"
+        assert params[at["venue_result"]] == "no"
+
     def test_a_null_scalar_is_still_inserted_not_dropped(self):
         db = _FakeDb()
         assert DeterminationStore(db).record(_det(), domain="weather") is True
