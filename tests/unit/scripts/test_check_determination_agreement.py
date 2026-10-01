@@ -1395,6 +1395,16 @@ class TestTheOutcomeReviewIsNotCertified:
         state, mod = self._state(self._caps(("", "amended", 0)))
         assert state == mod.UNDER_REVIEW
 
+    def test_a_review_after_the_release_reopens_it(self):
+        """The LATEST review is the one a finalized capture must follow (sweep survivor:
+        reading the earliest review released this market). CONTROL: the same captures
+        without the second review are released."""
+        released = self._caps(("yes", "finalized", 0), ("", "disputed", 1), ("yes", "finalized", 2))
+        state, mod = self._state(released)
+        assert state == mod.AGREE
+        state, _ = self._state([*released, *self._caps(("", "amended", 3))])
+        assert state == mod.UNDER_REVIEW
+
     def test_a_review_outranks_a_contradiction(self):
         dets = self._caps(("yes", "finalized", 0), ("no", "finalized", 1), ("", "disputed", 2))
         state, mod = self._state(dets)
