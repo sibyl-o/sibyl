@@ -81,6 +81,7 @@ class TailHarvesterConfig(StrategyConfig):
     min_edge_cents: int = 3
 
 
+# allow-orphan: refused by create_strategy until repriced on venue geometry (#2466)
 class EnsembleTailHarvester(TradingStrategy):
     """Buy cheap tail-outcome weather contracts backed by GFS ensemble.
 

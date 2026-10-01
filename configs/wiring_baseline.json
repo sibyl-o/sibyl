@@ -307,6 +307,10 @@
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."
   },
+  "src/sibyl/domains/weather/tail_harvester.py": {
+    "class": "DARK_DEFERRED",
+    "reason": "REFUSED 2026-10-01 (#2466): prices every daily_high leg as an exceedance tail at the ticker letter's threshold and never reads the venue's strike_type, so B cells read as 10-25% tails. Out of the weather_ensemble book; create_strategy refuses it. Re-wire only after repricing on venue geometry."
+  },
   "src/sibyl/domains/weather/threshold_arb.py": {
     "class": "DARK_DEFERRED",
     "reason": "DEFERRED (verified 2026-06-27): paper-domain feature/tool \u2014 $0 realizable until the domain routes live (ADR-004 per-domain gate). Wire on promotion."

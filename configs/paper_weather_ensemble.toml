@@ -1,5 +1,6 @@
-# Sibyl -- Weather Ensemble Paper Book. Runs the 5 directional weather
-# strategies via SignalEnsemble, fed live forecasts by WeatherForecastFeeder.
+# Sibyl -- Weather Ensemble Paper Book. Runs 4 directional weather strategies
+# via SignalEnsemble, fed live forecasts by WeatherForecastFeeder. tail_harvester
+# is excluded (2026-10-01): it prices the ticker letter, not the venue's geometry.
 # Usage: uv run sibyl run --paper --config configs/paper_weather_ensemble.toml --domain weather
 
 paper_mode = true

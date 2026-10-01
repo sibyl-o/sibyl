@@ -1468,10 +1468,25 @@ def create_strategy(
             macro_provider=MacroDataProvider(),
         )
 
+    if name == "tail_harvester":
+        # REFUSED, fail closed (2026-10-01 letter-parse audit; follow-up #2466). The
+        # harvester prices every daily_high leg from registry.parse_contract -- the ticker-
+        # LETTER parse -- as an exceedance tail at the letter's threshold, and never reads
+        # the venue's strike_type. A `B` leg is a 1F `between` cell, so a cheap cell reads
+        # as a 10-25% tail and is bought YES (KXHIGHAUS-26JUL01-B93.5 at 10c: edge 12c,
+        # model 22%). The class and its tests stay. It is built again here, and goes back
+        # into the weather_ensemble book, once it prices the venue's geometry. It stays in
+        # VALID_STRATEGIES so a run that asks for it gets THIS reason, not "invalid".
+        raise ValueError(
+            "Strategy 'tail_harvester' is disabled (#2466): it prices every daily_high leg "
+            "as an exceedance tail at the ticker letter's threshold and never reads the "
+            "venue's strike_type, so a 1F `between` cell reads as a 10-25% tail. It returns "
+            "once it prices the venue's geometry."
+        )
+
     if name in (
         "cycle_sniper",
         "hrrr_override",
-        "tail_harvester",
         "pair_trader",
         "precip_timing",
         "weather_ensemble",
@@ -1480,16 +1495,12 @@ def create_strategy(
         from sibyl.domains.weather.hrrr_override import HRRROverrideConfig, HRRROverrideStrategy
         from sibyl.domains.weather.pair_trader import CrossCityPairConfig, CrossCityPairTrader
         from sibyl.domains.weather.precip_timing import PrecipTimingConfig, PrecipTimingScanner
-        from sibyl.domains.weather.tail_harvester import EnsembleTailHarvester, TailHarvesterConfig
 
         def _cycle_sniper():
             return CycleSniperStrategy(config=CycleSniperConfig(), registry=registry)
 
         def _hrrr():
             return HRRROverrideStrategy(config=HRRROverrideConfig(), registry=registry)
-
-        def _tail():
-            return EnsembleTailHarvester(config=TailHarvesterConfig(), registry=registry)
 
         def _pair():
             return CrossCityPairTrader(config=CrossCityPairConfig(), registry=registry)
@@ -1500,21 +1511,26 @@ def create_strategy(
         builders: dict[str, Callable[[], TradingStrategy]] = {
             "cycle_sniper": _cycle_sniper,
             "hrrr_override": _hrrr,
-            "tail_harvester": _tail,
             "pair_trader": _pair,
             "precip_timing": _precip,
         }
         if name == "weather_ensemble":
             from sibyl.trading.signal_ensemble import EnsembleConfig, SignalEnsembleStrategy
 
-            # Pass-through config: 5 weather strategies are orthogonal (different
+            # tail_harvester is NOT a child of this book: see its refusal above (#2466).
+            # The list is explicit so that re-adding it to the book is its own decision.
+            # Dropping a child changes the AGGREGATE, not the other children: a lone
+            # child's signal now carries agreement 1/4 (it was 1/5).
+            ensemble_children = ("cycle_sniper", "hrrr_override", "pair_trader", "precip_timing")
+
+            # Pass-through config: the weather strategies are orthogonal (different
             # signals / different contracts), so they rarely co-vote.  Setting
             # min_agreement=0.0 means agreement > 0.0 clears the vote gate
             # (see signal_ensemble.py line: `if agreement <= config.min_agreement: continue`),
             # so a single child's signal passes through.  require_unanimous_edge=False
             # allows signals without unanimous positive edge across children.
             return SignalEnsembleStrategy(
-                [b() for b in builders.values()],
+                [builders[child]() for child in ensemble_children],
                 config=EnsembleConfig(min_agreement=0.0, require_unanimous_edge=False),
             )
         return builders[name]()
@@ -1523,8 +1539,8 @@ def create_strategy(
         f"Unknown strategy: {name!r}. "
         "Valid: directional, market_maker, arbitrage, stat_arb, hybrid, "
         "longshot_fader, mean_reversion, ensemble, futures, "
-        "cycle_sniper, hrrr_override, tail_harvester, pair_trader, precip_timing, "
-        "weather_ensemble"
+        "cycle_sniper, hrrr_override, pair_trader, precip_timing, "
+        "weather_ensemble (tail_harvester is refused: #2466)"
     )
 
 
