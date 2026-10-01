@@ -27,10 +27,10 @@ an edited fixture fails. A SYNTHETIC case (B1, B4, B6, B7, B8, B11b, B13) is bui
 test from a copy of a real payload, and names each field it changes and why. Nothing here
 invents a ladder: a fixture that does not model the source cannot catch a convention bug.
 
-HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B4 since #2395, B5, B7, B10, B12, B13,
-the scorer half of B11) has tests that pass today and pin today's behaviour, each with a
-CONTROL showing the test can tell the difference. An unhandled one (B3 #2393, B6 #2394,
-B8 #2396, B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)`` asserting the
+HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B4 since #2395, B5, B7, B8 since #2396,
+B10, B12, B13, the scorer half of B11) has tests that pass today and pin today's behaviour,
+each with a CONTROL showing the test can tell the difference. An unhandled one (B3 #2393,
+B6 #2394, B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)`` asserting the
 REQUIRED behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
 deliberate and narrow: only an assertion inside the test's ``with _requirement():`` block
 is the expected failure. Any other AssertionError (a seam's guard, a fake's "unexpected
@@ -201,7 +201,9 @@ def _final_captures(markets: dict[str, dict[str, Any]]) -> dict[str, list[str]]:
 
 
 class _RecordingDb:
-    """Records the store's INSERTs; the store under test is the real one."""
+    """Records the store's INSERTs; the store under test is the real one. It answers ONE
+    read, the durable re-ask anchor (#2396: ``first_finalized_at``), from the rows it has
+    recorded, column names read off the store's own INSERT statement."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
@@ -209,9 +211,34 @@ class _RecordingDb:
     def execute(self, query: str, params: tuple[Any, ...] | None = None) -> None:
         self.calls.append((query, params or ()))
 
+    def _rows(self) -> list[dict[str, Any]]:
+        out = []
+        for query, params in self.calls:
+            m = re.search(r"INSERT INTO venue_determination \(([^)]*)\)", query)
+            if m:
+                names = [n.strip() for n in m.group(1).split(",")]
+                out.append(dict(zip(names, params, strict=True)))
+        return out
+
     def fetch_all_dicts(self, query: str, params: Any = None) -> list[dict[str, Any]]:
+        import sibyl.reality.determination_store as store_mod
+
+        if query is store_mod._FIRST_FINALIZED_AT:
+            (asked,) = params
+            first: dict[str, Any] = {}
+            for r in self._rows():
+                usable = (
+                    r["fetch_error"] is None
+                    and r["attachment"] == "confirmed"
+                    and r["venue_result"] not in (None, "")
+                )
+                if usable and str(r["venue_status"]).lower() == "finalized":
+                    t = r["requested_ticker"]
+                    if t in asked and (t not in first or r["fetched_at"] < first[t]):
+                        first[t] = r["fetched_at"]
+            return [{"ticker": t, "first_finalized_at": at} for t, at in first.items()]
         # A misuse of the double, not the requirement: never an AssertionError (round 2).
-        raise _PreconditionError("nothing here reads through the recording db")
+        raise _PreconditionError("nothing here reads through the recording db (bar the anchor)")
 
 
 # ── settler (TestWeatherSettler's seam) ───────────────────────────────────────────
@@ -1195,9 +1222,11 @@ class TestB8AfterFinalization:
             for ticker in batch:
                 yield _decode(venue["market"])
 
+        recorded = _RecordingDb()  # ONE store across the passes: a re-ask reads its history
+
         class _Store(store_mod.DeterminationStore):
             def __init__(self, db: Any = None) -> None:
-                super().__init__(_RecordingDb())
+                super().__init__(recorded)
 
         clock = _ShiftedClock()
         monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
@@ -1214,12 +1243,6 @@ class TestB8AfterFinalization:
         assert batches == [(self.TICKER,)]
         assert self.TICKER in trader._determination_terminal
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=_RequirementUnmet,
-        reason="#2396: a post-finalization venue change is never re-asked (a finalized "
-        "ticker is terminal in-process and excluded from the backfill)",
-    )
     def test_a_finalized_market_is_asked_again_later(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A COPY of the real finalized B68.5 as the venue might later publish it. Fields
         changed: ``result`` ``'yes'`` -> ``'no'`` and ``settlement_value_dollars``
@@ -1751,7 +1774,6 @@ class TestTheXfailDiscipline:
             "TestB3LastFairPrice.test_the_scorer_names_a_fractional_settle",
             "TestB3LastFairPrice.test_a_held_position_on_a_scalar_cell_is_paid_the_venues_value",
             "TestB3LastFairPrice.test_the_agreement_check_surfaces_the_scalar_capture",
-            "TestB8AfterFinalization.test_a_finalized_market_is_asked_again_later",
             "TestB9SourceSubstitution.test_the_capture_records_the_named_station",
         }
     )
