@@ -182,6 +182,28 @@ single source of truth going forward.
     store, escalates (the capture tail on #2447), never prescribes a restart (#2395 is
     fixed by #2449), and says why the settlement reconciler is not an on-demand settle.
 
+- **R4/weather is derived from the R4 fixture registry** (#2450; tau's ruling,
+  2026-09-30). Before, `check_r4` wrote a hard-coded NOT INSTRUMENTED whose reason had
+  been false since the R4/weather fixtures merged (#2429).
+  - **The registry** is the two `EXPECTED_XFAILS` sets of the R4 files. Each entry is a
+    test that strict-xfails because its settlement-rule branch is unhandled. Its xfail
+    reason names the issue, and its class or function name names the branch.
+  - **`scripts/check_r4.py`** reads them from HEAD's committed blobs by AST and prints one
+    row. It reads:
+    - FAIL naming each unhandled branch, its issue and its test count, while any remain;
+    - PASS at zero;
+    - NOT INSTRUMENTED only if the registry is absent.
+    - At #2450 that is FAIL: B3 #2393, B6 #2394, B8 #2396, B9 #2397. B4 #2395 was fixed by
+      #2449.
+  - **Fail-closed, never PASS:**
+    - half a registry;
+    - a file without its `EXPECTED_XFAILS`;
+    - an entry with no xfail, issue or branch;
+    - an xfail-marked test its registry omits;
+    - a reader that does not answer exactly one known row.
+  - **Every other domain** keeps a NOT INSTRUMENTED row: the R4 fixtures cover weather
+    only.
+
 - **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
   complete, consistent evidence record — parent, measured baseline, effective
   IC/DSR/streak thresholds, concurrent-active trial count, and registry

@@ -254,7 +254,8 @@ def test_the_csv_builder_models_the_production_capture() -> None:
 def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     """Weather: R1 PASS, R2 FAIL on R2b + R2c (the #2325 stranded rows), R2d
     voids CRPS, R3 FAIL (INSUFFICIENT: paper-weather is below the floor, on the replayed
-    R3 line), R4 NOT INSTRUMENTED. Nothing anchors, so ANCHOR FAILs."""
+    R3 line), R4 FAIL (derived from HEAD's R4 fixture registry: unhandled branches remain).
+    Nothing anchors, so ANCHOR FAILs."""
     proc, rows = _full(tmp_path)
     assert rows["R1/weather"][0] == "PASS", rows["R1/weather"]
     assert "4096/4096" in rows["R1/weather"][1]
@@ -267,14 +268,18 @@ def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     assert rows["R2d/weather"][0] == "VOID" and "4 of 5" in rows["R2d/weather"][1]
     assert rows["R3/weather"][0] == "FAIL", rows["R3/weather"]
     assert rows["R3/weather"][1].startswith("INSUFFICIENT — never PASS: paper-weather INSUFFICIENT")
+    # R4/weather is DERIVED from the R4 fixture registry (tau's ruling, 2026-09-30), never
+    # a hard-coded string: FAIL naming each unhandled branch and its issue.
+    assert rows["R4/weather"][0] == "FAIL", rows["R4/weather"]
+    assert "B3 #2393" in rows["R4/weather"][1] and "B9 #2397" in rows["R4/weather"][1]
     for d in _DOMAINS:
-        assert rows[f"R4/{d}"][0] == "NOT INSTRUMENTED"
         if d != "weather":
+            assert rows[f"R4/{d}"][0] == "NOT INSTRUMENTED", d
             assert rows[f"R3/{d}"][0] == "NOT INSTRUMENTED", d
             assert rows[f"R1/{d}"][0] == "NOT INSTRUMENTED", d
             assert rows[f"R2/{d}"][0] == "NOT INSTRUMENTED", d
     assert rows["ANCHOR"][0] == "FAIL"
-    assert "weather: R2 FAIL, R3 FAIL, R4 NOT INSTRUMENTED" in rows["ANCHOR"][1]
+    assert "weather: R2 FAIL, R3 FAIL, R4 FAIL" in rows["ANCHOR"][1]
     assert proc.returncode == 1
     assert "VERDICT: NOT READY" in proc.stdout
 
@@ -287,10 +292,9 @@ def test_domain_bound_m_rows_read_void_and_keep_their_measurement(tmp_path: Path
     for m in ("M1", "M2", "M3", "M4", "M5"):
         status, detail = rows[m]
         assert status == "VOID", (m, rows[m])
-        assert (
-            "bound to weather, which is not anchored "
-            "(R2 FAIL, R3 FAIL, R4 NOT INSTRUMENTED)" in detail
-        ), rows[m]
+        assert "bound to weather, which is not anchored (R2 FAIL, R3 FAIL, R4 FAIL)" in detail, (
+            rows[m]
+        )
         assert "Diagnostic only, not a verdict: " in detail
     assert rows["M5"][1].endswith("Diagnostic only, not a verdict: WARN — weather=warn"), rows["M5"]
     # ...and every domain the report names is LISTED, never gating.
@@ -728,13 +732,62 @@ def test_the_probe_script_itself_says_why_there_is_no_report(
         assert got["error"].startswith(expect)
 
 
+@pytest.mark.parametrize(
+    ("stdout", "rc", "want"),
+    [
+        ("PASS\tevery branch handled\n", 0, ("PASS", "every branch handled")),
+        ("FAIL\tB3 #2393 (1 test)\n", 0, ("FAIL", "B3 #2393 (1 test)")),
+        (
+            "NOT INSTRUMENTED\tno R4 fixture registry\n",
+            0,
+            ("NOT INSTRUMENTED", "no R4 fixture registry"),
+        ),
+        # Anything else is a broken reader, and a broken reader is never a PASS.
+        ("garbage\n", 0, ("FAIL", "the R4 registry reader")),
+        ("SKIP\tx\n", 0, ("FAIL", "the R4 registry reader")),
+        ("PASS\tx\nPASS\ty\n", 0, ("FAIL", "the R4 registry reader")),
+        ("PASS\tprinted, then crashed\n", 1, ("FAIL", "the R4 registry reader")),
+        ("", 1, ("FAIL", "the R4 registry reader")),
+    ],
+    ids=[
+        "pass",
+        "fail",
+        "not-instrumented",
+        "garbage",
+        "unknown-state",
+        "two-lines",
+        "rc1",
+        "empty",
+    ],
+)
+def test_check_r4_maps_the_registry_readers_one_line_and_nothing_else(
+    tmp_path: Path, stdout: str, rc: int, want: tuple[str, str]
+) -> None:
+    """R4/weather is the reader's row; every other domain keeps its no-fixtures row."""
+    stub = tmp_path / "r4_stub.py"
+    stub.write_text(f"import sys\nsys.stdout.write({stdout!r})\nsys.exit({rc})\n")
+    out = _sourced(
+        tmp_path,
+        f"R4_PROBE={stub}; check_r4\n"
+        'printf "%s\\t%s\\n" "$(r_get R4 weather)" "$(r_detail R4 weather)"\n'
+        'printf "%s\\t%s\\n" "$(r_get R4 nfl)" "$(r_detail R4 nfl)"',
+    )
+    weather, nfl = out.splitlines()
+    state, detail = weather.split("\t", 1)
+    assert state == want[0], weather
+    assert detail.startswith(want[1]), weather
+    assert nfl.startswith("NOT INSTRUMENTED\t"), nfl
+
+
 def test_no_remote_skips_r1_r2_but_r3_r4_still_hold_anchor_red(tmp_path: Path) -> None:
-    """Offline, R1, R2 and R3 cannot be verified (SKIP) — but R4 has no instrument
-    anywhere, so no domain could anchor: ANCHOR is a verified FAIL, not a SKIP."""
+    """Offline, R1, R2 and R3 cannot be verified (SKIP) — but R4 needs no remote: it is
+    derived from HEAD's R4 fixture registry, whose unhandled branches make it a FAIL, so no
+    domain could anchor: ANCHOR is a verified FAIL, not a SKIP."""
     proc, rows = _full(tmp_path, "--no-remote")
     assert rows["R1/weather"][0] == "SKIP"
     assert rows["R2/weather"][0] == "SKIP"
     assert rows["R3/weather"][0] == "SKIP"
+    assert rows["R4/weather"][0] == "FAIL", rows["R4/weather"]
     assert rows["ANCHOR"][0] == "FAIL"
     # With weather unanchored M5 is VOID offline too, like M1–M4.
     assert rows["M5"][0] == "VOID" and "skipped (--no-remote)" in rows["M5"][1]
