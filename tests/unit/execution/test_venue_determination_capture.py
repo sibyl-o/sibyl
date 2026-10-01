@@ -1429,3 +1429,23 @@ class TestAnOutstandingReviewKeepsItsOwnTiming:
             self._timing(monkeypatch, {"KX-DET": (self.WALL - timing[0], self.WALL - timing[1])})
         trader._capture_venue_determinations("weather", set())
         assert (batches == [("KX-DET",)]) is asked
+
+    @pytest.mark.parametrize(
+        ("attempted_ago_s", "asked"),
+        [(3600.0 - 1.0, False), (3600.0, True)],
+        ids=["a-second-inside-the-hour", "on-the-hour"],
+    )
+    def test_a_due_review_is_still_throttled_hourly_in_process(
+        self, monkeypatch, attempted_ago_s, asked
+    ):
+        """Round 2 sweep survivor: the store's timing says due (first review 2 days ago,
+        last stored capture 25 h ago), but this process asked it less than an hour ago (a
+        fetch whose row never landed): the hourly throttle holds it, from both sides."""
+        trader, batches, clock, _ = self._world(monkeypatch)
+        trader._determination_last_attempt[WX1] = clock.now - attempted_ago_s
+        self._timing(
+            monkeypatch,
+            {WX1: (self.WALL - self._td(days=2), self.WALL - self._td(hours=25))},
+        )
+        trader._capture_venue_determinations("weather", {WX1})
+        assert (batches == [(WX1,)]) is asked
