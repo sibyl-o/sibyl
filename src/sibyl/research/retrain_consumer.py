@@ -112,7 +112,10 @@ def consume_pending_retrains(
                     }
                 )
                 logger.error("RETRAIN ticket %d not dispatched: %s", ticket.ticket_id, exc)
-                continue
+                # STOP the drain (R2 pin): the config is unavailable for every ticket, and
+                # `claim_next` hands the requeued ticket straight back, so continuing spent
+                # its whole retry budget in one run and DEAD-LETTERED it.
+                break
             if freeze is not None:
                 queue.complete(
                     ticket.ticket_id,

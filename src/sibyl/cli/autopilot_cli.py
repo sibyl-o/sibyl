@@ -50,21 +50,40 @@ def _load_config(
 ) -> AutopilotConfig:
     """A relative ``--config`` resolves from the repo root, never the cwd (R1 W2).
     ``required``: a config that cannot be loaded exits 1 instead of falling back to the
-    defaults, which hold no retrain freeze."""
+    defaults, which hold no retrain freeze. With ``required`` and a ``--config`` OTHER than
+    the canonical one, a domain is frozen if EITHER config freezes it (R2): an override
+    file is never a way around the freeze, and an unloadable canonical config refuses."""
+    import dataclasses
     import tomllib
 
-    from sibyl.autopilot.retrain_freeze import resolve_config_path
+    from sibyl.autopilot.retrain_freeze import AUTOPILOT_CONFIG, resolve_config_path
     from sibyl.autopilot.retrain_loop import AutopilotConfig
 
     path = resolve_config_path(config_path)
+    errors = (OSError, ValueError, TypeError, tomllib.TOMLDecodeError)
     try:
         cfg = AutopilotConfig.load(path, required=required)
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+        canonical = (
+            AutopilotConfig.load(AUTOPILOT_CONFIG, required=True)
+            if required and path.resolve() != AUTOPILOT_CONFIG.resolve()
+            else None
+        )
+    except errors as exc:
         if not required:
             raise
-        console.print(f"[red]Refusing to retrain: the autopilot config {path} cannot be loaded[/]")
+        console.print(f"[red]Refusing to retrain: an autopilot config cannot be loaded ({path})[/]")
         console.print(f"[red]{type(exc).__name__}: {exc}[/]")
         raise typer.Exit(1) from exc
+    if canonical is not None:
+        for dname, dcfg in canonical.domains.items():
+            if dcfg.retrain_frozen_until is not None and (
+                cfg.for_domain(dname).retrain_frozen_until is None
+            ):
+                cfg.domains[dname] = dataclasses.replace(
+                    cfg.for_domain(dname),
+                    retrain_frozen_until=dcfg.retrain_frozen_until,
+                    retrain_frozen_reason=dcfg.retrain_frozen_reason,
+                )
     if dry_run_override:
         cfg.dry_run = True
     return cfg

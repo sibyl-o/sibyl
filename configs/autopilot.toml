@@ -270,10 +270,12 @@ train_timeout_seconds = 1800
 # at the earliest the code allows (Oct 19); the date leaves a month for a later flip.
 # THE DATE NEVER RESUMES TRAINING: from Nov 30 (UTC) the retrain records `freeze_expired`
 # with a WARNING and still does not train. To resume, remove BOTH keys, after approval,
-# once look-1 has decided. Every door that trains reads this pair through
-# sibyl.autopilot.retrain_freeze: the weekly retrain, the drift-ticket consumer, the
-# supervisor, and `sibyl train weather` (which, while frozen, refuses to write a
-# model_dir a serving book loads). Retrain only: the canary (the S3a-2a single-look
+# once look-1 has decided. Every door that trains WEATHER reads this pair through
+# sibyl.autopilot.retrain_freeze: the weekly retrain (a --config override included), the
+# drift-ticket consumer, the supervisor, `sibyl train weather` (which, while frozen,
+# refuses to write a model_dir a serving book loads) and `sibyl train bayesian` (its
+# default weather train is refused). Weather is the only domain that may be frozen: the
+# loader refuses the pair anywhere else. Retrain only: the canary (the S3a-2a single-look
 # lanes) is not frozen.
 retrain_frozen_until = 2026-11-30
 retrain_frozen_reason = "weather_v2 is the incumbent weather_logit_blend_v1 is gated against; frozen through look-1 (monday audit S5, 2026-10-01)"

@@ -1,16 +1,24 @@
-"""One retrain-freeze policy, read by every door that trains (monday audit S5; R1 W1/W2).
+"""One retrain-freeze policy for WEATHER, read by every door that trains it (monday audit
+S5; R1 W1/W2; R2).
 
-A freeze is a config fact in ``configs/autopilot.toml``: ``[domains.<d>]``
+A freeze is a config fact in ``configs/autopilot.toml``: ``[domains.weather]``
 ``retrain_frozen_until`` (a TOML date) and ``retrain_frozen_reason`` (non-blank), both or
 neither. Before the date the domain is ``frozen``; on or after it, ``freeze_expired``.
 BOTH HOLD: the calendar never resumes training (look-1 can slip past any date), only
 removing both keys, after approval, does.
 
-The doors, from a grep of every trainer invocation (2026-10-01):
+ONLY a domain with a guarded training boundary may be frozen, today weather (the keys of
+``SERVING_BOOK_CONFIGS``). The loader REFUSES the pair under any other domain (R2): mlb,
+nhl, nfl, crypto, equities and economics train through doors that never read it (the
+sports weekly retrains, the on-completion and on-freshness scripts, the nfl train unit),
+so a freeze there would be silently partial.
+
+The weather doors, from a grep of every trainer invocation (2026-10-01):
 
 * :func:`sibyl.autopilot.retrain_loop.run_once` (``sibyl autopilot retrain``: the weekly
   ``--all`` unit, and the drift-ticket consumer's dispatch) records the decision and
-  never trains or backtests.
+  never trains or backtests. A ``--config`` override is frozen if EITHER it or the
+  canonical config says so (R2).
 * :mod:`sibyl.research.retrain_consumer` consults :func:`current_freeze` before it
   dispatches, and closes the ticket as ``frozen`` / ``freeze_expired``.
 * :class:`sibyl.supervisor.retrainer.SupervisorRetrainer` consults it before it
@@ -19,6 +27,9 @@ The doors, from a grep of every trainer invocation (2026-10-01):
   BOUNDARY the doors above reach) calls :func:`guard_training_output`: while frozen it
   refuses to write a model_dir a serving book loads. A research train elsewhere is
   allowed.
+* ``sibyl train bayesian`` (``cli.training._train_bayesian``, R2): the same guard, and
+  while frozen it refuses the domain's DEFAULT Bayesian train (which auto-registers);
+  only an explicit research ``--output`` may run.
 
 The config is resolved from the repo root, never the cwd. A config that cannot be
 loaded refuses training: fail closed, loudly.
@@ -142,7 +153,9 @@ def current_freeze(
     path = resolve_config_path(config_path if config_path is not None else AUTOPILOT_CONFIG)
     try:
         cfg = AutopilotConfig.load(path, required=True)
-    except (OSError, ValueError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, ValueError, TypeError, tomllib.TOMLDecodeError) as exc:
+        # TypeError (R2 pin): a mistyped value (`min_shadow_weeks = [1]`) raises it from
+        # int()/float(), and it must not escape as a traceback past the door.
         raise FreezeConfigUnavailable(
             f"the retrain-freeze config {path} cannot be loaded ({type(exc).__name__}: {exc})"
         ) from exc
@@ -157,7 +170,20 @@ def serving_model_dirs(domain: str) -> list[Path]:
     (the books run there). Read from the books' own configs, never a name kept here."""
     dirs: list[Path] = []
     for cfg_path, required in SERVING_BOOK_CONFIGS.get(domain, ()):
-        if not cfg_path.exists():
+        try:
+            # stat(), not exists(): only FileNotFoundError means "absent". exists() may
+            # swallow other errors on some Pythons, which would skip a deployed book.
+            cfg_path.stat()
+            exists = True
+        except FileNotFoundError:
+            exists = False
+        except OSError as exc:
+            # An untraversable /etc/sibyl raises PermissionError from exists() (R2 pin):
+            # whether the deployed book exists cannot be told, so nothing may be ruled on.
+            raise TrainingRefused(
+                f"cannot tell whether the serving book config {cfg_path} exists: {exc}"
+            ) from exc
+        if not exists:
             if required:
                 raise TrainingRefused(f"the serving book config {cfg_path} is missing")
             continue
@@ -167,7 +193,9 @@ def serving_model_dirs(domain: str) -> list[Path]:
             raise TrainingRefused(
                 f"the serving book config {cfg_path} is unreadable: {exc}"
             ) from exc
-        model_dir = raw.get("domains", {}).get(domain, {}).get("model_dir")
+        domains = raw.get("domains")
+        section = domains.get(domain) if isinstance(domains, dict) else None
+        model_dir = section.get("model_dir") if isinstance(section, dict) else None
         if not isinstance(model_dir, str) or not model_dir:
             raise TrainingRefused(f"{cfg_path} names no [domains.{domain}] model_dir")
         p = Path(model_dir)

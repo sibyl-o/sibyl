@@ -58,7 +58,12 @@ from sibyl.autopilot.overfitting_gate import (
     pbo_verdict_reason,
 )
 from sibyl.autopilot.promotion_gate import PromotionDecision, decide
-from sibyl.autopilot.retrain_freeze import FREEZE_KEYS, freeze_from, parse_retrain_freeze
+from sibyl.autopilot.retrain_freeze import (
+    FREEZE_KEYS,
+    SERVING_BOOK_CONFIGS,
+    freeze_from,
+    parse_retrain_freeze,
+)
 from sibyl.domains.crypto.offline_gate import evaluate_crypto_offline_gate
 
 if TYPE_CHECKING:
@@ -583,11 +588,27 @@ class AutopilotConfig:
 
         per_domain = raw.get("domains", {})
         _check_keys(per_domain, frozenset(_VALID_DOMAINS), where="[domains]")
+        if required:
+            # R2 hardening: the config the retrain freeze lives in names EVERY domain, so
+            # an empty, comment-only or defaults-only file (or one that lost weather) is
+            # refused, never read as "no freeze".
+            missing = sorted(set(_VALID_DOMAINS) - set(per_domain))
+            if missing:
+                raise ValueError(f"{p}: [domains] must name every domain; missing {missing}")
         for dname, overrides in per_domain.items():
             _check_keys(overrides, _DOMAIN_KEYS, where=f"[domains.{dname}]")
             frozen_until, frozen_reason = parse_retrain_freeze(
                 overrides, where=f"[domains.{dname}]"
             )
+            if frozen_until is not None and dname not in SERVING_BOOK_CONFIGS:
+                # R2: only a domain whose training boundary is guarded may be frozen. Its
+                # other trainers (the sports weekly retrains, the on-completion and
+                # on-freshness scripts, the nfl train unit) never read the pair, so a
+                # freeze here would be silently partial: refused, loudly.
+                raise ValueError(
+                    f"[domains.{dname}]: a retrain freeze is enforced only for "
+                    f"{sorted(SERVING_BOOK_CONFIGS)}; {dname}'s trainers would ignore it"
+                )
             cfg.domains[dname] = _DomainConfig(
                 min_improvement_pct=float(
                     overrides.get("min_improvement_pct", cfg.min_improvement_pct)

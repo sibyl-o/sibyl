@@ -24,6 +24,17 @@ from sibyl.autopilot import retrain_freeze as rf
 from sibyl.autopilot.retrain_loop import AutopilotConfig, RetrainOutcome, run_once
 from sibyl.models.registry import ModelRegistry
 
+_DOMAINS = ("equities", "crypto", "economics", "nfl", "mlb", "nhl", "weather")
+
+
+def _full(body: str) -> str:
+    """``body`` plus an empty ``[domains.<d>]`` for every domain it does not name: a config
+    the freeze lives in must name every domain (R2)."""
+    import re
+
+    named = set(re.findall(r"^\[domains\.(\w+)\]", body, re.M))
+    return body + "".join(f"\n[domains.{d}]\n" for d in _DOMAINS if d not in named)
+
 
 def _freeze(until: str, domain: str = "weather") -> str:
     return f'[domains.{domain}]\nretrain_frozen_until = {until}\nretrain_frozen_reason = "look-1"\n'
@@ -43,11 +54,11 @@ STATES = pytest.mark.parametrize(
 def freeze_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Point the policy at a temporary autopilot config (``None``: a missing file)."""
 
-    def write(body: str | None) -> Path:
+    def write(body: str | None, *, full: bool = True) -> Path:
         p = tmp_path / "cfg" / "autopilot.toml"
         p.parent.mkdir(exist_ok=True)
         if body is not None:
-            p.write_text(body)
+            p.write_text(_full(body) if full else body)
         monkeypatch.setattr(rf, "AUTOPILOT_CONFIG", p)
         return p
 
@@ -107,6 +118,72 @@ def test_a_config_that_cannot_be_loaded_refuses(freeze_config, body: str | None)
     freeze_config(body)
     with pytest.raises(rf.FreezeConfigUnavailable):
         rf.current_freeze("weather")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",
+        "# only a comment\n",
+        "[defaults]\nmin_shadow_weeks = 4\n",
+        "".join(f"[domains.{d}]\n" for d in _DOMAINS if d != "weather"),
+    ],
+    ids=["empty", "comment-only", "defaults-only", "weather-gone"],
+)
+def test_a_degenerate_config_refuses_never_no_freeze(freeze_config, body: str) -> None:
+    """R2 hardening: the config the freeze lives in must name every domain."""
+    freeze_config(body, full=False)
+    with pytest.raises(rf.FreezeConfigUnavailable, match="must name every domain"):
+        rf.current_freeze("weather")
+
+
+def test_a_mistyped_value_is_unavailable_never_a_traceback(freeze_config) -> None:
+    """R2 pin: int([1]) raises TypeError; it must not escape the door."""
+    freeze_config("[domains.weather]\nmin_shadow_weeks = [1]\n")
+    with pytest.raises(rf.FreezeConfigUnavailable, match="TypeError"):
+        rf.current_freeze("weather")
+
+
+@pytest.mark.parametrize("domain", [d for d in _DOMAINS if d != "weather"])
+def test_a_freeze_under_a_domain_with_no_guarded_boundary_is_refused(
+    freeze_config, tmp_path: Path, domain: str
+) -> None:
+    """R2: mlb, nhl, nfl, crypto, equities and economics train through doors that never
+    read the pair, so a freeze there would be silently partial. Refused, loudly."""
+    p = tmp_path / "ap.toml"
+    p.write_text(_full(_freeze("2099-01-01", domain=domain)))
+    with pytest.raises(ValueError, match="enforced only for"):
+        AutopilotConfig.load(p)
+    freeze_config(_freeze("2099-01-01", domain=domain))
+    with pytest.raises(rf.FreezeConfigUnavailable):
+        rf.current_freeze(domain)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "value", "accepted"),
+    [
+        ("domains.weather", "dry_run", "true", False),
+        ("domains.weather", "audit_path", '"x.jsonl"', False),
+        ("defaults", "dry_run", "true", True),
+        ("defaults", "audit_path", '"x.jsonl"', True),
+        ("domains.weather", "retrain_cadence_days", "14", True),
+    ],
+    ids=["dry_run-per-domain", "audit_path-per-domain", "dry_run-defaults",
+         "audit_path-defaults", "retrain_cadence_days-per-domain"],
+)  # fmt: skip
+def test_the_process_keys_live_in_defaults_only(tmp_path: Path, section, key, value, accepted):
+    """R2 pins (config-3): ``dry_run`` / ``audit_path`` are process keys, refused under a
+    domain (a _DomainConfig has neither, so they were dropped). ``retrain_cadence_days``
+    is a per-domain allowance."""
+    p = tmp_path / "ap.toml"
+    p.write_text(f"[{section}]\n{key} = {value}\n")
+    if accepted:
+        cfg = AutopilotConfig.load(p)
+        if key == "retrain_cadence_days":
+            assert cfg.for_domain("weather").retrain_cadence_days == 14
+    else:
+        with pytest.raises(ValueError, match="unknown key"):
+            AutopilotConfig.load(p)
 
 
 def test_a_pair_under_defaults_is_told_where_it_belongs(tmp_path: Path) -> None:
@@ -400,13 +477,19 @@ def test_control_an_unfrozen_drift_ticket_dispatches(freeze_config) -> None:
     ],
     ids=["before", "after"],
 )
-def test_two_frozen_domains_never_train_or_backtest_and_a_third_does(
+def test_run_once_freezes_any_domain_its_config_freezes_and_a_third_trains(
     tmp_path: Path, now: datetime, decision: str
 ) -> None:
-    """The freeze is not weather-only by accident: nfl frozen beside weather."""
-    p = tmp_path / "ap.toml"
-    p.write_text(_freeze("2026-11-30") + _freeze("2026-11-30", domain="nfl"))
-    cfg = AutopilotConfig.load(p, required=True)
+    """run_once's rule is not weather-only by accident: nfl frozen beside weather, in a
+    HAND-BUILT config (R2: the loader refuses a freeze outside weather, since nfl's other
+    trainers would ignore it; this pins that run_once itself would not)."""
+    from sibyl.autopilot.retrain_loop import _DomainConfig
+
+    cfg = AutopilotConfig()
+    for d in ("weather", "nfl"):
+        cfg.domains[d] = _DomainConfig(
+            retrain_frozen_until=date(2026, 11, 30), retrain_frozen_reason="look-1"
+        )
     trains: list = []
     backtests: list = []
 
@@ -488,3 +571,156 @@ def test_the_retrain_cli_reads_a_relative_config_from_the_repo_root(
     )
     assert res.exit_code == 0, res.output
     assert seen[0].for_domain("weather").retrain_frozen_until == date(2026, 11, 30)
+
+
+# ── round 2: the override, the Bayesian door, the deployed dir, the consumer ──
+
+
+def test_a_config_override_is_frozen_when_the_canonical_config_freezes(
+    freeze_config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 (config-2): `--config experiment.toml` loaded ONLY the override, so a file
+    without the pair unfroze run_once. A domain is frozen if EITHER config says so."""
+    from sibyl.cli.autopilot_cli import autopilot_app
+
+    seen: list[AutopilotConfig] = []
+
+    def fake_run_once(domain, cfg, registry, **_kw):  # noqa: ANN001, ARG001
+        seen.append(cfg)
+        out = RetrainOutcome(domain=domain, candidate_model_id=None, production_model_id=None,
+                             timestamp="t", dry_run=True)  # fmt: skip
+        out.decision = "frozen"
+        return out
+
+    monkeypatch.setattr("sibyl.autopilot.retrain_loop.run_once", fake_run_once)
+    monkeypatch.setattr("sibyl.models.registry.ModelRegistry", lambda *a, **k: object())
+    override = tmp_path / "experiment.toml"
+    override.write_text(_full(UNFROZEN))
+    for canonical, frozen in ((FROZEN, date(2099, 1, 1)), (UNFROZEN, None)):
+        freeze_config(canonical)
+        res = CliRunner().invoke(
+            autopilot_app,
+            ["retrain", "--domain", "weather", "--config", str(override), "--dry-run"],
+        )
+        assert res.exit_code == 0, res.output
+        assert seen[-1].for_domain("weather").retrain_frozen_until == frozen
+
+
+def test_an_override_with_an_unloadable_canonical_config_refuses(
+    freeze_config, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sibyl.cli.autopilot_cli import autopilot_app
+
+    called: list = []
+    monkeypatch.setattr("sibyl.autopilot.retrain_loop.run_once", lambda *a, **k: called.append(a))
+    freeze_config(None)  # the canonical config is missing
+    override = tmp_path / "experiment.toml"
+    override.write_text(_full(UNFROZEN))
+    res = CliRunner().invoke(
+        autopilot_app, ["retrain", "--domain", "weather", "--config", str(override)]
+    )
+    assert res.exit_code == 1 and "Refusing to retrain" in res.output and called == []
+
+
+class _Ran(Exception):
+    """The R subprocess was reached."""
+
+
+@pytest.fixture
+def rscript(monkeypatch: pytest.MonkeyPatch) -> list:
+    calls: list = []
+
+    def run(cmd, **_kw):  # noqa: ANN001
+        calls.append(cmd)
+        raise _Ran
+
+    monkeypatch.setattr("subprocess.run", run)
+    monkeypatch.setattr("sibyl.cli.training._generate_weather_test_csv", lambda path: None)
+    return calls
+
+
+@STATES
+def test_the_default_weather_bayesian_train_is_refused_while_frozen(
+    freeze_config, served: Path, rscript: list, tmp_path: Path, body: str, decision: str
+) -> None:
+    """R2 (doors D2): `sibyl train bayesian` reached `_train_bayesian("weather")` outside
+    the boundary and auto-registered a row while frozen. Its DEFAULT train is refused, the
+    served dir is refused, and an explicit research --output may run."""
+    from sibyl.cli.training import _train_bayesian
+
+    freeze_config(body)
+    for output in (None, str(served)):
+        with pytest.raises(typer.Exit):
+            _train_bayesian("weather", output_dir=output, test_mode=True)
+    assert rscript == []
+    with pytest.raises(_Ran):
+        _train_bayesian("weather", output_dir=str(tmp_path / "research"), test_mode=True)
+    assert len(rscript) == 1
+
+
+def test_control_unfrozen_the_default_weather_bayesian_train_runs(
+    freeze_config, served: Path, rscript: list
+) -> None:
+    from sibyl.cli.training import _train_bayesian
+
+    freeze_config(UNFROZEN)
+    with pytest.raises(_Ran):
+        _train_bayesian("weather", test_mode=True)
+
+
+def test_the_weather_bayesian_train_refuses_an_unloadable_config_and_nfl_never_reads_it(
+    freeze_config, served: Path, rscript: list
+) -> None:
+    from sibyl.cli.training import _train_bayesian
+
+    freeze_config(None)
+    with pytest.raises(typer.Exit):
+        _train_bayesian("weather", test_mode=True)
+    assert rscript == []
+    with pytest.raises(_Ran):  # no guarded boundary: nfl may never be frozen
+        _train_bayesian("nfl", test_mode=True)
+
+
+def test_an_untraversable_deployed_book_dir_refuses_never_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 pin: stat() on a book inside an untraversable /etc/sibyl raises PermissionError.
+    Whether it exists cannot be told: TrainingRefused, never a traceback or a skip."""
+    import os
+
+    if os.geteuid() == 0:
+        pytest.skip("root traverses every directory")
+    locked = tmp_path / "etc_sibyl"
+    locked.mkdir()
+    book = locked / "paper_weather.toml"
+    book.write_text('[domains.weather]\nmodel_dir = "/srv/x"\n')
+    monkeypatch.setattr(rf, "SERVING_BOOK_CONFIGS", {"weather": ((book, False),)})
+    locked.chmod(0)
+    try:
+        with pytest.raises(rf.TrainingRefused, match="cannot tell whether"):
+            rf.serving_model_dirs("weather")
+    finally:
+        locked.chmod(0o755)
+
+
+def test_an_unloadable_config_requeues_the_drift_ticket_once_never_dead_letters(
+    freeze_config,
+) -> None:
+    """R2 pin: claim_next hands a requeued ticket straight back, so continuing the drain
+    spent the ticket's whole retry budget in one run. It is requeued ONCE, and the drain
+    stops."""
+    from sibyl.research.retrain_consumer import consume_pending_retrains
+
+    class _Redelivering(_Queue):
+        def fail(self, ticket_id, msg, *, retry=False, **_kw):  # noqa: ANN001
+            super().fail(ticket_id, msg, retry=retry)
+            if retry:
+                self._tickets.insert(
+                    0, SimpleNamespace(ticket_id=ticket_id, payload={"domain": "weather"})
+                )
+
+    freeze_config(None)
+    q, record = _Redelivering("weather"), []
+    out = consume_pending_retrains(max_tickets=5, queue=q, runner=_runner(record))
+    assert record == [] and len(q.failed) == 1 and q.failed[0][2] is True
+    assert [r["status"] for r in out] == ["requeued"]
