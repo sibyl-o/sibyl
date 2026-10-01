@@ -5327,12 +5327,12 @@ class LiveTrader:
         (``_UNCAPTURED_SETTLED`` in ``sibyl/reality/determination_store.py`` says why).
         ``review``: settled contracts under an OUTSTANDING outcome review, due a re-ask on
         their own cadence (#2394 panel G4). ``reask``: settled contracts the venue has
-        finalized, due for a re-ask (#2396). The REVIEW arm is fetched with its OWN full
-        limit (#2394 round 2 H2): sized from the raw uncaptured count, 200 cooling-down
-        uncaptured tickers left it a limit of 0 every sweep and starved a due review out of
-        its window. Priority is the sweep's order of the arms, AFTER eligibility, never the
-        fetch. The re-ask arm takes the room the earlier two leave. Venue identifiers to ASK
-        about; no value any produces ever reaches a stored column.
+        finalized, due for a re-ask (#2396). The REVIEW and RE-ASK arms are each fetched
+        with their OWN full limit (#2394 round 2 H2, and tau for #2396): sized from the raw
+        uncaptured count, 200 cooling-down uncaptured tickers left them a limit of 0 every
+        sweep and starved a due review, or a due re-ask, out of its window. Priority is the
+        sweep's order of the arms, cut AFTER eligibility, never the fetch. Venue
+        identifiers to ASK about; no value any produces ever reaches a stored column.
         """
         try:
             from sibyl.reality.determination_store import (
@@ -5363,7 +5363,7 @@ class LiveTrader:
                 domain,
                 finalized_since=since,
                 asked_before=now - timedelta(seconds=_FINALIZED_REASK_S),
-                limit=max(0, _DETERMINATION_BACKFILL_LIMIT - len(uncaptured) - len(review)),
+                limit=_DETERMINATION_BACKFILL_LIMIT,
             )
             return uncaptured, review, [cid for cid in reask if cid not in seen]
         except Exception:

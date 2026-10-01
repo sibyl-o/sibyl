@@ -1223,8 +1223,8 @@ class TestAFinalizedMarketIsAskedAgain:
     def test_the_backfill_keeps_its_arms_apart_and_the_re_ask_takes_only_the_room_left(
         self, monkeypatch
     ):
-        """Round 2 H2: the REVIEW arm is fetched with its own full limit (never sized from
-        the raw uncaptured count); the re-ask arm still takes the room the other two leave."""
+        """Round 2 H2 (and tau, for #2396): the REVIEW and RE-ASK arms are each fetched
+        with their own full limit, never sized from the raw uncaptured count."""
         from datetime import timedelta
 
         import sibyl.execution.live_trader as lt
@@ -1256,9 +1256,9 @@ class TestAFinalizedMarketIsAskedAgain:
         # the review arm: VENUE_SETTLEMENT_BOUND back, 24 h cadence, its OWN full limit
         assert review == ("review", "weather", self.WALL - store_mod.VENUE_SETTLEMENT_BOUND,
                           self.WALL - timedelta(hours=24), 200)  # fmt: skip
-        # the finalized re-ask: 45 days, 7-day cadence, the room after both earlier arms
+        # the finalized re-ask: 45 days, 7-day cadence, its OWN full limit
         assert reask == ("reask", "weather", self.WALL - timedelta(days=45),
-                         self.WALL - timedelta(days=7), 200 - 2 - 1)  # fmt: skip
+                         self.WALL - timedelta(days=7), 200)  # fmt: skip
 
     def test_an_outstanding_review_is_asked_past_its_finalized_re_ask_window(self, monkeypatch):
         """#2394 panel G4: a review captured late in a finalized market's 45-day re-ask
@@ -1335,6 +1335,24 @@ class TestAnOutstandingReviewKeepsItsOwnTiming:
         trader._determination_last_attempt.update({c: clock.now - 60.0 for c in pool})
         trader._capture_venue_determinations("weather", set())
         assert batches == [("KX-REVIEW",)]
+
+    def test_a_full_cooling_down_uncaptured_pool_never_starves_a_due_re_ask(self, monkeypatch):
+        """The same starvation in #2396's re-ask arm (tau, round 2): it is fetched with its
+        own full limit too, and the budget is cut after eligibility."""
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(monkeypatch)
+        pool = [f"KX-U{i:03d}" for i in range(lt._DETERMINATION_BACKFILL_LIMIT)]
+        monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", lambda d, **kw: pool)
+        monkeypatch.setattr(
+            store_mod,
+            "finalized_due_for_reask",
+            lambda d, *, limit, **kw: ["KX-REASK"] if limit > 0 else [],
+        )
+        trader._determination_last_attempt.update({c: clock.now - 60.0 for c in pool})
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("KX-REASK",)]
 
     @pytest.mark.parametrize(
         ("budget", "expected"),
