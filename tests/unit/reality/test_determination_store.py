@@ -1040,3 +1040,14 @@ class TestOutcomeReviewRelease:
         assert f"FILTER (WHERE {ds._FINAL_ROW_SQL}) AS last_final_at" in s
         assert ds._REVIEW_ROW_SQL in s.split(" WHERE d.domain")[1]
         assert ds._FINAL_ROW_SQL in s.split(" WHERE d.domain")[1]
+
+
+def test_settleable_refuses_a_reviewed_ticker_first_even_if_decided():
+    """Panel G7: belt and braces. ``venue_verdicts`` never puts a ticker in both sets, so
+    this is built by hand: the guard is the FIRST thing ``settleable`` checks."""
+    from sibyl.reality.determination_store import VenueVerdicts, settleable
+
+    v = VenueVerdicts(decided={"X": True}, contradictory=frozenset(), under_review=frozenset({"X"}))
+    assert settleable(v, "X", now=datetime(2026, 10, 1, tzinfo=UTC)) is None
+    control = VenueVerdicts(decided={"X": True}, contradictory=frozenset())
+    assert settleable(control, "X", now=datetime(2026, 10, 1, tzinfo=UTC)) is not None

@@ -879,8 +879,11 @@ def settleable(verdicts: VenueVerdicts, ticker: str, *, now: datetime) -> tuple[
     first capture, then settles as ``venue_determined_unfinalized`` — visible, never
     silent, and corrected by ``scripts/remediate_weather_from_venue.py`` if the venue
     finalizes differently. No verdict at all is ``None``, as it always was; the wait
-    for THAT is the caller's.
+    for THAT is the caller's. A ticker under the venue's outcome review is never
+    settleable (#2394): checked first, whatever else a caller put in ``decided``.
     """
+    if ticker in verdicts.under_review:
+        return None
     outcome = verdicts.decided.get(ticker)
     if outcome is None:
         return None
