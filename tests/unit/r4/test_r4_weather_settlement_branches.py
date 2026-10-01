@@ -980,11 +980,14 @@ class TestB3LastFairPrice:
             if m["result"] == "no"
         ]
         _, report = agreement_seam._evaluate(rows, dets)
-        n_scalar = sum(n for state, n in report.state_counts.items() if "scalar" in state.lower())
+        n_scalar = getattr(report, "venue_settled_scalar", None)
+        scalar_states = [state for state in report.state_counts if "scalar" in state.lower()]
         with _requirement():
-            # The named STATE the reason describes, counting the event's two scalar captures
-            # (B80.5, B78.5): not 'scalar' anywhere in the serialised report (round 3).
-            assert n_scalar == 2, report.state_counts
+            # A NAMED count of the event's two scalar captures (B80.5, B78.5): not 'scalar'
+            # anywhere in the serialised report (round 3). Its own report field, never a
+            # state_counts key: that is a per-row partition R1 sums (#2393 round 1, F1).
+            assert n_scalar == 2, report
+            assert scalar_states == [], report.state_counts
 
     # The agreement check's ORPHAN count is SQL (``_VENUE_SETTLED_SQL``), which no fake here
     # executes: its xfail runs the real query on Postgres

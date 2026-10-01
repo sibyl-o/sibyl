@@ -66,6 +66,7 @@ def verdicts(
     contradictory: tuple[str, ...] = (),
     unreadable: tuple[str, ...] = (),
     failed: bool = False,
+    fractional: dict[str, int] | None = None,
 ) -> VenueVerdicts:
     decided = {**(determined or {}), **(final or {})}
     return VenueVerdicts(
@@ -74,6 +75,7 @@ def verdicts(
         unreadable=frozenset(unreadable),
         lookup_failed=failed,
         unfinalized={t: T0 for t in (determined or {})},
+        fractional=dict(fractional or {}),
     )
 
 
@@ -273,8 +275,14 @@ class TestPartialApply:
 class TestStranded:
     OPEN = [fill(C, "yes", 30, 10, "f1")]
 
-    def test_an_open_position_the_venue_has_finalized_is_stranded(self) -> None:
-        assert run(self.OPEN, verdicts(final={C: True})).stranded == (C,)
+    @pytest.mark.parametrize(
+        "v",
+        [verdicts(final={C: True}), verdicts(fractional={C: 99})],
+        ids=["yes-no", "last-fair-price"],
+    )
+    def test_an_open_position_the_venue_has_finalized_is_stranded(self, v) -> None:
+        # #2393 round 1 (F2): finalized at a price is final too.
+        assert run(self.OPEN, v).stranded == (C,)
 
     @pytest.mark.parametrize(
         "v",

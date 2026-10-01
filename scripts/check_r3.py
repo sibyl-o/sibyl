@@ -178,13 +178,21 @@ class BookResult:
 
 def _final(cid: str, verdicts: VenueVerdicts) -> bool:
     """The venue has FINALLY decided this market (not on determined captures only, its
-    counted captures agree, and its answer is readable)."""
-    return (
+    counted captures agree, and its answer is readable), at yes/no or, a "last fair price"
+    settle (#2393), at a price."""
+    return cid in verdicts.fractional or (
         cid in verdicts.decided
         and cid not in verdicts.unfinalized
         and cid not in verdicts.contradictory
         and cid not in verdicts.unreadable
     )
+
+
+def _held_on_final(cid: str, verdicts: VenueVerdicts) -> str:
+    """A stranded position, named; one on a market finalized at a price says so."""
+    if cid in verdicts.fractional:
+        return f"{cid} (settled at the venue's last fair price, {verdicts.fractional[cid]}c)"
+    return cid
 
 
 def _why_not_final(cid: str, verdicts: VenueVerdicts) -> str:
@@ -287,7 +295,8 @@ def grade_book(
     stranded = sorted({cid for cid in held if _final(cid, verdicts)} | set(rec.stranded))
     if stranded:
         fails.append(
-            f"{len(stranded)} position(s) held on a finalized market: {', '.join(stranded)}"
+            f"{len(stranded)} position(s) held on a finalized market: "
+            + ", ".join(_held_on_final(cid, verdicts) for cid in stranded)
         )
     unresolved = [
         f"{cid} ({_why_not_final(cid, verdicts)})"

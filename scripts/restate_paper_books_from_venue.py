@@ -486,7 +486,10 @@ def _stranded_equity_move(
         sim.record_adjustment(r.amount_cents, key=r.key)
     before = sim.total_equity_cents
     for cid in stranded:
-        sim.settle_contract(cid, verdicts.decided[cid])
+        if cid in verdicts.fractional:  # a "last fair price" settle (#2393): at that price
+            sim.settle_contract_at(cid, verdicts.fractional[cid])
+        else:
+            sim.settle_contract(cid, verdicts.decided[cid])
     return sim.total_equity_cents - before
 
 
@@ -616,9 +619,12 @@ def plan_book(
     stranded = tuple(
         cid
         for cid in sorted(restated.open_position_ids)
-        if cid in verdicts.decided
-        and cid not in verdicts.unfinalized
-        and cid not in verdicts.contradictory
+        if (
+            cid in verdicts.decided
+            and cid not in verdicts.unfinalized
+            and cid not in verdicts.contradictory
+        )
+        or cid in verdicts.fractional  # finalized at a price (#2393): final too
     )
 
     # THE DEPOSIT, RESUMABLE (round 2). This action's rows are its key and derived top-ups.

@@ -1020,6 +1020,9 @@ def strict_event_problem(ev: LedgerEvent) -> str | None:
         if not _is_int(ev.fee_cents) or ev.fee_cents < 0:
             return f"fill fee_cents {ev.fee_cents!r} is not a non-negative integer"
     elif ev.event_type == "settlement":
+        # The SHAPE only: a 1-99 settlement on a market the venue settled yes/no reads
+        # fine here. That is a wrong price, not a malformed row, and R3's reconciliation
+        # (account_reconciliation, pricing each settle on the venue's verdict) catches it.
         if not _is_int(ev.price_cents) or not 0 <= ev.price_cents <= 100:
             return (
                 f"settlement price_cents {ev.price_cents!r} is not what the venue paid a YES "

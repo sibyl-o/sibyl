@@ -1693,3 +1693,33 @@ class TestFuturesSettler:
         # Second call: parquet now populated → should settle.
         assert settle({"MESH26"}) == [("MESH26", True)]
         assert call_count["n"] == 2
+
+
+# ── #2393 round 1: the composer carries a last fair price, and never two of them ──────
+
+
+def test_the_composer_carries_a_last_fair_price_beside_a_plain_list_settler():
+    # F8a: a weather batch with a fractional payout, composed with a plain-list settler
+    # (every other domain), keeps both: the item, the pending id, and the price.
+    from sibyl.execution.live_trader import SettlementBatch
+
+    weather = lambda ids: SettlementBatch(  # noqa: E731
+        [("W-YES", True)], pending={"W-WAIT"}, fractional={"W-PRICE": 99}
+    )
+    composed = factory_mod._compose_settlers([weather, lambda ids: [("C-1", False)]])
+    out = composed({"W-YES", "W-WAIT", "W-PRICE", "C-1"})
+    assert list(out) == [("W-YES", True), ("C-1", False)]
+    assert (out.pending, out.fractional) == (frozenset({"W-WAIT"}), {"W-PRICE": 99})
+
+
+def test_two_settlers_pricing_one_contract_differently_book_neither(caplog):
+    # F7: last-wins would book whichever settler ran last. Conflicting cents are dropped
+    # and named (fail closed); the same price from two settlers is one price.
+    from sibyl.execution.live_trader import SettlementBatch
+
+    a = lambda ids: SettlementBatch(fractional={"X": 99, "SAME": 40})  # noqa: E731
+    b = lambda ids: SettlementBatch(fractional={"X": 98, "SAME": 40})  # noqa: E731
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+        out = factory_mod._compose_settlers([a, b])({"X", "SAME"})
+    assert out.fractional == {"SAME": 40}
+    assert any("X has conflicting" in r.getMessage() for r in caplog.records)

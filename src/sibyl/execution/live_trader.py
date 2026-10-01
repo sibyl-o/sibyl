@@ -753,8 +753,19 @@ def settlement_pending_ids(settlements: Any) -> frozenset[str]:
 
 def settlement_fractional_payouts(settlements: Any) -> dict[str, int]:
     """The ``fractional`` payouts (cid -> YES cents) of a settler result — empty for a
-    plain list."""
-    return {str(c): int(v) for c, v in (getattr(settlements, "fractional", None) or {}).items()}
+    plain list. Whole cents in [0, 100] only: anything else (a float, a bool, a string, out
+    of range) is skipped and named, never coerced or truncated into a payout."""
+    out: dict[str, int] = {}
+    for c, v in (getattr(settlements, "fractional", None) or {}).items():
+        if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 100:
+            logger.warning(
+                "settle: last-fair-price payout for %s is %r, not whole cents in [0, 100]; skipped",
+                c,
+                v,
+            )
+            continue
+        out[str(c)] = v
+    return out
 
 
 # Stop re-polling Kalshi for a scalar-bracket event that has been expired this long
@@ -4670,6 +4681,7 @@ class LiveTrader:
         # ledger alike. No SettlementEvent is published: the event carries a yes/no
         # outcome that would label the ledger row, and a 99c is not a yes. The row stays
         # excluded under SETTLE_REASON_FRACTIONAL, as the record-only rows are.
+        booked_fractional = 0
         for contract_id, yes_cents in sorted(settlement_fractional_payouts(settlements).items()):
             if contract_id not in position_ids:
                 continue
@@ -4695,6 +4707,16 @@ class LiveTrader:
                 )
                 self._shadow_ledger_settlement(
                     contract_id, yes_cents >= 100, pnl, yes_payout_cents=yes_cents
+                )
+                booked_fractional += 1
+        if booked_fractional:
+            # As after a yes/no settle: a restart must not re-book what was just paid.
+            try:
+                self._save_full_checkpoint()
+            except Exception:
+                logger.warning(
+                    "Failed to save checkpoint after a last-fair-price settlement",
+                    exc_info=True,
                 )
 
         for _settlement_item in settlements:

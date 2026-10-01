@@ -144,7 +144,8 @@ SELECT d.requested_ticker AS ticker,
 """
 
 
-#: Every current caller's statement, byte-identical to before ``as_of`` existed.
+#: Every current caller's statement: the one before ``as_of`` existed, plus #2393's
+#: ``final_scalar_values`` aggregate (its sha256 pin moved with that change, and only it).
 _VERDICTS_FOR_TICKERS = _verdicts_sql("")
 #: The same verdicts AS OF an instant: only captures fetched at or before it. A reader
 #: that must reproduce what the venue had said by a past instant (the weather live gate's
@@ -547,6 +548,12 @@ def settlement_value_cents(value: object) -> int | None:
     100, ``'0'`` -> 0). Refused: more precision than a cent (``'0.995'``), out of range
     (``'1.01'``, ``'-0.01'``), empty, padded, non-numeric, not finite, or not a string.
     A refused value leaves its capture unreadable, never rounded into a payout.
+
+    EXACT, not merely Decimal (#2393 round 1, F4): ``Decimal(value)`` is exact, but
+    ``dollars * 100`` rounds to the context's 28 digits, which made
+    ``'0.99000000000000000000000000000001'`` read as 99. So whole-cent-ness is decided in
+    integers, from the Decimal's own coefficient and exponent. Exponent notation is
+    accepted when exact (``'9.9E-1'`` -> 99).
     """
     # An empty string needs no test of its own: Decimal("") raises InvalidOperation below.
     if not isinstance(value, str) or value != value.strip():
@@ -555,12 +562,20 @@ def settlement_value_cents(value: object) -> int | None:
         dollars = Decimal(value)
     except InvalidOperation:
         return None
+    # Decimal comparison is exact, so the range check needs no context either.
     if not dollars.is_finite() or not Decimal(0) <= dollars <= Decimal(1):
         return None
-    cents = dollars * 100
-    if cents != cents.to_integral_value():
-        return None
-    return int(cents)
+    _sign, digits, exponent = dollars.as_tuple()
+    coefficient = int("".join(map(str, digits)))
+    if coefficient == 0:
+        return 0  # any spelling of zero ('0', '0.0000', '0E+5')
+    shift = int(exponent) + 2  # cents = coefficient * 10**shift; <= 2, since 0 < dollars <= 1
+    if shift >= 0:
+        return coefficient * 10**shift
+    if -shift > len(digits):
+        return None  # finer than a cent, and never a 10**huge for an extreme exponent
+    cents, remainder = divmod(coefficient, 10**-shift)
+    return cents if remainder == 0 else None
 
 
 def venue_verdicts(
@@ -685,8 +700,13 @@ def venue_verdicts(
                 # query's: `final_scalar_values` aggregates FINALIZED captures only, so a
                 # determined-only scalar carries none and cannot become fractional here.
                 if verdicts == {"scalar"}:
-                    values = set(row.get("final_scalar_values") or [])
-                    cents = settlement_value_cents(next(iter(values))) if len(values) == 1 else None
+                    # Unanimity is over the PARSED cents (round 1, F5): '0.99' and '0.9900'
+                    # are one price. A member that does not parse keeps None in the set, so
+                    # the capture stays unreadable (fail closed).
+                    parsed = {
+                        settlement_value_cents(v) for v in row.get("final_scalar_values") or []
+                    }
+                    cents = next(iter(parsed)) if len(parsed) == 1 else None
                     if cents is not None:
                         fractional[ticker] = cents
                         continue

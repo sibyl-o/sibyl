@@ -201,3 +201,100 @@ def test_a_record_only_row_is_excluded_by_name_never_settled_or_dead_lettered(mo
 def test_control_an_unaware_consumer_sees_no_settlement_item():
     batch = SettlementBatch(fractional={CID: 99})
     assert list(batch) == [] and batch.pending == frozenset()
+
+
+# ── round 1 (#2393): the money end to end, the lots, the checkpoint, the payout guard ──
+
+
+def test_the_paper_clients_payout_moves_inside_settle_expired(monkeypatch):
+    # F8b: not the client in isolation: the trader's own settle path pays it.
+    import sibyl.learning.paper_ledger as pl
+
+    monkeypatch.setattr(pl, "append_event", lambda ev, db=None: None)
+    trader = sweep_seam._bare_trader()
+    trader._pnl_tracker = _tracker()
+    trader._client = PaperMarketClient()
+    trader._client._positions[CID] = Position(
+        contract_id=CID, side=Side.YES, quantity=QTY, avg_entry_cents=ENTRY
+    )
+    before = trader._client._balance_cents
+    trader._settlement_bus = None
+    trader._contract_settler = lambda ids: SettlementBatch(fractional={CID: 99})
+    trader._settle_expired()
+    assert trader._client._balance_cents - before == 99 * QTY
+    assert trader._client._positions[CID].quantity == 0  # closed, as a yes/no settle leaves it
+
+
+def test_unequal_fifo_lots_realize_the_exact_payout():
+    # F8c: 1 YES @ 40c and 1 YES @ 41c, paid 99c each: 198 - 81 = 117c, to the cent.
+    t = PnLTracker(initial_equity_cents=100_000)
+    t.record_fill(CID, Side.YES, 40, 1)
+    t.record_fill(CID, Side.YES, 41, 1)
+    assert t.preview_settlement_at(CID, 99) == 117
+    assert t.settle_contract_at(CID, 99) == 117
+    assert t.realized_pnl_cents == 117
+
+
+@pytest.mark.parametrize(
+    "batch",
+    [
+        pytest.param(lambda: SettlementBatch([(CID, True)]), id="control-yes-no"),
+        pytest.param(lambda: SettlementBatch(fractional={CID: 99}), id="last-fair-price"),
+    ],
+)
+def test_a_restart_after_a_settle_books_it_once(batch, tmp_path, monkeypatch):
+    """F3: the checkpoint is saved right after the settle, as after a yes/no one, so a crash
+    before the next periodic save restores the position SETTLED: one booking, one ledger
+    row, and the fold agrees with the restored tracker."""
+    import sibyl.learning.paper_ledger as pl
+    from sibyl.learning.paper_ledger import fold_to_tracker
+
+    ckpt = tmp_path / "paper_weather_state.json"
+    ledger = [_events(99, 0)[0]]  # the fill
+    monkeypatch.setenv("SIBYL_PAPER_LEDGER_SHADOW", "1")
+    monkeypatch.setattr(pl, "append_event", lambda ev, db=None: ledger.append(ev))
+
+    def boot(tracker: PnLTracker):
+        trader = sweep_seam._bare_trader()
+        trader._pnl_tracker = tracker
+        trader._settlement_bus = None
+        monkeypatch.setattr(trader, "_ledger_domain_for", lambda cid: "weather")
+        monkeypatch.setattr(trader, "_ledger_account", lambda: "paper")
+        monkeypatch.setattr(trader, "_append_settlement_record", lambda rec: None)
+        monkeypatch.setattr(
+            trader, "_write_validator_outcome_row", lambda **kw: None, raising=False
+        )
+        monkeypatch.setattr(
+            trader, "_save_full_checkpoint", lambda: trader._pnl_tracker.save_checkpoint(ckpt)
+        )
+        trader._contract_settler = lambda ids: batch()
+        return trader
+
+    t = _tracker()
+    t.save_checkpoint(ckpt)  # the post-fill save
+    boot(t)._settle_expired()
+    restored = PnLTracker.from_checkpoint(ckpt)  # a crash here; boot from disk
+    assert CID not in restored.open_position_ids, "the settle is durable"
+    boot(restored)._settle_expired()
+    settles = [e for e in ledger if e.event_type == "settlement" and e.contract_id == CID]
+    assert len(settles) == 1, settles
+    assert fold_to_tracker(ledger, 100_000)._cash_cents == restored._cash_cents
+
+
+@pytest.mark.parametrize("bad", [99.0, 99.9, True, "99", 101, -1, None])
+def test_a_payout_that_is_not_whole_cents_is_skipped_never_coerced(bad, caplog):
+    # F6: int(99.9) would have paid 99c; a bool would have paid 1c.
+    import logging
+
+    from sibyl.execution.live_trader import settlement_fractional_payouts
+
+    with caplog.at_level(logging.WARNING, logger="sibyl.execution.live_trader"):
+        assert settlement_fractional_payouts(SettlementBatch(fractional={CID: bad})) == {}
+    assert any(CID in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("cents", [0, 1, 99, 100])
+def test_control_whole_cents_in_range_are_kept_both_bounds_included(cents):
+    from sibyl.execution.live_trader import settlement_fractional_payouts
+
+    assert settlement_fractional_payouts(SettlementBatch(fractional={CID: cents})) == {CID: cents}

@@ -88,6 +88,18 @@ class TestAppendOnly:
         # place puts each where the other belongs, and the INSERT still succeeds.
         assert params[at["venue_result"]] == "no"
 
+    def test_insert_carries_the_settlement_value_in_its_own_column(self):
+        # #2393 round 1 (F8e): which param lands in venue_settlement_value, read off the
+        # statement's own column list, beside the scalar it must never be swapped with.
+        db = _FakeDb()
+        det = _det(venue_settlement_value="0.9900", venue_expiration_value="")
+        assert DeterminationStore(db).record(det, domain="weather") is True
+        query, params = db.calls[0]
+        at = _column_index(query)
+        assert params[at["venue_settlement_value"]] == "0.9900"
+        assert params[at["venue_expiration_value"]] == ""
+        assert params[at["venue_result"]] == "no"
+
     def test_a_null_scalar_is_still_inserted_not_dropped(self):
         db = _FakeDb()
         assert DeterminationStore(db).record(_det(), domain="weather") is True
@@ -370,7 +382,7 @@ class TestVenueVerdictsClassification:
         from sibyl.reality.determination_store import venue_verdicts
 
         out = venue_verdicts(
-            ["CLASH", "GARBLED", "CLEAN"],
+            ["CLASH", "GARBLED", "CLEAN", "PRICED"],
             domain="weather",
             db=self._db(
                 [
@@ -378,16 +390,24 @@ class TestVenueVerdictsClassification:
                     {"ticker": "CLASH", "final_verdicts": ["yes", "no"]},
                     {"ticker": "GARBLED", "final_verdicts": ["void"]},
                     {"ticker": "CLEAN", "final_verdicts": ["yes"]},
+                    # A "last fair price" (#2393, round 1 F8): the fourth state.
+                    {
+                        "ticker": "PRICED",
+                        "final_verdicts": ["scalar"],
+                        "final_scalar_values": ["0.9900"],
+                    },
                 ]
             ),
         )
         assert out.contradictory == frozenset({"CLASH"})
         assert out.unreadable == frozenset({"GARBLED"})
         assert out.decided == {"CLEAN": True}
+        assert out.fractional == {"PRICED": 99}
         # The property the mutation broke, asserted directly rather than inferred.
-        assert set(out.decided) & out.contradictory == set()
-        assert set(out.decided) & out.unreadable == set()
-        assert out.contradictory & out.unreadable == set()
+        states = [set(out.decided), out.contradictory, out.unreadable, set(out.fractional)]
+        for i, a in enumerate(states):
+            for b in states[i + 1 :]:
+                assert a & b == set()
         assert out.lookup_failed is False
 
     def test_one_unreadable_row_does_not_report_the_whole_lookup_as_failed(self, caplog):
@@ -589,6 +609,11 @@ class TestTheLastFairPrice:
             ("0", 0),
             ("0.0000", 0),
             ("0.5", 50),
+            ("9.9E-1", 99),  # exponent notation, when exact (a known, harmless limit)
+            ("0E+5", 0),
+            ("0." + "99" + "0" * 40, 99),  # trailing zeros past the 28-digit context
+            ("0." + "0" * 48, 0),  # zero, however spelled: never a "finer than a cent"
+            ("0E+999999999", 0),  # and never a 10**huge
         ],
     )
     def test_an_exact_cent_value_parses(self, value, cents):
@@ -614,6 +639,12 @@ class TestTheLastFairPrice:
             None,
             0.99,  # a float is never money
             99,
+            # Round 1, F4: sub-cent past the Decimal context's 28 digits. ``dollars * 100``
+            # rounded these to whole cents; exact integer arithmetic does not.
+            "0.99000000000000000000000000000001",
+            "0." + "9" * 40,
+            "1E-999999999",  # finer than a cent, and no 10**huge is ever built
+            "1E+999999999",
         ],
     )
     def test_anything_else_is_refused(self, value):
@@ -661,6 +692,28 @@ class TestTheLastFairPrice:
             {"ticker": "T70", "final_verdicts": ["no"], "final_scalar_values": None}
         )
         assert (out.decided, out.fractional) == ({"T70": False}, {})
+
+    def test_two_spellings_of_one_price_are_one_price(self):
+        # Round 1, F5: unanimity is over the PARSED cents, not the venue's strings.
+        out = self._verdicts(
+            {
+                "ticker": "B80",
+                "final_verdicts": ["scalar"],
+                "final_scalar_values": ["0.99", "0.9900"],
+            }
+        )
+        assert out.fractional == {"B80": 99}
+
+    @pytest.mark.parametrize(
+        "values",
+        [["0.99", "abc"], ["0.9900", "0.995"], ["abc"]],
+        ids=["junk", "sub-cent", "only-junk"],
+    )
+    def test_a_member_that_does_not_parse_keeps_the_capture_unreadable(self, values):
+        out = self._verdicts(
+            {"ticker": "B80", "final_verdicts": ["scalar"], "final_scalar_values": values}
+        )
+        assert out.fractional == {} and "B80" in out.unreadable
 
 
 class TestSettleable:

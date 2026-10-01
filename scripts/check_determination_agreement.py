@@ -169,11 +169,6 @@ MISSING_NO_VERDICT = "missing:venue_reported_no_verdict"
 UNREADABLE = "unreadable_verdict"
 UNSTABLE = "captures_contradict"
 OURS_MISSING = "our_outcome_is_null"
-#: A market the venue FINALIZED at a price, a "last fair price" settle (``result='scalar'``,
-#: #2393), counted per CONTRACT among the captures this run read. Its cells carry no yes/no
-#: label (a record-only row is excluded, never settled), so they sit outside the row
-#: denominator; this state is how the run still shows them. Informational, not failing.
-VENUE_SETTLED_SCALAR = "venue_settled_scalar"
 
 #: The row TOOK its outcome from the venue and still holds the verdict its capture
 #: shows. Counting it as an agreement would count the venue agreeing with itself, so
@@ -340,6 +335,16 @@ class AgreementReport:
     # would fire constantly; it is reported because a persistently large value
     # means our settler is not resolving markets the venue has resolved.
     venue_settled_ledger_open: int = 0
+
+    # Informational, NOT part of the verdict (#2393): contracts the venue FINALIZED at a
+    # price, a "last fair price" settle (``result='scalar'``), among the usable captures
+    # this run read. Counted per CONTRACT, so NOT in ``state_counts``: that is a per-ROW
+    # partition of the ledger rows (``r1_classify`` sums it against ``expected_rows`` and
+    # FAILs an unknown key), and these cells have no settled row (a record-only row is
+    # excluded under ``venue_fractional_settle``, never settled). Broader than the store's
+    # ``VenueVerdicts.fractional`` by design: it shows the venue's verdict, whether or not
+    # its value parses to a payout.
+    venue_settled_scalar: int = 0
 
     # Informational, NOT part of the verdict (#2349): weather rows in the window settled
     # after `UNLABELLED_COPY_EPOCH` with `settle_reason` NULL. Each is a venue copy
@@ -567,8 +572,7 @@ def evaluate_agreement(
         if str(d.get("venue_result") or "").strip().lower() == "scalar"
         and str(d.get("venue_status") or "").strip().lower() == "finalized"
     } - {""}
-    if scalar_contracts:
-        report.state_counts[VENUE_SETTLED_SCALAR] = len(scalar_contracts)
+    report.venue_settled_scalar = len(scalar_contracts)
     report.distinct_contracts_with_determination = len(contracts_with_determination)
     report.agreements = report.state_counts.get(AGREE, 0)
     report.mismatches = report.state_counts.get(MISMATCH, 0)
@@ -872,6 +876,8 @@ def _render(report: AgreementReport, *, window_hours: float) -> str:
         f"    age (hours)             : {report.settlement_age_hours}"
         + ("  [UNMEASURABLE]" if report.settlement_age_unmeasurable else ""),
         f"    venue-settled, ledger open: {report.venue_settled_ledger_open} (informational)",
+        f"    venue settled at a price  : {report.venue_settled_scalar} contract(s) (a last "
+        "fair price, result 'scalar'; informational)",
         f"    unlabelled venue copies   : {report.unlabelled_copies_after_epoch} "
         f"(settle_reason NULL/empty after {UNLABELLED_COPY_EPOCH.isoformat()}; informational"
         + (", WARN)" if report.unlabelled_copies_after_epoch else ")"),

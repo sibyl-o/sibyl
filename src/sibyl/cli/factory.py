@@ -3406,11 +3406,24 @@ def _compose_settlers(settlers: list[Callable[..., Any]]) -> Callable[[set[str]]
         # every settler are unioned — a plain-list settler contributes none.
         out = SettlementBatch()
         pending: set[str] = set()
+        conflicted: set[str] = set()
         for s in settlers:
             result = s(position_ids)
             out.extend(result)
             pending.update(getattr(result, "pending", ()))
-            out.fractional.update(getattr(result, "fractional", None) or {})
+            # A "last fair price" (#2393) two settlers price differently is not booked at
+            # either: dropped and named (fail closed). The same price twice is one.
+            for cid, cents in (getattr(result, "fractional", None) or {}).items():
+                if cid in out.fractional and out.fractional[cid] != cents:
+                    conflicted.add(cid)
+                out.fractional.setdefault(cid, cents)
+        for cid in sorted(conflicted):
+            logger.warning(
+                "settle: %s has conflicting last-fair-price payouts across settlers; "
+                "not booked this sweep",
+                cid,
+            )
+            out.fractional.pop(cid, None)
         out.pending = frozenset(pending)
         return out
 

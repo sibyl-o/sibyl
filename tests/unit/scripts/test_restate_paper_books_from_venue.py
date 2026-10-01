@@ -123,6 +123,8 @@ class FakeStore:
         # COPIES: a test that finalizes a verdict mid-test (store.final[C2] = True) must not
         # rewrite the module-level FINAL every later test starts from.
         self.final, self.determined = dict(final), dict(determined or {})
+        #: Markets the venue finalized at a price, a "last fair price" settle (#2393).
+        self.fractional: dict[str, int] = {}
         self.quarantine: list[tuple[str, str, int]] = []  # (batch_id, reason, rows)
         self.writes = 0
         self.fail_rebaseline_once = False
@@ -136,6 +138,7 @@ class FakeStore:
             decided=decided,
             contradictory=frozenset(),
             unfinalized={t: T0 for t in self.determined if t not in self.final},
+            fractional={t: v for t, v in self.fractional.items() if t in set(tickers)},
         )
 
     def _insert(self, ev: LedgerEvent) -> int:
@@ -507,9 +510,15 @@ def test_a_book_not_declared_for_rebaseline_refuses_a_ledger_gap(tmp_path) -> No
     assert rc == 1 and "not declared for a re-baseline" in text
 
 
-def test_an_open_position_on_a_final_verdict_refuses(tmp_path) -> None:
-    """P1 condition 2: the new epoch must not start with a stranded lot."""
-    w = world(tmp_path, final={**FINAL, C3: True})
+@pytest.mark.parametrize("final", ["yes-no", "last-fair-price"])
+def test_an_open_position_on_a_final_verdict_refuses(tmp_path, final) -> None:
+    """P1 condition 2: the new epoch must not start with a stranded lot. A market finalized
+    at a price (#2393 round 1, F2) is a final verdict too."""
+    if final == "yes-no":
+        w = world(tmp_path, final={**FINAL, C3: True})
+    else:
+        w = world(tmp_path)
+        w.store.fractional[C3] = 99
     (book,) = w.books
     before = sha(w.ckpt(book))
     rc, text = w.run("--plan-out", str(tmp_path / "plan.json"))
@@ -1176,6 +1185,23 @@ def test_a_position_on_a_final_verdict_mid_action_is_a_warning_never_a_start(
     assert C3 in ck.open_position_ids, "the action does not settle positions"
     ck.settle_contract(C3, True)  # the book, after completion, on the venue's verdict
     assert ck.total_equity_cents == BANKROLL + 200, "the move the warning printed"
+
+
+def test_a_position_finalized_at_a_price_mid_action_warns_with_that_prices_move(
+    tmp_path, monkeypatch
+) -> None:
+    """#2393 round 1 (F2): the same in-flight warning for a market the venue finalized at a
+    price; its equity move is the book's payout AT that price (C3 = YES 4 @ 50 at 99c is
+    4 x 99 - 200 = +196c, where a YES settle would be +200c)."""
+    w = world(tmp_path, determined={C3: True}, peak=1_680_701)
+    (book,) = w.books
+    _kill_after_the_audit_row(w, monkeypatch)
+    w.store.determined.pop(C3)
+    w.store.fractional[C3] = 99
+    rc, text = w.run()
+    assert rc == 0, text
+    assert f"1 open position(s) sit on a FINAL venue verdict ({C3})" in text, text
+    assert "move equity off the bankroll by +196c" in text, text
 
 
 def test_a_late_disagreement_after_a_completed_action_is_reported_not_restated(

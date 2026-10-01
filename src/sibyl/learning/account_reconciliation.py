@@ -317,8 +317,12 @@ def reconcile_book(
                 f"{ev.contract_id}; the plan restates {want.amount_cents} on {want.contract_id}"
             )
 
+    # A market the venue FINALIZED at a price (a "last fair price" settle, #2393) is final
+    # too: a position left open on it should have been paid that price.
     stranded = tuple(
-        cid for cid in sorted(tracker.open_position_ids) if _final_verdict(verdicts, cid)[0] is None
+        cid
+        for cid in sorted(tracker.open_position_ids)
+        if _final_verdict(verdicts, cid)[0] is None or cid in verdicts.fractional
     )
     return Reconciliation(
         book=book,
