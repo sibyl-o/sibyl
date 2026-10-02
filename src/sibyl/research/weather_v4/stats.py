@@ -232,8 +232,13 @@ def cost_check(rows: Sequence[dict], member: str, beta: tuple[float, float]) -> 
     }
 
 
+def below_floor(boot: dict | None) -> bool:
+    """§6's sample floor on a member's OWN sample (after M2's zero-mass exclusions)."""
+    return boot is None or boot["dates"] < FLOOR_DATES or boot["events"] < FLOOR_EVENTS
+
+
 def member_verdict(boot: dict | None, cost: dict) -> str:
-    if boot is None:
+    if boot is None or below_floor(boot):
         return "NO-GO"
     if boot["lb"] > 0 and boot["mu"] >= DELTA_MIN and cost["passes"]:
         return "GO-BUILD"
@@ -246,6 +251,8 @@ def member_reason(boot: dict | None, cost: dict) -> str | None:
     """§6's reason, separately: insufficient sample, gain criterion unmet, or cost check failed."""
     if boot is None:
         return "insufficient sample (no eligible events)"
+    if below_floor(boot):
+        return f"insufficient sample ({boot['dates']} dates, {boot['events']} events)"
     if boot["lb"] <= 0:
         return "gain criterion unmet (LB <= 0)"
     if boot["mu"] < DELTA_MIN:
