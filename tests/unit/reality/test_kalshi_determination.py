@@ -610,3 +610,67 @@ def test_a_prefix_that_is_not_like_literal_refuses_to_import():
     assert bad.count("trade_api") == 1, "the archive URL moved"
     with pytest.raises(ValueError, match="LIKE-literal"):
         exec(compile(bad, kd.__file__, "exec"), {"__name__": "kalshi_determination_probe"})  # noqa: S102
+
+
+# ── rules_primary (#2397, R4 B9): the station and source the market names, verbatim ──
+# The 26AUG13 -> 26AUG14 substitution (NWS at "Chicago Midway, IL" -> The Weather Company
+# at "Chicago(CLIMDW)") was invisible because no capture kept the market's own text.
+
+SUBSTITUTION = Path(__file__).parent / "fixtures" / "kxhighchi_26aug13_26aug14.json"
+
+
+def _substitution_leg(role: str, ticker: str) -> dict:
+    markets = json.loads(SUBSTITUTION.read_text())["responses"][role]["response"]["markets"]
+    (leg,) = [m for m in markets if m["ticker"] == ticker]
+    return leg
+
+
+class TestRulesPrimary:
+    @pytest.mark.parametrize(
+        "body",
+        [
+            pytest.param(
+                lambda: {"market": _fixture()["markets"]["KXHIGHCHI-26SEP16-B75.5"]["market"]},
+                id="live-single-ticker-26SEP16",
+            ),
+            pytest.param(
+                lambda: {
+                    "market": _substitution_leg("live_event_twc_era", "KXHIGHCHI-26AUG14-B80.5")
+                },
+                id="twc-era-no-space-26AUG14",
+            ),
+            pytest.param(
+                lambda: {
+                    "market": _substitution_leg("live_event_nws_era", "KXHIGHCHI-26AUG13-B80.5")
+                },
+                id="nws-era-26AUG13",
+            ),
+            pytest.param(lambda: _apr11("archive_ticker")["response"], id="archive-26APR11"),
+        ],
+    )
+    def test_the_venues_text_is_copied_byte_for_byte(self, body):
+        payload = body()
+        market = payload["market"]
+        det = fetch_determination(
+            _Client([_Response(200, payload)]), market["ticker"], throttle_s=0.0
+        )
+        # getattr: before the fix the field does not exist, and that must fail as an
+        # assertion about the record, not as an AttributeError about the class.
+        assert getattr(det, "venue_rules_primary", None) == market["rules_primary"]
+        assert det.is_usable
+
+    def test_a_non_string_rules_primary_is_dropped_and_named_never_fatal(self):
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="no", rules_primary=7))]), "T"
+        )
+        assert getattr(det, "venue_rules_primary", "unset") is None
+        assert det.is_usable and "rules_primary" in (det.scalar_anomaly or "")
+
+    def test_control_an_absent_rules_primary_leaves_the_verdict_usable(self):
+        # Passes before and after the fix: the text is evidence ABOUT the settlement, never
+        # a condition of reading the verdict.
+        det = fetch_determination(
+            _Client([_Response(200, _market(ticker="T", result="no", status="finalized"))]), "T"
+        )
+        assert (det.venue_result, det.venue_status, det.is_usable) == ("no", "finalized", True)
+        assert getattr(det, "venue_rules_primary", None) is None

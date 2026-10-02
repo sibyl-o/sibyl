@@ -28,9 +28,10 @@ test from a copy of a real payload, and names each field it changes and why. Not
 invents a ladder: a fixture that does not model the source cannot catch a convention bug.
 
 HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B3 since #2393, B4 since #2395, B5, B6
-since #2394, B7, B8 since #2396, B10, B12, B13, the scorer half of B11) has tests that pass
-today and pin today's behaviour, each with a CONTROL showing the test can tell the
-difference. An unhandled one (B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)``
+since #2394, B7, B8 since #2396, B9 since #2397, B10, B12, B13, the scorer half of B11) has
+tests that pass today and pin today's behaviour, each with a CONTROL showing the test can
+tell the difference. An unhandled one (none today: B9 #2397 was the last) is
+``xfail(strict=True, raises=_RequirementUnmet)``
 asserting the REQUIRED behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
 deliberate and narrow: only an assertion inside the test's ``with _requirement():`` block
 is the expected failure. Any other AssertionError (a seam's guard, a fake's "unexpected
@@ -1296,12 +1297,6 @@ class TestB9SourceSubstitution:
             assert not re.search(r"\(CLI[A-Z]{3}\)", m["rules_primary"])
             assert "Chicago Midway" in m["rules_primary"]
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=_RequirementUnmet,
-        reason="#2397: the capture records the source/station the venue names "
-        "(rules_primary/settlement_sources), so a substitution is visible",
-    )
     def test_the_capture_records_the_named_station(self) -> None:
         for role, named in (
             ("live_event_nws_era", "Chicago Midway"),
@@ -1767,12 +1762,9 @@ def _qualname(item: Any) -> str:
 
 class TestTheXfailDiscipline:
     #: Every R4 xfail in this file. A collected item carrying an xfail must be one of
-    #: these, and one of these that is collected must carry it.
-    EXPECTED_XFAILS = frozenset(
-        {
-            "TestB9SourceSubstitution.test_the_capture_records_the_named_station",
-        }
-    )
+    #: these, and one of these that is collected must carry it. Empty since #2397 (B9):
+    #: every branch this file holds is handled; B6's xfails are in the Postgres half.
+    EXPECTED_XFAILS = frozenset()
 
     def test_every_collected_xfail_expects_only_the_requirement(
         self, request: pytest.FixtureRequest

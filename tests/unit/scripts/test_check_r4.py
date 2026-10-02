@@ -49,42 +49,57 @@ def _open(report) -> list[tuple[str, int]]:
     return [(b.branch, b.issue) for b in report.open]
 
 
-def test_at_head_it_fails_naming_the_unhandled_branch():
-    """Today's registry (B4 was fixed by #2395, B8 by #2396, B3 by #2393, B6 by #2394). This
-    test is EXPECTED to change when a branch is fixed: the fix removes its xfail, and this
-    list shrinks with it."""
+def test_at_head_every_branch_is_handled():
+    """Today's registry: B4 fixed by #2395, B8 by #2396, B3 by #2393, B6 by #2394 and B9,
+    the last, by #2397. Both registries are empty and no strict xfail is left, so R4/weather
+    PASSes. A new branch enters as a strict xfail and this list grows with it."""
     report = R4.read(REPO, ref=None)
-    assert report.state == "FAIL", report
-    assert _open(report) == [("B9", 2397)]
-    assert report.problems == []
+    assert (report.state, _open(report), report.problems) == ("PASS", [], [])
 
 
-def test_the_row_names_each_branch_its_issue_and_its_test_count():
+def test_the_row_says_every_branch_is_handled():
     state, detail = R4.row(R4.read(REPO, ref=None))
-    assert state == "FAIL"
-    assert "B3" not in detail and "B6" not in detail and "B8 #2396" not in detail
-    assert "B9 #2397 (1 test)" in detail
-    assert "1 unhandled settlement-rule branch(es)" in detail
+    assert state == "PASS"
+    assert "every enumerated settlement-rule branch is handled" in detail
+    assert "no strict xfail" in detail
+
+
+_TWO_UNIT = """\
+import pytest
+
+
+class TestB9SourceSubstitution:
+    @pytest.mark.xfail(strict=True, reason="#2397: still open")
+    def test_open(self):
+        assert False
+
+
+class TestTheXfailDiscipline:
+    EXPECTED_XFAILS = frozenset({"TestB9SourceSubstitution.test_open"})
+"""
+_TWO_PG = """\
+import pytest
+
+EXPECTED_XFAILS = frozenset({"test_b6_open"})
+
+
+@pytest.mark.xfail(strict=True, reason="#2394: still open")
+def test_b6_open():
+    assert False
+"""
 
 
 def test_fixing_one_branch_removes_exactly_it_from_the_list(tmp_path):
-    """Flipping one xfail (its fix removes the test from EXPECTED_XFAILS) changes the
-    reported list by exactly that branch."""
-    b9 = '"TestB9SourceSubstitution.test_the_capture_records_the_named_station",\n'
-
-    def drop_b9(rel, text):
-        if rel != UNIT:
-            return text
-        assert text.count(b9) == 1, "the B9 registry entry moved"
-        return text.replace(b9, "")
-
-    report = R4.read(_tree(tmp_path, drop_b9), ref=None)
-    # B9 was the last one open: dropping it from the registry leaves none open. Its
-    # xfail MARK is still there, so R4 still FAILs, on that inconsistency alone (a real
-    # fix removes both; ``test_zero_unhandled_branches_is_a_pass`` pins the PASS).
-    assert report.state == "FAIL"
-    assert _open(report) == []
-    assert report.problems and all("TestB9SourceSubstitution" in p for p in report.problems)
+    """Flipping one xfail (its fix removes the mark AND the registry entry) changes the
+    reported list by exactly that branch. No branch is open at HEAD, so two are made."""
+    two = _synthetic(tmp_path / "two", _TWO_UNIT, _TWO_PG)
+    assert _open(R4.read(two, ref=None)) == [("B6", 2394), ("B9", 2397)]
+    fixed_unit = _TWO_UNIT.replace(
+        '    @pytest.mark.xfail(strict=True, reason="#2397: still open")\n', ""
+    ).replace('frozenset({"TestB9SourceSubstitution.test_open"})', "frozenset()")
+    one = _synthetic(tmp_path / "one", fixed_unit, _TWO_PG)
+    report = R4.read(one, ref=None)
+    assert (report.state, _open(report), report.problems) == ("FAIL", [("B6", 2394)], [])
 
 
 def test_control_an_unrelated_edit_changes_nothing(tmp_path):
@@ -165,19 +180,11 @@ def test_half_a_registry_fails_closed(tmp_path):
 
 
 def test_a_registry_entry_without_an_issue_fails_closed(tmp_path):
-    # B9's is the last strict xfail (B3 #2393 and B6 #2394 removed the PG file's two).
-    def no_issue(rel, text):
-        if rel != UNIT:
-            return text
-        old = 'reason="#2397: the capture'
-        assert text.count(old) == 1, "the B9 reason moved"
-        return text.replace(old, 'reason="the capture', 1)
-
-    report = R4.read(_tree(tmp_path, no_issue), ref=None)
+    # No strict xfail is left at HEAD (B9 #2397 was the last), so the entry is made.
+    unit = _TWO_UNIT.replace('reason="#2397: still open"', 'reason="still open"')
+    report = R4.read(_synthetic(tmp_path, unit, _ZERO_PG), ref=None)
     assert report.state == "FAIL"
-    assert any("test_the_capture_records_the_named_station" in p for p in report.problems), (
-        report.problems
-    )
+    assert any("TestB9SourceSubstitution.test_open" in p for p in report.problems), report.problems
     assert R4.row(report)[0] == "FAIL"
 
 
@@ -217,4 +224,4 @@ def test_the_cli_prints_one_tab_separated_row(args):
     lines = proc.stdout.splitlines()
     assert len(lines) == 1
     state, detail = lines[0].split("\t")
-    assert state == "FAIL" and "B9 #2397" in detail
+    assert state == "PASS" and "no strict xfail" in detail

@@ -51,8 +51,8 @@ INSERT INTO venue_determination (
     venue_expiration_value,
     fetched_at, http_status, fetch_error, source_url,
     venue, requested_ticker, domain, attachment,
-    venue_settlement_value
-) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    venue_settlement_value, venue_rules_primary
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 """
 
 
@@ -454,6 +454,7 @@ class DeterminationStore:
                     domain,
                     determination.attachment,
                     determination.venue_settlement_value,
+                    determination.venue_rules_primary,
                 ),
             )
         except Exception:  # noqa: BLE001 — psycopg2 raises a wide family here and a

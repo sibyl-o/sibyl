@@ -1,0 +1,17 @@
+[Unit]
+Description=Daily captured venue-rules check, 06:10 America/New_York
+
+# CADENCE. Daily, like the network check (sibyl-venue-rules, 05:40 ET): the captures are
+# hourly, and a day bounds how long a changed text goes unread. 06:10 ET follows the
+# network run and comes before the 08:00 ET digest. The zone is explicit so DST cannot
+# move it (scripts/check_timer_timezones.py).
+
+[Timer]
+OnCalendar=*-*-* 06:10:00 America/New_York
+# A missed window (host down) fires on resume rather than skipping a day.
+Persistent=true
+RandomizedDelaySec=120
+Unit=sibyl-venue-rules-captured.service
+
+[Install]
+WantedBy=timers.target

@@ -254,8 +254,8 @@ def test_the_csv_builder_models_the_production_capture() -> None:
 def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     """Weather: R1 PASS, R2 FAIL on R2b + R2c (the #2325 stranded rows), R2d
     voids CRPS, R3 FAIL (INSUFFICIENT: paper-weather is below the floor, on the replayed
-    R3 line), R4 FAIL (derived from HEAD's R4 fixture registry: unhandled branches remain).
-    Nothing anchors, so ANCHOR FAILs."""
+    R3 line), R4 PASS (derived from HEAD's R4 fixture registry: B9 #2397 was the last
+    unhandled branch). Nothing anchors, so ANCHOR FAILs."""
     proc, rows = _full(tmp_path)
     assert rows["R1/weather"][0] == "PASS", rows["R1/weather"]
     assert "4096/4096" in rows["R1/weather"][1]
@@ -269,11 +269,9 @@ def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     assert rows["R3/weather"][0] == "FAIL", rows["R3/weather"]
     assert rows["R3/weather"][1].startswith("INSUFFICIENT — never PASS: paper-weather INSUFFICIENT")
     # R4/weather is DERIVED from the R4 fixture registry (tau's ruling, 2026-09-30), never
-    # a hard-coded string: FAIL naming each unhandled branch and its issue.
-    assert rows["R4/weather"][0] == "FAIL", rows["R4/weather"]
-    assert "B9 #2397" in rows["R4/weather"][1]
-    assert "B3 #2393" not in rows["R4/weather"][1], "B3 was fixed by #2393"
-    assert "B6 #2394" not in rows["R4/weather"][1], "B6 was fixed by #2394"
+    # a hard-coded string. B9 (#2397) was the last unhandled branch: it PASSes now.
+    assert rows["R4/weather"][0] == "PASS", rows["R4/weather"]
+    assert "every enumerated settlement-rule branch is handled" in rows["R4/weather"][1]
     for d in _DOMAINS:
         if d != "weather":
             assert rows[f"R4/{d}"][0] == "NOT INSTRUMENTED", d
@@ -281,22 +279,21 @@ def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
             assert rows[f"R1/{d}"][0] == "NOT INSTRUMENTED", d
             assert rows[f"R2/{d}"][0] == "NOT INSTRUMENTED", d
     assert rows["ANCHOR"][0] == "FAIL"
-    assert "weather: R2 FAIL, R3 FAIL, R4 FAIL" in rows["ANCHOR"][1]
+    assert "weather: R2 FAIL, R3 FAIL" in rows["ANCHOR"][1]
+    assert "R4 FAIL" not in rows["ANCHOR"][1]
     assert proc.returncode == 1
     assert "VERDICT: NOT READY" in proc.stdout
 
 
 def test_domain_bound_m_rows_read_void_and_keep_their_measurement(tmp_path: Path) -> None:
     """v1.1.1 binds M1–M5 to weather (ADR-026 Amendment 2026-09-26), which is not
-    anchored on the production capture (R2/R3/R4), so all five read VOID and keep
-    their measurement as a labelled diagnostic."""
+    anchored on the production capture (R2/R3; R4 PASSes since B9 #2397), so all five read
+    VOID and keep their measurement as a labelled diagnostic."""
     proc, rows = _full(tmp_path)
     for m in ("M1", "M2", "M3", "M4", "M5"):
         status, detail = rows[m]
         assert status == "VOID", (m, rows[m])
-        assert "bound to weather, which is not anchored (R2 FAIL, R3 FAIL, R4 FAIL)" in detail, (
-            rows[m]
-        )
+        assert "bound to weather, which is not anchored (R2 FAIL, R3 FAIL) — " in detail, rows[m]
         assert "Diagnostic only, not a verdict: " in detail
     assert rows["M5"][1].endswith("Diagnostic only, not a verdict: WARN — weather=warn"), rows["M5"]
     # ...and every domain the report names is LISTED, never gating.
@@ -781,16 +778,17 @@ def test_check_r4_maps_the_registry_readers_one_line_and_nothing_else(
     assert nfl.startswith("NOT INSTRUMENTED\t"), nfl
 
 
-def test_no_remote_skips_r1_r2_but_r3_r4_still_hold_anchor_red(tmp_path: Path) -> None:
-    """Offline, R1, R2 and R3 cannot be verified (SKIP) — but R4 needs no remote: it is
-    derived from HEAD's R4 fixture registry, whose unhandled branches make it a FAIL, so no
-    domain could anchor: ANCHOR is a verified FAIL, not a SKIP."""
+def test_no_remote_skips_r1_r3_and_leaves_the_anchor_unverifiable(tmp_path: Path) -> None:
+    """Offline, R1, R2 and R3 cannot be verified (SKIP). R4 needs no remote: it is derived
+    from HEAD's R4 fixture registry, which has no unhandled branch since B9 (#2397), so it
+    PASSes. Only SKIPs block weather, so ANCHOR is a SKIP (unverifiable), never a PASS."""
     proc, rows = _full(tmp_path, "--no-remote")
     assert rows["R1/weather"][0] == "SKIP"
     assert rows["R2/weather"][0] == "SKIP"
     assert rows["R3/weather"][0] == "SKIP"
-    assert rows["R4/weather"][0] == "FAIL", rows["R4/weather"]
-    assert rows["ANCHOR"][0] == "FAIL"
+    assert rows["R4/weather"][0] == "PASS", rows["R4/weather"]
+    assert rows["ANCHOR"][0] == "SKIP", rows["ANCHOR"]
+    assert "unverifiable (only SKIPs block): weather" in rows["ANCHOR"][1], rows["ANCHOR"]
     # With weather unanchored M5 is VOID offline too, like M1–M4.
     assert rows["M5"][0] == "VOID" and "skipped (--no-remote)" in rows["M5"][1]
     for m in ("M1", "M2", "M3", "M4"):

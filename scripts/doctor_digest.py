@@ -45,7 +45,15 @@ from sibyl.monitoring.exit_contract import BROKEN_EXIT_CODE, DETECTED_EXIT_CODE
 #: every probe expected to report. A probe absent from a run is NAMED in the
 #: digest rather than omitted — an unrun check and a passing check must never
 #: render the same way.
-EXPECTED_PROBES = ("units", "capacity", "ledger", "parity", "weather_straddle", "venue_rules")
+EXPECTED_PROBES = (
+    "units",
+    "capacity",
+    "ledger",
+    "parity",
+    "weather_straddle",
+    "venue_rules_captured",
+    "venue_rules",
+)
 
 ARTIFACT_DIR = Path("data/doctor")
 

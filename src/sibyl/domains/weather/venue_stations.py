@@ -32,6 +32,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -342,7 +343,27 @@ VENUE_STATIONS: dict[str, VenueStation] = {
     ),
 }
 
-_STATION = re.compile(r"recorded at (?P<city>.+?) \((?P<cli>CLI[A-Z]{3})\)")
+#: Typography that changes no word (#2397 round 3): curly apostrophes and quotes fold to
+#: their ASCII forms, and invisible format characters (Unicode category Cf, e.g. a
+#: zero-width space) are dropped.
+_TYPOGRAPHY = str.maketrans(
+    {"\u2018": "'", "\u2019": "'", "\u02bc": "'", "\u201c": '"', "\u201d": '"'}
+)
+
+
+def normalise_rules_text(text: str) -> str:
+    """``rules_primary`` with its SPELLING normalised and every word kept: Unicode NFC,
+    curly quotes and apostrophes folded, invisible format characters dropped, and every
+    run of whitespace (a no-break space included) one space, trimmed. Both halves of the
+    venue-rules check read text through this, so they agree on what is a change."""
+    folded = unicodedata.normalize("NFC", text).translate(_TYPOGRAPHY)
+    visible = "".join(c for c in folded if unicodedata.category(c) != "Cf")
+    return " ".join(visible.split())
+
+
+#: The venue has spelled the station both ways: "Chicago(CLIMDW)" on the first TWC-era
+#: event (26AUG14) and "Chicago (CLIMDW)" since. Both are the same station (#2397).
+_STATION = re.compile(r"recorded at (?P<city>.+?) ?\((?P<cli>CLI[A-Z]{3})\)")
 _SOURCE = re.compile(r"according to (?P<source>[^,.]+)")
 
 
@@ -354,6 +375,7 @@ def parse_rules(rules_primary: str | None) -> tuple[str, str, str] | None:
     """
     if not rules_primary:
         return None
+    rules_primary = normalise_rules_text(rules_primary)
     station = _STATION.search(rules_primary)
     source = _SOURCE.search(rules_primary)
     if station is None or source is None:
@@ -377,7 +399,8 @@ def rules_template(rules_primary: str | None) -> str | None:
     """
     if not rules_primary:
         return None
-    return _STRIKE.sub("<STRIKE>", _DAY.sub("for <DAY>", rules_primary))
+    text = normalise_rules_text(rules_primary)
+    return _STRIKE.sub("<STRIKE>", _DAY.sub("for <DAY>", text))
 
 
 _STRIKE_PARTS = re.compile(

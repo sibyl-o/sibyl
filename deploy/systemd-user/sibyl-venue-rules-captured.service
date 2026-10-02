@@ -1,0 +1,59 @@
+[Unit]
+Description=Sibyl captured venue-rules check (weather R4 B9, #2397): each captured market's rules text vs itself and vs the station table, --no-alert baseline
+After=network-online.target
+Wants=network-online.target
+
+# WHAT. The captured half of the venue-rules check (src/sibyl/doctor/probes/venue_rules.py,
+# VenueRulesCapturedProbe): migration 074 keeps every capture's rules_primary, and this
+# reads back every clean capture, open markets included. CRITICAL when one market's PARSED
+# contract terms changed (rules_changed_in_market / rules_changed_identity_unknown), a text
+# names another day than its ticker (rules_day_not_ticker_day), or a market on or after the
+# snapshot's day names a station, source, metric or unit other than the table's
+# (captured_terms_differ / captured_unparseable_rules). WARN for any other text change
+# in a market (rules_text_varied_in_market) or when nothing was checked against the table.
+# Read-only; the database only, no venue request.
+#
+# WHY A UNIT OF ITS OWN, NOT THE NETWORK PROBE'S. sibyl-venue-rules pages every CRITICAL
+# and fails on any ERROR. This half needs a baseline before it may page (tau's ruling,
+# 2026-10-01: whether a market's text ever changes benignly is UNVERIFIED), and its own
+# failure (074 not applied, a database error) must not mask the network check.
+#
+# BASELINE: --no-alert suppresses the PAGE only. The exit contract is unchanged: 0 clean,
+# 42 found (a WARN or CRITICAL), 1 broken (an ERROR, a crash, a skip or an unknown probe).
+# 42 is a SUCCESS for this unit, so during the baseline week the finding is read from this
+# unit's journal (`journalctl --user -u sibyl-venue-rules-captured`), daily. A broken run
+# FAILS the unit: it shows in `sibyl doctor state`, and the failed-unit sweeper may report
+# it (tests/unit/scripts/test_doctor_probe_alert.py pins the exits). Arming it to page,
+# after about 7 days of runs, is deleting `--no-alert` from ExecStart below.
+#
+# DEPLOY ORDER (tau): migration 074; the pull; a FORCED restart of both weather books
+# (sibyl-paper-weather, sibyl-paper-weather-ensemble: restart_stale_daemons defers while a
+# migration is pending, and a book on pre-074 code writes captures with no rules text);
+# one weather capture sweep; then scripts/sync_user_units.sh and enable the timer. Before
+# the first sweep after 074 the window holds captures with no rules text only, and the
+# probe reports ERROR (by design: the check cannot happen yet).
+#
+# Timer-activated only: no [Install] here (sibyl-venue-rules-captured.timer carries it).
+
+[Service]
+Type=oneshot
+# /etc/sibyl/env ONLY (the repo-root .env is mode 0600; a user unit cannot read it).
+EnvironmentFile=/etc/sibyl/env
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/doctor_probe_alert.py --probe venue_rules_captured --no-alert
+
+# House exit contract: 0 = clean, 42 = drift found, 1 = broken. Only 0 and 42 are success.
+SuccessExitStatus=0 42
+
+# One read-only query under a 30 s statement timeout, plus the interpreter start (the
+# station table loads the weather package). 300 s is headroom, not a measurement.
+TimeoutStartSec=300
+# The network probe's measured peak RSS was about 190 MB with the same imports; this
+# reads about a week of captures (about 15k rows on 2026-10-01). Re-measured on gmk.
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-venue-rules-captured
