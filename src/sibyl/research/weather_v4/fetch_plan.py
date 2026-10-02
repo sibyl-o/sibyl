@@ -45,7 +45,8 @@ class IemRequest:
 
     @property
     def name(self) -> str:
-        return f"{self.day:%Y%m%d}_{self.end:%H%M}Z"
+        d = self.day  # already a civil day: spelled, not derived
+        return f"{d.year:04d}{d.month:02d}{d.day:02d}_{self.end:%H%M}Z"
 
     def url(self) -> str:
         params: list[tuple[str, str]] = [("station", s) for s in self.stations]

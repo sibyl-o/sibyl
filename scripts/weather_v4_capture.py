@@ -64,8 +64,8 @@ import urllib.request
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
+from sibyl.civil import Basis, civil_day, today
 from sibyl.research.weather_v4 import forward as fw
 from sibyl.research.weather_v4.fetch_plan import IemRequest
 from sibyl.research.weather_v4.stations import STATIONS
@@ -363,7 +363,7 @@ def run_daily(
     if not todo:
         return []
     r.check_trip(r.now() - PRECHECK)
-    fetched = f"{r.now():%Y-%m-%d}"
+    fetched = civil_day(r.now(), Basis.INTERNAL_UTC).isoformat()  # the fetch's folder: bookkeeping
     for year in sorted({d.year for d in todo}):
         for st in STATIONS:
             name = f"{st.icao}_{year}.json.gz"
@@ -392,7 +392,7 @@ def run_span(r: Runner, a: date, b: date) -> list[date]:
     root = r.root
     days = _days(a, b)
     r.check_trip(r.now() - PRECHECK)
-    fetched = f"{r.now():%Y-%m-%d}"
+    fetched = civil_day(r.now(), Basis.INTERNAL_UTC).isoformat()  # the fetch's folder: bookkeeping
     for year in sorted({d.year for d in days}):
         for st in STATIONS:
             name = f"{st.icao}_{year}.json.gz"
@@ -419,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     r = Runner(args.root, out=lambda s: print(s, flush=True))
     try:
         if args.mode == "daily":
-            done = run_daily(r, datetime.now(ZoneInfo("America/New_York")).date())
+            done = run_daily(r, today(Basis.KALSHI_ET))  # target days are Kalshi contract days
         else:
             done = run_span(r, args.start, args.end)
     except Stop as s:

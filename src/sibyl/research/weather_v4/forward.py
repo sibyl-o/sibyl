@@ -31,11 +31,13 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 
+from sibyl.civil import Basis, civil_day
 from sibyl.research.weather_v4 import metar
 from sibyl.research.weather_v4.climate_day import climate_day_utc
 from sibyl.research.weather_v4.stations import STATIONS, Station
 
 CLI_URL = "https://mesonet.agron.iastate.edu/json/cli.py"
+_MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 AFOS_URL = "https://mesonet.agron.iastate.edu/api/1/nws/afos/list.json"
 #: A CLI product for day D is issued in the early morning of D+1; the same PIL issued later
 #: on D+1 is D+1's afternoon preliminary. 17:00Z is 13:00 ET and 10:00 PT.
@@ -65,7 +67,8 @@ def afos_morning(payload: Mapping, day: date) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for r in payload["data"]:
         entered = datetime.fromisoformat(r["entered"].replace("Z", "+00:00"))
-        if entered.date() == nxt and entered < cut:
+        # IEM lists AFOS products by UTC day (date=D+1 holds 08:24Z and 20:25Z alike).
+        if civil_day(entered, Basis.VENUE_UTC) == nxt and entered < cut:
             out.setdefault(r["pil"], []).append(r["product_id"])
     return {k: sorted(v) for k, v in out.items()}
 
@@ -168,7 +171,8 @@ def metar_day(rows: Sequence[Row], station: Station, day: date) -> dict:
 
 def event_suffix(day: date) -> str:
     """Kalshi's event date token, e.g. 2026-10-02 → ``26OCT02``."""
-    return f"{day:%y}{day.strftime('%b').upper()}{day:%d}"
+    # ``day`` is already the contract's civil day; this only spells it (no instant is coerced).
+    return f"{day.year % 100:02d}{_MONTHS[day.month - 1]}{day.day:02d}"
 
 
 def venue_values(tsv: str, day: date) -> dict[str, list[str]]:
