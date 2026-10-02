@@ -1,0 +1,222 @@
+"""v4-next forward capture, Kalshi-free (V4_NEXT_PLAN §3a and E4): the pure half.
+
+Sources are LABELS and observations only; no venue price is read here.
+
+- IEM's NWS CLI, ``json/cli.py?station=K…&year=Y`` (one station-year per request), is the
+  official climate-day high per station-day. The NWS product id comes with it.
+- IEM's ASOS archive, ``asos.py`` with ``data=metar`` (the falsifier's own request shape),
+  supplies every METAR in the station's climate day: 00:00-24:00 local STANDARD time, as
+  ``climate_day.climate_day_utc`` defines it.
+- IEM's AFOS list, ``api/1/nws/afos/list.json?pil=CLI&date=D+1`` (ONE request for every CLI
+  product issued that UTC day), counts how many times each station's CLI for day D was issued.
+  The venue settled KXHIGHMIA 2026-08-29 on the FIRST of two morning issuances (90, then 85), so a
+  re-issued day is flagged (E4, #2445).
+- gmk's ``venue_determination`` (read-only) holds the venue's ``expiration_value``. It covers
+  5 series only (CHI, DEN, LAX, MIA, NY) from 2026-09-17.
+
+THE METAR DAY MAX is the maximum over the climate day's readings: the T-group in tenths of °C
+where present, otherwise whole °C (``metar.temp_c``), in °F. It is rounded half-up to whole
+°F for comparison with the CLI, which reports whole °F. Also kept:
+- the 24-hour max group ``4snTTTsnTTT``, which ASOS reports at midnight LST, from the report
+  nearest the climate day's end (within 60 min);
+- the largest gap between consecutive readings, including from the window's start and to its
+  end. A long gap is how a sensor outage shows.
+"""
+
+from __future__ import annotations
+
+import bisect
+import math
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime, time, timedelta
+
+from sibyl.research.weather_v4 import metar
+from sibyl.research.weather_v4.climate_day import climate_day_utc
+from sibyl.research.weather_v4.stations import STATIONS, Station
+
+CLI_URL = "https://mesonet.agron.iastate.edu/json/cli.py"
+AFOS_URL = "https://mesonet.agron.iastate.edu/api/1/nws/afos/list.json"
+#: A CLI product for day D is issued in the early morning of D+1; the same PIL issued later
+#: on D+1 is D+1's afternoon preliminary. 17:00Z is 13:00 ET and 10:00 PT.
+MORNING_END_UTC = time(17, 0)
+T24_WINDOW = timedelta(minutes=60)
+_T24 = re.compile(r"(?:^|\s)4([01])(\d{3})([01])(\d{3})(?=\s|$)")
+
+
+def cli_url(icao: str, year: int) -> str:
+    return f"{CLI_URL}?station={icao}&year={year}"
+
+
+def afos_url(issued: date) -> str:
+    return f"{AFOS_URL}?pil=CLI&date={issued.isoformat()}"
+
+
+def cli_pil(station: Station) -> str:
+    """The station's NWS CLI product id, e.g. KMIA → CLIMIA (all 20 seen in the AFOS list)."""
+    return "CLI" + station.icao[1:]
+
+
+def afos_morning(payload: Mapping, day: date) -> dict[str, list[str]]:
+    """Per PIL, the CLI products entered on ``day``+1 before 17:00Z: the issuances that report
+    ``day``. More than one is a re-issue."""
+    nxt = day + timedelta(days=1)
+    cut = datetime.combine(nxt, MORNING_END_UTC, tzinfo=UTC)
+    out: dict[str, list[str]] = {}
+    for r in payload["data"]:
+        entered = datetime.fromisoformat(r["entered"].replace("Z", "+00:00"))
+        if entered.date() == nxt and entered < cut:
+            out.setdefault(r["pil"], []).append(r["product_id"])
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def round_half_up(x: float) -> int:
+    return math.floor(x + 0.5)
+
+
+def c_to_f(c: float) -> float:
+    return c * 9 / 5 + 32
+
+
+def span_window(
+    days: Sequence[date], stations: Iterable[Station] = STATIONS
+) -> tuple[datetime, datetime]:
+    """``[start, end)`` in UTC covering every station's climate day for every day in ``days``."""
+    sts = list(stations)
+    start = min(climate_day_utc(s.tz, min(days))[0] for s in sts)
+    end = max(climate_day_utc(s.tz, max(days))[1] for s in sts)
+    return start, end
+
+
+def cli_rows(payload: Mapping) -> dict[str, dict]:
+    """IEM's CLI year JSON → ``{valid: {high, high_time, product}}``. A non-numeric high
+    (IEM writes "M" for missing) is None."""
+    out: dict[str, dict] = {}
+    for row in payload["results"]:
+        high = row.get("high")
+        out[row["valid"]] = {
+            "high": high if isinstance(high, int | float) and not isinstance(high, bool) else None,
+            "high_time": row.get("high_time"),
+            "product": row.get("product"),
+        }
+    return out
+
+
+def t24_max_c(text: str) -> float | None:
+    """The 24-hour max group's °C from a METAR's remarks, or None."""
+    _, _, remarks = text.partition(" RMK")
+    g = _T24.search(remarks)
+    if not g:
+        return None
+    v = int(g[2]) / 10
+    return -v if g[1] == "1" else v
+
+
+Row = tuple[str, datetime, str]  # (iem_id, obs_utc, metar_text)
+
+
+def index_rows(rows: Iterable[Row]) -> dict[str, list[Row]]:
+    """Rows grouped by IEM id, each list sorted by observation time (``metar_day``'s input)."""
+    out: dict[str, list[Row]] = {}
+    for r in rows:
+        out.setdefault(r[0], []).append(r)
+    for v in out.values():
+        v.sort(key=lambda r: r[1])
+    return out
+
+
+def metar_day(rows: Sequence[Row], station: Station, day: date) -> dict:
+    """One station's climate-day summary from its ``index_rows`` list (sorted by obs)."""
+    start, end = climate_day_utc(station.tz, day)
+    temps: list[tuple[datetime, float, bool]] = []
+    t24: tuple[timedelta, float] | None = None
+    seen: set[datetime] = set()
+    keys = [r[1] for r in rows]
+    lo = bisect.bisect_left(keys, start - T24_WINDOW)
+    hi = bisect.bisect_right(keys, end + T24_WINDOW)
+    for sid, obs, text in rows[lo:hi]:
+        if sid != station.iem_id:
+            continue
+        g = t24_max_c(text)
+        if (
+            g is not None
+            and abs(obs - end) <= T24_WINDOW
+            and (t24 is None or abs(obs - end) < t24[0])
+        ):
+            t24 = (abs(obs - end), g)
+        if not (start <= obs < end) or obs in seen:
+            continue
+        t = metar.temp_c(text)
+        if t is None:
+            continue
+        seen.add(obs)
+        temps.append((obs, t[0], t[1]))
+    temps.sort()
+    stamps = [start] + [t[0] for t in temps] + [end]
+    gap = max((b - a for a, b in zip(stamps, stamps[1:], strict=False)), default=end - start)
+    top = max(temps, key=lambda t: t[1]) if temps else None
+    return {
+        "n": len(temps),
+        "n_tgroup": sum(1 for t in temps if t[2]),
+        "max_f": None if top is None else round(c_to_f(top[1]), 2),
+        "max_f_round": None if top is None else round_half_up(c_to_f(top[1])),
+        "max_obs": None if top is None else f"{top[0]:%Y-%m-%dT%H:%MZ}",
+        "max_gap_min": int(gap.total_seconds() // 60),
+        "t24_max_f_round": None if t24 is None else round_half_up(c_to_f(t24[1])),
+    }
+
+
+def event_suffix(day: date) -> str:
+    """Kalshi's event date token, e.g. 2026-10-02 → ``26OCT02``."""
+    return f"{day:%y}{day.strftime('%b').upper()}{day:%d}"
+
+
+def venue_values(tsv: str, day: date) -> dict[str, list[str]]:
+    """``venue_determination`` rows (ticker, status, result, expiration_value) → per series the
+    sorted distinct non-empty expiration values of that day's markets."""
+    out: dict[str, set[str]] = {}
+    tok = f"-{event_suffix(day)}-"
+    for line in tsv.splitlines():
+        parts = line.split("|")
+        if len(parts) < 4 or tok not in parts[0]:
+            continue
+        series = parts[0].split("-", 1)[0]
+        if parts[3].strip():
+            out.setdefault(series, set()).add(parts[3].strip())
+        else:
+            out.setdefault(series, set())
+    return {k: sorted(v) for k, v in sorted(out.items())}
+
+
+def join_day(
+    day: date,
+    cli: Mapping[str, Mapping[str, dict]],
+    metar_rows: Mapping[str, Sequence[Row]],
+    venue: Mapping[str, list[str]] | None,
+    afos: Mapping[str, list[str]] | None = None,
+) -> dict:
+    """The per-station join for one day. ``cli`` maps ICAO → its ``cli_rows``;
+    ``metar_rows`` is ``index_rows``'s output."""
+    out = []
+    for st in STATIONS:
+        c = cli.get(st.icao, {}).get(day.isoformat())
+        m = metar_day(metar_rows.get(st.iem_id, []), st, day)
+        v = None if venue is None else venue.get(st.series)
+        high = None if c is None else c["high"]
+        out.append(
+            {
+                "series": st.series,
+                "icao": st.icao,
+                "cli_high": high,
+                "cli_high_time": None if c is None else c["high_time"],
+                "cli_product": None if c is None else c["product"],
+                **{f"metar_{k}": val for k, val in m.items()},
+                "cli_minus_metar": (
+                    None if high is None or m["max_f_round"] is None else high - m["max_f_round"]
+                ),
+                "venue_values": v,
+                "cli_issuances": None if afos is None else afos.get(cli_pil(st), []),
+                "cli_reissued": None if afos is None else len(afos.get(cli_pil(st), [])) > 1,
+            }
+        )
+    return {"day": day.isoformat(), "stations": out}

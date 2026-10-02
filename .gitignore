@@ -401,3 +401,5 @@ data/research/wave3b_first_look_latch.json
 # Session handoff notes are local working files; the few kept on purpose are tracked
 # already (a tracked file stays tracked). To add a new one deliberately: git add -f <path>.
 .claude/handoff/
+# v4-next research captures on gmk (GMK_CAPTURE_PLAN, #2445): append-only raw data, never committed
+data/v4_forward/

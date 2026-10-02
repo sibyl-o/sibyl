@@ -1,0 +1,38 @@
+[Unit]
+Description=Sibyl v4-next forward capture: IEM NWS CLI + full-day METARs + the AFOS CLI list for the 20 KXHIGH stations, and a read-only venue_determination join (research, Kalshi-free)
+After=network-online.target
+Wants=network-online.target
+
+# WHAT. scripts/weather_v4_capture.py daily (V4_NEXT_PLAN §3a; GMK_CAPTURE_PLAN §2, #2445).
+# For each target day from 2026-10-02 to yesterday (ET) lacking a complete join, at most 10:
+# 20 IEM CLI-year requests, ONE multi-station METAR request, ONE AFOS CLI list per day (the
+# re-issue detector: KXHIGHMIA 2026-08-29 settled on the first of two CLI issuances), and one
+# READ-ONLY venue_determination query (local docker psql, default_transaction_read_only=on).
+# Joined per station-day under data/v4_forward/capture/ (append-only raw files, gitignored).
+#
+# NETWORK. IEM ONLY, >= 10 s apart (a floor the command line cannot lower), stop on any
+# non-200. ZERO Kalshi and ZERO api.weather.gov. The frozen weather books fall back to IEM
+# from this same IP, so the TRIPWIRE reads their journals (read-only): any "IEM fallback
+# failed", or "NWS fetch failed" naming 403/429/5xx/timeout, before (last 6 h), during and
+# after the run stops it (exit 3, and data/v4_forward/capture/STOPPED blocks later runs until
+# removed by hand). An unreadable journal stops it too (exit 5). Baseline 0/0 over 7 days.
+#
+# RESEARCH ONLY: it writes no table and imports nothing of weather_v2 or the v3 loop.
+# Health: one "v4-forward SUMMARY" line per captured day in this unit's journal.
+#
+# Timer-activated only: no [Install] here (sibyl-v4-forward-capture.timer carries it).
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_capture.py daily
+# 22 requests at >= 10 s plus 4 journal checks and one query: about 5 min. 900 s is headroom.
+TimeoutStartSec=900
+# Reads at most ~10 days of METARs and 20 CLI years; well under this.
+MemoryMax=512M
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-v4-forward-capture
