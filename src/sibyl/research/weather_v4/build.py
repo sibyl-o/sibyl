@@ -111,12 +111,18 @@ def assemble(
 
     median = mb.median(q, edges) if q and edges else None
     row["median"] = median
-    n = ft.feature_n(t_c, day, get_nbs, median) if t_c and median is not None else None
-    if t_c is not None and n is None:
+    # The TXN walk-back runs whether or not the market has a median, so `no_txn` means only
+    # that no landed cycle carries the day's max; N itself needs both.
+    pick = nt.txn_walk_back(t_c, day, get_nbs) if t_c else None
+    if t_c is not None and pick is None:
         reasons.append("no_txn")
-    row.update(N=n.value if n else None, N_txn=n.txn if n else None,
-               N_cycle=_iso(n.cycle) if n else None, N_depth=n.depth if n else None,
-               N_age_h=n.age / timedelta(hours=1) if n else None)  # fmt: skip
+    row.update(
+        N=pick.value - median if pick and median is not None else None,
+        N_txn=pick.value if pick else None,
+        N_cycle=_iso(pick.cycle) if pick else None,
+        N_depth=pick.depth if pick else None,
+        N_age_h=(t_c - pick.cycle) / timedelta(hours=1) if pick and t_c else None,
+    )
 
     a = ft.feature_a(last, t_c, get_nbh) if t_c else None
     if t_c is not None and a is None:
@@ -133,8 +139,8 @@ def assemble(
         row["floor_active"] = None
 
     used = []
-    if n:
-        used.append(("nbs", n.cycle))
+    if pick:
+        used.append(("nbs", pick.cycle))
     if a:
         used.append(("nbh", a.cycle))
     stamps = [last_modified(p, c) for p, c in used]
