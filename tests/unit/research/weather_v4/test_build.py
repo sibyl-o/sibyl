@@ -140,3 +140,13 @@ def test_a_date_whose_bulletin_is_not_real_time_is_excluded_whole() -> None:
     other = {**_row(), "day": "2026-05-06"}
     assert bd.apply_date_exclusions(other) == other
     assert bd.REASONS[0] == "bulletin_not_real_time"
+
+
+def test_an_unquotable_event_is_not_also_reported_as_lacking_a_txn() -> None:
+    """no_txn means the TXN walk-back found nothing, never 'no median to subtract'."""
+    legs = _legs()
+    ts = int(T_C.timestamp())
+    legs[0] = dataclasses.replace(legs[0], quotes={**legs[0].quotes, ts: (0, 100)})
+    row = _row(legs=legs)
+    assert row["reasons"] == ["unquotable"]
+    assert row["N_txn"] == 63 and row["N"] is None  # the TXN is read; N needs the median
