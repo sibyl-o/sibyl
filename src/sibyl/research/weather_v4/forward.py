@@ -8,9 +8,12 @@ Sources are LABELS and observations only; no venue price is read here.
   supplies every METAR in the station's climate day: 00:00-24:00 local STANDARD time, as
   ``climate_day.climate_day_utc`` defines it.
 - IEM's AFOS list, ``api/1/nws/afos/list.json?pil=CLI&date=D+1`` (ONE request for every CLI
-  product issued that UTC day), counts how many times each station's CLI for day D was issued.
-  The venue settled KXHIGHMIA 2026-08-29 on the FIRST of two morning issuances (90, then 85), so a
-  re-issued day is flagged (E4, #2445).
+  product issued that UTC day), lists each station's CLI products issued in the MORNING after
+  day D (``cli_morning_issuances``). The venue settled KXHIGHMIA 2026-08-29 on the first of two
+  such issuances (90, then 85; E4, #2445). Whether a second morning issuance is a correction is
+  NOT classified here: that needs the product text, and the AFOS ids are durable at IEM, so it
+  can be fetched later in a batch.
+- ``cli_high`` is IEM's LATEST issuance for the day (``json/cli.py`` keeps one row per day).
 - gmk's ``venue_determination`` (read-only) holds the venue's ``expiration_value``. It covers
   5 series only (CHI, DEN, LAX, MIA, NY) from 2026-09-17.
 
@@ -31,7 +34,6 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 
-from sibyl.civil import Basis, civil_day
 from sibyl.research.weather_v4 import metar
 from sibyl.research.weather_v4.climate_day import climate_day_utc
 from sibyl.research.weather_v4.stations import STATIONS, Station
@@ -39,8 +41,11 @@ from sibyl.research.weather_v4.stations import STATIONS, Station
 CLI_URL = "https://mesonet.agron.iastate.edu/json/cli.py"
 _MONTHS = ("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
 AFOS_URL = "https://mesonet.agron.iastate.edu/api/1/nws/afos/list.json"
-#: A CLI product for day D is issued in the early morning of D+1; the same PIL issued later
-#: on D+1 is D+1's afternoon preliminary. 17:00Z is 13:00 ET and 10:00 PT.
+#: The CLI for day D is issued after the station's LST day ends, in the early morning local
+#: of D+1; the same PIL issued later on D+1 is D+1's own afternoon preliminary, and one issued
+#: on D before the LST day ends is D's evening preliminary. 17:00Z is 13:00 EDT / 12:00 EST and
+#: 10:00 PDT / 09:00 PST: after every morning issuance in both DST states, before any
+#: afternoon one.
 MORNING_END_UTC = time(17, 0)
 T24_WINDOW = timedelta(minutes=60)
 _T24 = re.compile(r"(?:^|\s)4([01])(\d{3})([01])(\d{3})(?=\s|$)")
@@ -59,17 +64,21 @@ def cli_pil(station: Station) -> str:
     return "CLI" + station.icao[1:]
 
 
-def afos_morning(payload: Mapping, day: date) -> dict[str, list[str]]:
-    """Per PIL, the CLI products entered on ``day``+1 before 17:00Z: the issuances that report
-    ``day``. More than one is a re-issue."""
-    nxt = day + timedelta(days=1)
-    cut = datetime.combine(nxt, MORNING_END_UTC, tzinfo=UTC)
+def cli_morning_issuances(payload: Mapping, day: date) -> dict[str, list[str]]:
+    """Per CLI PIL of the 20 stations, the products that report ``day``: entered in
+    ``[the station's LST day end, (day+1) 17:00Z)``. The lower bound is PER STATION (#2472 H1):
+    a product entered before the station's own climate day ends is that day's evening
+    preliminary, not a report of the finished day. Other PILs are ignored."""
+    upper = datetime.combine(day + timedelta(days=1), MORNING_END_UTC, tzinfo=UTC)
+    lower = {cli_pil(st): climate_day_utc(st.tz, day)[1] for st in STATIONS}
     out: dict[str, list[str]] = {}
     for r in payload["data"]:
+        pil = r["pil"]
+        if pil not in lower:
+            continue
         entered = datetime.fromisoformat(r["entered"].replace("Z", "+00:00"))
-        # IEM lists AFOS products by UTC day (date=D+1 holds 08:24Z and 20:25Z alike).
-        if civil_day(entered, Basis.VENUE_UTC) == nxt and entered < cut:
-            out.setdefault(r["pil"], []).append(r["product_id"])
+        if lower[pil] <= entered < upper:
+            out.setdefault(pil, []).append(r["product_id"])
     return {k: sorted(v) for k, v in out.items()}
 
 
@@ -133,7 +142,7 @@ def metar_day(rows: Sequence[Row], station: Station, day: date) -> dict:
     start, end = climate_day_utc(station.tz, day)
     temps: list[tuple[datetime, float, bool]] = []
     t24: tuple[timedelta, float] | None = None
-    seen: set[datetime] = set()
+    chosen: dict[datetime, tuple[float, bool, bool]] = {}  # obs -> (temp_c, tenths, is_cor)
     keys = [r[1] for r in rows]
     lo = bisect.bisect_left(keys, start - T24_WINDOW)
     hi = bisect.bisect_right(keys, end + T24_WINDOW)
@@ -147,14 +156,15 @@ def metar_day(rows: Sequence[Row], station: Station, day: date) -> dict:
             and (t24 is None or abs(obs - end) < t24[0])
         ):
             t24 = (abs(obs - end), g)
-        if not (start <= obs < end) or obs in seen:
+        if not (start <= obs < end):
             continue
         t = metar.temp_c(text)
         if t is None:
             continue
-        seen.add(obs)
-        temps.append((obs, t[0], t[1]))
-    temps.sort()
+        cor = " COR " in f" {text} "
+        if obs not in chosen or (cor and not chosen[obs][2]):  # a same-minute COR wins
+            chosen[obs] = (t[0], t[1], cor)
+    temps = sorted((obs, c, tenths) for obs, (c, tenths, _) in chosen.items())
     stamps = [start] + [t[0] for t in temps] + [end]
     gap = max((b - a for a, b in zip(stamps, stamps[1:], strict=False)), default=end - start)
     top = max(temps, key=lambda t: t[1]) if temps else None
@@ -219,8 +229,11 @@ def join_day(
                     None if high is None or m["max_f_round"] is None else high - m["max_f_round"]
                 ),
                 "venue_values": v,
-                "cli_issuances": None if afos is None else afos.get(cli_pil(st), []),
-                "cli_reissued": None if afos is None else len(afos.get(cli_pil(st), [])) > 1,
+                "cli_morning_issuances": (
+                    None
+                    if afos is None
+                    else {"count": len(afos.get(cli_pil(st), [])), "ids": afos.get(cli_pil(st), [])}
+                ),
             }
         )
     return {"day": day.isoformat(), "stations": out}

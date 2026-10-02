@@ -3,22 +3,23 @@ Description=Sibyl v4-next forward capture: IEM NWS CLI + full-day METARs + the A
 After=network-online.target
 Wants=network-online.target
 
-# WHAT. scripts/weather_v4_capture.py daily (V4_NEXT_PLAN §3a; GMK_CAPTURE_PLAN §2, #2445).
-# For each target day from 2026-10-02 to yesterday (ET) lacking a complete join, at most 10:
-# 20 IEM CLI-year requests, ONE multi-station METAR request, ONE AFOS CLI list per day (the
-# re-issue detector: KXHIGHMIA 2026-08-29 settled on the first of two CLI issuances), and one
-# READ-ONLY venue_determination query (local docker psql, default_transaction_read_only=on).
-# Joined per station-day under data/v4_forward/capture/ (append-only raw files, gitignored).
+# WHAT. scripts/weather_v4_capture.py daily (#2445; reviewed in #2472). For each day of the
+# 10-day window that is READY (now >= D+1 17:00Z) and not yet acquired: 20 IEM CLI-year
+# requests, ONE multi-station METAR request, ONE AFOS CLI list per day (the morning issuances;
+# KXHIGHMIA 2026-08-29 settled on the first of two), and one READ-ONLY venue_determination
+# query (local docker psql -X, default_transaction_read_only=on). Every run re-derives the
+# joins under data/v4_forward/capture/daily/ from raw (append-only raw files, gitignored).
 #
-# NETWORK. IEM ONLY, >= 10 s apart (a floor the command line cannot lower), stop on any
-# non-200. ZERO Kalshi and ZERO api.weather.gov. The frozen weather books fall back to IEM
-# from this same IP, so the TRIPWIRE reads their journals (read-only): any "IEM fallback
-# failed", or "NWS fetch failed" naming 403/429/5xx/timeout, before (last 6 h), during and
-# after the run stops it (exit 3, and data/v4_forward/capture/STOPPED blocks later runs until
-# removed by hand). An unreadable journal stops it too (exit 5). Baseline 0/0 over 7 days.
+# NETWORK. IEM ONLY: https on mesonet.agron.iastate.edu, checked before dispatch and on the
+# response URL; no proxy, no redirect followed; >= 10 s apart; any non-200 or invalid body
+# stops it and writes data/v4_forward/capture/STOPPED, which blocks every later run until a
+# human removes it. ZERO Kalshi and ZERO api.weather.gov. The TRIPWIRE reads the frozen
+# weather books' user journals (read-only) for "IEM fallback failed" and every "NWS fetch
+# failed" but a 404: before (since the last successful run, <= 26 h), every 6 requests, and
+# after the last. A book silent for 30 min means the tripwire is blind: exit 5, fail closed.
 #
 # RESEARCH ONLY: it writes no table and imports nothing of weather_v2 or the v3 loop.
-# Health: one "v4-forward SUMMARY" line per captured day in this unit's journal.
+# Health: one "v4-forward SUMMARY" line per day worked in this unit's journal.
 #
 # Timer-activated only: no [Install] here (sibyl-v4-forward-capture.timer carries it).
 
@@ -28,8 +29,11 @@ WorkingDirectory=/home/sibyl/sibyl
 # Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
 ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_capture.py daily
-# 22 requests at >= 10 s plus 4 journal checks and one query: about 5 min. 900 s is headroom.
-TimeoutStartSec=900
+# WORST CASE, New Year catch-up: 51 requests x 60 s (each urlopen may take its full timeout;
+# the 10 s spacing overlaps it) = 3060 s; 10 tripwire checks (pre + 8 after every 6 requests +
+# final) x 2 journals x 30 s = 600 s; 10 venue queries x 60 s = 600 s; derivation about 60 s.
+# Total 4320 s; a normal day is 22 requests, 5 checks and 1 query, about 1740 s at worst.
+TimeoutStartSec=4800
 # Reads at most ~10 days of METARs and 20 CLI years; well under this.
 MemoryMax=512M
 NoNewPrivileges=yes

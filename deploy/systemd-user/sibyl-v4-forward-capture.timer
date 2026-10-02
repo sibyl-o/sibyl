@@ -1,15 +1,17 @@
 [Unit]
 Description=Daily v4-next forward capture, 13:17 America/New_York
 
-# CADENCE. Daily. The NWS CLI for day D is issued in the early morning of D+1 at every
-# station, so 13:17 ET captures yesterday complete. The time keeps clear of the 02:00-07:05 ET
-# round/tripwire windows and the 05:40 / 06:10 ET venue-rules runs (GMK_CAPTURE_PLAN §0). The
-# zone is explicit so DST cannot move it (scripts/check_timer_timezones.py). A missed day is
-# recovered by the script's own 10-day catch-up as well as by Persistent=.
+# CADENCE. Daily at 13:17 ET, which is 17:17Z in EDT and 18:17Z in EST: after the readiness
+# instant (D+1 17:00Z) for yesterday in both DST states (a test pins both), and clear of the
+# 02:00-07:05 ET round/tripwire windows and the 05:40 / 06:10 ET venue-rules runs. The zone is
+# explicit so DST cannot move it (scripts/check_timer_timezones.py).
+#
+# NOT Persistent (#2472 round 1): a boot-time catch-up fire could land before readiness or in a
+# quiet window. A missed day is recovered by the script's own 10-day catch-up instead.
 
 [Timer]
 OnCalendar=*-*-* 13:17:00 America/New_York
-Persistent=true
+Persistent=false
 RandomizedDelaySec=120
 Unit=sibyl-v4-forward-capture.service
 

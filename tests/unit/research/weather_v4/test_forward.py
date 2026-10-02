@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+import json
+from datetime import UTC, date, datetime, time, timedelta
+
+import pytest
 
 from sibyl.research.weather_v4 import forward as fw
-from sibyl.research.weather_v4.stations import BY_SERIES
+from sibyl.research.weather_v4.stations import BY_SERIES, STATIONS
 
 CHI = BY_SERIES["KXHIGHCHI"]  # KMDW, America/Chicago: 2026-07-15 is 06:00Z-06:00Z (LST)
 DAY = date(2026, 7, 15)
@@ -114,21 +117,65 @@ def test_cli_pil_is_cli_plus_the_icao_without_k():
     assert fw.cli_pil(CHI) == "CLIMDW"
 
 
-def test_afos_morning_takes_next_days_issuances_before_17z_from_both_sides():
-    def row(t, pil="CLIMIA", pid=None):
-        return {"entered": t, "pil": pil, "product_id": pid or f"{t}-{pil}"}
+# ── the CLI morning issuances (H1, #2472 round 1) ───────────────────────────────────────
 
-    payload = {
-        "data": [
-            row("2026-08-30T08:24:00Z"),
-            row("2026-08-30T16:59:00Z"),  # before 17:00Z: still the morning issuance
-            row("2026-08-30T17:00:00Z"),  # at 17:00Z: the afternoon preliminary (excluded)
-            row("2026-08-29T23:59:00Z"),  # the day itself: excluded
-            row("2026-08-31T08:00:00Z"),  # two days later: excluded
-        ]
+
+def _afos(*rows: tuple[str, str]) -> dict:
+    return {"data": [{"entered": e, "pil": p, "product_id": f"{e}-{p}"} for e, p in rows]}
+
+
+def test_morning_issuances_on_real_bytes_exclude_the_evening_preliminary(fixture_text):
+    payload = json.loads(fixture_text("iem_afos_CLI_20260830.json"))
+    got = fw.cli_morning_issuances(payload, date(2026, 8, 29))
+    multi = sorted(pil for pil, ids in got.items() if len(ids) > 1)
+    assert multi == ["CLIAUS", "CLIDEN", "CLILAX", "CLIMIA", "CLINYC", "CLISAT"]
+    assert got["CLIMIA"] == ["202608300824-KMFL-CDUS42-CLIMIA", "202608300910-KMFL-CDUS42-CLIMIA"]
+    for pil in ("CLIATL", "CLISFO", "CLIPHX", "CLISEA", "CLILAS", "CLIMSP", "CLIDFW"):
+        assert len(got.get(pil, [])) <= 1, pil  # their 00:26Z-03:06Z rows are D's evening
+    assert got["CLILAX"] == ["202608300821-KLOX-CDUS46-CLILAX", "202608300840-KLOX-CDUS46-CLILAX"]
+    assert set(got) <= {fw.cli_pil(s) for s in STATIONS}  # other PILs are ignored
+
+
+@pytest.mark.parametrize(
+    ("pil", "lst_end"),
+    [("CLIMIA", "2026-08-30T05:00:00Z"), ("CLILAX", "2026-08-30T08:00:00Z")],
+)
+def test_the_lower_bound_is_the_stations_own_lst_day_end_from_both_sides(pil, lst_end):
+    before = lst_end  # exactly the LST end: the first instant a final CLI can be entered
+    t_end = datetime.fromisoformat(lst_end.replace("Z", "+00:00"))
+    just_before = f"{t_end - timedelta(minutes=1):%Y-%m-%dT%H:%M:%SZ}"
+    got = fw.cli_morning_issuances(_afos((just_before, pil), (before, pil)), date(2026, 8, 29))
+    assert got[pil] == [f"{before}-{pil}"]  # at the end: in; one minute earlier: out
+
+
+def test_the_upper_bound_is_17z_on_the_next_day_exclusive():
+    rows = _afos(("2026-08-30T16:59:00Z", "CLIMIA"), ("2026-08-30T17:00:00Z", "CLIMIA"))
+    assert fw.cli_morning_issuances(rows, date(2026, 8, 29)) == {
+        "CLIMIA": ["2026-08-30T16:59:00Z-CLIMIA"]
     }
-    got = fw.afos_morning(payload, date(2026, 8, 29))
-    assert got == {"CLIMIA": ["2026-08-30T08:24:00Z-CLIMIA", "2026-08-30T16:59:00Z-CLIMIA"]}
-    assert fw.afos_url(date(2026, 8, 30)).endswith(
-        "/api/1/nws/afos/list.json?pil=CLI&date=2026-08-30"
+    assert fw.MORNING_END_UTC == time(17, 0)
+
+
+def test_join_reports_morning_issuances_as_count_and_ids_with_no_reissue_word():
+    rows = fw.index_rows([])
+    j = fw.join_day(DAY, {}, rows, None, {"CLIMDW": ["A", "B"]})
+    chi = next(s for s in j["stations"] if s["series"] == "KXHIGHCHI")
+    assert chi["cli_morning_issuances"] == {"count": 2, "ids": ["A", "B"]}
+    den = next(s for s in j["stations"] if s["series"] == "KXHIGHDEN")
+    assert den["cli_morning_issuances"] == {"count": 0, "ids": []}
+    assert not any("reissue" in k for k in chi)
+    assert fw.join_day(DAY, {}, rows, None, None)["stations"][0]["cli_morning_issuances"] is None
+
+
+def test_a_same_minute_cor_replaces_the_original_report():
+    rows = _rows(
+        (_t(15, 18, 53), "151853Z 30/18 RMK AO2 T03000180"),
+        (_t(15, 18, 53), "151853Z COR 33/18 RMK AO2 T03300180"),  # the correction: 33.0 C
     )
+    m = fw.metar_day(rows, CHI, DAY)
+    assert (m["n"], m["max_f_round"]) == (1, 91)
+    rev = _rows(
+        (_t(15, 18, 53), "151853Z COR 33/18 RMK AO2 T03300180"),
+        (_t(15, 18, 53), "151853Z 30/18 RMK AO2 T03000180"),  # an original after its COR
+    )
+    assert fw.metar_day(rev, CHI, DAY)["max_f_round"] == 91
