@@ -16,6 +16,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
+from unit.reality.venue_scalar_lexemes import ACCEPT as _ACCEPT
+from unit.reality.venue_scalar_lexemes import REJECT as _REJECT
 
 from .test_finalized_reask_pg import NOW, _schema
 from .test_live_gate_decisions_pg import _SchemaDb
@@ -320,29 +322,22 @@ def test_the_count_reads_the_casts_own_scope(monkeypatch) -> None:
 
 # ── round 1 F2: the grammar, lexeme by lexeme, and the count's scope ──────────────────────
 
-#: One unpadded FINITE decimal or scientific number with bounded parts (the #2464 rule):
-#: accepted, cast and compared.
-_ACCEPT = [".5", "84.", "+5", "-3", "1e3", "1e+3", "70.00",
-           # each bound, AT it: 30 digits either side of the point, a 2-digit exponent
-           "1" * 30, "0." + "1" * 30, "." + "1" * 30, "1e99", "1e-99"]  # fmt: skip
-#: Everything else, PostgreSQL's wider grammar included (padding, NaN, Infinity), and a
-#: value the cast would overflow on: left out of the comparison and counted.
-_REJECT = [" 70", "70 ", "NaN", "Infinity", "-Infinity", "1,000", "No", "1e131072",
-           # each bound, one PAST it
-           "1" * 31, "0." + "1" * 31, "." + "1" * 31, "1e100"]  # fmt: skip
+#: ``_ACCEPT`` / ``_REJECT``: the ONE lexeme table the R2d guard and #2464's twin share.
+
 _LEX = "KXR2G-LEX-B70.5"  # one more WINDOW event, joined to the ledger, settled YES
 
 
-def _with_window_scalar(sdb: _SchemaDb, value: str) -> None:
-    """A 61st window event whose ONLY venue scalar is ``value``; our realized value 70."""
+def _with_window_scalar(sdb: _SchemaDb, value: str, captured: datetime | None = None) -> None:
+    """A 61st window event whose ONLY venue scalar is ``value``, captured at ``captured``
+    (default: 2 h before it settled, 3 days before the look); our realized value 70."""
     settled = NOW - timedelta(days=3)
+    at = settled - 2 * _H if captured is None else captured
     with sdb.transaction() as conn, conn.cursor() as cur:
         cur.execute(
-            _SCALAR_LEDGER, (str(uuid.uuid4()), _LEX, settled - timedelta(days=1), settled, 70.0)
+            _SCALAR_LEDGER,
+            (str(uuid.uuid4()), _LEX, settled - timedelta(days=1), settled, 70.0),
         )
-        cur.execute(
-            _SCALAR_CAPTURE, (str(uuid.uuid4()), _LEX, _LEX, "yes", value, settled - 2 * _H)
-        )
+        cur.execute(_SCALAR_CAPTURE, (str(uuid.uuid4()), _LEX, _LEX, "yes", value, at))
 
 
 @pytest.mark.parametrize(
@@ -400,3 +395,42 @@ def test_the_real_sql_puts_the_count_last() -> None:
         "c,events_with_venue_scalar,equal_at_whole_units,no_realized_value,ambiguous,"
         "venue_scalar_unparseable"
     ]
+
+
+@pytest.mark.parametrize(
+    ("captured", "compared"),
+    [(NOW, "60"), (NOW - timedelta(microseconds=1), "61")],
+    ids=["an-accepted-value-AT-the-look", "CONTROL-a-microsecond-before"],
+)
+def test_the_comparisons_look_boundary_from_the_accepted_side(
+    monkeypatch, captured, compared
+) -> None:
+    """``v`` reads strictly BEFORE the look, as ``x`` does: an ACCEPTED value captured AT
+    the look leaves the comparison's events unchanged (60), and nothing is counted; a
+    microsecond before, it joins (61)."""
+    with _schema() as sdb:
+        _scalar_population(sdb)
+        _with_window_scalar(sdb, "70", captured=captured)
+        # the event's own verdict, captured well before the look with no scalar (''), so
+        # only the SCALAR sits on the boundary and R2c keeps its usable verdict
+        with sdb.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                _SCALAR_CAPTURE,
+                (str(uuid.uuid4()), _LEX, _LEX, "yes", "", NOW - timedelta(days=3, hours=2)),
+            )
+        m, parsed = _measure(sdb, monkeypatch)
+    assert m.status == "PASS", m.detail
+    assert (parsed["R2d_events_with_venue_scalar"], parsed["R2d_venue_scalar_unparseable"]) == (
+        compared,
+        "0",
+    )
+
+
+def test_the_cast_and_the_count_read_one_pattern() -> None:
+    """Regex drift: ``v``'s guard and ``x``'s count are the SAME pattern literal, byte for
+    byte, one ``~`` and one ``!~``, so a value can never be both compared and counted, or
+    neither."""
+    sql = _R2_SQL.read_text()
+    found = re.findall(r"venue_expiration_value (!?~) ('[^']*')", sql)
+    assert sorted(op for op, _ in found) == ["!~", "~"], found
+    assert found[0][1] == found[1][1], found
