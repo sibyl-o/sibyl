@@ -1,0 +1,57 @@
+[Unit]
+Description=Sibyl v4-next Kalshi KXHIGH order-book recorder: one read-only WebSocket (orderbook_delta + trade) on the 20 series' open legs, research only, never an order
+After=network-online.target
+Wants=network-online.target
+# At most 3 starts an hour; a fourth crash leaves the unit failed for tau to read.
+StartLimitIntervalSec=3600
+StartLimitBurst=3
+
+# WHAT. scripts/weather_v4_book_recorder.py (GMK_CAPTURE_PLAN §3 and tau's rulings §7, #2445).
+# It feeds S2+ (the tick-floor maker), S4 and L1's book.
+# - ONE authenticated WebSocket for the open KXHIGH legs.
+# - Hourly discovery (20 GETs) and hourly QA (at most 30 order-book GETs).
+# - Append-only parquet under data/v4_forward/kalshi_book/ (gitignored). No table.
+# - One "v4-forward SUMMARY recorder" line per ET day in this unit's journal.
+#
+# NEVER AN ORDER, structurally. It imports nothing from sibyl.exchanges (whose __init__ loads
+# the order-capable client); a test pins that in a fresh interpreter. It signs its own GETs,
+# on a two-path allowlist, and sends only subscribe/unsubscribe on the WebSocket.
+#
+# THE KEY is the recorder's own Ed25519 key, from the two files named below (paths, not
+# secrets). There is deliberately NO EnvironmentFile: the prod KALSHI_KEY_ID /
+# KALSHI_PRIVATE_KEY never reach this process, and the code refuses to fall back to them. A
+# missing or unusable key exits 2 (no restart). A second key is credential isolation, NOT
+# extra rate budget: the account limits and gmk's shared IP still apply.
+#
+# TRIPWIRES (exit 3 = stopped for good; RestartPreventExitStatus keeps it down until tau
+# reads the journal):
+# - its own 401/403/429 on REST or the WS handshake;
+# - more than 3 book-side REST suspensions in an ET day (a suspension is 30 min with the
+#   WebSocket left open, triggered by the frozen weather books logging Kalshi errors);
+# - more than 20 resubscribes or 12 reconnects in an hour;
+# - the books' journals unreadable 3 checks in a row.
+# Any other crash restarts after 120 s, at most 3 times an hour.
+
+[Service]
+Type=simple
+WorkingDirectory=/home/sibyl/sibyl
+# Zombie guard (postmortem 2026-05-13 #14): refuse to run from a stale cwd.
+ExecStartPre=/bin/sh -c '[ "$$PWD" = /home/sibyl/sibyl ] || { echo "ZOMBIE GUARD: cwd=$$PWD != /home/sibyl/sibyl"; exit 1; }'
+Environment=SIBYL_KALSHI_RECORDER_KEY_PATH=%h/.config/sibyl/keys/kalshi_recorder_ed25519.pem
+Environment=SIBYL_KALSHI_RECORDER_KEY_ID_PATH=%h/.config/sibyl/keys/kalshi_recorder_key_id
+ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v4_book_recorder.py
+Restart=always
+RestartSec=120
+# 2 = config (the key), 3 = a tripwire: never restarted automatically.
+RestartPreventExitStatus=2 3
+# SIGTERM flushes the open parquet buffer and writes the SUMMARY line, then exits 0.
+KillSignal=SIGTERM
+TimeoutStopSec=60
+MemoryMax=1G
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sibyl-v4-kalshi-book-recorder
+
+[Install]
+WantedBy=default.target
