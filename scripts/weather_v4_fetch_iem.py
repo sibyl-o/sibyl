@@ -69,7 +69,7 @@ def run(
                 sleep(wait)
         last = time.monotonic()
         url = r.url()
-        rec = {"name": r.name, "at": _now(), "url": url}
+        rec: dict[str, object] = {"name": r.name, "at": _now(), "url": url}
         try:
             status, body = fetch(url)
         except (urllib.error.URLError, TimeoutError, OSError) as exc:

@@ -78,7 +78,7 @@ class NbmStore:
 
 def cmd_needs(args: argparse.Namespace) -> int:
     needs: set[tuple[str, str]] = set()
-    per = Counter()
+    per: Counter[str] = Counter()
     for _, (split_dir, span) in SPLITS.items():
         for st, day, event in iter_events(args.archive, split_dir, span):
             legs = bd.event_legs(args.archive, split_dir, st.series, event)
@@ -90,11 +90,11 @@ def cmd_needs(args: argparse.Namespace) -> int:
             for cycle in ft.nbs_cycles_for(t_c, day):
                 needs.add(("nbs", cycle.strftime("%Y-%m-%dT%H:%MZ")))
             readings = [r for r in bd.iem_readings(args.iem, day, st.tz) if r.station == st.iem_id]
-            cycle = ft.nbh_cycle_for(metar.last_reading(readings, t_c), t_c)
-            if cycle is None:
+            nbh_cycle = ft.nbh_cycle_for(metar.last_reading(readings, t_c), t_c)
+            if nbh_cycle is None:
                 per["nbh_none"] += 1
             else:
-                needs.add(("nbh", cycle.strftime("%Y-%m-%dT%H:%MZ")))
+                needs.add(("nbh", nbh_cycle.strftime("%Y-%m-%dT%H:%MZ")))
     out = [{"product": p, "cycle": c} for p, c in sorted(needs, key=lambda x: (x[1], x[0]))]
     args.out.write_text(json.dumps(out, indent=0))
     by = Counter((n["product"], n["cycle"][11:13]) for n in out)
