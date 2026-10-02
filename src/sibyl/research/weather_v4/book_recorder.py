@@ -50,10 +50,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from sibyl.civil import Basis, civil_day
 
 REST_BASE = "https://api.elections.kalshi.com"
 MARKETS_PATH = "/trade-api/v2/markets"
@@ -82,7 +83,6 @@ SUSPEND_QUIET = timedelta(minutes=30)
 MAX_SUSPENSIONS_PER_DAY = 3
 MAX_RESUBSCRIBES_PER_HOUR = 20
 MAX_RECONNECTS_PER_HOUR = 12
-ET = ZoneInfo("America/New_York")
 
 
 class ConfigError(Exception):
@@ -219,7 +219,7 @@ class Suspender:
     today: int = 0
 
     def observe(self, now: datetime, new_errors: int) -> str | None:
-        d = now.astimezone(ET).date()
+        d = civil_day(now, Basis.KALSHI_ET)  # the Eastern day of the markets recorded
         if d != self.day:
             self.day, self.today = d, 0
         if new_errors > 0:
@@ -291,7 +291,9 @@ class ParquetSink:
         first = datetime.fromtimestamp(int(self.rows[0]["recv_ns"]) / 1e9, tz=UTC)
         self.files += 1
         path = (
-            self.root / f"{first:%Y-%m-%d}" / f"{first:%H%M%S}_{os.getpid()}_{self.files}.parquet"
+            self.root
+            / civil_day(first, Basis.INTERNAL_UTC).isoformat()  # the folder: bookkeeping
+            / f"{first:%H%M%S}_{os.getpid()}_{self.files}.parquet"
         )
         path.parent.mkdir(parents=True, exist_ok=True)
         schema = pa.schema(

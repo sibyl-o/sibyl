@@ -41,6 +41,7 @@ import httpx
 from websockets.asyncio.client import connect as ws_connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
+from sibyl.civil import Basis, civil_day
 from sibyl.research.weather_v4 import book_recorder as br
 from sibyl.research.weather_v4.stations import STATIONS
 
@@ -106,7 +107,7 @@ class Recorder:
         self.journal_after = dict.fromkeys(br.BOOK_UNITS, start_us)
         self.unreadable = 0
         self.stats: Counter[str] = Counter()
-        self.stats_day: date = now().astimezone(br.ET).date()
+        self.stats_day: date = civil_day(now(), Basis.KALSHI_ET)
         self._last_rest = 0.0
 
     # ── bookkeeping ──────────────────────────────────────────────────────────────────
@@ -124,7 +125,7 @@ class Recorder:
             raise br.StopForGood(f"more than {br.MAX_SUSPENSIONS_PER_DAY} REST suspensions today")
 
     def roll_day(self) -> None:
-        today = self.now().astimezone(br.ET).date()
+        today = civil_day(self.now(), Basis.KALSHI_ET)
         if today != self.stats_day:
             self.out(self.summary())
             self.stats, self.stats_day = Counter(), today
