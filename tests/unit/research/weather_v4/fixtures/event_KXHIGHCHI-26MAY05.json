@@ -1,0 +1,870 @@
+{
+ "event": "KXHIGHCHI-26MAY05",
+ "series": "KXHIGHCHI",
+ "legs": [
+  {
+   "market": {
+    "ticker": "KXHIGHCHI-26MAY05-B58.5",
+    "event_ticker": "KXHIGHCHI-26MAY05",
+    "strike_type": "between",
+    "floor_strike": 58,
+    "cap_strike": 59,
+    "result": "no",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is between 58-59\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes."
+   },
+   "candles": {
+    "source": "historical",
+    "body": {
+     "ticker": "KXHIGHCHI-26MAY05-B58.5",
+     "candlesticks": [
+      {
+       "end_period_ts": 1777982400,
+       "open_interest": "16895.93",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "1122.21",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777986000,
+       "open_interest": "30670.84",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "13776.91",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777989600,
+       "open_interest": "33666.13",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "2995.29",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777993200,
+       "open_interest": "35154.65",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "1488.52",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777996800,
+       "open_interest": "37221.12",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "2066.47",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "market": {
+    "ticker": "KXHIGHCHI-26MAY05-B60.5",
+    "event_ticker": "KXHIGHCHI-26MAY05",
+    "strike_type": "between",
+    "floor_strike": 60,
+    "cap_strike": 61,
+    "result": "yes",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is between 60-61\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes."
+   },
+   "candles": {
+    "source": "historical",
+    "body": {
+     "ticker": "KXHIGHCHI-26MAY05-B60.5",
+     "candlesticks": [
+      {
+       "end_period_ts": 1777982400,
+       "open_interest": "7940.66",
+       "price": {
+        "close": "0.7600",
+        "high": "0.7800",
+        "low": "0.6900",
+        "mean": "0.7419",
+        "open": "0.7400",
+        "previous": "0.7600"
+       },
+       "volume": "981.43",
+       "yes_ask": {
+        "close": "0.7400",
+        "high": "0.7800",
+        "low": "0.6900",
+        "open": "0.7400"
+       },
+       "yes_bid": {
+        "close": "0.7200",
+        "high": "0.7600",
+        "low": "0.6800",
+        "open": "0.7300"
+       }
+      },
+      {
+       "end_period_ts": 1777986000,
+       "open_interest": "8661.96",
+       "price": {
+        "close": "0.7100",
+        "high": "0.7500",
+        "low": "0.6700",
+        "mean": "0.7122",
+        "open": "0.7400",
+        "previous": "0.7600"
+       },
+       "volume": "876.02",
+       "yes_ask": {
+        "close": "0.7100",
+        "high": "0.7600",
+        "low": "0.6900",
+        "open": "0.7400"
+       },
+       "yes_bid": {
+        "close": "0.7000",
+        "high": "0.7400",
+        "low": "0.6700",
+        "open": "0.7200"
+       }
+      },
+      {
+       "end_period_ts": 1777989600,
+       "open_interest": "9103.17",
+       "price": {
+        "close": "0.7600",
+        "high": "0.7700",
+        "low": "0.6700",
+        "mean": "0.7046",
+        "open": "0.7100",
+        "previous": "0.7100"
+       },
+       "volume": "750.11",
+       "yes_ask": {
+        "close": "0.7600",
+        "high": "0.7800",
+        "low": "0.6800",
+        "open": "0.7100"
+       },
+       "yes_bid": {
+        "close": "0.7500",
+        "high": "0.7600",
+        "low": "0.6700",
+        "open": "0.7000"
+       }
+      },
+      {
+       "end_period_ts": 1777993200,
+       "open_interest": "11083.25",
+       "price": {
+        "close": "0.6900",
+        "high": "0.8000",
+        "low": "0.6600",
+        "mean": "0.7335",
+        "open": "0.7500",
+        "previous": "0.7600"
+       },
+       "volume": "3498.59",
+       "yes_ask": {
+        "close": "0.7200",
+        "high": "0.8000",
+        "low": "0.6700",
+        "open": "0.7600"
+       },
+       "yes_bid": {
+        "close": "0.6900",
+        "high": "0.7800",
+        "low": "0.6600",
+        "open": "0.7500"
+       }
+      },
+      {
+       "end_period_ts": 1777996800,
+       "open_interest": "13373.99",
+       "price": {
+        "close": "0.6900",
+        "high": "0.7800",
+        "low": "0.6600",
+        "mean": "0.6936",
+        "open": "0.6800",
+        "previous": "0.6900"
+       },
+       "volume": "4286.20",
+       "yes_ask": {
+        "close": "0.7000",
+        "high": "0.7900",
+        "low": "0.6700",
+        "open": "0.7200"
+       },
+       "yes_bid": {
+        "close": "0.6900",
+        "high": "0.7600",
+        "low": "0.6600",
+        "open": "0.6900"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "market": {
+    "ticker": "KXHIGHCHI-26MAY05-B62.5",
+    "event_ticker": "KXHIGHCHI-26MAY05",
+    "strike_type": "between",
+    "floor_strike": 62,
+    "cap_strike": 63,
+    "result": "no",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is between 62-63\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes."
+   },
+   "candles": {
+    "source": "historical",
+    "body": {
+     "ticker": "KXHIGHCHI-26MAY05-B62.5",
+     "candlesticks": [
+      {
+       "end_period_ts": 1777982400,
+       "open_interest": "4185.04",
+       "price": {
+        "close": "0.2500",
+        "high": "0.3300",
+        "low": "0.2000",
+        "mean": "0.2942",
+        "open": "0.2200",
+        "previous": "0.2600"
+       },
+       "volume": "616.85",
+       "yes_ask": {
+        "close": "0.2700",
+        "high": "0.3300",
+        "low": "0.2300",
+        "open": "0.2600"
+       },
+       "yes_bid": {
+        "close": "0.2400",
+        "high": "0.3000",
+        "low": "0.1700",
+        "open": "0.2200"
+       }
+      },
+      {
+       "end_period_ts": 1777986000,
+       "open_interest": "4381.66",
+       "price": {
+        "close": "0.2500",
+        "high": "0.3300",
+        "low": "0.2200",
+        "mean": "0.2871",
+        "open": "0.2400",
+        "previous": "0.2500"
+       },
+       "volume": "1149.41",
+       "yes_ask": {
+        "close": "0.2800",
+        "high": "0.3300",
+        "low": "0.2500",
+        "open": "0.2700"
+       },
+       "yes_bid": {
+        "close": "0.2600",
+        "high": "0.3200",
+        "low": "0.2200",
+        "open": "0.2400"
+       }
+      },
+      {
+       "end_period_ts": 1777989600,
+       "open_interest": "4768.52",
+       "price": {
+        "close": "0.2000",
+        "high": "0.3100",
+        "low": "0.1800",
+        "mean": "0.2501",
+        "open": "0.2600",
+        "previous": "0.2500"
+       },
+       "volume": "613.51",
+       "yes_ask": {
+        "close": "0.2000",
+        "high": "0.3200",
+        "low": "0.1900",
+        "open": "0.2800"
+       },
+       "yes_bid": {
+        "close": "0.1800",
+        "high": "0.3000",
+        "low": "0.1600",
+        "open": "0.2600"
+       }
+      },
+      {
+       "end_period_ts": 1777993200,
+       "open_interest": "5837.40",
+       "price": {
+        "close": "0.2200",
+        "high": "0.2900",
+        "low": "0.1600",
+        "mean": "0.2290",
+        "open": "0.1800",
+        "previous": "0.2000"
+       },
+       "volume": "1450.11",
+       "yes_ask": {
+        "close": "0.2500",
+        "high": "0.3100",
+        "low": "0.1900",
+        "open": "0.2000"
+       },
+       "yes_bid": {
+        "close": "0.2200",
+        "high": "0.2700",
+        "low": "0.1500",
+        "open": "0.1800"
+       }
+      },
+      {
+       "end_period_ts": 1777996800,
+       "open_interest": "6343.05",
+       "price": {
+        "close": "0.2500",
+        "high": "0.3100",
+        "low": "0.1700",
+        "mean": "0.2188",
+        "open": "0.2700",
+        "previous": "0.2200"
+       },
+       "volume": "727.21",
+       "yes_ask": {
+        "close": "0.2700",
+        "high": "0.3100",
+        "low": "0.1800",
+        "open": "0.2500"
+       },
+       "yes_bid": {
+        "close": "0.2400",
+        "high": "0.3000",
+        "low": "0.1600",
+        "open": "0.2200"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "market": {
+    "ticker": "KXHIGHCHI-26MAY05-B64.5",
+    "event_ticker": "KXHIGHCHI-26MAY05",
+    "strike_type": "between",
+    "floor_strike": 64,
+    "cap_strike": 65,
+    "result": "no",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is between 64-65\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes."
+   },
+   "candles": {
+    "source": "historical",
+    "body": {
+     "ticker": "KXHIGHCHI-26MAY05-B64.5",
+     "candlesticks": [
+      {
+       "end_period_ts": 1777982400,
+       "open_interest": "8411.91",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "4029.00",
+       "yes_ask": {
+        "close": "0.0200",
+        "high": "0.0200",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777986000,
+       "open_interest": "9124.91",
+       "price": {
+        "close": "0.0200",
+        "high": "0.0300",
+        "low": "0.0100",
+        "mean": "0.0200",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "741.00",
+       "yes_ask": {
+        "close": "0.0200",
+        "high": "0.0300",
+        "low": "0.0100",
+        "open": "0.0200"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0200",
+        "low": "0.0000",
+        "open": "0.0100"
+       }
+      },
+      {
+       "end_period_ts": 1777989600,
+       "open_interest": "9149.91",
+       "price": {
+        "close": "0.0300",
+        "high": "0.0300",
+        "low": "0.0200",
+        "mean": "0.0213",
+        "open": "0.0200",
+        "previous": "0.0200"
+       },
+       "volume": "135.03",
+       "yes_ask": {
+        "close": "0.0400",
+        "high": "0.0400",
+        "low": "0.0100",
+        "open": "0.0200"
+       },
+       "yes_bid": {
+        "close": "0.0300",
+        "high": "0.0300",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777993200,
+       "open_interest": "9315.64",
+       "price": {
+        "close": "0.0400",
+        "high": "0.0600",
+        "low": "0.0400",
+        "mean": "0.0475",
+        "open": "0.0400",
+        "previous": "0.0300"
+       },
+       "volume": "305.57",
+       "yes_ask": {
+        "close": "0.0400",
+        "high": "0.0600",
+        "low": "0.0400",
+        "open": "0.0400"
+       },
+       "yes_bid": {
+        "close": "0.0300",
+        "high": "0.0400",
+        "low": "0.0300",
+        "open": "0.0300"
+       }
+      },
+      {
+       "end_period_ts": 1777996800,
+       "open_interest": "9466.64",
+       "price": {
+        "close": "0.0500",
+        "high": "0.0500",
+        "low": "0.0300",
+        "mean": "0.0383",
+        "open": "0.0300",
+        "previous": "0.0400"
+       },
+       "volume": "378.89",
+       "yes_ask": {
+        "close": "0.0500",
+        "high": "0.0600",
+        "low": "0.0300",
+        "open": "0.0400"
+       },
+       "yes_bid": {
+        "close": "0.0400",
+        "high": "0.0500",
+        "low": "0.0200",
+        "open": "0.0300"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "market": {
+    "ticker": "KXHIGHCHI-26MAY05-T58",
+    "event_ticker": "KXHIGHCHI-26MAY05",
+    "strike_type": "less",
+    "floor_strike": null,
+    "cap_strike": 58,
+    "result": "no",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is less than 58\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes."
+   },
+   "candles": {
+    "source": "historical",
+    "body": {
+     "ticker": "KXHIGHCHI-26MAY05-T58",
+     "candlesticks": [
+      {
+       "end_period_ts": 1777982400,
+       "open_interest": "7971.20",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "104.51",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777986000,
+       "open_interest": "18748.32",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "10777.12",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777989600,
+       "open_interest": "21041.16",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "2292.84",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777993200,
+       "open_interest": "31611.54",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "11063.67",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777996800,
+       "open_interest": "33462.99",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "1851.45",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "market": {
+    "ticker": "KXHIGHCHI-26MAY05-T65",
+    "event_ticker": "KXHIGHCHI-26MAY05",
+    "strike_type": "greater",
+    "floor_strike": 65,
+    "cap_strike": null,
+    "result": "no",
+    "rules_primary": "If the highest temperature recorded at Chicago Midway, IL for May 05, 2026, is greater than 65\u00b0 according to the National Weather Service's Climatological Report (Daily), then the market resolves to Yes."
+   },
+   "candles": {
+    "source": "historical",
+    "body": {
+     "ticker": "KXHIGHCHI-26MAY05-T65",
+     "candlesticks": [
+      {
+       "end_period_ts": 1777982400,
+       "open_interest": "4657.13",
+       "price": {
+        "close": null,
+        "high": null,
+        "low": null,
+        "mean": null,
+        "open": null,
+        "previous": "0.0100"
+       },
+       "volume": "0.00",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0300",
+        "low": "0.0100",
+        "open": "0.0200"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777986000,
+       "open_interest": "5144.97",
+       "price": {
+        "close": "0.0300",
+        "high": "0.0700",
+        "low": "0.0100",
+        "mean": "0.0326",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "787.17",
+       "yes_ask": {
+        "close": "0.0300",
+        "high": "0.0700",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0300",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777989600,
+       "open_interest": "5149.97",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0100",
+        "low": "0.0100",
+        "mean": "0.0100",
+        "open": "0.0100",
+        "previous": "0.0300"
+       },
+       "volume": "5.00",
+       "yes_ask": {
+        "close": "0.0100",
+        "high": "0.0500",
+        "low": "0.0100",
+        "open": "0.0300"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0000",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777993200,
+       "open_interest": "5756.22",
+       "price": {
+        "close": "0.0100",
+        "high": "0.0500",
+        "low": "0.0100",
+        "mean": "0.0143",
+        "open": "0.0100",
+        "previous": "0.0100"
+       },
+       "volume": "782.25",
+       "yes_ask": {
+        "close": "0.0300",
+        "high": "0.0500",
+        "low": "0.0100",
+        "open": "0.0100"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0100",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      },
+      {
+       "end_period_ts": 1777996800,
+       "open_interest": "5776.22",
+       "price": {
+        "close": "0.0200",
+        "high": "0.0200",
+        "low": "0.0200",
+        "mean": "0.0200",
+        "open": "0.0200",
+        "previous": "0.0100"
+       },
+       "volume": "20.00",
+       "yes_ask": {
+        "close": "0.0300",
+        "high": "0.0500",
+        "low": "0.0200",
+        "open": "0.0300"
+       },
+       "yes_bid": {
+        "close": "0.0000",
+        "high": "0.0200",
+        "low": "0.0000",
+        "open": "0.0000"
+       }
+      }
+     ]
+    }
+   }
+  }
+ ]
+}
