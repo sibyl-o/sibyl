@@ -227,13 +227,18 @@ def _measure(sdb: _SchemaDb, monkeypatch: pytest.MonkeyPatch):
     return W.measure_r2(Path(__file__).resolve().parents[2], run=_run), parsed
 
 
-def test_a_prose_venue_scalar_from_any_date_never_leaves_r2_unmeasured(monkeypatch) -> None:
-    """A 'No' captured 400 days before the look, far outside every window. It was a
-    statement error (``measure_r2`` -> None: G6 ``R2_UNMEASURED`` for every later round).
-    Now R2 is measured exactly as without it, and the prose is COUNTED, visibly:
-    ``venue_scalar_unparseable`` = 1."""
+@pytest.mark.parametrize("value", ["No", "1e131072"], ids=["prose", "numeric-overflow"])
+def test_a_prose_venue_scalar_from_any_date_never_leaves_r2_unmeasured(monkeypatch, value) -> None:
+    """A value captured 400 days before the look, far outside every window. It was a
+    statement error (``measure_r2`` -> None: G6 ``R2_UNMEASURED`` for every later round):
+    ``'No'`` cannot be cast, and ``'1e131072'`` (round 1 F1, reproduced on gmk's PG 16.11)
+    passed the first, UNBOUNDED grammar and still overflowed the cast. Now R2 is measured
+    exactly as without it, and the value is COUNTED, visibly: ``venue_scalar_unparseable``
+    = 1."""
     with _schema() as sdb:
-        _scalar_population(sdb, prose=(("KXHIGHMIA-26APR11-T83", "No", NOW - timedelta(days=400)),))
+        _scalar_population(
+            sdb, prose=(("KXHIGHMIA-26APR11-T83", value, NOW - timedelta(days=400)),)
+        )
         m, parsed = _measure(sdb, monkeypatch)
     assert m.status == "PASS", m.detail
     assert parsed["R2d_venue_scalar_unparseable"] == "1"
@@ -311,3 +316,87 @@ def test_the_count_reads_the_casts_own_scope(monkeypatch) -> None:
         m, parsed = _measure(sdb, monkeypatch)
     assert m.status == "PASS", m.detail
     assert parsed["R2d_venue_scalar_unparseable"] == "1"
+
+
+# ── round 1 F2: the grammar, lexeme by lexeme, and the count's scope ──────────────────────
+
+#: One unpadded FINITE decimal or scientific number with bounded parts (the #2464 rule):
+#: accepted, cast and compared.
+_ACCEPT = [".5", "84.", "+5", "-3", "1e3", "1e+3", "70.00",
+           # each bound, AT it: 30 digits either side of the point, a 2-digit exponent
+           "1" * 30, "0." + "1" * 30, "." + "1" * 30, "1e99", "1e-99"]  # fmt: skip
+#: Everything else, PostgreSQL's wider grammar included (padding, NaN, Infinity), and a
+#: value the cast would overflow on: left out of the comparison and counted.
+_REJECT = [" 70", "70 ", "NaN", "Infinity", "-Infinity", "1,000", "No", "1e131072",
+           # each bound, one PAST it
+           "1" * 31, "0." + "1" * 31, "." + "1" * 31, "1e100"]  # fmt: skip
+_LEX = "KXR2G-LEX-B70.5"  # one more WINDOW event, joined to the ledger, settled YES
+
+
+def _with_window_scalar(sdb: _SchemaDb, value: str) -> None:
+    """A 61st window event whose ONLY venue scalar is ``value``; our realized value 70."""
+    settled = NOW - timedelta(days=3)
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        cur.execute(
+            _SCALAR_LEDGER, (str(uuid.uuid4()), _LEX, settled - timedelta(days=1), settled, 70.0)
+        )
+        cur.execute(
+            _SCALAR_CAPTURE, (str(uuid.uuid4()), _LEX, _LEX, "yes", value, settled - 2 * _H)
+        )
+
+
+@pytest.mark.parametrize(
+    ("value", "accepted"), [(v, True) for v in _ACCEPT] + [(v, False) for v in _REJECT]
+)
+def test_each_lexeme_is_compared_or_counted_never_an_error(monkeypatch, value, accepted) -> None:
+    """Through the real ``measure_r2``, on a joined WINDOW event whose only venue scalar is
+    ``value``. ACCEPTED: the event joins R2d's comparison (61 events), nothing is counted.
+    REJECTED: the event leaves the comparison (60) and the value is counted; a padded
+    ``' 70'`` too, deliberately, by the unpadded-finite policy (round 1 F3). Either way R2
+    is measured: PASS."""
+    with _schema() as sdb:
+        _scalar_population(sdb)
+        _with_window_scalar(sdb, value)
+        m, parsed = _measure(sdb, monkeypatch)
+    assert m.status == "PASS", m.detail
+    assert (parsed["R2d_events_with_venue_scalar"], parsed["R2d_venue_scalar_unparseable"]) == (
+        ("61", "0") if accepted else ("60", "1")
+    )
+
+
+@pytest.mark.parametrize(
+    ("captures", "counted"),
+    [
+        ((("KXT-EMPTY", "", NOW - _H),), 0),  # '' is "no value", never "unparseable"
+        ((("KXT-AT-LOOK", "No", NOW),), 0),  # the cast reads strictly BEFORE the look
+        ((("KXT-JUST-BEFORE", "No", NOW - timedelta(microseconds=1)),), 1),
+        ((("KXT-TWICE", "No", NOW - _H), ("KXT-TWICE", "No", NOW - 2 * _H)), 2),  # captures
+    ],
+    ids=[
+        "an-empty-string",
+        "exactly-at-the-look",
+        "CONTROL-a-microsecond-before",
+        "two-on-one-ticker",
+    ],
+)
+def test_the_count_scope_from_both_sides(monkeypatch, captures, counted) -> None:
+    """The count reads the cast's own scope, pinned from both sides: an empty string is
+    not counted; a capture AT the look is outside, a microsecond before it inside; and it
+    counts CAPTURES, so two on one ticker are two."""
+    with _schema() as sdb:
+        _scalar_population(sdb, prose=captures)
+        m, parsed = _measure(sdb, monkeypatch)
+    assert m.status == "PASS", m.detail
+    assert parsed["R2d_venue_scalar_unparseable"] == str(counted)
+
+
+def test_the_real_sql_puts_the_count_last() -> None:
+    """The parsers read by name, and the scorecard test builds this layout itself; this
+    pins the REAL statement's header: the count is the LAST R2d column."""
+    with _schema() as sdb:
+        out = _run_r2(sdb, NOW)
+    headers = [ln for ln in out.splitlines() if ln.startswith("c,events_with_venue_scalar")]
+    assert headers == [
+        "c,events_with_venue_scalar,equal_at_whole_units,no_realized_value,ambiguous,"
+        "venue_scalar_unparseable"
+    ]

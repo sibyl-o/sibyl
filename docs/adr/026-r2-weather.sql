@@ -146,10 +146,14 @@ WHERE l.domain = 'weather' AND NOT l.is_backtest
 -- every weather capture before the look, with no window floor, from an append-only table,
 -- and the venue has written prose there ('No'; '84. Although the Daily Climate Report
 -- ...'): one such capture from any date made this statement error, leaving R2 UNMEASURED
--- for every later round. A value that is not one unpadded finite number (the rule
--- determination_store.venue_realized_value reads by) is left out of the comparison and
--- COUNTED, over the same scope the cast reads: `venue_scalar_unparseable`. Informational:
--- no status reads it.
+-- for every later round. The cast reads only an UNPADDED FINITE decimal or scientific
+-- number with BOUNDED parts (at most 30 digits on each side of the point, an exponent of
+-- at most 2 digits), the rule determination_store.venue_realized_value reads by. It is a
+-- policy, not PostgreSQL's input grammar: a padded ' 70', NaN and Infinity, which the cast
+-- would take, are counted, not compared; and the bounds make every accepted value cast on
+-- any PostgreSQL version ('1e131072' matched an unbounded grammar and still overflowed,
+-- round 1 F1). Everything else is left out of the comparison and COUNTED, over the same
+-- scope the cast reads: `venue_scalar_unparseable`. Informational: no status reads it.
 WITH w AS (
   SELECT l.*, regexp_replace(l.contract_id, '-[^-]+$', '') AS event
   FROM alpha_event_ledger l WHERE l.domain = 'weather' AND NOT l.is_backtest),
@@ -163,7 +167,7 @@ v AS (
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
     AND venue_expiration_value IS NOT NULL AND venue_expiration_value <> ''
-    AND venue_expiration_value ~ '^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+    AND venue_expiration_value ~ '^[+-]?([0-9]{1,30}(\.[0-9]{0,30})?|\.[0-9]{1,30})([eE][+-]?[0-9]{1,2})?$'
     AND fetched_at < :'look'::timestamptz
   GROUP BY 1),
 x AS (
@@ -171,7 +175,7 @@ x AS (
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
     AND venue_expiration_value IS NOT NULL AND venue_expiration_value <> ''
-    AND venue_expiration_value !~ '^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+    AND venue_expiration_value !~ '^[+-]?([0-9]{1,30}(\.[0-9]{0,30})?|\.[0-9]{1,30})([eE][+-]?[0-9]{1,2})?$'
     AND fetched_at < :'look'::timestamptz)
 SELECT 'R2d' AS c, count(*) AS events_with_venue_scalar,
   count(*) FILTER (WHERE cardinality(v.vals) = 1 AND cardinality(o.vals) = 1
