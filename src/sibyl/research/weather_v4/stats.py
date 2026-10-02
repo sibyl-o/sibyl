@@ -1,14 +1,18 @@
 """The falsifier's statistics: forecasts, the M2 fit, the gain statistic, the bootstrap, the cost
-check and the decision (FALSIFIER_PREREG rev 3 §3-§6, with pre-unseal corrections (4) and (5)).
+check and the decision (FALSIFIER_PREREG rev 3 §3-§6, with pre-unseal corrections (4)-(8)).
 
 LABELS are read here only: by the TRAIN′ fit (§7 step 2) and by the ONE scoring batch on TEST
 (§7 step 4). An event whose legs do not carry exactly one "yes" is excluded as
-``label_not_unique`` and counted (all 680 TRAIN′ events carry exactly one).
+``label_not_unique`` and counted (all TRAIN′ events carry exactly one).
 
-DECLARED BEFORE UNSEALING, where the prereg is silent:
-- M2 at some β can leave zero mass on the surviving cells (a large shift pushes all mass into
-  dead cells). That event's M2 forecast is then M1's: nothing remains to redistribute. Counted.
-- Grid ties are decided on the Brier rounded to 12 decimals, then by the prereg's order.
+ZERO SURVIVING MASS (§3, correction (8)): M2 applies M1's truncation, and M1's rule is "if
+nothing survives, exclude the event and count it". So wherever M2 is evaluated, an event with no
+surviving mass is excluded from that evaluation and counted: in the fit, per grid β (so the
+objective's population can differ across β); in scoring, at the frozen β, from M2's sample only.
+M1 is unaffected.
+
+THE FIT compares the UNROUNDED mean Brier; the prereg's tie order applies only on exact equality.
+THE COST CHECK is integer centicents end to end (correction (6) and (8)).
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -40,19 +44,27 @@ def m1(row: dict) -> list[float] | None:
     return mb.m1_probs(row["q"], row["edges"], row["floor_f"], bool(row["floor_tenths"]))
 
 
-def m2(row: dict, beta: tuple[float, float]) -> tuple[list[float] | None, bool]:
-    """(M2's forecast, whether it fell back to M1 because no mass survived)."""
+def m2(row: dict, beta: tuple[float, float]) -> list[float] | None:
+    """M2's forecast, or None when no mass survives (excluded and counted, §3)."""
     s = beta[0] * row["A"] + beta[1] * row["N"]
-    p = mb.m2_probs(row["q"], row["edges"], s, row["floor_f"], bool(row["floor_tenths"]))
-    return (p, False) if p is not None else (m1(row), True)
+    return mb.m2_probs(row["q"], row["edges"], s, row["floor_f"], bool(row["floor_tenths"]))
 
 
-def mean_brier(rows: Sequence[dict], beta: tuple[float, float]) -> float:
-    total = 0.0
+def forecast(row: dict, member: str, beta: tuple[float, float]) -> list[float] | None:
+    return m1(row) if member == "M1" else m2(row, beta)
+
+
+def mean_brier(rows: Sequence[dict], beta: tuple[float, float]) -> tuple[float | None, int]:
+    """(M2's mean event Brier over the events with surviving mass, how many were excluded)."""
+    total, n, excluded = 0.0, 0, 0
     for r in rows:
-        p, _ = m2(r, beta)
-        total += mb.brier(p, r["_w"])  # type: ignore[arg-type]
-    return total / len(rows)
+        p = m2(r, beta)
+        if p is None:
+            excluded += 1
+            continue
+        total += mb.brier(p, r["_w"])
+        n += 1
+    return (total / n if n else None), excluded
 
 
 def _labelled(rows: Sequence[dict]) -> list[dict]:
@@ -65,12 +77,15 @@ def _labelled(rows: Sequence[dict]) -> list[dict]:
 
 
 def fit_beta(rows: Sequence[dict]) -> tuple[tuple[float, float], float]:
-    """§3's grid fit on the kept, labelled TRAIN′ events: (β, its mean event Brier)."""
+    """§3's grid fit on the kept, labelled TRAIN′ events: (β, its mean event Brier). Unrounded
+    comparison; ties (exact equality) go to the smallest |β₁|+|β₂|, then β₁, then β₂."""
     data = _labelled(rows)
     best = None
     for b1 in GRID:
         for b2 in GRID:
-            score = round(mean_brier(data, (b1, b2)), 12)
+            score, _ = mean_brier(data, (b1, b2))
+            if score is None:
+                continue
             key = (score, round(abs(b1) + abs(b2), 2), b1, b2)
             if best is None or key < best:
                 best = key
@@ -78,9 +93,25 @@ def fit_beta(rows: Sequence[dict]) -> tuple[tuple[float, float], float]:
     return (best[2], best[3]), best[0]
 
 
+def grid_exclusions(rows: Sequence[dict]) -> dict:
+    """How many events lose all M2 mass anywhere on the grid, and at how many grid βs."""
+    data = _labelled(rows)
+    events: set[str] = set()
+    betas = 0
+    for b1 in GRID:
+        for b2 in GRID:
+            hit = [r["event"] for r in data if m2(r, (b1, b2)) is None]
+            if hit:
+                betas += 1
+                events.update(hit)
+    return {"events": sorted(events), "betas": betas, "of_betas": len(GRID) ** 2}
+
+
 @dataclass(frozen=True)
 class Gains:
     by_date: dict[str, list[float]]  # date -> per-event gains, B_market - B_member
+    excluded: int = 0  # events with no surviving mass (M2 only)
+    events: list[str] = field(default_factory=list)
 
     @property
     def n(self) -> int:
@@ -89,10 +120,16 @@ class Gains:
 
 def gains(rows: Sequence[dict], member: str, beta: tuple[float, float]) -> Gains:
     by_date: dict[str, list[float]] = defaultdict(list)
+    excluded = 0
+    kept: list[str] = []
     for r in _labelled(rows):
-        p = m1(r) if member == "M1" else m2(r, beta)[0]
-        by_date[r["day"]].append(mb.brier(r["q"], r["_w"]) - mb.brier(p, r["_w"]))  # type: ignore[arg-type]
-    return Gains(dict(sorted(by_date.items())))
+        p = forecast(r, member, beta)
+        if p is None:
+            excluded += 1
+            continue
+        by_date[r["day"]].append(mb.brier(r["q"], r["_w"]) - mb.brier(p, r["_w"]))
+        kept.append(r["event"])
+    return Gains(dict(sorted(by_date.items())), excluded, kept)
 
 
 def mu_se(sums: Sequence[float], counts: Sequence[int]) -> tuple[float, float]:
@@ -113,9 +150,12 @@ def seed_from_sha256(hexdigest: str) -> int:
     return int.from_bytes(bytes.fromhex(hexdigest)[:8], "big")
 
 
-def bootstrap_lb(g: Gains, seed: int, reps: int = B_REPS, block: int = BLOCK) -> dict:
-    """§4's bootstrap-t over dates, circular blocks of ``block`` (correction (5): fixed at 3)."""
+def bootstrap_lb(g: Gains, seed: int, reps: int = B_REPS, block: int = BLOCK) -> dict | None:
+    """§4's bootstrap-t over dates, circular blocks of ``block`` (correction (5): fixed at 3).
+    None for an empty sample (no statistic exists)."""
     dates = list(g.by_date)
+    if not dates:
+        return None
     sums = np.array([math.fsum(g.by_date[d]) for d in dates])
     counts = np.array([len(g.by_date[d]) for d in dates])
     mu, se = mu_se(sums.tolist(), counts.tolist())
@@ -143,16 +183,15 @@ def fee_centicents(price_cents: int, contracts: int = 1) -> int:
     """Kalshi's taker fee in centicents (0.01¢), per the primary Fee Schedule (July 7, 2026):
     "fees = round up(M x 0.07 x C x P x (1-P))", "round up = rounds up such that the fee +
     positionCost is rounded to a centicent". KXHIGH* is not a non-standard series, so M = 1.
-    In centicents that is ceil(7·C·P·(100−P)/100) with P in cents. (Pre-unseal correction:
-    the prereg's kalshi_fee_cents rounds up to a whole cent.)"""
+    In centicents that is ceil(7·C·P·(100−P)/100) with P in cents (correction (6))."""
     if price_cents <= 0 or price_cents >= 100 or contracts <= 0:
         return 0
     return -(-(7 * contracts * price_cents * (100 - price_cents)) // 100)
 
 
-def trade_pnl(p: float, bid: int | None, ask: int | None, y: int) -> float | None:
-    """§5, one leg: the net P&L in cents of the one contract the rule trades, or None.
-    Computed in centicents, so a cheap-tail fee is never rounded to a whole cent."""
+def trade_pnl(p: float, bid: int | None, ask: int | None, y: int) -> int | None:
+    """§5, one leg: the net P&L in integer CENTICENTS of the one contract the rule trades, or
+    None. Only the qualification compares the member's (float) probability; the P&L is exact."""
     yes = ask if ask is not None and ask <= 99 else None
     no_bid = bid if bid is not None and bid >= 1 else None
     if yes is not None and no_bid is not None and yes <= no_bid:
@@ -163,34 +202,57 @@ def trade_pnl(p: float, bid: int | None, ask: int | None, y: int) -> float | Non
     if buy_yes and buy_no:
         return None
     if buy_yes and yes is not None:
-        return (10_000 * y - 100 * yes - fee_centicents(yes)) / 100
+        return 10_000 * y - 100 * yes - fee_centicents(yes)
     if buy_no and no_bid is not None:
         price = 100 - no_bid
-        return (10_000 * (1 - y) - 100 * price - fee_centicents(price)) / 100
+        return 10_000 * (1 - y) - 100 * price - fee_centicents(price)
     return None
 
 
 def cost_check(rows: Sequence[dict], member: str, beta: tuple[float, float]) -> dict:
-    data = _labelled(rows)
-    total, trades = 0.0, 0
-    for r in data:
-        p = m1(r) if member == "M1" else m2(r, beta)[0]
+    """§5 over the member's own sample (M2 excludes zero-mass events). Integer centicents to the
+    strict > 0 comparison: an exact break-even fails."""
+    total_cc, trades, events = 0, 0, 0
+    for r in _labelled(rows):
+        p = forecast(r, member, beta)
+        if p is None:
+            continue
+        events += 1
         for i, leg in enumerate(r["legs"]):
-            pnl = trade_pnl(p[i], leg["bid"], leg["ask"], 1 if i == r["_w"] else 0)  # type: ignore[index]
+            pnl = trade_pnl(p[i], leg["bid"], leg["ask"], 1 if i == r["_w"] else 0)
             if pnl is not None:
-                total += pnl
+                total_cc += pnl
                 trades += 1
-    mean = total / len(data) if data else 0.0
-    return {"events": len(data), "trades": trades, "pnl_cents": total, "mean_cents": mean,
-            "passes": trades > 0 and mean > 0}  # fmt: skip
+    return {
+        "events": events,
+        "trades": trades,
+        "pnl_centicents": total_cc,
+        "mean_cents": total_cc / 100 / events if events else 0.0,  # reporting only
+        "passes": trades > 0 and total_cc > 0,
+    }
 
 
-def member_verdict(boot: dict, cost: dict) -> str:
+def member_verdict(boot: dict | None, cost: dict) -> str:
+    if boot is None:
+        return "NO-GO"
     if boot["lb"] > 0 and boot["mu"] >= DELTA_MIN and cost["passes"]:
         return "GO-BUILD"
     if boot["lb"] > 0:
         return "GO-MEASURE"
     return "NO-GO"
+
+
+def member_reason(boot: dict | None, cost: dict) -> str | None:
+    """§6's reason, separately: insufficient sample, gain criterion unmet, or cost check failed."""
+    if boot is None:
+        return "insufficient sample (no eligible events)"
+    if boot["lb"] <= 0:
+        return "gain criterion unmet (LB <= 0)"
+    if boot["mu"] < DELTA_MIN:
+        return "gain criterion unmet (mu < Delta_min)"
+    if not cost["passes"]:
+        return "cost check failed"
+    return None
 
 
 def decision(verdicts: dict[str, str], dates: int, events: int) -> str:

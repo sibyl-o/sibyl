@@ -3,7 +3,9 @@
 
 Writes ``--out`` (JSON):
 - β and the mean event Brier of M2, M1 and the market on the kept, labelled TRAIN′ events;
-- how many events M2 sends to its declared M1 fallback at β (stats.m2);
+- the events with no surviving M2 mass, excluded and counted per β (correction (8)): at the
+  fitted β, and anywhere on the grid;
+- it refuses any input but the frozen TRAIN′ file (``--expect-sha256``) and TRAIN′'s rows;
 - the report-only CV: 5 contiguous date folds, each refit on the other four, with the
   held-out mean gain (§3: they never change the registered fit);
 - the lag-1 autocorrelation of M2's date-level mean gains (§4), REPORTED only, since correction
@@ -15,6 +17,7 @@ Writes ``--out`` (JSON):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import sys
@@ -22,6 +25,7 @@ from pathlib import Path
 
 from sibyl.research.weather_v4 import members as mb
 from sibyl.research.weather_v4 import stats as st
+from sibyl.research.weather_v4.fetch_plan import TRAIN_PRIME
 
 
 def load(path: Path) -> list[dict]:
@@ -63,11 +67,20 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--train", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--expect-sha256", required=True, help="the frozen TRAIN′ file's sha256")
     args = ap.parse_args(argv)
-    rows = load(args.train)
+    raw = args.train.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != args.expect_sha256:
+        print("refusing: the input is not the frozen TRAIN′ file", file=sys.stderr)
+        return 1
+    rows = [json.loads(x) for x in raw.decode().splitlines() if x.strip()]
+    first, last = (d.isoformat() for d in TRAIN_PRIME)
+    if any(r["split"] != "train_prime" or not first <= r["day"] <= last for r in rows):
+        print("refusing: a row is outside TRAIN′ (split or date)", file=sys.stderr)
+        return 1
     beta, brier_m2 = st.fit_beta(rows)
     data = st._labelled(rows)
-    fallback = sum(1 for r in data if st.m2(r, beta)[1])
+    zero_at_beta = sum(1 for r in data if st.m2(r, beta) is None)
     b_market = sum(mb.brier(r["q"], r["_w"]) for r in data) / len(data)
     m1_forecasts = [st.m1(r) for r in data]
     if any(p is None for p in m1_forecasts):  # a kept event passed floor_kills_all
@@ -99,7 +112,8 @@ def main(argv: list[str] | None = None) -> int:
         "dates": len(days),
         "label_not_unique": sum(1 for r in rows if r["excluded"] is None and st.winner(r) is None),
         "brier": {"market": b_market, "M1": b_m1, "M2": brier_m2},
-        "m2_fallback_to_m1": fallback,
+        "m2_zero_mass_excluded_at_beta": zero_at_beta,
+        "m2_zero_mass_on_grid": st.grid_exclusions(rows),
         "cv_report_only": cv,
         "lag1_autocorr_date_mean_gain_M2": lag1(date_means),
         "rho_icc_event_gain_M2": icc(list(g.by_date.values())),
@@ -110,7 +124,11 @@ def main(argv: list[str] | None = None) -> int:
     args.out.write_text(json.dumps(out, indent=1))
     print(
         json.dumps(
-            {k: out[k] for k in ("beta", "events", "dates", "brier", "m2_fallback_to_m1")}, indent=1
+            {
+                k: out[k]
+                for k in ("beta", "events", "dates", "brier", "m2_zero_mass_excluded_at_beta")
+            },
+            indent=1,
         )
     )
     return 0

@@ -130,13 +130,10 @@ def assemble(
     row.update(A=a.value if a else None, A_nbh_tmp=a.nbh_tmp if a else None,
                A_cycle=_iso(a.cycle) if a else None, A_depth=a.depth if a else None)  # fmt: skip
 
-    if q and edges and floor:
-        dead = mb.dead_cells(edges, floor[0], floor[1])
-        row["floor_active"] = any(dead)
-        if mb.m1_probs(q, edges, floor[0], floor[1]) is None:
-            reasons.append("floor_kills_all")
-    else:
-        row["floor_active"] = None
+    # floor_active (the overlap report's flag) reads only the edges and the floor, never q.
+    row["floor_active"] = any(mb.dead_cells(edges, floor[0], floor[1])) if edges and floor else None
+    if q and edges and floor and mb.m1_probs(q, edges, floor[0], floor[1]) is None:
+        reasons.append("floor_kills_all")
 
     used = []
     if pick:
