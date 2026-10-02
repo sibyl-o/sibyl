@@ -321,3 +321,11 @@ def test_load_signer_needs_both_paths_not_just_one(tmp_path, only):
     env = _key_files(tmp_path, pem)
     with pytest.raises(br.ConfigError, match="must both be set"):
         br.load_signer({only: env[only]})
+
+
+def test_a_no_side_level_in_yes_leg_pricing_is_a_no_bid_at_one_minus_p():
+    assert br.USE_YES_PRICE is True  # the convention every stored orderbook frame carries
+    assert br.no_leg_price("0.4600") == "0.5400"
+    assert br.no_leg_price("0.0100") == "0.9900" and br.no_leg_price("0.9900") == "0.0100"
+    with pytest.raises((ValueError, ArithmeticError)):
+        br.no_leg_price(0.46)  # never a float

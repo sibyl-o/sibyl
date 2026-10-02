@@ -409,3 +409,10 @@ def in_maintenance(now: datetime) -> bool:
     """Kalshi's weekly maintenance, Thursday 03:00-05:00 America/New_York (the docs)."""
     local = now.astimezone(ZoneInfo("America/New_York"))
     return local.weekday() == 3 and 3 <= local.hour < 5
+
+
+def no_leg_price(yes_leg_price: str) -> str:
+    """Under ``use_yes_price=true`` (``USE_YES_PRICE``), a NO-side level arrives in YES-leg
+    pricing: a no-side level at ``p`` is a NO bid at ``1 - p`` in no-leg terms. Exact Decimal
+    arithmetic: ``"0.4600"`` -> ``"0.5400"``."""
+    return str(Decimal("1") - Decimal(decimal_str(yes_leg_price)))
