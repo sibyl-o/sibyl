@@ -69,7 +69,12 @@ def main(argv: list[str] | None = None) -> int:
     data = st._labelled(rows)
     fallback = sum(1 for r in data if st.m2(r, beta)[1])
     b_market = sum(mb.brier(r["q"], r["_w"]) for r in data) / len(data)
-    b_m1 = sum(mb.brier(st.m1(r), r["_w"]) for r in data) / len(data)  # type: ignore[arg-type]
+    m1_forecasts = [st.m1(r) for r in data]
+    if any(p is None for p in m1_forecasts):  # a kept event passed floor_kills_all
+        raise SystemExit("a kept TRAIN′ event has no M1 forecast")
+    b_m1 = math.fsum(
+        mb.brier(p, r["_w"]) for p, r in zip(m1_forecasts, data, strict=True) if p
+    ) / len(data)
     days = sorted({r["day"] for r in data})
     folds = [days[k * len(days) // 5 : (k + 1) * len(days) // 5] for k in range(5)]
     cv = []
