@@ -77,7 +77,9 @@ Exit codes::
     0  ran; nothing left to correct and no contradiction needs a human. NOT "the ledger
        agrees with every usable determination": a usable, binary capture the venue has not
        FINALIZED is counted under `not_finalized:` and skipped, so a real disagreement can
-       sit behind an exit 0 until the venue settles it. Re-run after it does.
+       sit behind an exit 0 until the venue settles it. Re-run after it does. A market
+       under the venue's OUTCOME REVIEW (#2394) is held the same way, named in the report
+       ("UNDER OUTCOME REVIEW, held"), until a later usable finalized capture.
     2  ran; found rows to correct, or contradictory captures needing resolution
     1  BROKEN -- could not measure
 """
@@ -127,6 +129,48 @@ _FINALIZED = "lower(d.venue_status) = 'finalized'"
 # A usable capture whose result is a verdict we can score. Case-folded: PostgreSQL `IN`
 # is case-sensitive, so a venue that ever answered `'YES'` would be invisible.
 _BINARY_VERDICT = "lower(d.venue_result) IN ('yes','no')"
+
+# A market under the venue's OUTCOME REVIEW (#2394; Rule 7.1(a): settlement occurs on the
+# Outcome Review Committee's determination): a confirmed, error-free capture at `disputed`
+# or `amended` that no LATER confirmed, error-free, USABLE `finalized` capture answers. The
+# same chronology as `determination_store` (its `_REVIEW_ROW_SQL` / `_FINAL_ROW_SQL`,
+# aliased), copied for the reason `_FINALIZED` is and pinned equal by the same test. Such a
+# ticker is neither corrected nor released: a review capture with an empty result drops out
+# of `_USABLE`, so without this the newest USABLE capture would be the pre-review verdict.
+#
+# The releasing capture must carry a RESULT (#2394 round 2 H1). A later finalized '' is the
+# committee saying nothing a row can be checked against (the store reads it unreadable);
+# released by it, `--apply` wrote the pre-review YES and the release freed it. A later
+# finalized 'scalar' does release, and `_CONTRADICTORY_EXISTS` then holds a pre-review
+# yes/no beside it, so neither is written. Scoped to the ledger row's domain.
+_REVIEW_ROW = (
+    "(r.fetch_error IS NULL AND r.attachment = 'confirmed' "
+    "AND lower(r.venue_status) IN ('disputed', 'amended'))"
+)
+_FINAL_ROW = (
+    "(f.fetch_error IS NULL AND f.attachment = 'confirmed' AND lower(f.venue_status) = 'finalized')"
+)
+_UNDER_REVIEW_EXISTS = f"""
+        SELECT 1 FROM venue_determination r
+        WHERE r.requested_ticker = l.contract_id AND r.domain = l.domain AND {_REVIEW_ROW}
+          AND NOT EXISTS (
+            SELECT 1 FROM venue_determination f
+            WHERE f.requested_ticker = r.requested_ticker AND f.domain = r.domain
+              AND {_FINAL_ROW}
+              AND f.venue_result IS NOT NULL AND f.venue_result <> ''
+              AND f.fetched_at > r.fetched_at
+          )
+"""
+
+# Standalone form, for the report: the settled tickers the review exclusion holds back.
+_UNDER_REVIEW_SQL = f"""
+    SELECT DISTINCT l.contract_id
+    FROM alpha_event_ledger l
+    WHERE l.domain = %s
+      AND l.settled_at IS NOT NULL
+      AND NOT COALESCE(l.is_backtest, FALSE)
+      AND EXISTS ({_UNDER_REVIEW_EXISTS})
+"""
 
 # Reason strings this script has EVER written. Un-quarantine must recognise all of them,
 # and must never touch a quarantine some other process owns (notably
@@ -205,6 +249,7 @@ _LEDGER_VS_VENUE_SQL = f"""
     WHERE l.domain = %s
       AND l.settled_at IS NOT NULL
       AND NOT COALESCE(l.is_backtest, FALSE)
+      AND NOT EXISTS ({_UNDER_REVIEW_EXISTS})
     ORDER BY l.contract_id
 """
 
@@ -301,6 +346,7 @@ _RELEASE_WHERE = f"""
           AND {_USABLE} AND {_BINARY_VERDICT}
       )
       AND NOT EXISTS ({_CONTRADICTORY_EXISTS})
+      AND NOT EXISTS ({_UNDER_REVIEW_EXISTS})
 """
 
 _UNQUARANTINE_SQL = f"""
@@ -462,6 +508,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         contradictory = {r[0] for r in db.fetch_all(_CONTRADICTORY_SQL, (DOMAIN, DOMAIN))}
+        under_review = sorted(r[0] for r in db.fetch_all(_UNDER_REVIEW_SQL, (DOMAIN,)))
         rows = db.fetch_all(_LEDGER_VS_VENUE_SQL, (DOMAIN, DOMAIN))
     except Exception as exc:  # noqa: BLE001
         print(f"BROKEN: cannot read the ledger: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -561,6 +608,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         for t in sorted(contradictory)[:10]:
             print(f"      ? {t}")
+    if under_review:
+        print(
+            f"  UNDER OUTCOME REVIEW, held    : {len(under_review)} ticker(s) — the venue has "
+            "not finalized a verdict after its review; neither corrected nor released."
+        )
+        for t in under_review[:10]:
+            print(f"      ~ {t}")
     for k in sorted(counts):
         if k.startswith("not_finalized:"):
             print(f"  {k:<30}: {counts[k]}")
@@ -606,6 +660,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "counts": dict(counts),
                     "contradictory_tickers": sorted(contradictory),
+                    "under_review_tickers": under_review,
                     "capture": capture,
                     "written": written,
                     "unquarantined": unq,

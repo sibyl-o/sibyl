@@ -197,6 +197,8 @@ def _held_on_final(cid: str, verdicts: VenueVerdicts) -> str:
 
 def _why_not_final(cid: str, verdicts: VenueVerdicts) -> str:
     """Why the store holds no final determination for ``cid``, in the report's words."""
+    if cid in verdicts.under_review:
+        return "the venue's outcome review is outstanding (#2394)"
     if cid in verdicts.contradictory:
         return "its captures contradict each other"
     if cid in verdicts.unreadable:

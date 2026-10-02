@@ -5,11 +5,11 @@ behaviour lives in a query. These run the real queries on rows the real store wr
 
 * B6 (#2394), a market under outcome review. Rule 7.1 lets the venue review an outcome,
   and its API reports the review as the market statuses ``disputed`` and ``amended``
-  (OpenAPI v3.31.0; the R4 weather research, §1.5-1.6). Those statuses are dropped by the
-  status FILTERs of ``_VERDICTS_FOR_TICKERS`` (``determination_store.py``) before any row
-  dict exists. The ruling (tau, 2026-09-27): any capture at a review status BLOCKS
-  labelling, the 24 h fallback included, until a LATER ``finalized`` capture, and the
-  block is named.
+  (OpenAPI v3.31.0; the R4 weather research, §1.5-1.6). Until #2394 those statuses were
+  dropped by the status FILTERs of ``_VERDICTS_FOR_TICKERS`` (``determination_store.py``)
+  before any row dict existed. The ruling (tau, 2026-09-27), now handled: any capture at a
+  review status BLOCKS labelling, the 24 h fallback included, until a LATER ``finalized``
+  capture, and the block is named (``VenueVerdicts.under_review``).
 * B3 (#2393), the agreement check's ORPHAN count (``_VENUE_SETTLED_SQL``) and a
   ``result='scalar'`` capture.
 * B4 (#2395), a verdict the venue publishes after 24 h, swept with the store INSERTing the
@@ -143,15 +143,17 @@ def _require_absent(tx: _Tx, tickers: Iterable[str]) -> None:
     require(not present, f"rows for these tickers already exist: {present}")
 
 
-def _insert(tx: _Tx, ticker: str, result: str, status: str, at: datetime) -> None:
+def _insert(tx: _Tx, ticker: str, result: str, status: str, at: datetime, *,
+            fetch_error: str | None = None, attachment: str = "confirmed") -> None:  # fmt: skip
     tx.execute(
         "INSERT INTO venue_determination (determination_id, venue_ticker, "
         "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
         "http_status, fetch_error, attachment, source_url) VALUES "
-        "(%s, %s, %s, %s, 'kalshi', %s, %s, %s, 200, NULL, 'confirmed', "
+        "(%s, %s, %s, %s, 'kalshi', %s, %s, %s, 200, %s, %s, "
         "'https://example.invalid')",
-        (str(uuid.uuid4()), ticker, ticker, DOMAIN, result, status, at),
-    )
+        (str(uuid.uuid4()), ticker, ticker, DOMAIN, result, status, at, fetch_error,
+         attachment),
+    )  # fmt: skip
 
 
 def _record(tx: _Tx, det: Any) -> None:
@@ -219,12 +221,11 @@ def test_a_failure_mid_transaction_leaves_no_row(sibyl_db):
     assert row is not None and row["n"] == 0
 
 
-#: Every R4 xfail in this file (see the unit half's discipline tests for the rest).
-EXPECTED_XFAILS = frozenset(
-    {
-        "test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict",
-    }
-)
+#: Every R4 xfail in this file (see the unit half's discipline tests for the rest). B3
+#: (#2393) and B6 (#2394) were its two; both are handled, so none remains. A PLAIN
+#: assignment: scripts/check_r4.py reads the registry as an ``ast.Assign``, and an
+#: annotated one reads as "no readable EXPECTED_XFAILS" (R4 then FAILs closed).
+EXPECTED_XFAILS = frozenset()
 
 
 def test_every_collected_xfail_expects_only_the_requirement(request):
@@ -268,12 +269,6 @@ def _verdicts(
         ),
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=RequirementUnmet,
-    reason="#2394: a capture at a review status (disputed/amended) blocks labelling, the "
-    "24h fallback included, until a LATER finalized capture; the block is named",
-)
 def test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict(
     sibyl_db: Any, captures: tuple[tuple[str, str, datetime], ...]
 ) -> None:
@@ -282,12 +277,13 @@ def test_b6_a_market_under_review_is_never_labelled_on_its_pre_review_verdict(
     with requirement():
         assert settle is None, f"settled on the pre-review verdict: {settle}"
         assert ticker not in v.decided, f"decided while under review: {v.decided}"
+    assert v.under_review == frozenset({ticker})  # the block is NAMED (#2394)
 
 
 def test_b6_control_without_a_review_the_24h_fallback_settles(sibyl_db: Any) -> None:
     """The same determined capture with no review status: past 24 h it settles under the
-    named fallback, today and after #2394. So the xfail above tests the REVIEW, not the
-    fallback."""
+    named fallback, today and after #2394. So the review test above (B6's former strict
+    xfail) tests the REVIEW, not the fallback."""
     from sibyl.reality.determination_store import SETTLE_REASON_UNFINALIZED
 
     ticker, v, settle = _verdicts(sibyl_db, (REVIEW[0],))
@@ -304,6 +300,163 @@ def test_b6_control_a_later_finalized_capture_releases_the_review(sibyl_db: Any)
     ticker, v, settle = _verdicts(sibyl_db, released)
     assert v.decided == {ticker: False}
     assert settle == (False, SETTLE_REASON_FINAL)
+
+
+def _review_read(sibyl_db: Any, rows: tuple[tuple[Any, ...], ...], *, as_of: Any = None) -> Any:
+    """Insert ``rows`` ((result, status, at[, fetch_error, attachment])) for one fresh
+    ticker and read them back through the REAL query, optionally as of an instant."""
+    from sibyl.reality.determination_store import venue_verdicts
+
+    ticker = f"KXTESTR4B6{uuid.uuid4().hex[:8].upper()}-B68.5"
+    with _transaction(sibyl_db) as tx:
+        for result, status, at, *rest in rows:
+            err, att = (rest + [None, "confirmed"])[:2] if rest else (None, "confirmed")
+            _insert(tx, ticker, result, status, at, fetch_error=err, attachment=att)
+        v = venue_verdicts([ticker], domain=DOMAIN, db=tx, as_of=as_of)
+    require(v.lookup_failed is False, "the verdict read failed")
+    return ticker, v
+
+
+def test_b6_a_review_with_an_empty_result_still_blocks(sibyl_db: Any) -> None:
+    """The schema's ``result`` enum allows ``''``: a review is the STATUS. The statement
+    admits a confirmed, error-free review row whatever its result."""
+    ticker, v = _review_read(sibyl_db, (REVIEW[0], ("", "disputed", T0 + timedelta(hours=2))))
+    assert v.under_review == frozenset({ticker}) and ticker not in v.decided
+
+
+@pytest.mark.parametrize(
+    ("final_after", "released"),
+    [(timedelta(0), False), (timedelta(microseconds=1), True)],
+    ids=["finalized-at-the-same-instant", "a-microsecond-later"],
+)
+def test_b6_only_a_strictly_later_finalized_capture_releases(
+    sibyl_db: Any, final_after: timedelta, released: bool
+) -> None:
+    review_at = T0 + timedelta(hours=2)
+    ticker, v = _review_read(
+        sibyl_db,
+        (REVIEW[0], ("yes", "disputed", review_at), ("no", "finalized", review_at + final_after)),
+    )
+    if released:
+        assert v.decided == {ticker: False} and v.under_review == frozenset()
+    else:
+        assert v.under_review == frozenset({ticker}) and ticker not in v.decided
+
+
+def test_b6_an_amended_capture_alone_blocks(sibyl_db: Any) -> None:
+    """``amended`` is a review status in its own right, not only after ``disputed``."""
+    ticker, v = _review_read(
+        sibyl_db, (("yes", "finalized", T0), ("no", "amended", T0 + timedelta(hours=3)))
+    )
+    assert v.under_review == frozenset({ticker})
+
+
+def test_b6_a_review_after_the_release_blocks_again(sibyl_db: Any) -> None:
+    """The LATEST review counts: reviewed, finalized, then reviewed again is blocked."""
+    ticker, v = _review_read(
+        sibyl_db,
+        (
+            ("yes", "disputed", T0),
+            ("no", "finalized", T0 + timedelta(hours=5)),
+            ("no", "disputed", T0 + timedelta(hours=9)),
+        ),
+    )
+    assert v.under_review == frozenset({ticker})
+
+
+def test_b6_the_latest_finalized_capture_releases_a_review_between_two(sibyl_db: Any) -> None:
+    """Finalized YES, reviewed, then finalized NO by the committee: the LATEST finalized
+    capture is after the review, so it releases (two disagreeing finalized captures then
+    read as a contradiction, never resolved by recency)."""
+    ticker, v = _review_read(
+        sibyl_db,
+        (
+            ("yes", "finalized", T0),
+            ("yes", "disputed", T0 + timedelta(hours=2)),
+            ("no", "finalized", T0 + timedelta(hours=26)),
+        ),
+    )
+    assert v.under_review == frozenset() and v.contradictory == frozenset({ticker})
+
+
+def test_b6_a_later_finalized_capture_with_no_result_releases_into_unreadable(
+    sibyl_db: Any,
+) -> None:
+    """Panel G3: the release clock reads every confirmed, error-free finalized row, so a
+    later finalized '' releases the block; the venue's word is then nothing we can score,
+    never the pre-review verdict."""
+    ticker, v = _review_read(sibyl_db, (*REVIEW, ("", "finalized", T0 + timedelta(hours=26))))
+    assert v.under_review == frozenset() and v.decided == {}
+    assert v.unreadable == frozenset({ticker})
+
+
+@pytest.mark.parametrize(
+    ("fetch_error", "attachment"),
+    [("http 503", "confirmed"), (None, "unverifiable")],
+    ids=["a-failed-fetch", "another-market's-answer"],
+)
+def test_b6_control_a_later_finalized_row_that_is_not_this_market_s_word_does_not_release(
+    sibyl_db: Any, fetch_error: Any, attachment: str
+) -> None:
+    ticker, v = _review_read(
+        sibyl_db,
+        (*REVIEW, ("no", "finalized", T0 + timedelta(hours=26), fetch_error, attachment)),
+    )
+    assert v.under_review == frozenset({ticker})
+
+
+def test_b6_control_a_finalized_capture_with_no_result_alone_is_still_absent(
+    sibyl_db: Any,
+) -> None:
+    """The R4 B11 shape (finalized, no result), now ADMITTED for the release clock: with no
+    review it is absent, exactly as before."""
+    ticker, v = _review_read(sibyl_db, (("", "finalized", T0),))
+    assert ticker not in v.decided and ticker not in v.unreadable
+    assert v.under_review == frozenset()
+
+
+def test_b6_a_later_determined_capture_does_not_release(sibyl_db: Any) -> None:
+    """The ruling: only a LATER finalized capture releases the review."""
+    ticker, v = _review_read(
+        sibyl_db,
+        (*REVIEW, ("no", "determined", T0 + timedelta(hours=22))),
+    )
+    assert v.under_review == frozenset({ticker})
+
+
+@pytest.mark.parametrize(
+    ("fetch_error", "attachment"),
+    [("http 503", "confirmed"), (None, "unverifiable")],
+    ids=["a-failed-fetch", "another-market's-answer"],
+)
+def test_b6_control_a_review_row_that_is_not_this_market_s_word_does_not_block(
+    sibyl_db: Any, fetch_error: Any, attachment: str
+) -> None:
+    ticker, v = _review_read(
+        sibyl_db,
+        (("yes", "finalized", T0), ("yes", "disputed", T0 + timedelta(hours=2), fetch_error,
+                                    attachment)),
+    )  # fmt: skip
+    assert v.decided == {ticker: True} and v.under_review == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("as_of", "blocked"),
+    [(T0 + timedelta(hours=2), True), (T0 + timedelta(hours=2) - timedelta(microseconds=1), False)],
+    ids=["at-the-review", "a-microsecond-before"],
+)
+def test_b6_the_review_reads_as_of_the_instant_asked(
+    sibyl_db: Any, as_of: datetime, blocked: bool
+) -> None:
+    """S3a-2a's as-of bound applies to review rows too: a review fetched after a look
+    does not block that look's labels."""
+    ticker, v = _review_read(
+        sibyl_db,
+        (("yes", "finalized", T0), ("yes", "disputed", T0 + timedelta(hours=2))),
+        as_of=as_of,
+    )
+    assert (v.under_review == frozenset({ticker})) is blocked
+    assert (ticker in v.decided) is (not blocked)
 
 
 # ══ B3: the agreement check's orphan count sees a 'scalar' capture ══════════════════
@@ -498,3 +651,48 @@ def test_b11_each_shape_reaches_the_scorer_as_no_verdict(sibyl_db: Any, shape: s
 def test_b11_control_the_same_leg_with_its_verdict_is_scored(sibyl_db: Any) -> None:
     r = _score_recorded(sibyl_db, "finalized")
     assert r.n_observations == 3, r.notes
+
+
+@pytest.mark.parametrize(
+    ("later_value", "expected"),
+    [("0.9900", 99), ("0.98", None)],
+    ids=["the-same-price-is-fractional", "a-different-price-is-unreadable"],
+)
+def test_b6_a_price_under_review_is_blocked_then_reads_the_venues_exact_cents(
+    sibyl_db: Any, later_value: str, expected: int | None
+) -> None:
+    """#2394 round 2 P2 (OpenAI-6, GLM-1, Kimi-1), on real PostgreSQL through the REAL
+    statement: a market FINALIZED at a last fair price ('scalar', 0.9900), then put under
+    review, is ``under_review``, never ``fractional``; as of an instant before the
+    release it still is. A later finalized capture at the same price releases it into
+    ``fractional`` at exactly 99 cents. At a different price the two finalized prices
+    disagree, so it is ``unreadable`` (B3's rule), never a guessed price."""
+    from sibyl.reality.determination_store import venue_verdicts
+
+    ticker = f"KXTESTR4B6{uuid.uuid4().hex[:8].upper()}-B68.5"
+
+    def ins(tx: _Tx, result: str, status: str, at: datetime, value: str | None) -> None:
+        tx.execute(
+            "INSERT INTO venue_determination (determination_id, venue_ticker, "
+            "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
+            "http_status, fetch_error, attachment, source_url, venue_settlement_value) "
+            "VALUES (%s, %s, %s, %s, 'kalshi', %s, %s, %s, 200, NULL, 'confirmed', "
+            "'https://example.invalid', %s)",
+            (str(uuid.uuid4()), ticker, ticker, DOMAIN, result, status, at, value),
+        )
+
+    with _transaction(sibyl_db) as tx:
+        ins(tx, "scalar", "finalized", T0, "0.9900")
+        ins(tx, "", "disputed", T0 + timedelta(hours=1), None)
+        reviewed = venue_verdicts([ticker], domain=DOMAIN, db=tx)
+        ins(tx, "scalar", "finalized", T0 + timedelta(hours=2), later_value)
+        released = venue_verdicts([ticker], domain=DOMAIN, db=tx)
+        before = venue_verdicts([ticker], domain=DOMAIN, db=tx, as_of=T0 + timedelta(hours=1.5))
+    require(not (reviewed.lookup_failed or released.lookup_failed), "a verdict read failed")
+    assert reviewed.under_review == frozenset({ticker}) and reviewed.fractional == {}
+    assert before.under_review == frozenset({ticker}) and before.fractional == {}
+    assert released.under_review == frozenset()
+    if expected is None:
+        assert released.fractional == {} and released.unreadable == frozenset({ticker})
+    else:
+        assert released.fractional == {ticker: expected}

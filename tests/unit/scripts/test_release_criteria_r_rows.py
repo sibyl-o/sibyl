@@ -271,8 +271,9 @@ def test_production_capture_reads_as_measured(tmp_path: Path) -> None:
     # R4/weather is DERIVED from the R4 fixture registry (tau's ruling, 2026-09-30), never
     # a hard-coded string: FAIL naming each unhandled branch and its issue.
     assert rows["R4/weather"][0] == "FAIL", rows["R4/weather"]
-    assert "B6 #2394" in rows["R4/weather"][1] and "B9 #2397" in rows["R4/weather"][1]
+    assert "B9 #2397" in rows["R4/weather"][1]
     assert "B3 #2393" not in rows["R4/weather"][1], "B3 was fixed by #2393"
+    assert "B6 #2394" not in rows["R4/weather"][1], "B6 was fixed by #2394"
     for d in _DOMAINS:
         if d != "weather":
             assert rows[f"R4/{d}"][0] == "NOT INSTRUMENTED", d
@@ -1192,17 +1193,20 @@ def _agreement_module():
     return mod
 
 
-def _r1_probe_line_through_main(monkeypatch, tmp_path: Path, *, with_scalar: bool):
+def _r1_probe_line_through_main(
+    monkeypatch, tmp_path: Path, *, with_scalar: bool, review: str = "none"
+):
     from datetime import UTC, datetime, timedelta
 
     mod = _agreement_module()
     now = datetime(2026, 10, 1, 12, tzinfo=UTC)
 
-    def cap(ticker, result, did):
+    def cap(ticker, result, did, status="finalized", hours_ago=2.0):
         return {
             "determination_id": did, "requested_ticker": ticker, "venue_ticker": ticker,
-            "venue_result": result, "venue_status": "finalized", "attachment": "confirmed",
-            "fetched_at": now - timedelta(hours=2), "http_status": 200, "fetch_error": None,
+            "venue_result": result, "venue_status": status, "attachment": "confirmed",
+            "fetched_at": now - timedelta(hours=hours_ago), "http_status": 200,
+            "fetch_error": None,
         }  # fmt: skip
 
     def row(cid, outcome, pid):
@@ -1224,6 +1228,15 @@ def _r1_probe_line_through_main(monkeypatch, tmp_path: Path, *, with_scalar: boo
         cap("KXHIGHCHI-26SEP29-B70.5", "no", "d3"),
         cap("KXHIGHCHI-26SEP29-B72.5", "yes", "d4"),
     ]
+    if review != "none":
+        # #2394 G1: the venue reviews B78.5 an hour after finalizing it YES (the review
+        # capture's result is ''); "released" adds a finalized YES half an hour later.
+        joined.append(cap("KXHIGHMIA-26SEP29-B78.5", "", "r1", status="disputed", hours_ago=1))
+        if review == "released":
+            joined.append(cap("KXHIGHMIA-26SEP29-B78.5", "yes", "r2", hours_ago=0.5))
+        if review == "released-empty":
+            # round 2 H1: the committee finalized with an EMPTY result after the review.
+            joined.append(cap("KXHIGHMIA-26SEP29-B78.5", "", "r2", hours_ago=0.5))
     freshness = list(joined)
     if with_scalar:
         # A last-fair-price cell: its record-only row is excluded (never settled), so only
@@ -1677,3 +1690,43 @@ def test_the_r2_command_has_one_definition(tmp_path: Path) -> None:
 def test_a_missing_r2_command_fails_r2(tmp_path: Path) -> None:
     status, detail = _r(tmp_path, "R2", "weather", 'R2_PSQL=""; check_r2')
     assert status == "FAIL" and "r2_weather_psql.cmd is missing or empty" in detail
+
+
+@pytest.mark.parametrize(
+    ("review", "r1", "verdict"),
+    [
+        ("none", "PASS", "PASS"),
+        ("open", "NOT INSTRUMENTED", "FAIL"),
+        ("released", "PASS", "PASS"),
+        ("released-empty", "NOT INSTRUMENTED", "FAIL"),
+    ],
+)
+def test_a_market_under_outcome_review_is_uncovered_through_the_real_report(
+    monkeypatch, tmp_path, review, r1, verdict
+):
+    """#2394 panel R1 G1: the real agreement check (its own SQL answered by a fake db),
+    its JSON through the probe's own key filter, and the real r1_classify. A market the
+    venue reviewed after finalizing is ``venue_under_review``: the report FAILs naming it,
+    the counts still reconcile, and R1 counts the row UNCOVERED. A later finalized capture
+    releases it (CONTROL), and no review is the baseline (CONTROL)."""
+    line, report = _r1_probe_line_through_main(
+        monkeypatch, tmp_path, with_scalar=False, review=review
+    )
+    assert report["verdict"] == verdict, report["reasons"]
+    assert sum(report["state_counts"].values()) == report["expected_rows"] == 4
+    assert report["state_counts"].get("venue_under_review", 0) == (review == "open")
+    # round 2 H1: released by an EMPTY finalization the row has no verdict, never the
+    # pre-review YES: the check's own verdict FAILs on it. Round 3 (R3-REG-1): it is named
+    # apart from an unreadable verdict, and R1 counts it UNCOVERED like an open review (no
+    # determination of record exists after the review).
+    assert report["state_counts"].get("venue_review_released_no_verdict", 0) == (
+        review == "released-empty"
+    )
+    assert report["state_counts"].get("unreadable_verdict", 0) == 0
+    assert report["state_counts"].get("agree", 0) == (
+        3 if review in ("open", "released-empty") else 4
+    )
+    status, detail = _r1(tmp_path, line)
+    assert status == r1, (status, detail, line)
+    if review in ("open", "released-empty"):
+        assert "3/4 settled rows" in detail

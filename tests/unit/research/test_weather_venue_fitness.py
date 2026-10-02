@@ -57,6 +57,8 @@ class _FakeDB:
     also_captured: set[str] = field(default_factory=set)
     fail_verdicts: bool = False
     determined_since: dict[str, datetime] = field(default_factory=dict)
+    #: ticker -> its latest capture at a REVIEW status (#2394); the verdict row says so
+    reviewed_at: dict[str, datetime] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
     cohort_params: tuple[Any, ...] | None = None
 
@@ -96,6 +98,7 @@ class _FakeDB:
                     "final_scalar_values": None
                     if t in self.determined_since or t not in self.scalar_values
                     else list(dict.fromkeys(self.scalar_values[t])),
+                    "last_review_at": self.reviewed_at.get(t),
                 }
                 for t in keys
                 if t in self.captures
@@ -502,6 +505,76 @@ def test_a_contradictory_leg_excludes_its_event():
         },
     )
     assert "event_contradictory=2" in _score(db).notes
+
+
+def test_a_leg_under_outcome_review_excludes_its_event_named():
+    """#2394 (R4 B6): one leg under the venue's review, the other two clean: the event is
+    not labelled from its pre-review verdicts, and the exclusion is named."""
+    db = _FakeDB(
+        cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)],
+        captures={
+            "KXHIGHNY-26SEP22-B67.5": ["yes"],
+            "KXHIGHNY-26SEP22-B69.5": ["no"],
+            "KXHIGHNY-26SEP22-T70": ["no"],
+        },
+        reviewed_at={"KXHIGHNY-26SEP22-B67.5": datetime(2026, 9, 23, 21, tzinfo=UTC)},
+    )
+    notes = _score(db).notes
+    assert "event_under_review=2" in notes
+    assert "event_contradictory" not in notes and "event_undecided" not in notes
+
+
+def test_a_review_on_an_unpriced_leg_excludes_its_whole_event_and_no_other():
+    """#2394 panel G6: the cohort never priced T70, but the venue lists it, and a review
+    on it still excludes the event (the event's LEGS are checked, not its priced rows).
+    The two unrelated events score exactly what they score without that event."""
+    review_at = datetime(2026, 9, 23, 21, tzinfo=UTC)
+    ev20 = _event(20, {"B67.5": 0.2, "B69.5": 0.7, "T70": 0.1}, "B69.5")
+    ev21 = _event(21, {"B67.5": 0.1, "B69.5": 0.2, "T70": 0.6}, "T70")
+    cohort22, captures22 = _event(22, {"B67.5": 0.6, "B69.5": 0.3}, "B67.5")
+    captures22["KXHIGHNY-26SEP22-T70"] = ["no"]  # listed and ruled, never priced
+
+    def db(reviewed: dict[str, datetime]) -> _FakeDB:
+        d = _db_of(ev20, ev21, (cohort22, captures22))
+        d.reviewed_at = reviewed
+        return d
+
+    control = _score(db({}))
+    assert "n_events=3 " in control.notes and "event_under_review" not in control.notes
+    r = _score(db({"KXHIGHNY-26SEP22-T70": review_at}))
+    assert "n_events=2 " in r.notes and "event_under_review=2" in r.notes, r.notes
+    alone = _score(_db_of(ev20, ev21))
+    assert r.ic == pytest.approx(alone.ic) and r.n_tickers == alone.n_tickers
+
+
+@pytest.mark.parametrize(
+    ("sibling", "prices", "named"),
+    [
+        (["yes", "no"], {}, "event_contradictory=2"),
+        (["scalar"], {}, "event_unreadable=2"),
+        (["scalar"], {"KXHIGHNY-26SEP22-B69.5": ["0.9900"]}, "venue_fractional_settle=2"),
+    ],
+    ids=["contradictory", "unreadable", "fractional"],
+)
+def test_a_review_outranks_a_broken_sibling_leg(sibling, prices, named):
+    """#2394 panel G6: one leg under review, a sibling contradictory, unreadable or (B3,
+    #2393) settled at a last fair price: the event is excluded as under review (the venue
+    has not finished deciding it). The CONTROL without the review names the sibling's
+    state, so the order is what moved."""
+    captures = {
+        "KXHIGHNY-26SEP22-B67.5": ["no"],
+        "KXHIGHNY-26SEP22-B69.5": sibling,
+        "KXHIGHNY-26SEP22-T70": ["no"],
+    }
+    cohort = [_row("KXHIGHNY-26SEP22-B67.5", 0.9), _row("KXHIGHNY-26SEP22-B69.5", 0.1)]
+    control = _score(_FakeDB(cohort=cohort, captures=captures, scalar_values=prices)).notes
+    assert named in control and "event_under_review" not in control
+    reviewed = {"KXHIGHNY-26SEP22-B67.5": datetime(2026, 9, 23, 21, tzinfo=UTC)}
+    notes = _score(
+        _FakeDB(cohort=cohort, captures=captures, reviewed_at=reviewed, scalar_values=prices)
+    ).notes
+    assert "event_under_review=2" in notes
+    assert named.split("=")[0] not in notes
 
 
 def test_an_unreadable_leg_excludes_its_event():
@@ -1174,3 +1247,35 @@ def test_the_market_rest_price_is_the_exact_half_cent_residual(quotes, rest):
         wf.FitnessPopulation(),
     )
     assert cell.mid_yes == rest
+
+
+def test_a_reviewed_event_leaves_the_paired_population_and_nothing_else_moves():
+    """#2394 round 2 P2 (OpenAI-5): G6 with QUOTES. Three fully priced, fully quoted
+    events; the CONTROL scores all three, paired with the market. A review on one leg of
+    the 2026-09-22 event removes exactly that event from the paired population, and the
+    model and market metrics equal the unrelated-events-only population's."""
+    import re
+
+    review_at = datetime(2026, 9, 23, 21, tzinfo=UTC)
+    prices = {"B67.5": 0.2, "B69.5": 0.7, "T70": 0.1}
+    mids = {"B67.5": 15, "B69.5": 70, "T70": 15}
+    ev20 = _event(20, prices, "B69.5", mids=mids)
+    ev21 = _event(21, prices, "T70", mids=mids)
+    ev22 = _event(22, prices, "B67.5", mids=mids)
+
+    def notes(db):
+        n = _score(db).notes
+        return n, dict(re.findall(r"(\w+)=([\w.]+)", n))
+
+    control, c = notes(_db_of(ev20, ev21, ev22))
+    assert c["n_events"] == "3" and c["n_quoted_events"] == "3", control
+    db = _db_of(ev20, ev21, ev22)
+    db.reviewed_at = {"KXHIGHNY-26SEP22-B69.5": review_at}
+    reviewed, r = notes(db)
+    alone, a = notes(_db_of(ev20, ev21))
+    assert r["event_under_review"] == "3"  # the event's three priced rows
+    assert (
+        (r["n_events"], r["n_quoted_events"]) == ("2", "2") == (a["n_events"], a["n_quoted_events"])
+    )
+    for k in ("brier", "market_brier", "base_rate_brier", "pred_std"):
+        assert r[k] == a[k], (k, reviewed, alone)

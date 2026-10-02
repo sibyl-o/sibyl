@@ -367,6 +367,9 @@ class TestBackfill:
         monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", _uncaptured)
         # The re-ask arm (#2396) answers nothing unless a test says otherwise.
         monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda *a, **kw: [])
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda *a, **kw: [])
+        # No outstanding review unless a test says otherwise (round 2 H3's timing read).
+        monkeypatch.setattr(store_mod, "outstanding_review_timing", lambda *a, **kw: {})
 
     def test_a_settled_contract_with_no_verdict_is_re_asked(self, monkeypatch):
         # The permanent hole: a row that settles BEFORE the venue finalises (before
@@ -1220,6 +1223,8 @@ class TestAFinalizedMarketIsAskedAgain:
     def test_the_backfill_keeps_its_arms_apart_and_the_re_ask_takes_only_the_room_left(
         self, monkeypatch
     ):
+        """Round 2 H2 (and tau, for #2396): the REVIEW and RE-ASK arms are each fetched
+        with their own full limit, never sized from the raw uncaptured count."""
         from datetime import timedelta
 
         import sibyl.execution.live_trader as lt
@@ -1231,14 +1236,357 @@ class TestAFinalizedMarketIsAskedAgain:
             store_mod, "uncaptured_settled_tickers", lambda domain, **kw: ["A", "B"]
         )
 
-        def _reask(domain, *, finalized_since, asked_before, limit, db=None):
-            calls.append((domain, finalized_since, asked_before, limit))
-            return ["B", "C"]
+        def _reask(domain, *, finalized_since, review_since, asked_before, limit, db=None):
+            calls.append(("reask", domain, finalized_since, review_since, asked_before, limit))
+            return ["B", "C", "R"]
+
+        def _review(domain, *, review_since, asked_before, limit, db=None):
+            calls.append(("review", domain, review_since, asked_before, limit))
+            return ["A", "R"]
 
         monkeypatch.setattr(store_mod, "finalized_due_for_reask", _reask)
+        monkeypatch.setattr(store_mod, "review_due_for_reask", _review)
         trader = _weather_trader([], [])
-        assert trader._determination_backfill_candidates("weather") == (["A", "B"], ["C"])
-        ((domain, since, asked_before, limit),) = calls
-        assert (domain, limit) == ("weather", 200 - 2)
-        assert since == self.WALL - timedelta(days=45)
-        assert asked_before == self.WALL - timedelta(days=7)
+        assert trader._determination_backfill_candidates("weather") == (
+            ["A", "B"],
+            ["R"],
+            ["C"],
+        )
+        (review, reask) = calls
+        # the review arm: VENUE_SETTLEMENT_BOUND back, 24 h cadence, its OWN full limit
+        assert review == ("review", "weather", self.WALL - store_mod.VENUE_SETTLEMENT_BOUND,
+                          self.WALL - timedelta(hours=24), 200)  # fmt: skip
+        # the finalized re-ask: 45 days, the review arm's bound (a review inside it is the
+        # review arm's, the ownership rule), 7-day cadence, its OWN full limit
+        assert reask == ("reask", "weather", self.WALL - timedelta(days=45),
+                         self.WALL - store_mod.VENUE_SETTLEMENT_BOUND,
+                         self.WALL - timedelta(days=7), 200)  # fmt: skip
+
+    def test_an_outstanding_review_is_asked_past_its_finalized_re_ask_window(self, monkeypatch):
+        """#2394 panel G4: a review captured late in a finalized market's 45-day re-ask
+        window still gets its follow-up. The review arm's SQL decided it is due, so the
+        in-process finalized rule (window, 7-day cadence) never holds it back: here the
+        ticker is TERMINAL in this process and its store anchor is 50 days old."""
+        from datetime import timedelta
+
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(monkeypatch, anchor_age=timedelta(days=50))
+        trader._determination_terminal.add("KX-REVIEWED")
+        trader._determination_last_attempt["KX-REVIEWED"] = clock.now - 2 * 86400.0
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda d, **kw: ["KX-REVIEWED"])
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("KX-REVIEWED",)]
+
+    def test_a_fresh_process_takes_the_review_arm_after_the_uncaptured_and_before_re_asks(
+        self, monkeypatch
+    ):
+        """A restart remembers nothing: the review arm is durable (SQL), and it takes the
+        budget after the uncaptured contracts and before the finalized re-asks."""
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, _, _ = self._world(monkeypatch)
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 2)
+        monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", lambda d, **kw: ["Z-U"])
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda d, **kw: ["Y-REVIEW"])
+        monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda d, **kw: ["A-R"])
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("Y-REVIEW", "Z-U")]  # the fake sorts the batch it is handed
+        assert set(trader._determination_last_attempt) == {"Y-REVIEW", "Z-U"}
+
+
+class TestAnOutstandingReviewKeepsItsOwnTiming:
+    """#2394 round 2 H2/H3. A review's rule (Rule 7.1(b): once per 24 h after the last
+    capture, for VENUE_SETTLEMENT_BOUND from the episode's first review) holds whichever
+    arm holds the ticker, and the budget is cut after eligibility."""
+
+    from datetime import timedelta as _td
+
+    # The finalized-market world, borrowed (not inherited: its tests are not re-run).
+    WALL = TestAFinalizedMarketIsAskedAgain.WALL
+    _Clock = TestAFinalizedMarketIsAskedAgain._Clock
+    _world = TestAFinalizedMarketIsAskedAgain._world
+
+    def _timing(self, monkeypatch, timing):
+        import sibyl.reality.determination_store as store_mod
+
+        reads: list = []
+
+        def _read(tickers, *, domain, db=None):
+            # HONEST (round 3 H3-r3-2): like ``_OUTSTANDING_REVIEW_TIMING``'s
+            # ``requested_ticker = ANY(%s)``, it answers only for the tickers it is asked
+            # about, so a ticker an arm leaves out of the read set has no review timing.
+            asked = set(tickers)
+            reads.append((sorted(asked), domain))
+            return {k: v for k, v in timing.items() if k in asked}
+
+        monkeypatch.setattr(store_mod, "outstanding_review_timing", _read)
+        return reads
+
+    def test_a_full_cooling_down_uncaptured_pool_never_starves_a_due_review(self, monkeypatch):
+        """H2 (OpenAI-2): 200 uncaptured tickers, every one asked a minute ago, used to
+        size the review query to limit=0 on every sweep."""
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(monkeypatch)
+        pool = [f"KX-U{i:03d}" for i in range(lt._DETERMINATION_BACKFILL_LIMIT)]
+        monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", lambda d, **kw: pool)
+        monkeypatch.setattr(
+            store_mod,
+            "review_due_for_reask",
+            lambda d, *, limit, **kw: ["KX-REVIEW"] if limit > 0 else [],
+        )
+        trader._determination_last_attempt.update({c: clock.now - 60.0 for c in pool})
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("KX-REVIEW",)]
+
+    def test_a_full_cooling_down_uncaptured_pool_never_starves_a_due_re_ask(self, monkeypatch):
+        """The same starvation in #2396's re-ask arm (tau, round 2): it is fetched with its
+        own full limit too, and the budget is cut after eligibility."""
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(monkeypatch)
+        pool = [f"KX-U{i:03d}" for i in range(lt._DETERMINATION_BACKFILL_LIMIT)]
+        monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", lambda d, **kw: pool)
+        monkeypatch.setattr(
+            store_mod,
+            "finalized_due_for_reask",
+            lambda d, *, limit, **kw: ["KX-REASK"] if limit > 0 else [],
+        )
+        trader._determination_last_attempt.update({c: clock.now - 60.0 for c in pool})
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("KX-REASK",)]
+
+    @pytest.mark.parametrize(
+        ("budget", "expected"),
+        [(1, {"Z-U1"}), (3, {"Z-U1", "Z-U2", "A-REV1"})],
+        ids=["budget-1", "budget-2+1"],
+    )
+    def test_the_uncaptured_arm_still_goes_first_under_the_budget(
+        self, monkeypatch, budget, expected
+    ):
+        """P1(c): fetching the review arm independently keeps the ARM ORDER after
+        eligibility: uncaptured before review, whatever the budget."""
+        import sibyl.execution.live_trader as lt
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, _, _ = self._world(monkeypatch)
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", budget)
+        monkeypatch.setattr(
+            store_mod, "uncaptured_settled_tickers", lambda d, **kw: ["Z-U1", "Z-U2"]
+        )
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda d, **kw: ["A-REV1", "A-REV2"])
+        trader._capture_venue_determinations("weather", set())
+        assert set(batches[0]) == expected
+
+    @pytest.mark.parametrize("anchor_days", [10, 50], ids=["inside-the-window", "past-the-window"])
+    @pytest.mark.parametrize(
+        ("first_review", "last_capture", "asked"),
+        [
+            (_td(days=2), _td(hours=24), True),
+            (_td(days=2), _td(hours=24) - _td(seconds=1), False),
+            (_td(days=10), _td(hours=25), True),
+            (_td(days=10, seconds=1), _td(hours=25), False),
+        ],
+        ids=["24h-after-its-last-capture", "a-second-early", "on-the-bound", "past-the-bound"],
+    )
+    def test_an_open_contract_under_review_keeps_the_review_timing(
+        self, monkeypatch, anchor_days, first_review, last_capture, asked
+    ):
+        """H3: an OPEN, terminal ticker under review used to fall back to the finalized
+        7-day cadence and 45-day window. Here it was attempted 2 days ago in-process (the
+        7-day rule says no), and its store anchor is 10 or 50 days old."""
+        from datetime import timedelta
+
+        trader, batches, clock, _ = self._world(monkeypatch, anchor_age=timedelta(days=anchor_days))
+        trader._determination_terminal.add(WX1)
+        trader._determination_last_attempt[WX1] = clock.now - 2 * 86400.0
+        reads = self._timing(
+            monkeypatch, {WX1: (self.WALL - first_review, self.WALL - last_capture)}
+        )
+        trader._capture_venue_determinations("weather", {WX1})
+        assert (batches == [(WX1,)]) is asked
+        assert reads and WX1 in reads[0][0] and reads[0][1] == "weather"
+
+    @pytest.mark.parametrize(
+        ("timing", "asked"),
+        [
+            (None, True),
+            ((_td(days=2), _td(hours=23)), False),
+            ((_td(days=2), _td(hours=25)), True),
+            ((_td(days=11), _td(hours=25)), False),
+        ],
+        ids=["CONTROL-no-review-hourly", "before-24h", "after-24h", "past-the-bound"],
+    )
+    def test_an_uncaptured_contract_under_review_keeps_the_review_timing(
+        self, monkeypatch, timing, asked
+    ):
+        """H3: determined -> disputed stays in the UNCAPTURED arm (no usable finalized
+        capture), which asked it hourly with no episode bound. Attempted 2 h ago."""
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(monkeypatch)
+        monkeypatch.setattr(store_mod, "uncaptured_settled_tickers", lambda d, **kw: ["KX-DET"])
+        trader._determination_last_attempt["KX-DET"] = clock.now - 2 * 3600.0
+        if timing is not None:
+            self._timing(monkeypatch, {"KX-DET": (self.WALL - timing[0], self.WALL - timing[1])})
+        trader._capture_venue_determinations("weather", set())
+        assert (batches == [("KX-DET",)]) is asked
+
+    @pytest.mark.parametrize(
+        ("attempted_ago_s", "asked"),
+        [(3600.0 - 1.0, False), (3600.0, True)],
+        ids=["a-second-inside-the-hour", "on-the-hour"],
+    )
+    def test_a_due_review_is_still_throttled_hourly_in_process(
+        self, monkeypatch, attempted_ago_s, asked
+    ):
+        """Round 2 sweep survivor: the store's timing says due (first review 2 days ago,
+        last stored capture 25 h ago), but this process asked it less than an hour ago (a
+        fetch whose row never landed): the hourly throttle holds it, from both sides."""
+        trader, batches, clock, _ = self._world(monkeypatch)
+        trader._determination_last_attempt[WX1] = clock.now - attempted_ago_s
+        self._timing(
+            monkeypatch,
+            {WX1: (self.WALL - self._td(days=2), self.WALL - self._td(hours=25))},
+        )
+        trader._capture_venue_determinations("weather", {WX1})
+        assert (batches == [(WX1,)]) is asked
+
+    # ── round 3: every arm's half of the read set (H3-r3-2) ─────────────────────────────
+
+    @pytest.mark.parametrize(
+        ("arm", "timing", "asked"),
+        [
+            ("uncaptured", None, True),
+            ("uncaptured", (_td(days=2), _td(hours=23)), False),
+            ("uncaptured", (_td(days=11), _td(hours=25)), False),
+            ("review", None, True),
+            ("review", (_td(days=2), _td(hours=23)), False),
+            ("review", (_td(days=11), _td(hours=25)), False),
+            ("reask", None, True),
+            ("reask", (_td(days=2), _td(hours=23)), False),
+            # past the bound the re-ask arm owns it (R3-REG-2): its own rule, hourly here
+            # (not terminal in this process)
+            ("reask", (_td(days=11), _td(hours=25)), True),
+        ],
+        ids=[
+            "uncaptured-CONTROL-no-review", "uncaptured-before-24h", "uncaptured-past-the-bound",
+            "review-CONTROL-timing-absent", "review-before-24h", "review-past-the-bound",
+            "reask-CONTROL-no-review", "reask-before-24h", "reask-past-the-bound-is-its-own",
+        ],
+    )  # fmt: skip
+    def test_each_arm_reads_its_tickers_review_timing(self, monkeypatch, arm, timing, asked):
+        """An honest timing read answers only for the tickers it is asked about, so each
+        arm's half of the read set is pinned: drop an arm from it and that arm's
+        before-24h case is asked. Attempted 2 h ago in this process."""
+        import sibyl.reality.determination_store as store_mod
+
+        reader = {
+            "uncaptured": "uncaptured_settled_tickers",
+            "review": "review_due_for_reask",
+            "reask": "finalized_due_for_reask",
+        }[arm]
+        trader, batches, clock, _ = self._world(monkeypatch)
+        monkeypatch.setattr(store_mod, reader, lambda d, **kw: ["KX-ARM"])
+        trader._determination_last_attempt["KX-ARM"] = clock.now - 2 * 3600.0
+        self._timing(
+            monkeypatch,
+            {} if timing is None else {"KX-ARM": (self.WALL - timing[0], self.WALL - timing[1])},
+        )
+        trader._capture_venue_determinations("weather", set())
+        assert (batches == [("KX-ARM",)]) is asked
+
+    # ── round 3 R3-REG-2: past the bound, the re-ask arm owns an outstanding review ──────
+
+    @pytest.mark.parametrize(
+        ("first_fin_d", "first_review_d", "last_capture_d", "in_process_ago_d"),
+        [(20, 19, 8, 8), (13, 12, 12, None), (13, 12, 8, None)],
+        ids=["venue-slow", "capture-outage", "after-restart"],
+    )
+    @pytest.mark.parametrize("reviewed", [False, True], ids=["CONTROL-no-review", "outstanding"])
+    def test_the_re_ask_arm_still_reaches_a_finalized_ticker_past_the_review_bound(
+        self, monkeypatch, first_fin_d, first_review_d, last_capture_d, in_process_ago_d, reviewed
+    ):
+        """The reviewer's demo, ported. A settled, FINALIZED ticker whose review the store
+        still reads as outstanding, past VENUE_SETTLEMENT_BOUND from its first review: the
+        review arm's SQL no longer offers it, so the #2396 re-ask arm is the only one that
+        does, and the sweep asks it on that arm's terminal rule. Without the review (the
+        CONTROL) it is asked the same way."""
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(
+            monkeypatch, anchors={"KX-REV": self.WALL - self._td(days=first_fin_d)}
+        )
+        monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda d, **kw: ["KX-REV"])
+        self._timing(
+            monkeypatch,
+            {"KX-REV": (self.WALL - self._td(days=first_review_d),
+                        self.WALL - self._td(days=last_capture_d))} if reviewed else {},
+        )  # fmt: skip
+        trader._determination_terminal.add("KX-REV")
+        if in_process_ago_d is not None:
+            trader._determination_last_attempt["KX-REV"] = clock.now - in_process_ago_d * 86400.0
+        trader._capture_venue_determinations("weather", set())
+        assert batches == [("KX-REV",)]
+
+    @pytest.mark.parametrize(
+        ("anchor_days", "in_process_ago_d", "asked"),
+        [(44, 7, True), (46, 7, False), (44, 6, False)],
+        ids=["CONTROL-inside-window-on-cadence", "past-its-45-day-window", "inside-7-days"],
+    )
+    def test_past_the_bound_a_review_takes_the_terminal_rule_not_a_free_pass(
+        self, monkeypatch, anchor_days, in_process_ago_d, asked
+    ):
+        """Past the bound the re-ask arm's ticker is held by the TERMINAL rule (45 days
+        from the first finalized capture, once per 7 days), the same as any finalized
+        ticker: never asked just because it is under review."""
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(
+            monkeypatch, anchors={"KX-REV": self.WALL - self._td(days=anchor_days)}
+        )
+        monkeypatch.setattr(store_mod, "finalized_due_for_reask", lambda d, **kw: ["KX-REV"])
+        self._timing(
+            monkeypatch,
+            {"KX-REV": (self.WALL - self._td(days=12), self.WALL - self._td(days=8))},
+        )
+        trader._determination_terminal.add("KX-REV")
+        trader._determination_last_attempt["KX-REV"] = clock.now - in_process_ago_d * 86400.0
+        trader._capture_venue_determinations("weather", set())
+        assert (batches == [("KX-REV",)]) is asked
+
+    # ── round 3 H2-r3-2: the review arm's fallback when the timing read FAILS ────────────
+
+    def _unread(self, monkeypatch):
+        import sibyl.reality.determination_store as store_mod
+
+        trader, batches, clock, _ = self._world(monkeypatch)
+        monkeypatch.setattr(store_mod, "review_due_for_reask", lambda d, **kw: ["KX-REV"])
+        monkeypatch.setattr(store_mod, "outstanding_review_timing", lambda *a, **kw: None)
+        return trader, batches, clock
+
+    @pytest.mark.parametrize(
+        ("ago", "asked"), [(3599.0, False), (3600.0, True)], ids=["3599s", "3600s"]
+    )
+    def test_an_unread_timing_leaves_the_review_arm_its_hourly_throttle(
+        self, monkeypatch, ago, asked
+    ):
+        """The review arm's SQL keeps offering a ticker whose captured row never lands, and
+        the timing read failed: the in-process hourly throttle alone holds it, from both
+        sides."""
+        trader, batches, clock = self._unread(monkeypatch)
+        trader._determination_last_attempt["KX-REV"] = clock.now - ago
+        trader._capture_venue_determinations("weather", set())
+        assert (batches == [("KX-REV",)]) is asked
+
+    def test_a_review_whose_row_never_lands_is_asked_once_in_twelve_sweeps(self, monkeypatch):
+        """12 sweeps, 5 minutes apart (55 minutes): one ask, not twelve."""
+        trader, batches, clock = self._unread(monkeypatch)
+        for _ in range(12):
+            trader._capture_venue_determinations("weather", set())
+            clock.now += 300.0
+        assert batches == [("KX-REV",)]

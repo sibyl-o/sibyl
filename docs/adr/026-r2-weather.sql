@@ -15,6 +15,12 @@
 -- settle reason a settler writes for a verdict copied from the venue:
 -- 'venue_determination' (finalized) or 'venue_determined_unfinalized' (the 24h
 -- fallback, #2326) — determination_store.INHERITED_SETTLE_REASONS.
+-- OUTCOME REVIEW (#2394 round 3): a ticker with a confirmed, error-free `disputed` or
+-- `amended` capture (determination_store._REVIEW_ROW_SQL) reads, after its LATEST
+-- review, ONLY usable `finalized` captures strictly later than it (`rv` / `u` below).
+-- None — a review still outstanding, or one released by an empty result — leaves it no
+-- usable verdict, so its row is `unverifiable` (R2a) or `no_usable_capture` (R2c) and
+-- R2 FAILs: the pre-review verdict is never compared, or certified.
 
 \pset footer off
 SELECT now() AS look, now() - interval '30 days' AS window_start \gset
@@ -34,13 +40,22 @@ FROM ev
 WHERE all_settled AND last_settled >= :'window_start'::timestamptz AND last_settled < :'look'::timestamptz;
 
 -- R2a: inherited rows settled in the window, judged on their copy
-WITH u AS (
-  SELECT requested_ticker, array_agg(DISTINCT lower(venue_result)) AS v
+WITH rv AS (
+  SELECT requested_ticker, max(fetched_at) AS last_review
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
-    AND venue_result IS NOT NULL AND venue_result <> ''
+    AND lower(venue_status) IN ('disputed', 'amended')
     AND fetched_at < :'look'::timestamptz
-  GROUP BY requested_ticker)
+  GROUP BY requested_ticker),
+u AS (
+  SELECT d.requested_ticker, array_agg(DISTINCT lower(d.venue_result)) AS v
+  FROM venue_determination d LEFT JOIN rv ON rv.requested_ticker = d.requested_ticker
+  WHERE d.domain = 'weather' AND d.fetch_error IS NULL AND d.attachment = 'confirmed'
+    AND d.venue_result IS NOT NULL AND d.venue_result <> ''
+    AND d.fetched_at < :'look'::timestamptz
+    AND (rv.last_review IS NULL
+         OR (lower(d.venue_status) = 'finalized' AND d.fetched_at > rv.last_review))
+  GROUP BY d.requested_ticker)
 SELECT 'R2a' AS c, count(*) AS inherited_rows, count(*) FILTER (WHERE l.quarantined) AS of_which_quarantined,
   count(*) FILTER (WHERE u.v IS NULL) AS unverifiable,
   count(*) FILTER (WHERE cardinality(u.v) > 1) AS contradicted,
@@ -54,13 +69,22 @@ WHERE l.domain = 'weather' AND NOT l.is_backtest
   AND l.settled_at >= :'window_start'::timestamptz AND l.settled_at < :'look'::timestamptz;
 
 -- R2b: YES rungs per fully settled event, ours vs the venue's on the same rungs
-WITH u AS (
-  SELECT requested_ticker, array_agg(DISTINCT lower(venue_result)) AS v
+WITH rv AS (
+  SELECT requested_ticker, max(fetched_at) AS last_review
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
-    AND venue_result IS NOT NULL AND venue_result <> ''
+    AND lower(venue_status) IN ('disputed', 'amended')
     AND fetched_at < :'look'::timestamptz
   GROUP BY requested_ticker),
+u AS (
+  SELECT d.requested_ticker, array_agg(DISTINCT lower(d.venue_result)) AS v
+  FROM venue_determination d LEFT JOIN rv ON rv.requested_ticker = d.requested_ticker
+  WHERE d.domain = 'weather' AND d.fetch_error IS NULL AND d.attachment = 'confirmed'
+    AND d.venue_result IS NOT NULL AND d.venue_result <> ''
+    AND d.fetched_at < :'look'::timestamptz
+    AND (rv.last_review IS NULL
+         OR (lower(d.venue_status) = 'finalized' AND d.fetched_at > rv.last_review))
+  GROUP BY d.requested_ticker),
 w AS (
   SELECT l.*, regexp_replace(l.contract_id, '-[^-]+$', '') AS event
   FROM alpha_event_ledger l WHERE l.domain = 'weather' AND NOT l.is_backtest),
@@ -81,13 +105,22 @@ WHERE all_settled AND last_settled >= :'window_start'::timestamptz AND last_sett
 GROUP BY 2, 3, 4 ORDER BY 2, 3, 4;
 
 -- R2c: derived rows settled in the window; "could not compare" is reported, not dropped
-WITH u AS (
-  SELECT requested_ticker, array_agg(DISTINCT lower(venue_result)) AS v
+WITH rv AS (
+  SELECT requested_ticker, max(fetched_at) AS last_review
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
-    AND venue_result IS NOT NULL AND venue_result <> ''
+    AND lower(venue_status) IN ('disputed', 'amended')
     AND fetched_at < :'look'::timestamptz
-  GROUP BY requested_ticker)
+  GROUP BY requested_ticker),
+u AS (
+  SELECT d.requested_ticker, array_agg(DISTINCT lower(d.venue_result)) AS v
+  FROM venue_determination d LEFT JOIN rv ON rv.requested_ticker = d.requested_ticker
+  WHERE d.domain = 'weather' AND d.fetch_error IS NULL AND d.attachment = 'confirmed'
+    AND d.venue_result IS NOT NULL AND d.venue_result <> ''
+    AND d.fetched_at < :'look'::timestamptz
+    AND (rv.last_review IS NULL
+         OR (lower(d.venue_status) = 'finalized' AND d.fetched_at > rv.last_review))
+  GROUP BY d.requested_ticker)
 SELECT 'R2c' AS c, count(*) AS derived_rows,
   count(*) FILTER (WHERE u.v IS NULL) AS no_usable_capture,
   count(*) FILTER (WHERE cardinality(u.v) > 1) AS contradicted,

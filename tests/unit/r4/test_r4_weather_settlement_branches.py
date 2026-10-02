@@ -27,10 +27,10 @@ an edited fixture fails. A SYNTHETIC case (B1, B4, B6, B7, B8, B11b, B13) is bui
 test from a copy of a real payload, and names each field it changes and why. Nothing here
 invents a ladder: a fixture that does not model the source cannot catch a convention bug.
 
-HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B3 since #2393, B4 since #2395, B5, B7,
-B8 since #2396, B10, B12, B13, the scorer half of B11) has tests that pass today and pin
-today's behaviour, each with a CONTROL showing the test can tell the difference. An
-unhandled one (B6 #2394, B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)``
+HANDLED vs UNHANDLED. A handled branch (B0, B1, B2, B3 since #2393, B4 since #2395, B5, B6
+since #2394, B7, B8 since #2396, B10, B12, B13, the scorer half of B11) has tests that pass
+today and pin today's behaviour, each with a CONTROL showing the test can tell the
+difference. An unhandled one (B9 #2397) is ``xfail(strict=True, raises=_RequirementUnmet)``
 asserting the REQUIRED behaviour, so the day its fix lands the test XPASSes and turns red. ``raises=`` is
 deliberate and narrow: only an assertion inside the test's ``with _requirement():`` block
 is the expected failure. Any other AssertionError (a seam's guard, a fake's "unexpected
@@ -47,8 +47,8 @@ is in scope; and the hook's registration is pinned for every R4 item.
 
 WHERE A SEAM IS SQL, THE TEST RUNS ON POSTGRES (``tests/integration/test_r4_weather_pg.py``,
 outside the unit suite): a row-dict fake cannot run the SQL, so a test through it would
-assert a proxy. That covers B6 (the review statuses are dropped by the FILTERs of
-``_VERDICTS_FOR_TICKERS`` before any row dict exists), B3's orphan count (the agreement
+assert a proxy. That covers B6 (the review status is read by the FILTERs and the WHERE
+of ``_VERDICTS_FOR_TICKERS`` before any row dict exists; #2394), B3's orphan count (the agreement
 check's ``_VENUE_SETTLED_SQL``), B4 (the sweep's verdicts read back THROUGH the store), and
 B11's two shapes (a 404 and a finalized market with no result, recorded by the real store
 and read by the scorer's own verdict query).

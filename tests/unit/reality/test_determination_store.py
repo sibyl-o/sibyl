@@ -354,6 +354,13 @@ class TestTheBackfillAsksUntilTheVenueFinalizes:
         assert script._FINALIZED == mod._FINALIZED_SQL
         assert mod._FINALIZED_SQL in mod._UNCAPTURED_SETTLED
         assert script._FINALIZED in script._UNCAPTURED_SQL
+        # ... and the outcome-review chronology (#2394 panel G2), excluded from BOTH the
+        # correction and the release (the stuck invariant shares the release predicate).
+        assert script._REVIEW_ROW == mod._REVIEW_ROW_SQL.replace("d.", "r.")
+        assert script._FINAL_ROW == mod._FINAL_ROW_SQL.replace("d.", "f.")
+        assert script._UNDER_REVIEW_EXISTS in script._LEDGER_VS_VENUE_SQL
+        assert script._UNDER_REVIEW_EXISTS in script._UNQUARANTINE_SQL
+        assert script._UNDER_REVIEW_EXISTS in script._STUCK_INVARIANT_SQL
 
 
 class TestVenueVerdictsClassification:
@@ -772,10 +779,13 @@ class TestVenueVerdictsAsOf:
     verify). ``as_of=None``, every other caller, must be exactly what it was: the same
     statement byte for byte, the same parameters, the same reading of what comes back."""
 
-    #: sha256 of ``_VERDICTS_FOR_TICKERS``: the statement ``as_of=None`` must send. It was
-    #: 4ea8d3f2… on main (c02b44c20), before ``as_of`` existed; #2393 added the
-    #: ``final_scalar_values`` aggregate deliberately, so this is its statement now.
-    MAIN_SHA256 = "8776bed4e63f840611993f5cbb0c1b4ca0ae0209d86da9c37ccb26b99b250686"
+    #: sha256 of ``_VERDICTS_FOR_TICKERS``, the statement every caller (``as_of=None``)
+    #: sends. A change to it must be deliberate and moves this pin with it: S3a-2a pinned
+    #: main's bytes (4ea8d3f2..., c02b44c20) when ``as_of`` arrived; #2393 added the
+    #: ``final_scalar_values`` aggregate (8776bed4...); #2394 (R4 B6) added the outcome
+    #: review aggregates and admits confirmed review and finalized rows. RE-DERIVED from
+    #: the merged statement's text, never copied.
+    MAIN_SHA256 = "4989468101e4e4cf014dba669938e00244d0e152d78513e6cb640e14e8bb7c21"
     AT = datetime(2026, 10, 15, tzinfo=UTC)
     KEYS = ["FINAL", "DETERMINED", "CLASH", "GARBLED", "RESTATED"]
     #: A mixed return: finalized, determined-only, contradictory, unreadable, restated.
@@ -855,18 +865,15 @@ class TestFinalizedDueForReask:
                 return [{"contract_id": "KX-1"}, {"contract_id": None}]
 
         since = datetime(2026, 8, 17, tzinfo=UTC)
+        review = datetime(2026, 9, 21, tzinfo=UTC)
         before = datetime(2026, 9, 24, tzinfo=UTC)
-        out = ds.finalized_due_for_reask(
-            "weather", finalized_since=since, asked_before=before, limit=7, db=_Db()
-        )
+        kw = {"finalized_since": since, "review_since": review, "asked_before": before}
+        out = ds.finalized_due_for_reask("weather", **kw, limit=7, db=_Db())
         assert out == ["KX-1"]
-        assert seen == [(ds._FINALIZED_DUE_FOR_REASK, ("weather", since, before, 7))]
-        assert (
-            ds.finalized_due_for_reask(
-                "weather", finalized_since=since, asked_before=before, limit=0, db=_Db()
-            )
-            == []
-        )
+        # the placeholders in statement order: domain, the window, the review bound, the
+        # cadence, the limit
+        assert seen == [(ds._FINALIZED_DUE_FOR_REASK, ("weather", since, review, before, 7))]
+        assert ds.finalized_due_for_reask("weather", **kw, limit=0, db=_Db()) == []
         assert len(seen) == 1  # no room left: not even asked
 
     def test_a_failed_re_ask_lookup_is_empty_never_a_raise(self):
@@ -879,7 +886,12 @@ class TestFinalizedDueForReask:
         t0 = datetime(2026, 9, 1, tzinfo=UTC)
         assert (
             ds.finalized_due_for_reask(
-                "weather", finalized_since=t0, asked_before=t0, limit=1, db=_Db()
+                "weather",
+                finalized_since=t0,
+                review_since=t0,
+                asked_before=t0,
+                limit=1,
+                db=_Db(),
             )
             == []
         )
@@ -911,3 +923,170 @@ class TestFinalizedDueForReask:
                 raise ConnectionError("down")
 
         assert ds.first_finalized_at(["KX-1"], db=_Db()) is None
+
+
+class TestOutcomeReview:
+    """#2394 (R4 B6). Rule 7.1(a): "Settlement will occur on the date that the Outcome
+    Review Committee reaches a determination"; the API shows the review as ``disputed`` /
+    ``amended``. A review capture with no LATER finalized one blocks labelling, named,
+    whatever the captures before it said. (The status FILTER is SQL: its real-Postgres half
+    is ``tests/integration/test_r4_weather_pg.py``'s B6.)"""
+
+    T = datetime(2026, 9, 27, 11, tzinfo=UTC)
+
+    @staticmethod
+    def _read(rows):
+        from sibyl.reality.determination_store import venue_verdicts
+
+        class _Db:
+            def fetch_all_dicts(self, query, params=None):
+                return rows
+
+        return venue_verdicts([r["ticker"] for r in rows], domain="weather", db=_Db())
+
+    @pytest.mark.parametrize(
+        ("final_at", "blocked"),
+        [
+            (None, True),
+            (datetime(2026, 9, 27, 10, tzinfo=UTC), True),  # finalized BEFORE the review
+            (datetime(2026, 9, 27, 11, tzinfo=UTC), True),  # AT the review: not later
+            (datetime(2026, 9, 27, 11, 0, 0, 1, tzinfo=UTC), False),  # a microsecond later
+        ],
+        ids=["never-finalized", "finalized-before", "finalized-at-the-same-instant", "later"],
+    )
+    def test_only_a_later_finalized_capture_releases_the_review(self, final_at, blocked):
+        row = {
+            "ticker": "X",
+            "final_verdicts": ["no"] if final_at else None,
+            "determined_verdicts": None if final_at else ["yes"],
+            "first_unfinalized_at": None if final_at else self.T - timedelta(hours=30),
+            "last_review_at": self.T,
+            "last_final_at": final_at,
+            "last_usable_final_at": final_at,
+        }
+        v = self._read([row])
+        if blocked:
+            assert v.under_review == frozenset({"X"})
+            assert v.decided == {} and v.unfinalized == {}
+            assert v.contradictory == frozenset() and v.unreadable == frozenset()
+        else:
+            assert v.under_review == frozenset() and v.decided == {"X": False}
+
+    def test_a_review_outranks_a_contradiction_and_an_unreadable_value(self):
+        v = self._read(
+            [
+                {"ticker": "CLASH", "final_verdicts": ["yes", "no"], "last_review_at": self.T},
+                {"ticker": "VOID", "final_verdicts": ["void"], "last_review_at": self.T},
+            ]
+        )
+        assert v.under_review == frozenset({"CLASH", "VOID"})
+        assert v.contradictory == frozenset() and v.unreadable == frozenset()
+
+    def test_a_review_only_ticker_is_blocked_never_unreadable(self):
+        """A review capture with an empty result reaches the reader (the statement admits
+        review rows whatever their result): blocked by name, not 'unreadable'."""
+        v = self._read([{"ticker": "R", "last_review_at": self.T}])
+        assert v.under_review == frozenset({"R"}) and v.unreadable == frozenset()
+
+    def test_settleable_never_falls_back_across_a_review(self):
+        from sibyl.reality.determination_store import settleable
+
+        v = self._read(
+            [
+                {
+                    "ticker": "D",
+                    "determined_verdicts": ["yes"],
+                    "first_unfinalized_at": self.T - timedelta(hours=30),
+                    "last_review_at": self.T,
+                }
+            ]
+        )
+        assert settleable(v, "D", now=self.T + timedelta(days=3)) is None
+
+    def test_control_without_a_review_nothing_changes(self):
+        """The shape every unit fake returns (no review keys): decided as before."""
+        v = self._read([{"ticker": "F", "final_verdicts": ["yes"]}])
+        assert v.decided == {"F": True} and v.under_review == frozenset()
+
+
+class TestOutcomeReviewRelease:
+    """Panel round 1 (#2394): what a RELEASED review reads, and the B11 shape kept."""
+
+    T = datetime(2026, 9, 27, 11, tzinfo=UTC)
+
+    _read = staticmethod(TestOutcomeReview._read)
+
+    def test_released_by_a_finalized_capture_with_no_readable_result_is_unreadable(self):
+        """G3: a later finalized '' releases the block (``last_final_at`` reads every
+        confirmed finalized row), but the pre-review verdict never comes back: unreadable."""
+        later = self.T + timedelta(hours=5)
+        v = self._read([{"ticker": "X", "final_verdicts": ["yes"], "last_review_at": self.T,
+                         "last_final_at": later, "last_usable_final_at": self.T - timedelta(hours=1)}])  # fmt: skip
+        assert v.under_review == frozenset() and v.decided == {}
+        assert v.unreadable == frozenset({"X"})
+
+    def test_yes_review_then_no_reads_contradictory_released_is_not_scoreable(self):
+        later = self.T + timedelta(hours=5)
+        v = self._read([{"ticker": "X", "final_verdicts": ["yes", "no"], "last_review_at": self.T,
+                         "last_final_at": later, "last_usable_final_at": later}])  # fmt: skip
+        assert v.contradictory == frozenset({"X"}) and v.under_review == frozenset()
+
+    def test_only_admitted_rows_and_no_review_is_absent_as_before(self):
+        """A finalized capture with no result (R4 B11), now ADMITTED for the release clock:
+        with no usable row and no review it is absent, exactly as before."""
+        v = self._read([{"ticker": "G", "last_final_at": self.T, "any_usable": False}])
+        assert (v.decided, v.unreadable, v.under_review) == ({}, frozenset(), frozenset())
+
+    def test_a_review_released_only_by_rows_with_no_result_is_unreadable_never_absent(self):
+        """Round 2 (unpaired half of the absent guard): the same admitted-only shape WITH a
+        review that a later finalized '' released is ``unreadable``. Dropping the guard's
+        ``review_at is None`` half would read it as absent."""
+        row = {"ticker": "G", "last_review_at": self.T, "last_final_at": self.T + timedelta(hours=1),
+               "any_usable": False}  # fmt: skip
+        v = self._read([row])
+        assert v.unreadable == frozenset({"G"}) and v.under_review == frozenset()
+
+    def test_a_price_settle_under_review_is_under_review_never_fractional(self):
+        """Post-rebase (a), B6 over B3 (#2393): the venue settled at a last fair price,
+        then put the market under review. The review outranks the price; a later
+        finalized capture at that price releases it into ``fractional``. CONTROL: the same
+        price with no review is fractional."""
+        later = self.T + timedelta(hours=5)
+        scalar = {"final_verdicts": ["scalar"], "final_scalar_values": ["0.9900"]}
+        v = self._read(
+            [
+                {"ticker": "UNDER", **scalar, "last_review_at": self.T,
+                 "last_final_at": self.T - timedelta(hours=1),
+                 "last_usable_final_at": self.T - timedelta(hours=1)},
+                {"ticker": "RELEASED", **scalar, "last_review_at": self.T,
+                 "last_final_at": later, "last_usable_final_at": later},
+                {"ticker": "PLAIN", **scalar},
+            ]
+        )  # fmt: skip
+        assert v.under_review == frozenset({"UNDER"})
+        assert v.fractional == {"RELEASED": 99, "PLAIN": 99}
+        assert v.decided == {} and v.unreadable == frozenset()
+
+    def test_the_clocks_read_the_admission_predicates(self):
+        """G5: ``last_review_at`` and ``last_final_at`` FILTER on the same predicates the
+        WHERE admits. Today the WHERE makes a bare status FILTER equivalent; this pin keeps
+        a later WHERE change from letting a failed fetch or another market's answer move
+        either clock."""
+        from sibyl.reality import determination_store as ds
+
+        s = ds._VERDICTS_FOR_TICKERS
+        assert f"FILTER (WHERE {ds._REVIEW_ROW_SQL}) AS last_review_at" in s
+        assert f"FILTER (WHERE {ds._FINAL_ROW_SQL}) AS last_final_at" in s
+        assert ds._REVIEW_ROW_SQL in s.split(" WHERE d.domain")[1]
+        assert ds._FINAL_ROW_SQL in s.split(" WHERE d.domain")[1]
+
+
+def test_settleable_refuses_a_reviewed_ticker_first_even_if_decided():
+    """Panel G7: belt and braces. ``venue_verdicts`` never puts a ticker in both sets, so
+    this is built by hand: the guard is the FIRST thing ``settleable`` checks."""
+    from sibyl.reality.determination_store import VenueVerdicts, settleable
+
+    v = VenueVerdicts(decided={"X": True}, contradictory=frozenset(), under_review=frozenset({"X"}))
+    assert settleable(v, "X", now=datetime(2026, 10, 1, tzinfo=UTC)) is None
+    control = VenueVerdicts(decided={"X": True}, contradictory=frozenset())
+    assert settleable(control, "X", now=datetime(2026, 10, 1, tzinfo=UTC)) is not None

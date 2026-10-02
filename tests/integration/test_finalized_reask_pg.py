@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 
@@ -84,10 +85,15 @@ def _captured(sdb: _SchemaDb, contract: str, at: datetime, *, status: str = "fin
 
 
 def _due(sdb: _SchemaDb, *, limit: int = 100) -> list[str]:
-    from sibyl.reality.determination_store import finalized_due_for_reask
+    from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND, finalized_due_for_reask
 
     return finalized_due_for_reask(
-        "weather", finalized_since=SINCE, asked_before=ASKED_BEFORE, limit=limit, db=sdb
+        "weather",
+        finalized_since=SINCE,
+        review_since=NOW - VENUE_SETTLEMENT_BOUND,
+        asked_before=ASKED_BEFORE,
+        limit=limit,
+        db=sdb,
     )
 
 
@@ -173,3 +179,405 @@ def test_least_recently_asked_first_under_the_limit() -> None:
             _captured(sdb, contract, NOW - timedelta(days=days))
         assert _due(sdb) == ["KXT-OLDEST", "KXT-MIDDLE", "KXT-NEWER"]
         assert _due(sdb, limit=1) == ["KXT-OLDEST"]
+
+
+# ══ #2394 panel G4: an OUTSTANDING outcome review is re-asked on its own cadence ═══════
+
+
+def _review_due(sdb: _SchemaDb, *, limit: int = 100) -> list[str]:
+    from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND, review_due_for_reask
+
+    return review_due_for_reask(
+        "weather",
+        review_since=NOW - VENUE_SETTLEMENT_BOUND,
+        asked_before=NOW - timedelta(hours=24),
+        limit=limit,
+        db=sdb,
+    )
+
+
+def test_an_outstanding_review_is_due_once_a_day_from_both_sides() -> None:
+    """Finalized long ago (past #2396's 45-day window), then disputed: due once its last
+    capture is 24 h old, AT the bound included, not a microsecond before it."""
+    with _schema() as sdb:
+        for contract, asked in (("KXT-DUE", NOW - timedelta(days=2)),
+                                ("KXT-AT", NOW - timedelta(hours=24)),
+                                ("KXT-JUST", NOW - timedelta(hours=24) + US)):  # fmt: skip
+            _settled(sdb, contract, NOW - timedelta(days=60))
+            _captured(sdb, contract, NOW - timedelta(days=59))
+            _captured(sdb, contract, asked, status="disputed")
+        assert set(_review_due(sdb)) == {"KXT-DUE", "KXT-AT"}
+
+
+def test_the_review_episode_is_bounded_from_its_first_review_from_both_sides() -> None:
+    """VENUE_SETTLEMENT_BOUND from the FIRST outstanding review: a venue that keeps
+    answering `disputed` cannot extend it."""
+    from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
+
+    with _schema() as sdb:
+        start = NOW - VENUE_SETTLEMENT_BOUND
+        for contract, first in (("KXT-IN", start), ("KXT-OUT", start - US)):
+            _settled(sdb, contract, NOW - timedelta(days=60))
+            _captured(sdb, contract, NOW - timedelta(days=59))
+            _captured(sdb, contract, first, status="disputed")
+            _captured(sdb, contract, NOW - timedelta(days=2), status="disputed")  # re-disputed
+        assert _review_due(sdb) == ["KXT-IN"]
+
+
+def test_a_released_or_unconfirmed_review_is_not_due() -> None:
+    with _schema() as sdb:
+        _settled(sdb, "KXT-RELEASED", NOW - timedelta(days=20))
+        _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=5), status="disputed")
+        _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=3))  # finalized after: released
+        _settled(sdb, "KXT-FAILED", NOW - timedelta(days=20))
+        _captured(sdb, "KXT-FAILED", NOW - timedelta(days=19))
+        _captured(sdb, "KXT-FAILED", NOW - timedelta(days=3), status="disputed", fetch_error="503")
+        assert _review_due(sdb) == []
+
+
+# ══ #2394 panel G2: remediation neither corrects nor releases during a review ══════════
+
+
+def _remediation() -> Any:
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "scripts" / "remediate_weather_from_venue.py"
+    spec = importlib.util.spec_from_file_location("remediate_wx_g2", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _ledger(sdb: _SchemaDb, contract: str, *, outcome: bool, reason: str | None = None) -> None:
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+            "contract_id, predicted_prob, predicted_at, settled_at, outcome, quarantined, "
+            "quarantine_reason, is_backtest) VALUES (%s, 'weather_v2', 2, 'weather', %s, 0.5, "
+            "%s, %s, %s, %s, %s, FALSE)",
+            (str(uuid.uuid4()), contract, NOW - timedelta(days=3), NOW - timedelta(days=2),
+             outcome, reason is not None, reason),
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("reviewed", [True, False], ids=["under-review", "control-no-review"])
+def test_remediation_skips_a_ticker_under_outcome_review(reviewed: bool) -> None:
+    """Finalized YES, then disputed with an EMPTY result (it drops out of `_USABLE`): the
+    newest usable capture is the pre-review YES. Under review, the disagreeing ledger row
+    is not offered for correction and the quarantined one is not released; without the
+    review (the CONTROL) both are."""
+    script = _remediation()
+    with _schema() as sdb:
+        _captured(sdb, "KXT-WRONG", NOW - timedelta(days=2))  # finalized YES
+        _ledger(sdb, "KXT-WRONG", outcome=False)
+        _captured(sdb, "KXT-HELD", NOW - timedelta(days=2))
+        _ledger(sdb, "KXT-HELD", outcome=True, reason="weather: venue returned HTTP 404 (x)")
+        if reviewed:
+            for contract in ("KXT-WRONG", "KXT-HELD"):
+                with sdb.transaction() as conn, conn.cursor() as cur:
+                    cur.execute(
+                        "INSERT INTO venue_determination (determination_id, venue_ticker, "
+                        "requested_ticker, domain, venue, venue_result, venue_status, "
+                        "fetched_at, http_status, fetch_error, attachment, source_url) "
+                        "VALUES (%s, %s, %s, 'weather', 'kalshi', '', 'disputed', %s, 200, "
+                        "NULL, 'confirmed', 'https://example.invalid')",
+                        (str(uuid.uuid4()), contract, contract, NOW - timedelta(days=1)),
+                    )
+        offered = {r["contract_id"] for r in sdb.fetch_all_dicts(
+            script._LEDGER_VS_VENUE_SQL, ("weather", "weather"))}  # fmt: skip
+        like = tuple(f"{pre}%" for pre in script._OWNED_REASON_PREFIXES)
+        released = sdb.fetch_all_dicts(
+            script._UNQUARANTINE_SQL, ("weather", like[0], like[1], "weather", "weather")
+        )
+        assert ("KXT-WRONG" in offered) is (not reviewed)
+        assert (len(released) == 1) is (not reviewed)
+
+
+def _cap(sdb: _SchemaDb, contract: str, at: datetime, status: str, result: str | None,
+         *, requested: str | None = None, domain: str = "weather") -> None:  # fmt: skip
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO venue_determination (determination_id, venue_ticker, "
+            "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
+            "http_status, fetch_error, attachment, source_url) VALUES (%s, %s, %s, %s, "
+            "'kalshi', %s, %s, %s, 200, NULL, 'confirmed', 'https://example.invalid')",
+            (
+                str(uuid.uuid4()),
+                requested or contract,
+                requested or contract,
+                domain,
+                result,
+                status,
+                at,
+            ),
+        )
+
+
+_REVIEW_AT = NOW - timedelta(days=1)
+
+
+@pytest.mark.parametrize(
+    ("pre", "release", "acts", "held"),
+    [
+        ("finalized", None, False, True),
+        ("finalized", ("finalized", "", timedelta(hours=12)), False, True),
+        ("finalized", ("finalized", None, timedelta(hours=12)), False, True),
+        ("determined", ("finalized", "", timedelta(hours=12)), False, True),
+        # A price releases the review; the pre-review YES beside it is then CONTRADICTORY.
+        ("finalized", ("finalized", "scalar", timedelta(hours=12)), False, False),
+        ("finalized", ("finalized", "yes", timedelta(0)), False, True),
+        ("finalized", ("other-ticker", "yes", timedelta(hours=12)), False, True),
+        ("finalized", ("finalized", "yes", timedelta(microseconds=1)), True, False),
+        ("finalized", ("no-review", None, None), True, False),
+        # domain scope (round 2 low): only THIS domain's captures open or release a review
+        ("finalized", ("other-domain-review", None, None), True, False),
+        ("finalized", ("other-domain-release", "yes", timedelta(hours=12)), False, True),
+    ],
+    ids=[
+        "open",
+        "released-by-empty",
+        "released-by-null",
+        "determined-then-released-by-empty",
+        "released-into-a-price",
+        "finalized-at-the-same-instant",
+        "another-tickers-finalized",
+        "CONTROL-released-a-microsecond-later",
+        "CONTROL-no-review",
+        "another-domains-review-holds-nothing",
+        "another-domains-finalized-releases-nothing",
+    ],
+)
+def test_only_a_later_usable_finalized_capture_lets_remediation_act(pre, release, acts, held):
+    """#2394 round 2 H1 + P1(b), on real PostgreSQL. Pre-review YES, a review at
+    ``_REVIEW_AT`` (disputed, empty result), then the release under test. WRONG holds NO
+    (correctable to YES), HELD is quarantined under an owned reason. Remediation corrects
+    (offered and not contradictory, as ``main()`` filters) and releases ONLY when a later
+    USABLE finalized capture follows the review, or there was no review. A later finalized
+    '' / NULL, the same instant, or another ticker's finalized capture leaves both held by
+    the review; a price releases it into a contradiction. Either way the pre-review YES is
+    never written, and the report names the held tickers."""
+    script = _remediation()
+    with _schema() as sdb:
+        for c in ("KXT-WRONG", "KXT-HELD"):
+            _cap(sdb, c, _REVIEW_AT - timedelta(days=1), pre, "yes")
+        _ledger(sdb, "KXT-WRONG", outcome=False)
+        _ledger(sdb, "KXT-HELD", outcome=True, reason="weather: venue returned HTTP 404 (x)")
+        kind = release[0] if release else None
+        for c in ("KXT-WRONG", "KXT-HELD"):
+            if kind == "other-domain-review":
+                _cap(sdb, c, _REVIEW_AT, "disputed", "", domain="crypto")
+            elif kind != "no-review":
+                _cap(sdb, c, _REVIEW_AT, "disputed", "")
+            if kind == "other-domain-release":
+                _cap(sdb, c, _REVIEW_AT + release[2], "finalized", "yes", domain="crypto")
+            if kind == "finalized":
+                _cap(sdb, c, _REVIEW_AT + release[2], "finalized", release[1])
+            elif kind == "other-ticker":
+                _cap(sdb, c, _REVIEW_AT + release[2], "finalized", "yes", requested=f"{c}-X")
+        offered = {r["contract_id"] for r in sdb.fetch_all_dicts(
+            script._LEDGER_VS_VENUE_SQL, ("weather", "weather"))}  # fmt: skip
+        contradictory = {r["requested_ticker"] for r in sdb.fetch_all_dicts(
+            script._CONTRADICTORY_SQL, ("weather", "weather"))}  # fmt: skip
+        like = tuple(f"{p}%" for p in script._OWNED_REASON_PREFIXES)
+        released = sdb.fetch_all_dicts(
+            script._UNQUARANTINE_SQL, ("weather", like[0], like[1], "weather", "weather")
+        )
+        named = {r["contract_id"] for r in sdb.fetch_all_dicts(
+            script._UNDER_REVIEW_SQL, ("weather",))}  # fmt: skip
+        assert ("KXT-WRONG" in offered - contradictory) is acts
+        assert (len(released) == 1) is acts
+        assert named == ({"KXT-WRONG", "KXT-HELD"} if held else set())
+
+
+# ══ #2394 round 2 H3: the review TIMING every capture candidate is read for ════════════
+
+
+def test_outstanding_review_timing_reads_the_episode_and_the_last_capture() -> None:
+    """``outstanding_review_timing`` on real PostgreSQL: an outstanding review answers
+    (its FIRST outstanding review capture, the ticker's LAST capture of any kind). Released,
+    failed-fetch, unverifiable and other-domain reviews, and an unreviewed ticker, are
+    absent."""
+    from sibyl.reality.determination_store import outstanding_review_timing
+
+    with _schema() as sdb:
+        _captured(sdb, "KXT-OPEN", NOW - timedelta(days=4))  # finalized YES
+        _captured(sdb, "KXT-OPEN", NOW - timedelta(days=3), status="disputed")
+        _captured(sdb, "KXT-OPEN", NOW - timedelta(days=2), status="amended")
+        _captured(sdb, "KXT-OPEN", NOW - timedelta(days=1), status="disputed", fetch_error="503")
+        _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=3), status="disputed")
+        _captured(sdb, "KXT-RELEASED", NOW - timedelta(days=2))  # finalized later
+        _captured(sdb, "KXT-FAILED", NOW - timedelta(days=3), status="disputed", fetch_error="x")
+        _cap(sdb, "KXT-NONE", NOW - timedelta(days=3), "finalized", "yes")
+        # a finalized capture at the review's own instant is not LATER: still outstanding
+        _captured(sdb, "KXT-SAME", NOW - timedelta(days=3), status="disputed")
+        _captured(sdb, "KXT-SAME", NOW - timedelta(days=3))
+        # another domain's finalized capture releases nothing (the store reads one domain)
+        _captured(sdb, "KXT-XDOM", NOW - timedelta(days=3), status="disputed")
+        _cap(sdb, "KXT-XDOM", NOW - timedelta(days=2), "finalized", "yes", domain="crypto")
+        with sdb.transaction() as conn, conn.cursor() as cur:
+            for contract, attachment, domain in (("KXT-UNVERIFIABLE", "unverifiable", "weather"),
+                                                 ("KXT-CRYPTO", "confirmed", "crypto")):  # fmt: skip
+                cur.execute(
+                    "INSERT INTO venue_determination (determination_id, venue_ticker, "
+                    "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
+                    "http_status, fetch_error, attachment, source_url) VALUES (%s, %s, %s, %s, "
+                    "'kalshi', '', 'disputed', %s, 200, NULL, %s, 'https://example.invalid')",
+                    (str(uuid.uuid4()), contract, contract, domain, NOW - timedelta(days=3),
+                     attachment),
+                )  # fmt: skip
+        got = outstanding_review_timing(
+            ["KXT-OPEN", "KXT-RELEASED", "KXT-FAILED", "KXT-NONE", "KXT-UNVERIFIABLE",
+             "KXT-CRYPTO", "KXT-SAME", "KXT-XDOM"], domain="weather", db=sdb)  # fmt: skip
+        # the episode's first OUTSTANDING review (day 3), the last capture of any kind (day 1,
+        # the failed fetch included: the 24 h cadence runs from the last ASK)
+        assert got == {
+            "KXT-OPEN": (NOW - timedelta(days=3), NOW - timedelta(days=1)),
+            "KXT-SAME": (NOW - timedelta(days=3), NOW - timedelta(days=3)),
+            # its last capture is its own domain's (day 3), not the crypto one (day 2)
+            "KXT-XDOM": (NOW - timedelta(days=3), NOW - timedelta(days=3)),
+        }
+
+
+# ══ #2394 round 3: ONE owner for a ticker under an OUTSTANDING review ══════════════════
+
+
+def _arms(sdb: _SchemaDb) -> dict[str, list[str]]:
+    from sibyl.reality.determination_store import uncaptured_settled_tickers
+
+    return {
+        "uncaptured": uncaptured_settled_tickers("weather", since=SINCE, limit=100, db=sdb),
+        "review": _review_due(sdb),
+        "reask": _due(sdb),
+    }
+
+
+def test_one_arm_owns_a_reviewed_ticker_from_both_sides_of_the_bound() -> None:
+    """The ownership rule (``_UNCAPTURED_SETTLED``'s comment; round 3 H3-r3-1 and
+    R3-REG-2), on real PostgreSQL. An OUTSTANDING review inside VENUE_SETTLEMENT_BOUND of
+    its first review capture (AT the bound included) is the review arm's alone; a
+    microsecond past it, the re-ask arm's if the venue finalized it, nobody's if not; the
+    uncaptured arm holds neither. CONTROLS: a review released by an empty finalized result
+    (no usable verdict, not outstanding) stays uncaptured; a review released by a usable
+    one is re-asked; a determined-only ticker is uncaptured. Every ticker was last asked 8+
+    days ago, so each cadence alone would offer it."""
+    from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
+
+    at = NOW - VENUE_SETTLEMENT_BOUND
+    histories: dict[str, tuple[tuple[datetime, str, str | None], ...]] = {
+        "KXT-DET-REV-IN": ((NOW - timedelta(days=20), "determined", "yes"), (at, "disputed", "")),
+        "KXT-DET-REV-PAST": ((NOW - timedelta(days=20), "determined", "yes"),
+                             (at - US, "disputed", "")),
+        "KXT-FIN-REV-IN": ((NOW - timedelta(days=20), "finalized", "yes"), (at, "disputed", "")),
+        "KXT-FIN-REV-PAST": ((NOW - timedelta(days=20), "finalized", "yes"),
+                             (at - US, "disputed", "")),
+        "KXT-DET-RELEASED-EMPTY": ((NOW - timedelta(days=20), "determined", "yes"),
+                                   (NOW - timedelta(days=15), "disputed", ""),
+                                   (NOW - timedelta(days=14), "finalized", "")),
+        "KXT-FIN-RELEASED": ((NOW - timedelta(days=20), "finalized", "yes"),
+                             (NOW - timedelta(days=15), "disputed", ""),
+                             (NOW - timedelta(days=9), "finalized", "yes")),
+        "KXT-DET-ONLY": ((NOW - timedelta(days=9), "determined", "yes"),),
+    }  # fmt: skip
+    with _schema() as sdb:
+        for contract, captures in histories.items():
+            _settled(sdb, contract, NOW - timedelta(days=21))
+            for at_, status, result in captures:
+                _cap(sdb, contract, at_, status, result)
+        arms = _arms(sdb)
+        owners = {c: sorted(a for a, got in arms.items() if c in got) for c in histories}
+        assert owners == {
+            "KXT-DET-REV-IN": ["review"],
+            "KXT-DET-REV-PAST": [],
+            "KXT-FIN-REV-IN": ["review"],
+            "KXT-FIN-REV-PAST": ["reask"],
+            "KXT-DET-RELEASED-EMPTY": ["uncaptured"],
+            "KXT-FIN-RELEASED": ["reask"],
+            "KXT-DET-ONLY": ["uncaptured"],
+        }
+
+
+def test_each_arm_reads_only_its_own_domains_captures() -> None:
+    """Domain parity (round 3 low): every capture read the three arms correlate is the
+    ledger row's domain, as the verdict statement's is. Another domain's review holds
+    nothing, its finalized capture neither satisfies, anchors nor releases, and its
+    capture is not an ask. CONTROL beside each: the same history in this domain."""
+    from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
+
+    inside = NOW - VENUE_SETTLEMENT_BOUND + timedelta(days=1)
+    histories: dict[str, tuple[tuple[datetime, str, str | None, str], ...]] = {
+        # a review held only by another domain's disputed capture: uncaptured
+        "KXT-X-REVIEW": ((NOW - timedelta(days=9), "determined", "yes", "weather"),
+                         (NOW - timedelta(days=8), "disputed", "", "crypto")),
+        "KXT-C-REVIEW": ((NOW - timedelta(days=9), "determined", "yes", "weather"),
+                         (NOW - timedelta(days=8), "disputed", "", "weather")),
+        # a usable finalized capture of another domain: still uncaptured, never re-asked
+        "KXT-X-FINAL": ((NOW - timedelta(days=9), "determined", "yes", "weather"),
+                        (NOW - timedelta(days=8), "finalized", "yes", "crypto")),
+        "KXT-C-FINAL": ((NOW - timedelta(days=9), "determined", "yes", "weather"),
+                        (NOW - timedelta(days=8), "finalized", "yes", "weather")),
+        # another domain's finalized capture releases nothing: still under review
+        "KXT-X-RELEASE": ((NOW - timedelta(days=20), "finalized", "yes", "weather"),
+                          (inside, "disputed", "", "weather"),
+                          (NOW - timedelta(days=8), "finalized", "yes", "crypto")),
+        "KXT-C-RELEASE": ((NOW - timedelta(days=20), "finalized", "yes", "weather"),
+                          (inside, "disputed", "", "weather"),
+                          (NOW - timedelta(days=8), "finalized", "yes", "weather")),
+        # another domain's recent capture is not an ask of this one
+        "KXT-X-ASKED": ((NOW - timedelta(days=20), "finalized", "yes", "weather"),
+                        (NOW - timedelta(days=1), "finalized", "yes", "crypto")),
+        "KXT-C-ASKED": ((NOW - timedelta(days=20), "finalized", "yes", "weather"),
+                        (NOW - timedelta(days=1), "finalized", "yes", "weather")),
+        "KXT-X-REV-ASKED": ((NOW - timedelta(days=20), "finalized", "yes", "weather"),
+                            (inside, "disputed", "", "weather"),
+                            (NOW - timedelta(hours=1), "disputed", "", "crypto")),
+        "KXT-C-REV-ASKED": ((NOW - timedelta(days=20), "finalized", "yes", "weather"),
+                            (inside, "disputed", "", "weather"),
+                            (NOW - timedelta(hours=1), "disputed", "", "weather")),
+    }  # fmt: skip
+    with _schema() as sdb:
+        for contract, captures in histories.items():
+            _settled(sdb, contract, NOW - timedelta(days=21))
+            for at_, status, result, domain in captures:
+                _cap(sdb, contract, at_, status, result, domain=domain)
+        arms = _arms(sdb)
+        owners = {c: sorted(a for a, got in arms.items() if c in got) for c in histories}
+        assert owners == {
+            "KXT-X-REVIEW": ["uncaptured"],
+            "KXT-C-REVIEW": ["review"],
+            "KXT-X-FINAL": ["uncaptured"],
+            "KXT-C-FINAL": ["reask"],
+            "KXT-X-RELEASE": ["review"],
+            "KXT-C-RELEASE": ["reask"],
+            "KXT-X-ASKED": ["reask"],
+            "KXT-C-ASKED": [],
+            "KXT-X-REV-ASKED": ["review"],
+            "KXT-C-REV-ASKED": [],
+        }
+
+
+@pytest.mark.parametrize("arm", ["uncaptured", "review", "reask"])
+def test_each_arm_orders_on_its_own_domains_last_capture(arm: str) -> None:
+    """Least recently asked first, on THIS domain's captures: OLD was asked here before
+    NEW, so it leads, though another domain captured it since."""
+    from sibyl.reality.determination_store import VENUE_SETTLEMENT_BOUND
+
+    first, again = {
+        "uncaptured": (("determined", "yes"), ("determined", "yes")),
+        "review": (("finalized", "yes"), ("disputed", "")),
+        "reask": (("finalized", "yes"), ("finalized", "yes")),
+    }[arm]
+    inside = NOW - VENUE_SETTLEMENT_BOUND + timedelta(days=1)
+    with _schema() as sdb:
+        for contract, asked in (("KXT-OLD", NOW - timedelta(days=9)),
+                                ("KXT-NEW", NOW - timedelta(days=8))):  # fmt: skip
+            _settled(sdb, contract, NOW - timedelta(days=21))
+            _cap(sdb, contract, NOW - timedelta(days=20), *first)
+            if arm == "review":
+                _cap(sdb, contract, inside, "disputed", "")
+            _cap(sdb, contract, asked, *again)
+        # another domain asked OLD after NEW's last ask here: no ask of THIS domain
+        _cap(sdb, "KXT-OLD", NOW - timedelta(days=7, hours=12), "determined", "yes",
+             domain="crypto")  # fmt: skip
+        assert _arms(sdb)[arm] == ["KXT-OLD", "KXT-NEW"]

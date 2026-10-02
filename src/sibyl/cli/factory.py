@@ -6568,6 +6568,23 @@ def _make_weather_settler(db=None, *, now_fn: Callable[[], _dt.datetime] | None 
                 # while the window is open, and after it the contract stops claiming it
                 # will ever resolve. (An ABSENT verdict shared that window until #2395;
                 # it now waits to VENUE_SETTLEMENT_BOUND, below.)
+                if cid in verdicts.under_review:
+                    # The venue's OUTCOME REVIEW (#2394). Rule 7.1(a): "Settlement will
+                    # occur on the date that the Outcome Review Committee reaches a
+                    # determination"; 7.1(c): it is final. So the pre-review verdict is
+                    # never settled on, not even by the 24 h fallback, until a LATER
+                    # finalized capture releases it. The wait is bounded the way an
+                    # absent verdict's is (VENUE_SETTLEMENT_BOUND, #2395), not by a new
+                    # timeout: past it the contract stops claiming it will resolve.
+                    logger.warning(
+                        "weather settle: %s is under the venue's outcome review (a "
+                        "disputed/amended capture with no later finalized one) — not "
+                        "settled on its pre-review verdict",
+                        cid,
+                    )
+                    if past_venue_settlement_bound(day_end_utc, swept_at) is False:
+                        pending.add(cid)
+                    continue
                 if cid in verdicts.contradictory:
                     # Deliberately NOT worded "captures disagree". A ticker holding one
                     # readable verdict beside one unreadable value lands here too, and

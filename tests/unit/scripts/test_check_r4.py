@@ -49,23 +49,22 @@ def _open(report) -> list[tuple[str, int]]:
     return [(b.branch, b.issue) for b in report.open]
 
 
-def test_at_head_it_fails_naming_the_unhandled_branches():
-    """Today's registry (B4 was fixed by #2395, B8 by #2396, B3 by #2393). This test is
-    EXPECTED to change when a branch is fixed: the fix removes its xfail, and this list
-    shrinks with it."""
+def test_at_head_it_fails_naming_the_unhandled_branch():
+    """Today's registry (B4 was fixed by #2395, B8 by #2396, B3 by #2393, B6 by #2394). This
+    test is EXPECTED to change when a branch is fixed: the fix removes its xfail, and this
+    list shrinks with it."""
     report = R4.read(REPO, ref=None)
     assert report.state == "FAIL", report
-    assert _open(report) == [("B6", 2394), ("B9", 2397)]
+    assert _open(report) == [("B9", 2397)]
     assert report.problems == []
 
 
 def test_the_row_names_each_branch_its_issue_and_its_test_count():
     state, detail = R4.row(R4.read(REPO, ref=None))
     assert state == "FAIL"
-    assert "B3" not in detail
-    assert "B6 #2394 (1 test)" in detail
-    assert "B9 #2397 (1 test)" in detail and "B8 #2396" not in detail
-    assert "2 unhandled settlement-rule branch(es)" in detail
+    assert "B3" not in detail and "B6" not in detail and "B8 #2396" not in detail
+    assert "B9 #2397 (1 test)" in detail
+    assert "1 unhandled settlement-rule branch(es)" in detail
 
 
 def test_fixing_one_branch_removes_exactly_it_from_the_list(tmp_path):
@@ -80,8 +79,12 @@ def test_fixing_one_branch_removes_exactly_it_from_the_list(tmp_path):
         return text.replace(b9, "")
 
     report = R4.read(_tree(tmp_path, drop_b9), ref=None)
+    # B9 was the last one open: dropping it from the registry leaves none open. Its
+    # xfail MARK is still there, so R4 still FAILs, on that inconsistency alone (a real
+    # fix removes both; ``test_zero_unhandled_branches_is_a_pass`` pins the PASS).
     assert report.state == "FAIL"
-    assert _open(report) == [("B6", 2394)]
+    assert _open(report) == []
+    assert report.problems and all("TestB9SourceSubstitution" in p for p in report.problems)
 
 
 def test_control_an_unrelated_edit_changes_nothing(tmp_path):
@@ -162,14 +165,19 @@ def test_half_a_registry_fails_closed(tmp_path):
 
 
 def test_a_registry_entry_without_an_issue_fails_closed(tmp_path):
+    # B9's is the last strict xfail (B3 #2393 and B6 #2394 removed the PG file's two).
     def no_issue(rel, text):
-        if rel != PG:
+        if rel != UNIT:
             return text
-        return text.replace('reason="#2394: a capture', 'reason="a capture', 1)
+        old = 'reason="#2397: the capture'
+        assert text.count(old) == 1, "the B9 reason moved"
+        return text.replace(old, 'reason="the capture', 1)
 
     report = R4.read(_tree(tmp_path, no_issue), ref=None)
     assert report.state == "FAIL"
-    assert any("test_b6_a_market_under_review" in p for p in report.problems), report.problems
+    assert any("test_the_capture_records_the_named_station" in p for p in report.problems), (
+        report.problems
+    )
     assert R4.row(report)[0] == "FAIL"
 
 

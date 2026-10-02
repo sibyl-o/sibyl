@@ -125,32 +125,62 @@ _DETERMINED_SQL = "lower(d.venue_status) = 'determined'"
 # determined ones, so a determined ``yes`` beside an open ``no`` was a contradiction to
 # one reader and a verdict to the other). ``fetched_at`` is ``NOT NULL`` (migration 069),
 # so ``first_unfinalized_at`` is present whenever ``determined_verdicts`` is.
+#
+# OUTCOME REVIEW (#2394, R4 B6). The venue's Rule 7.1(a): "Settlement will occur on the
+# date that the Outcome Review Committee reaches a determination on the Contract's final
+# Market Outcome"; 7.1(c): its determinations "are final". Its API reports the review as
+# the market statuses ``disputed`` and ``amended`` (``Market.status``, OpenAPI v3.31.0).
+# Ruling (tau, 2026-09-27): a capture at a review status BLOCKS labelling, the 24 h
+# fallback included, until a LATER ``finalized`` capture. ``last_review_at`` and
+# ``last_final_at`` say whether one followed. Both read CONFIRMED, error-free captures of
+# this market WHATEVER their ``result`` (the schema allows ``''``; a review is the status,
+# and a finalized ``''`` or ``'scalar'`` still releases it, panel round 1 G3), and the
+# WHERE admits exactly those rows besides the usable ones. ``final_verdicts`` stays on
+# USABLE finalized rows, and ``any_usable`` tells a ticker with no usable row (absent, as
+# before) from one whose only rows are the admitted ones. A failed fetch or another
+# market's answer is never the venue's word on THIS market: it neither blocks nor releases.
+_CONFIRMED_SQL = "d.fetch_error IS NULL AND d.attachment = 'confirmed'"
+_REVIEW_SQL = "lower(d.venue_status) IN ('disputed', 'amended')"
+_REVIEW_ROW_SQL = f"({_CONFIRMED_SQL} AND {_REVIEW_SQL})"
+_FINAL_ROW_SQL = f"({_CONFIRMED_SQL} AND {_FINALIZED_SQL})"
+
+
 def _verdicts_sql(as_of_clause: str) -> str:
     return f"""
 SELECT d.requested_ticker AS ticker,
-       array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL}) AS final_verdicts,
+       array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_FINALIZED_SQL} AND {_USABLE_SQL})
+           AS final_verdicts,
        array_agg(DISTINCT lower(d.venue_result)) FILTER (WHERE {_DETERMINED_SQL})
            AS determined_verdicts,
        min(d.fetched_at) FILTER (WHERE {_DETERMINED_SQL}) AS first_unfinalized_at,
        array_agg(DISTINCT d.venue_settlement_value)
            FILTER (WHERE {_FINALIZED_SQL} AND lower(d.venue_result) = 'scalar'
                      AND d.venue_settlement_value IS NOT NULL)
-           AS final_scalar_values
+           AS final_scalar_values,
+       max(d.fetched_at) FILTER (WHERE {_REVIEW_ROW_SQL}) AS last_review_at,
+       max(d.fetched_at) FILTER (WHERE {_FINAL_ROW_SQL}) AS last_final_at,
+       max(d.fetched_at) FILTER (WHERE {_FINALIZED_SQL} AND {_USABLE_SQL})
+           AS last_usable_final_at,
+       bool_or({_USABLE_SQL}) AS any_usable
   FROM venue_determination d
  WHERE d.domain = %s
    AND d.requested_ticker = ANY(%s)
-   AND {_USABLE_SQL}{as_of_clause}
+   AND ({_USABLE_SQL}        OR {_REVIEW_ROW_SQL} OR {_FINAL_ROW_SQL})
+{as_of_clause}
  GROUP BY d.requested_ticker
 """
 
 
-#: Every current caller's statement: the one before ``as_of`` existed, plus #2393's
-#: ``final_scalar_values`` aggregate (its sha256 pin moved with that change, and only it).
+#: Every current caller's statement (``as_of`` None): the one before ``as_of`` existed,
+#: plus #2393's ``final_scalar_values`` and #2394's review columns. Its sha256 pin moves
+#: with each such deliberate change.
 _VERDICTS_FOR_TICKERS = _verdicts_sql("")
 #: The same verdicts AS OF an instant: only captures fetched at or before it. A reader
 #: that must reproduce what the venue had said by a past instant (the weather live gate's
 #: look-1) uses this; a capture made later cannot move it.
-_VERDICTS_FOR_TICKERS_AS_OF = _verdicts_sql("   AND d.fetched_at <= %s")  # _USABLE_SQL ends "\n"
+# The as-of clause is its own line: the WHERE line before it ends in the f-string's own
+# newline (since #2394 that line is `... OR {_FINAL_ROW_SQL})`).
+_VERDICTS_FOR_TICKERS_AS_OF = _verdicts_sql("   AND d.fetched_at <= %s")
 
 
 # Which SETTLED contracts still have no usable determination. This is a query for
@@ -198,9 +228,49 @@ _VERDICTS_FOR_TICKERS_AS_OF = _verdicts_sql("   AND d.fetched_at <= %s")  # _USA
 # round 2, GLM). Ordering on the newest attempt is a queue: a ticker just asked goes to
 # the back, whatever it was answered. Measured 2026-09-24 22:28Z: the 45-day weather set
 # was 18 `determined`-only tickers, 0 never asked, 0 error-only — the order decides
-# nothing today and is here for the day it does. The subquery joins on
-# `requested_ticker` alone, like the `NOT EXISTS`: the ticker is the venue's global
-# identifier and `domain` is our label (see `DeterminationStore.record`).
+# nothing today and is here for the day it does. The subquery reads the ledger row's own
+# domain, like the `NOT EXISTS` (#2394 round 3): the verdict statement
+# (``_VERDICTS_FOR_TICKERS``) reads one domain's captures, so eligibility reads the same
+# rows, and another domain's capture neither satisfies nor orders this one's. The ORDER BY
+# subquery reads ``l.domain`` after aggregation, so each arm groups by it too: one value
+# under ``l.domain = %s``, so the groups are the contracts, as before.
+#
+# WHO OWNS A REVIEWED TICKER (#2394 round 3, one rule for the three arms). An OUTSTANDING
+# outcome review (``_OUTSTANDING_REVIEW_START_SQL``: the episode's first review capture that no
+# later finalized capture answers) is asked by the REVIEW arm alone while it is inside
+# ``VENUE_SETTLEMENT_BOUND`` of that start. The uncaptured arm never holds it (inside or past
+# the bound): past the bound nobody asks a never-finalized market again, and holding it kept
+# a frozen head on that arm's ORDER BY / LIMIT that walled the arm off. The finalized re-ask
+# arm (#2396) owns it again PAST the bound (its 7-day cadence, 45 days from the first
+# finalized capture), so a review the venue never answered within the bound is still asked,
+# never left ``under_review`` with nobody asking. Every correlated capture read is scoped to
+# the ledger row's domain.
+#
+# An OUTSTANDING outcome review is asked about AGAIN on its own cadence (#2394 panel G4).
+# The venue's Rule 7.1(b): the committee determines "a final Market Outcome within a 24
+# hour period after the Outcome Review Process is initiated", and settlement follows. A
+# review captured late in a finalized market's re-ask window (#2396) would otherwise get no
+# follow-up and stay ``under_review`` for good. So a settled row whose ticker has a review
+# no later finalized capture answers is due once its LAST capture of any kind is older
+# than ``asked_before`` (24 h), while the episode's FIRST outstanding review is at or after
+# ``review_since`` (``VENUE_SETTLEMENT_BOUND`` back): bounded from the start of the
+# review, so a venue that keeps answering ``disputed`` cannot extend it. The predicates are
+# the verdict statement's own, aliased (``_REVIEW_ROW_SQL`` / ``_FINAL_ROW_SQL``).
+_OUTSTANDING_REVIEW_START_SQL = f"""(
+       SELECT min(r.fetched_at)
+         FROM venue_determination r
+        WHERE r.requested_ticker = l.contract_id
+          AND r.domain = l.domain
+          AND {_REVIEW_ROW_SQL.replace("d.", "r.")}
+          AND NOT EXISTS (
+              SELECT 1
+                FROM venue_determination f
+               WHERE f.requested_ticker = r.requested_ticker
+                 AND f.domain = r.domain
+                 AND {_FINAL_ROW_SQL.replace("d.", "f.")}
+                 AND f.fetched_at > r.fetched_at
+          )
+   )"""
 _UNCAPTURED_SETTLED = f"""
 SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
   FROM alpha_event_ledger l
@@ -212,14 +282,17 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
        SELECT 1
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
+          AND d.domain = l.domain
           AND {_USABLE_SQL}
           AND {_FINALIZED_SQL}
    )
- GROUP BY l.contract_id
+   AND {_OUTSTANDING_REVIEW_START_SQL} IS NULL
+ GROUP BY l.contract_id, l.domain
  ORDER BY
        (SELECT max(d.fetched_at)
           FROM venue_determination d
-         WHERE d.requested_ticker = l.contract_id) ASC NULLS FIRST,
+         WHERE d.requested_ticker = l.contract_id
+           AND d.domain = l.domain) ASC NULLS FIRST,
        newest_settled_at DESC
  LIMIT %s
 """
@@ -245,6 +318,7 @@ _FIRST_FINALIZED_SQL = f"""(
        SELECT min(d.fetched_at)
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
+          AND d.domain = l.domain
           AND {_USABLE_SQL}
           AND {_FINALIZED_SQL}
    )"""
@@ -255,17 +329,45 @@ SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
    AND l.settled_at IS NOT NULL
    AND NOT COALESCE(l.is_backtest, FALSE)
    AND {_FIRST_FINALIZED_SQL} >= %s
+   AND COALESCE({_OUTSTANDING_REVIEW_START_SQL} < %s, TRUE)
    AND NOT EXISTS (
        SELECT 1
          FROM venue_determination d
         WHERE d.requested_ticker = l.contract_id
+          AND d.domain = l.domain
           AND d.fetched_at > %s
    )
- GROUP BY l.contract_id
+ GROUP BY l.contract_id, l.domain
  ORDER BY
        (SELECT max(d.fetched_at)
           FROM venue_determination d
-         WHERE d.requested_ticker = l.contract_id) ASC,
+         WHERE d.requested_ticker = l.contract_id
+           AND d.domain = l.domain) ASC,
+       newest_settled_at DESC
+ LIMIT %s
+"""
+
+
+_REVIEW_DUE_FOR_REASK = f"""
+SELECT l.contract_id, MAX(l.settled_at) AS newest_settled_at
+  FROM alpha_event_ledger l
+ WHERE l.domain = %s
+   AND l.settled_at IS NOT NULL
+   AND NOT COALESCE(l.is_backtest, FALSE)
+   AND {_OUTSTANDING_REVIEW_START_SQL} >= %s
+   AND NOT EXISTS (
+       SELECT 1
+         FROM venue_determination d
+        WHERE d.requested_ticker = l.contract_id
+          AND d.domain = l.domain
+          AND d.fetched_at > %s
+   )
+ GROUP BY l.contract_id, l.domain
+ ORDER BY
+       (SELECT max(d.fetched_at)
+          FROM venue_determination d
+         WHERE d.requested_ticker = l.contract_id
+           AND d.domain = l.domain) ASC,
        newest_settled_at DESC
  LIMIT %s
 """
@@ -432,15 +534,18 @@ def finalized_due_for_reask(
     domain: str,
     *,
     finalized_since: datetime,
+    review_since: datetime,
     asked_before: datetime,
     limit: int,
     db: _DbLike | None = None,
 ) -> list[str]:
     """Settled contracts the venue has FINALIZED, first at or after ``finalized_since`` and
     last asked before ``asked_before``: the re-ask set (#2396; see
-    ``_FINALIZED_DUE_FOR_REASK``), in its persisted least-recently-asked order. Venue
-    identifiers to ASK about, never answers. Fail-soft like
-    :func:`uncaptured_settled_tickers`: any error returns ``[]``."""
+    ``_FINALIZED_DUE_FOR_REASK``), in its persisted least-recently-asked order. A ticker
+    under an outstanding review that started at or after ``review_since`` is the review
+    arm's, so it is left out; past that bound the re-ask arm owns it again (the ownership
+    rule above ``_UNCAPTURED_SETTLED``). Venue identifiers to ASK about, never answers.
+    Fail-soft like :func:`uncaptured_settled_tickers`: any error returns ``[]``."""
     if limit <= 0:
         return []
     try:
@@ -448,12 +553,96 @@ def finalized_due_for_reask(
         if handle is None:
             return []
         rows = handle.fetch_all_dicts(
-            _FINALIZED_DUE_FOR_REASK, (domain, finalized_since, asked_before, int(limit))
+            _FINALIZED_DUE_FOR_REASK,
+            (domain, finalized_since, review_since, asked_before, int(limit)),
         )
     except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
         logger.warning("finalized_due_for_reask: lookup failed (domain=%s)", domain, exc_info=True)
         return []
     return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
+
+
+def review_due_for_reask(
+    domain: str,
+    *,
+    review_since: datetime,
+    asked_before: datetime,
+    limit: int,
+    db: _DbLike | None = None,
+) -> list[str]:
+    """Settled contracts under an OUTSTANDING outcome review that are due a re-ask
+    (#2394 panel G4; see ``_REVIEW_DUE_FOR_REASK``), least recently asked first. Venue
+    identifiers to ASK about, never answers. Fail-soft: any error returns ``[]``."""
+    if limit <= 0:
+        return []
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return []
+        rows = handle.fetch_all_dicts(
+            _REVIEW_DUE_FOR_REASK, (domain, review_since, asked_before, int(limit))
+        )
+    except Exception:  # noqa: BLE001 — a backfill lookup must never break a settle
+        logger.warning("review_due_for_reask: lookup failed (domain=%s)", domain, exc_info=True)
+        return []
+    return [str(r["contract_id"]) for r in rows if r.get("contract_id")]
+
+
+# The TIMING of each OUTSTANDING outcome review among ``tickers`` (#2394 round 2 H3): its
+# first outstanding review capture (the episode's start, from which
+# ``VENUE_SETTLEMENT_BOUND`` runs) and the ticker's last capture of any kind (the 24 h
+# cadence runs from it). The same chronology, and the same domain scope, as
+# ``_REVIEW_DUE_FOR_REASK`` (grouped by ``r.domain`` too, which its last-capture subquery
+# reads: one value under ``r.domain = %s``). It is read for EVERY capture candidate, so the
+# review's rule holds whichever arm offers the ticker: an open contract, the review arm, or
+# the re-ask arm past the bound (the ownership rule above ``_UNCAPTURED_SETTLED``).
+_OUTSTANDING_REVIEW_TIMING = f"""
+SELECT r.requested_ticker AS ticker,
+       min(r.fetched_at) AS first_review_at,
+       (SELECT max(x.fetched_at)
+          FROM venue_determination x
+         WHERE x.requested_ticker = r.requested_ticker
+           AND x.domain = r.domain) AS last_capture_at
+  FROM venue_determination r
+ WHERE r.requested_ticker = ANY(%s)
+   AND r.domain = %s
+   AND {_REVIEW_ROW_SQL.replace("d.", "r.")}
+   AND NOT EXISTS (
+       SELECT 1
+         FROM venue_determination f
+        WHERE f.requested_ticker = r.requested_ticker
+          AND f.domain = r.domain
+          AND {_FINAL_ROW_SQL.replace("d.", "f.")}
+          AND f.fetched_at > r.fetched_at
+   )
+ GROUP BY r.requested_ticker, r.domain
+"""
+
+
+def outstanding_review_timing(
+    tickers: Iterable[str], *, domain: str, db: _DbLike | None = None
+) -> dict[str, tuple[datetime, datetime]] | None:
+    """``{ticker: (first outstanding review capture, last capture of any kind)}`` for the
+    tickers under an OUTSTANDING outcome review (see ``_OUTSTANDING_REVIEW_TIMING``). A
+    ticker with none is absent. None when the read FAILS: unknown, never "none"."""
+    keys = sorted({str(t) for t in tickers if t})
+    if not keys:
+        return {}
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return None
+        rows = handle.fetch_all_dicts(_OUTSTANDING_REVIEW_TIMING, (keys, domain))
+        return {
+            str(r["ticker"]): (r["first_review_at"], r["last_capture_at"])
+            for r in rows
+            if r.get("ticker")
+            and isinstance(r.get("first_review_at"), datetime)
+            and isinstance(r.get("last_capture_at"), datetime)
+        }
+    except Exception:  # noqa: BLE001 — a lookup must never break a settle
+        logger.warning("outstanding_review_timing: lookup failed", exc_info=True)
+        return None
 
 
 _FIRST_FINALIZED_AT = f"""
@@ -513,7 +702,15 @@ class VenueVerdicts:
       the venue DID answer. Measured 2026-09-22: zero such rows exist in 5,713
       captures — the venue only ever writes ``''``, ``yes`` or ``no`` — so this is a
       guard against a venue that changes, not a path anything travels today;
-    * in none of the three — the venue has not ruled yet.
+    * in ``under_review`` — the venue put the market under OUTCOME REVIEW (a capture at
+      ``disputed`` or ``amended``, Rule 7.1) and no LATER ``finalized`` capture has
+      followed (#2394). A named block: never decided, never on the 24 h fallback, and
+      never a contradiction or unreadable, whatever the pre-review captures say.
+      RELEASED IS NOT SCOREABLE: once a later finalized capture follows, the ticker is
+      classified from ALL its usable finalized captures, so finalized ``yes`` → review
+      → finalized ``no`` is ``contradictory``, and a release with no usable finalized
+      capture after the review (a finalized ``''``) is ``unreadable``;
+    * in none of these — the venue has not ruled yet.
 
     ``lookup_failed`` is orthogonal to all four and is the one that bites. Without
     it, "the database did not answer" and "the venue has not ruled" are the same
@@ -538,6 +735,17 @@ class VenueVerdicts:
     #: whole cents (``'0.9900'`` -> 99). Never in ``decided``: a 0.99 is not a yes, and
     #: the event Brier's one-YES partition cannot take it (tau's ruling, 2026-09-27).
     fractional: dict[str, int] = field(default_factory=dict)
+    #: Tickers under the venue's outcome review with no later finalized capture
+    #: (#2394): BLOCKED, and in none of the other sets.
+    #:
+    #: CLASSIFICATION ORDER, one outcome per ticker, the first match wins:
+    #: ``under_review``; absent (only admitted rows and no review); a released review
+    #: with no usable finalized capture after it -> ``unreadable``; ``contradictory``;
+    #: ``fractional`` (#2393); ``unreadable``; ``decided`` (and ``unfinalized`` when the
+    #: verdict is determined-only). So a market the venue settled at a price and then put
+    #: under review is ``under_review``, never ``fractional``; once a later finalized
+    #: capture releases it, its finalized captures decide again (a price -> ``fractional``).
+    under_review: frozenset[str] = frozenset()
 
 
 def settlement_value_cents(value: object) -> int | None:
@@ -643,6 +851,7 @@ def venue_verdicts(
     illegible: set[str] = set()
     unfinalized: dict[str, datetime] = {}
     fractional: dict[str, int] = {}
+    reviewed: set[str] = set()
     try:
         handle = db if db is not None else DeterminationStore()._db
         if handle is None:
@@ -672,6 +881,18 @@ def venue_verdicts(
                 ticker = str(row.get("ticker") or "")
                 if not ticker:
                     continue
+                # OUTCOME REVIEW FIRST (#2394): a review with no LATER finalized capture
+                # blocks whatever the captures before it said (a determined verdict, a
+                # finalized one, a contradiction). Equal instants are not "later".
+                review_at, final_at = row.get("last_review_at"), row.get("last_final_at")
+                if review_at is not None and (final_at is None or not final_at > review_at):
+                    reviewed.add(ticker)
+                    continue
+                # Only ADMITTED rows (a finalized capture with no result, say) and no
+                # review: no usable capture, so absent, exactly as before they were
+                # admitted (the R4 B11 shape). A fake's row without the key is usable.
+                if review_at is None and not row.get("any_usable", True):
+                    continue
                 # `strip()` is the call doing real work here, not `lower()`: `DISTINCT`
                 # is byte-exact, so `'yes'` and `' yes '` aggregate as TWO elements and
                 # would read as a contradiction without it. SQL's `lower()` normalises
@@ -692,6 +913,17 @@ def venue_verdicts(
                 # finality tests caught `if not final:` read after the pop: every
                 # finalized verdict then looked unfinalized.
                 is_final = bool(final)
+                # A RELEASED review needs a USABLE finalized capture after it: the
+                # committee's word. Released only by a later finalized '' (or one with
+                # no usable result), the venue finalized but said nothing we can score,
+                # so never the pre-review verdict (a determined one, or a finalized one
+                # from before the review).
+                usable_final_at = row.get("last_usable_final_at")
+                if review_at is not None and not (
+                    usable_final_at is not None and usable_final_at > review_at
+                ):
+                    illegible.add(ticker)
+                    continue
                 verdicts = final or {
                     str(v).strip().lower() for v in (row.get("determined_verdicts") or [])
                 }
@@ -758,6 +990,7 @@ def venue_verdicts(
         unreadable=frozenset(illegible),
         unfinalized=unfinalized,
         fractional=fractional,
+        under_review=frozenset(reviewed),
     )
 
 
@@ -819,8 +1052,11 @@ def settleable(verdicts: VenueVerdicts, ticker: str, *, now: datetime) -> tuple[
     first capture, then settles as ``venue_determined_unfinalized`` — visible, never
     silent, and corrected by ``scripts/remediate_weather_from_venue.py`` if the venue
     finalizes differently. No verdict at all is ``None``, as it always was; the wait
-    for THAT is the caller's.
+    for THAT is the caller's. A ticker under the venue's outcome review is never
+    settleable (#2394): checked first, whatever else a caller put in ``decided``.
     """
+    if ticker in verdicts.under_review:
+        return None
     outcome = verdicts.decided.get(ticker)
     if outcome is None:
         return None

@@ -1344,3 +1344,231 @@ class TestTheOrphanCaveatCountsSettlerFailuresOnly:
             [_det("S", "scalar", determination_id="s1", venue_status="determined")],
         )
         assert caveat.startswith("CAVEAT: 1 market(s)") and "Not counted" not in caveat
+
+
+class TestTheOutcomeReviewIsNotCertified:
+    """#2394 panel R1 G1: finalized YES -> disputed read ``agree`` (or
+    ``inherited_from_venue``) and R1 counted the row covered. The check now implements
+    the review chronology itself (ADR-031: not the store's reader) and names the row
+    ``venue_under_review``, a FAILING state classified first."""
+
+    C = "KXHIGHCHI-26SEP16-B75.5"
+    T0 = NOW - timedelta(hours=6)
+
+    def _caps(self, *spec, **kw):
+        """``spec``: (venue_result, venue_status, hours after T0)."""
+        return [
+            _det(self.C, r, venue_status=s, fetched_at=self.T0 + timedelta(hours=h), **kw)
+            for r, s, h in spec
+        ]
+
+    def _state(self, dets, *, settle_reason="forecast"):
+        mod = _mod()
+        return mod._classify(_row(self.C, True, settle_reason=settle_reason), dets)[0], mod
+
+    @pytest.mark.parametrize("settle_reason", ["forecast", "venue_determination"])
+    @pytest.mark.parametrize("result", ["", "yes", "no"])
+    def test_a_review_after_a_finalized_verdict_is_not_certified(self, settle_reason, result):
+        state, mod = self._state(
+            self._caps(("yes", "finalized", 0), (result, "disputed", 1)),
+            settle_reason=settle_reason,
+        )
+        assert state == mod.UNDER_REVIEW == "venue_under_review"
+        assert mod.UNDER_REVIEW in mod._FAILING_STATES
+
+    @pytest.mark.parametrize(
+        ("final_after", "under"),
+        [(None, True), (-1, True), (0, True), (1e-9, False), (2, False)],
+        ids=["never", "before", "same-instant", "a-microsecond-later", "later"],
+    )
+    def test_only_a_strictly_later_finalized_capture_releases(self, final_after, under):
+        dets = self._caps(("yes", "finalized", 0), ("", "disputed", 3))
+        if final_after is not None:
+            hours = 3 + (1 / 3_600_000_000 if final_after == 1e-9 else final_after)
+            dets += self._caps(("yes", "finalized", hours))
+        state, mod = self._state(dets)
+        assert (state == mod.UNDER_REVIEW) is under, state
+        if not under:
+            assert state == mod.AGREE
+
+    def test_amended_alone_is_under_review_and_named_ahead_of_no_verdict(self):
+        state, mod = self._state(self._caps(("", "amended", 0)))
+        assert state == mod.UNDER_REVIEW
+
+    def test_a_review_after_the_release_reopens_it(self):
+        """The LATEST review is the one a finalized capture must follow (sweep survivor:
+        reading the earliest review released this market). CONTROL: the same captures
+        without the second review are released."""
+        released = self._caps(("yes", "finalized", 0), ("", "disputed", 1), ("yes", "finalized", 2))
+        state, mod = self._state(released)
+        assert state == mod.AGREE
+        state, _ = self._state([*released, *self._caps(("", "amended", 3))])
+        assert state == mod.UNDER_REVIEW
+
+    def test_a_review_outranks_a_contradiction(self):
+        dets = self._caps(("yes", "finalized", 0), ("no", "finalized", 1), ("", "disputed", 2))
+        state, mod = self._state(dets)
+        assert state == mod.UNDER_REVIEW
+        # CONTROL: without the review the same captures contradict.
+        assert self._state(dets[:2])[0] == mod.UNSTABLE
+
+    @pytest.mark.parametrize(
+        "kw",
+        [{"fetch_error": "HTTP 503"}, {"attachment": "unverifiable"}],
+        ids=["failed-fetch", "another-market"],
+    )
+    def test_control_a_review_that_is_not_this_markets_word_is_no_review(self, kw):
+        dets = self._caps(("yes", "finalized", 0)) + self._caps(("", "disputed", 1), **kw)
+        state, mod = self._state(dets)
+        assert state == mod.AGREE
+
+    @pytest.mark.parametrize(
+        "kw",
+        [{"fetch_error": "HTTP 503"}, {"attachment": "unverifiable"}, {"fetched_at": None}],
+        ids=["failed-fetch", "another-market", "no-time"],
+    )
+    def test_a_finalized_capture_that_cannot_be_trusted_or_ordered_does_not_release(self, kw):
+        dets = self._caps(("yes", "finalized", 0), ("", "disputed", 1))
+        late = _det(self.C, "yes", fetched_at=self.T0 + timedelta(hours=2))
+        dets.append({**late, **kw})
+        state, mod = self._state(dets)
+        assert state == mod.UNDER_REVIEW
+
+    def test_a_review_of_unreadable_time_stays_under_review(self):
+        dets = self._caps(("yes", "finalized", 5))
+        dets.append(_det(self.C, "", venue_status="disputed", fetched_at=None))
+        state, mod = self._state(dets)
+        assert state == mod.UNDER_REVIEW
+
+    def test_the_report_fails_naming_the_state_and_the_rows_reconcile(self):
+        rows = [_row(self.C, True), _row("KXHIGHCHI-26SEP16-B77.5", False, prediction_id="p2")]
+        dets = self._caps(("yes", "finalized", 0), ("", "disputed", 1))
+        dets.append(_det("KXHIGHCHI-26SEP16-B77.5", "no"))
+        mod, report = _evaluate(rows, dets)
+        assert report.state_counts == {mod.UNDER_REVIEW: 1, mod.AGREE: 1}
+        assert sum(report.state_counts.values()) == report.expected_rows == 2
+        assert report.verdict == mod.FAIL
+        assert any("venue_under_review" in r for r in report.reasons), report.reasons
+
+
+class TestAReleasedReviewIsNotCertifiedOnItsPreReviewVerdict:
+    """#2394 round 2 H1: finalized/determined YES -> review -> finalized '' read the OLD YES
+    (``agree`` / ``inherited_from_venue``). The store reads it ``unreadable`` (step 3 of
+    ``VenueVerdicts``' order); so does the check now, independently (ADR-031)."""
+
+    C = "KXHIGHCHI-26SEP16-B75.5"
+    T0 = NOW - timedelta(hours=6)
+
+    def _cap(self, result, status, hours, **kw):
+        return _det(
+            self.C, result, venue_status=status, fetched_at=self.T0 + timedelta(hours=hours), **kw
+        )
+
+    def _classify(self, dets, settle_reason="forecast"):
+        mod = _mod()
+        return mod._classify(_row(self.C, True, settle_reason=settle_reason), dets)[0], mod
+
+    @pytest.mark.parametrize("settle_reason", ["forecast", "venue_determination"])
+    @pytest.mark.parametrize("review_result", ["", "yes"])
+    @pytest.mark.parametrize("pre", ["finalized", "determined"])
+    @pytest.mark.parametrize("released_by", ["", None])
+    def test_released_by_a_finalized_capture_with_no_result_has_no_verdict(
+        self, settle_reason, review_result, pre, released_by
+    ):
+        dets = [
+            self._cap("yes", pre, 0),
+            self._cap(review_result, "disputed", 1),
+            self._cap(released_by, "finalized", 2),
+        ]
+        state, mod = self._classify(dets, settle_reason)
+        # named apart from an unreadable verdict (round 3 R3-REG-1): R1 counts it uncovered
+        assert state == mod.REVIEW_NO_VERDICT == "venue_review_released_no_verdict"
+        assert mod.REVIEW_NO_VERDICT in mod._FAILING_STATES
+        # CONTROL: released by a USABLE finalized YES, the row is certified again.
+        dets[-1] = self._cap("yes", "finalized", 2)
+        control, _ = self._classify(dets, settle_reason)
+        assert control == (mod.AGREE if settle_reason == "forecast" else mod.INHERITED)
+
+    def test_released_into_a_price_never_certifies_a_yes(self):
+        """After B3 the store reads a scalar release as ``fractional`` (or a contradiction
+        beside a pre-review YES). The check never certifies a binary YES there."""
+        mod = _mod()
+        yes_then_price = [
+            self._cap("yes", "finalized", 0),
+            self._cap("", "disputed", 1),
+            self._cap("scalar", "finalized", 2),
+        ]
+        assert self._classify(yes_then_price)[0] == mod.UNSTABLE
+        price_then_price = [
+            self._cap("scalar", "finalized", 0),
+            self._cap("", "disputed", 1),
+            self._cap("scalar", "finalized", 2),
+        ]
+        assert self._classify(price_then_price)[0] == mod.UNREADABLE
+
+    def test_a_later_determined_capture_does_not_release(self):
+        """P1(a): the mutant that let a later ``determined`` capture release survived 632
+        tests. CONTROL: the same timeline with a later ``finalized`` is released."""
+        mod = _mod()
+        dets = [
+            self._cap("yes", "finalized", 0),
+            self._cap("", "disputed", 1),
+            self._cap("yes", "determined", 2),
+        ]
+        assert self._classify(dets)[0] == mod.UNDER_REVIEW
+        dets[-1] = self._cap("yes", "finalized", 2)
+        assert self._classify(dets)[0] == mod.AGREE
+
+    def test_a_padded_status_is_not_a_review_as_in_the_store(self):
+        """The store compares ``lower(d.venue_status)``, unstripped; so does the check."""
+        mod = _mod()
+        dets = [self._cap("yes", "finalized", 0), self._cap("", " disputed", 1)]
+        assert self._classify(dets)[0] == mod.AGREE
+        dets[-1] = self._cap("", "DISPUTED", 1)
+        assert self._classify(dets)[0] == mod.UNDER_REVIEW
+
+    @pytest.mark.parametrize(
+        ("result", "status", "priced"),
+        [
+            ("scalar", "finalized", True),
+            ("SCALAR", "FINALIZED", True),
+            (" scalar", "finalized", False),
+            ("scalar", "finalized ", False),
+        ],
+        ids=["CONTROL", "CONTROL-case-folded", "padded-result", "padded-status"],
+    )
+    def test_a_price_cell_reads_status_and_result_by_the_one_rule(self, result, status, priced):
+        """Round 3 low: one rule for every status and result the check reads, the store's
+        (``lower()``, unstripped): a padded ``scalar`` or ``finalized`` is no price cell
+        there (``lower(d.venue_result) = 'scalar'``), so it is none here."""
+        mod = _mod()
+        dets = [_det(self.C, result, venue_status=status)]
+        assert mod._finalized_scalar_contracts(dets) == ({self.C} if priced else set())
+
+
+class TestTheOrphanCaveatNamesAMarketUnderReview:
+    """#2394 round 2 low: a venue-settled market with no settled ledger row because the
+    venue put it under review is pending by design. It is not a settler orphan, and a
+    priced one is not a #2393 exclusion."""
+
+    _reasons = staticmethod(TestTheOrphanCaveatCountsSettlerFailuresOnly._reasons)
+
+    def _reviewed(self, ticker, result):
+        return [
+            _det(
+                ticker, result, determination_id=f"{ticker}1", fetched_at=FRESH - timedelta(hours=1)
+            ),
+            _det(ticker, "", determination_id=f"{ticker}2", venue_status="disputed"),
+        ]
+
+    def test_a_reviewed_priced_cell_is_named_under_review_never_2393(self, monkeypatch, tmp_path):
+        total, (caveat,) = self._reasons(
+            monkeypatch, tmp_path, ["S", "O"], self._reviewed("S", "scalar")
+        )
+        assert total == 2 and caveat.startswith("CAVEAT: 1 market(s)")
+        assert "1 market(s) under the venue's outcome review" in caveat
+        assert "last-fair-price" not in caveat
+
+    def test_a_reviewed_binary_orphan_alone_raises_no_caveat(self, monkeypatch, tmp_path):
+        total, caveats = self._reasons(monkeypatch, tmp_path, ["R"], self._reviewed("R", "yes"))
+        assert (total, caveats) == (1, [])

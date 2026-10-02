@@ -599,7 +599,12 @@ class TestWeatherSettler:
         return d.strftime("%y%b%d").upper(), d.isoformat()
 
     @staticmethod
-    def _db(verdicts: dict[str, list[str]], *, determined_since: dict[str, datetime] | None = None):
+    def _db(
+        verdicts: dict[str, list[str]],
+        *,
+        determined_since: dict[str, datetime] | None = None,
+        reviewed_at: dict[str, datetime] | None = None,
+    ):
         """A db handle answering the settler's venue-verdict lookup.
 
         Values are the DISTINCT usable verdicts for that ticker, matching the real
@@ -614,9 +619,12 @@ class TestWeatherSettler:
         A ``verdicts`` map may carry ``scalar_values`` (ticker -> the settlement values
         of its finalized ``scalar`` captures, #2393), returned as the query's
         ``final_scalar_values``.
+        ``reviewed_at`` maps a ticker to its latest capture at a REVIEW status (#2394);
+        its finalized captures (if any) are taken to be older, so the review stands.
         """
         pending_final = determined_since or {}
         scalar_values: dict[str, list[str | None]] = getattr(verdicts, "scalar_values", {})
+        reviews = reviewed_at or {}
 
         class _Db:
             def fetch_all_dicts(self, query, params=None):
@@ -630,6 +638,7 @@ class TestWeatherSettler:
                         "final_scalar_values": None
                         if t in pending_final or t not in scalar_values
                         else list(dict.fromkeys(scalar_values[t])),
+                        "last_review_at": reviews.get(t),
                     }
                     for t, v in verdicts.items()
                     if t in requested
@@ -1168,6 +1177,44 @@ class TestWeatherSettler:
             now_fn=lambda: datetime(2026, 8, 15, 12, 0, tzinfo=UTC),
         )
         assert settle({cid}) == [(cid, True, 35.0, "venue_determination")]
+
+    @pytest.mark.parametrize(
+        ("now", "pending"),
+        [
+            (datetime(2026, 8, 16, 12, 0, tzinfo=UTC), True),  # inside the settlement bound
+            (datetime(2026, 8, 26, 12, 0, tzinfo=UTC), False),  # past it: no longer claimed
+        ],
+        ids=["inside-the-bound", "past-the-bound"],
+    )
+    def test_a_market_under_outcome_review_is_never_settled_and_says_so(
+        self, monkeypatch, caplog, now, pending
+    ):
+        """#2394 (R4 B6): determined YES 30+ h ago, then a review capture. The 24 h
+        fallback would settle YES; Rule 7.1 says settlement waits for the committee. Not
+        settled, named, and pended while the venue's settlement bound runs."""
+        import logging
+
+        from sibyl.domains.weather.data.nws_fetcher import ObservationData
+
+        cid = "KXHIGHDEN-26AUG14-B68.5"
+        iso = "2026-08-14"
+        obs = ObservationData(city="DEN", target_date=iso, observed_high_f=68.0,
+                              observed_low_f=50.0, precipitation_in=None, snowfall_in=None)  # fmt: skip
+        self._patch_fetch(monkeypatch, {("DEN", iso): obs})
+        first = datetime(2026, 8, 15, 6, 0, tzinfo=UTC)
+        with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+            batch = factory_mod._make_weather_settler(
+                self._db(
+                    {cid: ["yes"]},
+                    determined_since={cid: first},
+                    reviewed_at={cid: first + timedelta(hours=2)},
+                ),
+                now_fn=lambda: now,
+            )({cid})
+        assert list(batch) == []
+        assert (cid in batch.pending) is pending
+        warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        assert any("outcome review" in m and cid in m for m in warnings), warnings
 
     def test_contradictory_captures_are_refused_rather_than_resolved(self, monkeypatch, caplog):
         """Two usable captures disagreeing is evidence of a problem, not a tiebreak.
