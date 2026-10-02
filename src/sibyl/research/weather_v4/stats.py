@@ -20,7 +20,6 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research.weather_v4 import members as mb
 
 GRID = tuple(round(-1.5 + 0.05 * k, 2) for k in range(61))
@@ -140,27 +139,40 @@ def bootstrap_lb(g: Gains, seed: int, reps: int = B_REPS, block: int = BLOCK) ->
     }
 
 
-def trade_pnl(p: float, bid: int | None, ask: int | None, y: int) -> int | None:
-    """§5, one leg: the net P&L in cents of the one contract the rule trades, or None."""
-    has_ask = ask is not None and ask <= 99
-    has_bid = bid is not None and bid >= 1
-    if has_ask and has_bid and ask <= bid:  # type: ignore[operator]
+def fee_centicents(price_cents: int, contracts: int = 1) -> int:
+    """Kalshi's taker fee in centicents (0.01¢), per the primary Fee Schedule (July 7, 2026):
+    "fees = round up(M x 0.07 x C x P x (1-P))", "round up = rounds up such that the fee +
+    positionCost is rounded to a centicent". KXHIGH* is not a non-standard series, so M = 1.
+    In centicents that is ceil(7·C·P·(100−P)/100) with P in cents. (Pre-unseal correction:
+    the prereg's kalshi_fee_cents rounds up to a whole cent.)"""
+    if price_cents <= 0 or price_cents >= 100 or contracts <= 0:
+        return 0
+    return -(-(7 * contracts * price_cents * (100 - price_cents)) // 100)
+
+
+def trade_pnl(p: float, bid: int | None, ask: int | None, y: int) -> float | None:
+    """§5, one leg: the net P&L in cents of the one contract the rule trades, or None.
+    Computed in centicents, so a cheap-tail fee is never rounded to a whole cent."""
+    yes = ask if ask is not None and ask <= 99 else None
+    no_bid = bid if bid is not None and bid >= 1 else None
+    if yes is not None and no_bid is not None and yes <= no_bid:
         return None
-    buy_yes = has_ask and 100 * p - ask - kalshi_fee_cents(ask, 1) >= 1  # type: ignore[operator,arg-type]
-    buy_no = has_bid and bid - 100 * p - kalshi_fee_cents(100 - bid, 1) >= 1  # type: ignore[operator]
+    edge = 10_000 * p  # the member's value of one YES contract, in centicents
+    buy_yes = yes is not None and edge - 100 * yes - fee_centicents(yes) >= 100
+    buy_no = no_bid is not None and 100 * no_bid - edge - fee_centicents(100 - no_bid) >= 100
     if buy_yes and buy_no:
         return None
-    if buy_yes:
-        return 100 * y - ask - kalshi_fee_cents(ask, 1)  # type: ignore[operator,arg-type]
-    if buy_no:
-        price = 100 - bid  # type: ignore[operator]
-        return 100 * (1 - y) - price - kalshi_fee_cents(price, 1)
+    if buy_yes and yes is not None:
+        return (10_000 * y - 100 * yes - fee_centicents(yes)) / 100
+    if buy_no and no_bid is not None:
+        price = 100 - no_bid
+        return (10_000 * (1 - y) - 100 * price - fee_centicents(price)) / 100
     return None
 
 
 def cost_check(rows: Sequence[dict], member: str, beta: tuple[float, float]) -> dict:
     data = _labelled(rows)
-    total, trades = 0, 0
+    total, trades = 0.0, 0
     for r in data:
         p = m1(r) if member == "M1" else m2(r, beta)[0]
         for i, leg in enumerate(r["legs"]):
