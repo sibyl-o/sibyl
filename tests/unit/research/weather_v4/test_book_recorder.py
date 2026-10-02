@@ -132,7 +132,7 @@ def test_everything_else_is_refused(method, path):
         br.check_request(method, path)
 
 
-def test_ws_commands_are_subscribe_and_unsubscribe_only():
+def test_ws_commands_are_subscribe_unsubscribe_and_snapshot_requests_only():
     sub = json.loads(br.ws_command(1, "subscribe", channels=["trade"], market_tickers=["T"]))
     assert sub == {
         "id": 1,
@@ -140,9 +140,66 @@ def test_ws_commands_are_subscribe_and_unsubscribe_only():
         "params": {"channels": ["trade"], "market_tickers": ["T"]},
     }
     assert json.loads(br.ws_command(2, "unsubscribe", sids=[5]))["cmd"] == "unsubscribe"
-    for cmd in ("update_subscription", "order", "create_order", ""):
+    snap = json.loads(
+        br.ws_command(
+            3, "update_subscription", sids=[5], market_tickers=["T"], action="get_snapshot"
+        )
+    )
+    assert snap["params"]["action"] == "get_snapshot"
+    for action in ("add_markets", "delete_markets", None):
         with pytest.raises(br.RefusedRequest):
-            br.ws_command(3, cmd)
+            br.ws_command(4, "update_subscription", sids=[5], action=action)
+    for cmd in ("order", "create_order", ""):
+        with pytest.raises(br.RefusedRequest):
+            br.ws_command(5, cmd)
+
+
+def test_the_hosts_are_the_venues_recommended_dedicated_ones():
+    assert br.REST_BASE == "https://external-api.kalshi.com"
+    assert br.WS_URL == "wss://external-api-ws.kalshi.com/trade-api/ws/v2"
+    assert (br.WS_STOP_CODES, br.WS_TERMINAL_CODES) == (frozenset({9, 27}), frozenset({10, 25}))
+
+
+def test_decimal_str_keeps_the_venues_string_and_never_goes_through_a_float():
+    assert br.decimal_str("0.29") == "0.29" and br.decimal_str("-54.00") == "-54.00"
+    for bad in (0.29, None, "NaN", "Infinity", "abc"):
+        with pytest.raises((ValueError, ArithmeticError)):
+            br.decimal_str(bad)
+
+
+def test_parse_frame_reads_the_asyncapi_fields():
+    snap = br.parse_frame(
+        {
+            "type": "orderbook_snapshot",
+            "msg": {"market_ticker": "T", "no_dollars_fp": [["0.5400", "20.00"]]},
+        }
+    )
+    assert json.loads(snap["levels"]) == {"yes": [], "no": [["0.5400", "20.00"]]}
+    delta = br.parse_frame({"type": "orderbook_delta", "msg": {
+        "market_ticker": "T", "market_id": "m", "price_dollars": "0.9600", "delta_fp": "-54.00", "side": "yes"}})  # fmt: skip
+    assert delta == {"ticker": "T", "side": "yes", "price": "0.9600", "qty": "-54.00"}
+    trade = br.parse_frame({"type": "trade", "msg": {"market_ticker": "T", "yes_price_dollars": "0.3600",
+                                                      "no_price_dollars": "0.6400", "count_fp": "136.00", "taker_side": "no"}})  # fmt: skip
+    assert trade == {"ticker": "T", "side": "no", "price": "0.3600", "qty": "136.00"}
+    for bad_msg in ({"market_ticker": "T"}, {"market_ticker": "T", "market_id": "m", "price_dollars": "0.96",
+                                             "delta_fp": "1", "side": "maybe"}):  # fmt: skip
+        with pytest.raises((KeyError, ValueError)):
+            br.parse_frame({"type": "orderbook_delta", "msg": bad_msg})
+
+
+@pytest.mark.parametrize(
+    ("utc", "inside"),
+    [
+        (datetime(2026, 10, 8, 6, 59, tzinfo=UTC), False),  # Thu 02:59 EDT
+        (datetime(2026, 10, 8, 7, 0, tzinfo=UTC), True),  # Thu 03:00 EDT
+        (datetime(2026, 10, 8, 8, 59, tzinfo=UTC), True),  # Thu 04:59 EDT
+        (datetime(2026, 10, 8, 9, 0, tzinfo=UTC), False),  # Thu 05:00 EDT
+        (datetime(2026, 10, 7, 8, 0, tzinfo=UTC), False),  # a Wednesday
+        (datetime(2026, 12, 3, 8, 0, tzinfo=UTC), True),  # Thu 03:00 EST
+    ],
+)
+def test_the_maintenance_window_is_thursday_03_to_05_et(utc, inside):
+    assert br.in_maintenance(utc) is inside
 
 
 @pytest.mark.parametrize(
@@ -231,12 +288,13 @@ def test_parquet_sink_is_append_only_and_round_trips(tmp_path):
     sink = br.ParquetSink(tmp_path)
     assert sink.flush() is None
     ns = int(T0.timestamp() * 1e9)
-    sink.add(recv_ns=ns, kind="ws", type="trade", sid=3, seq=9, ticker="T", raw="{}")
+    sink.add(recv_ns=ns, kind="ws", type="trade", sid=3, seq=9, ticker="T", raw=b"{}")
     p1 = sink.flush()
-    sink.add(recv_ns=ns, kind="qa", type="orderbook", ticker="T", raw="{}")
+    sink.add(recv_ns=ns, kind="qa", type="orderbook", ticker="T", raw=b"{}")
     p2 = sink.flush()
     assert p1 != p2 and p1.parent.name == "2026-10-03" and p2.exists()
     rows = pq.read_table(p1).to_pylist()
+    blank = dict.fromkeys(("use_yes_price", "side", "price", "qty", "levels", "parse_error"))
     assert rows == [
         {
             "recv_ns": ns,
@@ -245,7 +303,8 @@ def test_parquet_sink_is_append_only_and_round_trips(tmp_path):
             "sid": 3,
             "seq": 9,
             "ticker": "T",
-            "raw": "{}",
+            "raw": b"{}",
+            **blank,
         }
     ]
     assert sink.files == 2 and sink.bytes_written == p1.stat().st_size + p2.stat().st_size

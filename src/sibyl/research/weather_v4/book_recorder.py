@@ -49,17 +49,22 @@ from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from sibyl.civil import Basis, civil_day
 
-REST_BASE = "https://api.elections.kalshi.com"
+#: The venue's RECOMMENDED dedicated external hosts (docs "WebSocket API" table and changelog
+#: "Dedicated external Trade API endpoints"); signing is unchanged, path only. The shared
+#: api.elections.kalshi.com hosts the frozen books use remain supported but are not used here.
+REST_BASE = "https://external-api.kalshi.com"
 MARKETS_PATH = "/trade-api/v2/markets"
 WS_PATH = "/trade-api/ws/v2"
-WS_URL = "wss://api.elections.kalshi.com" + WS_PATH
+WS_URL = "wss://external-api-ws.kalshi.com" + WS_PATH
 KEY_PATH_ENV = "SIBYL_KALSHI_RECORDER_KEY_PATH"
 KEY_ID_PATH_ENV = "SIBYL_KALSHI_RECORDER_KEY_ID_PATH"
 
@@ -67,7 +72,20 @@ _ALLOWED_PATHS = (
     re.compile(r"^/trade-api/v2/markets$"),
     re.compile(r"^/trade-api/v2/markets/[A-Z0-9][A-Z0-9.\-]*/orderbook$"),
 )
-WS_COMMANDS = frozenset({"subscribe", "unsubscribe"})
+WS_COMMANDS = frozenset({"subscribe", "unsubscribe", "update_subscription"})
+#: update_subscription is allowed ONLY to re-snapshot (asyncapi: get_snapshot "returns an
+#: orderbook_snapshot for the requested market_tickers without modifying the subscription").
+UPDATE_ACTIONS = frozenset({"get_snapshot"})
+#: Pinned on every orderbook subscribe and stored with every frame. asyncapi: the default is
+#: false today (NO levels in no-leg pricing) and will FLIP to true, after which false is no
+#: longer honored. True is honored now and is the only behavior after the flip, so a stored
+#: convention can never be wrong; false would silently double-invert after the flip.
+USE_YES_PRICE = True
+#: WS error codes (asyncapi): 27 "Too many requests" and 9 "Authentication required" are the
+#: recorder's OWN limit/auth, so stop for good; 10 "Channel error" and 25 "Subscription buffer
+#: overflow" are terminal for that subscription, so resubscribe it.
+WS_STOP_CODES = frozenset({9, 27})
+WS_TERMINAL_CODES = frozenset({10, 25})
 STOP_STATUSES = frozenset({401, 403, 429})
 #: The four Kalshi-client log lines of the weather books (exchanges/kalshi/client.py), matched
 #: verbatim. A bare "429" would match trace-id digits.
@@ -166,6 +184,10 @@ def orderbook_path(ticker: str) -> str:
 def ws_command(cmd_id: int, cmd: str, **params: object) -> str:
     if cmd not in WS_COMMANDS:
         raise RefusedRequest(f"WS command {cmd!r} is never allowed")
+    if cmd == "update_subscription" and params.get("action") not in UPDATE_ACTIONS:
+        raise RefusedRequest(
+            f"update_subscription action {params.get('action')!r} is never allowed"
+        )
     return json.dumps({"id": cmd_id, "cmd": cmd, "params": params})
 
 
@@ -266,7 +288,10 @@ def qa_batch(tickers: Sequence[str], start: int, n: int = QA_PER_HOUR) -> tuple[
 
 # ── storage ─────────────────────────────────────────────────────────────────────────────
 
-COLUMNS = ("recv_ns", "kind", "type", "sid", "seq", "ticker", "raw")
+COLUMNS = (
+    "recv_ns", "kind", "type", "sid", "seq", "ticker", "raw", "use_yes_price",
+    "side", "price", "qty", "levels", "parse_error",
+)  # fmt: skip
 
 
 @dataclass
@@ -304,7 +329,13 @@ class ParquetSink:
                 ("sid", pa.int64()),
                 ("seq", pa.int64()),
                 ("ticker", pa.string()),
-                ("raw", pa.string()),
+                ("raw", pa.binary()),  # the frame's bytes exactly as received
+                ("use_yes_price", pa.bool_()),
+                ("side", pa.string()),
+                ("price", pa.string()),  # a Decimal's string, never a float
+                ("qty", pa.string()),
+                ("levels", pa.string()),
+                ("parse_error", pa.string()),
             ]
         )
         table = pa.Table.from_pylist(self.rows, schema=schema)
@@ -323,3 +354,58 @@ def summary_line(day: date, stats: Mapping[str, object]) -> str:
     """The one journal line a day tau reads health from (GMK_CAPTURE_PLAN §0)."""
     body = " ".join(f"{k}={stats[k]}" for k in sorted(stats))
     return f"v4-forward SUMMARY recorder day={day.isoformat()} {body}"
+
+
+# ── parsing (Decimal strings; the RAW frame is always kept, so a parser bug loses nothing) ──
+
+
+def decimal_str(value: object) -> str:
+    """A venue ``*_dollars`` / ``*_fp`` string, validated as a Decimal and kept as its string.
+    Never through a float (``int(float("0.29") * 100)`` is 28)."""
+    if not isinstance(value, str):
+        raise ValueError(f"expected a decimal string, got {type(value).__name__}")
+    d = Decimal(value)
+    if not d.is_finite():
+        raise ValueError(f"not a finite decimal: {value!r}")
+    return str(d)
+
+
+def _levels(msg: Mapping, key: str) -> list[list[str]]:
+    """A snapshot side; the venue OMITS the key for an empty side (empty, not an error)."""
+    return [[decimal_str(p), decimal_str(q)] for p, q in msg.get(key, [])]
+
+
+def parse_frame(data: Mapping) -> dict:
+    """The parsed columns for one WS frame (asyncapi field names, 2026-10-02 re-read). Raises
+    ValueError/KeyError/TypeError/InvalidOperation on a malformed frame; the caller records the
+    raw bytes and the error."""
+    typ, msg = data.get("type"), data.get("msg") or {}
+    if typ == "orderbook_snapshot":
+        levels = {"yes": _levels(msg, "yes_dollars_fp"), "no": _levels(msg, "no_dollars_fp")}
+        return {"ticker": msg["market_ticker"], "levels": json.dumps(levels)}
+    if typ == "orderbook_delta":
+        for k in ("market_ticker", "market_id", "price_dollars", "delta_fp", "side"):
+            if k not in msg:
+                raise KeyError(k)
+        if msg["side"] not in ("yes", "no"):
+            raise ValueError(f"side {msg['side']!r}")
+        return {
+            "ticker": msg["market_ticker"],
+            "side": msg["side"],
+            "price": decimal_str(msg["price_dollars"]),
+            "qty": decimal_str(msg["delta_fp"]),  # may be negative, e.g. "-54.00"
+        }
+    if typ == "trade":
+        return {
+            "ticker": msg["market_ticker"],
+            "side": msg["taker_side"],
+            "price": decimal_str(msg["yes_price_dollars"]),
+            "qty": decimal_str(msg["count_fp"]),
+        }
+    return {"ticker": msg.get("market_ticker") if isinstance(msg, Mapping) else None}
+
+
+def in_maintenance(now: datetime) -> bool:
+    """Kalshi's weekly maintenance, Thursday 03:00-05:00 America/New_York (the docs)."""
+    local = now.astimezone(ZoneInfo("America/New_York"))
+    return local.weekday() == 3 and 3 <= local.hour < 5

@@ -17,7 +17,7 @@ import httpx
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from websockets.datastructures import Headers
-from websockets.exceptions import InvalidStatus
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.http11 import Response
 
 _PATH = Path(__file__).resolve().parents[3] / "scripts" / "weather_v4_book_recorder.py"
@@ -47,6 +47,11 @@ class FakeWS:
 
     async def send(self, text):
         self.sent.append(json.loads(text))
+
+    async def recv(self, decode=None):
+        if not self.incoming:
+            raise ConnectionClosed(None, None)
+        return self.incoming.pop(0)
 
     def __aiter__(self):
         return self
@@ -153,7 +158,7 @@ def test_rest_get_is_signed_to_the_venue_spec(tmp_path):
     r, http, _ = _recorder(tmp_path, Http(markets={"KXHIGHNY": ["A"]}))
     asyncio.run(r.rest_get(br.MARKETS_PATH, {"series_ticker": "KXHIGHNY", "status": "open"}))
     req = http.requests[0]
-    assert req.method == "GET" and req.url.host == "api.elections.kalshi.com"
+    assert req.method == "GET" and req.url.host == "external-api.kalshi.com"
     h = req.headers
     assert h["KALSHI-ACCESS-KEY"] == "recorder-key-id"
     msg = f"{h['KALSHI-ACCESS-TIMESTAMP']}GET/trade-api/v2/markets".encode()
@@ -206,42 +211,161 @@ def test_discovery_subscribes_each_series_on_both_channels_and_only_on_change(tm
     assert len(r.ws.sent) == 40
 
 
-def test_a_sequence_gap_resubscribes_that_series_and_too_many_stop(tmp_path):
-    clock = Clock()
-    r, _, _ = _recorder(tmp_path, clock=clock)
+def _subscribed(r, series="KXHIGHNY", ticks=("N1", "N2"), ob_sid=7, tr_sid=8):
     r.ws = FakeWS()
-    r.tickers = {"KXHIGHNY": ["N1", "N2"]}
-    asyncio.run(r.subscribe("KXHIGHNY"))
-    ob_id, tr_id = r.ws.sent[0]["id"], r.ws.sent[1]["id"]
+    r.tickers = {series: list(ticks)}
+    asyncio.run(r.subscribe(series))
+    ob_id, tr_id = r.ws.sent[-2]["id"], r.ws.sent[-1]["id"]
 
-    def frame(**d):
-        return json.dumps(d)
+    async def ack():
+        await r.handle(
+            json.dumps(
+                {
+                    "id": ob_id,
+                    "type": "subscribed",
+                    "msg": {"channel": "orderbook_delta", "sid": ob_sid},
+                }
+            )
+        )
+        await r.handle(
+            json.dumps(
+                {"id": tr_id, "type": "subscribed", "msg": {"channel": "trade", "sid": tr_sid}}
+            )
+        )
+
+    asyncio.run(ack())
+
+
+def _delta(sid, seq, ticker="N1", price="0.9600", delta="-54.00", side="yes"):
+    msg = {
+        "market_ticker": ticker,
+        "market_id": "m",
+        "price_dollars": price,
+        "delta_fp": delta,
+        "side": side,
+    }
+    return json.dumps({"type": "orderbook_delta", "sid": sid, "seq": seq, "msg": msg})
+
+
+def _snapshot(sid, seq, ticker="N1"):
+    msg = {"market_ticker": ticker, "market_id": "m", "yes_dollars_fp": [["0.0800", "300.00"]]}
+    return json.dumps({"type": "orderbook_snapshot", "sid": sid, "seq": seq, "msg": msg})
+
+
+def test_every_orderbook_subscribe_pins_use_yes_price_and_trade_does_not(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    ob, tr = r.ws.sent[0], r.ws.sent[1]
+    assert ob["params"] == {
+        "channels": ["orderbook_delta"],
+        "market_tickers": ["N1", "N2"],
+        "use_yes_price": True,
+    }
+    assert tr["params"] == {"channels": ["trade"], "market_tickers": ["N1", "N2"]}
+    assert br.USE_YES_PRICE is True
+
+
+def test_a_sequence_gap_requests_a_snapshot_on_that_sid_and_too_many_stop(tmp_path):
+    r, _, _ = _recorder(tmp_path, clock=Clock())
+    _subscribed(r)
+    n = len(r.ws.sent)
 
     async def feed():
-        await r.handle(
-            frame(id=ob_id, type="subscribed", msg={"channel": "orderbook_delta", "sid": 7})
-        )
-        await r.handle(frame(id=tr_id, type="subscribed", msg={"channel": "trade", "sid": 8}))
-        await r.handle(frame(type="orderbook_snapshot", sid=7, seq=1, msg={"market_ticker": "N1"}))
-        await r.handle(frame(type="orderbook_delta", sid=7, seq=2, msg={"market_ticker": "N1"}))
-        await r.handle(frame(type="orderbook_delta", sid=7, seq=5, msg={"market_ticker": "N1"}))
+        await r.handle(_snapshot(7, 1))
+        await r.handle(_delta(7, 2))
+        await r.handle(_delta(7, 5))  # a gap: 2 -> 5
 
     asyncio.run(feed())
-    after = r.ws.sent[2:]
-    assert after[0] == {"id": after[0]["id"], "cmd": "unsubscribe", "params": {"sids": [7, 8]}}
-    assert [c["cmd"] for c in after[1:]] == ["subscribe", "subscribe"]
-    assert r.stats["seq_gaps"] == 1
+    cmd = r.ws.sent[n]
+    assert cmd == {"id": cmd["id"], "cmd": "update_subscription",
+                   "params": {"sids": [7], "market_tickers": ["N1", "N2"], "action": "get_snapshot"}}  # fmt: skip
+    assert len(r.ws.sent) == n + 1 and r.stats["seq_gaps"] == 1  # no new subscription
 
-    async def gaps(n):
-        for _ in range(n):
-            await r.handle(frame(id=r.ws.sent[-2]["id"], type="subscribed", msg={"sid": 9}))
-            await r.handle(frame(type="orderbook_snapshot", sid=9, seq=1, msg={}))
-            await r.handle(frame(type="orderbook_delta", sid=9, seq=3, msg={}))
+    async def gaps(k):
+        for _ in range(k):
+            await r.handle(_snapshot(7, 1))
+            await r.handle(_delta(7, 3))
 
     asyncio.run(gaps(19))  # 20 gaps in the hour: still running
     with pytest.raises(br.StopForGood, match="resubscribes"):
         asyncio.run(gaps(1))
     assert {c["cmd"] for c in r.ws.sent} <= br.WS_COMMANDS
+    assert {c["params"].get("action") for c in r.ws.sent if c["cmd"] == "update_subscription"} == {
+        "get_snapshot"
+    }
+
+
+def test_frames_are_stored_raw_and_parsed_with_their_convention(tmp_path):
+    import pyarrow.parquet as pq
+
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    raw_delta = _delta(7, 2, price="0.2900", delta="-54.00", side="no").encode()
+    bad = json.dumps(
+        {"type": "orderbook_delta", "sid": 7, "seq": 3, "msg": {"market_ticker": "N1"}}
+    ).encode()
+
+    async def feed():
+        await r.handle(_snapshot(7, 1).encode())
+        await r.handle(raw_delta)
+        await r.handle(bad)  # missing keys: recorded with its error, never dropped
+        await r.handle(b"not json")
+
+    asyncio.run(feed())
+    rows = pq.read_table(r.sink.flush()).to_pylist()
+    d = next(x for x in rows if x["raw"] == raw_delta)
+    assert (d["side"], d["price"], d["qty"], d["use_yes_price"]) == ("no", "0.2900", "-54.00", True)
+    snap = next(x for x in rows if x["type"] == "orderbook_snapshot")
+    assert json.loads(snap["levels"]) == {"yes": [["0.0800", "300.00"]], "no": []}  # absent = empty
+    assert next(x for x in rows if x["raw"] == bad)["parse_error"].startswith("KeyError")
+    assert next(x for x in rows if x["raw"] == b"not json")["parse_error"]
+    assert r.stats["ws_parse_errors"] == 1 and r.stats["ws_unparseable"] == 1
+
+
+@pytest.mark.parametrize("code", [27, 9])
+def test_an_own_limit_or_auth_error_frame_stops_for_good(tmp_path, code):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    with pytest.raises(br.StopForGood, match=f"code {code}"):
+        asyncio.run(
+            r.handle(
+                json.dumps({"id": 99, "type": "error", "sid": 7, "msg": {"code": code, "msg": "x"}})
+            )
+        )
+
+
+@pytest.mark.parametrize("code", [10, 25])
+def test_a_terminal_error_resubscribes_that_series(tmp_path, code):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    n = len(r.ws.sent)
+    asyncio.run(
+        r.handle(json.dumps({"type": "error", "sid": 7, "msg": {"code": code, "msg": "x"}}))
+    )
+    assert [c["cmd"] for c in r.ws.sent[n:]] == ["unsubscribe", "subscribe", "subscribe"]
+    assert r.ws.sent[n]["params"] == {"sids": [7, 8]}
+
+
+def test_an_other_error_frame_is_only_logged(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    n = len(r.ws.sent)
+    asyncio.run(
+        r.handle(
+            json.dumps({"type": "error", "msg": {"code": 7, "msg": "Unknown subscription ID"}})
+        )
+    )
+    assert len(r.ws.sent) == n
+
+
+def test_maintenance_reconnects_do_not_count_toward_the_hourly_limit(tmp_path):
+    thursday_4am_et = datetime(2026, 10, 8, 8, 0, tzinfo=UTC)  # 04:00 EDT, a Thursday
+    clock = Clock()
+    clock.t = thursday_4am_et
+    r, _, sleeps = _recorder(tmp_path, connect=_rejecting(*([502] * 15), 403), clock=clock)
+    with pytest.raises(br.StopForGood, match="handshake 403"):
+        asyncio.run(r.ws_loop())
+    assert r.stats["ws_reconnects"] == 15 and sleeps == [300] * 15
 
 
 # ── the book-side tripwire ──────────────────────────────────────────────────────────────
@@ -320,7 +444,7 @@ def test_the_handshake_carries_the_signed_ws_headers(tmp_path):
     with pytest.raises(br.StopForGood):
         asyncio.run(r.ws_loop())
     h = seen["additional_headers"]
-    assert seen["url"] == "wss://api.elections.kalshi.com/trade-api/ws/v2"
+    assert seen["url"] == "wss://external-api-ws.kalshi.com/trade-api/ws/v2"
     msg = f"{h['KALSHI-ACCESS-TIMESTAMP']}GET/trade-api/ws/v2".encode()
     KEY.public_key().verify(base64.b64decode(h["KALSHI-ACCESS-SIGNATURE"]), msg)
 

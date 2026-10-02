@@ -114,7 +114,7 @@ class Recorder:
 
     def event(self, what: str) -> None:
         self.out(f"v4-forward recorder: {what}")
-        self.sink.add(recv_ns=time.time_ns(), kind="event", type="event", raw=what)
+        self.sink.add(recv_ns=time.time_ns(), kind="event", type="event", raw=what.encode())
 
     def transition(self, change: str | None, why: str) -> None:
         if change is None:
@@ -188,7 +188,7 @@ class Recorder:
             ticks = sorted(m["ticker"] for m in markets)
             self.sink.add(
                 recv_ns=time.time_ns(), kind="discovery", type="markets", ticker=st.series,
-                raw=json.dumps(ticks),
+                raw=json.dumps(ticks).encode(),
             )  # fmt: skip
             self.stats["discoveries"] += 1
             if ticks != self.tickers.get(st.series):
@@ -203,12 +203,12 @@ class Recorder:
             if data is not None:
                 self.sink.add(
                     recv_ns=time.time_ns(), kind="qa", type="orderbook", ticker=t,
-                    raw=json.dumps(data),
+                    raw=json.dumps(data).encode(),
                 )  # fmt: skip
                 self.stats["qa_snapshots"] += 1
             await self.sleep(QA_GAP_S)
 
-    # ── WebSocket (subscribe / unsubscribe only) ─────────────────────────────────────
+    # ── WebSocket (subscribe / unsubscribe / update_subscription get_snapshot only) ──────
 
     async def send(self, cmd: str, **params: Any) -> None:
         if self.ws is None:
@@ -222,7 +222,12 @@ class Recorder:
         if self.ws is None or not ticks:
             return
         for ch in CHANNELS:
-            await self.send("subscribe", channels=[ch], market_tickers=ticks)
+            if ch == "orderbook_delta":  # pinned on EVERY orderbook subscribe (br.USE_YES_PRICE)
+                await self.send(
+                    "subscribe", channels=[ch], market_tickers=ticks, use_yes_price=br.USE_YES_PRICE
+                )
+            else:
+                await self.send("subscribe", channels=[ch], market_tickers=ticks)
             self.pending[self.cmd_id] = (series, ch)
 
     async def unsubscribe(self, series: str) -> None:
@@ -236,39 +241,65 @@ class Recorder:
         await self.unsubscribe(series)
         await self.subscribe(series)
 
+    def series_of(self, sid: int | None) -> tuple[str, str] | None:
+        return next((key for key, x in self.sids.items() if x == sid), None)
+
     async def handle(self, raw: str | bytes) -> None:
-        text = raw.decode() if isinstance(raw, bytes) else raw
-        data = json.loads(text)
+        frame = raw.encode() if isinstance(raw, str) else raw  # stored exactly as received
+        recv_ns = time.time_ns()
+        try:
+            data = json.loads(frame)
+        except ValueError as exc:
+            self.stats["ws_unparseable"] += 1
+            self.sink.add(recv_ns=recv_ns, kind="ws", raw=frame, parse_error=type(exc).__name__)
+            return
         typ, sid, seq = data.get("type"), data.get("sid"), data.get("seq")
         msg = data.get("msg") if isinstance(data.get("msg"), dict) else {}
+        key = self.series_of(sid)
+        parsed: dict[str, Any] = {}
+        error = None
+        try:
+            parsed = br.parse_frame(data)
+        except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            self.stats["ws_parse_errors"] += 1
+        orderbook = typ in ("orderbook_snapshot", "orderbook_delta")
         self.sink.add(
-            recv_ns=time.time_ns(), kind="ws", type=typ, sid=sid, seq=seq,
-            ticker=msg.get("market_ticker"), raw=text,
+            recv_ns=recv_ns, kind="ws", type=typ, sid=sid, seq=seq, raw=frame,
+            use_yes_price=br.USE_YES_PRICE if orderbook else None, parse_error=error, **parsed,
         )  # fmt: skip
         self.stats[f"ws_{typ}"] += 1
         if typ == "subscribed":
-            key = self.pending.pop(data.get("id"), None)
-            if key is not None:
-                self.sids[key] = msg.get("sid", sid)
+            pend = self.pending.pop(data.get("id"), None)
+            if pend is not None:
+                self.sids[pend] = msg.get("sid", sid)
             return
         if typ == "error":
-            self.event(f"WS error frame {msg}")
+            code = msg.get("code")
+            self.event(f"WS error frame code={code} msg={msg.get('msg')!r} sid={sid}")
+            if code in br.WS_STOP_CODES:
+                raise br.StopForGood(f"own WS error code {code}: {msg.get('msg')}")
+            if code in br.WS_TERMINAL_CODES and key is not None:
+                await self.resubscribe(key[0])
             return
-        if typ not in ("orderbook_snapshot", "orderbook_delta") or sid is None or seq is None:
+        if not orderbook or sid is None or seq is None:
             return
         last = self.last_seq.get(sid)
         if typ == "orderbook_snapshot" or last is None or seq == last + 1:
             self.last_seq[sid] = seq
             return
         self.stats["seq_gaps"] += 1
-        series = next((s for (s, _), x in self.sids.items() if x == sid), None)
-        self.event(f"sequence gap on sid {sid} ({series}): {last} -> {seq}")
+        self.event(f"sequence gap on sid {sid} ({key}): {last} -> {seq}")
         if self.resubs.add(self.now()):
             raise br.StopForGood(
                 f"more than {br.MAX_RESUBSCRIBES_PER_HOUR} resubscribes in an hour"
             )
-        if series is not None:
-            await self.resubscribe(series)
+        self.last_seq.pop(sid, None)  # the snapshot that answers resets the sequence
+        if key is not None:
+            await self.send(
+                "update_subscription", sids=[sid], market_tickers=self.tickers.get(key[0], []),
+                action="get_snapshot",
+            )  # fmt: skip
 
     async def ws_loop(self) -> None:
         while True:
@@ -277,7 +308,7 @@ class Recorder:
                     br.WS_URL,
                     additional_headers=self.signer.ws_headers(),
                     user_agent_header=USER_AGENT,
-                    ping_interval=20,
+                    ping_interval=20,  # the library also answers the venue's 10 s Pings
                     ping_timeout=10,
                     max_size=2**23,
                 ) as ws:
@@ -288,9 +319,8 @@ class Recorder:
                     self.event("WS connected")
                     for series in sorted(self.tickers):
                         await self.subscribe(series)
-                    async for raw in ws:
-                        await self.handle(raw)
-                self.event("WS closed by the venue")
+                    while True:
+                        await self.handle(await ws.recv(decode=False))
             except InvalidStatus as exc:
                 status = exc.response.status_code
                 if br.classify_status(status) == "stop":
@@ -300,6 +330,10 @@ class Recorder:
                 self.event(f"WS dropped: {type(exc).__name__}")
             self.ws = None
             self.stats["ws_reconnects"] += 1
+            if br.in_maintenance(self.now()):
+                self.event("WS reconnect during the Thursday 03:00-05:00 ET maintenance window")
+                await self.sleep(300)  # not counted toward the hourly reconnect limit
+                continue
             if self.reconnects.add(self.now()):
                 raise br.StopForGood(
                     f"more than {br.MAX_RECONNECTS_PER_HOUR} reconnects in an hour"
