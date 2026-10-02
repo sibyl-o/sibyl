@@ -1,6 +1,16 @@
-"""Tests for Kalshi API response → internal dataclass conversion."""
+"""Tests for Kalshi API response → internal dataclass conversion.
+
+Every payload here is in the venue's CURRENT shape (#2473): prices only as ``*_dollars``
+strings and counts only as ``*_fp`` strings, the integer fields having been removed from
+all REST and WS payloads on 2026-03-12. Market records follow the venue bytes in
+``tests/fixtures/kalshi/venue_20261002T211721Z/``; orders, fills and positions are
+SPEC-SHAPED (openapi.yaml required fields), since the account has no activity to capture.
+The fixed-point policies themselves are pinned in ``test_fixed_point.py``.
+"""
 
 from __future__ import annotations
+
+from typing import Any
 
 from sibyl.exchanges.kalshi.schemas import (
     build_batch_cancel_body,
@@ -17,6 +27,96 @@ from sibyl.exchanges.kalshi.schemas import (
 )
 from sibyl.markets.base import OrderStatus, Side
 
+
+def _d(cents: int) -> str:
+    """Whole cents as the venue's 4-dp dollar string."""
+    return f"{cents / 100:.4f}"
+
+
+def _market(ticker: str = "KXNFL-26-WIN-KC", **over: Any) -> dict[str, Any]:
+    """A market record with every field the spec requires, in the venue's encodings."""
+    m: dict[str, Any] = {
+        "ticker": ticker,
+        "event_ticker": ticker.rsplit("-", 1)[0],
+        "title": "",
+        "status": "active",
+        "market_type": "binary",
+        "last_price_dollars": _d(55),
+        "yes_bid_dollars": _d(54),
+        "yes_ask_dollars": _d(56),
+        "yes_bid_size_fp": "10.00",
+        "yes_ask_size_fp": "12.00",
+        "volume_fp": "5000.00",
+        "volume_24h_fp": "1000.00",
+        "open_interest_fp": "2000.00",
+    }
+    m.update(over)
+    return m
+
+
+def _order(**over: Any) -> dict[str, Any]:
+    """A spec-shaped Order (openapi.yaml required fields)."""
+    o: dict[str, Any] = {
+        "order_id": "exchange-123",
+        "user_id": "u-1",
+        "client_order_id": "my-order-1",
+        "ticker": "KXNFL-26-SPREAD-KC-BUF-3.5",
+        "outcome_side": "yes",
+        "book_side": "bid",
+        "type": "limit",
+        "status": "resting",
+        "yes_price_dollars": _d(55),
+        "no_price_dollars": _d(45),
+        "initial_count_fp": "10.00",
+        "fill_count_fp": "0.00",
+        "remaining_count_fp": "10.00",
+        "taker_fill_cost_dollars": "0.0000",
+        "maker_fill_cost_dollars": "0.0000",
+        "taker_fees_dollars": "0.0000",
+        "maker_fees_dollars": "0.0000",
+        "created_time": "2024-01-01T00:00:00Z",
+        "last_update_time": "2024-01-01T00:00:00Z",
+    }
+    o.update(over)
+    return o
+
+
+def _fill(**over: Any) -> dict[str, Any]:
+    """A spec-shaped REST Fill (openapi.yaml required fields)."""
+    f: dict[str, Any] = {
+        "fill_id": "fill-abc",
+        "trade_id": "trade-123",
+        "exchange_index": 0,
+        "order_id": "order-456",
+        "ticker": "KXNFL-26-WIN-KC",
+        "market_ticker": "KXNFL-26-WIN-KC",
+        "outcome_side": "yes",
+        "book_side": "bid",
+        "count_fp": "5.00",
+        "yes_price_dollars": _d(55),
+        "no_price_dollars": _d(45),
+        "is_taker": True,
+        "fee_cost": "0.100000",
+        "created_time": "2024-01-01T10:00:00Z",
+    }
+    f.update(over)
+    return f
+
+
+def _position(ticker: str, position_fp: str, exposure: str) -> dict[str, Any]:
+    """A spec-shaped MarketPosition (openapi.yaml required fields)."""
+    return {
+        "ticker": ticker,
+        "exchange_index": 0,
+        "total_traded_dollars": exposure,
+        "position_fp": position_fp,
+        "market_exposure_dollars": exposure,
+        "realized_pnl_dollars": "0.0000",
+        "fees_paid_dollars": "0.0000",
+        "last_updated_ts": "2024-01-01T00:00:00Z",
+    }
+
+
 # ============================================================
 # Order parsing
 # ============================================================
@@ -27,25 +127,7 @@ class TestParseOrder:
 
     def test_resting_order(self):
         """Resting order maps to OPEN status."""
-        data = {
-            "order_id": "exchange-123",
-            "client_order_id": "my-order-1",
-            "ticker": "KXNFL-26-SPREAD-KC-BUF-3.5",
-            "side": "yes",
-            "action": "buy",
-            "type": "limit",
-            "status": "resting",
-            "yes_price": 55,
-            "no_price": 45,
-            "initial_count": 10,
-            "fill_count": 0,
-            "remaining_count": 10,
-            "taker_fill_cost": 0,
-            "maker_fill_cost": 0,
-            "created_time": "2024-01-01T00:00:00Z",
-            "last_update_time": "2024-01-01T00:00:00Z",
-        }
-        order = parse_order(data)
+        order = parse_order(_order())
 
         assert order.order_id == "my-order-1"  # Uses client_order_id
         assert order.exchange_order_id == "exchange-123"
@@ -58,36 +140,34 @@ class TestParseOrder:
 
     def test_executed_order(self):
         """Executed order maps to FILLED status."""
-        data = {
-            "order_id": "exchange-456",
-            "ticker": "KXNFL-26-WIN-KC",
-            "side": "yes",
-            "status": "executed",
-            "yes_price": 60,
-            "initial_count": 5,
-            "fill_count": 5,
-            "taker_fill_cost": 275,
-            "maker_fill_cost": 25,
-            "created_time": "2024-06-15T12:00:00Z",
-        }
-        order = parse_order(data)
+        order = parse_order(
+            _order(
+                status="executed",
+                yes_price_dollars=_d(60),
+                initial_count_fp="5.00",
+                fill_count_fp="5.00",
+                remaining_count_fp="0.00",
+                taker_fill_cost_dollars="2.7500",
+                maker_fill_cost_dollars="0.2500",
+            )
+        )
 
         assert order.status == OrderStatus.FILLED
         assert order.filled_quantity == 5
-        assert order.avg_fill_price_cents == 60  # (275+25) / 5
+        assert order.avg_fill_price_cents == 60  # ($2.75 + $0.25) / 5
 
     def test_canceled_order(self):
         """Canceled order maps to CANCELLED status."""
-        data = {
-            "order_id": "exchange-789",
-            "ticker": "KXNFL-26-TOTAL-KC-BUF-47.5",
-            "side": "no",
-            "status": "canceled",
-            "no_price": 42,
-            "initial_count": 20,
-            "fill_count": 0,
-        }
-        order = parse_order(data)
+        order = parse_order(
+            _order(
+                outcome_side="no",
+                book_side="ask",
+                status="canceled",
+                no_price_dollars=_d(42),
+                yes_price_dollars=_d(58),
+                initial_count_fp="20.00",
+            )
+        )
 
         assert order.status == OrderStatus.CANCELLED
         assert order.side == Side.NO
@@ -95,18 +175,14 @@ class TestParseOrder:
 
     def test_partially_filled_resting(self):
         """Resting order with fills maps to PARTIAL."""
-        data = {
-            "order_id": "exchange-111",
-            "ticker": "TEST-01",
-            "side": "yes",
-            "status": "resting",
-            "yes_price": 50,
-            "initial_count": 10,
-            "fill_count": 3,
-            "taker_fill_cost": 150,
-            "maker_fill_cost": 0,
-        }
-        order = parse_order(data)
+        order = parse_order(
+            _order(
+                yes_price_dollars=_d(50),
+                fill_count_fp="3.00",
+                remaining_count_fp="7.00",
+                taker_fill_cost_dollars="1.5000",
+            )
+        )
 
         assert order.status == OrderStatus.PARTIAL
         assert order.filled_quantity == 3
@@ -114,16 +190,7 @@ class TestParseOrder:
 
     def test_no_client_order_id_uses_exchange_id(self):
         """When no client_order_id, use exchange order_id."""
-        data = {
-            "order_id": "exchange-only",
-            "ticker": "TEST-01",
-            "side": "yes",
-            "status": "resting",
-            "yes_price": 50,
-            "initial_count": 1,
-            "fill_count": 0,
-        }
-        order = parse_order(data)
+        order = parse_order(_order(order_id="exchange-only", client_order_id=""))
         assert order.order_id == "exchange-only"
 
 
@@ -137,21 +204,7 @@ class TestParseFill:
 
     def test_basic_fill(self):
         """Standard fill with all fields."""
-        data = {
-            "fill_id": "fill-abc",
-            "trade_id": "trade-123",
-            "order_id": "order-456",
-            "ticker": "KXNFL-26-WIN-KC",
-            "side": "yes",
-            "action": "buy",
-            "count": 5,
-            "yes_price": 55,
-            "no_price": 45,
-            "is_taker": True,
-            "fee_cost": 10,
-            "created_time": "2024-01-01T10:00:00Z",
-        }
-        fill = parse_fill(data)
+        fill = parse_fill(_fill())
 
         assert fill.fill_id == "fill-abc"
         assert fill.order_id == "order-456"
@@ -162,49 +215,30 @@ class TestParseFill:
         assert fill.fee_cents == 10
 
     def test_no_side_fill(self):
-        """NO fill uses no_price."""
-        data = {
-            "fill_id": "fill-def",
-            "order_id": "order-789",
-            "ticker": "TEST-01",
-            "side": "no",
-            "count": 3,
-            "yes_price": 60,
-            "no_price": 40,
-            "fee_cost": 5,
-        }
-        fill = parse_fill(data)
+        """NO fill uses no_price_dollars."""
+        fill = parse_fill(
+            _fill(
+                outcome_side="no",
+                book_side="ask",
+                count_fp="3.00",
+                yes_price_dollars=_d(60),
+                no_price_dollars=_d(40),
+            )
+        )
 
         assert fill.side == Side.NO
         assert fill.price_cents == 40
         assert fill.quantity == 3
 
     def test_fee_as_dollar_string(self):
-        """Fee given as dollar string is converted to cents."""
-        data = {
-            "fill_id": "fill-ghi",
-            "order_id": "order-abc",
-            "ticker": "TEST-01",
-            "side": "yes",
-            "count": 1,
-            "yes_price": 50,
-            "fee_cost": "0.15",
-        }
-        fill = parse_fill(data)
-        assert fill.fee_cents == 15
+        """fee_cost (fixed-point dollars) is converted to cents."""
+        assert parse_fill(_fill(fee_cost="0.150000")).fee_cents == 15
 
     def test_missing_fill_id_uses_trade_id(self):
         """Falls back to trade_id if fill_id not present."""
-        data = {
-            "trade_id": "trade-only",
-            "order_id": "order-x",
-            "ticker": "TEST-01",
-            "side": "yes",
-            "count": 1,
-            "yes_price": 50,
-        }
-        fill = parse_fill(data)
-        assert fill.fill_id == "trade-only"
+        data = _fill(trade_id="trade-only")
+        del data["fill_id"]
+        assert parse_fill(data).fill_id == "trade-only"
 
 
 # ============================================================
@@ -216,40 +250,25 @@ class TestParsePosition:
     """Convert Kalshi position JSON to our Position dataclass."""
 
     def test_positive_position_is_yes(self):
-        """Positive position count = YES side."""
-        data = {
-            "ticker": "KXNFL-26-WIN-KC",
-            "position": 10,
-            "market_exposure": 550,
-        }
-        pos = parse_position(data)
+        """Positive position_fp = YES side."""
+        pos = parse_position(_position("KXNFL-26-WIN-KC", "10.00", "5.5000"))
 
         assert pos.contract_id == "KXNFL-26-WIN-KC"
         assert pos.side == Side.YES
         assert pos.quantity == 10
-        assert pos.avg_entry_cents == 55  # 550 / 10
+        assert pos.avg_entry_cents == 55  # $5.50 / 10
 
     def test_negative_position_is_no(self):
-        """Negative position count = NO side."""
-        data = {
-            "ticker": "KXNFL-26-SPREAD-KC-BUF-3.5",
-            "position": -5,
-            "market_exposure": 225,
-        }
-        pos = parse_position(data)
+        """Negative position_fp = NO side."""
+        pos = parse_position(_position("KXNFL-26-SPREAD-KC-BUF-3.5", "-5.00", "2.2500"))
 
         assert pos.side == Side.NO
         assert pos.quantity == 5
-        assert pos.avg_entry_cents == 45  # 225 / 5
+        assert pos.avg_entry_cents == 45  # $2.25 / 5
 
     def test_zero_position(self):
         """Zero position = no holdings."""
-        data = {
-            "ticker": "KXNFL-26-WIN-BUF",
-            "position": 0,
-            "market_exposure": 0,
-        }
-        pos = parse_position(data)
+        pos = parse_position(_position("KXNFL-26-WIN-BUF", "0.00", "0.0000"))
         assert pos.quantity == 0
 
 
@@ -262,11 +281,11 @@ class TestParseOrderbook:
     """Convert Kalshi orderbook JSON to our OrderBook."""
 
     def test_basic_orderbook(self):
-        """Standard 2-level orderbook."""
+        """Standard 2-level orderbook (levels ascending, as the venue sends them)."""
         data = {
-            "orderbook": {
-                "yes": [[50, 100], [55, 200]],
-                "no": [[45, 150], [50, 300]],
+            "orderbook_fp": {
+                "yes_dollars": [[_d(50), "100.00"], [_d(55), "200.00"]],
+                "no_dollars": [[_d(45), "150.00"], [_d(50), "300.00"]],
             }
         }
         ob = parse_orderbook(data, "TEST-01")
@@ -287,8 +306,7 @@ class TestParseOrderbook:
 
     def test_empty_orderbook(self):
         """Empty orderbook has no levels."""
-        data = {"orderbook": {"yes": [], "no": []}}
-        ob = parse_orderbook(data, "TEST-01")
+        ob = parse_orderbook({"orderbook_fp": {"yes_dollars": [], "no_dollars": []}}, "TEST-01")
 
         assert len(ob.yes_bids) == 0
         assert len(ob.yes_asks) == 0
@@ -296,7 +314,7 @@ class TestParseOrderbook:
 
     def test_one_sided_book(self):
         """Only yes bids, no asks."""
-        data = {"orderbook": {"yes": [[50, 100]], "no": []}}
+        data = {"orderbook_fp": {"yes_dollars": [[_d(50), "100.00"]], "no_dollars": []}}
         ob = parse_orderbook(data, "TEST-01")
 
         assert len(ob.yes_bids) == 1
@@ -313,51 +331,32 @@ class TestParseMarketData:
 
     def test_basic_market(self):
         """Standard market with all fields."""
-        data = {
-            "ticker": "KXNFL-26-WIN-KC",
-            "last_price": 55,
-            "yes_bid": 54,
-            "yes_ask": 56,
-            "volume": 1000,
-            "open_interest": 500,
-        }
-        md = parse_market_data(data)
+        md = parse_market_data(_market())
 
         assert md.contract_id == "KXNFL-26-WIN-KC"
         assert md.last_price_cents == 55
         assert md.yes_bid_cents == 54
         assert md.yes_ask_cents == 56
-        assert md.volume_24h == 1000
-        assert md.open_interest == 500
+        assert md.volume_24h == 1000  # volume_24h_fp, not the total volume_fp
+        assert md.open_interest == 2000
 
-    def test_dollar_string_fallback(self):
-        """Falls back to dollar string fields when cents are 0."""
-        data = {
-            "ticker": "TEST-01",
-            "last_price": 0,
-            "last_price_dollars": "0.5500",
-            "yes_bid": 0,
-            "yes_bid_dollars": "0.5400",
-            "yes_ask": 0,
-            "yes_ask_dollars": "0.5600",
-            "volume": 100,
-            "open_interest": 50,
-        }
-        md = parse_market_data(data)
+    def test_float_low_cents_read_exactly(self):
+        """The dollar strings convert exactly (int(float(x) * 100) read 0.29 as 28)."""
+        md = parse_market_data(
+            _market(last_price_dollars=_d(29), yes_bid_dollars=_d(57), yes_ask_dollars=_d(58))
+        )
 
-        assert md.last_price_cents == 55
-        assert md.yes_bid_cents == 54
-        assert md.yes_ask_cents == 56
+        assert (md.last_price_cents, md.yes_bid_cents, md.yes_ask_cents) == (29, 57, 58)
 
     def test_ticker_message_parsing(self):
-        """Parse WebSocket ticker message."""
+        """Parse a WebSocket ticker msg (price_dollars, total volume_fp)."""
         msg = {
             "market_ticker": "KXNFL-26-SPREAD-KC-BUF-3.5",
-            "yes_bid": 50,
-            "yes_ask": 53,
-            "price": 51,
-            "volume": 500,
-            "open_interest": 200,
+            "yes_bid_dollars": _d(50),
+            "yes_ask_dollars": _d(53),
+            "price_dollars": _d(51),
+            "volume_fp": "500.00",
+            "open_interest_fp": "200.00",
         }
         md = parse_ticker_message(msg)
 
@@ -365,6 +364,7 @@ class TestParseMarketData:
         assert md.last_price_cents == 51
         assert md.yes_bid_cents == 50
         assert md.yes_ask_cents == 53
+        assert (md.volume_24h, md.open_interest) == (500, 200)
 
 
 # ============================================================
@@ -377,50 +377,36 @@ class TestParseContract:
 
     def test_active_nfl_contract(self):
         """Active NFL contract."""
-        data = {
-            "ticker": "KXNFL-26-WIN-KC",
-            "event_ticker": "KXNFL-26",
-            "title": "Kansas City Chiefs to win",
-            "market_type": "binary",
-            "status": "active",
-            "last_price": 65,
-            "volume": 5000,
-            "open_interest": 2000,
-        }
-        contract = parse_contract(data)
+        contract = parse_contract(
+            _market("KXNFL-26-WIN-KC", event_ticker="KXNFL-26", title="Kansas City Chiefs to win")
+        )
 
         assert contract.contract_id == "KXNFL-26-WIN-KC"
         assert contract.event_id == "KXNFL-26"
         assert contract.title == "Kansas City Chiefs to win"
         assert contract.is_active is True
-        assert contract.last_price_cents == 65
+        assert contract.last_price_cents == 55
+        assert (contract.volume, contract.open_interest) == (5000, 2000)
 
     def test_closed_contract(self):
         """Closed/determined contract."""
-        data = {
-            "ticker": "KXNFL-25-WIN-SEA",
-            "event_ticker": "KXNFL-25",
-            "title": "Seattle Seahawks to win",
-            "status": "determined",
-            "last_price": 100,
-        }
-        contract = parse_contract(data)
+        contract = parse_contract(
+            _market("KXNFL-25-WIN-SEA", status="determined", last_price_dollars="1.0000")
+        )
         assert contract.is_active is False
 
     def test_between_bracket_geometry_extracted(self):
         """Scalar-bracket 'between' market carries floor/cap/strike_type."""
-        data = {
-            "ticker": "KXETH-26JUN0213-B2080",
-            "event_ticker": "KXETH-26JUN0213",
-            "title": "Ethereum price at Jun 2, 2026 at 1pm EDT?",
-            "subtitle": "$2,070 to 2,089.99",
-            "market_type": "scalar",
-            "status": "active",
-            "strike_type": "between",
-            "floor_strike": 2070,
-            "cap_strike": 2089.99,
-        }
-        contract = parse_contract(data)
+        contract = parse_contract(
+            _market(
+                "KXETH-26JUN0213-B2080",
+                title="Ethereum price at Jun 2, 2026 at 1pm EDT?",
+                market_type="scalar",
+                strike_type="between",
+                floor_strike=2070,
+                cap_strike=2089.99,
+            )
+        )
         assert contract.strike_type == "between"
         assert contract.floor_strike == 2070.0
         assert contract.cap_strike == 2089.99
@@ -428,52 +414,40 @@ class TestParseContract:
 
     def test_greater_tail_open_top(self):
         """'greater' tail has floor only, cap None."""
-        data = {
-            "ticker": "KXBTC-26JUN0213-T81799.99",
-            "strike_type": "greater",
-            "floor_strike": 81799.99,
-            "status": "active",
-        }
-        contract = parse_contract(data)
+        contract = parse_contract(
+            _market("KXBTC-26JUN0213-T81799.99", strike_type="greater", floor_strike=81799.99)
+        )
         assert contract.strike_type == "greater"
         assert contract.floor_strike == 81799.99
         assert contract.cap_strike is None
 
     def test_less_tail_open_bottom(self):
         """'less' tail has cap only, floor None."""
-        data = {
-            "ticker": "KXETH-26JUN0213-T1230",
-            "strike_type": "less",
-            "cap_strike": 1230,
-            "status": "active",
-        }
-        contract = parse_contract(data)
+        contract = parse_contract(
+            _market("KXETH-26JUN0213-T1230", strike_type="less", cap_strike=1230)
+        )
         assert contract.strike_type == "less"
         assert contract.floor_strike is None
         assert contract.cap_strike == 1230.0
 
     def test_finalized_result_extracted(self):
         """A finalized market exposes its authoritative result."""
-        data = {
-            "ticker": "KXETH-26MAY2917-B2080",
-            "strike_type": "between",
-            "floor_strike": 2060,
-            "cap_strike": 2099.99,
-            "status": "finalized",
-            "result": "no",
-        }
-        contract = parse_contract(data)
+        contract = parse_contract(
+            _market(
+                "KXETH-26MAY2917-B2080",
+                strike_type="between",
+                floor_strike=2060,
+                cap_strike=2099.99,
+                status="finalized",
+                result="no",
+            )
+        )
         assert contract.result == "no"
         assert contract.is_active is False
 
     def test_threshold_contract_has_no_bracket_fields(self):
         """A plain binary (NFL) parses with None bracket geometry (no regression)."""
-        data = {
-            "ticker": "KXNFL-26-WIN-KC",
-            "market_type": "binary",
-            "status": "active",
-        }
-        contract = parse_contract(data)
+        contract = parse_contract(_market("KXNFL-26-WIN-KC"))
         assert contract.strike_type is None
         assert contract.floor_strike is None
         assert contract.cap_strike is None
@@ -483,19 +457,18 @@ class TestParseMarketListing:
     """Lightweight scan dict must surface scalar-bracket geometry."""
 
     def test_between_bracket_fields_present(self):
-        data = {
-            "ticker": "KXBTC-26JUN0213-B67950",
-            "event_ticker": "KXBTC-26JUN0213",
-            "title": "Bitcoin price?",
-            "status": "active",
-            "market_type": "scalar",
-            "strike_type": "between",
-            "floor_strike": 67900,
-            "cap_strike": 67999.99,
-            "yes_bid": 10,
-            "yes_ask": 12,
-        }
-        listing = parse_market_listing(data)
+        listing = parse_market_listing(
+            _market(
+                "KXBTC-26JUN0213-B67950",
+                title="Bitcoin price?",
+                market_type="scalar",
+                strike_type="between",
+                floor_strike=67900,
+                cap_strike=67999.99,
+                yes_bid_dollars=_d(10),
+                yes_ask_dollars=_d(12),
+            )
+        )
         assert listing["strike_type"] == "between"
         assert listing["floor_strike"] == 67900.0
         assert listing["cap_strike"] == 67999.99
@@ -503,21 +476,19 @@ class TestParseMarketListing:
 
     def test_tails_carry_single_bound(self):
         greater = parse_market_listing(
-            {"ticker": "KXBTC-X-T100000", "strike_type": "greater", "floor_strike": 100000}
+            _market("KXBTC-X-T100000", strike_type="greater", floor_strike=100000)
         )
         assert greater["strike_type"] == "greater"
         assert greater["floor_strike"] == 100000.0
         assert greater["cap_strike"] is None
 
-        less = parse_market_listing(
-            {"ticker": "KXBTC-X-T50000", "strike_type": "less", "cap_strike": 50000}
-        )
+        less = parse_market_listing(_market("KXBTC-X-T50000", strike_type="less", cap_strike=50000))
         assert less["strike_type"] == "less"
         assert less["floor_strike"] is None
         assert less["cap_strike"] == 50000.0
 
     def test_non_bracket_listing_has_none_geometry(self):
-        listing = parse_market_listing({"ticker": "KXNHLGAME-X-TOR", "status": "active"})
+        listing = parse_market_listing(_market("KXNHLGAME-X-TOR"))
         assert listing["strike_type"] is None
         assert listing["floor_strike"] is None
         assert listing["cap_strike"] is None
@@ -603,47 +574,47 @@ class TestRequestBodyBuilders:
 
 
 def test_parse_market_listing_reads_fp_sizes() -> None:
-    from sibyl.exchanges.kalshi.schemas import parse_market_listing
-
     d = parse_market_listing(
-        {
-            "ticker": "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
-            "event_ticker": "KXNFLPASSYDS-26SEP10SFLAR",
-            "yes_bid_dollars": "0.0800",
-            "yes_ask_dollars": "0.0900",
-            "yes_bid_size_fp": "37.98",
-            "yes_ask_size_fp": "538.00",
-            "volume_fp": "128.78",
-            "strike_type": "greater",
-            "floor_strike": 349.5,
-        }
+        _market(
+            "KXNFLPASSYDS-26SEP10SFLAR-SFBPURDY13-350",
+            yes_bid_dollars="0.0800",
+            yes_ask_dollars="0.0900",
+            yes_bid_size_fp="37.98",
+            yes_ask_size_fp="538.00",
+            volume_fp="128.78",
+            strike_type="greater",
+            floor_strike=349.5,
+        )
     )
     assert (d["yes_bid"], d["yes_ask"]) == (8, 9)
-    assert (d["yes_bid_size"], d["yes_ask_size"]) == (37, 538)
+    assert (d["yes_bid_size"], d["yes_ask_size"]) == (37, 538)  # fractional sizes floor
     assert d["volume"] == 128
     assert d["floor_strike"] == 349.5
 
 
-def test_parse_market_listing_sizes_default_zero() -> None:
-    from sibyl.exchanges.kalshi.schemas import parse_market_listing
+def test_parse_market_listing_sizes_are_required() -> None:
+    # The old parser read an absent size as 0, indistinguishable from an empty touch.
+    import pytest
 
-    d = parse_market_listing({"ticker": "X", "event_ticker": "E"})
-    assert (d["yes_bid_size"], d["yes_ask_size"]) == (0, 0)
+    from sibyl.exchanges.kalshi.schemas import KalshiPayloadError
+
+    m = _market()
+    del m["yes_bid_size_fp"]
+    with pytest.raises(KalshiPayloadError):
+        parse_market_listing(m)
 
 
 def test_parse_market_listing_settlement_passthroughs_round_trip() -> None:
-    from sibyl.exchanges.kalshi.schemas import parse_market_listing
-
     d = parse_market_listing(
-        {
-            "ticker": "X",
-            "event_ticker": "E",
-            "open_time": "2026-09-10T17:00:00Z",
-            "close_time": "2026-09-14T20:00:00Z",
-            "expiration_value": "yes",
-            "settlement_ts": 1789999999,
-            "settlement_value_dollars": "1.00",
-        }
+        _market(
+            "X",
+            event_ticker="E",
+            open_time="2026-09-10T17:00:00Z",
+            close_time="2026-09-14T20:00:00Z",
+            expiration_value="yes",
+            settlement_ts=1789999999,
+            settlement_value_dollars="1.00",
+        )
     )
     assert (
         d["open_time"],

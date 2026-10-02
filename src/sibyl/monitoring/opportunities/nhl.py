@@ -36,6 +36,7 @@ from sibyl.domains.nhl.db import NHLDatabase
 from sibyl.domains.nhl.market_scanner import NHLScanResult
 from sibyl.domains.nhl.model import NHLPredictionModel
 from sibyl.domains.nhl.parser import NHLContractParser
+from sibyl.exchanges.kalshi.schemas import market_count_field
 
 from .base import (
     DomainStatus,
@@ -237,7 +238,7 @@ class NHLOpportunityScanner:
                                 yes_bid=yes_bid,
                                 yes_ask=yes_ask,
                                 last_price=last,
-                                volume=int(m.get("volume", 0) or 0),
+                                volume=market_count_field(m, "volume_fp"),
                                 open_interest=int(
                                     float(m.get("open_interest_fp") or m.get("open_interest") or 0)
                                 ),

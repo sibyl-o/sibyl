@@ -31,6 +31,7 @@ import httpx
 
 from sibyl.exchanges.kalshi.auth import KalshiAuth
 from sibyl.exchanges.kalshi.schemas import (
+    KalshiPayloadError,
     build_batch_cancel_body,
     build_batch_create_body,
     build_create_order_body,
@@ -61,6 +62,15 @@ from sibyl.markets.base import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _required_list(data: dict, key: str) -> list:
+    """A list the venue's spec requires in a response body; absent or not a list raises."""
+    value = data.get(key)
+    if not isinstance(value, list):
+        raise KalshiPayloadError(f"response has no {key!r} list (keys: {sorted(data)})")
+    return value
+
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -347,7 +357,9 @@ class KalshiClient(MarketClient):
 
             data = await self._request("GET", "/portfolio/positions", params=params)
 
-            for mp in data.get("market_positions", []):
+            # Required by the spec (GetPositionsResponse): an absent key is a payload
+            # error, never "no positions" (#2473).
+            for mp in _required_list(data, "market_positions"):
                 pos = parse_position(mp)
                 if pos.quantity > 0:
                     positions.append(pos)
@@ -377,7 +389,7 @@ class KalshiClient(MarketClient):
 
             data = await self._request("GET", "/portfolio/fills", params=params)
 
-            for f in data.get("fills", []):
+            for f in _required_list(data, "fills"):  # GetFillsResponse requires it (#2473)
                 fills.append(parse_fill(f))
 
             cursor = data.get("cursor")

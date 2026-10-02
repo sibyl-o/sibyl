@@ -5,13 +5,14 @@ Maps Kalshi's JSON field names and conventions to our MarketClient
 dataclasses. This is the only module that understands Kalshi's response
 format — everything else works with the generic dataclasses from base.py.
 
-Kalshi conventions:
-    - Prices in cents (int) and dollars (string, 4 decimal places)
-    - Quantities: `count` (int) and `count_fp` (string, 2 decimal places)
+Kalshi conventions (since 2026-03-12, when the venue removed every integer cents and
+integer count field from REST and WS payloads; #2473):
+    - Prices only as ``*_dollars`` strings, up to 6 decimal places
+    - Counts only as ``*_fp`` strings, 2 decimal places, fractional allowed
     - Order status: "resting" / "executed" / "canceled"
-    - Sides: "yes" / "no"
-    - Actions: "buy" / "sell"
-    - Orderbook: [[price, quantity], ...] arrays
+    - Direction: ``outcome_side`` ("yes"/"no") or ``book_side`` ("bid"/"ask");
+      ``side``/``action`` are deprecated
+    - Orderbook: ``orderbook_fp.yes_dollars`` / ``no_dollars``, [[price, count], ...]
 
 Usage:
     from sibyl.exchanges.kalshi.schemas import parse_order, parse_fill, parse_orderbook
@@ -24,6 +25,8 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any
 
 from sibyl.markets.base import (
     Contract,
@@ -57,10 +60,6 @@ def _parse_status(kalshi_status: str) -> OrderStatus:
     return _KALSHI_STATUS_MAP.get(kalshi_status, OrderStatus.PENDING)
 
 
-def _parse_side(side_str: str) -> Side:
-    return Side.YES if side_str.lower() == "yes" else Side.NO
-
-
 def _parse_timestamp(ts: str | int | None) -> datetime:
     """Parse Kalshi timestamp (ISO 8601 string or unix seconds)."""
     if ts is None:
@@ -74,26 +73,125 @@ def _parse_timestamp(ts: str | int | None) -> datetime:
     return datetime.now(UTC)
 
 
-def _dollar_to_cents(data: dict, field: str) -> int:
-    """Read a price field, falling back from legacy cents to dollar-string."""
-    val = data.get(field, 0)
-    if val == 0 and f"{field}_dollars" in data:
-        try:
-            val = int(float(data[f"{field}_dollars"]) * 100)
-        except (ValueError, TypeError):
-            pass
-    return int(val)
+# ---------------------------------------------------------------------------
+# Fixed-point fields: the only price and count encoding the venue sends
+# ---------------------------------------------------------------------------
+#
+# PRICES. ``*_dollars`` -> whole cents by Decimal arithmetic, ROUND_HALF_UP. The float
+# expression this replaces, int(float(x) * 100), read "0.29", "0.57" and "0.58" one cent
+# LOW. A whole-cent price is exact. A sub-cent price (a market whose
+# price_level_structure is finer than a cent) is ROUNDED to the nearest cent, half up:
+# never floored. The domain model is integer-cent; carrying centicents would be a model
+# change, not this parser's. A fee is a cost, so it rounds UP (ROUND_CEILING): a
+# sub-cent fee is never dropped to 0.
+#
+# COUNTS. The domain model is integer-quantity, and stays so here.
+# - Market-wide counts (book depth, volume, open interest, touch sizes) FLOOR to whole
+#   contracts: fractional counts are normal there ("1918.24"), and flooring never
+#   overstates liquidity. A book level under one whole contract is dropped, since a
+#   whole-contract order cannot fill against it.
+# - Our own counts (order sizes, fills, positions) must be WHOLE. sibyl sends
+#   whole-contract orders only, so a fraction there is unexplained and RAISES.
+#
+# MISSING FIELDS RAISE. A payload carrying none of the fields a value can come from raises
+# KalshiPayloadError: a defaulted 0, 50 or [] is indistinguishable from a real one
+# downstream (it fed VPIN, the liquidity filters and the positions ledger).
 
 
-def _fp_to_int(data: dict, field: str) -> int:
-    """Read a quantity field, falling back from legacy int to fp-string."""
-    val = data.get(field, 0)
-    if val == 0 and f"{field}_fp" in data:
-        try:
-            val = int(float(data[f"{field}_fp"]))
-        except (ValueError, TypeError):
-            pass
-    return int(val)
+class KalshiPayloadError(ValueError):
+    """A Kalshi payload lacks a field the current API requires, or carries one we cannot read."""
+
+
+_CENTS_PER_DOLLAR = Decimal(100)
+_WHOLE = Decimal(1)
+
+
+def _fixed_point(raw: object, *, field: str) -> Decimal:
+    """A venue fixed-point string as a finite Decimal; anything else raises."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise KalshiPayloadError(f"{field}: expected a fixed-point string, got {raw!r}")
+    try:
+        value = Decimal(raw.strip())
+    except InvalidOperation as exc:
+        raise KalshiPayloadError(f"{field}: not a number: {raw!r}") from exc
+    if not value.is_finite():
+        raise KalshiPayloadError(f"{field}: not finite: {raw!r}")
+    return value
+
+
+def dollars_to_cents(raw: object, *, field: str, rounding: str = ROUND_HALF_UP) -> int:
+    """A ``*_dollars`` string -> whole cents, rounded by ``rounding`` (half up by default)."""
+    cents = _fixed_point(raw, field=field) * _CENTS_PER_DOLLAR
+    return int(cents.quantize(_WHOLE, rounding=rounding))
+
+
+def fp_count(raw: object, *, field: str) -> Decimal:
+    """A ``*_fp`` count string as an exact (possibly fractional, possibly signed) Decimal."""
+    return _fixed_point(raw, field=field)
+
+
+def market_count(raw: object, *, field: str) -> int:
+    """A market-wide count (depth, volume, open interest) FLOORED to whole contracts."""
+    value = fp_count(raw, field=field)
+    if value < 0:
+        raise KalshiPayloadError(f"{field}: a market-wide count cannot be negative: {raw!r}")
+    return int(value.to_integral_value(rounding=ROUND_FLOOR))
+
+
+def whole_count(raw: object, *, field: str) -> int:
+    """One of OUR counts (order size, fill, position): whole contracts, or it raises."""
+    value = fp_count(raw, field=field)
+    if value != value.to_integral_value():
+        raise KalshiPayloadError(
+            f"{field}: {raw!r} is a fractional count of our own contracts; the domain model "
+            "is whole-contract (#2473 known limit)"
+        )
+    return int(value)
+
+
+def _required(data: dict, *keys: str, what: str) -> object:
+    """The first of ``keys`` present (and not None) in ``data``; raises if none is."""
+    for key in keys:
+        value = data.get(key)
+        if value is not None:
+            return value
+    raise KalshiPayloadError(f"{what}: none of {list(keys)} in payload (keys: {sorted(data)})")
+
+
+def market_count_field(data: dict, field: str) -> int:
+    """A required market-wide count field, floored (raw venue market JSON)."""
+    return market_count(_required(data, field, what=field), field=field)
+
+
+def _price_field(data: dict, field: str) -> int:
+    return dollars_to_cents(_required(data, field, what=field), field=field)
+
+
+def _parse_direction(data: dict, *, what: str) -> Side:
+    """The outcome side an order or fill is positioned for.
+
+    ``outcome_side`` first ("yes"/"no"), then ``book_side`` ("bid" is YES, "ask" is NO).
+    Both are required by the current spec; when both are present they must agree. Only
+    when neither is present does the deprecated ``side`` decide, inverted by a "sell"
+    ``action`` (selling YES positions you for NO). Nothing at all raises.
+    """
+    by_outcome = {"yes": Side.YES, "no": Side.NO}.get(str(data.get("outcome_side", "")).lower())
+    by_book = {"bid": Side.YES, "ask": Side.NO}.get(str(data.get("book_side", "")).lower())
+    if by_outcome is not None and by_book is not None and by_outcome != by_book:
+        raise KalshiPayloadError(
+            f"{what}: outcome_side {data.get('outcome_side')!r} contradicts "
+            f"book_side {data.get('book_side')!r}"
+        )
+    if by_outcome is not None:
+        return by_outcome
+    if by_book is not None:
+        return by_book
+    legacy = {"yes": Side.YES, "no": Side.NO}.get(str(data.get("side", "")).lower())
+    if legacy is None:
+        raise KalshiPayloadError(f"{what}: no outcome_side, book_side or side in payload")
+    if str(data.get("action", "")).lower().startswith("sell"):
+        return Side.NO if legacy == Side.YES else Side.YES
+    return legacy
 
 
 # ---------------------------------------------------------------------------
@@ -105,44 +203,48 @@ def parse_order(data: dict) -> Order:
     """Convert Kalshi order JSON to our Order dataclass.
 
     Kalshi fields → our fields:
-        order_id     → order_id  (exchange-assigned)
-        ticker       → contract_id
-        side         → side (YES/NO)
-        yes_price    → price_cents
-        initial_count → quantity
-        fill_count   → filled_quantity
-        status       → status (mapped)
-        client_order_id → order_id if present (our internal ID)
+        order_id          → exchange_order_id (and order_id when no client id)
+        client_order_id   → order_id if present (our internal ID)
+        ticker            → contract_id
+        outcome_side / book_side (deprecated: side) → side (YES/NO)
+        yes_price_dollars / no_price_dollars → price_cents (the order's own side)
+        initial_count_fp  → quantity (whole contracts)
+        fill_count_fp     → filled_quantity (whole contracts)
+        status            → status (mapped)
+        taker_/maker_fill_cost_dollars → avg_fill_price_cents
     """
-    # Use client_order_id as our order_id if present, else exchange order_id
-    our_order_id = data.get("client_order_id") or data["order_id"]
-    exchange_order_id = data["order_id"]
+    exchange_order_id = str(_required(data, "order_id", what="order"))
+    our_order_id = data.get("client_order_id") or exchange_order_id
 
-    side = _parse_side(data["side"])
+    side = _parse_direction(data, what="order")
+    price_cents = _price_field(
+        data, "yes_price_dollars" if side == Side.YES else "no_price_dollars"
+    )
 
-    # Price: Kalshi provides yes_price (cents) and no_price (cents)
-    # For YES orders, use yes_price; for NO orders, use no_price
-    if side == Side.YES:
-        price_cents = data.get("yes_price", 50)
-    else:
-        price_cents = data.get("no_price", 50)
+    quantity = whole_count(
+        _required(data, "initial_count_fp", what="order"), field="initial_count_fp"
+    )
+    filled = whole_count(_required(data, "fill_count_fp", what="order"), field="fill_count_fp")
 
-    # Quantity: prefer int fields over _fp string fields
-    quantity = data.get("initial_count", 0)
-    filled = data.get("fill_count", 0)
-
-    status = _parse_status(data.get("status", "resting"))
+    status = _parse_status(str(_required(data, "status", what="order")))
 
     # If partially filled, mark as PARTIAL
     if filled > 0 and status == OrderStatus.OPEN:
         status = OrderStatus.PARTIAL
 
-    # Compute average fill price from cost data
+    # Average fill price: the order's fill cost over its filled contracts, half up.
     avg_fill_price = 0
     if filled > 0:
-        # taker_fill_cost + maker_fill_cost = total cost in cents
-        total_cost = data.get("taker_fill_cost", 0) + data.get("maker_fill_cost", 0)
-        avg_fill_price = total_cost // filled if filled else 0
+        cost = fp_count(
+            _required(data, "taker_fill_cost_dollars", what="order"),
+            field="taker_fill_cost_dollars",
+        ) + fp_count(
+            _required(data, "maker_fill_cost_dollars", what="order"),
+            field="maker_fill_cost_dollars",
+        )
+        avg_fill_price = int(
+            (cost * _CENTS_PER_DOLLAR / filled).quantize(_WHOLE, rounding=ROUND_HALF_UP)
+        )
 
     return Order(
         order_id=our_order_id,
@@ -167,43 +269,42 @@ def parse_order(data: dict) -> Order:
 
 
 def parse_fill(data: dict) -> Fill:
-    """Convert Kalshi fill JSON to our Fill dataclass."""
-    side = _parse_side(data.get("side", "yes"))
+    """Convert a Kalshi fill (REST ``Fill`` or the WS ``fill`` msg) to our Fill dataclass.
 
-    # Price: same logic as orders
-    if side == Side.YES:
-        price = data.get("yes_price", 50)
+    The price is the fill's own side: ``yes_price_dollars`` for a YES fill; for a NO fill
+    ``no_price_dollars`` (REST), or 1 - ``yes_price_dollars`` (the WS fill carries the YES
+    price only). The fee (``fee_cost``, up to 6 dp) rounds UP to a whole cent.
+    """
+    side = _parse_direction(data, what="fill")
+    if side == Side.NO and data.get("no_price_dollars") is not None:
+        price = _price_field(data, "no_price_dollars")
     else:
-        price = data.get("no_price", 50)
+        yes = fp_count(_required(data, "yes_price_dollars", what="fill"), field="yes_price_dollars")
+        dollars = yes if side == Side.YES else _WHOLE - yes
+        price = int((dollars * _CENTS_PER_DOLLAR).quantize(_WHOLE, rounding=ROUND_HALF_UP))
 
     return Fill(
-        fill_id=data.get("fill_id", data.get("trade_id", "")),
-        order_id=data.get("order_id", ""),
-        contract_id=data.get("ticker", data.get("market_ticker", "")),
+        fill_id=str(_required(data, "fill_id", "trade_id", what="fill")),
+        order_id=str(_required(data, "order_id", what="fill")),
+        contract_id=str(_required(data, "ticker", "market_ticker", what="fill")),
         side=side,
         price_cents=price,
-        quantity=data.get("count", 0),
-        fee_cents=_parse_fee(data),
-        executed_at=_parse_timestamp(data.get("created_time")),
+        quantity=whole_count(_required(data, "count_fp", what="fill"), field="count_fp"),
+        fee_cents=dollars_to_cents(
+            _required(data, "fee_cost", what="fill"), field="fee_cost", rounding=ROUND_CEILING
+        ),
+        executed_at=_fill_time(data),
     )
 
 
-def _parse_fee(data: dict) -> int:
-    """Extract fee in cents from fill data.
-
-    Kalshi may provide fee as cents (int) or dollars (string).
-    """
-    # Try cents first
-    if "fee_cost" in data:
-        val = data["fee_cost"]
-        if isinstance(val, int):
-            return val
-        if isinstance(val, str):
-            try:
-                return int(float(val) * 100)
-            except (ValueError, TypeError):
-                return 0
-    return 0
+def _fill_time(data: dict) -> datetime:
+    """REST fills carry ``created_time``; WS fills carry ``ts_ms`` (and deprecated ``ts``)."""
+    if data.get("created_time"):
+        return _parse_timestamp(data["created_time"])
+    ts_ms = data.get("ts_ms")
+    if isinstance(ts_ms, int):
+        return datetime.fromtimestamp(ts_ms / 1000, tz=UTC)
+    return _parse_timestamp(data.get("ts"))
 
 
 # ---------------------------------------------------------------------------
@@ -214,10 +315,12 @@ def _parse_fee(data: dict) -> int:
 def parse_position(data: dict) -> Position:
     """Convert Kalshi position JSON to our Position dataclass.
 
-    Kalshi returns `position` (positive = YES, negative = NO) and
-    `market_exposure` (total cost basis in cents).
+    Kalshi returns ``position_fp`` ("Negative means NO contracts and positive means YES
+    contracts") and ``market_exposure_dollars`` (the cost of the aggregate position). The
+    position must be whole contracts; a row with neither field raises.
     """
-    raw_position = data.get("position", 0)
+    ticker = str(_required(data, "ticker", what="position"))
+    raw_position = whole_count(_required(data, "position_fp", what="position"), field="position_fp")
 
     if raw_position >= 0:
         side = Side.YES
@@ -226,16 +329,23 @@ def parse_position(data: dict) -> Position:
         side = Side.NO
         quantity = abs(raw_position)
 
-    # Average entry from exposure / quantity
-    exposure = data.get("market_exposure", 0)
-    avg_entry = exposure // quantity if quantity > 0 else 0
+    # Average entry: the position's cost over its contracts, half up.
+    exposure = fp_count(
+        _required(data, "market_exposure_dollars", what="position"),
+        field="market_exposure_dollars",
+    )
+    avg_entry = (
+        int((exposure * _CENTS_PER_DOLLAR / quantity).quantize(_WHOLE, rounding=ROUND_HALF_UP))
+        if quantity > 0
+        else 0
+    )
 
     return Position(
-        contract_id=data.get("ticker", ""),
+        contract_id=ticker,
         side=side,
         quantity=quantity,
         avg_entry_cents=avg_entry,
-        domain=_infer_domain(data.get("ticker", "")),
+        domain=_infer_domain(ticker),
         asset_class="prediction_market",
     )
 
@@ -245,51 +355,108 @@ def parse_position(data: dict) -> Position:
 # ---------------------------------------------------------------------------
 
 
-def parse_orderbook(data: dict, contract_id: str) -> OrderBook:
-    """Convert Kalshi orderbook JSON to our OrderBook dataclass.
+#: The book shape the venue removed on 2026-03-12. Seeing it is a payload error, never an
+#: empty book (the old parser read it and returned an empty book for every live market).
+_REMOVED_BOOK_KEYS = ("orderbook", "yes", "no")
 
-    Kalshi format:
-        {"yes": [[price, qty], ...], "no": [[price, qty], ...]}
-    Yes bids sorted ascending (highest last), yes asks = no bids inverted.
+
+def book_levels(levels: object, *, field: str) -> dict[int, Decimal]:
+    """``[[price_dollars, count_fp], ...]`` -> {price_cents: exact count}.
+
+    Levels whose prices round to the same cent are summed. The venue's array ORDER is not
+    used: it sends levels ascending while the endpoint doc says "best to worst".
     """
-    ob_data = data.get("orderbook", data)
+    if not isinstance(levels, list):
+        raise KalshiPayloadError(f"{field}: expected a list of levels, got {levels!r}")
+    out: dict[int, Decimal] = {}
+    for level in levels:
+        if not isinstance(level, (list, tuple)) or len(level) != 2:
+            raise KalshiPayloadError(f"{field}: a level is [price, count], got {level!r}")
+        cents = dollars_to_cents(level[0], field=field)
+        count = fp_count(level[1], field=field)
+        if count < 0:
+            raise KalshiPayloadError(f"{field}: negative resting count {level!r}")
+        out[cents] = out.get(cents, Decimal(0)) + count
+    return out
 
-    # YES side: these are the yes limit orders
-    # In Kalshi's response, "yes" array = resting YES orders (bids for YES)
-    # "no" array = resting NO orders (which are asks for YES)
-    yes_levels = ob_data.get("yes", [])
-    no_levels = ob_data.get("no", [])
 
-    # YES bids: from "yes" array, sorted descending (best bid first)
+def book_from_levels(
+    contract_id: str,
+    yes: dict[int, Decimal],
+    no: dict[int, Decimal],
+    *,
+    no_side_in_yes_price: bool,
+) -> OrderBook:
+    """YES bids and NO bids -> an OrderBook of YES bids (best first) and YES asks (best first).
+
+    A NO bid is a YES ask. In no-leg pricing (the REST book, and the WS book under
+    ``use_yes_price=false``) a NO bid at q is a YES ask at 100 - q; in yes-leg pricing it
+    is already the YES ask price. Sizes floor to whole contracts and a level under one
+    contract is dropped (the module's COUNT policy).
+    """
     yes_bids = [
-        OrderBookLevel(price_cents=int(level[0]), quantity=int(level[1]))
-        for level in reversed(yes_levels)
-        if len(level) >= 2
+        OrderBookLevel(price_cents=p, quantity=q)
+        for p, q in sorted(((p, _floor(c)) for p, c in yes.items()), reverse=True)
+        if q > 0
     ]
-
-    # YES asks: derived from NO bids → YES ask = 100 - NO bid price
-    yes_asks = [
-        OrderBookLevel(price_cents=100 - int(level[0]), quantity=int(level[1]))
-        for level in reversed(no_levels)
-        if len(level) >= 2
-    ]
-    # Sort asks ascending (best ask first = lowest price first)
-    yes_asks.sort(key=lambda x: x.price_cents)
-
-    return OrderBook(
-        contract_id=contract_id,
-        yes_bids=yes_bids,
-        yes_asks=yes_asks,
+    yes_asks = sorted(
+        (
+            OrderBookLevel(price_cents=p if no_side_in_yes_price else 100 - p, quantity=q)
+            for p, q in ((p, _floor(c)) for p, c in no.items())
+            if q > 0
+        ),
+        key=lambda lv: lv.price_cents,
     )
+    return OrderBook(contract_id=contract_id, yes_bids=yes_bids, yes_asks=yes_asks)
 
 
-def parse_orderbook_snapshot(msg: dict) -> OrderBook:
-    """Parse WebSocket orderbook_snapshot message.
+def _floor(count: Decimal) -> int:
+    return int(count.to_integral_value(rounding=ROUND_FLOOR))
 
-    Same format as REST but nested under 'msg' with market_ticker.
+
+def parse_orderbook(data: dict, contract_id: str) -> OrderBook:
+    """Convert a Kalshi REST orderbook (``GetMarketOrderbookResponse``) to an OrderBook.
+
+    The venue wraps the book in ``orderbook_fp`` with ``yes_dollars`` (YES bids) and
+    ``no_dollars`` (NO bids), each ``[[price_dollars, count_fp], ...]``, NO prices in
+    no-leg pricing. A body without ``orderbook_fp`` raises.
     """
-    ticker = msg.get("market_ticker", "")
-    return parse_orderbook(msg, ticker)
+    book = data.get("orderbook_fp")
+    if not isinstance(book, dict):
+        removed = [k for k in _REMOVED_BOOK_KEYS if k in data]
+        raise KalshiPayloadError(
+            f"orderbook for {contract_id}: no orderbook_fp object"
+            + (f" (carries the removed shape {removed})" if removed else "")
+        )
+    yes = book_levels(
+        _required(book, "yes_dollars", what="orderbook_fp"), field="orderbook_fp.yes_dollars"
+    )
+    no = book_levels(
+        _required(book, "no_dollars", what="orderbook_fp"), field="orderbook_fp.no_dollars"
+    )
+    return book_from_levels(contract_id, yes, no, no_side_in_yes_price=False)
+
+
+def snapshot_levels(msg: dict) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
+    """A WS ``orderbook_snapshot`` msg -> (YES bids, NO bids) as {price_cents: exact count}.
+
+    ``yes_dollars_fp`` / ``no_dollars_fp`` are each absent when that side has no offers
+    ("This key will not exist if there are no Yes offers"), so an absent side is empty.
+    The removed integer shape (``yes`` / ``no``) raises rather than reading as empty.
+    """
+    removed = [k for k in ("yes", "no") if k in msg]
+    if removed:
+        raise KalshiPayloadError(f"orderbook_snapshot carries the removed shape {removed}")
+    yes = book_levels(msg.get("yes_dollars_fp", []), field="yes_dollars_fp")
+    no = book_levels(msg.get("no_dollars_fp", []), field="no_dollars_fp")
+    return yes, no
+
+
+def parse_orderbook_snapshot(msg: dict, *, use_yes_price: bool) -> OrderBook:
+    """Parse a WS ``orderbook_snapshot`` msg under the subscription's ``use_yes_price``."""
+    ticker = str(_required(msg, "market_ticker", what="orderbook_snapshot"))
+    yes, no = snapshot_levels(msg)
+    return book_from_levels(ticker, yes, no, no_side_in_yes_price=use_yes_price)
 
 
 # ---------------------------------------------------------------------------
@@ -298,40 +465,29 @@ def parse_orderbook_snapshot(msg: dict) -> OrderBook:
 
 
 def parse_market_data(data: dict) -> MarketData:
-    """Convert Kalshi market JSON to our MarketData dataclass."""
-    # Kalshi provides prices as cents and/or dollar strings
-    # REST uses "last_price", WebSocket ticker uses "price"
-    last_price = data.get("last_price", data.get("price", 0))
-    if last_price == 0 and "last_price_dollars" in data:
-        try:
-            last_price = int(float(data["last_price_dollars"]) * 100)
-        except (ValueError, TypeError):
-            pass
+    """Convert a Kalshi REST market, or a WS ``ticker`` msg, to our MarketData dataclass.
 
-    yes_bid = data.get("yes_bid", 0)
-    if yes_bid == 0 and "yes_bid_dollars" in data:
-        try:
-            yes_bid = int(float(data["yes_bid_dollars"]) * 100)
-        except (ValueError, TypeError):
-            pass
-
-    yes_ask = data.get("yes_ask", 0)
-    if yes_ask == 0 and "yes_ask_dollars" in data:
-        try:
-            yes_ask = int(float(data["yes_ask_dollars"]) * 100)
-        except (ValueError, TypeError):
-            pass
-
-    volume = data.get("volume", data.get("volume_24h", 0))
-    oi = data.get("open_interest", 0)
-
+    Last price: ``last_price_dollars`` (REST) or ``price_dollars`` (WS ticker). Volume:
+    ``volume_24h_fp`` (REST), else ``volume_fp`` (the WS ticker carries only the total).
+    Open interest: ``open_interest_fp``. Counts floor to whole contracts. A value whose
+    every source field is absent raises: a 0 that means "missing" fed VPIN and the
+    liquidity filters as a real 0.
+    """
+    last_key = (
+        "last_price_dollars" if data.get("last_price_dollars") is not None else "price_dollars"
+    )
+    volume_key = "volume_24h_fp" if data.get("volume_24h_fp") is not None else "volume_fp"
     return MarketData(
-        contract_id=data.get("ticker", data.get("market_ticker", "")),
-        last_price_cents=last_price,
-        yes_bid_cents=yes_bid,
-        yes_ask_cents=yes_ask,
-        volume_24h=volume,
-        open_interest=oi,
+        contract_id=str(_required(data, "ticker", "market_ticker", what="market")),
+        last_price_cents=dollars_to_cents(
+            _required(data, "last_price_dollars", "price_dollars", what="market"), field=last_key
+        ),
+        yes_bid_cents=_price_field(data, "yes_bid_dollars"),
+        yes_ask_cents=_price_field(data, "yes_ask_dollars"),
+        volume_24h=market_count(
+            _required(data, "volume_24h_fp", "volume_fp", what="market"), field=volume_key
+        ),
+        open_interest=market_count_field(data, "open_interest_fp"),
     )
 
 
@@ -399,9 +555,9 @@ def parse_contract(data: dict) -> Contract:
             if data.get("expected_expiration_time")
             else None
         ),
-        last_price_cents=_dollar_to_cents(data, "last_price"),
-        volume=_fp_to_int(data, "volume"),
-        open_interest=_fp_to_int(data, "open_interest"),
+        last_price_cents=_price_field(data, "last_price_dollars"),
+        volume=market_count_field(data, "volume_fp"),
+        open_interest=market_count_field(data, "open_interest_fp"),
         is_active=status in ("active", "initialized", "open"),
         # Scalar-bracket geometry (previously discarded — root of the crypto
         # bracket mis-spec). strike_type is "greater"/"less"/"between"/"custom".
@@ -434,61 +590,42 @@ def parse_event(data: dict) -> dict:
     }
 
 
+def legacy_listing_price_cents(data: dict, field: str) -> Any:
+    """LEGACY listing price conversion, kept BYTE-IDENTICAL through weather v3 look-1
+    (about 2026-10-31; see #2473). Do not "fix" it before then.
+
+    This is origin/main's conversion before #2473, verbatim: the integer ``field`` first,
+    else ``int(float(field_dollars) * 100)``, else 0, never raising. The float expression
+    reads "0.29", "0.57" and "0.58" one cent LOW (28, 56, 57); every other parser in this
+    module uses :func:`dollars_to_cents` and is exact.
+
+    WHY IT IS KEPT. The weather v3 challenger family takes ``logit(mid_yes)`` as a scored
+    input (research/weather_predictor.py:317), and ``mid_yes`` is the quote these fields
+    install on the paper book (execution/quote_feed.py, the bracket-scan cache). The family
+    was fit on these truncated mids, so changing them mid-look would move a scored input,
+    and the switch is a train/serve change. PR-1b (after look-1) routes these three fields
+    through dollars_to_cents with a refit/disclosure note for the family. Until then crypto
+    listing quotes stay one cent low at those three levels (tau's ruling, 2026-10-02).
+    """
+    val = data.get(field, 0)
+    if val == 0 and f"{field}_dollars" in data:
+        try:
+            val = int(float(data[f"{field}_dollars"]) * 100)
+        except (ValueError, TypeError):
+            pass
+    return val
+
+
 def parse_market_listing(data: dict) -> dict:
     """Convert Kalshi market JSON to a lightweight dict for scanning.
 
-    Includes key fields for contract discovery without full Contract parsing.
-    Handles both legacy cents-integer fields and new dollar-string fields.
+    Includes key fields for contract discovery without full Contract parsing. Counts come
+    from ``*_fp`` (``volume`` is the total ``volume_fp``), each required by the spec, so an
+    absent one raises rather than reading as 0. The three PRICE fields (``yes_bid``,
+    ``yes_ask``, ``last_price``) keep the legacy conversion until weather v3 look-1: see
+    :func:`legacy_listing_price_cents`.
     """
     ticker = data.get("ticker", "")
-
-    # Price fields: prefer legacy cents, fall back to dollar-string × 100
-    yes_bid = data.get("yes_bid", 0)
-    if yes_bid == 0 and "yes_bid_dollars" in data:
-        try:
-            yes_bid = int(float(data["yes_bid_dollars"]) * 100)
-        except (ValueError, TypeError):
-            pass
-
-    yes_ask = data.get("yes_ask", 0)
-    if yes_ask == 0 and "yes_ask_dollars" in data:
-        try:
-            yes_ask = int(float(data["yes_ask_dollars"]) * 100)
-        except (ValueError, TypeError):
-            pass
-
-    last_price = data.get("last_price", 0)
-    if last_price == 0 and "last_price_dollars" in data:
-        try:
-            last_price = int(float(data["last_price_dollars"]) * 100)
-        except (ValueError, TypeError):
-            pass
-
-    volume = data.get("volume", 0)
-    if volume == 0 and "volume_fp" in data:
-        try:
-            volume = int(float(data["volume_fp"]))
-        except (ValueError, TypeError):
-            pass
-
-    oi = data.get("open_interest", 0)
-    if oi == 0 and "open_interest_fp" in data:
-        try:
-            oi = int(float(data["open_interest_fp"]))
-        except (ValueError, TypeError):
-            pass
-
-    def _fp_size(field: str) -> int:
-        raw = data.get(field)
-        if raw is None or raw == "":
-            return 0
-        try:
-            return int(float(raw))
-        except (ValueError, TypeError):
-            return 0
-
-    yes_bid_size = _fp_size("yes_bid_size_fp")
-    yes_ask_size = _fp_size("yes_ask_size_fp")
 
     return {
         "ticker": ticker,
@@ -496,13 +633,13 @@ def parse_market_listing(data: dict) -> dict:
         "title": data.get("title", data.get("subtitle", "")),
         "status": data.get("status", ""),
         "market_type": data.get("market_type", ""),
-        "yes_bid": yes_bid,
-        "yes_ask": yes_ask,
-        "yes_bid_size": yes_bid_size,
-        "yes_ask_size": yes_ask_size,
-        "last_price": last_price,
-        "volume": volume,
-        "open_interest": oi,
+        "yes_bid": legacy_listing_price_cents(data, "yes_bid"),
+        "yes_ask": legacy_listing_price_cents(data, "yes_ask"),
+        "yes_bid_size": market_count_field(data, "yes_bid_size_fp"),
+        "yes_ask_size": market_count_field(data, "yes_ask_size_fp"),
+        "last_price": legacy_listing_price_cents(data, "last_price"),
+        "volume": market_count_field(data, "volume_fp"),
+        "open_interest": market_count_field(data, "open_interest_fp"),
         "expiry": data.get("expected_expiration_time"),
         "domain": _infer_domain(ticker),
         # Scalar-bracket geometry for bracket-aware discovery (Kalshi crypto =

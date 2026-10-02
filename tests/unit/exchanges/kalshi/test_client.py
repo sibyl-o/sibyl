@@ -133,13 +133,16 @@ class TestPlaceOrder:
                     "order_id": "exchange-123",
                     "client_order_id": "my-order",
                     "ticker": "KXNFL-26-WIN-KC",
+                    "outcome_side": "yes",
+                    "book_side": "bid",
                     "side": "yes",
                     "status": "resting",
-                    "yes_price": 55,
-                    "initial_count": 10,
-                    "fill_count": 0,
-                    "taker_fill_cost": 0,
-                    "maker_fill_cost": 0,
+                    "yes_price_dollars": "0.5500",
+                    "no_price_dollars": "0.4500",
+                    "initial_count_fp": "10.00",
+                    "fill_count_fp": "0.00",
+                    "taker_fill_cost_dollars": "0.0000",
+                    "maker_fill_cost_dollars": "0.0000",
                 }
             },
         )
@@ -168,13 +171,16 @@ class TestPlaceOrder:
                     "order_id": "exchange-456",
                     "client_order_id": "my-order",
                     "ticker": "TEST-01",
+                    "outcome_side": "yes",
+                    "book_side": "bid",
                     "side": "yes",
                     "status": "executed",
-                    "yes_price": 55,
-                    "initial_count": 5,
-                    "fill_count": 5,
-                    "taker_fill_cost": 275,
-                    "maker_fill_cost": 0,
+                    "yes_price_dollars": "0.5500",
+                    "no_price_dollars": "0.4500",
+                    "initial_count_fp": "5.00",
+                    "fill_count_fp": "5.00",
+                    "taker_fill_cost_dollars": "2.7500",
+                    "maker_fill_cost_dollars": "0.0000",
                 }
             },
         )
@@ -210,11 +216,14 @@ class TestCancelOrder:
                 "order": {
                     "order_id": "order-123",
                     "ticker": "TEST-01",
+                    "outcome_side": "yes",
+                    "book_side": "bid",
                     "side": "yes",
                     "status": "canceled",
-                    "yes_price": 50,
-                    "initial_count": 10,
-                    "fill_count": 0,
+                    "yes_price_dollars": "0.5000",
+                    "no_price_dollars": "0.5000",
+                    "initial_count_fp": "10.00",
+                    "fill_count_fp": "0.00",
                 }
             },
         )
@@ -260,8 +269,16 @@ class TestGetPositions:
             200,
             {
                 "market_positions": [
-                    {"ticker": "KXNFL-26-WIN-KC", "position": 10, "market_exposure": 550},
-                    {"ticker": "KXNFL-26-WIN-BUF", "position": -5, "market_exposure": 225},
+                    {
+                        "ticker": "KXNFL-26-WIN-KC",
+                        "position_fp": "10.00",
+                        "market_exposure_dollars": "5.5000",
+                    },
+                    {
+                        "ticker": "KXNFL-26-WIN-BUF",
+                        "position_fp": "-5.00",
+                        "market_exposure_dollars": "2.2500",
+                    },
                 ],
                 "cursor": "",
             },
@@ -291,9 +308,9 @@ class TestGetOrderbook:
         transport._default = _mock_response(
             200,
             {
-                "orderbook": {
-                    "yes": [[50, 100], [55, 200]],
-                    "no": [[45, 150], [50, 300]],
+                "orderbook_fp": {
+                    "yes_dollars": [["0.5000", "100.00"], ["0.5500", "200.00"]],
+                    "no_dollars": [["0.4500", "150.00"], ["0.5000", "300.00"]],
                 }
             },
         )
@@ -322,11 +339,12 @@ class TestGetMarketData:
             {
                 "market": {
                     "ticker": "KXNFL-26-WIN-KC",
-                    "last_price": 55,
-                    "yes_bid": 54,
-                    "yes_ask": 56,
-                    "volume": 1000,
-                    "open_interest": 500,
+                    "last_price_dollars": "0.5500",
+                    "yes_bid_dollars": "0.5400",
+                    "yes_ask_dollars": "0.5600",
+                    "volume_24h_fp": "1000.00",
+                    "volume_fp": "4000.00",
+                    "open_interest_fp": "500.00",
                 }
             },
         )
@@ -418,6 +436,13 @@ class TestGetMarket:
                     "status": "settled",
                     "settlement_ts": 1789999999,
                     "settlement_value_dollars": "1.00",
+                    "last_price_dollars": "0.9900",
+                    "yes_bid_dollars": "0.0000",
+                    "yes_ask_dollars": "0.0000",
+                    "yes_bid_size_fp": "0.00",
+                    "yes_ask_size_fp": "0.00",
+                    "volume_fp": "128.78",
+                    "open_interest_fp": "0.00",
                 }
             },
         )
@@ -529,13 +554,16 @@ class TestBatchOperations:
                             "order_id": f"exchange-{i}",
                             "client_order_id": f"my-{i}",
                             "ticker": f"C-{i}",
+                            "outcome_side": "yes",
+                            "book_side": "bid",
                             "side": "yes",
                             "status": "resting",
-                            "yes_price": 50,
-                            "initial_count": 1,
-                            "fill_count": 0,
-                            "taker_fill_cost": 0,
-                            "maker_fill_cost": 0,
+                            "yes_price_dollars": "0.5000",
+                            "no_price_dollars": "0.5000",
+                            "initial_count_fp": "1.00",
+                            "fill_count_fp": "0.00",
+                            "taker_fill_cost_dollars": "0.0000",
+                            "maker_fill_cost_dollars": "0.0000",
                         }
                     }
                     for i in range(3)
@@ -571,13 +599,16 @@ class TestBatchOperations:
                             "order_id": "exchange-0",
                             "client_order_id": "my-0",
                             "ticker": "C-0",
+                            "outcome_side": "yes",
+                            "book_side": "bid",
                             "side": "yes",
                             "status": "resting",
-                            "yes_price": 50,
-                            "initial_count": 1,
-                            "fill_count": 0,
-                            "taker_fill_cost": 0,
-                            "maker_fill_cost": 0,
+                            "yes_price_dollars": "0.5000",
+                            "no_price_dollars": "0.5000",
+                            "initial_count_fp": "1.00",
+                            "fill_count_fp": "0.00",
+                            "taker_fill_cost_dollars": "0.0000",
+                            "maker_fill_cost_dollars": "0.0000",
                         }
                     },
                     {

@@ -20,6 +20,7 @@ from typing import Any
 import httpx
 
 from sibyl.domains.nfl.parser import NFLContractParser
+from sibyl.exchanges.kalshi.schemas import market_count_field
 
 from .base import (
     DomainStatus,
@@ -260,7 +261,7 @@ class NFLOpportunityScanner:
             yes_ask_cents=yes_ask,
             yes_bid_cents=yes_bid,
             yes_last_cents=last,
-            volume=int(market.get("volume", 0) or 0),
+            volume=market_count_field(market, "volume_fp"),
             open_interest=float(market.get("open_interest_fp") or market.get("open_interest") or 0),
             model_prob=float(model_prob),
             model_confidence=float(full.get("confidence", 0.0) or 0.0),

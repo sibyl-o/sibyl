@@ -31,22 +31,35 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 import websockets
 import websockets.asyncio.client
 
 from sibyl.exchanges.kalshi.auth import KalshiAuth
 from sibyl.exchanges.kalshi.schemas import (
+    KalshiPayloadError,
+    book_from_levels,
+    dollars_to_cents,
+    fp_count,
     parse_fill,
-    parse_orderbook_snapshot,
     parse_ticker_message,
+    snapshot_levels,
 )
-from sibyl.markets.base import Fill, MarketData, OrderBook, OrderBookLevel
+from sibyl.markets.base import Fill, MarketData, OrderBook
 
 logger = logging.getLogger(__name__)
 
 PROD_WS_URL = "wss://api.elections.kalshi.com/trade-api/ws/v2"
 DEMO_WS_URL = "wss://demo-api.kalshi.co/trade-api/ws/v2"
+
+#: The ``use_yes_price`` every orderbook subscribe sends, pinned rather than left to the
+#: venue default. False is today's documented default: NO-side snapshot and delta levels
+#: in NO-leg pricing, which LocalOrderBook converts to a YES ask as 100 - p. Kalshi will
+#: flip the default to true and later remove the flag (dates TBA, asyncapi.yaml); the
+#: book branches on the convention it was subscribed under, so flipping this is a one-line
+#: change that cannot double-invert NO prices (#2473).
+USE_YES_PRICE = False
 
 
 # ---------------------------------------------------------------------------
@@ -67,28 +80,44 @@ class LocalOrderBook:
     """
 
     contract_id: str
-    # {price_cents: quantity} for YES bids and NO bids
-    yes_levels: dict[int, int] = field(default_factory=dict)
-    no_levels: dict[int, int] = field(default_factory=dict)
+    # {price_cents: exact count} for YES bids and NO bids, NO prices in the convention the
+    # subscription named (use_yes_price). Counts stay exact Decimals here (the venue's
+    # counts are fractional) and floor to whole contracts only in to_orderbook().
+    yes_levels: dict[int, Decimal] = field(default_factory=dict)
+    no_levels: dict[int, Decimal] = field(default_factory=dict)
     last_seq: int = 0
+    use_yes_price: bool = USE_YES_PRICE
 
     def apply_snapshot(self, ob: OrderBook, seq: int) -> None:
-        """Replace local state with a full snapshot."""
-        self.yes_levels.clear()
-        self.no_levels.clear()
+        """Replace local state with a full snapshot given as a parsed OrderBook."""
+        yes = {lv.price_cents: Decimal(lv.quantity) for lv in ob.yes_bids}
+        # Our yes_asks back to NO bids, in this book's NO-side convention.
+        no = {
+            (lv.price_cents if self.use_yes_price else 100 - lv.price_cents): Decimal(lv.quantity)
+            for lv in ob.yes_asks
+        }
+        self.apply_snapshot_levels(yes, no, seq)
 
-        for level in ob.yes_bids:
-            self.yes_levels[level.price_cents] = level.quantity
-
-        # Convert our yes_asks back to no_bids for storage
-        for level in ob.yes_asks:
-            no_price = 100 - level.price_cents
-            self.no_levels[no_price] = level.quantity
-
+    def apply_snapshot_levels(
+        self, yes: dict[int, Decimal], no: dict[int, Decimal], seq: int
+    ) -> None:
+        """Replace local state with a snapshot's exact levels (schemas.snapshot_levels)."""
+        self.yes_levels = dict(yes)
+        self.no_levels = dict(no)
         self.last_seq = seq
 
     def apply_delta(self, msg: dict, seq: int) -> bool:
-        """Apply an incremental delta. Returns False if seq gap detected."""
+        """Apply an incremental delta. Returns False if seq gap detected.
+
+        Reads ``price_dollars``, ``delta_fp`` and ``side``, all required by the spec; a
+        delta missing one raises KalshiPayloadError before any state changes.
+        """
+        side = msg.get("side")
+        if side not in ("yes", "no"):
+            raise KalshiPayloadError(f"orderbook_delta: side {side!r} is not yes/no")
+        price = dollars_to_cents(msg.get("price_dollars"), field="price_dollars")
+        delta = fp_count(msg.get("delta_fp"), field="delta_fp")
+
         if seq != self.last_seq + 1 and self.last_seq > 0:
             logger.warning(
                 "Seq gap for %s: expected %d, got %d",
@@ -100,13 +129,9 @@ class LocalOrderBook:
 
         self.last_seq = seq
 
-        side = msg.get("side", "yes")
-        price = msg.get("price", 0)
-        delta = msg.get("delta", 0)
-
         levels = self.yes_levels if side == "yes" else self.no_levels
 
-        current = levels.get(price, 0)
+        current = levels.get(price, Decimal(0))
         new_qty = current + delta
 
         if new_qty <= 0:
@@ -117,26 +142,12 @@ class LocalOrderBook:
         return True
 
     def to_orderbook(self) -> OrderBook:
-        """Convert local state to an OrderBook dataclass."""
-        # YES bids: sorted descending by price (best bid first)
-        yes_bids = [
-            OrderBookLevel(price_cents=p, quantity=q)
-            for p, q in sorted(self.yes_levels.items(), reverse=True)
-            if q > 0
-        ]
-
-        # YES asks from NO bids: ask price = 100 - no_bid_price
-        yes_asks = [
-            OrderBookLevel(price_cents=100 - p, quantity=q)
-            for p, q in sorted(self.no_levels.items(), reverse=True)
-            if q > 0
-        ]
-        yes_asks.sort(key=lambda x: x.price_cents)
-
-        return OrderBook(
-            contract_id=self.contract_id,
-            yes_bids=yes_bids,
-            yes_asks=yes_asks,
+        """Convert local state to an OrderBook dataclass (the shared level conversion)."""
+        return book_from_levels(
+            self.contract_id,
+            self.yes_levels,
+            self.no_levels,
+            no_side_in_yes_price=self.use_yes_price,
         )
 
 
@@ -275,7 +286,9 @@ class KalshiWebSocket:
         self._orderbook_markets = list(set(self._orderbook_markets + market_tickers))
         for ticker in market_tickers:
             if ticker not in self._orderbooks:
-                self._orderbooks[ticker] = LocalOrderBook(contract_id=ticker)
+                self._orderbooks[ticker] = LocalOrderBook(
+                    contract_id=ticker, use_yes_price=USE_YES_PRICE
+                )
         await self._send_subscribe("orderbook_delta", market_tickers)
 
     async def subscribe_fills(self) -> None:
@@ -297,6 +310,9 @@ class KalshiWebSocket:
         }
         if market_tickers:
             msg["params"]["market_tickers"] = market_tickers
+        if channel == "orderbook_delta":
+            # "Orderbook channel only": pin the NO-side price convention (USE_YES_PRICE).
+            msg["params"]["use_yes_price"] = USE_YES_PRICE
 
         await self._ws.send(json.dumps(msg))
         logger.debug("Subscribed to %s (markets=%s)", channel, market_tickers)
@@ -336,14 +352,23 @@ class KalshiWebSocket:
             logger.error("WebSocket error (code=%s): %s", data.get("code"), data.get("msg"))
             return
 
-        if msg_type in ("ticker", "ticker_v2"):
-            self._handle_ticker(msg)
-        elif msg_type == "orderbook_snapshot":
-            self._handle_orderbook_snapshot(msg, seq)
-        elif msg_type == "orderbook_delta":
-            self._handle_orderbook_delta(msg, seq)
-        elif msg_type == "fill":
-            self._handle_fill(msg)
+        try:
+            if msg_type in ("ticker", "ticker_v2"):
+                self._handle_ticker(msg)
+            elif msg_type == "orderbook_snapshot":
+                self._handle_orderbook_snapshot(msg, seq)
+            elif msg_type == "orderbook_delta":
+                self._handle_orderbook_delta(msg, seq)
+            elif msg_type == "fill":
+                self._handle_fill(msg)
+        except KalshiPayloadError as exc:
+            # One malformed frame must not end the receive loop (a raise here reconnects),
+            # and must not leave a book that silently disagrees with the venue: the
+            # ticker's book is dropped until the next snapshot.
+            ticker = msg.get("market_ticker", "") if isinstance(msg, dict) else ""
+            logger.error("Kalshi WS %s frame unreadable (%s): %s", msg_type, ticker, exc)
+            if msg_type in ("orderbook_snapshot", "orderbook_delta"):
+                self._orderbooks.pop(ticker, None)
 
     def _handle_ticker(self, msg: dict) -> None:
         """Process a ticker update message."""
@@ -353,12 +378,15 @@ class KalshiWebSocket:
 
     def _handle_orderbook_snapshot(self, msg: dict, seq: int) -> None:
         """Process a full orderbook snapshot."""
-        ticker = msg.get("market_ticker", "")
+        ticker = msg.get("market_ticker")
+        if not ticker:
+            raise KalshiPayloadError("orderbook_snapshot: no market_ticker")
+        yes, no = snapshot_levels(msg)
         if ticker not in self._orderbooks:
-            self._orderbooks[ticker] = LocalOrderBook(contract_id=ticker)
-
-        ob = parse_orderbook_snapshot(msg)
-        self._orderbooks[ticker].apply_snapshot(ob, seq)
+            self._orderbooks[ticker] = LocalOrderBook(
+                contract_id=ticker, use_yes_price=USE_YES_PRICE
+            )
+        self._orderbooks[ticker].apply_snapshot_levels(yes, no, seq)
 
         if self.on_orderbook:
             self.on_orderbook(self._orderbooks[ticker].to_orderbook())

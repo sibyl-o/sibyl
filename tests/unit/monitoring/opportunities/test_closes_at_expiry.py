@@ -72,13 +72,14 @@ def _mlb_market(
     yes_ask: int = 15,
     expiration_time: str | None = _EXPIRY_ISO,
 ) -> dict:
+    # The venue's shape: prices only as *_dollars, counts only as *_fp (#2473).
     m: dict = {
         "ticker": ticker,
-        "yes_ask": yes_ask,
-        "yes_bid": max(0, yes_ask - 1),
-        "last_price": yes_ask,
-        "volume": 50,
-        "open_interest": 500,
+        "yes_ask_dollars": f"{yes_ask / 100:.4f}",
+        "yes_bid_dollars": f"{max(0, yes_ask - 1) / 100:.4f}",
+        "last_price_dollars": f"{yes_ask / 100:.4f}",
+        "volume_fp": "50.00",
+        "open_interest_fp": "500.00",
     }
     if expiration_time is not None:
         m["expiration_time"] = expiration_time
@@ -91,13 +92,14 @@ def _nfl_market(
     yes_ask: int = 15,
     expiration_time: str | None = _EXPIRY_ISO,
 ) -> dict:
+    # The venue's shape: prices only as *_dollars, counts only as *_fp (#2473).
     m: dict = {
         "ticker": ticker,
-        "yes_ask": yes_ask,
-        "yes_bid": max(0, yes_ask - 1),
-        "last_price": yes_ask,
-        "volume": 50,
-        "open_interest": 500,
+        "yes_ask_dollars": f"{yes_ask / 100:.4f}",
+        "yes_bid_dollars": f"{max(0, yes_ask - 1) / 100:.4f}",
+        "last_price_dollars": f"{yes_ask / 100:.4f}",
+        "volume_fp": "50.00",
+        "open_interest_fp": "500.00",
     }
     if expiration_time is not None:
         m["expiration_time"] = expiration_time

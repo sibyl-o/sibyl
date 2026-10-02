@@ -19,13 +19,14 @@ from sibyl.monitoring.opportunities.mlb import MLBOpportunityScanner
 
 
 def _market(ticker: str, *, yes_ask: int = 2) -> dict:
+    # The venue's shape: prices only as *_dollars, counts only as *_fp (#2473).
     return {
         "ticker": ticker,
-        "yes_ask": yes_ask,
-        "yes_bid": max(0, yes_ask - 1),
-        "last_price": yes_ask,
-        "volume": 5,
-        "open_interest": 50,
+        "yes_ask_dollars": f"{yes_ask / 100:.4f}",
+        "yes_bid_dollars": f"{max(0, yes_ask - 1) / 100:.4f}",
+        "last_price_dollars": f"{yes_ask / 100:.4f}",
+        "volume_fp": "5.00",
+        "open_interest_fp": "50.00",
     }
 
 

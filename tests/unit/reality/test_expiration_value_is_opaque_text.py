@@ -68,6 +68,15 @@ import pytest
 from sibyl.exchanges.kalshi.schemas import parse_market_listing
 from sibyl.reality.kalshi_determination import fetch_determination
 
+#: The listing's count fields, required by the venue's spec, so parse_market_listing raises
+#: without them (#2473). These tests are about the pass-through fields beside them.
+_LISTING_COUNTS = {
+    "volume_fp": "0.00",
+    "open_interest_fp": "0.00",
+    "yes_bid_size_fp": "0.00",
+    "yes_ask_size_fp": "0.00",
+}
+
 CORPUS = Path(__file__).parent / "fixtures" / "expiration_value_venue_corpus.json"
 
 
@@ -136,6 +145,7 @@ def test_the_listing_parser_passes_the_venue_string_through(market: dict) -> Non
     """
     parsed = parse_market_listing(
         {
+            **_LISTING_COUNTS,
             "ticker": market["ticker"],
             "event_ticker": market["ticker"].rsplit("-", 1)[0],
             "status": market["status"],
@@ -344,6 +354,7 @@ def test_the_listing_parser_floats_the_strikes_it_refuses_to_float_the_scalar() 
     """
     parsed = parse_market_listing(
         {
+            **_LISTING_COUNTS,
             "ticker": "KXBTC15M-26SEP011630-30",
             "event_ticker": "KXBTC15M-26SEP011630",
             "status": "finalized",
@@ -391,6 +402,7 @@ def test_the_listing_parser_has_reject_cases_too(scalar: object) -> None:
     """
     parsed = parse_market_listing(
         {
+            **_LISTING_COUNTS,
             "ticker": "KXBTC15M-26SEP011630-30",
             "event_ticker": "KXBTC15M-26SEP011630",
             "status": "finalized",
@@ -418,6 +430,7 @@ def test_an_unreadable_strike_is_none_and_never_zero() -> None:
     """
     parsed = parse_market_listing(
         {
+            **_LISTING_COUNTS,
             "ticker": "KXBTC15M-26SEP011630-30",
             "event_ticker": "KXBTC15M-26SEP011630",
             "status": "finalized",
@@ -441,6 +454,7 @@ def test_an_unreadable_strike_is_none_and_never_zero() -> None:
 
     empty = parse_market_listing(
         {
+            **_LISTING_COUNTS,
             "ticker": "KXBTC15M-26SEP011630-30",
             "event_ticker": "KXBTC15M-26SEP011630",
             "status": "finalized",

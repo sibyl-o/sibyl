@@ -152,12 +152,15 @@ async def _fetch_public_quote(
     if resp.status_code != 200:
         return None
     market = (resp.json() or {}).get("market") or {}
-    # Reuse the scanner's cents/dollar-string field normalization.
-    from sibyl.exchanges.kalshi.schemas import parse_market_listing
+    # The listing's two PRICE fields only, through the same legacy conversion
+    # parse_market_listing uses for them, kept byte-identical through weather v3 look-1
+    # (#2473; schemas.legacy_listing_price_cents). Not the whole listing parse: its count
+    # fields raise on an absent field, and a quote must not hinge on a volume.
+    from sibyl.exchanges.kalshi.schemas import legacy_listing_price_cents
     from sibyl.markets.paper_client import two_sided_quote_ok
 
-    parsed = parse_market_listing(market)
-    bid, ask = parsed.get("yes_bid"), parsed.get("yes_ask")
+    bid = legacy_listing_price_cents(market, "yes_bid")
+    ask = legacy_listing_price_cents(market, "yes_ask")
     if not two_sided_quote_ok(bid, ask):
         return None
     return int(bid), int(ask)  # type: ignore[arg-type]

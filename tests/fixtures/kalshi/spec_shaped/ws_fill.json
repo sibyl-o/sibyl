@@ -1,0 +1,25 @@
+{
+  "msg": {
+    "action": "buy",
+    "book_side": "bid",
+    "client_order_id": "my-order-1",
+    "count_fp": "278.00",
+    "exchange_index": 2,
+    "fee_cost": "0.010000",
+    "is_taker": true,
+    "market_ticker": "HIGHNY-22DEC23-B53.5",
+    "order_id": "ee587a1c-8b87-4dcf-b721-9f6f790619fa",
+    "outcome_side": "yes",
+    "post_position_fp": "500.00",
+    "purchased_side": "yes",
+    "side": "yes",
+    "subaccount": 3,
+    "trade_id": "d91bc706-ee49-470d-82d8-11418bda6fed",
+    "ts": 1671899397,
+    "ts_ms": 1671899397000,
+    "yes_price_dollars": "0.7500"
+  },
+  "sending_ts_ms": 1671899397123,
+  "sid": 13,
+  "type": "fill"
+}

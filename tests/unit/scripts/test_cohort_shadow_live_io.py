@@ -71,7 +71,10 @@ class _KalshiStub:
                 elif url.path.endswith("/markets"):
                     markets = [
                         {"ticker": f"{event}-{t}", "event_ticker": event, "status": "active",
-                         "yes_bid": 40, "yes_ask": 42}
+                         "yes_bid_dollars": "0.4000", "yes_ask_dollars": "0.4200",
+                         "last_price_dollars": "0.4100", "yes_bid_size_fp": "10.00",
+                         "yes_ask_size_fp": "10.00", "volume_fp": "100.00",
+                         "open_interest_fp": "50.00"}
                         for t in teams
                     ]  # fmt: skip
                     body = {"markets": markets, "cursor": ""}
