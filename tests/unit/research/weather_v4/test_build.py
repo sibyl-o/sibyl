@@ -150,3 +150,13 @@ def test_an_unquotable_event_is_not_also_reported_as_lacking_a_txn() -> None:
     row = _row(legs=legs)
     assert row["reasons"] == ["unquotable"]
     assert row["N_txn"] == 63 and row["N"] is None  # the TXN is read; N needs the median
+
+
+def test_floor_active_does_not_need_quotes() -> None:
+    """The overlap report's flag reads only the edges and the floor (correction (8), R2)."""
+    legs = _legs()
+    ts = int(T_C.timestamp())
+    legs[0] = dataclasses.replace(legs[0], quotes={**legs[0].quotes, ts: (0, 100)})
+    hot = _readings() + [metar.Reading("MDW", datetime(2026, 5, 5, 12, 10, tzinfo=UTC), 20.0, True)]
+    assert _row(legs=legs)["floor_active"] is False and _row(legs=legs)["q"] is None
+    assert _row(legs=legs, readings=hot)["floor_active"] is True
