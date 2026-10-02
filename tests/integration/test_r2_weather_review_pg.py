@@ -32,11 +32,13 @@ def _csv(value: object) -> str:
     return "" if value is None else str(value)
 
 
-def _run_r2(sdb: _SchemaDb, look: datetime) -> str:
+def _run_r2(sdb: _SchemaDb, look: datetime, text: str | None = None) -> str:
     """The SQL file's output as ``psql --csv`` prints it: each statement's header, then
     its rows. The statements after the ``\\gset`` one, with ``:'look'`` and
-    ``:'window_start'`` bound to the values that statement would have set."""
-    text = _R2_SQL.read_text()
+    ``:'window_start'`` bound to the values that statement would have set. ``text``
+    replaces the committed file's bytes (the measurement path below passes what it was
+    handed)."""
+    text = _R2_SQL.read_text() if text is None else text
     body = text.split("\\gset", 1)[1]
     body = body.replace(":'look'", f"'{look.isoformat()}'").replace(
         ":'window_start'", f"'{(look - timedelta(days=30)).isoformat()}'"
@@ -153,3 +155,159 @@ def test_a_reviewed_verdict_is_never_certified_by_r2(reason, after, passes) -> N
     assert (status == "PASS") is passes, detail
     held = "R2c_no_usable_capture" if reason is None else "R2a_unverifiable"
     assert values[held] == ("0" if passes else "1"), values
+
+
+# ══ The R2d venue-scalar cast is guarded (tau's narrow unfreeze, 2026-10-02) ════════════
+#
+# R2d's `v` CTE cast EVERY weather capture's venue_expiration_value before the look to
+# numeric, with no window floor, and venue_determination is append-only. The venue has
+# written prose there ('No' on KXHIGHMIA-26APR11's NO legs; '84. Although ...' on
+# KXHIGHMIA-24NOV05-B84.5, both in the R4 fixtures), so ONE such capture from any date
+# errored the statement: R2 UNMEASURED for every later round.
+
+_SCALAR_LEDGER = (
+    "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+    "contract_id, predicted_prob, predicted_at, settled_at, outcome, quarantined, "
+    "settle_reason, is_backtest, realized_value) VALUES (%s, 'weather_v2', 2, 'weather', "
+    "%s, 0.5, %s, %s, TRUE, FALSE, NULL, FALSE, %s)"
+)
+_SCALAR_CAPTURE = (
+    "INSERT INTO venue_determination (determination_id, venue_ticker, requested_ticker, "
+    "domain, venue, venue_result, venue_status, venue_expiration_value, fetched_at, "
+    "http_status, fetch_error, attachment, source_url) VALUES (%s, %s, %s, 'weather', "
+    "'kalshi', %s, 'finalized', %s, %s, 200, NULL, 'confirmed', 'https://example.invalid')"
+)
+
+
+def _scalar_population(sdb: _SchemaDb, prose: tuple[tuple[str, str, datetime], ...] = ()) -> None:
+    """R2's floor (60 one-rung events on 7 settle dates, settled YES and finalized YES by
+    the venue): R2 PASS. Each carries our realized value 70.0 and the venue's '70.00', so
+    R2d compares 60 events, all equal. ``prose``: extra captures (ticker, value, at)."""
+    ledger, captures = [], []
+    for i in range(_EVENTS):
+        contract = f"KXR2G-E{i:03d}-B70.5"
+        settled = NOW - timedelta(days=1 + i % 7, hours=1)
+        ledger.append((str(uuid.uuid4()), contract, settled - timedelta(days=1), settled, 70.0))
+        captures.append((str(uuid.uuid4()), contract, contract, "yes", "70.00",
+                         settled - 2 * _H))  # fmt: skip
+    for ticker, value, at in prose:
+        # a capture of one of the population's markets carries that market's own result
+        # (yes); the venue's prose legs it was modelled on settled NO
+        result = "yes" if ticker.startswith("KXR2G-") else "no"
+        captures.append((str(uuid.uuid4()), ticker, ticker, result, value, at))
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        cur.executemany(_SCALAR_LEDGER, ledger)
+        cur.executemany(_SCALAR_CAPTURE, captures)
+
+
+def _measure(sdb: _SchemaDb, monkeypatch: pytest.MonkeyPatch):
+    """The REAL ``measure_r2``, its three commands answered here: git hands it the
+    working tree's SQL bytes, and "psql" runs them on the throwaway schema at ``NOW``,
+    exiting 3 with the server's error the way ``ON_ERROR_STOP=1`` does. Returns the
+    measurement and the parsed output (empty when the query failed)."""
+    from types import SimpleNamespace
+
+    from sibyl.research import weather_r2 as W
+
+    monkeypatch.delenv(W.DISABLE_ENV, raising=False)
+    parsed: dict[str, str] = {}
+
+    def _run(argv, *, input=None, **kw):  # noqa: A002 — subprocess.run's own keyword
+        if argv[:2] == ["git", "rev-parse"]:
+            return SimpleNamespace(returncode=0, stdout="r2guard\n", stderr="")
+        if argv[:2] == ["git", "show"]:
+            return SimpleNamespace(returncode=0, stdout=_R2_SQL.read_bytes(), stderr=b"")
+        try:
+            out = _run_r2(sdb, NOW, input.decode())
+        except Exception as exc:  # noqa: BLE001 — psql reports ANY server error this way
+            return SimpleNamespace(returncode=3, stdout=b"", stderr=f"ERROR:  {exc}".encode())
+        parsed.update(W.parse_r2_csv(out))
+        return SimpleNamespace(returncode=0, stdout=out.encode(), stderr=b"")
+
+    return W.measure_r2(Path(__file__).resolve().parents[2], run=_run), parsed
+
+
+def test_a_prose_venue_scalar_from_any_date_never_leaves_r2_unmeasured(monkeypatch) -> None:
+    """A 'No' captured 400 days before the look, far outside every window. It was a
+    statement error (``measure_r2`` -> None: G6 ``R2_UNMEASURED`` for every later round).
+    Now R2 is measured exactly as without it, and the prose is COUNTED, visibly:
+    ``venue_scalar_unparseable`` = 1."""
+    with _schema() as sdb:
+        _scalar_population(sdb, prose=(("KXHIGHMIA-26APR11-T83", "No", NOW - timedelta(days=400)),))
+        m, parsed = _measure(sdb, monkeypatch)
+    assert m.status == "PASS", m.detail
+    assert parsed["R2d_venue_scalar_unparseable"] == "1"
+    assert (parsed["R2d_events_with_venue_scalar"], parsed["R2d_equal_at_whole_units"]) == (
+        "60",
+        "60",
+    )
+
+
+def test_control_a_numeric_population_measures_as_before(monkeypatch) -> None:
+    """CONTROL, green on the unguarded SQL too: numbers only. R2 PASS and R2d's 60 of 60."""
+    with _schema() as sdb:
+        _scalar_population(sdb)
+        m, parsed = _measure(sdb, monkeypatch)
+    assert m.status == "PASS", m.detail
+    assert (parsed["R2d_events_with_venue_scalar"], parsed["R2d_equal_at_whole_units"],
+            parsed["R2d_no_realized_value"], parsed["R2d_ambiguous"]) == ("60", "60", "0", "0")  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        (("KXHIGHMIA-26APR11-T83", "No", NOW - timedelta(days=400)),),
+        # on a window event's own ticker, beside its number: that number is still compared
+        (("KXR2G-E000-B70.5", "No", NOW - timedelta(hours=1)),),
+        (("KXHIGHMIA-24NOV05-B84.5",
+          "84. Although the Daily Climate Report was not finalized for November 5th",
+          NOW - timedelta(days=700)),
+         ("KXHIGHMIA-26APR11-T76", " 70", NOW - timedelta(days=3)),
+         ("KXHIGHMIA-26APR11-B76.5", "NaN", NOW - timedelta(days=3))),
+    ],
+    ids=["an-old-unrelated-no", "beside-a-window-events-number", "prose-padded-and-nan"],
+)  # fmt: skip
+def test_the_unparseable_count_is_informational(monkeypatch, prose) -> None:
+    """tau's ruling: a prose value is legitimate venue behaviour and the count is its
+    visibility; it never changes a status. The same rows with and without the prose:
+    the measurement (status, detail) and every R2 key are identical, and only
+    ``venue_scalar_unparseable`` moves, by exactly the prose rows."""
+    with _schema() as sdb:
+        _scalar_population(sdb)
+        base, base_parsed = _measure(sdb, monkeypatch)
+    with _schema() as sdb:
+        _scalar_population(sdb, prose=prose)
+        m, parsed = _measure(sdb, monkeypatch)
+    assert (m.status, m.detail) == (base.status, base.detail) == ("PASS", base.detail)
+    key = "R2d_venue_scalar_unparseable"
+    assert (base_parsed[key], parsed[key]) == ("0", str(len(prose)))
+    assert {k: v for k, v in parsed.items() if k not in (key, "look")} == {
+        k: v for k, v in base_parsed.items() if k not in (key, "look")
+    }
+
+
+def test_the_count_reads_the_casts_own_scope(monkeypatch) -> None:
+    """``venue_scalar_unparseable`` counts exactly what the cast would have read: weather
+    captures before the look, error-free and confirmed. A prose capture after the look,
+    in another domain, from a failed fetch or unverifiable is not counted; the one in
+    scope (the CONTROL) is."""
+    with _schema() as sdb:
+        _scalar_population(sdb, prose=(("KXHIGHMIA-26APR11-T83", "No", NOW - timedelta(days=1)),))
+        with sdb.transaction() as conn, conn.cursor() as cur:
+            for ticker, domain, at, err, attachment in (
+                ("KXHIGHMIA-26APR11-T76", "weather", NOW + _H, None, "confirmed"),
+                ("KXHIGHMIA-26APR11-B82.5", "crypto", NOW - _H, None, "confirmed"),
+                ("KXHIGHMIA-26APR11-B76.5", "weather", NOW - _H, "HTTP 503", "confirmed"),
+                ("KXHIGHMIA-26APR11-T84", "weather", NOW - _H, None, "unverifiable"),
+            ):
+                cur.execute(
+                    "INSERT INTO venue_determination (determination_id, venue_ticker, "
+                    "requested_ticker, domain, venue, venue_result, venue_status, "
+                    "venue_expiration_value, fetched_at, http_status, fetch_error, attachment, "
+                    "source_url) VALUES (%s, %s, %s, %s, 'kalshi', 'no', 'finalized', 'No', %s, "
+                    "200, %s, %s, 'https://example.invalid')",
+                    (str(uuid.uuid4()), ticker, ticker, domain, at, err, attachment),
+                )
+        m, parsed = _measure(sdb, monkeypatch)
+    assert m.status == "PASS", m.detail
+    assert parsed["R2d_venue_scalar_unparseable"] == "1"

@@ -142,6 +142,14 @@ WHERE l.domain = 'weather' AND NOT l.is_backtest
 -- "unmeasured". Ours is rounded with PostgreSQL round(numeric, 0): half AWAY FROM
 -- ZERO, the rule ADR-026 names. An event with more than one distinct value on either
 -- side is reported (`ambiguous`), not judged.
+-- THE VENUE'S VALUE IS CAST ONLY WHEN IT IS A NUMBER (tau's ruling 2026-10-02). `v` reads
+-- every weather capture before the look, with no window floor, from an append-only table,
+-- and the venue has written prose there ('No'; '84. Although the Daily Climate Report
+-- ...'): one such capture from any date made this statement error, leaving R2 UNMEASURED
+-- for every later round. A value that is not one unpadded finite number (the rule
+-- determination_store.venue_realized_value reads by) is left out of the comparison and
+-- COUNTED, over the same scope the cast reads: `venue_scalar_unparseable`. Informational:
+-- no status reads it.
 WITH w AS (
   SELECT l.*, regexp_replace(l.contract_id, '-[^-]+$', '') AS event
   FROM alpha_event_ledger l WHERE l.domain = 'weather' AND NOT l.is_backtest),
@@ -155,12 +163,21 @@ v AS (
   FROM venue_determination
   WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
     AND venue_expiration_value IS NOT NULL AND venue_expiration_value <> ''
+    AND venue_expiration_value ~ '^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
     AND fetched_at < :'look'::timestamptz
-  GROUP BY 1)
+  GROUP BY 1),
+x AS (
+  SELECT count(*) AS unparseable
+  FROM venue_determination
+  WHERE domain = 'weather' AND fetch_error IS NULL AND attachment = 'confirmed'
+    AND venue_expiration_value IS NOT NULL AND venue_expiration_value <> ''
+    AND venue_expiration_value !~ '^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$'
+    AND fetched_at < :'look'::timestamptz)
 SELECT 'R2d' AS c, count(*) AS events_with_venue_scalar,
   count(*) FILTER (WHERE cardinality(v.vals) = 1 AND cardinality(o.vals) = 1
                    AND round(o.vals[1]::numeric, 0) = v.vals[1]) AS equal_at_whole_units,
   count(*) FILTER (WHERE o.vals IS NULL) AS no_realized_value,
-  count(*) FILTER (WHERE cardinality(o.vals) > 1 OR cardinality(v.vals) > 1) AS ambiguous
+  count(*) FILTER (WHERE cardinality(o.vals) > 1 OR cardinality(v.vals) > 1) AS ambiguous,
+  (SELECT unparseable FROM x) AS venue_scalar_unparseable
 FROM o JOIN v USING (event)
 WHERE o.last_settled >= :'window_start'::timestamptz AND o.last_settled < :'look'::timestamptz;
