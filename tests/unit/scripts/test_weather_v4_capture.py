@@ -4,17 +4,21 @@ units. No network beyond a localhost socket, no gmk, no real journal."""
 
 from __future__ import annotations
 
+import calendar
 import configparser
+import contextlib
 import fcntl
 import gzip
 import http.client
 import http.server
 import importlib.util
+import io
 import json
 import socket
 import subprocess
 import sys
 import threading
+import urllib.error
 import urllib.request
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -201,6 +205,7 @@ def test_an_acquired_day_is_not_refetched_but_is_rederived(tmp_path):
     f = Fake()
     _daily(tmp_path, f)
     (tmp_path / "daily" / "2026-10-02.json").write_text("{not json")  # unparseable: rebuildable
+    f.clock.t = NOW + timedelta(hours=1)  # a later run: distinct stamps, same window
     _, done, calls = _daily(tmp_path, f)
     assert done == [] and len(f.urls) == 22 and calls == []  # nothing to acquire, venue included
     assert _station(tmp_path, "KXHIGHCHI")["cli_high"] == 80
@@ -211,6 +216,7 @@ def test_a_label_gap_is_reported_and_never_refetched(tmp_path):
     lines: list[str] = []
     _daily(tmp_path, f, lines.append)
     assert "label_gaps=['KXHIGHAUS'" in next(ln for ln in lines if "SUMMARY day=" in ln)
+    f.clock.t = NOW + timedelta(hours=1)
     _daily(tmp_path, f)
     assert len(f.urls) == 22  # the day is acquired: an "M" high is a label gap, not a refetch
 
@@ -259,8 +265,8 @@ def test_a_later_cli_correction_reaches_cli_history(tmp_path):
     f = Fake()
     _daily(tmp_path, f)
     g = Fake(cli=json.dumps({"results": [
-        {"valid": "2026-10-02", "high": 82, "product": "P-COR"},
-        {"valid": "2026-10-03", "high": 75, "product": "Q"},
+        {"valid": "2026-10-02", "high": 82, "high_time": "3 PM", "product": "P-COR"},
+        {"valid": "2026-10-03", "high": 75, "high_time": "1 PM", "product": "Q"},
     ]}).encode())  # fmt: skip
     g.clock.t = NOW + timedelta(days=1)
     _daily(tmp_path, g)
@@ -305,6 +311,7 @@ def test_a_venue_failure_is_logged_and_requeried_next_run_without_iem(tmp_path):
     s = next(ln for ln in lines if "SUMMARY day=" in ln)
     assert "venue=ERR(rc=1: psql: connection refused)" in s and "missing=['venue']" in s
     assert not (tmp_path / "venue").exists()
+    f.clock.t = NOW + timedelta(hours=1)
     _, _, calls2 = _daily(tmp_path, f)
     assert calls2 == [date(2026, 10, 2)] and len(f.urls) == 22  # re-queried, no IEM refetch
     assert _station(tmp_path, "KXHIGHMIA")["venue_values"] == ["80"]
@@ -361,7 +368,12 @@ def test_any_non_200_with_a_valid_body_stops_writes_stopped_and_blocks_the_next_
 @pytest.mark.parametrize(
     ("n", "body"),
     [
-        (1, json.dumps({"results": []}).encode()),
+        (
+            1,
+            json.dumps(
+                {"results": [{"valid": "2026-10-02", "high": 80, "high_time": "x"}]}
+            ).encode(),
+        ),
         (1, json.dumps({"results": [{"valid": "2026-10-02"}]}).encode()),
         (21, b"station,valid,metar\n"),  # header only
         (21, b"station,valid,metar\nMDW,not-a-time,KMDW x\n"),
@@ -434,32 +446,44 @@ def test_the_opener_uses_no_proxy_even_when_the_env_sets_one_and_follows_no_redi
     assert [h for h in plain.handlers if isinstance(h, urllib.request.ProxyHandler)]
 
 
+def _serve(handler_cls):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), handler_cls)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
 @pytest.mark.enable_socket
 def test_a_real_302_is_returned_as_a_status_and_never_followed(monkeypatch):
-    hits: list[str] = []
+    # Inert by construction: the Location is a SECOND LOCAL server, never a public host, so even
+    # a regression that followed redirects could not leave the box (#2472 R2 T1).
+    hits: dict[str, list[str]] = {"first": [], "second": []}
 
-    class H(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
-            hits.append(self.path)
-            self.send_response(302)
-            self.send_header(
-                "Location", "https://api.weather.gov/stations/KMDW/observations/latest"
-            )
-            self.end_headers()
+    def handler(name, location=None):
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):  # noqa: N802
+                hits[name].append(self.path)
+                self.send_response(302 if location else 200)
+                if location:
+                    self.send_header("Location", location)
+                self.end_headers()
 
-        def log_message(self, *a):
-            pass
+            def log_message(self, *a):
+                pass
 
-    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+        return H
+
+    second = _serve(handler("second"))
+    target = f"http://127.0.0.1:{second.server_address[1]}/followed"
+    first = _serve(handler("first", target))
     try:
-        host = f"127.0.0.1:{srv.server_address[1]}"
+        host = f"127.0.0.1:{first.server_address[1]}"
         monkeypatch.setattr(cap, "IEM_SCHEME", "http")
         monkeypatch.setattr(cap, "IEM_HOST", host)
         status, _ = cap.fetch_url(f"http://{host}/json/cli.py")
     finally:
-        srv.shutdown()
-    assert status == 302 and hits == ["/json/cli.py"]
+        first.shutdown()
+        second.shutdown()
+    assert status == 302 and hits == {"first": ["/json/cli.py"], "second": []}
 
 
 # ── the tripwire ────────────────────────────────────────────────────────────────────────
@@ -684,3 +708,588 @@ def test_the_timer_fires_after_readiness_in_both_dst_states(day):
     hh, mm, ss = (int(x) for x in spec.split()[1].split(":"))
     fire = datetime(day.year, day.month, day.day, hh, mm, ss, tzinfo=ZoneInfo("America/New_York"))
     assert fire.astimezone(UTC) >= cap.ready_at(day - timedelta(days=1))
+
+
+# ═══ round 2 (#2472 ADJUDICATION_R2) ════════════════════════════════════════════════════
+
+T0_US = calendar.timegm((2026, 10, 3, 17, 30, 0, 0, 0, 0)) * 1_000_000  # not via cap._us
+
+
+def test_t0_us_is_now():
+    assert datetime.fromtimestamp(T0_US / 1_000_000, tz=UTC) == NOW
+
+
+def _run(tmp_path, f, t, **kw):
+    f.clock.t = t
+    return _daily(tmp_path, f, **kw)
+
+
+# R1 ── the venue part waits for a decided value ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "tsv",
+    [
+        "KXHIGHMIA-26OCT02-B79.5|active||\n",
+        "KXHIGHMIA-26OCT02-B79.5|finalized|no|\n",  # decided, but no value yet
+        "KXHIGHMIA-26OCT02-B79.5|finalized|no|80\nKXHIGHNY-26OCT02-B70.5|closed||\n",  # NY not decided
+        "",
+    ],
+)
+def test_an_undecided_venue_is_requeried_without_iem_until_decided(tmp_path, tsv):
+    f = Fake()
+    lines: list[str] = []
+    _, _, calls = _daily(tmp_path, f, lines.append, venue=lambda d: (0, tsv, ""))
+    assert cap.Raw(tmp_path, lambda s: None).parts(date(2026, 10, 2))["venue"] is False
+    assert "venue=PENDING" in next(
+        ln for ln in lines if "SUMMARY day=" in ln
+    ) or "venue=NONE" in next(ln for ln in lines if "SUMMARY day=" in ln)
+    _, _, calls2 = _run(tmp_path, f, NOW + timedelta(hours=1))
+    assert calls2 == [date(2026, 10, 2)] and len(f.urls) == 22  # re-queried, 0 IEM
+    assert cap.Raw(tmp_path, lambda s: None).parts(date(2026, 10, 2))["venue"] is True
+
+
+def test_a_venue_timeout_is_never_stored(tmp_path):
+    f = Fake()
+    lines: list[str] = []
+    _daily(tmp_path, f, lines.append, venue=lambda d: (None, "", "TimeoutExpired"))
+    assert not (tmp_path / "venue").exists()
+    assert "venue=ERR(rc=None: TimeoutExpired)" in next(ln for ln in lines if "SUMMARY day=" in ln)
+
+
+# R2 ── derivation honours each day's readiness; the latest eligible METAR wins ──────────
+
+
+def _put_metar(root, span, ts, f_tenths, hhmm="18:53"):
+    p = root / "metar" / f"{span}.{ts}.csv"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    rows = "".join(
+        f"{s.iem_id},2026-10-02 {hhmm},{s.icao} 02{hhmm.replace(':', '')}Z 27/10 RMK AO2 T0{f_tenths:03d}0100\n"
+        for s in cap.STATIONS
+    )
+    p.write_text("station,valid,metar\n" + rows)
+
+
+def test_derive_ignores_a_pre_readiness_metar_and_takes_the_latest_eligible(tmp_path):
+    f = Fake()
+    _daily(tmp_path, f)  # its own METAR: 26.7 C = 80 F, stamped 20261003T173000Z
+    _put_metar(
+        tmp_path, "2026-10-02_2026-10-02", "20261003T165959Z", 400, "20:53"
+    )  # pre-readiness, own key
+    cap.derive(tmp_path, [date(2026, 10, 2)], lambda s: None)
+    assert _station(tmp_path, "KXHIGHCHI")["metar_max_f_round"] == 80
+    _put_metar(
+        tmp_path, "2026-10-01_2026-10-02", "20261004T000000Z", 300
+    )  # latest stamp, FIRST by name: 86 F
+    cap.derive(tmp_path, [date(2026, 10, 2)], lambda s: None)
+    assert _station(tmp_path, "KXHIGHCHI")["metar_max_f_round"] == 86
+    _put_metar(
+        tmp_path, "2026-10-02_2026-10-02", "20261003T180000Z", 350
+    )  # eligible but EARLIER than the 86 file
+    cap.derive(tmp_path, [date(2026, 10, 2)], lambda s: None)
+    assert _station(tmp_path, "KXHIGHCHI")["metar_max_f_round"] == 86  # by stamp, not by name order
+
+
+def test_each_day_reads_only_metar_files_after_its_own_readiness(tmp_path):
+    # a 10-03T18:00Z file is ready for 10-02 but NOT for 10-03; it holds a hot 10-03 reading
+    (tmp_path / "metar").mkdir()
+
+    def put(name, valid, tenths):
+        rows = "".join(
+            f"{s.iem_id},{valid},{s.icao} 031853Z 27/10 RMK AO2 T0{tenths:03d}0100\n"
+            for s in cap.STATIONS
+        )
+        (tmp_path / "metar" / name).write_text("station,valid,metar\n" + rows)
+
+    put("2026-10-02_2026-10-03.20261003T180000Z.csv", "2026-10-03 19:53", 400)  # 40.0 C
+    put("2026-10-03_2026-10-03.20261004T173000Z.csv", "2026-10-03 18:53", 270)  # 27.0 C
+    cap.derive(tmp_path, [date(2026, 10, 2), date(2026, 10, 3)], lambda s: None)
+    assert _station(tmp_path, "KXHIGHCHI", "2026-10-03")["metar_max_f_round"] == 81
+
+
+def test_each_day_reads_only_snapshots_after_its_own_readiness(tmp_path):
+    # window 10-02..10-03: a 10-03T18:00Z snapshot is ready for 10-02 but NOT for 10-03
+    def snap(ts, rows):
+        d = tmp_path / "cli" / ts
+        d.mkdir(parents=True)
+        body = json.dumps({"results": rows}).encode()
+        for s in cap.STATIONS:
+            (d / f"{s.icao}_2026.json.gz").write_bytes(gzip.compress(body))
+
+    row = lambda day, high, prod: {"valid": day, "high": high, "high_time": "x", "product": prod}  # noqa: E731
+    snap("20261003T180000Z", [row("2026-10-02", 80, "F2"), row("2026-10-03", 70, "PRELIM")])
+    snap("20261004T173000Z", [row("2026-10-02", 80, "F2"), row("2026-10-03", 75, "F3")])
+    cap.derive(tmp_path, [date(2026, 10, 2), date(2026, 10, 3)], lambda s: None)
+    d3 = _station(tmp_path, "KXHIGHCHI", "2026-10-03")
+    assert d3["cli_high"] == 75 and d3["cli_history"] == [["20261004T173000Z", 75, "F3"]]
+    assert _station(tmp_path, "KXHIGHCHI")["cli_history"] == [["20261003T180000Z", 80, "F2"]]
+
+
+def test_cli_history_skips_a_snapshot_from_before_the_days_readiness(tmp_path):
+    early = tmp_path / "cli" / "20261003T120000Z"
+    early.mkdir(parents=True)
+    for s in cap.STATIONS:
+        (early / f"{s.icao}_2026.json.gz").write_bytes(
+            gzip.compress(_cli(high=77, product="PRELIM"))
+        )
+    _daily(tmp_path, Fake())
+    chi = _station(tmp_path, "KXHIGHCHI")
+    assert chi["cli_high"] == 80 and chi["cli_history"] == [["20261003T173000Z", 80, "P"]]
+
+
+# R3 ── stamps come from the post-lock now ───────────────────────────────────────────────
+
+
+def test_a_run_straddling_17z_stamps_its_files_after_the_lock(tmp_path):
+    f = Fake()
+    f.clock.t = datetime(2026, 10, 3, 16, 59, 50, tzinfo=UTC)
+    r = _runner(tmp_path, f)  # started before readiness
+    f.clock.t = datetime(2026, 10, 3, 17, 0, 10, tzinfo=UTC)
+    cap.run_daily(r, lambda d: (0, VENUE, ""))
+    assert len(f.urls) == 22
+    assert all(cap.Raw(tmp_path, lambda s: None).parts(date(2026, 10, 2)).values())
+    assert (tmp_path / "cli" / "20261003T170010Z").is_dir()
+
+
+# R4 ── a non-200 whose body cannot be read still stops and writes STOPPED ──────────────
+
+
+class _Resp:
+    def __init__(self, url, status=200, body=b"x"):
+        self._url, self.status, self._body = url, status, body
+
+    def geturl(self):
+        return self._url
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class _Opener:
+    def __init__(self, result):
+        self.result, self.calls = result, []
+
+    def open(self, req, timeout):
+        self.calls.append((req.full_url, timeout))
+        if isinstance(self.result, BaseException):
+            raise self.result
+        return self.result
+
+
+class _BadBody(io.BytesIO):
+    def read(self, *a):
+        raise http.client.IncompleteRead(b"")
+
+
+def test_a_429_with_an_unreadable_body_keeps_its_status_and_writes_stopped(monkeypatch, tmp_path):
+    url = "https://mesonet.agron.iastate.edu/json/cli.py?station=KAUS&year=2026"
+    err = urllib.error.HTTPError(url, 429, "Too Many", {}, _BadBody())
+    monkeypatch.setattr(cap, "_OPENER", _Opener(err))
+    assert cap.fetch_url(url) == (429, b"")
+    f = Fake()
+    r = _runner(tmp_path, f)
+    r.fetch = cap.fetch_url
+    with pytest.raises(cap.Stop) as e:
+        cap.run_daily(r, lambda d: (0, VENUE, ""))
+    assert e.value.code == 3 and "HTTP 429 " + url in (tmp_path / "STOPPED").read_text()
+
+
+def test_a_long_error_body_is_read_bounded(monkeypatch):
+    url = "https://mesonet.agron.iastate.edu/x"
+    err = urllib.error.HTTPError(url, 503, "x", {}, io.BytesIO(b"a" * 10_000))
+    monkeypatch.setattr(cap, "_OPENER", _Opener(err))
+    status, body = cap.fetch_url(url)
+    assert status == 503 and len(body) == cap.ERROR_BODY_MAX == 2048
+
+
+# T4 ── drive fetch_url: both host checks and the timeout ───────────────────────────────
+
+
+def test_fetch_url_refuses_before_dispatch_and_on_the_response_url(monkeypatch):
+    op = _Opener(_Resp("https://mesonet.agron.iastate.edu/json/cli.py"))
+    monkeypatch.setattr(cap, "_OPENER", op)
+    with pytest.raises(cap.Stop):
+        cap.fetch_url("https://api.weather.gov/stations/KMDW/observations/latest")
+    assert op.calls == []  # refused BEFORE dispatch
+    assert cap.fetch_url("https://mesonet.agron.iastate.edu/json/cli.py") == (200, b"x")
+    assert (
+        op.calls == [("https://mesonet.agron.iastate.edu/json/cli.py", 60)] and cap.URLOPEN_S == 60
+    )
+    monkeypatch.setattr(cap, "_OPENER", _Opener(_Resp("https://evil.example/json/cli.py")))
+    with pytest.raises(cap.Stop):
+        cap.fetch_url("https://mesonet.agron.iastate.edu/json/cli.py")  # refused on geturl()
+
+
+# R5 ── the watermark ─────────────────────────────────────────────────────────────────────
+
+
+def test_the_watermark_is_the_start_of_the_final_check(tmp_path):
+    f = Fake()
+    real = f.trip
+    began: list[datetime] = []
+
+    def slow_trip(count_since, control_since):
+        began.append(f.clock.t)
+        out = real(count_since, control_since)
+        f.clock.t += timedelta(minutes=2)  # each journal read takes time
+        return out
+
+    f.trip = slow_trip
+    _daily(tmp_path, f)
+    last_end = json.loads((tmp_path / "state.json").read_text())["last_end"]
+    assert last_end == began[-1].isoformat() and began[-1] < f.clock.t  # the START, not the end
+
+
+@pytest.mark.parametrize(
+    "last_end",
+    [
+        "2026-10-03T12:00:00",
+        "2026-10-04T12:00:00+00:00",
+        "not a time",
+        None,
+    ],  # naive, future, junk, absent
+)
+def test_an_unusable_watermark_on_an_existing_root_checks_26h_and_logs(tmp_path, last_end):
+    (tmp_path / "manifest.jsonl").write_text("{}\n")
+    state = {} if last_end is None else {"last_end": last_end}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    lines: list[str] = []
+    assert cap.precheck_since(tmp_path, NOW, lines.append) == NOW - timedelta(hours=26)
+    assert any("no usable watermark" in ln for ln in lines)
+
+
+def test_a_brand_new_root_checks_6h(tmp_path):
+    assert cap.precheck_since(tmp_path, NOW, lambda s: None) == NOW - timedelta(hours=6)
+
+
+# R6 ── STOPPED is re-checked after the lock ─────────────────────────────────────────────
+
+
+def test_stopped_written_while_waiting_for_the_lock_stops_the_run(monkeypatch, tmp_path):
+    real = cap.single_instance
+
+    @contextlib.contextmanager
+    def racing(root):
+        with real(root):
+            (root / "STOPPED").write_text("written by the run that just released the lock\n")
+            yield
+
+    monkeypatch.setattr(cap, "single_instance", racing)
+    f = Fake()
+    with pytest.raises(cap.Stop) as e:
+        _daily(tmp_path, f)
+    assert e.value.code == 3 and f.urls == [] and f.trips == []  # nothing after the lock ran
+
+
+# R7 ── validators cover every key derive reads, and accept the real IEM bytes ──────────
+
+
+_FIXTURES = _REPO / "tests" / "unit" / "research" / "weather_v4" / "fixtures"
+
+
+def fixture_text(name):
+    """A committed real-bytes fixture with its '#' provenance header removed."""
+    lines = (_FIXTURES / name).read_text().splitlines(keepends=True)
+    return "".join(ln for ln in lines if not ln.startswith("#"))
+
+
+def test_the_validators_accept_real_iem_bytes():
+    assert cap.check_cli(fixture_text("iem_cli_KMIA_2026_trim.json").encode()) is None
+    assert cap.check_metar(fixture_text("iem_metar_MDW_20260715.csv").encode()) is None
+    assert cap.check_metar(fixture_text("iem_metar_PHL_NYC_20260709.csv").encode()) is None
+    assert cap.check_afos(fixture_text("iem_afos_CLI_20260830.json").encode()) is None
+
+
+@pytest.mark.parametrize(
+    ("check", "body"),
+    [
+        (
+            cap.check_cli,
+            b'{"results": [{"valid": "2026-10-02", "high": 80, "high_time": "x"}]}',
+        ),  # no product
+        (cap.check_cli, b'{"results": {}}'),
+        (cap.check_metar, b"station,valid,metar\nMDW,2026-10-02 18:53\n"),  # a short row
+        (cap.check_metar, b"station,valid,metar\nMDW,2026-10-02 18:53,\n"),  # no report
+        (cap.check_metar, b"station,valid,metar\n,2026-10-02 18:53,KMDW x\n"),  # no station
+        (cap.check_metar, b"station,valid,metar\nMDW,2026-10-02 18:53,a,b\n"),  # 4 fields
+        (
+            cap.check_afos,
+            b'{"data": [{"entered": "2026-10-03T08:24:00", "pil": "CLIMIA", "product_id": "x"}]}',
+        ),
+    ],
+)
+def test_the_validators_refuse_what_derive_cannot_read(check, body):
+    assert check(body) is not None
+
+
+def test_a_metar_row_with_the_wrong_field_count_is_named():
+    assert (
+        cap.check_metar(b"station,valid,metar\nMDW,2026-10-02 18:53\n")
+        == "METAR row has 2 fields, not 3"
+    )
+    assert (
+        cap.check_metar(b"station,valid,metar\nMDW,2026-10-02 18:53,a,b\n")
+        == "METAR row has 4 fields, not 3"
+    )
+
+
+def test_an_empty_cli_year_is_a_label_gap_not_a_stop(tmp_path):
+    f = Fake(cli=json.dumps({"results": []}).encode())
+    lines: list[str] = []
+    _daily(tmp_path, f, lines.append)
+    s = next(ln for ln in lines if "SUMMARY day=" in ln)
+    assert "acquired=yes" in s and "cli=0/20" in s and not (tmp_path / "STOPPED").exists()
+
+
+# R8 ── stray names are skipped and logged ────────────────────────────────────────────────
+
+
+def test_stray_names_are_skipped_and_logged_not_a_crash(tmp_path):
+    for p in (
+        "cli/notastamp/x",
+        "metar/garbage.csv",
+        "afos/x.json.gz",
+        "venue/2026-13-40.20261003T173000Z.tsv",
+    ):
+        (tmp_path / p).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / p).write_text("x")
+    lines: list[str] = []
+    _daily(tmp_path, Fake(), lines.append)
+    stray = [ln for ln in lines if "stray name" in ln]
+    for name in ("notastamp", "garbage.csv", "afos/x.json.gz", "2026-13-40"):
+        assert any(name in ln for ln in stray), name
+
+
+# R10 ── every aged-out day is reported ───────────────────────────────────────────────────
+
+
+def test_every_day_that_aged_out_unacquired_is_reported(tmp_path):
+    (tmp_path / "state.json").write_text(json.dumps({"win0": "2026-10-02"}))
+    lines: list[str] = []
+    _run(tmp_path, Fake(), datetime(2026, 10, 20, 17, 30, tzinfo=UTC), out=lines.append)
+    gaps = [ln for ln in lines if "SUMMARY gap day=" in ln]
+    assert [g.split("day=")[1][:10] for g in gaps] == [f"2026-10-{d:02d}" for d in range(2, 10)]
+    assert json.loads((tmp_path / "state.json").read_text())["win0"] == "2026-10-10"
+
+
+def test_a_first_run_ages_out_from_first_day(tmp_path):
+    lines: list[str] = []
+    _run(tmp_path, Fake(), datetime(2026, 10, 13, 17, 30, tzinfo=UTC), out=lines.append)
+    assert [ln for ln in lines if "SUMMARY gap day=" in ln] == [
+        "v4-forward SUMMARY gap day=2026-10-02 aged out of the window unacquired"
+    ]
+
+
+# R12 ── the run deadline ─────────────────────────────────────────────────────────────────
+
+
+def test_the_run_deadline_stops_cleanly_and_still_checks_and_records(tmp_path):
+    f = Fake()
+    r = _runner(tmp_path, f)
+    calls = {"n": 0}
+    real = f.fetch
+
+    def slow(url):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            f.clock.mono += cap.TIMEOUT_START_S  # the third request took forever
+        return real(url)
+
+    r.fetch = slow
+    with pytest.raises(cap.Stop) as e:
+        cap.run_daily(r, lambda d: (0, VENUE, ""))
+    assert e.value.code == 4 and "deadline" in str(e.value) and len(f.urls) == 3
+    assert "last_end" in json.loads((tmp_path / "state.json").read_text())  # the final check ran
+    assert (cap.TIMEOUT_START_S, cap.DEADLINE_MARGIN_S) == (4800, 300)
+
+
+# R13 ── the positive control is always the last 30 minutes ──────────────────────────────
+
+
+def test_the_control_window_is_the_last_30_minutes_whatever_the_count_window(tmp_path):
+    f = Fake()
+    _daily(tmp_path, f)
+    count, control = f.trips[0]
+    assert count == NOW - timedelta(hours=6) and control == NOW - timedelta(minutes=30)
+    assert all(c == NOW for c, _ in f.trips[1:])  # mid and final checks count since the run start
+
+
+@pytest.mark.parametrize(("age_s", "blind"), [(1800, False), (1801, True)])
+def test_the_control_includes_a_line_exactly_30_minutes_old(monkeypatch, tmp_path, age_s, blind):
+    entries = [(T0_US - age_s * 1_000_000, "ok")]
+    monkeypatch.setattr(cap, "journal_json", lambda unit, since: entries)
+    r = cap.Runner(
+        tmp_path, fetch=Fake().fetch, trip=cap.gmk_tripwire, out=lambda s: None, now=lambda: NOW
+    )
+    if blind:
+        with pytest.raises(cap.Stop):
+            r.check_trip(NOW - timedelta(hours=26))  # a 26 h count window cannot rescue it
+    else:
+        assert r.check_trip(NOW - timedelta(hours=26)) == NOW
+
+
+# exit-code precedence ──────────────────────────────────────────────────────────────────
+
+
+def test_the_first_stop_decides_the_exit_code_but_a_final_hit_still_writes_stopped(tmp_path):
+    f = Fake(bad={2: TimeoutError()}, fire_after=2)
+    f.fire_after = None
+    seen = {"n": 0}
+    real = f.trip
+
+    def trip(count_since, control_since):
+        seen["n"] += 1
+        if seen["n"] == 2:  # the final check
+            return {UNITS[0]: (9, 1, 0), UNITS[1]: (9, 0, 0)}
+        return real(count_since, control_since)
+
+    f.trip = trip
+    with pytest.raises(cap.Stop) as e:
+        _daily(tmp_path, f)
+    assert e.value.code == 4 and "tripwire" in (tmp_path / "STOPPED").read_text()
+
+
+# T3 ── book errors produce non-zero columns; 403 counts, 404 does not ───────────────────
+
+
+def test_an_in_window_book_error_produces_non_zero_columns(monkeypatch):
+    entries = [
+        (T0_US - 60_000_000, "IEM fallback failed for KMDW/2026-10-02"),
+        (
+            T0_US - 50_000_000,
+            "NWS fetch failed for den/2026-10-02: Client error '403 Forbidden' for url 'x'",
+        ),
+        (
+            T0_US - 40_000_000,
+            "NWS fetch failed for nyc/2026-10-02: Client error '404 Not Found' for url 'x'",
+        ),
+        (T0_US - 30_000_000, "ok"),
+    ]
+    monkeypatch.setattr(cap, "journal_json", lambda unit, since: entries)
+    row = cap.gmk_tripwire(NOW - timedelta(minutes=5), NOW - timedelta(minutes=30))
+    assert row == {UNITS[0]: (4, 1, 1), UNITS[1]: (4, 1, 1)}
+
+
+def test_404_needs_both_word_boundaries_to_be_excluded():
+    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: trace=x404"]) == (0, 1)
+    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: trace=404x"]) == (0, 1)
+    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: 404"]) == (0, 0)
+
+
+# T5 pins ────────────────────────────────────────────────────────────────────────────────
+
+
+def test_the_lock_is_exclusive_even_against_a_shared_holder(tmp_path):
+    with open(tmp_path / ".lock", "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        with pytest.raises(cap.Stop) as e:
+            _daily(tmp_path, Fake())
+    assert e.value.code == 6
+
+
+def test_stopped_is_checked_before_every_request(tmp_path):
+    f = Fake()
+    real = f.fetch
+
+    def fetch(url):
+        out = real(url)
+        (tmp_path / "STOPPED").write_text("another run stopped\n")
+        return out
+
+    f.fetch = fetch
+    with pytest.raises(cap.Stop) as e:
+        _daily(tmp_path, f)
+    assert e.value.code == 3 and len(f.urls) == 1
+
+
+@pytest.mark.parametrize("delta_s", [0, -1])
+def test_acquisition_needs_every_part_fetched_at_or_after_readiness(tmp_path, delta_s):
+    ts = cap.stamp(datetime(2026, 10, 3, 17, 0, tzinfo=UTC) + timedelta(seconds=delta_s))
+    snap = tmp_path / "cli" / ts
+    snap.mkdir(parents=True)
+    for s in cap.STATIONS:
+        (snap / f"{s.icao}_2026.json.gz").write_bytes(gzip.compress(_cli()))
+    (tmp_path / "metar").mkdir()
+    (tmp_path / "metar" / f"2026-10-02_2026-10-02.{ts}.csv").write_bytes(METAR)
+    (tmp_path / "afos").mkdir()
+    (tmp_path / "afos" / f"2026-10-03.{ts}.json.gz").write_bytes(gzip.compress(AFOS))
+    (tmp_path / "venue").mkdir()
+    (tmp_path / "venue" / f"2026-10-02.{ts}.tsv").write_text(VENUE)
+    parts = cap.Raw(tmp_path, lambda s: None).parts(date(2026, 10, 2))
+    assert parts == dict.fromkeys(
+        cap.PARTS, delta_s == 0
+    )  # exactly at readiness: in; a second before: out
+
+
+@pytest.mark.parametrize(("span", "covers"), [("2026-10-01_2026-10-01", False), ("2026-10-03_2026-10-04", False),
+                                              ("2026-10-02_2026-10-02", True), ("2026-10-01_2026-10-03", True)])  # fmt: skip
+def test_metar_coverage_is_inclusive_at_both_ends(tmp_path, span, covers):
+    (tmp_path / "metar").mkdir()
+    (tmp_path / "metar" / f"{span}.20261003T173000Z.csv").write_bytes(METAR)
+    assert cap.Raw(tmp_path, lambda s: None).parts(date(2026, 10, 2))["metar"] is covers
+
+
+def test_derive_takes_the_latest_eligible_afos_and_venue(tmp_path):
+    _daily(tmp_path, Fake())
+    later = json.dumps(
+        {"data": [{"entered": "2026-10-03T08:24:00Z", "pil": "CLIMIA", "product_id": "ONLY"}]}
+    )
+    (tmp_path / "afos" / "2026-10-03.20261004T000000Z.json.gz").write_bytes(
+        gzip.compress(later.encode())
+    )
+    (tmp_path / "venue" / "2026-10-02.20261003T120000Z.tsv").write_text(
+        "KXHIGHMIA-26OCT02-B79.5|finalized|no|99\n"
+    )  # pre-readiness
+    cap.derive(tmp_path, [date(2026, 10, 2)], lambda s: None)
+    mia = _station(tmp_path, "KXHIGHMIA")
+    assert mia["cli_morning_issuances"] == {"count": 1, "ids": ["ONLY"]} and mia[
+        "venue_values"
+    ] == ["80"]
+
+
+def test_put_atomic_replaces_whole_and_leaves_no_temp(tmp_path):
+    p = tmp_path / "d" / "x.json"
+    cap.put_atomic(p, "first")
+    cap.put_atomic(p, "second")
+    assert p.read_text() == "second" and list(p.parent.iterdir()) == [p]
+
+
+def test_a_partial_metar_day_is_a_label_gap_and_still_acquired(tmp_path):
+    some = b"station,valid,metar\n" + b"".join(
+        f"{s.iem_id},2026-10-02 18:53,{s.icao} 021853Z 27/10 RMK AO2 T02670100\n".encode()
+        for s in cap.STATIONS[1:]
+    )
+    f = Fake()
+    f.metar = some
+    lines: list[str] = []
+    real = f.fetch
+    f.fetch = lambda url: (200, some) if "asos.py" in url else real(url)
+    _daily(tmp_path, f, lines.append)
+    s = next(ln for ln in lines if "SUMMARY day=" in ln)
+    assert "acquired=yes" in s and "metar=19/20" in s and "KXHIGHAUS" in s.split("label_gaps=")[1]
+
+
+def test_a_10_day_catch_up_makes_31_requests(tmp_path):
+    f = Fake()
+    _run(tmp_path, f, datetime(2026, 10, 12, 17, 30, tzinfo=UTC))
+    assert len(f.urls) == 31 and sum("afos" in u for u in f.urls) == 10
+
+
+def test_a_new_year_catch_up_makes_51_requests_in_two_year_files(monkeypatch, tmp_path):
+    monkeypatch.setattr(cap, "FIRST_DAY", date(2026, 12, 20))
+    f = Fake()
+    _run(tmp_path, f, datetime(2027, 1, 5, 17, 30, tzinfo=UTC))  # window 12-26 .. 01-04
+    assert len(f.urls) == 51
+    names = sorted(p.name for p in (tmp_path / "cli" / "20270105T173000Z").iterdir())
+    assert len(names) == 40 and {n.split("_")[1] for n in names} == {"2026.json.gz", "2027.json.gz"}
+
+
+def test_the_unit_has_no_restart_and_its_timeout_equals_the_deadline_constant():
+    svc = _unit("sibyl-v4-forward-capture.service")["Service"]
+    assert "Restart" not in svc and int(svc["TimeoutStartSec"]) == cap.TIMEOUT_START_S

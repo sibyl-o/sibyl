@@ -179,3 +179,43 @@ def test_a_same_minute_cor_replaces_the_original_report():
         (_t(15, 18, 53), "151853Z 30/18 RMK AO2 T03000180"),  # an original after its COR
     )
     assert fw.metar_day(rev, CHI, DAY)["max_f_round"] == 91
+
+
+# ── round 2 (#2472 R2) ──────────────────────────────────────────────────────────────────
+
+
+def test_venue_values_and_decided_count_only_decided_non_empty_rows():
+    d = date(2026, 10, 2)
+    tsv = (
+        "KXHIGHMIA-26OCT02-B79.5|finalized|no|80\n"
+        "KXHIGHMIA-26OCT02-B81.5|finalized|no|\n"  # decided, no value: ignored
+        "KXHIGHNY-26OCT02-B70.5|active||\n"
+        "KXHIGHNY-26OCT02-B72.5|closed||71\n"  # a value on an undecided row: ignored
+        "KXHIGHCHI-26OCT02-B60.5|determined|yes|61.00\n"
+    )
+    assert fw.venue_values(tsv, d) == {"KXHIGHCHI": ["61.00"], "KXHIGHMIA": ["80"], "KXHIGHNY": []}
+    assert fw.venue_decided(tsv, d) is False  # NY has no decided value yet
+    assert fw.venue_decided(tsv.replace("|closed||71", "|finalized|no|71"), d) is True
+    assert fw.venue_decided("", d) is False
+    assert fw.VENUE_DECIDED == frozenset({"finalized", "determined"})
+
+
+@pytest.mark.parametrize("cor_first", [True, False])
+def test_a_same_minute_cor_also_wins_the_24h_group(cor_first):
+    orig = (_t(16, 5, 53), "160553Z 25/20 RMK AO2 403000178 T02500200")  # 30.0 C = 86 F
+    cor = (_t(16, 5, 53), "160553Z COR 25/20 RMK AO2 403500178 T02500200")  # 35.0 C = 95 F
+    rows = _rows(*((cor, orig) if cor_first else (orig, cor)))
+    assert fw.metar_day(rows, CHI, DAY)["t24_max_f_round"] == 95
+
+
+def test_the_day_max_and_the_24h_group_round_half_up_at_exactly_point_5():
+    rows = _rows(
+        (_t(15, 12, 53), "151253Z 03/01 RMK AO2 T00250010"),  # 2.5 C = 36.5 F
+        (_t(16, 5, 53), "160553Z 03/01 RMK AO2 400250010 T00250010"),  # 24 h max 2.5 C
+    )
+    m = fw.metar_day(rows, CHI, DAY)
+    assert (m["max_f"], m["max_f_round"], m["t24_max_f_round"]) == (
+        36.5,
+        37,
+        37,
+    )  # round() would give 36

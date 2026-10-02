@@ -11,12 +11,14 @@ Wants=network-online.target
 # joins under data/v4_forward/capture/daily/ from raw (append-only raw files, gitignored).
 #
 # NETWORK. IEM ONLY: https on mesonet.agron.iastate.edu, checked before dispatch and on the
-# response URL; no proxy, no redirect followed; >= 10 s apart; any non-200 or invalid body
-# stops it and writes data/v4_forward/capture/STOPPED, which blocks every later run until a
-# human removes it. ZERO Kalshi and ZERO api.weather.gov. The TRIPWIRE reads the frozen
+# response URL; no proxy, no redirect followed; >= 10 s apart WITHIN a run (across runs: the
+# script's flock, and this unit has NO Restart=, which a test pins); any non-200 or invalid
+# body stops it and writes data/v4_forward/capture/STOPPED, which blocks every later run until
+# a human removes it. ZERO Kalshi and ZERO api.weather.gov. The TRIPWIRE reads the frozen
 # weather books' user journals (read-only) for "IEM fallback failed" and every "NWS fetch
-# failed" but a 404: before (since the last successful run, <= 26 h), every 6 requests, and
-# after the last. A book silent for 30 min means the tripwire is blind: exit 5, fail closed.
+# failed" but a 404: before (since the last successful check, <= 26 h), every 6 requests, and
+# after the last. Each book must have logged in the LAST 30 min, or the tripwire is blind:
+# exit 5, fail closed. A run deadline 300 s inside TimeoutStartSec stops it cleanly (exit 4).
 #
 # RESEARCH ONLY: it writes no table and imports nothing of weather_v2 or the v3 loop.
 # Health: one "v4-forward SUMMARY" line per day worked in this unit's journal.

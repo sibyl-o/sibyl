@@ -7,12 +7,20 @@ request and no api.weather.gov. Every URL is checked to be https on ``IEM_HOST``
 and again on the response's final URL. The opener has no proxy and follows no redirect: a 3xx
 is a non-200, so the run stops.
 
-- Requests are at least ``MIN_INTERVAL_S`` = 10 s apart. The command line cannot lower that
-  floor: gmk's frozen weather books fall back to IEM from this same IP.
-- Any non-200 (a 3xx and a 2xx included) or an invalid body STOPS the run, without retry, and
-  writes ``<root>/STOPPED``. Every later run refuses until a human removes it. A network error
-  stops it too (exit 4).
-- One run at a time: an ``flock`` on ``<root>/.lock``.
+- PACING: requests are at least ``MIN_INTERVAL_S`` = 10 s apart within a run. The command line
+  cannot lower that floor: gmk's frozen weather books fall back to IEM from this same IP.
+  - Across runs, the pacing is the flock (one run at a time) plus a unit with no ``Restart=``
+    (a test pins it absent).
+- A run DEADLINE: before each request, a run older than ``TIMEOUT_START_S`` − 300 s stops
+  cleanly (exit 4), so the final check and the state write still happen inside the unit's
+  ``TimeoutStartSec``.
+- STOPS: any non-200 (a 3xx and a 2xx included) or an invalid body STOPS the run, without
+  retry, and writes ``<root>/STOPPED``.
+  - STOPPED keeps the status, the URL and a bounded excerpt of the body. A body that cannot be
+    read never hides the status.
+  - STOPPED is checked at the top of a run, again after the lock, and before every request.
+    Every later run refuses until a human removes it.
+  - A network error stops the run too (exit 4).
 
 THE TRIPWIRE is a self-check of gmk's two weather books (``UNITS``), read from their user
 journals (local, read-only).
@@ -21,53 +29,58 @@ journals (local, read-only).
     0 of each on both books.
   - It does not match on a status word: a book's httpx ReadTimeout prints an EMPTY message.
 - It counts over the true window:
-  - before the first request, since the last successful run's end (``state.json``), capped
-    at 26 h; a first run uses 6 h;
+  - before the first request, since the last successful check (``state.json``), capped at
+    26 h; 6 h on a brand-new root, and 26 h, with a log line, when an existing root has no
+    usable state;
   - every ``TRIP_EVERY`` requests, since the run started;
   - and once more after the last request, even when the run is stopping.
-- A POSITIVE CONTROL requires each book to have logged ≥ 1 line over max(the counting window,
-  30 min). Measured: the books go silent for more than 5 min about 150 times a day, but for
-  more than 10 min once in 7 days (a 3.7 h outage on 09-27).
-  - So 30 min of silence means the tripwire is BLIND. Exit 5 is then correct fail-closed, not
+- A POSITIVE CONTROL requires each book to have logged ≥ 1 line in the LAST 30 minutes,
+  whatever the counting window.
+  - Measured over the same about 5 days: silences over 5 min about 150 a day, over 10 min
+    once (a 3.7 h outage on 09-27).
+  - So 30 min of silence means the tripwire is BLIND, and exit 5 is correct fail-closed, not
     a false fire.
-- An unreadable journal also exits 5. Neither 5 writes STOPPED: the next day's run, and the
-  10-day catch-up, recover.
+  - An unreadable journal is also exit 5. Neither 5 writes STOPPED.
+
+EXIT-CODE PRECEDENCE: the FIRST stop decides the exit code. A tripwire hit in the final check
+still writes STOPPED, so a run can exit 4 or 5 and leave STOPPED behind (a test pins it).
 
 READINESS AND ACQUISITION. Day D may be fetched only once ``now >= (D+1) 17:00Z``
-(``fw.MORNING_END_UTC``): the CLI is final, the METAR day is complete in every zone, and the
-AFOS list holds every morning issuance.
-- An earlier day is DEFERRED: no fetch, one logged line.
+(``fw.MORNING_END_UTC``). An earlier day is DEFERRED: no fetch, one logged line.
 - Day D is ACQUIRED when its raw set exists, all of it fetched after its readiness instant:
   - the 20 CLI station-year snapshots;
   - a METAR file covering D;
   - AFOS(D+1);
-  - a venue file, written only when the read-only query succeeded.
+  - a venue file in which every series present has a DECIDED, non-empty value (re-queried
+    each run, locally, until then).
 - A missing part is fetched on a later run.
-- LABEL gaps (an "M" high, a station with no METAR) are REPORTED in the SUMMARY, never
+- LABEL gaps (an "M" high, an empty CLI year, a station with no METAR) are REPORTED, never
   re-fetched.
+- LIMIT: December's CLI is not re-fetched once every December day is acquired, so a
+  correction made after New Year is not seen.
 
 DERIVATION. Every run re-derives the join for every day in the 10-day window from raw, with no
-HTTP and windowed loads, so a later CLI correction reaches ``cli_history``. The join is written
-atomically.
+HTTP. Each day reads ONLY files fetched after its own readiness instant. For METAR, the latest
+such file wins per (station, valid). The join is written atomically.
 
-REQUESTS: a normal day makes 22 (20 CLI + 1 METAR + 1 AFOS). A 10-day catch-up makes ≤ 31
-(20 + 1 + 10), and 51 across New Year (two CLI years).
+REQUESTS: a normal day makes 22 (20 CLI + 1 METAR + 1 AFOS). A 10-day catch-up makes ≤ 31,
+and 51 across New Year (two CLI years).
 
 LAYOUT under ``--root``. Each raw file carries its fetch instant (``<stamp>`` = YYYYmmddTHHMMSSZ)
-and is created exclusively, never rewritten:
+and is created exclusively, never rewritten; a name off the pattern is skipped and logged:
 - ``cli/<stamp>/<ICAO>_<year>.json.gz``
 - ``metar/<first>_<last>.<stamp>.csv``
 - ``afos/<D+1>.<stamp>.json.gz``
 - ``venue/<D>.<stamp>.tsv``
 - ``manifest.jsonl``
-- ``state.json`` (the watermark)
+- ``state.json`` (the watermark and the window start)
 - ``daily/<D>.json``: the DERIVED join, rebuilt each run.
 
 Exit codes:
 - 0: done;
 - 3: stopped (non-200, an invalid body, STOPPED, a tripwire hit, a non-IEM URL);
-- 4: a network error;
-- 5: the tripwire is blind (a journal unreadable, or a book silent for 30 min);
+- 4: a network error or the run deadline;
+- 5: the tripwire is blind;
 - 6: another run holds the lock.
 """
 
@@ -109,12 +122,23 @@ PRECHECK_FIRST = timedelta(hours=6)
 PRECHECK_CAP = timedelta(hours=26)
 CONTROL_LOOKBACK = timedelta(minutes=30)
 URLOPEN_S, JOURNAL_S, DOCKER_S = 60, 30, 60
+TIMEOUT_START_S = 4800  # equal to the unit's TimeoutStartSec (a test pins it)
+DEADLINE_MARGIN_S = 300
+ERROR_BODY_MAX = 2048
 USER_AGENT = "sibyl-research weather-v4-next capture (github.com/sibyl-o)"
 METAR_HEADER = "station,valid,metar"
 UNITS = ("sibyl-paper-weather", "sibyl-paper-weather-ensemble")
 DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/v4_forward/capture")
 _404 = re.compile(r"\b404\b")
 PARTS = ("cli", "metar", "afos", "venue")
+_STAMP = r"(\d{8}T\d{6}Z)"
+_DAY = r"(\d{4}-\d{2}-\d{2})"
+_SNAP_DIR = re.compile(rf"^{_STAMP}$")
+_SNAP_FILE = re.compile(r"^(K[A-Z]{3})_(\d{4})\.json\.gz$")
+_METAR_FILE = re.compile(rf"^{_DAY}_{_DAY}\.{_STAMP}\.csv$")
+_AFOS_FILE = re.compile(rf"^{_DAY}\.{_STAMP}\.json\.gz$")
+_VENUE_FILE = re.compile(rf"^{_DAY}\.{_STAMP}\.tsv$")
+_CLI_KEYS = ("valid", "high", "high_time", "product")
 
 
 class Stop(Exception):
@@ -148,6 +172,14 @@ def check_iem(url: str) -> None:
         raise Stop(3, f"refusing a non-IEM URL: {url}")
 
 
+def _error_body(exc: urllib.error.HTTPError) -> bytes:
+    """A bounded, best-effort read: a body that cannot be read never hides the status."""
+    try:
+        return exc.read(ERROR_BODY_MAX) or b""
+    except Exception:  # noqa: BLE001 - IncompleteRead, a reset, anything: the status still stands
+        return b""
+
+
 def fetch_url(url: str) -> tuple[int, bytes]:
     check_iem(url)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -156,7 +188,7 @@ def fetch_url(url: str) -> tuple[int, bytes]:
             check_iem(resp.geturl())
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()[:200]
+        return exc.code, _error_body(exc)
 
 
 # ── the tripwire: gmk's own weather books ───────────────────────────────────────────────
@@ -286,17 +318,20 @@ def single_instance(root: Path) -> Iterator[None]:
         yield
 
 
-# ── body validation (parse before store) ────────────────────────────────────────────────
+# ── body validation (parse before store; every key derive reads) ────────────────────────
 
 
 def check_cli(body: bytes) -> str | None:
+    """An EMPTY station-year (``results: []``, e.g. on Jan 1) is valid: a label gap, reported."""
     try:
         rows = json.loads(body)["results"]
-        if not isinstance(rows, list) or not rows:
-            return "no CLI rows"
+        if not isinstance(rows, list):
+            return "CLI results is not a list"
         for r in rows:
+            missing = [k for k in _CLI_KEYS if k not in r]
+            if missing:
+                return f"CLI row lacks {missing}"
             date.fromisoformat(r["valid"])
-            r["high"]  # noqa: B018 - the key must exist ("M" when missing)
     except (ValueError, KeyError, TypeError) as exc:
         return f"CLI body unparseable ({type(exc).__name__})"
     return None
@@ -304,16 +339,21 @@ def check_cli(body: bytes) -> str | None:
 
 def check_metar(body: bytes) -> str | None:
     try:
-        rows = list(csv.DictReader(io.StringIO(body.decode())))
-        if body.decode().splitlines()[0].strip() != METAR_HEADER:
+        text = body.decode()
+        lines = text.splitlines()
+        if not lines or lines[0].strip() != METAR_HEADER:
             return "METAR header differs"
+        rows = list(csv.reader(io.StringIO(text)))[1:]
         if not rows:
             return "METAR body has no data row"
         for r in rows:
-            datetime.strptime(r["valid"], "%Y-%m-%d %H:%M")
-            if not r["station"] or r["metar"] is None:
-                return "METAR row incomplete"
-    except (ValueError, KeyError, IndexError, UnicodeDecodeError) as exc:
+            if len(r) != 3:
+                return f"METAR row has {len(r)} fields, not 3"
+            station, valid, metar_text = r
+            if not station or not metar_text:
+                return "METAR row lacks a station or a report"
+            datetime.strptime(valid, "%Y-%m-%d %H:%M")
+    except (ValueError, UnicodeDecodeError) as exc:
         return f"METAR body unparseable ({type(exc).__name__})"
     return None
 
@@ -324,7 +364,9 @@ def check_afos(body: bytes) -> str | None:
         if not isinstance(rows, list) or not rows:
             return "no AFOS rows"
         for r in rows:
-            datetime.fromisoformat(r["entered"].replace("Z", "+00:00"))
+            entered = datetime.fromisoformat(r["entered"].replace("Z", "+00:00"))
+            if entered.tzinfo is None:
+                return "AFOS entered is not tz-aware"
             if not r["pil"] or not r["product_id"]:
                 return "AFOS row incomplete"
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -356,6 +398,7 @@ class Runner:
         self.root, self.fetch, self.trip, self.sleep, self.out = root, fetch, trip, sleep, out
         self.min_interval, self.now, self.monotonic = min_interval, now, monotonic
         self.started = now()
+        self.t0 = monotonic()
         self.made = 0
         self.last: float | None = None
         self.trip_state = "unchecked"
@@ -364,8 +407,11 @@ class Runner:
         with open(self.root / "STOPPED", "a") as fh:
             fh.write(f"{stamp(self.now())} {reason}\n")
 
-    def check_trip(self, count_since: datetime) -> None:
-        control_since = min(count_since, self.now() - CONTROL_LOOKBACK)
+    def check_trip(self, count_since: datetime) -> datetime:
+        """Raise on a hit or a blind tripwire; return the instant the check STARTED, i.e. the
+        time through which the journals were read (the watermark)."""
+        began = self.now()
+        control_since = began - CONTROL_LOOKBACK  # the LAST 30 min, whatever the window
         row = self.trip(count_since, control_since)
         shown = (
             None
@@ -386,12 +432,15 @@ class Runner:
             self.stopped(f"tripwire {shown}")
             raise Stop(3, f"gmk tripwire fired: {shown}")
         self.trip_state = "clean"
+        return began
 
     def get(self, url: str, path: Path, check: Callable[[bytes], str | None], gz: bool) -> None:
         if path.exists():
             return
         if (self.root / "STOPPED").exists():
             raise Stop(3, "STOPPED exists")
+        if self.monotonic() - self.t0 > TIMEOUT_START_S - DEADLINE_MARGIN_S:
+            raise Stop(4, f"run deadline: over {TIMEOUT_START_S - DEADLINE_MARGIN_S} s")
         if self.made and self.made % TRIP_EVERY == 0:
             self.check_trip(self.started)
         if self.last is not None:
@@ -413,7 +462,7 @@ class Runner:
         rec.update(status=status, bytes=len(body), sha256=hashlib.sha256(body).hexdigest())
         self._log(rec)
         if status != 200:
-            self.stopped(f"HTTP {status} {url}")
+            self.stopped(f"HTTP {status} {url} body={body[:200]!r}")
             raise Stop(3, f"HTTP {status} on {url}")
         reason = check(body)
         if reason is not None:
@@ -445,93 +494,171 @@ def window(now: datetime) -> list[date]:
 
 
 class Raw:
-    """The raw files under the root, indexed by fetch instant."""
+    """The raw files under the root, indexed by fetch instant. A name off the strict pattern
+    is skipped and logged (once per run), never a crash."""
 
-    def __init__(self, root: Path) -> None:
-        self.root = root
+    def __init__(self, root: Path, out: Callable[[str], None] = print) -> None:
+        self.root, self.out = root, out
+        self.logged: set[str] = set()
+
+    def _stray(self, p: Path) -> None:
+        if str(p) not in self.logged:
+            self.logged.add(str(p))
+            self.out(f"skipping a stray name under the capture root: {p}")
+
+    def _scan(self, sub: str, pattern: re.Pattern[str]) -> list[tuple[re.Match[str], Path]]:
+        d = self.root / sub
+        out = []
+        for p in sorted(d.iterdir()) if d.exists() else []:
+            m = pattern.match(p.name)
+            if m is None or not p.is_file():
+                self._stray(p)
+                continue
+            out.append((m, p))
+        return out
 
     def cli_snapshots(self) -> list[tuple[datetime, Path]]:
         d = self.root / "cli"
-        snaps = [(parse_stamp(p.name), p) for p in d.iterdir() if p.is_dir()] if d.exists() else []
+        snaps = []
+        for p in sorted(d.iterdir()) if d.exists() else []:
+            if not (_SNAP_DIR.match(p.name) and p.is_dir()):
+                self._stray(p)
+                continue
+            snaps.append((parse_stamp(p.name), p))
         return sorted(snaps)
+
+    def snapshot_files(self, snap: Path) -> list[tuple[str, int, Path]]:
+        out = []
+        for p in sorted(snap.iterdir()):
+            m = _SNAP_FILE.match(p.name)
+            if m is None or not p.is_file():
+                self._stray(p)
+                continue
+            out.append((m[1], int(m[2]), p))
+        return out
 
     def metar_files(self) -> list[tuple[date, date, datetime, Path]]:
         out = []
-        for p in sorted((self.root / "metar").glob("*.csv")):
-            span, ts = p.stem.rsplit(".", 1)
-            a, b = span.split("_")
-            out.append((date.fromisoformat(a), date.fromisoformat(b), parse_stamp(ts), p))
+        for m, p in self._scan("metar", _METAR_FILE):
+            try:
+                out.append(
+                    (date.fromisoformat(m[1]), date.fromisoformat(m[2]), parse_stamp(m[3]), p)
+                )
+            except ValueError:
+                self._stray(p)
         return out
 
-    def _dated(self, sub: str, key: date, suffix: str) -> list[tuple[datetime, Path]]:
-        found = (self.root / sub).glob(f"{key.isoformat()}.*{suffix}")
-        return sorted((parse_stamp(p.name[11 : -len(suffix)]), p) for p in found)
+    def _dated(self, sub: str, pattern: re.Pattern[str], key: date) -> list[tuple[datetime, Path]]:
+        out = []
+        for m, p in self._scan(sub, pattern):
+            try:
+                if date.fromisoformat(m[1]) == key:
+                    out.append((parse_stamp(m[2]), p))
+            except ValueError:
+                self._stray(p)
+        return sorted(out)
 
     def afos(self, day: date) -> list[tuple[datetime, Path]]:
-        return self._dated("afos", day + timedelta(days=1), ".json.gz")
+        return self._dated("afos", _AFOS_FILE, day + timedelta(days=1))
 
     def venue(self, day: date) -> list[tuple[datetime, Path]]:
-        return self._dated("venue", day, ".tsv")
+        return self._dated("venue", _VENUE_FILE, day)
 
     def parts(self, day: date) -> dict[str, bool]:
         t = ready_at(day)
-        names = {f"{s.icao}_{day.year}.json.gz" for s in STATIONS}
+        names = {(s.icao, day.year) for s in STATIONS}
         cli = any(
-            ts >= t and names <= {p.name for p in d.iterdir()} for ts, d in self.cli_snapshots()
+            ts >= t and names <= {(icao, y) for icao, y, _ in self.snapshot_files(d)}
+            for ts, d in self.cli_snapshots()
         )
         metar = any(a <= day <= b and ts >= t for a, b, ts, _ in self.metar_files())
+        venue = any(ts >= t and fw.venue_decided(p.read_text(), day) for ts, p in self.venue(day))
         return {
             "cli": cli,
             "metar": metar,
             "afos": any(ts >= t for ts, _ in self.afos(day)),
-            "venue": any(ts >= t for ts, _ in self.venue(day)),
+            "venue": venue,
         }
 
 
-def precheck_since(root: Path, now: datetime) -> datetime:
-    """The last successful run's end, capped at 26 h back; 6 h back on a first run."""
+def load_state(root: Path) -> dict:
     try:
-        last = datetime.fromisoformat(json.loads((root / "state.json").read_text())["last_end"])
-    except (OSError, ValueError, KeyError, TypeError):
+        state = json.loads((root / "state.json").read_text())
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def precheck_since(root: Path, now: datetime, out: Callable[[str], None] = print) -> datetime:
+    """Since the last successful check, capped at 26 h. A BRAND-NEW root (no manifest) uses
+    6 h; an existing root without a usable watermark uses the full 26 h, with a log line."""
+    raw = load_state(root).get("last_end")
+    try:
+        last = datetime.fromisoformat(raw) if isinstance(raw, str) else None
+    except ValueError:
+        last = None
+    if last is not None and last.tzinfo is not None and last <= now:
+        return max(last, now - PRECHECK_CAP)
+    if not (root / "manifest.jsonl").exists():
         return now - PRECHECK_FIRST
-    return max(last, now - PRECHECK_CAP)
+    out(f"state.json has no usable watermark ({raw!r}): checking the last 26 h")
+    return now - PRECHECK_CAP
 
 
-def derive(root: Path, days: list[date]) -> dict[date, dict]:
-    """Rebuild each day's join from raw (no HTTP), with loads windowed to ``days``."""
+def _read_metar(p: Path) -> dict[tuple[str, datetime], list[fw.Row]]:
+    groups: dict[tuple[str, datetime], list[fw.Row]] = {}
+    for row in csv.reader(io.StringIO(p.read_text())):
+        if row == METAR_HEADER.split(","):
+            continue
+        station, valid, text = row
+        obs = datetime.strptime(valid, "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
+        groups.setdefault((station, obs), []).append((station, obs, text))
+    return groups
+
+
+def derive(root: Path, days: list[date], out: Callable[[str], None] = print) -> dict[date, dict]:
+    """Rebuild each day's join from raw, with no HTTP. Each day reads ONLY files fetched after
+    its own readiness instant; for METAR, the latest such file wins per (station, valid)."""
     if not days:
         return {}
-    raw = Raw(root)
-    oldest = ready_at(days[0])
-    latest: dict[str, dict[str, dict]] = {}
-    history: dict[str, dict[str, list]] = {}
-    for ts, snap in raw.cli_snapshots():
-        if ts < oldest:
-            continue
-        for f in sorted(snap.glob("*.json.gz")):
-            icao = f.name.split("_")[0]
-            crows = fw.cli_rows(json.loads(gzip.decompress(f.read_bytes())))
-            latest.setdefault(icao, {}).update(crows)
-            for d in days:
-                r = crows.get(d.isoformat())
+    raw = Raw(root, out)
+    first_t = ready_at(days[0])
+    snaps = [(ts, snap) for ts, snap in raw.cli_snapshots() if ts >= first_t]
+    cli_cache: dict[Path, dict[str, dict]] = {}
+
+    def cli_of(p: Path) -> dict[str, dict]:
+        if p not in cli_cache:
+            cli_cache[p] = fw.cli_rows(json.loads(gzip.decompress(p.read_bytes())))
+        return cli_cache[p]
+
+    metar = [
+        f for f in raw.metar_files() if f[2] >= first_t and f[1] >= days[0] and f[0] <= days[-1]
+    ]
+    metar_cache: dict[Path, dict[tuple[str, datetime], list[fw.Row]]] = {}
+    result = {}
+    for d in days:
+        t, key = ready_at(d), d.isoformat()
+        latest: dict[str, dict[str, dict]] = {}
+        history: dict[str, list] = {}
+        for ts, snap in snaps:
+            if ts < t:
+                continue  # a snapshot from before readiness may hold a preliminary row
+            for icao, year, p in raw.snapshot_files(snap):
+                r = cli_of(p).get(key) if year == d.year else None
                 if r is None:
                     continue
-                h = history.setdefault(icao, {}).setdefault(d.isoformat(), [])
+                latest[icao] = {key: r}
+                h = history.setdefault(icao, [])
                 if not h or h[-1][1:] != [r["high"], r["product"]]:
                     h.append([stamp(ts), r["high"], r["product"]])
-    lo, hi = fw.span_window(days)
-    rows: list[fw.Row] = []
-    for a, b, _, p in raw.metar_files():
-        if b < days[0] or a > days[-1]:
-            continue
-        for r in csv.DictReader(io.StringIO(p.read_text())):
-            obs = datetime.strptime(r["valid"], "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
-            if lo - fw.T24_WINDOW <= obs <= hi + fw.T24_WINDOW:
-                rows.append((r["station"], obs, r["metar"]))
-    idx = fw.index_rows(rows)
-    out = {}
-    for d in days:
-        t = ready_at(d)
+        chosen: dict[tuple[str, datetime], list[fw.Row]] = {}
+        for a, b, ts, p in sorted(metar, key=lambda f: f[2]):
+            if ts < t or not a <= d <= b:
+                continue
+            if p not in metar_cache:
+                metar_cache[p] = _read_metar(p)
+            chosen.update(metar_cache[p])  # a later file replaces an earlier one per key
+        idx = fw.index_rows(row for rows in chosen.values() for row in rows)
         af = [p for ts, p in raw.afos(d) if ts >= t]
         afos = (
             fw.cli_morning_issuances(json.loads(gzip.decompress(af[-1].read_bytes())), d)
@@ -542,10 +669,10 @@ def derive(root: Path, days: list[date]) -> dict[date, dict]:
         venue = fw.venue_values(vf[-1].read_text(), d) if vf else None
         j = fw.join_day(d, latest, idx, venue, afos)
         for s in j["stations"]:
-            s["cli_history"] = history.get(s["icao"], {}).get(d.isoformat(), [])
-        put_atomic(root / "daily" / f"{d.isoformat()}.json", json.dumps(j, indent=1) + "\n")
-        out[d] = j
-    return out
+            s["cli_history"] = history.get(s["icao"], [])
+        put_atomic(root / "daily" / f"{key}.json", json.dumps(j, indent=1) + "\n")
+        result[d] = j
+    return result
 
 
 def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, trip: str) -> str:
@@ -574,6 +701,19 @@ def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, t
     )
 
 
+def _venue_state(j: dict, parts: dict[str, bool], err: str | None) -> str:
+    if err is not None:
+        return err
+    decided = sum(1 for s in j["stations"] if s["venue_values"])
+    if parts["venue"]:
+        return f"OK({decided})"
+    return (
+        f"PENDING({decided})"
+        if any(s["venue_values"] is not None for s in j["stations"])
+        else "NONE"
+    )
+
+
 def run_daily(
     r: Runner, venue_fn: Callable[[date], tuple[int | None, str, str]] = gmk_venue
 ) -> list[date]:
@@ -581,16 +721,29 @@ def run_daily(
     if (root / "STOPPED").exists():
         raise Stop(3, f"STOPPED exists ({root / 'STOPPED'}): remove it by hand after reading it")
     with single_instance(root):
+        if (root / "STOPPED").exists():  # written by a run that held the lock a moment ago
+            raise Stop(
+                3, f"STOPPED exists ({root / 'STOPPED'}): remove it by hand after reading it"
+            )
         now = r.now()
+        run_stamp = stamp(now)  # the post-lock instant: every raw file of this run carries it
         win = window(now)
         nxt = latest_ready(now) + timedelta(days=1)
         r.out(f"deferred {nxt.isoformat()}: ready at {stamp(ready_at(nxt))}")
-        raw = Raw(root)
-        aged = (win[0] if win else nxt) - timedelta(days=1)
-        if aged >= FIRST_DAY and not all(raw.parts(aged).values()):
-            r.out(
-                f"v4-forward SUMMARY gap day={aged.isoformat()} aged out of the window unacquired"
-            )
+        raw = Raw(root, r.out)
+        state = load_state(root)
+        try:
+            prev = date.fromisoformat(state["win0"]) if "win0" in state else FIRST_DAY
+        except (TypeError, ValueError):
+            prev = FIRST_DAY
+        upto = win[0] if win else nxt
+        d = max(prev, FIRST_DAY)
+        while d < upto:
+            if not all(raw.parts(d).values()):
+                r.out(
+                    f"v4-forward SUMMARY gap day={d.isoformat()} aged out of the window unacquired"
+                )
+            d += timedelta(days=1)
         parts = {d: raw.parts(d) for d in win}
         todo = [d for d in win if not all(parts[d].values())]
         shown = ([d.isoformat() for d in win], [d.isoformat() for d in todo])
@@ -598,17 +751,24 @@ def run_daily(
         pending: BaseException | None = None
         try:
             if todo:
-                _acquire_iem(r, raw, todo, parts, precheck_since(root, now))
+                _acquire_iem(r, todo, parts, precheck_since(root, now, r.out), run_stamp)
         except BaseException as exc:  # noqa: BLE001 - re-raised below, after the final check
             pending = exc
+        checked: datetime | None = None
         if r.made:
             try:
-                r.check_trip(r.started)
+                checked = r.check_trip(r.started)
             except Stop as s:
-                pending = pending or s
+                pending = pending or s  # the FIRST stop decides the exit code
+        if checked is not None:
+            state["last_end"] = checked.isoformat()
+        if pending is None and win:
+            state["win0"] = win[0].isoformat()
+        if checked is not None or (pending is None and win):
+            put_atomic(root / "state.json", json.dumps(state) + "\n")
         if pending is not None:
             raise pending
-        venue_state: dict[date, str] = {}
+        errs: dict[date, str] = {}
         for d in todo:
             if parts[d]["venue"]:
                 continue
@@ -618,28 +778,24 @@ def run_daily(
                     root / "venue" / f"{d.isoformat()}.{stamp(r.now())}.tsv", text.encode()
                 )
             else:
-                venue_state[d] = f"ERR(rc={rc}: {err})"
+                errs[d] = f"ERR(rc={rc}: {err})"
                 r.out(f"venue query failed for {d.isoformat()}: rc={rc} {err}")
-        joins = derive(root, win)
+        joins = derive(root, win, r.out)
         for d in todo:
             p = raw.parts(d)
-            vs = venue_state.get(d) or (
-                f"OK({sum(1 for s in joins[d]['stations'] if s['venue_values'] is not None)})"
-                if p["venue"]
-                else "NONE"
+            r.out(
+                summary_line(
+                    joins[d], p, _venue_state(joins[d], p, errs.get(d)), r.made, r.trip_state
+                )
             )
-            r.out(summary_line(joins[d], p, vs, r.made, r.trip_state))
-        if r.made:
-            put_atomic(root / "state.json", json.dumps({"last_end": r.now().isoformat()}) + "\n")
         return todo
 
 
 def _acquire_iem(
-    r: Runner, raw: Raw, todo: list[date], parts: dict[date, dict[str, bool]], since: datetime
+    r: Runner, todo: list[date], parts: dict[date, dict[str, bool]], since: datetime, run: str
 ) -> None:
     root = r.root
     r.check_trip(since)
-    run = stamp(r.started)
     for year in sorted({d.year for d in todo if not parts[d]["cli"]}):
         for st in STATIONS:
             path = root / "cli" / run / f"{st.icao}_{year}.json.gz"

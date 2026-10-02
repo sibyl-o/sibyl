@@ -15,7 +15,9 @@ Sources are LABELS and observations only; no venue price is read here.
   can be fetched later in a batch.
 - ``cli_high`` is IEM's LATEST issuance for the day (``json/cli.py`` keeps one row per day).
 - gmk's ``venue_determination`` (read-only) holds the venue's ``expiration_value``. It covers
-  5 series only (CHI, DEN, LAX, MIA, NY) from 2026-09-17.
+  5 series only (CHI, DEN, LAX, MIA, NY) from 2026-09-17. Only a row whose status is DECIDED
+  (``finalized`` or ``determined``) with a non-empty value counts: on gmk, 2026-10-02, every
+  ``active``/``closed`` row has an empty value, and so do some decided ones.
 
 THE METAR DAY MAX is the maximum over the climate day's readings: the T-group in tenths of °C
 where present, otherwise whole °C (``metar.temp_c``), in °F. It is rounded half-up to whole
@@ -44,8 +46,9 @@ AFOS_URL = "https://mesonet.agron.iastate.edu/api/1/nws/afos/list.json"
 #: The CLI for day D is issued after the station's LST day ends, in the early morning local
 #: of D+1; the same PIL issued later on D+1 is D+1's own afternoon preliminary, and one issued
 #: on D before the LST day ends is D's evening preliminary. 17:00Z is 13:00 EDT / 12:00 EST and
-#: 10:00 PDT / 09:00 PST: after every morning issuance in both DST states, before any
-#: afternoon one.
+#: 10:00 PDT / 09:00 PST. MEASURED on the 2026-08-30 AFOS list only (EDT/PDT): every morning
+#: issuance before it, every afternoon one after. A winter (EST/PST) real-bytes check is a
+#: follow-up after 2026-11-01.
 MORNING_END_UTC = time(17, 0)
 T24_WINDOW = timedelta(minutes=60)
 _T24 = re.compile(r"(?:^|\s)4([01])(\d{3})([01])(\d{3})(?=\s|$)")
@@ -141,7 +144,7 @@ def metar_day(rows: Sequence[Row], station: Station, day: date) -> dict:
     """One station's climate-day summary from its ``index_rows`` list (sorted by obs)."""
     start, end = climate_day_utc(station.tz, day)
     temps: list[tuple[datetime, float, bool]] = []
-    t24: tuple[timedelta, float] | None = None
+    t24: tuple[timedelta, float, bool] | None = None
     chosen: dict[datetime, tuple[float, bool, bool]] = {}  # obs -> (temp_c, tenths, is_cor)
     keys = [r[1] for r in rows]
     lo = bisect.bisect_left(keys, start - T24_WINDOW)
@@ -150,12 +153,11 @@ def metar_day(rows: Sequence[Row], station: Station, day: date) -> dict:
         if sid != station.iem_id:
             continue
         g = t24_max_c(text)
-        if (
-            g is not None
-            and abs(obs - end) <= T24_WINDOW
-            and (t24 is None or abs(obs - end) < t24[0])
-        ):
-            t24 = (abs(obs - end), g)
+        if g is not None and abs(obs - end) <= T24_WINDOW:
+            cand = (abs(obs - end), g, " COR " in f" {text} ")
+            # nearest the day's end wins; at the same distance a COR replaces the original
+            if t24 is None or cand[0] < t24[0] or (cand[0] == t24[0] and cand[2] and not t24[2]):
+                t24 = cand
         if not (start <= obs < end):
             continue
         t = metar.temp_c(text)
@@ -185,21 +187,35 @@ def event_suffix(day: date) -> str:
     return f"{day.year % 100:02d}{_MONTHS[day.month - 1]}{day.day:02d}"
 
 
-def venue_values(tsv: str, day: date) -> dict[str, list[str]]:
-    """``venue_determination`` rows (ticker, status, result, expiration_value) → per series the
-    sorted distinct non-empty expiration values of that day's markets."""
-    out: dict[str, set[str]] = {}
+VENUE_DECIDED = frozenset({"finalized", "determined"})
+
+
+def _venue_rows(tsv: str, day: date) -> dict[str, list[tuple[str, str]]]:
+    """Per series, the (status, value) of each of ``day``'s legs."""
+    out: dict[str, list[tuple[str, str]]] = {}
     tok = f"-{event_suffix(day)}-"
     for line in tsv.splitlines():
         parts = line.split("|")
         if len(parts) < 4 or tok not in parts[0]:
             continue
-        series = parts[0].split("-", 1)[0]
-        if parts[3].strip():
-            out.setdefault(series, set()).add(parts[3].strip())
-        else:
-            out.setdefault(series, set())
-    return {k: sorted(v) for k, v in sorted(out.items())}
+        out.setdefault(parts[0].split("-", 1)[0], []).append((parts[1].strip(), parts[3].strip()))
+    return out
+
+
+def venue_values(tsv: str, day: date) -> dict[str, list[str]]:
+    """``venue_determination`` rows (ticker, status, result, expiration_value) → per series the
+    sorted distinct non-empty values of that day's DECIDED legs (``[]`` until one decides)."""
+    return {
+        series: sorted({v for status, v in rows if status in VENUE_DECIDED and v})
+        for series, rows in sorted(_venue_rows(tsv, day).items())
+    }
+
+
+def venue_decided(tsv: str, day: date) -> bool:
+    """True when ``day`` has venue rows and EVERY series present has a decided, non-empty value
+    (#2472 R1). Until then the venue part is not acquired, so it is re-queried (locally)."""
+    values = venue_values(tsv, day)
+    return bool(values) and all(values.values())
 
 
 def join_day(
