@@ -74,11 +74,12 @@ def test_build_writes_both_files_and_a_label_blind_report(tmp_path) -> None:
     assert wb.main(args) == 0
     rows = [json.loads(x) for x in (out / "train_prime.jsonl").read_text().splitlines()]
     assert len(rows) == 1 and rows[0]["event"] == "KXHIGHCHI-26MAY05"
-    assert rows[0]["reasons"] == ["no_txn", "a_unbracketed"]  # no NBM files held
+    # 2026-05-05 is excluded whole (correction (7)); its own reasons follow.
+    assert rows[0]["reasons"] == ["bulletin_not_real_time", "no_txn", "a_unbracketed"]
     assert (out / "test.jsonl").read_text() == ""
     rep = json.loads((out / "build_report.json").read_text())["splits"]
     assert rep["train_prime"]["events"] == 1 and rep["train_prime"]["excluded_primary"] == {
-        "no_txn": 1
+        "bulletin_not_real_time": 1
     }
     assert rep["train_prime"]["a_unbracketed"] == "1 of 1"
     assert rep["train_prime"]["sha256"] == wb._sha(out / "train_prime.jsonl")

@@ -128,3 +128,15 @@ def test_the_nbm_landing_qa() -> None:
     assert _row(last_modified=early)["nbm_landed_by_t_c"] is True
     assert _row(last_modified=late)["nbm_landed_by_t_c"] is False
     assert _row()["nbm_landed_by_t_c"] is None  # no stamps: not checked
+
+
+def test_a_date_whose_bulletin_is_not_real_time_is_excluded_whole() -> None:
+    """Pre-unseal correction (7): 2026-05-05's bucket NBS differs from the real-time copy."""
+    row = bd.apply_date_exclusions(_row())
+    assert row["excluded"] == "bulletin_not_real_time" and row["reasons"] == [
+        "bulletin_not_real_time"
+    ]
+    assert bd.apply_date_exclusions(row) == row  # idempotent
+    other = {**_row(), "day": "2026-05-06"}
+    assert bd.apply_date_exclusions(other) == other
+    assert bd.REASONS[0] == "bulletin_not_real_time"
