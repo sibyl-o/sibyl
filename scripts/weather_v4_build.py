@@ -118,16 +118,18 @@ def cmd_build(args: argparse.Namespace) -> int:
             legs = bd.event_legs(args.archive, split_dir, st.series, event)
             readings = bd.iem_readings(args.iem, day, st.tz)
             rows.append(
-                bd.assemble(
-                    st.series,
-                    event,
-                    day,
-                    name,
-                    legs,
-                    readings,
-                    store.loader("nbs", st.icao),
-                    store.loader("nbh", st.icao),
-                    store.last_modified,
+                bd.apply_date_exclusions(
+                    bd.assemble(
+                        st.series,
+                        event,
+                        day,
+                        name,
+                        legs,
+                        readings,
+                        store.loader("nbs", st.icao),
+                        store.loader("nbh", st.icao),
+                        store.last_modified,
+                    )
                 )  # fmt: skip
             )
         path = args.out / f"{name}.jsonl"

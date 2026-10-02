@@ -28,7 +28,15 @@ from sibyl.research.weather_v4 import nbm_text as nt
 from sibyl.research.weather_v4.climate_day import climate_day_utc, cutoff_utc
 from sibyl.research.weather_v4.stations import BY_SERIES
 
+#: Pre-unseal correction (7), #2445: a date is excluded whole when its open-data feature bulletin
+#: is shown to differ from the real-time disseminated bulletin (independent copy: IEM NBS 12Z).
+#: Applied at date level by the build CLI (``apply_date_exclusions``), not inside ``assemble``.
+NOT_REAL_TIME_DATES = {
+    "2026-05-05": "https://github.com/sibyl-o/sibyl/issues/2445#issuecomment-5955705117",
+}
+
 REASONS = (
+    "bulletin_not_real_time",
     "not_a_partition",
     "no_common_candle",
     "t_c_too_early",
@@ -157,3 +165,11 @@ def event_legs(root: Path, split: str, series: str, event: str) -> list[ds.Leg]:
 def iem_readings(iem_root: Path, day: date, tz: str) -> list[metar.Reading]:
     path = iem_root / f"{day:%Y%m%d}_{cutoff_utc(tz, day):%H%M}Z.csv"
     return metar.parse_iem_csv(path.read_text()) if path.exists() else []
+
+
+def apply_date_exclusions(row: dict) -> dict:
+    """Correction (7): a row on a NOT_REAL_TIME_DATES date is excluded, that reason first."""
+    if row["day"] not in NOT_REAL_TIME_DATES or "bulletin_not_real_time" in row["reasons"]:
+        return row
+    reasons = ["bulletin_not_real_time", *row["reasons"]]
+    return {**row, "reasons": reasons, "excluded": reasons[0]}
