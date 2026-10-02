@@ -97,10 +97,18 @@ def test_the_cheap_tail_fee_is_not_a_whole_cent() -> None:
 def test_member_verdicts_and_the_sample_floor() -> None:
     ok = {"passes": True}
     bad = {"passes": False}
-    assert st.member_verdict({"lb": 0.001, "mu": 0.010}, ok) == "GO-BUILD"
-    assert st.member_verdict({"lb": 0.001, "mu": 0.0099}, ok) == "GO-MEASURE"
-    assert st.member_verdict({"lb": 0.001, "mu": 0.02}, bad) == "GO-MEASURE"
-    assert st.member_verdict({"lb": 0.0, "mu": 0.02}, ok) == "NO-GO"
+    assert (
+        st.member_verdict({"lb": 0.001, "mu": 0.010, "dates": 59, "events": 1100}, ok) == "GO-BUILD"
+    )
+    assert (
+        st.member_verdict({"lb": 0.001, "mu": 0.0099, "dates": 59, "events": 1100}, ok)
+        == "GO-MEASURE"
+    )
+    assert (
+        st.member_verdict({"lb": 0.001, "mu": 0.02, "dates": 59, "events": 1100}, bad)
+        == "GO-MEASURE"
+    )
+    assert st.member_verdict({"lb": 0.0, "mu": 0.02, "dates": 59, "events": 1100}, ok) == "NO-GO"
     assert st.decision({"M1": "NO-GO", "M2": "GO-BUILD"}, 59, 1100) == "GO-BUILD"
     assert st.decision({"M1": "GO-MEASURE", "M2": "NO-GO"}, 59, 1100) == "GO-MEASURE"
     assert (
@@ -200,9 +208,26 @@ def test_an_empty_sample_has_no_statistic_and_a_clean_verdict() -> None:
 
 def test_member_reasons_follow_section_6() -> None:
     ok, bad = {"passes": True}, {"passes": False}
-    assert st.member_reason({"lb": 0.0, "mu": 0.02}, ok) == "gain criterion unmet (LB <= 0)"
     assert (
-        st.member_reason({"lb": 0.001, "mu": 0.005}, ok) == "gain criterion unmet (mu < Delta_min)"
+        st.member_reason({"lb": 0.0, "mu": 0.02, "dates": 59, "events": 1100}, ok)
+        == "gain criterion unmet (LB <= 0)"
     )
-    assert st.member_reason({"lb": 0.001, "mu": 0.02}, bad) == "cost check failed"
-    assert st.member_reason({"lb": 0.001, "mu": 0.02}, ok) is None
+    assert (
+        st.member_reason({"lb": 0.001, "mu": 0.005, "dates": 59, "events": 1100}, ok)
+        == "gain criterion unmet (mu < Delta_min)"
+    )
+    assert (
+        st.member_reason({"lb": 0.001, "mu": 0.02, "dates": 59, "events": 1100}, bad)
+        == "cost check failed"
+    )
+    assert st.member_reason({"lb": 0.001, "mu": 0.02, "dates": 59, "events": 1100}, ok) is None
+
+
+def test_the_sample_floor_is_per_member() -> None:
+    ok = {"passes": True}
+    small = {"lb": 0.01, "mu": 0.02, "dates": 29, "events": 1100}
+    few = {"lb": 0.01, "mu": 0.02, "dates": 59, "events": 299}
+    assert st.member_verdict(small, ok) == "NO-GO" and st.member_verdict(few, ok) == "NO-GO"
+    assert st.member_reason(small, ok) == "insufficient sample (29 dates, 1100 events)"
+    assert st.member_reason(few, ok) == "insufficient sample (59 dates, 299 events)"
+    assert st.member_verdict({**small, "dates": 30, "events": 300}, ok) == "GO-BUILD"
