@@ -170,7 +170,7 @@ def _display_crypto_scan(summary: Any, output: str | None) -> None:
         table.add_column("Bid", justify="right")
         table.add_column("Ask", justify="right")
         table.add_column("Vol", justify="right")
-        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+        for mkt in sorted(markets, key=lambda m: m.volume or 0, reverse=True):
             table.add_row(
                 mkt.ticker,
                 mkt.title[:50],
@@ -196,7 +196,7 @@ def _display_weather_scan(summary: Any, output: str | None) -> None:
         table.add_column("Bid", justify="right")
         table.add_column("Ask", justify="right")
         table.add_column("Vol", justify="right")
-        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+        for mkt in sorted(markets, key=lambda m: m.volume or 0, reverse=True):
             table.add_row(
                 mkt.ticker,
                 mkt.contract_type,
@@ -243,7 +243,7 @@ def _display_group_scan(summary: Any, output: str | None, label: str) -> None:
         table.add_column("Ask", justify="right")
         table.add_column("Vol", justify="right")
         table.add_column("OI", justify="right")
-        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+        for mkt in sorted(markets, key=lambda m: m.volume or 0, reverse=True):
             table.add_row(
                 mkt.ticker,
                 mkt.parsed.contract_type if mkt.parsed else "-",
@@ -306,7 +306,7 @@ def _display_economics_scan(summary: Any, output: str | None) -> None:
         table.add_column("Ask", justify="right")
         table.add_column("Vol", justify="right")
         table.add_column("OI", justify="right")
-        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+        for mkt in sorted(markets, key=lambda m: m.volume or 0, reverse=True):
             table.add_row(
                 mkt.ticker,
                 mkt.title[:50],
@@ -373,7 +373,7 @@ def _display_scan_summary(summary: Any, output: str | None) -> None:
         table.add_column("Ask", justify="right")
         table.add_column("Vol", justify="right")
         table.add_column("Parsed", justify="center")
-        for mkt in sorted(markets, key=lambda m: m.volume, reverse=True):
+        for mkt in sorted(markets, key=lambda m: m.volume or 0, reverse=True):
             parsed_icon = "[green]Y[/]" if mkt.parsed else "[dim]-[/]"
             table.add_row(
                 mkt.ticker,
@@ -406,7 +406,7 @@ def _display_scan_results(results: list, output: str | None) -> None:
     table.add_column("Ask", justify="right")
     table.add_column("Vol", justify="right")
     table.add_column("Type", style="yellow")
-    for mkt in sorted(results, key=lambda m: m.volume, reverse=True):
+    for mkt in sorted(results, key=lambda m: m.volume or 0, reverse=True):
         table.add_row(
             mkt.ticker,
             mkt.title[:50],

@@ -291,11 +291,73 @@ def test_market_data_missing_every_field_for_a_value_raises(drop):
     "drop",
     ["volume_fp", "open_interest_fp", "yes_bid_size_fp", "yes_ask_size_fp"],
 )
-def test_the_listing_missing_a_count_field_raises(drop):
+def test_a_listing_count_that_is_absent_reads_none_never_0_never_a_raise(drop):
+    # tau's ruling (#2473): weather discovery reads only the ticker from a listing, under
+    # one except per series, so a count it never reads must not be able to skip a series.
+    key = {
+        "volume_fp": "volume",
+        "open_interest_fp": "open_interest",
+        "yes_bid_size_fp": "yes_bid_size",
+        "yes_ask_size_fp": "yes_ask_size",
+    }[drop]
     market = _market()
     market.pop(drop)
-    with pytest.raises(_error()):
-        parse_market_listing(market)
+    got = parse_market_listing(market)
+    assert got[key] is None
+    assert got["ticker"] == TICKER
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "-1.00", "NaN"])
+def test_a_listing_count_that_cannot_be_read_reads_none(bad):
+    market = _market()
+    market["volume_fp"] = bad
+    got = parse_market_listing(market)
+    assert (got["ticker"], got["volume"], got["open_interest"]) == (TICKER, None, 1359)
+
+
+def test_a_listing_with_no_count_fields_keeps_its_ticker_and_prices():
+    market = _market()
+    for k in (
+        "volume_fp",
+        "volume_24h_fp",
+        "open_interest_fp",
+        "yes_bid_size_fp",
+        "yes_ask_size_fp",
+    ):
+        market.pop(k)
+    got = parse_market_listing(market)
+    assert (got["ticker"], got["yes_bid"], got["yes_ask"]) == (TICKER, 1, 2)
+    assert [got[k] for k in ("volume", "open_interest", "yes_bid_size", "yes_ask_size")] == [
+        None
+    ] * 4
+
+
+def test_weather_discovery_returns_the_same_tickers_when_counts_are_absent(monkeypatch):
+    # factory._discover_weather_contracts, driven: a markets page with no count fields
+    # yields every ticker, as origin/main did (it read the absent counts as 0).
+    from sibyl.cli import factory
+    from sibyl.exchanges.kalshi import auth as kauth
+    from sibyl.exchanges.kalshi import client as kclient
+
+    page = dict(_venue("markets_open_kxhighny.json"), cursor="")
+    for m in page["markets"]:
+        for k in (
+            "volume_fp",
+            "volume_24h_fp",
+            "open_interest_fp",
+            "yes_bid_size_fp",
+            "yes_ask_size_fp",
+        ):
+            m.pop(k, None)
+    events = {"events": [{"event_ticker": "KXHIGHNY-26OCT03"}], "cursor": ""}
+    # Discovery builds ONE client; build it before patching the class it would import.
+    built = _client({"/events": events, "/markets": page})
+    monkeypatch.setattr(kauth.KalshiAuth, "from_env", classmethod(lambda cls: MagicMock()))
+    monkeypatch.setattr(kclient, "KalshiClient", lambda **kw: built)
+
+    found = asyncio.run(factory._discover_weather_contracts())
+    tickers = [m["ticker"] for m in page["markets"]]
+    assert found == tickers * len(factory._WEATHER_SERIES)
 
 
 @pytest.mark.parametrize("drop", ["last_price_dollars", "volume_fp", "open_interest_fp"])
@@ -896,9 +958,9 @@ def _position_row(**over: Any) -> dict[str, Any]:
 
 def test_a_negative_market_count_raises():
     market = _market()
-    market["volume_fp"] = "-1.00"
+    market["volume_24h_fp"] = "-1.00"
     with pytest.raises(_error()):
-        parse_market_listing(market)
+        parse_market_data(market)
 
 
 def test_a_negative_resting_count_raises():

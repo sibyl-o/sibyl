@@ -590,6 +590,25 @@ def parse_event(data: dict) -> dict:
     }
 
 
+def _listing_count(data: dict, field: str) -> int | None:
+    """A listing's count field, floored, or None when the venue did not send a readable one.
+
+    NOT a raise, unlike every other parser here (tau's ruling, 2026-10-02, #2473). Weather
+    discovery reads only ``ticker`` from a listing, under one ``except`` per series, so a
+    raise on a count it never reads would skip the rest of that series' events, a new
+    failure mode on the weather v3 path before look-1. ``None`` is not 0: a consumer that
+    uses a count must treat it as unknown. An unreadable value is logged.
+    """
+    raw = data.get(field)
+    if raw is None:
+        return None
+    try:
+        return market_count(raw, field=field)
+    except KalshiPayloadError:
+        logger.warning("listing %s: unreadable %s %r -> None", data.get("ticker", "?"), field, raw)
+        return None
+
+
 def legacy_listing_price_cents(data: dict, field: str) -> Any:
     """LEGACY listing price conversion, kept BYTE-IDENTICAL through weather v3 look-1
     (about 2026-10-31; see #2473). Do not "fix" it before then.
@@ -620,9 +639,10 @@ def parse_market_listing(data: dict) -> dict:
     """Convert Kalshi market JSON to a lightweight dict for scanning.
 
     Includes key fields for contract discovery without full Contract parsing. Counts come
-    from ``*_fp`` (``volume`` is the total ``volume_fp``), each required by the spec, so an
-    absent one raises rather than reading as 0. The three PRICE fields (``yes_bid``,
-    ``yes_ask``, ``last_price``) keep the legacy conversion until weather v3 look-1: see
+    from ``*_fp`` (``volume`` is the total ``volume_fp``), floored; an absent or unreadable
+    count is ``None``, explicitly unknown, never 0 and never a raise (see
+    :func:`_listing_count`). The three PRICE fields (``yes_bid``, ``yes_ask``,
+    ``last_price``) keep the legacy conversion until weather v3 look-1: see
     :func:`legacy_listing_price_cents`.
     """
     ticker = data.get("ticker", "")
@@ -635,11 +655,11 @@ def parse_market_listing(data: dict) -> dict:
         "market_type": data.get("market_type", ""),
         "yes_bid": legacy_listing_price_cents(data, "yes_bid"),
         "yes_ask": legacy_listing_price_cents(data, "yes_ask"),
-        "yes_bid_size": market_count_field(data, "yes_bid_size_fp"),
-        "yes_ask_size": market_count_field(data, "yes_ask_size_fp"),
+        "yes_bid_size": _listing_count(data, "yes_bid_size_fp"),
+        "yes_ask_size": _listing_count(data, "yes_ask_size_fp"),
         "last_price": legacy_listing_price_cents(data, "last_price"),
-        "volume": market_count_field(data, "volume_fp"),
-        "open_interest": market_count_field(data, "open_interest_fp"),
+        "volume": _listing_count(data, "volume_fp"),
+        "open_interest": _listing_count(data, "open_interest_fp"),
         "expiry": data.get("expected_expiration_time"),
         "domain": _infer_domain(ticker),
         # Scalar-bracket geometry for bracket-aware discovery (Kalshi crypto =

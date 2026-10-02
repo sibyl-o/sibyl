@@ -592,16 +592,14 @@ def test_parse_market_listing_reads_fp_sizes() -> None:
     assert d["floor_strike"] == 349.5
 
 
-def test_parse_market_listing_sizes_are_required() -> None:
-    # The old parser read an absent size as 0, indistinguishable from an empty touch.
-    import pytest
-
-    from sibyl.exchanges.kalshi.schemas import KalshiPayloadError
-
+def test_parse_market_listing_absent_sizes_are_none() -> None:
+    # The old parser read an absent size as 0, indistinguishable from an empty touch. The
+    # listing reads it as None (unknown) and never raises: weather discovery reads only the
+    # ticker (#2473, tau's ruling).
     m = _market()
     del m["yes_bid_size_fp"]
-    with pytest.raises(KalshiPayloadError):
-        parse_market_listing(m)
+    d = parse_market_listing(m)
+    assert (d["ticker"], d["yes_bid_size"], d["yes_ask_size"]) == ("KXNFL-26-WIN-KC", None, 12)
 
 
 def test_parse_market_listing_settlement_passthroughs_round_trip() -> None:
