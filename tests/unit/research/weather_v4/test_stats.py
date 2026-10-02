@@ -61,23 +61,37 @@ def test_the_bootstrap_is_deterministic_for_a_seed_and_moves_with_it() -> None:
 @pytest.mark.parametrize(
     ("p", "bid", "ask", "y", "pnl"),
     [
-        (0.30, 10, 20, 1, 100 - 20 - 2),  # 30 - 20 - fee(20)=2 -> 8 >= 1: buy YES at 20; wins
-        (0.30, 10, 20, 0, -20 - 2),  # the same trade, losing
-        (0.05, 30, 40, 0, 100 - 70 - 2),  # NO at 70: 30 - 5 - fee(70)=2 = 23 >= 1; wins
-        (0.30, None, 20, 1, 78),  # no bid: YES still trades
+        # fee(20) = ceil(7*20*80/100) = 112 centicents = 1.12c
+        (0.30, 10, 20, 1, 100 - 20 - 1.12),  # 30 - 20 - 1.12 = 8.88 >= 1: buy YES at 20; wins
+        (0.30, 10, 20, 0, -20 - 1.12),  # the same trade, losing
+        # NO at 70: fee(70) = ceil(7*70*30/100) = 147 cc; 30 - 5 - 1.47 = 23.53 >= 1; wins
+        (0.05, 30, 40, 0, 100 - 70 - 1.47),
+        (0.30, None, 20, 1, 78.88),  # no bid: YES still trades
         (0.30, 25, None, 1, None),  # no ask, and NO does not qualify (25 - 30 < 1)
         (0.30, 30, 30, 1, None),  # locked: skipped
-        (0.30, 25, 28, 1, None),  # 30 - 28 - 2 = 0 < 1: no trade
+        (0.30, 25, 28, 1, None),  # fee(28) = 142 cc: 30 - 28 - 1.42 = 0.58 < 1: no trade
     ],
 )
 def test_the_cost_check_trade_rule(p, bid, ask, y, pnl) -> None:
-    assert st.trade_pnl(p, bid, ask, y) == pnl
+    got = st.trade_pnl(p, bid, ask, y)
+    assert got == (None if pnl is None else pytest.approx(pnl))
 
 
-def test_the_fee_is_ceiled_on_the_traded_price() -> None:
-    # fee(7) = ceil(7*7*93/10000) = 1, not 0: a 7c YES at p = 0.09 nets 9 - 7 - 1 = 1 >= 1.
-    assert st.trade_pnl(0.09, None, 7, 0) == -8
-    assert st.trade_pnl(0.085, None, 7, 0) is None
+@pytest.mark.parametrize(
+    ("price", "centicents"),
+    [(7, 46), (50, 175), (1, 7), (99, 7), (93, 46), (20, 112), (0, 0), (100, 0)],
+)
+def test_the_fee_rounds_up_to_a_centicent(price, centicents) -> None:
+    """Kalshi Fee Schedule (July 7, 2026): round up(0.07 x C x P x (1-P)) "such that the fee +
+    positionCost is rounded to a centicent" ($0.0001), NOT to the next cent."""
+    assert st.fee_centicents(price) == centicents
+
+
+def test_the_cheap_tail_fee_is_not_a_whole_cent() -> None:
+    # 0.46c at 7c: a 7c YES at p = 0.085 nets 8.5 - 7 - 0.46 = 1.04 >= 1 (a whole cent would
+    # make it 0.5 and block it); at p = 0.08 it nets 0.54 and does not trade.
+    assert st.trade_pnl(0.085, None, 7, 0) == pytest.approx(-7.46)
+    assert st.trade_pnl(0.08, None, 7, 0) is None
 
 
 def test_member_verdicts_and_the_sample_floor() -> None:
