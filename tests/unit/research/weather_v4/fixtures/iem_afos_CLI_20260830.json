@@ -1,0 +1,613 @@
+# IEM https://mesonet.agron.iastate.edu/api/1/nws/afos/list.json?pil=CLI&date=2026-08-30
+# fetched 2026-10-02 (sha256 01c8802685bef40aa4e8ef6be9950ba6923de4318c43fef15d651cf8d018a1e0, 1314 rows); trimmed to the
+# 20 v4 CLI PILs (54 rows) plus the first 2 other PILs; rows are verbatim.
+{
+ "schema": {
+  "fields": [
+   {
+    "name": "index",
+    "type": "integer"
+   },
+   {
+    "name": "entered",
+    "type": "string",
+    "extDtype": "str"
+   },
+   {
+    "name": "pil",
+    "type": "string",
+    "extDtype": "str"
+   },
+   {
+    "name": "product_id",
+    "type": "string",
+    "extDtype": "str"
+   },
+   {
+    "name": "cccc",
+    "type": "string",
+    "extDtype": "str"
+   },
+   {
+    "name": "count",
+    "type": "integer"
+   },
+   {
+    "name": "link",
+    "type": "string",
+    "extDtype": "str"
+   },
+   {
+    "name": "text_link",
+    "type": "string",
+    "extDtype": "str"
+   }
+  ],
+  "primaryKey": [
+   "index"
+  ],
+  "pandas_version": "1.4.0"
+ },
+ "data": [
+  {
+   "index": 0,
+   "entered": "2026-08-30T00:15:00Z",
+   "pil": "CLIGGW",
+   "product_id": "202608300015-KGGW-CDUS45-CLIGGW",
+   "cccc": "KGGW",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300015-KGGW-CDUS45-CLIGGW",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300015-KGGW-CDUS45-CLIGGW"
+  },
+  {
+   "index": 1,
+   "entered": "2026-08-30T00:15:00Z",
+   "pil": "CLIJDN",
+   "product_id": "202608300015-KGGW-CDUS45-CLIJDN",
+   "cccc": "KGGW",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300015-KGGW-CDUS45-CLIJDN",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300015-KGGW-CDUS45-CLIJDN"
+  },
+  {
+   "index": 38,
+   "entered": "2026-08-30T00:26:00Z",
+   "pil": "CLILAS",
+   "product_id": "202608300026-KVEF-CDUS45-CLILAS",
+   "cccc": "KVEF",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300026-KVEF-CDUS45-CLILAS",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300026-KVEF-CDUS45-CLILAS"
+  },
+  {
+   "index": 122,
+   "entered": "2026-08-30T00:42:00Z",
+   "pil": "CLIATL",
+   "product_id": "202608300042-KFFC-CDUS42-CLIATL",
+   "cccc": "KFFC",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300042-KFFC-CDUS42-CLIATL",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300042-KFFC-CDUS42-CLIATL"
+  },
+  {
+   "index": 140,
+   "entered": "2026-08-30T00:45:00Z",
+   "pil": "CLIMSP",
+   "product_id": "202608300045-KMPX-CDUS43-CLIMSP",
+   "cccc": "KMPX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300045-KMPX-CDUS43-CLIMSP",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300045-KMPX-CDUS43-CLIMSP"
+  },
+  {
+   "index": 144,
+   "entered": "2026-08-30T00:45:00Z",
+   "pil": "CLISFO",
+   "product_id": "202608300045-KMTR-CDUS46-CLISFO",
+   "cccc": "KMTR",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300045-KMTR-CDUS46-CLISFO",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300045-KMTR-CDUS46-CLISFO"
+  },
+  {
+   "index": 151,
+   "entered": "2026-08-30T00:47:00Z",
+   "pil": "CLIDFW",
+   "product_id": "202608300047-KFWD-CDUS44-CLIDFW",
+   "cccc": "KFWD",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300047-KFWD-CDUS44-CLIDFW",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300047-KFWD-CDUS44-CLIDFW"
+  },
+  {
+   "index": 163,
+   "entered": "2026-08-30T01:01:00Z",
+   "pil": "CLIPHX",
+   "product_id": "202608300101-KPSR-CDUS45-CLIPHX",
+   "cccc": "KPSR",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300101-KPSR-CDUS45-CLIPHX",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300101-KPSR-CDUS45-CLIPHX"
+  },
+  {
+   "index": 172,
+   "entered": "2026-08-30T01:17:00Z",
+   "pil": "CLISEA",
+   "product_id": "202608300117-KSEW-CDUS46-CLISEA",
+   "cccc": "KSEW",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300117-KSEW-CDUS46-CLISEA",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300117-KSEW-CDUS46-CLISEA"
+  },
+  {
+   "index": 202,
+   "entered": "2026-08-30T01:40:00Z",
+   "pil": "CLILAX",
+   "product_id": "202608300140-KLOX-CDUS46-CLILAX",
+   "cccc": "KLOX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300140-KLOX-CDUS46-CLILAX",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300140-KLOX-CDUS46-CLILAX"
+  },
+  {
+   "index": 220,
+   "entered": "2026-08-30T03:06:00Z",
+   "pil": "CLILAX",
+   "product_id": "202608300306-KLOX-CDUS46-CLILAX",
+   "cccc": "KLOX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300306-KLOX-CDUS46-CLILAX",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300306-KLOX-CDUS46-CLILAX"
+  },
+  {
+   "index": 285,
+   "entered": "2026-08-30T05:42:00Z",
+   "pil": "CLIBOS",
+   "product_id": "202608300542-KBOX-CDUS41-CLIBOS",
+   "cccc": "KBOX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300542-KBOX-CDUS41-CLIBOS",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300542-KBOX-CDUS41-CLIBOS"
+  },
+  {
+   "index": 335,
+   "entered": "2026-08-30T06:24:00Z",
+   "pil": "CLIDCA",
+   "product_id": "202608300624-KLWX-CDUS41-CLIDCA",
+   "cccc": "KLWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300624-KLWX-CDUS41-CLIDCA",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300624-KLWX-CDUS41-CLIDCA"
+  },
+  {
+   "index": 361,
+   "entered": "2026-08-30T06:26:00Z",
+   "pil": "CLIPHL",
+   "product_id": "202608300626-KPHI-CDUS41-CLIPHL",
+   "cccc": "KPHI",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300626-KPHI-CDUS41-CLIPHL",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300626-KPHI-CDUS41-CLIPHL"
+  },
+  {
+   "index": 373,
+   "entered": "2026-08-30T06:27:00Z",
+   "pil": "CLIMSP",
+   "product_id": "202608300627-KMPX-CDUS43-CLIMSP",
+   "cccc": "KMPX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300627-KMPX-CDUS43-CLIMSP",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300627-KMPX-CDUS43-CLIMSP"
+  },
+  {
+   "index": 394,
+   "entered": "2026-08-30T06:31:00Z",
+   "pil": "CLIMDW",
+   "product_id": "202608300631-KLOT-CDUS43-CLIMDW",
+   "cccc": "KLOT",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300631-KLOT-CDUS43-CLIMDW",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300631-KLOT-CDUS43-CLIMDW"
+  },
+  {
+   "index": 396,
+   "entered": "2026-08-30T06:31:00Z",
+   "pil": "CLIOKC",
+   "product_id": "202608300631-KOUN-CDUS44-CLIOKC",
+   "cccc": "KOUN",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300631-KOUN-CDUS44-CLIOKC",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300631-KOUN-CDUS44-CLIOKC"
+  },
+  {
+   "index": 439,
+   "entered": "2026-08-30T06:39:00Z",
+   "pil": "CLIDFW",
+   "product_id": "202608300639-KFWD-CDUS44-CLIDFW",
+   "cccc": "KFWD",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300639-KFWD-CDUS44-CLIDFW",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300639-KFWD-CDUS44-CLIDFW"
+  },
+  {
+   "index": 450,
+   "entered": "2026-08-30T06:42:00Z",
+   "pil": "CLINYC",
+   "product_id": "202608300642-KOKX-CDUS41-CLINYC",
+   "cccc": "KOKX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300642-KOKX-CDUS41-CLINYC",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300642-KOKX-CDUS41-CLINYC"
+  },
+  {
+   "index": 502,
+   "entered": "2026-08-30T07:10:00Z",
+   "pil": "CLIHOU",
+   "product_id": "202608300710-KHGX-CDUS44-CLIHOU",
+   "cccc": "KHGX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300710-KHGX-CDUS44-CLIHOU",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300710-KHGX-CDUS44-CLIHOU"
+  },
+  {
+   "index": 576,
+   "entered": "2026-08-30T07:33:00Z",
+   "pil": "CLIDEN",
+   "product_id": "202608300733-KBOU-CDUS45-CLIDEN",
+   "cccc": "KBOU",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300733-KBOU-CDUS45-CLIDEN",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300733-KBOU-CDUS45-CLIDEN"
+  },
+  {
+   "index": 617,
+   "entered": "2026-08-30T07:41:00Z",
+   "pil": "CLIAUS",
+   "product_id": "202608300741-KEWX-CDUS44-CLIAUS",
+   "cccc": "KEWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300741-KEWX-CDUS44-CLIAUS",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300741-KEWX-CDUS44-CLIAUS"
+  },
+  {
+   "index": 630,
+   "entered": "2026-08-30T07:41:00Z",
+   "pil": "CLISAT",
+   "product_id": "202608300741-KEWX-CDUS44-CLISAT",
+   "cccc": "KEWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300741-KEWX-CDUS44-CLISAT",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300741-KEWX-CDUS44-CLISAT"
+  },
+  {
+   "index": 640,
+   "entered": "2026-08-30T07:50:00Z",
+   "pil": "CLIMSY",
+   "product_id": "202608300750-KLIX-CDUS44-CLIMSY",
+   "cccc": "KLIX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300750-KLIX-CDUS44-CLIMSY",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300750-KLIX-CDUS44-CLIMSY"
+  },
+  {
+   "index": 662,
+   "entered": "2026-08-30T08:21:00Z",
+   "pil": "CLILAX",
+   "product_id": "202608300821-KLOX-CDUS46-CLILAX",
+   "cccc": "KLOX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300821-KLOX-CDUS46-CLILAX",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300821-KLOX-CDUS46-CLILAX"
+  },
+  {
+   "index": 673,
+   "entered": "2026-08-30T08:23:00Z",
+   "pil": "CLIATL",
+   "product_id": "202608300823-KFFC-CDUS42-CLIATL",
+   "cccc": "KFFC",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300823-KFFC-CDUS42-CLIATL",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300823-KFFC-CDUS42-CLIATL"
+  },
+  {
+   "index": 685,
+   "entered": "2026-08-30T08:24:00Z",
+   "pil": "CLIMIA",
+   "product_id": "202608300824-KMFL-CDUS42-CLIMIA",
+   "cccc": "KMFL",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300824-KMFL-CDUS42-CLIMIA",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300824-KMFL-CDUS42-CLIMIA"
+  },
+  {
+   "index": 689,
+   "entered": "2026-08-30T08:27:00Z",
+   "pil": "CLISEA",
+   "product_id": "202608300827-KSEW-CDUS46-CLISEA",
+   "cccc": "KSEW",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300827-KSEW-CDUS46-CLISEA",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300827-KSEW-CDUS46-CLISEA"
+  },
+  {
+   "index": 698,
+   "entered": "2026-08-30T08:28:00Z",
+   "pil": "CLILAS",
+   "product_id": "202608300828-KVEF-CDUS45-CLILAS",
+   "cccc": "KVEF",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300828-KVEF-CDUS45-CLILAS",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300828-KVEF-CDUS45-CLILAS"
+  },
+  {
+   "index": 715,
+   "entered": "2026-08-30T08:30:00Z",
+   "pil": "CLISFO",
+   "product_id": "202608300830-KMTR-CDUS46-CLISFO",
+   "cccc": "KMTR",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300830-KMTR-CDUS46-CLISFO",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300830-KMTR-CDUS46-CLISFO"
+  },
+  {
+   "index": 728,
+   "entered": "2026-08-30T08:31:00Z",
+   "pil": "CLIPHX",
+   "product_id": "202608300831-KPSR-CDUS45-CLIPHX",
+   "cccc": "KPSR",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300831-KPSR-CDUS45-CLIPHX",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300831-KPSR-CDUS45-CLIPHX"
+  },
+  {
+   "index": 765,
+   "entered": "2026-08-30T08:40:00Z",
+   "pil": "CLILAX",
+   "product_id": "202608300840-KLOX-CDUS46-CLILAX",
+   "cccc": "KLOX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300840-KLOX-CDUS46-CLILAX",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300840-KLOX-CDUS46-CLILAX"
+  },
+  {
+   "index": 796,
+   "entered": "2026-08-30T09:10:00Z",
+   "pil": "CLIMIA",
+   "product_id": "202608300910-KMFL-CDUS42-CLIMIA",
+   "cccc": "KMFL",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608300910-KMFL-CDUS42-CLIMIA",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608300910-KMFL-CDUS42-CLIMIA"
+  },
+  {
+   "index": 868,
+   "entered": "2026-08-30T12:29:00Z",
+   "pil": "CLIDEN",
+   "product_id": "202608301229-KBOU-CDUS45-CLIDEN",
+   "cccc": "KBOU",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608301229-KBOU-CDUS45-CLIDEN",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608301229-KBOU-CDUS45-CLIDEN"
+  },
+  {
+   "index": 877,
+   "entered": "2026-08-30T12:47:00Z",
+   "pil": "CLIAUS",
+   "product_id": "202608301247-KEWX-CDUS44-CLIAUS",
+   "cccc": "KEWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608301247-KEWX-CDUS44-CLIAUS",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608301247-KEWX-CDUS44-CLIAUS"
+  },
+  {
+   "index": 879,
+   "entered": "2026-08-30T12:47:00Z",
+   "pil": "CLISAT",
+   "product_id": "202608301247-KEWX-CDUS44-CLISAT",
+   "cccc": "KEWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608301247-KEWX-CDUS44-CLISAT",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608301247-KEWX-CDUS44-CLISAT"
+  },
+  {
+   "index": 885,
+   "entered": "2026-08-30T13:11:00Z",
+   "pil": "CLINYC",
+   "product_id": "202608301311-KOKX-CDUS41-CLINYC",
+   "cccc": "KOKX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608301311-KOKX-CDUS41-CLINYC",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608301311-KOKX-CDUS41-CLINYC"
+  },
+  {
+   "index": 925,
+   "entered": "2026-08-30T20:25:00Z",
+   "pil": "CLIMIA",
+   "product_id": "202608302025-KMFL-CDUS42-CLIMIA",
+   "cccc": "KMFL",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302025-KMFL-CDUS42-CLIMIA",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302025-KMFL-CDUS42-CLIMIA"
+  },
+  {
+   "index": 946,
+   "entered": "2026-08-30T20:35:00Z",
+   "pil": "CLIATL",
+   "product_id": "202608302035-KFFC-CDUS42-CLIATL",
+   "cccc": "KFFC",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302035-KFFC-CDUS42-CLIATL",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302035-KFFC-CDUS42-CLIATL"
+  },
+  {
+   "index": 969,
+   "entered": "2026-08-30T20:41:00Z",
+   "pil": "CLINYC",
+   "product_id": "202608302041-KOKX-CDUS41-CLINYC",
+   "cccc": "KOKX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302041-KOKX-CDUS41-CLINYC",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302041-KOKX-CDUS41-CLINYC"
+  },
+  {
+   "index": 987,
+   "entered": "2026-08-30T21:11:00Z",
+   "pil": "CLIOKC",
+   "product_id": "202608302111-KOUN-CDUS44-CLIOKC",
+   "cccc": "KOUN",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302111-KOUN-CDUS44-CLIOKC",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302111-KOUN-CDUS44-CLIOKC"
+  },
+  {
+   "index": 1048,
+   "entered": "2026-08-30T21:22:00Z",
+   "pil": "CLIDCA",
+   "product_id": "202608302122-KLWX-CDUS41-CLIDCA",
+   "cccc": "KLWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302122-KLWX-CDUS41-CLIDCA",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302122-KLWX-CDUS41-CLIDCA"
+  },
+  {
+   "index": 1083,
+   "entered": "2026-08-30T21:27:00Z",
+   "pil": "CLIHOU",
+   "product_id": "202608302127-KHGX-CDUS44-CLIHOU",
+   "cccc": "KHGX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302127-KHGX-CDUS44-CLIHOU",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302127-KHGX-CDUS44-CLIHOU"
+  },
+  {
+   "index": 1121,
+   "entered": "2026-08-30T21:32:00Z",
+   "pil": "CLIDFW",
+   "product_id": "202608302132-KFWD-CDUS44-CLIDFW",
+   "cccc": "KFWD",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302132-KFWD-CDUS44-CLIDFW",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302132-KFWD-CDUS44-CLIDFW"
+  },
+  {
+   "index": 1163,
+   "entered": "2026-08-30T21:35:00Z",
+   "pil": "CLIPHL",
+   "product_id": "202608302135-KPHI-CDUS41-CLIPHL",
+   "cccc": "KPHI",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302135-KPHI-CDUS41-CLIPHL",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302135-KPHI-CDUS41-CLIPHL"
+  },
+  {
+   "index": 1173,
+   "entered": "2026-08-30T21:36:00Z",
+   "pil": "CLIMDW",
+   "product_id": "202608302136-KLOT-CDUS43-CLIMDW",
+   "cccc": "KLOT",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302136-KLOT-CDUS43-CLIMDW",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302136-KLOT-CDUS43-CLIMDW"
+  },
+  {
+   "index": 1182,
+   "entered": "2026-08-30T21:37:00Z",
+   "pil": "CLIAUS",
+   "product_id": "202608302137-KEWX-CDUS44-CLIAUS",
+   "cccc": "KEWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302137-KEWX-CDUS44-CLIAUS",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302137-KEWX-CDUS44-CLIAUS"
+  },
+  {
+   "index": 1192,
+   "entered": "2026-08-30T21:37:00Z",
+   "pil": "CLISAT",
+   "product_id": "202608302137-KEWX-CDUS44-CLISAT",
+   "cccc": "KEWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302137-KEWX-CDUS44-CLISAT",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302137-KEWX-CDUS44-CLISAT"
+  },
+  {
+   "index": 1197,
+   "entered": "2026-08-30T21:38:00Z",
+   "pil": "CLIBOS",
+   "product_id": "202608302138-KBOX-CDUS41-CLIBOS",
+   "cccc": "KBOX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302138-KBOX-CDUS41-CLIBOS",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302138-KBOX-CDUS41-CLIBOS"
+  },
+  {
+   "index": 1224,
+   "entered": "2026-08-30T21:50:00Z",
+   "pil": "CLIMSY",
+   "product_id": "202608302150-KLIX-CDUS44-CLIMSY",
+   "cccc": "KLIX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302150-KLIX-CDUS44-CLIMSY",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302150-KLIX-CDUS44-CLIMSY"
+  },
+  {
+   "index": 1233,
+   "entered": "2026-08-30T22:06:00Z",
+   "pil": "CLIMSP",
+   "product_id": "202608302206-KMPX-CDUS43-CLIMSP",
+   "cccc": "KMPX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302206-KMPX-CDUS43-CLIMSP",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302206-KMPX-CDUS43-CLIMSP"
+  },
+  {
+   "index": 1237,
+   "entered": "2026-08-30T22:12:00Z",
+   "pil": "CLIOKC",
+   "product_id": "202608302212-KOUN-CDUS44-CLIOKC",
+   "cccc": "KOUN",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302212-KOUN-CDUS44-CLIOKC",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302212-KOUN-CDUS44-CLIOKC"
+  },
+  {
+   "index": 1279,
+   "entered": "2026-08-30T22:32:00Z",
+   "pil": "CLIAUS",
+   "product_id": "202608302232-KEWX-CDUS44-CLIAUS",
+   "cccc": "KEWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302232-KEWX-CDUS44-CLIAUS",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302232-KEWX-CDUS44-CLIAUS"
+  },
+  {
+   "index": 1286,
+   "entered": "2026-08-30T22:32:00Z",
+   "pil": "CLISAT",
+   "product_id": "202608302232-KEWX-CDUS44-CLISAT",
+   "cccc": "KEWX",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302232-KEWX-CDUS44-CLISAT",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302232-KEWX-CDUS44-CLISAT"
+  },
+  {
+   "index": 1287,
+   "entered": "2026-08-30T22:34:00Z",
+   "pil": "CLIDEN",
+   "product_id": "202608302234-KBOU-CDUS45-CLIDEN",
+   "cccc": "KBOU",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302234-KBOU-CDUS45-CLIDEN",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302234-KBOU-CDUS45-CLIDEN"
+  },
+  {
+   "index": 1306,
+   "entered": "2026-08-30T23:31:00Z",
+   "pil": "CLIDEN",
+   "product_id": "202608302331-KBOU-CDUS45-CLIDEN",
+   "cccc": "KBOU",
+   "count": 1,
+   "link": "https://mesonet.agron.iastate.edu/p.php?pid=202608302331-KBOU-CDUS45-CLIDEN",
+   "text_link": "https://mesonet.agron.iastate.edu/api/1/nwstext/202608302331-KBOU-CDUS45-CLIDEN"
+  }
+ ]
+}
