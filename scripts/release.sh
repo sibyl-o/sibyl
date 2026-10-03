@@ -8,17 +8,28 @@
 #   1. Validates the version arg matches semver vX.Y.Z[-prerelease]
 #   2. Verifies working tree clean + on `main` + up to date with origin
 #   3. Verifies CHANGELOG.md has an `[Unreleased]` section with content
-#   4. Bumps pyproject.toml `version = ...` (strips any `-dev` suffix)
+#   4. Bumps pyproject.toml `version = ...` (strips any `-dev` suffix), then relocks
+#      uv.lock (`uv lock`): the lock carries the project's own version, and CI's
+#      required `config-validate` runs `uv lock --check`, so a release commit without
+#      the relock turns main red. The relock may change ONLY sibyl's own version line;
+#      anything else means origin/main's lock was not current, and the script stops.
 #   5. Promotes the [Unreleased] section to [X.Y.Z] — YYYY-MM-DD
 #   6. Adds a fresh empty [Unreleased] section at the top
-#   7. Commits the two files with a release-style message
+#   7. Commits the three files (pyproject.toml, uv.lock, CHANGELOG.md) with a
+#      release-style message
 #   8. Creates a signed annotated tag (requires Yubikey for commit.gpgsign)
 #   9. Pushes main + tag to origin
 #   10. Creates the GitHub release with notes extracted from CHANGELOG
 #
 # After this script: open a follow-up PR bumping pyproject to the next
-# `-dev` version (e.g. v0.4.0 → 0.5.0-dev). The script doesn't do that
-# because the choice of "next" is policy, not mechanical.
+# `-dev` version (e.g. v0.4.0 → 0.5.0-dev), relocked (`uv lock`) in the same PR.
+# The script doesn't do that because the choice of "next" is policy, not
+# mechanical.
+#
+# A uv.lock change makes gmk's post-merge hook DEFER every daemon restart
+# (`venv_lock_mismatch`, scripts/restart_stale_daemons.sh) until a manual
+# scripts/deploy-local.sh, so schedule the cut and its deploy outside the merge
+# quiet windows (12:30–17:00Z daily; Sun 20:00 – Mon 04:30 EDT).
 #
 # See docs/RELEASE.md for the full release process.
 
@@ -72,6 +83,16 @@ if git ls-remote --tags origin | grep -q "refs/tags/${TAG}$"; then
     exit 1
 fi
 
+# The relock (step 4) needs uv. Checked BEFORE any file is touched.
+if ! command -v uv >/dev/null 2>&1; then
+    echo "error: uv not found; the release relocks uv.lock (step 4)" >&2
+    exit 1
+fi
+if [[ ! -f uv.lock ]]; then
+    echo "error: uv.lock not found" >&2
+    exit 1
+fi
+
 # ── 3. CHANGELOG.md must have an [Unreleased] section with content ──
 if [[ ! -f CHANGELOG.md ]]; then
     echo "error: CHANGELOG.md not found" >&2
@@ -111,6 +132,31 @@ p.write_text(new)
     echo "info: bumped pyproject.toml: $CURRENT_PYPROJECT_VERSION → $VERSION"
 fi
 
+# Relock: uv.lock records the project's own version, so a bump without a relock fails
+# CI's required `uv lock --check` (config-validate) on main. v1.0.0's release commit
+# (8e85acce1) left the lock at 0.4.1.dev0 until #995 relocked it. The relock may change
+# only sibyl's own `version` line; any other change means origin/main's lock was not
+# current, and that is fixed in a reviewed PR, never folded into a release commit.
+LOCK_BEFORE="$(mktemp)"
+trap 'rm -f "$LOCK_BEFORE"' EXIT
+cp uv.lock "$LOCK_BEFORE"
+uv lock --quiet
+python3 - "$LOCK_BEFORE" <<'PY'
+import pathlib, re, sys
+entry = re.compile(r'(\[\[package\]\]\nname = "sibyl"\nversion = )"[^"]*"')
+before = pathlib.Path(sys.argv[1]).read_text()
+after = pathlib.Path("uv.lock").read_text()
+if len(entry.findall(before)) != 1 or len(entry.findall(after)) != 1:
+    raise SystemExit("error: uv.lock does not hold exactly one sibyl package entry")
+if entry.sub(r'\1"*"', before) != entry.sub(r'\1"*"', after):
+    raise SystemExit(
+        "error: `uv lock` changed more than sibyl's own version; origin/main's uv.lock "
+        "is not current. Relock it in a reviewed PR first, and restore this tree's "
+        "pyproject.toml and uv.lock"
+    )
+PY
+echo "info: relocked uv.lock (sibyl's own version only)"
+
 # ── 5. promote [Unreleased] to [X.Y.Z] — YYYY-MM-DD ─────────────────
 TODAY="$(date -u +%Y-%m-%d)"
 python3 -c "
@@ -127,7 +173,7 @@ p.write_text(new)
 echo "info: CHANGELOG.md [Unreleased] → [$VERSION] — $TODAY"
 
 # ── 6. commit the version + changelog bump ──────────────────────────
-git add pyproject.toml CHANGELOG.md
+git add pyproject.toml uv.lock CHANGELOG.md
 git commit -m "chore(release): $TAG" >/dev/null
 echo "info: committed release bump"
 
@@ -143,7 +189,7 @@ echo "info: pushed main + $TAG to origin"
 # ── 9. create GitHub release from CHANGELOG slice ───────────────────
 # Extract the just-released section content (without the heading).
 RELEASE_NOTES="$(mktemp)"
-trap 'rm -f "$RELEASE_NOTES"' EXIT
+trap 'rm -f "$RELEASE_NOTES" "$LOCK_BEFORE"' EXIT
 
 python3 -c "
 import pathlib, re
@@ -165,7 +211,7 @@ Release $TAG complete.
 Next steps:
   1. Verify: gh release view $TAG
   2. Bump pyproject to next -dev version (e.g. ${VERSION%.*}.$((${VERSION##*.}+1))-dev):
-     - Edit pyproject.toml
+     - Edit pyproject.toml, then relock: uv lock
      - Open PR labeled 'chore(release): bump to next -dev'
 
 EOF
