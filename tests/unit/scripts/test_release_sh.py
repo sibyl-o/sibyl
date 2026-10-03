@@ -13,10 +13,11 @@ The REAL release.sh runs here, end to end, in a sandbox:
 - a stand-in gh;
 - git config isolated from the operator's own (no Yubikey prompt, no global signing).
 
-Every exit before the release commit must leave everything as the preflight found it: a
-clean tree, the same local HEAD, no tag, an untouched origin, and no GitHub release. That
-covers a refusal, and (round 2) an unhandled error, SIGINT and SIGTERM too. A restore that
-fails keeps its backups and claims nothing.
+Every exit before the release commit succeeds must leave everything as the preflight
+found it: a clean tree, nothing staged, the same local HEAD, no tag, an untouched origin,
+and no GitHub release. That covers a refusal, and (rounds 2-3) an unhandled error, SIGINT,
+SIGTERM and a failed commit too. A restore that fails keeps its backups and claims nothing.
+After the commit, a failed tag or push prints a one-line undo that works.
 """
 
 from __future__ import annotations
@@ -158,8 +159,9 @@ def test_the_release_commit_relocks_and_keeps_uv_lock_check_green(tmp_path) -> N
     origin, work, env = _sandbox(tmp_path)
     done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
     assert done.returncode == 0, (done.stdout, done.stderr)
-    # the rollback was disarmed before the commit: nothing was restored over the release
+    # the rollback was disarmed by the commit: nothing was restored over the release
     assert _ok(["git", "status", "--porcelain"], work, env) == ""
+    assert "git reset --hard" not in done.stderr, done.stderr
     # the release commit carries the relock with the bump, and nothing else
     files = _ok(["git", "show", "--name-only", "--format=", "main"], origin, env).split()
     assert sorted(files) == ["CHANGELOG.md", "pyproject.toml", "uv.lock"]
@@ -228,41 +230,87 @@ def test_a_line_ending_rewrite_is_a_change_too(tmp_path) -> None:
     _assert_untouched(tmp_path, before, _state(origin, work, env))
 
 
+def _undo(done: subprocess.CompletedProcess) -> str:
+    """The one-line undo a failed tag or push prints (round 3), and that it says why."""
+    assert "the release commit is LOCAL only; origin is untouched" in done.stderr, done.stderr
+    assert "are restored" not in done.stderr, done.stderr
+    lines = re.findall(r"^ {7}(git reset --hard .*)$", done.stderr, re.M)
+    assert len(lines) == 1, done.stderr
+    return lines[0]
+
+
+def _local_release_commit_only(origin: Path, work: Path, env: dict[str, str], before) -> None:
+    """Past the boundary nothing is restored: the release commit stays, on a clean tree,
+    and origin is untouched."""
+    assert _ok(["git", "status", "--porcelain"], work, env) == ""
+    assert _ok(["git", "rev-parse", "HEAD~1"], work, env) == before["head"]
+    assert _ok(["git", "rev-parse", "main"], origin, env) == before["origin_main"]
+    assert _ok(["git", "ls-remote", "--tags", str(origin)], work, env) == before["origin_tags"]
+
+
 def test_main_and_the_tag_are_published_together_or_not_at_all(tmp_path) -> None:
     """ONE atomic push (round 1). Here origin's `update` hook refuses the tag ref and
     accepts main (round 2), so a push without --atomic would land main with no tag beside
-    it. Atomic: neither lands, and no GitHub release is made."""
+    it. Atomic: neither lands, and no GitHub release is made. The commit and the tag stay
+    LOCAL, and the printed undo (round 3) takes the clone back to the preflight state."""
     origin, work, env = _sandbox(tmp_path, reject_tags=True)
-    origin_main = _ok(["git", "rev-parse", "main"], origin, env)
+    before = _state(origin, work, env)
     done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
     assert done.returncode != 0
     assert "tags refused here" in done.stderr, done.stderr
-    assert _ok(["git", "rev-parse", "main"], origin, env) == origin_main
-    # past the transaction boundary nothing is restored: the release commit stays, clean
-    assert _ok(["git", "status", "--porcelain"], work, env) == ""
-    assert "v1.1.1" not in _ok(["git", "ls-remote", "--tags", str(origin)], tmp_path, env)
-    assert not (tmp_path / "gh.log").exists()
+    _local_release_commit_only(origin, work, env, before)
+    undo = _undo(done)
+    assert undo == "git reset --hard origin/main && git tag -d v1.1.1"
+    _ok(["bash", "-c", undo], work, env)
+    _assert_untouched(tmp_path, before, _state(origin, work, env))
 
 
-def test_a_failed_commit_is_past_the_boundary_and_restores_nothing(tmp_path) -> None:
-    """The rollback is disarmed just before `git add` (round 2). So a commit that fails
-    (here a pre-commit hook refuses it) restores nothing over the staged release: the
-    index and the files agree on the bump, and nothing is tagged, pushed or released."""
+def test_a_failed_tag_leaves_a_local_commit_and_prints_its_undo(tmp_path) -> None:
+    """The tag is signed AFTER the commit (round 3). Here signing fails (the signing key
+    is gone), so the commit is local only: nothing is restored over it, nothing is pushed,
+    and the undo has no `git tag -d`, because no tag was made."""
+    origin, work, env = _sandbox(tmp_path)
+    _ok(["git", "config", "user.signingkey", str(tmp_path / "no-such-key.pub")], work, env)
+    before = _state(origin, work, env)
+    done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
+    assert done.returncode != 0
+    assert "info: committed release bump" in done.stdout, done.stdout
+    assert _ok(["git", "tag", "-l", "v1.1.1"], work, env) == ""
+    _local_release_commit_only(origin, work, env, before)
+    undo = _undo(done)
+    assert undo == "git reset --hard origin/main"
+    _ok(["bash", "-c", undo], work, env)
+    _assert_untouched(tmp_path, before, _state(origin, work, env))
+
+
+def test_a_failed_github_release_after_the_push_prints_no_undo(tmp_path) -> None:
+    """Once main and the tag are on origin, resetting is not the recovery, and "origin is
+    untouched" would be false: a failing `gh release create` prints no undo."""
+    origin, work, env = _sandbox(tmp_path)
+    (tmp_path / "fakebin" / "gh").write_text('#!/usr/bin/env bash\necho "gh is down" >&2\nexit 1\n')
+    done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
+    assert done.returncode != 0
+    assert "gh is down" in done.stderr, done.stderr
+    assert "refs/tags/v1.1.1" in _ok(["git", "ls-remote", "--tags", str(origin)], tmp_path, env)
+    assert "LOCAL only" not in done.stderr and "git reset --hard" not in done.stderr, done.stderr
+
+
+def test_a_failed_commit_restores_and_unstages_the_tree(tmp_path) -> None:
+    """The boundary is the commit SUCCEEDING (round 3). A commit that fails (here a
+    pre-commit hook refuses it; in a real cut, a signing timeout) is rolled back like any
+    early exit: unstaged AND restored, so the tree is exactly as the preflight found it."""
     origin, work, env = _sandbox(tmp_path)
     hook = work / ".git" / "hooks" / "pre-commit"
     hook.write_text('#!/usr/bin/env bash\necho "commit refused here" >&2\nexit 1\n')
     hook.chmod(0o755)
-    origin_main = _ok(["git", "rev-parse", "main"], origin, env)
+    before = _state(origin, work, env)
     done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
     assert done.returncode != 0
     assert "commit refused here" in done.stderr, done.stderr
-    assert "are restored" not in done.stderr, done.stderr
-    staged = _ok(["git", "diff", "--cached", "--name-only"], work, env).split()
-    assert sorted(staged) == sorted(_EDITED)
-    assert _ok(["git", "diff", "--name-only"], work, env) == ""
-    assert _ok(["git", "rev-parse", "main"], origin, env) == origin_main
-    assert _ok(["git", "tag", "-l", "v1.1.1"], work, env) == ""
-    assert not (tmp_path / "gh.log").exists()
+    assert "pyproject.toml, uv.lock and CHANGELOG.md are restored" in done.stderr, done.stderr
+    assert "git reset --hard" not in done.stderr, done.stderr
+    assert _ok(["git", "diff", "--cached", "--name-only"], work, env) == ""
+    _assert_untouched(tmp_path, before, _state(origin, work, env))
 
 
 def test_a_lock_the_guard_cannot_read_is_named_not_guessed(tmp_path) -> None:
@@ -404,21 +452,23 @@ def test_an_unhandled_failure_after_the_relock_restores_the_tree(tmp_path) -> No
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes through a read-only file")
-@pytest.mark.parametrize("stuck", _EDITED)
+@pytest.mark.parametrize("stuck", [*_EDITED, "the index"])
 def test_a_restore_that_fails_keeps_the_backups_and_claims_nothing(tmp_path, stuck) -> None:
-    """The three copies are attempted on their own (round 2). A stand-in uv edits all
-    three files, makes ONE read-only, and fails. That copy fails and the other two still
-    restore. The script names the file, KEEPS every backup and prints how to restore it,
-    exits non-zero, and does not claim the tree is restored."""
+    """The unstage and the three copies are each attempted on their own (rounds 2-3). A
+    stand-in uv edits all three files, then blocks ONE step and fails: a read-only file
+    blocks its copy, and a held `index.lock` blocks the unstage. That step fails and the
+    others still run. The script names it, KEEPS every backup and prints how to restore
+    by hand, exits non-zero, and does not claim the tree is restored."""
     origin, work, env = _sandbox(tmp_path)
     original = {name: (work / name).read_bytes() for name in _EDITED}
     stub = tmp_path / "stuck"
     stub.mkdir()
     uv = stub / "uv"
+    block = "touch .git/index.lock" if stuck == "the index" else f"chmod a-w {stuck}"
     uv.write_text(
         "#!/usr/bin/env bash\n"
         f"for f in {' '.join(_EDITED)}; do printf 'edited mid-release\\n' >> \"$f\"; done\n"
-        f"chmod a-w {stuck}\n"
+        f"{block}\n"
         "exit 1\n"
     )
     uv.chmod(0o755)
@@ -428,6 +478,9 @@ def test_a_restore_that_fails_keeps_the_backups_and_claims_nothing(tmp_path, stu
     assert "are restored" not in done.stderr, done.stderr
     kept = {m[2]: Path(m[1]) for m in re.finditer(r"^ +cp '([^']+)' (\S+)$", done.stderr, re.M)}
     assert sorted(kept) == sorted(_EDITED), done.stderr
+    assert re.search(
+        r"^ +git restore --staged -- pyproject.toml uv.lock CHANGELOG.md$", done.stderr, re.M
+    )
     try:
         for name, backup in kept.items():
             assert backup.read_bytes() == original[name], name
@@ -439,3 +492,4 @@ def test_a_restore_that_fails_keeps_the_backups_and_claims_nothing(tmp_path, stu
     finally:
         for backup in kept.values():
             backup.unlink(missing_ok=True)
+        (work / ".git" / "index.lock").unlink(missing_ok=True)

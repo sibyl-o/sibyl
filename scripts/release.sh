@@ -4,7 +4,8 @@
 # Usage:
 #   scripts/release.sh vX.Y.Z
 #
-# What it does (idempotent — safe to re-run if any step fails):
+# What it does (until the release commit, any failure leaves the tree as it found it;
+# a failed tag or push after it prints the one-line undo):
 #   1. Validates the version arg matches semver vX.Y.Z[-prerelease]
 #   2. Verifies working tree clean + on `main` + up to date with origin
 #   3. Verifies CHANGELOG.md has an `[Unreleased]` section with content
@@ -13,9 +14,11 @@
 #      CI's required `config-validate` runs `uv lock --check`, so a release commit
 #      without the relock turns main red. The relock may change ONLY sibyl's own version
 #      line; anything else means origin/main's lock was not current, and the script stops.
-#      Any exit before step 7's commit (a refusal, an error, Ctrl-C, SIGTERM) restores
-#      pyproject.toml, uv.lock and CHANGELOG.md. A restore that fails says so, keeps the
-#      backups and prints how to restore them by hand.
+#      Until step 7's commit SUCCEEDS, any exit (a refusal, an error, Ctrl-C, SIGTERM, a
+#      failed commit) unstages and restores pyproject.toml, uv.lock and CHANGELOG.md. A
+#      restore that fails says so, keeps the backups and prints how to restore by hand.
+#      After the commit, a failed tag or push leaves the commit LOCAL only (the push is
+#      atomic) and prints the one-line undo.
 #   5. Promotes the [Unreleased] section to [X.Y.Z] — YYYY-MM-DD
 #   6. Adds a fresh empty [Unreleased] section at the top
 #   7. Commits the three files (pyproject.toml, uv.lock, CHANGELOG.md) with a
@@ -117,33 +120,42 @@ if [[ -z "$(echo "$UNRELEASED_BODY" | tr -d '[:space:]-')" ]]; then
 fi
 
 # ── 4. bump pyproject.toml version, then relock uv.lock ─────────────
-# ONE ROLLBACK for every premature exit (release tooling rounds 1-2). The three files the
+# ONE ROLLBACK for every premature exit (release tooling rounds 1-3). The three files the
 # release edits are backed up, and the rollback is ARMED, before the first edit. It is
-# DISARMED at the transaction boundary, just before `git add`. Between the two, ANY exit
-# (a handled refusal, an unhandled `set -e` failure, SIGINT, SIGTERM) restores all three
-# in the EXIT trap, so the tree is left as the preflight found it: nothing committed,
-# nothing tagged, nothing pushed. Each copy is attempted on its own. If any fails, the
-# backups are KEPT and named, and nothing claims the tree is restored. INT and TERM exit
-# with their own failing status (130, 143).
+# DISARMED at the transaction boundary: right after `git commit` SUCCEEDS. Until then, ANY
+# exit (a handled refusal, an unhandled `set -e` failure, SIGINT, SIGTERM, a commit that
+# fails, e.g. on a signing timeout) unstages the three files and copies the backups back
+# in the EXIT trap. The tree is left as the preflight found it: nothing staged, committed,
+# tagged or pushed. Each step is attempted on its own. If any fails, the backups are KEPT
+# and printed, and nothing claims the tree is restored. INT and TERM exit with their own
+# failing status (130, 143). After the boundary, a failed tag or push leaves the release
+# commit LOCAL only (the push is atomic, so origin is untouched); the trap prints the
+# one-line undo.
 PYPROJECT_BACKUP="$(mktemp)"
 LOCK_BACKUP="$(mktemp)"
 CHANGELOG_BACKUP="$(mktemp)"
 RELEASE_NOTES="$(mktemp)"
 ROLLBACK_ARMED=0
+COMMITTED=0
+TAGGED=0
+PUSHED=0
 rollback() {
     local failed=""
+    # The index first: before the commit, HEAD is still the commit the preflight checked.
+    git restore --staged -- pyproject.toml uv.lock CHANGELOG.md || failed="$failed the index"
     cp "$PYPROJECT_BACKUP" pyproject.toml || failed="$failed pyproject.toml"
     cp "$LOCK_BACKUP" uv.lock || failed="$failed uv.lock"
     cp "$CHANGELOG_BACKUP" CHANGELOG.md || failed="$failed CHANGELOG.md"
     if [[ -n "$failed" ]]; then
         echo "error: the RESTORE FAILED for:$failed" >&2
         echo "       nothing was committed; the backups are KEPT. Restore by hand:" >&2
+        echo "         git restore --staged -- pyproject.toml uv.lock CHANGELOG.md" >&2
         echo "         cp '$PYPROJECT_BACKUP' pyproject.toml" >&2
         echo "         cp '$LOCK_BACKUP' uv.lock" >&2
         echo "         cp '$CHANGELOG_BACKUP' CHANGELOG.md" >&2
         return 1
     fi
-    echo "       pyproject.toml, uv.lock and CHANGELOG.md are restored; nothing was committed" >&2
+    echo "       pyproject.toml, uv.lock and CHANGELOG.md are restored and unstaged; nothing was committed" >&2
     return 0
 }
 on_exit() {
@@ -155,6 +167,13 @@ on_exit() {
             rm -f "$RELEASE_NOTES"
             exit $((status == 0 ? 1 : status))
         fi
+    elif [[ "$status" != 0 && "$COMMITTED" == 1 && "$PUSHED" == 0 ]]; then
+        local undo="git reset --hard origin/main"
+        if [[ "$TAGGED" == 1 ]]; then
+            undo="$undo && git tag -d $TAG"
+        fi
+        echo "error: the release commit is LOCAL only; origin is untouched (the push is atomic). To undo it:" >&2
+        echo "       $undo" >&2
     fi
     rm -f "$PYPROJECT_BACKUP" "$LOCK_BACKUP" "$CHANGELOG_BACKUP" "$RELEASE_NOTES"
     exit "$status"
@@ -235,20 +254,24 @@ p.write_text(new)
 echo "info: CHANGELOG.md [Unreleased] → [$VERSION] — $TODAY"
 
 # ── 6. commit the version + changelog bump ──────────────────────────
-# The transaction boundary: from here the release is committed, tagged and pushed, and
-# re-running is the recovery (see the header), so the rollback is disarmed.
-ROLLBACK_ARMED=0
+# The transaction boundary is the commit SUCCEEDING (round 3): a commit that fails (a
+# signing timeout, a hook) is rolled back like any other early exit. After it, a failed
+# tag or push prints the one-line undo instead (step 4).
 git add pyproject.toml uv.lock CHANGELOG.md
 git commit -m "chore(release): $TAG" >/dev/null
+ROLLBACK_ARMED=0
+COMMITTED=1
 echo "info: committed release bump"
 
 # ── 7. sign tag (uses commit.gpgsign config — Yubikey will prompt) ──
 git tag -s "$TAG" -m "$TAG"
+TAGGED=1
 echo "info: signed tag $TAG (verify with: git tag -v $TAG)"
 
 # ── 8. push main + tag to origin, ATOMICALLY ────────────────────────
 # One push: main and the tag land together or neither does (release tooling round 1).
 git push --atomic origin main "$TAG"
+PUSHED=1
 echo "info: pushed main + $TAG to origin (atomic)"
 
 # ── 9. create GitHub release from CHANGELOG slice ───────────────────

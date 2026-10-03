@@ -78,9 +78,15 @@ gh release create vX.Y.Z \
 ```
 
 Or use `scripts/release.sh vX.Y.Z`, which does steps 2–5, the relock and its guard
-included. Any exit before its commit (a refusal, an error, Ctrl-C, SIGTERM) restores
-pyproject.toml, uv.lock and CHANGELOG.md. If a restore fails, the script says so, keeps
-the backups and prints the `cp` lines that restore them.
+included. Until its release commit succeeds, any exit (a refusal, an error, Ctrl-C,
+SIGTERM, a failed commit such as a signing timeout) unstages and restores pyproject.toml,
+uv.lock and CHANGELOG.md. If a restore fails, the script says so, keeps the backups and
+prints the commands that restore them.
+
+**If the tag or the push fails after the release commit**, the commit is LOCAL only: the
+push is atomic, so origin is untouched. Undo it with `git reset --hard origin/main`, plus
+`git tag -d vX.Y.Z` if the tag was made (release.sh prints the exact line), then fix the
+cause and re-run.
 
 **Schedule the cut and its deploy outside the merge quiet windows** (12:30–17:00Z daily;
 Sun 20:00 – Mon 04:30 EDT). The release commit changes uv.lock, so gmk's post-merge
