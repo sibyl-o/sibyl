@@ -2351,3 +2351,14 @@ def test_the_exchange_status_must_be_an_object(body, ok):
     else:
         with pytest.raises(_error()):
             asyncio.run(run())
+
+
+@pytest.mark.parametrize("dollars", ["1e30", "9e999999"], ids=["invalid-operation", "overflow"])
+def test_cents_conversion_wraps_every_decimal_signal(dollars):
+    # Behind the 1e16 bound no venue value reaches these; the wrap is the second line.
+    from decimal import Decimal
+
+    from sibyl.exchanges.kalshi.schemas import ROUND_HALF_UP, _quantize_cents
+
+    with pytest.raises(_error()):
+        _quantize_cents(Decimal(dollars), field="x", rounding=ROUND_HALF_UP)

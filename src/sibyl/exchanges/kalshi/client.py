@@ -94,12 +94,12 @@ def _write_state_unknown(
 def _parse_write_response(envelope: object, *, what: str) -> Order:
     """A write's decoded 2xx body -> Order; unreadable -> OrderStateUnknownError.
 
-    ``envelope`` is ``{"order": {...}}``, or the order object itself (a batch item's order
-    when it has no ``order`` key). The venue accepted the write, so a body we cannot parse
-    does NOT mean it failed: the order may be live. Raising a retryable MarketError here
-    made the executor re-POST an accepted order (#2473 PR-1, P1). That covers the WHOLE
-    body, a null or array envelope included (F2). This error is never retried, and carries
-    the venue's order id when the body has one.
+    ``envelope`` is ``{"order": {...}}`` (a place or cancel response, or a batch item), or,
+    with no ``order`` key, the order object itself. The venue accepted the write, so a body
+    we cannot parse does NOT mean it failed: the order may be live. Raising a retryable
+    MarketError here made the executor re-POST an accepted order (#2473 PR-1, P1). That
+    covers the WHOLE body, a null or array envelope included (F2). This error is never
+    retried, and carries the venue's order id when the order object has one.
     """
     body = envelope.get("order", envelope) if isinstance(envelope, dict) else envelope
     try:
@@ -107,7 +107,7 @@ def _parse_write_response(envelope: object, *, what: str) -> Order:
             raise KalshiPayloadError(f"{what}: the response's order is not an object: {body!r}")
         return parse_order(body)
     except KalshiPayloadError as exc:
-        salvaged = _order_id_in(body) or _order_id_in(envelope)
+        salvaged = _order_id_in(body)
         raise OrderStateUnknownError(
             f"{what}: the venue answered 2xx but its order body could not be read, so the "
             f"order may be live (venue order_id {salvaged!r}); reconcile, do not retry: {exc}",

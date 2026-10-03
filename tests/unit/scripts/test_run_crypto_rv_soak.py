@@ -927,7 +927,10 @@ class TestDepthProducer:
 
     async def _two_cycles(self, tmp_path, *, market, book_n, book_n1, market_n1=None):
         """Cycle N proposes and cycle N+1 confirms, on ONE state, each against its book
-        (REAL parser, orderbook_fp); `book_n1=None` makes the cycle-N+1 fetch fail."""
+        (REAL parser, orderbook_fp); `book_n1=None` makes the cycle-N+1 fetch fail, and
+        `book_n1="unreadable"` returns a book whose levels cannot be read."""
+        from types import SimpleNamespace
+
         from sibyl.exchanges.kalshi.schemas import parse_orderbook
 
         state = SamplerState(bankroll_cents=10_000)
@@ -938,6 +941,8 @@ class TestDepthProducer:
         async def _get_orderbook(ticker):
             if current["body"] is None:
                 raise RuntimeError("venue unavailable")
+            if current["body"] == "unreadable":
+                return SimpleNamespace(yes_bids=[object()], yes_asks=[object()])
             return parse_orderbook(current["body"], ticker)
 
         client.get_orderbook = _get_orderbook
@@ -1041,6 +1046,7 @@ class TestDepthProducer:
         ("book_n1", "reason"),
         [
             (None, "pending_touch_unavailable"),
+            ("unreadable", "pending_touch_schema_invalid"),
             (
                 {"orderbook_fp": {"yes_dollars": [], "no_dollars": [["0.4300", "500.00"]]}},
                 "pending_one_sided_touch",
