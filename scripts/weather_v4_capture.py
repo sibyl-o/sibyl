@@ -58,8 +58,10 @@ READINESS AND ACQUISITION. Day D may be fetched only once ``now >= (D+1) 17:00Z`
 - A missing part is fetched on a later run.
 - THE VENUE is NOT an acquisition part (#2472 round 3): venue_determination fills through a
   LIMITed queue, so one read can hold a subset of the series. It is re-read, locally, for
-  EVERY window day on EVERY run. A file is kept when its content changed; the newest eligible
-  file is used.
+  EVERY window day on EVERY run, and a file is kept when its content changed.
+  - The join's venue values are the UNION of decided values over every eligible file: a value
+    once seen is never erased.
+  - The SUMMARY status token (OK / PENDING / NONE / ERR) reads the newest eligible file.
 - LABEL gaps (an "M" high, an empty CLI year, a station with no METAR) are REPORTED, never
   re-fetched.
 - LIMIT: December's CLI is not re-fetched once every December day is acquired, so a
@@ -314,8 +316,8 @@ def put_atomic(path: Path, text: str) -> None:
     """A DERIVED file: replaced whole, never half-written."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(text)
     try:
+        tmp.write_text(text)
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)  # the old content stays intact; no stray temp file
@@ -607,8 +609,9 @@ def load_state(root: Path) -> dict:
 
 
 def precheck_since(root: Path, now: datetime, out: Callable[[str], None] = print) -> datetime:
-    """Since the last successful check, capped at 26 h. A BRAND-NEW root (no manifest) uses
-    6 h; an existing root without a usable watermark uses the full 26 h, with a log line."""
+    """Since the last successful check, capped at 26 h. A BRAND-NEW root (no capture artifact
+    of any kind, ``_ARTIFACTS``) uses 6 h; an existing root without a usable watermark uses the
+    full 26 h, with a log line."""
     raw = load_state(root).get("last_end")
     try:
         last = datetime.fromisoformat(raw) if isinstance(raw, str) else None
@@ -682,14 +685,28 @@ def derive(root: Path, days: list[date], out: Callable[[str], None] = print) -> 
             if af
             else None
         )
-        vf = raw.newest_venue(d)
-        venue = fw.venue_values(vf.read_text(), d) if vf else None
+        venue = venue_union(raw, d)
         j = fw.join_day(d, latest, idx, venue, afos)
         for s in j["stations"]:
             s["cli_history"] = history.get(s["icao"], [])
         put_atomic(root / "daily" / f"{key}.json", json.dumps(j, indent=1) + "\n")
         result[d] = j
     return result
+
+
+def venue_union(raw: Raw, day: date) -> dict[str, list[str]] | None:
+    """The day's venue values: the UNION of decided, non-empty values over EVERY eligible file
+    (a finalized verdict set can only GROW, as in production's consumer). A later read whose
+    newest row is empty never erases a value already seen. None when no eligible file exists.
+    The SUMMARY status token stays newest-wins (``venue_state``)."""
+    files = [p for ts, p in raw.venue(day) if ts >= ready_at(day)]
+    if not files:
+        return None
+    union: dict[str, set[str]] = {}
+    for p in files:
+        for series, values in fw.venue_values(p.read_text(), day).items():
+            union.setdefault(series, set()).update(values)
+    return {series: sorted(v) for series, v in sorted(union.items())}
 
 
 def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, trip: str) -> str:
@@ -820,8 +837,10 @@ def _acquire_iem(
     need = [d for d in todo if not parts[d]["metar"]]
     if need:
         start, end = fw.span_window(need)
-        # padded so the 24 h group, reported up to 60 min after an LST midnight, is in the file
-        start, end = start - fw.T24_WINDOW, end + fw.T24_WINDOW
+        # Padded so the 24 h group, reported up to 60 min after an LST midnight, is in the file.
+        # The URL keeps minutes only, so the end gets one more minute: end + 60 min is covered
+        # whether IEM treats ``ets`` as inclusive or exclusive.
+        start, end = start - fw.T24_WINDOW, end + fw.T24_WINDOW + timedelta(minutes=1)
         req = IemRequest(need[0], start, end, tuple(s.iem_id for s in STATIONS))
         path = root / "metar" / f"{need[0].isoformat()}_{need[-1].isoformat()}.{run}.csv"
         r.get(req.url(), path, check_metar, gz=False)

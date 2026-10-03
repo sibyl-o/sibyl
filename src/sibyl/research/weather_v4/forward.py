@@ -212,8 +212,9 @@ def venue_values(tsv: str, day: date) -> dict[str, list[str]]:
 
 
 def venue_decided(tsv: str, day: date) -> bool:
-    """True when ``day`` has venue rows and EVERY series present has a decided, non-empty value
-    (#2472 R1). Until then the venue part is not acquired, so it is re-queried (locally)."""
+    """True when ``day`` has venue rows and EVERY series present has a decided, non-empty value.
+    The capture's SUMMARY reads it as OK (True) vs PENDING (False); the venue is re-read every
+    run either way (#2472 round 3)."""
     values = venue_values(tsv, day)
     return bool(values) and all(values.values())
 

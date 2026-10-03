@@ -5,10 +5,12 @@ Wants=network-online.target
 
 # WHAT. scripts/weather_v4_capture.py daily (#2445; reviewed in #2472). For each day of the
 # 10-day window that is READY (now >= D+1 17:00Z) and not yet acquired: 20 IEM CLI-year
-# requests, ONE multi-station METAR request, ONE AFOS CLI list per day (the morning issuances;
-# KXHIGHMIA 2026-08-29 settled on the first of two), and one READ-ONLY venue_determination
-# query (local docker psql -X, default_transaction_read_only=on). Every run re-derives the
-# joins under data/v4_forward/capture/daily/ from raw (append-only raw files, gitignored).
+# requests, ONE multi-station METAR request (window padded +-60 min), and ONE AFOS CLI list per
+# day (the morning issuances; KXHIGHMIA 2026-08-29 settled on the first of two). The VENUE is
+# re-read for EVERY window day on every run: one READ-ONLY venue_determination query per day
+# (local docker psql -X, default_transaction_read_only=on), so up to 10 queries per run. Every
+# run re-derives the joins under data/v4_forward/capture/daily/ from raw (append-only raw
+# files, gitignored).
 #
 # NETWORK. IEM ONLY: https on mesonet.agron.iastate.edu, checked before dispatch and on the
 # response URL; no proxy, no redirect followed; >= 10 s apart WITHIN a run (across runs: the
@@ -21,7 +23,7 @@ Wants=network-online.target
 # exit 5, fail closed. A run deadline 300 s inside TimeoutStartSec stops it cleanly (exit 4).
 #
 # RESEARCH ONLY: it writes no table and imports nothing of weather_v2 or the v3 loop.
-# Health: one "v4-forward SUMMARY" line per day worked in this unit's journal.
+# Health: one "v4-forward SUMMARY" line per WINDOW day per run in this unit's journal.
 #
 # Timer-activated only: no [Install] here (sibyl-v4-forward-capture.timer carries it).
 
@@ -34,7 +36,8 @@ ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/weather_v
 # WORST CASE, New Year catch-up: 51 requests x 60 s (each urlopen may take its full timeout;
 # the 10 s spacing overlaps it) = 3060 s; 10 tripwire checks (pre + 8 after every 6 requests +
 # final) x 2 journals x 30 s = 600 s; 10 venue queries x 60 s = 600 s; derivation about 60 s.
-# Total 4320 s; a normal day is 22 requests, 5 checks and 1 query, about 1740 s at worst.
+# Total 4320 s. A NORMAL day: 22 requests x 60 = 1320 s + 5 checks x 2 x 30 = 300 s + 10 venue
+# queries (one per window day, every run) x 60 = 600 s + about 60 s = about 2280 s at worst.
 TimeoutStartSec=4800
 # Reads at most ~10 days of METARs and 20 CLI years; well under this.
 MemoryMax=512M

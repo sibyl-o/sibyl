@@ -280,7 +280,7 @@ def test_catch_up_spans_every_zones_climate_day_over_several_days(tmp_path):
     f.clock.t = datetime(2026, 10, 4, 17, 30, tzinfo=UTC)
     _daily(tmp_path, f)
     url = next(u for u in f.urls if "asos.py" in u)
-    assert "sts=2026-10-02T04%3A00Z" in url and "ets=2026-10-04T09%3A00Z" in url  # padded ±60 min
+    assert "sts=2026-10-02T04%3A00Z" in url and "ets=2026-10-04T09%3A01Z" in url  # ±60 min, +1 min
     assert sum("afos" in u for u in f.urls) == 2 and len(f.urls) == 23
 
 
@@ -1343,12 +1343,10 @@ def test_the_venue_is_re_read_every_run_and_kept_only_on_a_change(tmp_path):
         tmp_path, f, NOW + timedelta(hours=2), venue=lambda d: (0, VENUE.replace("|80", "|79"), "")
     )
     assert len(list((tmp_path / "venue").iterdir())) == 2
-    assert _station(tmp_path, "KXHIGHMIA")["venue_values"] == [
-        "79"
-    ]  # the newest eligible file wins
+    assert _station(tmp_path, "KXHIGHMIA")["venue_values"] == ["79", "80"]  # the union only grows
 
 
-def test_of_two_eligible_venue_files_the_newest_wins(tmp_path):
+def test_two_eligible_venue_files_give_the_union_of_decided_values(tmp_path):
     (tmp_path / "venue").mkdir()
     (tmp_path / "venue" / "2026-10-02.20261003T180000Z.tsv").write_text(
         "KXHIGHMIA-26OCT02-B79.5|finalized|no|80\n"
@@ -1357,7 +1355,7 @@ def test_of_two_eligible_venue_files_the_newest_wins(tmp_path):
         "KXHIGHMIA-26OCT02-B79.5|finalized|no|81\n"
     )
     cap.derive(tmp_path, [date(2026, 10, 2)], lambda s: None)
-    assert _station(tmp_path, "KXHIGHMIA")["venue_values"] == ["81"]
+    assert _station(tmp_path, "KXHIGHMIA")["venue_values"] == ["80", "81"]
 
 
 def test_derive_with_only_pre_readiness_afos_and_venue_files_has_neither(tmp_path):
@@ -1436,7 +1434,8 @@ def test_an_oversized_2xx_body_is_read_bounded_and_excerpted_into_stopped(monkey
 
 
 @pytest.mark.parametrize(
-    "artifact", ["cli", "metar", "afos", "venue", "daily", "STOPPED", "state.json"]
+    "artifact",
+    ["manifest.jsonl", "cli", "metar", "afos", "venue", "daily", "STOPPED", "state.json"],
 )
 def test_any_capture_artifact_makes_a_root_existing(tmp_path, artifact):
     (tmp_path / artifact).mkdir() if "." not in artifact and artifact != "STOPPED" else (
@@ -1451,7 +1450,9 @@ def test_the_metar_window_is_padded_so_a_pt_24h_group_after_midnight_is_kept(tmp
     f = Fake()
     _daily(tmp_path, f)
     url = next(u for u in f.urls if "asos.py" in u)
-    assert "sts=2026-10-02T04%3A00Z" in url and "ets=2026-10-03T09%3A00Z" in url
+    assert (
+        "sts=2026-10-02T04%3A00Z" in url and "ets=2026-10-03T09%3A01Z" in url
+    )  # end + 60 inclusive
     p = next((tmp_path / "metar").iterdir())  # one single-day file
     p2 = p.with_name("2026-10-02_2026-10-02.20261003T180000Z.csv")
     p2.write_text(
@@ -1549,3 +1550,41 @@ def test_exit_5_from_a_mid_check_and_a_final_hit_still_writes_stopped(tmp_path):
     assert (
         e.value.code == 5 and len(f.urls) == 6 and "tripwire" in (tmp_path / "STOPPED").read_text()
     )
+
+
+# ═══ round 4 polish (#2472, tau: MERGEABLE with folds) ══════════════════════════════════
+
+
+def test_a_later_empty_read_never_erases_a_decided_value_but_the_token_follows_it(tmp_path):
+    f = Fake()
+    _daily(tmp_path, f)  # MIA 80, CHI 81.00: both decided
+    later = "KXHIGHMIA-26OCT02-B79.5|finalized|no|\nKXHIGHCHI-26OCT02-B79.5|finalized|yes|81.00\n"
+    lines: list[str] = []
+    _run(tmp_path, f, NOW + timedelta(hours=1), out=lines.append, venue=lambda d: (0, later, ""))
+    assert _station(tmp_path, "KXHIGHMIA")["venue_values"] == ["80"]  # the union keeps it
+    s = next(ln for ln in lines if "SUMMARY day=" in ln)
+    assert "venue=PENDING(1: CHI)" in s  # the newest read: MIA undecided there
+
+
+def test_a_two_day_window_ignores_an_afos_list_from_before_the_later_days_readiness(tmp_path):
+    (tmp_path / "afos").mkdir()
+    (tmp_path / "afos" / "2026-10-04.20261004T120000Z.json.gz").write_bytes(gzip.compress(AFOS))
+    cap.derive(tmp_path, [date(2026, 10, 2), date(2026, 10, 3)], lambda s: None)
+    assert _station(tmp_path, "KXHIGHMIA", "2026-10-03")["cli_morning_issuances"] is None
+
+
+def test_a_failed_temp_write_leaves_the_old_join_intact(monkeypatch, tmp_path):
+    p = tmp_path / "daily" / "x.json"
+    cap.put_atomic(p, "old")
+    real = Path.write_text
+
+    def boom(self, *a, **k):
+        if self.name.endswith(".tmp"):
+            real(self, "partial")  # the temp file exists, half-written, when the disk fills
+            raise OSError("disk full")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", boom)
+    with pytest.raises(OSError):
+        cap.put_atomic(p, "new")
+    assert p.read_text() == "old" and list(p.parent.iterdir()) == [p]
