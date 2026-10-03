@@ -38,6 +38,7 @@ from sibyl.markets.base import (
     Order,
     OrderBook,
     OrderRejectedError,
+    OrderStateUnknownError,
     OrderStatus,
     RateLimitError,
     Side,
@@ -1042,6 +1043,24 @@ class TradeExecutor:
                     if tracked:
                         tracked.last_error = str(e)
                     self._handle_result(order, signal)
+
+            except OrderStateUnknownError as e:
+                # The venue answered 2xx but its response could not be read: the order may
+                # be LIVE. Never retry (a re-POST duplicates it, or 409s and was then
+                # recorded REJECTED while the venue held it). Keep it non-terminal with the
+                # venue's id when salvaged, and flag it for reconciliation (#2473, P1).
+                order.status = OrderStatus.PENDING
+                order.exchange_order_id = e.exchange_order_id or ""
+                if tracked:
+                    tracked.last_error = f"possible phantom order, reconcile: {e}"
+                logger.error(
+                    "Order %s: possible phantom order (venue order_id %r), not retried: %s",
+                    order.order_id[:8],
+                    e.exchange_order_id,
+                    e,
+                )
+                self._handle_result(order, signal)
+                return order
 
             except OrderRejectedError as e:
                 # Don't retry client errors

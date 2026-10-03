@@ -49,7 +49,7 @@ class TestLocalOrderBook:
 
     def test_apply_delta_add_quantity(self):
         """Delta adds quantity at a price level."""
-        local = LocalOrderBook(contract_id="TEST-01")
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
         local.yes_levels[Decimal("0.50")] = Decimal(100)
         local.last_seq = 1
 
@@ -63,7 +63,7 @@ class TestLocalOrderBook:
 
     def test_apply_delta_remove_quantity(self):
         """Negative delta reduces quantity; zero removes level."""
-        local = LocalOrderBook(contract_id="TEST-01")
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
         local.yes_levels[Decimal("0.50")] = Decimal(100)
         local.last_seq = 1
 
@@ -76,7 +76,7 @@ class TestLocalOrderBook:
 
     def test_apply_delta_new_level(self):
         """Delta creates a new price level."""
-        local = LocalOrderBook(contract_id="TEST-01")
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
         local.last_seq = 1
 
         ok = local.apply_delta(
@@ -88,7 +88,7 @@ class TestLocalOrderBook:
 
     def test_seq_gap_detected(self):
         """Sequence gap returns False."""
-        local = LocalOrderBook(contract_id="TEST-01")
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
         local.last_seq = 5
 
         ok = local.apply_delta(
@@ -118,7 +118,7 @@ class TestLocalOrderBook:
         """New snapshot replaces old data completely."""
         from sibyl.markets.base import OrderBook
 
-        local = LocalOrderBook(contract_id="TEST-01")
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
         local.yes_levels = {Decimal("0.50"): Decimal(100), Decimal("0.55"): Decimal(200)}
         local.no_levels = {Decimal("0.45"): Decimal(150)}
 

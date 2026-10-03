@@ -750,6 +750,14 @@ class TestSoakSpotWiring:
         assert later == {}
 
 
+def _rows(ledger_path):
+    import json
+
+    if not ledger_path.exists():
+        return []
+    return [json.loads(x) for x in ledger_path.read_text().strip().splitlines() if x]
+
+
 class TestDepthProducer:
     """WS-1d pre-step (2026-08-06): ``visible_depth_contracts`` had NO producer —
     Kalshi's get_markets never returns it, so the sizing rule's default-0 zeroed
@@ -911,46 +919,19 @@ class TestDepthProducer:
 
         assert n_opened == 0
         rows = [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
-        assert {r["skip_reason"] for r in rows} == {"touch_price_moved"}
+        # #2473 PR-1 P2: no listing compare; the decision is re-made at the book's 55c
+        # touch, and refused there.
+        reasons = {r["skip_reason"] for r in rows}
+        assert reasons and "touch_price_moved" not in reasons
+        assert state.has_pending_fill("KXBTC-260722EVT", "lognormal") is False
 
-    def test_the_touch_is_compared_in_the_listings_legacy_conversion(self):
-        # #2473 K3: the book parses exact, the listing's prices keep int(float(x)*100)
-        # until PR-1b; the guard compares like for like at every whole cent.
-        from sibyl.exchanges.kalshi.schemas import legacy_listing_price_cents
-
-        legacy = {
-            c: legacy_listing_price_cents({"yes_ask_dollars": f"{c / 100:.4f}"}, "yes_ask")
-            for c in range(1, 100)
-        }
-        assert {c: _soak._legacy_touch_cents(c) for c in range(1, 100)} == legacy
-        assert [legacy[c] for c in (29, 57, 58)] == [28, 56, 57]
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("ask", [29, 57, 58])
-    async def test_a_venue_book_at_a_float_low_cent_is_not_refused_as_moved(self, tmp_path, ask):
-        """#2473 K3: the touch from the REAL parser (orderbook_fp) at 29/57/58c agrees with
-        the listing's legacy quote for the same venue string, so the near-miss reaches its
-        depth instead of being skipped as touch_price_moved."""
-        import json
-
-        from sibyl.exchanges.kalshi.schemas import legacy_listing_price_cents, parse_orderbook
+    async def _run_with_venue_book(self, tmp_path, *, market, yes_dollars, no_dollars):
+        """One cycle where the book comes from the REAL parser (orderbook_fp)."""
+        from sibyl.exchanges.kalshi.schemas import parse_orderbook
 
         state = SamplerState(bankroll_cents=10_000)
         ledger_path = tmp_path / "events.jsonl"
-        ask_dollars = f"{ask / 100:.4f}"
-        market = self._production_market()
-        # A wide band around spot, so the model's YES probability clears the edge rule at
-        # every one of these asks and the decision REACHES the touch comparison.
-        market["floor_strike"], market["cap_strike"] = 58_000.0, 71_000.0
-        # The listing's quote for that venue string, through the listing's own conversion.
-        market["yes_ask"] = legacy_listing_price_cents({"yes_ask_dollars": ask_dollars}, "yes_ask")
-        market["yes_bid"] = market["yes_ask"] - 5
-        body = {
-            "orderbook_fp": {
-                "yes_dollars": [[f"{(ask - 5) / 100:.4f}", "300.00"]],
-                "no_dollars": [[f"{(100 - ask) / 100:.4f}", "500.00"]],
-            }
-        }
+        body = {"orderbook_fp": {"yes_dollars": yes_dollars, "no_dollars": no_dollars}}
         client = MagicMock()
 
         async def _get_orderbook(ticker):
@@ -962,14 +943,89 @@ class TestDepthProducer:
             client=client,
             **self._kwargs(state, ledger_path),
         )
-        rows = (
-            [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
-            if ledger_path.exists()
-            else []
+        rows = _rows(ledger_path)
+        return state, rows
+
+    def _band_market(self, *, bid, ask, half_width=None, floor=None, cap=None):
+        m = self._production_market()
+        m["yes_bid"], m["yes_ask"] = bid, ask
+        if half_width is not None:
+            m["floor_strike"], m["cap_strike"] = 64_500.0 - half_width, 64_500.0 + half_width
+        else:
+            m["floor_strike"], m["cap_strike"] = floor, cap
+        return m
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("listing", "book"), [(28, 29), (56, 57)])
+    async def test_a_near_miss_is_priced_at_the_books_touch_not_the_listings(
+        self, tmp_path, listing, book
+    ):
+        """#2473 PR-1 P2: the listing keeps a legacy conversion (it reads 29/57 as 28/56),
+        so the decision is re-made at the BOOK's touch, and the fill is priced there."""
+        market = self._band_market(bid=listing - 5, ask=listing, floor=58_000.0, cap=71_000.0)
+        state, rows = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[[f"{(listing - 5) / 100:.4f}", "300.00"]],
+            no_dollars=[[f"{(100 - book) / 100:.4f}", "500.00"]],
         )
+        pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
+        assert pending is not None and pending.quote_price_cents == book
         assert "touch_price_moved" not in {r["skip_reason"] for r in rows}
-        # Reached and passed: the depth was taken and a fill proposed.
-        assert state.has_pending_fill("KXBTC-260722EVT", "lognormal") is True
+
+    @pytest.mark.asyncio
+    async def test_a_no_taker_is_priced_at_the_books_bid(self, tmp_path):
+        # NO pays 100 - yes_bid: listing bid 72 (NO 28), book bid 71 (NO 29).
+        market = self._band_market(bid=72, ask=77, half_width=100.0)
+        state, _ = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[["0.7100", "300.00"]],
+            no_dollars=[["0.2300", "500.00"]],
+        )
+        pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
+        assert pending is not None and str(getattr(pending.side, "value", pending.side)) == "no"
+        assert pending.quote_price_cents == 29
+
+    @pytest.mark.asyncio
+    async def test_a_one_cent_adverse_touch_is_refused_when_the_edge_no_longer_clears(
+        self, tmp_path
+    ):
+        """At this band the edge clears at the listing's 56 and not at the book's 57: the
+        re-made decision refuses. (At 28/29 no band straddles the threshold: below about 30c
+        the rule chain's edge is large or not more confident than the market.)"""
+        market = self._band_market(bid=51, ask=56, half_width=975.0)
+        state, rows = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[["0.5100", "300.00"]],
+            no_dollars=[["0.4300", "500.00"]],
+        )
+        assert state.pending_fill("KXBTC-260722EVT", "lognormal") is None
+        assert "edge_below_threshold" in {r["skip_reason"] for r in rows}
+
+    @pytest.mark.asyncio
+    async def test_a_sub_cent_touch_is_priced_by_the_books_conservative_rounding(self, tmp_path):
+        # NO 0.7150 is YES ask 0.2850, which the book rounds UP to 29 (never better than the venue).
+        market = self._band_market(bid=23, ask=28, floor=58_000.0, cap=71_000.0)
+        state, _ = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[["0.2350", "300.00"]],
+            no_dollars=[["0.7150", "500.00"]],
+        )
+        pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
+        assert pending is not None
+        assert (pending.quote_bid_cents, pending.quote_price_cents) == (23, 29)
+
+    @pytest.mark.asyncio
+    async def test_a_one_sided_touch_is_skipped_with_its_own_reason(self, tmp_path):
+        market = self._band_market(bid=23, ask=28, floor=58_000.0, cap=71_000.0)
+        state, rows = await self._run_with_venue_book(
+            tmp_path, market=market, yes_dollars=[], no_dollars=[["0.7100", "500.00"]]
+        )
+        assert state.pending_fill("KXBTC-260722EVT", "lognormal") is None
+        assert "one_sided_touch" in {r["skip_reason"] for r in rows}
 
     @pytest.mark.asyncio
     async def test_empty_touch_is_durably_distinct(self, tmp_path):

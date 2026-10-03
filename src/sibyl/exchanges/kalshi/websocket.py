@@ -32,6 +32,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any
 
 import websockets
 import websockets.asyncio.client
@@ -73,7 +74,11 @@ _FRAME_ERRORS = (
     TypeError,
     ValueError,
     OverflowError,
+    OSError,
 )
+
+#: A parsed frame's consumer call, made outside the frame catch: (callback, value).
+_Emit = tuple[Callable[[Any], None], Any]
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +106,9 @@ class LocalOrderBook:
     yes_levels: dict[Decimal, Decimal] = field(default_factory=dict)
     no_levels: dict[Decimal, Decimal] = field(default_factory=dict)
     last_seq: int = 0
-    use_yes_price: bool = USE_YES_PRICE
+    # REQUIRED: the convention the subscription named. No default, so no book can carry a
+    # convention its subscribe did not send (#2473 PR-1).
+    use_yes_price: bool = field(kw_only=True)
 
     def apply_snapshot(self, ob: OrderBook, seq: int) -> None:
         """Replace local state with a full snapshot given as a parsed OrderBook."""
@@ -359,6 +366,9 @@ class KalshiWebSocket:
         except json.JSONDecodeError:
             logger.warning("Invalid JSON from WebSocket: %s", raw[:100])
             return
+        if not isinstance(data, dict):
+            logger.error("Kalshi WS frame is not an object, ignored: %r", str(raw)[:100])
+            return
 
         msg_type = data.get("type", "")
         msg = data.get("msg", {})
@@ -366,32 +376,48 @@ class KalshiWebSocket:
         seq = data.get("seq", 0)
 
         if msg_type == "subscribed":
-            self._subscriptions[msg.get("sid", sid)] = msg
-            logger.debug("Subscription confirmed: %s (sid=%d)", msg.get("channel", "?"), sid)
+            key = msg.get("sid", sid) if isinstance(msg, dict) else sid
+            if isinstance(key, int) and isinstance(msg, dict):
+                self._subscriptions[key] = msg
+                logger.debug("Subscription confirmed: %s (sid=%s)", msg.get("channel", "?"), key)
+            else:
+                logger.error("Kalshi WS subscribed frame unreadable: %r", str(raw)[:100])
             return
 
         if msg_type == "error":
             logger.error("WebSocket error (code=%s): %s", data.get("code"), data.get("msg"))
             return
 
+        emit: _Emit | None = None
         try:
             if msg_type in ("ticker", "ticker_v2"):
-                self._handle_ticker(msg)
+                emit = self._handle_ticker(msg)
             elif msg_type == "orderbook_snapshot":
-                self._handle_orderbook_snapshot(msg, seq)
+                emit = self._handle_orderbook_snapshot(msg, seq)
             elif msg_type == "orderbook_delta":
-                self._handle_orderbook_delta(msg, seq)
+                emit = self._handle_orderbook_delta(msg, seq)
             elif msg_type == "fill":
-                self._handle_fill(msg)
+                emit = self._handle_fill(msg)
         except _FRAME_ERRORS as exc:
             # One malformed frame must not end the receive loop (a raise here reconnects),
             # and must not leave a book that silently disagrees with the venue: the
             # ticker's book is dropped, and a fresh snapshot is requested for it (#2473 K6).
-            ticker = msg.get("market_ticker", "") if isinstance(msg, dict) else ""
-            logger.error("Kalshi WS %s frame unreadable (%s): %r", msg_type, ticker, exc)
+            raw_ticker = msg.get("market_ticker", "") if isinstance(msg, dict) else ""
+            ticker = raw_ticker if isinstance(raw_ticker, str) else ""
+            logger.error("Kalshi WS %s frame unreadable (%r): %r", msg_type, raw_ticker, exc)
             if msg_type in ("orderbook_snapshot", "orderbook_delta"):
                 self._orderbooks.pop(ticker, None)
-                self._request_snapshot(str(ticker))
+                self._request_snapshot(ticker)
+            return
+
+        # The consumer runs OUTSIDE the frame catch: its error is its own, logged as such,
+        # and never drops a book or requests a snapshot (#2473 PR-1, P4).
+        if emit is not None:
+            callback, value = emit
+            try:
+                callback(value)
+            except Exception:  # noqa: BLE001 - a consumer's error must not end the loop
+                logger.exception("Kalshi WS %s consumer callback failed", msg_type)
 
     def _request_snapshot(self, ticker: str) -> None:
         """Ask the venue for a fresh snapshot of one dropped book, once until it lands."""
@@ -440,17 +466,17 @@ class KalshiWebSocket:
             )
         )
 
-    def _handle_ticker(self, msg: dict) -> None:
-        """Process a ticker update message."""
+    def _handle_ticker(self, msg: dict) -> _Emit | None:
+        """Process a ticker update message; returns the callback to run, if any."""
         if self.on_ticker:
-            md = parse_ticker_message(msg)
-            self.on_ticker(md)
+            return (self.on_ticker, parse_ticker_message(msg))
+        return None
 
-    def _handle_orderbook_snapshot(self, msg: dict, seq: int) -> None:
-        """Process a full orderbook snapshot."""
+    def _handle_orderbook_snapshot(self, msg: dict, seq: int) -> _Emit | None:
+        """Process a full orderbook snapshot; returns the callback to run, if any."""
         ticker = msg.get("market_ticker")
-        if not ticker:
-            raise KalshiPayloadError("orderbook_snapshot: no market_ticker")
+        if not ticker or not isinstance(ticker, str):
+            raise KalshiPayloadError(f"orderbook_snapshot: no readable market_ticker ({ticker!r})")
         yes, no = snapshot_levels(msg)
         if ticker not in self._orderbooks:
             self._orderbooks[ticker] = LocalOrderBook(
@@ -458,17 +484,17 @@ class KalshiWebSocket:
             )
         self._orderbooks[ticker].apply_snapshot_levels(yes, no, seq)
         self._snapshot_requests.discard(ticker)
-
         if self.on_orderbook:
-            self.on_orderbook(self._orderbooks[ticker].to_orderbook())
+            return (self.on_orderbook, self._orderbooks[ticker].to_orderbook())
+        return None
 
-    def _handle_orderbook_delta(self, msg: dict, seq: int) -> None:
-        """Process an incremental orderbook delta."""
+    def _handle_orderbook_delta(self, msg: dict, seq: int) -> _Emit | None:
+        """Process an incremental orderbook delta; returns the callback to run, if any."""
         ticker = msg.get("market_ticker", "")
-        local = self._orderbooks.get(ticker)
+        local = self._orderbooks.get(ticker) if isinstance(ticker, str) else None
         if local is None:
-            logger.warning("Delta for unknown ticker %s, ignoring", ticker)
-            return
+            logger.warning("Delta for unknown ticker %r, ignoring", ticker)
+            return None
 
         ok = local.apply_delta(msg, seq)
         if not ok:
@@ -477,16 +503,17 @@ class KalshiWebSocket:
             task = asyncio.create_task(self.subscribe_orderbooks([ticker]))
             self._pending_tasks.add(task)
             task.add_done_callback(self._pending_tasks.discard)
-            return
+            return None
 
         if self.on_orderbook:
-            self.on_orderbook(local.to_orderbook())
+            return (self.on_orderbook, local.to_orderbook())
+        return None
 
-    def _handle_fill(self, msg: dict) -> None:
-        """Process a user fill notification."""
+    def _handle_fill(self, msg: dict) -> _Emit | None:
+        """Process a user fill notification; returns the callback to run, if any."""
         if self.on_fill:
-            fill = parse_fill(msg)
-            self.on_fill(fill)
+            return (self.on_fill, parse_fill(msg))
+        return None
 
     # -------------------------------------------------------------------
     # State access

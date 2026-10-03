@@ -613,5 +613,21 @@ class MarketConnectionError(MarketError):
     transient: bool = True
 
 
+class OrderStateUnknownError(MarketError):
+    """The venue may have ACCEPTED this write, but its response could not be read.
+
+    The exchange answered 2xx, so the order (or cancel) may be live there. Re-sending can
+    duplicate it, so this is never retried: the caller keeps the order as possibly live,
+    with the venue's order id when the response carried one, and reconciliation decides
+    (#2473 PR-1, P1).
+    """
+
+    transient: bool = False
+
+    def __init__(self, message: str, *, exchange_order_id: str | None = None):
+        self.exchange_order_id = exchange_order_id
+        super().__init__(message)
+
+
 # Backward-compat alias — deprecated, use MarketConnectionError directly.
 ConnectionError = MarketConnectionError  # noqa: A001

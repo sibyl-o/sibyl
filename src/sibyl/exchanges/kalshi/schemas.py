@@ -62,15 +62,17 @@ def _parse_status(kalshi_status: str) -> OrderStatus:
 
 
 def _parse_timestamp(ts: str | int | None) -> datetime:
-    """Parse Kalshi timestamp (ISO 8601 string or unix seconds)."""
+    """Parse Kalshi timestamp (ISO 8601 string or unix seconds); unreadable raises."""
     if ts is None:
         return datetime.now(UTC)
-    if isinstance(ts, int):
-        return datetime.fromtimestamp(ts, tz=UTC)
-    if isinstance(ts, str):
-        # Kalshi uses ISO 8601: "2024-01-01T00:00:00Z"
-        ts = ts.replace("Z", "+00:00")
-        return datetime.fromisoformat(ts)
+    try:
+        if isinstance(ts, int):
+            return datetime.fromtimestamp(ts, tz=UTC)
+        if isinstance(ts, str):
+            # Kalshi uses ISO 8601: "2024-01-01T00:00:00Z"
+            return datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except (ValueError, OverflowError, OSError) as exc:
+        raise KalshiPayloadError(f"unreadable timestamp {ts!r}") from exc
     return datetime.now(UTC)
 
 
@@ -83,7 +85,10 @@ def _parse_timestamp(ts: str | int | None) -> datetime:
 # LOW. A whole-cent price is exact. A sub-cent price (a market whose
 # price_level_structure is finer than a cent) is ROUNDED to the nearest cent, half up:
 # never floored. A complement (a NO price as a YES price, 1 - p) is taken in Decimal
-# BEFORE rounding, so "0.5650" NO and "0.4350" YES both read 44. The domain model is
+# BEFORE rounding, so "0.5650" NO and "0.4350" YES both read 44. ORDER-BOOK levels are the
+# one exception: they round CONSERVATIVELY (a YES bid down, a YES ask up), so a sub-cent
+# book never reads better than, or crossed against, the venue; whole cents are unchanged
+# (book_from_levels). The domain model is
 # integer-cent; carrying centicents would be a model change, not this parser's. A fee is
 # a cost, so it rounds UP (ROUND_CEILING): a sub-cent fee is never dropped to 0.
 #
@@ -134,10 +139,25 @@ def _fixed_point(raw: object, *, field: str) -> Decimal:
     return value
 
 
+def _quantize_cents(dollars: Decimal, *, field: str, rounding: str) -> int:
+    try:
+        return int((dollars * _CENTS_PER_DOLLAR).quantize(_WHOLE, rounding=rounding))
+    except InvalidOperation as exc:
+        raise KalshiPayloadError(f"{field}: cannot be read as cents: {dollars!r}") from exc
+
+
 def dollars_to_cents(raw: object, *, field: str, rounding: str = ROUND_HALF_UP) -> int:
-    """A ``*_dollars`` string -> whole cents, rounded by ``rounding`` (half up by default)."""
-    cents = _fixed_point(raw, field=field) * _CENTS_PER_DOLLAR
-    return int(cents.quantize(_WHOLE, rounding=rounding))
+    """A ``*_dollars`` PRICE in [0, 1] -> whole cents, rounded by ``rounding`` (half up)."""
+    return _quantize_cents(price_dollars(raw, field=field), field=field, rounding=rounding)
+
+
+def _fee_cents(raw: object, *, field: str) -> int:
+    """A fee in dollars (up to 6 dp) -> whole cents, rounded UP; non-negative, no upper
+    bound: a fill's fee can exceed $1, so the price range does not apply."""
+    fee = _fixed_point(raw, field=field)
+    if fee < 0:
+        raise KalshiPayloadError(f"{field}: a fee cannot be negative: {raw!r}")
+    return _quantize_cents(fee, field=field, rounding=ROUND_CEILING)
 
 
 def price_dollars(raw: object, *, field: str) -> Decimal:
@@ -312,7 +332,7 @@ def parse_order(data: dict) -> Order:
 
     return Order(
         order_id=our_order_id,
-        contract_id=data.get("ticker", ""),
+        contract_id=str(_required(data, "ticker", what="order")),
         side=side,
         price_cents=price_cents,
         quantity=quantity,
@@ -354,9 +374,7 @@ def parse_fill(data: dict) -> Fill:
         side=side,
         price_cents=price,
         quantity=whole_count(_required(data, "count_fp", what="fill"), field="count_fp"),
-        fee_cents=dollars_to_cents(
-            _required(data, "fee_cost", what="fill"), field="fee_cost", rounding=ROUND_CEILING
-        ),
+        fee_cents=_fee_cents(_required(data, "fee_cost", what="fill"), field="fee_cost"),
         executed_at=_fill_time(data),
     )
 
@@ -367,7 +385,10 @@ def _fill_time(data: dict) -> datetime:
         return _parse_timestamp(data["created_time"])
     ts_ms = data.get("ts_ms")
     if isinstance(ts_ms, int):
-        return datetime.fromtimestamp(ts_ms / 1000, tz=UTC)
+        try:
+            return datetime.fromtimestamp(ts_ms / 1000, tz=UTC)
+        except (ValueError, OverflowError, OSError) as exc:
+            raise KalshiPayloadError(f"fill: unreadable ts_ms {ts_ms!r}") from exc
     return _parse_timestamp(data.get("ts"))
 
 
@@ -451,9 +472,9 @@ def book_levels(levels: object, *, field: str) -> dict[Decimal, Decimal]:
     return out
 
 
-def _cents(dollars: Decimal) -> int:
-    """Exact dollars -> whole cents, half up (the module's PRICE policy)."""
-    return int((dollars * _CENTS_PER_DOLLAR).quantize(_WHOLE, rounding=ROUND_HALF_UP))
+def _cents(dollars: Decimal, rounding: str = ROUND_HALF_UP) -> int:
+    """Exact dollars -> whole cents (half up unless told otherwise)."""
+    return _quantize_cents(dollars, field="price", rounding=rounding)
 
 
 def book_from_levels(
@@ -467,19 +488,24 @@ def book_from_levels(
 
     A NO bid is a YES ask. In no-leg pricing (the REST book, and a WS book subscribed with
     ``use_yes_price=false``) a NO bid at q is a YES ask at 1 - q, the complement taken in
-    Decimal and THEN rounded; in yes-leg pricing it is already the YES ask price. Levels
-    are summed per resulting cent. A level under one whole contract keeps its price with
-    quantity 0 (the module's COUNT policy); only a zero count is dropped.
+    Decimal and THEN rounded; in yes-leg pricing it is already the YES ask price.
+
+    A book level rounds CONSERVATIVELY, never better than the venue (tau's ruling,
+    2026-10-03): a YES bid rounds DOWN, a YES ask rounds UP. A sub-cent book can therefore
+    never read as crossed, and a 0c ask or a 100c bid cannot appear from rounding.
+    Whole-cent levels are unchanged. Fills, costs and the market record keep half up.
+    Levels are summed per resulting cent. A level under one whole contract keeps its price
+    with quantity 0 (the module's COUNT policy); only a zero count is dropped.
     """
     bids: dict[int, Decimal] = {}
     for price, count in yes.items():
         if count > 0:
-            cents = _cents(price)
+            cents = _cents(price, ROUND_FLOOR)
             bids[cents] = bids.get(cents, Decimal(0)) + count
     asks: dict[int, Decimal] = {}
     for price, count in no.items():
         if count > 0:
-            cents = _cents(price if no_side_in_yes_price else _WHOLE - price)
+            cents = _cents(price if no_side_in_yes_price else _WHOLE - price, ROUND_CEILING)
             asks[cents] = asks.get(cents, Decimal(0)) + count
     return OrderBook(
         contract_id=contract_id,
@@ -531,13 +557,6 @@ def snapshot_levels(msg: dict) -> tuple[dict[Decimal, Decimal], dict[Decimal, De
     yes = book_levels(msg.get("yes_dollars_fp"), field="yes_dollars_fp")
     no = book_levels(msg.get("no_dollars_fp"), field="no_dollars_fp")
     return yes, no
-
-
-def parse_orderbook_snapshot(msg: dict, *, use_yes_price: bool) -> OrderBook:
-    """Parse a WS ``orderbook_snapshot`` msg under the subscription's ``use_yes_price``."""
-    ticker = str(_required(msg, "market_ticker", what="orderbook_snapshot"))
-    yes, no = snapshot_levels(msg)
-    return book_from_levels(ticker, yes, no, no_side_in_yes_price=use_yes_price)
 
 
 # ---------------------------------------------------------------------------

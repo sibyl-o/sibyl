@@ -56,12 +56,35 @@ from sibyl.markets.base import (
     Order,
     OrderBook,
     OrderRejectedError,
+    OrderStateUnknownError,
     OrderStatus,
     Position,
     RateLimitError,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_write_response(raw: object, *, what: str) -> Order:
+    """A write's 2xx order body -> Order; unreadable -> OrderStateUnknownError.
+
+    The venue accepted the write, so a body we cannot parse does NOT mean it failed: the
+    order may be live. Raising a retryable MarketError here made the executor re-POST an
+    accepted order (#2473 PR-1, P1). This error is never retried, and carries the venue's
+    order id when the body has one.
+    """
+    try:
+        if not isinstance(raw, dict):
+            raise KalshiPayloadError(f"{what}: response body is not an object: {raw!r}")
+        return parse_order(raw)
+    except KalshiPayloadError as exc:
+        order_id = raw.get("order_id") if isinstance(raw, dict) else None
+        salvaged = order_id if isinstance(order_id, str) and order_id else None
+        raise OrderStateUnknownError(
+            f"{what}: the venue answered 2xx but its order body could not be read, so the "
+            f"order may be live (venue order_id {salvaged!r}); reconcile, do not retry: {exc}",
+            exchange_order_id=salvaged,
+        ) from exc
 
 
 def _required_list(data: dict, key: str) -> list:
@@ -321,7 +344,7 @@ class KalshiClient(MarketClient):
         body = build_create_order_body(order)
         data = await self._request("POST", "/portfolio/orders", json_body=body, is_write=True)
 
-        result = parse_order(data.get("order", data))
+        result = _parse_write_response(data.get("order", data), what="place_order")
         result.strategy = order.strategy
         return result
 
@@ -329,7 +352,7 @@ class KalshiClient(MarketClient):
         """Cancel a resting order on Kalshi."""
         data = await self._request("DELETE", f"/portfolio/orders/{order_id}", is_write=True)
 
-        result = parse_order(data.get("order", data))
+        result = _parse_write_response(data.get("order", data), what="cancel_order")
         result.strategy = self._order_strategies.get(order_id, "")
         return result
 
@@ -458,7 +481,17 @@ class KalshiClient(MarketClient):
                 results.append(order)
             else:
                 order_data = item.get("order", item)
-                result = parse_order(order_data)
+                try:
+                    result = _parse_write_response(order_data, what="batch_place_orders")
+                except OrderStateUnknownError as exc:
+                    # The venue accepted this item; its order may be live. Keep it as
+                    # PENDING with the venue's id, never REJECTED (#2473 PR-1, P1).
+                    order = orders[i]
+                    order.status = OrderStatus.PENDING
+                    order.exchange_order_id = exc.exchange_order_id or ""
+                    logger.error("Batch order %d: %s", i, exc)
+                    results.append(order)
+                    continue
                 result.strategy = orders[i].strategy if i < len(orders) else ""
                 results.append(result)
 

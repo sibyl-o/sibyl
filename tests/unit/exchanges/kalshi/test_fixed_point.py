@@ -1599,3 +1599,350 @@ def test_repeated_bad_snapshots_request_one_snapshot_until_one_lands():
 
     sent = asyncio.run(run())
     assert [m["params"]["action"] for m in sent] == ["get_snapshot"]
+
+
+# ══ Round 2 (tau's adjudication, 2026-10-03) ══════════════════════════════════════════════
+
+
+# ── P1: a write the venue accepted but whose body cannot be read is never retried ────────
+
+
+def _unreadable_order_body(order_id: str = "venue-1") -> dict:
+    # The venue's 201 for an accepted order, with a fractional fill count sibyl cannot read.
+    body = _spec("rest_order_resting_yes.json")
+    body["order"].update(order_id=order_id, fill_count_fp="0.50")
+    return body
+
+
+def test_an_unreadable_place_response_is_order_state_unknown_with_the_venues_id():
+    from sibyl.markets.base import Order, OrderStateUnknownError
+
+    async def run():
+        client = _client({"/portfolio/orders": _unreadable_order_body()})
+        try:
+            await client.place_order(
+                Order(
+                    order_id="mine-1",
+                    contract_id=TICKER,
+                    side=Side.YES,
+                    price_cents=55,
+                    quantity=10,
+                )
+            )
+        finally:
+            await client.close()
+
+    with pytest.raises(OrderStateUnknownError) as info:
+        asyncio.run(run())
+    assert info.value.exchange_order_id == "venue-1"
+    assert not isinstance(info.value, _error())  # not a payload error: never "just retry"
+
+
+def test_the_executor_posts_an_accepted_order_exactly_once():
+    # P1: the bug re-POSTed an accepted order (409, then REJECTED while the venue held it).
+    from sibyl.execution.trade_executor import ExecutorConfig, TradeExecutor
+    from sibyl.markets.base import OrderStatus
+    from sibyl.trading.signal import Signal
+
+    async def run():
+        client = _client({"/portfolio/orders": _unreadable_order_body()})
+        transport = client._http._transport
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=3))
+        sig = Signal(
+            contract_id=TICKER,
+            side=Side.YES,
+            quantity=10,
+            price_cents=55,
+            edge_cents=5,
+            model_prob=0.6,
+            confidence=0.8,
+            strategy="t",
+        )
+        try:
+            order = await executor.submit_signal(sig)
+        finally:
+            await client.close()
+        return order, transport.seen, executor
+
+    order, seen, executor = asyncio.run(run())
+    assert seen.count("/portfolio/orders") == 1
+    assert order is not None and order.status == OrderStatus.PENDING
+    assert order.exchange_order_id == "venue-1"
+    tracked = executor._tracked.get(order.order_id)
+    assert tracked is not None and "phantom" in tracked.last_error
+
+
+def test_an_unreadable_batch_item_stays_pending_with_its_venue_id():
+    from sibyl.markets.base import Order, OrderStatus
+
+    good = _spec("rest_order_resting_yes.json")["order"]
+    bad = dict(good, order_id="venue-bad", fill_count_fp="0.50")
+
+    async def run():
+        client = _client(
+            {"/portfolio/orders/batched": {"orders": [{"order": good}, {"order": bad}]}}
+        )
+        orders = [
+            Order(
+                order_id=f"mine-{i}", contract_id=TICKER, side=Side.YES, price_cents=55, quantity=10
+            )
+            for i in range(2)
+        ]
+        try:
+            return await client.batch_place_orders(orders)
+        finally:
+            await client.close()
+
+    first, second = asyncio.run(run())
+    assert first.exchange_order_id == good["order_id"]
+    assert (second.status, second.exchange_order_id) == (OrderStatus.PENDING, "venue-bad")
+
+
+def test_an_unreadable_cancel_response_is_state_unknown_and_the_executor_does_not_raise():
+    from sibyl.execution.trade_executor import TrackedOrder, TradeExecutor
+    from sibyl.markets.base import Order, OrderStateUnknownError, OrderStatus
+    from sibyl.trading.signal import Signal
+
+    async def run():
+        client = _client({"/portfolio/orders/ord-1": _unreadable_order_body("ord-1")})
+        try:
+            with pytest.raises(OrderStateUnknownError):
+                await client.cancel_order("ord-1")
+            executor = TradeExecutor(client)
+            sig = Signal(
+                contract_id=TICKER,
+                side=Side.YES,
+                quantity=10,
+                price_cents=55,
+                edge_cents=5,
+                model_prob=0.6,
+                confidence=0.8,
+                strategy="t",
+            )
+            executor._tracked["ord-1"] = TrackedOrder(
+                signal=sig,
+                order=Order(
+                    order_id="ord-1",
+                    contract_id=TICKER,
+                    side=Side.YES,
+                    price_cents=55,
+                    quantity=10,
+                    status=OrderStatus.OPEN,
+                ),
+            )
+            return await executor.cancel_order("ord-1")
+        finally:
+            await client.close()
+
+    assert asyncio.run(run()) is None
+
+
+# ── P3: book levels round conservatively; whole cents unchanged ──────────────────────────
+
+
+def test_whole_cent_book_levels_are_unchanged_by_the_conservative_rounding():
+    for c in range(1, 100):
+        book = parse_orderbook(
+            {
+                "orderbook_fp": {
+                    "yes_dollars": [[f"{c / 100:.4f}", "1.00"]],
+                    "no_dollars": [[f"{c / 100:.4f}", "1.00"]],
+                }
+            },
+            TICKER,
+        )
+        assert (book.best_bid_cents, book.best_ask_cents) == (c, 100 - c), c
+
+
+@pytest.mark.parametrize(
+    ("yes", "no", "bid", "ask"),
+    [
+        ("0.4350", "0.5650", 43, 44),  # bid floors, the complement 0.4350 ceils
+        ("0.4450", "0.5550", 44, 45),  # half-up would lock the book at 45/45
+        ("0.9990", "0.9990", 99, 1),  # never a 100c bid, never a 0c ask
+        ("0.0120", "0.9850", 1, 2),
+    ],
+)
+def test_a_sub_cent_book_rounds_bid_down_and_ask_up(yes, no, bid, ask):
+    book = parse_orderbook(
+        {"orderbook_fp": {"yes_dollars": [[yes, "1.00"]], "no_dollars": [[no, "1.00"]]}}, TICKER
+    )
+    assert (book.best_bid_cents, book.best_ask_cents) == (bid, ask)
+    assert book.best_bid_cents < book.best_ask_cents or yes == "0.9990"
+
+
+def test_a_ws_book_rounds_conservatively_under_both_conventions():
+    from sibyl.exchanges.kalshi.websocket import LocalOrderBook
+
+    for use_yes_price, no_price in ((False, "0.5650"), (True, "0.4350")):
+        book = LocalOrderBook(contract_id="X", use_yes_price=use_yes_price)
+        book.apply_delta({"side": "yes", "price_dollars": "0.4350", "delta_fp": "1.00"}, seq=1)
+        book.apply_delta({"side": "no", "price_dollars": no_price, "delta_fp": "1.00"}, seq=2)
+        out = book.to_orderbook()
+        assert (out.best_bid_cents, out.best_ask_cents) == (43, 44)
+
+
+def test_fills_keep_half_up_while_books_round_conservatively():
+    msg = dict(_spec("ws_fill.json")["msg"], yes_price_dollars="0.4350")
+    assert parse_fill(msg).price_cents == 44
+    book = parse_orderbook(
+        {"orderbook_fp": {"yes_dollars": [["0.4350", "1.00"]], "no_dollars": []}}, TICKER
+    )
+    assert book.best_bid_cents == 43
+
+
+def test_no_levels_landing_on_one_cent_are_summed_and_repeated_prices_too():
+    book = parse_orderbook(
+        {
+            "orderbook_fp": {
+                "yes_dollars": [["0.4000", "1.00"], ["0.4000", "2.00"]],
+                "no_dollars": [["0.5640", "1.50"], ["0.5620", "1.50"]],
+            }
+        },
+        TICKER,
+    )
+    # 1 - 0.5640 = 0.4360 and 1 - 0.5620 = 0.4380 both ceil to 44.
+    assert [(lv.price_cents, lv.quantity) for lv in book.yes_asks] == [(44, 3)]
+    assert [(lv.price_cents, lv.quantity) for lv in book.yes_bids] == [(40, 3)]
+
+
+# ── P4: hardening ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("raw", ["0.0000", "1.0000"])
+def test_a_price_at_either_bound_is_accepted(raw):
+    from sibyl.exchanges.kalshi.schemas import dollars_to_cents, price_dollars
+
+    assert price_dollars(raw, field="x") in (0, 1)
+    assert dollars_to_cents(raw, field="x") in (0, 100)
+
+
+@pytest.mark.parametrize("raw", ["1.0001", "-0.0001", "1e30"])
+def test_a_price_outside_zero_to_one_raises(raw):
+    from sibyl.exchanges.kalshi.schemas import dollars_to_cents
+
+    with pytest.raises(_error()):
+        dollars_to_cents(raw, field="yes_bid_dollars")
+
+
+def test_an_absurd_fee_raises_a_payload_error_not_invalid_operation():
+    (raw,) = _spec("rest_fills.json")["fills"]
+    raw["fee_cost"] = "1e30"
+    with pytest.raises(_error()):
+        parse_fill(raw)
+
+
+def test_a_fee_above_one_dollar_is_a_fee_not_an_out_of_range_price():
+    (raw,) = _spec("rest_fills.json")["fills"]
+    raw["fee_cost"] = "1.750000"
+    assert parse_fill(raw).fee_cents == 175
+
+
+def test_an_absurd_ts_ms_raises_a_payload_error():
+    msg = dict(_spec("ws_fill.json")["msg"], ts_ms=10**20)
+    msg.pop("created_time", None)
+    with pytest.raises(_error()):
+        parse_fill(msg)
+
+
+def test_a_contract_with_an_unreadable_last_price_reads_none():
+    contract = parse_contract(dict(_market(), last_price_dollars="abc"))
+    assert contract.last_price_cents is None
+
+
+def test_an_order_missing_its_ticker_raises():
+    # P5
+    raw = dict(_spec("rest_order_resting_yes.json")["order"])
+    raw.pop("ticker")
+    with pytest.raises(_error()):
+        parse_order(raw)
+
+
+@pytest.mark.parametrize("side", ["yes_dollars", "no_dollars"])
+@pytest.mark.parametrize("empty", [None, "absent"])
+def test_a_rest_empty_side_reads_as_empty_on_either_side(side, empty):
+    fp: dict[str, Any] = {"yes_dollars": [["0.4000", "3.00"]], "no_dollars": [["0.5500", "3.00"]]}
+    if empty == "absent":
+        del fp[side]
+    else:
+        fp[side] = empty
+    book = parse_orderbook({"orderbook_fp": fp}, TICKER)
+    assert (book.yes_bids == []) == (side == "yes_dollars")
+    assert (book.yes_asks == []) == (side == "no_dollars")
+
+
+@pytest.mark.parametrize("falsy", [{}, "", 0, False])
+def test_a_falsy_non_list_side_raises(falsy):
+    with pytest.raises(_error()):
+        parse_orderbook({"orderbook_fp": {"yes_dollars": falsy, "no_dollars": []}}, TICKER)
+
+
+@pytest.mark.parametrize("raw", ["[1, 2]", '"a string"', "7", "null"])
+def test_a_frame_that_is_not_an_object_is_ignored(raw):
+    _ws(on_orderbook=[])._handle_message(raw)  # must not raise
+
+
+def test_a_frame_with_an_unhashable_ticker_never_raises():
+    ws = _ws(on_orderbook=[])
+    ws._handle_message(
+        json.dumps(
+            {"type": "orderbook_snapshot", "sid": 2, "seq": 1, "msg": {"market_ticker": [1]}}
+        )
+    )
+    ws._handle_message(
+        json.dumps(
+            {"type": "orderbook_delta", "sid": 2, "seq": 2, "msg": {"market_ticker": {"a": 1}}}
+        )
+    )
+    assert ws._orderbooks == {}
+
+
+@pytest.mark.parametrize(
+    "exc", [TypeError, ValueError, OverflowError, OSError, KeyError, IndexError, AttributeError]
+)
+def test_every_frame_error_is_caught_and_drops_the_book(monkeypatch, exc):
+    from sibyl.exchanges.kalshi import websocket as kws
+
+    ws = _ws(on_orderbook=[])
+    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
+    assert ws.get_orderbook("FED-23DEC-T3.00") is not None
+
+    def _boom(msg):
+        raise exc("injected")
+
+    monkeypatch.setattr(kws, "snapshot_levels", _boom)
+    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))  # must not raise
+    assert ws.get_orderbook("FED-23DEC-T3.00") is None
+
+
+def test_a_consumer_callback_error_keeps_the_book_and_requests_nothing(caplog):
+    def _consumer(_book):
+        raise RuntimeError("consumer bug")
+
+    async def run():
+        ws = _ws()
+        ws.on_orderbook = _consumer
+        ws._ws = sock = _Sock()
+        with caplog.at_level("ERROR", logger="sibyl.exchanges.kalshi.websocket"):
+            ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
+        await asyncio.sleep(0)
+        return ws, sock.sent
+
+    ws, sent = asyncio.run(run())
+    assert ws.get_orderbook("FED-23DEC-T3.00") is not None
+    assert sent == [] and ws._snapshot_requests == set()
+    assert any("consumer callback failed" in r.getMessage() for r in caplog.records)
+
+
+def test_a_local_book_has_no_default_convention():
+    from sibyl.exchanges.kalshi.websocket import LocalOrderBook
+
+    with pytest.raises(TypeError):
+        LocalOrderBook(contract_id="X")  # type: ignore[call-arg]
+
+
+def test_a_negative_fee_raises():
+    (raw,) = _spec("rest_fills.json")["fills"]
+    raw["fee_cost"] = "-0.010000"
+    with pytest.raises(_error()):
+        parse_fill(raw)

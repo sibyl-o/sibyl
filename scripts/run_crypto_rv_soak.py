@@ -141,21 +141,6 @@ _SNAP_UNAVAILABLE = "unavailable"
 _SNAP_SCHEMA_INVALID = "schema_invalid"
 
 
-def _legacy_touch_cents(book_cents: int) -> int:
-    """The book's touch in the LISTING's price conversion, so the two compare like for like.
-
-    The order book parses exact (dollars -> cents, half up), while the listing's prices keep
-    the legacy ``int(float(x) * 100)`` through weather v3 look-1, which reads 29/57/58c one
-    cent low (#2473, ``schemas.legacy_listing_price_cents``). Compared raw, every near-miss
-    at those three levels was refused as ``touch_price_moved``. The same conversion on both
-    sides keeps the moved-touch guard a guard. REMOVE in PR-1b, when the listing prices
-    become exact: then compare the book's cents directly.
-    """
-    from sibyl.exchanges.kalshi.schemas import legacy_listing_price_cents
-
-    return int(legacy_listing_price_cents({"touch_dollars": f"{book_cents / 100:.4f}"}, "touch"))
-
-
 async def _touch_snapshot(client: Any, ticker: str) -> _TouchSnap | str:
     """Both touch levels from ONE orderbook fetch, or a distinct failure token.
 
@@ -451,13 +436,21 @@ async def evaluate_and_open_positions(
                     if _level is None or _level[1] <= 0:
                         _log_skip(event_ticker, variant, asset, "empty_touch_depth")
                         continue
-                    _quote = (
-                        int(market["yes_ask"]) if decision.side == "yes" else int(market["yes_bid"])
-                    )
-                    if _legacy_touch_cents(_level[0]) != _quote:
-                        _log_skip(event_ticker, variant, asset, "touch_price_moved")
+                    if _bid_level is None or _ask_level is None:
+                        # The re-evaluation prices from the book alone; a one-sided book
+                        # has no spread to read (#2473 PR-1, P2).
+                        _log_skip(event_ticker, variant, asset, "one_sided_touch")
                         continue
-                    eval_market = {**market, "visible_depth_contracts": _level[1]}
+                    # PRICE AND SIZE FROM THE BOOK TOUCH ALONE (#2473 PR-1, P2). The listing's
+                    # prices keep a legacy conversion until weather v3 look-1, so comparing
+                    # them with the exact book let a 1c adverse move pass (28/29 and 56/57
+                    # read the same there). The decision is re-made at the venue's touch.
+                    eval_market = {
+                        **market,
+                        "yes_bid": _bid_level[0],
+                        "yes_ask": _ask_level[0],
+                        "visible_depth_contracts": _level[1],
+                    }
                     decision = evaluate_bracket(
                         eval_market,
                         spot=ctx.spot,
