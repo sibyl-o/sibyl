@@ -45,6 +45,7 @@ the module table, which is recursive).
   │                                   weather R2/R4/v1.1.1 + venue-determination +
   │                                   flip-write-watch + live-gate-decisions PG round-trips
   │
+  ├── auditing/                       13 files
   └── unit/                        1906 files — self-contained, no external deps
       ├── scripts/            242     Script-level guards, audits, sync/roster tooling
       ├── monitoring/         199     PnL, alerts, calibration, portal routes, incidents, scoreboard

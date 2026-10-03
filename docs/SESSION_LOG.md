@@ -4523,7 +4523,7 @@ State and evidence: `.claude/handoff/2026-09-24/SESSION_STATE.md` (the PM log, u
 - A pre-unseal adjudication (14 Claude agents + 7 legs) held the unseal for two decision-relevant deviations: an unregistered M2 fallback, and float residue in the cost check. Correction (8) fixed both, and a focused re-check followed.
 - The unsealed result was M2 μ̂ 1.96e-4 against Δ_min 0.010.
 - v4-next (V4_NEXT_PLAN) keeps the S2+ tick-floor maker research and a Kalshi-free forward capture.
-- #2472 shipped that capture after four review rounds:
+- #2472 shipped that capture after four review rounds, which found:
   - H1, the re-issue window counted D's evening preliminary, 13 of 20 flagged on real bytes;
   - readiness;
   - acquisition vs derivation;
@@ -4533,7 +4533,7 @@ State and evidence: `.claude/handoff/2026-09-24/SESSION_STATE.md` (the PM log, u
 
 **The venue's own records rewrite the Kalshi client.**
 - The operator asked for a full Kalshi API re-read (244 pages, 5 specs, the changelog; 17 agents).
-- The checked claim: the venue REMOVED the integer cent/count fields sibyl's client reads. On the archive, 0 of 9,691 KXHIGHCHI markets carry them. A live GET returns only `orderbook_fp`, so `parse_order book` returned EMPTY books.
+- The checked claim: the venue REMOVED the integer cent/count fields sibyl's client reads. On the archive, 0 of 9,691 KXHIGHCHI markets carry them. A live GET returns only `orderbook_fp`, so `parse_orderbook` returned EMPTY books.
 - #2473 PR-1 moves the parsers to `*_dollars`/`*_fp` with Decimal and no silent defaults. Three rounds; parked at `41b0b6493`.
 - **A tau error, caught by a dev:** tau told the operator the fix couldn't reach the v3 judgement. sibyl-26 found `weather_predictor.py:317` feeding `logit(mid_yes)` into the challenger family, so the listing-price conversion stays byte-identical through look-1 (a 313-input identity test; 840 probe inputs, 0 diffs).
 - Along the way:

@@ -78,7 +78,7 @@ venue published the event's settlement value once and the partition agreed with 
 Migration 070 adds `venue_expiration_value TEXT`, transcribed like every other
 venue-sourced column: the string as sent, no `float()`. **Nothing reads it yet.**
 
-Migration 074 (#2397, R4 B9) adds `venue_rules_primary TEXT` the same way: the market's
+Migration 074 (PR #2471, issue #2397, R4 B9) adds `venue_rules_primary TEXT` the same way: the market's
 own `rules_primary`, which names the station and the source it settles on ("recorded at
 Chicago (CLIMDW) ... according to The Weather Company"). NULL means the key was absent,
 the fetch failed or the value arrived non-string, and every row captured before 074 is
