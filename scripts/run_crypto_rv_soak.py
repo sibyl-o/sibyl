@@ -141,6 +141,21 @@ _SNAP_UNAVAILABLE = "unavailable"
 _SNAP_SCHEMA_INVALID = "schema_invalid"
 
 
+def _legacy_touch_cents(book_cents: int) -> int:
+    """The book's touch in the LISTING's price conversion, so the two compare like for like.
+
+    The order book parses exact (dollars -> cents, half up), while the listing's prices keep
+    the legacy ``int(float(x) * 100)`` through weather v3 look-1, which reads 29/57/58c one
+    cent low (#2473, ``schemas.legacy_listing_price_cents``). Compared raw, every near-miss
+    at those three levels was refused as ``touch_price_moved``. The same conversion on both
+    sides keeps the moved-touch guard a guard. REMOVE in PR-1b, when the listing prices
+    become exact: then compare the book's cents directly.
+    """
+    from sibyl.exchanges.kalshi.schemas import legacy_listing_price_cents
+
+    return int(legacy_listing_price_cents({"touch_dollars": f"{book_cents / 100:.4f}"}, "touch"))
+
+
 async def _touch_snapshot(client: Any, ticker: str) -> _TouchSnap | str:
     """Both touch levels from ONE orderbook fetch, or a distinct failure token.
 
@@ -439,7 +454,7 @@ async def evaluate_and_open_positions(
                     _quote = (
                         int(market["yes_ask"]) if decision.side == "yes" else int(market["yes_bid"])
                     )
-                    if _level[0] != _quote:
+                    if _legacy_touch_cents(_level[0]) != _quote:
                         _log_skip(event_ticker, variant, asset, "touch_price_moved")
                         continue
                     eval_market = {**market, "visible_depth_contracts": _level[1]}

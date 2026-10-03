@@ -52,8 +52,8 @@ class MLBScanResult:
     yes_bid: int
     yes_ask: int
     last_price: int
-    volume: int
-    open_interest: int
+    volume: int | None  # None: the venue sent no readable count (#2473)
+    open_interest: int | None
     expiry: str | None
     market_group: str  # "game", "futures", "unknown"
     parsed: ContractMetadata | None = None

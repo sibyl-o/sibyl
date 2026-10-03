@@ -33,6 +33,7 @@ from sibyl.markets.base import (
     ContractType,
     Fill,
     MarketData,
+    MarketError,
     Order,
     OrderBook,
     OrderBookLevel,
@@ -81,25 +82,39 @@ def _parse_timestamp(ts: str | int | None) -> datetime:
 # expression this replaces, int(float(x) * 100), read "0.29", "0.57" and "0.58" one cent
 # LOW. A whole-cent price is exact. A sub-cent price (a market whose
 # price_level_structure is finer than a cent) is ROUNDED to the nearest cent, half up:
-# never floored. The domain model is integer-cent; carrying centicents would be a model
-# change, not this parser's. A fee is a cost, so it rounds UP (ROUND_CEILING): a
-# sub-cent fee is never dropped to 0.
+# never floored. A complement (a NO price as a YES price, 1 - p) is taken in Decimal
+# BEFORE rounding, so "0.5650" NO and "0.4350" YES both read 44. The domain model is
+# integer-cent; carrying centicents would be a model change, not this parser's. A fee is
+# a cost, so it rounds UP (ROUND_CEILING): a sub-cent fee is never dropped to 0.
 #
 # COUNTS. The domain model is integer-quantity, and stays so here.
 # - Market-wide counts (book depth, volume, open interest, touch sizes) FLOOR to whole
 #   contracts: fractional counts are normal there ("1918.24"), and flooring never
-#   overstates liquidity. A book level under one whole contract is dropped, since a
-#   whole-contract order cannot fill against it.
-# - Our own counts (order sizes, fills, positions) must be WHOLE. sibyl sends
-#   whole-contract orders only, so a fraction there is unexplained and RAISES.
+#   overstates liquidity. A book level under one whole contract keeps its PRICE in the
+#   touch (it is the venue's best price: Market.yes_bid_dollars counts it) with quantity
+#   0, the whole contracts it offers; sizing must read the quantity.
+# - Our own counts (order sizes, fills, positions) must be WHOLE and, except a signed
+#   position, non-negative. The venue DOCUMENTS fractional counts ("Even if you are not
+#   placing fractional orders, you will encounter fractional values elsewhere in the API
+#   (for example, fills)", getting_started/fixed_point_migration.md), so a fraction is
+#   venue-normal, not unexplained. It RAISES because sibyl's quantity model is integer:
+#   a known limit, tracked for the quantity-model widening (#2473), to fix before any live
+#   step.
 #
-# MISSING FIELDS RAISE. A payload carrying none of the fields a value can come from raises
-# KalshiPayloadError: a defaulted 0, 50 or [] is indistinguishable from a real one
-# downstream (it fed VPIN, the liquidity filters and the positions ledger).
+# MISSING FIELDS RAISE where the payload is the object's identity (an order, a fill, a
+# position, a book, a market's prices): a defaulted 0, 50 or [] is indistinguishable from
+# a real one downstream (it fed VPIN, the liquidity filters and the positions ledger). A
+# field a consumer may never read is None instead: the listing's counts, and the
+# contract's last price and counts (settle readers read only ``result``).
 
 
-class KalshiPayloadError(ValueError):
-    """A Kalshi payload lacks a field the current API requires, or carries one we cannot read."""
+class KalshiPayloadError(MarketError, ValueError):
+    """A Kalshi payload lacks a field the current API requires, or carries one we cannot read.
+
+    A MarketError, so every exchange-error handler isolates it per call (live_trader's
+    per-contract handler, trade_executor's per-order cancel, the kill-switch escalation),
+    and a ValueError for callers that catch bad values.
+    """
 
 
 _CENTS_PER_DOLLAR = Decimal(100)
@@ -125,6 +140,18 @@ def dollars_to_cents(raw: object, *, field: str, rounding: str = ROUND_HALF_UP) 
     return int(cents.quantize(_WHOLE, rounding=rounding))
 
 
+def price_dollars(raw: object, *, field: str) -> Decimal:
+    """A ``*_dollars`` price as an exact Decimal in [0, 1]; anything else raises.
+
+    For a price that may still be complemented (a NO price read as a YES price): take
+    ``1 - p`` on this, then round once with :func:`_cents`.
+    """
+    price = _fixed_point(raw, field=field)
+    if not 0 <= price <= 1:
+        raise KalshiPayloadError(f"{field}: a price outside [0, 1] dollars: {raw!r}")
+    return price
+
+
 def fp_count(raw: object, *, field: str) -> Decimal:
     """A ``*_fp`` count string as an exact (possibly fractional, possibly signed) Decimal."""
     return _fixed_point(raw, field=field)
@@ -138,13 +165,21 @@ def market_count(raw: object, *, field: str) -> int:
     return int(value.to_integral_value(rounding=ROUND_FLOOR))
 
 
-def whole_count(raw: object, *, field: str) -> int:
-    """One of OUR counts (order size, fill, position): whole contracts, or it raises."""
+def whole_count(raw: object, *, field: str, signed: bool = False) -> int:
+    """One of OUR counts: whole contracts, and non-negative unless ``signed``, or it raises.
+
+    ``signed`` is for a position (negative means NO contracts). A fraction is
+    venue-normal but the quantity model is integer: see the COUNTS policy above.
+    """
     value = fp_count(raw, field=field)
     if value != value.to_integral_value():
         raise KalshiPayloadError(
-            f"{field}: {raw!r} is a fractional count of our own contracts; the domain model "
-            "is whole-contract (#2473 known limit)"
+            f"{field}: {raw!r} is a fractional count; the venue documents fractional counts "
+            "but sibyl's quantity model is whole-contract (#2473 known limit)"
+        )
+    if value < 0 and not signed:
+        raise KalshiPayloadError(
+            f"{field}: a count of our own contracts cannot be negative: {raw!r}"
         )
     return int(value)
 
@@ -167,13 +202,42 @@ def _price_field(data: dict, field: str) -> int:
     return dollars_to_cents(_required(data, field, what=field), field=field)
 
 
+def _optional_count(data: dict, field: str) -> int | None:
+    """A market-wide count field, floored, or None when the venue sent no readable one.
+
+    For a field its consumers may never read (the listing's counts, the contract's): a
+    raise there would gate a consumer on a value it does not use. None is not 0: a
+    consumer that uses the count must treat it as unknown. An unreadable value is logged.
+    """
+    raw = data.get(field)
+    if raw is None:
+        return None
+    try:
+        return market_count(raw, field=field)
+    except KalshiPayloadError:
+        logger.warning("%s: unreadable %s %r -> None", data.get("ticker", "?"), field, raw)
+        return None
+
+
+def _optional_price(data: dict, field: str) -> int | None:
+    """A price field in cents (half up), or None when the venue sent no readable one."""
+    raw = data.get(field)
+    if raw is None:
+        return None
+    try:
+        return dollars_to_cents(raw, field=field)
+    except KalshiPayloadError:
+        logger.warning("%s: unreadable %s %r -> None", data.get("ticker", "?"), field, raw)
+        return None
+
+
 def _parse_direction(data: dict, *, what: str) -> Side:
     """The outcome side an order or fill is positioned for.
 
     ``outcome_side`` first ("yes"/"no"), then ``book_side`` ("bid" is YES, "ask" is NO).
     Both are required by the current spec; when both are present they must agree. Only
     when neither is present does the deprecated ``side`` decide, inverted by a "sell"
-    ``action`` (selling YES positions you for NO). Nothing at all raises.
+    ``action`` (selling YES positions you for NO). A payload with none of the three raises.
     """
     by_outcome = {"yes": Side.YES, "no": Side.NO}.get(str(data.get("outcome_side", "")).lower())
     by_book = {"bid": Side.YES, "ask": Side.NO}.get(str(data.get("book_side", "")).lower())
@@ -320,7 +384,9 @@ def parse_position(data: dict) -> Position:
     position must be whole contracts; a row with neither field raises.
     """
     ticker = str(_required(data, "ticker", what="position"))
-    raw_position = whole_count(_required(data, "position_fp", what="position"), field="position_fp")
+    raw_position = whole_count(
+        _required(data, "position_fp", what="position"), field="position_fp", signed=True
+    )
 
     if raw_position >= 0:
         side = Side.YES
@@ -360,54 +426,71 @@ def parse_position(data: dict) -> Position:
 _REMOVED_BOOK_KEYS = ("orderbook", "yes", "no")
 
 
-def book_levels(levels: object, *, field: str) -> dict[int, Decimal]:
-    """``[[price_dollars, count_fp], ...]`` -> {price_cents: exact count}.
+def book_levels(levels: object, *, field: str) -> dict[Decimal, Decimal]:
+    """``[[price_dollars, count_fp], ...]`` -> {exact price in dollars: exact count}.
 
-    Levels whose prices round to the same cent are summed. The venue's array ORDER is not
-    used: it sends levels ascending while the endpoint doc says "best to worst".
+    Prices stay exact here: a NO price becomes a YES ask by a complement that must be taken
+    BEFORE rounding (:func:`book_from_levels`). Repeated prices are summed. An empty side
+    may arrive as ``[]``, ``null`` or an absent key, and each reads as empty; any other
+    non-list raises. The venue's array ORDER is never used: it sends levels ascending
+    while the endpoint doc says "best to worst".
     """
+    if levels is None:
+        return {}
     if not isinstance(levels, list):
         raise KalshiPayloadError(f"{field}: expected a list of levels, got {levels!r}")
-    out: dict[int, Decimal] = {}
+    out: dict[Decimal, Decimal] = {}
     for level in levels:
         if not isinstance(level, (list, tuple)) or len(level) != 2:
             raise KalshiPayloadError(f"{field}: a level is [price, count], got {level!r}")
-        cents = dollars_to_cents(level[0], field=field)
+        price = price_dollars(level[0], field=field)
         count = fp_count(level[1], field=field)
         if count < 0:
             raise KalshiPayloadError(f"{field}: negative resting count {level!r}")
-        out[cents] = out.get(cents, Decimal(0)) + count
+        out[price] = out.get(price, Decimal(0)) + count
     return out
+
+
+def _cents(dollars: Decimal) -> int:
+    """Exact dollars -> whole cents, half up (the module's PRICE policy)."""
+    return int((dollars * _CENTS_PER_DOLLAR).quantize(_WHOLE, rounding=ROUND_HALF_UP))
 
 
 def book_from_levels(
     contract_id: str,
-    yes: dict[int, Decimal],
-    no: dict[int, Decimal],
+    yes: dict[Decimal, Decimal],
+    no: dict[Decimal, Decimal],
     *,
     no_side_in_yes_price: bool,
 ) -> OrderBook:
     """YES bids and NO bids -> an OrderBook of YES bids (best first) and YES asks (best first).
 
-    A NO bid is a YES ask. In no-leg pricing (the REST book, and the WS book under
-    ``use_yes_price=false``) a NO bid at q is a YES ask at 100 - q; in yes-leg pricing it
-    is already the YES ask price. Sizes floor to whole contracts and a level under one
-    contract is dropped (the module's COUNT policy).
+    A NO bid is a YES ask. In no-leg pricing (the REST book, and a WS book subscribed with
+    ``use_yes_price=false``) a NO bid at q is a YES ask at 1 - q, the complement taken in
+    Decimal and THEN rounded; in yes-leg pricing it is already the YES ask price. Levels
+    are summed per resulting cent. A level under one whole contract keeps its price with
+    quantity 0 (the module's COUNT policy); only a zero count is dropped.
     """
-    yes_bids = [
-        OrderBookLevel(price_cents=p, quantity=q)
-        for p, q in sorted(((p, _floor(c)) for p, c in yes.items()), reverse=True)
-        if q > 0
-    ]
-    yes_asks = sorted(
-        (
-            OrderBookLevel(price_cents=p if no_side_in_yes_price else 100 - p, quantity=q)
-            for p, q in ((p, _floor(c)) for p, c in no.items())
-            if q > 0
-        ),
-        key=lambda lv: lv.price_cents,
+    bids: dict[int, Decimal] = {}
+    for price, count in yes.items():
+        if count > 0:
+            cents = _cents(price)
+            bids[cents] = bids.get(cents, Decimal(0)) + count
+    asks: dict[int, Decimal] = {}
+    for price, count in no.items():
+        if count > 0:
+            cents = _cents(price if no_side_in_yes_price else _WHOLE - price)
+            asks[cents] = asks.get(cents, Decimal(0)) + count
+    return OrderBook(
+        contract_id=contract_id,
+        yes_bids=[
+            OrderBookLevel(price_cents=p, quantity=_floor(c))
+            for p, c in sorted(bids.items(), reverse=True)
+        ],
+        yes_asks=[
+            OrderBookLevel(price_cents=p, quantity=_floor(c)) for p, c in sorted(asks.items())
+        ],
     )
-    return OrderBook(contract_id=contract_id, yes_bids=yes_bids, yes_asks=yes_asks)
 
 
 def _floor(count: Decimal) -> int:
@@ -419,7 +502,9 @@ def parse_orderbook(data: dict, contract_id: str) -> OrderBook:
 
     The venue wraps the book in ``orderbook_fp`` with ``yes_dollars`` (YES bids) and
     ``no_dollars`` (NO bids), each ``[[price_dollars, count_fp], ...]``, NO prices in
-    no-leg pricing. A body without ``orderbook_fp`` raises.
+    no-leg pricing. A body without ``orderbook_fp`` raises. An empty side may be ``[]``,
+    ``null`` or absent (no empty-side REST book has been captured, so all three are read
+    as empty).
     """
     book = data.get("orderbook_fp")
     if not isinstance(book, dict):
@@ -428,17 +513,13 @@ def parse_orderbook(data: dict, contract_id: str) -> OrderBook:
             f"orderbook for {contract_id}: no orderbook_fp object"
             + (f" (carries the removed shape {removed})" if removed else "")
         )
-    yes = book_levels(
-        _required(book, "yes_dollars", what="orderbook_fp"), field="orderbook_fp.yes_dollars"
-    )
-    no = book_levels(
-        _required(book, "no_dollars", what="orderbook_fp"), field="orderbook_fp.no_dollars"
-    )
+    yes = book_levels(book.get("yes_dollars"), field="orderbook_fp.yes_dollars")
+    no = book_levels(book.get("no_dollars"), field="orderbook_fp.no_dollars")
     return book_from_levels(contract_id, yes, no, no_side_in_yes_price=False)
 
 
-def snapshot_levels(msg: dict) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
-    """A WS ``orderbook_snapshot`` msg -> (YES bids, NO bids) as {price_cents: exact count}.
+def snapshot_levels(msg: dict) -> tuple[dict[Decimal, Decimal], dict[Decimal, Decimal]]:
+    """A WS ``orderbook_snapshot`` msg -> (YES bids, NO bids) as {exact price: exact count}.
 
     ``yes_dollars_fp`` / ``no_dollars_fp`` are each absent when that side has no offers
     ("This key will not exist if there are no Yes offers"), so an absent side is empty.
@@ -447,8 +528,8 @@ def snapshot_levels(msg: dict) -> tuple[dict[int, Decimal], dict[int, Decimal]]:
     removed = [k for k in ("yes", "no") if k in msg]
     if removed:
         raise KalshiPayloadError(f"orderbook_snapshot carries the removed shape {removed}")
-    yes = book_levels(msg.get("yes_dollars_fp", []), field="yes_dollars_fp")
-    no = book_levels(msg.get("no_dollars_fp", []), field="no_dollars_fp")
+    yes = book_levels(msg.get("yes_dollars_fp"), field="yes_dollars_fp")
+    no = book_levels(msg.get("no_dollars_fp"), field="no_dollars_fp")
     return yes, no
 
 
@@ -555,9 +636,12 @@ def parse_contract(data: dict) -> Contract:
             if data.get("expected_expiration_time")
             else None
         ),
-        last_price_cents=_price_field(data, "last_price_dollars"),
-        volume=market_count_field(data, "volume_fp"),
-        open_interest=market_count_field(data, "open_interest_fp"),
+        # None when absent or unreadable, never a raise: the settle readers that reach
+        # this parse (factory._kalshi_results_detailed, crypto settlement_poller) read
+        # only ``result``, and a raise there was swallowed as "pending" (#2473 K4).
+        last_price_cents=_optional_price(data, "last_price_dollars"),
+        volume=_optional_count(data, "volume_fp"),
+        open_interest=_optional_count(data, "open_interest_fp"),
         is_active=status in ("active", "initialized", "open"),
         # Scalar-bracket geometry (previously discarded — root of the crypto
         # bracket mis-spec). strike_type is "greater"/"less"/"between"/"custom".
@@ -591,22 +675,14 @@ def parse_event(data: dict) -> dict:
 
 
 def _listing_count(data: dict, field: str) -> int | None:
-    """A listing's count field, floored, or None when the venue did not send a readable one.
+    """A listing's count field: :func:`_optional_count`, None when absent or unreadable.
 
-    NOT a raise, unlike every other parser here (tau's ruling, 2026-10-02, #2473). Weather
-    discovery reads only ``ticker`` from a listing, under one ``except`` per series, so a
-    raise on a count it never reads would skip the rest of that series' events, a new
-    failure mode on the weather v3 path before look-1. ``None`` is not 0: a consumer that
-    uses a count must treat it as unknown. An unreadable value is logged.
+    NOT a raise (tau's ruling, 2026-10-02, #2473). Weather discovery reads only ``ticker``
+    from a listing, under one ``except`` per series, so a raise on a count it never reads
+    would skip the rest of that series' events, a new failure mode on the weather v3 path
+    before look-1.
     """
-    raw = data.get(field)
-    if raw is None:
-        return None
-    try:
-        return market_count(raw, field=field)
-    except KalshiPayloadError:
-        logger.warning("listing %s: unreadable %s %r -> None", data.get("ticker", "?"), field, raw)
-        return None
+    return _optional_count(data, field)
 
 
 def legacy_listing_price_cents(data: dict, field: str) -> Any:

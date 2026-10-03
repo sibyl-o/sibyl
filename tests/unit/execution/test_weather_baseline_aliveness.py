@@ -130,14 +130,21 @@ def _install_kalshi_transport(monkeypatch) -> list[str]:
             book = BOOK.get(ticker)
             if book is not None:
                 bid, ask = book
+                # The venue's shape (#2473): prices only as *_dollars, counts only as *_fp,
+                # the integer fields having been removed on 2026-03-12. BOOK stays clear of
+                # 29/57/58c, where the listing's legacy conversion reads a cent low, so this
+                # drives the production branch end to end, and KalshiPriceFeed parses it.
                 market = {
                     "ticker": ticker,
                     "status": "active",
-                    "yes_bid": bid,
-                    "yes_ask": ask,
-                    "last_price": (bid + ask) // 2,
-                    "volume": 25,
-                    "open_interest": 25,
+                    "yes_bid_dollars": f"{bid / 100:.4f}",
+                    "yes_ask_dollars": f"{ask / 100:.4f}",
+                    "last_price_dollars": f"{(bid + ask) // 2 / 100:.4f}",
+                    "yes_bid_size_fp": "10.00",
+                    "yes_ask_size_fp": "10.00",
+                    "volume_fp": "25.00",
+                    "volume_24h_fp": "25.00",
+                    "open_interest_fp": "25.00",
                 }
                 return httpx.Response(200, json={"market": market}, request=request)
         return httpx.Response(404, json={"error": "not found"}, request=request)
@@ -417,3 +424,36 @@ def test_no_row_the_live_composition_writes_claims_p_yes_without_provenance(comp
             assert r["prob_convention_basis"], r
         if r["strategy"] == "directional" and r["prob_convention"] == "p_yes":
             assert r["prob_convention_basis"] == "writer:directional/weather.partition_cell_mass"
+
+
+def test_the_served_market_parses_on_both_production_paths(monkeypatch):
+    """#2473: the transport serves the venue's dollars/fp shape, so BOTH paths a weather book
+    runs parse it: the quote sweep (legacy listing prices) and KalshiPriceFeed
+    (get_market_data). On the removed integer shape the price feed raised for every
+    contract and skipped each one after three tries."""
+    import asyncio
+    from unittest.mock import MagicMock
+
+    import httpx
+
+    from sibyl.exchanges.kalshi.client import KalshiClient
+    from sibyl.execution.quote_feed import _fetch_public_quote
+
+    _install_kalshi_transport(monkeypatch)
+    cid = CONTRACTS[0]
+    auth = MagicMock()
+    auth.sign.return_value = {}
+
+    async def run():
+        client = KalshiClient(auth=auth, demo=True)
+        try:
+            md = await client.get_market_data(cid)
+        finally:
+            await client.close()
+        async with httpx.AsyncClient() as http:
+            quote = await _fetch_public_quote(http, cid)
+        return md, quote
+
+    md, quote = asyncio.run(run())
+    assert (md.yes_bid_cents, md.yes_ask_cents) == BOOK[cid] == quote
+    assert (md.volume_24h, md.open_interest) == (25, 25)

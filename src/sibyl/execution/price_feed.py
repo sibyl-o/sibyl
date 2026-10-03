@@ -896,9 +896,20 @@ class KalshiPriceFeed:
                 if 1 <= price <= 99:
                     self._paper.set_price(contract_id, price)
                     self._failures.pop(contract_id, None)
-            except Exception:
+            except Exception as exc:
                 self._failures[contract_id] = self._failures.get(contract_id, 0) + 1
-                if self._failures[contract_id] <= 1:
+                if self._failures[contract_id] >= 3:
+                    # The contract is skipped for the life of the process from here on: its
+                    # paper mid freezes, so say so with the reason (a KalshiPayloadError is
+                    # a venue-shape signal, not a transient fetch failure; #2473 K9).
+                    logger.warning(
+                        "Kalshi price feed: skipping %s for the rest of this process after "
+                        "%d failures; last: %r",
+                        contract_id,
+                        self._failures[contract_id],
+                        exc,
+                    )
+                elif self._failures[contract_id] <= 1:
                     logger.debug("Kalshi price fetch failed for %s", contract_id)
             # Kalshi rate limit: ~10 req/s
             await asyncio.sleep(0.12)

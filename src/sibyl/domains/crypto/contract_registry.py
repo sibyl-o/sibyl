@@ -51,7 +51,7 @@ class ExchangeContractInfo:
     contract_id: str
     price_yes_cents: int
     price_no_cents: int
-    volume: int = 0
+    volume: int | None = 0  # None: the venue sent no readable count (#2473)
     spread_cents: int = 0
     settlement_source: str = ""
     last_updated: datetime = field(default_factory=lambda: datetime.now(UTC))

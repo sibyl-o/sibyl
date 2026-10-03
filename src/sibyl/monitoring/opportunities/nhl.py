@@ -239,9 +239,7 @@ class NHLOpportunityScanner:
                                 yes_ask=yes_ask,
                                 last_price=last,
                                 volume=market_count_field(m, "volume_fp"),
-                                open_interest=int(
-                                    float(m.get("open_interest_fp") or m.get("open_interest") or 0)
-                                ),
+                                open_interest=market_count_field(m, "open_interest_fp"),
                                 expiry=m.get("expiration_time"),
                                 market_group="game" if series == "KXNHLGAME" else "futures",
                                 parsed=parsed,

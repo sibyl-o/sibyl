@@ -53,8 +53,8 @@ class EconomicsScanResult:
     yes_bid: int
     yes_ask: int
     last_price: int
-    volume: int
-    open_interest: int
+    volume: int | None  # None: the venue sent no readable count (#2473)
+    open_interest: int | None
     expiry: str | None
     indicator_group: str  # "cpi", "gdp", "rate_cuts", "payrolls", "other"
     parsed: ContractMetadata | None = None

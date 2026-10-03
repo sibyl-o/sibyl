@@ -262,7 +262,7 @@ class NFLOpportunityScanner:
             yes_bid_cents=yes_bid,
             yes_last_cents=last,
             volume=market_count_field(market, "volume_fp"),
-            open_interest=float(market.get("open_interest_fp") or market.get("open_interest") or 0),
+            open_interest=market_count_field(market, "open_interest_fp"),
             model_prob=float(model_prob),
             model_confidence=float(full.get("confidence", 0.0) or 0.0),
             model_prob_lower=full.get("prob_lower"),

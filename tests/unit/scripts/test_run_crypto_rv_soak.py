@@ -913,6 +913,64 @@ class TestDepthProducer:
         rows = [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
         assert {r["skip_reason"] for r in rows} == {"touch_price_moved"}
 
+    def test_the_touch_is_compared_in_the_listings_legacy_conversion(self):
+        # #2473 K3: the book parses exact, the listing's prices keep int(float(x)*100)
+        # until PR-1b; the guard compares like for like at every whole cent.
+        from sibyl.exchanges.kalshi.schemas import legacy_listing_price_cents
+
+        legacy = {
+            c: legacy_listing_price_cents({"yes_ask_dollars": f"{c / 100:.4f}"}, "yes_ask")
+            for c in range(1, 100)
+        }
+        assert {c: _soak._legacy_touch_cents(c) for c in range(1, 100)} == legacy
+        assert [legacy[c] for c in (29, 57, 58)] == [28, 56, 57]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("ask", [29, 57, 58])
+    async def test_a_venue_book_at_a_float_low_cent_is_not_refused_as_moved(self, tmp_path, ask):
+        """#2473 K3: the touch from the REAL parser (orderbook_fp) at 29/57/58c agrees with
+        the listing's legacy quote for the same venue string, so the near-miss reaches its
+        depth instead of being skipped as touch_price_moved."""
+        import json
+
+        from sibyl.exchanges.kalshi.schemas import legacy_listing_price_cents, parse_orderbook
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        ask_dollars = f"{ask / 100:.4f}"
+        market = self._production_market()
+        # A wide band around spot, so the model's YES probability clears the edge rule at
+        # every one of these asks and the decision REACHES the touch comparison.
+        market["floor_strike"], market["cap_strike"] = 58_000.0, 71_000.0
+        # The listing's quote for that venue string, through the listing's own conversion.
+        market["yes_ask"] = legacy_listing_price_cents({"yes_ask_dollars": ask_dollars}, "yes_ask")
+        market["yes_bid"] = market["yes_ask"] - 5
+        body = {
+            "orderbook_fp": {
+                "yes_dollars": [[f"{(ask - 5) / 100:.4f}", "300.00"]],
+                "no_dollars": [[f"{(100 - ask) / 100:.4f}", "500.00"]],
+            }
+        }
+        client = MagicMock()
+
+        async def _get_orderbook(ticker):
+            return parse_orderbook(body, ticker)
+
+        client.get_orderbook = _get_orderbook
+        await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            client=client,
+            **self._kwargs(state, ledger_path),
+        )
+        rows = (
+            [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
+            if ledger_path.exists()
+            else []
+        )
+        assert "touch_price_moved" not in {r["skip_reason"] for r in rows}
+        # Reached and passed: the depth was taken and a fill proposed.
+        assert state.has_pending_fill("KXBTC-260722EVT", "lognormal") is True
+
     @pytest.mark.asyncio
     async def test_empty_touch_is_durably_distinct(self, tmp_path):
         import json

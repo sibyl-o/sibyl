@@ -154,8 +154,8 @@ async def _fetch_public_quote(
     market = (resp.json() or {}).get("market") or {}
     # The listing's two PRICE fields only, through the same legacy conversion
     # parse_market_listing uses for them, kept byte-identical through weather v3 look-1
-    # (#2473; schemas.legacy_listing_price_cents). Not the whole listing parse: its count
-    # fields raise on an absent field, and a quote must not hinge on a volume.
+    # (#2473; schemas.legacy_listing_price_cents). Not the whole listing parse, so the weather
+    # quote path depends on nothing else in the listing, and PR-1b switches one place.
     from sibyl.exchanges.kalshi.schemas import legacy_listing_price_cents
     from sibyl.markets.paper_client import two_sided_quote_ok
 

@@ -315,9 +315,11 @@ class Contract:
     asset_class: str = "prediction_market"  # "prediction_market", "equity", "etf"
     strike: float | None = None  # For spreads/totals
     expiry: datetime | None = None
-    last_price_cents: int = 0
-    volume: int = 0
-    open_interest: int = 0
+    # None: the venue did not send a readable value (Kalshi parse_contract, #2473). A
+    # reader that uses these must treat None as unknown, never as 0.
+    last_price_cents: int | None = 0
+    volume: int | None = 0
+    open_interest: int | None = 0
     is_active: bool = True
     # Scalar-bracket geometry (Kalshi crypto/economics scalar markets). For a
     # "between" bracket the contract resolves YES iff floor_strike <= settle <=

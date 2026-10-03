@@ -39,8 +39,8 @@ class WeatherScanResult:
     contract_type: str = ""
     yes_bid: int | None = None
     yes_ask: int | None = None
-    volume: int = 0
-    open_interest: int = 0
+    volume: int | None = 0  # None: the venue sent no readable count (#2473)
+    open_interest: int | None = 0
     parsed: ContractMetadata | None = None
     min_edge: float | None = None
     min_hours_to_expiry: float | None = None

@@ -114,6 +114,8 @@ def test_the_legacy_listing_price_is_byte_identical_to_main():
     cases += [{"yes_bid_dollars": v} for v in ("", "abc", None, "NaN", "0.0150", "1.0000")]
     cases += [{"yes_bid_dollars": f"{c / 100:.{dp}f}"} for c in range(0, 101) for dp in (2, 4, 6)]
     cases += [{"yes_bid": 33, "yes_bid_dollars": "0.9900"}]
+    # G03: the integer key present but falsy: main read it as the value, not as 0.
+    cases += [{"yes_bid": v, "yes_bid_dollars": "0.2900"} for v in (None, "", False, 0.0)]
     for case in cases:
         got = legacy_listing_price_cents(case, "yes_bid")
         want = _main_listing_price(case, "yes_bid")
@@ -199,19 +201,37 @@ def test_book_levels_are_sorted_by_price_whatever_order_the_venue_sends():
     assert [lv.price_cents for lv in bids] == [7, 3]
 
 
-def test_a_level_under_one_whole_contract_is_dropped_and_a_fraction_floors():
+def test_a_level_under_one_contract_keeps_its_price_with_quantity_0_on_both_sides():
     book = parse_orderbook(
         {
             "orderbook_fp": {
                 "yes_dollars": [["0.4000", "2.75"], ["0.4100", "0.40"]],
-                "no_dollars": [["0.5500", "1.00"]],
+                "no_dollars": [["0.5500", "1.00"], ["0.5600", "0.40"]],
             }
         },
         TICKER,
     )
-    # 0.40 contract at 41c cannot fill a whole-contract order: the touch is 40c x 2.
-    assert [(lv.price_cents, lv.quantity) for lv in book.yes_bids] == [(40, 2)]
-    assert [(lv.price_cents, lv.quantity) for lv in book.yes_asks] == [(45, 1)]
+    # The 0.40-contract levels are the venue's best prices (Market.yes_bid_dollars counts
+    # them), so they stay in the touch; their whole-contract quantity is 0, and 2.75 floors.
+    assert [(lv.price_cents, lv.quantity) for lv in book.yes_bids] == [(41, 0), (40, 2)]
+    assert [(lv.price_cents, lv.quantity) for lv in book.yes_asks] == [(44, 0), (45, 1)]
+
+
+def test_a_dust_top_level_is_the_markets_published_touch():
+    # Reality pin: the book's touch with a sub-contract top level equals the market
+    # record's yes_bid/yes_ask for the same state.
+    book = parse_orderbook(
+        {
+            "orderbook_fp": {
+                "yes_dollars": [["0.4000", "5.00"], ["0.4100", "0.40"]],
+                "no_dollars": [["0.5600", "0.25"], ["0.5500", "3.00"]],
+            }
+        },
+        TICKER,
+    )
+    market = dict(_market(), yes_bid_dollars="0.4100", yes_ask_dollars="0.4400")
+    md = parse_market_data(market)
+    assert (book.best_bid_cents, book.best_ask_cents) == (md.yes_bid_cents, md.yes_ask_cents)
 
 
 def test_sub_cent_levels_that_round_to_one_cent_are_summed():
@@ -360,12 +380,30 @@ def test_weather_discovery_returns_the_same_tickers_when_counts_are_absent(monke
     assert found == tickers * len(factory._WEATHER_SERIES)
 
 
-@pytest.mark.parametrize("drop", ["last_price_dollars", "volume_fp", "open_interest_fp"])
-def test_the_contract_missing_a_field_raises(drop):
+@pytest.mark.parametrize(
+    ("drop", "attr"),
+    [
+        ("last_price_dollars", "last_price_cents"),
+        ("volume_fp", "volume"),
+        ("open_interest_fp", "open_interest"),
+    ],
+)
+def test_a_contract_field_the_settle_readers_never_read_is_none_when_absent(drop, attr):
+    # #2473 K4: the settle readers that reach parse_contract read only `result`; a raise
+    # on another field was swallowed as "pending" and could stall a settle.
     market = _market()
     market.pop(drop)
-    with pytest.raises(_error()):
-        parse_contract(market)
+    contract = parse_contract(market)
+    assert getattr(contract, attr) is None
+    assert contract.contract_id == TICKER
+
+
+def test_a_settled_market_without_price_or_counts_still_reads_its_result():
+    market = dict(_market(), status="finalized", result="yes")
+    for k in ("last_price_dollars", "volume_fp", "open_interest_fp", "volume_24h_fp"):
+        market.pop(k)
+    contract = parse_contract(market)
+    assert (contract.result, contract.last_price_cents, contract.volume) == ("yes", None, None)
 
 
 def test_the_removed_integer_fields_alone_raise():
@@ -560,19 +598,48 @@ def _ws(
 
 
 def test_the_ws_snapshot_frame_builds_the_book():
+    # The handler's books are subscribed with use_yes_price=true, so the frame is the
+    # YES-leg one (the asyncapi example's NO side as 1 - p: 0.46 x 20, 0.44 x 146).
     books: list = []
     ws = _ws(on_orderbook=books)
-    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot.json")))
+    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
     book = ws.get_orderbook("FED-23DEC-T3.00")
     assert book is not None and books
-    # yes_dollars_fp 0.08 x 300, 0.22 x 333; no_dollars_fp 0.54 x 20, 0.56 x 146 (no-leg).
     assert [(lv.price_cents, lv.quantity) for lv in book.yes_bids] == [(22, 333), (8, 300)]
+    assert [(lv.price_cents, lv.quantity) for lv in book.yes_asks] == [(44, 146), (46, 20)]
+
+
+def test_the_asyncapi_no_leg_example_on_a_no_leg_book_gives_the_same_asks():
+    from sibyl.exchanges.kalshi.schemas import snapshot_levels
+    from sibyl.exchanges.kalshi.websocket import LocalOrderBook
+
+    book = LocalOrderBook(contract_id="FED-23DEC-T3.00", use_yes_price=False)
+    book.apply_snapshot_levels(*snapshot_levels(_spec("ws_orderbook_snapshot.json")["msg"]), seq=2)
+    asks = [(lv.price_cents, lv.quantity) for lv in book.to_orderbook().yes_asks]
+    assert asks == [(44, 146), (46, 20)]
+
+
+def test_a_subscribed_book_carries_the_convention_its_subscribe_sent():
+    # W12: the production order is subscribe (which pre-creates the book) THEN the snapshot.
+    sent: list[dict] = []
+
+    class _Sock:
+        async def send(self, raw: str) -> None:
+            sent.append(json.loads(raw))
+
+    ws = _ws(on_orderbook=[])
+    ws._ws = _Sock()
+    asyncio.run(ws.subscribe_orderbooks(["FED-23DEC-T3.00"]))
+    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
+    (cmd,) = sent
+    assert ws._orderbooks["FED-23DEC-T3.00"].use_yes_price is cmd["params"]["use_yes_price"]
+    book = ws.get_orderbook("FED-23DEC-T3.00")
     assert [(lv.price_cents, lv.quantity) for lv in book.yes_asks] == [(44, 146), (46, 20)]
 
 
 def test_the_ws_delta_frame_applies_price_dollars_and_delta_fp():
     ws = _ws(on_orderbook=[])
-    snap = _spec("ws_orderbook_snapshot.json")
+    snap = _spec("ws_orderbook_snapshot_yes_leg.json")
     snap["msg"]["yes_dollars_fp"].append(["0.9600", "100.00"])
     ws._handle_message(json.dumps(snap))
     ws._handle_message(json.dumps(_spec("ws_orderbook_delta.json")))  # yes 0.9600 delta -54.00
@@ -581,17 +648,26 @@ def test_the_ws_delta_frame_applies_price_dollars_and_delta_fp():
     assert (book.yes_bids[0].price_cents, book.yes_bids[0].quantity) == (96, 46)
 
 
-def test_a_snapshot_side_that_is_absent_is_empty():
+@pytest.mark.parametrize("side", ["yes_dollars_fp", "no_dollars_fp"])
+def test_a_snapshot_side_that_is_absent_is_empty(side):
+    # W02: "This key will not exist if there are no Yes offers" (and the same for No).
     ws = _ws(on_orderbook=[])
-    snap = _spec("ws_orderbook_snapshot.json")
-    del snap["msg"]["no_dollars_fp"]
+    snap = _spec("ws_orderbook_snapshot_yes_leg.json")
+    del snap["msg"][side]
     ws._handle_message(json.dumps(snap))
     book = ws.get_orderbook("FED-23DEC-T3.00")
-    assert book is not None and book.yes_asks == [] and len(book.yes_bids) == 2
+    assert book is not None
+    if side == "yes_dollars_fp":
+        assert book.yes_bids == [] and len(book.yes_asks) == 2
+    else:
+        assert book.yes_asks == [] and len(book.yes_bids) == 2
 
 
 def test_a_snapshot_in_the_removed_shape_leaves_no_book():
+    # W16: after a valid snapshot (the production order), so a stale book cannot survive.
     ws = _ws(on_orderbook=[])
+    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
+    assert ws.get_orderbook("FED-23DEC-T3.00") is not None
     ws._handle_message(
         json.dumps(
             {
@@ -607,7 +683,7 @@ def test_a_snapshot_in_the_removed_shape_leaves_no_book():
 
 def test_a_malformed_delta_drops_the_book_instead_of_corrupting_it():
     ws = _ws(on_orderbook=[])
-    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot.json")))
+    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
     bad = _spec("ws_orderbook_delta.json")
     del bad["msg"]["delta_fp"]
     ws._handle_message(json.dumps(bad))
@@ -636,7 +712,8 @@ def test_the_orderbook_subscribe_pins_use_yes_price():
     asyncio.run(ws.subscribe_tickers(["FED-23DEC-T3.00"]))
     book_cmd = next(m for m in sent if m["params"]["channels"] == ["orderbook_delta"])
     assert book_cmd["params"]["use_yes_price"] is kws.USE_YES_PRICE
-    assert kws.USE_YES_PRICE is False
+    # TRUE: false will stop toggling the legacy no-leg pricing (asyncapi.yaml:2427-2431).
+    assert kws.USE_YES_PRICE is True
     ticker_cmd = next(m for m in sent if m["params"]["channels"] != ["orderbook_delta"])
     assert "use_yes_price" not in ticker_cmd["params"]  # "Orderbook channel only"
 
@@ -736,9 +813,10 @@ def test_the_quote_feed_keeps_the_legacy_price_conversion_until_look_1():
     "drop", ["volume_fp", "open_interest_fp", "yes_bid_size_fp", "volume_24h_fp"]
 )
 def test_a_quote_never_hinges_on_a_count_field(drop):
-    # The listing's count fields now raise when absent; the quote reads the price fields
-    # only, so a missing count can never turn into a quote-sweep failure (the circuit
-    # breaker would then age out every installed weather quote).
+    # The quote reads only the listing's two price fields, so it depends on nothing else in
+    # the listing; a missing count leaves the quote as it was on origin/main. (The listing's
+    # counts read None now, so the whole-listing parse would give the same quote here: this
+    # pins the outcome, not the isolation.)
     body = _venue("market_single.json")
     del body["market"][drop]
     assert _quote(body) == (1, 2)
@@ -982,3 +1060,542 @@ def test_a_delta_without_a_yes_or_no_side_drops_the_book(side):
         bad["msg"]["side"] = side
     ws._handle_message(json.dumps(bad))
     assert ws.get_orderbook("FED-23DEC-T3.00") is None
+
+
+# ══ Round 1 (tau's adjudication, 2026-10-02) ══════════════════════════════════════════════
+
+
+def test_the_venue_fixtures_are_the_captured_bytes():
+    import hashlib
+
+    want = {
+        "market_single.json": "6dcfaf1459539e2f6bad3603474728f49df08e040ee352962cafcdb713250ad0",
+        "markets_open_kxhighny.json": "352a7466c7397fc50e4c72128da114d836dcc2ed187f6032cf03c080f7659f53",
+        "orderbook.json": "35e25515f1b40ecd3f0c9d20cf4575307e59959f657d1e62d18261a55100c0d8",
+        "positions.json": "f41f53e3ea054c08cf55db57549181963aea0d13dd19e3f431f24c28eb01c8e4",
+    }
+    got = {name: hashlib.sha256((VENUE / name).read_bytes()).hexdigest() for name in want}
+    assert got == want
+    provenance = (REPO / "tests" / "fixtures" / "kalshi" / "PROVENANCE.md").read_text()
+    assert all(h in provenance for h in want.values())
+
+
+# ── K2: a NO price is complemented in Decimal, THEN rounded ──────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("no_price", "ask"), [("0.5650", 44), ("0.9950", 1), ("0.9850", 2), ("0.5550", 45)]
+)
+def test_a_rest_no_price_is_complemented_before_rounding(no_price, ask):
+    book = parse_orderbook(
+        {"orderbook_fp": {"yes_dollars": [], "no_dollars": [[no_price, "5.00"]]}}, TICKER
+    )
+    assert book.best_ask_cents == ask
+
+
+def test_the_complement_agrees_with_the_market_records_yes_ask():
+    # Same venue state, two endpoints: NO bid 0.9850 is YES ask 0.0150.
+    book = parse_orderbook(
+        {"orderbook_fp": {"yes_dollars": [], "no_dollars": [["0.9850", "5.00"]]}}, TICKER
+    )
+    md = parse_market_data(dict(_market(), yes_ask_dollars="0.0150"))
+    assert book.best_ask_cents == md.yes_ask_cents == 2
+
+
+@pytest.mark.parametrize(
+    ("use_yes_price", "no_price", "ask"),
+    [(False, "0.5650", 44), (True, "0.4350", 44), (False, "0.5550", 45), (True, "0.4450", 45)],
+)
+def test_a_ws_half_cent_no_level_rounds_half_up_under_both_conventions(
+    use_yes_price, no_price, ask
+):
+    from sibyl.exchanges.kalshi.websocket import LocalOrderBook
+
+    book = LocalOrderBook(contract_id="X", use_yes_price=use_yes_price)
+    book.apply_delta({"side": "no", "price_dollars": no_price, "delta_fp": "3.00"}, seq=1)
+    assert book.to_orderbook().best_ask_cents == ask
+
+
+def test_a_yes_leg_book_round_trips_a_parsed_snapshot():
+    # W14: apply_snapshot(OrderBook) honours the yes-leg convention.
+    from sibyl.exchanges.kalshi.websocket import LocalOrderBook
+    from sibyl.markets.base import OrderBook, OrderBookLevel
+
+    for use_yes_price in (True, False):
+        book = LocalOrderBook(contract_id="X", use_yes_price=use_yes_price)
+        book.apply_snapshot(
+            OrderBook(
+                contract_id="X", yes_bids=[OrderBookLevel(40, 7)], yes_asks=[OrderBookLevel(44, 10)]
+            ),
+            seq=1,
+        )
+        out = book.to_orderbook()
+        assert (out.best_bid_cents, out.best_ask_cents, out.yes_asks[0].quantity) == (40, 44, 10)
+
+
+# ── K10: a REST empty side is [], null or absent; anything else raises ───────────────────
+
+
+@pytest.mark.parametrize("empty", [[], None, "absent"])
+def test_a_rest_empty_side_reads_as_empty(empty):
+    # D17/D18 are superseded by K10: no empty-side REST book has been captured.
+    fp: dict[str, Any] = {"no_dollars": [["0.5500", "3.00"]]}
+    if empty != "absent":
+        fp["yes_dollars"] = empty
+    book = parse_orderbook({"orderbook_fp": fp}, TICKER)
+    assert (book.yes_bids, book.best_ask_cents) == ([], 45)
+
+
+@pytest.mark.parametrize("levels", [{"0.40": "3.00"}, "0.40", 7])
+def test_a_rest_side_that_is_not_a_list_raises(levels):
+    # B13
+    with pytest.raises(_error()):
+        parse_orderbook({"orderbook_fp": {"yes_dollars": levels, "no_dollars": []}}, TICKER)
+
+
+@pytest.mark.parametrize("level", [["0.30"], ["0.30", "1.00", "x"], "0.30", ["1.5000", "1.00"]])
+def test_a_malformed_book_level_raises(level):
+    # B14 (REST): a short, long, scalar or out-of-range level.
+    with pytest.raises(_error()):
+        parse_orderbook({"orderbook_fp": {"yes_dollars": [level], "no_dollars": []}}, TICKER)
+
+
+# ── K6: WS recovery ───────────────────────────────────────────────────────────────────────
+
+
+class _Sock:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send(self, raw: str) -> None:
+        self.sent.append(json.loads(raw))
+
+
+def _bad_delta() -> dict:
+    bad = _spec("ws_orderbook_delta.json")
+    del bad["msg"]["delta_fp"]
+    return bad
+
+
+def test_a_dropped_book_requests_one_snapshot_on_the_orderbook_sid():
+    async def run():
+        ws = _ws(on_orderbook=[])
+        ws._ws = sock = _Sock()
+        ws._handle_message(
+            json.dumps(
+                {"type": "subscribed", "id": 1, "msg": {"channel": "orderbook_delta", "sid": 7}}
+            )
+        )
+        ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
+        ws._handle_message(json.dumps(_bad_delta()))
+        ws._handle_message(json.dumps(_bad_delta()))  # deduplicated while the request is open
+        await asyncio.sleep(0)
+        first = list(sock.sent)
+        ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))  # it lands
+        ws._handle_message(json.dumps(_bad_delta()))
+        await asyncio.sleep(0)
+        return ws, first, sock.sent
+
+    ws, first, sent = asyncio.run(run())
+    want = {
+        "cmd": "update_subscription",
+        "params": {"sids": [7], "market_tickers": ["FED-23DEC-T3.00"], "action": "get_snapshot"},
+    }
+    assert [{k: m[k] for k in ("cmd", "params")} for m in first] == [want]
+    assert len(sent) == 2 and sent[1]["params"] == want["params"]
+
+
+def test_a_dropped_book_with_no_sid_yet_resubscribes():
+    async def run():
+        ws = _ws(on_orderbook=[])
+        ws._ws = sock = _Sock()
+        ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
+        ws._handle_message(json.dumps(_bad_delta()))
+        await asyncio.sleep(0)
+        return sock.sent
+
+    (cmd,) = asyncio.run(run())
+    assert cmd["cmd"] == "subscribe" and cmd["params"]["market_tickers"] == ["FED-23DEC-T3.00"]
+    assert cmd["params"]["use_yes_price"] is True
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        {
+            "type": "orderbook_snapshot",
+            "sid": 2,
+            "seq": 3,
+            "msg": {"market_ticker": "FED-23DEC-T3.00", "yes_dollars_fp": [["0.30"]]},
+        },
+        {"type": "orderbook_snapshot", "sid": 2, "seq": 3, "msg": [1, 2]},
+        {
+            "type": "orderbook_delta",
+            "sid": 2,
+            "seq": 3,
+            "msg": {
+                "market_ticker": "FED-23DEC-T3.00",
+                "side": "yes",
+                "price_dollars": "inf",
+                "delta_fp": "1.00",
+            },
+        },
+        {"type": "ticker", "sid": 2, "msg": "not-a-dict"},
+        {"type": "fill", "sid": 2, "msg": {"market_ticker": "X"}},
+    ],
+)
+def test_a_malformed_frame_never_ends_the_receive_loop(frame):
+    # B14 (WS): every malformed frame is logged and returns; a book frame drops the book.
+    ws = _ws(on_orderbook=[], on_fill=[], on_ticker=[])
+    ws._handle_message(json.dumps(_spec("ws_orderbook_snapshot_yes_leg.json")))
+    ws._handle_message(json.dumps(frame))  # must not raise
+    if frame["type"].startswith("orderbook") and isinstance(frame["msg"], dict):
+        assert ws.get_orderbook("FED-23DEC-T3.00") is None
+
+
+def test_a_snapshot_without_a_ticker_is_logged_and_builds_no_book(caplog):
+    # W18
+    snap = _spec("ws_orderbook_snapshot_yes_leg.json")
+    del snap["msg"]["market_ticker"]
+    ws = _ws(on_orderbook=[])
+    with caplog.at_level("ERROR", logger="sibyl.exchanges.kalshi.websocket"):
+        ws._handle_message(json.dumps(snap))
+    assert ws._orderbooks == {}
+    assert [r.levelname for r in caplog.records if "unreadable" in r.getMessage()] == ["ERROR"]
+
+
+# ── K5: the error contract ────────────────────────────────────────────────────────────────
+
+
+def test_a_payload_error_is_a_market_error_and_a_value_error():
+    from sibyl.markets.base import MarketError
+
+    assert issubclass(_error(), MarketError) and issubclass(_error(), ValueError)
+
+
+def test_one_malformed_cancel_response_does_not_stop_the_other_stale_cancels():
+    from datetime import UTC, datetime, timedelta
+    from unittest.mock import AsyncMock
+
+    from sibyl.execution.trade_executor import TrackedOrder, TradeExecutor
+    from sibyl.markets.base import MarketClient, Order, OrderStatus
+    from sibyl.trading.signal import Signal
+
+    client = AsyncMock(spec=MarketClient)
+    cancelled: list[str] = []
+
+    async def _cancel(order_id: str):
+        cancelled.append(order_id)
+        if order_id == "bad":
+            # The venue's cancel body, missing its order identity.
+            return parse_order(
+                {
+                    k: v
+                    for k, v in _spec("rest_order_resting_yes.json")["order"].items()
+                    if k != "order_id"
+                }
+            )
+        return Order(
+            order_id=order_id,
+            contract_id=TICKER,
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
+            status=OrderStatus.CANCELLED,
+        )
+
+    client.cancel_order.side_effect = _cancel
+    executor = TradeExecutor(client)
+    old = datetime.now(UTC) - timedelta(hours=1)
+    for oid in ("bad", "good"):
+        sig = Signal(
+            contract_id=TICKER,
+            side=Side.YES,
+            quantity=10,
+            price_cents=55,
+            edge_cents=5,
+            model_prob=0.6,
+            confidence=0.8,
+            strategy="t",
+        )
+        order = Order(
+            order_id=oid,
+            contract_id=TICKER,
+            side=Side.YES,
+            price_cents=55,
+            quantity=10,
+            status=OrderStatus.OPEN,
+        )
+        executor._tracked[oid] = TrackedOrder(
+            signal=sig, order=order, submitted_at=old, max_age_seconds=1.0
+        )
+    asyncio.run(executor.sweep_stale_orders())
+    assert cancelled == ["bad", "good"]
+
+
+# ── K7: our own counts ────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("field", ["initial_count_fp", "fill_count_fp"])
+@pytest.mark.parametrize("value", ["2.50", "-1.00"])
+def test_an_order_count_that_is_fractional_or_negative_raises(field, value):
+    # H13/H14 (fractional) and K7 (negative).
+    raw = dict(_spec("rest_order_resting_yes.json")["order"], **{field: value})
+    with pytest.raises(_error()):
+        parse_order(raw)
+
+
+def test_a_negative_fill_count_raises():
+    (raw,) = _spec("rest_fills.json")["fills"]
+    raw["count_fp"] = "-2.00"
+    with pytest.raises(_error()):
+        parse_fill(raw)
+
+
+def test_a_negative_position_is_no_contracts_not_an_error():
+    row = _position_row(position_fp="-3.00", market_exposure_dollars="1.2000")
+    pos = parse_position(row)
+    assert (pos.side, pos.quantity, pos.avg_entry_cents) == (Side.NO, 3, 40)
+
+
+@pytest.mark.parametrize("drop", ["order_id", "taker_fill_cost_dollars", "maker_fill_cost_dollars"])
+def test_an_executed_order_missing_identity_or_cost_raises(drop):
+    # D05/D06/D07: never '' or 0.
+    raw = dict(_spec("rest_order_executed_no.json")["order"])
+    raw.pop(drop)
+    with pytest.raises(_error()):
+        parse_order(raw)
+
+
+@pytest.mark.parametrize("source", ["rest", "ws"])
+@pytest.mark.parametrize(
+    "drop", [("fill_id", "trade_id"), ("order_id",), ("ticker", "market_ticker")]
+)
+def test_a_fill_missing_an_identity_field_raises(source, drop):
+    # D11/D12/D13, on the REST fill and the WS fill frame.
+    raw = _spec("rest_fills.json")["fills"][0] if source == "rest" else _spec("ws_fill.json")["msg"]
+    for k in drop:
+        raw.pop(k, None)
+    with pytest.raises(_error()):
+        parse_fill(raw)
+
+
+@pytest.mark.parametrize("drop", ["ticker", "market_exposure_dollars"])
+def test_a_position_missing_identity_or_exposure_raises(drop):
+    # D15/D16
+    row = _position_row()
+    row.pop(drop)
+    with pytest.raises(_error()):
+        parse_position(row)
+
+
+def test_a_sub_cent_ws_fill_rounds_half_up_on_both_sides():
+    # F03: yes 0.7550 -> 76; NO = 1 - 0.7550 = 0.2450 -> 25 (complement before rounding).
+    msg = dict(_spec("ws_fill.json")["msg"], yes_price_dollars="0.7550")
+    assert parse_fill(msg).price_cents == 76
+    no = dict(msg, outcome_side="no", book_side="ask", side="no")
+    assert parse_fill(no).price_cents == 25
+
+
+def test_outcome_side_alone_decides_over_a_contrary_deprecated_side():
+    # S06
+    raw = dict(_spec("rest_order_resting_yes.json")["order"], outcome_side="no", side="yes")
+    for k in ("book_side", "action"):
+        raw.pop(k, None)
+    raw["no_price_dollars"] = "0.4500"
+    assert parse_order(raw).side == Side.NO
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [("/portfolio/fills", {"fills": {}}), ("/portfolio/positions", {"market_positions": None})],
+)
+def test_a_portfolio_list_that_is_not_a_list_raises(path, body):
+    # D31
+    method = "get_fills" if "fills" in path else "get_positions"
+
+    async def run():
+        client = _client({path: body})
+        try:
+            return await getattr(client, method)()
+        finally:
+            await client.close()
+
+    with pytest.raises(_error()):
+        asyncio.run(run())
+
+
+def test_an_nhl_market_without_volume_fp_raises_instead_of_reading_0(monkeypatch):
+    # O05
+    from sibyl.monitoring.opportunities import nhl
+
+    page = dict(_venue("markets_open_kxhighny.json"), cursor="")
+    for m in page["markets"]:
+        m.pop("volume_fp")
+    real = httpx.AsyncClient
+
+    def _client_factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        kwargs["transport"] = _Routes({"/markets": page})
+        kwargs.setdefault("base_url", "https://api.elections.kalshi.com")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(nhl.httpx, "AsyncClient", _client_factory)
+    with pytest.raises(_error()):
+        asyncio.run(nhl.NHLOpportunityScanner()._fetch_open_kalshi_markets())
+
+
+# ── K4: the settle readers read `result` whatever else the venue omits ───────────────────
+
+
+def _settled_without_price_or_counts() -> dict[str, Any]:
+    body = _venue("market_single.json")
+    body["market"].update(status="finalized", result="yes")
+    for k in ("last_price_dollars", "volume_fp", "open_interest_fp", "volume_24h_fp"):
+        body["market"].pop(k)
+    return body
+
+
+def test_the_factory_result_reader_reads_a_settled_market_without_price_or_counts(monkeypatch):
+    from sibyl.cli import factory
+    from sibyl.exchanges.kalshi import auth as kauth
+    from sibyl.exchanges.kalshi import client as kclient
+
+    built = _client({f"/markets/{TICKER}": _settled_without_price_or_counts()})
+    monkeypatch.setattr(kauth.KalshiAuth, "from_env", classmethod(lambda cls: MagicMock()))
+    monkeypatch.setattr(kclient, "KalshiClient", lambda **kw: built)
+    results, gone = factory._kalshi_results_detailed([TICKER])
+    assert (results, gone) == ({TICKER: "yes"}, set())
+
+
+def test_the_crypto_settlement_poller_reads_a_settled_market_without_price_or_counts(tmp_path):
+    from sibyl.domains.crypto.settlement_poller import CryptoSettlementPoller
+
+    async def run():
+        client = _client({f"/markets/{TICKER}": _settled_without_price_or_counts()})
+        poller = CryptoSettlementPoller(
+            client=client,
+            decisions_path=tmp_path / "d.jsonl",
+            outcomes_path=tmp_path / "o.jsonl",
+            cache_path=tmp_path / "c.jsonl",
+        )
+        try:
+            return await poller._fetch_result(TICKER)
+        finally:
+            await client.close()
+
+    assert asyncio.run(run()) == "yes"
+
+
+# ── K8: a listing count of None reaches its readers safely ───────────────────────────────
+
+
+def test_the_weather_scanner_carries_a_none_count_without_failing():
+    from sibyl.domains.weather.market_scanner import WeatherMarketScanner
+
+    market = _market()
+    for k in ("volume_fp", "open_interest_fp"):
+        market.pop(k)
+    result = WeatherMarketScanner(MagicMock())._parse_market(parse_market_listing(market))
+    assert result is not None and (result.volume, result.open_interest) == (None, None)
+
+
+# ── K9: the price feed's permanent skip is a WARNING with its reason ─────────────────────
+
+
+def test_the_price_feed_warns_when_it_stops_pricing_a_contract(caplog):
+    from sibyl.execution.price_feed import KalshiPriceFeed
+
+    market = _market()
+    market.pop("last_price_dollars")
+
+    class _Kalshi:
+        async def get_market_data(self, contract_id: str):
+            return parse_market_data(market)
+
+    feed = KalshiPriceFeed(MagicMock(), _Kalshi())
+
+    async def run():
+        for _ in range(3):
+            await feed.update([TICKER])
+
+    with caplog.at_level("WARNING", logger="sibyl.execution.price_feed"):
+        asyncio.run(run())
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and TICKER in r.getMessage()]
+    assert len(warnings) == 1 and "KalshiPayloadError" in warnings[0].getMessage()
+
+
+def test_a_zero_count_level_is_not_a_touch():
+    # A level with nothing resting is no price at all; only a POSITIVE fraction keeps its
+    # price at quantity 0.
+    book = parse_orderbook(
+        {
+            "orderbook_fp": {
+                "yes_dollars": [["0.4100", "0.00"], ["0.4000", "2.00"]],
+                "no_dollars": [["0.5600", "0.00"], ["0.5500", "1.00"]],
+            }
+        },
+        TICKER,
+    )
+    assert (book.best_bid_cents, book.best_ask_cents) == (40, 45)
+
+
+@pytest.mark.parametrize("domain", ["mlb", "nfl", "nhl"])
+def test_a_sports_market_without_open_interest_fp_raises_like_volume(domain, monkeypatch):
+    # K8: open interest follows the volume rule (no `or 0`, no fallback to the removed key).
+    from sibyl.monitoring.opportunities import nhl
+    from sibyl.monitoring.opportunities.mlb import MLBOpportunityScanner
+    from sibyl.monitoring.opportunities.nfl import NFLOpportunityScanner
+
+    market = _market()
+    market.pop("open_interest_fp")
+    market["open_interest"] = 5  # the removed integer key must not stand in
+    if domain == "mlb":
+        scanner = MLBOpportunityScanner()
+        scanner._parser = _Parser("world_series")  # type: ignore[assignment]
+        with pytest.raises(_error()):
+            scanner._score_one(market, {}, {})
+    elif domain == "nfl":
+        nfl_scanner = NFLOpportunityScanner()
+        nfl_scanner._parser = _Parser("win")  # type: ignore[assignment]
+        nfl_scanner._model = None
+        with pytest.raises(_error()):
+            nfl_scanner._score_one(market, {})
+    else:
+        page = {"markets": [market], "cursor": ""}
+        real = httpx.AsyncClient
+
+        def _client_factory(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
+            kwargs["transport"] = _Routes({"/markets": page})
+            kwargs.setdefault("base_url", "https://api.elections.kalshi.com")
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(nhl.httpx, "AsyncClient", _client_factory)
+        with pytest.raises(_error()):
+            asyncio.run(nhl.NHLOpportunityScanner()._fetch_open_kalshi_markets())
+
+
+def test_repeated_bad_snapshots_request_one_snapshot_until_one_lands():
+    # K6 dedup: a bad delta after a drop is ignored as an unknown ticker, so the dedup is for
+    # bad SNAPSHOTS, which arrive whether or not a book exists.
+    bad_snap = {
+        "type": "orderbook_snapshot",
+        "sid": 7,
+        "seq": 3,
+        "msg": {"market_ticker": "FED-23DEC-T3.00", "yes": [[8, 300]]},
+    }
+
+    async def run():
+        ws = _ws(on_orderbook=[])
+        ws._ws = sock = _Sock()
+        ws._handle_message(
+            json.dumps(
+                {"type": "subscribed", "id": 1, "msg": {"channel": "orderbook_delta", "sid": 7}}
+            )
+        )
+        for _ in range(3):
+            ws._handle_message(json.dumps(bad_snap))
+        await asyncio.sleep(0)
+        return sock.sent
+
+    sent = asyncio.run(run())
+    assert [m["params"]["action"] for m in sent] == ["get_snapshot"]
