@@ -5,15 +5,17 @@ description: Use when adding a new prediction-market domain plugin to Sibyl (e.g
 
 # Adding a Domain Plugin
 
-Seven domains are implemented: NFL, crypto, economics, MLB, NHL, weather,
-equities. To add another (example: `politics`):
+Eight domain plugins are registered: NFL, crypto, economics, MLB, NHL, weather,
+equities, and futures (CME futures, ADR-003; not a prediction market, so CLAUDE.md
+counts seven). To add another (example: `politics`):
 
 1. Create `src/sibyl/domains/politics/`
 2. Implement `PoliticsDomainPlugin(DomainPlugin)` in `plugin.py`
 3. Implement `PoliticsContractParser(ContractParser)` in `parser.py`
 4. Implement `PoliticsPredictionModel(PredictionModel)` in `model.py`
 5. Register in `__init__.py`
-6. Add `elif domain == "politics"` in `cli/factory.py:create_domain_plugin()`
+6. Add an `if domain == "politics":` branch in `cli/factory.py:create_domain_plugin()`
+   (one `if` per domain, each returning its plugin)
 7. Add tests in `tests/unit/domains/politics/`
 
 ## Which reference implementation to copy

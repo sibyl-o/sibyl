@@ -48,7 +48,7 @@ cd ocaml && dune exec sibyl-dx -- paper -config configs/paper_vol_arb.toml
 
 ## Architecture
 
-The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=**0.0474**, IR=**1.331**) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run paper-trading books (per ADR-021 a research-generation + challenger-evaluation system, not a value-producing flywheel) and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v1.0.0** (2026-06-15) — the **v1.0 GA cut**, with all twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) met (the 30-day incident-free soak completed). See [`docs/adr/`](docs/adr/) for the strategic ADRs (001 exception discipline · 002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger · 015 continuous-strategy flywheel · 016 carry-forward Bayesian tournament · 017 options strategy taxonomy · 018 volatility strategy suite · 019 v2.0 GA readiness · 020 equities live-routing path · 021 measurement-first flywheel · 022 CSP executor fold · 023 fast-domain flywheel honesty layer · 024 NFL gate rebaseline · 025 MLB/NHL leakage rebaseline · 026 v1.1 readiness · 027 satellite mandate: alpha over preservation · 028 equities cross-section rebaseline).
+The canonical primary production strategy is **Equities v7** — a LightGBM LambdaRank cross-sectional ranker (252d horizon, Rank IC=**0.0474**, IR=**1.331**) operated under the **Festina** discipline (weekly cadence, conviction composite, shadow portfolio, HOLD/WATCH/TRIM/EXIT gate). Six non-equity domains run paper-trading books (per ADR-021 a research-generation + challenger-evaluation system, not a value-producing flywheel) and may promote to live routing via the per-domain ADR-004 gate. A parallel **derivatives & hedging** layer (Phase 3 / WS-D) runs a canonical position book (`src/sibyl/ipc/book_state.py`), an Intent-Ack option-execution engine (OCaml computes order intents, Python validates + executes), and a multi-leg net-Greeks risk check — all paper-first behind fail-closed gates. Current release is **v1.0.0** (2026-06-15) — the **v1.0 GA cut**, with all twelve mechanical criteria in [`docs/adr/006-v1.0-ga-readiness.md`](docs/adr/006-v1.0-ga-readiness.md) met (the 30-day incident-free soak completed). See [`docs/adr/`](docs/adr/) for the strategic ADRs (001 exception discipline · 002 Festina · 003 futures overlay · 004 multi-domain fan-out · 005 autonomous learning loop · 006 GA readiness · 007–010 OCaml kernel + cross-language parity · 011 registry→PG cutover · 012 deep-hedger unfreeze + addendum · 013 canonical paper ledger · 015 continuous-strategy flywheel · 016 carry-forward Bayesian tournament · 017 options strategy taxonomy · 018 volatility strategy suite · 019 v2.0 GA readiness · 020 equities live-routing path · 021 measurement-first flywheel · 022 CSP executor fold · 023 fast-domain flywheel honesty layer · 024 NFL gate rebaseline · 025 MLB/NHL leakage rebaseline · 026 v1.1 readiness · 027 satellite mandate: alpha over preservation · 028 equities cross-section rebaseline · 029 civil-day basis · 030 CLAUDE.md as a pointer file · 031 assert against reality).
 
 ### System Overview
 
@@ -80,7 +80,7 @@ Seven domains route through a shared plugin architecture. Each domain implements
 | Economics | `KXCPI*`, `KXGDP*`, `KXRATE*`, `KXPAY*`, `KXFEDDECISION` | Rule-based + Bayesian R/Stan (v3, 83 extracted features → 15 consumed by the Bayesian model, from 26 FRED series, Rhat 1.003) | FRED API |
 | MLB | `KXMLB-*` | XGBoost win/spread/total + 12 sub-extractors (~151 features incl. Glicko-2/Statcast/platoon) | MLB Stats API → PostgreSQL |
 | NHL | `KXNHLGAME-*`, `KXNHL-*` | XGBoost + NHLFuturesModel (Elo + 10k MC bracket for Cup/conf/div) (~89 features) | NHL Stats API → PostgreSQL |
-| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (58 features, 31-member) + 6 strategies | Open-Meteo + NWS + GFS Ensemble |
+| Weather | `KXHIGH-*`, `KXLOW-*`, `KXSNOW-*` | Bias-corrected GFS-Ensemble (58 features, 31-member) + 6 strategy modules (CycleSniper · HRRROverride · PairTrader · PrecipTiming · TailHarvester · WeatherMM); the ensemble book votes over the first four, and TailHarvester is refused since #2466 | Open-Meteo + NWS + GFS Ensemble |
 | Equities | Stock tickers (S&P 500) | **LightGBM LambdaRank** cross-sectional (v7, IC=0.0474, IR=1.331 per ADR-028, 97/497 features) + Claude LLM analyst | Polygon + FMP + SEC EDGAR + UW → Parquet |
 
 ### Exchange Abstraction
@@ -583,12 +583,12 @@ for the install path, and [`docs/runbooks/`](docs/runbooks/) for operator proced
 | R scripts | 85 files (37 discoverable + 3 retired + shared helper) |
 | SQL/Stan | 7 SQL + 6 Stan |
 | OCaml source | 255 files (131 lib + 124 test, ~25K + ~26K LOC) |
-| Unit tests | ~38.6K Python collected (2026-09-28) + ~1680 OCaml (Alcotest cases run by `dune test`) |
-| Integration tests | 1096 (2026-09-28) |
+| Unit tests | ~41.2K Python collected (2026-10-03) + ~1680 OCaml (Alcotest cases run by `dune test`) |
+| Integration tests | 1286 (2026-10-03) |
 | Alembic migrations | 72 |
 | Domains | 7 (NFL, Crypto, Economics, MLB, NHL, Weather, Equities) + futures plugin (ADR-003) |
 | Research items | 408 (across 22 categories) |
-| Trained models | 240+ registered (PG registry is source of truth, ADR-011; 6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + NHL `nhl_honest_20260711` (ADR-025 rebaseline, version 0) + Weather v2 — MLB `mlb_20260712` REVOKED 2026-08-08 on its failed ADR-025 look-1 verdict; 1 registry shadow label (`equities_v8_use_meta_features_2026-05-31`) that is label VOID (2026-09-01; artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`) — not soaking (shadow-ic-log fails on the missing model.json, 0 live-IC rows); v8c demoted). Under ADR-028 the equities promotion bar is Rank IC **0.0563** / IR **1.88** (v7's recipe retrained on shared-calendar cross-sections), deliberately not the deployed artifact's own 0.0474. Retention policy: `models/CLEANUP_POLICY.md` |
+| Trained models | 881 registry rows (gmk `sibyl model list`, 2026-10-03T17:47Z; PG registry is source of truth, ADR-011; 6 prod: Equities v7 + Crypto v16b + Econ Bayesian v3 + NFL `nfl_lf4_20260711` + NHL `nhl_honest_20260711` (ADR-025 rebaseline, version 0) + Weather v2 — MLB `mlb_20260712` REVOKED 2026-08-08 on its failed ADR-025 look-1 verdict; the VOID-label former equities shadow `equities_v8_use_meta_features_2026-05-31` (artifact lost, retired-basis metrics — see `docs/preregistration/2026-09-01-equities-use-meta-features-paired-retrain.md`) is now `deprecated`, so no equities model is in shadow; the 4 `shadow_production` rows are `crypto_20260704_1900` + `deep_hedger_{spy,btc,eth}`; v8c demoted). Under ADR-028 the equities promotion bar is Rank IC **0.0563** / IR **1.88** (v7's recipe retrained on shared-calendar cross-sections), deliberately not the deployed artifact's own 0.0474. Retention policy: `models/CLEANUP_POLICY.md` |
 | Exchanges | Kalshi, Public.com (primary equities brokerage), IBKR (bare-metal IB Gateway 10.45 + IBC 3.23.0 on gmk), Alpaca, Kraken, Polymarket (waitlist), Tradier (equities+options, sandbox/live), Ironbeam (CME futures execution), Bybit (standalone — crypto perp/LOB capture) |
 | Systemd units | 510 (237 system-scope + 273 user-scope after v1.0 GA monitoring + ADR-004 fan-out) |
 | Audit-trail events | 9 types (SIGNAL/RISK_CHECK/ORDER_SENT/ORDER_FILL/ORDER_REJECTED/SETTLEMENT/KILL_SWITCH/OPERATOR_OVERRIDE/MARKET_SNAPSHOT) |
@@ -643,8 +643,8 @@ sibyl config show · sibyl db status · sibyl version
 ## Development
 
 ```bash
-uv run pytest tests/ -q                         # Unit tests (~38.6K)
-uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~38.6K + 1096)
+uv run pytest tests/ -q                         # Unit tests (~41.2K)
+uv run pytest tests/ -o "addopts=" -q            # Unit + integration (~41.2K + 1286)
 uv run ruff check src/ tests/                    # Lint (must also pass `ruff format --check`)
 uv run mypy src/sibyl/ --ignore-missing-imports  # Type check
 cd ocaml && eval $(opam env) && dune test        # OCaml tests (~1680 Alcotest cases)

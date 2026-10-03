@@ -40,6 +40,69 @@ Purpose: a solo operator's cross-area timeline (infra ⇄ ops ⇄ models ⇄ mat
 be pasted into LLM conversations as context. Ask it questions like "what was I doing in
 mid-June" or "when did the equities rebaseline happen".
 
+## 2026-09-28 → 2026-10-04
+
+**areas:** research (weather RSI), reality (venue settlement), release (v1.1.1), exchanges (Kalshi), ledger, ci, ops, docs
+
+**shipped:**
+- **The weather RSI loop, armed end to end:**
+  - #2410: RSI S3-pre (the freeze, fail-closed reads, experimental-only promotion to shadow).
+  - #2428: S3a-1 (the look-1 decision store, conditional registry transitions, the transactional weather flip).
+  - #2452: S3a-2a (the single-look canary, weather's shadow → paper_active actuator).
+  - #2467: the weather freeze guards through look-1.
+  - #2439: a weekly round with no bar refuses and names the baseline to seed.
+  - #2423: weather refuses ticket mode.
+  - #2451: the straddle tripwire pages before a round scores an event twice.
+  - #2448: a repeated infrastructure failure at a flip pages instead of hiding as INSUFFICIENT.
+- **The cohort's integrity:**
+  - #2438 and #2440: a leg counts only if its quote was observed before the forecast cutoff.
+  - #2412, #2426 and #2430: side-relative model_prob, the stamped P(YES), and per-book settlement retry files (#2165).
+  - #2468: the ensemble book stops running tail_harvester (#2466).
+- **ADR-026 v1.1.1 (weather):**
+  - #2415: the scorecard scores v1.1.1.
+  - #2435: the M4 reader.
+  - #2441: check_r3, the paper-weather account reconciliation.
+  - #2429 and #2454: R4, every settlement-rule branch through the scorer on venue bytes, and its status from the fixture registry.
+  - #2431: the gate sync runs locally on gmk (#1627).
+  - **R4's B-branches (reality):**
+    - #2433: a live 404 asks the venue's archive.
+    - #2449: a late verdict is still asked up to the settlement bound.
+    - #2460: a finalized market is re-asked (B8).
+    - #2462: a last-fair-price settle is booked at the venue's price.
+    - #2469: a market under outcome review is never settled on its pre-review verdict (B6).
+    - #2471: each capture keeps its station, source and terms, with a daily check (B9, migration 074).
+  - #2425: sibyl.reality's independence from the settle path, as an AST allowlist plus a runtime tripwire.
+  - #2421: settled Kalshi markets are archived, not erased (the ADR-026/031 errata).
+- **v4-next:**
+  - #2453: v4 R1+R4 (the venue's settlement stations by series, a daily venue-rules check).
+  - #2472: the Kalshi-free daily IEM forward capture on gmk, a user timer. The first run (10-03) captured 10-02 completely with 22 IEM requests.
+- **Ops/CI:**
+  - #2408: the registry follow-ups to #2365 (#2368).
+  - #2458: the non-domains test job split in 3 by measured duration.
+  - #2442: urllib3 CVEs.
+  - #2407: one owner per checkpoint file (#2366).
+  - #2409: economics resolves "@production" before its model sees it (#2389).
+  - #2424: the econ-mm and weather-fx loops ping their watchdog (#1886).
+  - #2456: ForecastEx test clock.
+
+**decisions:**
+- **The v4 falsifier is a registered NO-GO (10-02),** after a pre-unseal adjudication and correction (8). The v4-next plan is a forward capture plus S2+ maker research.
+- **Operator, 10-03, the G2 false-complete fix:** an event whose listed leg was one-sided (so missing from baseline observations) gets a REST CELL 1−S, via an ADR-026 amendment. It must merge before 10-12 06:45Z.
+- **Operator, 10-03:** accepted the revised ETAs (flip ~10-26, M4 ~11-08/09), and that an M4 PASS may be met by a market-copy θ.
+- **Operator, 10-03:** enabled the #2472 daily capture timer on gmk.
+- **Quiet windows (tau):** no merges/deploys 12:30–17:00Z daily or Sun 20:00 – Mon 04:30 EDT.
+- **Kalshi (10-02 full API re-read):**
+  - The venue removed the integer cent/count fields the client reads, so #2473 is in progress. Its listing-price carve-out stays byte-identical through look-1, because the v3 challenger reads mid_yes. The WS recovery redesign moved to #2476.
+  - Perps: this account is ENABLED, but funding carry is marginal, so parked until after look-1.
+- **r2guard (#2474) is approved:** the R2d cast is guarded against venue prose. It merges between the 10-05 round and 10-19.
+
+**incidents:**
+- **The G2 max-stat blow-up** (round 1 holds NY 09-30, S=0.922, crit 1416): every θ FAILs round 1, so the flip moved from 10-19 to ~10-26.
+- **The crypto RV soak never traded:** 0 of 13,291,954 rows over 72 days, because every live book parsed empty. Its measuring phase starts at #2473 PR-1's deploy.
+- **The R2d SQL failure mode:** one prose `venue_expiration_value` from any date would leave R2 UNMEASURED for every later round (no window floor, append-only). It was found before it fired (0 of 3,295 live captures), and r2guard is the fix.
+
+**state:** main `c55021fbe`, which gmk runs (alembic 074). R1, R2 and R4 PASS; R3 is at 45 settles on 5 dates (ETA 10-04/05). The first scored v3 round is Mon 10-05 02:45 EDT. Sessions are parked for the weekly budget; #2473 PR-1 (local `41b0b6493`), the G2 rest-cell build and the release tooling (`7b98fdc3a`) resume after the reset.
+
 ## 2026-09-21 → 2026-09-27
 
 **areas:** math/stats, risk, exchanges, ci, infra, ops, docs, research (weather RSI), reality (venue settlement), ledger (prob_convention)
