@@ -1946,3 +1946,408 @@ def test_a_negative_fee_raises():
     raw["fee_cost"] = "-0.010000"
     with pytest.raises(_error()):
         parse_fill(raw)
+
+
+# ══ Round 3 (tau's adjudication, 2026-10-03) ══════════════════════════════════════════════
+
+
+_DUPLICATE = (409, {"error": {"code": "order_already_exists", "message": "duplicate order"}})
+
+
+class _Scripted(httpx.AsyncBaseTransport):
+    """Request N gets reply N: an httpx exception class (raised) or ``(status, body)``
+    (``bytes`` sent raw, so a JSON null is ``b"null"``; anything else as JSON). Once the script runs out every request gets
+    the 409 a venue answers to a re-sent client_order_id after the first write landed."""
+
+    def __init__(self, *replies: Any) -> None:
+        self.replies = list(replies)
+        self.seen: list[tuple[str, str]] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.seen.append((request.method, request.url.path.split("/trade-api/v2", 1)[-1]))
+        reply = self.replies.pop(0) if self.replies else _DUPLICATE
+        if isinstance(reply, type):
+            raise reply("scripted", request=request)
+        status, body = reply
+        if isinstance(body, bytes):
+            return httpx.Response(status, content=body, request=request)
+        return httpx.Response(status, json=body, request=request)
+
+
+def _scripted_client(*replies: Any):
+    from sibyl.exchanges.kalshi.client import KalshiClient, KalshiClientConfig
+
+    client = KalshiClient(
+        auth=MagicMock(),
+        demo=True,
+        config=KalshiClientConfig(max_retries=3, initial_backoff_ms=1),
+    )
+    client._http = httpx.AsyncClient(
+        base_url="https://demo-api.kalshi.co/trade-api/v2", transport=_Scripted(*replies)
+    )
+    return client
+
+
+def _signal(contract_id: str = TICKER):
+    from sibyl.trading.signal import Signal
+
+    return Signal(
+        contract_id=contract_id,
+        side=Side.YES,
+        quantity=10,
+        price_cents=55,
+        edge_cents=5,
+        model_prob=0.6,
+        confidence=0.8,
+        strategy="t",
+    )
+
+
+def _through_the_executor(*replies: Any, signals: int = 1):
+    """Submit through TradeExecutor (one order, or a batch of ``signals``) against the
+    script; returns (orders, requests seen, executor)."""
+    from sibyl.execution.trade_executor import ExecutorConfig, TradeExecutor
+
+    async def run():
+        client = _scripted_client(*replies)
+        transport = client._http._transport
+        executor = TradeExecutor(client, ExecutorConfig(max_retries=3, initial_backoff_ms=1))
+        try:
+            if signals == 1:
+                orders = [await executor.submit_signal(_signal())]
+            else:
+                orders = await executor.submit_signals(
+                    [_signal(f"{TICKER}-{i}") for i in range(signals)]
+                )
+        finally:
+            await client.close()
+        return orders, transport.seen, executor
+
+    return asyncio.run(run())
+
+
+def _flagged_pending(orders: list, executor: Any, venue_id: str = "") -> None:
+    for order in orders:
+        assert order is not None and order.status == OrderStatus.PENDING
+        assert order.exchange_order_id == venue_id
+        tracked = executor._tracked.get(order.order_id)
+        assert tracked is not None and "phantom" in tracked.last_error
+
+
+# ── F3: a write is sent at most once; a timeout, 5xx or 409 on it is state-unknown ────────
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx.ReadTimeout,
+        httpx.WriteTimeout,
+        httpx.ConnectTimeout,
+        httpx.RemoteProtocolError,
+        (503, {"error": "unavailable"}),
+        (500, b""),
+        _DUPLICATE,
+    ],
+    ids=["read-timeout", "write-timeout", "connect-timeout", "protocol", "503", "500", "409"],
+)
+def test_a_write_the_venue_may_have_taken_is_posted_once_and_kept_pending(first):
+    # The bug: _request re-POSTed it, the venue's 409 duplicate became a generic MarketError,
+    # the executor retried that, and the order was recorded REJECTED while it was live.
+    orders, seen, executor = _through_the_executor(first)
+    assert seen == [("POST", "/portfolio/orders")]
+    _flagged_pending(orders, executor)
+
+
+def test_a_cancel_that_times_out_is_sent_once_and_is_state_unknown():
+    from sibyl.markets.base import OrderStateUnknownError
+
+    async def run():
+        client = _scripted_client(httpx.ReadTimeout)
+        try:
+            with pytest.raises(OrderStateUnknownError):
+                await client.cancel_order("ord-1")
+        finally:
+            await client.close()
+        return client._http._transport.seen
+
+    assert asyncio.run(run()) == [("DELETE", "/portfolio/orders/ord-1")]
+
+
+def test_a_write_connect_error_is_sent_once_and_left_to_the_caller():
+    # A connect error is raised before anything is sent: a connection error the caller may
+    # retry, never state-unknown, and _request itself does not re-send.
+    from sibyl.markets.base import MarketConnectionError, Order, OrderStateUnknownError
+
+    async def run():
+        client = _scripted_client(httpx.ConnectError)
+        try:
+            with pytest.raises(MarketConnectionError) as info:
+                await client.place_order(
+                    Order(
+                        order_id="m", contract_id=TICKER, side=Side.YES, price_cents=55, quantity=1
+                    )
+                )
+        finally:
+            await client.close()
+        return info.value, client._http._transport.seen
+
+    error, seen = asyncio.run(run())
+    assert seen == [("POST", "/portfolio/orders")]
+    assert not isinstance(error, OrderStateUnknownError)
+
+
+def test_the_executor_may_resend_after_a_connect_error():
+    # Control: nothing reached the venue, so the executor's own retry places the order.
+    orders, seen, _ = _through_the_executor(
+        httpx.ConnectError, (201, _spec("rest_order_resting_yes.json"))
+    )
+    assert seen == [("POST", "/portfolio/orders")] * 2
+    (order,) = orders
+    assert order.status == OrderStatus.OPEN and order.exchange_order_id
+
+
+def test_a_rate_limited_write_is_still_retried():
+    # A 429 is the venue refusing before it acts, so a re-send cannot duplicate.
+    from sibyl.markets.base import Order
+
+    async def run():
+        client = _scripted_client((429, {}), (201, _spec("rest_order_resting_yes.json")))
+        try:
+            order = await client.place_order(
+                Order(order_id="m", contract_id=TICKER, side=Side.YES, price_cents=55, quantity=1)
+            )
+        finally:
+            await client.close()
+        return order, client._http._transport.seen
+
+    order, seen = asyncio.run(run())
+    assert seen == [("POST", "/portfolio/orders")] * 2
+    assert order.status == OrderStatus.OPEN
+
+
+def _read(*replies: Any):
+    async def run():
+        client = _scripted_client(*replies)
+        try:
+            return await client._request("GET", "/markets/X"), client._http._transport.seen
+        finally:
+            await client.close()
+
+    return asyncio.run(run())
+
+
+def test_a_read_still_retries_a_timeout_a_connect_error_and_a_5xx():
+    body, seen = _read(httpx.ReadTimeout, httpx.ConnectError, (503, {}), (200, {"ok": 1}))
+    assert body == {"ok": 1} and len(seen) == 4
+
+
+@pytest.mark.parametrize(
+    ("reply", "raised"),
+    [
+        (_DUPLICATE, "MarketError"),
+        ((200, b"<html>"), "ValueError"),
+        (httpx.RemoteProtocolError, "RemoteProtocolError"),
+    ],
+    ids=["409", "not-json", "protocol"],
+)
+def test_a_read_failure_is_never_state_unknown(reply, raised):
+    from sibyl.markets.base import OrderStateUnknownError
+
+    with pytest.raises(Exception) as info:
+        _read(reply)
+    assert not isinstance(info.value, OrderStateUnknownError)
+    assert raised in {c.__name__ for c in type(info.value).__mro__}
+
+
+# ── F2: the WHOLE 2xx write body: a non-object envelope or non-JSON is state-unknown ──────
+
+
+@pytest.mark.parametrize(
+    ("reply", "venue_id"),
+    [
+        ((201, b"null"), ""),
+        ((201, []), ""),
+        ((201, {"order": None}), ""),
+        ((201, {"order": ["x"]}), ""),
+        ((201, b""), ""),
+        ((201, b'{"order": {"order_id": "venue-7", "ticker": "KXHIGH'), "venue-7"),
+        ((201, b"<html>bad gateway</html>"), ""),
+        ((204, b""), ""),
+    ],
+    ids=["null", "array", "order-null", "order-array", "empty", "truncated", "html", "204"],
+)
+def test_an_unreadable_2xx_place_is_posted_once_and_kept_pending(reply, venue_id):
+    orders, seen, executor = _through_the_executor(reply)
+    assert seen == [("POST", "/portfolio/orders")]
+    _flagged_pending(orders, executor, venue_id)
+
+
+def test_any_2xx_on_a_write_is_an_acceptance():
+    # A 202 was an "unexpected status": a retryable MarketError, so the order was re-POSTed.
+    orders, seen, _ = _through_the_executor((202, _spec("rest_order_resting_yes.json")))
+    assert seen == [("POST", "/portfolio/orders")]
+    (order,) = orders
+    assert order.status == OrderStatus.OPEN
+    assert order.exchange_order_id == "ee587a1c-8b87-4dcf-b721-9f6f790619fa"
+
+
+@pytest.mark.parametrize("envelope", [b"null", [], b"not json"], ids=["null", "array", "not-json"])
+def test_an_unreadable_2xx_cancel_is_state_unknown(envelope):
+    from sibyl.markets.base import OrderStateUnknownError
+
+    async def run():
+        client = _scripted_client((200, envelope))
+        try:
+            with pytest.raises(OrderStateUnknownError):
+                await client.cancel_order("ord-1")
+        finally:
+            await client.close()
+        return client._http._transport.seen
+
+    assert asyncio.run(run()) == [("DELETE", "/portfolio/orders/ord-1")]
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ('{"order": {"order_id": "v-1", "client_order_id": "mine-1", "tick', "v-1"),
+        ('{"order": {"order_id" : "v-1", "tick', "v-1"),  # whitespace around the colon
+        ('{"order": {"order_id": "v-1", "x": {"order_id": "v-1"', "v-1"),  # one id, twice
+        ('{"order": {"client_order_id": "mine-1", "tick', None),  # ours, not the venue's
+        ('{"orders": [{"order": {"order_id": "a"}}, {"order": {"order_id": "b"', None),
+        ('{"order": {"order_id": "", "tick', None),
+        ("", None),
+    ],
+)
+def test_the_venue_id_salvaged_from_a_body_that_is_not_json(text, found):
+    from sibyl.exchanges.kalshi.client import _order_id_in_text
+
+    assert _order_id_in_text(text) == found
+
+
+# ── F2 for the batch: the envelope, the pairing, and each item ───────────────────────────
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        (201, b"null"),
+        (201, {"orders": None}),
+        (201, {"orders": [{"order": _spec("rest_order_resting_yes.json")["order"]}]}),
+        (503, {}),
+        httpx.ReadTimeout,
+    ],
+    ids=["null", "orders-null", "one-item-for-two", "503", "timeout"],
+)
+def test_a_batch_the_venue_may_have_taken_is_posted_once_and_kept_pending(reply):
+    orders, seen, executor = _through_the_executor(reply, signals=2)
+    assert seen == [("POST", "/portfolio/orders/batched")]
+    assert len(orders) == 2
+    _flagged_pending(orders, executor)
+
+
+def test_an_unreadable_batch_item_beside_a_readable_one():
+    from sibyl.markets.base import Order
+
+    good = _spec("rest_order_resting_yes.json")["order"]
+
+    async def run():
+        client = _scripted_client((201, {"orders": [{"order": good}, None]}))
+        orders = [
+            Order(order_id=f"m-{i}", contract_id=TICKER, side=Side.YES, price_cents=55, quantity=1)
+            for i in range(2)
+        ]
+        try:
+            return await client.batch_place_orders(orders)
+        finally:
+            await client.close()
+
+    first, second = asyncio.run(run())
+    assert (first.status, first.exchange_order_id) == (OrderStatus.OPEN, good["order_id"])
+    assert (second.status, second.exchange_order_id) == (OrderStatus.PENDING, "")
+
+
+# ── F4: a fill's YES price and an order's average fill are prices in [0, 1] ──────────────
+
+
+@pytest.mark.parametrize("yes", ["1.0100", "-0.0100", "1e999999"])
+@pytest.mark.parametrize("side", ["yes", "no"])
+def test_a_ws_fill_yes_price_outside_a_dollar_raises(yes, side):
+    msg = dict(_spec("ws_fill.json")["msg"], yes_price_dollars=yes)
+    msg.update(outcome_side=side, side=side, book_side="bid" if side == "yes" else "ask")
+    with pytest.raises(_error()):
+        parse_fill(msg)
+
+
+@pytest.mark.parametrize(("yes", "yes_cents", "no_cents"), [("0.0000", 0, 100), ("1.0000", 100, 0)])
+def test_a_ws_fill_yes_price_at_the_ends_of_a_dollar_reads(yes, yes_cents, no_cents):
+    msg = dict(_spec("ws_fill.json")["msg"], yes_price_dollars=yes)
+    assert parse_fill(msg).price_cents == yes_cents
+    no = dict(msg, outcome_side="no", side="no", book_side="ask")
+    assert parse_fill(no).price_cents == no_cents
+
+
+def _executed_order(taker: str, maker: str = "0.0000") -> dict:
+    raw = _spec("rest_order_resting_yes.json")["order"]
+    raw.update(
+        status="executed",
+        fill_count_fp="10.00",
+        remaining_count_fp="0.00",
+        taker_fill_cost_dollars=taker,
+        maker_fill_cost_dollars=maker,
+    )
+    return raw
+
+
+@pytest.mark.parametrize(
+    ("taker", "maker", "avg"),
+    [("0.0000", "0.0000", 0), ("10.0000", "0.0000", 100), ("5.0000", "0.5100", 55)],
+)
+def test_an_average_fill_inside_a_dollar_reads(taker, maker, avg):
+    assert parse_order(_executed_order(taker, maker)).avg_fill_price_cents == avg
+
+
+@pytest.mark.parametrize(
+    ("taker", "maker"),
+    [("10.0100", "0.0000"), ("-0.1000", "0.0000"), ("5.0000", "-5.0100"), ("1e15", "1e15")],
+)
+def test_an_average_fill_outside_a_dollar_raises(taker, maker):
+    with pytest.raises(_error()):
+        parse_order(_executed_order(taker, maker))
+
+
+def test_a_fee_too_large_for_decimal_arithmetic_is_a_payload_error():
+    # Was a bare decimal.Overflow: neither a MarketError nor a ValueError.
+    (raw,) = _spec("rest_fills.json")["fills"]
+    raw["fee_cost"] = "1e999999"
+    with pytest.raises(_error()):
+        parse_fill(raw)
+
+
+def test_a_fixed_point_value_is_bounded_below_1e16():
+    # "1e999999" as a count ran int() for over 20 s; the bound refuses it before any math.
+    from sibyl.exchanges.kalshi.schemas import market_count, whole_count
+
+    assert market_count("9999999999999999", field="x") == 9_999_999_999_999_999
+    assert whole_count("-9999999999999999", field="x", signed=True) == -9_999_999_999_999_999
+    for raw in ("1e16", "10000000000000000", "1e999999"):
+        with pytest.raises(_error()):
+            market_count(raw, field="x")
+    with pytest.raises(_error()):
+        whole_count("-1e16", field="x", signed=True)
+
+
+@pytest.mark.parametrize(("body", "ok"), [({"exchange_active": True}, True), ([], False)])
+def test_the_exchange_status_must_be_an_object(body, ok):
+    async def run():
+        client = _scripted_client((200, body))
+        try:
+            return await client.get_exchange_status()
+        finally:
+            await client.close()
+
+    if ok:
+        assert asyncio.run(run()) == body
+    else:
+        with pytest.raises(_error()):
+            asyncio.run(run())

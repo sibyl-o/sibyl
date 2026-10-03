@@ -168,6 +168,36 @@ async def _touch_snapshot(client: Any, ticker: str) -> _TouchSnap | str:
         return _SNAP_SCHEMA_INVALID
 
 
+async def _requote(
+    client: Any,
+    market: dict[str, Any],
+    ticker: str,
+    touch_snaps: dict[str, _TouchSnap | str],
+) -> tuple[int, int] | str:
+    """The fresh (yes_bid, yes_ask) Phase A confirms a pending fill against, or a skip reason.
+
+    With a client wired (the daemon), the BOOK touch: the same memoized per-cycle snapshot
+    Phase B prices and sizes from, so a proposal and its confirmation read ONE price
+    source (#2473 PR-1, F1). Confirming book-priced proposals against the listing's
+    legacy-converted quote invented pickoffs, hid adverse moves and filled up to 2c off.
+    Without a client (offline), the market dict, which is then what Phase B used too.
+    """
+    if client is None:
+        return int(market["yes_bid"]), int(market["yes_ask"])
+    if ticker not in touch_snaps:
+        touch_snaps[ticker] = await _touch_snapshot(client, ticker)
+    snap = touch_snaps[ticker]
+    if snap == _SNAP_UNAVAILABLE:
+        return "pending_touch_unavailable"
+    if snap == _SNAP_SCHEMA_INVALID:
+        return "pending_touch_schema_invalid"
+    assert not isinstance(snap, str)
+    bid, ask = snap
+    if bid is None or ask is None:
+        return "pending_one_sided_touch"
+    return bid[0], ask[0]
+
+
 async def evaluate_and_open_positions(
     *,
     markets_by_event: dict[str, list[dict[str, Any]]],
@@ -294,12 +324,22 @@ async def evaluate_and_open_positions(
             if markets is not None
             else None
         )
+        requote = (
+            await _requote(client, market, pending.contract_id, touch_snaps)
+            if market is not None
+            else None
+        )
         if market is None:
             # Event/contract no longer live this cycle -- don't guess at a
             # requote that doesn't exist.
             _log_skip(event_ticker, variant, asset, "pending_event_gone")
+        elif isinstance(requote, str):
+            # The book touch to confirm against is unavailable, unreadable or
+            # one-sided: never confirm against a different price source (#2473, F1).
+            _log_skip(event_ticker, variant, asset, requote)
         else:
-            fresh_bid, fresh_ask = int(market["yes_bid"]), int(market["yes_ask"])
+            assert requote is not None
+            fresh_bid, fresh_ask = requote
             fill = confirm_fill(pending, requote_bid_cents=fresh_bid, requote_ask_cents=fresh_ask)
             if not fill.filled or fill.fill_price_cents is None:
                 _log_skip(event_ticker, variant, asset, "fill_crossed_requote")
@@ -400,9 +440,9 @@ async def evaluate_and_open_positions(
                 # Panel hardening (gemini+openai, 2026-08-06): ONE snapshot per
                 # ticker per cycle memoized INCLUDING failures (both variants
                 # share fate — v18 runs first, an uncached transient would bias
-                # arm availability); the CONSUMED side's touch must PRICE-MATCH
-                # the evaluated quote (depth at a moved price does not exist at
-                # the price we size at); the per-SIDE depth goes into a COPY of
+                # arm availability); the decision is RE-MADE at the book's touch, price
+                # and size (#2473 PR-1 P2: the listing's legacy-converted quote is never
+                # compared with the book); the per-SIDE depth goes into a COPY of
                 # the market dict — a side-blind shared key would hand variant B
                 # the wrong side's liquidity when the densities pick opposite
                 # sides. Distinct durable skip reasons so a ledger-only analysis

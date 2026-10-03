@@ -25,7 +25,14 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import (
+    ROUND_CEILING,
+    ROUND_FLOOR,
+    ROUND_HALF_UP,
+    Decimal,
+    DecimalException,
+    InvalidOperation,
+)
 from typing import Any
 
 from sibyl.markets.base import (
@@ -124,10 +131,14 @@ class KalshiPayloadError(MarketError, ValueError):
 
 _CENTS_PER_DOLLAR = Decimal(100)
 _WHOLE = Decimal(1)
+# The largest magnitude a venue fixed-point value may have: below 1e16. No price, fee or
+# count comes near it, and past it the arithmetic stops being safe: "1e999999" made
+# int() run for over 20 s and fee * 100 raise a bare decimal.Overflow (#2473 PR-1, F4).
+_MAX_ADJUSTED_EXPONENT = 15
 
 
 def _fixed_point(raw: object, *, field: str) -> Decimal:
-    """A venue fixed-point string as a finite Decimal; anything else raises."""
+    """A venue fixed-point string as a finite Decimal below 1e16; anything else raises."""
     if not isinstance(raw, str) or not raw.strip():
         raise KalshiPayloadError(f"{field}: expected a fixed-point string, got {raw!r}")
     try:
@@ -136,13 +147,15 @@ def _fixed_point(raw: object, *, field: str) -> Decimal:
         raise KalshiPayloadError(f"{field}: not a number: {raw!r}") from exc
     if not value.is_finite():
         raise KalshiPayloadError(f"{field}: not finite: {raw!r}")
+    if value.adjusted() > _MAX_ADJUSTED_EXPONENT:
+        raise KalshiPayloadError(f"{field}: magnitude out of range: {raw!r}")
     return value
 
 
 def _quantize_cents(dollars: Decimal, *, field: str, rounding: str) -> int:
     try:
         return int((dollars * _CENTS_PER_DOLLAR).quantize(_WHOLE, rounding=rounding))
-    except InvalidOperation as exc:
+    except DecimalException as exc:
         raise KalshiPayloadError(f"{field}: cannot be read as cents: {dollars!r}") from exc
 
 
@@ -326,8 +339,15 @@ def parse_order(data: dict) -> Order:
             _required(data, "maker_fill_cost_dollars", what="order"),
             field="maker_fill_cost_dollars",
         )
-        avg_fill_price = int(
-            (cost * _CENTS_PER_DOLLAR / filled).quantize(_WHOLE, rounding=ROUND_HALF_UP)
+        # An average fill price is a price: outside [0, 1] dollars the costs are unreadable.
+        avg_dollars = cost / filled
+        if not 0 <= avg_dollars <= 1:
+            raise KalshiPayloadError(
+                f"order: fill cost {cost!r} over {filled} contracts is an average price "
+                "outside [0, 1] dollars"
+            )
+        avg_fill_price = _quantize_cents(
+            avg_dollars, field="fill_cost_dollars", rounding=ROUND_HALF_UP
         )
 
     return Order(
@@ -363,9 +383,11 @@ def parse_fill(data: dict) -> Fill:
     if side == Side.NO and data.get("no_price_dollars") is not None:
         price = _price_field(data, "no_price_dollars")
     else:
-        yes = fp_count(_required(data, "yes_price_dollars", what="fill"), field="yes_price_dollars")
+        yes = price_dollars(
+            _required(data, "yes_price_dollars", what="fill"), field="yes_price_dollars"
+        )
         dollars = yes if side == Side.YES else _WHOLE - yes
-        price = int((dollars * _CENTS_PER_DOLLAR).quantize(_WHOLE, rounding=ROUND_HALF_UP))
+        price = _quantize_cents(dollars, field="yes_price_dollars", rounding=ROUND_HALF_UP)
 
     return Fill(
         fill_id=str(_required(data, "fill_id", "trade_id", what="fill")),

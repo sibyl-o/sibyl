@@ -614,12 +614,12 @@ class MarketConnectionError(MarketError):
 
 
 class OrderStateUnknownError(MarketError):
-    """The venue may have ACCEPTED this write, but its response could not be read.
+    """The venue may have ACTED on this write, but its outcome could not be read.
 
-    The exchange answered 2xx, so the order (or cancel) may be live there. Re-sending can
-    duplicate it, so this is never retried: the caller keeps the order as possibly live,
-    with the venue's order id when the response carried one, and reconciliation decides
-    (#2473 PR-1, P1).
+    A 2xx whose body we cannot parse, or a timeout, transport failure, 5xx or 409 on the
+    write: the order (or cancel) may be live there. Re-sending can duplicate it, so this is
+    never retried: the caller keeps the order as possibly live, with the venue's order id
+    when the response carried one, and reconciliation decides (#2473 PR-1, P1/F2/F3).
     """
 
     transient: bool = False

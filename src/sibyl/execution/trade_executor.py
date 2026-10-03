@@ -926,6 +926,22 @@ class TradeExecutor:
                         self._handle_result(result, sig)
                     results.extend(batch_results)
                     break
+                except OrderStateUnknownError as e:
+                    # The venue may hold any order of this chunk: never re-send it. Each stays
+                    # PENDING and flagged for reconciliation (#2473 PR-1, F2/F3).
+                    logger.error(
+                        "Batch of %d: possible phantom orders, not retried: %s",
+                        len(chunk_orders),
+                        e,
+                    )
+                    for order, sig in zip(chunk_orders, chunk_signals):
+                        order.status = OrderStatus.PENDING
+                        tracked = self._tracked.get(order.order_id)
+                        if tracked:
+                            tracked.last_error = f"possible phantom order, reconcile: {e}"
+                        self._handle_result(order, sig)
+                    results.extend(chunk_orders)
+                    break
                 except RateLimitError:
                     if attempt < self._config.max_retries:
                         backoff = self._backoff_ms(attempt, base_ms=500)
@@ -1045,10 +1061,11 @@ class TradeExecutor:
                     self._handle_result(order, signal)
 
             except OrderStateUnknownError as e:
-                # The venue answered 2xx but its response could not be read: the order may
-                # be LIVE. Never retry (a re-POST duplicates it, or 409s and was then
-                # recorded REJECTED while the venue held it). Keep it non-terminal with the
-                # venue's id when salvaged, and flag it for reconciliation (#2473, P1).
+                # The venue may have acted on the write (an unreadable 2xx, or a timeout, 5xx
+                # or 409 on it): the order may be LIVE. Never retry (a re-POST duplicates it,
+                # or 409s and was then recorded REJECTED while the venue held it). Keep it
+                # non-terminal with the venue's id when salvaged, and flag it for
+                # reconciliation (#2473 PR-1, P1/F2/F3).
                 order.status = OrderStatus.PENDING
                 order.exchange_order_id = e.exchange_order_id or ""
                 if tracked:
