@@ -29,12 +29,18 @@ fi
 any_green=0
 for wf in "${GATING_WORKFLOWS[@]}"; do
     # Still-running run for this commit+workflow → unverifiable (pending).
+    # gh's own error (an auth or token-scope failure reads "HTTP 403 ...") is kept: its
+    # first line rides on the verdict, so a caller showing our last line shows the cause.
+    gh_err=$(mktemp)
     pending=$(gh run list --repo "$repo" --workflow "$wf" --commit "$sha" \
-        --json status --jq '[.[] | select(.status != "completed")] | length' 2>/dev/null || echo "err")
+        --json status --jq '[.[] | select(.status != "completed")] | length' 2>"$gh_err" || echo "err")
     if [ "$pending" = "err" ]; then
-        echo "ci-green: gh query failed for $wf — treating as unverifiable" >&2
+        why=$(awk 'NF { print; exit }' "$gh_err" | cut -c1-120)
+        rm -f "$gh_err"
+        echo "ci-green: gh query failed for $wf (${why:-no error text}) — treating as unverifiable" >&2
         exit 2
     fi
+    rm -f "$gh_err"
     if [ "${pending:-0}" -gt 0 ]; then
         echo "ci-green: $wf has an in-progress/queued run for $sha (pending)"
         exit 2
