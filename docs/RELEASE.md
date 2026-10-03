@@ -78,7 +78,9 @@ gh release create vX.Y.Z \
 ```
 
 Or use `scripts/release.sh vX.Y.Z`, which does steps 2–5, the relock and its guard
-included.
+included. Any exit before its commit (a refusal, an error, Ctrl-C, SIGTERM) restores
+pyproject.toml, uv.lock and CHANGELOG.md. If a restore fails, the script says so, keeps
+the backups and prints the `cp` lines that restore them.
 
 **Schedule the cut and its deploy outside the merge quiet windows** (12:30–17:00Z daily;
 Sun 20:00 – Mon 04:30 EDT). The release commit changes uv.lock, so gmk's post-merge

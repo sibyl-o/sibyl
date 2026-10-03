@@ -10,10 +10,11 @@ operator's gh. Now:
 
 The REAL ``check_c11`` and the REAL ``ci_green_check.sh`` run here. ``git`` and ``gh`` are
 stand-ins on PATH BEFORE the scorecard is sourced (release tooling round 1):
-- ``git`` logs every call, answers ``fetch`` and ``rev-parse FETCH_HEAD`` itself, and
-  hands every other call to the real git;
-- each case asserts that no fetch or other network call reached the real git, and that
-  gh was only asked ``run list``.
+- ``git`` logs every call and answers the one expected ``fetch`` and ``rev-parse
+  FETCH_HEAD`` itself. It REFUSES every other network-capable call (round 2), and hands
+  only local calls to the real git;
+- each case asserts that nothing was refused, that the one fetch was the expected one,
+  and that gh was only asked ``run list``.
 """
 
 from __future__ import annotations
@@ -55,11 +56,21 @@ green)
 esac
 """
 
-# The stand-in git: logs, answers the fetch and its FETCH_HEAD, passes the rest through.
+# The stand-in git: logs, answers the expected fetch and its FETCH_HEAD, REFUSES every
+# other network-capable call (round 2), and passes only local calls through. A global
+# option before the subcommand is refused too: it would hide the subcommand from the case.
 _FAKE_GIT = r"""#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_LOG_DIR/git.log"
+refuse() {
+    printf '%s\n' "$*" >> "$FAKE_LOG_DIR/refused.log"
+    echo "stand-in git: refused a call this test does not expect: git $*" >&2
+    exit 97
+}
 case "$1" in
-fetch) exit 0 ;;
+-*) refuse "$@" ;;
+fetch) if [ "$*" = "fetch -q origin main" ]; then exit 0; fi; refuse "$@" ;;
+pull|push|ls-remote|clone|fetch-pack|send-pack|archive|submodule) refuse "$@" ;;
+remote) case "${2:-}" in update|show|prune|set-head) refuse "$@" ;; esac ;;
 rev-parse) if [ "${2:-}" = FETCH_HEAD ]; then echo "$FAKE_SHA"; exit 0; fi ;;
 esac
 exec "$REAL_GIT" "$@"
@@ -99,7 +110,9 @@ def _c11(tmp_path: Path, mode: str) -> tuple[str, str]:
     )
     rows = [ln for ln in proc.stdout.splitlines() if ln.startswith("ROW\t")]
     assert rows, (proc.stdout, proc.stderr)
-    # isolation: the one fetch was the stand-in's, and nothing else went to a remote
+    # isolation: nothing was refused, the one fetch was the stand-in's, and nothing else
+    # went to a remote
+    assert not (tmp_path / "refused.log").exists(), (tmp_path / "refused.log").read_text()
     git_calls = (tmp_path / "git.log").read_text().splitlines()
     fetches = [c for c in git_calls if c.split()[:1] == ["fetch"]]
     assert fetches == ["fetch -q origin main"], git_calls
@@ -137,3 +150,40 @@ def test_control_a_green_c11_reads_as_before(tmp_path) -> None:
         f"CI gating workflows green for main tip {_SHA[:8]} (integration job included; --full "
         "for a local run)",
     )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        ["fetch", "origin"],
+        ["fetch", "-q", "origin", "main", "--tags"],
+        ["pull", "-q", "origin", "main"],
+        ["push", "origin", "main"],
+        ["ls-remote", "--tags", "origin"],
+        ["clone", "-q", "origin", "elsewhere"],
+        ["remote", "update"],
+        ["-C", ".", "fetch", "-q", "origin", "main"],
+    ],
+    ids=lambda c: " ".join(c),
+)
+def test_the_git_stand_in_refuses_an_unexpected_network_call(tmp_path, call) -> None:
+    """Round 2: the stand-in REFUSES (exit 97) instead of passing the call on, so an
+    unexpected network call fails closed, and never reaches a real remote."""
+    real = tmp_path / "real-git"
+    real.write_text(f'#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "{tmp_path}/real.log"\n')
+    real.chmod(0o755)
+    stub = tmp_path / "git"
+    stub.write_text(_FAKE_GIT)
+    stub.chmod(0o755)
+    env = dict(os.environ, FAKE_LOG_DIR=str(tmp_path), FAKE_SHA=_SHA, REAL_GIT=str(real))
+    done = subprocess.run([str(stub), *call], capture_output=True, text=True, env=env, timeout=30)
+    assert done.returncode == 97, (done.returncode, done.stderr)
+    assert (tmp_path / "refused.log").read_text() == " ".join(call) + "\n"
+    assert not (tmp_path / "real.log").exists()
+    # the controls: the expected fetch is answered, and a local call reaches the real git
+    for ok_call, reaches_real in ((["fetch", "-q", "origin", "main"], False), (["status"], True)):
+        done = subprocess.run(
+            [str(stub), *ok_call], capture_output=True, text=True, env=env, timeout=30
+        )
+        assert done.returncode == 0, (ok_call, done.stderr)
+        assert (tmp_path / "real.log").exists() == reaches_real, ok_call

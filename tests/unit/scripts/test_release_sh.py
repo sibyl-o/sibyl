@@ -13,15 +13,20 @@ The REAL release.sh runs here, end to end, in a sandbox:
 - a stand-in gh;
 - git config isolated from the operator's own (no Yubikey prompt, no global signing).
 
-Every refusal must leave everything as the preflight found it: a clean tree, the same
-local HEAD, no tag, an untouched origin, and no GitHub release.
+Every exit before the release commit must leave everything as the preflight found it: a
+clean tree, the same local HEAD, no tag, an untouched origin, and no GitHub release. That
+covers a refusal, and (round 2) an unhandled error, SIGINT and SIGTERM too. A restore that
+fails keeps its backups and claims nothing.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
+import signal
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -35,6 +40,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 _CHANGELOG = "# Changelog\n\n## [Unreleased]\n\n- a change\n\n## [1.0.0] — 2026-06-15\n\n- first\n"
+#: the three files the release edits, and restores on any exit before its commit
+_EDITED = ("pyproject.toml", "uv.lock", "CHANGELOG.md")
 
 
 def _pyproject(*, requires: str = ">=3.11", deps: str = '"dep"') -> str:
@@ -67,7 +74,7 @@ def _sandbox(tmp_path: Path, *, stale: str | None = None, reject_tags: bool = Fa
     - "requires-python": requires-python moved after the lock was made;
     - "dependency": the path dependency moved 1.0.0 -> 1.1.0 (a real locked version);
     - "unresolvable": a dependency that only the network could resolve.
-    ``reject_tags``: origin's pre-receive hook refuses every tag."""
+    ``reject_tags``: origin's ``update`` hook refuses every tag ref and accepts main."""
     fakebin = tmp_path / "fakebin"
     fakebin.mkdir()
     gh = fakebin / "gh"
@@ -86,11 +93,12 @@ def _sandbox(tmp_path: Path, *, stale: str | None = None, reject_tags: bool = Fa
     origin, work = tmp_path / "origin.git", tmp_path / "work"
     _ok(["git", "init", "-q", "--bare", "-b", "main", str(origin)], tmp_path, env)
     if reject_tags:
-        hook = origin / "hooks" / "pre-receive"
+        # `update` runs once PER REF, so it refuses the tag and accepts main (round 2). A
+        # pre-receive refusal fails the whole push, atomic or not, and so tells nothing.
+        hook = origin / "hooks" / "update"
         hook.write_text(
-            "#!/usr/bin/env bash\nwhile read -r old new ref; do\n"
-            '  case "$ref" in refs/tags/*) echo "tags refused here" >&2; exit 1 ;; esac\n'
-            "done\nexit 0\n"
+            '#!/usr/bin/env bash\ncase "$1" in refs/tags/*) echo "tags refused here" >&2; exit 1 ;; esac\n'
+            "exit 0\n"
         )
         hook.chmod(0o755)
     work.mkdir()
@@ -136,6 +144,7 @@ def _state(origin: Path, work: Path, env: dict[str, str]) -> dict[str, str]:
         "origin_tags": _ok(["git", "ls-remote", "--tags", str(origin)], work, env),
         "pyproject": (work / "pyproject.toml").read_text(),
         "lock": (work / "uv.lock").read_bytes().hex(),
+        "changelog": (work / "CHANGELOG.md").read_text(),
     }
 
 
@@ -149,6 +158,8 @@ def test_the_release_commit_relocks_and_keeps_uv_lock_check_green(tmp_path) -> N
     origin, work, env = _sandbox(tmp_path)
     done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
     assert done.returncode == 0, (done.stdout, done.stderr)
+    # the rollback was disarmed before the commit: nothing was restored over the release
+    assert _ok(["git", "status", "--porcelain"], work, env) == ""
     # the release commit carries the relock with the bump, and nothing else
     files = _ok(["git", "show", "--name-only", "--format=", "main"], origin, env).split()
     assert sorted(files) == ["CHANGELOG.md", "pyproject.toml", "uv.lock"]
@@ -182,14 +193,14 @@ def test_a_lock_not_current_on_main_stops_the_release_and_restores_the_tree(
     not current folds unreviewed resolution changes into a release commit: here a
     requires-python change, a REAL dependency whose locked version moves (which a guard
     masking every `version` line would wave through), or a dependency only the network
-    could resolve. The script stops and RESTORES pyproject.toml and uv.lock: everything is
-    as the preflight found it."""
+    could resolve. The script stops and RESTORES the files it edited: everything is as the
+    preflight found it."""
     origin, work, env = _sandbox(tmp_path, stale=stale)
     before = _state(origin, work, env)
     done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
     assert done.returncode != 0
     assert refused in done.stderr, done.stderr
-    assert "pyproject.toml and uv.lock are restored" in done.stderr, done.stderr
+    assert "pyproject.toml, uv.lock and CHANGELOG.md are restored" in done.stderr, done.stderr
     _assert_untouched(tmp_path, before, _state(origin, work, env))
 
 
@@ -218,15 +229,39 @@ def test_a_line_ending_rewrite_is_a_change_too(tmp_path) -> None:
 
 
 def test_main_and_the_tag_are_published_together_or_not_at_all(tmp_path) -> None:
-    """ONE atomic push (round 1). Here origin refuses tags; with two pushes, main would
-    already be on origin with no tag beside it. Atomic: neither lands, and no GitHub
-    release is made."""
+    """ONE atomic push (round 1). Here origin's `update` hook refuses the tag ref and
+    accepts main (round 2), so a push without --atomic would land main with no tag beside
+    it. Atomic: neither lands, and no GitHub release is made."""
     origin, work, env = _sandbox(tmp_path, reject_tags=True)
     origin_main = _ok(["git", "rev-parse", "main"], origin, env)
     done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
     assert done.returncode != 0
+    assert "tags refused here" in done.stderr, done.stderr
     assert _ok(["git", "rev-parse", "main"], origin, env) == origin_main
+    # past the transaction boundary nothing is restored: the release commit stays, clean
+    assert _ok(["git", "status", "--porcelain"], work, env) == ""
     assert "v1.1.1" not in _ok(["git", "ls-remote", "--tags", str(origin)], tmp_path, env)
+    assert not (tmp_path / "gh.log").exists()
+
+
+def test_a_failed_commit_is_past_the_boundary_and_restores_nothing(tmp_path) -> None:
+    """The rollback is disarmed just before `git add` (round 2). So a commit that fails
+    (here a pre-commit hook refuses it) restores nothing over the staged release: the
+    index and the files agree on the bump, and nothing is tagged, pushed or released."""
+    origin, work, env = _sandbox(tmp_path)
+    hook = work / ".git" / "hooks" / "pre-commit"
+    hook.write_text('#!/usr/bin/env bash\necho "commit refused here" >&2\nexit 1\n')
+    hook.chmod(0o755)
+    origin_main = _ok(["git", "rev-parse", "main"], origin, env)
+    done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
+    assert done.returncode != 0
+    assert "commit refused here" in done.stderr, done.stderr
+    assert "are restored" not in done.stderr, done.stderr
+    staged = _ok(["git", "diff", "--cached", "--name-only"], work, env).split()
+    assert sorted(staged) == sorted(_EDITED)
+    assert _ok(["git", "diff", "--name-only"], work, env) == ""
+    assert _ok(["git", "rev-parse", "main"], origin, env) == origin_main
+    assert _ok(["git", "tag", "-l", "v1.1.1"], work, env) == ""
     assert not (tmp_path / "gh.log").exists()
 
 
@@ -295,3 +330,112 @@ def test_the_relock_itself_asks_for_offline(tmp_path) -> None:
     done = _run(["bash", str(_RELEASE), "v1.1.1"], work, run_env)
     assert done.returncode == 0, (done.stdout, done.stderr)
     assert (tmp_path / "uv.log").read_text().splitlines() == ["lock --offline --quiet"]
+
+
+def _ignore_nothing() -> None:
+    # A runner that ignores SIGINT passes the ignore on to its children, and bash cannot
+    # trap a signal that was ignored when it started.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
+@pytest.mark.parametrize(
+    ("sig", "status"), [(signal.SIGTERM, 143), (signal.SIGINT, 130)], ids=["SIGTERM", "SIGINT"]
+)
+def test_an_interrupt_right_after_the_bump_restores_the_tree(tmp_path, sig, status) -> None:
+    """ANY exit before the commit restores, not only the two handled refusals (round 2).
+    A stand-in uv marks that the relock started, then sleeps. pyproject.toml is already
+    bumped at that moment. The test signals the whole process group, the way Ctrl-C (or
+    a supervisor's SIGTERM) reaches a foreground job. The script exits with the signal's
+    own failing status and leaves everything as the preflight found it."""
+    origin, work, env = _sandbox(tmp_path)
+    started = tmp_path / "relock-started"
+    slow = tmp_path / "slow"
+    slow.mkdir()
+    uv = slow / "uv"
+    uv.write_text(f'#!/usr/bin/env bash\ntouch "{started}"\nexec sleep 60\n')
+    uv.chmod(0o755)
+    env = dict(env, PATH=f"{slow}:{env['PATH']}")
+    before = _state(origin, work, env)
+    proc = subprocess.Popen(
+        ["bash", str(_RELEASE), "v1.1.1"],
+        cwd=work,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+        preexec_fn=_ignore_nothing,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while not started.exists():
+            assert proc.poll() is None, proc.communicate()
+            assert time.monotonic() < deadline, "the relock never started"
+            time.sleep(0.05)
+        assert 'version = "1.1.1"' in (work / "pyproject.toml").read_text()
+        os.killpg(proc.pid, sig)
+        out, err = proc.communicate(timeout=60)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    assert proc.returncode == status, (proc.returncode, out, err)
+    assert "pyproject.toml, uv.lock and CHANGELOG.md are restored" in err, err
+    _assert_untouched(tmp_path, before, _state(origin, work, env))
+
+
+def test_an_unhandled_failure_after_the_relock_restores_the_tree(tmp_path) -> None:
+    """An error `set -e` stops on, which no refusal handles, restores too (round 2). Here
+    `date` fails in step 5, after the bump and a relock the guard accepted."""
+    origin, work, env = _sandbox(tmp_path)
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "date").write_text('#!/bin/sh\necho "date: broken on purpose" >&2\nexit 1\n')
+    (broken / "date").chmod(0o755)
+    env = dict(env, PATH=f"{broken}:{env['PATH']}")
+    before = _state(origin, work, env)
+    done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
+    assert done.returncode == 1, (done.stdout, done.stderr)
+    assert "relocked uv.lock" in done.stdout, done.stdout
+    assert "date: broken on purpose" in done.stderr, done.stderr
+    assert "pyproject.toml, uv.lock and CHANGELOG.md are restored" in done.stderr, done.stderr
+    _assert_untouched(tmp_path, before, _state(origin, work, env))
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through a read-only file")
+@pytest.mark.parametrize("stuck", _EDITED)
+def test_a_restore_that_fails_keeps_the_backups_and_claims_nothing(tmp_path, stuck) -> None:
+    """The three copies are attempted on their own (round 2). A stand-in uv edits all
+    three files, makes ONE read-only, and fails. That copy fails and the other two still
+    restore. The script names the file, KEEPS every backup and prints how to restore it,
+    exits non-zero, and does not claim the tree is restored."""
+    origin, work, env = _sandbox(tmp_path)
+    original = {name: (work / name).read_bytes() for name in _EDITED}
+    stub = tmp_path / "stuck"
+    stub.mkdir()
+    uv = stub / "uv"
+    uv.write_text(
+        "#!/usr/bin/env bash\n"
+        f"for f in {' '.join(_EDITED)}; do printf 'edited mid-release\\n' >> \"$f\"; done\n"
+        f"chmod a-w {stuck}\n"
+        "exit 1\n"
+    )
+    uv.chmod(0o755)
+    done = _run(["bash", str(_RELEASE), "v1.1.1"], work, dict(env, PATH=f"{stub}:{env['PATH']}"))
+    assert done.returncode == 1, (done.stdout, done.stderr)
+    assert f"the RESTORE FAILED for: {stuck}\n" in done.stderr, done.stderr
+    assert "are restored" not in done.stderr, done.stderr
+    kept = {m[2]: Path(m[1]) for m in re.finditer(r"^ +cp '([^']+)' (\S+)$", done.stderr, re.M)}
+    assert sorted(kept) == sorted(_EDITED), done.stderr
+    try:
+        for name, backup in kept.items():
+            assert backup.read_bytes() == original[name], name
+        for name in _EDITED:
+            if name == stuck:
+                assert (work / name).read_bytes() != original[name], name
+            else:
+                assert (work / name).read_bytes() == original[name], name
+    finally:
+        for backup in kept.values():
+            backup.unlink(missing_ok=True)

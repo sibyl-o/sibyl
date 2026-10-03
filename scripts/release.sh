@@ -9,10 +9,13 @@
 #   2. Verifies working tree clean + on `main` + up to date with origin
 #   3. Verifies CHANGELOG.md has an `[Unreleased]` section with content
 #   4. Bumps pyproject.toml `version = ...` (strips any `-dev` suffix), then relocks
-#      uv.lock (`uv lock`): the lock carries the project's own version, and CI's
-#      required `config-validate` runs `uv lock --check`, so a release commit without
-#      the relock turns main red. The relock may change ONLY sibyl's own version line;
-#      anything else means origin/main's lock was not current, and the script stops.
+#      uv.lock (`uv lock --offline`): the lock carries the project's own version, and
+#      CI's required `config-validate` runs `uv lock --check`, so a release commit
+#      without the relock turns main red. The relock may change ONLY sibyl's own version
+#      line; anything else means origin/main's lock was not current, and the script stops.
+#      Any exit before step 7's commit (a refusal, an error, Ctrl-C, SIGTERM) restores
+#      pyproject.toml, uv.lock and CHANGELOG.md. A restore that fails says so, keeps the
+#      backups and prints how to restore them by hand.
 #   5. Promotes the [Unreleased] section to [X.Y.Z] — YYYY-MM-DD
 #   6. Adds a fresh empty [Unreleased] section at the top
 #   7. Commits the three files (pyproject.toml, uv.lock, CHANGELOG.md) with a
@@ -22,7 +25,7 @@
 #   10. Creates the GitHub release with notes extracted from CHANGELOG
 #
 # After this script: open a follow-up PR bumping pyproject to the next
-# `-dev` version (e.g. v0.4.0 → 0.5.0-dev), relocked (`uv lock`) in the same PR.
+# `-dev` version (e.g. v0.4.0 → 0.5.0-dev), relocked (`uv lock --offline`) in the same PR.
 # The script doesn't do that because the choice of "next" is policy, not
 # mechanical.
 #
@@ -114,20 +117,58 @@ if [[ -z "$(echo "$UNRELEASED_BODY" | tr -d '[:space:]-')" ]]; then
 fi
 
 # ── 4. bump pyproject.toml version, then relock uv.lock ─────────────
-# Both files are backed up first. A relock that fails, or that the guard refuses,
-# RESTORES them and stops, so the tree is left exactly as the preflight found it:
-# nothing committed, nothing tagged, nothing pushed (release tooling round 1).
+# ONE ROLLBACK for every premature exit (release tooling rounds 1-2). The three files the
+# release edits are backed up, and the rollback is ARMED, before the first edit. It is
+# DISARMED at the transaction boundary, just before `git add`. Between the two, ANY exit
+# (a handled refusal, an unhandled `set -e` failure, SIGINT, SIGTERM) restores all three
+# in the EXIT trap, so the tree is left as the preflight found it: nothing committed,
+# nothing tagged, nothing pushed. Each copy is attempted on its own. If any fails, the
+# backups are KEPT and named, and nothing claims the tree is restored. INT and TERM exit
+# with their own failing status (130, 143).
 PYPROJECT_BACKUP="$(mktemp)"
 LOCK_BACKUP="$(mktemp)"
+CHANGELOG_BACKUP="$(mktemp)"
 RELEASE_NOTES="$(mktemp)"
-trap 'rm -f "$PYPROJECT_BACKUP" "$LOCK_BACKUP" "$RELEASE_NOTES"' EXIT
+ROLLBACK_ARMED=0
+rollback() {
+    local failed=""
+    cp "$PYPROJECT_BACKUP" pyproject.toml || failed="$failed pyproject.toml"
+    cp "$LOCK_BACKUP" uv.lock || failed="$failed uv.lock"
+    cp "$CHANGELOG_BACKUP" CHANGELOG.md || failed="$failed CHANGELOG.md"
+    if [[ -n "$failed" ]]; then
+        echo "error: the RESTORE FAILED for:$failed" >&2
+        echo "       nothing was committed; the backups are KEPT. Restore by hand:" >&2
+        echo "         cp '$PYPROJECT_BACKUP' pyproject.toml" >&2
+        echo "         cp '$LOCK_BACKUP' uv.lock" >&2
+        echo "         cp '$CHANGELOG_BACKUP' CHANGELOG.md" >&2
+        return 1
+    fi
+    echo "       pyproject.toml, uv.lock and CHANGELOG.md are restored; nothing was committed" >&2
+    return 0
+}
+on_exit() {
+    local status=$?
+    trap - EXIT
+    if [[ "$ROLLBACK_ARMED" == 1 ]]; then
+        ROLLBACK_ARMED=0
+        if ! rollback; then
+            rm -f "$RELEASE_NOTES"
+            exit $((status == 0 ? 1 : status))
+        fi
+    fi
+    rm -f "$PYPROJECT_BACKUP" "$LOCK_BACKUP" "$CHANGELOG_BACKUP" "$RELEASE_NOTES"
+    exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 cp pyproject.toml "$PYPROJECT_BACKUP"
 cp uv.lock "$LOCK_BACKUP"
+cp CHANGELOG.md "$CHANGELOG_BACKUP"
+ROLLBACK_ARMED=1
+# A refusal reports and exits non-zero; the EXIT trap does the restore.
 restore_and_stop() {
-    cp "$PYPROJECT_BACKUP" pyproject.toml
-    cp "$LOCK_BACKUP" uv.lock
     echo "error: $1" >&2
-    echo "       pyproject.toml and uv.lock are restored; nothing was committed" >&2
     exit 1
 }
 
@@ -194,6 +235,9 @@ p.write_text(new)
 echo "info: CHANGELOG.md [Unreleased] → [$VERSION] — $TODAY"
 
 # ── 6. commit the version + changelog bump ──────────────────────────
+# The transaction boundary: from here the release is committed, tagged and pushed, and
+# re-running is the recovery (see the header), so the rollback is disarmed.
+ROLLBACK_ARMED=0
 git add pyproject.toml uv.lock CHANGELOG.md
 git commit -m "chore(release): $TAG" >/dev/null
 echo "info: committed release bump"
@@ -230,7 +274,7 @@ Release $TAG complete.
 Next steps:
   1. Verify: gh release view $TAG
   2. Bump pyproject to next -dev version (e.g. ${VERSION%.*}.$((${VERSION##*.}+1))-dev):
-     - Edit pyproject.toml, then relock: uv lock
+     - Edit pyproject.toml, then relock: uv lock --offline
      - Open PR labeled 'chore(release): bump to next -dev'
 
 EOF
