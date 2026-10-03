@@ -41,10 +41,11 @@ Edit `pyproject.toml`:
 version = "x.y.z-dev"  →  version = "x.y.z"
 ```
 
-Then relock: `uv lock`. uv.lock records the project's own version, and CI's required
+Then relock, OFFLINE: `uv lock --offline`. uv.lock records the project's own version, and CI's required
 `config-validate` runs `uv lock --check`, so a bump without the relock turns main red.
 The relock must change ONLY sibyl's own `version` line in uv.lock; anything else means
-main's lock was not current, which is fixed in a reviewed PR first.
+main's lock was not current, which is fixed in a reviewed PR first. So does a relock
+that needs the network.
 
 ### 3. Finalize CHANGELOG
 
@@ -64,8 +65,7 @@ git log v<previous>..HEAD --shortstat | \
 git add pyproject.toml uv.lock CHANGELOG.md
 git commit -m "chore(release): vX.Y.Z"
 git tag -s vX.Y.Z -m "vX.Y.Z"   # -s requires Yubikey signing
-git push origin main
-git push origin vX.Y.Z
+git push --atomic origin main vX.Y.Z   # main and the tag together, or neither
 ```
 
 ### 5. Publish GitHub release
@@ -93,7 +93,7 @@ Open a follow-up PR:
 version = "X.Y.Z"  →  version = "X.Y.(Z+1)-dev"
 ```
 
-and relock (`uv lock`) in the same PR, for the same reason as step 2.
+and relock (`uv lock --offline`) in the same PR, for the same reason as step 2.
 
 So the in-tree version always points to "what's next, not what shipped."
 

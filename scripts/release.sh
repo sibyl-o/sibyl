@@ -18,7 +18,7 @@
 #   7. Commits the three files (pyproject.toml, uv.lock, CHANGELOG.md) with a
 #      release-style message
 #   8. Creates a signed annotated tag (requires Yubikey for commit.gpgsign)
-#   9. Pushes main + tag to origin
+#   9. Pushes main + tag to origin in ONE atomic push
 #   10. Creates the GitHub release with notes extracted from CHANGELOG
 #
 # After this script: open a follow-up PR bumping pyproject to the next
@@ -113,7 +113,24 @@ if [[ -z "$(echo "$UNRELEASED_BODY" | tr -d '[:space:]-')" ]]; then
     exit 1
 fi
 
-# ── 4. bump pyproject.toml version ──────────────────────────────────
+# ── 4. bump pyproject.toml version, then relock uv.lock ─────────────
+# Both files are backed up first. A relock that fails, or that the guard refuses,
+# RESTORES them and stops, so the tree is left exactly as the preflight found it:
+# nothing committed, nothing tagged, nothing pushed (release tooling round 1).
+PYPROJECT_BACKUP="$(mktemp)"
+LOCK_BACKUP="$(mktemp)"
+RELEASE_NOTES="$(mktemp)"
+trap 'rm -f "$PYPROJECT_BACKUP" "$LOCK_BACKUP" "$RELEASE_NOTES"' EXIT
+cp pyproject.toml "$PYPROJECT_BACKUP"
+cp uv.lock "$LOCK_BACKUP"
+restore_and_stop() {
+    cp "$PYPROJECT_BACKUP" pyproject.toml
+    cp "$LOCK_BACKUP" uv.lock
+    echo "error: $1" >&2
+    echo "       pyproject.toml and uv.lock are restored; nothing was committed" >&2
+    exit 1
+}
+
 CURRENT_PYPROJECT_VERSION="$(awk -F'"' '/^version = / { print $2; exit }' pyproject.toml)"
 if [[ "$CURRENT_PYPROJECT_VERSION" == "$VERSION" ]]; then
     echo "info: pyproject.toml already at $VERSION; skipping bump"
@@ -134,27 +151,31 @@ fi
 
 # Relock: uv.lock records the project's own version, so a bump without a relock fails
 # CI's required `uv lock --check` (config-validate) on main. v1.0.0's release commit
-# (8e85acce1) left the lock at 0.4.1.dev0 until #995 relocked it. The relock may change
-# only sibyl's own `version` line; any other change means origin/main's lock was not
-# current, and that is fixed in a reviewed PR, never folded into a release commit.
-LOCK_BEFORE="$(mktemp)"
-trap 'rm -f "$LOCK_BEFORE"' EXIT
-cp uv.lock "$LOCK_BEFORE"
-uv lock --quiet
-python3 - "$LOCK_BEFORE" <<'PY'
+# (8e85acce1) left the lock at 0.4.1.dev0 until #995 relocked it.
+# - OFFLINE: a relock of a current lock needs only the project's own version, so one
+#   that needs the network to resolve means origin/main's lock is not current. Stop.
+# - The relock may change only sibyl's own `version` line, compared BYTE for byte (a
+#   line-ending rewrite is a change too). Any other change means origin/main's lock was
+#   not current, which is fixed in a reviewed PR, never folded into a release commit.
+if ! uv lock --offline --quiet; then
+    restore_and_stop "\`uv lock --offline\` failed: a lock that needs the network (or cannot resolve) is not current on origin/main; relock it in a reviewed PR first"
+fi
+if ! python3 - "$LOCK_BACKUP" <<'PY'
 import pathlib, re, sys
-entry = re.compile(r'(\[\[package\]\]\nname = "sibyl"\nversion = )"[^"]*"')
-before = pathlib.Path(sys.argv[1]).read_text()
-after = pathlib.Path("uv.lock").read_text()
+entry = re.compile(rb'(\[\[package\]\]\r?\nname = "sibyl"\r?\nversion = )"[^"]*"')
+before = pathlib.Path(sys.argv[1]).read_bytes()
+after = pathlib.Path("uv.lock").read_bytes()
 if len(entry.findall(before)) != 1 or len(entry.findall(after)) != 1:
     raise SystemExit("error: uv.lock does not hold exactly one sibyl package entry")
-if entry.sub(r'\1"*"', before) != entry.sub(r'\1"*"', after):
+if entry.sub(rb'\1"*"', before) != entry.sub(rb'\1"*"', after):
     raise SystemExit(
         "error: `uv lock` changed more than sibyl's own version; origin/main's uv.lock "
-        "is not current. Relock it in a reviewed PR first, and restore this tree's "
-        "pyproject.toml and uv.lock"
+        "is not current. Relock it in a reviewed PR first"
     )
 PY
+then
+    restore_and_stop "the relock was refused (above)"
+fi
 echo "info: relocked uv.lock (sibyl's own version only)"
 
 # ── 5. promote [Unreleased] to [X.Y.Z] — YYYY-MM-DD ─────────────────
@@ -181,15 +202,13 @@ echo "info: committed release bump"
 git tag -s "$TAG" -m "$TAG"
 echo "info: signed tag $TAG (verify with: git tag -v $TAG)"
 
-# ── 8. push main + tag to origin ────────────────────────────────────
-git push origin main
-git push origin "$TAG"
-echo "info: pushed main + $TAG to origin"
+# ── 8. push main + tag to origin, ATOMICALLY ────────────────────────
+# One push: main and the tag land together or neither does (release tooling round 1).
+git push --atomic origin main "$TAG"
+echo "info: pushed main + $TAG to origin (atomic)"
 
 # ── 9. create GitHub release from CHANGELOG slice ───────────────────
 # Extract the just-released section content (without the heading).
-RELEASE_NOTES="$(mktemp)"
-trap 'rm -f "$RELEASE_NOTES" "$LOCK_BEFORE"' EXIT
 
 python3 -c "
 import pathlib, re
