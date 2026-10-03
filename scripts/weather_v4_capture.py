@@ -11,13 +11,15 @@ is a non-200, so the run stops.
   cannot lower that floor: gmk's frozen weather books fall back to IEM from this same IP.
   - Across runs, the pacing is the flock (one run at a time) plus a unit with no ``Restart=``
     (a test pins it absent).
-- A run DEADLINE: before each request, a run older than ``TIMEOUT_START_S`` − 300 s stops
-  cleanly (exit 4), so the final check and the state write still happen inside the unit's
-  ``TimeoutStartSec``.
+- A run DEADLINE: immediately before each fetch, a run older than ``TIMEOUT_START_S`` − 300 s
+  stops cleanly (exit 4), so the final check and the state write still happen inside the
+  unit's ``TimeoutStartSec``. A between-request check cannot interrupt one slow streaming read;
+  ``TimeoutStartSec`` is the hard bound for that.
 - STOPS: any non-200 (a 3xx and a 2xx included) or an invalid body STOPS the run, without
   retry, and writes ``<root>/STOPPED``.
-  - STOPPED keeps the status, the URL and a bounded excerpt of the body. A body that cannot be
-    read never hides the status.
+  - STOPPED keeps the status, the URL and a bounded excerpt of the body. A non-200 body
+    (error or 2xx alike) is read bounded and best-effort, so a body that cannot be read never
+    hides the status.
   - STOPPED is checked at the top of a run, again after the lock, and before every request.
     Every later run refuses until a human removes it.
   - A network error stops the run too (exit 4).
@@ -30,8 +32,8 @@ journals (local, read-only).
   - It does not match on a status word: a book's httpx ReadTimeout prints an EMPTY message.
 - It counts over the true window:
   - before the first request, since the last successful check (``state.json``), capped at
-    26 h; 6 h on a brand-new root, and 26 h, with a log line, when an existing root has no
-    usable state;
+    26 h; 6 h on a brand-new root (NO capture artifact at all), and 26 h, with a log line,
+    when an existing root has no usable state;
   - every ``TRIP_EVERY`` requests, since the run started;
   - and once more after the last request, even when the run is stopping.
 - A POSITIVE CONTROL requires each book to have logged ≥ 1 line in the LAST 30 minutes,
@@ -47,13 +49,17 @@ still writes STOPPED, so a run can exit 4 or 5 and leave STOPPED behind (a test 
 
 READINESS AND ACQUISITION. Day D may be fetched only once ``now >= (D+1) 17:00Z``
 (``fw.MORNING_END_UTC``). An earlier day is DEFERRED: no fetch, one logged line.
-- Day D is ACQUIRED when its raw set exists, all of it fetched after its readiness instant:
+- Day D is ACQUIRED when its IEM raw set exists, all of it fetched after its readiness
+  instant:
   - the 20 CLI station-year snapshots;
-  - a METAR file covering D;
-  - AFOS(D+1);
-  - a venue file in which every series present has a DECIDED, non-empty value (re-queried
-    each run, locally, until then).
+  - a METAR file covering D (its window is padded ±60 min, so the 24 h group reported at an
+    LST midnight is in the same file);
+  - AFOS(D+1).
 - A missing part is fetched on a later run.
+- THE VENUE is NOT an acquisition part (#2472 round 3): venue_determination fills through a
+  LIMITed queue, so one read can hold a subset of the series. It is re-read, locally, for
+  EVERY window day on EVERY run. A file is kept when its content changed; the newest eligible
+  file is used.
 - LABEL gaps (an "M" high, an empty CLI year, a station with no METAR) are REPORTED, never
   re-fetched.
 - LIMIT: December's CLI is not re-fetched once every December day is acquired, so a
@@ -130,7 +136,7 @@ METAR_HEADER = "station,valid,metar"
 UNITS = ("sibyl-paper-weather", "sibyl-paper-weather-ensemble")
 DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/v4_forward/capture")
 _404 = re.compile(r"\b404\b")
-PARTS = ("cli", "metar", "afos", "venue")
+PARTS = ("cli", "metar", "afos")  # the IEM parts; the venue is re-read each run (S2)
 _STAMP = r"(\d{8}T\d{6}Z)"
 _DAY = r"(\d{4}-\d{2}-\d{2})"
 _SNAP_DIR = re.compile(rf"^{_STAMP}$")
@@ -139,6 +145,8 @@ _METAR_FILE = re.compile(rf"^{_DAY}_{_DAY}\.{_STAMP}\.csv$")
 _AFOS_FILE = re.compile(rf"^{_DAY}\.{_STAMP}\.json\.gz$")
 _VENUE_FILE = re.compile(rf"^{_DAY}\.{_STAMP}\.tsv$")
 _CLI_KEYS = ("valid", "high", "high_time", "product")
+#: Any of these makes a root EXISTING (S5): its watermark must not silently shrink to 6 h.
+_ARTIFACTS = ("manifest.jsonl", "state.json", "STOPPED", "cli", "metar", "afos", "venue", "daily")
 
 
 class Stop(Exception):
@@ -172,10 +180,11 @@ def check_iem(url: str) -> None:
         raise Stop(3, f"refusing a non-IEM URL: {url}")
 
 
-def _error_body(exc: urllib.error.HTTPError) -> bytes:
-    """A bounded, best-effort read: a body that cannot be read never hides the status."""
+def _bounded(read: Callable[[int], bytes]) -> bytes:
+    """A bounded, best-effort read of a non-200 body: one that cannot be read never hides the
+    status."""
     try:
-        return exc.read(ERROR_BODY_MAX) or b""
+        return read(ERROR_BODY_MAX) or b""
     except Exception:  # noqa: BLE001 - IncompleteRead, a reset, anything: the status still stands
         return b""
 
@@ -186,9 +195,11 @@ def fetch_url(url: str) -> tuple[int, bytes]:
     try:
         with _OPENER.open(req, timeout=URLOPEN_S) as resp:
             check_iem(resp.geturl())
+            if resp.status != 200:  # a 2xx that is not 200: the same bounded read as an error
+                return resp.status, _bounded(resp.read)
             return resp.status, resp.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, _error_body(exc)
+        return exc.code, _bounded(exc.read)
 
 
 # ── the tripwire: gmk's own weather books ───────────────────────────────────────────────
@@ -304,7 +315,11 @@ def put_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(text)
-    os.replace(tmp, path)
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)  # the old content stays intact; no stray temp file
+        raise
 
 
 @contextmanager
@@ -353,7 +368,7 @@ def check_metar(body: bytes) -> str | None:
             if not station or not metar_text:
                 return "METAR row lacks a station or a report"
             datetime.strptime(valid, "%Y-%m-%d %H:%M")
-    except (ValueError, UnicodeDecodeError) as exc:
+    except (ValueError, UnicodeDecodeError, csv.Error) as exc:
         return f"METAR body unparseable ({type(exc).__name__})"
     return None
 
@@ -439,14 +454,15 @@ class Runner:
             return
         if (self.root / "STOPPED").exists():
             raise Stop(3, "STOPPED exists")
-        if self.monotonic() - self.t0 > TIMEOUT_START_S - DEADLINE_MARGIN_S:
-            raise Stop(4, f"run deadline: over {TIMEOUT_START_S - DEADLINE_MARGIN_S} s")
         if self.made and self.made % TRIP_EVERY == 0:
             self.check_trip(self.started)
         if self.last is not None:
             wait = self.min_interval - (self.monotonic() - self.last)
             if wait > 0:
                 self.sleep(wait)
+        # The deadline, checked right before the fetch (after the tripwire and the pacing wait).
+        if self.monotonic() - self.t0 > TIMEOUT_START_S - DEADLINE_MARGIN_S:
+            raise Stop(4, f"run deadline: over {TIMEOUT_START_S - DEADLINE_MARGIN_S} s")
         self.last = self.monotonic()
         self.made += 1
         rec: dict[str, object] = {
@@ -524,7 +540,10 @@ class Raw:
             if not (_SNAP_DIR.match(p.name) and p.is_dir()):
                 self._stray(p)
                 continue
-            snaps.append((parse_stamp(p.name), p))
+            try:
+                snaps.append((parse_stamp(p.name), p))
+            except ValueError:  # stamp-shaped but not a time, e.g. 20261399T000000Z
+                self._stray(p)
         return sorted(snaps)
 
     def snapshot_files(self, snap: Path) -> list[tuple[str, int, Path]]:
@@ -572,13 +591,11 @@ class Raw:
             for ts, d in self.cli_snapshots()
         )
         metar = any(a <= day <= b and ts >= t for a, b, ts, _ in self.metar_files())
-        venue = any(ts >= t and fw.venue_decided(p.read_text(), day) for ts, p in self.venue(day))
-        return {
-            "cli": cli,
-            "metar": metar,
-            "afos": any(ts >= t for ts, _ in self.afos(day)),
-            "venue": venue,
-        }
+        return {"cli": cli, "metar": metar, "afos": any(ts >= t for ts, _ in self.afos(day))}
+
+    def newest_venue(self, day: date) -> Path | None:
+        eligible = [p for ts, p in self.venue(day) if ts >= ready_at(day)]
+        return eligible[-1] if eligible else None
 
 
 def load_state(root: Path) -> dict:
@@ -599,7 +616,7 @@ def precheck_since(root: Path, now: datetime, out: Callable[[str], None] = print
         last = None
     if last is not None and last.tzinfo is not None and last <= now:
         return max(last, now - PRECHECK_CAP)
-    if not (root / "manifest.jsonl").exists():
+    if not any((root / n).exists() for n in _ARTIFACTS):  # a brand-new root
         return now - PRECHECK_FIRST
     out(f"state.json has no usable watermark ({raw!r}): checking the last 26 h")
     return now - PRECHECK_CAP
@@ -665,8 +682,8 @@ def derive(root: Path, days: list[date], out: Callable[[str], None] = print) -> 
             if af
             else None
         )
-        vf = [p for ts, p in raw.venue(d) if ts >= t]
-        venue = fw.venue_values(vf[-1].read_text(), d) if vf else None
+        vf = raw.newest_venue(d)
+        venue = fw.venue_values(vf.read_text(), d) if vf else None
         j = fw.join_day(d, latest, idx, venue, afos)
         for s in j["stations"]:
             s["cli_history"] = history.get(s["icao"], [])
@@ -701,17 +718,18 @@ def summary_line(j: dict, parts: dict[str, bool], venue_state: str, made: int, t
     )
 
 
-def _venue_state(j: dict, parts: dict[str, bool], err: str | None) -> str:
+def venue_state(tsv: str | None, day: date, err: str | None) -> str:
+    """The SUMMARY venue token (S2): ERR(rc=…: …) when this run's read failed; NONE when no
+    eligible file has a row for the day; OK(n: …) when every series present is decided;
+    PENDING(n: …) otherwise. n and the list are the series with a decided value."""
     if err is not None:
         return err
-    decided = sum(1 for s in j["stations"] if s["venue_values"])
-    if parts["venue"]:
-        return f"OK({decided})"
-    return (
-        f"PENDING({decided})"
-        if any(s["venue_values"] is not None for s in j["stations"])
-        else "NONE"
-    )
+    values = fw.venue_values(tsv, day) if tsv else {}
+    if not values:
+        return "NONE"
+    named = [s.removeprefix("KXHIGH") for s, v in values.items() if v]
+    word = "OK" if fw.venue_decided(tsv or "", day) else "PENDING"
+    return f"{word}({len(named)}: {','.join(named)})" if named else f"{word}(0)"
 
 
 def run_daily(
@@ -739,9 +757,11 @@ def run_daily(
         upto = win[0] if win else nxt
         d = max(prev, FIRST_DAY)
         while d < upto:
-            if not all(raw.parts(d).values()):
+            missing = [k for k, ok in raw.parts(d).items() if not ok]
+            if missing:
                 r.out(
-                    f"v4-forward SUMMARY gap day={d.isoformat()} aged out of the window unacquired"
+                    f"v4-forward SUMMARY gap day={d.isoformat()} aged out of the window "
+                    f"unacquired missing={missing}"
                 )
             d += timedelta(days=1)
         parts = {d: raw.parts(d) for d in win}
@@ -769,25 +789,22 @@ def run_daily(
         if pending is not None:
             raise pending
         errs: dict[date, str] = {}
-        for d in todo:
-            if parts[d]["venue"]:
-                continue
+        for d in win:  # the venue: re-read for EVERY window day, locally (S2)
             rc, text, err = venue_fn(d)
-            if rc == 0:
+            if rc != 0:
+                errs[d] = f"ERR(rc={rc}: {err})"
+                r.out(f"venue query failed for {d.isoformat()}: rc={rc} {err}")
+                continue
+            newest = raw.newest_venue(d)
+            if newest is None or newest.read_text() != text:  # keep a file only on a change
                 put_exclusive(
                     root / "venue" / f"{d.isoformat()}.{stamp(r.now())}.tsv", text.encode()
                 )
-            else:
-                errs[d] = f"ERR(rc={rc}: {err})"
-                r.out(f"venue query failed for {d.isoformat()}: rc={rc} {err}")
         joins = derive(root, win, r.out)
-        for d in todo:
-            p = raw.parts(d)
-            r.out(
-                summary_line(
-                    joins[d], p, _venue_state(joins[d], p, errs.get(d)), r.made, r.trip_state
-                )
-            )
+        for d in win:
+            newest = raw.newest_venue(d)
+            vs = venue_state(newest.read_text() if newest else None, d, errs.get(d))
+            r.out(summary_line(joins[d], raw.parts(d), vs, r.made, r.trip_state))
         return todo
 
 
@@ -803,6 +820,8 @@ def _acquire_iem(
     need = [d for d in todo if not parts[d]["metar"]]
     if need:
         start, end = fw.span_window(need)
+        # padded so the 24 h group, reported up to 60 min after an LST midnight, is in the file
+        start, end = start - fw.T24_WINDOW, end + fw.T24_WINDOW
         req = IemRequest(need[0], start, end, tuple(s.iem_id for s in STATIONS))
         path = root / "metar" / f"{need[0].isoformat()}_{need[-1].isoformat()}.{run}.csv"
         r.get(req.url(), path, check_metar, gz=False)
