@@ -1,6 +1,6 @@
 # Migrations
 
-Alembic root for Sibyl's PostgreSQL schema. Sibyl uses raw `psycopg2` (no SQLAlchemy ORM), so every migration is a hand-written `op.execute()` SQL script with explicit `upgrade()` / `downgrade()`. Linear revision chain `001 → 036` (current head); each table this catalog defines is the system-of-record for the registries, ledgers, Festina runs, chat-approval queue, and learning-loop substrate that the application reads through `src/sibyl/db.py`.
+Alembic root for Sibyl's PostgreSQL schema. Sibyl uses raw `psycopg2` (no SQLAlchemy ORM), so every migration is a hand-written `op.execute()` SQL script with explicit `upgrade()` / `downgrade()`. Linear revision chain `001 → 074` (72 revision files, one head, 2026-10-03; the component table below catalogs `001`-`036` only, and each later revision documents itself in its module docstring); each table this catalog defines is the system-of-record for the registries, ledgers, Festina runs, chat-approval queue, and learning-loop substrate that the application reads through `src/sibyl/db.py`.
 
 ## Running migrations
 

@@ -200,7 +200,7 @@ Directory-level `src/sibyl/*/README.md`: spot-check only directories modified th
 **Path-scoped `CLAUDE.md` files** (#1560 introduced the pattern — currently just
 `src/sibyl/monitoring/CLAUDE.md`, auto-loaded when working under that directory): spot-check
 these the same way as directory READMEs whenever the owning directory changed this session.
-Also spot-check the `add-domain-plugin` skill (`skills/add-domain-plugin/SKILL.md`) whenever
+Also spot-check the `add-domain-plugin` skill (`.claude/skills/add-domain-plugin/SKILL.md`) whenever
 domain-plugin structure, `cli/factory.py` registration, or the required-files list changed
 this session — it is the third #1560 lazy-loaded CLAUDE.md target.
 

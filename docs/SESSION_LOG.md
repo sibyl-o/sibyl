@@ -4473,3 +4473,86 @@ New artifacts:
 - Also pending: #2366, #2368, #2389 (restart `sibyl-paper-economics` when it merges, already approved), and the #2387 quarantine run.
 
 State and evidence: `.claude/handoff/2026-09-24/SESSION_STATE.md` (the PM log, untracked), and the per-peer resume notes `RESUME_26.md`, `RESUME_e2.md`, `RESUME_0c.md` and `RESUME_12.md` under `.claude/handoff/2026-09-26/` and `2026-09-27/`.
+
+## Session 2026-09-28 → 10-03 — the weather loop is armed, the v4 falsifier says NO-GO, the venue's own records rewrite the Kalshi client, and one bad event would have voided half the rounds (PRs #2410 #2408 #2415 #2407 #2412 #2421 #2409 #2423 #2424 #2425 #2426 #2428 #2429 #2430 #2431 #2433 #2435 #2438 #2439 #2440 #2442 #2441 #2448 #2449 #2451 #2452 #2453 #2456 #2454 #2458 #2460 #2462 #2467 #2468 #2469 #2471 #2472 merged)
+
+**The loop, from registration to a flip that can actually happen.**
+- The 12-θ weather family registered on Mon 09-28. The week then built everything between a scored round and a promotion:
+  - #2410 (RSI S3-pre) froze the family and made registry reads fail closed. Promotion to shadow is experimental-only.
+  - #2428 (S3a-1) added the look-1 decision store, conditional registry transitions and a transactional flip.
+  - #2452 (S3a-2a) added the single-look canary, which moves shadow → paper_active with look-1 read as of the look.
+  - #2467 holds the weather freeze through look-1.
+- The rounds now refuse rather than mislead:
+  - #2439: a round with no bar to judge against names the baseline to seed.
+  - #2423: weather refuses ticket mode.
+  - #2451: a straddle tripwire pages before a round can score an event twice.
+  - #2448: a repeated infrastructure failure at a flip pages instead of reading as INSUFFICIENT.
+- The cohort lost two leaks. #2438 and #2440 take a leg only if its quote was observed before the forecast cutoff. #2412, #2426 and #2430 (#2165) make every signal side-relative, with a stamped P(YES), and give each book its own settlement retry file.
+
+**v1.1.1 on weather (ADR-026), measured.**
+- #2415 scores the release on weather, #2435 is the M4 reader, and #2441 is check_r3 (R3's paper-weather account reconciliation).
+- R4 went from strict xfails to PASS through six reality fixes, each driven by a fixture on the venue's own bytes (#2429, #2454):
+  - #2433: a live 404 asks the venue's archive.
+  - #2449: a late verdict is still asked up to the settlement bound.
+  - #2460: a finalized market is re-asked (B8).
+  - #2462: a last-fair-price settle is booked at the venue's price.
+  - #2469: a market under outcome review is never settled on its pre-review verdict (B6).
+  - #2471 (B9, migration 074): each capture keeps the station, source and terms its market names, with a daily read-back probe.
+- #2425 makes sibyl.reality's independence from the settle path a test. #2421 records that settled Kalshi markets are archived, not erased.
+- **A read-only scan on 10-03 at ~02:25Z:** R1, R2 and R4 PASS. R3 is INSUFFICIENT (45 settles on 5 dates; ETA 10-04/05), so ANCHOR waits on R3 alone.
+
+**The bug that would have voided half the rounds.**
+- The scan's Monday pre-flight replayed round 1's paired gate on the 20 forward events. The max-stat critical value came out at **1416**, against about 2 with the identity θ removed, and every θ FAILed.
+- The cause was one event: NY 09-30. Every CAPTURED leg was priced, but the incumbent's mass was 0.922, because the venue's top leg was never captured.
+- sibyl-12's read-only diagnosis: on those days the NY upper tail had NO BID, and baseline_observations' two-sided-touch rule drops a one-sided leg. The paper client had registered all 6 legs. DEN 09-23 lost its top tail the same way.
+- An event that looks complete with S≠1 has no rest cell, so the identity θ renormalises, its near-zero variance blows up the bootstrap-t, and the round is void. At about 1 such event in 55, roughly half of all rounds would be.
+- The operator chose a rest cell (1−S) via an ADR-026 amendment, to merge before the 10-12 judging.
+- Round 1's best bound is 0.0195 against δ 0.02 anyway, so the operator accepted a flip around 10-26 and M4 around 11-08/09. An M4 PASS may come from a market-copy θ.
+
+**The R2d cast that one sentence of prose would have broken.**
+- R2d casts every captured `venue_expiration_value` to numeric with no window floor, and the table is append-only.
+- The venue has written prose there ("No"; "84. Although the Daily Climate Report…"): 2 of 3,101 live-series events in the archive. One such capture would have left R2 UNMEASURED for every later round.
+- r2guard (#2474) bounds the grammar: ≤30 digits each side of the point and a 2-digit exponent.
+  - Round 1 showed an unbounded grammar still admits '1e131072', which overflows. Reproduced on gmk PG 16.11.
+  - It counts the rest in an informational column.
+  - Its prod identity proof is byte-equal.
+  - The same table caught #2464's Python twin writing `inf` for '1e400'.
+- It merges after the first round is observed.
+
+**The v4 falsifier: a registered NO-GO (10-02).**
+- A pre-unseal adjudication (14 Claude agents + 7 legs) held the unseal for two decision-relevant deviations: an unregistered M2 fallback, and float residue in the cost check. Correction (8) fixed both, and a focused re-check followed.
+- The unsealed result was M2 μ̂ 1.96e-4 against Δ_min 0.010.
+- v4-next (V4_NEXT_PLAN) keeps the S2+ tick-floor maker research and a Kalshi-free forward capture.
+- #2472 shipped that capture after four review rounds:
+  - H1, the re-issue window counted D's evening preliminary, 13 of 20 flagged on real bytes;
+  - readiness;
+  - acquisition vs derivation;
+  - a dead tripwire arm;
+  - a T24 padding regression.
+- Its first run, on 10-03, captured 10-02 completely: CLI 20/20, METAR 20/20, venue = CLI for all 5 series, 22 IEM requests.
+
+**The venue's own records rewrite the Kalshi client.**
+- The operator asked for a full Kalshi API re-read (244 pages, 5 specs, the changelog; 17 agents).
+- The checked claim: the venue REMOVED the integer cent/count fields sibyl's client reads. On the archive, 0 of 9,691 KXHIGHCHI markets carry them. A live GET returns only `orderbook_fp`, so `parse_order book` returned EMPTY books.
+- #2473 PR-1 moves the parsers to `*_dollars`/`*_fp` with Decimal and no silent defaults. Three rounds; parked at `41b0b6493`.
+- **A tau error, caught by a dev:** tau told the operator the fix couldn't reach the v3 judgement. sibyl-26 found `weather_predictor.py:317` feeding `logit(mid_yes)` into the challenger family, so the listing-price conversion stays byte-identical through look-1 (a 313-input identity test; 840 probe inputs, 0 diffs).
+- Along the way:
+  - `use_yes_price` must be TRUE, because the venue will flip the default and then ignore false;
+  - book prices round conservatively (ask up, bid down);
+  - an accepted order must never be re-sent: a fold of #2473 had made a parse error retryable, and that could produce a phantom order;
+  - the crypto RV soak had never traded in 72 days (0 of 13,291,954 rows), because every book read empty.
+  - WS recovery moved to #2476.
+- Perps: this account IS enabled (27 markets). Funding carry is marginal (BTC ≈ +7.7%/yr, ETH negative), so it is parked.
+
+**Process.**
+- One PR in CI at a time, with a panel plus Claude review per round.
+- Quiet windows (no merges 12:30–17:00Z or Sun 20:00 – Mon 04:30 EDT) came from the scan's evidence: restarts inside the cutoff window thinned scored passes.
+- gmk does not auto-pull; the deploy is tau's manual pull.
+- Sessions were parked on 10-03 for the weekly budget.
+
+New artifacts:
+- `.claude/handoff/2026-10-02/v111scan/` (the readiness scan);
+- `.claude/handoff/2026-10-02/v4/` (the v4 adjudication and closeout);
+- `.claude/handoff/2026-10-02/kalshi_2473/`;
+- `.claude/handoff/2026-10-03/` (the NY upper-tail and flip-path diagnoses; the release-tooling reviews);
+- issues #2473, #2474, #2475, #2476, #2477.
