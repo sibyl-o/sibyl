@@ -326,7 +326,7 @@ data/playbooks_vector.lance/
 data/multidomain/
 # live regime-transition state (regime_transition_publisher.py; root-owned, hot)
 data/regime_transition_state.json
-sweeps/
+/sweeps/
 # deep-hedger weights (runtime; cf. models/deep_hedger/ + *.pt above)
 models/deep_hedge/
 # subagent-driven-development scratch (briefs, ledger, review packages)

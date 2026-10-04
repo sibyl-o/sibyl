@@ -99,7 +99,7 @@ tools — `list_memories`, `read_memory`, `write_memory`, `edit_memory`, `rename
 
 Check the load-bearing memories for staleness and update via `edit_memory`:
 - `core/project_overview` — file/test counts, model versions, exchange + domain list
-- `core/domain_symbol_index` — all 7 domains (nfl/crypto/economics/mlb/nhl/weather/equities) indexed?
+- `core/domain_symbol_index` — all 8 domains (nfl/crypto/economics/mlb/nhl/weather/equities/futures) indexed?
 - `core/task_completion_checklist` — current test/lint/pre-push commands
 - `core/suggested_commands` — CLI groups + key scripts current
 - `handoff/session_handoff` — refreshed with THIS session's summary

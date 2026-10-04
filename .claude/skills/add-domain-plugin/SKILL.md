@@ -6,8 +6,7 @@ description: Use when adding a new prediction-market domain plugin to Sibyl (e.g
 # Adding a Domain Plugin
 
 Eight domain plugins are registered: NFL, crypto, economics, MLB, NHL, weather,
-equities, and futures (CME futures, ADR-003; not a prediction market, so CLAUDE.md
-counts seven). To add another (example: `politics`):
+equities, and futures (CME futures overlays, ADR-003). To add another (example: `politics`):
 
 1. Create `src/sibyl/domains/politics/`
 2. Implement `PoliticsDomainPlugin(DomainPlugin)` in `plugin.py`

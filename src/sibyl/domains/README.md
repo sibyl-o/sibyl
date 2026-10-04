@@ -27,7 +27,8 @@ Contract ID ──▶ DomainRegistry ──▶ parser.can_handle()? ──▶ Do
 | MLB | `MLBDomainPlugin` | `KXMLB` | XGBoost (3 sub-models) |
 | NHL | `NHLDomainPlugin` | `KXNHLGAME`, `KXNHL-` | XGBoost (3 sub-models) |
 | Weather | `WeatherDomainPlugin` | `KXHIGH`, `KXLOW`, `KXSNOW` | Bias-corrected GFS (normal CDF) |
-| Equities | `EquitiesDomainPlugin` | Stock tickers (S&P 500) | Claude LLM analyst + XGBoost outperformance |
+| Equities | `EquitiesDomainPlugin` | Stock tickers (S&P 500) | LightGBM LambdaRank (v7, Festina production) |
+| Futures | `FuturesDomainPlugin` | CME/CBOT `{ROOT}{month}{YY}` (e.g. `MESM26`), roots from `configs/futures_specs.json` | Placeholder (constant 0.5; overlay strategies `TSMOMStrategy` / `EquityIndexBetaHedge` emit signals directly) |
 
 ## ABCs (base.py)
 
