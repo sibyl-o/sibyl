@@ -13,7 +13,7 @@ Use `find_symbol` / `get_symbols_overview` / `find_referencing_symbols` to navig
 
 ## What this is (honest framing)
 
-A domain-agnostic prediction-market trading system, 7 domains (NFL, Crypto, Economics, MLB, NHL, Weather, Equities), exchange clients under `src/sibyl/exchanges/` (one directory per venue), 99% paper. **Equities v7** (LightGBM LambdaRank) under the Festina operating mode is canonical production. Per **ADR-021** the settlement→anomaly→tournament→shadow loop is a *research-generation + challenger-evaluation system*, not a value-producing flywheel — it earns **$0 by construction** (actuation and measurement halves incomplete). No domain is live-routed; shadow→live requires operator sign-off. Strategic direction, ADR pointers, revisit triggers: `docs/OPERATING_CONTEXT.md` §Strategic Direction.
+A domain-agnostic prediction-market trading system, 8 domains (NFL, Crypto, Economics, MLB, NHL, Weather, Equities, Futures; futures are CME overlays, not a prediction market), exchange clients under `src/sibyl/exchanges/` (one directory per venue), 99% paper. **Equities v7** (LightGBM LambdaRank) under the Festina operating mode is canonical production. Per **ADR-021** the settlement→anomaly→tournament→shadow loop is a *research-generation + challenger-evaluation system*, not a value-producing flywheel — it earns **$0 by construction** (actuation and measurement halves incomplete). No domain is live-routed; shadow→live requires operator sign-off. Strategic direction, ADR pointers, revisit triggers: `docs/OPERATING_CONTEXT.md` §Strategic Direction.
 
 ## Where things are
 

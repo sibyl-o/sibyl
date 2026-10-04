@@ -23,7 +23,7 @@ Weekly Tuesday cadence, value-investing discipline:
 ### Domain Plugin System
 - `DomainPlugin` ABC → `PredictionModel` + `ContractParser`
 - Contracts routed via `ContractParser.can_handle()`
-- Seven domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities
+- Eight domains: NFL, Crypto, Economics, MLB, NHL, Weather, Equities, Futures (CME overlays, ADR-003; placeholder model; build-out plan `docs/superpowers/plans/2026-10-04-futures-domain-buildout.md`)
 
 ### Exchange Abstraction
 - `markets/` — ABCs (MarketClient, Order, Position)

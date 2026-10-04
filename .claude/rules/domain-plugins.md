@@ -43,5 +43,5 @@ deliberately NOT a plugin (no `plugin.py`, no `cli/factory.py` entry — see its
 - `ContractParser` — `can_handle(contract_id) -> bool`, `parse(contract_id) -> ContractMetadata | None`
 
 ## Bayesian Experts
-All 7 domains have optional `BayesianExpert` subclass for R/Stan posterior integration.
+The 7 prediction-market/equity domains have an optional `BayesianExpert` subclass (futures has none: its model is a placeholder) for R/Stan posterior integration.
 Base class: `src/sibyl/learning/bayesian_expert.py`

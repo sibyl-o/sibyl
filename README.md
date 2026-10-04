@@ -19,7 +19,7 @@
 
 </div>
 
-Sibyl is a domain-agnostic prediction market and equity trading system supporting seven domains via a plugin architecture and nine exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket, Tradier, Ironbeam (CME futures), plus standalone Bybit for crypto LOB capture) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
+Sibyl is a domain-agnostic prediction market and equity trading system supporting eight domains (seven prediction-market/equity domains plus CME futures) via a plugin architecture and nine exchanges (Kalshi, Public.com, IBKR, Alpaca, Kraken, Polymarket, Tradier, Ironbeam (CME futures), plus standalone Bybit for crypto LOB capture) via an exchange abstraction layer. An OCaml derivatives engine (Sibyl-DX) handles options pricing, Greeks, and vol-arb strategies via file-based IPC.
 
 **Status:** **Equities v7** (LightGBM LambdaRank, Rank IC=**0.0474** — the [ADR-028](docs/adr/028-equities-cross-section-rebaseline.md) rebaseline onto real shared-calendar cross-sections; the long-quoted 0.139 was an artifact of per-ticker phase sampling and is retired) under the **Festina** weekly discipline is the canonical production strategy; six other domains run paper-trading books, a research-generation + challenger-evaluation system, not a value-producing flywheel ([ADR-021](docs/adr/021-measurement-first-flywheel.md)). Latest release **v1.0.0** (2026-06-15) — the **v1.0 GA cut** ([ADR-006](docs/adr/006-v1.0-ga-readiness.md), all 12 criteria met).
 
@@ -71,7 +71,7 @@ The canonical primary production strategy is **Equities v7** — a LightGBM Lamb
 
 ### Domain Plugin System
 
-Seven domains route through a shared plugin architecture. Each domain implements `ContractParser.can_handle()` for contract routing and `PredictionModel.predict()` for probability estimation.
+Eight domains route through a shared plugin architecture (futures since ADR-003; its model is a placeholder, see `src/sibyl/domains/futures/model.py`). Each domain implements `ContractParser.can_handle()` for contract routing and `PredictionModel.predict()` for probability estimation.
 
 | Domain | Parser Patterns | Model | Data Source |
 |--------|----------------|-------|------------|
