@@ -25,6 +25,7 @@ import pandas as pd
 from sibyl.domains.mlb.db import MLBDatabase
 from sibyl.domains.mlb.model import MLBPredictionModel
 from sibyl.domains.mlb.parser import MLBContractParser
+from sibyl.exchanges.kalshi.schemas import market_count_field
 
 from .base import (
     DomainStatus,
@@ -289,8 +290,8 @@ class MLBOpportunityScanner:
             yes_ask_cents=yes_ask,
             yes_bid_cents=yes_bid,
             yes_last_cents=last,
-            volume=int(market.get("volume", 0) or 0),
-            open_interest=float(market.get("open_interest_fp") or market.get("open_interest") or 0),
+            volume=market_count_field(market, "volume_fp"),
+            open_interest=market_count_field(market, "open_interest_fp"),
             model_prob=float(model_prob) if model_prob is not None else None,
             model_confidence=float(full.get("confidence", 0.0) or 0.0),
             model_prob_lower=full.get("prob_lower"),

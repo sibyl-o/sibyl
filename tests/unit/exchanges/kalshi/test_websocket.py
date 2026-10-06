@@ -1,8 +1,13 @@
-"""Tests for Kalshi WebSocket client — message parsing and local orderbook."""
+"""Tests for Kalshi WebSocket client — message parsing and local orderbook.
+
+Frames are in the venue's current shape (asyncapi.yaml, #2473): prices as ``*_dollars``
+strings, counts as ``*_fp`` strings. The local book keeps exact Decimal counts.
+"""
 
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 
 from sibyl.exchanges.kalshi.websocket import KalshiWebSocket, LocalOrderBook
 from sibyl.markets.base import OrderBookLevel, Side
@@ -19,7 +24,8 @@ class TestLocalOrderBook:
         """Snapshot replaces all state."""
         from sibyl.markets.base import OrderBook
 
-        local = LocalOrderBook(contract_id="TEST-01")
+        # The NO-leg convention (use_yes_price=false): an ask converts back as 1 - p.
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=False)
 
         ob = OrderBook(
             contract_id="TEST-01",
@@ -35,59 +41,68 @@ class TestLocalOrderBook:
         local.apply_snapshot(ob, seq=1)
 
         assert local.last_seq == 1
-        assert local.yes_levels[55] == 200
-        assert local.yes_levels[50] == 100
+        assert local.yes_levels[Decimal("0.55")] == 200
+        assert local.yes_levels[Decimal("0.50")] == 100
         # YES asks → NO bids: ask@56 → no_bid@44, ask@60 → no_bid@40
-        assert local.no_levels[44] == 150
-        assert local.no_levels[40] == 300
+        assert local.no_levels[Decimal("0.44")] == 150
+        assert local.no_levels[Decimal("0.40")] == 300
 
     def test_apply_delta_add_quantity(self):
         """Delta adds quantity at a price level."""
-        local = LocalOrderBook(contract_id="TEST-01")
-        local.yes_levels[50] = 100
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
+        local.yes_levels[Decimal("0.50")] = Decimal(100)
         local.last_seq = 1
 
-        ok = local.apply_delta({"side": "yes", "price": 50, "delta": 50}, seq=2)
+        ok = local.apply_delta(
+            {"side": "yes", "price_dollars": "0.5000", "delta_fp": "50.00"}, seq=2
+        )
 
         assert ok is True
-        assert local.yes_levels[50] == 150
+        assert local.yes_levels[Decimal("0.50")] == 150
         assert local.last_seq == 2
 
     def test_apply_delta_remove_quantity(self):
         """Negative delta reduces quantity; zero removes level."""
-        local = LocalOrderBook(contract_id="TEST-01")
-        local.yes_levels[50] = 100
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
+        local.yes_levels[Decimal("0.50")] = Decimal(100)
         local.last_seq = 1
 
-        ok = local.apply_delta({"side": "yes", "price": 50, "delta": -100}, seq=2)
+        ok = local.apply_delta(
+            {"side": "yes", "price_dollars": "0.5000", "delta_fp": "-100.00"}, seq=2
+        )
 
         assert ok is True
-        assert 50 not in local.yes_levels  # Level removed
+        assert Decimal("0.50") not in local.yes_levels  # Level removed
 
     def test_apply_delta_new_level(self):
         """Delta creates a new price level."""
-        local = LocalOrderBook(contract_id="TEST-01")
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
         local.last_seq = 1
 
-        ok = local.apply_delta({"side": "no", "price": 45, "delta": 200}, seq=2)
+        ok = local.apply_delta(
+            {"side": "no", "price_dollars": "0.4500", "delta_fp": "200.00"}, seq=2
+        )
 
         assert ok is True
-        assert local.no_levels[45] == 200
+        assert local.no_levels[Decimal("0.45")] == 200
 
     def test_seq_gap_detected(self):
         """Sequence gap returns False."""
-        local = LocalOrderBook(contract_id="TEST-01")
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
         local.last_seq = 5
 
-        ok = local.apply_delta({"side": "yes", "price": 50, "delta": 10}, seq=8)
+        ok = local.apply_delta(
+            {"side": "yes", "price_dollars": "0.5000", "delta_fp": "10.00"}, seq=8
+        )
 
         assert ok is False  # Expected seq=6, got 8
 
     def test_to_orderbook(self):
         """Convert local state to OrderBook dataclass."""
-        local = LocalOrderBook(contract_id="TEST-01")
-        local.yes_levels = {55: 200, 50: 100}
-        local.no_levels = {45: 150, 40: 300}
+        # The NO-leg convention: a NO bid at q is a YES ask at 1 - q.
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=False)
+        local.yes_levels = {Decimal("0.55"): Decimal(200), Decimal("0.50"): Decimal(100)}
+        local.no_levels = {Decimal("0.45"): Decimal(150), Decimal("0.40"): Decimal(300)}
 
         ob = local.to_orderbook()
 
@@ -103,9 +118,9 @@ class TestLocalOrderBook:
         """New snapshot replaces old data completely."""
         from sibyl.markets.base import OrderBook
 
-        local = LocalOrderBook(contract_id="TEST-01")
-        local.yes_levels = {50: 100, 55: 200}
-        local.no_levels = {45: 150}
+        local = LocalOrderBook(contract_id="TEST-01", use_yes_price=True)
+        local.yes_levels = {Decimal("0.50"): Decimal(100), Decimal("0.55"): Decimal(200)}
+        local.no_levels = {Decimal("0.45"): Decimal(150)}
 
         # New snapshot with different data
         ob = OrderBook(
@@ -115,9 +130,9 @@ class TestLocalOrderBook:
         )
         local.apply_snapshot(ob, seq=10)
 
-        assert 50 not in local.yes_levels
-        assert 55 not in local.yes_levels
-        assert local.yes_levels[60] == 300
+        assert Decimal("0.50") not in local.yes_levels
+        assert Decimal("0.55") not in local.yes_levels
+        assert local.yes_levels[Decimal("0.60")] == 300
         assert local.last_seq == 10
 
 
@@ -151,11 +166,11 @@ class TestMessageHandling:
                     "sid": 1,
                     "msg": {
                         "market_ticker": "KXNFL-26-WIN-KC",
-                        "yes_bid": 54,
-                        "yes_ask": 56,
-                        "price": 55,
-                        "volume": 1000,
-                        "open_interest": 500,
+                        "yes_bid_dollars": "0.5400",
+                        "yes_ask_dollars": "0.5600",
+                        "price_dollars": "0.5500",
+                        "volume_fp": "1000.00",
+                        "open_interest_fp": "500.00",
                     },
                 }
             )
@@ -181,11 +196,13 @@ class TestMessageHandling:
                         "trade_id": "trade-456",
                         "order_id": "order-789",
                         "market_ticker": "KXNFL-26-WIN-KC",
+                        "outcome_side": "yes",
+                        "book_side": "bid",
                         "side": "yes",
                         "action": "buy",
-                        "count": 5,
-                        "yes_price": 55,
-                        "no_price": 45,
+                        "count_fp": "5.00",
+                        "yes_price_dollars": "0.5500",
+                        "fee_cost": "0.010000",
                         "is_taker": True,
                     },
                 }
@@ -211,8 +228,8 @@ class TestMessageHandling:
                     "seq": 1,
                     "msg": {
                         "market_ticker": "TEST-01",
-                        "yes": [[50, 100], [55, 200]],
-                        "no": [[45, 150]],
+                        "yes_dollars_fp": [["0.5000", "100.00"], ["0.5500", "200.00"]],
+                        "no_dollars_fp": [["0.4500", "150.00"]],
                     },
                 }
             )
@@ -234,8 +251,7 @@ class TestMessageHandling:
                     "seq": 1,
                     "msg": {
                         "market_ticker": "TEST-01",
-                        "yes": [[50, 100]],
-                        "no": [],
+                        "yes_dollars_fp": [["0.5000", "100.00"]],
                     },
                 }
             )
@@ -253,8 +269,8 @@ class TestMessageHandling:
                     "seq": 2,
                     "msg": {
                         "market_ticker": "TEST-01",
-                        "price": 50,
-                        "delta": 50,
+                        "price_dollars": "0.5000",
+                        "delta_fp": "50.00",
                         "side": "yes",
                     },
                 }
@@ -263,7 +279,7 @@ class TestMessageHandling:
 
         assert len(received) == 1
         local = ws._orderbooks["TEST-01"]
-        assert local.yes_levels[50] == 150  # 100 + 50
+        assert local.yes_levels[Decimal("0.50")] == 150  # 100 + 50
 
     def test_subscribed_message_tracked(self):
         """Subscription confirmation is recorded."""
@@ -313,8 +329,8 @@ class TestMessageHandling:
                     "seq": 1,
                     "msg": {
                         "market_ticker": "TEST-01",
-                        "yes": [[50, 100]],
-                        "no": [[48, 200]],
+                        "yes_dollars_fp": [["0.5000", "100.00"]],
+                        "no_dollars_fp": [["0.4800", "200.00"]],
                     },
                 }
             )

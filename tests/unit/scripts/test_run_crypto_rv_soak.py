@@ -750,6 +750,14 @@ class TestSoakSpotWiring:
         assert later == {}
 
 
+def _rows(ledger_path):
+    import json
+
+    if not ledger_path.exists():
+        return []
+    return [json.loads(x) for x in ledger_path.read_text().strip().splitlines() if x]
+
+
 class TestDepthProducer:
     """WS-1d pre-step (2026-08-06): ``visible_depth_contracts`` had NO producer —
     Kalshi's get_markets never returns it, so the sizing rule's default-0 zeroed
@@ -911,7 +919,290 @@ class TestDepthProducer:
 
         assert n_opened == 0
         rows = [json.loads(x) for x in ledger_path.read_text().strip().splitlines()]
-        assert {r["skip_reason"] for r in rows} == {"touch_price_moved"}
+        # #2473 PR-1 P2: no listing compare; the decision is re-made at the book's 55c
+        # touch, and refused there.
+        reasons = {r["skip_reason"] for r in rows}
+        assert reasons and "touch_price_moved" not in reasons
+        assert state.has_pending_fill("KXBTC-260722EVT", "lognormal") is False
+
+    async def _two_cycles(self, tmp_path, *, market, book_n, book_n1, market_n1=None, fetches=None):
+        """Cycle N proposes and cycle N+1 confirms, on ONE state, each against its book
+        (REAL parser, orderbook_fp); `book_n1=None` makes the cycle-N+1 fetch fail, and
+        `book_n1="unreadable"` returns a book whose levels cannot be read. `fetches`, if
+        given, collects (cycle, ticker) for every book fetch."""
+        from types import SimpleNamespace
+
+        from sibyl.exchanges.kalshi.schemas import parse_orderbook
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        current: dict = {"body": book_n, "cycle": "N"}
+        client = MagicMock()
+
+        async def _get_orderbook(ticker):
+            if fetches is not None:
+                fetches.append((current["cycle"], ticker))
+            if current["body"] is None:
+                raise RuntimeError("venue unavailable")
+            if current["body"] == "unreadable":
+                return SimpleNamespace(yes_bids=[object()], yes_asks=[object()])
+            return parse_orderbook(current["body"], ticker)
+
+        client.get_orderbook = _get_orderbook
+        kwargs = self._kwargs(state, ledger_path)
+        kwargs.pop("now"), kwargs.pop("now_monotonic")
+        await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [dict(market)]},
+            client=client,
+            now=datetime(2026, 7, 22, tzinfo=UTC),
+            now_monotonic=0.0,
+            **kwargs,
+        )
+        pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
+        current["body"], current["cycle"] = book_n1, "N+1"
+        await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [dict(market_n1 or market)]},
+            client=client,
+            now=datetime(2026, 7, 22, 0, 15, tzinfo=UTC),
+            now_monotonic=900.0,
+            **kwargs,
+        )
+        return state, pending, _rows(ledger_path)
+
+    @staticmethod
+    def _book(yes_bid: str, no_bid: str) -> dict:
+        return {
+            "orderbook_fp": {
+                "yes_dollars": [[yes_bid, "300.00"]],
+                "no_dollars": [[no_bid, "500.00"]],
+            }
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("listing_ask", "no_bid", "entry"),
+        [(56, "0.4300", 57), (57, "0.4200", 58), (57, "0.4250", 58)],  # 57, 58, sub-cent 57.5
+    )
+    async def test_a_yes_fill_proposed_and_confirmed_on_the_book_records_the_books_price(
+        self, tmp_path, listing_ask, no_bid, entry
+    ):
+        """#2473 F1: the listing reads 57/58 one cent low; Phase B proposes at the book and
+        Phase A confirms at the SAME book, so an unchanged touch fills at the book's price
+        with no invented pickoff."""
+        market = self._band_market(
+            bid=listing_ask - 5, ask=listing_ask, floor=58_000.0, cap=71_000.0
+        )
+        book = self._book(f"{(listing_ask - 5) / 100:.4f}", no_bid)
+        state, pending, _ = await self._two_cycles(
+            tmp_path, market=market, book_n=book, book_n1=book
+        )
+        assert pending is not None and pending.quote_price_cents == entry
+        leg = state.open_leg("KXBTC-260722EVT", "lognormal")
+        assert leg is not None and (leg.entry_price_cents, leg.picked_off) == (entry, False)
+
+    @pytest.mark.asyncio
+    async def test_a_cycle_fetches_each_book_once_phase_a_included(self, tmp_path):
+        """Phase A's requote goes into the cycle's memo, so every read of a ticker in one
+        cycle (each variant's confirmation, any Phase B re-read) prices from ONE snapshot."""
+        market = self._band_market(bid=51, ask=56, floor=58_000.0, cap=71_000.0)
+        book = self._book("0.5100", "0.4400")
+        fetches: list = []
+        _, pending, _ = await self._two_cycles(
+            tmp_path, market=market, book_n=book, book_n1=book, fetches=fetches
+        )
+        assert pending is not None
+        n1 = [t for cycle, t in fetches if cycle == "N+1"]
+        assert n1 == [pending.contract_id]
+
+    @pytest.mark.asyncio
+    async def test_a_listing_that_moved_while_the_book_did_not_is_no_pickoff(self, tmp_path):
+        """The false pickoff: the listing's next-cycle quote moved 3c against us while the
+        book's touch stayed put. Confirming on the listing would book a pickoff at 60."""
+        market = self._band_market(bid=52, ask=56, floor=58_000.0, cap=71_000.0)
+        moved_listing = self._band_market(bid=52, ask=60, floor=58_000.0, cap=71_000.0)
+        book = self._book("0.5200", "0.4300")  # ask 57 both cycles
+        state, _, _ = await self._two_cycles(
+            tmp_path, market=market, book_n=book, book_n1=book, market_n1=moved_listing
+        )
+        leg = state.open_leg("KXBTC-260722EVT", "lognormal")
+        assert leg is not None and (leg.entry_price_cents, leg.picked_off) == (57, False)
+
+    @pytest.mark.asyncio
+    async def test_a_yes_touch_that_moves_against_us_is_a_pickoff_at_the_books_price(
+        self, tmp_path
+    ):
+        market = self._band_market(bid=52, ask=56, floor=58_000.0, cap=71_000.0)
+        state, _, _ = await self._two_cycles(
+            tmp_path,
+            market=market,
+            book_n=self._book("0.5200", "0.4300"),  # ask 57
+            book_n1=self._book("0.5200", "0.4100"),  # ask 59
+        )
+        leg = state.open_leg("KXBTC-260722EVT", "lognormal")
+        assert leg is not None and (leg.entry_price_cents, leg.picked_off) == (59, True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("yes_bid_n1", "entry", "picked"), [("0.5700", 43, False), ("0.5500", 45, True)]
+    )
+    async def test_a_no_fill_confirms_on_the_books_bid(self, tmp_path, yes_bid_n1, entry, picked):
+        # NO pays 100 - yes_bid. Listing bid 56 (the legacy read of 0.5700); the book's is 57.
+        market = self._band_market(bid=56, ask=61, floor=70_000.0, cap=72_000.0)
+        state, pending, _ = await self._two_cycles(
+            tmp_path,
+            market=market,
+            book_n=self._book("0.5700", "0.3900"),
+            book_n1=self._book(yes_bid_n1, "0.3900"),
+        )
+        assert pending is not None and pending.quote_price_cents == 43
+        leg = state.open_leg("KXBTC-260722EVT", "lognormal")
+        assert leg is not None and (leg.entry_price_cents, leg.picked_off) == (entry, picked)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("book_n1", "reason"),
+        [
+            (None, "pending_touch_unavailable"),
+            ("unreadable", "pending_touch_schema_invalid"),
+            (
+                {"orderbook_fp": {"yes_dollars": [], "no_dollars": [["0.4300", "500.00"]]}},
+                "pending_one_sided_touch",
+            ),
+        ],
+    )
+    async def test_phase_a_never_confirms_without_a_two_sided_book(self, tmp_path, book_n1, reason):
+        market = self._band_market(bid=52, ask=56, floor=58_000.0, cap=71_000.0)
+        state, pending, rows = await self._two_cycles(
+            tmp_path, market=market, book_n=self._book("0.5200", "0.4300"), book_n1=book_n1
+        )
+        assert pending is not None
+        assert state.open_leg("KXBTC-260722EVT", "lognormal") is None
+        assert reason in {r["skip_reason"] for r in rows}
+        # The skip row is the bracket-cycle's record and the proposal is DROPPED (Phase A
+        # clears it whatever the outcome): never carried into a later cycle, where it would
+        # be confirmed against a book from another time.
+        assert state.pending_fill("KXBTC-260722EVT", "lognormal") is None
+
+    async def _run_with_venue_book(self, tmp_path, *, market, yes_dollars, no_dollars):
+        """One cycle where the book comes from the REAL parser (orderbook_fp)."""
+        from sibyl.exchanges.kalshi.schemas import parse_orderbook
+
+        state = SamplerState(bankroll_cents=10_000)
+        ledger_path = tmp_path / "events.jsonl"
+        body = {"orderbook_fp": {"yes_dollars": yes_dollars, "no_dollars": no_dollars}}
+        client = MagicMock()
+
+        async def _get_orderbook(ticker):
+            return parse_orderbook(body, ticker)
+
+        client.get_orderbook = _get_orderbook
+        await evaluate_and_open_positions(
+            markets_by_event={"KXBTC-260722EVT": [market]},
+            client=client,
+            **self._kwargs(state, ledger_path),
+        )
+        rows = _rows(ledger_path)
+        return state, rows
+
+    def _band_market(self, *, bid, ask, half_width=None, floor=None, cap=None):
+        m = self._production_market()
+        m["yes_bid"], m["yes_ask"] = bid, ask
+        if half_width is not None:
+            m["floor_strike"], m["cap_strike"] = 64_500.0 - half_width, 64_500.0 + half_width
+        else:
+            m["floor_strike"], m["cap_strike"] = floor, cap
+        return m
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("listing", "book"), [(28, 29), (56, 57)])
+    async def test_a_near_miss_is_priced_at_the_books_touch_not_the_listings(
+        self, tmp_path, listing, book
+    ):
+        """#2473 PR-1 P2: the listing keeps a legacy conversion (it reads 29/57 as 28/56),
+        so the decision is re-made at the BOOK's touch, and the fill is priced there."""
+        market = self._band_market(bid=listing - 5, ask=listing, floor=58_000.0, cap=71_000.0)
+        state, rows = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[[f"{(listing - 5) / 100:.4f}", "300.00"]],
+            no_dollars=[[f"{(100 - book) / 100:.4f}", "500.00"]],
+        )
+        pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
+        assert pending is not None and pending.quote_price_cents == book
+        assert "touch_price_moved" not in {r["skip_reason"] for r in rows}
+
+    @pytest.mark.asyncio
+    async def test_a_no_taker_is_priced_at_the_books_bid(self, tmp_path):
+        # NO pays 100 - yes_bid: listing bid 72 (NO 28), book bid 71 (NO 29).
+        market = self._band_market(bid=72, ask=77, half_width=100.0)
+        state, _ = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[["0.7100", "300.00"]],
+            no_dollars=[["0.2300", "500.00"]],
+        )
+        pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
+        assert pending is not None and str(getattr(pending.side, "value", pending.side)) == "no"
+        assert pending.quote_price_cents == 29
+
+    @pytest.mark.asyncio
+    async def test_a_one_cent_adverse_touch_is_refused_when_the_edge_no_longer_clears(
+        self, tmp_path
+    ):
+        """At this band the edge clears at the listing's 56 and not at the book's 57: the
+        re-made decision refuses. (At 28/29 no band straddles the threshold: below about 30c
+        the rule chain's edge is large or not more confident than the market.)"""
+        market = self._band_market(bid=51, ask=56, half_width=975.0)
+        state, rows = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[["0.5100", "300.00"]],
+            no_dollars=[["0.4300", "500.00"]],
+        )
+        assert state.pending_fill("KXBTC-260722EVT", "lognormal") is None
+        assert "edge_below_threshold" in {r["skip_reason"] for r in rows}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("no_bid", "proposed"), [("0.4400", 56), ("0.4390", None)])
+    async def test_a_sub_cent_touch_is_refused_at_the_cent_it_rounds_up_to(
+        self, tmp_path, no_bid, proposed
+    ):
+        """Same band: the edge clears at 56 and not at 57. NO 0.4390 is a YES ask of 0.5610,
+        which the book prices at 57 (half up would say 56 and trade): refused."""
+        market = self._band_market(bid=51, ask=56, half_width=975.0)
+        state, rows = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[["0.5100", "300.00"]],
+            no_dollars=[[no_bid, "500.00"]],
+        )
+        pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
+        assert (pending and pending.quote_price_cents) == proposed
+        if proposed is None:
+            assert "edge_below_threshold" in {r["skip_reason"] for r in rows}
+
+    @pytest.mark.asyncio
+    async def test_a_sub_cent_touch_is_priced_by_the_books_conservative_rounding(self, tmp_path):
+        # NO 0.7150 is YES ask 0.2850, which the book rounds UP to 29 (never better than the venue).
+        market = self._band_market(bid=23, ask=28, floor=58_000.0, cap=71_000.0)
+        state, _ = await self._run_with_venue_book(
+            tmp_path,
+            market=market,
+            yes_dollars=[["0.2350", "300.00"]],
+            no_dollars=[["0.7150", "500.00"]],
+        )
+        pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
+        assert pending is not None
+        assert (pending.quote_bid_cents, pending.quote_price_cents) == (23, 29)
+
+    @pytest.mark.asyncio
+    async def test_a_one_sided_touch_is_skipped_with_its_own_reason(self, tmp_path):
+        market = self._band_market(bid=23, ask=28, floor=58_000.0, cap=71_000.0)
+        state, rows = await self._run_with_venue_book(
+            tmp_path, market=market, yes_dollars=[], no_dollars=[["0.7100", "500.00"]]
+        )
+        assert state.pending_fill("KXBTC-260722EVT", "lognormal") is None
+        assert "one_sided_touch" in {r["skip_reason"] for r in rows}
 
     @pytest.mark.asyncio
     async def test_empty_touch_is_durably_distinct(self, tmp_path):

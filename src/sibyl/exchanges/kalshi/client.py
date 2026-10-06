@@ -24,13 +24,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 
 from sibyl.exchanges.kalshi.auth import KalshiAuth
 from sibyl.exchanges.kalshi.schemas import (
+    KalshiPayloadError,
     build_batch_cancel_body,
     build_batch_create_body,
     build_create_order_body,
@@ -55,12 +58,71 @@ from sibyl.markets.base import (
     Order,
     OrderBook,
     OrderRejectedError,
+    OrderStateUnknownError,
     OrderStatus,
     Position,
     RateLimitError,
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _order_id_in(obj: object) -> str | None:
+    order_id = obj.get("order_id") if isinstance(obj, dict) else None
+    return order_id if isinstance(order_id, str) and order_id else None
+
+
+_ORDER_ID_IN_TEXT = re.compile(r'"order_id"\s*:\s*"([^"\\]+)"')
+
+
+def _order_id_in_text(text: str) -> str | None:
+    """The venue order id in a body that is not JSON, when exactly one is there."""
+    found = set(_ORDER_ID_IN_TEXT.findall(text))
+    return found.pop() if len(found) == 1 else None
+
+
+def _write_state_unknown(
+    method: str, path: str, why: str, *, exchange_order_id: str | None = None
+) -> OrderStateUnknownError:
+    return OrderStateUnknownError(
+        f"{method} {path}: {why}; the venue may have acted on this write (venue order_id "
+        f"{exchange_order_id!r}): reconcile, do not retry",
+        exchange_order_id=exchange_order_id,
+    )
+
+
+def _parse_write_response(envelope: object, *, what: str) -> Order:
+    """A write's decoded 2xx body -> Order; unreadable -> OrderStateUnknownError.
+
+    ``envelope`` is ``{"order": {...}}`` (a place or cancel response, or a batch item), or,
+    with no ``order`` key, the order object itself. The venue accepted the write, so a body
+    we cannot parse does NOT mean it failed: the order may be live. Raising a retryable
+    MarketError here made the executor re-POST an accepted order (#2473 PR-1, P1). That
+    covers the WHOLE body, a null or array envelope included (F2), and an order our model
+    refuses (a ValueError such as a 0 count or a price outside 1-99c; R4-1). This error is
+    never retried, and carries the venue's order id when the order object has one.
+    """
+    body = envelope.get("order", envelope) if isinstance(envelope, dict) else envelope
+    try:
+        if not isinstance(body, dict):
+            raise KalshiPayloadError(f"{what}: the response's order is not an object: {body!r}")
+        return parse_order(body)
+    except ValueError as exc:  # KalshiPayloadError is one; so is the Order model's refusal
+        salvaged = _order_id_in(body)
+        raise OrderStateUnknownError(
+            f"{what}: the venue answered 2xx but its order body could not be read, so the "
+            f"order may be live (venue order_id {salvaged!r}); reconcile, do not retry: {exc}",
+            exchange_order_id=salvaged,
+        ) from exc
+
+
+def _required_list(data: dict, key: str) -> list:
+    """A list the venue's spec requires in a response body; absent or not a list raises."""
+    value = data.get(key)
+    if not isinstance(value, list):
+        raise KalshiPayloadError(f"response has no {key!r} list (keys: {sorted(data)})")
+    return value
+
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -199,8 +261,17 @@ class KalshiClient(MarketClient):
         json_body: dict | None = None,
         params: dict | None = None,
         is_write: bool = False,
-    ) -> dict:
-        """Make an authenticated request with rate limiting and retry."""
+    ) -> Any:
+        """Make an authenticated request with rate limiting and retry.
+
+        Returns the decoded JSON body, which need not be an object. A write (``is_write``,
+        a POST or DELETE that places or cancels) is SENT AT MOST ONCE per call: a timeout,
+        another transport failure, a 5xx, a 409 or an unreadable 2xx body may mean the venue
+        acted on it, so each raises OrderStateUnknownError instead of re-sending (a re-POST
+        409'd as a duplicate and was recorded REJECTED while the order was live; #2473 PR-1,
+        F3). A connect error (raised before anything is sent) and a 429 (the venue refused
+        before acting) are not that case.
+        """
         limiter = self._write_limiter if is_write else self._read_limiter
         await limiter.acquire()
 
@@ -222,7 +293,7 @@ class KalshiClient(MarketClient):
                     headers=headers,
                 )
             except httpx.ConnectError as e:
-                if attempt < self._config.max_retries:
+                if attempt < self._config.max_retries and not is_write:
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
                         "Connection error (attempt %d), retrying in %dms: %s",
@@ -233,15 +304,23 @@ class KalshiClient(MarketClient):
                     await asyncio.sleep(backoff / 1000)
                     continue
                 raise MarketConnectionError(
-                    f"Failed to connect after {self._config.max_retries + 1} attempts: {e}",
+                    f"Failed to connect after {attempt + 1} attempts: {e}",
                 ) from e
             except httpx.TimeoutException as e:
+                if is_write:
+                    raise _write_state_unknown(method, path, f"timed out ({e!r})") from e
                 if attempt < self._config.max_retries:
                     backoff = self._backoff_ms(attempt)
                     logger.warning("Timeout (attempt %d), retrying in %dms", attempt + 1, backoff)
                     await asyncio.sleep(backoff / 1000)
                     continue
                 raise MarketConnectionError(f"Request timed out: {e}") from e
+            except httpx.RequestError as e:
+                # Any other transport failure, and a body httpx cannot decode
+                # (DecodingError is a RequestError, not a TransportError; R4-1).
+                if is_write:
+                    raise _write_state_unknown(method, path, f"transport error ({e!r})") from e
+                raise
 
             # Handle response
             if response.status_code == 429:
@@ -257,6 +336,8 @@ class KalshiClient(MarketClient):
                 raise RateLimitError(retry_after_ms=1000)
 
             if response.status_code >= 500:
+                if is_write:
+                    raise _write_state_unknown(method, path, f"server error {response.status_code}")
                 if attempt < self._config.max_retries:
                     backoff = self._backoff_ms(attempt)
                     logger.warning(
@@ -281,8 +362,28 @@ class KalshiClient(MarketClient):
                     raise InsufficientBalanceError(error_msg)
                 raise OrderRejectedError(f"[{code}] {error_msg}")
 
-            if response.status_code in (200, 201):
-                return response.json() if response.content else {}
+            if is_write and response.status_code == 409:
+                raise _write_state_unknown(
+                    method, path, "409 conflict (the venue may already hold this client_order_id)"
+                )
+
+            # Any 2xx on a write is an acceptance, read like a 200.
+            if response.status_code in (200, 201) or (
+                is_write and 200 <= response.status_code < 300
+            ):
+                if not response.content:
+                    return {}
+                try:
+                    return response.json()
+                except ValueError as e:
+                    if not is_write:
+                        raise
+                    raise _write_state_unknown(
+                        method,
+                        path,
+                        f"its {response.status_code} body is not JSON ({e})",
+                        exchange_order_id=_order_id_in_text(response.text),
+                    ) from e
 
             raise MarketError(f"Unexpected status {response.status_code}: {response.text}")
 
@@ -311,7 +412,7 @@ class KalshiClient(MarketClient):
         body = build_create_order_body(order)
         data = await self._request("POST", "/portfolio/orders", json_body=body, is_write=True)
 
-        result = parse_order(data.get("order", data))
+        result = _parse_write_response(data, what="place_order")
         result.strategy = order.strategy
         return result
 
@@ -319,7 +420,7 @@ class KalshiClient(MarketClient):
         """Cancel a resting order on Kalshi."""
         data = await self._request("DELETE", f"/portfolio/orders/{order_id}", is_write=True)
 
-        result = parse_order(data.get("order", data))
+        result = _parse_write_response(data, what="cancel_order")
         result.strategy = self._order_strategies.get(order_id, "")
         return result
 
@@ -347,7 +448,9 @@ class KalshiClient(MarketClient):
 
             data = await self._request("GET", "/portfolio/positions", params=params)
 
-            for mp in data.get("market_positions", []):
+            # Required by the spec (GetPositionsResponse): an absent key is a payload
+            # error, never "no positions" (#2473).
+            for mp in _required_list(data, "market_positions"):
                 pos = parse_position(mp)
                 if pos.quantity > 0:
                     positions.append(pos)
@@ -377,7 +480,7 @@ class KalshiClient(MarketClient):
 
             data = await self._request("GET", "/portfolio/fills", params=params)
 
-            for f in data.get("fills", []):
+            for f in _required_list(data, "fills"):  # GetFillsResponse requires it (#2473)
                 fills.append(parse_fill(f))
 
             cursor = data.get("cursor")
@@ -437,17 +540,36 @@ class KalshiClient(MarketClient):
             is_write=True,
         )
 
+        # The venue accepted the batch. Without one item per order (they pair by index) we
+        # cannot tell which orders are live, so the whole batch is unknown (#2473 PR-1, F2).
+        items = data.get("orders") if isinstance(data, dict) else None
+        if not isinstance(items, list) or len(items) != len(orders):
+            raise _write_state_unknown(
+                "POST",
+                "/portfolio/orders/batched",
+                f"the 2xx body has no 'orders' list of {len(orders)} items: {data!r:.200}",
+            )
+
         results = []
-        for i, item in enumerate(data.get("orders", [])):
-            if item.get("error"):
+        for i, item in enumerate(items):
+            if isinstance(item, dict) and item.get("error"):
                 logger.warning("Batch order %d failed: %s", i, item["error"])
                 order = orders[i]
                 order.status = OrderStatus.REJECTED
                 results.append(order)
             else:
-                order_data = item.get("order", item)
-                result = parse_order(order_data)
-                result.strategy = orders[i].strategy if i < len(orders) else ""
+                try:
+                    result = _parse_write_response(item, what="batch_place_orders")
+                except OrderStateUnknownError as exc:
+                    # The venue accepted this item; its order may be live. Keep it as
+                    # PENDING with the venue's id, never REJECTED (#2473 PR-1, P1).
+                    order = orders[i]
+                    order.status = OrderStatus.PENDING
+                    order.exchange_order_id = exc.exchange_order_id or ""
+                    logger.error("Batch order %d: %s", i, exc)
+                    results.append(order)
+                    continue
+                result.strategy = orders[i].strategy
                 results.append(result)
 
         return results
@@ -657,7 +779,10 @@ class KalshiClient(MarketClient):
 
     async def get_exchange_status(self) -> dict:
         """Check if the Kalshi exchange is active and trading."""
-        return await self._request("GET", "/exchange/status")
+        data = await self._request("GET", "/exchange/status")
+        if not isinstance(data, dict):
+            raise KalshiPayloadError(f"exchange status is not an object: {data!r:.200}")
+        return data
 
     # -------------------------------------------------------------------
     # Diagnostics
