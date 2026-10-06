@@ -374,9 +374,11 @@ They leave the LIVE endpoint, `/trade-api/v2/markets`, only. The venue keeps set
 - **Not changed:** the decision to capture at settlement time and append-only, and the rule that a later check replays the record. A capture still records what we saw when we acted.
 - **Decided elsewhere:** one use of the archive, the fallback for R3's positions-on-finalized leg (ADR-026 Erratum 2026-09-30, tau's ruling of 2026-09-30).
 - **Opened, not decided here, for the operator:** the broader policy, meaning whether other audit-time checks read the archive, and whether old determinations are backfilled from it. Until it is decided, nothing is backfilled.
-  - **Decided 2026-10-06 (the operator; quoted below):**
-    - When a live market page answers 404, gmk may read that market from the archive. Lookups are low-volume and paced, and run from gmk only.
-    - The quarantined July rows recovered that way (#2420) are scheduled for after look-1.
-    - **Still open:** a bulk backfill of history older than ADR-026's windows.
+  - **Decided 2026-10-06 by the operator** (quoted below):
+    - the correction;
+    - low-volume lookups of the archive from gmk when a live market page has vanished (answers 404).
+    - The question noted that this lets the quarantined July rows be recovered.
+  - **Not part of that answer; tau's PM ruling, 2026-10-06:** the lookups are paced, and that recovery (#2420) waits until after look-1.
+  - **Still open:** a bulk backfill of history older than ADR-026's windows.
 
 **Erratum status:** Accepted 2026-10-06 (proposed 2026-09-30). The operator (dro) answered "Yes, accept both" when tau asked "Accept the Sept 30 correction (Kalshi archives settled markets) and allow low-volume lookups of Kalshi's archive from gmk when a live market page has vanished? This also lets us recover about 1,000 quarantined July rows."

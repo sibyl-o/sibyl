@@ -212,8 +212,8 @@ cites the PRs it rests on.
   `settle_reason` (#2355); a position settle may upgrade another book's observe-only sweep
   settle (#2360); identity recovery is scoped to the settling book's own model (#2367);
   each book persists its signal registry (#2369, #2408) and its settlement retry file
-  (#2430) to its own file. The 26 rows the ensemble book borrowed are quarantined by an
-  operator script (#2387), and the weather paper books are restated on the venue's verdict
+  (#2430) to its own file. An operator script can quarantine the 26 rows the ensemble book
+  borrowed (#2387), and the weather paper books are restated on the venue's verdict
   with their bankrolls re-seeded (#2400).
 - **`prob_convention`:** every `alpha_event_ledger` row declares which event
   `predicted_prob` is a probability of (migration 071, #2330), provable history is
