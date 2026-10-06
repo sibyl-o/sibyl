@@ -26,22 +26,38 @@ if ! command -v gh >/dev/null 2>&1; then
     exit 2
 fi
 
+# EVERY gh query runs through here. On success, its output. On failure, gh's own first
+# error line rides on an "unverifiable" verdict (an auth or token-scope failure reads
+# "HTTP 403 ..."), so a caller showing our last line shows the cause. A failed query is
+# never read as an empty answer: the conclusion query's failure used to read as "no run
+# for this workflow", so the other workflow's green alone passed (release tooling round 1).
+# It runs inside $( ): its `exit 2` leaves only that subshell, so each call adds `|| exit 2`.
+gh_query() {
+    local wf="$1" err out why
+    shift
+    err=$(mktemp)
+    if ! out=$(gh run list "$@" 2>"$err"); then
+        why=$(awk 'NF { print; exit }' "$err" | cut -c1-120)
+        rm -f "$err"
+        echo "ci-green: gh query failed for $wf (${why:-no error text}) — treating as unverifiable" >&2
+        exit 2
+    fi
+    rm -f "$err"
+    printf '%s' "$out"
+}
+
 any_green=0
 for wf in "${GATING_WORKFLOWS[@]}"; do
     # Still-running run for this commit+workflow → unverifiable (pending).
-    pending=$(gh run list --repo "$repo" --workflow "$wf" --commit "$sha" \
-        --json status --jq '[.[] | select(.status != "completed")] | length' 2>/dev/null || echo "err")
-    if [ "$pending" = "err" ]; then
-        echo "ci-green: gh query failed for $wf — treating as unverifiable" >&2
-        exit 2
-    fi
+    pending=$(gh_query "$wf" --repo "$repo" --workflow "$wf" --commit "$sha" \
+        --json status --jq '[.[] | select(.status != "completed")] | length') || exit 2
     if [ "${pending:-0}" -gt 0 ]; then
         echo "ci-green: $wf has an in-progress/queued run for $sha (pending)"
         exit 2
     fi
     # Most recent COMPLETED run of THIS workflow for THIS commit.
-    conclusion=$(gh run list --repo "$repo" --workflow "$wf" --commit "$sha" \
-        --status completed --limit 1 --json conclusion --jq '.[0].conclusion // ""' 2>/dev/null || echo "")
+    conclusion=$(gh_query "$wf" --repo "$repo" --workflow "$wf" --commit "$sha" \
+        --status completed --limit 1 --json conclusion --jq '.[0].conclusion // ""') || exit 2
     if [ -z "$conclusion" ]; then
         # No run for this workflow — likely paths-ignored (doc-only). Not a
         # red; just nothing to assert from this workflow.

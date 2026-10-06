@@ -41,6 +41,12 @@ Edit `pyproject.toml`:
 version = "x.y.z-dev"  →  version = "x.y.z"
 ```
 
+Then relock, OFFLINE: `uv lock --offline`. uv.lock records the project's own version, and CI's required
+`config-validate` runs `uv lock --check`, so a bump without the relock turns main red.
+The relock must change ONLY sibyl's own `version` line in uv.lock; anything else means
+main's lock was not current, which is fixed in a reviewed PR first. So does a relock
+that needs the network.
+
 ### 3. Finalize CHANGELOG
 
 Move the `[Unreleased]` section to a new `[x.y.z] — YYYY-MM-DD` section.
@@ -56,11 +62,10 @@ git log v<previous>..HEAD --shortstat | \
 ### 4. Commit, tag, push
 
 ```bash
-git add pyproject.toml CHANGELOG.md
+git add pyproject.toml uv.lock CHANGELOG.md
 git commit -m "chore(release): vX.Y.Z"
 git tag -s vX.Y.Z -m "vX.Y.Z"   # -s requires Yubikey signing
-git push origin main
-git push origin vX.Y.Z
+git push --atomic origin main vX.Y.Z   # main and the tag together, or neither
 ```
 
 ### 5. Publish GitHub release
@@ -72,7 +77,21 @@ gh release create vX.Y.Z \
   --notes-file <(awk '/^## \[X\.Y\.Z\]/,/^## \[/{if (!/^## \[/ || $0 ~ /^## \[X\.Y\.Z\]/) print}' CHANGELOG.md)
 ```
 
-Or use `scripts/release.sh vX.Y.Z` once Phase B2 lands.
+Or use `scripts/release.sh vX.Y.Z`, which does steps 2–5, the relock and its guard
+included. Until its release commit succeeds, any exit (a refusal, an error, Ctrl-C,
+SIGTERM, a failed commit such as a signing timeout) unstages and restores pyproject.toml,
+uv.lock and CHANGELOG.md. If a restore fails, the script says so, keeps the backups and
+prints the commands that restore them.
+
+**If the tag or the push fails after the release commit**, the commit is LOCAL only: the
+push is atomic, so origin is untouched. Undo it with `git reset --hard origin/main`, plus
+`git tag -d vX.Y.Z` if the tag was made (release.sh prints the exact line), then fix the
+cause and re-run.
+
+**Schedule the cut and its deploy outside the merge quiet windows** (12:30–17:00Z daily;
+Sun 20:00 – Mon 04:30 EDT). The release commit changes uv.lock, so gmk's post-merge
+hook DEFERS every daemon restart (`venv_lock_mismatch`, `scripts/restart_stale_daemons.sh`)
+until a manual `scripts/deploy-local.sh`.
 
 ### 6. Post-release: bump pyproject to next `-dev`
 
@@ -81,6 +100,8 @@ Open a follow-up PR:
 ```
 version = "X.Y.Z"  →  version = "X.Y.(Z+1)-dev"
 ```
+
+and relock (`uv lock --offline`) in the same PR, for the same reason as step 2.
 
 So the in-tree version always points to "what's next, not what shipped."
 

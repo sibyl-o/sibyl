@@ -572,12 +572,17 @@ check_c11() {
         record C11 SKIP "git fetch failed; cached origin/main ${sha:0:8} may be stale (can't verify CI is green for the real tip)"
         return
     fi
-    scripts/ci_green_check.sh "$sha" "$REPO" >/dev/null 2>&1
+    # Keep the check's LAST output line (stdout and stderr): it names WHY. Discarding it
+    # left the nightly board's C11 at SKIP in 67 of 68 posted tables with no cause to
+    # read (v1.1.1 scan, 2026-10-03), while the same check passed under the operator's gh.
+    local out last
+    out=$(scripts/ci_green_check.sh "$sha" "$REPO" 2>&1)
     rc=$?
+    last=$(printf '%s\n' "$out" | awk 'NF { line = $0 } END { print line }' | cut -c1-200)
     case "$rc" in
         0) record C11 PASS "CI gating workflows green for main tip ${sha:0:8} (integration job included; --full for a local run)" ;;
-        1) record C11 FAIL "a gating workflow is red for main tip ${sha:0:8}" ;;
-        *) record C11 SKIP "CI state unverifiable for main tip ${sha:0:8} (run pending or no runs)" ;;
+        1) record C11 FAIL "a gating workflow is red for main tip ${sha:0:8}: ${last:-no output}" ;;
+        *) record C11 SKIP "CI state unverifiable for main tip ${sha:0:8}: ${last:-no output from ci_green_check (rc=$rc)}" ;;
     esac
 }
 
