@@ -112,7 +112,10 @@ ops = [
     "prometheus-api-client>=0.7.2",
 ]
 serving = ["grpcio>=1.81.1", "grpcio-tools>=1.81.1", "protobuf>=4.25"]
-rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.6.0"]  # GHSA-jhr6-gm9c-rqjv (CRITICAL), fixed in 5.6.0
+# sentence-transformers: >=5.6.0 clears GHSA-jhr6-gm9c-rqjv (CRITICAL). <6 because a plain relock
+# otherwise jumps to the 6.x MAJOR line, which needs its own review; Dependabot will propose
+# raising the cap when it is ready.
+rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.6.0,<6"]
 # Sentry error reporting + light tracing. Imported lazily and fail-soft in
 # sibyl.observability, so this extra is optional everywhere; enabled at runtime
 # only when SENTRY_DSN is set. The [fastapi] marker pulls the dashboard integration.

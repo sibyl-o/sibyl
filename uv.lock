@@ -3597,7 +3597,7 @@ requires-dist = [
     { name = "scikit-learn", marker = "extra == 'nfl'", specifier = ">=1.9.0" },
     { name = "scipy", marker = "extra == 'nfl'", specifier = ">=1.17.1" },
     { name = "sdnotify", specifier = ">=0.3.2" },
-    { name = "sentence-transformers", marker = "extra == 'rag'", specifier = ">=5.6.0" },
+    { name = "sentence-transformers", marker = "extra == 'rag'", specifier = ">=5.6.0,<6" },
     { name = "sentry-sdk", extras = ["fastapi"], marker = "extra == 'observability'", specifier = ">=2.66.1" },
     { name = "shap", marker = "extra == 'crypto-ml'", specifier = ">=0.52.0" },
     { name = "sibyl", extras = ["claude", "nfl", "mlb", "fomc-nlp", "dashboard", "crypto-ml", "deep", "ibkr", "public", "db", "duckdb", "rl", "serving", "rag", "prefect", "ops", "openclaw", "observability"], marker = "extra == 'prod'" },
