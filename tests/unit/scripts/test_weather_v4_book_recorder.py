@@ -398,6 +398,73 @@ def test_a_book_burst_suspends_rest_keeps_ws_and_resumes_after_30_quiet_minutes(
     assert any("REST suspend" in ln for ln in lines) and any("REST resume" in ln for ln in lines)
 
 
+def test_while_rest_is_suspended_the_ws_keeps_recording_repairing_and_reconnecting(tmp_path):
+    """A suspension stops REST only. The open WebSocket still records every frame on both
+    channels, still repairs a gap (get_snapshot) and a terminal error (resubscribe), and a
+    reconnect resubscribes from the CACHED tickers; not one REST request is sent."""
+    import pyarrow.parquet as pq
+
+    def journal(unit, after):
+        if unit == "sibyl-paper-weather":
+            return ["Rate limited (attempt 1), backing off 500ms"], after + 1
+        return [], after
+
+    r, http, _ = _recorder(tmp_path, Http(markets=_two_legs()), journal=journal)
+    _subscribed(r)
+    r.trip_check()
+    assert r.susp.suspended
+    n = len(r.ws.sent)
+    trade = {"market_ticker": "N1", "taker_side": "yes", "yes_price_dollars": "0.9600",
+             "count_fp": "3.00"}  # fmt: skip
+
+    async def feed():
+        await r.handle(_snapshot(7, 1))
+        await r.handle(_delta(7, 2))
+        await r.handle(json.dumps({"type": "trade", "sid": 8, "seq": 1, "msg": trade}))
+        await r.handle(_delta(7, 5))  # a gap: 2 -> 5
+        await r.handle(json.dumps({"type": "error", "sid": 7, "msg": {"code": 10, "msg": "x"}}))
+        await r.discover()
+        await r.qa_round()
+
+    asyncio.run(feed())
+    assert r.susp.suspended and http.requests == [] and r.stats["rest_skipped"] >= 21
+    assert [c["cmd"] for c in r.ws.sent[n:]] == [
+        "update_subscription", "unsubscribe", "subscribe", "subscribe",
+    ]  # fmt: skip
+    assert r.ws.sent[n]["params"]["action"] == "get_snapshot"
+    rows = pq.read_table(r.sink.flush()).to_pylist()
+    ws = [(x["type"], x["seq"]) for x in rows if x["kind"] == "ws"]
+    assert {("orderbook_snapshot", 1), ("orderbook_delta", 2), ("trade", 1),
+            ("orderbook_delta", 5)} <= set(ws)  # fmt: skip
+
+    class Done(Exception):
+        pass
+
+    socks: list[FakeWS] = []
+
+    def connect(*a, **k):
+        if socks:
+            raise Done
+        socks.append(FakeWS())  # empty: its first recv closes the connection
+
+        class CM:
+            async def __aenter__(self):
+                return socks[-1]
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return CM()
+
+    r.connect = connect
+    with pytest.raises(Done):
+        asyncio.run(r.ws_loop())
+    assert [(c["cmd"], c["params"]["market_tickers"]) for c in socks[0].sent] == [
+        ("subscribe", ["N1", "N2"]), ("subscribe", ["N1", "N2"]),
+    ]  # fmt: skip
+    assert r.susp.suspended and http.requests == [] and r.stats["ws_reconnects"] == 1
+
+
 def test_unreadable_journals_suspend_then_stop_on_the_third(tmp_path):
     r, _, _ = _recorder(tmp_path, journal=lambda unit, after: None)
     r.trip_check()
