@@ -81,7 +81,7 @@ cites the PRs it rests on.
   `docs/VENUE_FACTS.md` and `docs/adr/evidence/2026-09-30-kalshi-archive.md` record what
   was fetched. No criterion's text changes. The operator accepted the correction on
   2026-10-06 ("Yes, accept both"), together with low-volume lookups of the archive from
-  gmk when a live market page has vanished; ADR-026's erratum records the acceptance, and
+  gmk when a live market page has vanished. Both ADRs' errata record the acceptance, and
   the policy is recorded on issue #2420.
 
 ### Release tooling: `just release-check-v11`
