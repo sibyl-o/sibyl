@@ -11,6 +11,15 @@ dependencies = [
 [project.scripts]
 expert-panel = "server:main"
 
+# Security floor for a TRANSITIVE dependency, the repo root's [tool.uv] convention: a
+# lock-only bump leaves the spec permitting the vulnerable version on the next resolve.
+[tool.uv]
+constraint-dependencies = [
+    # pyjwt: GHSA-ffc3-869f-jxw9 (CRITICAL) plus five HIGH advisories, all patched in
+    # 2.14.0. Reaches this tool via mcp. Drop it when mcp no longer pulls pyjwt.
+    "pyjwt>=2.14.0",
+]
+
 # Self-contained pytest config: stops rootdir discovery from climbing to the repo-root
 # pyproject (whose addopts require plugins this tool env doesn't carry). Run tests with:
 #   uv run --directory tools/mcp-expert-panel --with pytest python -m pytest -q
