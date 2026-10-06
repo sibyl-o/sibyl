@@ -525,9 +525,9 @@ def test_a_blind_tripwire_stops_with_5_and_writes_no_stopped(tmp_path, row):
     assert e.value.code == 5 and f.urls == [] and not (tmp_path / "STOPPED").exists()
 
 
-def test_a_hit_in_either_book_or_either_column_fires():
+def test_a_sticky_hit_in_either_book_fires():  # the skip column: the 2026-10-06 section
     for row in (
-        {UNITS[0]: (5, 0, 1), UNITS[1]: (5, 0, 0)},
+        {UNITS[0]: (5, 1, 0), UNITS[1]: (5, 0, 0)},
         {UNITS[0]: (5, 0, 0), UNITS[1]: (5, 1, 0)},
     ):
         f = Fake(trip_rows=row)
@@ -579,23 +579,24 @@ def test_gmk_tripwire_counts_errors_only_in_the_counting_window(monkeypatch):
     assert [u for u, _ in seen] == UNITS and all(s == NOW - timedelta(minutes=60) for _, s in seen)
 
 
-def test_book_errors_counts_every_nws_failure_but_a_404():
+def test_book_errors_sorts_every_counted_line_and_ignores_a_404():
     lines = [
         "IEM fallback failed for KMDW/2026-10-02",
         "NWS fetch failed for chicago/2026-10-02: ",  # httpx ReadTimeout: an EMPTY message
         "NWS fetch failed for denver/2026-10-02: Client error '429 Too Many Requests' for url 'x'",
         "NWS fetch failed for miami/2026-10-02: Server error '503 Service Unavailable' for url 'x'",
         "NWS fetch failed for nyc/2026-10-02: Client error '404 Not Found' for url 'x'",
-        "NWS fetch failed for la/2026-10-02: trace=a1f404b",  # 404 inside a word: still counted
-        "NWS fetch failed for sf/2026-10-02: trace=404abc",  # 404 starting a word: still counted
+        "NWS fetch failed for la/2026-10-02: trace=a1f404b",  # an unknown cause: sticky
+        "NWS fetch failed for sf/2026-10-02: trace=404abc",  # an unknown cause: sticky
         "METAR fetch failed for la (KLAX): 503",  # api.weather.gov, PR-C's tripwire, not this one
     ]
-    assert cap.book_errors(lines) == (1, 5)
+    # sticky: the IEM fallback, the 429, la, sf; skip: the empty timeout, the 503; the 404: none
+    assert cap.book_errors(lines) == (4, 2)
     assert cap.book_errors([]) == (0, 0)
 
 
 @pytest.mark.enable_socket
-def test_a_real_httpx_read_timeout_prints_an_empty_message_and_still_counts():
+def test_a_real_httpx_read_timeout_prints_an_empty_message_and_skips():
     import asyncio
 
     import httpx
@@ -619,7 +620,7 @@ def test_a_real_httpx_read_timeout_prints_an_empty_message_and_still_counts():
         srv.close()
     assert isinstance(exc, httpx.ReadTimeout)
     line = f"NWS fetch failed for chicago/2026-10-02: {exc}"  # the book's logger format
-    assert cap.book_errors([line]) == (0, 1)
+    assert cap.book_errors([line]) == (0, 1) and cap.book_class(line) == "skip"
 
 
 def test_journal_json_reads_the_user_journal_in_utc_and_fails_closed(monkeypatch):
@@ -1179,13 +1180,15 @@ def test_an_in_window_book_error_produces_non_zero_columns(monkeypatch):
     ]
     monkeypatch.setattr(cap, "journal_json", lambda unit, since: entries)
     row = cap.gmk_tripwire(NOW - timedelta(minutes=5), NOW - timedelta(minutes=30))
-    assert row == {UNITS[0]: (4, 1, 1), UNITS[1]: (4, 1, 1)}
+    assert row == {UNITS[0]: (4, 2, 0), UNITS[1]: (4, 2, 0)}  # the IEM fallback and the 403
 
 
-def test_404_needs_both_word_boundaries_to_be_excluded():
-    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: trace=x404"]) == (0, 1)
-    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: trace=404x"]) == (0, 1)
-    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: 404"]) == (0, 0)
+def test_a_404_is_excluded_only_through_httpx_status_phrase():
+    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: trace=x404"]) == (1, 0)
+    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: trace=404x"]) == (1, 0)
+    assert cap.book_errors(["NWS fetch failed for x/2026-10-02: 404"]) == (1, 0)  # was exempt
+    line = "NWS fetch failed for x/2026-10-02: Client error '404 Not Found' for url 'x'"
+    assert cap.book_errors([line]) == (0, 0)
 
 
 # T5 pins ────────────────────────────────────────────────────────────────────────────────
@@ -1588,3 +1591,232 @@ def test_a_failed_temp_write_leaves_the_old_join_intact(monkeypatch, tmp_path):
     with pytest.raises(OSError):
         cap.put_atomic(p, "new")
     assert p.read_text() == "old" and list(p.parent.iterdir()) == [p]
+
+
+# ═══ the gentler stop-check (tau, operator-approved 2026-10-06) ═════════════════════════
+# A book's NWS timeout or 5xx SKIPS the run (exit 7, no STOPPED, the watermark advances);
+# an IEM fallback failure, a 403/429, any other 4xx, the settler's cause-less line and any
+# unknown shape stay a sticky STOPPED.
+
+_NWS_LOGGER = "sibyl.domains.weather.data.nws_fetcher"
+#: Today's four lines, VERBATIM from the books' journals (MESSAGE, -o json, read 2026-10-06).
+TODAY_1006 = [
+    '{"event": "NWS fetch failed for LAX/2026-10-05: ", "logger": "sibyl.domains.weather.data.nws_fetcher", "level": "warning", "timestamp": "2026-10-06T12:01:26.254809Z"}',  # noqa: E501
+    '{"event": "NWS fetch failed for DEN/2026-10-05: ", "logger": "sibyl.domains.weather.data.nws_fetcher", "level": "warning", "timestamp": "2026-10-06T13:00:18.166713Z"}',  # noqa: E501
+    '{"event": "NWS fetch failed for DEN/2026-10-05: ", "logger": "sibyl.domains.weather.data.nws_fetcher", "level": "warning", "timestamp": "2026-10-06T13:00:23.258808Z"}',  # noqa: E501
+    '{"event": "NWS fetch failed for LAX/2026-10-05: ", "logger": "sibyl.domains.weather.data.nws_fetcher", "level": "warning", "timestamp": "2026-10-06T13:00:33.282823Z"}',  # noqa: E501
+]
+_URL = "https://api.weather.gov/stations/KDEN/observations?start=2026-10-04T12:00:00Z"
+
+
+def _sl(event, logger=_NWS_LOGGER, **extra):
+    """A book's structlog JSON line, in the shape the journal holds."""
+    rec = {"event": event, "logger": logger, "level": "warning"}
+    rec.update(extra, timestamp="2026-10-06T13:00:23.258808Z")
+    return json.dumps(rec)
+
+
+def _nws(cause):
+    return _sl(f"NWS fetch failed for DEN/2026-10-05: {cause}")
+
+
+def _status(code, phrase, kind=None):
+    kind = kind or ("Server error" if code >= 500 else "Client error")
+    more = f"https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/{code}"
+    return _nws(f"{kind} '{code} {phrase}' for url '{_URL}'\nFor more information check: {more}")
+
+
+@pytest.mark.parametrize(
+    ("line", "cls"),
+    [
+        (TODAY_1006[0], "skip"),  # httpx ReadTimeout: an EMPTY text
+        (_nws("timed out"), "skip"),
+        (_nws("The read operation timed out"), "skip"),
+        (_status(500, "Internal Server Error"), "skip"),
+        (_status(502, "Bad Gateway"), "skip"),
+        (_status(503, "Service Unavailable"), "skip"),
+        (_status(504, "Gateway Timeout"), "skip"),
+        (_status(599, "Unknown"), "skip"),
+        (_status(403, "Forbidden"), "sticky"),
+        (_status(429, "Too Many Requests"), "sticky"),
+        (_status(400, "Bad Request"), "sticky"),
+        (_status(401, "Unauthorized"), "sticky"),
+        (_status(408, "Request Timeout"), "sticky"),
+        (_status(499, "Unknown"), "sticky"),
+        (_status(301, "Moved Permanently", "Redirect response"), "sticky"),
+        (_status(404, "Not Found"), None),
+        (_nws("[Errno 111] Connection refused"), "sticky"),  # a ConnectError: maybe a block
+        (_nws("All connection attempts failed"), "sticky"),
+        (_nws("[Errno -3] Temporary failure in name resolution"), "sticky"),
+        (_nws("Expecting value: line 1 column 1 (char 0)"), "sticky"),  # an unknown cause
+        (_sl("IEM fallback failed for KDEN/2026-10-05", exception="Traceback…"), "sticky"),
+        (
+            _sl(
+                "weather_settler: NWS fetch failed for DEN/2026-10-05",
+                logger="sibyl.cli.factory",
+                exception="Traceback… httpx.ReadTimeout",
+            ),
+            "sticky",
+        ),  # the settler's line carries no inline cause
+        (_sl("NWS fetch failed"), "sticky"),  # an unknown shape
+        (_sl("weather_settler: NWS fetch failed for DEN/2026-10-05: "), "sticky"),  # not anchored
+        (_sl("NWS fetch failed for DEN/2026-10-05: x", exception="Traceback…"), "sticky"),
+        (json.dumps({"msg": "NWS fetch failed for DEN/2026-10-05: "}), "sticky"),  # no event
+        ("NWS fetch failed for DEN/2026-10-05: ", "skip"),  # plain text: the same rules
+        ("NWS fetch failed for DEN/2026-10-05: Client error '429 Too Many' for url 'x'", "sticky"),
+        (_sl("Fetched 12 observations for DEN"), None),
+        (_sl("METAR fetch failed for la (KLAX): 503"), None),  # PR-C's family, not this one
+        ("ok", None),
+    ],
+)
+def test_book_class_reads_the_structlog_event_and_httpx_status_phrase(line, cls):
+    assert cap.book_class(line) == cls
+
+
+def test_todays_four_timeouts_skip_instead_of_stopping(monkeypatch, tmp_path):
+    entries = [(T0_US - (40 - i) * 1_000_000, m) for i, m in enumerate(TODAY_1006)]
+    entries.append((T0_US, "ok"))
+    monkeypatch.setattr(cap, "journal_json", lambda unit, since: entries)
+    row = cap.gmk_tripwire(NOW - timedelta(minutes=5), NOW - timedelta(minutes=30))
+    assert row == {u: (5, 0, 4) for u in UNITS}
+    r = cap.Runner(
+        tmp_path, fetch=Fake().fetch, trip=cap.gmk_tripwire, out=lambda s: None, now=lambda: NOW
+    )
+    with pytest.raises(cap.Stop) as e:
+        r.check_trip(NOW - timedelta(minutes=5))
+    assert e.value.code == cap.SKIP_EXIT == 7 and not (tmp_path / "STOPPED").exists()
+
+
+def test_a_status_digit_outside_httpx_phrase_never_moves_the_class():
+    url_404 = f"{_URL}&end=2026-10-06T12:00:00Z&x=404"
+    assert cap.book_class(_nws(f"Client error '429 Too Many Requests' for url '{url_404}'")) == (
+        "sticky"
+    )  # the old `\b404\b` over the whole line exempted this 429
+    assert (
+        cap.book_class(_nws(f"Server error '503 Service Unavailable' for url '{_URL}&x=429'"))
+        == "skip"
+    )
+    assert cap.book_class(_sl("NWS fetch failed for DEN/2026-10-05: ", pid=403, trace="429")) == (
+        "skip"
+    )
+    assert cap.book_class(_nws("404")) == "sticky"  # a bare 404 is no longer an exemption
+
+
+def test_book_errors_counts_sticky_and_skip_lines():
+    lines = [*TODAY_1006, _status(503, "Service Unavailable"), _status(404, "Not Found")]
+    assert cap.book_errors(lines) == (0, 5)
+    assert cap.book_errors([*lines, _status(429, "Too Many Requests")]) == (1, 5)
+    assert cap.book_errors([]) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("row", "code", "latched"),
+    [
+        ({UNITS[0]: (5, 0, 2), UNITS[1]: (5, 0, 0)}, 7, False),
+        ({UNITS[0]: (5, 0, 0), UNITS[1]: (5, 0, 1)}, 7, False),
+        ({UNITS[0]: (5, 1, 0), UNITS[1]: (5, 0, 0)}, 3, True),
+        ({UNITS[0]: (5, 0, 0), UNITS[1]: (5, 1, 0)}, 3, True),
+        ({UNITS[0]: (5, 1, 3), UNITS[1]: (5, 0, 0)}, 3, True),  # sticky outranks skip
+        ({UNITS[0]: (5, 0, 3), UNITS[1]: (5, 1, 0)}, 3, True),  # ... across the books too
+        ({UNITS[0]: (0, 0, 3), UNITS[1]: (5, 0, 0)}, 5, False),  # blind outranks both
+    ],
+)
+def test_check_trip_precedence_is_blind_then_sticky_then_skip(tmp_path, row, code, latched):
+    r = _runner(tmp_path, Fake(trip_rows=row))
+    with pytest.raises(cap.Stop) as e:
+        r.check_trip(NOW)
+    assert e.value.code == code and (tmp_path / "STOPPED").exists() is latched
+
+
+def _slow(f, rows):
+    """A trip that returns ``rows[i]`` on its i-th call (the last one repeats) and takes 2 min,
+    recording each check's START."""
+    began: list[datetime] = []
+
+    def trip(count_since, control_since):
+        f.trips.append((count_since, control_since))
+        began.append(f.clock.t)
+        f.clock.t += timedelta(minutes=2)
+        return rows[min(len(began), len(rows)) - 1]
+
+    f.trip = trip
+    return began
+
+
+CLEAN = {u: (9, 0, 0) for u in UNITS}
+SKIP = {UNITS[0]: (9, 0, 4), UNITS[1]: (9, 0, 0)}
+FIRE = {UNITS[0]: (9, 1, 0), UNITS[1]: (9, 0, 0)}
+
+
+def test_a_precheck_skip_sends_nothing_latches_nothing_and_advances_the_watermark(tmp_path):
+    f = Fake()
+    began = _slow(f, [SKIP])
+    with pytest.raises(cap.Stop) as e:
+        _daily(tmp_path, f)
+    assert e.value.code == 7 and f.urls == [] and not (tmp_path / "STOPPED").exists()
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert len(began) == 1 and state["last_end"] == began[0].isoformat()  # its START
+
+
+def test_a_mid_run_skip_stops_the_requests_and_advances_to_the_last_skip(tmp_path):
+    f = Fake()
+    began = _slow(f, [CLEAN, SKIP])  # the precheck is clean; the check after 6 requests skips
+    with pytest.raises(cap.Stop) as e:
+        _daily(tmp_path, f)
+    assert e.value.code == 7 and len(f.urls) == 6 and not (tmp_path / "STOPPED").exists()
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert len(began) == 3 and state["last_end"] == began[2].isoformat()  # the final check's
+
+
+def test_a_skip_then_a_sticky_final_check_latches_and_never_advances_past_it(tmp_path):
+    f = Fake()
+    began = _slow(f, [CLEAN, SKIP, FIRE])
+    with pytest.raises(cap.Stop) as e:
+        _daily(tmp_path, f)
+    assert e.value.code == 7 and "tripwire" in (tmp_path / "STOPPED").read_text()
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["last_end"] == began[1].isoformat()  # the skip's start, before the hit
+
+
+def test_a_skip_after_a_hit_never_moves_the_watermark_past_the_hit(tmp_path):
+    f = Fake()
+    _slow(f, [CLEAN, FIRE, SKIP])  # the mid check fires; an (artificial) final check skips
+    with pytest.raises(cap.Stop) as e:
+        _daily(tmp_path, f)
+    assert e.value.code == 3 and (tmp_path / "STOPPED").exists()
+    assert not (tmp_path / "state.json").exists()  # last_end stays where it was: unset
+
+
+def test_after_a_skip_the_next_run_counts_from_the_skip_and_decides_afresh(tmp_path):
+    f = Fake()
+    began = _slow(f, [SKIP])
+    with pytest.raises(cap.Stop):
+        _daily(tmp_path, f)
+    f.clock.t += timedelta(hours=20)  # the next day's run: the condition is gone
+    f2 = Fake()
+    f2.clock.t = f.clock.t
+    _slow(f2, [CLEAN])
+    assert _daily(tmp_path, f2)[1] and f2.urls  # it proceeds
+    assert f2.trips[0][0] == began[0]  # the precheck counts from the skip, not from before it
+    f3 = Fake()
+    f3.clock.t = NOW + timedelta(days=1)  # 10-03 is ready: the run has work again
+    assert f3.clock.t > f2.clock.t
+    began3 = _slow(f3, [SKIP])  # a persistent condition writes NEW lines: it keeps skipping
+    with pytest.raises(cap.Stop) as e:
+        _daily(tmp_path, f3)
+    assert e.value.code == 7 and f3.urls == [] and not (tmp_path / "STOPPED").exists()
+    assert json.loads((tmp_path / "state.json").read_text())["last_end"] == began3[0].isoformat()
+
+
+def test_main_says_skipped_with_exit_7_and_stopped_when_a_latch_exists(
+    monkeypatch, tmp_path, capsys
+):
+    def skip(r):
+        raise cap.Skip("4 book NWS timeouts")
+
+    monkeypatch.setattr(cap, "run_daily", skip)
+    assert cap.main(["--root", str(tmp_path), "daily"]) == 7
+    assert "v4-forward SKIPPED (7): 4 book NWS timeouts" in capsys.readouterr().out
+    (tmp_path / "STOPPED").write_text("x tripwire\n")
+    assert cap.main(["--root", str(tmp_path), "daily"]) == 7
+    assert "v4-forward STOPPED (7)" in capsys.readouterr().out  # never "SKIPPED" over a latch
