@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """v4-next Kalshi order-book recorder on gmk (GMK_CAPTURE_PLAN §3; tau's rulings §7; #2445;
-round-1 fold 2026-10-06). The runtime half; the rules live in
+round-1 and round-2 folds 2026-10-06). The runtime half; the rules live in
 ``sibyl.research.weather_v4.book_recorder``.
 
 WHAT RUNS, on one event loop that nothing blocks (the journal reads and the parquet writes run
 in worker threads):
 - ONE authenticated WebSocket, subscribed to ``orderbook_delta`` and ``trade`` for the open
-  legs of the 20 KXHIGH series (one subscription per series and channel). Only the WebSocket
-  task sends commands: discovery marks a changed series dirty, and the WebSocket task
-  (un)subscribes it.
+  legs of the 20 KXHIGH series (one subscription per series and channel). ONE owner sends
+  every command, the WebSocket task's pump. Discovery marks a changed series dirty. The frame
+  reader marks a terminal-code series dirty and queues a gap's snapshot request. Each
+  (series, channel) carries a subscription generation, and a late ack for a superseded
+  generation is unsubscribed. No command ever carries an empty ``market_tickers``.
 - Hourly discovery: one ``GET /markets?series_ticker=…&status=open&limit=200`` per series
   (20 an hour).
 - QA: ONE continuous rotation through the open legs, one ``GET /markets/{ticker}/orderbook``
   every 120 s (30 an hour).
 - Every 60 s, the book-side tripwire reads the frozen weather books' journals (read-only, by
   journald cursor), with #2472's 30-minute positive control.
-- Every 5 minutes, an append-only parquet write under ``--root``.
+- Every 5 minutes, an append-only parquet write under ``--root``. Writes are serialized, and
+  the in-flight one is owned until settled. Publication (``os.link``) is the commit point.
 - One ``v4-forward SUMMARY recorder`` line per America/New_York day, plus a ``final`` one at
   exit.
 
@@ -23,8 +26,11 @@ It never places, amends or cancels an order. Nothing from ``sibyl.exchanges`` is
 the module docstring), and a test pins that in a fresh interpreter. No api.weather.gov, no IEM.
 
 Exit codes:
-- 0: stopped by SIGTERM/SIGINT;
-- 1: a crash. The unit restarts it after 120 s, with at most three starts an hour;
+- 0: stopped by SIGTERM/SIGINT. The stop awaits the in-flight write and makes one final write
+  (each well under a second: a 50k-row write measured 61 ms), while a journal read already
+  under way finishes in its thread (bounded at 20 s), all inside the unit's TimeoutStopSec=60;
+- 1: a crash, or a final write that failed (its rows are logged as lost). The unit restarts
+  it after 120 s, with at most three starts an hour;
 - 2: a config error (the key: fail closed);
 - 3: a tripwire stopped it for good. It wins over anything else that ended in the same wakeup.
   The unit's ``RestartPreventExitStatus`` keeps it down until tau reads the journal.
@@ -125,10 +131,13 @@ class Recorder:
         self.resubs = br.RateWindow(br.MAX_RESUBSCRIBES_PER_HOUR)
         self.reconnects = br.RateWindow(br.MAX_RECONNECTS_PER_HOUR)
         self.tickers: dict[str, list[str]] = {}
-        self.dirty: set[str] = set()
+        self.dirty: set[str] = set()  # series to (re)subscribe
+        self.snap_q: dict[int, str] = {}  # sid -> series: queued gap snapshot requests
+        self.orphans: set[int] = set()  # sids acked for a superseded generation
+        self.gen: dict[tuple[str, str], int] = {}  # (series, channel) -> subscription generation
         self.wake: asyncio.Event | None = None  # made per connection, inside the running loop
         self.sids: dict[tuple[str, str], int] = {}
-        self.pending: dict[int, tuple[str, str]] = {}
+        self.pending: dict[int, tuple[str, str, int]] = {}  # cmd id -> (series, channel, gen)
         self.last_seq: dict[int, int] = {}
         self.ws: Any = None
         self.cmd_id = 0
@@ -141,12 +150,24 @@ class Recorder:
         self.stats: Counter[str] = Counter()
         self.stats_day: date = civil_day(now(), Basis.KALSHI_ET)
         self._last_rest: float | None = None
+        self.inflight: tuple[asyncio.Future[Any], list[dict]] | None = None  # the owned write
+        self._locks: dict[str, tuple[Any, asyncio.Lock]] = {}
 
     # ── bookkeeping ──────────────────────────────────────────────────────────────────
 
     def event(self, what: str) -> None:
+        what = br.encodable(what)  # venue text may carry a lone surrogate
         self.out(f"v4-forward recorder: {what}")
         self.sink.add(recv_ns=time.time_ns(), kind="event", type="event", raw=what.encode())
+
+    def _lock(self, name: str) -> asyncio.Lock:
+        """A lock bound to the running loop (an asyncio.Lock binds to its first loop)."""
+        loop = asyncio.get_running_loop()
+        held = self._locks.get(name)
+        if held is None or held[0] is not loop:
+            held = (loop, asyncio.Lock())
+            self._locks[name] = held
+        return held[1]
 
     def transition(self, change: str | None, why: str) -> None:
         if change is None:
@@ -191,29 +212,30 @@ class Recorder:
         """(the body's bytes as received, its JSON), or None: suspended, or any failure that is
         not a stop (logged)."""
         br.check_request("GET", path)
-        if not self.susp.rest_allowed:
-            self.stats["rest_skipped"] += 1
-            return None
-        if self._last_rest is not None:
-            gap = REST_GAP_S - (self.monotonic() - self._last_rest)
-            if gap > 0:
-                await self.sleep(gap)
-            if not self.susp.rest_allowed:  # a suspension may have begun during the wait
+        async with self._lock("rest"):  # ONE admission: discovery and QA never interleave
+            if not self.susp.rest_allowed:
                 self.stats["rest_skipped"] += 1
                 return None
-        self._last_rest = self.monotonic()
-        self.stats["rest_calls"] += 1
-        try:
-            r = await self.http.get(
-                br.REST_BASE + path,
-                params=params,
-                headers=self.signer.headers("GET", path),
-                timeout=30,
-            )
-        except httpx.HTTPError as exc:
-            self.stats["rest_network_errors"] += 1
-            self.event(f"REST network error {type(exc).__name__} on {path}")
-            return None
+            if self._last_rest is not None:
+                gap = REST_GAP_S - (self.monotonic() - self._last_rest)
+                if gap > 0:
+                    await self.sleep(gap)
+                if not self.susp.rest_allowed:  # a suspension may have begun during the wait
+                    self.stats["rest_skipped"] += 1
+                    return None
+            self._last_rest = self.monotonic()
+            self.stats["rest_calls"] += 1
+            try:
+                r = await self.http.get(
+                    br.REST_BASE + path,
+                    params=params,
+                    headers=self.signer.headers("GET", path),
+                    timeout=30,
+                )
+            except httpx.HTTPError as exc:
+                self.stats["rest_network_errors"] += 1
+                self.event(f"REST network error {type(exc).__name__} on {path}")
+                return None
         kind = br.classify_status(r.status_code)
         if kind == "stop":
             raise br.StopForGood(f"own REST {r.status_code} on {path}")
@@ -294,20 +316,39 @@ class Recorder:
 
     # ── WebSocket (subscribe / unsubscribe / update_subscription get_snapshot only) ──────
 
-    def mark_dirty(self, series: str) -> None:
-        """Ask the WebSocket task to (re)subscribe ``series``; nothing else sends commands."""
-        self.dirty.add(series)
+    def wake_pump(self) -> None:
         if self.wake is not None:
             self.wake.set()
 
+    def mark_dirty(self, series: str) -> None:
+        """Ask the pump to (re)subscribe ``series``."""
+        self.dirty.add(series)
+        self.wake_pump()
+
     async def drain(self) -> None:
-        while self.dirty and self.ws is not None:
-            series = min(self.dirty)
-            self.dirty.discard(series)
-            await self.resubscribe(series)
+        """Send every queued command, orphans first. ONLY the WebSocket task runs this; the
+        frame reader and discovery mark and enqueue."""
+        while self.ws is not None and (self.orphans or self.snap_q or self.dirty):
+            if self.orphans:
+                sid = min(self.orphans)
+                self.orphans.discard(sid)
+                await self.send("unsubscribe", sids=[sid])
+            elif self.snap_q:
+                sid = min(self.snap_q)
+                series = self.snap_q.pop(sid)
+                ticks = self.tickers.get(series) or []
+                if ticks and self.sids.get((series, "orderbook_delta")) == sid:
+                    await self.send(
+                        "update_subscription", sids=[sid], market_tickers=ticks,
+                        action="get_snapshot",
+                    )  # fmt: skip
+            else:
+                series = min(self.dirty)
+                self.dirty.discard(series)
+                await self.resubscribe(series)
 
     async def send(
-        self, cmd: str, *, pending: tuple[str, str] | None = None, **params: Any
+        self, cmd: str, *, pending: tuple[str, str, int] | None = None, **params: Any
     ) -> None:
         if self.ws is None:
             return
@@ -320,23 +361,25 @@ class Recorder:
 
     async def subscribe(self, series: str) -> None:
         ticks = self.tickers.get(series) or []
-        if self.ws is None or not ticks:
+        if self.ws is None or not ticks:  # never market_tickers: []
             return
         for ch in CHANNELS:
+            mine = (series, ch, self.gen.get((series, ch), 0))
             if ch == "orderbook_delta":  # pinned on EVERY orderbook subscribe (br.USE_YES_PRICE)
                 await self.send(
-                    "subscribe", pending=(series, ch), channels=[ch], market_tickers=ticks,
+                    "subscribe", pending=mine, channels=[ch], market_tickers=ticks,
                     use_yes_price=br.USE_YES_PRICE,
                 )  # fmt: skip
             else:
-                await self.send(
-                    "subscribe", pending=(series, ch), channels=[ch], market_tickers=ticks
-                )
+                await self.send("subscribe", pending=mine, channels=[ch], market_tickers=ticks)
 
     async def unsubscribe(self, series: str) -> None:
+        for ch in CHANNELS:  # an ack still in flight for this series is now superseded
+            self.gen[(series, ch)] = self.gen.get((series, ch), 0) + 1
         sids = [self.sids.pop((series, ch)) for ch in CHANNELS if (series, ch) in self.sids]
         for sid in sids:
             self.last_seq.pop(sid, None)
+            self.snap_q.pop(sid, None)
         if sids:
             await self.send("unsubscribe", sids=sids)
 
@@ -347,9 +390,14 @@ class Recorder:
     def series_of(self, sid: int | None) -> tuple[str, str] | None:
         return next((key for key, x in self.sids.items() if x == sid), None)
 
-    async def check_seq(self, typ: object, sid: int | None, seq: int | None) -> None:
+    def current(self, mine: tuple[str, str, int]) -> bool:
+        series, ch, g = mine
+        return g == self.gen.get((series, ch), 0)
+
+    def check_seq(self, typ: object, sid: int | None, seq: int | None) -> None:
         """The venue's per-sid sequence, on EVERY frame that carries a tracked sid and an int
-        seq (ok, error, snapshot, delta, trade). A gap moves the baseline to the new seq."""
+        seq (subscribed, ok, error, snapshot, delta, trade). A gap moves the baseline to the new
+        seq and queues one snapshot request for the pump."""
         key = self.series_of(sid) if sid is not None and seq is not None else None
         if key is None or sid is None or seq is None:
             return
@@ -369,17 +417,17 @@ class Recorder:
         self.stats["seq_gaps"] += 1
         self.event(f"sequence gap on sid {sid} ({key}): {last} -> {seq} ({typ})")
         self.count_rerequest(f"gap on sid {sid}")
-        await self.send(
-            "update_subscription", sids=[sid], market_tickers=self.tickers.get(key[0], []),
-            action="get_snapshot",
-        )  # fmt: skip
+        self.snap_q[sid] = key[0]
+        self.wake_pump()
 
     async def handle(self, raw: str | bytes) -> None:
+        """Record one frame and act on it. It sends nothing: it marks and enqueues for the
+        pump."""
         frame = raw.encode() if isinstance(raw, str) else raw  # stored exactly as received
         recv_ns = time.time_ns()
         try:
             data = json.loads(frame)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:  # nested too deep is malformed, too
             self.stats["ws_unparseable"] += 1
             self.sink.add(recv_ns=recv_ns, kind="ws", raw=frame, parse_error=type(exc).__name__)
             return
@@ -393,18 +441,22 @@ class Recorder:
         typ = data.get("type")
         sid, seq, cid = (br.as_int64(data.get(k)) for k in ("sid", "seq", "id"))
         errors = [
-            f"{k} is not an int64: {str(data.get(k))[:40]!r}"
+            f"{k} is not an int64: {br.encodable(str(data.get(k)))[:40]!r}"
             for k, v in (("sid", sid), ("seq", seq), ("id", cid))
             if v is None and data.get(k) is not None
         ]
         got_msg = data.get("msg")
         msg: dict[str, Any] = got_msg if isinstance(got_msg, dict) else {}
         parsed: dict[str, Any] = {}
-        try:
-            parsed = br.parse_frame(data)
-        except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
-            errors.append(f"{type(exc).__name__}: {exc}")
+        if got_msg is not None and not isinstance(got_msg, dict):  # on ANY frame type
+            errors.append(f"msg is a {type(got_msg).__name__}")
             self.stats["ws_parse_errors"] += 1
+        else:
+            try:
+                parsed = br.parse_frame(data)
+            except (ValueError, KeyError, TypeError, ArithmeticError) as exc:
+                errors.append(f"{type(exc).__name__}: {exc}")
+                self.stats["ws_parse_errors"] += 1
         orderbook = typ in ("orderbook_snapshot", "orderbook_delta")
         convention = br.CONV_WS_BOOK if orderbook else br.CONV_TRADE if typ == "trade" else None
         self.sink.add(
@@ -412,35 +464,47 @@ class Recorder:
             use_yes_price=br.USE_YES_PRICE if orderbook else None,
             price_convention=convention, parse_error="; ".join(errors) or None, **parsed,
         )  # fmt: skip
-        self.stats[f"ws_{typ if isinstance(typ, str) else 'untyped'}"] += 1
+        known = isinstance(typ, str) and typ in br.KNOWN_TYPES  # never a venue-made stats key
+        self.stats[f"ws_{typ}" if known else "ws_other"] += 1
+        code = br.as_int64(msg.get("code")) if typ == "error" else None
+        if code in br.WS_STOP_CODES:  # BEFORE any sequence repair: our own limit or auth
+            self.event(f"WS error frame code={code} msg={str(msg.get('msg'))[:200]!r} sid={sid}")
+            raise br.StopForGood(f"own WS error code {code}: {br.encodable(str(msg.get('msg')))}")
         if typ == "subscribed":
-            pend = self.pending.pop(cid, None) if cid is not None else None
+            mine = self.pending.pop(cid, None) if cid is not None else None
             new_sid = br.as_int64(msg.get("sid"))
             new_sid = sid if new_sid is None else new_sid
-            if pend is not None and new_sid is not None:
-                self.sids[pend] = new_sid
+            if mine is not None and new_sid is not None:
+                if self.current(mine):
+                    self.sids[(mine[0], mine[1])] = new_sid
+                else:  # acked after its subscription was superseded: unsubscribe it
+                    self.stats["obsolete_acks"] += 1
+                    self.event(f"obsolete ack for {mine[:2]} (sid {new_sid}): unsubscribing it")
+                    self.orphans.add(new_sid)
+                    self.wake_pump()
+            self.check_seq(typ, sid, seq)  # after the ack is registered
             return
-        await self.check_seq(typ, sid, seq)
+        self.check_seq(typ, sid, seq)
         if typ != "error":
             return
-        code = br.as_int64(msg.get("code"))
         self.event(
             f"WS error frame code={code} msg={str(msg.get('msg'))[:200]!r} sid={sid} id={cid}"
         )
-        if code in br.WS_STOP_CODES:
-            raise br.StopForGood(f"own WS error code {code}: {msg.get('msg')}")
         rejected = self.pending.pop(cid, None) if cid is not None else None
-        if rejected is not None:  # the venue refused one of our subscribes: retry, windowed
+        if rejected is not None:
+            if not self.current(rejected):  # superseded already: nothing to retry
+                self.stats["obsolete_rejections"] += 1
+                return
             self.stats["subscribe_rejected"] += 1
-            self.event(f"subscribe {rejected} rejected (code {code}): retrying")
-            self.count_rerequest(f"subscribe {rejected} rejected")
+            self.event(f"subscribe {rejected[:2]} rejected (code {code}): retrying")
+            self.count_rerequest(f"subscribe {rejected[:2]} rejected")
             self.mark_dirty(rejected[0])
             return
         key = self.series_of(sid)
         if code in br.WS_TERMINAL_CODES and key is not None:
             self.stats["terminal_resubscribes"] += 1
             self.count_rerequest(f"terminal code {code} on sid {sid}")
-            await self.resubscribe(key[0])
+            self.mark_dirty(key[0])
 
     async def read_frames(self, ws: Any) -> None:
         while True:
@@ -455,11 +519,13 @@ class Recorder:
 
     async def session(self, ws: Any) -> None:
         """One connection: subscribe everything, then read frames while the pump sends what
-        discovery marks. Whichever of the two ends first ends the session."""
+        the reader and discovery queue. Whichever of the two ends first ends the session."""
         self.ws = ws
         self.sids.clear()
         self.pending.clear()
         self.last_seq.clear()
+        self.snap_q.clear()
+        self.orphans.clear()
         self.wake = asyncio.Event()
         self.dirty = set(self.tickers)
         self.event("WS connected")
@@ -563,21 +629,42 @@ class Recorder:
             await self.sleep(seconds)
 
     async def flush(self) -> None:
-        """Write the swapped-out batch in a worker thread; a failed write keeps the batch for
-        the next flush. Then roll the ET day."""
-        rows = self.sink.take()
-        if rows:
-            try:
-                done = await asyncio.to_thread(self.sink.write, rows)
-            except Exception as exc:  # noqa: BLE001 - the batch is kept, the run goes on
-                self.sink.restore(rows)
-                self.stats["flush_errors"] += 1
-                self.event(f"parquet write failed ({type(exc).__name__}); {len(rows)} rows kept")
-            else:
-                if done is not None:
-                    self.stats["files"] += 1
-                    self.stats["bytes"] += done[1]
+        """One serialized write of the swapped-out batch, then the ET-day roll."""
+        async with self._lock("write"):
+            await self._write(self.sink.take())
         self.roll_day()
+
+    async def _write(self, rows: list[dict]) -> bool:
+        """Write ``rows`` in a worker thread. The write is OWNED in ``self.inflight`` until it is
+        settled, so a cancel while it runs (a stop) leaves it to ``run()`` to reconcile. False
+        when it failed (its batch is back in the buffer)."""
+        if not rows:
+            return True
+        task = asyncio.ensure_future(asyncio.to_thread(self.sink.write, rows))
+        self.inflight = (task, rows)
+        await asyncio.wait({task})  # never cancels the write itself
+        return self._settle()
+
+    def _settle(self) -> bool:
+        """Account for the finished in-flight write exactly once."""
+        if self.inflight is None or not self.inflight[0].done():
+            return True
+        task, rows = self.inflight
+        self.inflight = None
+        exc = task.exception()
+        if exc is not None:  # never published: the batch goes back, ahead of newer rows
+            self.sink.restore(rows)
+            self.stats["flush_errors"] += 1
+            self.event(f"parquet write failed ({type(exc).__name__}); {len(rows)} rows kept")
+            return False
+        done = task.result()
+        if done is not None:  # published: DONE, whatever happened after the link
+            path, size, note = done
+            self.stats["files"] += 1
+            self.stats["bytes"] += size
+            if note:
+                self.event(f"{path.name}: {note}")
+        return True
 
     async def run(self, stop: asyncio.Event) -> int:
         self.event("starting")
@@ -606,12 +693,22 @@ class Recorder:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            written = True
             try:
-                await self.flush()
-            except Exception as exc:  # noqa: BLE001 - a stop for good keeps its exit 3
-                if code != 3:
-                    raise
-                self.out(f"v4-forward recorder: the final flush failed ({type(exc).__name__})")
+                if self.inflight is not None:  # a write the stop interrupted: reconcile it first
+                    await asyncio.wait({self.inflight[0]})
+                    self._settle()
+                written = await self._write(self.sink.take())
+            except Exception as exc:  # noqa: BLE001 - reported below; the exit code says so
+                written = False
+                self.out(f"v4-forward recorder: the final write raised {type(exc).__name__}")
+            if not written:
+                self.out(
+                    f"v4-forward recorder: the final write failed; {len(self.sink.rows)} rows "
+                    "were not written"
+                )
+                if code == 0:
+                    code = 1  # a stop for good keeps its 3
             self.out(self.summary(final=True))
         return code
 

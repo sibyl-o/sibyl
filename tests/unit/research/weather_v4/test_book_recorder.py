@@ -352,8 +352,9 @@ def test_parquet_sink_is_append_only_and_round_trips(tmp_path):
     ]
     assert sink.files == 2
     sink.add(recv_ns=ns, kind="event", type="event", raw=b"x")
-    path, size = sink.write(sink.take())
-    assert size == path.stat().st_size and sink.rows == [] and sink.write([]) is None
+    path, size, note = sink.write(sink.take())
+    assert size == path.stat().st_size and note is None and sink.rows == []
+    assert sink.write([]) is None
 
 
 def test_summary_line_is_greppable():

@@ -35,7 +35,11 @@ TRIPWIRES (tau, 2026-10-02; round-1 fold 2026-10-06):
   - a book-side burst: a new ``BOOK_ERROR_MARKERS`` line in the frozen weather books' journals;
   - the recorder's own REST 5xx. A WS HANDSHAKE 5xx only reconnects;
   - a BLIND tripwire: a book with no journal line in the last ``CONTROL_LOOKBACK`` (30 min,
-    #2472's positive control), or an unreadable journal (fail closed).
+    #2472's positive control), or an unreadable journal (fail closed). The premise is
+    #2472's measurement: over about 5 days of the books' journals (from 2026-09-27), silences
+    over 5 min ran about 150 a day, but over 10 min only once (a 3.7 h outage). So a
+    blind suspension marks a real outage, and the >3-a-day stop fires only on repeated ones.
+    A blind check does not count toward the 3-unreadable-in-a-row stop.
   - Resume once no new error has been seen for 30 min.
   - More than 3 suspensions in one America/New_York calendar day: stop for good.
 - The journals unreadable 3 checks in a row: stop for good.
@@ -75,6 +79,8 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pyarrow as pa  # at module load, in the main thread (a first import in a worker
+import pyarrow.parquet as pq  # thread segfaulted the next write on macOS; round-2 review N8)
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -342,6 +348,18 @@ _TYPES: dict[str, tuple[type, ...]] = {
 COLUMNS = tuple(_TYPES)
 
 
+def encodable(s: str) -> str:
+    """``s`` with anything UTF-8 cannot encode (a lone surrogate) replaced by "?"."""
+    return s.encode("utf-8", "replace").decode("utf-8")
+
+
+#: The venue's WS message types the recorder knows. A stats key is derived only from these, so
+#: a venue ``type`` can never inject a field into the SUMMARY line.
+KNOWN_TYPES = frozenset(
+    {"orderbook_snapshot", "orderbook_delta", "trade", "subscribed", "unsubscribed", "ok", "error"}
+)
+
+
 def as_int64(value: object) -> int | None:
     """``value`` when it is an int (never a bool) within int64, else None."""
     if isinstance(value, int) and not isinstance(value, bool) and _INT64[0] <= value <= _INT64[1]:
@@ -366,8 +384,11 @@ class ParquetSink:
             if v is None:
                 continue
             if (int in ok and as_int64(v) is None) or not isinstance(v, ok):
-                bad.append(f"{c}: {type(v).__name__} {str(v)[:40]!r}")
+                bad.append(f"{c}: {type(v).__name__} {encodable(str(v))[:40]!r}")
                 clean[c] = None
+            elif isinstance(v, str) and encodable(v) != v:  # a lone surrogate: raw keeps it
+                bad.append(f"{c}: not UTF-8 encodable")
+                clean[c] = encodable(v)
         if bad:
             prior = clean["parse_error"]
             clean["parse_error"] = "; ".join([str(prior), *bad] if prior else bad)
@@ -382,13 +403,13 @@ class ParquetSink:
         """A batch whose write failed goes back IN FRONT of the newer rows, never lost."""
         self.rows[:0] = rows
 
-    def write(self, rows: list[dict]) -> tuple[Path, int] | None:
-        """One new file for ``rows``: (its path, its size), or None for no rows."""
+    def write(self, rows: list[dict]) -> tuple[Path, int, str | None] | None:
+        """One new file for ``rows``: (its path, its size, a note), or None for no rows.
+        PUBLICATION IS THE COMMIT POINT: once ``os.link`` succeeds the batch is written, so a
+        later cleanup or stat failure is returned as the note, never raised (raising would make
+        the caller re-queue rows that are already in a file)."""
         if not rows:
             return None
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-
         first = datetime.fromtimestamp(int(rows[0]["recv_ns"]) / 1e9, tz=UTC)
         self.files += 1
         path = (
@@ -419,10 +440,15 @@ class ParquetSink:
         tmp = path.with_name(f".{path.name}.tmp")
         pq.write_table(table, tmp, compression="zstd")
         try:
-            os.link(tmp, path)
-        finally:
+            os.link(tmp, path)  # the commit point
+        except BaseException:
             tmp.unlink(missing_ok=True)
-        return path, path.stat().st_size
+            raise
+        try:
+            tmp.unlink(missing_ok=True)
+            return path, path.stat().st_size, None
+        except OSError as exc:
+            return path, 0, f"published, but its cleanup or stat failed ({type(exc).__name__})"
 
     def flush(self) -> Path | None:
         """Synchronous take + write; a failed write restores the batch and re-raises."""

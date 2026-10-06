@@ -265,6 +265,7 @@ def test_discovery_subscribes_each_series_on_both_channels_and_only_on_change(tm
     asyncio.run(r.discover())  # unchanged: nothing marked, no new commands
     asyncio.run(r.drain())
     assert len(r.ws.sent) == 40 and r.stats["discovery_changes"] == 20
+    assert len(r.resubs.events) == 0  # bounded by discovery itself: never in the 20/h window
 
 
 def _subscribed(r, series="KXHIGHNY", ticks=("N1", "N2"), ob_sid=7, tr_sid=8):
@@ -330,6 +331,8 @@ def test_a_sequence_gap_requests_a_snapshot_on_that_sid_and_too_many_stop(tmp_pa
         await r.handle(_snapshot(7, 1))
         await r.handle(_delta(7, 2))
         await r.handle(_delta(7, 5))  # a gap: 2 -> 5
+        assert len(r.ws.sent) == n  # the reader only queues; the pump sends
+        await r.drain()
 
     asyncio.run(feed())
     cmd = r.ws.sent[n]
@@ -398,6 +401,8 @@ def test_a_terminal_error_resubscribes_that_series(tmp_path, code):
     asyncio.run(
         r.handle(json.dumps({"type": "error", "sid": 7, "msg": {"code": code, "msg": "x"}}))
     )
+    assert len(r.ws.sent) == n and r.dirty == {"KXHIGHNY"}  # marked, not sent
+    asyncio.run(r.drain())
     assert [c["cmd"] for c in r.ws.sent[n:]] == ["unsubscribe", "subscribe", "subscribe"]
     assert r.ws.sent[n]["params"] == {"sids": [7, 8]}
 
@@ -482,6 +487,7 @@ def test_while_rest_is_suspended_the_ws_keeps_recording_repairing_and_reconnecti
         await r.handle(json.dumps({"type": "trade", "sid": 8, "seq": 1, "msg": trade}))
         await r.handle(_delta(7, 5))  # a gap: 2 -> 5
         await r.handle(json.dumps({"type": "error", "sid": 7, "msg": {"code": 10, "msg": "x"}}))
+        await r.drain()
         await r.discover()
         await r.qa_one("N1")
 
@@ -886,6 +892,7 @@ def test_every_row_declares_its_price_convention(tmp_path):
     assert by[("ws", "orderbook_snapshot")]["price_convention"] == "yes_leg"
     assert by[("ws", "orderbook_delta")]["price_convention"] == "yes_leg"
     trade = by[("ws", "trade")]
+    assert trade["use_yes_price"] is None and by[("event", "event")]["use_yes_price"] is None
     assert (trade["price_convention"], trade["side"], trade["price"], trade["parse_error"]) == (
         "yes_price", "no", "0.3600", None,
     )  # fmt: skip
@@ -935,6 +942,7 @@ def test_a_snapshot_after_a_lost_delta_on_a_shared_sid_is_a_gap(tmp_path):
     n = len(r.ws.sent)
     # market A's snapshot seq 1; the delta seq 2 is lost; market B's snapshot seq 3
     asyncio.run(_feed(r, _snapshot(7, 1, "N1"), _snapshot(7, 3, "N2")))
+    asyncio.run(r.drain())
     assert r.stats["seq_gaps"] == 1 and r.ws.sent[n]["params"]["action"] == "get_snapshot"
 
 
@@ -997,6 +1005,7 @@ def test_twenty_one_terminal_resubscribes_in_an_hour_stop_for_good(tmp_path):
             ob_sid = r.sids[("KXHIGHNY", "orderbook_delta")]
             await r.handle(json.dumps({"type": "error", "sid": ob_sid,
                                        "msg": {"code": 10, "msg": "Channel error"}}))  # fmt: skip
+            await r.drain()
             ob_id, tr_id = r.ws.sent[-2]["id"], r.ws.sent[-1]["id"]
             for cid, ch in ((ob_id, "orderbook_delta"), (tr_id, "trade")):
                 new = 100 + cid
@@ -1130,16 +1139,12 @@ def test_a_stop_for_good_wins_over_a_crash_in_the_same_wakeup(tmp_path):
     assert any("also ended" in ln and "RuntimeError" in ln for ln in lines)
 
 
-def test_a_final_flush_failure_after_a_stop_keeps_exit_3(tmp_path):
+def test_a_final_write_failure_after_a_stop_keeps_exit_3(tmp_path, monkeypatch):
     lines: list[str] = []
     r, _, _ = _recorder(tmp_path, connect=_rejecting(429), lines=lines)
-
-    async def flush_fails():
-        raise OSError("disk")
-
-    r.flush = flush_fails
+    monkeypatch.setattr(r.sink, "write", lambda rows: (_ for _ in ()).throw(OSError("disk")))
     assert asyncio.run(r.run(asyncio.Event())) == 3
-    assert any("final flush failed" in ln for ln in lines)
+    assert any("the final write failed" in ln for ln in lines)
 
 
 def test_sigterm_flushes_the_buffer_and_prints_a_final_summary(tmp_path):
@@ -1306,3 +1311,422 @@ def test_the_connection_options_are_pinned(tmp_path):
         asyncio.run(r.ws_loop())
     assert (seen["ping_interval"], seen["ping_timeout"], seen["max_size"]) == (20, 10, 2**23)
     assert seen["user_agent_header"] == rec_mod.USER_AGENT
+
+
+# ═══ round-2 fold (tau, 2026-10-06): R2-1..R2-8 ══════════════════════════════════════════
+
+
+async def _settle(n=60):
+    for _ in range(n):
+        await asyncio.sleep(0)
+
+
+class FakeVenue(FakeWS):
+    """A venue model for the command owner: it assigns sids, acks each subscribe through recv
+    (held back on demand), can reject one channel once, forgets unsubscribed sids, and its
+    send genuinely yields."""
+
+    def __init__(self, hold=False, reject=()):
+        super().__init__()
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.next_sid, self.active, self.held = 100, set(), []
+        self.hold, self.reject = hold, set(reject)
+
+    async def send(self, text):
+        await asyncio.sleep(0)  # a send that yields to the reader
+        cmd = json.loads(text)
+        self.sent.append(cmd)
+        if cmd["cmd"] == "subscribe":
+            ch = cmd["params"]["channels"][0]
+            if ch in self.reject:
+                self.reject.discard(ch)
+                frame = {"type": "error", "id": cmd["id"], "msg": {"code": 18, "msg": "no"}}
+            else:
+                self.next_sid += 1
+                self.active.add(self.next_sid)
+                frame = {"id": cmd["id"], "type": "subscribed",
+                         "msg": {"channel": ch, "sid": self.next_sid}}  # fmt: skip
+            if self.hold:
+                self.held.append(json.dumps(frame))
+            else:
+                self.q.put_nowait(json.dumps(frame))
+        elif cmd["cmd"] == "unsubscribe":
+            self.active.difference_update(cmd["params"]["sids"])
+
+    def release(self):
+        for f in self.held:
+            self.q.put_nowait(f)
+        self.held = []
+
+    async def recv(self, decode=None):
+        return await self.q.get()
+
+
+def _no_orphans(r, v):
+    assert v.active == set(r.sids.values()), (v.active, r.sids)
+    assert not r.pending and not r.orphans
+
+
+# R2-1 ── the write lifecycle has one owner ────────────────────────────────────────────────
+
+
+def _hanging(*a, **k):
+    class CM:
+        async def __aenter__(self):
+            await asyncio.sleep(3600)
+
+        async def __aexit__(self, *exc):
+            return False
+
+    return CM()
+
+
+async def _tick(s):
+    await asyncio.sleep(0.005)
+
+
+def _stop_during_write(tmp_path, monkeypatch, fail_first):
+    import threading
+
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, connect=_hanging, lines=lines)
+    r.sleep = _tick
+    gate, calls = threading.Event(), []
+    real = r.sink.write
+
+    def slow(rows):
+        calls.append(len(rows))
+        if len(calls) == 1:
+            gate.wait(5)  # the first write is still running when the stop arrives
+            if fail_first:
+                raise OSError("disk")
+        return real(rows)
+
+    monkeypatch.setattr(r.sink, "write", slow)
+    r.event("before")
+
+    async def go():
+        stop = asyncio.Event()
+        runner = asyncio.create_task(r.run(stop))
+        while r.inflight is None:
+            await asyncio.sleep(0.005)
+        r.event("during")
+        stop.set()
+        await asyncio.sleep(0.05)
+        gate.set()  # the worker finishes AFTER the stop
+        return await runner
+
+    code = asyncio.run(go())
+    raws = [x["raw"] for x in _parquet_rows(tmp_path)]
+    return code, raws, lines
+
+
+def test_a_stop_during_a_write_that_succeeds_writes_every_row_exactly_once(tmp_path, monkeypatch):
+    code, raws, _ = _stop_during_write(tmp_path, monkeypatch, fail_first=False)
+    assert code == 0 and raws.count(b"before") == 1 and raws.count(b"during") == 1
+
+
+def test_a_stop_during_a_write_that_fails_restores_and_rewrites_the_batch(tmp_path, monkeypatch):
+    code, raws, lines = _stop_during_write(tmp_path, monkeypatch, fail_first=True)
+    assert code == 0 and raws.count(b"before") == 1 and raws.count(b"during") == 1
+    assert any("parquet write failed (OSError)" in ln for ln in lines)
+
+
+def test_a_failure_after_the_link_never_requeues_published_rows(tmp_path, monkeypatch):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, lines=lines)
+    r.event("once")
+    real = Path.unlink
+
+    def unlink(self, *a, **k):
+        if self.name.endswith(".tmp") and any(self.parent.glob("*.parquet")):
+            raise OSError("cleanup failed")  # AFTER the link: the file is already published
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    asyncio.run(r.flush())
+    asyncio.run(r.flush())  # nothing re-queued, so nothing written twice
+    assert [x["raw"] for x in _parquet_rows(tmp_path)].count(b"once") == 1
+    assert r.sink.rows == [] or all(x["raw"] != b"once" for x in r.sink.rows)
+    assert any("published, but its cleanup or stat failed" in ln for ln in lines)
+    assert r.stats["flush_errors"] == 0  # the second file holds only the note's event row
+
+
+def test_a_final_write_failure_on_sigterm_exits_1(tmp_path, monkeypatch):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, connect=_hanging, lines=lines)
+    monkeypatch.setattr(r.sink, "write", lambda rows: (_ for _ in ()).throw(OSError("disk")))
+    stop = asyncio.Event()
+    stop.set()
+    assert asyncio.run(r.run(stop)) == 1
+    assert any("the final write failed" in ln and "were not written" in ln for ln in lines)
+
+
+# R2-2 ── never an empty market_tickers ───────────────────────────────────────────────────
+
+
+def test_a_series_with_no_open_legs_is_unsubscribed_never_sent_an_empty_list(tmp_path):
+    r, _, _ = _recorder(tmp_path, Http(markets={}))  # every series: zero open legs
+    _subscribed(r)
+    asyncio.run(_feed(r, _snapshot(7, 1), _delta(7, 5)))  # a gap queued before the change
+    asyncio.run(r.discover())
+    asyncio.run(r.drain())
+    sent = [c for c in r.ws.sent if "market_tickers" in c["params"]]
+    assert all(c["params"]["market_tickers"] for c in sent)
+    assert r.ws.sent[-1] == {"id": r.ws.sent[-1]["id"], "cmd": "unsubscribe",
+                             "params": {"sids": [7, 8]}}  # fmt: skip
+    assert r.sids == {} and r.snap_q == {} and r.stats["subscribe_rejected"] == 0
+
+
+# R2-3 ── one command owner, with generations ─────────────────────────────────────────────
+
+
+def test_a_delayed_ack_for_a_superseded_subscription_is_unsubscribed(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+
+    async def go():
+        v = FakeVenue(hold=True)
+        r.tickers = {"KXHIGHNY": ["N1"]}
+        session = asyncio.create_task(r.session(v))
+        await _settle()
+        r.tickers["KXHIGHNY"] = ["N1", "N2"]  # discovery changes it before the acks arrive
+        r.mark_dirty("KXHIGHNY")
+        await _settle()
+        v.release()
+        await _settle(200)
+        session.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await session
+        return v
+
+    v = asyncio.run(go())
+    _no_orphans(r, v)
+    assert len(r.sids) == 2 and r.stats["obsolete_acks"] == 2
+
+
+def test_a_rejected_sibling_channel_leaves_no_orphan(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+
+    async def go():
+        v = FakeVenue(reject={"orderbook_delta"})
+        r.tickers = {"KXHIGHNY": ["N1"]}
+        session = asyncio.create_task(r.session(v))
+        await _settle(200)
+        session.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await session
+        return v
+
+    v = asyncio.run(go())
+    _no_orphans(r, v)
+    assert len(r.sids) == 2 and r.stats["subscribe_rejected"] == 1
+
+
+def test_churn_with_sends_that_yield_leaves_no_orphan(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+
+    async def go():
+        v = FakeVenue()
+        r.tickers = {"KXHIGHNY": ["N0"], "KXHIGHCHI": ["C0"]}
+        session = asyncio.create_task(r.session(v))
+        for k in range(6):
+            r.tickers["KXHIGHNY"] = [f"N{j}" for j in range(k + 1)]
+            r.mark_dirty("KXHIGHNY")
+            if k % 2:
+                r.mark_dirty("KXHIGHCHI")
+            await asyncio.sleep(0)
+        await _settle(400)
+        session.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await session
+        return v
+
+    v = asyncio.run(go())
+    _no_orphans(r, v)
+    assert len(r.sids) == 4
+
+
+def test_the_reader_never_sends(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    n = len(r.ws.sent)
+    terminal = json.dumps({"type": "error", "sid": 7, "msg": {"code": 25, "msg": "overflow"}})
+    asyncio.run(_feed(r, _snapshot(7, 1), _delta(7, 4), terminal))
+    assert len(r.ws.sent) == n and r.snap_q == {7: "KXHIGHNY"} and r.dirty == {"KXHIGHNY"}
+
+
+# R2-4 ── stop codes come first ───────────────────────────────────────────────────────────
+
+
+def test_a_stop_code_with_a_gapped_seq_stops_before_any_repair(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    asyncio.run(_feed(r, _snapshot(7, 1)))
+
+    class Closing(FakeWS):
+        async def send(self, text):
+            raise ConnectionClosed(None, None)
+
+    r.ws = Closing()
+    frame = {"type": "error", "sid": 7, "seq": 9, "msg": {"code": 27, "msg": "Too many requests"}}
+    with pytest.raises(br.StopForGood, match="code 27"):
+        asyncio.run(r.handle(json.dumps(frame)))
+    assert r.snap_q == {} and r.ws.sent == [] and r.stats["seq_gaps"] == 0
+
+
+# R2-5 ── one REST admission lock ─────────────────────────────────────────────────────────
+
+
+def test_concurrent_discovery_and_qa_requests_stay_a_second_apart(tmp_path):
+    r, http, _ = _recorder(tmp_path, Http(markets=_two_legs()), advance=True)
+
+    async def go():
+        await asyncio.gather(r.discover(), *(r.qa_one(f"KXHIGHNY-26OCT03-B{i}") for i in range(5)))
+
+    asyncio.run(go())
+    gaps = [b - a for a, b in zip(http.times, http.times[1:], strict=False)]
+    assert len(http.times) == 25 and min(gaps) >= rec_mod.REST_GAP_S
+
+
+# R2-6 ── a subscribed frame's seq is the baseline ────────────────────────────────────────
+
+
+def test_a_subscribed_frame_carrying_a_seq_sets_the_baseline(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    r.ws = FakeWS()
+    r.tickers = {"KXHIGHNY": ["N1"]}
+    asyncio.run(r.subscribe("KXHIGHNY"))
+    ob_id = r.ws.sent[0]["id"]
+    ack = {"id": ob_id, "type": "subscribed", "sid": 7, "seq": 1,
+           "msg": {"channel": "orderbook_delta", "sid": 7}}  # fmt: skip
+    asyncio.run(_feed(r, json.dumps(ack), _delta(7, 3)))
+    assert r.stats["seq_gaps"] == 1  # 1 -> 3, against the ack's seq
+
+
+# R2-7 ── input hardening ─────────────────────────────────────────────────────────────────
+
+
+def test_hostile_frames_are_recorded_and_never_reach_the_summary(tmp_path):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, lines=lines)
+    _subscribed(r)
+    deep = b"[" * 200_000
+    surrogate = json.dumps(
+        {
+            "type": "trade",
+            "sid": 8,
+            "seq": 1,
+            "msg": {**ASYNCAPI_TRADE_MSG, "market_ticker": "\ud800"},
+        }
+    ).encode()  # json.dumps escapes the lone surrogate as \ud800
+    inject = json.dumps({"type": "x day=1999-01-01 files=999", "msg": {}}).encode()
+    bad_type = b'{"type": "\\udc80", "msg": {}}'
+    err = b'{"type": "error", "msg": {"code": 7, "msg": "bad \\ud800 text"}}'
+    msg_list = json.dumps({"type": "ok", "id": 3, "msg": [1]}).encode()
+    asyncio.run(_feed(r, deep, surrogate, inject, bad_type, err, msg_list, _snapshot(7, 1)))
+    r.sink.flush()
+    rows = {x["raw"]: x for x in _parquet_rows(tmp_path)}
+    assert rows[deep]["parse_error"] == "RecursionError"
+    assert "not UTF-8 encodable" in rows[surrogate]["parse_error"]  # raw keeps the original
+    assert rows[msg_list]["parse_error"] == "msg is a list"
+    summary = r.summary()
+    assert "1999" not in summary and "files=999" not in summary and "ws_other=2" in summary
+    summary.encode("utf-8")  # never an unencodable SUMMARY line
+
+
+# R2-8 ── pyarrow is imported at module load ──────────────────────────────────────────────
+
+
+def test_pyarrow_is_imported_at_module_load_in_the_main_thread():
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('r', {str(_PATH)!r})\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "print('pyarrow.parquet' in sys.modules)\n"
+    )
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert res.stdout.strip().splitlines()[-1] == "True"
+
+
+# the accepted readings, pinned ────────────────────────────────────────────────────────────
+
+
+def test_four_blind_suspensions_in_an_et_day_stop_for_good(tmp_path):
+    clock = Clock()
+    feed = {"lines": True}
+
+    def journal(unit, cursor, since):
+        now_us = int(clock().timestamp() * 1_000_000)
+        return ([(now_us, "ok")] if feed["lines"] else []), "c"
+
+    r, _, _ = _recorder(tmp_path, journal=journal, clock=clock)
+    for k in range(4):
+        feed["lines"] = False
+        clock.t += timedelta(minutes=31)  # silent past the 30-min control: blind
+        if k == 3:
+            with pytest.raises(br.StopForGood, match="REST suspensions"):
+                asyncio.run(r.trip_check())
+            break
+        asyncio.run(r.trip_check())
+        assert r.susp.suspended and r.susp.today == k + 1
+        feed["lines"] = True
+        clock.t += timedelta(minutes=31)
+        asyncio.run(r.trip_check())
+        assert not r.susp.suspended  # a recovery between each
+
+
+def test_blind_never_counts_toward_the_unreadable_run(tmp_path):
+    clock = Clock()
+    mode = {"m": "unreadable"}
+
+    def journal(unit, cursor, since):
+        if mode["m"] == "unreadable":
+            return None
+        return [], "c"  # readable, but silent: blind
+
+    r, _, _ = _recorder(tmp_path, journal=journal, clock=clock)
+    for m in ("unreadable", "blind", "unreadable", "blind", "unreadable"):
+        mode["m"] = m
+        asyncio.run(r.trip_check())
+    assert r.unreadable == 1 and r.stats["trip_blind"] == 2 and r.susp.today == 1
+
+
+def test_an_obsolete_rejection_is_neither_counted_nor_retried(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+
+    async def go():
+        v = FakeVenue(hold=True, reject={"orderbook_delta"})
+        r.tickers = {"KXHIGHNY": ["N1"]}
+        session = asyncio.create_task(r.session(v))
+        await _settle()
+        r.mark_dirty("KXHIGHNY")  # superseded before the venue's answers arrive
+        await _settle()
+        v.release()
+        await _settle(200)
+        session.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await session
+        return v
+
+    v = asyncio.run(go())
+    _no_orphans(r, v)
+    assert r.stats["obsolete_rejections"] == 1 and r.stats["subscribe_rejected"] == 0
+    assert len(r.resubs.events) == 0 and len(r.sids) == 2
+
+
+def test_the_pump_skips_a_snapshot_for_a_superseded_sid(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    r.ws = FakeWS()
+    r.tickers = {"KXHIGHNY": ["N1"]}
+    r.sids = {("KXHIGHNY", "orderbook_delta"): 9}  # the series was resubscribed: sid 9 now
+    r.snap_q = {7: "KXHIGHNY"}
+    asyncio.run(r.drain())
+    assert r.ws.sent == [] and r.snap_q == {}
+
+
+def test_unsubscribe_drops_the_series_queued_snapshots(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    r.snap_q = {7: "KXHIGHNY"}
+    asyncio.run(r.unsubscribe("KXHIGHNY"))
+    assert r.snap_q == {} and r.sids == {}
