@@ -63,6 +63,11 @@ done
 
 log() { printf '[restart-daemons] %s\n' "$*"; }
 
+# The paths that make a pull unsafe to auto-restart (the diff gate below). Each
+# matches CODE only, so a documentation edit beside them defers nothing.
+MIGRATION_REVISION='^migrations/versions/.+\.py$'
+OCAML_BUILD_INPUT='^ocaml/(.+\.(ml|mli|mll|mly|c|h)|(.+/)?(dune|dune-project|dune-workspace)|(.+/)?[^/]+\.opam|configs/.+\.toml)$'
+
 # A deferral must be a TRACKED STATE, not a memory. This script runs DETACHED
 # from a git hook, so its stdout usually goes nowhere a human will ever read —
 # an early `exit 0` that leaves no artifact makes "why is this box stale?"
@@ -90,7 +95,11 @@ if [ "$FORCE" -eq 0 ]; then
         # not be migrated yet — restarting daemons onto code that expects the
         # new schema crash-loops them. Defer to ./scripts/deploy-local.sh, which
         # runs `alembic upgrade heads` BEFORE restarting. Don't auto-restart.
-        if printf '%s\n' "$changed" | grep -qE '^migrations/'; then
+        # Only a REVISION changes the schema: a .py under migrations/versions/ (any
+        # depth, so a nested revision directory still defers). README.md, env.py,
+        # alembic.ini and script.py.mako do not; matching all of migrations/ let a
+        # docs-only merge defer every restart (2026-10-06).
+        if printf '%s\n' "$changed" | grep -qE "$MIGRATION_REVISION"; then
             log "migrations changed — NOT auto-restarting (would risk un-migrated schema)."
             log "  run ./scripts/deploy-local.sh (smoke → alembic upgrade heads → restart) instead."
             defer_marker "migrations_changed" "$SINCE..HEAD"
@@ -139,7 +148,14 @@ if [ "$FORCE" -eq 0 ]; then
         # Same resolution as migrations: this path cannot do the work safely
         # (dune build needs opam and can fail), so it defers rather than
         # pretending.
-        if printf '%s\n' "$changed" | grep -qE '^ocaml/'; then
+        # Only what changes the BUILT binary or what it reads at startup defers: the
+        # sources (.ml .mli .mll .mly, C stubs), the build files (dune, dune-project,
+        # dune-workspace, *.opam) and ocaml/configs/*.toml, the live configs the
+        # dx-deribit units pass as `-config` (top-level configs/ has its own gate
+        # above; this one is the only guard on these). A README, the design docs or a
+        # test's Python reference script defers nothing (2026-10-06, the migrations/
+        # defect's twin).
+        if printf '%s\n' "$changed" | grep -qE "$OCAML_BUILD_INPUT"; then
             log "ocaml/ changed — NOT auto-restarting (the binary is not rebuilt here)."
             log "  run ./scripts/deploy-local.sh (dune build → restart) instead."
             defer_marker "ocaml_changed" "$SINCE..HEAD"

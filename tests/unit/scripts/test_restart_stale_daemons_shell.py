@@ -116,6 +116,8 @@ def stub_bin(tmp_path: Path) -> Path:
         'case "$*" in\n'
         '  *"--show-toplevel"*) echo "$SIBYL_TEST_ROOT" ;;\n'
         '  *"rev-parse HEAD"*) echo "NEWSHA000000" ;;\n'
+        # the paths a pull changed, for the diff gate (`--since`): one per line
+        '  *"diff --name-only"*) printf "%s" "${STUB_CHANGED:-}" ;;\n'
         "  *) exit 0 ;;\n"
         "esac",
     )
@@ -446,3 +448,182 @@ exit 0
         )
         assert "cannot read Transient" in r.stdout + r.stderr
         assert r.returncode == 0
+
+
+class TestOnlyAMigrationRevisionDefersTheRestart:
+    """tau, 2026-10-06: the schema gate matched ANY path under migrations/, so a
+    docs-only merge that touched migrations/README.md deferred every restart
+    ("migrations changed — NOT auto-restarting") until a manual deploy-local.sh.
+
+    Only a revision under migrations/versions/ changes the schema. README.md,
+    env.py, alembic.ini and script.py.mako do not, and neither does a file under
+    versions/ that is not a .py revision. Each case drives the real script through
+    the `--since` diff gate."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "migrations/README.md",
+            "migrations/env.py",
+            "migrations/alembic.ini",
+            "migrations/script.py.mako",
+            "migrations/versions/README.md",
+            "migrations/versions/070_add_x.py.bak",
+            # CONTROL for the anchor: not under the top-level migrations/ at all
+            "docs/migrations/versions/070_add_x.py",
+        ],
+    )
+    def test_a_path_that_is_not_a_revision_does_not_defer(self, root, stub_bin, path):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": path + "\n"})
+        assert "migrations changed" not in r.stdout, r.stdout
+        # the gate went on to the daemon-relevance check, which a docs path fails
+        assert "no daemon-relevant code changed" in r.stdout, r.stdout
+        assert not (root / "data" / "deploy" / "pending-restart.json").exists()
+        assert r.returncode == 0
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            "migrations/versions/070_add_x.py",
+            "docs/a.md\nmigrations/README.md\nmigrations/versions/070_add_x.py",
+            # a nested revision directory still defers: fail closed
+            "migrations/versions/archive/070_add_x.py",
+        ],
+        ids=["a-revision", "a-revision-among-docs", "a-nested-revision"],
+    )
+    def test_a_revision_still_defers(self, root, stub_bin, changed):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": changed + "\n"})
+        assert "migrations changed — NOT auto-restarting" in r.stdout, r.stdout
+        marker = root / "data" / "deploy" / "pending-restart.json"
+        assert marker.exists() and "migrations_changed" in marker.read_text()
+        assert r.returncode == 0
+
+    def test_a_readme_beside_daemon_code_restarts_instead_of_deferring(self, root, stub_bin):
+        """The fleet-wide cost of the over-broad match: daemon code that changed in
+        the same pull as the migrations README never restarted."""
+        log = root / "stub.log"
+        r = _run(
+            root,
+            stub_bin,
+            "--since",
+            "OLDSHA",
+            extra_env={
+                "STUB_CHANGED": "migrations/README.md\nsrc/sibyl/x.py\n",
+                "STUB_LOG": str(log),
+            },
+        )
+        assert "migrations changed" not in r.stdout, r.stdout
+        assert "RESTARTED" in (log.read_text() if log.exists() else ""), r.stdout
+
+
+class TestOnlyAnOcamlBuildInputDefersTheRestart:
+    """The `^ocaml/` gate had the migrations/ gate's defect: any path under ocaml/,
+    a README or a design doc included, deferred every restart (tau, 2026-10-06).
+
+    Only what changes the BUILT binary, or what it reads at startup, defers: the
+    sources, the dune/opam build files, and ocaml/configs/*.toml, which the
+    dx-deribit units pass as `-config` (top-level configs/ has its own gate; this
+    one is the only guard on these)."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "ocaml/README.md",
+            "ocaml/docs/plans/2026-02-26-dx-phase6-plan.md",
+            "ocaml/test/reference_rough_prices.py",
+            "ocaml/.gitignore",
+            "ocaml/lib/pricing.ml.orig",
+            # CONTROL for the anchor: not under the top-level ocaml/ at all
+            "docs/ocaml/pricing.ml",
+        ],
+    )
+    def test_a_path_that_is_not_a_build_input_does_not_defer(self, root, stub_bin, path):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": path + "\n"})
+        assert "ocaml/ changed" not in r.stdout, r.stdout
+        assert "no daemon-relevant code changed" in r.stdout, r.stdout
+        assert not (root / "data" / "deploy" / "pending-restart.json").exists()
+        assert r.returncode == 0
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            "ocaml/lib/pricing.ml",
+            "ocaml/lib/pricing.mli",
+            "ocaml/lib/lexer.mll",
+            "ocaml/lib/parser.mly",
+            "ocaml/lib/stubs.c",
+            "ocaml/lib/stubs.h",
+            "ocaml/lib/dune",
+            "ocaml/dune",
+            "ocaml/dune-project",
+            "ocaml/dune-workspace",
+            "ocaml/sibyl_dx.opam",
+            "ocaml/configs/paper_vol_arb.toml",
+            "ocaml/README.md\nocaml/lib/pricing.ml",
+        ],
+    )
+    def test_a_build_input_still_defers(self, root, stub_bin, changed):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": changed + "\n"})
+        assert "ocaml/ changed — NOT auto-restarting" in r.stdout, r.stdout
+        marker = root / "data" / "deploy" / "pending-restart.json"
+        assert marker.exists() and "ocaml_changed" in marker.read_text()
+        assert r.returncode == 0
+
+    def test_a_readme_beside_daemon_code_restarts_instead_of_deferring(self, root, stub_bin):
+        log = root / "stub.log"
+        r = _run(
+            root,
+            stub_bin,
+            "--since",
+            "OLDSHA",
+            extra_env={"STUB_CHANGED": "ocaml/README.md\nsrc/sibyl/x.py\n", "STUB_LOG": str(log)},
+        )
+        assert "ocaml/ changed" not in r.stdout, r.stdout
+        assert "RESTARTED" in (log.read_text() if log.exists() else ""), r.stdout
+
+
+def _gate_pattern(name: str) -> str:
+    """The script's own pattern, read from its assignment line by bash itself."""
+    done = subprocess.run(
+        ["bash", "-c", f'eval "$(grep -E "^{name}=" "$0")"; printf %s "${name}"', str(RESTART)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout, name
+    return done.stdout
+
+
+def _deferred(name: str, paths: list[str]) -> set[str]:
+    done = subprocess.run(
+        ["grep", "-E", _gate_pattern(name)],
+        input="".join(p + "\n" for p in paths),
+        capture_output=True,
+        text=True,
+    )
+    return set(done.stdout.splitlines())
+
+
+def _tracked(prefix: str) -> list[str]:
+    out = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", prefix], capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    assert out, prefix
+    return out
+
+
+def test_every_tracked_migration_file_is_classified_by_its_kind() -> None:
+    """Against the REAL tree: every revision defers, and nothing else does."""
+    tracked = _tracked("migrations")
+    revisions = {p for p in tracked if p.startswith("migrations/versions/") and p.endswith(".py")}
+    assert revisions, "no revisions found"
+    assert _deferred("MIGRATION_REVISION", tracked) == revisions
+
+
+def test_every_tracked_ocaml_file_is_classified_by_its_kind() -> None:
+    """Against the REAL tree: the sources, build files and configs defer, and the
+    docs, the test reference scripts and .gitignore do not."""
+    tracked = _tracked("ocaml")
+    docs = {p for p in tracked if p.endswith((".md", ".py", ".gitignore"))}
+    assert docs and len(docs) < len(tracked)
+    assert _deferred("OCAML_BUILD_INPUT", tracked) == set(tracked) - docs
