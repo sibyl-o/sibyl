@@ -17,332 +17,378 @@ single source of truth going forward.
 
 ## [Unreleased]
 
-### Changed
+**Theme:** v1.1.1 is the weather release. ADR-026 set the v1.1 bar (accepted 2026-07-24).
+Its Amendment 2026-09-17 redefined v1.1 on reality contact: four preconditions, R1–R4,
+tie a domain's measurements to the venue's own record of what settled, and the nine
+M-criteria count only on a domain that passes all four. Its Amendment 2026-09-26
+(accepted 2026-09-27) ships the v1.1 line per anchored domain: **weather is v1.1.1, and
+no v1.1.0 is cut** (`docs/RELEASE.md`).
 
-- **v1.1 ships per anchored domain, and v1.1.1 is weather** (ADR-026, Amendment
-  2026-09-26, **Accepted 2026-09-27**).
-  - **Who decided:** the operator rebound v1.1 to weather and set the versioning. The
-    per-criterion rulings are the operator's or tau's (the PM session), as the amendment
-    attributes each.
-  - The M-criteria bound to options and mlb are re-bound to weather. Neither of those
-    domains can anchor, so v1.1 as written could not ship at all.
-  - **Weather anchors only when R1–R4 all pass.** At the 2026-09-26 look, R1 and R2 pass.
-  - **M1** (tau): the newest bar-v3 weekly run judged ≥1 family θ (`judged.method` is
-    `maxstat` or `bonferroni`).
-    - No family θ registered and active for 2 or more completed eligible runs has zero
-      scored rounds. The defect latches: such a θ FAILs even if later retired.
-    - A θ active for fewer than 2 completed eligible runs is named "not yet judged", as is
-      one retired, never scored, before completing 2.
-    - A registered family digest missing from the run record is an M1 FAIL naming it.
-  - **M2** (tau; relaxation (e)): the family matrix covers K/K digests, judged by
-    `maxstat`, on ≥10 paired events. G2's unit is the event, so 10 events are 10 units of
-    evidence against the old ~30 rows; an event's cells are not independent.
-  - **M3** (tau): the run's K equals the registry's family trial count, ≥12.
-  - **M4** (operator: no serving): a bar-v3 auto-promotion confirmed at S2′'s look-1
-    (first archived record, DRIFT-checked). RSI S3 serving is not required.
-  - **M5** (tau): the release domain only. Every ledger-level check folds (accounting,
-    cost_accounting, stale_open). Only the scalar-basis `crps` series' series-level checks
-    are left out, while that metric is VOID (R2d not PASS, or the metric names no scalar).
-  - **Anti-rot** (tau): a later v1.1.x cut re-verifies R1–R4 and M5 on every domain an
-    earlier v1.1.x shipped on.
-  - **M6:** the release is 1.1.1.
-  - **Relaxations:** the amendment names five, each with its decider and restore condition:
-    - R3 leg (a) for paper;
-    - M4 without serving;
-    - M5 without the `crps` series;
-    - M5 narrowed to the release domain;
-    - M2's floor at 10 paired events.
-  - **Versioning:** no v1.1.0 is cut, and later domains ship as v1.1.x, as
-    `docs/RELEASE.md` now records.
-  - **R3** for a paper-only domain (tau; the check is `scripts/check_r3.py`, under Added): leg (b) plus
-    positions-on-finalized plus the all-history cash identity. The identity proves the
-    deposit accounting and ledger/checkpoint agreement; only leg (b) proves settles.
-    - PASS needs ≥60 settles on ≥7 dates in the window, with zero unrestated DISAGREE,
-      UNRECONCILED or NO_VERDICT.
-    - It reads the live log only, and the overall result is the worse book's.
-    - Leg (a), the venue's statement, is a named NOT APPLICABLE limit, re-armed by a live
-      book.
+This section covers everything merged since v1.0.0 (2026-06-15). It was curated on
+2026-10-06 against `8ab5591ee`; PRs merged after that add their own entries. Every entry
+cites the PRs it rests on.
+
+### Release definition (ADR-026)
+
+- **ADR-026, the v1.1 readiness bar**, with a `--v11` mode for the release check (#1388).
+  Accepted 2026-07-24 (#1457), with its §Re-deferrals table as the disposition record for
+  what v1.0 pushed to v1.1.
+- **Amendment 2026-09-17: v1.1 is redefined on reality contact** (#2278, which also adds
+  ADR-031 and a note to ADR-006). M1–M9 are demoted from criteria to consequences, and an
+  M-verdict over a domain that has not passed R1–R4 is VOID, never a FAIL:
+  - **R1**, an independent record of the venue's determination;
+  - **R2**, settled-outcome provenance;
+  - **R3**, account reconciliation;
+  - **R4**, every settlement-rule branch driven through the scorer.
+- **Amendment 2026-09-23: R2 is redefined** (#2317). Once weather copies the venue's
+  verdict into `outcome` (#2313), "our outcome agrees with the determination" is true by
+  construction. R2 becomes four sub-criteria over the 30 days before the look: R2a (every
+  inherited outcome has a capture behind it and equals it), R2b (no fully settled event
+  has more than one YES), R2c (every derived outcome agrees, tolerance zero) and R2d (the
+  scored observation equals the venue's published scalar). R2d gates the metrics built on
+  the scalar, not R2: without it they are VOID. The queries are
+  `docs/adr/026-r2-weather.sql`.
+- **Amendment 2026-09-26: the v1.1 line ships per anchored domain, and v1.1.1 is weather**
+  (#2391; accepted 2026-09-27). The operator rebound v1.1 to weather; the per-criterion
+  rulings are the operator's or tau's (the PM session), as the amendment attributes each.
+  - The M-criteria bound to options and mlb are rebound to weather, since neither of those
+    domains can anchor. Weather anchors only when R1–R4 all pass.
+  - **M1:** the newest bar-v3 weekly run judged at least one family θ (`judged.method`
+    `maxstat` or `bonferroni`). A family θ active for two or more completed eligible runs
+    with zero scored rounds FAILs, even if later retired.
+  - **M2:** the family matrix covers K/K digests, judged by `maxstat`, on at least 10
+    paired events. **M3:** the run's K equals the registry's family trial count, at least
+    12.
+  - **M4** (operator: no serving): a bar-v3 auto-promotion confirmed at the first archived
+    look-1 record, DRIFT-checked. RSI S3 serving is not required.
+  - **M5:** the release domain only. Every ledger-level check folds; only the scalar-basis
+    `crps` series' series-level checks are left out while that metric is VOID.
+  - **M6:** the release is 1.1.1. **M9:** the amendment's own status line must read
+    Accepted and quote the operator.
+  - **R3 for a paper-only domain:** leg (b), positions on finalized markets, and the
+    all-history cash identity. Leg (a), the venue's statement, is a named NOT APPLICABLE
+    limit, re-armed by a live book.
+  - **Five named relaxations**, each with its decider and restore condition: R3 leg (a) for
+    paper; M4 without serving; M5 without the `crps` series; M5 narrowed to the release
+    domain; M2's floor at 10 paired events.
+  - **Anti-rot:** a later v1.1.x cut re-verifies R1–R4 and M5 on every domain an earlier
+    v1.1.x shipped on.
   - Open for the operator: whether a fix-only release after v1.1.1 takes the next patch
-    number.
-  - The `docs/ROADMAP.md` v1.1 exit is restated to match.
-  - The scorecard's re-binding is the entry below.
+    number. The `docs/ROADMAP.md` v1.1 exit is restated to match.
+- **Erratum 2026-09-30: the venue's settled-market history is archived, not erased**
+  (#2421, in ADR-026 and ADR-031). A settled Kalshi market eventually answers 404 on the
+  live endpoint, but `/trade-api/v2/historical/markets` still serves its final state;
+  `docs/VENUE_FACTS.md` and `docs/adr/evidence/2026-09-30-kalshi-archive.md` record what
+  was fetched. No criterion's text changes. The operator accepted the correction on
+  2026-10-06 ("Yes, accept both"), together with low-volume lookups of the archive from
+  gmk when a live market page has vanished. Both ADRs' errata record the acceptance, and
+  the policy is recorded on issue #2420.
 
-- **`just release-check-v11` scores v1.1.1 on weather** (ADR-026 Amendment 2026-09-26).
-  - **One release table** (`V11_RELEASES`), pinned to the ADR's binding table; `--release`
-    picks a release.
-  - **ANCHOR:** the release's domain, plus every earlier release's domain (anti-rot),
-    R1–R4 PASS.
-  - **M1–M3** read weather through one read-only gmk probe (`scripts/check_v111_weather.py`,
-    piped from HEAD's blob). It reads a new per-run `family_run` record that each weekly
-    bar-v3 run archives.
-  - **M5:** the release's domain. While the `crps` metric is VOID (R2d not PASS, or the
-    metric names no scalar: `SCALAR_BASIS` in `weather_crps.py`), only its series-level
-    checks are left out.
-  - **M6/M9:** the release's version, and the binding amendment's status line.
-  - **M4** reads the same probe (the entry below).
-  - The released bindings (`M1/options`, `M2/options`, `M4/mlb`) print uncounted and no
-    longer run.
+### Release tooling: `just release-check-v11`
 
-- **`just release-check-v11` reads M4 for weather** (ADR-026 Amendment 2026-09-26, the M4
-  reader). The same read-only probe reads each bar-v3 promotion, and M4 is met by ONE
-  that is confirmed forward:
-  - a gate-made promotion (outcome PASS, `paired_gate.code` `paired_gate_pass`, written by
-    `auto:tournament`);
-  - its trial frozen at the flip, with metric `weather_event_brier_look1`;
-  - its FIRST archived look-1 record reading `pass_superiority`;
-  - look-1 recomputed from the ledger by S2′'s stateless `weather_live_comparison`,
-    reproducing the archived window (compared as instants) and event set. A mismatch is
-    DRIFT, a FAIL and never a re-decision.
-  - M4 is attached to the probe's output once, outside the M1–M3 branches, so a
-    refused, stale, future-dated or corrupt run still carries it.
+- **R1–R4 are scored before M1–M9** (#2327). One row per criterion per domain, then an
+  `ANCHOR` row (R1–R4 PASS on at least one domain), then M1–M9 as consequences: an
+  M-criterion bound to an unanchored domain reads VOID and holds the verdict at NOT READY.
+  R1 reads determination coverage from `check_determination_agreement.py`; R2 runs
+  `docs/adr/026-r2-weather.sql` exactly as committed, read-only on production.
+  `sync_release_gate.py` now treats the scorecard's VERDICT line as a ceiling on the
+  Release Ladder board, and a table line it cannot parse caps the board at SKIP.
+- **v1.1.1 is scored on weather** (#2415). One release table (`V11_RELEASES`), pinned to
+  the ADR's binding table; `--release` picks a release. M1–M3 read weather through one
+  read-only gmk probe (`scripts/check_v111_weather.py`, run from HEAD's blob), which reads
+  a `family_run` record each weekly bar-v3 run now archives. The released bindings
+  (`M1/options`, `M2/options`, `M4/mlb`) print uncounted and no longer run.
+- **M4 reads weather** (#2435). The same probe finds a gate-made bar-v3 promotion
+  (`paired_gate_pass`, written by `auto:tournament`), its trial frozen at the flip with
+  metric `weather_event_brier_look1`, and its first archived look-1 record reading
+  `pass_superiority`, recomputed from the ledger by `weather_live_comparison`. A mismatch is
+  DRIFT, a FAIL and never a re-decision.
+- **R3/weather has an instrument**, `scripts/check_r3.py` (#2441). It grades the two paper
+  weather books on leg (b) per settle over 30 days, positions held on markets the venue
+  has finalized, and the all-history cash identity. The floor is at least 60 reconciled
+  settles on at least 7 UTC dates; a market not yet final counts neither way until
+  `VENUE_SETTLEMENT_BOUND` (10 days after the target day), then FAILs. The scorecard runs
+  the copy deployed on gmk, read-only, and reads NOT INSTRUMENTED until it is deployed
+  there.
+- **R4/weather is derived from the R4 fixture registry** (#2454), not a hard-coded string.
+  `scripts/check_r4.py` reads the R4 files' `EXPECTED_XFAILS` from HEAD's blobs by AST and
+  reads FAIL naming each unhandled branch and its issue, PASS at zero, and NOT
+  INSTRUMENTED only if the registry is absent; anything it cannot read is a FAIL. The
+  branches it named were fixed by B3 #2462, B4 #2449, B6 #2469, B8 #2460 and B9 #2471;
+  `scripts/check_r4.py --ref 8ab5591ee` reads PASS. Every other domain keeps a NOT
+  INSTRUMENTED R4 row.
+- **R2d no longer errors on prose in the venue's scalar** (#2482). The venue has written
+  text into `expiration_value`, and one such capture errored R2d's whole statement, which
+  left R2 unmeasured and the R2/weather row FAIL. R2d now casts the value only when it is
+  a number, and counts the rest.
+- Scorecard reliability: C10 reads the drift checker's JSON report, so a checker that
+  could not run is SKIP, never drift (#2377); M4 reports "no MLB model in production" as
+  FAIL, not an ssh SKIP (#2342); the nightly gate sync runs the scorecard locally on gmk,
+  and an unreachable host names its cause (#2431); `sync_release_gate.py` talks to `gh api
+  graphql` (#1645).
+- Six ADR-026 accrual clocks in the 9am digest (#1620), and a GitHub Projects +
+  Milestones dev dashboard (#1622).
 
-- **`just release-check-v11` now scores ADR-026's R1–R4 reality-contact
-  preconditions (#2318).** One row per criterion per domain, an `ANCHOR` row
-  (v1.1 needs R1–R4 PASS on at least one domain), then M1–M9 as consequences:
-  an M-criterion bound to an unanchored domain reads `VOID` — never a FAIL, and
-  never a PASS, so it holds the verdict at NOT READY. R2 runs
-  `docs/adr/026-r2-weather.sql` exactly as committed, read-only on production;
-  R1 reads determination coverage from `check_determination_agreement.py`; R3
-  and R4 have no instrument anywhere and read `NOT INSTRUMENTED`. M5 is now
-  evaluated over the anchored domains only (and no longer times out at 5 s).
-  Measured 2026-09-24: NOT READY — no domain anchors (weather: R2 FAIL on the
-  #2325 stranded rows, R3/R4 NOT INSTRUMENTED). `sync_release_gate.py` changed
-  with it: the scorecard's VERDICT line is now a ceiling on the Release Ladder
-  board, and a table line it cannot parse caps the board at SKIP instead of
-  vanishing — before this, the new rows would have been dropped and the board
-  could read green under a NOT READY scorecard.
+### The weather RSI loop and its gates
 
-- **`Heston.fourier_price` now returns `None` for some deep-ITM calls that
-  previously returned a number.** The no-arbitrage envelope refuses any price
-  outside the static bounds, and the 32-node Gauss-Laguerre quadrature is
-  inaccurate enough far from the money that it was producing prices *below*
-  discounted intrinsic — a number under the floor is not a price. Measured at
-  spot 100, tte 1, rate 0.05: K=10 returned 90.476 against a floor of 90.488
-  and K=2 returned 98.052 against 98.098; both now refuse. **The refusal is
-  non-monotonic in strike** — K=20, K=5 and K=1 still price — so a caller
-  sweeping strikes sees intermittent `None` with no simple cutoff. The extent
-  depends on the model parameters; the figures above are one parameter set.
-  Callers already handle `option`, so this is not an API break, but a quote
-  that used to exist may now be absent. The fix is quadrature accuracy, not a
-  wider envelope: #2303 corrects ten wrong nodes in that table (116x-667x
-  against independent oracles) and shrinks but does not eliminate the region.
+- **The tournament is scored on the venue's verdict** (#2321), not on our settler's
+  `validator_outcomes.jsonl`, where 797 of 1,752 weather rows with a `yes_prob` disagreed
+  with Kalshi. It scores by **event**, not by leg (RSI PR-3a, #2334): a daily-high ladder
+  is one outcome, so the DSR's `n_observations` counts events.
+- **One pre-registered promotion bar** (RSI PR-2, #2331). `PromotionBar` is frozen and
+  digested; one 0.02 margin feeds the lead streak, the soft flag and the strict gate, and
+  an unscored challenger is INSUFFICIENT, not FAIL.
+- **A challenger is an executable, replayable transform** of the `weather_baseline`
+  cohort's pre-settlement records (RSI PR-4, #2343): p′ = σ(a·logit(p_inc) +
+  b·logit(mid_yes)), forward-only, named by a digest of its family, θ and code. The
+  baseline cohort itself is recorded unselected, with its two-sided quote (#2014).
+- **The committed challenger family** (RSI PR-5, #2344): `--register-weather-family`
+  registers exactly `FAMILY_THETAS_V1` (12 θ, bound by a sha) idempotently, and the
+  weather deflation counts every θ ever tried. Family θ are exempt from auto-prune (#2352)
+  and from the keep-5 experimental trim (#2467).
+- **The paired, event-level promotion gate, bar v3** (RSI PR-3b, #2372): a per-round
+  family-corrected lower bound (studentized max-statistic over one joint event bootstrap,
+  Bonferroni over K as the fail-closed fallback), a spaced streak over disjoint event
+  sets, and an evidence floor. The round record is order-independent (#2381), the
+  archived verdict records the round G2 judged, pass or fail (#2383), a re-run is judged
+  on its latest record and `round_at` is stored as UTC (#2386).
+- **The live gate confirms a promoted θ at look-1** (RSI S2′, #2379), on cohort cells
+  recorded strictly after the trial's frozen flip; a dry run's look-1 says it is one
+  (#2388). Under `live_gate_mode = "mandatory"`, no live verdict means no promotion, for
+  every domain (#2329).
+- **Promotion to shadow is experimental-only and frozen while a look is in flight**
+  (RSI S3-pre, #2410): every passer is withheld while the shadow tier holds a θ, and a
+  read that raises withholds. Migration 072 adds an append-only look-1 decision store and
+  conditional registry transitions, and the weather flip is transactional (RSI S3a-1,
+  #2428). The single-look canary acts on the first durable look-1 decision, moving a θ
+  shadow → `paper_active`, with no automatic production write (RSI S3a-2a, #2452). A
+  repeated infrastructure failure at a flip pages instead of hiding as INSUFFICIENT
+  (#2448).
+- **Round hygiene:** a weekly round with no bar to judge against refuses and names the
+  baseline to seed (#2439); weather refuses ticket mode, so only the weekly `--all-active`
+  round touches its state (#2423); a pre-cutoff pass takes a leg only if its quote was
+  observed before the forecast cutoff (#2440), and the legs already written with a
+  post-cutoff quote are quarantined (#2438).
+- **The weather-round straddle tripwire** (#2451): `sibyl doctor run --probe
+  weather_straddle` (read-only, also in the daily digest) finds events whose legs settle
+  on both sides of a Monday round's `as_of`, which would cost the older round. A
+  `sibyl-weather-straddle.timer` runs it before each round and pages with the hours left.
+- **The weather books:** the ensemble book runs its own forecast sweep (#2356), its four
+  NO-trading children emit a side-relative `model_prob` and stamp P(YES) (#2412), and it
+  no longer runs `tail_harvester`, which priced the ticker letter (#2468).
+- **Weather v4 research**, kept off the v3 loop: a series-keyed table of the venue's
+  settlement stations, pinned to its own rules text and the NWS station records, with a
+  daily venue-rules reality check (#2453); a Kalshi-free forward capture runs on gmk as a
+  daily user timer and writes no table (#2472).
 
-### Added
+### Reality contact: the venue's verdict, captured and settled on (ADR-031)
 
-- **R3/weather has an instrument** (ADR-026 §"R3 for a domain traded only on paper").
-  - `scripts/check_r3.py` grades the two paper weather books on three checks:
-    - leg (b), per settle, over the 30-day window (the #2358 engine);
-    - positions held on markets the venue has finalized;
-    - the all-history cash identity.
-  - Leg (a) is NOT APPLICABLE, and is printed by name.
-  - The floor is ≥60 reconciled settles on ≥7 UTC dates. A settle is reconciled when it
-    AGREEs, or when it DISAGREEs and the ledger holds its keyed restatement.
-  - A market that is not final counts neither way until `VENUE_SETTLEMENT_BOUND` (10 days
-    after the target day ends); past it, it FAILs.
-  - Positions are not windowed. A position held on a market the determination store has
-    finalized (from the live or the archive endpoint) FAILs. So does one held past the bound
-    with no final determination: an ADR-031 coverage failure, named (tau's ruling,
-    2026-09-30).
-  - The v1.1 scorecard's `R3/weather` row runs it on gmk in R1's pattern, once it is
-    deployed there: the deployed copy, read-only, sourcing the env file the preflight
-    checks (#1627), with the host unreachable → SKIP naming the cause and not deployed →
-    NOT INSTRUMENTED (the row's reading until the deploy).
-  - INSUFFICIENT prints FAIL, as R2's does. `check_r3_r4` is split into `check_r3` and
-    `check_r4`; R4 stays NOT INSTRUMENTED.
+- **ADR-031: assert against reality, not only against ourselves** (#2278). The
+  `sibyl.reality` package records the venue's own determination in `venue_determination`,
+  independently of the parser that priced the contract, and
+  `scripts/check_determination_agreement.py` compares our outcome with it. Its
+  independence from the settle path is an allowlist AST check plus a runtime tripwire
+  (#2425).
+- **The ticker letter never encoded direction.** Weather reads its contract geometry from
+  the venue (`strike_type`, `floor_strike`, `cap_strike`; agreement 48% → 85%, #2289),
+  the scoring population was corrected to the venue's verdict (2,551 rows corrected, 2,447
+  quarantined, #2291), and the settler settles on the venue's determination (#2313); the
+  old settler was wrong about 46% of the time, not "about 5%" (#2320). Crypto refuses a
+  ticker letter as a direction (#2297), prices a `between` band as the mass inside it
+  (#2306), and flags a ladder whose mass does not sum to one (#2308).
+- **The venue's scalar:** `expiration_value` is captured (#2296) and pinned as opaque venue
+  text, with the bytes that break a naive parse archived (#2310).
+- **Capture until final, and keep asking:** a market is asked about until the venue
+  finalizes it (#2326); a held position is asked about too (#2351); a late verdict is
+  asked for up to the venue's settlement bound (#2449); a finalized market is asked again
+  so a post-settlement change is seen (#2460); on a live 404 the capture asks the venue's
+  archive of settled markets, and records which endpoint answered (#2433).
+- **Settlement-rule branches (R4):** every enumerated branch is driven through the scorer
+  on the venue's own committed bytes (#2429). A "last fair price" settle is booked at the
+  venue's price (migration 073, #2462); a market under the venue's outcome review is never
+  settled or labelled on its pre-review verdict (#2469); each capture keeps the station and
+  source text its market names, and a daily check reads them back (migration 074, #2471).
+- **The settle path and the ledger:** a position settled on the venue's verdict records
+  `settle_reason` (#2355); a position settle may upgrade another book's observe-only sweep
+  settle (#2360); identity recovery is scoped to the settling book's own model (#2367);
+  each book persists its signal registry (#2369, #2408) and its settlement retry file
+  (#2430) to its own file. An operator script can quarantine the 26 rows the ensemble book
+  borrowed (#2387), and the weather paper books are restated on the venue's verdict
+  with their bankrolls re-seeded (#2400).
+- **`prob_convention`:** every `alpha_event_ledger` row declares which event
+  `predicted_prob` is a probability of (migration 071, #2330), provable history is
+  backfilled by an operator tool (#2340), and directional exits stamp their P(YES) and
+  report a side-relative `model_prob` (#2426).
+- **`realized_value`:** MLB and NFL fill it from the box score (#2281), and the NFL book is
+  scored on a timer (#2305).
+- **Civil days (ADR-029):** a civil day must name its calendar, with a CI ratchet
+  (#2149); weather settles on the station-local day (#2134) and its readers stop deriving
+  the day from UTC (#2246); MLB `game_date` is the game's local day (#2159); the daily-loss
+  budget resets on each book's own civil day (#2163); every `OnCalendar` names its zone
+  (#2129, #2245); the time-basis tests also run under a UTC clock (#2188).
 
-- **The weather-round straddle tripwire** (#2436). An event scored in two weekly weather
-  rounds costs the older one: the paired gate's F1 skips a passing round that shares an
-  event with any counted round, so under bar v3 the earliest flip slides a week, and the
-  round says nothing.
-  - `sibyl doctor run --probe weather_straddle` (read-only, in the daily digest too) asks
-    with the round's own code. CRITICAL: the events the round's loader, with the round's
-    own window, would score at an as_of it can draw (both ends of the as_of window and
-    every instant between where its answer can change: a leg leaving the window, a
-    determined-only verdict turning settleable) that still have open legs (avoidable).
-    WARN: events a recorded round already holds that are scored again or still open
-    (locked), and a key two of one challenger's recorded rounds hold, one of them the
-    round it wrote last (lost, paged at every run until that challenger writes again),
-    read per challenger from the weather state file over every retained round (F1's
-    input, over-approximated); and a round timer whose last trigger is unknown (answered
-    by the calendar, never an OK). ERROR: the state file cannot be read, or none of its
-    paired records parses (the locked/lost half is blind; a labelled ledger inference is
-    a diagnostic). NOTE: partial events the round would not score (pending), an earlier
-    loss, and a round timer with no next elapse.
-  - The as_of window is the calendar's Mon 02:30 America/New_York plus the timer's
-    delay and a 5-minute margin. The probe refuses inside it, while the round's service
-    is running, when the timer's last trigger shows this week's round has not fired, and
-    with that trigger unknown outside the 12 h before the next round. The timer's current
-    draw is re-rolled on daemon-reload, so it is shown, not trusted. Every read runs in
-    one READ ONLY transaction with a statement timeout.
-  - `sibyl-weather-straddle.timer` (Sun 20:00, Mon 01:30, Mon 04:00) runs
-    `scripts/weather_straddle_check.py`, which pages with the hours left and exits 1 on
-    an ERROR finding, a refusal, or a page not delivered: no destination, or answered
-    True while the notifier's own send counter does not move.
-  - The runbook diagnoses the settle path from the settler's own log lines and the venue
-    store, escalates (the capture tail on #2447), never prescribes a restart (#2395 is
-    fixed by #2449), and says why the settlement reconciler is not an on-demand settle.
+### Exchanges and Kalshi
 
-- **R4/weather is derived from the R4 fixture registry** (#2450; tau's ruling,
-  2026-09-30). Before, `check_r4` wrote a hard-coded NOT INSTRUMENTED whose reason had
-  been false since the R4/weather fixtures merged (#2429).
-  - **The registry** is the two `EXPECTED_XFAILS` sets of the R4 files. Each entry is a
-    test that strict-xfails because its settlement-rule branch is unhandled. Its xfail
-    reason names the issue, and its class or function name names the branch.
-  - **`scripts/check_r4.py`** reads them from HEAD's committed blobs by AST and prints one
-    row. It reads:
-    - FAIL naming each unhandled branch, its issue and its test count, while any remain;
-    - PASS at zero;
-    - NOT INSTRUMENTED only if the registry is absent.
-    - At #2450 that is FAIL: B3 #2393, B6 #2394, B8 #2396, B9 #2397. B4 #2395 was fixed by
-      #2449.
-  - **Fail-closed, never PASS:**
-    - half a registry;
-    - a file without its `EXPECTED_XFAILS`;
-    - an entry with no xfail, issue or branch;
-    - an xfail-marked test its registry omits;
-    - a reader that does not answer exactly one known row.
-  - **Every other domain** keeps a NOT INSTRUMENTED row: the R4 fixtures cover weather
-    only.
+- **Kalshi:** the determination capture asks the archive endpoint
+  (`/trade-api/v2/historical/markets`) when a live market page answers 404 (#2433); NFL
+  scans `KXNFLGAME` (#2000) and translates Kalshi team codes for the kickoff lookup
+  (#2004); KXGDP settlement and the release-date ticker form (#1380); weather city codes
+  and the series list (#1379); `KXMLBGAME` start time resolved as UTC from ET (#1343);
+  crypto evening events keep their day across ET→UTC (#1355); a record-only NFL
+  player-props ladder observer (#2013).
+- **New adapters:** Tradier, equities and options (#1192); Ironbeam, CME futures
+  execution without a daemon (#1160); Public.com options data for the CSP executor
+  (#1157).
+- **Exchange tests against the vendor's contract:** `MockTransport` fails closed on an
+  unmatched route (#1901); captured Alpaca fixtures and contract tests (#1903); a typed
+  broker seam with a conformance bridge (#1917); Alpaca quote-feed outages are loud
+  (#1094).
 
-- **Auto-promotion evidence trail.** Tournament auto-promotion now stamps a
-  complete, consistent evidence record — parent, measured baseline, effective
-  IC/DSR/streak thresholds, concurrent-active trial count, and registry
-  before/after status — into both the `auto_promotion` lesson and the
-  auto-executed chat-action, so a merit-gated promotion can be audited without
-  weakening or manually forcing a gate. (The v1.1 release scorecard itself ships
-  separately as `release-check-v11`; this change only enriches the record.)
+### Data and capture
 
-- **Honest ADR-005 §5 gate — DL-cohort diversity (v1.2).** §5 ("≥5 *diverse* DL
-  experts") only checked the count, so five *correlated* experts passed as a diverse
-  ensemble. Added a prediction-decorrelation precondition: the dl_expert cohort's
-  predicted probabilities (aligned on `contract_id` from `validator_outcomes.jsonl`)
-  must have mean pairwise Spearman below `SIBYL_ADR005_DIVERSITY_MAX_CORR` (default
-  0.95). Wired into `evaluate_adr005_preconditions` (reason `insufficient_diversity`),
-  so all three §5 consumers — tournament dl_expert auto-promote, `hedger_gate`,
-  `rl_deploy_gate` — inherit it; the latter two now forward a `diversity_fn`.
-  **Fail-closed**: insufficient overlapping predictions → not diverse → gate holds
-  (also enforcing the §5 "serving calibrated probabilities" half). **Empirical
-  finding:** the live v17 cohort (TFT/Mamba/iTransformer/KAN/WaveNet) is **0.987**
-  mean pairwise correlation — near-identical — so the gate now correctly HOLDS until
-  the cohort is genuinely decorrelated. Metric: `tournament.cohort_prediction_correlation`.
+- Crypto: order-book capture moved from Bybit to Kraken after a US geo-block (#1195,
+  #1197), with restart-safe trade dedup (#1233); real Kalshi quotes for the paper book
+  (#1194); LLM signal snapshots persisted for challenger training (#1425, #1428); a
+  CryptoCompare rate-limit tripwire (#1442).
+- Basis harvest: the CF Benchmarks RTI page parse (#1780), the futures quote path's tick
+  (#1383), and a contemporaneous BRR tracking gate (#1806).
+- Odds: an MLB historical opening-odds backfill (#1299); NFL odds drop the unused `h2h`
+  market (#1258); The Odds API free tier is paced to last the month (#1038).
+- MLB Statcast ingests real whiff/chase/sprint values (#1042) and fails closed on schema
+  drift (#1166). Weather observations fall back to the IEM archive when aged (#1390).
+- Equities: the SIP re-ingest (#1644); the FMP fundamentals look-ahead leak is closed
+  (#1213).
+- A data-layer audit (131 findings) and its remediation (#1635); a producer census in CI
+  catches a consumer whose only producer cannot reach its domain (#2037).
+- Economics: the FRED macro fallback fetches and closes in one event loop and never logs
+  the key (#2354); `@production` is resolved before the model sees it (#2409).
 
-- **Formula-expression features for equity challengers (approach C-A, experimental, off by default).**
-  An LLM-proposed `{name, formula}` feature can now become a REAL trained+scored
-  column for a tournament challenger — genuinely-new alpha (feature *interactions*
-  v7 never saw), not just re-including a pruned feature. The formula is computed in
-  `equity_feature_assembly.build_feature_row` — the ONE builder both train and
-  score call — so the column is identical at train and score by construction (the
-  same mechanism that fixed the gkx present-at-train/NaN-at-serve skew), threaded
-  via `ChallengerSpec.formula_features`. **Pointwise functions only** (`ratio/sign/
-  log/abs/clip`/arithmetic over the `extractor ∪ gkx` vocabulary minus `sr_*`/
-  labels); temporal functions (`rolling_*`/`z_score`) are rejected (they collapse on
-  a 1-row score frame) and deferred to a Phase-B matrix-level path. **Off by default**
-  behind `SIBYL_EQUITIES_FORMULA_CHALLENGERS=1`; with the flag off, v7/production/live
-  are byte-unchanged. (Operator-chosen experiment — "see if it's promising.")
+### Measurement, promotion and the research loop (ADR-021)
 
-- **Anomaly arm emits computable challengers (flywheel-finish).** `feature_drift`
-  and `alpha_decay` HYPOTHESIS tickets (from the anomaly router) carried no feature
-  proposal, so for equities they materialized a parent-clone that could never win.
-  The hypothesis→tournament bridge now derives a *computable* proposal for them:
-  `feature_drift` → ablate the drifting feature (`feature_subset = v7 − {feature}`),
-  `alpha_decay` → add the next under-used feature (`feature_additions`). Both are now
-  feature-proposing origins (so the #965 catalog validation + no-op guard apply); a
-  drift on a non-v7 feature has nothing to ablate and is completed as a no-op rather
-  than registered. Closes the last producer that couldn't make a winnable challenger.
+- **ADR-021, the measurement-first flywheel** (#1106): the "autonomous learning flywheel"
+  is relabelled honestly (#1107); Hermes procedural-memory self-improvement is
+  quarantined (#1109); the deterministic under-used-feature sweep is off by default
+  (#1110); the DSR/overfitting gate is fail-closed (#1113).
+- **The alpha event ledger** with a provenance mint (#1115), unified per-model series and
+  a paired challenger-vs-incumbent read path (#1125, #1126), a live-settled confirmation
+  gate (#1127), an operator verdict surface (#1128), observe-only measurement-health
+  invariants (#1134, #1138), signal settlement for every settler-resolvable domain
+  (#1158), a quarantine flag that keeps contaminated rows out of measurement (migration
+  052, #1338), and scoring moved off the settlement bus (#1598).
+- **Promotion:** an autonomous sports promotion gate (#1049); a `paper_active` registry
+  status with confirm and demotion edges (#1406, #1415); ADR-025's look-1 market-baseline
+  check, forward gate and min-incumbent window (#1362, #1374); the promotion gate fired its
+  first verdict (#1756); a regime-keyed `research_verdicts` archive (#1992, #1993, #1994).
+- **Rebaselines:** NFL (ADR-024, #1265), MLB and NHL (ADR-025, #1298) and equities
+  (ADR-028, #1644: the deployed v7 artifact's rank IC is 0.0474, and challengers face the
+  gate bar 0.0563 / IR 1.88). ADR-023 adds the fast-domain honesty layer (#1225); ADR-027
+  sets the satellite mandate, alpha over capital preservation (#1585).
+- **The RSI two-arm experiment lane:** the harness (#1769) and its preregistered
+  amendments A2–A9, among them A6's frozen derivation pipeline (#1928), A7's instrument
+  (signed in #1941, built from P-A7-1, #1943, to P-A7-7b, #1957), A8's re-gate instrument
+  (#1991) and A9's C4 calibration (#2093, #2097, #2120, #2133).
+- **Honest ADR-005 §5 gate:** "≥5 diverse DL experts" now requires the cohort's mean
+  pairwise prediction correlation below `SIBYL_ADR005_DIVERSITY_MAX_CORR` (default 0.95),
+  fail-closed, for all three §5 consumers (#972). The live v17 cohort measured 0.987, so
+  the gate holds.
 
-- **Synthesizer emits computable features (flywheel-finish).** The equities
-  autonomous research arm now proposes COMPUTABLE features instead of prose,
-  closing the byte-identical-IC failure so `hyp-*` challengers actually exercise
-  slice-2/3 train-on-demand: (1) the weekly synthesizer prompt is grounded in the
-  real feature catalog (`extractor ∪ v7`) so the LLM stops hallucinating /
-  proposing formula-form additions; (2) the hypothesis→tournament bridge validates
-  feature proposals at emission (drops non-computable names, skips no-op
-  parent-clones — feature-proposing origins only, anomaly arm untouched); (3) a
-  deterministic proposer (`propose_underused_equities_features.py`) sweeps v7's
-  254 under-used features into computable `feature_additions` challengers. New:
-  `domains/equities/feature_catalog.py` (catalog oracle). The autonomous
-  merit-promotion loop now closes end-to-end. The anomaly-router arm
-  (feature_drift/alpha_decay) still emits empty additions — a separate follow-up.
+### Equities
 
-- **Equities feature-additions train-on-demand (flywheel slice 2/3).** The
-  tournament round runner now trains a cheap variant for a `feature_additions`
-  challenger (cached in `models/<challenger>/` via atomic staging+rename) and
-  scores *that* — so an additions hypothesis can finally beat v7 on merit instead
-  of scoring the byte-identical parent. Fail-soft: a training error or an
-  un-materializable addition scores the parent baseline, stamps the fallback into
-  `RoundResult.notes` (visible in tournament state, not just logs), and never
-  crashes the weekly round; a materializability guard prevents a silent
-  parent-clone from posting a false merit signal. No production gate changed — a
-  trained variant still clears the same auto-promote gates. (v1.1 flywheel-finish.)
+- **Integrity block:** the walk-forward split purges overlapping labels at its seams
+  (#954), and a val_cal→test purge that cannot clean the calibration set raises
+  `PurgeInfeasibleError` instead of returning the leaky set (#2242); no recorded v7/v8
+  metric changes, because cross-sectional presets fit no calibration map. The tournament's
+  DSR uses the effective number of independent rounds (#959). Its trial count was made
+  cumulative (#961), then replaced by the capped concurrent count, with the cumulative
+  counter kept for reporting (#1142). Per-ticker sample-uniqueness weights are opt-in
+  (#958).
+- **Challenger generation:** `feature_additions` challengers train on demand (#964); the
+  synthesizer proposes catalog-grounded, computable features (#965); the anomaly arm
+  emits computable challengers (#968); pointwise formula-expression features ship behind
+  `SIBYL_EQUITIES_FORMULA_CHALLENGERS=1` (#970); auto-promotion stamps a complete evidence
+  trail (#1395).
+- **Data correctness:** returns pair with the same session's market return (#2115); FF5
+  residualization names its basis and no longer silently skips every row (#2201); the
+  Festina decision price is the most recently completed session's close, not the one
+  before (#2164), and the 1,816 rows written on the earlier close are quarantined (#2184);
+  a draw records the feature-code regime that computed it (#2160); the equities gate binds
+  to the recipe (#2086); the revalidation gate invokes a command that exists, its
+  thresholds are restated on the ADR-028 basis, and a run that never happened reads
+  BROKEN, not HALT (#2091).
 
-- **Equities per-ticker sample-uniqueness weights (opt-in).** `use_sample_uniqueness`
-  composes AFML Ch.4 average-uniqueness (computed per ticker, clipped [0.1, 3.0])
-  into the training sample weights, so overlapping forward-return labels don't
-  dominate the LightGBM ranker. Off by default (ships dark); validate via the
-  tournament before defaulting on. (v1.1 integrity block, piece A.)
+### Derivatives and risk
+
+- **`Heston.fourier_price` returns `None` for some deep-ITM calls** that used to return a
+  number (#2211). The no-arbitrage envelope refuses any price outside the static bounds,
+  and far from the money the 32-node Gauss-Laguerre quadrature was pricing below
+  discounted intrinsic. The refusal is non-monotonic in strike, so a strike sweep can see
+  intermittent `None`. Callers already handle `option`, but a quote may now be absent.
+  #2303 corrects ten wrong nodes in that table, which shrinks the region without
+  eliminating it.
+- Numerical audits: contract units in accounting and hedging (#2210), volatility-surface
+  math (#2212), tail-risk formulas and execution-volume math (#2209).
+- Risk: the CVaR gate's VaR inverts the POT survival with n/k, not k/n (#2307); the
+  boot-time desync guard no longer rebases the drawdown high-water mark down (#2254); a
+  tripped kill switch stops orders, never observation (#2392); FeatureHealth no longer
+  counts NaN/inf as healthy (#1209); dx risk fractions are fractions (#1863); the copy book
+  runs with a risk ladder or stops (#2186); sleeves have an aggregate open-risk cap
+  (#1891).
+- dx-paper: the startup pre-flight can clear the latch it minted (#2199); the unit suite
+  no longer overwrites the live Festina IPC (#2255); the CSP loop folds into a Python
+  executor (ADR-022, #1150).
+
+### Ops, monitoring and CI
+
+- **`sibyl doctor`** (#1609), its scheduled health probes (#1996), the `sibyl doctor state`
+  live-state oracle injected at session start (#2171), and an empty-but-successful
+  `systemctl show` read as UNMEASURED (#2200).
+- **Incidents:** a PG-backed incident core, GitHub-issue projection and Slack actions,
+  flag-gated (#1467, #1475, #1528), and two issue floods closed: signature coalescing
+  (#1544) and set membership in the signature (#2247).
+- **Fleet:** 86 units moved to `User=sibyl` (#2127); an external dead-man's switch (#1378);
+  an `OnFailure` alert template (#1377); a live config may not have a twin (#2075), and one
+  checkpoint file has one owner (#2407); the econ-mm and weather-fx paper loops ping their
+  watchdog (#2424).
+- **CI:** the non-domains test job runs as 3 shards balanced by measured duration (#2458);
+  the uv lock gate is no longer vacuous (#1833); a preregistration collision check
+  (#2119); an out-of-band runner census (#2074); the disk probe measures Docker (#2192).
+- **Agent context:** `CLAUDE.md` is a pointer file (ADR-030, #2168), with enforcement hooks
+  and a generated module map (#2169).
+- **Dashboard:** the Pulse design system across the portal, from Wave 0 (#1266) to Wave 3
+  (#1295), and an honesty remediation that reports real capital (#1397).
+- **Backup and DR:** a weekly encrypted DB backup to GitHub Release assets (#1259); the
+  restore drill's false pass fixed (#1321); the offsite seed verified (#1325).
+
+### Security and dependencies
+
+- Secrets: the expert panel's Gemini key travels in a header, never a URL (#2364); six live
+  credential values redacted (#1570); secret-leak hardening (#1464).
+- CVE floors and bumps: urllib3 2.8.0 (#2442), soupsieve 2.9.0 (#2288), h2 4.4.1 (#1733),
+  cryptography 50.0.0 (#1694), pillow, setuptools and torch (#1455).
+
+### Fixed (other domains)
+
+- Crypto: the trained feature vector keeps the ET expiry hour the parser resolved (#2243);
+  the IV percent-vs-fraction bug (#1217).
+- Economics: a Fed "hold" must come from the Fed, not the publication lag (#2162), and
+  FOMC features are served as training computed them (#2152).
+- Sports: MLB and NHL leakage removed (#1279, #1286); NHL's Oct–Dec season label (#1275);
+  NFL market features use opening lines only (#1248) and calibration is the final
+  transform (#1252); NFL season and week come from the schedule (#2147); the sports cohort
+  shadow daemons produce again (#2350).
+- Memory: a `TTLCache` leak of about 11 GB per process (#1586), and a 2.34 GB decisions
+  ledger no longer loaded per daemon (#1607).
+- Tests may not write production: ambient mutating SQL and ledger writes are refused under
+  pytest (#1568, #1580), and the autopilot audit trail stays out of the checkout under test
+  (#2335).
 
 ### Removed
 
-- **Retired the stale `equities_v8c` soak/canary units.** `sibyl-equities-v8c-soak`
-  + `sibyl-equities-v8c-canary` (`.timer`/`.service`) scored the already-**demoted**
-  `equities_v8c_shadow` past a passed `SOAK_END_DATE=2026-05-21` (the canary's
-  one-shot `Persistent=false` timer had been dead since then). The live shadow
-  (`equities_v8_use_meta_features`) is driven by the autopilot canary, not these.
-  Disabled + removed on gmk (both scopes) and dropped from `deploy/systemd/`.
-  Concurrently deduplicated 6 cross-scope **double-fire** units (incl.
-  `dx-festina-writer`, `tournament-rank`/`-materialize`, `hypothesis-to-tournament`,
-  `ingest-equities`) by disabling the legacy user-scope copies — gmk drift audit
-  now reports `double_fire: 0`, `orphan_installed: 0`.
-
-### Fixed
-
-- **Cumulative-trials selection-bias count.** The tournament's DSR `n_trials`
-  and Šidák auto-promote bar now count the flywheel's *cumulative* challenger
-  search (monotonic `TournamentState.cumulative_trials`), not just the ≤10
-  currently-active challengers — so a continuously-searching, loser-pruning loop
-  is no longer under-penalized for multiple testing. (v1.1 integrity block.)
-
-- **Honest tournament DSR sample size.** `compute_leaderboard` now feeds the
-  Deflated Sharpe Ratio the effective number of independent *rounds* (deflated
-  for forward-label overlap via `effective_sample_size`) instead of the sum of
-  per-round ticker counts, which overstated `n_observations` by ~1000x and made
-  the overfitting gate far too lenient. (v1.1 integrity block, piece C.)
-
-- **Equities walk-forward purge gap.** `_walk_forward_split` now inserts a
-  calendar-day embargo (`ceil(target_horizon_days * 7 / 5)`) at the walk-forward
-  seams so a sample's forward-return label window cannot overlap a downstream
-  evaluation period. The **train→val** purge is effective for the production v7
-  preset (252-day horizon → 353-day embargo) and removes the dominant
-  overlapping-label leakage that inflated the reported equities IC and the
-  early-stopping decision; reported walk-forward metrics will shift to their
-  honest (lower) values on the next retrain. The **val_cal→test** purge is
-  active only when the embargo is narrower than the validation window; for the
-  v7 252-day horizon it cannot be satisfied at all (the embargo exceeds the
-  1-year val window), and that case now **raises** rather than falling through
-  — see the next entry. (v1.1 integrity block, piece A.)
-
-- **The val_cal→test purge fails closed (#2185).** When no calibration row can
-  survive the embargo, `_walk_forward_split` used to log
-  `"keeping it unpurged"` and return the leaky set. Under the production
-  geometry (252-trading-day horizon → 353-calendar-day embargo, `val_years=1`,
-  `val_cal` = the *later* 40% of val) that fallback was the only reachable
-  branch, so the purge was **vacuous**: measured on a 40-ticker × 4-year panel
-  it returned 4160/4160 (100.0%) calibration rows whose label window reached
-  the test period, while reporting success. It now raises
-  `PurgeInfeasibleError` naming the geometry, and a post-condition
-  (`_assert_val_cal_purged`) independently verifies that the surviving rows are
-  clean, non-empty, and still index-aligned with their labels — the
-  calibration fit consumes `X_val_cal`/`y_val_cal` positionally, so a mask
-  applied to one and not the other would silently calibrate against the wrong
-  labels. Widening the val window (`val_years=3` at horizon 252) makes the
-  purge feasible: 0/2440 overlapping in the control. **No recorded v7/v8 metric
-  changes**: in `mode="cross_sectional"` (every v7/v8 preset) no calibration
-  map is fit, so `y_val_cal` was never trained on — the leak channel was latent,
-  not live. The `val_es`→test seam, which *is* live (early stopping), is a
-  separate defect tracked in #2143 and is **not** fixed here. Making the purge
-  feasible for the production geometry is a modeling change requiring a paired
-  retrain and gate, tracked as Follow-up 0 of
-  `docs/superpowers/plans/2026-06-15-v1.1-purge-gap.md`.
+- The stale `equities_v8c` soak/canary units (#966).
+- Weather: the unwired straddle strategy (#2045) and the retired `paper_weather_v2.toml`
+  (#2407).
+- The v17 crypto shadow cohort (#1422) and three dud R strategies (#1450).
+- Dune's root `_build` tree, untracked (#2311).
 
 ---
 
