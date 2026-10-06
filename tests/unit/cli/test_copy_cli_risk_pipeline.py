@@ -228,8 +228,8 @@ def test_dropping_the_declared_basis_raises_rather_than_defaulting() -> None:
     """The fail-closed direction of the choice above.
 
     `"copy"` is deliberately absent from `_DOMAIN_BASIS` (that table is pinned
-    to an exact literal, and `paper_killswitch_daily_reset.DOMAINS` is pinned
-    equal to its key set). So if someone later deletes `day_basis="VENUE_UTC"`
+    to an exact literal, and every key must be run by one of
+    `paper_killswitch_daily_reset.BOOK_UNITS`). So if someone later deletes `day_basis="VENUE_UTC"`
     thinking the domain table covers it, the book refuses to start instead of
     quietly running on a UTC accounting window.
     """

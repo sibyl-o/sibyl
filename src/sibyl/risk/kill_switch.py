@@ -220,17 +220,18 @@ class KillSwitch:
         # "the two production constructions" was wrong, panel round 3 — Kimi):
         #   * `cli/factory.py:1577` -> `RiskManager` -> here, passing the domain
         #     and any declared `[risk] day_basis`. This is the paper/live path.
-        #   * `scripts/paper_killswitch_daily_reset.py:200` passes the basis.
+        #   * `scripts/paper_killswitch_daily_reset.py` (`decide`) passes the basis
+        #     its book's own config and domain resolve to.
         #   * `backtesting/walk_forward_live.py:852` builds a `RiskManager` with
         #     neither and lands in the `domain is None` branch below. Backtest.
         #   * `cli/copy_cli.py` builds a `RiskManager` for the Polymarket copy
         #     book with `domain="copy"` and an explicitly DECLARED
         #     `day_basis="VENUE_UTC"`, so it takes the `basis is not None` branch
         #     and never consults `_DOMAIN_BASIS`. `"copy"` is deliberately absent
-        #     from the table: it is pinned to an exact literal, and
-        #     `paper_killswitch_daily_reset.DOMAINS` is pinned equal to its key
-        #     set, so adding a key would also enlist that book in a recovery job
-        #     looking for a `data/paper_copy_state.json` it never writes. Until
+        #     from the table: it is pinned to an exact literal, and every key must
+        #     be run by one of `paper_killswitch_daily_reset.BOOK_UNITS`
+        #     (#2374), so adding a key would also demand a paper unit, and a
+        #     checkpoint, that this book does not have. Until
         #     #2167 that call passed `config=` and no `bankroll_cents`, died of
         #     `TypeError` before reaching this constructor, and a surrounding
         #     `except Exception` downgraded it to a yellow warning — so the copy
