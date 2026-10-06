@@ -29,11 +29,15 @@ journals (local, read-only).
 - It reads two families of lines, "IEM fallback failed" and "NWS fetch failed", and sorts each
   into a class (``book_class``; operator-approved 2026-10-06):
   - STICKY, i.e. STOPPED and exit 3: any IEM fallback failure; an NWS 403, a 429 or any other
-    4xx; a redirect; a ConnectError (DNS, refused); the settler's line, which carries no
-    inline cause; any unknown shape.
-  - SKIP, i.e. exit 7 with NO STOPPED: an NWS timeout (httpx prints an EMPTY text, or "timed
-    out") or an NWS 5xx.
-  - Ignored: an NWS 404.
+    4xx; a redirect; a ConnectError with a text (DNS, refused, "[Errno 110] Connection timed
+    out"); the settler's line, which carries no inline cause; a same-shaped line from any
+    other logger; any unknown shape.
+  - SKIP, i.e. exit 7 with NO STOPPED. It applies only to an nws_fetcher line
+    (``logger == NWS_LOGGER``) whose cause is EXACTLY one of:
+    - an EMPTY text (the async httpx backend's timeout);
+    - "timed out" or "The read operation timed out" (the sync-backend texts);
+    - httpx's 5xx phrase.
+  - Ignored: an NWS 404 (httpx's phrase).
 - WHY the split:
   - This capture talks to ONE host, ``IEM_HOST``. A timeout or a 5xx from api.weather.gov
     describes that server or the path to it. The capture never sends it a byte, so its
@@ -42,12 +46,17 @@ journals (local, read-only).
     capture, the order-book recorder and the Mac all leave from ONE NAT IP, so the IP's
     aggregate load, ours included, cannot be ruled out. A human reads those.
   - An IEM fallback failure is a book calling OUR host.
-  - LIMIT: a block that DROPS packets looks like a timeout, so it skips. A persistent one
-    skips every day, with exit 7 each time.
+  - LIMIT: a block that DROPS packets, or that RESETS or CLOSES the TLS handshake, renders an
+    EMPTY cause, identical to a read timeout (httpcore's anyio backend wraps a bare
+    BrokenResourceError), so it SKIPS. The skip is visible daily: exit 7, the unit failed,
+    and the SKIPPED line. Telling them apart needs nws_fetcher to log the exception's class,
+    filed for after look-1 as #2491.
 - The class comes from the structlog ``event`` text and httpx's own status phrase
   (``Client error '429 …'``), never from a digit anywhere on the line. Timestamps, pids and
   URLs carry digits, and a bare "429" once matched 94 lines of trace ids.
-  - A plain-text line gets the same rules.
+  - A line that is not a structlog JSON object, has a non-str ``event`` or cannot be parsed
+    (a deeply nested line included) is read as raw text. It has no logger, so it can never
+    SKIP: with a family marker it is STICKY, otherwise it is not counted.
   - A 404 is ignored only through that phrase.
 - Measured 2026-10-06 over the journals' retention (from 2026-10-01 16:00 EDT, both books):
   4 of 4 counted lines are nws_fetcher's empty-text timeouts (DEN/LAX, 12:01–13:00Z 10-06).
@@ -60,8 +69,8 @@ journals (local, read-only).
   - and once more after the last request, even when the run is stopping.
 - A POSITIVE CONTROL requires each book to have logged ≥ 1 line in the LAST 30 minutes,
   whatever the counting window.
-  - Measured over the same about 5 days: silences over 5 min about 150 a day, over 10 min
-    once (a 3.7 h outage on 09-27).
+  - Measured 2026-10-02 over the journals' retention then (from 2026-09-27 14:34 EDT, about
+    5 days): silences over 5 min about 150 a day, over 10 min once (a 3.7 h outage on 09-27).
   - So 30 min of silence means the tripwire is BLIND, and exit 5 is correct fail-closed, not
     a false fire.
   - An unreadable journal is also exit 5. Neither 5 writes STOPPED.
@@ -73,8 +82,10 @@ A SKIP stops the run's requests and latches nothing. The next run decides afresh
   check. Without that, the next precheck would re-count the same lines while they are within
   26 h, and skip again on stale evidence.
 - A persistent condition writes NEW lines, so it keeps skipping.
-- Sticky lines are never consumed by the advance. A check that sees one fires, and every line
-  up to a skipping check's start was read by that check.
+- Sticky lines are never consumed by the advance. Each check reads its window up to its own
+  start: the precheck from the watermark, the later checks from the run's start. A check that
+  sees a sticky line fires. So every line before a skipping check's start was read by a check
+  that did not fire.
 
 EXIT-CODE PRECEDENCE: the FIRST stop decides the exit code. A tripwire hit in the final check
 still writes STOPPED, so a run can exit 4, 5 or 7 and leave STOPPED behind (a test pins it).
@@ -123,7 +134,9 @@ Exit codes:
 - 4: a network error or the run deadline;
 - 5: the tripwire is blind;
 - 6: another run holds the lock;
-- 7: skipped (the books saw only NWS timeouts or 5xx; no STOPPED).
+- 7: skipped (the books saw only NWS timeouts or 5xx). The skip writes no STOPPED, but a
+  later check in the same run that latches leaves STOPPED behind, and the exit line then says
+  STOPPED (7).
 """
 
 from __future__ import annotations
@@ -176,6 +189,12 @@ SKIP_EXIT = 7
 _NWS_FETCH = re.compile(r"NWS fetch failed for [^/]+/\d{4}-\d{2}-\d{2}: (?P<cause>.*)", re.DOTALL)
 #: httpx's ``raise_for_status`` message for a 4xx/5xx (any other status is an unknown cause).
 _HTTPX_STATUS = re.compile(r"(?:Client|Server) error '(?P<code>\d{3}) ")
+#: The only producer whose lines may SKIP.
+NWS_LOGGER = "sibyl.domains.weather.data.nws_fetcher"
+#: A timeout's cause, matched EXACTLY: the async httpx backend renders an EMPTY text, the sync
+#: backends "timed out" (socket) or "The read operation timed out" (ssl). Anything else that
+#: contains "timed out" ("[Errno 110] Connection timed out") is a ConnectError: STICKY.
+_TIMEOUT_TEXTS = frozenset({"", "timed out", "The read operation timed out"})
 PARTS = ("cli", "metar", "afos")  # the IEM parts; the venue is re-read each run (S2)
 _STAMP = r"(\d{8}T\d{6}Z)"
 _DAY = r"(\d{4}-\d{2}-\d{2})"
@@ -280,20 +299,24 @@ def journal_json(unit: str, since: datetime) -> list[tuple[int, str]] | None:
     return out
 
 
-def book_event(message: str) -> str:
-    """The structlog ``event`` text of a book's journal MESSAGE. A message that is not a
-    structlog JSON object is returned as it is, and the same rules apply to it."""
+def book_record(message: object) -> tuple[str, str | None]:
+    """(the structlog ``event`` text, its ``logger``) of a book's journal MESSAGE. Anything
+    else (a non-str message, a JSON scalar or list, a non-str ``event``, a line nested too deep
+    to parse) is returned as raw text with NO logger, so it can never SKIP."""
+    raw = message if isinstance(message, str) else str(message)
     try:
-        rec = json.loads(message)
-    except ValueError:
-        return message
-    event = rec.get("event") if isinstance(rec, dict) else None
-    return event if isinstance(event, str) else message
+        rec = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return raw, None
+    if not isinstance(rec, dict) or not isinstance(rec.get("event"), str):
+        return raw, None
+    logger = rec.get("logger")
+    return rec["event"], (logger if isinstance(logger, str) else None)
 
 
-def book_class(message: str) -> str | None:
+def book_class(message: object) -> str | None:
     """'sticky', 'skip', or None for a line that is not counted (an NWS 404 included)."""
-    text = book_event(message)
+    text, logger = book_record(message)
     if "IEM fallback failed" in text:
         return "sticky"
     if "NWS fetch failed" not in text:
@@ -302,15 +325,14 @@ def book_class(message: str) -> str | None:
     if m is None:  # the settler's cause-less line, or an unknown shape
         return "sticky"
     cause = m["cause"]
-    if not cause:  # an httpx timeout prints an EMPTY text
-        return "skip"
     status = _HTTPX_STATUS.match(cause)
-    if status is not None:
-        code = int(status["code"])
-        if code == 404:
-            return None
-        return "skip" if 500 <= code <= 599 else "sticky"
-    if "timed out" in cause:  # socket's "timed out", ssl's "The read operation timed out"
+    if status is not None and int(status["code"]) == 404:
+        return None
+    if logger != NWS_LOGGER:  # a same-shaped line from any other producer never skips
+        return "sticky"
+    if cause in _TIMEOUT_TEXTS:
+        return "skip"
+    if status is not None and 500 <= int(status["code"]) <= 599:
         return "skip"
     return "sticky"  # a ConnectError (DNS, refused: possibly a block) or an unknown cause
 

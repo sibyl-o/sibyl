@@ -19,9 +19,13 @@ Wants=network-online.target
 # a human removes it. ZERO Kalshi and ZERO api.weather.gov. The TRIPWIRE reads the frozen
 # weather books' user journals (read-only) for "IEM fallback failed" and "NWS fetch failed"
 # lines: before (since the last check, <= 26 h), every 6 requests, and after the last. An IEM
-# fallback failure, an NWS 403/429/other 4xx, a ConnectError or any unknown shape writes
-# STOPPED (exit 3). An NWS timeout or 5xx (a host this capture never calls) SKIPS the run: exit
-# 7, no STOPPED, and the next run decides afresh. An NWS 404 is ignored.
+# fallback failure, an NWS 403/429/other 4xx, a ConnectError with a text, a line from any other
+# producer or any unknown shape writes STOPPED (exit 3). An nws_fetcher timeout (an empty
+# cause, "timed out" or "The read operation timed out") or 5xx, from a host this capture never
+# calls, SKIPS the run: exit 7, and the next run decides afresh. The skip writes no STOPPED, but
+# a later check in the same run can latch it. An NWS 404 is ignored. LIMIT: a block that drops
+# packets or resets/closes the TLS handshake renders an empty cause, identical to a timeout, so
+# it skips; that is visible daily (exit 7, the unit failed, the SKIPPED line).
 # Each book must have logged in the LAST 30 min, or the tripwire is blind:
 # exit 5, fail closed. A run deadline 300 s inside TimeoutStartSec stops it cleanly (exit 4).
 #

@@ -590,8 +590,9 @@ def test_book_errors_sorts_every_counted_line_and_ignores_a_404():
         "NWS fetch failed for sf/2026-10-02: trace=404abc",  # an unknown cause: sticky
         "METAR fetch failed for la (KLAX): 503",  # api.weather.gov, PR-C's tripwire, not this one
     ]
-    # sticky: the IEM fallback, the 429, la, sf; skip: the empty timeout, the 503; the 404: none
-    assert cap.book_errors(lines) == (4, 2)
+    # plain text has no logger, so nothing here can SKIP (round 1, C2): the IEM fallback, the
+    # empty timeout, the 429, the 503, la and sf are sticky; the 404 is ignored
+    assert cap.book_errors(lines) == (6, 0)
     assert cap.book_errors([]) == (0, 0)
 
 
@@ -619,8 +620,10 @@ def test_a_real_httpx_read_timeout_prints_an_empty_message_and_skips():
     finally:
         srv.close()
     assert isinstance(exc, httpx.ReadTimeout)
-    line = f"NWS fetch failed for chicago/2026-10-02: {exc}"  # the book's logger format
+    event = f"NWS fetch failed for chicago/2026-10-02: {exc}"  # the book's logger format
+    line = json.dumps({"event": event, "logger": cap.NWS_LOGGER, "level": "warning"})
     assert cap.book_errors([line]) == (0, 1) and cap.book_class(line) == "skip"
+    assert cap.book_class(event) == "sticky"  # the same text with no logger never skips
 
 
 def test_journal_json_reads_the_user_journal_in_utc_and_fails_closed(monkeypatch):
@@ -1302,6 +1305,7 @@ def test_a_new_year_catch_up_makes_51_requests_in_two_year_files(monkeypatch, tm
 def test_the_unit_has_no_restart_and_its_timeout_equals_the_deadline_constant():
     svc = _unit("sibyl-v4-forward-capture.service")["Service"]
     assert "Restart" not in svc and int(svc["TimeoutStartSec"]) == cap.TIMEOUT_START_S
+    assert "SuccessExitStatus" not in svc  # exit 7 (a skip) must show as a failed unit
 
 
 # ═══ round 3 (#2472 ADJUDICATION_R3) ════════════════════════════════════════════════════
@@ -1662,7 +1666,55 @@ def _status(code, phrase, kind=None):
         (_sl("weather_settler: NWS fetch failed for DEN/2026-10-05: "), "sticky"),  # not anchored
         (_sl("NWS fetch failed for DEN/2026-10-05: x", exception="Traceback…"), "sticky"),
         (json.dumps({"msg": "NWS fetch failed for DEN/2026-10-05: "}), "sticky"),  # no event
-        ("NWS fetch failed for DEN/2026-10-05: ", "skip"),  # plain text: the same rules
+        ("NWS fetch failed for DEN/2026-10-05: ", "sticky"),  # plain text: no logger, no skip
+        # C1: a timeout's cause is matched EXACTLY, from both sides
+        (_nws("[Errno 110] Connection timed out"), "sticky"),
+        (_nws("connection refused; then the read timed out"), "sticky"),
+        (_nws("_ssl.c:989: The handshake operation timed out"), "sticky"),
+        (_nws("Timed out"), "sticky"),
+        (_nws("timed out "), "sticky"),
+        (_nws(" timed out"), "sticky"),
+        (_nws("The read operation timed out."), "sticky"),
+        (_nws(" "), "sticky"),  # whitespace is not the empty cause
+        (_nws("\t"), "sticky"),
+        # C2: only nws_fetcher's lines may skip
+        (_sl("NWS fetch failed for DEN/2026-10-05: ", logger="sibyl.cli.factory"), "sticky"),
+        (_sl("NWS fetch failed for DEN/2026-10-05: timed out", logger="x"), "sticky"),
+        (json.dumps({"event": "NWS fetch failed for DEN/2026-10-05: "}), "sticky"),  # no logger
+        (_sl("NWS fetch failed for DEN/2026-10-05: ", logger=None), "sticky"),
+        (json.dumps({"event": "NWS fetch failed for DEN/2026-10-05: ", "logger": 5}), "sticky"),
+        (
+            _sl(
+                f"NWS fetch failed for DEN/2026-10-05: Server error '503 Service Unavailable' "
+                f"for url '{_URL}'",
+                logger="sibyl.something.else",
+            ),
+            "sticky",
+        ),
+        (
+            _sl(
+                f"NWS fetch failed for DEN/2026-10-05: Client error '404 Not Found' for url '{_URL}'",
+                logger="sibyl.something.else",
+            ),
+            None,
+        ),  # the 404 exemption does not depend on the producer
+        # the shape, pinned at each part
+        (_nws(f"upstream: Server error '503 Service Unavailable' for url '{_URL}'"), "sticky"),
+        (_status(600, "Unknown"), "sticky"),
+        (_sl("NWS fetch failed for DEN/X/2026-10-05: "), "sticky"),  # a city with a slash
+        (_sl("NWS fetch failed for DEN/2026-1-05: "), "sticky"),  # a malformed date
+        (_sl("NWS fetch failed for DEN/2026-10-05:"), "sticky"),  # no space before the cause
+        (_nws("Client error '404'"), "sticky"),  # the bare phrase is not httpx's
+        # C3: anything that is not a structlog object is raw text, and fails closed
+        ("123", None),
+        ("[1,2]", None),
+        ('["NWS fetch failed for DEN/2026-10-05: "]', "sticky"),
+        (json.dumps({"event": 123}), None),
+        (json.dumps({"event": 123, "note": "NWS fetch failed for DEN/2026-10-05: "}), "sticky"),
+        (json.dumps({"event": ["NWS fetch failed for DEN/2026-10-05: "]}), "sticky"),
+        ("[" * 100000, None),  # nested too deep to parse: raw text, no marker
+        ("[" * 100000 + "IEM fallback failed", "sticky"),
+        (123, None),
         ("NWS fetch failed for DEN/2026-10-05: Client error '429 Too Many' for url 'x'", "sticky"),
         (_sl("Fetched 12 observations for DEN"), None),
         (_sl("METAR fetch failed for la (KLAX): 503"), None),  # PR-C's family, not this one
@@ -1719,6 +1771,7 @@ def test_book_errors_counts_sticky_and_skip_lines():
         ({UNITS[0]: (5, 1, 3), UNITS[1]: (5, 0, 0)}, 3, True),  # sticky outranks skip
         ({UNITS[0]: (5, 0, 3), UNITS[1]: (5, 1, 0)}, 3, True),  # ... across the books too
         ({UNITS[0]: (0, 0, 3), UNITS[1]: (5, 0, 0)}, 5, False),  # blind outranks both
+        ({UNITS[0]: (0, 1, 0), UNITS[1]: (5, 0, 0)}, 5, False),  # ... a sticky line included
     ],
 )
 def test_check_trip_precedence_is_blind_then_sticky_then_skip(tmp_path, row, code, latched):
@@ -1820,3 +1873,16 @@ def test_main_says_skipped_with_exit_7_and_stopped_when_a_latch_exists(
     (tmp_path / "STOPPED").write_text("x tripwire\n")
     assert cap.main(["--root", str(tmp_path), "daily"]) == 7
     assert "v4-forward STOPPED (7)" in capsys.readouterr().out  # never "SKIPPED" over a latch
+
+
+def test_a_byte_array_message_is_decoded_and_classified_end_to_end(monkeypatch):
+    def run(cmd, **kw):
+        out = "".join(
+            json.dumps({"__REALTIME_TIMESTAMP": str(T0_US - 1000 + i), "MESSAGE": msg}) + "\n"
+            for i, msg in enumerate([list(TODAY_1006[0].encode()), "ok"])
+        )
+        return subprocess.CompletedProcess(cmd, 0, out, "")
+
+    monkeypatch.setattr(cap.subprocess, "run", run)
+    row = cap.gmk_tripwire(NOW - timedelta(minutes=5), NOW - timedelta(minutes=30))
+    assert row == {u: (2, 0, 1) for u in UNITS}  # journald's byte-array form: still a skip
