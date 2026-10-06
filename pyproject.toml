@@ -112,7 +112,10 @@ ops = [
     "prometheus-api-client>=0.7.2",
 ]
 serving = ["grpcio>=1.81.1", "grpcio-tools>=1.81.1", "protobuf>=4.25"]
-rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.5.1"]
+# sentence-transformers: >=5.6.0 clears GHSA-jhr6-gm9c-rqjv (CRITICAL). <6 because a plain relock
+# otherwise jumps to the 6.x MAJOR line, which needs its own review; Dependabot will propose
+# raising the cap when it is ready.
+rag = ["faiss-cpu>=1.14.3", "sentence-transformers>=5.6.0,<6"]
 # Sentry error reporting + light tracing. Imported lazily and fail-soft in
 # sibyl.observability, so this extra is optional everywhere; enabled at runtime
 # only when SENTRY_DSN is set. The [fastapi] marker pulls the dashboard integration.
@@ -355,6 +358,15 @@ constraint-dependencies = [
     # REMOVAL CONDITION: same inert-constraint hazard as the entries above — drop this
     # when nothing in the graph pulls anyio any more.
     "anyio>=4.14.2",
+
+    # pyjwt: GHSA-ffc3-869f-jxw9 (CRITICAL) plus GHSA-p4g4-x82p-q773, GHSA-r6x4-923q-g947,
+    # GHSA-9v7f-9g4p-ffgj, GHSA-w2cx-738m-mc7w and GHSA-9j54-fg26-wv3r (HIGH), all
+    # patched in 2.14.0. Transitive only: reaches us via mcp and pygithub; not a
+    # declared dependency.
+    #
+    # REMOVAL CONDITION: same inert-constraint hazard as the entries above — drop this
+    # when nothing in the graph pulls pyjwt any more.
+    "pyjwt>=2.14.0",
 ]
 
 # Linux (ROCm 6.4 production) + macOS (dev).
