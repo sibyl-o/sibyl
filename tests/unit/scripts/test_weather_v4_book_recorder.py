@@ -1,16 +1,21 @@
 """The recorder's runtime half, against fakes only (no Kalshi, no gmk, no real key): no
 sibyl.exchanges module in its process, a fail-closed key, signed GETs on the allowlist, the
-split tripwire, sequence-gap resubscribes, and subscribe/unsubscribe as the only WS commands."""
+split tripwire with its positive control, the per-sid sequence rule, and subscribe,
+unsubscribe and update_subscription get_snapshot as the only WS commands."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import importlib.util
 import json
+import os
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+import time
+from collections import Counter
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -28,6 +33,27 @@ _spec.loader.exec_module(rec_mod)
 br = rec_mod.br
 
 T0 = datetime(2026, 10, 3, 16, 0, tzinfo=UTC)
+T0_US = int(T0.timestamp() * 1_000_000)
+#: The REST order book as the venue served it on 2026-10-02 (gmk, #2473), verbatim; its
+#: sha256 is pinned in test_book_recorder.py.
+VENUE_OB = (
+    Path(__file__).resolve().parents[1]
+    / "research" / "weather_v4" / "fixtures" / "kalshi_orderbook_fp_20261002T211721Z.json"
+).read_bytes()  # fmt: skip
+#: asyncapi.yaml's tradeNotification example's msg, verbatim (2026-10-02 re-read).
+ASYNCAPI_TRADE_MSG = {
+    "trade_id": "d91bc706-ee49-470d-82d8-11418bda6fed",
+    "market_ticker": "HIGHNY-22DEC23-B53.5",
+    "yes_price_dollars": "0.3600",
+    "no_price_dollars": "0.6400",
+    "count_fp": "136.00",
+    "taker_side": "no",
+    "taker_outcome_side": "no",
+    "taker_book_side": "ask",
+    "is_block_trade": False,
+    "ts": 1669149841,
+    "ts_ms": 1669149841000,
+}
 KEY = ed25519.Ed25519PrivateKey.generate()
 SIGNER = br.Signer("recorder-key-id", KEY)
 
@@ -65,40 +91,65 @@ class FakeWS:
 class Http:
     """An httpx.MockTransport that answers per path and records every request."""
 
-    def __init__(self, status=200, markets=None):
+    def __init__(self, status=200, markets=None, qa_body=None, body=None, market_rows=None):
         self.requests: list[httpx.Request] = []
+        self.times: list[float] = []  # the recorder's monotonic clock at each request
+        self.mono = None
         self.status = status
         self.markets = markets or {}
+        self.qa_body = qa_body
+        self.body = body
+        self.market_rows = market_rows
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.mono is not None:
+            self.times.append(self.mono())
         if self.status != 200:
             return httpx.Response(self.status, json={})
-        if request.url.path.endswith("/orderbook"):
-            return httpx.Response(200, json={"orderbook": {"yes": [[1, 5]], "no": [[97, 9]]}})
+        if self.body is not None:
+            return httpx.Response(200, content=self.body)
+        if request.url.path.endswith("/orderbook"):  # the venue's real bytes, never invented
+            return httpx.Response(200, content=VENUE_OB if self.qa_body is None else self.qa_body)
+        if self.market_rows is not None:
+            return httpx.Response(200, json={"markets": self.market_rows, "cursor": ""})
         series = request.url.params.get("series_ticker")
         ticks = self.markets.get(series, [])
         return httpx.Response(200, json={"markets": [{"ticker": t} for t in ticks], "cursor": ""})
 
 
-def _recorder(tmp_path, http=None, journal=None, connect=None, clock=None, lines=None):
+def _recorder(
+    tmp_path, http=None, journal=None, connect=None, clock=None, lines=None, advance=False
+):
+    """A recorder on fakes. ``advance``: the fake sleep moves the wall clock and the monotonic
+    clock forward; otherwise both stand still."""
     http = http or Http()
+    clock = clock or Clock()
+    mono = [1000.0]
     sleeps: list[float] = []
 
     async def sleep(s):
         sleeps.append(s)
+        if advance:
+            clock.t += timedelta(seconds=s)
+            mono[0] += s
         await asyncio.sleep(0)
 
+    def fresh(unit, cursor, since):  # each book logged one ordinary line just now
+        return [(int(clock().timestamp() * 1_000_000), "ok")], "cursor"
+
+    http.mono = lambda: mono[0]
     client = httpx.AsyncClient(transport=httpx.MockTransport(http))
     r = rec_mod.Recorder(
         SIGNER,
         tmp_path,
         client,
         connect=connect or (lambda *a, **k: None),
-        journal=journal or (lambda unit, after: ([], after)),
-        now=clock or Clock(),
+        journal=journal or fresh,
+        now=clock,
         sleep=sleep,
         out=(lines.append if lines is not None else (lambda s: None)),
+        monotonic=lambda: mono[0],
     )
     return r, http, sleeps
 
@@ -203,12 +254,17 @@ def test_discovery_subscribes_each_series_on_both_channels_and_only_on_change(tm
     r.ws = FakeWS()
     asyncio.run(r.discover())
     assert len(http.requests) == 20 and all(q.method == "GET" for q in http.requests)
+    assert {q.url.params["limit"] for q in http.requests} == {"200"}
+    assert {q.url.params["status"] for q in http.requests} == {"open"}
     assert all(s >= 0 for s in sleeps)
+    assert r.ws.sent == [] and len(r.dirty) == 20  # discovery only marks; the WS task sends
+    asyncio.run(r.drain())
     cmds = r.ws.sent
     assert len(cmds) == 40 and {c["cmd"] for c in cmds} == {"subscribe"}
     assert {tuple(c["params"]["channels"]) for c in cmds} == {("orderbook_delta",), ("trade",)}
-    asyncio.run(r.discover())  # unchanged: no new commands
-    assert len(r.ws.sent) == 40
+    asyncio.run(r.discover())  # unchanged: nothing marked, no new commands
+    asyncio.run(r.drain())
+    assert len(r.ws.sent) == 40 and r.stats["discovery_changes"] == 20
 
 
 def _subscribed(r, series="KXHIGHNY", ticks=("N1", "N2"), ob_sid=7, tr_sid=8):
@@ -281,14 +337,14 @@ def test_a_sequence_gap_requests_a_snapshot_on_that_sid_and_too_many_stop(tmp_pa
                    "params": {"sids": [7], "market_tickers": ["N1", "N2"], "action": "get_snapshot"}}  # fmt: skip
     assert len(r.ws.sent) == n + 1 and r.stats["seq_gaps"] == 1  # no new subscription
 
-    async def gaps(k):
-        for _ in range(k):
-            await r.handle(_snapshot(7, 1))
-            await r.handle(_delta(7, 3))
+    async def gaps(k, first):
+        for i in range(k):
+            await r.handle(_delta(7, first + 2 * i))  # every frame skips one seq: a gap each
 
-    asyncio.run(gaps(19))  # 20 gaps in the hour: still running
-    with pytest.raises(br.StopForGood, match="resubscribes"):
-        asyncio.run(gaps(1))
+    asyncio.run(gaps(19, 7))  # 20 gaps in the hour: still running
+    assert r.stats["seq_gaps"] == 20
+    with pytest.raises(br.StopForGood, match="in an hour"):
+        asyncio.run(gaps(1, 7 + 2 * 19))
     assert {c["cmd"] for c in r.ws.sent} <= br.WS_COMMANDS
     assert {c["params"].get("action") for c in r.ws.sent if c["cmd"] == "update_subscription"} == {
         "get_snapshot"
@@ -375,25 +431,28 @@ def test_a_book_burst_suspends_rest_keeps_ws_and_resumes_after_30_quiet_minutes(
     clock = Clock()
     burst = {"on": True}
 
-    def journal(unit, after):
+    def journal(unit, cursor, since):
+        now_us = int(clock().timestamp() * 1_000_000)
+        lines = [(now_us, "ok")]  # the positive control: each book is alive
         if burst["on"] and unit == "sibyl-paper-weather":
-            return ["Rate limited (attempt 1), backing off 500ms"], after + 1
-        return [], after
+            lines.append((now_us, "Rate limited (attempt 1), backing off 500ms"))
+        return lines, "cursor"
 
     lines: list[str] = []
     r, http, _ = _recorder(
         tmp_path, Http(markets=_two_legs()), journal=journal, clock=clock, lines=lines
     )
-    r.trip_check()
+    clock.t += timedelta(minutes=1)  # the burst comes after the recorder started
+    asyncio.run(r.trip_check())
     assert r.susp.suspended
     asyncio.run(r.discover())
     assert http.requests == []  # discovery suspended
     burst["on"] = False
     clock.t += timedelta(minutes=29)
-    r.trip_check()
+    asyncio.run(r.trip_check())
     assert r.susp.suspended
     clock.t += timedelta(minutes=1)
-    r.trip_check()
+    asyncio.run(r.trip_check())
     assert not r.susp.suspended
     assert any("REST suspend" in ln for ln in lines) and any("REST resume" in ln for ln in lines)
 
@@ -404,18 +463,18 @@ def test_while_rest_is_suspended_the_ws_keeps_recording_repairing_and_reconnecti
     reconnect resubscribes from the CACHED tickers; not one REST request is sent."""
     import pyarrow.parquet as pq
 
-    def journal(unit, after):
+    def journal(unit, cursor, since):
+        lines = [(T0_US + 1, "ok")]
         if unit == "sibyl-paper-weather":
-            return ["Rate limited (attempt 1), backing off 500ms"], after + 1
-        return [], after
+            lines.append((T0_US + 1, "Rate limited (attempt 1), backing off 500ms"))
+        return lines, "cursor"
 
     r, http, _ = _recorder(tmp_path, Http(markets=_two_legs()), journal=journal)
     _subscribed(r)
-    r.trip_check()
+    asyncio.run(r.trip_check())
     assert r.susp.suspended
     n = len(r.ws.sent)
-    trade = {"market_ticker": "N1", "taker_side": "yes", "yes_price_dollars": "0.9600",
-             "count_fp": "3.00"}  # fmt: skip
+    trade = ASYNCAPI_TRADE_MSG
 
     async def feed():
         await r.handle(_snapshot(7, 1))
@@ -424,7 +483,7 @@ def test_while_rest_is_suspended_the_ws_keeps_recording_repairing_and_reconnecti
         await r.handle(_delta(7, 5))  # a gap: 2 -> 5
         await r.handle(json.dumps({"type": "error", "sid": 7, "msg": {"code": 10, "msg": "x"}}))
         await r.discover()
-        await r.qa_round()
+        await r.qa_one("N1")
 
     asyncio.run(feed())
     assert r.susp.suspended and http.requests == [] and r.stats["rest_skipped"] >= 21
@@ -466,12 +525,12 @@ def test_while_rest_is_suspended_the_ws_keeps_recording_repairing_and_reconnecti
 
 
 def test_unreadable_journals_suspend_then_stop_on_the_third(tmp_path):
-    r, _, _ = _recorder(tmp_path, journal=lambda unit, after: None)
-    r.trip_check()
+    r, _, _ = _recorder(tmp_path, journal=lambda unit, cursor, since: None)
+    asyncio.run(r.trip_check())
     assert r.susp.suspended
-    r.trip_check()
+    asyncio.run(r.trip_check())
     with pytest.raises(br.StopForGood, match="unreadable"):
-        r.trip_check()
+        asyncio.run(r.trip_check())
 
 
 # ── the WebSocket handshake ─────────────────────────────────────────────────────────────
@@ -545,3 +604,705 @@ def test_run_returns_3_when_a_tripwire_stops_it_and_0_on_sigterm(tmp_path):
 
     r2, _, _ = _recorder(tmp_path / "b", connect=hanging)
     assert asyncio.run(go(r2, True)) == 0
+
+
+# ═══ round-1 fold (tau, 2026-10-06): B1-B13 ═════════════════════════════════════════════
+
+
+class Done(Exception):
+    pass
+
+
+async def _feed(r, *frames):
+    for f in frames:
+        await r.handle(f)
+
+
+def _parquet_rows(root):
+    import pyarrow.parquet as pq
+
+    return [row for p in sorted(root.rglob("*.parquet")) for row in pq.read_table(p).to_pylist()]
+
+
+# B1 ── nothing blocks the event loop ─────────────────────────────────────────────────────
+
+
+def test_the_journal_read_runs_off_the_loop_while_frames_are_handled(tmp_path):
+    marks: dict[str, float] = {}
+
+    def slow_journal(unit, cursor, since):
+        marks.setdefault("start", time.monotonic())
+        time.sleep(0.3)  # a REAL block, in the worker thread
+        marks["end"] = time.monotonic()
+        return [(T0_US, "ok")], "cursor"
+
+    r, _, _ = _recorder(tmp_path, journal=slow_journal)
+    _subscribed(r)
+    handled: list[float] = []
+
+    async def feeder():
+        for i in range(30):
+            await r.handle(_delta(7, i + 1))
+            handled.append(time.monotonic())
+            await asyncio.sleep(0.02)
+
+    async def go():
+        await asyncio.gather(r.trip_check(), feeder())
+
+    asyncio.run(go())
+    assert any(marks["start"] < t < marks["end"] for t in handled)
+
+
+def test_the_parquet_write_runs_off_the_loop_and_keeps_what_arrives_meanwhile(
+    tmp_path, monkeypatch
+):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    real = r.sink.write
+    marks: dict[str, float] = {}
+
+    def slow_write(rows):
+        marks.setdefault("start", time.monotonic())  # the FIRST write only
+        time.sleep(0.3)
+        out = real(rows)
+        marks.setdefault("end", time.monotonic())
+        return out
+
+    monkeypatch.setattr(r.sink, "write", slow_write)
+    handled: list[float] = []
+
+    async def feeder():
+        for i in range(20):
+            await r.handle(_delta(7, i + 1))
+            handled.append(time.monotonic())
+            await asyncio.sleep(0.02)
+
+    async def go():
+        await asyncio.gather(r.flush(), feeder())
+        await r.flush()  # the rows that arrived during the first write
+
+    asyncio.run(go())
+    assert any(marks["start"] < t < marks["end"] for t in handled)
+    deltas = [x for x in _parquet_rows(tmp_path) if x["type"] == "orderbook_delta"]
+    assert sorted(x["seq"] for x in deltas) == list(range(1, 21))
+
+
+def test_a_failed_periodic_write_keeps_the_batch_for_the_next_flush(tmp_path, monkeypatch):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, lines=lines)
+    r.event("one")
+    real = r.sink.write
+    monkeypatch.setattr(r.sink, "write", lambda rows: (_ for _ in ()).throw(OSError("disk")))
+    asyncio.run(r.flush())
+    assert r.stats["flush_errors"] == 1 and any("parquet write failed" in ln for ln in lines)
+    monkeypatch.setattr(r.sink, "write", real)
+    asyncio.run(r.flush())
+    raws = [x["raw"] for x in _parquet_rows(tmp_path)]
+    assert raws[0] == b"one" and any(b"parquet write failed" in x for x in raws)
+
+
+# B2 ── the journal tripwire's positive control and cursors ──────────────────────────────
+
+
+def test_a_blind_tripwire_suspends_rest_and_logs_each_transition(tmp_path):
+    clock = Clock()
+    lines: list[str] = []
+    feed = {u: [] for u in br.BOOK_UNITS}
+
+    def journal(unit, cursor, since):
+        return feed[unit], cursor or "c"
+
+    r, http, _ = _recorder(
+        tmp_path, Http(markets=_two_legs()), journal=journal, clock=clock, lines=lines
+    )
+    old = int((clock.t - timedelta(minutes=30)).timestamp() * 1_000_000)
+    feed.update({u: [(old, "ok")] for u in br.BOOK_UNITS})  # exactly 30 min old: still seen
+    asyncio.run(r.trip_check())
+    assert not r.susp.suspended and r.stats["trip_blind"] == 0
+    feed.update({u: [] for u in br.BOOK_UNITS})
+    clock.t += timedelta(microseconds=1)  # now that line is too old: blind
+    asyncio.run(r.trip_check())
+    assert r.susp.suspended and r.stats["trip_blind"] == 1 and r.stats["rest_suspend"] == 1
+    assert any("tripwire BLIND" in ln for ln in lines)
+    asyncio.run(r.discover())
+    assert http.requests == []  # fail closed: REST waits
+    clock.t += timedelta(minutes=1)
+    now_us = int(clock.t.timestamp() * 1_000_000)
+    feed.update({u: [(now_us, "ok")] for u in br.BOOK_UNITS})
+    asyncio.run(r.trip_check())
+    assert any("tripwire sees" in ln for ln in lines) and r.susp.suspended  # 30 quiet min first
+    clock.t += timedelta(minutes=30)
+    feed.update({u: [(int(clock.t.timestamp() * 1_000_000), "ok")] for u in br.BOOK_UNITS})
+    asyncio.run(r.trip_check())
+    assert not r.susp.suspended and "trip_blind=1" in r.summary()
+
+
+def test_one_silent_book_is_enough_to_be_blind(tmp_path):
+    def journal(unit, cursor, since):
+        return ([(T0_US, "ok")] if unit == br.BOOK_UNITS[0] else []), "c"
+
+    r, _, _ = _recorder(tmp_path, journal=journal)
+    asyncio.run(r.trip_check())
+    assert r.susp.suspended and r.blind == {br.BOOK_UNITS[1]}
+
+
+def test_progress_is_the_cursor_and_the_first_read_covers_the_control(tmp_path):
+    calls: list[tuple] = []
+
+    def journal(unit, cursor, since):
+        calls.append((unit, cursor, since))
+        return [(T0_US, "ok")], f"{unit}@{len(calls)}"
+
+    r, _, _ = _recorder(tmp_path, journal=journal)
+    asyncio.run(r.trip_check())
+    asyncio.run(r.trip_check())
+    since = T0_US // 1_000_000 - 1800  # the recorder's start minus the 30-min control
+    u0, u1 = br.BOOK_UNITS
+    assert calls == [
+        (u0, None, since), (u1, None, since), (u0, f"{u0}@1", since), (u1, f"{u1}@2", since),
+    ]  # fmt: skip
+
+
+def test_book_errors_count_only_after_the_recorder_started(tmp_path):
+    feed: dict[str, list] = {"lines": [(T0_US, "Rate limited (attempt 1), backing off")]}
+
+    def journal(unit, cursor, since):
+        return [(T0_US, "ok"), *feed["lines"]], "c"
+
+    r, _, _ = _recorder(tmp_path, journal=journal)
+    asyncio.run(r.trip_check())  # a line AT the start, read for the control: not counted
+    assert not r.susp.suspended
+    feed["lines"] = [(T0_US + 1, "Rate limited (attempt 1), backing off")]
+    asyncio.run(r.trip_check())
+    assert r.susp.suspended
+
+
+def test_a_readable_check_resets_the_unreadable_run(tmp_path):
+    mode = {"ok": False}
+
+    def journal(unit, cursor, since):
+        return ([(T0_US, "ok")], "c") if mode["ok"] else None
+
+    r, _, _ = _recorder(tmp_path, journal=journal)
+    for ok in (False, False, True, False, False):  # never 3 unreadable in a row
+        mode["ok"] = ok
+        asyncio.run(r.trip_check())
+    assert r.unreadable == 2 and r.stats["trip_unreadable"] == 4
+    mode["ok"] = False
+    with pytest.raises(br.StopForGood, match="3 checks in a row"):
+        asyncio.run(r.trip_check())
+
+
+def _fake_journalctl(tmp_path, monkeypatch, out=b"", rc=0, delay=0.0):
+    """A ``journalctl`` on PATH that records its argv and whether its stdin is /dev/null."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    seen = tmp_path / "seen.json"
+    script = bindir / "journalctl"
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, stat, sys, time\n"
+        "st, null = os.fstat(0), os.stat('/dev/null')\n"
+        "devnull = stat.S_ISCHR(st.st_mode) and st.st_rdev == null.st_rdev\n"
+        f"open({str(seen)!r}, 'w').write(json.dumps([sys.argv[1:], devnull]))\n"
+        f"time.sleep({delay})\n"
+        f"sys.stdout.buffer.write({out!r})\n"
+        f"sys.exit({rc})\n"
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    return seen
+
+
+def _jline(ts, msg, cursor):
+    return (
+        json.dumps({"__REALTIME_TIMESTAMP": str(ts), "MESSAGE": msg, "__CURSOR": cursor}) + "\n"
+    ).encode()
+
+
+def test_the_real_read_journal_first_read_and_its_exact_command(tmp_path, monkeypatch):
+    out = _jline(5, "Hi", "c1") + _jline(6, "caf\xe9", "c2") + b'{"bad utf8": "\xff"}\n'[:0]
+    seen = _fake_journalctl(tmp_path, monkeypatch, out=out)
+    rd, wr = os.pipe()  # our own fd 0 is a pipe, so only stdin=DEVNULL gives the child /dev/null
+    saved = os.dup(0)
+    os.dup2(rd, 0)
+    try:
+        got = rec_mod.read_journal("sibyl-paper-weather", None, 1234)
+    finally:
+        os.dup2(saved, 0)
+        for fd in (saved, rd, wr):
+            os.close(fd)
+    assert got == ([(5, "Hi"), (6, "caf\xe9")], "c2")
+    argv, devnull = json.loads(seen.read_text())
+    assert argv == ["--user", "-u", "sibyl-paper-weather", "--since", "@1234",
+                    "-o", "json", "--no-pager", "-q"]  # fmt: skip
+    assert devnull is True
+
+
+def test_the_real_read_journal_resumes_after_its_cursor_and_keeps_it(tmp_path, monkeypatch):
+    seen = _fake_journalctl(tmp_path, monkeypatch, out=b"")
+    assert rec_mod.read_journal("u", "s=abc;i=9", 1234) == ([], "s=abc;i=9")  # nothing new
+    argv, _ = json.loads(seen.read_text())
+    assert argv == ["--user", "-u", "u", "--after-cursor", "s=abc;i=9",
+                    "-o", "json", "--no-pager", "-q"]  # fmt: skip
+
+
+def test_the_real_read_journal_survives_invalid_utf8(tmp_path, monkeypatch):
+    raw = b'{"__REALTIME_TIMESTAMP": "7", "MESSAGE": "a\xffb", "__CURSOR": "c"}\n'
+    _fake_journalctl(tmp_path, monkeypatch, out=raw)
+    assert rec_mod.read_journal("u", None, 0) == ([(7, "a�b")], "c")
+
+
+@pytest.mark.parametrize(
+    ("out", "rc", "delay"),
+    [(b"", 1, 0.0), (b"{not json\n", 0, 0.0), (b'{"MESSAGE": "x"}\n', 0, 0.0),
+     (_jline(1, "x", "c"), 0, 2.0)],
+)  # fmt: skip
+def test_the_real_read_journal_fails_closed(tmp_path, monkeypatch, out, rc, delay):
+    monkeypatch.setattr(br, "JOURNAL_TIMEOUT_S", 0.5)
+    _fake_journalctl(tmp_path, monkeypatch, out=out, rc=rc, delay=delay)
+    assert rec_mod.read_journal("u", None, 0) is None
+
+
+def test_the_real_read_journal_without_journalctl_is_unreadable(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))  # an empty directory
+    assert rec_mod.read_journal("u", None, 0) is None
+
+
+# B3/B4 ── the trade direction, and every priced row's convention ─────────────────────────
+
+
+def test_every_row_declares_its_price_convention(tmp_path):
+    r, _, _ = _recorder(tmp_path, Http(markets=_two_legs()))
+    _subscribed(r)
+    without_legacy = {k: v for k, v in ASYNCAPI_TRADE_MSG.items() if k != "taker_side"}
+    asyncio.run(_feed(r, _snapshot(7, 1), _delta(7, 2),
+                      json.dumps({"type": "trade", "sid": 8, "seq": 1, "msg": without_legacy})))  # fmt: skip
+    asyncio.run(r.discover())
+    asyncio.run(r.qa_one("KXHIGHNY-26OCT03-B70.5"))
+    r.event("hello")
+    r.sink.flush()
+    by = {(x["kind"], x["type"]): x for x in _parquet_rows(tmp_path)}
+    assert by[("ws", "orderbook_snapshot")]["price_convention"] == "yes_leg"
+    assert by[("ws", "orderbook_delta")]["price_convention"] == "yes_leg"
+    trade = by[("ws", "trade")]
+    assert (trade["price_convention"], trade["side"], trade["price"], trade["parse_error"]) == (
+        "yes_price", "no", "0.3600", None,
+    )  # fmt: skip
+    qa = by[("qa", "orderbook")]
+    assert (qa["price_convention"], qa["use_yes_price"]) == ("rest_bids_no_leg", None)
+    assert by[("discovery", "markets")]["price_convention"] is None
+    assert by[("event", "event")]["price_convention"] is None
+    assert by[("ws", "subscribed")]["price_convention"] is None
+
+
+def test_a_qa_row_keeps_the_venues_bytes_and_parses_them(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    asyncio.run(r.qa_one("KXHIGHNY-26OCT03-B70.5"))
+    r.sink.flush()
+    rows = [x for x in _parquet_rows(tmp_path) if x["kind"] == "qa"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["raw"] == VENUE_OB  # the bytes as received, not re-serialized
+    levels = json.loads(row["levels"])
+    assert levels["yes"] == [["0.0100", "371.38"]] and levels["no"][-1] == ["0.9800", "28.00"]
+    assert row["parse_error"] is None and r.stats["qa_snapshots"] == 1
+
+
+def test_the_removed_integer_shape_is_a_qa_parse_error(tmp_path):
+    removed = json.dumps({"orderbook": {"yes": [[1, 5]], "no": [[97, 9]]}}).encode()
+    r, _, _ = _recorder(tmp_path, Http(qa_body=removed))
+    asyncio.run(r.qa_one("KXHIGHNY-26OCT03-B70.5"))
+    r.sink.flush()
+    row = next(x for x in _parquet_rows(tmp_path) if x["kind"] == "qa")
+    assert row["parse_error"].startswith("KeyError") and row["levels"] is None
+    assert row["raw"] == removed and r.stats["qa_parse_errors"] == 1
+
+
+def test_a_qa_ticker_off_the_allowlist_is_skipped_not_fatal(tmp_path):
+    lines: list[str] = []
+    r, http, _ = _recorder(tmp_path, lines=lines)
+    asyncio.run(r.qa_one("lowercase-ticker"))
+    assert http.requests == [] and any("QA skipped" in ln for ln in lines)
+
+
+# B5 ── the venue's per-sid sequence, on every sequenced frame ─────────────────────────────
+
+
+def test_a_snapshot_after_a_lost_delta_on_a_shared_sid_is_a_gap(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    n = len(r.ws.sent)
+    # market A's snapshot seq 1; the delta seq 2 is lost; market B's snapshot seq 3
+    asyncio.run(_feed(r, _snapshot(7, 1, "N1"), _snapshot(7, 3, "N2")))
+    assert r.stats["seq_gaps"] == 1 and r.ws.sent[n]["params"]["action"] == "get_snapshot"
+
+
+def test_an_ok_or_error_frame_carrying_the_next_seq_is_not_a_gap(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    n = len(r.ws.sent)
+    ok = json.dumps({"type": "ok", "id": 50, "sid": 7, "seq": 3, "msg": {}})
+    err = json.dumps(
+        {"type": "error", "id": 51, "sid": 7, "seq": 5, "msg": {"code": 7, "msg": "x"}}
+    )
+    asyncio.run(_feed(r, _snapshot(7, 1), _delta(7, 2), ok, _delta(7, 4), err, _delta(7, 6)))
+    assert r.stats["seq_gaps"] == 0 and len(r.ws.sent) == n and r.last_seq[7] == 6
+
+
+def test_after_a_gap_the_new_seq_is_the_baseline(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    asyncio.run(_feed(r, _snapshot(7, 1), _delta(7, 2), _delta(7, 5), _delta(7, 6), _delta(7, 8)))
+    assert r.stats["seq_gaps"] == 2 and r.last_seq[7] == 8  # 2->5 and 6->8; 5->6 is fine
+
+
+def test_a_stale_seq_is_counted_with_no_snapshot_request(tmp_path):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, lines=lines)
+    _subscribed(r)
+    n = len(r.ws.sent)
+    asyncio.run(_feed(r, _snapshot(7, 1), _delta(7, 2), _delta(7, 2), _delta(7, 1)))
+    assert r.stats["seq_stale"] == 2 and r.stats["seq_gaps"] == 0 and len(r.ws.sent) == n
+    assert r.last_seq[7] == 2 and any("stale seq" in ln for ln in lines)
+
+
+def test_a_trade_gap_is_counted_but_never_snapshotted(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    n = len(r.ws.sent)
+    t1 = json.dumps({"type": "trade", "sid": 8, "seq": 1, "msg": ASYNCAPI_TRADE_MSG})
+    t3 = json.dumps({"type": "trade", "sid": 8, "seq": 3, "msg": ASYNCAPI_TRADE_MSG})
+    asyncio.run(_feed(r, t1, t3))
+    assert r.stats["trade_seq_gaps"] == 1 and r.stats["seq_gaps"] == 0
+    assert len(r.ws.sent) == n and len(r.resubs.events) == 0
+
+
+def test_an_untracked_sid_is_never_sequence_checked(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    asyncio.run(_feed(r, _delta(99, 1), _delta(99, 5)))
+    assert r.stats["seq_gaps"] == 0 and 99 not in r.last_seq
+
+
+# B6 ── the command-rate stops are reachable and count what they claim ───────────────────
+
+
+def test_twenty_one_terminal_resubscribes_in_an_hour_stop_for_good(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+
+    async def cycles(k):
+        for _ in range(k):
+            ob_sid = r.sids[("KXHIGHNY", "orderbook_delta")]
+            await r.handle(json.dumps({"type": "error", "sid": ob_sid,
+                                       "msg": {"code": 10, "msg": "Channel error"}}))  # fmt: skip
+            ob_id, tr_id = r.ws.sent[-2]["id"], r.ws.sent[-1]["id"]
+            for cid, ch in ((ob_id, "orderbook_delta"), (tr_id, "trade")):
+                new = 100 + cid
+                await r.handle(json.dumps({"id": cid, "type": "subscribed",
+                                           "msg": {"channel": ch, "sid": new}}))  # fmt: skip
+
+    asyncio.run(cycles(20))
+    assert r.stats["terminal_resubscribes"] == 20
+    with pytest.raises(br.StopForGood, match="in an hour"):
+        asyncio.run(cycles(1))
+
+
+def test_more_than_6_reconnects_in_an_hour_stop_after_the_full_backoff(tmp_path):
+    r, _, sleeps = _recorder(tmp_path, connect=_rejecting(*([502] * 7)))
+    with pytest.raises(br.StopForGood, match="more than 6 reconnects"):
+        asyncio.run(r.ws_loop())
+    assert sleeps == [30, 60, 120, 240, 480, 480] and r.stats["ws_reconnects"] == 7
+    assert r.susp.rest_allowed  # a WS handshake 5xx only reconnects; REST is not suspended
+
+
+# B7 ── one owner for WS commands ───────────────────────────────────────────────────────────
+
+
+def test_pending_is_written_before_the_send(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    seen: list[bool] = []
+
+    class Probe(FakeWS):
+        async def send(self, text):
+            seen.append(json.loads(text)["id"] in r.pending)
+            await super().send(text)
+
+    r.ws = Probe()
+    r.tickers = {"KXHIGHNY": ["N1"]}
+    asyncio.run(r.subscribe("KXHIGHNY"))
+    assert seen == [True, True]
+
+
+def test_a_rejected_subscribe_is_counted_logged_and_retried_through_the_window(tmp_path):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, lines=lines)
+    r.ws = FakeWS()
+    r.tickers = {"KXHIGHNY": ["N1", "N2"]}
+    asyncio.run(r.subscribe("KXHIGHNY"))
+    ob_id = r.ws.sent[0]["id"]
+    rejected = json.dumps({"type": "error", "id": ob_id, "msg": {"code": 18, "msg": "bad"}})
+    asyncio.run(r.handle(rejected))
+    assert r.stats["subscribe_rejected"] == 1 and ob_id not in r.pending
+    assert r.dirty == {"KXHIGHNY"} and len(r.resubs.events) == 1
+    assert any("rejected" in ln for ln in lines) and "subscribe_rejected=1" in r.summary()
+    n = len(r.ws.sent)
+    asyncio.run(r.drain())
+    assert [c["cmd"] for c in r.ws.sent[n:]] == ["subscribe", "subscribe"]
+
+
+def test_only_the_ws_task_sends_what_discovery_marks(tmp_path):
+    r, _, _ = _recorder(tmp_path, Http(markets=_two_legs()))
+    senders: list[str] = []
+
+    class Blocking(FakeWS):
+        async def send(self, text):
+            senders.append(asyncio.current_task().get_name())
+            await super().send(text)
+
+        async def recv(self, decode=None):
+            await asyncio.sleep(3600)
+
+    ws = Blocking()
+
+    async def go():
+        session = asyncio.create_task(r.session(ws))
+        await asyncio.sleep(0)
+        assert ws.sent == []  # nothing to subscribe yet
+        await r.discover()
+        for _ in range(500):
+            if len(ws.sent) == 40:
+                break
+            await asyncio.sleep(0)
+        session.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await session
+
+    asyncio.run(go())
+    assert len(ws.sent) == 40 and set(senders) == {"ws-pump"}
+
+
+def test_a_send_on_a_closed_socket_reconnects_and_ends_no_other_task(tmp_path):
+    socks: list[FakeWS] = []
+
+    class Closing(FakeWS):
+        async def send(self, text):
+            raise ConnectionClosed(None, None)
+
+    def connect(*a, **k):
+        if socks:
+            raise Done
+        socks.append(Closing())
+
+        class CM:
+            async def __aenter__(self):
+                return socks[-1]
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return CM()
+
+    r, _, _ = _recorder(tmp_path, connect=connect)
+    r.tickers = {"KXHIGHNY": ["N1"]}
+    with pytest.raises(Done):
+        asyncio.run(r.ws_loop())
+    assert r.stats["ws_reconnects"] == 1 and r.ws is None
+
+
+# B8 ── a stop for good always wins the exit code ──────────────────────────────────────────
+
+
+def test_a_stop_for_good_wins_over_a_crash_in_the_same_wakeup(tmp_path):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, lines=lines)
+
+    async def broken():
+        raise RuntimeError("discovery broke")
+
+    async def stopped():
+        raise br.StopForGood("own WS error code 27")
+
+    r.discover, r.ws_loop = broken, stopped
+    assert asyncio.run(r.run(asyncio.Event())) == 3
+    assert any("STOPPED FOR GOOD" in ln for ln in lines)
+    assert any("also ended" in ln and "RuntimeError" in ln for ln in lines)
+
+
+def test_a_final_flush_failure_after_a_stop_keeps_exit_3(tmp_path):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, connect=_rejecting(429), lines=lines)
+
+    async def flush_fails():
+        raise OSError("disk")
+
+    r.flush = flush_fails
+    assert asyncio.run(r.run(asyncio.Event())) == 3
+    assert any("final flush failed" in ln for ln in lines)
+
+
+def test_sigterm_flushes_the_buffer_and_prints_a_final_summary(tmp_path):
+    lines: list[str] = []
+
+    async def forever(s):
+        await asyncio.sleep(3600)
+
+    def hanging(*a, **k):
+        class CM:
+            async def __aenter__(self):
+                await asyncio.sleep(3600)
+
+            async def __aexit__(self, *exc):
+                return False
+
+        return CM()
+
+    r, _, _ = _recorder(tmp_path, connect=hanging, lines=lines)
+    r.sleep = forever  # no periodic flush can run: only the final one writes
+    stop = asyncio.Event()
+    stop.set()
+    assert asyncio.run(r.run(stop)) == 0
+    assert any(x["raw"] == b"starting" for x in _parquet_rows(tmp_path))
+    assert any(ln.startswith("v4-forward SUMMARY recorder final day=2026-10-03") for ln in lines)
+
+
+def test_the_flush_rolls_the_summary_across_et_midnight_with_per_day_files(tmp_path):
+    clock = Clock()
+    clock.t = datetime(2026, 10, 4, 3, 59, tzinfo=UTC)  # 23:59 EDT on 10-03
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, clock=clock, lines=lines)
+    r.event("x")
+    asyncio.run(r.flush())
+    assert not any("SUMMARY" in ln for ln in lines) and r.stats["files"] == 1
+    clock.t += timedelta(minutes=2)  # 00:01 EDT on 10-04
+    asyncio.run(r.flush())
+    day1 = [ln for ln in lines if ln.startswith("v4-forward SUMMARY recorder day=2026-10-03")]
+    assert len(day1) == 1 and " files=1 " in day1[0] and r.stats_day == date(2026, 10, 4)
+    assert r.stats["files"] == 0 and " files=0 " in r.summary()
+
+
+# B9 ── a bad frame never kills a task or a flush ──────────────────────────────────────────
+
+
+def test_poisoned_frames_never_kill_the_task_or_the_flush(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+    _subscribed(r)
+    poison = [
+        b"null",
+        b"[1, 2]",
+        json.dumps({"type": "orderbook_snapshot", "sid": 70, "seq": 1, "msg": [1]}),
+        json.dumps({"type": 5, "sid": 70, "seq": 3, "msg": {}}),
+        json.dumps({"type": "orderbook_delta", "sid": 70, "seq": "3", "msg": {}}),
+        json.dumps({"type": "orderbook_delta", "sid": True, "seq": 2**63, "msg": {}}),
+        json.dumps({"type": "error", "id": [1], "sid": [7], "msg": {"code": [10], "msg": 5}}),
+        json.dumps({"type": "subscribed", "id": {"a": 1}, "msg": {"sid": "x"}}),
+        json.dumps({"type": "trade", "sid": 8, "seq": 1, "msg": {"market_ticker": 5}}),
+    ]
+    asyncio.run(_feed(r, *poison, _snapshot(7, 1), _delta(7, 2)))
+    r.sink.flush()
+    ws = [x for x in _parquet_rows(tmp_path) if x["kind"] == "ws"]
+    assert len(ws) == 2 + len(poison) + 2  # the two acks, every poisoned frame, two good ones
+    assert all(x["parse_error"] for x in ws[2 : 2 + len(poison)])
+    assert (ws[-1]["type"], ws[-1]["seq"], ws[-1]["parse_error"]) == ("orderbook_delta", 2, None)
+
+
+# B10 ── REST hygiene ───────────────────────────────────────────────────────────────────────
+
+
+def test_a_suspension_that_begins_during_the_pacing_wait_stops_the_request(tmp_path):
+    r, http, _ = _recorder(tmp_path)
+    asyncio.run(r.rest_get(br.MARKETS_PATH))
+
+    async def suspending_sleep(s):
+        r.susp.observe(r.now(), 1)  # a book burst lands while the GET waits its turn
+
+    r.sleep = suspending_sleep
+    assert asyncio.run(r.rest_get(br.MARKETS_PATH)) is None
+    assert len(http.requests) == 1 and r.stats["rest_skipped"] == 1
+
+
+def test_rest_requests_are_at_least_a_second_apart(tmp_path):
+    r, http, _ = _recorder(tmp_path, Http(markets=_two_legs()), advance=True)
+    asyncio.run(r.discover())
+    gaps = [b - a for a, b in zip(http.times, http.times[1:], strict=False)]
+    assert len(http.times) == 20 and min(gaps) >= rec_mod.REST_GAP_S == 1.0
+
+
+def test_a_non_json_200_is_logged_and_skipped(tmp_path):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, Http(body=b"<html>maintenance</html>"), lines=lines)
+    asyncio.run(r.discover())
+    asyncio.run(r.qa_one("KXHIGHNY-26OCT03-B70.5"))
+    assert r.tickers == {} and r.stats["rest_bad_body"] == 21
+    assert any("non-JSON" in ln for ln in lines)
+
+
+def test_a_market_without_a_ticker_leaves_the_cached_tickers(tmp_path):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, Http(market_rows=[{"ticker": "A"}, {"title": "no ticker"}]),
+                        lines=lines)  # fmt: skip
+    r.tickers = {"KXHIGHNY": ["OLD"]}
+    asyncio.run(r.discover())
+    assert r.tickers == {"KXHIGHNY": ["OLD"]} and r.dirty == set()
+    assert any("without a ticker" in ln for ln in lines)
+
+
+# B11 ── QA is one continuous rotation ──────────────────────────────────────────────────────
+
+
+def test_qa_is_one_continuous_rotation_of_30_gets_an_hour(tmp_path):
+    clock = Clock()
+    r, http, _ = _recorder(tmp_path, clock=clock, advance=True)
+    r.tickers = {"KXHIGHNY": [f"KXHIGHNY-26OCT03-B{i}" for i in range(70)]}
+    real = r.sleep
+
+    async def sleep(s):
+        await real(s)
+        if clock.t >= T0 + timedelta(hours=3):
+            raise Done
+
+    r.sleep = sleep
+    with pytest.raises(Done):
+        asyncio.run(r.qa_loop())
+    per_hour = Counter(int((t - 1000.0) // 3600) for t in http.times)
+    assert [per_hour[h] for h in range(3)] == [30, 30, 30]
+    tickers = [q.url.path.split("/")[-2] for q in http.requests]
+    assert tickers[:70] == sorted(r.tickers["KXHIGHNY"]) and tickers[70] == tickers[0]
+
+
+# B12 ── the key ID ─────────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("key_id", [b"recorder-key-id", b"\xff\xfe-not-utf8"])
+def test_main_fails_closed_with_exit_2_on_a_bad_key_id(tmp_path, monkeypatch, capsys, key_id):
+    from cryptography.hazmat.primitives import serialization
+
+    pem = ed25519.Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    (tmp_path / "k.pem").write_bytes(pem)
+    (tmp_path / "k.id").write_bytes(key_id)
+    monkeypatch.setenv(br.KEY_PATH_ENV, str(tmp_path / "k.pem"))
+    monkeypatch.setenv(br.KEY_ID_PATH_ENV, str(tmp_path / "k.id"))
+    root = tmp_path / "root"
+    assert rec_mod.main(["--root", str(root)]) == 2
+    out = capsys.readouterr().out
+    assert "CONFIG ERROR" in out and "recorder-key-id" not in out and not root.exists()
+
+
+# panel survivors ──────────────────────────────────────────────────────────────────────────
+
+
+def test_the_connection_options_are_pinned(tmp_path):
+    seen: dict = {}
+
+    def connect(url, **kw):
+        seen.update(kw)
+        raise InvalidStatus(Response(403, "x", Headers()))
+
+    r, _, _ = _recorder(tmp_path, connect=connect)
+    with pytest.raises(br.StopForGood):
+        asyncio.run(r.ws_loop())
+    assert (seen["ping_interval"], seen["ping_timeout"], seen["max_size"]) == (20, 10, 2**23)
+    assert seen["user_agent_header"] == rec_mod.USER_AGENT

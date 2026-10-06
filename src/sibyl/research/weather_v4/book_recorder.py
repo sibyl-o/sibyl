@@ -5,9 +5,10 @@ READ-ONLY BY CONSTRUCTION. Neither this module nor its entrypoint imports anythi
 ``sibyl.exchanges``: ``sibyl/exchanges/kalshi/__init__.py`` imports the order-capable
 ``KalshiClient``, so even ``KalshiAuth`` would load it. Instead:
 - the recorder signs its own requests (``Signer``, Ed25519, the venue's spec below);
-- its REST requests pass ``check_request``: GET only, on two path patterns (the market list
-  and one market's order book);
-- its WebSocket commands pass ``ws_command``: subscribe and unsubscribe only.
+- its REST requests pass ``check_request``: GET only, on two path patterns matched in full
+  (the market list and one market's order book);
+- its WebSocket commands pass ``ws_command``: subscribe, unsubscribe, and
+  update_subscription with ``action=get_snapshot`` only.
 
 Tests pin all three, and that no ``sibyl.exchanges`` module is loaded in a fresh interpreter
 after importing the entrypoint.
@@ -17,8 +18,9 @@ public IP still apply.
 - It is read from the files named by ``SIBYL_KALSHI_RECORDER_KEY_PATH`` (an Ed25519 PEM) and
   ``SIBYL_KALSHI_RECORDER_KEY_ID_PATH``.
 - It NEVER falls back to ``KALSHI_KEY_ID`` / ``KALSHI_PRIVATE_KEY``.
-- A missing, unreadable, empty or non-Ed25519 key fails closed (``ConfigError``). The message
-  names the path and the exception type only; it never shows key material.
+- A missing, unreadable, undecodable, empty or non-Ed25519 key, or a key ID that is not a
+  UUID (the venue's form), fails closed (``ConfigError``, exit 2) before anything is sent. The
+  message names the path and the exception type only; it never shows key material.
 
 SIGNING (the venue's spec, re-pinned here, not copied from ``exchanges/kalshi/auth.py``):
 - ``KALSHI-ACCESS-SIGNATURE`` = base64(Ed25519 signature of ``ts_ms + METHOD + path``), where
@@ -26,16 +28,36 @@ SIGNING (the venue's spec, re-pinned here, not copied from ``exchanges/kalshi/au
 - ``KALSHI-ACCESS-KEY`` and ``KALSHI-ACCESS-TIMESTAMP`` are sent alongside;
 - the WebSocket handshake signs ``GET`` and the WS path.
 
-TRIPWIRES (tau, 2026-10-02):
-- The recorder's OWN 401/403/429, on REST or on the WS handshake: STOP FOR GOOD
-  (``StopForGood``). It may be contributing.
-- A book-side burst (a new ``BOOK_ERROR_MARKERS`` line in the frozen weather books' journals),
-  or the recorder's own 5xx: SUSPEND REST (discovery + QA) while the WebSocket stays open.
-  - Resume once no new error line has been seen for 30 min.
+TRIPWIRES (tau, 2026-10-02; round-1 fold 2026-10-06):
+- The recorder's OWN 401/403/429, on REST or on the WS handshake, or WS error code 9 or 27:
+  STOP FOR GOOD (``StopForGood``, exit 3). It may be contributing.
+- SUSPEND REST (discovery + QA) while the WebSocket stays open, on any of:
+  - a book-side burst: a new ``BOOK_ERROR_MARKERS`` line in the frozen weather books' journals;
+  - the recorder's own REST 5xx. A WS HANDSHAKE 5xx only reconnects;
+  - a BLIND tripwire: a book with no journal line in the last ``CONTROL_LOOKBACK`` (30 min,
+    #2472's positive control), or an unreadable journal (fail closed).
+  - Resume once no new error has been seen for 30 min.
   - More than 3 suspensions in one America/New_York calendar day: stop for good.
-- More than 20 resubscribes (sequence gaps), or 12 reconnects, within an hour: stop for good.
-- REST budget: discovery is 20 GETs an hour (one per series); QA is at most 30 order-book GETs
-  an hour.
+- The journals unreadable 3 checks in a row: stop for good.
+- More than ``MAX_RESUBSCRIBES_PER_HOUR`` (20) re-requests in an hour: stop for good. Each
+  gap snapshot, each resubscribe after a terminal error code (10/25) and each retry of a
+  rejected subscribe counts one. Discovery changes are bounded by discovery itself (20 GETs an
+  hour) and are counted in stats only.
+- More than ``MAX_RECONNECTS_PER_HOUR`` (6) reconnects in an hour: stop for good. The backoff
+  (``backoff_s``: 30, 60, 120, 240, 480, 480… s) makes that reachable after about 24 minutes of
+  continuous failure. Reconnects in the Thursday maintenance window wait 300 s and are not
+  counted.
+- REST budget: discovery is 20 GETs an hour (one per series). QA is ONE continuous rotation of
+  order-book GETs, one every 120 s, i.e. 30 an hour.
+
+THE PRICE CONVENTION of every priced row is declared in its ``price_convention`` column:
+- ``"yes_leg"``: the WS order book under ``use_yes_price=true``. Both sides are in YES-leg
+  terms, so a NO level at ``p`` is the REST NO bid at ``1 - p`` (``no_leg_price``).
+- ``"yes_price"``: a WS trade. ``price`` is ``yes_price_dollars``, whatever the direction
+  (``taker_outcome_side``).
+- ``"rest_bids_no_leg"``: a QA row, the REST order book (``orderbook_fp``). It holds YES bids
+  and NO bids, each in its own leg's price. REST has no parameter to change that.
+- None on event, discovery and control rows.
 """
 
 from __future__ import annotations
@@ -68,18 +90,22 @@ WS_URL = "wss://external-api-ws.kalshi.com" + WS_PATH
 KEY_PATH_ENV = "SIBYL_KALSHI_RECORDER_KEY_PATH"
 KEY_ID_PATH_ENV = "SIBYL_KALSHI_RECORDER_KEY_ID_PATH"
 
+#: Matched with ``fullmatch``: a trailing newline or suffix never passes.
 _ALLOWED_PATHS = (
-    re.compile(r"^/trade-api/v2/markets$"),
-    re.compile(r"^/trade-api/v2/markets/[A-Z0-9][A-Z0-9.\-]*/orderbook$"),
+    re.compile(r"/trade-api/v2/markets"),
+    re.compile(r"/trade-api/v2/markets/[A-Z0-9][A-Z0-9.\-]*/orderbook"),
 )
+#: The venue's API key IDs are UUIDs; anything else in the key-id file (a pasted PEM, say)
+#: must never be sent as a header.
+_KEY_ID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 WS_COMMANDS = frozenset({"subscribe", "unsubscribe", "update_subscription"})
 #: update_subscription is allowed ONLY to re-snapshot (asyncapi: get_snapshot "returns an
 #: orderbook_snapshot for the requested market_tickers without modifying the subscription").
 UPDATE_ACTIONS = frozenset({"get_snapshot"})
-#: Pinned on every orderbook subscribe and stored with every frame. asyncapi: the default is
-#: false today (NO levels in no-leg pricing) and will FLIP to true, after which false is no
-#: longer honored. True is honored now and is the only behavior after the flip, so a stored
-#: convention can never be wrong; false would silently double-invert after the flip.
+#: Pinned on every orderbook subscribe and stored with every order-book row. asyncapi: the
+#: default is false today (NO levels in no-leg pricing) and will FLIP to true, after which
+#: false is no longer honored. True is honored now and is the only behavior after the flip,
+#: so a stored convention can never be wrong; false would silently double-invert after it.
 USE_YES_PRICE = True
 #: WS error codes (asyncapi): 27 "Too many requests" and 9 "Authentication required" are the
 #: recorder's OWN limit/auth, so stop for good; 10 "Channel error" and 25 "Subscription buffer
@@ -96,11 +122,21 @@ BOOK_ERROR_MARKERS = (
     "Timeout (attempt",
 )
 BOOK_UNITS = ("sibyl-paper-weather", "sibyl-paper-weather-ensemble")
+#: #2472's positive control: each book must have logged a line in the LAST 30 minutes, or the
+#: tripwire is blind (an exactly-30-minute-old line still counts).
+CONTROL_LOOKBACK = timedelta(minutes=30)
+#: Per journalctl call, so a SIGTERM always completes inside the unit's TimeoutStopSec=60.
+JOURNAL_TIMEOUT_S = 20
 QA_PER_HOUR = 30
 SUSPEND_QUIET = timedelta(minutes=30)
 MAX_SUSPENSIONS_PER_DAY = 3
 MAX_RESUBSCRIBES_PER_HOUR = 20
-MAX_RECONNECTS_PER_HOUR = 12
+MAX_RECONNECTS_PER_HOUR = 6
+BACKOFF_BASE_S = 30
+BACKOFF_CAP_S = 480
+#: price_convention values (see the module docstring)
+CONV_WS_BOOK, CONV_TRADE, CONV_QA = "yes_leg", "yes_price", "rest_bids_no_leg"
+_INT64 = (-(2**63), 2**63 - 1)
 
 
 class ConfigError(Exception):
@@ -113,7 +149,7 @@ class StopForGood(Exception):
 
 class RefusedRequest(Exception):
     """A request the recorder must never make (not a GET, a path off the allowlist, a WS
-    command other than subscribe/unsubscribe)."""
+    command other than subscribe, unsubscribe or update_subscription get_snapshot)."""
 
 
 # ── signing ─────────────────────────────────────────────────────────────────────────────
@@ -147,10 +183,12 @@ def load_signer(env: Mapping[str, str] = os.environ) -> Signer:
         )
     try:
         key_id = Path(id_path).read_text().strip()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"key-id file {id_path} unreadable ({type(exc).__name__})") from None
     if not key_id:
         raise ConfigError(f"key-id file {id_path} is empty")
+    if not _KEY_ID.fullmatch(key_id):
+        raise ConfigError(f"key-id file {id_path} does not hold a UUID key ID")
     try:
         data = Path(key_path).read_bytes()
     except OSError as exc:
@@ -171,7 +209,7 @@ def check_request(method: str, path: str) -> None:
     if method.upper() != "GET":
         raise RefusedRequest(f"{method} is never allowed")
     bare = path.split("?")[0]
-    if not any(p.match(bare) for p in _ALLOWED_PATHS):
+    if not any(p.fullmatch(bare) for p in _ALLOWED_PATHS):
         raise RefusedRequest(f"path {bare!r} is not on the allowlist")
 
 
@@ -207,24 +245,26 @@ def count_book_errors(messages: Iterable[str]) -> int:
     return sum(any(m in msg for m in BOOK_ERROR_MARKERS) for msg in messages)
 
 
-def journal_messages(lines: Iterable[str], after_us: int) -> tuple[list[str], int]:
-    """``journalctl -o json`` lines → (messages strictly after ``after_us``, the newest
-    timestamp seen, or ``after_us``)."""
-    out: list[str] = []
-    newest = after_us
+def journal_entries(lines: Iterable[str]) -> tuple[list[tuple[int, str]], str | None]:
+    """``journalctl -o json`` lines → ([(µs timestamp, message)], the last entry's
+    ``__CURSOR``, or None when there is no entry). Progress is the cursor, never the
+    timestamp: tied or stepped timestamps cannot skip a line. Raises ValueError, KeyError or
+    TypeError on a malformed line; the caller treats that as unreadable."""
+    out: list[tuple[int, str]] = []
+    cursor: str | None = None
     for line in lines:
         if not line.strip():
             continue
         rec = json.loads(line)
-        ts = int(rec.get("__REALTIME_TIMESTAMP", 0))
-        if ts <= after_us:
-            continue
+        cur = rec["__CURSOR"]
+        if not isinstance(cur, str):
+            raise TypeError(f"__CURSOR is a {type(cur).__name__}")
         msg = rec.get("MESSAGE", "")
         if isinstance(msg, list):  # journald encodes non-UTF-8 messages as a byte array
             msg = bytes(msg).decode("utf-8", "replace")
-        out.append(str(msg))
-        newest = max(newest, ts)
-    return out, newest
+        out.append((int(rec["__REALTIME_TIMESTAMP"]), str(msg)))
+        cursor = cur
+    return out, cursor
 
 
 @dataclass
@@ -276,44 +316,80 @@ class RateWindow:
         return len(self.events) > self.limit
 
 
-def qa_batch(tickers: Sequence[str], start: int, n: int = QA_PER_HOUR) -> tuple[list[str], int]:
-    """The next ``n`` tickers of a rotation (each at most once per batch), and the next start."""
+def backoff_s(n: int) -> int:
+    """The wait before reconnect attempt ``n`` (1-based, within the hour):
+    30, 60, 120, 240, 480, 480, … s. The cap is the value the schedule reaches."""
+    return min(BACKOFF_CAP_S, int(BACKOFF_BASE_S * 2 ** (n - 1)))
+
+
+def qa_next(tickers: Sequence[str], start: int) -> tuple[str | None, int]:
+    """The next ticker of the QA rotation, and the next position."""
     if not tickers:
-        return [], 0
-    k = min(n, len(tickers))
+        return None, 0
     start %= len(tickers)
-    batch = [tickers[(start + i) % len(tickers)] for i in range(k)]
-    return batch, (start + k) % len(tickers)
+    return tickers[start], (start + 1) % len(tickers)
 
 
 # ── storage ─────────────────────────────────────────────────────────────────────────────
 
-COLUMNS = (
-    "recv_ns", "kind", "type", "sid", "seq", "ticker", "raw", "use_yes_price",
-    "side", "price", "qty", "levels", "parse_error",
-)  # fmt: skip
+#: Each column's storage type. ``add`` coerces a value of any other type to None and records
+#: why in ``parse_error``, so one poisoned frame can never fail a flush.
+_TYPES: dict[str, tuple[type, ...]] = {
+    "recv_ns": (int,), "kind": (str,), "type": (str,), "sid": (int,), "seq": (int,),
+    "ticker": (str,), "raw": (bytes,), "use_yes_price": (bool,), "price_convention": (str,),
+    "side": (str,), "price": (str,), "qty": (str,), "levels": (str,), "parse_error": (str,),
+}  # fmt: skip
+COLUMNS = tuple(_TYPES)
+
+
+def as_int64(value: object) -> int | None:
+    """``value`` when it is an int (never a bool) within int64, else None."""
+    if isinstance(value, int) and not isinstance(value, bool) and _INT64[0] <= value <= _INT64[1]:
+        return value
+    return None
 
 
 @dataclass
 class ParquetSink:
-    """Append-only parquet: each flush writes a NEW file
+    """Append-only parquet: each write makes a NEW file
     ``<root>/<UTC date>/<HHMMSS>_<pid>_<n>.parquet``; an existing file is never rewritten."""
 
     root: Path
     rows: list[dict] = field(default_factory=list)
     files: int = 0
-    bytes_written: int = 0
 
     def add(self, **row: object) -> None:
-        self.rows.append({c: row.get(c) for c in COLUMNS})
+        clean = {c: row.get(c) for c in COLUMNS}
+        bad = []
+        for c, ok in _TYPES.items():
+            v = clean[c]
+            if v is None:
+                continue
+            if (int in ok and as_int64(v) is None) or not isinstance(v, ok):
+                bad.append(f"{c}: {type(v).__name__} {str(v)[:40]!r}")
+                clean[c] = None
+        if bad:
+            prior = clean["parse_error"]
+            clean["parse_error"] = "; ".join([str(prior), *bad] if prior else bad)
+        self.rows.append(clean)
 
-    def flush(self) -> Path | None:
-        if not self.rows:
+    def take(self) -> list[dict]:
+        """Swap the buffer out, so frames keep arriving while the batch is written."""
+        rows, self.rows = self.rows, []
+        return rows
+
+    def restore(self, rows: list[dict]) -> None:
+        """A batch whose write failed goes back IN FRONT of the newer rows, never lost."""
+        self.rows[:0] = rows
+
+    def write(self, rows: list[dict]) -> tuple[Path, int] | None:
+        """One new file for ``rows``: (its path, its size), or None for no rows."""
+        if not rows:
             return None
         import pyarrow as pa
         import pyarrow.parquet as pq
 
-        first = datetime.fromtimestamp(int(self.rows[0]["recv_ns"]) / 1e9, tz=UTC)
+        first = datetime.fromtimestamp(int(rows[0]["recv_ns"]) / 1e9, tz=UTC)
         self.files += 1
         path = (
             self.root
@@ -331,6 +407,7 @@ class ParquetSink:
                 ("ticker", pa.string()),
                 ("raw", pa.binary()),  # the frame's bytes exactly as received
                 ("use_yes_price", pa.bool_()),
+                ("price_convention", pa.string()),
                 ("side", pa.string()),
                 ("price", pa.string()),  # a Decimal's string, never a float
                 ("qty", pa.string()),
@@ -338,22 +415,32 @@ class ParquetSink:
                 ("parse_error", pa.string()),
             ]
         )
-        table = pa.Table.from_pylist(self.rows, schema=schema)
+        table = pa.Table.from_pylist(rows, schema=schema)
         tmp = path.with_name(f".{path.name}.tmp")
         pq.write_table(table, tmp, compression="zstd")
         try:
             os.link(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
-        self.bytes_written += path.stat().st_size
-        self.rows = []
-        return path
+        return path, path.stat().st_size
+
+    def flush(self) -> Path | None:
+        """Synchronous take + write; a failed write restores the batch and re-raises."""
+        rows = self.take()
+        try:
+            done = self.write(rows)
+        except BaseException:
+            self.restore(rows)
+            raise
+        return done[0] if done else None
 
 
-def summary_line(day: date, stats: Mapping[str, object]) -> str:
-    """The one journal line a day tau reads health from (GMK_CAPTURE_PLAN §0)."""
+def summary_line(day: date, stats: Mapping[str, object], final: bool = False) -> str:
+    """The one journal line a day tau reads health from (GMK_CAPTURE_PLAN §0). The line
+    printed at exit is marked ``final``: it covers the day so far."""
     body = " ".join(f"{k}={stats[k]}" for k in sorted(stats))
-    return f"v4-forward SUMMARY recorder day={day.isoformat()} {body}"
+    tag = " final" if final else ""
+    return f"v4-forward SUMMARY recorder{tag} day={day.isoformat()} {body}"
 
 
 # ── parsing (Decimal strings; the RAW frame is always kept, so a parser bug loses nothing) ──
@@ -379,7 +466,11 @@ def parse_frame(data: Mapping) -> dict:
     """The parsed columns for one WS frame (asyncapi field names, 2026-10-02 re-read). Raises
     ValueError/KeyError/TypeError/InvalidOperation on a malformed frame; the caller records the
     raw bytes and the error."""
-    typ, msg = data.get("type"), data.get("msg") or {}
+    typ, msg = data.get("type"), data.get("msg")
+    if msg is None:
+        msg = {}
+    if typ in ("orderbook_snapshot", "orderbook_delta", "trade") and not isinstance(msg, Mapping):
+        raise TypeError(f"msg is a {type(msg).__name__}")
     if typ == "orderbook_snapshot":
         levels = {"yes": _levels(msg, "yes_dollars_fp"), "no": _levels(msg, "no_dollars_fp")}
         return {"ticker": msg["market_ticker"], "levels": json.dumps(levels)}
@@ -396,13 +487,31 @@ def parse_frame(data: Mapping) -> dict:
             "qty": decimal_str(msg["delta_fp"]),  # may be negative, e.g. "-54.00"
         }
     if typ == "trade":
+        # The direction is the canonical taker_outcome_side (asyncapi: required); the
+        # deprecated taker_side is read ONLY when the canonical field is absent. The price is
+        # yes_price_dollars whatever the direction: direction never inverts the price.
+        side = msg["taker_outcome_side"] if "taker_outcome_side" in msg else msg["taker_side"]
         return {
             "ticker": msg["market_ticker"],
-            "side": msg["taker_side"],
+            "side": side,
             "price": decimal_str(msg["yes_price_dollars"]),
             "qty": decimal_str(msg["count_fp"]),
         }
     return {"ticker": msg.get("market_ticker") if isinstance(msg, Mapping) else None}
+
+
+def parse_rest_orderbook(data: object) -> dict:
+    """A QA row's ``levels`` from the REST order book (``orderbook_fp``; openapi): YES bids and
+    NO bids, each in its own leg's price, as Decimal strings. The REMOVED integer-cent shape
+    (``{"orderbook": {"yes": [[1, 5]], …}}``) raises KeyError, so it becomes the row's
+    parse_error."""
+    if not isinstance(data, Mapping):
+        raise TypeError(f"body is a {type(data).__name__}")
+    book = data["orderbook_fp"]
+    if not isinstance(book, Mapping):
+        raise TypeError(f"orderbook_fp is a {type(book).__name__}")
+    levels = {"yes": _levels(book, "yes_dollars"), "no": _levels(book, "no_dollars")}
+    return {"levels": json.dumps(levels)}
 
 
 def in_maintenance(now: datetime) -> bool:
@@ -413,6 +522,6 @@ def in_maintenance(now: datetime) -> bool:
 
 def no_leg_price(yes_leg_price: str) -> str:
     """Under ``use_yes_price=true`` (``USE_YES_PRICE``), a NO-side level arrives in YES-leg
-    pricing: a no-side level at ``p`` is a NO bid at ``1 - p`` in no-leg terms. Exact Decimal
-    arithmetic: ``"0.4600"`` -> ``"0.5400"``."""
+    pricing: a no-side level at ``p`` is a NO bid at ``1 - p`` in no-leg terms, i.e. the REST
+    order book's ``no_dollars`` price. Exact Decimal arithmetic: ``"0.4600"`` -> ``"0.5400"``."""
     return str(Decimal("1") - Decimal(decimal_str(yes_leg_price)))

@@ -2,35 +2,43 @@
 Description=Sibyl v4-next Kalshi KXHIGH order-book recorder: one read-only WebSocket (orderbook_delta + trade) on the 20 series' open legs, research only, never an order
 After=network-online.target
 Wants=network-online.target
-# At most 3 starts an hour; a fourth crash leaves the unit failed for tau to read.
+# At most 3 starts an hour (StartLimitBurst=3): the third crash within an hour leaves the
+# unit failed for tau to read.
 StartLimitIntervalSec=3600
 StartLimitBurst=3
 
 # WHAT. scripts/weather_v4_book_recorder.py (GMK_CAPTURE_PLAN §3 and tau's rulings §7, #2445).
 # It feeds S2+ (the tick-floor maker), S4 and L1's book.
 # - ONE authenticated WebSocket for the open KXHIGH legs.
-# - Hourly discovery (20 GETs) and hourly QA (at most 30 order-book GETs).
+# - Hourly discovery (20 GETs), and QA as one continuous rotation: an order-book GET every
+#   120 s (30 an hour). Every priced row declares its price_convention.
 # - Append-only parquet under data/v4_forward/kalshi_book/ (gitignored). No table.
 # - One "v4-forward SUMMARY recorder" line per ET day in this unit's journal.
 #
 # NEVER AN ORDER, structurally. It imports nothing from sibyl.exchanges (whose __init__ loads
 # the order-capable client); a test pins that in a fresh interpreter. It signs its own GETs,
-# on a two-path allowlist, and sends only subscribe/unsubscribe on the WebSocket.
+# on a two-path allowlist, and sends only subscribe, unsubscribe and update_subscription
+# get_snapshot on the WebSocket.
 #
 # THE KEY is the recorder's own Ed25519 key, from the two files named below (paths, not
 # secrets). There is deliberately NO EnvironmentFile: the prod KALSHI_KEY_ID /
 # KALSHI_PRIVATE_KEY never reach this process, and the code refuses to fall back to them. A
-# missing or unusable key exits 2 (no restart). A second key is credential isolation, NOT
-# extra rate budget: the account limits and gmk's shared IP still apply.
+# missing or unusable key, or a key ID that is not a UUID, exits 2 (no restart). A second
+# key is credential isolation, NOT extra rate budget: the account limits and gmk's shared IP
+# still apply.
 #
 # TRIPWIRES (exit 3 = stopped for good; RestartPreventExitStatus keeps it down until tau
 # reads the journal):
-# - its own 401/403/429 on REST or the WS handshake;
-# - more than 3 book-side REST suspensions in an ET day (a suspension is 30 min with the
-#   WebSocket left open, triggered by the frozen weather books logging Kalshi errors);
-# - more than 20 resubscribes or 12 reconnects in an hour;
+# - its own 401/403/429 on REST or the WS handshake, or WS error code 9/27;
+# - more than 3 REST suspensions in an ET day. A suspension is 30 quiet minutes with the
+#   WebSocket left open. It is triggered by the frozen weather books logging Kalshi errors,
+#   by the recorder's own REST 5xx, or by a blind or unreadable tripwire (a book with no
+#   journal line in 30 min). A WS handshake 5xx only reconnects;
+# - more than 20 re-requests in an hour (gap snapshots, terminal-code resubscribes, retries of
+#   a rejected subscribe), or more than 6 reconnects in an hour (30-480 s backoff: about 24
+#   minutes of continuous failure);
 # - the books' journals unreadable 3 checks in a row.
-# Any other crash restarts after 120 s, at most 3 times an hour.
+# Any other crash (exit 1) restarts after 120 s; see StartLimitBurst above.
 
 [Service]
 Type=simple
@@ -44,7 +52,8 @@ Restart=always
 RestartSec=120
 # 2 = config (the key), 3 = a tripwire: never restarted automatically.
 RestartPreventExitStatus=2 3
-# SIGTERM flushes the open parquet buffer and writes the SUMMARY line, then exits 0.
+# SIGTERM flushes the open parquet buffer and writes the final SUMMARY line, then exits 0.
+# Each journal read is bounded at 20 s, so a stop completes well inside TimeoutStopSec.
 KillSignal=SIGTERM
 TimeoutStopSec=60
 MemoryMax=1G
