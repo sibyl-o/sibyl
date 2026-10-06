@@ -1666,6 +1666,47 @@ def test_the_python_r2_classifier_agrees_with_check_r2(tmp_path: Path, name: str
     assert parsed is (not name.startswith(("unparseable", "empty")))
 
 
+def _with_unparseable(csv: str, n: int) -> str:
+    """The guarded R2 SQL's CSV (tau's ruling 2026-10-02): its R2d result set carries
+    ``venue_scalar_unparseable`` as its LAST column, the prose expiration_values the cast
+    no longer reads."""
+    head = "c,events_with_venue_scalar,equal_at_whole_units,no_realized_value,ambiguous\n"
+    i = csv.index(head)
+    row, tail = csv[i + len(head) :].split("\n", 1)
+    assert row.startswith("R2d,"), row
+    return f"{csv[:i]}{head[:-1]},venue_scalar_unparseable\n{row},{n}\n{tail}"
+
+
+@pytest.mark.parametrize("n", [0, 1, 7])
+@pytest.mark.parametrize(
+    "base",
+    [
+        lambda: PROD_R2,
+        lambda: _clean_r2(),
+        lambda: _clean_r2(r2d=(60, 60, 0, 0)),
+        lambda: _clean_r2(r2d=(60, 59, 0, 0)),
+    ],
+    ids=["production-capture", "r2-pass-r2d-unmeasured", "r2d-pass", "r2d-fail"],
+)
+def test_an_appended_unparseable_count_never_moves_a_scorecard_status(
+    tmp_path: Path, base, n: int
+) -> None:
+    """Every parser of the R2 output tolerates the appended key, and the count is
+    INFORMATIONAL (tau's ruling): through the REAL bash ``check_r2`` (which reads by
+    column name, ``r2_parse_csv``) and through ``weather_r2.parse_r2_csv`` +
+    ``classify_r2``, R2/weather and R2d/weather (status AND detail) are identical with
+    ``venue_scalar_unparseable`` at 0, 1 or 7 and without the column at all. The key
+    itself is parsed, by name."""
+    from sibyl.research.weather_r2 import classify_r2, parse_r2_csv
+
+    csv = base()
+    guarded = _with_unparseable(csv, n)
+    assert _r2(tmp_path, guarded) == _r2(tmp_path, csv)
+    assert _r2d(tmp_path, guarded) == _r2d(tmp_path, csv)
+    assert classify_r2(parse_r2_csv(guarded)) == classify_r2(parse_r2_csv(csv))
+    assert parse_r2_csv(guarded)["R2d_venue_scalar_unparseable"] == str(n)
+
+
 def test_the_parity_cases_cover_both_statuses() -> None:
     from sibyl.research.weather_r2 import classify_r2, parse_r2_csv
 
