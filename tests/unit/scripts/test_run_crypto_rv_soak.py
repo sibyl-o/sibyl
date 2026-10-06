@@ -925,20 +925,23 @@ class TestDepthProducer:
         assert reasons and "touch_price_moved" not in reasons
         assert state.has_pending_fill("KXBTC-260722EVT", "lognormal") is False
 
-    async def _two_cycles(self, tmp_path, *, market, book_n, book_n1, market_n1=None):
+    async def _two_cycles(self, tmp_path, *, market, book_n, book_n1, market_n1=None, fetches=None):
         """Cycle N proposes and cycle N+1 confirms, on ONE state, each against its book
         (REAL parser, orderbook_fp); `book_n1=None` makes the cycle-N+1 fetch fail, and
-        `book_n1="unreadable"` returns a book whose levels cannot be read."""
+        `book_n1="unreadable"` returns a book whose levels cannot be read. `fetches`, if
+        given, collects (cycle, ticker) for every book fetch."""
         from types import SimpleNamespace
 
         from sibyl.exchanges.kalshi.schemas import parse_orderbook
 
         state = SamplerState(bankroll_cents=10_000)
         ledger_path = tmp_path / "events.jsonl"
-        current: dict = {"body": book_n}
+        current: dict = {"body": book_n, "cycle": "N"}
         client = MagicMock()
 
         async def _get_orderbook(ticker):
+            if fetches is not None:
+                fetches.append((current["cycle"], ticker))
             if current["body"] is None:
                 raise RuntimeError("venue unavailable")
             if current["body"] == "unreadable":
@@ -956,7 +959,7 @@ class TestDepthProducer:
             **kwargs,
         )
         pending = state.pending_fill("KXBTC-260722EVT", "lognormal")
-        current["body"] = book_n1
+        current["body"], current["cycle"] = book_n1, "N+1"
         await evaluate_and_open_positions(
             markets_by_event={"KXBTC-260722EVT": [dict(market_n1 or market)]},
             client=client,
@@ -996,6 +999,20 @@ class TestDepthProducer:
         assert pending is not None and pending.quote_price_cents == entry
         leg = state.open_leg("KXBTC-260722EVT", "lognormal")
         assert leg is not None and (leg.entry_price_cents, leg.picked_off) == (entry, False)
+
+    @pytest.mark.asyncio
+    async def test_a_cycle_fetches_each_book_once_phase_a_included(self, tmp_path):
+        """Phase A's requote goes into the cycle's memo, so every read of a ticker in one
+        cycle (each variant's confirmation, any Phase B re-read) prices from ONE snapshot."""
+        market = self._band_market(bid=51, ask=56, floor=58_000.0, cap=71_000.0)
+        book = self._book("0.5100", "0.4400")
+        fetches: list = []
+        _, pending, _ = await self._two_cycles(
+            tmp_path, market=market, book_n=book, book_n1=book, fetches=fetches
+        )
+        assert pending is not None
+        n1 = [t for cycle, t in fetches if cycle == "N+1"]
+        assert n1 == [pending.contract_id]
 
     @pytest.mark.asyncio
     async def test_a_listing_that_moved_while_the_book_did_not_is_no_pickoff(self, tmp_path):
