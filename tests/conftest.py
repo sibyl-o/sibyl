@@ -22,6 +22,8 @@ import threading
 import time
 
 import pytest
+import structlog
+from _pytest.logging import LogCaptureHandler
 
 os.environ.setdefault("SIBYL_TEST_MODE", "1")
 os.environ.setdefault("SIBYL_AUTH_DISABLED", "1")
@@ -152,6 +154,103 @@ _EXTERNAL_CREDENTIAL_ENV_VARS = frozenset(
 # touched when a test actually imported it (no eager imports, no coupling).
 _FILE_CREDENTIAL_FALLBACK_ATTRS = (("sibyl.chat_ops.telegram_sender", "_OPENCLAW_CONFIG"),)
 _NONEXISTENT_CONFIG = "/nonexistent/sibyl-test/file-credential-fallback.json"
+
+
+# ---------------------------------------------------------------------------
+# Logging-state isolation (#2446)
+# ---------------------------------------------------------------------------
+
+
+def _logging_state() -> tuple:
+    """Every logger's handlers, level, propagate and disabled flag, plus the global
+    ``logging.disable`` level and structlog's configuration.
+
+    The root's handler tuple leaves out pytest's own ``LogCaptureHandler``s: the logging
+    plugin attaches a fresh pair for EACH of setup, call and teardown, so the pair seen
+    at setup is gone by teardown and the teardown pair is new. Neither is the test's.
+    """
+    root = logging.root
+    loggers = {
+        "": (
+            root,
+            tuple(h for h in root.handlers if not isinstance(h, LogCaptureHandler)),
+            root.level,
+            root.propagate,
+            root.disabled,
+        )
+    }
+    for name, lg in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(lg, logging.Logger):  # skip PlaceHolders
+            loggers[name] = (lg, tuple(lg.handlers), lg.level, lg.propagate, lg.disabled)
+    sl_config = structlog.get_config()
+    sl_config["processors"] = list(sl_config["processors"])
+    return loggers, logging.root.manager.disable, (structlog.is_configured(), sl_config)
+
+
+def _restore_logging_state(before: tuple) -> None:
+    loggers_before, disable_before, structlog_before = before
+    loggers_now, disable_now, structlog_now = _logging_state()
+    if loggers_now != loggers_before:
+        for name, now in loggers_now.items():
+            lg, handlers = now[0], now[1]
+            prior = loggers_before.get(name)
+            if prior is None:
+                # Born during the test: a handler on it is bound to the test's streams
+                # or files. Its level and flags are left alone (import-time config).
+                kept = [h for h in handlers if isinstance(h, logging.NullHandler)]
+                if len(kept) != len(handlers):
+                    lg.handlers[:] = kept
+                continue
+            if now == prior:
+                continue
+            _, handlers0, level0, propagate0, disabled0 = prior
+            if handlers != handlers0:
+                phase = [h for h in lg.handlers if isinstance(h, LogCaptureHandler)]
+                lg.handlers[:] = [*handlers0, *phase] if lg is logging.root else handlers0
+            if lg.level != level0:
+                lg.setLevel(level0)  # setLevel also clears every logger's level cache
+            lg.propagate, lg.disabled = propagate0, disabled0
+    if disable_now != disable_before:
+        logging.disable(disable_before)
+    if structlog_now != structlog_before:
+        configured0, config0 = structlog_before
+        if configured0:
+            structlog.configure(**config0)
+        else:
+            structlog.reset_defaults()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_logging_state():
+    """Hand back the logging state a test changed: handlers, levels, flags, structlog (#2446).
+
+    Production entrypoints configure GLOBAL logging. ``configure_logging()`` clears the
+    root's handlers, adds a ``StreamHandler`` on whatever ``sys.stderr`` is AT THAT MOMENT,
+    sets the root level and calls ``structlog.configure``. Driven from a test, that stderr
+    is the test's own stream: a ``capsys`` buffer, or a ``CliRunner`` buffer that click
+    closes once ``invoke`` returns. ``tests/unit/trading/festina/test_nightly.py`` (via
+    ``scripts/festina_nightly.py``) and ``tests/unit/cli/test_run_validation.py`` (via
+    ``sibyl run``) did exactly that, and left the root at INFO with a handler on a
+    CLOSED stream. Any later test on that xdist worker that sent a record to
+    the root then printed ``--- Logging error --- ... ValueError: I/O operation on closed
+    file`` into its own stderr, which failed the tests that assert on stderr. A leaked
+    console-renderer handler (``configure_logging(json_output=False)``, from
+    ``test_log_config.py`` or the ``train_impl`` tests) renders a later ``exc_info`` record
+    as a rich traceback: ``test_xgb_error_falls_back`` took 51 s after one, 0.15 s alone,
+    against a 60 s timeout. Which test met the leak depended on xdist's draw, so the
+    victim moved from run to run.
+
+    Autouse, so it is set up before the fixtures a test asks for (``capsys``, ``caplog``)
+    and torn down after them. ``monkeypatch`` may undo after it; both hand back the
+    pre-test values, so that order does not matter. A handler or level set by a module- or
+    session-scoped fixture is in the snapshot and stays. Known limit: a structlog logger
+    first used while a test's ``cache_logger_on_first_use=True`` was in force keeps that
+    test's processors; restoring the config cannot reach it.
+    ``tests/unit/test_logging_state_guard.py`` pins the restore.
+    """
+    before = _logging_state()
+    yield
+    _restore_logging_state(before)
 
 
 @pytest.fixture(autouse=True)
