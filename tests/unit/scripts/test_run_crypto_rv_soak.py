@@ -1078,6 +1078,10 @@ class TestDepthProducer:
         assert pending is not None
         assert state.open_leg("KXBTC-260722EVT", "lognormal") is None
         assert reason in {r["skip_reason"] for r in rows}
+        # The skip row is the bracket-cycle's record and the proposal is DROPPED (Phase A
+        # clears it whatever the outcome): never carried into a later cycle, where it would
+        # be confirmed against a book from another time.
+        assert state.pending_fill("KXBTC-260722EVT", "lognormal") is None
 
     async def _run_with_venue_book(self, tmp_path, *, market, yes_dollars, no_dollars):
         """One cycle where the book comes from the REAL parser (orderbook_fp)."""

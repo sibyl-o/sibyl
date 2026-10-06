@@ -2047,8 +2047,18 @@ def _flagged_pending(orders: list, executor: Any, venue_id: str = "") -> None:
         (503, {"error": "unavailable"}),
         (500, b""),
         _DUPLICATE,
+        httpx.DecodingError,
     ],
-    ids=["read-timeout", "write-timeout", "connect-timeout", "protocol", "503", "500", "409"],
+    ids=[
+        "read-timeout",
+        "write-timeout",
+        "connect-timeout",
+        "protocol",
+        "503",
+        "500",
+        "409",
+        "decoding",
+    ],
 )
 def test_a_write_the_venue_may_have_taken_is_posted_once_and_kept_pending(first):
     # The bug: _request re-POSTed it, the venue's 409 duplicate became a generic MarketError,
@@ -2147,8 +2157,9 @@ def test_a_read_still_retries_a_timeout_a_connect_error_and_a_5xx():
         (_DUPLICATE, "MarketError"),
         ((200, b"<html>"), "ValueError"),
         (httpx.RemoteProtocolError, "RemoteProtocolError"),
+        (httpx.DecodingError, "DecodingError"),
     ],
-    ids=["409", "not-json", "protocol"],
+    ids=["409", "not-json", "protocol", "decoding"],
 )
 def test_a_read_failure_is_never_state_unknown(reply, raised):
     from sibyl.markets.base import OrderStateUnknownError
@@ -2362,3 +2373,63 @@ def test_cents_conversion_wraps_every_decimal_signal(dollars):
 
     with pytest.raises(_error()):
         _quantize_cents(Decimal(dollars), field="x", rounding=ROUND_HALF_UP)
+
+
+# ══ Round 4 (tau's adjudication, 2026-10-06) ══════════════════════════════════════════════
+
+
+# ── R4-1: an order the model refuses, on a 2xx write, is state-unknown too ───────────────
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"initial_count_fp": "0.00"},
+        {"yes_price_dollars": "1.0000"},
+        {"yes_price_dollars": "0.0040"},
+    ],
+    ids=["count-0", "price-100c", "sub-cent-to-0c"],
+)
+def test_an_order_the_model_refuses_on_a_2xx_place_is_posted_once_and_kept_pending(over):
+    # The Order model raised a plain ValueError, which escaped the executor unflagged.
+    body = _spec("rest_order_resting_yes.json")
+    body["order"].update(order_id="venue-9", **over)
+    orders, seen, executor = _through_the_executor((201, body))
+    assert seen == [("POST", "/portfolio/orders")]
+    _flagged_pending(orders, executor, "venue-9")
+
+
+def test_a_batch_item_the_model_refuses_stays_pending_beside_a_readable_one():
+    # It aborted the whole batch.
+    good = _spec("rest_order_resting_yes.json")["order"]
+    bad = dict(good, order_id="venue-bad", initial_count_fp="0.00")
+    orders, seen, _ = _through_the_executor(
+        (201, {"orders": [{"order": good}, {"order": bad}]}), signals=2
+    )
+    assert seen == [("POST", "/portfolio/orders/batched")]
+    first, second = orders
+    assert (first.status, first.exchange_order_id) == (OrderStatus.OPEN, good["order_id"])
+    assert (second.status, second.exchange_order_id) == (OrderStatus.PENDING, "venue-bad")
+
+
+# ── R4-2: the batch cancel is a write: sent once, a timeout is state-unknown ─────────────
+
+
+def test_a_batch_cancel_that_times_out_is_sent_once_and_is_state_unknown():
+    from sibyl.markets.base import OrderStateUnknownError
+
+    listing = (200, {"orders": [{"order_id": "a"}, {"order_id": "b"}], "cursor": ""})
+
+    async def run():
+        client = _scripted_client(listing, httpx.ReadTimeout)
+        try:
+            with pytest.raises(OrderStateUnknownError):
+                await client.cancel_all_orders()
+        finally:
+            await client.close()
+        return client._http._transport.seen
+
+    assert asyncio.run(run()) == [
+        ("GET", "/portfolio/orders"),
+        ("DELETE", "/portfolio/orders/batched"),
+    ]

@@ -98,15 +98,16 @@ def _parse_write_response(envelope: object, *, what: str) -> Order:
     with no ``order`` key, the order object itself. The venue accepted the write, so a body
     we cannot parse does NOT mean it failed: the order may be live. Raising a retryable
     MarketError here made the executor re-POST an accepted order (#2473 PR-1, P1). That
-    covers the WHOLE body, a null or array envelope included (F2). This error is never
-    retried, and carries the venue's order id when the order object has one.
+    covers the WHOLE body, a null or array envelope included (F2), and an order our model
+    refuses (a ValueError such as a 0 count or a price outside 1-99c; R4-1). This error is
+    never retried, and carries the venue's order id when the order object has one.
     """
     body = envelope.get("order", envelope) if isinstance(envelope, dict) else envelope
     try:
         if not isinstance(body, dict):
             raise KalshiPayloadError(f"{what}: the response's order is not an object: {body!r}")
         return parse_order(body)
-    except KalshiPayloadError as exc:
+    except ValueError as exc:  # KalshiPayloadError is one; so is the Order model's refusal
         salvaged = _order_id_in(body)
         raise OrderStateUnknownError(
             f"{what}: the venue answered 2xx but its order body could not be read, so the "
@@ -314,7 +315,9 @@ class KalshiClient(MarketClient):
                     await asyncio.sleep(backoff / 1000)
                     continue
                 raise MarketConnectionError(f"Request timed out: {e}") from e
-            except httpx.TransportError as e:
+            except httpx.RequestError as e:
+                # Any other transport failure, and a body httpx cannot decode
+                # (DecodingError is a RequestError, not a TransportError; R4-1).
                 if is_write:
                     raise _write_state_unknown(method, path, f"transport error ({e!r})") from e
                 raise
