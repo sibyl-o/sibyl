@@ -68,10 +68,11 @@ log() { printf '[restart-daemons] %s\n' "$*"; }
 # - Under ocaml/, FAIL-CLOSED: any changed path defers unless it is on this deny-list
 #   of known non-build files. An allow-list of build inputs misses the next one (an
 #   included dune.inc, a data file a rule embeds), and a miss restarts daemons onto a
-#   stale binary; the deny-list's worst case is a deferred restart. test/*.py is safe
-#   only while no dune rule runs a .py, which a test reads every tracked dune file for.
+#   stale binary; the deny-list's worst case is a deferred restart. docs/ counts only
+#   by a non-build extension, and test/*.py and the docs are safe only while no dune
+#   rule names a .py, a .md or docs/: a test reads every tracked dune file for one.
 MIGRATION_REVISION='^migrations/versions/.+\.py$'
-OCAML_NON_BUILD='^ocaml/(.+\.md|docs/.+|\.gitignore|test/.+\.py)$'
+OCAML_NON_BUILD='^ocaml/(.+\.md|docs/.+\.(md|png|svg|jpg|txt)|\.gitignore|test/.+\.py)$'
 
 # Every path in $changed matching the ERE $1. It reads ALL of its input: a
 # `printf | grep -q` stops at the first match, and under pipefail a list larger than

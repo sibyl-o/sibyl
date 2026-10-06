@@ -118,7 +118,9 @@ def stub_bin(tmp_path: Path) -> Path:
         '  *"--show-toplevel"*) echo "$SIBYL_TEST_ROOT" ;;\n'
         '  *"rev-parse HEAD"*) echo "NEWSHA000000" ;;\n'
         # the paths a pull changed, for the diff gate (`--since`): one per line
-        '  *"diff --name-only"*) printf "%s" "${STUB_CHANGED:-}" ;;\n'
+        # A large list comes from a FILE: Linux caps one env string at 128 KiB.
+        '  *"diff --name-only"*) if [ -n "${STUB_CHANGED_FILE:-}" ]; then cat "$STUB_CHANGED_FILE";'
+        ' else printf "%s" "${STUB_CHANGED:-}"; fi ;;\n'
         "  *) exit 0 ;;\n"
         "esac",
     )
@@ -135,6 +137,11 @@ def _run(root: Path, stub_bin: Path, *args: str, extra_env: dict | None = None):
     env["XDG_CONFIG_HOME"] = str(root / "xdg")
     env["SIBYL_RESTART_STAGGER_S"] = "0"
     env.update(extra_env or {})
+    # Linux caps a single argv/env string at MAX_ARG_STRLEN (131072 bytes); one larger
+    # fails the exec with E2BIG before bash runs, on CI's runners but not on a Mac.
+    # A large changed-path list goes through STUB_CHANGED_FILE instead.
+    big = {k: len(v.encode()) for k, v in env.items() if len(v.encode()) > 100_000}
+    assert not big, f"env values over 100 KB would E2BIG on Linux: {big}"
     return subprocess.run(
         ["bash", str(RESTART), *args],
         capture_output=True,
@@ -536,6 +543,9 @@ class TestEveryOcamlPathButAKnownNonBuildFileDefersTheRestart:
             "ocaml/lib/pricing/NOTES.md",
             "ocaml/docs/plans/2026-02-26-dx-phase6-plan.md",
             "ocaml/docs/diagram.png",
+            "ocaml/docs/architecture.svg",
+            "ocaml/docs/photo.jpg",
+            "ocaml/docs/notes.txt",
             "ocaml/.gitignore",
             "ocaml/test/reference_rough_prices.py",
             # CONTROL for the anchor: not under the top-level ocaml/ at all
@@ -567,6 +577,10 @@ class TestEveryOcamlPathButAKnownNonBuildFileDefersTheRestart:
             "ocaml/lib/.gitignore",
             "ocaml/test/test_pricing.ml",
             "ocaml/docs.ml",
+            "ocaml/docs-logo.png",
+            # docs/ counts only by a non-build extension
+            "ocaml/docs/x.ml",
+            "ocaml/docs/dune",
             # a mixed change
             "ocaml/README.md\nocaml/lib/pricing.ml",
         ],
@@ -597,6 +611,13 @@ class TestEveryOcamlPathButAKnownNonBuildFileDefersTheRestart:
 _BULK = "".join(f"tests/unit/bulk/test_module_{i:05d}.py\n" for i in range(4000))
 
 
+def _changed_file(root: Path, text: str) -> dict[str, str]:
+    """A changed-path list too large for one env string, through a file."""
+    path = root / "changed_paths.txt"
+    path.write_text(text)
+    return {"STUB_CHANGED_FILE": str(path)}
+
+
 class TestALargePullIsGatedLikeASmallOne:
     """Measured 2026-10-06: with 6,000 changed paths and a migration revision listed
     FIRST, the `printf | grep -q` gate did not defer, in 5 runs of 5. Every gate reads
@@ -604,12 +625,12 @@ class TestALargePullIsGatedLikeASmallOne:
 
     def test_a_revision_first_in_a_large_pull_still_defers(self, root, stub_bin):
         changed = "migrations/versions/070_add_x.py\n" + _BULK
-        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": changed})
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env=_changed_file(root, changed))
         assert "migrations changed — NOT auto-restarting" in r.stdout, r.stdout[-500:]
 
     def test_an_ocaml_source_first_in_a_large_pull_still_defers(self, root, stub_bin):
         changed = "ocaml/lib/pricing.ml\n" + _BULK
-        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": changed})
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env=_changed_file(root, changed))
         assert "ocaml/ changed — NOT auto-restarting" in r.stdout, r.stdout[-500:]
 
     def test_daemon_code_first_in_a_large_pull_still_restarts(self, root, stub_bin):
@@ -622,13 +643,17 @@ class TestALargePullIsGatedLikeASmallOne:
             stub_bin,
             "--since",
             "OLDSHA",
-            extra_env={"STUB_CHANGED": changed, "STUB_LOG": str(log)},
+            extra_env={**_changed_file(root, changed), "STUB_LOG": str(log)},
         )
         assert "no daemon-relevant code changed" not in r.stdout, r.stdout[-500:]
         assert "RESTARTED" in (log.read_text() if log.exists() else ""), r.stdout[-500:]
 
+    def test_the_bulk_is_larger_than_any_pipe_buffer(self):
+        """The cases above prove nothing unless the list outruns the pipe buffer."""
+        assert len(_BULK.encode()) > 2 * 65536
+
     def test_control_a_large_docs_only_pull_restarts_nothing(self, root, stub_bin):
-        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": _BULK})
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env=_changed_file(root, _BULK))
         assert "no daemon-relevant code changed" in r.stdout, r.stdout[-500:]
 
 
@@ -678,7 +703,7 @@ def test_every_tracked_ocaml_file_is_classified_by_its_kind() -> None:
         p
         for p in tracked
         if p.endswith(".md")
-        or p.startswith("ocaml/docs/")
+        or (p.startswith("ocaml/docs/") and p.endswith((".md", ".png", ".svg", ".jpg", ".txt")))
         or p == "ocaml/.gitignore"
         or (p.startswith("ocaml/test/") and p.endswith(".py"))
     }
@@ -696,16 +721,17 @@ def test_every_tracked_ocaml_config_defers() -> None:
     assert _matching("OCAML_NON_BUILD", configs) == set()
 
 
-def test_no_dune_rule_runs_a_python_file() -> None:
-    """test/*.py is on the deny-list only because no dune rule runs one (Kimi). A rule
-    that did would make it a build input, and its change would restart daemons onto a
-    binary built without it. On 2026-10-06, 0 of 18 tracked dune files name a .py."""
+def test_no_dune_rule_names_a_python_file_a_doc_or_docs() -> None:
+    """test/*.py and the docs are on the deny-list only because no dune rule names one
+    (Kimi; DeepSeek for the docs). A rule that did would make it a build input, and its
+    change would restart daemons onto a binary built without it. On 2026-10-06, 0 of the
+    18 tracked dune files name a .py, a .md or docs/."""
     dune_files = [p for p in _tracked("ocaml") if re.search(r"(^|/)dune[^/]*$", p)]
     assert len(dune_files) >= 18
     offenders = [
         f"{p}: {line.strip()}"
         for p in dune_files
         for line in (REPO / p).read_text().splitlines()
-        if re.search(r"\.py\b", line)
+        if re.search(r"\.py\b|\.md\b|docs/", line)
     ]
     assert not offenders, offenders
