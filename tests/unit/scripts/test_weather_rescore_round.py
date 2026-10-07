@@ -18,9 +18,12 @@ import hashlib
 import importlib.util
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,7 +63,11 @@ LOCK = "tournament_state_weather_venue_v3.rescore-lock.json"
 PERSISTED: dict[str, Any] = json.loads((FIX / "round1_persisted_matrix_20261005.json").read_text())[
     "matrix"
 ]
-LOADED = ("loaded", "inactive", "dead")
+#: The weekly unit as gmk's manager reported it (2026-10-07T18:11:57Z): idle, last started
+#: by round 1's run.
+STARTED = "Mon 2026-10-05 02:44:26 EDT"
+LOADED = ("loaded", "inactive", "dead", STARTED, "4441112322585")
+APPROVED = rr.APPROVED_CHANGES[ROUND1_AT]
 OK_SUMMARY = json.dumps({"domain": "weather", "skip_reasons": {}, "scores_only": True})
 
 
@@ -166,7 +173,7 @@ def _main(
     before: dict[str, Any] | None = None,
     after: dict[str, Any] | None = None,
     registry: Any = "default",
-    unit: tuple[str, str, str] = LOADED,
+    unit: Any = LOADED,
     rc: int = 0,
     stdout: str = OK_SUMMARY,
     during: Any = None,
@@ -176,6 +183,8 @@ def _main(
     state = (tmp_path / STATE).resolve()
     _write(state, before if before is not None else _before())
     calls: list[list[str]] = []
+    # One state for every read, or a list read in turn (the guard, then after the run).
+    reads = list(unit) if isinstance(unit, list) else None
 
     def runner(cmd: list[str]) -> tuple[int, str]:
         calls.append(cmd)
@@ -190,7 +199,7 @@ def _main(
         tournament=WeatherTournament(state_path=state, max_active=20),
         registry=_Registry(PERSISTED["b_ch"]) if registry == "default" else registry,
         runner=runner,
-        unit_state=lambda: unit,
+        unit_state=(lambda: reads.pop(0)) if reads is not None else (lambda: unit),
         now=now or (lambda: NOW),
         db=db,
     )
@@ -214,7 +223,8 @@ def _guards(state: Path, *, dry: bool) -> list[str]:
         f"[rescore] guard round: ok (a matrix recorded at {ROUND1_AT})",
         f"[rescore] guard later rounds: ok (none after {ROUND1_AT}; 14 round stamps examined)",
         "[rescore] guard unit: ok (sibyl-tournament-round@weather.service LoadState=loaded "
-        "ActiveState=inactive SubState=dead)",
+        f"ActiveState=inactive SubState=dead ExecMainStartTimestamp={STARTED})",
+        f"[rescore] guard approved change: ok ({NY}: 6 cells, 12 θ)",
         "[rescore] guard family evidence: ok (K=12, 12 digests)",
         "[rescore] guard baseline_refusal: ok (None)",
         "[rescore] guard backup: ok (no tournament_state_weather_venue_v3.pre-rescore-* in "
@@ -244,7 +254,18 @@ def test_the_persisted_matrix_is_gmks_round_1(fixed):
     )  # gmk's, read 2026-10-07T16:15:47Z (PROVENANCE.md)
     crit, n = rr.matrix_crit(PERSISTED, ROUND1_AT)
     assert (round(crit, 4), n) == (699.2812, 12)
-    assert rr.pin_to_persisted(fixed, PERSISTED) == ([], [NY])
+    assert rr.pin_to_persisted(fixed, PERSISTED, APPROVED) == ([], [NY])
+
+
+def test_the_approved_change_is_the_reviewed_result(fixed):
+    # The constant the runbook pins NY 09-30 to IS the matrix round 1's real rows give.
+    i = [e[0] for e in fixed["events"]].index(NY)
+    want = APPROVED[NY]
+    assert list(APPROVED) == [NY] and want["n_cells"] == fixed["events"][i][2] == 6
+    assert fixed["events"][i][1] == pytest.approx(want["b_base"], rel=0, abs=rr.APPROVED_TOL)
+    assert set(want["b_ch"]) == set(fixed["b_ch"])
+    for d, row in fixed["b_ch"].items():
+        assert row[i] == pytest.approx(want["b_ch"][d], rel=0, abs=rr.APPROVED_TOL), d
 
 
 # ── a real run ───────────────────────────────────────────────────────────────────────
@@ -285,13 +306,15 @@ def test_the_backup_and_the_restore_command_come_before_the_round_runs(tmp_path,
 
     def during(state: Path) -> None:
         seen["backup"] = (tmp_path / BACKUP).read_bytes() if (tmp_path / BACKUP).exists() else None
-        seen["out"] = capsys.readouterr().out
+        cap = capsys.readouterr()
+        seen["out"], seen["err"] = cap.out, cap.err
 
     run = _main(tmp_path, capsys, before=before, after=_rerun(before, fixed), during=during)
     assert run.rc == 0, run.err
     assert seen["backup"] == json.dumps(before, sort_keys=True).encode()
     backup, state = (tmp_path / BACKUP).resolve(), (tmp_path / STATE).resolve()
     assert f"[rescore] to restore: cp {backup} {state}" in seen["out"]
+    assert f"[rescore] to restore: cp {backup} {state}" in seen["err"]  # on both streams
     assert backup.is_absolute() and state.is_absolute()
 
 
@@ -357,7 +380,7 @@ def test_an_earlier_round_is_not_refused(tmp_path, capsys, fixed):
     assert run.rc == 0, run.err
 
 
-RUNNING = "the weekly round unit may be running (sibyl-tournament-round@weather.service"
+RUNNING = "the weekly round unit is not idle (sibyl-tournament-round@weather.service"
 INVISIBLE = (
     "the weekly round unit is not visible to this user's manager "
     "(sibyl-tournament-round@weather.service"
@@ -367,12 +390,15 @@ INVISIBLE = (
 @pytest.mark.parametrize(
     "unit, why",
     [
-        (("loaded", "active", "running"), f"{RUNNING} LoadState=loaded ActiveState=active SubState=running)"),
-        (("loaded", "activating", "start"), f"{RUNNING} LoadState=loaded ActiveState=activating SubState=start)"),
-        (("loaded", "deactivating", "stop-sigterm"), f"{RUNNING} LoadState=loaded ActiveState=deactivating SubState=stop-sigterm)"),
-        (("loaded", "", ""), f"{RUNNING} LoadState=loaded ActiveState=? SubState=?)"),
-        (("not-found", "inactive", "dead"), f"{INVISIBLE} LoadState=not-found ActiveState=inactive SubState=dead)"),
-        (("", "", ""), f"{INVISIBLE} LoadState=? ActiveState=? SubState=?)"),
+        (("loaded", "active", "running", STARTED, "1"), f"{RUNNING} LoadState=loaded ActiveState=active SubState=running ExecMainStartTimestamp={STARTED})"),
+        (("loaded", "activating", "start", STARTED, "1"), f"{RUNNING} LoadState=loaded ActiveState=activating SubState=start ExecMainStartTimestamp={STARTED})"),
+        (("loaded", "deactivating", "stop-sigterm", STARTED, "1"), f"{RUNNING} LoadState=loaded ActiveState=deactivating SubState=stop-sigterm ExecMainStartTimestamp={STARTED})"),
+        (("loaded", "", "", "", ""), f"{RUNNING} LoadState=loaded ActiveState=? SubState=? ExecMainStartTimestamp=?)"),
+        (("loaded", "inactive", "", STARTED, "1"), f"{RUNNING} LoadState=loaded ActiveState=inactive SubState=? ExecMainStartTimestamp={STARTED})"),
+        (("loaded", "inactive", "exited", STARTED, "1"), f"{RUNNING} LoadState=loaded ActiveState=inactive SubState=exited ExecMainStartTimestamp={STARTED})"),
+        (("loaded", "failed", "dead-ish", STARTED, "1"), f"{RUNNING} LoadState=loaded ActiveState=failed SubState=dead-ish ExecMainStartTimestamp={STARTED})"),
+        (("not-found", "inactive", "dead", "", ""), f"{INVISIBLE} LoadState=not-found ActiveState=inactive SubState=dead ExecMainStartTimestamp=?)"),
+        (("", "", "", "", ""), f"{INVISIBLE} LoadState=? ActiveState=? SubState=? ExecMainStartTimestamp=?)"),
     ],
 )  # fmt: skip
 def test_the_weekly_round_unit_must_be_loaded_and_idle(tmp_path, capsys, unit, why):
@@ -386,13 +412,21 @@ def test_the_unit_state_is_read_from_this_users_manager(monkeypatch):
     def fake_run(cmd: list[str], **_kw: Any) -> Any:
         seen["cmd"] = cmd
         return SimpleNamespace(
-            returncode=0, stdout="LoadState=loaded\nActiveState=inactive\nSubState=dead\n"
-        )
+            returncode=0,
+            stdout=(
+                f"ExecMainStartTimestamp={STARTED}\nExecMainStartTimestampMonotonic=4441112322585\n"
+                "LoadState=loaded\nActiveState=inactive\nSubState=dead\n"
+            ),
+        )  # the order gmk printed them in
 
     monkeypatch.setattr(rr.subprocess, "run", fake_run)
-    assert rr.read_unit_state() == ("loaded", "inactive", "dead")
-    assert seen["cmd"][:3] == ["systemctl", "--user", "show"] and seen["cmd"][-1] == rr.UNIT
-    assert all(f in seen["cmd"] for f in ("LoadState", "ActiveState", "SubState"))
+    assert rr.read_unit_state() == LOADED
+    assert seen["cmd"][:4] == ["systemctl", "--user", "show", rr.UNIT]
+    props = [seen["cmd"][i + 1] for i, a in enumerate(seen["cmd"]) if a == "-p"]
+    assert props == [
+        "LoadState", "ActiveState", "SubState", "ExecMainStartTimestamp",
+        "ExecMainStartTimestampMonotonic",
+    ]  # fmt: skip
 
 
 def test_an_unreadable_unit_state_reads_empty(monkeypatch):
@@ -400,7 +434,7 @@ def test_an_unreadable_unit_state_reads_empty(monkeypatch):
         raise FileNotFoundError("systemctl")
 
     monkeypatch.setattr(rr.subprocess, "run", missing)
-    assert rr.read_unit_state() == ("", "", "")
+    assert rr.read_unit_state() == ("", "", "", "", "")
 
 
 def test_a_failed_weekly_unit_is_idle(tmp_path, capsys, fixed):
@@ -410,9 +444,74 @@ def test_a_failed_weekly_unit_is_idle(tmp_path, capsys, fixed):
         capsys,
         before=before,
         after=_rerun(before, fixed),
-        unit=("loaded", "failed", "failed"),
+        unit=("loaded", "failed", "failed", STARTED, "4441112322585"),
     )
     assert run.rc == 0, run.err
+
+
+# ── the weekly writer takes no lock: the unit is re-read after the run ─────────────
+
+
+def test_the_unit_is_reread_after_the_run(tmp_path, capsys, fixed):
+    before = _before()
+    run = _main(tmp_path, capsys, before=before, after=_rerun(before, fixed), unit=[LOADED, LOADED])
+    assert run.rc == 0, run.err
+    lines = run.out.splitlines()
+    after = next(i for i, ln in enumerate(lines) if ln.startswith("[rescore] unit after the run"))
+    assert lines[after] == (
+        "[rescore] unit after the run: ok (sibyl-tournament-round@weather.service "
+        f"LoadState=loaded ActiveState=inactive SubState=dead ExecMainStartTimestamp={STARTED}; "
+        "not started since the guard)"
+    )
+    assert after < lines.index(
+        "[rescore] OK: every θ's last record agrees with the matrix (maxstat)"
+    )
+
+
+def test_a_start_is_seen_without_the_monotonic_stamp(tmp_path, capsys, fixed):
+    # A manager that reports no ExecMainStartTimestampMonotonic: the wall stamp still moves.
+    before_unit = ("loaded", "inactive", "dead", STARTED, "")
+    after_unit = ("loaded", "inactive", "dead", "Sun 2026-10-11 14:00:00 EDT", "")
+    before = _before()
+    run = _main(
+        tmp_path, capsys, before=before, after=_rerun(before, fixed), unit=[before_unit, after_unit]
+    )
+    _fails(run, f"started during the re-score (ExecMainStartTimestamp {STARTED} -> Sun 2026-10-11")
+
+
+@pytest.mark.parametrize(
+    "after, why",
+    [
+        (
+            ("loaded", "inactive", "dead", "Sun 2026-10-11 14:00:00 EDT", "4900000000000"),
+            "the weekly round unit started during the re-score (ExecMainStartTimestamp "
+            f"{STARTED} -> Sun 2026-10-11 14:00:00 EDT)",
+        ),
+        (
+            # The same second, a new start: the monotonic stamp still moves.
+            ("loaded", "inactive", "dead", STARTED, "4441112999999"),
+            f"the weekly round unit started during the re-score (ExecMainStartTimestamp {STARTED}",
+        ),
+        (
+            ("loaded", "active", "running", STARTED, "4441112322585"),
+            "the weekly round unit is not idle after the run (sibyl-tournament-round@weather.service "
+            "LoadState=loaded ActiveState=active SubState=running",
+        ),
+        (
+            ("", "", "", "", ""),
+            "the weekly round unit is not idle after the run (sibyl-tournament-round@weather.service "
+            "LoadState=? ActiveState=?",
+        ),
+    ],
+    ids=["started", "started-same-second", "running", "unreadable"],
+)
+def test_a_weekly_round_during_the_rescore_fails_with_the_restore(
+    tmp_path, capsys, fixed, after, why
+):
+    before = _before()
+    run = _main(tmp_path, capsys, before=before, after=_rerun(before, fixed), unit=[LOADED, after])
+    _fails(run, why)
+    assert "[rescore] OK" not in run.out
 
 
 @pytest.mark.parametrize("mode", [fcntl.LOCK_EX, fcntl.LOCK_SH], ids=["exclusive", "shared"])
@@ -645,17 +744,17 @@ def test_no_matrix_after_the_run_fails(tmp_path, capsys, fixed):
         (
             "b_base",
             lambda m, i: m["events"][i].__setitem__(1, m["events"][i][1] + 1e-3),
-            "b_base",
+            "changed, and not an approved change (b_base",
         ),
         (
             "cells+2",
             lambda m, i: m["events"][i].__setitem__(2, m["events"][i][2] + 2),
-            "cells 6 -> 8",
+            "cells 6 -> 8, θ moved: none)",
         ),
         (
             "theta",
             lambda m, i: m["b_ch"][sorted(m["b_ch"])[0]].__setitem__(i, 0.5),
-            "the Brier of 1 θ moved",
+            "θ moved: 1cdc8ba5c14a)",
         ),
         ("dropped", None, "the event set changed: added [], dropped"),
     ],
@@ -678,20 +777,105 @@ def test_the_rescore_must_equal_the_persisted_round_except_the_rest_cell(
     _fails(run, why)
 
 
-def test_the_rest_cell_exemption_is_one_cell_only(fixed):
-    # NY 09-30 went 5 -> 6: exempt. The same event at 5 -> 5 with a new b_base is not.
-    unchanged = _with(
-        fixed, lambda m: m["events"][[e[0] for e in m["events"]].index(NY)].__setitem__(2, 5)
+def _ny(matrix: dict[str, Any]) -> int:
+    return [e[0] for e in matrix["events"]].index(NY)
+
+
+def test_ny_with_every_brier_shifted_is_not_the_approved_change(tmp_path, capsys, fixed):
+    # Review round 2's counterexample 1: +0.125 on NY's baseline and every θ keeps every
+    # gain, so crit is unchanged, and the old "+1 cell" exemption passed it.
+    def shift(m: dict[str, Any]) -> None:
+        i = _ny(m)
+        m["events"][i][1] += 0.125
+        for row in m["b_ch"].values():
+            row[i] += 0.125
+
+    before = _before()
+    run = _main(tmp_path, capsys, before=before, after=_rerun(before, _with(fixed, shift)))
+    _fails(run, f"{NY}: not the approved change (b_base ")
+    assert "θ off the approved values: 1cdc8ba5c14a, 1e314a4d55f0" in run.err
+    assert "re-scored matrix 12 θ, crit 1.9973" in run.out and "expected 2.0" not in run.err
+
+
+def test_an_unrelated_event_gaining_a_cell_is_not_the_approved_change(tmp_path, capsys, fixed):
+    # Counterexample 2: CHI 6 -> 7 cells, every score unchanged (crit unchanged).
+    i = _other(fixed)
+    key, n = fixed["events"][i][0], fixed["events"][i][2]
+    before = _before()
+    run = _main(
+        tmp_path, capsys, before=before,
+        after=_rerun(before, _with(fixed, lambda m: m["events"][i].__setitem__(2, n + 1))),
+    )  # fmt: skip
+    _fails(run, f"{key}: changed, and not an approved change (b_base ")
+    assert f"cells {n} -> {n + 1}, θ moved: none)" in run.err
+    assert "re-scored matrix 12 θ, crit 1.9973" in run.out
+
+
+@pytest.mark.parametrize(
+    "delta, ok", [(5e-13, True), (-5e-13, True), (5e-12, False), (-5e-12, False)]
+)
+@pytest.mark.parametrize("field", ["b_base", "theta"])
+def test_the_approved_values_are_pinned_to_a_tight_tolerance_both_sides(fixed, delta, ok, field):
+    def nudge(m: dict[str, Any]) -> None:
+        i = _ny(m)
+        if field == "b_base":
+            m["events"][i][1] += delta
+        else:
+            m["b_ch"][sorted(m["b_ch"])[3]][i] += delta
+
+    failed, changed = rr.pin_to_persisted(_with(fixed, nudge), PERSISTED, APPROVED)
+    assert changed == [NY]
+    if ok:
+        assert failed == []
+    else:
+        why = "b_base " if field == "b_base" else "θ off the approved values: 506eda588ff6"
+        assert len(failed) == 1 and failed[0].startswith(f"{NY}: not the approved change (")
+        assert why in failed[0]
+
+
+def test_ny_at_another_cell_count_is_not_the_approved_change(fixed):
+    for n in (5, 7):
+        cells = _with(fixed, lambda m, n=n: m["events"][_ny(m)].__setitem__(2, n))
+        failed, _changed = rr.pin_to_persisted(cells, PERSISTED, APPROVED)
+        assert failed == [f"{NY}: not the approved change (cells {n}, approved 6)"]
+
+
+def test_the_changed_events_must_be_the_approved_ones(fixed):
+    i = _other(fixed)
+    key, b, n = PERSISTED["events"][i]
+    also = {d: row[i] for d, row in PERSISTED["b_ch"].items()}
+    approved = {**APPROVED, key: {"b_base": b, "n_cells": n, "b_ch": also}}  # approves "no change"
+    assert rr.pin_to_persisted(fixed, PERSISTED, approved) == (
+        [f"the changed events [{NY!r}] are not the approved {sorted(approved)}"],
+        [NY],
     )
-    failed, grew = rr.pin_to_persisted(unchanged, PERSISTED)
-    assert grew == [] and failed and failed[0].startswith(f"{NY}: b_base")
+
+
+def test_an_approved_change_must_name_every_theta(fixed):
+    short = {NY: {**APPROVED[NY], "b_ch": dict(list(APPROVED[NY]["b_ch"].items())[1:])}}
+    failed, _changed = rr.pin_to_persisted(fixed, PERSISTED, short)
+    assert failed == [f"{NY}: not the approved change (its θ are not the approved ones)"]
+
+
+def test_an_approved_event_must_be_in_the_round(fixed):
+    elsewhere = {**APPROVED, "WX:DAILY_HIGH:2026-10-06:DEN": APPROVED[NY]}
+    assert rr.pin_to_persisted(fixed, PERSISTED, elsewhere) == (
+        ["the approved event(s) ['WX:DAILY_HIGH:2026-10-06:DEN'] are not in the round"],
+        [],
+    )
+
+
+def test_a_round_with_no_approved_change_is_refused(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(rr, "APPROVED_CHANGES", {})
+    run = _main(tmp_path, capsys)
+    _refused(run, tmp_path, f"no approved change for {ROUND1_AT} (approved: [])")
 
 
 def test_the_persisted_digests_are_pinned(fixed):
     swapped = _with(
         fixed, lambda m: m["b_ch"].__setitem__("f" * 64, m["b_ch"].pop(sorted(m["b_ch"])[0]))
     )
-    assert rr.pin_to_persisted(swapped, PERSISTED) == (
+    assert rr.pin_to_persisted(swapped, PERSISTED, APPROVED) == (
         ["the matrix's digests are not the persisted round's"],
         [],
     )
@@ -859,6 +1043,117 @@ def test_a_backup_that_does_not_match_fails_before_the_round(tmp_path, capsys, m
     monkeypatch.setattr(rr, "_sha256", lambda p: Path(p).name)
     run = _main(tmp_path, capsys)
     assert run.rc == 1 and run.calls == [] and "does not match the state file" in run.err
+    assert "Restore" not in run.err and "to restore" not in run.out  # never offered
+
+
+def test_a_backup_that_cannot_be_written_stops_with_the_state_untouched(
+    tmp_path, capsys, monkeypatch
+):
+    def unreadable(_path: Path) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(rr, "_sha256", unreadable)
+    run = _main(tmp_path, capsys)
+    backup = (tmp_path / BACKUP).resolve()
+    assert run.rc == 1 and run.calls == []
+    assert (
+        f"FAILED: the backup {backup} could not be written (OSError: disk full). The state is "
+        "untouched; remove the partial backup before a retry." in run.err
+    )
+    assert "Restore" not in run.err and "to restore" not in run.out
+    assert json.loads(run.state.read_text()) == json.loads(json.dumps(_before(), sort_keys=True))
+
+
+def test_a_failure_printing_the_result_still_names_the_restore(
+    tmp_path, capsys, monkeypatch, fixed
+):
+    import builtins
+
+    def fragile(*a: Any, **k: Any) -> None:
+        if a and str(a[0]).startswith("[rescore] OK"):
+            raise BrokenPipeError("stdout closed")
+        builtins.print(*a, **k)
+
+    monkeypatch.setattr(rr, "print", fragile, raising=False)
+    before = _before()
+    run = _main(tmp_path, capsys, before=before, after=_rerun(before, fixed))
+    _fails(run, "FAILED: BrokenPipeError: stdout closed")
+
+
+def test_an_interrupt_during_the_round_names_the_restore(tmp_path, capsys):
+    def during(state: Path) -> None:
+        raise KeyboardInterrupt
+
+    run = _main(tmp_path, capsys, during=during)
+    assert run.rc == 130 and "FAILED: KeyboardInterrupt" in run.err
+    assert run.restore()[1] == str(run.state)
+
+
+#: A real run in a child process whose stdout is an OS PIPE (capsys proves only Python's
+#: ordering). Its round waits until the test has READ the restore line from the pipe.
+_PIPE_DRIVER = """
+import json, sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[4])
+from unit.scripts import test_weather_rescore_round as T
+from sibyl.research.tournament import WeatherTournament
+
+state, go, after = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(Path(sys.argv[3]).read_text())
+
+def runner(cmd):
+    deadline = time.monotonic() + 20
+    while not go.exists():
+        if time.monotonic() > deadline:
+            return 9, ""
+        time.sleep(0.05)
+    T._write(state, after)
+    return 0, T.OK_SUMMARY
+
+sys.exit(T.rr.main(
+    ["--as-of", T.ROUND1_AT],
+    tournament=WeatherTournament(state_path=state, max_active=20),
+    registry=T._Registry(T.PERSISTED["b_ch"]),
+    runner=runner, unit_state=lambda: T.LOADED, now=lambda: T.NOW,
+))
+"""
+
+
+def test_the_restore_command_reaches_a_pipe_before_the_round_runs(tmp_path, fixed):
+    # Unflushed, the restore line sits in the child's buffer: the round waits 20 s for a
+    # reader that never sees it, exits 9, and the run fails.
+    state, go, after = (tmp_path / STATE).resolve(), tmp_path / "go", tmp_path / "after.json"
+    before = _before()
+    _write(state, before)
+    after.write_text(json.dumps(_rerun(before, fixed)))
+    driver = tmp_path / "driver.py"
+    driver.write_text(_PIPE_DRIVER)
+    tests_root = Path(__file__).resolve().parents[2]
+    path = [str(tests_root.parent / "src"), os.environ.get("PYTHONPATH", "")]
+    proc = subprocess.Popen(
+        [sys.executable, str(driver), str(state), str(go), str(after), str(tests_root)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in path if p)},
+    )
+    out: queue.Queue[str] = queue.Queue()
+    err: list[str] = []
+    assert proc.stdout is not None and proc.stderr is not None
+    threading.Thread(target=lambda: [out.put(ln) for ln in proc.stdout], daemon=True).start()
+    threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True).start()
+    restore = f"[rescore] to restore: cp {state.with_name(BACKUP)} {state}\n"
+    deadline, seen = time.monotonic() + 60, []
+    while restore not in seen and time.monotonic() < deadline:
+        try:
+            seen.append(out.get(timeout=1))
+        except queue.Empty:
+            continue
+    go.touch()  # only now may the round run
+    rc = proc.wait(timeout=60)
+    time.sleep(0.2)  # let the readers drain
+    assert restore in seen
+    assert rc == 0, "".join(err)
+    assert restore in err
 
 
 def test_a_failed_round_exit_fails_with_a_working_restore(tmp_path, capsys, fixed):

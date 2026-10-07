@@ -1203,7 +1203,8 @@ def main() -> int:
                 "promote": promote_summary,
                 "ticket_drain": ticket_drain,
                 "dry_run": args.dry_run,
-                "scores_only": args.scores_only,
+                # Only when set: the weekly unit's summary line stays byte-identical.
+                **({"scores_only": True} if args.scores_only else {}),
                 **({"weather_family": family} if family else {}),
             }
         )

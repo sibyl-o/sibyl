@@ -9,7 +9,8 @@ It REFUSES (exit 2), before writing anything, unless all of these hold:
 - the round exists: the state holds its family matrix under --as-of;
 - no later round ran: no matrix key and no round record is newer than --as-of;
 - the weekly round's unit (``sibyl-tournament-round@weather``, USER scope) is visible to
-  this user's manager and is neither active nor activating;
+  this user's manager and idle (ActiveState inactive or failed, SubState dead or failed);
+- the round has an approved change (``APPROVED_CHANGES``);
 - no other re-score holds the lock beside the state file (real runs only);
 - the family evidence is read from the production registry: K and the digest count are
   ``--expect-digests``, and unreadable evidence is refused, never read as ``k or 0``;
@@ -21,18 +22,24 @@ the matrix the re-run WOULD record, applies the matrix checks below to it, and e
 any mismatch.
 
 A real run backs up the state file (exclusive create, sha256 verified), prints the
-ABSOLUTE restore command BEFORE the first mutation, then runs ``tournament_round.py
---scores-only`` at --as-of: no registration, no research-queue drain, no prune, no
-promotion, and nothing archived. Then it verifies:
+ABSOLUTE restore command (flushed, to stdout and stderr) BEFORE the first mutation, then
+runs ``tournament_round.py --scores-only`` at --as-of: no registration, no research-queue
+drain, no prune, no promotion, and nothing archived. Then it verifies:
+- the weekly round's unit did not run meanwhile: re-read after the child exits, it is
+  still idle and its ExecMainStartTimestamp is the one the guard read. The weekly writer
+  takes no lock, so this is the check; the re-score is run Sun 2026-10-11 17:00–20:00Z,
+  far from the weekly timer (Mon ~06:52Z);
 - the matrix: its digests are the registered family's (``--expect-digests`` of them), its
   max-stat crit is within ``--crit-tol`` of ``--expect-crit``, and it equals the PERSISTED
-  round (the same events, and every b_base, cell count and θ row) except the events whose
-  cell count grew by exactly one (the missing leg's rest cell);
+  round exactly (the same events, and every b_base, cell count and θ row) except the
+  APPROVED change, which must equal its reviewed values (``APPROVED_CHANGES``);
 - every θ of the matrix: its LAST record at --as-of is scored and G2 judges it by
   maxstat (``round_lower_bound``), never the Bonferroni fallback;
 - the baseline has a scored record at --as-of;
 - the run skipped nothing for a scorer or record failure.
-ANY failure, an exception included, prints the restore command again and exits 1.
+ANY failure after the backup, an exception or an interrupt included, prints the restore
+command again and exits non-zero. A backup that cannot be written or verified is never
+offered as a restore: the run stops with the state untouched.
 
 The re-score is NOT transactional across the records and the matrix: the restore is the
 recovery. The PG archive is not rewritten: the round's ``family_run`` row in
@@ -49,18 +56,52 @@ import fcntl
 import hashlib
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 REPO = Path(__file__).resolve().parents[1]
 UNIT = "sibyl-tournament-round@weather.service"
 #: The run's skip reasons that mean a θ was not re-scored (``tournament_round.py``).
 FAIL_SKIPS = ("scorer_failed", "record_failed")
+#: NY 09-30's approved θ Briers in round 1 (digest -> Brier), for ``APPROVED_CHANGES``.
+_ROUND1_NY_B_CH = {
+    "1cdc8ba5c14a5df0945b59498327d00d721236657cfb8fa05940627221f9ce80": 0.1080448813269979,
+    "1e314a4d55f0726b7dfa3bdc2846bc86f4a673256136a8a70221a700643f29ce": 0.14998367442418672,
+    "459dd56fdedc8010e50a2261f0df6022d66241a817b5bdfa67dd6458e65c8e6c": 0.19095843449098251,
+    "506eda588ff6f6c41a844d53f6a4d8079207d189c4d37c9921d342518a75b57b": 0.15258117326705065,
+    "58e1b99e8a0788c5c15e52b2d8ef542871b22a4865b4958ba02f84e608778463": 0.23847406110243774,
+    "727b7317c2dbc5c47caff1c6b529550628afc6351b6f3f4d33981707cf44d330": 0.2834963731811771,
+    "74a3c473293a10f1ee7fdf379936e656c442fadf8b8cca76ec5516a322ef2cd6": 0.19062791105889657,
+    "9027e61fbd8b5edeceafa0d50c9ab88c4539d74306facbce41ebd257a6a605fa": 0.17140245109028507,
+    "91d1e917dc447219667d54688b364e3c8989490f7e3fe2449ee521403fb1c137": 0.2518177948330577,
+    "9890e3719f6165c7a5861f195b246667becdfd39218ba1483bbfdf244e4967dc": 0.2240589544876234,
+    "bbe9afa5f0dc8b2ca90fac1a6a179fb38d63c2fa1079c42b613ed298d3dd2ca2": 0.10602370008454086,
+    "e25364df4aa4a84e19af9b59a32312c53eb1b80c56805c163243bf3d661b98d6": 0.11352875423986335,
+}
+#: The ONE change the ADR-026 amendment (2026-10-07) approved, per round re-scored: round
+#: 1's NY 09-30 gains its missing leg's rest cell (5 -> 6 cells). The values are the
+#: reviewed result, built from round 1's real rows (tests/fixtures/weather_g2/) and
+#: reproduced on gmk by the dry-run rehearsal. Every other event must re-score
+#: bit-identically. A bare "one more cell" exemption passed any values (G2b review round 2).
+APPROVED_TOL = 1e-12
+APPROVED_CHANGES: dict[str, dict[str, dict[str, Any]]] = {
+    "2026-10-05T06:44:27.793532+00:00": {
+        "WX:DAILY_HIGH:2026-09-30:NY": {
+            "b_base": 0.2835200139236699,
+            "n_cells": 6,
+            "b_ch": _ROUND1_NY_B_CH,
+        },
+    },
+}
+#: The unit is idle only in these states (a oneshot at rest is inactive/dead).
+IDLE_ACTIVE = ("inactive", "failed")
+IDLE_SUB = ("dead", "failed")
 PG_NOT_REWRITTEN = (
     "[rescore] The PG archive is NOT rewritten: the round's family_run row in "
     "research_verdicts keeps its original judgement; the state file is authoritative for "
@@ -163,48 +204,80 @@ def guard_later_rounds(tournament: Any, key: str) -> None:
     guard_ok("later rounds", f"none after {key}; {len(stamps)} round stamps examined")
 
 
-def read_unit_state(unit: str = UNIT) -> tuple[str, str, str]:
-    """The weekly round unit's (LoadState, ActiveState, SubState) in THIS user's manager,
-    or empty strings when it cannot be read."""
+class UnitState(NamedTuple):
+    """The weekly round unit as THIS user's manager reports it ("" when unreadable)."""
+
+    load: str
+    active: str
+    sub: str
+    #: ExecMainStartTimestamp, and its monotonic microseconds: a start moves both.
+    started: str
+    started_us: str
+
+    def describe(self) -> str:
+        return (
+            f"{UNIT} LoadState={self.load or '?'} ActiveState={self.active or '?'} "
+            f"SubState={self.sub or '?'} ExecMainStartTimestamp={self.started or '?'}"
+        )
+
+    def idle(self) -> bool:
+        return self.load == "loaded" and self.active in IDLE_ACTIVE and self.sub in IDLE_SUB
+
+
+_UNIT_PROPS = ("LoadState", "ActiveState", "SubState", "ExecMainStartTimestamp")
+
+
+def read_unit_state(unit: str = UNIT) -> UnitState:
+    """The weekly round unit's state in THIS user's manager."""
+    cmd = ["systemctl", "--user", "show", unit]
+    for prop in (*_UNIT_PROPS, "ExecMainStartTimestampMonotonic"):
+        cmd += ["-p", prop]
     try:
-        out = subprocess.run(
-            [
-                "systemctl",
-                "--user",
-                "show",
-                "-p",
-                "LoadState",
-                "-p",
-                "ActiveState",
-                "-p",
-                "SubState",
-                unit,
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=20,
-        )
+        out = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
-        return "", "", ""
+        return UnitState("", "", "", "", "")
     props = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
-    return props.get("LoadState", ""), props.get("ActiveState", ""), props.get("SubState", "")
+    return UnitState(
+        props.get("LoadState", ""),
+        props.get("ActiveState", ""),
+        props.get("SubState", ""),
+        props.get("ExecMainStartTimestamp", ""),
+        props.get("ExecMainStartTimestampMonotonic", ""),
+    )
 
 
-def guard_unit(read_state: Callable[[], tuple[str, str, str]]) -> None:
-    """Refuse unless the unit is LOADED in this manager and inactive or failed. A unit
-    the manager cannot see reads ``ActiveState=inactive`` too (``LoadState=not-found``,
-    measured on gmk 2026-10-07), so inactive alone proves nothing."""
-    load, active, sub = read_state()
-    seen = f"{UNIT} LoadState={load or '?'} ActiveState={active or '?'} SubState={sub or '?'}"
-    if load != "loaded":
+def guard_unit(read_state: Callable[[], UnitState]) -> UnitState:
+    """Refuse unless the unit is LOADED in this manager and idle. A unit the manager
+    cannot see reads ``ActiveState=inactive`` too (``LoadState=not-found``, measured on gmk
+    2026-10-07), so inactive alone proves nothing. Returns what it read, for the re-read
+    after the run."""
+    state = UnitState(*read_state())
+    if state.load != "loaded":
         raise Refused(
-            f"the weekly round unit is not visible to this user's manager ({seen}): run "
-            "this as the user whose systemd --user runs the weekly round"
+            f"the weekly round unit is not visible to this user's manager ({state.describe()}): "
+            "run this as the user whose systemd --user runs the weekly round"
         )
-    if active not in ("inactive", "failed"):
-        raise Refused(f"the weekly round unit may be running ({seen})")
-    guard_ok("unit", seen)
+    if not state.idle():
+        raise Refused(f"the weekly round unit is not idle ({state.describe()})")
+    guard_ok("unit", state.describe())
+    return state
+
+
+def unit_ran(before: UnitState, read_state: Callable[[], UnitState]) -> str | None:
+    """Why the weekly round may have written while the re-score ran, or None. The weekly
+    writer takes no lock, so the unit is re-read after the child exits: it must still be
+    idle, and its last start the one the guard read."""
+    after = UnitState(*read_state())
+    if not after.idle():
+        return f"the weekly round unit is not idle after the run ({after.describe()})"
+    if (after.started, after.started_us) != (before.started, before.started_us):
+        return (
+            "the weekly round unit started during the re-score (ExecMainStartTimestamp "
+            f"{before.started or '?'} -> {after.started or '?'}): the state may hold both "
+            "writers' saves, and a restore also drops the weekly round's"
+        )
+    print(f"[rescore] unit after the run: ok ({after.describe()}; not started since the guard)")
+    return None
 
 
 @contextlib.contextmanager
@@ -239,11 +312,29 @@ def baseline_refused(tournament: Any) -> str | None:
     return None if refusal is None else str(refusal["detail"])
 
 
-def pin_to_persisted(new: dict[str, Any], persisted: dict[str, Any]) -> tuple[list[str], list[str]]:
-    """How the re-scored matrix differs from the persisted round beyond the rest cell,
-    and the events the rest cell changed. The event set and the digest set must be the
-    persisted ones; each event's b_base, cell count and every θ's Brier must be equal,
-    except an event whose cell count grew by exactly one."""
+def approved_change(key: str) -> dict[str, dict[str, Any]]:
+    """The change the amendment approved for the round at ``key``, or Refused."""
+    approved = APPROVED_CHANGES.get(key)
+    if approved is None:
+        raise Refused(f"no approved change for {key} (approved: {sorted(APPROVED_CHANGES)})")
+    seen = ", ".join(f"{e}: {v['n_cells']} cells, {len(v['b_ch'])} θ" for e, v in approved.items())
+    guard_ok("approved change", seen)
+    return approved
+
+
+def _close(a: float, b: float) -> bool:
+    return math.isclose(a, b, rel_tol=0.0, abs_tol=APPROVED_TOL)
+
+
+def pin_to_persisted(
+    new: dict[str, Any], persisted: dict[str, Any], approved: dict[str, dict[str, Any]]
+) -> tuple[list[str], list[str]]:
+    """How the re-scored matrix departs from the persisted round plus the approved change,
+    and the events that changed. The event set and the digest set must be the persisted
+    ones. Every event outside ``approved`` must be EXACTLY the persisted one (b_base, cell
+    count, every θ's Brier); every approved event must equal its approved values (the cell
+    count exactly, the Briers within ``APPROVED_TOL``); and the changed events must be the
+    approved ones."""
     old_events = {e[0]: i for i, e in enumerate(persisted["events"])}
     new_events = {e[0]: i for i, e in enumerate(new["events"])}
     if set(old_events) != set(new_events):
@@ -254,23 +345,39 @@ def pin_to_persisted(new: dict[str, Any], persisted: dict[str, Any]) -> tuple[li
         return [f"the event set changed: added {added}, dropped {dropped}"], []
     if set(new["b_ch"]) != set(persisted["b_ch"]):
         return ["the matrix's digests are not the persisted round's"], []
-    failed, grew = [], []
+    if absent := sorted(set(approved) - set(old_events)):
+        return [f"the approved event(s) {absent} are not in the round"], []
+    failed, changed = [], []
     for key, i in sorted(old_events.items()):
         j = new_events[key]
         _k, b_old, n_old = persisted["events"][i]
         _k, b_new, n_new = new["events"][j]
-        if n_new == n_old + 1:
-            grew.append(key)
+        row = {d: new["b_ch"][d][j] for d in new["b_ch"]}
+        moved = sorted(d[:12] for d in row if row[d] != persisted["b_ch"][d][i])
+        if (b_new, n_new) != (b_old, n_old) or moved:
+            changed.append(key)
+        want = approved.get(key)
+        if want is None:
+            if key in changed:
+                failed.append(
+                    f"{key}: changed, and not an approved change (b_base {b_old} -> {b_new}, "
+                    f"cells {n_old} -> {n_new}, θ moved: {', '.join(moved) or 'none'})"
+                )
             continue
-        if (b_new, n_new) != (b_old, n_old):
-            failed.append(f"{key}: b_base {b_old} -> {b_new}, cells {n_old} -> {n_new}")
-            continue
-        moved = sorted(
-            d[:12] for d in persisted["b_ch"] if persisted["b_ch"][d][i] != new["b_ch"][d][j]
-        )
-        if moved:
-            failed.append(f"{key}: the Brier of {len(moved)} θ moved ({', '.join(moved)})")
-    return failed, grew
+        off = []
+        if n_new != want["n_cells"]:
+            off.append(f"cells {n_new}, approved {want['n_cells']}")
+        if not _close(b_new, want["b_base"]):
+            off.append(f"b_base {b_new!r}, approved {want['b_base']!r}")
+        if set(want["b_ch"]) != set(row):
+            off.append("its θ are not the approved ones")
+        elif wrong := sorted(d[:12] for d in row if not _close(row[d], want["b_ch"][d])):
+            off.append(f"θ off the approved values: {', '.join(wrong)}")
+        if off:
+            failed.append(f"{key}: not the approved change ({'; '.join(off)})")
+    if not failed and sorted(changed) != sorted(approved):
+        failed.append(f"the changed events {changed} are not the approved {sorted(approved)}")
+    return failed, changed
 
 
 def matrix_checks(
@@ -278,6 +385,7 @@ def matrix_checks(
     key: str,
     digests: frozenset[str],
     persisted: dict[str, Any],
+    approved: dict[str, dict[str, Any]],
     args: argparse.Namespace,
 ) -> tuple[list[str], float]:
     crit, n = matrix_crit(matrix, key)
@@ -288,9 +396,11 @@ def matrix_checks(
         failed.append("the matrix's digests are not the registered family's")
     if not abs(crit - args.expect_crit) <= args.crit_tol:
         failed.append(f"crit {crit:.4f}, expected {args.expect_crit} ± {args.crit_tol}")
-    pinned, grew = pin_to_persisted(matrix, persisted)
+    pinned, changed = pin_to_persisted(matrix, persisted, approved)
     failed += pinned
-    print(f"[rescore] the rest cell changed {len(grew)} event(s): {', '.join(grew) or 'none'}")
+    print(
+        f"[rescore] the rest cell changed {len(changed)} event(s): {', '.join(changed) or 'none'}"
+    )
     return failed, crit
 
 
@@ -386,7 +496,7 @@ def main(
     tournament: Any = None,
     registry: Any = None,
     runner: Callable[[list[str]], tuple[int, str]] | None = None,
-    unit_state: Callable[[], tuple[str, str, str]] = read_unit_state,
+    unit_state: Callable[[], UnitState] = read_unit_state,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     db: Any = None,
 ) -> int:
@@ -431,7 +541,7 @@ def _rescore(
     tournament: Any,
     state_path: Path,
     runner: Callable[[list[str]], tuple[int, str]] | None,
-    unit_state: Callable[[], tuple[str, str, str]],
+    unit_state: Callable[[], UnitState],
     now: Callable[[], datetime],
     db: Any,
 ) -> int:
@@ -442,7 +552,8 @@ def _rescore(
         raise Refused(f"no recorded round at {key} in {state_path} (recorded: {recorded})")
     guard_ok("round", f"a matrix recorded at {key}")
     guard_later_rounds(tournament, key)
-    guard_unit(unit_state)
+    unit_before = guard_unit(unit_state)
+    approved = approved_change(key)
     k, digests = family_evidence(tournament, args.expect_digests)
     if (refusal := baseline_refused(tournament)) is not None:
         raise Refused(f"the round would refuse: {refusal}")
@@ -461,7 +572,7 @@ def _rescore(
         if isinstance(m, str):
             print(f"[rescore] DRY RUN FAILED: no matrix would be recorded: {m}", file=sys.stderr)
             return 1
-        failed, crit = matrix_checks(m, key, digests, persisted, args)
+        failed, crit = matrix_checks(m, key, digests, persisted, approved, args)
         print(f"[rescore] DRY RUN: the re-run would record {len(m['b_ch'])} θ, crit {crit:.4f}")
         if failed:
             print(f"[rescore] DRY RUN FAILED: {'; '.join(failed)}", file=sys.stderr)
@@ -478,16 +589,36 @@ def _rescore(
         fd = os.open(backup, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError as exc:
         raise Refused(f"a pre-rescore backup already exists: {backup}") from exc
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(state_path.read_bytes())
-    if _sha256(backup) != _sha256(state_path):
-        print(f"FAILED: the backup {backup} does not match the state file", file=sys.stderr)
+    # The state is untouched until the round runs: a backup that cannot be written or
+    # verified stops the run here, and is never offered as a restore.
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(state_path.read_bytes())
+        digest = _sha256(backup)
+        verified = digest == _sha256(state_path)
+    except Exception as exc:  # noqa: BLE001 — a backup we cannot vouch for stops the run
+        print(
+            f"FAILED: the backup {backup} could not be written ({type(exc).__name__}: {exc}). "
+            "The state is untouched; remove the partial backup before a retry.",
+            file=sys.stderr,
+        )
         return 1
-    print(f"[rescore] backed up to {backup} (sha256 {_sha256(backup)[:16]})")
-    print(f"[rescore] to restore: {restore}")
+    if not verified:
+        print(
+            f"FAILED: the backup {backup} does not match the state file. The state is "
+            "untouched; remove the backup before a retry.",
+            file=sys.stderr,
+        )
+        return 1
+    print(f"[rescore] backed up to {backup} (sha256 {digest[:16]})", flush=True)
+    for stream in (sys.stdout, sys.stderr):
+        print(f"[rescore] to restore: {restore}", file=stream, flush=True)
 
     try:
         rc, stdout = (runner or _run)(cmd)
+        if (ran := unit_ran(unit_before, unit_state)) is not None:
+            print(f"FAILED: {ran}. Restore: {restore}", file=sys.stderr)
+            return 1
         if rc != 0:
             print(f"FAILED: the round exited {rc}. Restore: {restore}", file=sys.stderr)
             return 1
@@ -496,18 +627,18 @@ def _rescore(
         if matrix is None:
             print(f"FAILED: no matrix at {key} after the run. Restore: {restore}", file=sys.stderr)
             return 1
-        failed, crit = matrix_checks(matrix, key, digests, persisted, args)
+        failed, crit = matrix_checks(matrix, key, digests, persisted, approved, args)
         failed += record_checks(tournament, key, k, digests)
         failed += skipped_failures(stdout)
         print(f"[rescore] {key}: re-scored matrix {len(matrix['b_ch'])} θ, crit {crit:.4f}")
         if failed:
             print(f"FAILED: {'; '.join(failed)}. Restore: {restore}", file=sys.stderr)
             return 1
-    except Exception as exc:  # noqa: BLE001 — every failure after the backup names the restore
+        print("[rescore] OK: every θ's last record agrees with the matrix (maxstat)")
+        print(PG_NOT_REWRITTEN, flush=True)
+    except BaseException as exc:  # noqa: BLE001 — every failure after the backup names the restore
         print(f"FAILED: {type(exc).__name__}: {exc}. Restore: {restore}", file=sys.stderr)
-        return 1
-    print("[rescore] OK: every θ's last record agrees with the matrix (maxstat)")
-    print(PG_NOT_REWRITTEN)
+        return 130 if isinstance(exc, KeyboardInterrupt) else 1
     return 0
 
 

@@ -8,6 +8,7 @@ real ``main()``.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -74,9 +75,17 @@ def test_a_refused_scores_only_run_archives_nothing(tmp_path, monkeypatch, env, 
     assert reached == []
 
 
+def _summary(out: str) -> dict[str, Any]:
+    """The round's final JSON summary line."""
+    line = next(ln for ln in reversed(out.splitlines()) if ln.startswith("{"))
+    summary: dict[str, Any] = json.loads(line)
+    return summary
+
+
 def test_scores_only_scores_and_records_the_matrix_and_nothing_else(
     tmp_path,
     monkeypatch,
+    capsys,
     env,  # noqa: F811
 ):
     (tmp_path / V3).parent.mkdir(parents=True)
@@ -87,6 +96,7 @@ def test_scores_only_scores_and_records_the_matrix_and_nothing_else(
 
     assert _main(monkeypatch, [*ARGV, "--scores-only"]) == 0
     assert reached == []
+    assert _summary(capsys.readouterr().out)["scores_only"] is True
 
     state = T.TournamentState.load(tmp_path / V3)
     at = T._utc_round_at(AS_OF)
@@ -97,8 +107,9 @@ def test_scores_only_scores_and_records_the_matrix_and_nothing_else(
     assert env["rows"] == []  # no verdict, no family_run, no refusal archived
 
 
-def test_skip_promote_alone_still_drains_the_queue(tmp_path, monkeypatch, env):  # noqa: F811
-    # CONTROL: the default behaviour is unchanged; only --scores-only stops the drain.
+def test_skip_promote_alone_still_drains_the_queue(tmp_path, monkeypatch, capsys, env):  # noqa: F811
+    # CONTROL: the default behaviour is unchanged; only --scores-only stops the drain, and
+    # the summary line names scores_only only when it is set (the weekly unit's is unchanged).
     (tmp_path / V3).parent.mkdir(parents=True)
     registry = ModelRegistry(path=tmp_path / "models" / "registry.json", backend="json")
     wp, t, reg = _setup(tmp_path, monkeypatch, state=V3, registry=registry)
@@ -109,5 +120,6 @@ def test_skip_promote_alone_still_drains_the_queue(tmp_path, monkeypatch, env): 
     )
     assert _main(monkeypatch, [*ARGV, "--skip-promote"]) == 0
     assert len(drained) == 1
+    assert "scores_only" not in _summary(capsys.readouterr().out)
     assert sys.modules  # keep the import used
     assert Path(tmp_path / V3).exists()
