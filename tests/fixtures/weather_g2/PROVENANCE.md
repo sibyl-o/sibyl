@@ -27,3 +27,15 @@ reproduce the persisted matrix exactly (crit 699.2812); with the rest cell, crit
 
 sha256 of `json.dumps(fixture, sort_keys=True)`:
 `7e43e47134cacd5d2cbd6e7e6557e6f562a1b163279c90e74c3efb38fdeb6f4b`.
+
+`round1_persisted_matrix_20261005.json` is round 1's family matrix AS GMK PERSISTED IT
+(pre-fix: 30 events, 12 digests, NY 09-30 at 5 cells, crit 699.2812), copied verbatim from
+`state["family_matrices"]["2026-10-05T06:44:27.793532+00:00"]` of
+`data/research/tournament_state_weather_venue_v3.json` on gmk (production, read-only) at
+2026-10-07T16:15:47Z; the state file's sha256 was
+`c37751ce9cb79768fef3ac11aa89ec61264e070bcba3295d701b96c649c0f249`. The re-score runbook's
+tests use it as the persisted round the re-score is pinned to (G2b, RB4).
+
+sha256 of `json.dumps(matrix, sort_keys=True)`:
+`3cc9a0474ea373b2967c25d6c4d84e8c947f15011447c626c1863c9b704c0bfb` (re-derived by
+`test_weather_rescore_round.py::test_the_persisted_matrix_is_gmks_round_1`).
