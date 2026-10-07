@@ -31,16 +31,36 @@ weather checkpoint (``data/paper_state_weather_v2.json``,
 ``data/paper_weather_ensemble_state.json``) and would have stopped the wrong unit
 for the ensemble. The ensemble tripped on 2026-10-04 and nothing could clear it.
 
-Per book, IF its checkpoint's kill_switch is triggered AND the stored day key is on
-this book's basis AND its date is before this book's current civil day:
-  1. stop the unit, if it was active (an INACTIVE unit was stopped on purpose: it
-     is never started by this job);
-  2. re-read the checkpoint (the trader writes a final one on stop);
+THE GATES (#2374 round 1). This runs hourly, unattended, against a risk control, so
+it acts only when every one of these holds, and says which one did not:
+  - the unit runs PAPER mode, read from its ExecStart by ``sibyl run``'s own parser
+    (the last of ``--paper``/``--no-paper`` wins); a live or unparseable command
+    line is a named error, before any stop or write;
+  - the trip is a daily PAPER limit: ``drawdown`` or ``daily_loss``
+    (ELIGIBLE_REASONS). A manual trip, a ledger-divergence trip, a supervisor pause,
+    an unknown or empty reason is preserved for an operator, and its reason printed;
+  - the book's own civil day has rolled past the trip;
+  - the unit is ACTIVE. An inactive or failed unit was stopped by someone, and that
+    someone decides: not reset. A unit mid-transition is skipped, and the next run
+    retries;
+  - the stop COMPLETED: ``systemctl stop`` returned 0 and the unit reads inactive or
+    failed. Otherwise nothing is written, because a trader still running overwrites
+    the reset with its next checkpoint;
+  - at most ONE reset per run (MAX_RESETS_PER_RUN). The job is a oneshot with
+    TimeoutStartSec=180; on gmk a trader stops within 90 s (mlb, a notify unit,
+    within 30 s and starts within 90 s), so one stop + start, at most ~120 s, fits
+    with margin, and two might not. A second eligible book waits for the next hour.
+
+Per book that passes them:
+  1. stop the unit, and check the stop completed (above);
+  2. re-read the checkpoint (the trader writes a final one on stop) and decide again;
   3. rebase the kill switch with the paper-mode rebase
      (``KillSwitch.rebase_for_paper_reset``) at the book's equity, and reset the
      DrawdownMonitor at the same equity;
-  4. write back ONLY the ``kill_switch`` and ``drawdown`` sections, atomically;
-  5. start the unit again, if it was active.
+  4. write back ONLY the ``kill_switch`` and ``drawdown`` sections, atomically
+     (a temp file, then ``os.replace``);
+  5. start the unit, and check it is active. A failed start is a named failure,
+     never reported as started.
 
 The equity is the tracker's (``PnLTracker.total_equity_cents``), never the switch's
 own ``current_equity_cents``: that is the value at the trip, and goes stale while
@@ -54,28 +74,33 @@ sections are rewritten, and every other key, including cash, initial equity,
 realized P&L, positions, P&L history and the applied adjustment keys, keeps its
 bytes. Round-tripping through ``PnLTracker.save_checkpoint`` would append a P&L
 history snapshot and rebuild every field. R3's cash identity (``check_r3``) reads
-initial equity, cash and realized P&L, and none of them moves.
+initial equity, cash and realized P&L, and none of them moves. The output prints the
+cash before and after, as computed from what is (or would be) written.
 
 ``--dry-run`` writes nothing and stops nothing. It prints, per book, what a real run
-would change (triggered, peak, current and day-start equity, the day key, the
-drawdown peak, the unit's stop/start), and an explicit line for every book it would
-leave alone and why.
+would change (trigger reason, triggered, peak, current and day-start equity, the day
+key, the drawdown peak, cash, the unit's stop/start), and an explicit line for every
+book it would leave alone and why. The hourly timer's own run is NOT a dry run.
 
 Leaves a book alone, with a line saying why, when:
     - its config declares no ``checkpoint_path`` (the book persists no kill switch;
       a restart clears its in-memory latch)
     - the checkpoint has no kill_switch section (old-style state files)
     - it is not triggered
+    - its trip reason is not a daily paper limit
     - it is still on this book's current day
     - the stored day key carries a different basis, or no basis at all (a
       pre-migration checkpoint). It resolves itself on the next roll, once the
       book has written a tagged key.
+    - the unit is not active, or is mid-transition
+    - another book was reset earlier in this run
 
-A book it cannot LOCATE is a loud error naming the book, never a silent skip: a
-unit that is not loaded, an ExecStart with no ``--config`` or ``--domain``, a config
-that does not load, a domain with no day basis, or a declared checkpoint that is
-missing or unreadable. So is a reset that fails. Every other book is still visited,
-and the run exits 1.
+A book it cannot LOCATE, or one that is not in paper mode, is a loud error naming the
+book, never a silent skip: a unit that is not loaded, an ExecStart that is not a paper
+``sibyl run`` with ``--config`` and ``--domain``, a config that does not load, a domain
+with no day basis, or a declared checkpoint that is missing or unreadable. So is a stop
+that does not complete, a failed write, and a failed start. Every other book is still
+visited, and the run exits 1.
 """
 
 from __future__ import annotations
@@ -83,6 +108,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import re
 import shlex
 import subprocess
@@ -120,9 +146,7 @@ logger = logging.getLogger(__name__)
 # that calendar is never visited: a halt that never clears, with no log line (pinned
 # against the repo's own unit files by test_every_basis_domain_has_a_book).
 # "futures" was once missing from the old domain list, so a futures latch sat
-# triggered for days (5.5d on a self-healed reconciliation_escalation trip) because
-# the hourly scrubber's file-only clear is clobbered by the running trader's
-# checkpoint. The weather ensemble and the futures commodity book were never
+# triggered for days. The weather ensemble and the futures commodity book were never
 # visited at all until #2374.
 BOOK_UNITS = (
     "sibyl-paper-crypto.service",
@@ -137,13 +161,23 @@ BOOK_UNITS = (
     "sibyl-paper-futures-commodity.service",
 )
 
+#: The trip reasons a daily PAPER recovery may clear: the limits a new day resets.
+#: Everything else (manual, ledger divergence, a supervisor pause, velocity, errors,
+#: unknown, empty) is preserved for an operator (#2374 round 1).
+ELIGIBLE_REASONS = frozenset({"drawdown", "daily_loss"})
+
+#: The job is a oneshot with TimeoutStartSec=180: one stop + start fits, two may not.
+MAX_RESETS_PER_RUN = 1
+
 #: What `systemctl --user show` is asked for, per unit.
 _SHOW_PROPERTIES = "LoadState,ActiveState,WorkingDirectory,ExecStart"
 _ARGV = re.compile(r"argv\[\]=(.*?) ;")
+#: A unit that has stopped: nothing is left to overwrite the checkpoint.
+_STOPPED = frozenset({"inactive", "failed"})
 
 
-class BookNotLocated(Exception):
-    """A book's checkpoint, calendar or unit cannot be established from what it runs."""
+class BookError(Exception):
+    """A book cannot be located, is not paper, or a step of its reset failed."""
 
     def __init__(self, unit: str, why: str) -> None:
         super().__init__(f"{unit}: {why}")
@@ -161,7 +195,8 @@ class Book:
     #: None when the config declares no checkpoint_path: the book persists no switch.
     checkpoint: Path | None
     basis: Basis
-    active: bool
+    #: systemd's ActiveState when the book was located.
+    active_state: str
 
 
 def _show(unit: str) -> dict[str, str]:
@@ -173,7 +208,7 @@ def _show(unit: str) -> dict[str, str]:
         check=False,
     )
     if done.returncode != 0:
-        raise BookNotLocated(unit, f"`systemctl --user show` failed: {done.stderr.strip()}")
+        raise BookError(unit, f"`systemctl --user show` failed: {done.stderr.strip()}")
     props: dict[str, str] = {}
     for line in done.stdout.splitlines():
         key, sep, value = line.partition("=")
@@ -192,26 +227,55 @@ def _flag(argv: Sequence[str], name: str) -> str | None:
     return None
 
 
+def _paper_mode(argv: Sequence[str]) -> bool:
+    """Whether a `sibyl run` command line runs PAPER, by `sibyl run`'s own parser.
+
+    The command's own option definition decides: a repeated `--paper`/`--no-paper`
+    resolves as the CLI resolves it (the last one wins), and an absent flag takes the
+    command's own default. Raises ValueError when the line is not a `sibyl run`.
+    """
+    import typer
+
+    from sibyl.cli import app
+
+    if len(argv) < 2 or argv[1] != "run":
+        raise ValueError(f"not a `sibyl run` command line ({' '.join(argv[:2])!r})")
+    command = typer.main.get_command(app).commands["run"]  # type: ignore[attr-defined]
+    ctx = command.make_context("run", list(argv[2:]), resilient_parsing=True)
+    return bool(ctx.params["paper"])
+
+
 def locate(unit: str, show: Callable[[str], dict[str, str]] = _show) -> Book:
     """The book a unit runs: its config, checkpoint, domain and calendar.
 
-    Raises BookNotLocated, naming the unit and the reason, when any of them cannot be
-    established from the unit itself.
+    Raises BookError, naming the unit and the reason, when any of them cannot be
+    established from the unit itself, or when the unit does not run paper mode.
     """
     from sibyl.config.loader import load_config
 
     props = show(unit)
     if props.get("LoadState") != "loaded":
-        raise BookNotLocated(unit, f"unit is not loaded (LoadState={props.get('LoadState')!r})")
+        raise BookError(unit, f"unit is not loaded (LoadState={props.get('LoadState')!r})")
     match = _ARGV.search(props.get("ExecStart", ""))
     if match is None:
-        raise BookNotLocated(unit, "its ExecStart carries no argv")
+        raise BookError(unit, "its ExecStart carries no argv")
     argv = shlex.split(match.group(1))
+    # PAPER, verified before anything else: this job clears a risk control.
+    try:
+        paper = _paper_mode(argv)
+    except Exception as exc:  # noqa: BLE001 — ambiguous is refused, by name
+        raise BookError(unit, f"its ExecStart's mode cannot be read: {exc}") from exc
+    if not paper:
+        raise BookError(
+            unit,
+            "its ExecStart runs `sibyl run` in LIVE mode (--no-paper wins): this job "
+            "never touches a live book",
+        )
     config, domain = _flag(argv, "--config"), _flag(argv, "--domain")
     if not config:
-        raise BookNotLocated(unit, "its ExecStart passes no --config")
+        raise BookError(unit, "its ExecStart passes no --config")
     if not domain:
-        raise BookNotLocated(unit, "its ExecStart passes no --domain")
+        raise BookError(unit, "its ExecStart passes no --domain")
     workdir = props.get("WorkingDirectory", "")
 
     def anchored(path: str) -> Path:
@@ -219,22 +283,22 @@ def locate(unit: str, show: Callable[[str], dict[str, str]] = _show) -> Book:
         if p.is_absolute():
             return p
         if not workdir:
-            raise BookNotLocated(unit, f"relative path {path!r} and no WorkingDirectory")
+            raise BookError(unit, f"relative path {path!r} and no WorkingDirectory")
         return Path(workdir) / p
 
     config_path = anchored(config)
     try:
         cfg = load_config(config_path)
     except Exception as exc:  # noqa: BLE001 — named, never swallowed
-        raise BookNotLocated(unit, f"config {config_path} does not load: {exc}") from exc
+        raise BookError(unit, f"config {config_path} does not load: {exc}") from exc
     # The calendar the book's own switch runs on (risk_manager.py): a declared
     # `[risk] day_basis` wins over the domain table.
     try:
         basis = _resolve_day_basis(cfg.risk.day_basis) or _DOMAIN_BASIS.get(domain)
     except ValueError as exc:
-        raise BookNotLocated(unit, str(exc)) from exc
+        raise BookError(unit, str(exc)) from exc
     if basis is None:
-        raise BookNotLocated(
+        raise BookError(
             unit,
             f"no daily-loss day basis for domain {domain!r} and none declared in its "
             "config. Add it to _DOMAIN_BASIS in risk/kill_switch.py; a book the recovery "
@@ -247,7 +311,7 @@ def locate(unit: str, show: Callable[[str], dict[str, str]] = _show) -> Book:
         config=config_path,
         checkpoint=anchored(declared) if declared else None,
         basis=basis,
-        active=props.get("ActiveState") == "active",
+        active_state=props.get("ActiveState", ""),
     )
 
 
@@ -304,36 +368,37 @@ class Decision:
     reset: bool
     #: Why the book is left alone; empty for a reset.
     why: str = ""
+    #: The trip's reason as the checkpoint records it ("" when it records none).
+    reason: str = ""
     #: The book's equity the rebase is seeded from (the tracker's).
     equity: int | None = None
     ks_before: dict[str, Any] | None = None
     ks_after: dict[str, Any] | None = None
     dd_before: dict[str, Any] | None = None
     dd_after: dict[str, Any] | None = None
+    cash_before: Any = None
+    #: Read from the checkpoint as it is (or would be) written, never assumed.
+    cash_after: Any = None
 
 
 def _read(book: Book) -> dict[str, Any]:
     assert book.checkpoint is not None
     if not book.checkpoint.is_file():
-        raise BookNotLocated(
+        raise BookError(
             book.unit, f"its config declares checkpoint {book.checkpoint}, which does not exist"
         )
     try:
         raw = json.loads(book.checkpoint.read_text())
     except (json.JSONDecodeError, OSError) as exc:
-        raise BookNotLocated(
-            book.unit, f"checkpoint {book.checkpoint} is unreadable: {exc}"
-        ) from exc
+        raise BookError(book.unit, f"checkpoint {book.checkpoint} is unreadable: {exc}") from exc
     if not isinstance(raw, dict):
-        raise BookNotLocated(book.unit, f"checkpoint {book.checkpoint} is not a JSON object")
+        raise BookError(book.unit, f"checkpoint {book.checkpoint} is not a JSON object")
     return raw
 
 
-def decide(book: Book, basis_day: str) -> tuple[Decision, dict[str, Any] | None]:
-    """What a real run would do to this book, from its checkpoint as it stands now.
-
-    Returns the decision and the checkpoint it was made on. Writes nothing.
-    """
+def _plan(book: Book, basis_day: str) -> tuple[Decision, dict[str, Any] | None]:
+    """The decision on the checkpoint alone (not the unit's state), and the checkpoint
+    as it would be written. Writes nothing."""
     if book.checkpoint is None:
         return (
             Decision(
@@ -347,58 +412,109 @@ def decide(book: Book, basis_day: str) -> tuple[Decision, dict[str, Any] | None]
     raw = _read(book)
     ks_state = raw.get("kill_switch") or {}
     if not ks_state:
-        return Decision(book, False, "the checkpoint has no kill_switch section"), raw
+        return Decision(book, False, "the checkpoint has no kill_switch section"), None
     if not ks_state.get("triggered"):
-        return Decision(book, False, "not triggered"), raw
+        return Decision(book, False, "not triggered"), None
+    reason = str(ks_state.get("trigger_reason") or "")
+    if reason not in ELIGIBLE_REASONS:
+        return (
+            Decision(
+                book,
+                False,
+                f"triggered for {reason!r}, which is not a daily paper limit (only "
+                f"{' and '.join(sorted(ELIGIBLE_REASONS))} are recovered here): preserved "
+                "for an operator",
+                reason=reason,
+            ),
+            None,
+        )
     stored = ks_state.get("current_day", "")
     if not _day_has_rolled(stored, basis_day, book.unit):
         return (
             Decision(
                 book,
                 False,
-                f"triggered on {stored!r}, and this book's day {basis_day!r} is not past it "
-                "(or the stored key is not comparable: see any warning above)",
+                f"triggered for {reason!r} on {stored!r}, and this book's day {basis_day!r} "
+                "is not past it (or the stored key is not comparable: see any warning above)",
+                reason=reason,
             ),
-            raw,
+            None,
         )
     # The book's equity, not the switch's `current_equity_cents`: that is the value at
     # the trip, and it goes stale while the book is halted.
     equity = PnLTracker.from_checkpoint(book.checkpoint).total_equity_cents
     if equity <= 0:
-        raise BookNotLocated(book.unit, f"refusing to reset with non-positive equity {equity}")
+        raise BookError(book.unit, f"refusing to reset with non-positive equity {equity}")
     # The paper-mode rebase clears the trip BEFORE any equity comparison, so the
     # trigger path is never entered (PM #6: the old restore→update→reset sequence
     # re-tripped and persisted a phantom trip event). `basis=` is load-bearing: the
-    # rebase refuses a day key that is not on this switch's own basis.
+    # rebase refuses a day key that is not on this switch's own basis. The switch is
+    # restored from the checkpoint first, so its journal line reports the true state.
     ks = KillSwitch(initial_equity_cents=equity, domain=book.domain, basis=book.basis)
+    ks.restore_state(ks_state)
     ks.rebase_for_paper_reset(equity, basis_day=basis_day)
     dd_before = raw.get("drawdown")
     dm = DrawdownMonitor(initial_equity_cents=equity)
     dm.restore_state(dd_before or {})
     dm.record_equity(equity)
     dm.reset()  # public reset rebaselines the peak and zeros max_dd
+    planned = {**raw, "kill_switch": ks.snapshot_state(), "drawdown": dm.snapshot_state()}
     return (
         Decision(
             book,
             True,
+            reason=reason,
             equity=equity,
             ks_before=dict(ks_state),
-            ks_after=ks.snapshot_state(),
+            ks_after=planned["kill_switch"],
             dd_before=dd_before,
-            dd_after=dm.snapshot_state(),
+            dd_after=planned["drawdown"],
+            cash_before=raw.get("cash_cents"),
+            cash_after=planned.get("cash_cents"),
         ),
-        raw,
+        planned,
     )
 
 
-def _write(book: Book, raw: dict[str, Any], decision: Decision) -> None:
-    """Rewrite ONLY the kill_switch and drawdown sections, atomically."""
+def decide(book: Book, basis_day: str) -> tuple[Decision, dict[str, Any] | None]:
+    """What a real run would do to this book now: the checkpoint's decision, then the
+    unit's state. Writes nothing."""
+    decision, planned = _plan(book, basis_day)
+    if not decision.reset:
+        return decision, planned
+    state = book.active_state
+    if state in _STOPPED:
+        why = f"unit {state}: not reset (whoever stopped it decides)"
+    elif state != "active":
+        why = f"unit {state or 'in no known state'}: mid-transition, skipped; the next run retries"
+    else:
+        return decision, planned
+    return Decision(book, False, why, reason=decision.reason), None
+
+
+def _write(book: Book, planned: dict[str, Any]) -> None:
+    """Write the planned checkpoint atomically: a temp file, then os.replace. On any
+    failure the original is left byte-identical and the temp file is removed."""
     assert book.checkpoint is not None
-    raw["kill_switch"] = decision.ks_after
-    raw["drawdown"] = decision.dd_after
     tmp = book.checkpoint.with_suffix(".tmp")
-    tmp.write_text(json.dumps(raw, indent=2))
-    tmp.rename(book.checkpoint)
+    try:
+        tmp.write_text(json.dumps(planned, indent=2))
+        os.replace(tmp, book.checkpoint)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _state(unit: str, show: Callable[[str], dict[str, str]]) -> str:
+    try:
+        return show(unit).get("ActiveState", "")
+    except Exception:  # noqa: BLE001 — an unreadable state is not a confirmed one
+        return ""
+
+
+def _systemctl(run: Callable[..., Any], verb: str, unit: str) -> int:
+    done = run(["systemctl", "--user", verb, unit], check=False, capture_output=True, text=True)
+    return int(getattr(done, "returncode", 1))
 
 
 def reset_book(
@@ -407,26 +523,57 @@ def reset_book(
     *,
     dry_run: bool,
     run: Callable[..., Any] | None = None,
+    show: Callable[[str], dict[str, str]] | None = None,
 ) -> Decision:
-    """Decide, and unless this is a dry run, act. Returns what was (or would be) done."""
+    """Decide, and unless this is a dry run, act. Returns what was (or would be) done.
+
+    Raises BookError when the stop does not complete (nothing written), when the
+    write fails, or when the unit does not come back up.
+    """
     run = run or subprocess.run
+    show = show or _show
     decision, _ = decide(book, basis_day)
     if not decision.reset or dry_run:
         return decision
-    # Stop the trader so its in-memory checkpoint cannot race the write. An INACTIVE
-    # unit was stopped deliberately: it is neither stopped nor started here.
-    if book.active:
-        run(["systemctl", "--user", "stop", book.unit], check=False, capture_output=True)
+    # Stop the trader so its in-memory checkpoint cannot race the write. A stop that
+    # did not complete blocks the write: a trader still running overwrites the reset
+    # with its next checkpoint (reproduced on copies of gmk's checkpoints, 3 s later).
+    rc = _systemctl(run, "stop", book.unit)
+    state = _state(book.unit, show)
+    if rc != 0 or state not in _STOPPED:
+        why = f"the stop did not complete (rc={rc}, ActiveState={state!r}): nothing written"
+        if state in _STOPPED:
+            why += "; " + (_start(book, run, show) or "started the unit again")
+        raise BookError(book.unit, why)
+    failure: str | None = None
+    written = False
     try:
         # The trader writes a final checkpoint on stop: decide again on what it left.
-        decision, raw = decide(book, basis_day)
+        decision, planned = _plan(book, basis_day)
         if decision.reset:
-            assert raw is not None
-            _write(book, raw, decision)
-    finally:
-        if book.active:
-            run(["systemctl", "--user", "start", book.unit], check=False, capture_output=True)
+            assert planned is not None
+            _write(book, planned)
+            written = True
+    except Exception as exc:  # noqa: BLE001 — reported with the start's outcome below
+        failure = f"the reset failed, nothing written: {exc}"
+    start_failure = _start(book, run, show)
+    if failure or start_failure:
+        parts = [p for p in (failure, start_failure) if p]
+        if start_failure and written:
+            parts.append("the reset WAS written")
+        raise BookError(book.unit, "; ".join(parts))
     return decision
+
+
+def _start(
+    book: Book, run: Callable[..., Any], show: Callable[[str], dict[str, str]]
+) -> str | None:
+    """Start the unit; None when it came back ACTIVE, else what went wrong."""
+    rc = _systemctl(run, "start", book.unit)
+    state = _state(book.unit, show)
+    if rc == 0 and state == "active":
+        return None
+    return f"the start failed (rc={rc}, ActiveState={state!r}): the book is DOWN"
 
 
 def describe(decision: Decision, *, dry_run: bool) -> str:
@@ -440,18 +587,20 @@ def describe(decision: Decision, *, dry_run: bool) -> str:
     def move(key: str, before: dict[str, Any], after: dict[str, Any]) -> str:
         return f"{key} {before.get(key)}→{after.get(key)}"
 
-    if book.active:
-        unit_line = "would stop + start the unit" if dry_run else "stopped + started the unit"
-    else:
-        unit_line = "the unit is not active: never started by this job"
+    if decision.cash_before == decision.cash_after:
+        cash = f"cash {decision.cash_before}→{decision.cash_after}, unchanged: no _BANKROLL_ row"
+    else:  # pragma: no cover - the write never touches cash; say so loudly if it ever did
+        cash = f"cash {decision.cash_before}→{decision.cash_after} CHANGED"
+    unit_line = "would stop + start the unit" if dry_run else "stopped + started the unit"
     return (
         f"{book.unit}: {'WOULD RESET (dry run)' if dry_run else 'RESET'} — "
+        f"trigger_reason {decision.reason!r}; "
         f"checkpoint {book.checkpoint} (config {book.config}); "
         f"{move('triggered', b, a)}; {move('peak_equity_cents', b, a)}; "
         f"{move('current_equity_cents', b, a)}; {move('day_start_equity_cents', b, a)}; "
         f"{move('current_day', b, a)}; drawdown {move('peak_equity_cents', db, da)}, "
         f"{move('max_drawdown_pct', db, da)}; seeded from the book's equity "
-        f"{decision.equity}; cash untouched, no _BANKROLL_ row; {unit_line}"
+        f"{decision.equity}; {cash}; {unit_line}"
     )
 
 
@@ -461,7 +610,7 @@ def main(
     show: Callable[[str], dict[str, str]] | None = None,
     run: Callable[..., Any] | None = None,
 ) -> int:
-    """Visit every book once, at ONE instant, and reset the ones whose day rolled.
+    """Visit every book once, at ONE instant, and reset at most one whose day rolled.
 
     ``now`` is the clock seam. It exists for the test that drives this entry
     point at a frozen evening instant: without it the test could only read the
@@ -471,8 +620,8 @@ def main(
     one run in five is a lottery, not a guard. Production passes nothing.
     ``show`` and ``run`` are the systemctl seams, for the same reason.
 
-    Returns 1 when any book could not be located or reset (each named on stderr),
-    after visiting every other book; 0 otherwise.
+    Returns 1 when any book could not be located, is not paper, or failed a step of
+    its reset (each named on stderr), after visiting every other book; 0 otherwise.
     """
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument(
@@ -493,13 +642,21 @@ def main(
     # at different instants (ET midnight, UTC midnight, 17:00 CT) and no single
     # OnCalendar can express all three without drifting from the table.
     now = now or datetime.now(UTC)
-    errors = 0
+    show = show or _show
+    errors = resets = 0
     for unit in BOOK_UNITS:
         try:
-            book = locate(unit, show or _show)
+            book = locate(unit, show)
             basis_day = f"{civil_day(now, book.basis).isoformat()}@{book.basis.name}"
-            decision = reset_book(book, basis_day, dry_run=args.dry_run, run=run)
-        except BookNotLocated as exc:
+            if resets >= MAX_RESETS_PER_RUN and decide(book, basis_day)[0].reset:
+                print(
+                    f"{unit}: nothing to do — eligible, deferred to the next run: one reset "
+                    f"per run (the job's TimeoutStartSec=180 covers one stop + start)",
+                    flush=True,
+                )
+                continue
+            decision = reset_book(book, basis_day, dry_run=args.dry_run, run=run, show=show)
+        except BookError as exc:
             errors += 1
             logger.error("%s", exc)
             continue
@@ -507,6 +664,8 @@ def main(
             errors += 1
             logger.error("%s: reset failed: %s", unit, exc)
             continue
+        if decision.reset:
+            resets += 1
         print(describe(decision, dry_run=args.dry_run), flush=True)
     return 1 if errors else 0
 

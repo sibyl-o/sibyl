@@ -21,6 +21,7 @@ import importlib
 import importlib.util
 import json
 import shlex
+import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -105,13 +106,23 @@ def exec_start(config: str, domain: str, *extra: str) -> str:
 
 
 class Host:
-    """A tmp working directory with configs and checkpoints, and a systemctl stand-in."""
+    """A tmp working directory with configs and checkpoints, and a systemctl stand-in.
+
+    `run` answers like systemctl: a stop leaves the unit inactive and a start leaves it
+    active, unless a test says otherwise (`stop_rc`, `after_stop`, `start_rc`,
+    `after_start`, per unit), and `on_stop` runs what the trader does on its way down.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
         (root / "data").mkdir(parents=True, exist_ok=True)
         self.units: dict[str, dict[str, str]] = {}
         self.calls: list[list[str]] = []
+        self.stop_rc: dict[str, int] = {}
+        self.after_stop: dict[str, str] = {}
+        self.start_rc: dict[str, int] = {}
+        self.after_start: dict[str, str] = {}
+        self.on_stop: dict[str, object] = {}
 
     def book(
         self,
@@ -122,6 +133,7 @@ class Host:
         checkpoint: str | None,
         state: dict | None = None,
         active: bool = True,
+        active_state: str | None = None,
         config_extra: str = "",
         extra_args: tuple[str, ...] = (),
     ) -> None:
@@ -135,16 +147,26 @@ class Host:
             (self.root / checkpoint).write_text(json.dumps(state, indent=2))
         self.units[unit] = {
             "LoadState": "loaded",
-            "ActiveState": "active" if active else "inactive",
+            "ActiveState": active_state or ("active" if active else "inactive"),
             "WorkingDirectory": str(self.root),
             "ExecStart": exec_start(config, domain, *extra_args),
         }
 
     def show(self, unit: str) -> dict[str, str]:
-        return self.units.get(unit, {"LoadState": "not-found", "ActiveState": "inactive"})
+        return dict(self.units.get(unit, {"LoadState": "not-found", "ActiveState": "inactive"}))
 
     def run(self, argv, **_kw):
         self.calls.append(list(argv))
+        verb, unit = argv[2], argv[3]
+        if verb == "stop":
+            if unit in self.on_stop:
+                self.on_stop[unit]()
+            self.units[unit]["ActiveState"] = self.after_stop.get(unit, "inactive")
+            rc = self.stop_rc.get(unit, 0)
+        else:
+            self.units[unit]["ActiveState"] = self.after_start.get(unit, "active")
+            rc = self.start_rc.get(unit, 0)
+        return subprocess.CompletedProcess(argv, rc, "", "")
 
     def read(self, checkpoint: str) -> dict:
         return json.loads((self.root / checkpoint).read_text())
@@ -384,13 +406,26 @@ def test_a_book_with_no_positive_equity_is_refused_by_name_and_left_halted(tmp_p
     assert h.calls == []
 
 
-def test_an_inactive_unit_is_reset_but_never_started(tmp_path):
-    """sibyl-paper-crypto is INACTIVE on gmk (2026-10-06): stopped on purpose. The old
-    script started every unit it touched, so a tripped stopped book would come back."""
-    h = ensemble_host(tmp_path, active=False)
-    h.main()
-    assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is False
+@pytest.mark.parametrize("state", ["inactive", "failed"])
+def test_a_stopped_unit_is_not_reset_at_all(tmp_path, capsys, state):
+    """sibyl-paper-crypto is INACTIVE on gmk (2026-10-06): stopped on purpose. Whoever
+    stopped a book decides about it (round 1, F5): not reset, not started."""
+    h = fill_rest(ensemble_host(tmp_path, active_state=state))
+    before = (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes()
+    assert h.main() == 0
+    assert (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes() == before
     assert h.calls == []
+    assert f"{ENSEMBLE}: nothing to do — unit {state}: not reset" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state", ["activating", "deactivating", "reloading"])
+def test_a_unit_mid_transition_is_skipped_for_the_next_run(tmp_path, capsys, state):
+    h = fill_rest(ensemble_host(tmp_path, active_state=state))
+    before = (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes()
+    assert h.main() == 0
+    assert (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes() == before
+    assert h.calls == []
+    assert f"unit {state}: mid-transition, skipped; the next run retries" in capsys.readouterr().out
 
 
 def test_the_decision_is_made_again_on_what_the_trader_left_at_stop(tmp_path):
@@ -400,12 +435,8 @@ def test_the_decision_is_made_again_on_what_the_trader_left_at_stop(tmp_path):
     cp = tmp_path / "data/paper_weather_ensemble_state.json"
     final = ensemble_checkpoint(triggered=False, current_day=TODAY_ET)
 
-    def run(argv, **_kw):
-        h.calls.append(list(argv))
-        if argv[2] == "stop":
-            cp.write_text(json.dumps(final, indent=2))
-
-    M.main([], now=NOW, show=h.show, run=run)
+    h.on_stop[ENSEMBLE] = lambda: cp.write_text(json.dumps(final, indent=2))
+    h.main()
     assert json.loads(cp.read_text()) == final
     assert h.calls[-1] == ["systemctl", "--user", "start", ENSEMBLE]
 
@@ -430,7 +461,8 @@ def test_a_dry_run_writes_nothing_stops_nothing_and_says_what_it_would_change(tm
         "current_day 2026-10-04@KALSHI_ET→2026-10-06@KALSHI_ET",
         "drawdown peak_equity_cents 103367→88589",
         "seeded from the book's equity 88589",
-        "cash untouched, no _BANKROLL_ row",
+        "trigger_reason 'drawdown'",
+        "cash 88589→88589, unchanged: no _BANKROLL_ row",
         "would stop + start the unit",
         str(cp),
     ):
@@ -675,3 +707,221 @@ def test_main_hands_each_book_the_day_on_its_own_calendar(tmp_path, monkeypatch)
         f"{civil_day(datetime(2026, 9, 9, 0, 30, tzinfo=UTC), Basis.KALSHI_ET).isoformat()}"
         "@KALSHI_ET"
     )
+
+
+# ── round 1: the safety gates (tau's adjudication, 2026-10-06) ──────────────────────────
+
+
+def test_f1_a_unit_running_no_paper_is_refused_before_any_stop_or_write(tmp_path, caplog):
+    """A paper unit pointed at `--no-paper` would have had its LIVE book reset (Claude D1).
+    `sibyl run`'s own parser reads the mode: the last flag wins."""
+    h = fill_rest(ensemble_host(tmp_path))
+    h.units[ENSEMBLE]["ExecStart"] = h.units[ENSEMBLE]["ExecStart"].replace(
+        "--yes", "--yes --no-paper"
+    )
+    before = (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes()
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert h.calls == []
+    assert (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes() == before
+    assert any(
+        r.getMessage().startswith(f"{ENSEMBLE}: its ExecStart runs `sibyl run` in LIVE mode")
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+
+
+def test_f1_the_last_mode_flag_wins_as_sibyl_run_reads_it(tmp_path):
+    """CONTROL: `--no-paper ... --paper` is paper to `sibyl run`, so the book resets."""
+    h = fill_rest(ensemble_host(tmp_path))
+    h.units[ENSEMBLE]["ExecStart"] = h.units[ENSEMBLE]["ExecStart"].replace(
+        "run --paper", "run --no-paper --paper"
+    )
+    assert h.main() == 0
+    assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is False
+
+
+def test_f1_a_command_that_is_not_sibyl_run_is_refused(tmp_path, caplog):
+    h = fill_rest(ensemble_host(tmp_path))
+    h.units[ENSEMBLE]["ExecStart"] = h.units[ENSEMBLE]["ExecStart"].replace(
+        "sibyl run --paper", "sibyl doctor --paper"
+    )
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert h.calls == []
+    assert any("not a `sibyl run` command line" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(
+    ("stop_rc", "after_stop"),
+    [(1, "active"), (0, "active"), (0, "deactivating"), (1, "inactive")],
+    ids=["stop-failed", "stop-returned-but-running", "stop-still-deactivating", "stop-rc-but-down"],
+)
+def test_f2_a_stop_that_did_not_complete_blocks_the_write(tmp_path, caplog, stop_rc, after_stop):
+    """The trader overwrote the reset 3 s later while the output said RESET (Claude D3,
+    reproduced). Nothing is written unless the stop returned 0 AND the unit reads
+    inactive or failed. A unit that DID go down is started again."""
+    h = fill_rest(ensemble_host(tmp_path))
+    h.stop_rc[ENSEMBLE], h.after_stop[ENSEMBLE] = stop_rc, after_stop
+    before = (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes()
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes() == before
+    assert any(
+        f"{ENSEMBLE}: the stop did not complete (rc={stop_rc}, ActiveState={after_stop!r})"
+        in r.getMessage()
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+    started = ["systemctl", "--user", "start", ENSEMBLE] in h.calls
+    assert started is (after_stop == "inactive")
+
+
+@pytest.mark.parametrize(
+    ("start_rc", "after_start"), [(1, "failed"), (0, "failed"), (0, "activating"), (1, "active")]
+)
+def test_f3_a_failed_start_is_a_named_failure_never_started(
+    tmp_path, caplog, capsys, start_rc, after_start
+):
+    h = fill_rest(ensemble_host(tmp_path))
+    h.start_rc[ENSEMBLE], h.after_start[ENSEMBLE] = start_rc, after_start
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    messages = [r.getMessage() for r in caplog.records]
+    assert any(
+        m.startswith(f"{ENSEMBLE}: the start failed (rc={start_rc}, ActiveState={after_start!r})")
+        and "the book is DOWN" in m
+        and "the reset WAS written" in m
+        for m in messages
+    ), messages
+    assert f"{ENSEMBLE}: RESET" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "manual: flash_crash",
+        "sweep-fill ledger mirror failed — client/tracker divergence",
+        "supervisor emergency pause",
+        "reconciliation_escalation",
+        "velocity_losing_streak",
+        "consecutive_errors",
+        "something_new",
+        "",
+        None,
+    ],
+)
+def test_f4_only_a_daily_paper_limit_is_recovered(tmp_path, capsys, reason):
+    """Claude D5 confirmed the old reset cleared the ledger-divergence trip and the
+    supervisor pause. Only drawdown and daily_loss are recovered; everything else is
+    preserved and its reason printed. CONTROL: a drawdown book in the same run."""
+    h = fill_rest(Host(tmp_path))
+    h.book(
+        ENSEMBLE,
+        domain="weather",
+        config="e.toml",
+        checkpoint="data/e.json",
+        state=ensemble_checkpoint(trigger_reason=reason),
+    )
+    h.book(
+        COMMODITY,
+        domain="futures",
+        config="c.toml",
+        checkpoint="data/c.json",
+        state=ensemble_checkpoint(current_day="2026-10-04@CME_TRADE_DATE"),
+    )
+    before = (tmp_path / "data/e.json").read_bytes()
+    assert h.main() == 0
+    assert (tmp_path / "data/e.json").read_bytes() == before
+    out = capsys.readouterr().out
+    assert (
+        f"{ENSEMBLE}: nothing to do — triggered for {reason or ''!r}, which is not a daily paper limit"
+        in out
+    )
+    assert h.read("data/c.json")["kill_switch"]["triggered"] is False
+    assert f"{COMMODITY}: RESET — trigger_reason 'drawdown'" in out
+
+
+def test_f4_a_daily_loss_trip_is_recovered(tmp_path):
+    h = fill_rest(Host(tmp_path))
+    h.book(
+        ENSEMBLE,
+        domain="weather",
+        config="e.toml",
+        checkpoint="data/e.json",
+        state=ensemble_checkpoint(trigger_reason="daily_loss"),
+    )
+    assert h.main() == 0
+    assert h.read("data/e.json")["kill_switch"]["triggered"] is False
+
+
+def test_f6_at_most_one_reset_per_run(tmp_path, capsys):
+    """Two slow stops could hit the job's 180 s timeout and leave a book stopped
+    (Claude D7). The second eligible book waits for the next hourly run."""
+    h = fill_rest(ensemble_host(tmp_path))
+    h.book(
+        COMMODITY,
+        domain="futures",
+        config="c.toml",
+        checkpoint="data/c.json",
+        state=ensemble_checkpoint(current_day="2026-10-04@CME_TRADE_DATE"),
+    )
+    before = (tmp_path / "data/c.json").read_bytes()
+    assert h.main() == 0
+    out = capsys.readouterr().out
+    assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is False
+    assert (tmp_path / "data/c.json").read_bytes() == before
+    assert f"{COMMODITY}: nothing to do — eligible, deferred to the next run" in out
+    assert [c for c in h.calls if c[3] == COMMODITY] == []
+    # the next run takes it
+    assert h.main() == 0
+    assert h.read("data/c.json")["kill_switch"]["triggered"] is False
+
+
+def test_f6_a_dry_run_defers_the_same_way(tmp_path, capsys):
+    h = fill_rest(ensemble_host(tmp_path))
+    h.book(
+        COMMODITY,
+        domain="futures",
+        config="c.toml",
+        checkpoint="data/c.json",
+        state=ensemble_checkpoint(current_day="2026-10-04@CME_TRADE_DATE"),
+    )
+    h.main("--dry-run")
+    out = capsys.readouterr().out
+    assert f"{ENSEMBLE}: WOULD RESET (dry run)" in out
+    assert f"{COMMODITY}: nothing to do — eligible, deferred to the next run" in out
+    assert h.calls == []
+
+
+def test_f7_a_failure_between_the_temp_write_and_the_rename_leaves_the_original(
+    tmp_path, monkeypatch, caplog
+):
+    """The write is a temp file, then os.replace: a failure in between leaves the
+    original byte-identical and no temp file behind. The unit still comes back up."""
+    h = fill_rest(ensemble_host(tmp_path))
+    cp = tmp_path / "data/paper_weather_ensemble_state.json"
+    before = cp.read_bytes()
+
+    def boom(*_a, **_k):
+        raise OSError("injected: disk full")
+
+    monkeypatch.setattr(M.os, "replace", boom)
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert cp.read_bytes() == before
+    assert not cp.with_suffix(".tmp").exists()
+    assert any(
+        "the reset failed, nothing written: injected: disk full" in r.getMessage()
+        for r in caplog.records
+    )
+    assert h.calls[-1] == ["systemctl", "--user", "start", ENSEMBLE]
+
+
+def test_the_journal_reports_the_true_pre_reset_state(tmp_path, caplog):
+    """D9: the rebase's own log line says was_triggered=True, not the fresh switch's False."""
+    h = fill_rest(ensemble_host(tmp_path))
+    with caplog.at_level("INFO"):
+        h.main()
+    assert any(
+        "Kill switch rebased for paper reset (was_triggered=True" in r.getMessage()
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records if "rebased" in r.getMessage()]
