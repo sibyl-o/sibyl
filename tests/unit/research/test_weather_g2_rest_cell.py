@@ -157,8 +157,9 @@ def test_the_rest_cell_changes_round_1_at_ny_09_30_only():
 def test_the_identity_theta_no_longer_moves_on_the_missing_leg_event():
     # Pre-fix, the identity renormalised NY's 5 cells by 1/S: gain -0.0244, its only
     # material gain, which put it in the max-stat. Now it keeps the incumbent's mass, but
-    # it is NOT exactly the incumbent: predict_event clips at EPS = 1e-4, so NY's 0.0 cell
-    # becomes 5.9985e-06 and a residual gain of 2.36e-5 remains (pre-existing; #2498).
+    # it is NOT exactly the incumbent: predict_event clips at EPS = 1e-4, so a NY cell
+    # priced at 5.9985e-06 is clipped up to EPS, leaving a residual gain of 2.36e-5
+    # (pre-existing; #2498).
     m = _matrix(_db(_round1()["events"]))
     i = [e[0] for e in m["events"]].index(NY)
     gain = m["events"][i][1] - m["b_ch"][IDENTITY][i]
