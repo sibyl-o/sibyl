@@ -33,7 +33,12 @@ audit_exit=$?
 set -e
 
 # Parse the most recent report file (audit_run_id is a uuid; pick newest).
-REPORT=$(ls -t reports/audit/*.json 2>/dev/null | head -1)
+# Drained, never `| head -1` (#2502): `ls -t` grows with every report (10,752 B for
+# 192 on gmk, 2026-10-07), and past the 64 KiB pipe buffer head's early exit SIGPIPEs
+# it; under `set -e` + pipefail that ended the routine before its block_deploy alert.
+# `|| true` (outside the substitution, so the value is untouched) lets an empty
+# reports/audit reach the "no report" branch below instead of exiting here.
+REPORT=$(ls -t reports/audit/*.json 2>/dev/null | sed -n 1p) || true
 if [ -z "$REPORT" ] || [ ! -f "$REPORT" ]; then
     echo "[$ROUTINE] $DATE: audit produced no report (exit=$audit_exit)" | tee -a "$LOG"
     exit 2
