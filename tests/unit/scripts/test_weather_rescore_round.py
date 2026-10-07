@@ -60,7 +60,7 @@ LOCK = "tournament_state_weather_venue_v3.rescore-lock.json"
 PERSISTED: dict[str, Any] = json.loads((FIX / "round1_persisted_matrix_20261005.json").read_text())[
     "matrix"
 ]
-LOADED = ("loaded", "inactive")
+LOADED = ("loaded", "inactive", "dead")
 OK_SUMMARY = json.dumps({"domain": "weather", "skip_reasons": {}, "scores_only": True})
 
 
@@ -166,7 +166,7 @@ def _main(
     before: dict[str, Any] | None = None,
     after: dict[str, Any] | None = None,
     registry: Any = "default",
-    unit: tuple[str, str] = LOADED,
+    unit: tuple[str, str, str] = LOADED,
     rc: int = 0,
     stdout: str = OK_SUMMARY,
     during: Any = None,
@@ -200,6 +200,36 @@ def _main(
 
 def _files(tmp_path: Path) -> list[str]:
     return sorted(p.name for p in tmp_path.iterdir())
+
+
+def _guards(state: Path, *, dry: bool) -> list[str]:
+    """Every guard's line, in order, as round 1's state passes them."""
+    lock = (
+        "[rescore] guard lock: skipped (a dry run takes no lock and writes nothing)"
+        if dry
+        else f"[rescore] guard lock: ok (held exclusively: {state.with_name(LOCK)})"
+    )
+    return [
+        lock,
+        f"[rescore] guard round: ok (a matrix recorded at {ROUND1_AT})",
+        f"[rescore] guard later rounds: ok (none after {ROUND1_AT}; 14 round stamps examined)",
+        "[rescore] guard unit: ok (sibyl-tournament-round@weather.service LoadState=loaded "
+        "ActiveState=inactive SubState=dead)",
+        "[rescore] guard family evidence: ok (K=12, 12 digests)",
+        "[rescore] guard baseline_refusal: ok (None)",
+        "[rescore] guard backup: ok (no tournament_state_weather_venue_v3.pre-rescore-* in "
+        f"{state.parent})",
+    ]
+
+
+def _assert_guards_before_any_write(run: Run, *, dry: bool) -> None:
+    lines = run.out.splitlines()
+    want = _guards(run.state, dry=dry)
+    start = lines.index(want[0])
+    assert lines[start : start + len(want)] == want
+    if not dry:
+        backed_up = next(i for i, ln in enumerate(lines) if ln.startswith("[rescore] backed up"))
+        assert start + len(want) <= backed_up
 
 
 # ── the premise, on the real data ────────────────────────────────────────────────────
@@ -238,6 +268,7 @@ def test_a_run_backs_up_rescores_verifies_and_says_the_archive_is_not_rewritten(
     assert "re-scored matrix 12 θ, crit 1.9973" in run.out
     assert run.out.rstrip().endswith(rr.PG_NOT_REWRITTEN)
     assert _files(tmp_path) == sorted([STATE, BACKUP, LOCK])
+    _assert_guards_before_any_write(run, dry=False)
 
 
 def test_the_round_is_scores_only_and_never_registers():
@@ -295,9 +326,13 @@ def _refused(run: Run, tmp_path: Path, why: str, *, lock: bool = True) -> None:
 
 def test_a_round_that_does_not_exist_is_refused(tmp_path, capsys):
     before = _before()
-    del before["family_matrices"][ROUND1_AT]
+    before["family_matrices"]["2026-09-28T06:44:00+00:00"] = before["family_matrices"].pop(
+        ROUND1_AT
+    )
     run = _main(tmp_path, capsys, before=before)
-    assert run.rc == 2 and run.calls == [] and "REFUSED: no recorded round" in run.err
+    assert run.rc == 2 and run.calls == []
+    assert f"REFUSED: no recorded round at {ROUND1_AT} in {run.state} (recorded: " in run.err
+    assert "(recorded: ['2026-09-28T06:44:00+00:00'])" in run.err
     assert _files(tmp_path) == sorted([STATE, LOCK])
 
 
@@ -322,26 +357,60 @@ def test_an_earlier_round_is_not_refused(tmp_path, capsys, fixed):
     assert run.rc == 0, run.err
 
 
+RUNNING = "the weekly round unit may be running (sibyl-tournament-round@weather.service"
+INVISIBLE = (
+    "the weekly round unit is not visible to this user's manager "
+    "(sibyl-tournament-round@weather.service"
+)
+
+
 @pytest.mark.parametrize(
     "unit, why",
     [
-        (("loaded", "active"), "is active"),
-        (("loaded", "activating"), "is activating"),
-        (("loaded", "deactivating"), "is deactivating"),
-        (("loaded", ""), "is unreadable"),
-        (("not-found", "inactive"), "is not visible to this user's manager (LoadState=not-found)"),
-        (("", ""), "is not visible to this user's manager (LoadState=unreadable)"),
+        (("loaded", "active", "running"), f"{RUNNING} LoadState=loaded ActiveState=active SubState=running)"),
+        (("loaded", "activating", "start"), f"{RUNNING} LoadState=loaded ActiveState=activating SubState=start)"),
+        (("loaded", "deactivating", "stop-sigterm"), f"{RUNNING} LoadState=loaded ActiveState=deactivating SubState=stop-sigterm)"),
+        (("loaded", "", ""), f"{RUNNING} LoadState=loaded ActiveState=? SubState=?)"),
+        (("not-found", "inactive", "dead"), f"{INVISIBLE} LoadState=not-found ActiveState=inactive SubState=dead)"),
+        (("", "", ""), f"{INVISIBLE} LoadState=? ActiveState=? SubState=?)"),
     ],
-)
+)  # fmt: skip
 def test_the_weekly_round_unit_must_be_loaded_and_idle(tmp_path, capsys, unit, why):
     run = _main(tmp_path, capsys, unit=unit)
-    _refused(run, tmp_path, f"{rr.UNIT} {why}")
+    _refused(run, tmp_path, why)
+
+
+def test_the_unit_state_is_read_from_this_users_manager(monkeypatch):
+    seen: dict[str, Any] = {}
+
+    def fake_run(cmd: list[str], **_kw: Any) -> Any:
+        seen["cmd"] = cmd
+        return SimpleNamespace(
+            returncode=0, stdout="LoadState=loaded\nActiveState=inactive\nSubState=dead\n"
+        )
+
+    monkeypatch.setattr(rr.subprocess, "run", fake_run)
+    assert rr.read_unit_state() == ("loaded", "inactive", "dead")
+    assert seen["cmd"][:3] == ["systemctl", "--user", "show"] and seen["cmd"][-1] == rr.UNIT
+    assert all(f in seen["cmd"] for f in ("LoadState", "ActiveState", "SubState"))
+
+
+def test_an_unreadable_unit_state_reads_empty(monkeypatch):
+    def missing(*_a: Any, **_k: Any) -> Any:
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(rr.subprocess, "run", missing)
+    assert rr.read_unit_state() == ("", "", "")
 
 
 def test_a_failed_weekly_unit_is_idle(tmp_path, capsys, fixed):
     before = _before()
     run = _main(
-        tmp_path, capsys, before=before, after=_rerun(before, fixed), unit=("loaded", "failed")
+        tmp_path,
+        capsys,
+        before=before,
+        after=_rerun(before, fixed),
+        unit=("loaded", "failed", "failed"),
     )
     assert run.rc == 0, run.err
 
@@ -354,7 +423,8 @@ def test_another_rescore_holding_the_lock_is_refused(tmp_path, capsys, mode):
         run = _main(tmp_path, capsys)
     finally:
         os.close(fd)
-    assert run.rc == 2 and run.calls == [] and "REFUSED: another re-score holds" in run.err
+    assert run.rc == 2 and run.calls == []
+    assert f"REFUSED: another re-score holds {(tmp_path / LOCK).resolve()}" in run.err
 
 
 def test_the_state_is_reread_under_the_lock(tmp_path, capsys):
@@ -431,7 +501,7 @@ def test_a_registry_that_cannot_be_built_is_refused(tmp_path, capsys, monkeypatc
 
 def test_unreadable_family_evidence_is_refused_never_read_as_zero(tmp_path, capsys):
     run = _main(tmp_path, capsys, registry=_Registry(PERSISTED["b_ch"], broken=True))
-    _refused(run, tmp_path, "the family evidence (K and its digests) is unreadable")
+    _refused(run, tmp_path, "the family evidence is unreadable (K=None, digests=None)")
 
 
 @pytest.mark.parametrize("n", [11, 13])
@@ -447,6 +517,7 @@ def test_a_round_that_would_refuse_is_refused(tmp_path, capsys):
     before["challengers"][BASE]["active"] = False
     run = _main(tmp_path, capsys, before=before)
     assert run.rc == 2 and run.calls == [] and "REFUSED: the round would refuse:" in run.err
+    assert f"the baseline challenger {BASE} in {run.state} is INACTIVE" in run.err
 
 
 # ── the dry run is a full rehearsal that writes nothing (RB2, M23, X01) ─────────────
@@ -462,6 +533,7 @@ def test_dry_run_drives_the_real_scorer_and_writes_nothing(tmp_path, capsys):
     assert "DRY RUN OK" in run.out and rr.PG_NOT_REWRITTEN in run.out
     assert _files(tmp_path) == [STATE]  # no backup, no lock
     assert run.state.read_text() == json.dumps(before, sort_keys=True)
+    _assert_guards_before_any_write(run, dry=True)
 
 
 def test_dry_run_with_no_matrix_fails(tmp_path, capsys):

@@ -68,6 +68,11 @@ PG_NOT_REWRITTEN = (
 )
 
 
+def guard_ok(name: str, observed: str) -> None:
+    """One passing guard, with what it observed (every guard prints one, before any write)."""
+    print(f"[rescore] guard {name}: ok ({observed})")
+
+
 class Refused(Exception):
     """A precondition does not hold. Nothing has been written, except a real run's empty
     lock file."""
@@ -136,9 +141,11 @@ def family_evidence(tournament: Any, expect: int) -> tuple[int, frozenset[str]]:
     ``_family_evidence`` from its attached registry. Unreadable evidence is refused."""
     k, digests = tournament._family_evidence()
     if k is None or digests is None:
-        raise Refused("the family evidence (K and its digests) is unreadable")
+        n = None if digests is None else len(digests)
+        raise Refused(f"the family evidence is unreadable (K={k}, digests={n})")
     if k != expect or len(digests) != expect:
         raise Refused(f"the family has K={k} and {len(digests)} digests, expected {expect}")
+    guard_ok("family evidence", f"K={k}, {len(digests)} digests")
     return k, digests
 
 
@@ -153,37 +160,51 @@ def guard_later_rounds(tournament: Any, key: str) -> None:
     later = sorted({at for s in stamps if (at := _utc_round_at(s)) is not None and at > key})
     if later:
         raise Refused(f"a later round already ran ({later[-1]}): {key} is not re-scored now")
+    guard_ok("later rounds", f"none after {key}; {len(stamps)} round stamps examined")
 
 
-def read_unit_state(unit: str = UNIT) -> tuple[str, str]:
-    """The weekly round unit's (LoadState, ActiveState) in THIS user's manager, or empty
-    strings when it cannot be read."""
+def read_unit_state(unit: str = UNIT) -> tuple[str, str, str]:
+    """The weekly round unit's (LoadState, ActiveState, SubState) in THIS user's manager,
+    or empty strings when it cannot be read."""
     try:
         out = subprocess.run(
-            ["systemctl", "--user", "show", "-p", "LoadState", "-p", "ActiveState", unit],
+            [
+                "systemctl",
+                "--user",
+                "show",
+                "-p",
+                "LoadState",
+                "-p",
+                "ActiveState",
+                "-p",
+                "SubState",
+                unit,
+            ],
             capture_output=True,
             text=True,
             check=False,
             timeout=20,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return "", ""
+        return "", "", ""
     props = dict(line.split("=", 1) for line in out.stdout.splitlines() if "=" in line)
-    return props.get("LoadState", ""), props.get("ActiveState", "")
+    return props.get("LoadState", ""), props.get("ActiveState", ""), props.get("SubState", "")
 
 
-def guard_unit(read_state: Callable[[], tuple[str, str]]) -> None:
+def guard_unit(read_state: Callable[[], tuple[str, str, str]]) -> None:
     """Refuse unless the unit is LOADED in this manager and inactive or failed. A unit
     the manager cannot see reads ``ActiveState=inactive`` too (``LoadState=not-found``,
     measured on gmk 2026-10-07), so inactive alone proves nothing."""
-    load, active = read_state()
+    load, active, sub = read_state()
+    seen = f"{UNIT} LoadState={load or '?'} ActiveState={active or '?'} SubState={sub or '?'}"
     if load != "loaded":
         raise Refused(
-            f"{UNIT} is not visible to this user's manager (LoadState={load or 'unreadable'}): "
-            "run this as the user whose systemd --user runs the weekly round"
+            f"the weekly round unit is not visible to this user's manager ({seen}): run "
+            "this as the user whose systemd --user runs the weekly round"
         )
     if active not in ("inactive", "failed"):
-        raise Refused(f"{UNIT} is {active or 'unreadable'}: the weekly round may be running")
+        raise Refused(f"the weekly round unit may be running ({seen})")
+    guard_ok("unit", seen)
 
 
 @contextlib.contextmanager
@@ -197,6 +218,7 @@ def exclusive_lock(state_path: Path) -> Iterator[None]:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise Refused(f"another re-score holds {lock}") from exc
+        guard_ok("lock", f"held exclusively: {lock}")
         yield
     finally:
         os.close(fd)
@@ -364,7 +386,7 @@ def main(
     tournament: Any = None,
     registry: Any = None,
     runner: Callable[[list[str]], tuple[int, str]] | None = None,
-    unit_state: Callable[[], tuple[str, str]] = read_unit_state,
+    unit_state: Callable[[], tuple[str, str, str]] = read_unit_state,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     db: Any = None,
 ) -> int:
@@ -394,6 +416,7 @@ def main(
             )
         state_path = Path(tournament.state_path).resolve()
         if args.dry_run:
+            print("[rescore] guard lock: skipped (a dry run takes no lock and writes nothing)")
             return _rescore(args, key, tournament, state_path, runner, unit_state, now, db)
         with exclusive_lock(state_path):
             return _rescore(args, key, tournament, state_path, runner, unit_state, now, db)
@@ -408,21 +431,26 @@ def _rescore(
     tournament: Any,
     state_path: Path,
     runner: Callable[[list[str]], tuple[int, str]] | None,
-    unit_state: Callable[[], tuple[str, str]],
+    unit_state: Callable[[], tuple[str, str, str]],
     now: Callable[[], datetime],
     db: Any,
 ) -> int:
     # Read under the lock: the state the tournament loaded at construction may predate it.
     tournament.state = type(tournament.state).load(state_path)
-    if key not in tournament.state.family_matrices:
-        raise Refused(f"no recorded round at {key} in {state_path}")
+    recorded = sorted(tournament.state.family_matrices)
+    if key not in recorded:
+        raise Refused(f"no recorded round at {key} in {state_path} (recorded: {recorded})")
+    guard_ok("round", f"a matrix recorded at {key}")
     guard_later_rounds(tournament, key)
     guard_unit(unit_state)
     k, digests = family_evidence(tournament, args.expect_digests)
     if (refusal := baseline_refused(tournament)) is not None:
         raise Refused(f"the round would refuse: {refusal}")
-    if existing := sorted(state_path.parent.glob(f"{state_path.stem}.pre-rescore-*")):
+    guard_ok("baseline_refusal", "None")
+    pattern = f"{state_path.stem}.pre-rescore-*"
+    if existing := sorted(state_path.parent.glob(pattern)):
         raise Refused(f"a pre-rescore backup already exists: {existing[0]}")
+    guard_ok("backup", f"no {pattern} in {state_path.parent}")
     persisted = copy.deepcopy(tournament.state.family_matrices[key])
     crit_before, n_before = matrix_crit(persisted, key)
     print(f"[rescore] {key}: recorded matrix {n_before} θ, crit {crit_before:.4f}; K={k}")
