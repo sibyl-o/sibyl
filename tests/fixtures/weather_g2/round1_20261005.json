@@ -1,0 +1,4282 @@
+{
+ "events": {
+  "WX:DAILY_HIGH:2026-09-28:CHI": {
+   "captures": {
+    "KXHIGHCHI-26SEP28-B69.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP28-B71.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP28-B73.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHCHI-26SEP28-B75.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP28-T69": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP28-T76": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHCHI-26SEP28-B69.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:CHI",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.136377017415404,
+     "quote_ask_cents": 7,
+     "quote_bid_cents": 6,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP28-B71.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:CHI",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.030461743555088017,
+     "quote_ask_cents": 35,
+     "quote_bid_cents": 34,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP28-B73.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:CHI",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.029147190923722047,
+     "quote_ask_cents": 54,
+     "quote_bid_cents": 52,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP28-B75.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:CHI",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 2.433429052303704e-06,
+     "quote_ask_cents": 6,
+     "quote_bid_cents": 5,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP28-T69",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:CHI",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.6923476332791085,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP28-T76",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:CHI",
+     "predicted_at": "2026-09-28T00:57:26.317582+00:00",
+     "predicted_prob": 0.10215575034335944,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-28:DEN": {
+   "captures": {
+    "KXHIGHDEN-26SEP28-B73.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP28-B75.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP28-B77.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP28-B79.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP28-T73": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHDEN-26SEP28-T80": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHDEN-26SEP28-B73.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:DEN",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.00030118834869719,
+     "quote_ask_cents": 26,
+     "quote_bid_cents": 25,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP28-B75.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:DEN",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.012893155727979444,
+     "quote_ask_cents": 23,
+     "quote_bid_cents": 22,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP28-B77.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:DEN",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.21335514127864985,
+     "quote_ask_cents": 13,
+     "quote_bid_cents": 12,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP28-B79.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:DEN",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.49086929501127197,
+     "quote_ask_cents": 10,
+     "quote_bid_cents": 9,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP28-T73",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:DEN",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.001385115860592201,
+     "quote_ask_cents": 28,
+     "quote_bid_cents": 26,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP28-T80",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:DEN",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.28119610377280935,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-28:LAX": {
+   "captures": {
+    "KXHIGHLAX-26SEP28-B76.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHLAX-26SEP28-B78.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP28-B80.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP28-B82.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP28-T76": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP28-T83": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHLAX-26SEP28-B76.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:LAX",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.2030382255224671,
+     "quote_ask_cents": 8,
+     "quote_bid_cents": 7,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP28-B78.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:LAX",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.1767000944096391,
+     "quote_ask_cents": 44,
+     "quote_bid_cents": 43,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP28-B80.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:LAX",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.07999651670633838,
+     "quote_ask_cents": 39,
+     "quote_bid_cents": 37,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP28-B82.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:LAX",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.012601647176874675,
+     "quote_ask_cents": 9,
+     "quote_bid_cents": 8,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP28-T76",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:LAX",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.4435946128789241,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP28-T83",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:LAX",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.08406890330575666,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-28:MIA": {
+   "captures": {
+    "KXHIGHMIA-26SEP28-B83.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP28-B85.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP28-B87.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP28-B89.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHMIA-26SEP28-T83": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP28-T90": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHMIA-26SEP28-B85.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:MIA",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.23459676833857196,
+     "quote_ask_cents": 5,
+     "quote_bid_cents": 4,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP28-B87.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:MIA",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.11144499467807834,
+     "quote_ask_cents": 14,
+     "quote_bid_cents": 13,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP28-B89.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:MIA",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.04989488109834275,
+     "quote_ask_cents": 42,
+     "quote_bid_cents": 41,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP28-T90",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:MIA",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.10240059774488394,
+     "quote_ask_cents": 46,
+     "quote_bid_cents": 45,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP28-B83.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:MIA",
+     "predicted_at": "2026-09-27T18:56:03.182991+00:00",
+     "predicted_prob": 0.2741374846330005,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP28-T83",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:MIA",
+     "predicted_at": "2026-09-27T18:56:03.182991+00:00",
+     "predicted_prob": 0.4719143029371117,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-28:NY": {
+   "captures": {
+    "KXHIGHNY-26SEP28-B64.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP28-B66.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP28-B68.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP28-T64": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHNY-26SEP28-B64.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:NY",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.03617073797420242,
+     "quote_ask_cents": 19,
+     "quote_bid_cents": 18,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP28-B66.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:NY",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.0007500588586144552,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP28-T64",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:NY",
+     "predicted_at": "2026-09-28T12:58:19.621037+00:00",
+     "predicted_prob": 0.8227481682896621,
+     "quote_ask_cents": 81,
+     "quote_bid_cents": 80,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP28-B68.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-28:NY",
+     "predicted_at": "2026-09-28T00:57:26.317582+00:00",
+     "predicted_prob": 9.499367141507786e-07,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-29:CHI": {
+   "captures": {
+    "KXHIGHCHI-26SEP29-B74.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP29-B76.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP29-B78.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP29-B80.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHCHI-26SEP29-T74": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP29-T81": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHCHI-26SEP29-B74.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:CHI",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.500620548024668,
+     "quote_ask_cents": 9,
+     "quote_bid_cents": 8,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP29-B76.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:CHI",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.1196673088037,
+     "quote_ask_cents": 44,
+     "quote_bid_cents": 43,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP29-B78.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:CHI",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.025894701907735407,
+     "quote_ask_cents": 46,
+     "quote_bid_cents": 45,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP29-B80.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:CHI",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.038478727402733615,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP29-T74",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:CHI",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.21318165865806193,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP29-T81",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:CHI",
+     "predicted_at": "2026-09-29T20:36:27.508673+00:00",
+     "predicted_prob": 0.10215575034335944,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-29:DEN": {
+   "captures": {
+    "KXHIGHDEN-26SEP29-B65.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP29-B67.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP29-B69.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP29-B71.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHDEN-26SEP29-T65": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP29-T72": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHDEN-26SEP29-B65.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:DEN",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.0008788056795723254,
+     "quote_ask_cents": 8,
+     "quote_bid_cents": 5,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP29-B67.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:DEN",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.017920749167375627,
+     "quote_ask_cents": 22,
+     "quote_bid_cents": 21,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP29-B69.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:DEN",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.14323255890589415,
+     "quote_ask_cents": 42,
+     "quote_bid_cents": 41,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP29-B71.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:DEN",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.5360013518051788,
+     "quote_ask_cents": 23,
+     "quote_bid_cents": 18,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP29-T65",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:DEN",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.001398279174174677,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP29-T72",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:DEN",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.3005682552678044,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-29:LAX": {
+   "captures": {
+    "KXHIGHLAX-26SEP29-B80.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP29-B82.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHLAX-26SEP29-B84.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP29-B86.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP29-T80": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP29-T87": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHLAX-26SEP29-B80.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:LAX",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.002716040752157367,
+     "quote_ask_cents": 8,
+     "quote_bid_cents": 7,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP29-B82.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:LAX",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.04047696157539493,
+     "quote_ask_cents": 24,
+     "quote_bid_cents": 23,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP29-B84.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:LAX",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.14474294455902703,
+     "quote_ask_cents": 35,
+     "quote_bid_cents": 34,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP29-B86.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:LAX",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.5871571268207282,
+     "quote_ask_cents": 25,
+     "quote_bid_cents": 24,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP29-T80",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:LAX",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.0009199115780000877,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP29-T87",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:LAX",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.2239870147146924,
+     "quote_ask_cents": 14,
+     "quote_bid_cents": 13,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-29:MIA": {
+   "captures": {
+    "KXHIGHMIA-26SEP29-B83.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP29-B85.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHMIA-26SEP29-B87.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP29-B89.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP29-T83": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP29-T90": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHMIA-26SEP29-B83.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:MIA",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.09288708024454817,
+     "quote_ask_cents": 16,
+     "quote_bid_cents": 15,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP29-B85.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:MIA",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.04433504324900586,
+     "quote_ask_cents": 39,
+     "quote_bid_cents": 38,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP29-B87.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:MIA",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 9.20744480846919e-05,
+     "quote_ask_cents": 42,
+     "quote_bid_cents": 41,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP29-B89.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:MIA",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 2.552394404858882e-07,
+     "quote_ask_cents": 8,
+     "quote_bid_cents": 7,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP29-T83",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:MIA",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.7605297978406049,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP29-T90",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:MIA",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.10215574897831586,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-29:NY": {
+   "captures": {
+    "KXHIGHNY-26SEP29-B69.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHNY-26SEP29-B71.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP29-B73.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP29-B75.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP29-T69": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHNY-26SEP29-B69.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:NY",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.11144499467807834,
+     "quote_ask_cents": 51,
+     "quote_bid_cents": 50,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP29-B71.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:NY",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.05489662929676345,
+     "quote_ask_cents": 36,
+     "quote_bid_cents": 35,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP29-B73.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:NY",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.002138027476533258,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP29-T69",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:NY",
+     "predicted_at": "2026-09-29T13:02:30.921592+00:00",
+     "predicted_prob": 0.736259526478695,
+     "quote_ask_cents": 15,
+     "quote_bid_cents": 14,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP29-B75.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-29:NY",
+     "predicted_at": "2026-09-28T18:53:50.651277+00:00",
+     "predicted_prob": 6.891736441162755e-05,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-30:CHI": {
+   "captures": {
+    "KXHIGHCHI-26SEP30-B69.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHCHI-26SEP30-B71.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP30-B73.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP30-B75.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP30-T69": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26SEP30-T76": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHCHI-26SEP30-B69.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:CHI",
+     "predicted_at": "2026-09-30T14:44:40.350970+00:00",
+     "predicted_prob": 0.16116453799649577,
+     "quote_ask_cents": 84,
+     "quote_bid_cents": 83,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP30-B71.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:CHI",
+     "predicted_at": "2026-09-30T14:44:40.350970+00:00",
+     "predicted_prob": 0.27922144582779856,
+     "quote_ask_cents": 17,
+     "quote_bid_cents": 16,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP30-B73.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:CHI",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 0.0009273386765601688,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP30-B75.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:CHI",
+     "predicted_at": "2026-09-30T07:59:58.020391+00:00",
+     "predicted_prob": 6.402485672185598e-08,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP30-T69",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:CHI",
+     "predicted_at": "2026-09-30T05:55:53.297043+00:00",
+     "predicted_prob": 0.6010843899391255,
+     "quote_ask_cents": 14,
+     "quote_bid_cents": 8,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26SEP30-T76",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:CHI",
+     "predicted_at": "2026-09-29T20:36:27.508673+00:00",
+     "predicted_prob": 0.1021557492952382,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-30:DEN": {
+   "captures": {
+    "KXHIGHDEN-26SEP30-B59.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP30-B61.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP30-B63.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHDEN-26SEP30-B65.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP30-T59": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26SEP30-T66": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHDEN-26SEP30-B65.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:DEN",
+     "predicted_at": "2026-09-30T15:12:50.451604+00:00",
+     "predicted_prob": 0.008063211066125175,
+     "quote_ask_cents": 28,
+     "quote_bid_cents": 28,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP30-B59.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:DEN",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 1.8104991639233958e-07,
+     "quote_ask_cents": 6,
+     "quote_bid_cents": 5,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP30-B61.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:DEN",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 1.294041887034414e-05,
+     "quote_ask_cents": 10,
+     "quote_bid_cents": 9,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP30-B63.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:DEN",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 0.0004135967552233444,
+     "quote_ask_cents": 39,
+     "quote_bid_cents": 34,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP30-T59",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:DEN",
+     "predicted_at": "2026-09-30T07:02:25.964357+00:00",
+     "predicted_prob": 0.000763670358223667,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26SEP30-T66",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:DEN",
+     "predicted_at": "2026-09-30T22:07:11.443000+00:00",
+     "predicted_prob": 0.9168064459945765,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-30:LAX": {
+   "captures": {
+    "KXHIGHLAX-26SEP30-B78.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP30-B80.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHLAX-26SEP30-B82.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP30-B84.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP30-T78": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26SEP30-T85": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHLAX-26SEP30-B78.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:LAX",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 0.3133464792481897,
+     "quote_ask_cents": 10,
+     "quote_bid_cents": 9,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP30-B80.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:LAX",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 0.3477925496744962,
+     "quote_ask_cents": 33,
+     "quote_bid_cents": 32,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP30-B82.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:LAX",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 0.16116453799649577,
+     "quote_ask_cents": 44,
+     "quote_bid_cents": 43,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP30-B84.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:LAX",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 0.07230194756074948,
+     "quote_ask_cents": 14,
+     "quote_bid_cents": 13,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP30-T78",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:LAX",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 0.009201269791137667,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26SEP30-T85",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:LAX",
+     "predicted_at": "2026-09-30T16:44:48.116492+00:00",
+     "predicted_prob": 0.09619321572893119,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-30:MIA": {
+   "captures": {
+    "KXHIGHMIA-26SEP30-B82.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP30-B84.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHMIA-26SEP30-B86.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP30-B88.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP30-T82": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26SEP30-T89": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHMIA-26SEP30-B82.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:MIA",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.48827924040324316,
+     "quote_ask_cents": 13,
+     "quote_bid_cents": 12,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP30-B84.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:MIA",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.13607863900292982,
+     "quote_ask_cents": 33,
+     "quote_bid_cents": 32,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP30-B86.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:MIA",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.03326275496593034,
+     "quote_ask_cents": 38,
+     "quote_bid_cents": 37,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP30-B88.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:MIA",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.0007338022704887481,
+     "quote_ask_cents": 19,
+     "quote_bid_cents": 18,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP30-T89",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:MIA",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.14033212287206331,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26SEP30-T82",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:MIA",
+     "predicted_at": "2026-09-30T12:33:57.570246+00:00",
+     "predicted_prob": 0.020071115837591802,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-09-30:NY": {
+   "captures": {
+    "KXHIGHNY-26SEP30-B72.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP30-B74.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHNY-26SEP30-B76.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP30-B78.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26SEP30-T72": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHNY-26SEP30-B72.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.07230194756074948,
+     "quote_ask_cents": 50,
+     "quote_bid_cents": 49,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP30-B74.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.0009273386765601688,
+     "quote_ask_cents": 38,
+     "quote_bid_cents": 37,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP30-B76.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 5.9985175226012766e-06,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP30-B78.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.017556582461381948,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26SEP30-T72",
+     "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+     "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+     "predicted_prob": 0.8315048367103193,
+     "quote_ask_cents": 8,
+     "quote_bid_cents": 7,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-01:CHI": {
+   "captures": {
+    "KXHIGHCHI-26OCT01-B69.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT01-B71.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHCHI-26OCT01-B73.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT01-B75.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT01-T69": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT01-T76": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHCHI-26OCT01-B69.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:CHI",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.04890489861382519,
+     "quote_ask_cents": 13,
+     "quote_bid_cents": 12,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT01-B71.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:CHI",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.14174377927726345,
+     "quote_ask_cents": 34,
+     "quote_bid_cents": 33,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT01-B73.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:CHI",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.576577997385161,
+     "quote_ask_cents": 34,
+     "quote_bid_cents": 33,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT01-B75.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:CHI",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.06609710267088967,
+     "quote_ask_cents": 15,
+     "quote_bid_cents": 14,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT01-T69",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:CHI",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.00725560760812638,
+     "quote_ask_cents": 5,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT01-T76",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:CHI",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.1594206144447343,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-01:DEN": {
+   "captures": {
+    "KXHIGHDEN-26OCT01-B66.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT01-B68.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT01-B70.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHDEN-26OCT01-B72.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT01-T66": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT01-T73": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHDEN-26OCT01-B66.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:DEN",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.013271530787356878,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT01-B68.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:DEN",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.3142137642163231,
+     "quote_ask_cents": 26,
+     "quote_bid_cents": 25,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT01-B70.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:DEN",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.10724638117254492,
+     "quote_ask_cents": 50,
+     "quote_bid_cents": 48,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT01-B72.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:DEN",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.28715544400064097,
+     "quote_ask_cents": 21,
+     "quote_bid_cents": 20,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT01-T66",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:DEN",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.0028270087733445193,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT01-T73",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:DEN",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.27528587104978963,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-01:LAX": {
+   "captures": {
+    "KXHIGHLAX-26OCT01-B79.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT01-B81.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT01-B83.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT01-B85.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT01-T79": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHLAX-26OCT01-T86": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHLAX-26OCT01-B79.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:LAX",
+     "predicted_at": "2026-10-01T16:39:34.720811+00:00",
+     "predicted_prob": 0.07041270109987956,
+     "quote_ask_cents": 49,
+     "quote_bid_cents": 48,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT01-B81.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:LAX",
+     "predicted_at": "2026-10-01T16:39:34.720811+00:00",
+     "predicted_prob": 0.0006667189854350636,
+     "quote_ask_cents": 18,
+     "quote_bid_cents": 16,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT01-B83.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:LAX",
+     "predicted_at": "2026-10-01T16:39:34.720811+00:00",
+     "predicted_prob": 3.964018518098911e-06,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT01-B85.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:LAX",
+     "predicted_at": "2026-10-01T16:39:34.720811+00:00",
+     "predicted_prob": 0.021029998698166616,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT01-T79",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:LAX",
+     "predicted_at": "2026-10-01T16:39:34.720811+00:00",
+     "predicted_prob": 0.8249967518287888,
+     "quote_ask_cents": 28,
+     "quote_bid_cents": 28,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT01-T86",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:LAX",
+     "predicted_at": "2026-10-01T07:08:22.774296+00:00",
+     "predicted_prob": 0.08288986536839103,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-01:MIA": {
+   "captures": {
+    "KXHIGHMIA-26OCT01-B83.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "yes"
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHMIA-26OCT01-B85.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT01-B87.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT01-B89.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT01-T83": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT01-T90": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHMIA-26OCT01-B83.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:MIA",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.596054074484465,
+     "quote_ask_cents": 63,
+     "quote_bid_cents": 62,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT01-B85.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:MIA",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.10527759487051302,
+     "quote_ask_cents": 31,
+     "quote_bid_cents": 30,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT01-B87.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:MIA",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.050569325026900674,
+     "quote_ask_cents": 11,
+     "quote_bid_cents": 10,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT01-B89.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:MIA",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.00017101188258408784,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT01-T83",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:MIA",
+     "predicted_at": "2026-10-01T12:36:42.697178+00:00",
+     "predicted_prob": 0.632919556950023,
+     "quote_ask_cents": 9,
+     "quote_bid_cents": 8,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT01-T90",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:MIA",
+     "predicted_at": "2026-10-01T13:08:53.001202+00:00",
+     "predicted_prob": 0.11144324736117506,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-01:NY": {
+   "captures": {
+    "KXHIGHNY-26OCT01-B75.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "yes"
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHNY-26OCT01-B77.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT01-B79.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT01-B81.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT01-T75": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHNY-26OCT01-B75.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:NY",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.2632031756082729,
+     "quote_ask_cents": 49,
+     "quote_bid_cents": 48,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT01-B77.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:NY",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.1282143671237776,
+     "quote_ask_cents": 38,
+     "quote_bid_cents": 36,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT01-B79.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:NY",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.03839421162734322,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT01-T75",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:NY",
+     "predicted_at": "2026-10-01T13:48:26.407602+00:00",
+     "predicted_prob": 0.4514643221548895,
+     "quote_ask_cents": 13,
+     "quote_bid_cents": 11,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT01-B81.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-01:NY",
+     "predicted_at": "2026-10-01T16:39:34.720811+00:00",
+     "predicted_prob": 0.01203022888870535,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-02:CHI": {
+   "captures": {
+    "KXHIGHCHI-26OCT02-B61.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT02-B63.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT02-B65.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHCHI-26OCT02-B67.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT02-T61": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT02-T68": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHCHI-26OCT02-B61.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:CHI",
+     "predicted_at": "2026-10-02T12:35:19.384437+00:00",
+     "predicted_prob": 0.15029260238495973,
+     "quote_ask_cents": 7,
+     "quote_bid_cents": 5,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT02-B63.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:CHI",
+     "predicted_at": "2026-10-02T12:35:19.384437+00:00",
+     "predicted_prob": 0.04085193146443872,
+     "quote_ask_cents": 43,
+     "quote_bid_cents": 42,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT02-B65.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:CHI",
+     "predicted_at": "2026-10-02T12:35:19.384437+00:00",
+     "predicted_prob": 0.04265579772119839,
+     "quote_ask_cents": 48,
+     "quote_bid_cents": 46,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT02-B67.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:CHI",
+     "predicted_at": "2026-10-02T12:35:19.384437+00:00",
+     "predicted_prob": 7.141620335632259e-06,
+     "quote_ask_cents": 7,
+     "quote_bid_cents": 6,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT02-T61",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:CHI",
+     "predicted_at": "2026-10-01T21:07:27.081467+00:00",
+     "predicted_prob": 0.3659951514042983,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT02-T68",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:CHI",
+     "predicted_at": "2026-10-02T19:07:23.753000+00:00",
+     "predicted_prob": 0.11144660341603463,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-02:DEN": {
+   "captures": {
+    "KXHIGHDEN-26OCT02-B77.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT02-B79.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT02-B81.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHDEN-26OCT02-B83.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT02-T77": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT02-T84": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHDEN-26OCT02-B77.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:DEN",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 7.141620335660015e-06,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT02-B79.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:DEN",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.023204293418706556,
+     "quote_ask_cents": 12,
+     "quote_bid_cents": 11,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT02-B81.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:DEN",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.43634467429343493,
+     "quote_ask_cents": 45,
+     "quote_bid_cents": 44,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT02-B83.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:DEN",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.15029260238495978,
+     "quote_ask_cents": 40,
+     "quote_bid_cents": 39,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT02-T77",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:DEN",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.0024730775107135727,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT02-T84",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:DEN",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.3876782107718495,
+     "quote_ask_cents": 5,
+     "quote_bid_cents": 4,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-02:LAX": {
+   "captures": {
+    "KXHIGHLAX-26OCT02-B85.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT02-B87.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "yes"
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHLAX-26OCT02-B89.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT02-B91.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT02-T85": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT02-T92": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHLAX-26OCT02-B85.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:LAX",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.15029260238495978,
+     "quote_ask_cents": 22,
+     "quote_bid_cents": 21,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT02-B87.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:LAX",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.18856681119177787,
+     "quote_ask_cents": 35,
+     "quote_bid_cents": 34,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT02-B89.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:LAX",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.10690678289028617,
+     "quote_ask_cents": 15,
+     "quote_bid_cents": 14,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT02-B91.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:LAX",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.007415317997242418,
+     "quote_ask_cents": 10,
+     "quote_bid_cents": 9,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT02-T85",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:LAX",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.4620291868431907,
+     "quote_ask_cents": 12,
+     "quote_bid_cents": 11,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT02-T92",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:LAX",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.08478929869254304,
+     "quote_ask_cents": 11,
+     "quote_bid_cents": 10,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-02:MIA": {
+   "captures": {
+    "KXHIGHMIA-26OCT02-B85.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT02-B87.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "yes"
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHMIA-26OCT02-B89.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "determined",
+      "no"
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT02-B91.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT02-T85": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT02-T92": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHMIA-26OCT02-B85.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:MIA",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.17518617856076238,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT02-B87.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:MIA",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.05714883161747472,
+     "quote_ask_cents": 34,
+     "quote_bid_cents": 32,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT02-B89.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:MIA",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.049334951449216374,
+     "quote_ask_cents": 56,
+     "quote_bid_cents": 55,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT02-B91.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:MIA",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 2.2026756305623674e-05,
+     "quote_ask_cents": 9,
+     "quote_bid_cents": 8,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT02-T85",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:MIA",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.6123217892281505,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT02-T92",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:MIA",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.1059862223880904,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-02:NY": {
+   "captures": {
+    "KXHIGHNY-26OCT02-B81.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT02-B83.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHNY-26OCT02-B85.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT02-B87.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT02-T81": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT02-T88": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHNY-26OCT02-B81.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:NY",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.0918969622394975,
+     "quote_ask_cents": 24,
+     "quote_bid_cents": 23,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT02-B83.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:NY",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.2113866025934772,
+     "quote_ask_cents": 57,
+     "quote_bid_cents": 56,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT02-B85.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:NY",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.14106063395054325,
+     "quote_ask_cents": 18,
+     "quote_bid_cents": 17,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT02-B87.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:NY",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.00892842864599297,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT02-T81",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:NY",
+     "predicted_at": "2026-10-02T13:02:07.983469+00:00",
+     "predicted_prob": 0.442635888656868,
+     "quote_ask_cents": 5,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT02-T88",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-02:NY",
+     "predicted_at": "2026-10-01T18:55:48.165161+00:00",
+     "predicted_prob": 0.10392519807994875,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-03:CHI": {
+   "captures": {
+    "KXHIGHCHI-26OCT03-B64.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT03-B66.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT03-B68.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT03-B70.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHCHI-26OCT03-T64": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHCHI-26OCT03-T71": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHCHI-26OCT03-B64.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:CHI",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.09906221749162569,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT03-B66.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:CHI",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.02380201877843252,
+     "quote_ask_cents": 41,
+     "quote_bid_cents": 38,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT03-B68.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:CHI",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.041857694860013575,
+     "quote_ask_cents": 50,
+     "quote_bid_cents": 47,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT03-B70.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:CHI",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 8.443881903408279e-07,
+     "quote_ask_cents": 13,
+     "quote_bid_cents": 12,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT03-T64",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:CHI",
+     "predicted_at": "2026-10-03T01:08:46.070383+00:00",
+     "predicted_prob": 0.801233172184088,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHCHI-26OCT03-T71",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:CHI",
+     "predicted_at": "2026-10-03T19:14:27.497472+00:00",
+     "predicted_prob": 0.1114427497711092,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-03:DEN": {
+   "captures": {
+    "KXHIGHDEN-26OCT03-B81.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT03-B83.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHDEN-26OCT03-B85.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT03-B87.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT03-T81": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHDEN-26OCT03-T88": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHDEN-26OCT03-B81.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:DEN",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.09906221749162519,
+     "quote_ask_cents": 10,
+     "quote_bid_cents": 9,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT03-B83.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:DEN",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.24029883778801514,
+     "quote_ask_cents": 72,
+     "quote_bid_cents": 70,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT03-B85.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:DEN",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.1399394440303155,
+     "quote_ask_cents": 17,
+     "quote_bid_cents": 15,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT03-B87.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:DEN",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.007618343129256772,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT03-T81",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:DEN",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.4015037507440362,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHDEN-26OCT03-T88",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:DEN",
+     "predicted_at": "2026-10-03T05:44:42.924512+00:00",
+     "predicted_prob": 0.11157740681675117,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-03:LAX": {
+   "captures": {
+    "KXHIGHLAX-26OCT03-B91.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT03-B93.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT03-B95.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT03-B97.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT03-T91": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHLAX-26OCT03-T98": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHLAX-26OCT03-B91.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:LAX",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 7.376577126905204e-11,
+     "quote_ask_cents": 4,
+     "quote_bid_cents": 3,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT03-B93.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:LAX",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 1.616022744510559e-07,
+     "quote_ask_cents": 6,
+     "quote_bid_cents": 5,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT03-B95.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:LAX",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 6.348176001691463e-05,
+     "quote_ask_cents": 10,
+     "quote_bid_cents": 7,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT03-B97.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:LAX",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.17333709461230118,
+     "quote_ask_cents": 28,
+     "quote_bid_cents": 27,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT03-T91",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:LAX",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.0033038162355593093,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHLAX-26OCT03-T98",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:LAX",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.8232954457160824,
+     "quote_ask_cents": 59,
+     "quote_bid_cents": 57,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-03:MIA": {
+   "captures": {
+    "KXHIGHMIA-26OCT03-B86.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHMIA-26OCT03-B88.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT03-B90.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT03-B92.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT03-T86": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHMIA-26OCT03-T93": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHMIA-26OCT03-B86.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:MIA",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.10637094115884443,
+     "quote_ask_cents": 22,
+     "quote_bid_cents": 21,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT03-B88.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:MIA",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.05375567148843767,
+     "quote_ask_cents": 59,
+     "quote_bid_cents": 56,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT03-B90.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:MIA",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.007796469303680151,
+     "quote_ask_cents": 20,
+     "quote_bid_cents": 19,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT03-B92.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:MIA",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 1.1603123376280333e-06,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT03-T86",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:MIA",
+     "predicted_at": "2026-10-02T19:07:23.753000+00:00",
+     "predicted_prob": 0.7621743090752533,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHMIA-26OCT03-T93",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:MIA",
+     "predicted_at": "2026-10-03T01:08:46.070383+00:00",
+     "predicted_prob": 0.103919860669629,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  },
+  "WX:DAILY_HIGH:2026-10-03:NY": {
+   "captures": {
+    "KXHIGHNY-26OCT03-B68.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT03-B70.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "yes"
+     ]
+    ],
+    "KXHIGHNY-26OCT03-B72.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT03-B74.5": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT03-T68": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ],
+    "KXHIGHNY-26OCT03-T75": [
+     [
+      "active",
+      ""
+     ],
+     [
+      "closed",
+      ""
+     ],
+     [
+      "finalized",
+      "no"
+     ]
+    ]
+   },
+   "rows": [
+    {
+     "contract_id": "KXHIGHNY-26OCT03-B68.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:NY",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.4222572142929285,
+     "quote_ask_cents": 7,
+     "quote_bid_cents": 6,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT03-B70.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:NY",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.1432573671079962,
+     "quote_ask_cents": 59,
+     "quote_bid_cents": 56,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT03-B72.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:NY",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.19366965666969063,
+     "quote_ask_cents": 35,
+     "quote_bid_cents": 33,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT03-B74.5",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:NY",
+     "predicted_at": "2026-10-03T13:12:40.856319+00:00",
+     "predicted_prob": 0.09578466378989844,
+     "quote_ask_cents": 3,
+     "quote_bid_cents": 2,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT03-T68",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:NY",
+     "predicted_at": "2026-10-03T01:08:46.070383+00:00",
+     "predicted_prob": 0.03674166825987524,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    },
+    {
+     "contract_id": "KXHIGHNY-26OCT03-T75",
+     "event_ticker": "WX:DAILY_HIGH:2026-10-03:NY",
+     "predicted_at": "2026-10-03T01:08:46.070383+00:00",
+     "predicted_prob": 0.10578433498982988,
+     "quote_ask_cents": 2,
+     "quote_bid_cents": 1,
+     "side": "yes"
+    }
+   ]
+  }
+ },
+ "round_at": "2026-10-05T06:44:27.793532+00:00"
+}
