@@ -877,7 +877,21 @@ def main() -> int:
     parser.add_argument(
         "--skip-promote",
         action="store_true",
-        help="Score rounds but do not run auto_promote_eligible afterward.",
+        help=(
+            "Score rounds but do not run auto_promote_eligible afterward. It still "
+            "drains the research queue, prunes, and archives a refused run."
+        ),
+    )
+    parser.add_argument(
+        "--scores-only",
+        action="store_true",
+        help=(
+            "All-active only: score the roster and record the round's family matrix, "
+            "and nothing else: no family registration, no research-queue drain, no "
+            "prune, no R2 measurement, no promotion, and a baseline refusal exits 1 "
+            "without archiving a run. For re-scoring a recorded round at its own "
+            "--as-of (scripts/weather_rescore_round.py; ADR-026 amendment 2026-10-07)."
+        ),
     )
     parser.add_argument(
         "--all-active",
@@ -921,6 +935,12 @@ def main() -> int:
         parser.error("--models-root is only used with --register-weather-family")
     if args.domain == "weather" and not args.all_active:
         parser.error(WEATHER_TICKET_MODE_REFUSAL)
+    if args.scores_only:
+        if not args.all_active:
+            parser.error("--scores-only requires --all-active")
+        if args.register_weather_family:
+            parser.error("--scores-only never registers: drop --register-weather-family")
+        args.skip_promote = True
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -966,7 +986,12 @@ def main() -> int:
     if refusal is not None:
         print(f"[tour-round] REFUSED domain={args.domain}: {refusal['detail']}", file=sys.stderr)
         recorded = False
-        if args.all_active and not args.dry_run and hasattr(tournament, "record_refused_run"):
+        if (
+            args.all_active
+            and not args.dry_run
+            and not args.scores_only
+            and hasattr(tournament, "record_refused_run")
+        ):
             try:
                 from sibyl.models.registry import ModelRegistry
 
@@ -1041,8 +1066,8 @@ def main() -> int:
         # the tickets only need closing — NOT re-scoring by a separate
         # ticket-mode runner (which would double-count rounds). Best-effort:
         # queue unavailable → log + skip, scoring still stands. Skipped in
-        # dry-run + when --skip-promote signals a read-only pass.
-        if not args.dry_run:
+        # --dry-run and --scores-only; --skip-promote alone STILL drains.
+        if not args.dry_run and not args.scores_only:
             scored = {o.challenger_name for o in outcomes if o.challenger_name and not o.skipped}
             try:
                 ticket_drain = complete_pending_tickets(
@@ -1113,7 +1138,8 @@ def main() -> int:
     # Free max_active slots: deactivate challengers that have had a fair shot
     # (>=4 rounds) and are still losing to baseline, so the HYPOTHESIS backlog
     # can register fresh challengers next converter run (audit 2026-06-09 #2).
-    if not args.dry_run:
+    # Not under --scores-only: a re-score must not change the roster.
+    if not args.dry_run and not args.scores_only:
         try:
             # The registry is how the deactivation archive reaches a database:
             # the archive refuses the ambient pool, so WITHOUT one every prune
@@ -1177,6 +1203,7 @@ def main() -> int:
                 "promote": promote_summary,
                 "ticket_drain": ticket_drain,
                 "dry_run": args.dry_run,
+                "scores_only": args.scores_only,
                 **({"weather_family": family} if family else {}),
             }
         )
