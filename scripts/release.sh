@@ -84,7 +84,10 @@ if git rev-parse "$TAG" >/dev/null 2>&1; then
     echo "error: tag '$TAG' already exists locally; delete with: git tag -d $TAG" >&2
     exit 1
 fi
-if git ls-remote --tags origin | grep -q "refs/tags/${TAG}$"; then
+# Drained, never `| grep -q` (#2492): grep -q exits at its first match, the producer
+# then takes SIGPIPE (141), and under pipefail the pipeline reads FALSE on a large input.
+# origin's tag list outgrows the buffer as releases accrue.
+if git ls-remote --tags origin | grep "refs/tags/${TAG}$" >/dev/null; then
     echo "error: tag '$TAG' already exists on origin; cannot re-release the same version" >&2
     exit 1
 fi

@@ -42,10 +42,16 @@ payload=""
 if [[ ! -t 0 ]]; then
     payload=$(cat 2>/dev/null || true)
 fi
-if [[ -z "${payload//[[:space:]]/}" ]]; then
+# "Is there anything but whitespace?" as a regex test that stops at the first
+# non-space character. `${payload//[[:space:]]/}` rebuilt the whole payload, and macOS's
+# /bin/bash 3.2 (which `#!/usr/bin/env bash` picks under a minimal PATH) took 24 s on a
+# 50 KB payload with spaces and over 30 s on 200 KB: past this hook's 30 s timeout, and a
+# timed-out hook does not block (#2492, measured 2026-10-07).
+_nonblank='[^[:space:]]'
+if [[ ! $payload =~ $_nonblank ]]; then
     payload="${CLAUDE_TOOL_INPUT:-}"
 fi
-if [[ -z "${payload//[[:space:]]/}" ]]; then
+if [[ ! $payload =~ $_nonblank ]]; then
     exit 0
 fi
 
@@ -74,7 +80,11 @@ _SEP='[[:space:]\\nrt]'
 _MERGE_TOKENS="gh${_SEP}+pr${_SEP}+merge|safe-merge|pulls/[0-9]+/merge"
 _ALL_TOKENS="${_MERGE_TOKENS}|gh${_SEP}+issue${_SEP}+create|systemctl"
 
-printf '%s' "$payload" | grep -qE "$_ALL_TOKENS"
+# Drained, never `| grep -q` (#2492): grep -q exits at its first match, the producer
+# then takes SIGPIPE (141), and under pipefail the pipeline reads FALSE on a large input.
+# Here a SIGPIPE read as "grep failed" and logged a false hook_error row (Python still
+# ran); at the no-python3 merge check below it read as "no merge" and failed OPEN.
+printf '%s' "$payload" | grep -E "$_ALL_TOKENS" >/dev/null
 grep_rc=$?
 if [[ "$grep_rc" == 1 ]]; then
     exit 0
@@ -90,7 +100,7 @@ fi
 py=$(command -v python3 2>/dev/null || true)
 if [[ -z "$py" ]]; then
     if [[ -z "${SIBYL_ACTION_PREDICATES_DISABLE:-}" ]] &&
-        printf '%s' "$payload" | grep -qE "$_MERGE_TOKENS"; then
+        printf '%s' "$payload" | grep -E "$_MERGE_TOKENS" >/dev/null; then
         hook_log_row action_predicates merge:prefilter_no_python3 \
             "python3 not on PATH; a merge cannot be verified" "$HOOK_OUTCOME_BLOCKED"
         echo "" >&2

@@ -141,7 +141,9 @@ if [ "${SIBYL_ANOMALY_AGENT_TRIAGE:-0}" = "1" ]; then
         # chat_actions for OPEN_TICKET/HALT). Exit 0 so systemd doesn't
         # mark the unit as failed — the journal carries the verdict trail,
         # operator-action items surface via Telegram approval flows.
-        if echo "$AGENT_OUT" | grep -qE '^anomaly [0-9]+ → (DISMISS|WATCH|OPEN_TICKET|HALT)'; then
+        # Drained, never `| grep -q` (#2492): a long agent transcript must not read
+        # "no verdicts".
+        if printf '%s\n' "$AGENT_OUT" | grep -E '^anomaly [0-9]+ → (DISMISS|WATCH|OPEN_TICKET|HALT)' >/dev/null; then
             echo "agent-triage:"
             echo "$AGENT_OUT"
             exit 0
