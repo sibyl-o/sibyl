@@ -37,6 +37,10 @@ _REWRITES = (
     ),
     (":/home/sibyl/.nvm/", ":{tmp}/nvm/"),
 )
+#: What the statements become FIRST. The "no gmk path left" check runs on this text, and
+#: only then do the sandbox's real paths go in: on CI the runners live under
+#: /home/sibyl/gh-runner-N, so the sandbox's own paths contain "/home/sibyl" (#2506 CI).
+_PLACEHOLDERS = {"logs": "@@SANDBOX_LOGS@@", "repo": "@@SANDBOX_REPO@@", "tmp": "@@SANDBOX_TMP@@"}
 #: With names this long, the routine's own RELATIVE listing (`ls -t reports/audit/*.json`
 #: from the repo) is 205 B a line: 800 reports print ~164 KB, over twice the 64 KiB pipe
 #: buffer (#2502 panel F2: the size is measured on that listing, not absolute paths).
@@ -55,17 +59,27 @@ def _stub(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+def _rewrite(text: str, logs: Path, repo: Path, tmp: Path) -> str:
+    """Each gmk statement becomes a placeholder; then no gmk path may be left in code; then
+    the placeholders become the sandbox's real paths, which may themselves contain
+    "/home/sibyl"."""
+    for old, new in _REWRITES:
+        assert text.count(old) == 1, (old, text.count(old))
+        text = text.replace(old, new.format(**_PLACEHOLDERS))
+    # Comment lines are skipped: a `# shellcheck source=/home/sibyl/…` hint is not code.
+    code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    assert not [line for line in code if "/home/sibyl" in line], "an unrewritten gmk path"
+    for key, real in (("logs", logs), ("repo", repo), ("tmp", tmp)):
+        text = text.replace(_PLACEHOLDERS[key], str(real))
+    assert "@@SANDBOX_" not in text
+    return text
+
+
 def _audit_sandbox(tmp_path: Path, n_older: int, newest: bool = True) -> tuple[Path, dict]:
     """The routine and its library copied into a sandbox whose repo holds `n_older` old
     reports plus (if `newest`) one newest report with totals ok=3 warn=0 block_deploy=0."""
     repo, logs, routines = tmp_path / "repo", tmp_path / "logs", tmp_path / "routines"
-    text = (_ROUTINES / "15-pipeline-audit.sh").read_text()
-    for old, new in _REWRITES:
-        assert text.count(old) == 1, (old, text.count(old))
-        text = text.replace(old, new.format(logs=logs, repo=repo, tmp=tmp_path))
-    # Comment lines are skipped: a `# shellcheck source=/home/sibyl/…` hint is not code.
-    code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-    assert not [line for line in code if "/home/sibyl" in line], "an unrewritten gmk path"
+    text = _rewrite((_ROUTINES / "15-pipeline-audit.sh").read_text(), logs, repo, tmp_path)
     routines.mkdir()
     script = routines / "15-pipeline-audit.sh"
     script.write_text(text)
@@ -161,3 +175,23 @@ def test_control_pipeline_audit_reads_the_newest_of_a_few_reports(tmp_path):
     res = _run(script, env)
     assert res.returncode == 0, (res.returncode, res.stderr[-600:])
     assert "complete  ok=3 warn=0 block_deploy=0" in res.stdout, res.stdout[-600:]
+
+
+def test_the_sandbox_runs_under_a_path_that_contains_home_sibyl(tmp_path):
+    """#2506 CI: the runners' temp dirs are under /home/sibyl/gh-runner-N. Checked AFTER the
+    substitution, the sandbox's own paths read as an unrewritten gmk path, and all four
+    tests above failed there while passing on a Mac."""
+    base = tmp_path / "home" / "sibyl" / "x"
+    base.mkdir(parents=True)
+    script, env = _audit_sandbox(base, n_older=3)
+    assert "/home/sibyl/x/" in script.read_text()
+    res = _run(script, env)
+    assert res.returncode == 0, (res.returncode, res.stderr[-600:])
+    assert "complete  ok=3 warn=0 block_deploy=0" in res.stdout, res.stdout[-600:]
+
+
+def test_an_unrewritten_gmk_path_still_fails_the_sandbox(tmp_path):
+    """The check itself must still bite: a gmk path in CODE that no rewrite covers."""
+    text = (_ROUTINES / "15-pipeline-audit.sh").read_text() + "\nmkdir -p /home/sibyl/sibyl/x\n"
+    with pytest.raises(AssertionError, match="an unrewritten gmk path"):
+        _rewrite(text, tmp_path / "logs", tmp_path / "repo", tmp_path)
