@@ -1893,3 +1893,21 @@ def test_an_explicit_null_msg_is_a_parse_error(tmp_path, typ):
     rows = {x["raw"]: x for x in _parquet_rows(tmp_path)}
     assert rows[null]["parse_error"] == "msg is null"
     assert rows[absent]["parse_error"] is None  # an ABSENT msg is not malformed
+
+
+def test_a_stop_for_good_wins_whichever_order_the_tasks_finish_in():
+    """`done` is a set: its order is arbitrary, so the precedence must hold in every order."""
+
+    async def go():
+        async def crash():
+            raise RuntimeError("crash")
+
+        async def stop():
+            raise br.StopForGood("own WS error code 27")
+
+        tasks = [asyncio.ensure_future(crash()), asyncio.ensure_future(stop())]
+        await asyncio.wait(tasks)
+        return rec_mod._first_error(tasks), rec_mod._first_error(tasks[::-1])
+
+    first, reverse = asyncio.run(go())
+    assert isinstance(first, br.StopForGood) and isinstance(reverse, br.StopForGood)
