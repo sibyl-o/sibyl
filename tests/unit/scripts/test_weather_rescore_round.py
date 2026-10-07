@@ -285,7 +285,7 @@ def test_a_run_backs_up_rescores_verifies_and_says_the_archive_is_not_rewritten(
     ]  # fmt: skip
     assert (tmp_path / BACKUP).read_text() == json.dumps(before, sort_keys=True)
     assert "recorded matrix 12 θ, crit 699.2812; K=12" in run.out
-    assert f"the rest cell changed 1 event(s): {NY}" in run.out
+    assert f"the approved change moved 1 event(s): {NY}" in run.out
     assert "re-scored matrix 12 θ, crit 1.9973" in run.out
     assert run.out.rstrip().endswith(rr.PG_NOT_REWRITTEN)
     assert _files(tmp_path) == sorted([STATE, BACKUP, LOCK])
@@ -628,7 +628,7 @@ def test_dry_run_drives_the_real_scorer_and_writes_nothing(tmp_path, capsys):
     assert run.rc == 0, run.err
     assert run.calls == []
     assert "DRY RUN: the re-run would record 12 θ, crit 1.9973" in run.out
-    assert f"the rest cell changed 1 event(s): {NY}" in run.out
+    assert f"the approved change moved 1 event(s): {NY}" in run.out
     assert "DRY RUN OK" in run.out and rr.PG_NOT_REWRITTEN in run.out
     assert _files(tmp_path) == [STATE]  # no backup, no lock
     assert run.state.read_text() == json.dumps(before, sort_keys=True)
@@ -1139,8 +1139,12 @@ def test_the_restore_command_reaches_a_pipe_before_the_round_runs(tmp_path, fixe
     out: queue.Queue[str] = queue.Queue()
     err: list[str] = []
     assert proc.stdout is not None and proc.stderr is not None
-    threading.Thread(target=lambda: [out.put(ln) for ln in proc.stdout], daemon=True).start()
-    threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True).start()
+    readers = [
+        threading.Thread(target=lambda: [out.put(ln) for ln in proc.stdout], daemon=True),
+        threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True),
+    ]
+    for reader in readers:
+        reader.start()
     restore = f"[rescore] to restore: cp {state.with_name(BACKUP)} {state}\n"
     deadline, seen = time.monotonic() + 60, []
     while restore not in seen and time.monotonic() < deadline:
@@ -1150,7 +1154,9 @@ def test_the_restore_command_reaches_a_pipe_before_the_round_runs(tmp_path, fixe
             continue
     go.touch()  # only now may the round run
     rc = proc.wait(timeout=60)
-    time.sleep(0.2)  # let the readers drain
+    for reader in readers:  # both pipes drained to EOF before anything is asserted
+        reader.join(timeout=10)
+        assert not reader.is_alive()
     assert restore in seen
     assert rc == 0, "".join(err)
     assert restore in err

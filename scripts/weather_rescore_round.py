@@ -398,9 +398,8 @@ def matrix_checks(
         failed.append(f"crit {crit:.4f}, expected {args.expect_crit} ± {args.crit_tol}")
     pinned, changed = pin_to_persisted(matrix, persisted, approved)
     failed += pinned
-    print(
-        f"[rescore] the rest cell changed {len(changed)} event(s): {', '.join(changed) or 'none'}"
-    )
+    moved = ", ".join(changed) or "none"
+    print(f"[rescore] the approved change moved {len(changed)} event(s): {moved}")
     return failed, crit
 
 
@@ -637,7 +636,9 @@ def _rescore(
         print("[rescore] OK: every θ's last record agrees with the matrix (maxstat)")
         print(PG_NOT_REWRITTEN, flush=True)
     except BaseException as exc:  # noqa: BLE001 — every failure after the backup names the restore
-        print(f"FAILED: {type(exc).__name__}: {exc}. Restore: {restore}", file=sys.stderr)
+        print(
+            f"FAILED: {type(exc).__name__}: {exc}. Restore: {restore}", file=sys.stderr, flush=True
+        )
         return 130 if isinstance(exc, KeyboardInterrupt) else 1
     return 0
 
