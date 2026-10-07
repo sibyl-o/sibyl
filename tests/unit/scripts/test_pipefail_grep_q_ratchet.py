@@ -20,8 +20,12 @@ from pathlib import Path
 _REPO = Path(__file__).resolve().parents[3]
 
 _PIPEFAIL = re.compile(r"^[ \t]*set[ \t]+(?:-[A-Za-z]*o[ \t]+pipefail|-o[ \t]+pipefail)", re.M)
-# One pipe (never `||`), optional line continuations, then grep and its option tokens.
-_PIPE_GREP = re.compile(r"(?<!\|)\|(?!\|)(?:[ \t\n]|\\\n)*grep((?:[ \t]+--?[A-Za-z][-A-Za-z=]*)*)")
+# A line continuation: `\` then a newline, not an escaped backslash before one.
+_CONTINUATION = re.compile(r"(?<!\\)\\\n")
+# One pipe (never `||`), optional whitespace or newlines, then grep and its option tokens.
+_PIPE_GREP = re.compile(r"(?<!\|)\|(?!\|)[ \t\n]*grep((?:[ \t]+--?[A-Za-z][-A-Za-z=]*)*)")
+# A word starts after one of these, so a `#` right after one opens a comment.
+_WORD_BREAK = " \t;&|()<>"
 
 
 def _is_quiet(options: str) -> bool:
@@ -33,18 +37,47 @@ def _is_quiet(options: str) -> bool:
     return False
 
 
+def _comment_start(line: str) -> int | None:
+    """Index of the `#` that opens a comment on `line`, or None. A `#` inside '…' or "…",
+    escaped (`\\#`), or inside a word (`x#y`) opens nothing."""
+    quote = None
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+        elif c == "\\":
+            i += 2
+            continue
+        elif quote == '"':
+            if c == '"':
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1] in _WORD_BREAK):
+            return i
+        i += 1
+    return None
+
+
 def find_grep_q(text: str) -> list[tuple[int, str]]:
-    """(line number, stripped line) of each `| grep -q…` in a script, comments excluded."""
+    """(line number, stripped line) of each `| grep -q…` in a script, comments excluded.
+
+    Each continuation becomes two spaces first, so a `\\`-newline anywhere between the pipe
+    and grep's options reads as whitespace, and every offset still maps to its source line.
+    """
+    norm = _CONTINUATION.sub("  ", text)
     found = []
-    for m in _PIPE_GREP.finditer(text):
+    for m in _PIPE_GREP.finditer(norm):
         if not _is_quiet(m.group(1)):
             continue
         start = text.rfind("\n", 0, m.start()) + 1
         line_end = text.find("\n", m.start())
         line = text[start : line_end if line_end != -1 else len(text)]
-        before_pipe = line[: m.start() - start]
-        if re.search(r"(^|\s)#", before_pipe):
-            continue  # a comment, whole-line or trailing
+        comment = _comment_start(line)
+        if comment is not None and comment < m.start() - start:
+            continue  # the pipe is inside a comment
         found.append((text.count("\n", 0, m.start()) + 1, line.strip()))
     return found
 
@@ -160,14 +193,30 @@ def test_the_detector_flags_a_piped_grep_q_and_nothing_else():
         "x | grep --quiet y",
         "x | grep -i -q y",
         "x | grep -qiE 'a|b'",
+        # The #2492 panel's two escapes (OpenAI leg, both reproduced):
+        # a continuation BETWEEN grep and its options,
+        'printf \'%s\\n\' "$x" | grep \\\n -qE "$p"',
+        "x | grep -E \\\n  -q y",
+        # and a QUOTED `#` before the pipe, which is not a comment.
+        "printf ' # prefix\\n%s\\n' \"$x\" | grep -q prefix",
+        'echo "a # b" | grep -q b',
+        "echo x#y | grep -q y",
+        "echo \\# | grep -q y",
+        "x | grep -q y  # a comment AFTER the grep",
     ]
     ignored = [
         "x || grep -q y",
         'grep -q y <<<"$v"',
         "x | grep -E y >/dev/null",
         "# x | grep -q y",
+        "    # x | grep -q y",
         "x | grep -c y",
         "y=1 # x | grep -q y",
+        "y=1;# x | grep -q y",
+        'echo "a"  # x | grep -q y',
+        "echo '#' # x | grep -q y",
+        "echo \\' # x | grep -q y",
+        'echo "\\"" # x | grep -q y',
         "x | grepq y",
     ]
     for src in flagged:
