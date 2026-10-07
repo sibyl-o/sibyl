@@ -46,6 +46,16 @@ def _mod():
 
 M = _mod()
 
+
+@pytest.fixture(autouse=True)
+def _private_inflight_record(tmp_path, monkeypatch):
+    """Each test's own in-flight record: never the worktree's data/, which xdist workers
+    would share."""
+    # raising=False: a sweep swaps in OLD scripts that have no record, and those must
+    # fail on behaviour, not on this fixture
+    monkeypatch.setattr(M, "INFLIGHT_PATH", tmp_path / "inflight.json", raising=False)
+
+
 #: 2026-10-06 18:30 EDT: the ensemble's KALSHI_ET day is the 6th, two days past its trip.
 NOW = datetime(2026, 10, 6, 22, 30, tzinfo=UTC)
 TODAY_ET = "2026-10-06@KALSHI_ET"
@@ -725,7 +735,7 @@ def test_f1_a_unit_running_no_paper_is_refused_before_any_stop_or_write(tmp_path
     assert h.calls == []
     assert (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes() == before
     assert any(
-        r.getMessage().startswith(f"{ENSEMBLE}: its ExecStart runs `sibyl run` in LIVE mode")
+        r.getMessage().startswith(f"{ENSEMBLE}: its ExecStart is not verified paper")
         for r in caplog.records
     ), [r.getMessage() for r in caplog.records]
 
@@ -773,6 +783,10 @@ def test_f2_a_stop_that_did_not_complete_blocks_the_write(tmp_path, caplog, stop
     ), [r.getMessage() for r in caplog.records]
     started = ["systemctl", "--user", "start", ENSEMBLE] in h.calls
     assert started is (after_stop == "inactive")
+    # the in-flight record: cleared when the unit is up (never stopped, or started
+    # again); kept while it is still going down, for the next run to recover
+    record = json.loads(M.INFLIGHT_PATH.read_text()) if M.INFLIGHT_PATH.exists() else {}
+    assert (ENSEMBLE in record) is (after_stop == "deactivating")
 
 
 @pytest.mark.parametrize(
@@ -804,6 +818,8 @@ def test_f3_a_failed_start_is_a_named_failure_never_started(
         "reconciliation_escalation",
         "velocity_losing_streak",
         "consecutive_errors",
+        "Drawdown",
+        "drawdown: 17.67%",
         "something_new",
         "",
         None,
@@ -869,7 +885,10 @@ def test_f6_at_most_one_reset_per_run(tmp_path, capsys):
     out = capsys.readouterr().out
     assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is False
     assert (tmp_path / "data/c.json").read_bytes() == before
-    assert f"{COMMODITY}: nothing to do — eligible, deferred to the next run" in out
+    assert (
+        f"{COMMODITY}: nothing to do — eligible (trigger_reason 'drawdown'), deferred to the next run"
+        in out
+    )
     assert [c for c in h.calls if c[3] == COMMODITY] == []
     # the next run takes it
     assert h.main() == 0
@@ -888,7 +907,10 @@ def test_f6_a_dry_run_defers_the_same_way(tmp_path, capsys):
     h.main("--dry-run")
     out = capsys.readouterr().out
     assert f"{ENSEMBLE}: WOULD RESET (dry run)" in out
-    assert f"{COMMODITY}: nothing to do — eligible, deferred to the next run" in out
+    assert (
+        f"{COMMODITY}: nothing to do — eligible (trigger_reason 'drawdown'), deferred to the next run"
+        in out
+    )
     assert h.calls == []
 
 
@@ -901,8 +923,12 @@ def test_f7_a_failure_between_the_temp_write_and_the_rename_leaves_the_original(
     cp = tmp_path / "data/paper_weather_ensemble_state.json"
     before = cp.read_bytes()
 
-    def boom(*_a, **_k):
-        raise OSError("injected: disk full")
+    real_replace = M.os.replace
+
+    def boom(src, dst, *a, **k):
+        if Path(dst) == cp:  # the checkpoint only: the in-flight record still writes
+            raise OSError("injected: disk full")
+        return real_replace(src, dst, *a, **k)
 
     monkeypatch.setattr(M.os, "replace", boom)
     with caplog.at_level("ERROR"):
@@ -925,3 +951,209 @@ def test_the_journal_reports_the_true_pre_reset_state(tmp_path, caplog):
         "Kill switch rebased for paper reset (was_triggered=True" in r.getMessage()
         for r in caplog.records
     ), [r.getMessage() for r in caplog.records if "rebased" in r.getMessage()]
+
+
+# ── round 2 (tau's adjudication, 2026-10-07) ────────────────────────────────────────────
+
+
+def two_eligible(tmp_path) -> Host:
+    """The ensemble and the commodity book, both tripped and eligible; the ensemble first."""
+    h = fill_rest(ensemble_host(tmp_path))
+    h.book(
+        COMMODITY,
+        domain="futures",
+        config="c.toml",
+        checkpoint="data/c.json",
+        state=ensemble_checkpoint(current_day="2026-10-04@CME_TRADE_DATE"),
+    )
+    return h
+
+
+def _stops(h: Host) -> list[list[str]]:
+    return [c for c in h.calls if c[2] == "stop"]
+
+
+@pytest.mark.parametrize(
+    "how", ["start-fails-after-the-write", "stop-fails", "write-fails", "ineligible-after-the-stop"]
+)
+def test_g1_the_budget_counts_attempts_so_one_stop_per_run(tmp_path, monkeypatch, capsys, how):
+    """OpenAI reproduced two resets in one run after a failed start; 30 + 90 + 90 = 210 s
+    is past the job's 180 s. The slot is taken BEFORE the stop, whatever happens next."""
+    h = two_eligible(tmp_path)
+    cp = tmp_path / "data/paper_weather_ensemble_state.json"
+    if how == "start-fails-after-the-write":
+        h.start_rc[ENSEMBLE], h.after_start[ENSEMBLE] = 1, "failed"
+    elif how == "stop-fails":
+        h.stop_rc[ENSEMBLE], h.after_stop[ENSEMBLE] = 1, "active"
+    elif how == "write-fails":
+        real = M.os.replace
+
+        def boom(src, dst, *a, **k):
+            if Path(dst) == cp:
+                raise OSError("injected")
+            return real(src, dst, *a, **k)
+
+        monkeypatch.setattr(M.os, "replace", boom)
+    else:
+        final = ensemble_checkpoint(triggered=False, current_day=TODAY_ET)
+        h.on_stop[ENSEMBLE] = lambda: cp.write_text(json.dumps(final, indent=2))
+    h.main()
+    assert _stops(h) == [["systemctl", "--user", "stop", ENSEMBLE]]
+    assert h.read("data/c.json")["kill_switch"]["triggered"] is True
+    assert f"{COMMODITY}: nothing to do — eligible (trigger_reason 'drawdown'), deferred" in (
+        capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    ("malformed", "refusal"),
+    [
+        (("--paper", "--unknown-option", "--no-paper"), "No such option: --unknown-option"),
+        (("--paper=false",), "Option '--paper' does not take a value."),
+        (("--bogus", "--no-paper"), "No such option: --bogus"),
+        (("--paper", "--exchange"), "Option '--exchange' requires an argument."),
+    ],
+    ids=["unknown-option-between", "a-value-on-a-flag", "bogus-then-no-paper", "missing-value"],
+)
+def test_g2_a_line_sibyl_run_would_refuse_is_refused(tmp_path, caplog, malformed, refusal):
+    """Refused with `sibyl run`'s OWN words. typer vendors click, so its exceptions are
+    not click's classes: an `except click.ClickException` caught none of them."""
+    h = fill_rest(ensemble_host(tmp_path))
+    argv = shlex.split(h.units[ENSEMBLE]["ExecStart"].split("argv[]=")[1].split(" ;")[0])
+    bad = [*argv[:2], *malformed, *[a for a in argv[2:] if a != "--paper"]]
+    if malformed[-1] == "--exchange":
+        bad = [*argv[:2], *[a for a in argv[2:] if a != "--paper"], *malformed]
+    h.units[ENSEMBLE]["ExecStart"] = (
+        f"{{ path=/x ; argv[]={shlex.join(bad)} ; ignore_errors=no ; start_time=[n/a] }}"
+    )
+    before = (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes()
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert h.calls == []
+    assert (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes() == before
+    assert any(
+        r.getMessage()
+        == f"{ENSEMBLE}: its ExecStart is not verified paper: `sibyl run` refuses it: {refusal}"
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+
+
+def test_g2_a_repeated_config_is_the_last_one(tmp_path):
+    """As `sibyl run` reads it (D8 was first-wins)."""
+    h = Host(tmp_path)
+    h.book(ENSEMBLE, domain="weather", config="real.toml", checkpoint="data/e.json")
+    (tmp_path / "first.toml").write_text('[trader]\ncheckpoint_path = "data/first.json"\n')
+    h.units[ENSEMBLE]["ExecStart"] = h.units[ENSEMBLE]["ExecStart"].replace(
+        "--config real.toml", "--config first.toml --config real.toml"
+    )
+    book = _located(h, ENSEMBLE)
+    assert book.config == tmp_path / "real.toml"
+    assert book.checkpoint == tmp_path / "data/e.json"
+
+
+def test_g3_the_record_is_written_before_the_stop_and_cleared_after_a_good_start(tmp_path):
+    h = fill_rest(ensemble_host(tmp_path))
+    seen: list[dict] = []
+    h.on_stop[ENSEMBLE] = lambda: seen.append(json.loads(M.INFLIGHT_PATH.read_text()))
+    assert h.main() == 0
+    assert list(seen[0]) == [ENSEMBLE]
+    assert not M.INFLIGHT_PATH.exists()
+
+
+def test_g3_a_job_killed_between_the_stop_and_the_start_is_recovered_next_run(tmp_path, caplog):
+    """The kill is simulated by the record left behind and the unit down. The next run
+    starts it, says so, clears the record, and resets nothing else that run."""
+    h = fill_rest(ensemble_host(tmp_path))
+    h.units[ENSEMBLE]["ActiveState"] = "inactive"
+    M.INFLIGHT_PATH.write_text(json.dumps({ENSEMBLE: "2026-10-06T22:05:00+00:00"}))
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert h.calls == [["systemctl", "--user", "start", ENSEMBLE]]
+    assert h.units[ENSEMBLE]["ActiveState"] == "active"
+    assert not M.INFLIGHT_PATH.exists()
+    assert any(
+        r.getMessage().startswith(f"{ENSEMBLE}: was stopped by a reset at 2026-10-06T22:05:00")
+        and "started it, now active" in r.getMessage()
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+    # the halt itself waits for the next run (the start used this run's attempt)
+    assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is True
+    assert h.main() == 0
+    assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is False
+
+
+def test_g3_after_a_failed_start_every_run_exits_1_until_the_unit_is_active(
+    tmp_path, caplog, capsys
+):
+    h = fill_rest(ensemble_host(tmp_path))
+    h.start_rc[ENSEMBLE], h.after_start[ENSEMBLE] = 1, "failed"
+    assert h.main() == 1  # the reset is written, the start fails: DOWN
+    assert json.loads(M.INFLIGHT_PATH.read_text()).keys() == {ENSEMBLE}
+    for _ in range(2):
+        caplog.clear()
+        with caplog.at_level("ERROR"):
+            assert h.main() == 1
+        assert any(
+            r.getMessage().startswith(f"{ENSEMBLE}: was stopped by a reset at")
+            and "is DOWN" in r.getMessage()
+            for r in caplog.records
+        ), [r.getMessage() for r in caplog.records]
+        out = capsys.readouterr().out
+        assert f"{ENSEMBLE}: nothing to do" not in out  # never "not triggered", exit 0
+    h.start_rc.pop(ENSEMBLE)
+    h.after_start.pop(ENSEMBLE)
+    assert h.main() == 1  # this run starts it: still reported
+    assert not M.INFLIGHT_PATH.exists()
+    assert h.main() == 0
+
+
+def test_g3_a_stopped_unit_with_no_record_is_left_to_whoever_stopped_it(tmp_path, capsys):
+    """CONTROL: F5 holds for units WITHOUT a record."""
+    h = fill_rest(ensemble_host(tmp_path, active_state="inactive"))
+    assert h.main() == 0
+    assert h.calls == []
+    assert "not reset (whoever stopped it decides); trigger_reason 'drawdown'" in (
+        capsys.readouterr().out
+    )
+
+
+def test_g3_a_record_for_a_unit_already_back_up_is_cleared(tmp_path):
+    """The book is not tripped here, so no reset in this run clears the record instead."""
+    h = fill_rest(Host(tmp_path))
+    h.book(
+        ENSEMBLE,
+        domain="weather",
+        config="e.toml",
+        checkpoint="data/e.json",
+        state=ensemble_checkpoint(triggered=False, current_day=TODAY_ET),
+    )
+    M.INFLIGHT_PATH.write_text(json.dumps({ENSEMBLE: "2026-10-06T22:05:00+00:00"}))
+    assert h.main() == 0
+    assert not M.INFLIGHT_PATH.exists()
+
+
+def test_g3_a_dry_run_reports_a_book_left_down_and_starts_nothing(tmp_path, caplog):
+    h = fill_rest(ensemble_host(tmp_path))
+    h.units[ENSEMBLE]["ActiveState"] = "inactive"
+    M.INFLIGHT_PATH.write_text(json.dumps({ENSEMBLE: "2026-10-06T22:05:00+00:00"}))
+    with caplog.at_level("ERROR"):
+        assert h.main("--dry-run") == 1
+    assert h.calls == []
+    assert M.INFLIGHT_PATH.exists()
+    assert any(
+        "is DOWN" in r.getMessage() and "a real run starts it" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_g3_an_unreadable_record_means_no_reset_this_run(tmp_path, caplog, capsys):
+    h = fill_rest(ensemble_host(tmp_path))
+    M.INFLIGHT_PATH.write_text("{not json")
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert _stops(h) == []
+    # reported as deferred by the run's own budget, not as a failed write of the record
+    assert f"{ENSEMBLE}: nothing to do — eligible (trigger_reason 'drawdown'), deferred" in (
+        capsys.readouterr().out
+    )
+    assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is True

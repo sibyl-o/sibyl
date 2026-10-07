@@ -33,9 +33,10 @@ for the ensemble. The ensemble tripped on 2026-10-04 and nothing could clear it.
 
 THE GATES (#2374 round 1). This runs hourly, unattended, against a risk control, so
 it acts only when every one of these holds, and says which one did not:
-  - the unit runs PAPER mode, read from its ExecStart by ``sibyl run``'s own parser
-    (the last of ``--paper``/``--no-paper`` wins); a live or unparseable command
-    line is a named error, before any stop or write;
+  - the unit runs PAPER mode, read from its ExecStart by ``sibyl run``'s own parser,
+    strictly (round 2): the last of ``--paper``/``--no-paper`` wins, a repeated
+    ``--config`` is the last one, and a line ``sibyl run`` itself would refuse (an
+    unknown option, a value on a flag) is a named error, before any stop or write;
   - the trip is a daily PAPER limit: ``drawdown`` or ``daily_loss``
     (ELIGIBLE_REASONS). A manual trip, a ledger-divergence trip, a supervisor pause,
     an unknown or empty reason is preserved for an operator, and its reason printed;
@@ -46,10 +47,17 @@ it acts only when every one of these holds, and says which one did not:
   - the stop COMPLETED: ``systemctl stop`` returned 0 and the unit reads inactive or
     failed. Otherwise nothing is written, because a trader still running overwrites
     the reset with its next checkpoint;
-  - at most ONE reset per run (MAX_RESETS_PER_RUN). The job is a oneshot with
-    TimeoutStartSec=180; on gmk a trader stops within 90 s (mlb, a notify unit,
-    within 30 s and starts within 90 s), so one stop + start, at most ~120 s, fits
-    with margin, and two might not. A second eligible book waits for the next hour.
+  - at most ONE reset ATTEMPT per run (MAX_RESETS_PER_RUN, round 2): the slot is
+    taken BEFORE the stop, whatever happens next, and so does a start this run issues
+    to recover a book it left down. The job is a oneshot with TimeoutStartSec=180; on
+    gmk a trader stops within 90 s (mlb, a notify unit, within 30 s and starts within
+    90 s), so one stop + start, at most ~120 s, fits with margin; two might not
+    (30 + 90 + 90 = 210 s). A second eligible book waits for the next hour.
+  - never a book left down silently (round 2): before its stop the unit is recorded
+    in INFLIGHT_PATH, and the record is cleared only once a start leaves it active.
+    At the top of EVERY run, a leftover record means this job stopped that unit and
+    never saw it back up: the run starts it, says so, and exits 1 until it is active.
+    "Whoever stopped it decides" is for units WITHOUT a record.
 
 Per book that passes them:
   1. stop the unit, and check the stop completed (above);
@@ -169,6 +177,11 @@ ELIGIBLE_REASONS = frozenset({"drawdown", "daily_loss"})
 #: The job is a oneshot with TimeoutStartSec=180: one stop + start fits, two may not.
 MAX_RESETS_PER_RUN = 1
 
+#: The in-flight record (round 2): units this job stopped and has not yet seen back up
+#: (`{unit: stopped-at UTC}`). Written before each stop, cleared only after a start
+#: that left the unit active; a leftover entry is a book DOWN because of this job.
+INFLIGHT_PATH = _REPO / "data" / "paper_killswitch_reset_inflight.json"
+
 #: What `systemctl --user show` is asked for, per unit.
 _SHOW_PROPERTIES = "LoadState,ActiveState,WorkingDirectory,ExecStart"
 _ARGV = re.compile(r"argv\[\]=(.*?) ;")
@@ -218,21 +231,26 @@ def _show(unit: str) -> dict[str, str]:
 
 
 def _flag(argv: Sequence[str], name: str) -> str | None:
-    """The value of `--name value` or `--name=value`, or None."""
+    """The value of the LAST `--name value` or `--name=value`, or None: a repeated
+    option resolves to its last occurrence, as `sibyl run`'s parser does."""
+    found: str | None = None
     for i, arg in enumerate(argv):
         if arg == name:
-            return argv[i + 1] if i + 1 < len(argv) else None
-        if arg.startswith(name + "="):
-            return arg.split("=", 1)[1]
-    return None
+            found = argv[i + 1] if i + 1 < len(argv) else None
+        elif arg.startswith(name + "="):
+            found = arg.split("=", 1)[1]
+    return found
 
 
-def _paper_mode(argv: Sequence[str]) -> bool:
-    """Whether a `sibyl run` command line runs PAPER, by `sibyl run`'s own parser.
+def _parse_run(argv: Sequence[str]) -> dict[str, Any]:
+    """A `sibyl run` command line's parameters, by `sibyl run`'s OWN parser, STRICTLY.
 
-    The command's own option definition decides: a repeated `--paper`/`--no-paper`
-    resolves as the CLI resolves it (the last one wins), and an absent flag takes the
-    command's own default. Raises ValueError when the line is not a `sibyl run`.
+    The command's own option definitions decide: a repeated option is its last
+    occurrence (so `--paper`/`--no-paper` and `--config` resolve as the CLI resolves
+    them), and an absent flag takes the command's own default. Anything `sibyl run`
+    would refuse (an unknown option, a value on a flag such as `--paper=false`) raises
+    ValueError, as does a line that is not `sibyl run` at all (round 2: resilient
+    parsing read `--paper --unknown-option --no-paper` as paper).
     """
     import typer
 
@@ -241,8 +259,14 @@ def _paper_mode(argv: Sequence[str]) -> bool:
     if len(argv) < 2 or argv[1] != "run":
         raise ValueError(f"not a `sibyl run` command line ({' '.join(argv[:2])!r})")
     command = typer.main.get_command(app).commands["run"]  # type: ignore[attr-defined]
-    ctx = command.make_context("run", list(argv[2:]), resilient_parsing=True)
-    return bool(ctx.params["paper"])
+    try:
+        ctx = command.make_context("run", list(argv[2:]))
+    except Exception as exc:  # noqa: BLE001 — typer vendors click, so not click's classes
+        fmt = getattr(exc, "format_message", None)
+        if callable(fmt):
+            raise ValueError(f"`sibyl run` refuses it: {fmt()}") from exc
+        raise ValueError(f"`sibyl run` would not run it ({type(exc).__name__}: {exc})") from exc
+    return dict(ctx.params)
 
 
 def locate(unit: str, show: Callable[[str], dict[str, str]] = _show) -> Book:
@@ -262,16 +286,16 @@ def locate(unit: str, show: Callable[[str], dict[str, str]] = _show) -> Book:
     argv = shlex.split(match.group(1))
     # PAPER, verified before anything else: this job clears a risk control.
     try:
-        paper = _paper_mode(argv)
+        params = _parse_run(argv)
     except Exception as exc:  # noqa: BLE001 — ambiguous is refused, by name
-        raise BookError(unit, f"its ExecStart's mode cannot be read: {exc}") from exc
-    if not paper:
+        raise BookError(unit, f"its ExecStart is not verified paper: {exc}") from exc
+    if not params.get("paper"):
         raise BookError(
             unit,
-            "its ExecStart runs `sibyl run` in LIVE mode (--no-paper wins): this job "
-            "never touches a live book",
+            "its ExecStart is not verified paper (`sibyl run` reads it as --no-paper): "
+            "this job never touches a book it cannot verify as paper",
         )
-    config, domain = _flag(argv, "--config"), _flag(argv, "--domain")
+    config, domain = params.get("config"), params.get("domain")
     if not config:
         raise BookError(unit, "its ExecStart passes no --config")
     if not domain:
@@ -483,10 +507,14 @@ def decide(book: Book, basis_day: str) -> tuple[Decision, dict[str, Any] | None]
     if not decision.reset:
         return decision, planned
     state = book.active_state
+    tag = f"trigger_reason {decision.reason!r}"
     if state in _STOPPED:
-        why = f"unit {state}: not reset (whoever stopped it decides)"
+        why = f"unit {state}: not reset (whoever stopped it decides); {tag}"
     elif state != "active":
-        why = f"unit {state or 'in no known state'}: mid-transition, skipped; the next run retries"
+        why = (
+            f"unit {state or 'in no known state'}: mid-transition, skipped; the next run "
+            f"retries; {tag}"
+        )
     else:
         return decision, planned
     return Decision(book, False, why, reason=decision.reason), None
@@ -503,6 +531,39 @@ def _write(book: Book, planned: dict[str, Any]) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _inflight() -> dict[str, str]:
+    """The in-flight record: {unit: stopped-at}. Raises when it cannot be read."""
+    if not INFLIGHT_PATH.exists():
+        return {}
+    data = json.loads(INFLIGHT_PATH.read_text())
+    if not isinstance(data, dict):
+        raise ValueError(f"{INFLIGHT_PATH} is not a JSON object")
+    return {str(k): str(v) for k, v in data.items()}
+
+
+def _inflight_save(data: dict[str, str]) -> None:
+    """Write the record atomically; an empty record removes the file."""
+    if not data:
+        INFLIGHT_PATH.unlink(missing_ok=True)
+        return
+    INFLIGHT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = INFLIGHT_PATH.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
+    os.replace(tmp, INFLIGHT_PATH)
+
+
+def _mark(unit: str) -> None:
+    data = _inflight()
+    data[unit] = datetime.now(UTC).isoformat(timespec="seconds")
+    _inflight_save(data)
+
+
+def _unmark(unit: str) -> None:
+    data = _inflight()
+    if data.pop(unit, None) is not None:
+        _inflight_save(data)
 
 
 def _state(unit: str, show: Callable[[str], dict[str, str]]) -> str:
@@ -535,6 +596,16 @@ def reset_book(
     decision, _ = decide(book, basis_day)
     if not decision.reset or dry_run:
         return decision
+    tag = f"[trigger_reason {decision.reason!r}]"
+    # The in-flight record goes down BEFORE the stop, so a job killed past this point
+    # leaves a trace the next run acts on. If it cannot be written, nothing is stopped.
+    try:
+        _mark(book.unit)
+    except Exception as exc:  # noqa: BLE001 — fail closed, by name
+        raise BookError(
+            book.unit,
+            f"the in-flight record cannot be written, so nothing was stopped: {exc} {tag}",
+        ) from exc
     # Stop the trader so its in-memory checkpoint cannot race the write. A stop that
     # did not complete blocks the write: a trader still running overwrites the reset
     # with its next checkpoint (reproduced on copies of gmk's checkpoints, 3 s later).
@@ -543,8 +614,10 @@ def reset_book(
     if rc != 0 or state not in _STOPPED:
         why = f"the stop did not complete (rc={rc}, ActiveState={state!r}): nothing written"
         if state in _STOPPED:
-            why += "; " + (_start(book, run, show) or "started the unit again")
-        raise BookError(book.unit, why)
+            why += "; " + (_start(book.unit, run, show) or "started the unit again")
+        elif state == "active":
+            _unmark(book.unit)  # still running: nothing of this job's to recover
+        raise BookError(book.unit, f"{why} {tag}")
     failure: str | None = None
     written = False
     try:
@@ -556,22 +629,22 @@ def reset_book(
             written = True
     except Exception as exc:  # noqa: BLE001 — reported with the start's outcome below
         failure = f"the reset failed, nothing written: {exc}"
-    start_failure = _start(book, run, show)
+    start_failure = _start(book.unit, run, show)
     if failure or start_failure:
         parts = [p for p in (failure, start_failure) if p]
         if start_failure and written:
             parts.append("the reset WAS written")
-        raise BookError(book.unit, "; ".join(parts))
+        raise BookError(book.unit, "; ".join(parts) + f" {tag}")
     return decision
 
 
-def _start(
-    book: Book, run: Callable[..., Any], show: Callable[[str], dict[str, str]]
-) -> str | None:
-    """Start the unit; None when it came back ACTIVE, else what went wrong."""
-    rc = _systemctl(run, "start", book.unit)
-    state = _state(book.unit, show)
+def _start(unit: str, run: Callable[..., Any], show: Callable[[str], dict[str, str]]) -> str | None:
+    """Start the unit; None when it came back ACTIVE (and its in-flight record is
+    cleared), else what went wrong (and the record stays for the next run)."""
+    rc = _systemctl(run, "start", unit)
+    state = _state(unit, show)
     if rc == 0 and state == "active":
+        _unmark(unit)
         return None
     return f"the start failed (rc={rc}, ActiveState={state!r}): the book is DOWN"
 
@@ -643,18 +716,68 @@ def main(
     # OnCalendar can express all three without drifting from the table.
     now = now or datetime.now(UTC)
     show = show or _show
-    errors = resets = 0
+    run = run or subprocess.run
+    errors = attempts = 0
+    # Never a book left down silently (round 2). A leftover in-flight record means this
+    # job stopped the unit and never saw it back up: start it now, say so, and exit 1
+    # until it is active. A start issued here uses this run's one attempt.
+    down: set[str] = set()
+    try:
+        inflight = _inflight()
+    except Exception as exc:  # noqa: BLE001 — unreadable: fail closed, no reset this run
+        errors += 1
+        attempts = MAX_RESETS_PER_RUN
+        logger.error(
+            "the in-flight record %s is unreadable (%s): no reset this run", INFLIGHT_PATH, exc
+        )
+        inflight = {}
+    for unit, since in sorted(inflight.items()):
+        state = _state(unit, show)
+        if state == "active":
+            if not args.dry_run:
+                _unmark(unit)
+            logger.warning("%s: was stopped by a reset at %s and is active again", unit, since)
+            continue
+        errors += 1
+        attempts = MAX_RESETS_PER_RUN
+        if args.dry_run:
+            down.add(unit)
+            logger.error(
+                "%s: was stopped by a reset at %s and is DOWN (ActiveState=%r): a real run "
+                "starts it",
+                unit,
+                since,
+                state,
+            )
+            continue
+        problem = _start(unit, run, show)
+        if problem is None:
+            logger.error(
+                "%s: was stopped by a reset at %s and was DOWN: started it, now active",
+                unit,
+                since,
+            )
+        else:
+            down.add(unit)
+            logger.error("%s: was stopped by a reset at %s and is DOWN: %s", unit, since, problem)
     for unit in BOOK_UNITS:
+        if unit in down:
+            continue  # named above; "whoever stopped it decides" is not for a unit WE stopped
         try:
             book = locate(unit, show)
             basis_day = f"{civil_day(now, book.basis).isoformat()}@{book.basis.name}"
-            if resets >= MAX_RESETS_PER_RUN and decide(book, basis_day)[0].reset:
-                print(
-                    f"{unit}: nothing to do — eligible, deferred to the next run: one reset "
-                    f"per run (the job's TimeoutStartSec=180 covers one stop + start)",
-                    flush=True,
-                )
-                continue
+            planned = decide(book, basis_day)[0]
+            if planned.reset:
+                if attempts >= MAX_RESETS_PER_RUN:
+                    print(
+                        f"{unit}: nothing to do — eligible (trigger_reason "
+                        f"{planned.reason!r}), deferred to the next run: one reset attempt per "
+                        f"run (the job's TimeoutStartSec=180 covers one stop + start)",
+                        flush=True,
+                    )
+                    continue
+                # The slot is taken BEFORE the stop, whatever happens next (round 2).
+                attempts += 1
             decision = reset_book(book, basis_day, dry_run=args.dry_run, run=run, show=show)
         except BookError as exc:
             errors += 1
@@ -664,8 +787,6 @@ def main(
             errors += 1
             logger.error("%s: reset failed: %s", unit, exc)
             continue
-        if decision.reset:
-            resets += 1
         print(describe(decision, dry_run=args.dry_run), flush=True)
     return 1 if errors else 0
 
