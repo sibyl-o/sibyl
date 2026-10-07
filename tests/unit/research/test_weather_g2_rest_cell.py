@@ -304,3 +304,14 @@ def test_the_paired_gate_spec_and_bar_v3_digests_are_unchanged():
     spec = paired_gate_spec(WEATHER_PROMOTION_BAR_V3)
     assert spec is not None and spec.digest() == "5df25b41a17be1b2"
     assert WEATHER_PROMOTION_BAR_V3.digest() == "046a5e7c3cbda2db"
+
+
+def test_a_known_unpriced_leg_with_no_known_yes_counts_the_missing_yes_only():
+    # DEN 09-23 with every known leg NO: its unpriced T83 is a KNOWN leg, so the event is
+    # an incomplete pass (not a missing-leg event), and its YES is in a leg nothing saw.
+    ev = _as_round1_shape(_two_events()[DEN])
+    pop = _load(_db({DEN: ev}, verdict={"KXHIGHDEN-26SEP23-T76": "no"}))
+    (rest,) = [r for r in pop.rows if r.is_rest]
+    assert (rest.contract_id, rest.label) == ("KXHIGHDEN-26SEP23-T83", True)
+    assert (pop.incomplete_pass_events, pop.unpriced_legs) == (1, 1)
+    assert (pop.missing_leg_events, pop.missing_yes_events) == (0, 1)
