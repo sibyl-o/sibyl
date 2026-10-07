@@ -594,9 +594,9 @@ def copy_run_impl(
     # `reconcile_realized_checkpoint` reads back — so a kill-switch trip is
     # attributed to the copy book and not to somebody else's domain dashboard.
     # `"copy"` is deliberately NOT in `_DOMAIN_BASIS`: that table is pinned to an
-    # exact literal, and `paper_killswitch_daily_reset.DOMAINS` is pinned equal to
-    # its key set, so adding a key would also enlist this book in a recovery job
-    # that looks for `data/paper_copy_state.json` — a file this book never writes.
+    # exact literal, and every key must be run by one of the recovery job's
+    # `paper_killswitch_daily_reset.BOOK_UNITS` (#2374), so adding a key would also
+    # demand a paper unit and checkpoint this book does not have.
     # The calendar is therefore DECLARED instead, which is the documented way in
     # and what the OCaml dx books already do: Polymarket is an on-chain venue that
     # never closes, so its daily-loss budget rolls on the venue's own UTC day.
