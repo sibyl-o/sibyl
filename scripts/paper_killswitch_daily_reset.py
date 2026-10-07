@@ -48,8 +48,12 @@ it acts only when every one of these holds, and says which one did not:
     failed. Otherwise nothing is written, because a trader still running overwrites
     the reset with its next checkpoint;
   - at most ONE reset ATTEMPT per run (MAX_RESETS_PER_RUN, round 2): the slot is
-    taken BEFORE the stop, whatever happens next, and so does a start this run issues
-    to recover a book it left down. The job is a oneshot with TimeoutStartSec=180; on
+    taken inside the operational path, immediately before the record and the stop, so
+    no path can stop a unit without it (round 3), and whatever happens next it stays
+    spent. A start this run issues to recover a book it left down spends it too. A book
+    whose first decision is negative is reported, never handed to the operational
+    path, so a checkpoint that flips between two reads cannot be stopped without one.
+    The job is a oneshot with TimeoutStartSec=180; on
     gmk a trader stops within 90 s (mlb, a notify unit, within 30 s and starts within
     90 s), so one stop + start, at most ~120 s, fits with margin; two might not
     (30 + 90 + 90 = 210 s). A second eligible book waits for the next hour.
@@ -57,7 +61,13 @@ it acts only when every one of these holds, and says which one did not:
     in INFLIGHT_PATH, and the record is cleared only once a start leaves it active.
     At the top of EVERY run, a leftover record means this job stopped that unit and
     never saw it back up: the run starts it, says so, and exits 1 until it is active.
-    "Whoever stopped it decides" is for units WITHOUT a record.
+    "Whoever stopped it decides" is for units WITHOUT a record. The record is fsynced,
+    with its directory, so a host crash cannot lose a stop it describes (round 3).
+  - ONE run at a time (round 3): an exclusive flock on a lock file beside the record is
+    held from recovery to exit, by the timer's runs and manual runs alike (--dry-run
+    too, so its report is coherent). A run that cannot take it says so, touches
+    nothing, and exits 0. The coordinated deploy runs this by hand right after the
+    timer's :05 run, which is exactly the overlap this prevents.
 
 Per book that passes them:
   1. stop the unit, and check the stop completed (above);
@@ -181,6 +191,29 @@ MAX_RESETS_PER_RUN = 1
 #: (`{unit: stopped-at UTC}`). Written before each stop, cleared only after a start
 #: that left the unit active; a leftover entry is a book DOWN because of this job.
 INFLIGHT_PATH = _REPO / "data" / "paper_killswitch_reset_inflight.json"
+
+
+def _lock_path() -> Path:
+    """The run lock, beside the in-flight record (round 3)."""
+    return INFLIGHT_PATH.with_name(INFLIGHT_PATH.name + ".lock")
+
+
+class _Budget:
+    """This run's reset attempts. Taken inside the operational path, right before the
+    record and the stop; once taken, spent whatever happens next."""
+
+    def __init__(self, slots: int) -> None:
+        self.left = slots
+
+    def take(self) -> bool:
+        if self.left <= 0:
+            return False
+        self.left -= 1
+        return True
+
+    def spend_all(self) -> None:
+        self.left = 0
+
 
 #: What `systemctl --user show` is asked for, per unit.
 _SHOW_PROPERTIES = "LoadState,ActiveState,WorkingDirectory,ExecStart"
@@ -547,11 +580,26 @@ def _inflight_save(data: dict[str, str]) -> None:
     """Write the record atomically; an empty record removes the file."""
     if not data:
         INFLIGHT_PATH.unlink(missing_ok=True)
+        _fsync_dir(INFLIGHT_PATH.parent)
         return
     INFLIGHT_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = INFLIGHT_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True))
+    with tmp.open("w") as handle:
+        handle.write(json.dumps(data, indent=2, sort_keys=True))
+        handle.flush()
+        os.fsync(handle.fileno())
     os.replace(tmp, INFLIGHT_PATH)
+    # The rename is durable only once the directory is: a host crash must not lose the
+    # record of a unit this job has stopped (round 3).
+    _fsync_dir(INFLIGHT_PATH.parent)
+
+
+def _fsync_dir(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _mark(unit: str) -> None:
@@ -585,16 +633,31 @@ def reset_book(
     dry_run: bool,
     run: Callable[..., Any] | None = None,
     show: Callable[[str], dict[str, str]] | None = None,
+    budget: _Budget | None = None,
 ) -> Decision:
     """Decide, and unless this is a dry run, act. Returns what was (or would be) done.
+
+    The run's one attempt is taken HERE, immediately before the record and the stop,
+    so no path stops a unit without it (round 3); with none left, the book is deferred.
 
     Raises BookError when the stop does not complete (nothing written), when the
     write fails, or when the unit does not come back up.
     """
     run = run or subprocess.run
     show = show or _show
+    budget = budget if budget is not None else _Budget(MAX_RESETS_PER_RUN)
     decision, _ = decide(book, basis_day)
-    if not decision.reset or dry_run:
+    if not decision.reset:
+        return decision
+    if not budget.take():
+        return Decision(
+            book,
+            False,
+            f"eligible (trigger_reason {decision.reason!r}), deferred to the next run: one "
+            "reset attempt per run (the job's TimeoutStartSec=180 covers one stop + start)",
+            reason=decision.reason,
+        )
+    if dry_run:
         return decision
     tag = f"[trigger_reason {decision.reason!r}]"
     # The in-flight record goes down BEFORE the stop, so a job killed past this point
@@ -677,6 +740,40 @@ def describe(decision: Decision, *, dry_run: bool) -> str:
     )
 
 
+def _recover(
+    unit: str,
+    since: str,
+    *,
+    dry_run: bool,
+    run: Callable[..., Any],
+    show: Callable[[str], dict[str, str]],
+) -> bool | None:
+    """Act on one leftover in-flight record. None: the unit is active again and the
+    record is cleared. True: it is still DOWN. False: it was down and is started."""
+    state = _state(unit, show)
+    if state == "active":
+        if not dry_run:
+            _unmark(unit)
+        logger.warning("%s: was stopped by a reset at %s and is active again", unit, since)
+        return None
+    if dry_run:
+        logger.error(
+            "%s: was stopped by a reset at %s and is DOWN (ActiveState=%r): a real run starts it",
+            unit,
+            since,
+            state,
+        )
+        return True
+    problem = _start(unit, run, show)
+    if problem is None:
+        logger.error(
+            "%s: was stopped by a reset at %s and was DOWN: started it, now active", unit, since
+        )
+        return False
+    logger.error("%s: was stopped by a reset at %s and is DOWN: %s", unit, since, problem)
+    return True
+
+
 def main(
     argv: Sequence[str] | None = None,
     now: datetime | None = None,
@@ -703,6 +800,33 @@ def main(
         help="write nothing, stop nothing; print what a real run would change, per book",
     )
     args = parser.parse_args(argv)
+    import fcntl
+
+    # ONE run at a time (round 3): the timer's and a manual run must not interleave.
+    lock_path = _lock_path()
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            logger.warning(
+                "another reset run holds the lock %s: this run touches nothing", lock_path
+            )
+            return 0
+        try:
+            return _run(args, now=now, show=show, run=run)
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _run(
+    args: argparse.Namespace,
+    *,
+    now: datetime | None,
+    show: Callable[[str], dict[str, str]] | None,
+    run: Callable[..., Any] | None,
+) -> int:
+    """One run, under the lock."""
     # Per-book civil day, not one UTC day for everyone.
     #
     # This script CLEARS a triggered halt, so its clock and the kill switch's clock
@@ -717,68 +841,53 @@ def main(
     now = now or datetime.now(UTC)
     show = show or _show
     run = run or subprocess.run
-    errors = attempts = 0
+    errors = 0
+    budget = _Budget(MAX_RESETS_PER_RUN)
     # Never a book left down silently (round 2). A leftover in-flight record means this
     # job stopped the unit and never saw it back up: start it now, say so, and exit 1
-    # until it is active. A start issued here uses this run's one attempt.
+    # until it is active. A start issued here spends this run's attempt.
     down: set[str] = set()
     try:
         inflight = _inflight()
     except Exception as exc:  # noqa: BLE001 — unreadable: fail closed, no reset this run
         errors += 1
-        attempts = MAX_RESETS_PER_RUN
+        budget.spend_all()
         logger.error(
             "the in-flight record %s is unreadable (%s): no reset this run", INFLIGHT_PATH, exc
         )
         inflight = {}
     for unit, since in sorted(inflight.items()):
-        state = _state(unit, show)
-        if state == "active":
-            if not args.dry_run:
-                _unmark(unit)
-            logger.warning("%s: was stopped by a reset at %s and is active again", unit, since)
+        # One unit's failure never skips the rest (round 3): each is logged and counted.
+        try:
+            down_now = _recover(unit, since, dry_run=args.dry_run, run=run, show=show)
+        except Exception as exc:  # noqa: BLE001 — named, and the other records still run
+            errors += 1
+            budget.spend_all()
+            down.add(unit)
+            logger.error("%s: recovering it failed: %s", unit, exc)
             continue
+        if down_now is None:
+            continue  # active again: cleared
         errors += 1
-        attempts = MAX_RESETS_PER_RUN
-        if args.dry_run:
+        budget.spend_all()
+        if down_now:
             down.add(unit)
-            logger.error(
-                "%s: was stopped by a reset at %s and is DOWN (ActiveState=%r): a real run "
-                "starts it",
-                unit,
-                since,
-                state,
-            )
-            continue
-        problem = _start(unit, run, show)
-        if problem is None:
-            logger.error(
-                "%s: was stopped by a reset at %s and was DOWN: started it, now active",
-                unit,
-                since,
-            )
-        else:
-            down.add(unit)
-            logger.error("%s: was stopped by a reset at %s and is DOWN: %s", unit, since, problem)
     for unit in BOOK_UNITS:
         if unit in down:
             continue  # named above; "whoever stopped it decides" is not for a unit WE stopped
         try:
             book = locate(unit, show)
             basis_day = f"{civil_day(now, book.basis).isoformat()}@{book.basis.name}"
-            planned = decide(book, basis_day)[0]
-            if planned.reset:
-                if attempts >= MAX_RESETS_PER_RUN:
-                    print(
-                        f"{unit}: nothing to do — eligible (trigger_reason "
-                        f"{planned.reason!r}), deferred to the next run: one reset attempt per "
-                        f"run (the job's TimeoutStartSec=180 covers one stop + start)",
-                        flush=True,
-                    )
-                    continue
-                # The slot is taken BEFORE the stop, whatever happens next (round 2).
-                attempts += 1
-            decision = reset_book(book, basis_day, dry_run=args.dry_run, run=run, show=show)
+            first = decide(book, basis_day)[0]
+            if not first.reset:
+                # Reported as it stands: never handed to the operational path, which
+                # would read the checkpoint again (round 3: a book that flipped between
+                # the two reads was stopped without a slot).
+                print(describe(first, dry_run=args.dry_run), flush=True)
+                continue
+            decision = reset_book(
+                book, basis_day, dry_run=args.dry_run, run=run, show=show, budget=budget
+            )
         except BookError as exc:
             errors += 1
             logger.error("%s", exc)

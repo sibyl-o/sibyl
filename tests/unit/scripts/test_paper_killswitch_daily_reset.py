@@ -133,6 +133,7 @@ class Host:
         self.start_rc: dict[str, int] = {}
         self.after_start: dict[str, str] = {}
         self.on_stop: dict[str, object] = {}
+        self.start_raises: set[str] = set()
 
     def book(
         self,
@@ -174,6 +175,8 @@ class Host:
             self.units[unit]["ActiveState"] = self.after_stop.get(unit, "inactive")
             rc = self.stop_rc.get(unit, 0)
         else:
+            if unit in self.start_raises:
+                raise OSError(f"injected: cannot start {unit}")
             self.units[unit]["ActiveState"] = self.after_start.get(unit, "active")
             rc = self.start_rc.get(unit, 0)
         return subprocess.CompletedProcess(argv, rc, "", "")
@@ -694,11 +697,11 @@ def test_main_hands_each_book_the_day_on_its_own_calendar(tmp_path, monkeypatch)
         )
     seen: dict[str, str] = {}
 
-    def capture(book, basis_day, **_kw):
+    def capture(book, basis_day):
         seen[book.unit] = basis_day
-        return M.Decision(book, False, "captured")
+        return M.Decision(book, False, "captured"), None
 
-    monkeypatch.setattr(M, "reset_book", capture)
+    monkeypatch.setattr(M, "decide", capture)
     assert h.main(now=datetime(2026, 9, 9, 0, 30, tzinfo=UTC)) == 0
     assert seen == {
         "sibyl-paper-crypto.service": "2026-09-09@VENUE_UTC",
@@ -1157,3 +1160,125 @@ def test_g3_an_unreadable_record_means_no_reset_this_run(tmp_path, caplog, capsy
         capsys.readouterr().out
     )
     assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is True
+
+
+# ── round 3 (tau: the delta panel, 2026-10-07) ──────────────────────────────────────────
+
+
+def test_r3_a_book_that_flips_between_the_two_reads_is_reported_as_it_stood(
+    tmp_path, monkeypatch, capsys
+):
+    """OpenAI reproduced it: the first read said not eligible, the operational path read
+    again, found it eligible, and stopped it. A negative first decision is now reported as
+    it stood, never handed to the operational path. The flipped book is visited BEFORE the
+    eligible ensemble, so handing it over would spend the run's slot on it: the ensemble,
+    eligible all along, must be the one stopped."""
+    h = fill_rest(ensemble_host(tmp_path))  # WEATHER is not triggered, ENSEMBLE is
+    assert M.BOOK_UNITS.index(WEATHER) < M.BOOK_UNITS.index(ENSEMBLE)
+    real = M.decide
+    flipped = []
+
+    def decide(book, basis_day):
+        result = real(book, basis_day)
+        if book.unit == WEATHER and not flipped:
+            flipped.append(True)
+            (tmp_path / "data/paper_state_weather_v2.json").write_text(
+                json.dumps(ensemble_checkpoint())  # now tripped, and eligible
+            )
+        return result
+
+    monkeypatch.setattr(M, "decide", decide)
+    assert h.main() == 0
+    assert flipped
+    assert _stops(h) == [["systemctl", "--user", "stop", ENSEMBLE]]
+    out = capsys.readouterr().out
+    assert f"{WEATHER}: nothing to do — not triggered" in out
+    assert f"{ENSEMBLE}: RESET" in out
+
+
+def test_r3_a_second_run_that_cannot_take_the_lock_touches_nothing(tmp_path, caplog, capsys):
+    """The coordinated deploy runs this by hand right after the timer's :05 run: two runs
+    must not interleave. The second says so and exits 0; --dry-run takes the lock too."""
+    import fcntl
+
+    h = fill_rest(ensemble_host(tmp_path))
+    before = (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes()
+    lock = M._lock_path()
+    with lock.open("a") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        for argv in ((), ("--dry-run",)):
+            caplog.clear()
+            with caplog.at_level("WARNING"):
+                assert h.main(*argv) == 0
+            assert any(
+                r.getMessage().startswith("another reset run holds the lock")
+                for r in caplog.records
+            ), [r.getMessage() for r in caplog.records]
+            assert capsys.readouterr().out == ""
+    assert h.calls == []
+    assert (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes() == before
+    # released: the next run takes it and resets
+    assert h.main() == 0
+    assert h.read("data/paper_weather_ensemble_state.json")["kill_switch"]["triggered"] is False
+
+
+def test_r3_a_record_that_cannot_be_written_stops_nothing(tmp_path, monkeypatch, caplog):
+    """Kimi: the branch existed untested. Nothing is stopped, the error is named, exit 1."""
+    h = fill_rest(ensemble_host(tmp_path))
+
+    def refuse(_data):
+        raise OSError("injected: read-only file system")
+
+    monkeypatch.setattr(M, "_inflight_save", refuse)
+    before = (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes()
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert h.calls == []
+    assert (tmp_path / "data/paper_weather_ensemble_state.json").read_bytes() == before
+    assert any(
+        r.getMessage().startswith(
+            f"{ENSEMBLE}: the in-flight record cannot be written, so nothing was stopped: "
+            "injected: read-only file system"
+        )
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+
+
+def test_r3_one_records_recovery_error_does_not_skip_the_rest(tmp_path, caplog):
+    """Kimi: each recorded unit is recovered on its own; an error is logged and counted."""
+    h = fill_rest(ensemble_host(tmp_path))
+    for unit in (ENSEMBLE, WEATHER):
+        h.units[unit]["ActiveState"] = "inactive"
+    M.INFLIGHT_PATH.write_text(
+        json.dumps({ENSEMBLE: "2026-10-07T13:05:00+00:00", WEATHER: "2026-10-07T13:05:00+00:00"})
+    )
+    h.start_raises.add(ENSEMBLE)  # sorted first, so it would have skipped WEATHER
+    with caplog.at_level("ERROR"):
+        assert h.main() == 1
+    assert h.units[WEATHER]["ActiveState"] == "active"
+    assert json.loads(M.INFLIGHT_PATH.read_text()).keys() == {ENSEMBLE}
+    assert any(
+        r.getMessage().startswith(f"{ENSEMBLE}: recovering it failed: injected: cannot start")
+        for r in caplog.records
+    ), [r.getMessage() for r in caplog.records]
+
+
+def test_r3_the_record_and_its_directory_are_fsynced(tmp_path, monkeypatch):
+    """A host crash must not lose the record of a unit this job has stopped."""
+    import stat
+
+    synced: list[str] = []
+    real = M.os.fsync
+
+    def spy(fd):
+        mode = M.os.fstat(fd).st_mode
+        synced.append("dir" if stat.S_ISDIR(mode) else "file")
+        return real(fd)
+
+    monkeypatch.setattr(M.os, "fsync", spy)
+    M._mark(ENSEMBLE)
+    assert synced == ["file", "dir"]
+    synced.clear()
+    M._unmark(ENSEMBLE)  # the last entry: the file goes, and the directory is synced
+    assert synced == ["dir"]
+    assert not M.INFLIGHT_PATH.exists()
