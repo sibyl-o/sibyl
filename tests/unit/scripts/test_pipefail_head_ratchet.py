@@ -19,9 +19,13 @@ Known limits of the detector (a regex; #2502 panel): it does not see a word befo
 consumer (`LC_ALL=C head`, `command head`, `2>/dev/null head`, a quoted `'head'`) or
 `{ head; }`; a comment between the pipe and the consumer, or a continuation inside a word;
 grep options after an argument (`-A 1 -m1`, `-e p -m1`) or a quoted `"-m1"`; `read` or
-`mapfile -n`, and `tee >(head …)`. Quote state starts fresh on each physical line. False
-positives fail closed into the allowlist: quoted prose, a `'tail|head'` alternation,
-heredoc bodies, `head-tool`, `head -n -1`.
+`mapfile -n`, and `tee >(head …)`; a subshell or an indirect name (`| ( head -1 )`,
+`| $(…)/head`, `| \\head`). Quote state starts fresh on each physical line. A site
+continued with `\\` is keyed on the pipe's physical line, so its consumer and any `||` on
+later lines lie outside the key (`install_node_exporter.sh:90`/`:91`). False positives fail
+closed into the allowlist: quoted prose, a `'tail|head'` alternation, heredoc bodies,
+`head-tool`, `head -n -1`. A path component named head (`/opt/head/wrapper`) is not a
+consumer (`(?!/)`, #2502 panel R3-6). A file that is not UTF-8 is still scanned (R3-4).
 """
 
 from __future__ import annotations
@@ -36,13 +40,14 @@ from .test_pipefail_grep_q_ratchet import (
     _shell_scripts,
     listed_counts,
     site_counts,
+    sites_in,
     stale,
     unreviewed,
 )
 
 # One pipe or `|&` (never `||`), optional whitespace or newlines, an optional path
 # (`/usr/bin/head`), then `head` as a whole word (#2502 panel F4, F7).
-_PIPE_HEAD = re.compile(r"(?<!\|)\|&?(?!\|)[ \t\n]*(?:[^\s|;&<>()]*/)?head\b")
+_PIPE_HEAD = re.compile(r"(?<!\|)\|&?(?!\|)[ \t\n]*(?:[^\s|;&<>()]*/)?head\b(?!/)")
 # The same pipe, then grep and its option tokens (a stop-after-N option is checked below).
 _PIPE_GREP = re.compile(
     r"(?<!\|)\|&?(?!\|)[ \t\n]*(?:[^\s|;&<>()]*/)?grep((?:[ \t]+--?[A-Za-z][-A-Za-z=0-9]*)*)"
@@ -80,13 +85,7 @@ def find_early_exit(text: str) -> list[tuple[int, str]]:
 def scan() -> dict[str, list[tuple[int, str]]]:
     hits = {}
     for f in _shell_scripts():
-        try:
-            text = (_REPO / f).read_text()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if not _PIPEFAIL.search(text):
-            continue
-        found = find_early_exit(text)
+        found = sites_in(_REPO / f, find_early_exit)
         if found:
             hits[f] = found
     return hits
@@ -409,6 +408,8 @@ def test_the_detector_flags_an_early_exit_pipe_and_nothing_else():
     ]
     ignored = [
         "x || head -1",
+        "x || grep -m1 y",
+        "x | /opt/head/wrapper -1",
         "# x | head -1",
         "y=1 # x | head -1",
         "echo '#' # x | head -1",
@@ -449,6 +450,15 @@ def test_the_scan_covers_the_scripts_it_must():
     assert audit in scripts
     assert _PIPEFAIL.search((_REPO / audit).read_text())
     assert audit not in scan()
-    # No numeric floor (#2502 panel F5): it would fail when sites are FIXED. A listed file
-    # must still be scanned and still hold its sites.
-    assert "scripts/gmk_network_baseline.sh" in scan()
+    # No numeric floor (#2502 panel F5), and no "still holds sites" (R3-5): either fails
+    # when sites are FIXED. A listed file must still be SCANNED.
+    baseline = "scripts/gmk_network_baseline.sh"
+    assert baseline in scripts
+    assert _PIPEFAIL.search((_REPO / baseline).read_text())
+
+
+def test_a_script_that_is_not_utf8_is_still_scanned(tmp_path):
+    """#2502 panel R3-4: a stray byte must not hide the file's sites (it was skipped)."""
+    script = tmp_path / "latin1.sh"
+    script.write_bytes(b"#!/usr/bin/env bash\nset -euo pipefail\n# caf\xe9\nx | head -1\n")
+    assert sites_in(script, find_early_exit) == [(4, "x | head -1")]

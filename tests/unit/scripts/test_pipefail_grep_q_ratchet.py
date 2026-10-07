@@ -16,8 +16,11 @@ consumer (`LC_ALL=C grep`, `command grep`, `2>/dev/null grep`, a quoted `'grep'`
 `{ grep -q …; }`; a comment between the pipe and the consumer, or a continuation inside a
 word; grep options after an argument (`-e p -q`) or a quoted `"-q"`; `egrep`/`fgrep`. Quote
 state starts fresh on each physical line, so a `#` inside a multi-line '…' or a heredoc
-could hide a site. False positives (quoted prose, heredoc bodies) fail closed into the
-allowlist.
+could hide a site. A site continued with `\\` is keyed on the pipe's physical line, so its
+consumer and any `||` on later lines lie outside the key. A subshell or an escaped name
+(`| ( grep -q … )`, `| \\grep`) is not seen. False positives (quoted prose, heredoc bodies)
+fail closed into the allowlist. A file that is not UTF-8 is still scanned: it decodes with
+`surrogateescape`, never skipped (#2502 panel R3-4).
 """
 
 from __future__ import annotations
@@ -38,7 +41,7 @@ _CONTINUATION = re.compile(r"(?<!\\)\\\n")
 # One pipe or `|&` (never `||`), optional whitespace or newlines, an optional path
 # (`/usr/bin/grep`), then grep and its option tokens (#2502 panel F4, F7).
 _PIPE_GREP = re.compile(
-    r"(?<!\|)\|&?(?!\|)[ \t\n]*(?:[^\s|;&<>()]*/)?grep((?:[ \t]+--?[A-Za-z][-A-Za-z=]*)*)"
+    r"(?<!\|)\|&?(?!\|)[ \t\n]*(?:[^\s|;&<>()]*/)?grep((?:[ \t]+--?[A-Za-z][-A-Za-z=0-9]*)*)"
 )
 # A word starts after one of these, so a `#` right after one opens a comment.
 _WORD_BREAK = " \t;&|()<>"
@@ -119,16 +122,18 @@ def _shell_scripts() -> list[str]:
     return out
 
 
+def sites_in(path: Path, finder) -> list[tuple[int, str]]:
+    """`finder`'s sites in one script, or none if it never sets pipefail. Bytes that are not
+    UTF-8 decode with `surrogateescape`, so such a file is scanned, never skipped: a ratchet
+    fails CLOSED (#2502 panel R3-4)."""
+    text = path.read_text(errors="surrogateescape")
+    return finder(text) if _PIPEFAIL.search(text) else []
+
+
 def scan() -> dict[str, list[tuple[int, str]]]:
     hits = {}
     for f in _shell_scripts():
-        try:
-            text = (_REPO / f).read_text()
-        except (OSError, UnicodeDecodeError):
-            continue
-        if not _PIPEFAIL.search(text):
-            continue
-        found = find_grep_q(text)
+        found = sites_in(_REPO / f, find_grep_q)
         if found:
             hits[f] = found
     return hits
@@ -291,6 +296,9 @@ def test_the_detector_flags_a_piped_grep_q_and_nothing_else():
         "x |& grep -q y",
         "x | /usr/bin/grep -q y",
         "x | ./bin/grep -qE y",
+        # #2502 panel R3-3: an option with a digit before the -q.
+        "x | grep -A1 -q y",
+        "x | grep -C2 -q y",
     ]
     ignored = [
         "x || grep -q y",
@@ -332,6 +340,13 @@ def test_pipefail_is_found_anywhere_in_a_set_statement():
         "set -u; -o pipefail",
     ):
         assert not _PIPEFAIL.search(src), src
+
+
+def test_a_script_that_is_not_utf8_is_still_scanned(tmp_path):
+    """#2502 panel R3-4: a stray byte must not hide the file's sites (it was skipped)."""
+    script = tmp_path / "latin1.sh"
+    script.write_bytes(b"#!/usr/bin/env bash\nset -euo pipefail\n# caf\xe9\nx | grep -q y\n")
+    assert sites_in(script, find_grep_q) == [(4, "x | grep -q y")]
 
 
 def test_the_allowlist_is_a_multiset():
@@ -379,6 +394,8 @@ def test_the_scan_covers_the_scripts_it_must():
     # an extensionless bash script is found by its shebang, not its name
     for f in ("deploy/post-receive", "scripts/git-hooks/pre-push"):
         assert f in scripts, f
-    # No numeric floor (#2502 panel F5): it would fail when sites are FIXED. A listed file
-    # must still be scanned and still hold its sites.
-    assert "scripts/test-session-guards.sh" in scan()
+    # No numeric floor (#2502 panel F5), and no "still holds sites" (R3-5): either fails
+    # when sites are FIXED. A listed file must still be SCANNED.
+    guards = "scripts/test-session-guards.sh"
+    assert guards in scripts
+    assert _PIPEFAIL.search((_REPO / guards).read_text())

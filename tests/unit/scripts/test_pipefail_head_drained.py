@@ -42,6 +42,9 @@ _REWRITES = (
 #: buffer (#2502 panel F2: the size is measured on that listing, not absolute paths).
 _LONG_NAME = "r" * 180
 _MANY = 800
+#: The newest report's name sorts after every older one ("z" > "r"), and production names
+#: reports by uuid (auditing/persistence.py), where name order means nothing.
+_NEWEST = "zzzz-newest.json"
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the routine needs jq")
 
@@ -60,6 +63,7 @@ def _audit_sandbox(tmp_path: Path, n_older: int, newest: bool = True) -> tuple[P
     for old, new in _REWRITES:
         assert text.count(old) == 1, (old, text.count(old))
         text = text.replace(old, new.format(logs=logs, repo=repo, tmp=tmp_path))
+    # Comment lines are skipped: a `# shellcheck source=/home/sibyl/…` hint is not code.
     code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
     assert not [line for line in code if "/home/sibyl" in line], "an unrewritten gmk path"
     routines.mkdir()
@@ -80,7 +84,9 @@ def _audit_sandbox(tmp_path: Path, n_older: int, newest: bool = True) -> tuple[P
         old.write_text(json.dumps({"totals": {"ok": 0, "warn": 9, "block_deploy": 9}}))
         os.utime(old, (now - 3600 - i, now - 3600 - i))
     if newest:
-        report = audit / "newest.json"
+        # Sorts LAST by name (#2502 panel R3-2): only `ls -t` can put it first, so a
+        # listing that dropped `-t` reads an older report and the tests fail.
+        report = audit / _NEWEST
         report.write_text(json.dumps({"totals": {"ok": 3, "warn": 0, "block_deploy": 0}}))
         os.utime(report, (now, now))
 
@@ -142,7 +148,7 @@ def test_pipeline_audit_rejects_a_partial_listing_and_exits_2(tmp_path):
     try:
         listing = _routine_listing(tmp_path)
         assert listing.returncode != 0, listing.returncode
-        assert listing.stdout.splitlines()[0] == "reports/audit/newest.json", listing.stdout
+        assert listing.stdout.splitlines()[0] == f"reports/audit/{_NEWEST}", listing.stdout
         res = _run(script, env)
     finally:
         locked.chmod(0o755)
