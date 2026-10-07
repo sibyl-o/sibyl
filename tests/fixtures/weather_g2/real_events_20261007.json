@@ -1,0 +1,3946 @@
+{
+ "WX:DAILY_HIGH:2026-09-23:DEN": {
+  "captures": [
+   {
+    "fetched_at": "2026-09-23T15:55:45.420184+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T17:00:09.071742+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T18:04:33.071639+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T19:09:19.313784+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T20:14:00.309467+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T21:18:34.758354+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T22:23:00.297166+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T23:27:44.074055+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T23:57:10.775929+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T01:02:02.015933+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T02:06:44.783635+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T03:11:25.100322+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T04:16:13.507249+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T05:20:39.975923+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T06:26:04.131869+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T07:26:57.830366+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T08:31:29.156730+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T09:35:50.003602+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T10:40:07.063561+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T11:44:42.343617+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T12:49:40.321963+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-24T13:54:25.872409+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T20:06:20.123727+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T20:06:20.208542+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-23T07:02:04.755165+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T08:05:51.627646+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T09:08:50.333703+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T10:11:56.638511+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T11:15:03.859917+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T12:18:08.798741+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T13:21:53.852266+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T14:24:53.795109+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T15:28:52.331361+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T16:33:26.208707+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T17:37:50.050128+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T18:42:18.029893+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T19:47:06.869492+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T20:51:40.931275+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T21:56:06.933628+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T23:00:50.699737+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T23:57:10.876233+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T01:02:02.124908+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T02:06:44.891737+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T03:11:25.201723+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T04:16:13.692501+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T05:20:40.075623+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T06:26:04.240268+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T07:26:57.929157+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T08:31:29.233720+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T09:35:50.085226+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T10:40:07.170851+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T11:44:42.444227+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T12:49:40.423534+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-24T13:54:25.971112+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T20:06:20.238188+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T20:06:20.314504+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-23T05:09:06.258957+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B80.5"
+   },
+   {
+    "fetched_at": "2026-09-23T06:13:44.618910+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B80.5"
+   },
+   {
+    "fetched_at": "2026-09-26T13:33:59.590466+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B80.5"
+   },
+   {
+    "fetched_at": "2026-09-26T13:34:12.555841+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B80.5"
+   },
+   {
+    "fetched_at": "2026-10-03T13:38:58.163732+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B80.5"
+   },
+   {
+    "fetched_at": "2026-10-03T13:38:58.408331+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B80.5"
+   },
+   {
+    "fetched_at": "2026-09-23T05:09:06.362358+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T06:13:44.719674+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T07:17:58.112160+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T08:21:38.225590+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T09:24:36.714930+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T10:27:43.683704+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T11:30:50.482036+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T12:34:00.170871+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T13:37:40.610351+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T14:40:40.422101+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T15:45:00.083968+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T16:49:33.883026+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T17:53:47.707634+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T18:58:28.044920+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T20:03:14.823728+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T21:07:49.534298+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T22:12:14.816034+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T23:16:58.820316+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-23T23:57:10.975392+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T01:02:02.225487+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T02:06:44.997977+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T03:11:25.306108+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T04:16:13.792404+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T05:20:40.177059+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T06:26:04.341939+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T07:26:58.027376+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T08:31:29.311678+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T09:35:50.166383+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T10:40:07.272173+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T11:44:42.546573+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T12:49:40.527143+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-24T13:54:26.076668+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-10-01T20:06:20.351075+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-10-01T20:06:20.420593+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-B82.5"
+   },
+   {
+    "fetched_at": "2026-09-26T13:33:59.692712+00:00",
+    "result": "yes",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-T76"
+   },
+   {
+    "fetched_at": "2026-09-26T13:34:12.657763+00:00",
+    "result": "yes",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-T76"
+   },
+   {
+    "fetched_at": "2026-10-03T13:38:58.269183+00:00",
+    "result": "yes",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-T76"
+   },
+   {
+    "fetched_at": "2026-10-03T13:38:58.506090+00:00",
+    "result": "yes",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-T76"
+   },
+   {
+    "fetched_at": "2026-09-23T05:09:06.472610+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T06:13:44.822511+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T07:17:58.214027+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T08:21:38.322630+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T09:24:36.813641+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T10:27:43.789608+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T11:30:50.587768+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T12:34:00.270722+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T13:37:40.713228+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T14:40:40.536149+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T15:45:00.186377+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T16:49:33.987573+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T17:53:47.810316+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T18:58:28.145454+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T20:03:14.924459+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T21:07:49.635020+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T22:12:14.915487+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T23:16:58.920462+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-23T23:57:11.073990+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T01:02:02.326611+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T02:06:45.102980+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T03:11:25.405942+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T04:16:13.893077+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T05:20:40.280689+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T06:26:04.445339+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T07:26:58.125314+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T08:31:29.390026+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T09:35:50.250575+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T10:40:07.372466+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T11:44:42.644855+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T12:49:40.625990+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-09-24T13:54:26.175004+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-10-01T20:06:20.470524+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   },
+   {
+    "fetched_at": "2026-10-01T20:06:20.527715+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHDEN-26SEP23-T83"
+   }
+  ],
+  "cutoff_utc": "2026-09-23T16:00:00+00:00",
+  "n_cohort_rows": 18,
+  "scored_pass": [
+   {
+    "contract_id": "KXHIGHDEN-26SEP23-B76.5",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-23:DEN",
+    "predicted_at": "2026-09-23T13:01:05.807504+00:00",
+    "predicted_prob": 0.19742809780686554,
+    "quote_ask_cents": 28,
+    "quote_bid_cents": 27,
+    "settled_at": "2026-09-24T13:54:27.361569+00:00",
+    "side": "yes"
+   },
+   {
+    "contract_id": "KXHIGHDEN-26SEP23-B78.5",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-23:DEN",
+    "predicted_at": "2026-09-23T13:01:05.807504+00:00",
+    "predicted_prob": 0.4416402941084989,
+    "quote_ask_cents": 18,
+    "quote_bid_cents": 17,
+    "settled_at": "2026-09-24T13:54:27.361569+00:00",
+    "side": "yes"
+   },
+   {
+    "contract_id": "KXHIGHDEN-26SEP23-B80.5",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-23:DEN",
+    "predicted_at": "2026-09-23T13:01:05.807504+00:00",
+    "predicted_prob": 0.12910634960486092,
+    "quote_ask_cents": 6,
+    "quote_bid_cents": 4,
+    "settled_at": "2026-09-26T13:39:57.322807+00:00",
+    "side": "yes"
+   },
+   {
+    "contract_id": "KXHIGHDEN-26SEP23-B82.5",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-23:DEN",
+    "predicted_at": "2026-09-23T13:01:05.807504+00:00",
+    "predicted_prob": 0.08482471044416556,
+    "quote_ask_cents": 2,
+    "quote_bid_cents": 1,
+    "settled_at": "2026-09-24T13:54:27.361569+00:00",
+    "side": "yes"
+   },
+   {
+    "contract_id": "KXHIGHDEN-26SEP23-T76",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-23:DEN",
+    "predicted_at": "2026-09-23T13:01:05.807504+00:00",
+    "predicted_prob": 0.027447956114488803,
+    "quote_ask_cents": 46,
+    "quote_bid_cents": 45,
+    "settled_at": "2026-09-26T13:40:00.151909+00:00",
+    "side": "yes"
+   }
+  ]
+ },
+ "WX:DAILY_HIGH:2026-09-30:NY": {
+  "captures": [
+   {
+    "fetched_at": "2026-09-29T14:26:51.991982+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:57.134120+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:35.453830+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:38.345699+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:13.118540+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:16.485328+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:50.978782+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:53.933164+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:25.578746+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:26.038480+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:57:12.000247+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:57:13.158649+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:01:55.832157+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:01:59.829771+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:41:30.012305+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:41:33.949576+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T21:46:08.798463+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T21:46:11.704091+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T22:50:46.708303+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T22:50:49.925254+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T23:55:25.012542+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T23:55:29.414952+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:00:17.521742+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:00:18.207752+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:08:54.867822+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:08:55.767006+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:05:22.891189+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:10:23.550639+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:47:17.620925+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:47:18.022945+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T03:36:37.471331+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T03:36:41.150211+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T04:42:04.383523+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T04:42:07.539517+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:01.045049+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:08.066240+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:30.187710+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:32.406552+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:28.146720+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:30.213748+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:30.174071+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:31.414917+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.419706+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.440370+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:06.891395+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:06.931317+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:09.976414+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:12.667816+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:43.625239+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:43.665488+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:07.805027+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:11.451444+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:13.882578+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:14.238681+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.114457+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.488052+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T15:17:52.937359+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T15:17:53.541968+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:12:57.074535+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:12:57.833430+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:49:50.360979+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:49:50.590777+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T17:54:30.492396+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T17:54:31.170767+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T18:59:24.654830+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T18:59:24.757216+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:04:13.723158+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:04:15.932417+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:33:39.482826+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:33:41.147709+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T21:38:20.432222+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T21:38:20.563563+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T22:06:48.612156+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T22:06:49.654784+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:07:54.583651+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:07:56.028501+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:39:44.651371+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:39:47.462030+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T00:03:47.725207+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T00:03:47.916833+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T01:09:01.966673+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T01:09:02.248133+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T02:13:35.823722+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T02:13:36.950748+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T03:18:10.200111+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T03:18:12.083696+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T04:23:07.124748+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T04:23:10.248458+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T05:27:51.779799+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T05:27:52.042751+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T06:28:16.581327+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T06:28:16.869790+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:49.017856+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:51.424753+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.240028+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.371324+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.474661+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.578009+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:16.687806+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:16.791483+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T11:39:37.233131+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-10-01T11:39:40.139111+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHNY-26SEP30-B72.5"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:52.091050+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:57.232353+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:35.556339+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:38.446103+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:13.219827+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:16.584629+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:51.082629+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:54.032687+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:25.681093+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:26.137610+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:57:12.100180+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:57:13.259154+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:01:55.930438+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:01:59.928600+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:41:30.114470+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:41:34.050046+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T21:46:08.905200+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T21:46:11.805591+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T22:50:46.814611+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T22:50:50.030993+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T23:55:25.112429+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T23:55:29.524121+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:00:17.605584+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:00:18.289090+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:08:54.996446+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:08:55.871058+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:05:22.990225+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:10:23.651559+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:47:17.721733+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:47:18.124236+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T03:36:37.573702+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T03:36:41.252412+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T04:42:04.484796+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T04:42:07.642891+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:01.145300+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:08.167061+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:30.286881+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:32.504467+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:28.266469+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:30.338058+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:30.273132+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:31.513994+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.516505+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.537459+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:06.990814+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:07.032075+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:10.079396+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:12.773744+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:43.723209+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:43.767322+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:07.907191+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:11.551359+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:13.980980+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:14.339122+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.217634+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.587015+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T15:17:53.035577+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T15:17:53.668371+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:12:57.184439+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:12:57.941046+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:49:50.461055+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:49:50.690303+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T17:54:30.591644+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T17:54:31.270215+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T18:59:24.753722+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T18:59:24.854808+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:04:13.827545+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:04:16.034395+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:33:39.588532+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:33:41.257083+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T21:38:20.533683+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T21:38:20.664943+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T22:06:48.713621+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T22:06:49.755414+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:07:54.685790+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:07:56.127822+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:39:44.762411+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:39:47.570358+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T00:03:47.875124+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T00:03:48.023180+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T01:09:02.066758+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T01:09:02.349220+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T02:13:35.925067+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T02:13:37.050906+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T03:18:10.328615+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T03:18:12.188918+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T04:23:07.226853+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T04:23:10.347887+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T05:27:51.886322+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T05:27:52.146103+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T06:28:16.684985+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T06:28:16.972287+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:49.116749+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:51.524364+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.338826+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.473710+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.583125+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.682731+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:16.786966+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:16.891817+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T11:39:37.333425+00:00",
+    "result": "yes",
+    "status": "finalized",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-10-01T11:39:40.241660+00:00",
+    "result": "yes",
+    "status": "finalized",
+    "ticker": "KXHIGHNY-26SEP30-B74.5"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:52.194988+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:57.331995+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:35.655877+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:38.546478+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:13.326465+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:16.686565+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:51.184480+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:54.131095+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:25.782561+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:26.241400+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:57:12.197981+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:57:13.359527+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:01:56.038613+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:02:00.036293+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:41:30.216445+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:41:34.150081+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T21:46:09.016205+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T21:46:11.904779+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T22:50:46.920853+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T22:50:50.134926+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T23:55:25.218992+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T23:55:29.627268+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:00:17.690010+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:00:18.371550+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:08:55.098417+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:08:55.972960+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:05:23.091040+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:10:23.806494+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:47:17.823721+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:47:18.225214+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T03:36:37.677003+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T03:36:41.353551+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T04:42:04.585450+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T04:42:07.749787+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:01.243878+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:08.268524+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:30.389452+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:32.603529+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:28.408713+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:30.467587+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:30.378536+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:31.612916+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.615218+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.635039+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:07.094456+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:07.130873+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:10.185371+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:12.885925+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:43.822342+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:43.864433+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:08.008820+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:11.651374+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:14.081224+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:14.439073+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.318884+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.689706+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T15:17:53.138018+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T15:17:53.776041+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:12:57.291268+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:12:58.046624+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:49:50.560929+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:49:50.790838+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T17:54:30.691185+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T17:54:31.374046+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T18:59:24.854807+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T18:59:24.955739+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:04:13.931507+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:04:16.134601+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:33:39.693159+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:33:41.356356+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T21:38:20.719063+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T21:38:20.767150+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T22:06:48.817053+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T22:06:49.856025+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:07:54.790014+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:07:56.228873+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:39:44.865581+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:39:47.684349+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T00:03:47.984318+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T00:03:48.126941+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T01:09:02.167276+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T01:09:02.449408+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T02:13:36.030359+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T02:13:37.156463+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T03:18:10.433183+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T03:18:12.295062+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T04:23:07.326859+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T04:23:10.447126+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T05:27:51.988828+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T05:27:52.252270+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T06:28:16.790351+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T06:28:17.074546+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:49.217658+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:51.624939+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.437354+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.573574+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.682732+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.785123+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:16.891142+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:16.990460+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-10-01T11:39:37.434713+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHNY-26SEP30-B76.5"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:52.300974+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:57.434234+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:35.756585+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:38.647867+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:13.432155+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:16.791642+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:51.290978+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:54.235664+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:25.887720+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:26.342062+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T19:02:36.909257+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T19:02:37.678223+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:07:18.893508+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:07:23.353379+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:46:52.765745+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T20:46:56.844728+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T21:51:31.880056+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T21:51:34.654811+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T22:56:09.737959+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T22:56:13.090734+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T00:00:48.384482+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T00:00:53.661976+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:14:22.217979+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T01:14:23.282147+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:10:50.361377+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:15:49.985139+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:52:44.656734+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T02:52:44.984301+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T03:42:04.037532+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T03:42:08.125138+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T04:47:30.769539+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T04:47:35.002333+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:01.341180+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:08.367177+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:30.488889+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:32.703045+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:28.544315+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:30.598890+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:30.480190+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:31.717868+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.713853+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.733810+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:07.195203+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:07.230739+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:10.293439+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:13.003466+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:43.920532+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:43.961795+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:08.109438+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:11.750808+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:14.183268+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:14.543410+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.422882+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.790818+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T15:23:16.064557+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T15:23:16.780068+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:18:20.473968+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:18:21.496286+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:55:13.258884+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T16:55:13.510994+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T17:59:53.438004+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T17:59:54.260625+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T19:04:49.617498+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T19:04:49.705681+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:09:36.689012+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:09:38.890270+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:39:02.583471+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T20:39:04.370046+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T21:43:43.445480+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T21:43:43.691402+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T22:12:11.617540+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T22:12:12.487410+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:13:17.469509+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:13:18.860315+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:45:08.536304+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-30T23:45:12.335115+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T00:09:26.412789+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T00:09:27.164438+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T01:14:25.375456+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T01:14:25.537626+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T02:18:59.511580+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T02:19:00.174924+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T03:23:33.763176+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T03:23:35.349254+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T04:28:31.952255+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T04:28:33.522185+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T05:33:18.547886+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T05:33:18.615231+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T06:33:56.516719+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T06:33:56.659177+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:49.318213+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:51.737524+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.537022+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.675820+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.782984+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.884388+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:16.990461+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:17.093925+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-10-01T11:39:37.534287+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHNY-26SEP30-B78.5"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:52.449564+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T14:26:57.535443+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:35.854948+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T15:31:38.748075+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:13.535665+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T16:36:16.897763+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:51.398327+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T17:40:54.335731+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:25.995161+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T18:45:26.442690+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T19:02:37.012020+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T19:02:37.777381+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T20:07:18.992063+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T20:07:23.454434+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T20:46:52.866764+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T20:46:56.949274+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T21:51:31.981623+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T21:51:34.755532+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T22:56:09.843650+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-29T22:56:13.194220+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T00:00:48.491422+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T00:00:53.762543+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T01:14:22.322714+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T01:14:23.391078+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T02:10:50.459790+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T02:15:50.084754+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T02:52:44.758941+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T02:52:45.083018+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T03:42:04.139588+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T03:42:08.229240+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T04:47:30.874399+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T04:47:35.103984+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:01.441357+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T05:48:08.469185+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:30.586928+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T06:06:32.802974+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:28.691564+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T07:07:30.729327+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:30.578309+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T08:10:31.816357+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.813404+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T09:22:50.833448+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:07.292864+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T10:23:07.327874+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:10.399867+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T11:28:13.109525+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:44.020328+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T11:49:44.062574+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:08.208264+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T12:39:11.849291+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:14.283042+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T13:43:14.647670+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.521640+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T14:55:13.891470+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T15:23:16.162634+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T15:23:16.879822+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T16:18:20.575650+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T16:18:21.599226+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T16:55:13.358041+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T16:55:13.608880+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T17:59:53.539997+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T17:59:54.364195+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T19:04:49.717454+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T19:04:49.804410+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T20:09:36.795716+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T20:09:38.997397+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T20:39:02.683027+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T20:39:04.468854+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T21:43:43.544412+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T21:43:43.791023+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T22:12:11.716972+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T22:12:12.587089+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T23:13:17.574560+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T23:13:18.962188+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T23:45:08.635576+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-09-30T23:45:12.434985+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T00:09:26.512472+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T00:09:27.265713+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T01:14:25.476663+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T01:14:25.643374+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T02:18:59.594819+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T02:19:00.264615+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T03:23:33.867829+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T03:23:35.458570+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T04:28:32.054353+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T04:28:33.623589+00:00",
+    "result": "",
+    "status": "active",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T05:33:18.653413+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T05:33:18.717845+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T06:33:56.614817+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T06:33:56.758865+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:49.418127+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T07:18:51.836708+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.634151+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T08:24:04.774124+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.884388+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T09:29:03.991133+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:17.097141+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T10:34:17.196201+00:00",
+    "result": "",
+    "status": "closed",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T11:39:37.656424+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   },
+   {
+    "fetched_at": "2026-10-01T11:39:40.345360+00:00",
+    "result": "no",
+    "status": "finalized",
+    "ticker": "KXHIGHNY-26SEP30-T72"
+   }
+  ],
+  "cutoff_utc": "2026-09-30T14:00:00+00:00",
+  "n_cohort_rows": 102,
+  "scored_pass": [
+   {
+    "contract_id": "KXHIGHNY-26SEP30-B72.5",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+    "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+    "predicted_prob": 0.07230194756074948,
+    "quote_ask_cents": 50,
+    "quote_bid_cents": 49,
+    "settled_at": "2026-10-01T11:39:40.600587+00:00",
+    "side": "yes"
+   },
+   {
+    "contract_id": "KXHIGHNY-26SEP30-B74.5",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+    "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+    "predicted_prob": 0.0009273386765601688,
+    "quote_ask_cents": 38,
+    "quote_bid_cents": 37,
+    "settled_at": "2026-10-01T11:45:09.629021+00:00",
+    "side": "yes"
+   },
+   {
+    "contract_id": "KXHIGHNY-26SEP30-B76.5",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+    "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+    "predicted_prob": 5.9985175226012766e-06,
+    "quote_ask_cents": 4,
+    "quote_bid_cents": 3,
+    "settled_at": "2026-10-01T11:39:37.922197+00:00",
+    "side": "yes"
+   },
+   {
+    "contract_id": "KXHIGHNY-26SEP30-B78.5",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+    "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+    "predicted_prob": 0.017556582461381948,
+    "quote_ask_cents": 2,
+    "quote_bid_cents": 1,
+    "settled_at": "2026-10-01T11:39:37.922197+00:00",
+    "side": "yes"
+   },
+   {
+    "contract_id": "KXHIGHNY-26SEP30-T72",
+    "event_ticker": "WX:DAILY_HIGH:2026-09-30:NY",
+    "predicted_at": "2026-09-30T13:06:15.328607+00:00",
+    "predicted_prob": 0.8315048367103193,
+    "quote_ask_cents": 8,
+    "quote_bid_cents": 7,
+    "settled_at": "2026-10-01T11:45:09.629021+00:00",
+    "side": "yes"
+   }
+  ]
+ }
+}

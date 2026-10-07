@@ -472,14 +472,17 @@ def test_control_the_same_event_priced_in_full_is_scored():
         cohort=[
             _row("KXHIGHNY-26SEP22-B67.5", 0.1),
             _row("KXHIGHNY-26SEP22-B69.5", 0.2),
-            _row("KXHIGHNY-26SEP22-T70", 0.6),
+            _row("KXHIGHNY-26SEP22-T70", 0.7),
         ],
         captures=_ladder("KXHIGHNY-26SEP22-T70"),
     )
     r = _score(_with_twin(db))
     assert r.n_observations == 2
-    assert r.ic == pytest.approx(1 - (0.01 + 0.04 + 0.16) / 3)
+    # Priced in full is a partition summing to 1. (Before the G2 rest cell this read
+    # 0.6: a pass leaving 0.1 with every known leg priced is a MISSING leg, now a cell.)
+    assert r.ic == pytest.approx(1 - (0.01 + 0.04 + 0.09) / 3)
     assert "incomplete_pass_events=0 unpriced_legs=0" in r.notes
+    assert "missing_leg_events" not in r.notes
 
 
 # ── undecided / contradictory / unreadable are never defaulted to NO ─────────────
@@ -705,24 +708,24 @@ def test_only_the_latest_pre_cutoff_pass_of_an_event_is_scored():
     db = _FakeDB(
         cohort=[
             _row(legs[0], 0.9, at=early),
-            _row(legs[1], 0.9, at=early),
-            _row(legs[0], 0.2, at=late),
+            _row(legs[1], 0.1, at=early),
+            _row(legs[0], 0.3, at=late),
             _row(legs[1], 0.7, at=late),
         ],
         captures=_ladder(legs[1], legs=legs),
     )
     r = _score(_with_twin(db))
     assert r.n_observations == 2
-    # The LATE pass (0.2, 0.7) scores (0.04 + 0.09)/2; the early one (0.9, 0.9) would
-    # score (0.81 + 0.01)/2.
-    assert r.ic == pytest.approx(1 - (0.04 + 0.09) / 2), "did not score the LATE pass"
+    # The LATE pass (0.3, 0.7) scores (0.09 + 0.09)/2; the early one (0.9, 0.1) would
+    # score (0.81 + 0.81)/2. Each pass sums to 1: a complete ladder.
+    assert r.ic == pytest.approx(1 - (0.09 + 0.09) / 2), "did not score the LATE pass"
     assert "superseded_pass=4" in r.notes
 
 
 def test_a_duplicate_leg_in_one_pass_is_scored_once():
     legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
     db = _FakeDB(
-        cohort=[_row(legs[0], 0.2), _row(legs[0], 0.2), _row(legs[1], 0.7)],
+        cohort=[_row(legs[0], 0.3), _row(legs[0], 0.3), _row(legs[1], 0.7)],
         captures=_ladder(legs[1], legs=legs),
     )
     r = _score(_with_twin(db))
@@ -743,24 +746,33 @@ def test_an_event_key_spanning_two_venue_events_is_excluded():
 
 
 def test_notes_report_market_and_base_rate_brier():
-    # The predictions deliberately do NOT average to the label rate (0.6/3 = 0.2 vs
-    # 1/3): the first version used 0.2/0.7/0.1, whose mean IS 1/3, and a base rate
-    # computed from the predictions instead of the labels survived the sweep.
-    # The market is scored per EVENT: the 09-22 event leaves T70 unquoted, so it is
-    # out of the market figure (09-21 alone) — and still in the model's score.
-    prices = {"B67.5": 0.2, "B69.5": 0.3, "T70": 0.1}
+    # The base rate is the event-weighted YES rate from the LABELS. A base rate computed
+    # from the predictions instead must not survive. Every complete ladder's predictions
+    # average 1/K, its label rate (an earlier version priced a ladder at 0.6 in total to
+    # split them; since the G2 rest cell that pass has a missing leg and a 4th cell), so
+    # the two events differ in K: the labels give (1/2 + 1/4) / 2 = 0.375, the pooled
+    # predictions 2/6 = 1/3.
+    # The market is scored per EVENT: the 09-22 event leaves B69.5 unquoted, so it is
+    # out of the market figure (09-21 alone), and still in the model's score.
     db = _db_of(
-        _event(22, prices, "B69.5", mids={"B67.5": 10, "B69.5": 90}),
-        _event(21, prices, "B69.5", mids={"B67.5": 10, "B69.5": 90, "T70": 10}),
+        _event(22, {"B67.5": 0.3, "B69.5": 0.7}, "B69.5", mids={"B67.5": 10}),
+        _event(
+            21,
+            {"B65.5": 0.1, "B67.5": 0.2, "B69.5": 0.6, "T70": 0.1},
+            "B69.5",
+            mids={"B65.5": 10, "B67.5": 20, "B69.5": 60, "T70": 10},
+        ),
     )
     r = _score(db)
-    market = (0.10**2 + 0.10**2 + 0.10**2) / 3
-    base = 1 / 3
-    base_rate = ((base - 0) ** 2 * 2 + (base - 1) ** 2) / 3
+    market = (0.10**2 + 0.20**2 + 0.40**2 + 0.10**2) / 4
+    base = 0.375
+    base_rate = (
+        ((base - 0) ** 2 + (base - 1) ** 2) / 2 + ((base - 0) ** 2 * 3 + (base - 1) ** 2) / 4
+    ) / 2
     assert f"market_brier={market:.4f} n_quoted_events=1" in r.notes
     assert f"base_rate_brier={base_rate:.4f}" in r.notes
     assert r.n_observations == 2, "a missing quote must not drop an event from the model's score"
-    assert r.ic == pytest.approx(1 - (0.04 + 0.49 + 0.01) / 3)
+    assert r.ic == pytest.approx(1 - ((0.09 + 0.09) / 2 + (0.01 + 0.04 + 0.16 + 0.01) / 4) / 2)
 
 
 def test_a_single_scoreable_row_is_insufficient_not_a_score():
@@ -768,7 +780,8 @@ def test_a_single_scoreable_row_is_insufficient_not_a_score():
     zero by construction. The threshold is two EVENTS, pinned from below here and by
     the one six-leg event below, and from above by every two-event test in this file."""
     one = "KXHIGHNY-26SEP22-B67.5"
-    db = _FakeDB(cohort=[_row(one, 0.2)], captures=_ladder(one, legs=(one,)))
+    # A one-leg ladder priced at 1: complete, so no rest cell joins it.
+    db = _FakeDB(cohort=[_row(one, 1.0)], captures=_ladder(one, legs=(one,)))
     r = _score(db)
     assert r.ic is None
     assert "n_events=1 n_legs=1 (insufficient)" in r.notes
@@ -977,14 +990,14 @@ def test_an_impossible_quote_is_left_out_of_the_market_figure(bid, ask):
     legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
     db = _db_of(
         (
-            [_row(legs[0], 0.2, bid=9, ask=11), _row(legs[1], 0.7, bid=bid, ask=ask)],
+            [_row(legs[0], 0.3, bid=9, ask=11), _row(legs[1], 0.7, bid=bid, ask=ask)],
             _ladder(legs[1], legs=legs),
         ),
-        _event(21, {"B67.5": 0.2, "B69.5": 0.7}, "B69.5", mids={"B67.5": 10, "B69.5": 70}),
+        _event(21, {"B67.5": 0.3, "B69.5": 0.7}, "B69.5", mids={"B67.5": 10, "B69.5": 70}),
     )
     r = _score(db)
     assert r.n_observations == 2
-    assert r.ic == pytest.approx(1 - (0.04 + 0.09) / 2)
+    assert r.ic == pytest.approx(1 - (0.09 + 0.09) / 2)
     assert f"market_brier={(0.10**2 + 0.30**2) / 2:.4f} n_quoted_events=1" in r.notes
 
 
@@ -1035,7 +1048,7 @@ def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
     legs = ("KXHIGHNY-26SEP22-B67.5", "KXHIGHNY-26SEP22-B69.5")
     db = _with_twin(
         _FakeDB(
-            cohort=[_row(legs[0], 0.2), _row(legs[1], 0.7)],
+            cohort=[_row(legs[0], 0.3), _row(legs[1], 0.7)],
             captures=_ladder(legs[1], legs=legs),
         )
     )
@@ -1046,7 +1059,7 @@ def test_only_the_baseline_is_scored(monkeypatch, spec, scored):
     r = tr.get_scorer("weather")(spec, AS_OF)
     assert r.challenger_name == spec["challenger_name"]
     if scored:
-        assert r.ic == pytest.approx(1 - (0.04 + 0.09) / 2)
+        assert r.ic == pytest.approx(1 - (0.09 + 0.09) / 2)
         assert "scored=weather_baseline" in r.notes
     else:
         assert r.ic is None
