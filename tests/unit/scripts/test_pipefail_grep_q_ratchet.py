@@ -7,23 +7,39 @@ input that fails OPEN wherever the match means "act" or "refuse" (#2495's deploy
 
 The fix is to drain: `… | grep -E re >/dev/null` reads all of its input, so the producer
 never takes SIGPIPE. Every `| grep -q` still present is either fixed or listed in
-ALLOWLIST with the reviewed reason its input stays small. An unlisted one fails this test,
-and so does a listed one that no longer exists, so the list cannot rot.
+ALLOWLIST with the reviewed reason its input stays small. The list is a multiset (#2502
+panel F3): a new copy of a listed line fails, a fixed or removed copy fails as stale, and
+a line that only moves still passes.
+
+Known limits of the detector (a regex; #2502 panel): it does not see a word before the
+consumer (`LC_ALL=C grep`, `command grep`, `2>/dev/null grep`, a quoted `'grep'`) or
+`{ grep -q …; }`; a comment between the pipe and the consumer, or a continuation inside a
+word; grep options after an argument (`-e p -q`) or a quoted `"-q"`; `egrep`/`fgrep`. Quote
+state starts fresh on each physical line, so a `#` inside a multi-line '…' or a heredoc
+could hide a site. False positives (quoted prose, heredoc bodies) fail closed into the
+allowlist.
 """
 
 from __future__ import annotations
 
 import re
 import subprocess
+from collections import Counter
 from pathlib import Path
 
 _REPO = Path(__file__).resolve().parents[3]
 
-_PIPEFAIL = re.compile(r"^[ \t]*set[ \t]+(?:-[A-Za-z]*o[ \t]+pipefail|-o[ \t]+pipefail)", re.M)
+# `set` with `-o pipefail` (or `-…o pipefail`) anywhere in the statement, not only at a
+# line start, so `( set -o pipefail; … )` and `set -o errexit -o pipefail` count (#2502
+# panel F6). A false hit only adds a file to the scan.
+_PIPEFAIL = re.compile(r"\bset\b[^\n;#]*?-[A-Za-z]*o[ \t]+pipefail\b")
 # A line continuation: `\` then a newline, not an escaped backslash before one.
 _CONTINUATION = re.compile(r"(?<!\\)\\\n")
-# One pipe (never `||`), optional whitespace or newlines, then grep and its option tokens.
-_PIPE_GREP = re.compile(r"(?<!\|)\|(?!\|)[ \t\n]*grep((?:[ \t]+--?[A-Za-z][-A-Za-z=]*)*)")
+# One pipe or `|&` (never `||`), optional whitespace or newlines, an optional path
+# (`/usr/bin/grep`), then grep and its option tokens (#2502 panel F4, F7).
+_PIPE_GREP = re.compile(
+    r"(?<!\|)\|&?(?!\|)[ \t\n]*(?:[^\s|;&<>()]*/)?grep((?:[ \t]+--?[A-Za-z][-A-Za-z=]*)*)"
+)
 # A word starts after one of these, so a `#` right after one opens a comment.
 _WORD_BREAK = " \t;&|()<>"
 
@@ -118,8 +134,28 @@ def scan() -> dict[str, list[tuple[int, str]]]:
     return hits
 
 
+def site_counts(hits: dict[str, list[tuple[int, str]]]) -> Counter[tuple[str, str]]:
+    """How many times each (path, stripped line) occurs: a multiset, never a set."""
+    return Counter((f, line) for f, items in hits.items() for _, line in items)
+
+
+def listed_counts(allowlist: dict[str, list[tuple[str, str]]]) -> Counter[tuple[str, str]]:
+    return Counter((f, line) for f, entries in allowlist.items() for line, _ in entries)
+
+
+def unreviewed(found: Counter, listed: Counter) -> list[tuple[str, str]]:
+    """Each site found more often than it is listed: a new site, or a new COPY of one."""
+    return sorted((found - listed).elements())
+
+
+def stale(found: Counter, listed: Counter) -> list[tuple[str, str]]:
+    """Each listing with no site left to match it: fixed, removed, or one copy of two gone."""
+    return sorted((listed - found).elements())
+
+
 #: Reviewed `| grep -q` sites whose input stays far below a pipe buffer, or whose false
-#: result fails CLOSED. {path: {stripped line: reason}}. Reviewed for #2492, 2026-10-07.
+#: result fails CLOSED. {path: [(stripped line, reason), …]}, one entry per site, so a line
+#: present twice is listed twice. Reviewed for #2492, 2026-10-07.
 _A_FEW_SERVICES = "a few running compose service names"
 _HEAD_1_OR_A_FEW_NAMES = "`head -1` of ufw status, or a handful of docker container names"
 _LISTENING_SOCKETS = "one host's listening TCP sockets, tens of lines; a one-off recovery script"
@@ -133,52 +169,100 @@ _PSQL_ONE_ROW = (
     "psql -tc prints at most one row; a false re-runs an idempotent create, which fails loud"
 )
 _TEST_OUTPUT = "one test run's output (tens of lines, or `head -c 2`); a false reads as a test FAILURE, so it fails closed"
-ALLOWLIST: dict[str, dict[str, str]] = {
-    "deploy/bootstrap.sh": {
-        "sudo -u postgres psql -tc \"SELECT 1 FROM pg_roles WHERE rolname='$SIBYL_USER'\" | grep -q 1 || \\": _PSQL_ONE_ROW,
-        "sudo -u postgres psql -tc \"SELECT 1 FROM pg_database WHERE datname='sibyl'\" | grep -q 1 || \\": _PSQL_ONE_ROW,
-    },
-    "deploy/claude-routines/02-pre-festina-check.sh": {
-        'if echo "$out" | grep -qE "$rx"; then': _ONE_VALUE_OR_HEAD_20,
-        'if echo "$ALPACA_OK" | grep -q "equity=\\$"; then': _ONE_VALUE_OR_HEAD_20,
-    },
-    "deploy/scripts/install_node_exporter.sh": {
-        'if command -v ufw >/dev/null && ufw status 2>&1 | head -1 | grep -q "Status: active"; then': _HEAD_1_OR_A_FEW_NAMES,
-        "if docker ps --format '{{.Names}}' | grep -q '^sibyl-prometheus$'; then": _HEAD_1_OR_A_FEW_NAMES,
-    },
-    "deploy/scripts/install_sibyl_backup.sh": {
-        'if ! echo "$SSH_PROBE" | grep -qE "borg|init|create"; then': _ONE_PROBE_REPLY,
-    },
-    "scripts/install_tmpfs_tmp.sh": {
-        'if ! findmnt --verify --tab-file "$FSTAB" 2>&1 | grep -qE "^0 parse errors"; then': _ONE_FSTAB_OR_WORD,
-        "if findmnt -no FSTYPE /tmp | grep -qE '^tmpfs$'; then": _ONE_FSTAB_OR_WORD,
-    },
-    "scripts/network_postboot_probe.sh": {
-        "if echo \"$ss_out\" | awk '$1 == \"LISTEN\" {print $4}' | grep -qE '(^|:)22$'; then": _LISTEN_ADDRESSES,
-    },
-    "scripts/recover_2026-05-13_outage.sh": {
-        'if ss -tlnp 2>/dev/null | grep -q ":4002 "; then': _LISTENING_SOCKETS,
-        'ss -tlnp 2>/dev/null | grep -q ":4002 " || fail "gateway didn\'t bind :4002 in 30s — check journalctl --user -u ibgateway"': _LISTENING_SOCKETS,
-    },
-    "scripts/rsi_run3_replay.sh": {
-        "if ! printf '%s' \"$rec\" | grep -Eq '^[0-9a-f]{64}$'; then": _ONE_DIGEST,
-    },
-    "scripts/safe-merge.sh": {
-        'if [[ -n "$ADV_RE" ]] && echo "$name" | grep -qiE "$ADV_RE"; then': _ONE_CHECK_NAME,
-    },
-    "scripts/sibyl-dev-bootstrap.sh": {
-        'if docker compose ps --status running --services 2>/dev/null | grep -qx "$PG_SERVICE"; then': _A_FEW_SERVICES,
-    },
-    "scripts/test-session-guards.sh": {
-        'ck "wgc  harness-managed (.claude/worktrees) SKIPPED" 0 "$(printf \'%s\' "$wgc_out" | grep -q \'skip (harness-managed)\' && echo 0 || echo 1)"': _TEST_OUTPUT,
-        'ck "wgc  registered live session SKIPPED          " 0 "$(printf \'%s\' "$wgc_out" | grep -q \'skip (live session)\' && echo 0 || echo 1)"': _TEST_OUTPUT,
-        'ck "hyg  dry: stale+clean       WOULD REAP" 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'would reap: .*stale-clean\' && echo 0 || echo 1)"': _TEST_OUTPUT,
-        'ck "hyg  dry: recent git-admin  SKIPPED   " 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'skip (recent git activity): .*live-admin\' && echo 0 || echo 1)"': _TEST_OUTPUT,
-        'ck "hyg  dry: dirty tree        SKIPPED   " 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'skip (DIRTY.*stale-dirty\' && echo 0 || echo 1)"': _TEST_OUTPUT,
-        'ck "hyg  dry: registered        SKIPPED   " 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'skip (live session, registry): .*live-registry\' && echo 0 || echo 1)"': _TEST_OUTPUT,
-        'ck "hyg  dry: process cwd       SKIPPED   " 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'skip (live session, process cwd inside): .*live-cwd\' && echo 0 || echo 1)"': _TEST_OUTPUT,
-        'ck "hook  $hook  shebang present     " 0 "$(head -c 2 "$GH/$hook" 2>/dev/null | grep -q \'^#!\' && echo 0 || echo 1)"': _TEST_OUTPUT,
-    },
+ALLOWLIST: dict[str, list[tuple[str, str]]] = {
+    "deploy/bootstrap.sh": [
+        (
+            "sudo -u postgres psql -tc \"SELECT 1 FROM pg_roles WHERE rolname='$SIBYL_USER'\" | grep -q 1 || \\",
+            _PSQL_ONE_ROW,
+        ),
+        (
+            "sudo -u postgres psql -tc \"SELECT 1 FROM pg_database WHERE datname='sibyl'\" | grep -q 1 || \\",
+            _PSQL_ONE_ROW,
+        ),
+    ],
+    "deploy/claude-routines/02-pre-festina-check.sh": [
+        ('if echo "$out" | grep -qE "$rx"; then', _ONE_VALUE_OR_HEAD_20),
+        ('if echo "$ALPACA_OK" | grep -q "equity=\\$"; then', _ONE_VALUE_OR_HEAD_20),
+    ],
+    "deploy/scripts/install_node_exporter.sh": [
+        (
+            'if command -v ufw >/dev/null && ufw status 2>&1 | head -1 | grep -q "Status: active"; then',
+            _HEAD_1_OR_A_FEW_NAMES,
+        ),
+        (
+            "if docker ps --format '{{.Names}}' | grep -q '^sibyl-prometheus$'; then",
+            _HEAD_1_OR_A_FEW_NAMES,
+        ),
+    ],
+    "deploy/scripts/install_sibyl_backup.sh": [
+        ('if ! echo "$SSH_PROBE" | grep -qE "borg|init|create"; then', _ONE_PROBE_REPLY),
+    ],
+    "scripts/install_tmpfs_tmp.sh": [
+        (
+            'if ! findmnt --verify --tab-file "$FSTAB" 2>&1 | grep -qE "^0 parse errors"; then',
+            _ONE_FSTAB_OR_WORD,
+        ),
+        ("if findmnt -no FSTYPE /tmp | grep -qE '^tmpfs$'; then", _ONE_FSTAB_OR_WORD),
+    ],
+    "scripts/network_postboot_probe.sh": [
+        (
+            "if echo \"$ss_out\" | awk '$1 == \"LISTEN\" {print $4}' | grep -qE '(^|:)22$'; then",
+            _LISTEN_ADDRESSES,
+        ),
+    ],
+    "scripts/recover_2026-05-13_outage.sh": [
+        ('if ss -tlnp 2>/dev/null | grep -q ":4002 "; then', _LISTENING_SOCKETS),
+        (
+            'ss -tlnp 2>/dev/null | grep -q ":4002 " || fail "gateway didn\'t bind :4002 in 30s — check journalctl --user -u ibgateway"',
+            _LISTENING_SOCKETS,
+        ),
+    ],
+    "scripts/rsi_run3_replay.sh": [
+        ("if ! printf '%s' \"$rec\" | grep -Eq '^[0-9a-f]{64}$'; then", _ONE_DIGEST),
+    ],
+    "scripts/safe-merge.sh": [
+        ('if [[ -n "$ADV_RE" ]] && echo "$name" | grep -qiE "$ADV_RE"; then', _ONE_CHECK_NAME),
+    ],
+    "scripts/sibyl-dev-bootstrap.sh": [
+        (
+            'if docker compose ps --status running --services 2>/dev/null | grep -qx "$PG_SERVICE"; then',
+            _A_FEW_SERVICES,
+        ),
+    ],
+    "scripts/test-session-guards.sh": [
+        (
+            'ck "wgc  harness-managed (.claude/worktrees) SKIPPED" 0 "$(printf \'%s\' "$wgc_out" | grep -q \'skip (harness-managed)\' && echo 0 || echo 1)"',
+            _TEST_OUTPUT,
+        ),
+        (
+            'ck "wgc  registered live session SKIPPED          " 0 "$(printf \'%s\' "$wgc_out" | grep -q \'skip (live session)\' && echo 0 || echo 1)"',
+            _TEST_OUTPUT,
+        ),
+        (
+            'ck "hyg  dry: stale+clean       WOULD REAP" 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'would reap: .*stale-clean\' && echo 0 || echo 1)"',
+            _TEST_OUTPUT,
+        ),
+        (
+            'ck "hyg  dry: recent git-admin  SKIPPED   " 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'skip (recent git activity): .*live-admin\' && echo 0 || echo 1)"',
+            _TEST_OUTPUT,
+        ),
+        (
+            'ck "hyg  dry: dirty tree        SKIPPED   " 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'skip (DIRTY.*stale-dirty\' && echo 0 || echo 1)"',
+            _TEST_OUTPUT,
+        ),
+        (
+            'ck "hyg  dry: registered        SKIPPED   " 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'skip (live session, registry): .*live-registry\' && echo 0 || echo 1)"',
+            _TEST_OUTPUT,
+        ),
+        (
+            'ck "hyg  dry: process cwd       SKIPPED   " 0 "$(printf \'%s\' "$hyg_dry" | grep -q \'skip (live session, process cwd inside): .*live-cwd\' && echo 0 || echo 1)"',
+            _TEST_OUTPUT,
+        ),
+        (
+            'ck "hook  $hook  shebang present     " 0 "$(head -c 2 "$GH/$hook" 2>/dev/null | grep -q \'^#!\' && echo 0 || echo 1)"',
+            _TEST_OUTPUT,
+        ),
+    ],
 }
 
 
@@ -203,6 +287,10 @@ def test_the_detector_flags_a_piped_grep_q_and_nothing_else():
         "echo x#y | grep -q y",
         "echo \\# | grep -q y",
         "x | grep -q y  # a comment AFTER the grep",
+        # #2502 panel: `|&` (F4) and a path-qualified grep (F7).
+        "x |& grep -q y",
+        "x | /usr/bin/grep -q y",
+        "x | ./bin/grep -qE y",
     ]
     ignored = [
         "x || grep -q y",
@@ -225,13 +313,43 @@ def test_the_detector_flags_a_piped_grep_q_and_nothing_else():
         assert not find_grep_q(src + "\n"), src
 
 
+def test_pipefail_is_found_anywhere_in_a_set_statement():
+    """#2502 panel F6: not only `set -euo pipefail` at a line start."""
+    for src in (
+        "set -euo pipefail",
+        "  set -o pipefail",
+        "set -e -o pipefail",
+        "set -o errexit -o pipefail",
+        "( set -o pipefail; x | grep -q y )",
+        "f() { set -eo pipefail; }",
+    ):
+        assert _PIPEFAIL.search(src), src
+    for src in (
+        "set -e",
+        "set +o pipefail",
+        "reset -o pipefail",
+        "echo pipefail",
+        "set -u; -o pipefail",
+    ):
+        assert not _PIPEFAIL.search(src), src
+
+
+def test_the_allowlist_is_a_multiset():
+    """#2502 panel F3: a new COPY of a listed line is a new site, one copy of two removed
+    is stale, and a line that only moved is neither."""
+    line = "x | grep -q y"
+    listed_once = listed_counts({"a.sh": [(line, "r")]})
+    listed_twice = listed_counts({"a.sh": [(line, "r"), (line, "r")]})
+    assert unreviewed(site_counts({"a.sh": [(3, line), (9, line)]}), listed_once) == [
+        ("a.sh", line)
+    ]
+    assert stale(site_counts({"a.sh": [(3, line)]}), listed_twice) == [("a.sh", line)]
+    moved = site_counts({"a.sh": [(42, line)]})
+    assert unreviewed(moved, listed_once) == [] and stale(moved, listed_once) == []
+
+
 def test_no_unreviewed_piped_grep_q_in_a_pipefail_script():
-    found = {f: {line for _, line in items} for f, items in scan().items()}
-    new = {
-        f: sorted(lines - set(ALLOWLIST.get(f, {})))
-        for f, lines in found.items()
-        if lines - set(ALLOWLIST.get(f, {}))
-    }
+    new = unreviewed(site_counts(scan()), listed_counts(ALLOWLIST))
     assert not new, (
         "`| grep -q` under pipefail fails OPEN on a large input (#2492). Drain it "
         "(`… | grep -E re >/dev/null`), or, if its input provably stays small, add it to "
@@ -241,13 +359,8 @@ def test_no_unreviewed_piped_grep_q_in_a_pipefail_script():
 
 def test_every_allowlisted_site_still_exists():
     """A fixed or removed site leaves the list, so the list cannot rot."""
-    found = {f: {line for _, line in items} for f, items in scan().items()}
-    stale = {
-        f: sorted(set(lines) - found.get(f, set()))
-        for f, lines in ALLOWLIST.items()
-        if set(lines) - found.get(f, set())
-    }
-    assert not stale, stale
+    gone = stale(site_counts(scan()), listed_counts(ALLOWLIST))
+    assert not gone, gone
 
 
 def test_the_scan_covers_the_scripts_it_must():
@@ -266,4 +379,6 @@ def test_the_scan_covers_the_scripts_it_must():
     # an extensionless bash script is found by its shebang, not its name
     for f in ("deploy/post-receive", "scripts/git-hooks/pre-push"):
         assert f in scripts, f
-    assert sum(len(v) for v in scan().values()) >= 20
+    # No numeric floor (#2502 panel F5): it would fail when sites are FIXED. A listed file
+    # must still be scanned and still hold its sites.
+    assert "scripts/test-session-guards.sh" in scan()

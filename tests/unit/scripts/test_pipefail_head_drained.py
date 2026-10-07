@@ -27,12 +27,21 @@ import pytest
 
 _REPO = Path(__file__).resolve().parents[3]
 _ROUTINES = _REPO / "deploy" / "claude-routines"
-_GMK_LOGDIR = "/home/sibyl/claude-routines/logs"
-_GMK_REPO = "/home/sibyl/sibyl"
-#: Report filenames this long make `ls -t` print ~120 KB for 600 reports, well over the
-#: 64 KiB pipe buffer.
+#: Each gmk STATEMENT the sandbox rewrites, asserted present exactly once (#2502 panel F8).
+_REWRITES = (
+    ("LOGDIR=/home/sibyl/claude-routines/logs", "LOGDIR={logs}"),
+    ("cd /home/sibyl/sibyl", "cd {repo}"),
+    (
+        "source /home/sibyl/sibyl/scripts/lib/telegram_notify.sh",
+        "source {repo}/scripts/lib/telegram_notify.sh",
+    ),
+    (":/home/sibyl/.nvm/", ":{tmp}/nvm/"),
+)
+#: With names this long, the routine's own RELATIVE listing (`ls -t reports/audit/*.json`
+#: from the repo) is 205 B a line: 800 reports print ~164 KB, over twice the 64 KiB pipe
+#: buffer (#2502 panel F2: the size is measured on that listing, not absolute paths).
 _LONG_NAME = "r" * 180
-_MANY = 600
+_MANY = 800
 
 pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the routine needs jq")
 
@@ -48,9 +57,11 @@ def _audit_sandbox(tmp_path: Path, n_older: int, newest: bool = True) -> tuple[P
     reports plus (if `newest`) one newest report with totals ok=3 warn=0 block_deploy=0."""
     repo, logs, routines = tmp_path / "repo", tmp_path / "logs", tmp_path / "routines"
     text = (_ROUTINES / "15-pipeline-audit.sh").read_text()
-    for old, new in ((_GMK_LOGDIR, str(logs)), (_GMK_REPO, str(repo))):
-        assert old in text, old
-        text = text.replace(old, new)
+    for old, new in _REWRITES:
+        assert text.count(old) == 1, (old, text.count(old))
+        text = text.replace(old, new.format(logs=logs, repo=repo, tmp=tmp_path))
+    code = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+    assert not [line for line in code if "/home/sibyl" in line], "an unrewritten gmk path"
     routines.mkdir()
     script = routines / "15-pipeline-audit.sh"
     script.write_text(text)
@@ -85,16 +96,23 @@ def _run(script: Path, env: dict) -> subprocess.CompletedProcess:
     )
 
 
-def test_pipeline_audit_finds_the_newest_report_among_many(tmp_path):
-    """Before: `ls -t … | head -1` took SIGPIPE on ~120 KB of names, and under `set -e`
-    the routine exited 141 at :36, before reading the report or alerting."""
-    script, env = _audit_sandbox(tmp_path, n_older=_MANY)
-    listing = subprocess.run(
-        ["ls", "-t", *sorted(str(p) for p in (tmp_path / "repo/reports/audit").iterdir())],
+def _routine_listing(tmp_path: Path) -> subprocess.CompletedProcess:
+    """The routine's own listing, exactly as :36 runs it: relative glob, from the repo."""
+    return subprocess.run(
+        ["bash", "-c", "ls -t reports/audit/*.json"],
+        cwd=tmp_path / "repo",
         capture_output=True,
         text=True,
-    ).stdout
-    assert len(listing.encode()) > 2 * 65536, len(listing)
+    )
+
+
+def test_pipeline_audit_finds_the_newest_report_among_many(tmp_path):
+    """Before: `ls -t … | head -1` took SIGPIPE on ~164 KB of names, and under `set -e`
+    the routine exited 141 at :36, before reading the report or alerting."""
+    script, env = _audit_sandbox(tmp_path, n_older=_MANY)
+    listing = _routine_listing(tmp_path)
+    assert listing.returncode == 0, listing.stderr[-300:]
+    assert len(listing.stdout.encode()) > 2 * 65536, len(listing.stdout.encode())
     res = _run(script, env)
     assert res.returncode == 0, (res.returncode, res.stderr[-600:])
     assert "complete  ok=3 warn=0 block_deploy=0" in res.stdout, res.stdout[-600:]
@@ -106,6 +124,29 @@ def test_pipeline_audit_with_no_report_logs_it_and_exits_2(tmp_path):
     script, env = _audit_sandbox(tmp_path, n_older=0, newest=False)
     res = _run(script, env)
     assert res.returncode == 2, (res.returncode, res.stderr[-600:])
+    assert "audit produced no report" in res.stdout, res.stdout[-600:]
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can read a mode-000 directory"
+)
+def test_pipeline_audit_rejects_a_partial_listing_and_exits_2(tmp_path):
+    """#2502 panel F1: ls can print the operands it reached and still exit non-zero. With
+    `|| true` that partial output was kept, so an OLDER report could pass as this run's;
+    `|| REPORT=` sends any listing failure to "no report". An unreadable directory matching
+    the glob makes ls print the valid report first and then fail."""
+    script, env = _audit_sandbox(tmp_path, n_older=0)
+    locked = tmp_path / "repo" / "reports" / "audit" / "locked.json"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        listing = _routine_listing(tmp_path)
+        assert listing.returncode != 0, listing.returncode
+        assert listing.stdout.splitlines()[0] == "reports/audit/newest.json", listing.stdout
+        res = _run(script, env)
+    finally:
+        locked.chmod(0o755)
+    assert res.returncode == 2, (res.returncode, res.stdout[-600:], res.stderr[-600:])
     assert "audit produced no report" in res.stdout, res.stdout[-600:]
 
 
