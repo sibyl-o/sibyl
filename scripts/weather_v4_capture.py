@@ -26,10 +26,41 @@ is a non-200, so the run stops.
 
 THE TRIPWIRE is a self-check of gmk's two weather books (``UNITS``), read from their user
 journals (local, read-only).
-- It COUNTS any "IEM fallback failed", and any "NWS fetch failed" except a 404.
-  - Measured 2026-10-02 over the journal's retention (2026-09-27 14:34 EDT on, about 5 days):
-    0 of each on both books.
-  - It does not match on a status word: a book's httpx ReadTimeout prints an EMPTY message.
+- It reads two families of lines, "IEM fallback failed" and "NWS fetch failed", and sorts each
+  into a class (``book_class``; operator-approved 2026-10-06):
+  - STICKY, i.e. STOPPED and exit 3: any IEM fallback failure; an NWS 403, a 429 or any other
+    4xx; a redirect; a ConnectError with a text (DNS, refused, "[Errno 110] Connection timed
+    out"); the settler's line, which carries no inline cause; a same-shaped line from any
+    other logger; any unknown shape.
+  - SKIP, i.e. exit 7 with NO STOPPED. It applies only to an nws_fetcher line
+    (``logger == NWS_LOGGER``) whose cause is EXACTLY one of:
+    - an EMPTY text (the async httpx backend's timeout);
+    - "timed out" or "The read operation timed out" (the sync-backend texts);
+    - httpx's 5xx phrase.
+  - Ignored: an NWS 404 (httpx's phrase).
+- WHY the split:
+  - This capture talks to ONE host, ``IEM_HOST``. A timeout or a 5xx from api.weather.gov
+    describes that server or the path to it. The capture never sends it a byte, so its
+    traffic cannot have produced it.
+  - A 403/429 is an access verdict that a server may key on the client IP. gmk's books, this
+    capture, the order-book recorder and the Mac all leave from ONE NAT IP, so the IP's
+    aggregate load, ours included, cannot be ruled out. A human reads those.
+  - An IEM fallback failure is a book calling OUR host.
+  - LIMIT: a block that DROPS packets, or that RESETS or CLOSES the TLS handshake, renders an
+    EMPTY cause, identical to a read timeout (httpcore's anyio backend wraps a bare
+    BrokenResourceError), so it SKIPS. The skip is visible daily: exit 7, the unit failed,
+    and the SKIPPED line. Telling them apart needs nws_fetcher to log the exception's class,
+    filed for after look-1 as #2491.
+- The class comes from the structlog ``event`` text and httpx's own status phrase
+  (``Client error '429 …'``), never from a digit anywhere on the line. Timestamps, pids and
+  URLs carry digits, and a bare "429" once matched 94 lines of trace ids.
+  - A line that is not a structlog JSON object, has a non-str ``event`` or cannot be parsed
+    (a deeply nested line included) is read as raw text. It has no logger, so it can never
+    SKIP: with a family marker it is STICKY, otherwise it is not counted.
+  - A 404 is ignored only through that phrase.
+- Measured 2026-10-06 over the journals' retention (from 2026-10-01 16:00 EDT, both books):
+  4 of 4 counted lines are nws_fetcher's empty-text timeouts (DEN/LAX, 12:01–13:00Z 10-06).
+  They stopped the run that day; they would now skip it.
 - It counts over the true window:
   - before the first request, since the last successful check (``state.json``), capped at
     26 h; 6 h on a brand-new root (NO capture artifact at all), and 26 h, with a log line,
@@ -38,14 +69,27 @@ journals (local, read-only).
   - and once more after the last request, even when the run is stopping.
 - A POSITIVE CONTROL requires each book to have logged ≥ 1 line in the LAST 30 minutes,
   whatever the counting window.
-  - Measured over the same about 5 days: silences over 5 min about 150 a day, over 10 min
-    once (a 3.7 h outage on 09-27).
+  - Measured 2026-10-02 over the journals' retention then (from 2026-09-27 14:34 EDT, about
+    5 days): silences over 5 min about 150 a day, over 10 min once (a 3.7 h outage on 09-27).
   - So 30 min of silence means the tripwire is BLIND, and exit 5 is correct fail-closed, not
     a false fire.
   - An unreadable journal is also exit 5. Neither 5 writes STOPPED.
 
+- Within one check: blind (5) outranks STICKY (3), and STICKY outranks SKIP (7).
+
+A SKIP stops the run's requests and latches nothing. The next run decides afresh.
+- It ADVANCES the watermark (``state.json`` ``last_end``) to the start of the latest skipping
+  check. Without that, the next precheck would re-count the same lines while they are within
+  26 h, and skip again on stale evidence.
+- A persistent condition writes NEW lines, so it keeps skipping.
+- Sticky lines are never consumed by the advance. Each check reads its window up to its own
+  start: the precheck from the watermark, the later checks from the run's start. A check that
+  sees a sticky line fires. So every line before a skipping check's start was read by a check
+  that did not fire.
+
 EXIT-CODE PRECEDENCE: the FIRST stop decides the exit code. A tripwire hit in the final check
-still writes STOPPED, so a run can exit 4 or 5 and leave STOPPED behind (a test pins it).
+still writes STOPPED, so a run can exit 4, 5 or 7 and leave STOPPED behind (a test pins it).
+The exit line then says STOPPED, never SKIPPED.
 
 READINESS AND ACQUISITION. Day D may be fetched only once ``now >= (D+1) 17:00Z``
 (``fw.MORNING_END_UTC``). An earlier day is DEFERRED: no fetch, one logged line.
@@ -89,7 +133,10 @@ Exit codes:
 - 3: stopped (non-200, an invalid body, STOPPED, a tripwire hit, a non-IEM URL);
 - 4: a network error or the run deadline;
 - 5: the tripwire is blind;
-- 6: another run holds the lock.
+- 6: another run holds the lock;
+- 7: skipped (the books saw only NWS timeouts or 5xx). The skip writes no STOPPED, but a
+  later check in the same run that latches leaves STOPPED behind, and the exit line then says
+  STOPPED (7).
 """
 
 from __future__ import annotations
@@ -137,7 +184,17 @@ USER_AGENT = "sibyl-research weather-v4-next capture (github.com/sibyl-o)"
 METAR_HEADER = "station,valid,metar"
 UNITS = ("sibyl-paper-weather", "sibyl-paper-weather-ensemble")
 DEFAULT_ROOT = Path("/home/sibyl/sibyl/data/v4_forward/capture")
-_404 = re.compile(r"\b404\b")
+SKIP_EXIT = 7
+#: nws_fetcher's line; its cause (``str(exc)``) is inline. ``[^/]+`` is the city code.
+_NWS_FETCH = re.compile(r"NWS fetch failed for [^/]+/\d{4}-\d{2}-\d{2}: (?P<cause>.*)", re.DOTALL)
+#: httpx's ``raise_for_status`` message for a 4xx/5xx (any other status is an unknown cause).
+_HTTPX_STATUS = re.compile(r"(?:Client|Server) error '(?P<code>\d{3}) ")
+#: The only producer whose lines may SKIP.
+NWS_LOGGER = "sibyl.domains.weather.data.nws_fetcher"
+#: A timeout's cause, matched EXACTLY: the async httpx backend renders an EMPTY text, the sync
+#: backends "timed out" (socket) or "The read operation timed out" (ssl). Anything else that
+#: contains "timed out" ("[Errno 110] Connection timed out") is a ConnectError: STICKY.
+_TIMEOUT_TEXTS = frozenset({"", "timed out", "The read operation timed out"})
 PARTS = ("cli", "metar", "afos")  # the IEM parts; the venue is re-read each run (S2)
 _STAMP = r"(\d{8}T\d{6}Z)"
 _DAY = r"(\d{4}-\d{2}-\d{2})"
@@ -155,6 +212,13 @@ class Stop(Exception):
     def __init__(self, code: int, reason: str) -> None:
         super().__init__(reason)
         self.code = code
+
+
+class Skip(Stop):
+    """Exit 7: the books saw only NWS timeouts or 5xx. No STOPPED is written."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(SKIP_EXIT, reason)
 
 
 # ── the IEM-only opener ─────────────────────────────────────────────────────────────────
@@ -235,15 +299,52 @@ def journal_json(unit: str, since: datetime) -> list[tuple[int, str]] | None:
     return out
 
 
+def book_record(message: object) -> tuple[str, str | None]:
+    """(the structlog ``event`` text, its ``logger``) of a book's journal MESSAGE. Anything
+    else (a non-str message, a JSON scalar or list, a non-str ``event``, a line nested too deep
+    to parse) is returned as raw text with NO logger, so it can never SKIP."""
+    raw = message if isinstance(message, str) else str(message)
+    try:
+        rec = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return raw, None
+    if not isinstance(rec, dict) or not isinstance(rec.get("event"), str):
+        return raw, None
+    logger = rec.get("logger")
+    return rec["event"], (logger if isinstance(logger, str) else None)
+
+
+def book_class(message: object) -> str | None:
+    """'sticky', 'skip', or None for a line that is not counted (an NWS 404 included)."""
+    text, logger = book_record(message)
+    if "IEM fallback failed" in text:
+        return "sticky"
+    if "NWS fetch failed" not in text:
+        return None
+    m = _NWS_FETCH.fullmatch(text)
+    if m is None:  # the settler's cause-less line, or an unknown shape
+        return "sticky"
+    cause = m["cause"]
+    status = _HTTPX_STATUS.match(cause)
+    if status is not None and int(status["code"]) == 404:
+        return None
+    if logger != NWS_LOGGER:  # a same-shaped line from any other producer never skips
+        return "sticky"
+    if cause in _TIMEOUT_TEXTS:
+        return "skip"
+    if status is not None and 500 <= int(status["code"]) <= 599:
+        return "skip"
+    return "sticky"  # a ConnectError (DNS, refused: possibly a block) or an unknown cause
+
+
 def book_errors(messages: list[str]) -> tuple[int, int]:
-    """(IEM fallback failures, NWS fetch failures other than a 404)."""
-    iem = sum("IEM fallback failed" in m for m in messages)
-    nws = sum("NWS fetch failed" in m and not _404.search(m) for m in messages)
-    return iem, nws
+    """(STICKY lines, SKIP lines), by ``book_class``."""
+    classes = [book_class(m) for m in messages]
+    return classes.count("sticky"), classes.count("skip")
 
 
 def gmk_tripwire(count_since: datetime, control_since: datetime) -> dict | None:
-    """Per book: (lines since ``control_since``, IEM and NWS failures since ``count_since``),
+    """Per book: (lines since ``control_since``, STICKY and SKIP lines since ``count_since``),
     or None if any journal is unreadable."""
     since = min(count_since, control_since)
     c_us, k_us = _us(count_since), _us(control_since)
@@ -252,8 +353,8 @@ def gmk_tripwire(count_since: datetime, control_since: datetime) -> dict | None:
         entries = journal_json(u, since)
         if entries is None:
             return None
-        iem, nws = book_errors([m for ts, m in entries if ts >= c_us])
-        out[u] = (sum(1 for ts, _ in entries if ts >= k_us), iem, nws)
+        sticky, skip = book_errors([m for ts, m in entries if ts >= c_us])
+        out[u] = (sum(1 for ts, _ in entries if ts >= k_us), sticky, skip)
     return out
 
 
@@ -419,21 +520,25 @@ class Runner:
         self.made = 0
         self.last: float | None = None
         self.trip_state = "unchecked"
+        self.fired = False
+        #: the start of the latest SKIPPING check before any hit: where a skip moves the watermark
+        self.skip_through: datetime | None = None
 
     def stopped(self, reason: str) -> None:
         with open(self.root / "STOPPED", "a") as fh:
             fh.write(f"{stamp(self.now())} {reason}\n")
 
     def check_trip(self, count_since: datetime) -> datetime:
-        """Raise on a hit or a blind tripwire; return the instant the check STARTED, i.e. the
-        time through which the journals were read (the watermark)."""
+        """Raise on a blind tripwire (5), a STICKY hit (3, STOPPED) or a SKIP (7, no STOPPED);
+        return the instant the check STARTED, i.e. the time through which the journals were
+        read (the watermark)."""
         began = self.now()
         control_since = began - CONTROL_LOOKBACK  # the LAST 30 min, whatever the window
         row = self.trip(count_since, control_since)
         shown = (
             None
             if row is None
-            else " | ".join(f"{u} lines={v[0]} iem={v[1]} nws={v[2]}" for u, v in row.items())
+            else " | ".join(f"{u} lines={v[0]} sticky={v[1]} skip={v[2]}" for u, v in row.items())
         )
         window = f"count_since={stamp(count_since)} control_since={stamp(control_since)}"
         self.out(f"tripwire {window}: {shown}")
@@ -444,10 +549,19 @@ class Runner:
         if silent or set(row) != set(UNITS):
             self.trip_state = f"blind {silent}"
             raise Stop(5, f"no journal line since {stamp(control_since)} from {silent}: blind")
-        if any(v[1] or v[2] for v in row.values()):
+        if any(v[1] for v in row.values()):
             self.trip_state = f"FIRED {shown}"
+            self.fired = True
             self.stopped(f"tripwire {shown}")
             raise Stop(3, f"gmk tripwire fired: {shown}")
+        if any(v[2] for v in row.values()):
+            self.trip_state = f"SKIPPED {shown}"
+            if not self.fired:
+                self.skip_through = began
+            raise Skip(
+                f"the books saw only NWS timeouts or 5xx (api.weather.gov, a host this capture "
+                f"never calls): {shown}; no STOPPED, the next run decides afresh",
+            )
         self.trip_state = "clean"
         return began
 
@@ -797,11 +911,12 @@ def run_daily(
                 checked = r.check_trip(r.started)
             except Stop as s:
                 pending = pending or s  # the FIRST stop decides the exit code
-        if checked is not None:
-            state["last_end"] = checked.isoformat()
+        through = checked if checked is not None else r.skip_through  # a SKIP advances it too
+        if through is not None:
+            state["last_end"] = through.isoformat()
         if pending is None and win:
             state["win0"] = win[0].isoformat()
-        if checked is not None or (pending is None and win):
+        if through is not None or (pending is None and win):
             put_atomic(root / "state.json", json.dumps(state) + "\n")
         if pending is not None:
             raise pending
@@ -861,7 +976,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         done = run_daily(r)
     except Stop as s:
-        print(f"v4-forward STOPPED ({s.code}): {s}", flush=True)
+        latched = (args.root / "STOPPED").exists()  # a later hit may have latched after a skip
+        word = "SKIPPED" if s.code == SKIP_EXIT and not latched else "STOPPED"
+        print(f"v4-forward {word} ({s.code}): {s}", flush=True)
         return s.code
     print(f"done: {len(done)} day(s) worked, {r.made} request(s)", flush=True)
     return 0
