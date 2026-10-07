@@ -26,11 +26,20 @@ It never places, amends or cancels an order. Nothing from ``sibyl.exchanges`` is
 the module docstring), and a test pins that in a fresh interpreter. No api.weather.gov, no IEM.
 
 Exit codes:
-- 0: stopped by SIGTERM/SIGINT. The stop awaits the in-flight write and makes one final write
-  (each well under a second: a 50k-row write measured 61 ms), while a journal read already
-  under way finishes in its thread (bounded at 20 s), all inside the unit's TimeoutStopSec=60;
-- 1: a crash, or a final write that failed (its rows are logged as lost). The unit restarts
-  it after 120 s, with at most three starts an hour;
+- 0: stopped by SIGTERM/SIGINT. THE STOP IS BOUNDED (round 3):
+  - It reconciles the in-flight write, then makes one final write, all within
+    ``SHUTDOWN_WRITE_DEADLINE_S`` = 40 s, logging a WARNING every ``SHUTDOWN_WARN_EVERY_S`` =
+    10 s while it waits.
+  - A journal read already under way finishes in its own thread, bounded at 20 s, concurrently.
+  - So the stop ends inside the unit's TimeoutStopSec = 60.
+  - Past the deadline, it logs an ERROR naming the rows that may be lost (the in-flight batch
+    and the unwritten buffer), prints the final SUMMARY, flushes stdout and stderr, and leaves
+    with ``os._exit``: 1, or 3 when a tripwire had already stopped it. A worker thread cannot be
+    cancelled, and a normal exit would block joining it.
+  - A PUBLISHED file is never partial: a write goes to a temp file and is linked into place
+    whole. At most a stray ``.<name>.tmp`` is left behind.
+- 1: a crash, a final write that failed (its rows are logged as lost), or the shutdown deadline.
+  The unit restarts it after 120 s, with at most three starts an hour;
 - 2: a config error (the key: fail closed);
 - 3: a tripwire stopped it for good. It wins over anything else that ended in the same wakeup.
   The unit's ``RestartPreventExitStatus`` keeps it down until tau reads the journal.
@@ -41,6 +50,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import signal
 import subprocess
 import sys
@@ -69,6 +79,8 @@ DISCOVERY_EVERY_S = 3600
 DISCOVERY_LIMIT = 200
 QA_GAP_S = 3600 / br.QA_PER_HOUR
 MAINTENANCE_WAIT_S = 300
+SHUTDOWN_WRITE_DEADLINE_S = 40  # well inside the unit's TimeoutStopSec=60 (a test pins both)
+SHUTDOWN_WARN_EVERY_S = 10
 #: The connection's keepalive and frame bound: the library pings every 20 s and also answers
 #: the venue's own 10 s pings.
 WS_OPTIONS: dict[str, Any] = {"ping_interval": 20, "ping_timeout": 10, "max_size": 2**23}
@@ -123,9 +135,11 @@ class Recorder:
         sleep: Callable[[float], Any] = asyncio.sleep,
         out: Callable[[str], None] = print,
         monotonic: Callable[[], float] = time.monotonic,
+        hard_exit: Callable[[int], Any] = os._exit,
     ) -> None:
         self.signer, self.http, self.connect, self.journal = signer, http, connect, journal
         self.now, self.sleep, self.out, self.monotonic = now, sleep, out, monotonic
+        self.hard_exit = hard_exit
         self.sink = br.ParquetSink(root)
         self.susp = br.Suspender()
         self.resubs = br.RateWindow(br.MAX_RESUBSCRIBES_PER_HOUR)
@@ -448,8 +462,10 @@ class Recorder:
         got_msg = data.get("msg")
         msg: dict[str, Any] = got_msg if isinstance(got_msg, dict) else {}
         parsed: dict[str, Any] = {}
-        if got_msg is not None and not isinstance(got_msg, dict):  # on ANY frame type
-            errors.append(f"msg is a {type(got_msg).__name__}")
+        if "msg" in data and not isinstance(got_msg, dict):  # on ANY frame; null included
+            errors.append(
+                "msg is null" if got_msg is None else f"msg is a {type(got_msg).__name__}"
+            )
             self.stats["ws_parse_errors"] += 1
         else:
             try:
@@ -693,15 +709,7 @@ class Recorder:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            written = True
-            try:
-                if self.inflight is not None:  # a write the stop interrupted: reconcile it first
-                    await asyncio.wait({self.inflight[0]})
-                    self._settle()
-                written = await self._write(self.sink.take())
-            except Exception as exc:  # noqa: BLE001 - reported below; the exit code says so
-                written = False
-                self.out(f"v4-forward recorder: the final write raised {type(exc).__name__}")
+            written = await self._bounded_final_writes(code)
             if not written:
                 self.out(
                     f"v4-forward recorder: the final write failed; {len(self.sink.rows)} rows "
@@ -711,6 +719,50 @@ class Recorder:
                     code = 1  # a stop for good keeps its 3
             self.out(self.summary(final=True))
         return code
+
+    async def _final_writes(self) -> bool:
+        """Reconcile the write the stop interrupted, then write what is left."""
+        if self.inflight is not None:
+            await asyncio.wait({self.inflight[0]})
+            self._settle()
+        return await self._write(self.sink.take())
+
+    async def _bounded_final_writes(self, code: int) -> bool:
+        """``_final_writes`` within ``SHUTDOWN_WRITE_DEADLINE_S``, with a WARNING every
+        ``SHUTDOWN_WARN_EVERY_S``. Past the deadline the process leaves with ``os._exit``."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + SHUTDOWN_WRITE_DEADLINE_S
+        work = asyncio.ensure_future(self._final_writes())
+        while not work.done():
+            left = deadline - loop.time()
+            if left <= 0:
+                break
+            await asyncio.wait({work}, timeout=min(SHUTDOWN_WARN_EVERY_S, left))
+            if not work.done() and deadline - loop.time() > 0:
+                self.out(
+                    f"v4-forward recorder: WARNING: still writing at shutdown "
+                    f"({self.at_risk()} rows not yet written)"
+                )
+        if work.done():
+            exc = None if work.cancelled() else work.exception()
+            if exc is not None:
+                self.out(f"v4-forward recorder: the final write raised {type(exc).__name__}")
+                return False
+            return bool(work.result())
+        self.out(
+            f"v4-forward recorder: ERROR: the shutdown write deadline "
+            f"({SHUTDOWN_WRITE_DEADLINE_S} s) passed; up to {self.at_risk()} rows may be lost "
+            "(the in-flight batch and the unwritten buffer)"
+        )
+        self.out(self.summary(final=True))
+        sys.stdout.flush()
+        sys.stderr.flush()
+        self.hard_exit(3 if code == 3 else 1)
+        return False  # reached only when hard_exit is a test double
+
+    def at_risk(self) -> int:
+        """Rows not yet published: the in-flight batch and the buffer."""
+        return (len(self.inflight[1]) if self.inflight is not None else 0) + len(self.sink.rows)
 
 
 async def _amain(signer: br.Signer, root: Path) -> int:

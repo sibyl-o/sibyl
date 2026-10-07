@@ -52,8 +52,11 @@ Restart=always
 RestartSec=120
 # 2 = config (the key), 3 = a tripwire: never restarted automatically.
 RestartPreventExitStatus=2 3
-# SIGTERM flushes the open parquet buffer and writes the final SUMMARY line, then exits 0.
-# Each journal read is bounded at 20 s, so a stop completes well inside TimeoutStopSec.
+# SIGTERM: the stop is BOUNDED. It reconciles the in-flight parquet write and makes one final
+# write within 40 s (a WARNING every 10 s), while a journal read already running finishes
+# within 20 s, so the whole stop fits inside TimeoutStopSec=60, then it exits 0. Past 40 s it
+# logs an ERROR with the rows that may be lost, prints the final SUMMARY and leaves with exit 1
+# (3 if a tripwire had stopped it). A published file is never partial (temp file + link).
 KillSignal=SIGTERM
 TimeoutStopSec=60
 MemoryMax=1G

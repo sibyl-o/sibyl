@@ -1772,3 +1772,124 @@ def test_event_text_is_made_encodable(tmp_path):
     r.sink.flush()
     row = next(x for x in _parquet_rows(tmp_path) if x["kind"] == "event")
     assert row["raw"] == b"venue said ?" and lines[-1].encode("utf-8")
+
+
+# ═══ round-3 fold (tau, 2026-10-07): R3-1 the shutdown deadline, R3-2 an explicit null msg ═══
+
+_STALLED_WRITER = r"""
+import asyncio, importlib.util, sys, time
+from pathlib import Path
+import httpx
+from cryptography.hazmat.primitives.asymmetric import ed25519
+spec = importlib.util.spec_from_file_location("rec", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+br = m.br
+m.SHUTDOWN_WRITE_DEADLINE_S, m.SHUTDOWN_WARN_EVERY_S = 2, 0.5
+root = Path(sys.argv[2])
+
+def stalled(table, where, **kw):  # a writer that hangs mid-file, far past the deadline
+    Path(where).write_bytes(b"PAR1-partial")
+    time.sleep(120)
+
+br.pq.write_table = stalled
+
+class Hang:
+    async def __aenter__(self):
+        await asyncio.sleep(3600)
+    async def __aexit__(self, *exc):
+        return False
+
+async def tick(s):
+    await asyncio.sleep(0.01)
+
+def journal(unit, cursor, since):
+    return [(int(time.time() * 1e6), "ok")], "c"
+
+client = httpx.AsyncClient(transport=httpx.MockTransport(lambda req: httpx.Response(200, json={})))
+key = ed25519.Ed25519PrivateKey.generate()
+rec = m.Recorder(br.Signer("0f8c3a52-9d1e-4b7a-8c2d-5e6f7a8b9c0d", key), root, client,
+                 connect=lambda *a, **k: Hang(), journal=journal, sleep=tick, out=print)
+rec.event("one")
+
+async def go():
+    stop = asyncio.Event()
+    task = asyncio.create_task(rec.run(stop))
+    while rec.inflight is None:
+        await asyncio.sleep(0.01)
+    print(f"STOP_AT {time.time()}")
+    stop.set()
+    await task
+
+asyncio.run(go())
+print("UNREACHABLE: a normal exit")
+"""
+
+
+def test_a_stalled_writer_at_sigterm_exits_within_the_deadline(tmp_path):
+    root = tmp_path / "root"
+    res = subprocess.run(
+        [sys.executable, "-c", _STALLED_WRITER, str(_PATH), str(root)],
+        capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+    )  # fmt: skip
+    ended = time.time()
+    out = res.stdout
+    stop_at = float(next(ln.split()[1] for ln in out.splitlines() if ln.startswith("STOP_AT")))
+    assert res.returncode == 1, (res.returncode, out[-2000:], res.stderr[-2000:])
+    assert ended - stop_at <= 2 + 5
+    assert "WARNING: still writing at shutdown" in out
+    assert "ERROR: the shutdown write deadline (2 s) passed; up to" in out
+    assert "v4-forward SUMMARY recorder final day=" in out and "UNREACHABLE" not in out
+    assert list(root.rglob("*.parquet")) == []  # nothing partial is ever published
+    assert list(root.rglob(".*.tmp"))  # the stalled write's temp file is all that is left
+
+
+def test_the_deadline_keeps_exit_3_and_calls_the_hard_exit(tmp_path, monkeypatch):
+    import threading
+
+    lines: list[str] = []
+    exits: list[int] = []
+    r, _, _ = _recorder(tmp_path, connect=_rejecting(429), lines=lines)
+    r.hard_exit = exits.append
+    monkeypatch.setattr(rec_mod, "SHUTDOWN_WRITE_DEADLINE_S", 0.3)
+    monkeypatch.setattr(rec_mod, "SHUTDOWN_WARN_EVERY_S", 0.1)
+    gate = threading.Event()
+    monkeypatch.setattr(r.sink, "write", lambda rows: gate.wait(5))
+    try:
+        assert asyncio.run(r.run(asyncio.Event())) == 3
+    finally:
+        gate.set()
+    assert exits == [3] and any("ERROR: the shutdown write deadline" in ln for ln in lines)
+
+
+def test_rows_at_risk_count_the_in_flight_batch_and_the_buffer(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+
+    async def go():
+        fut = asyncio.get_running_loop().create_future()
+        r.inflight = (fut, [{"a": 1}, {"a": 2}, {"a": 3}])
+        r.event("x")
+        r.event("y")
+        return r.at_risk()
+
+    assert asyncio.run(go()) == 5
+
+
+def test_the_shutdown_deadline_fits_inside_the_units_stop_timeout():
+    unit = _PATH.parents[1] / "deploy" / "systemd-user" / "sibyl-v4-kalshi-book-recorder.service"
+    stop = int(next(ln.split("=")[1] for ln in unit.read_text().splitlines()
+                    if ln.startswith("TimeoutStopSec=")))  # fmt: skip
+    assert (rec_mod.SHUTDOWN_WRITE_DEADLINE_S, rec_mod.SHUTDOWN_WARN_EVERY_S) == (40, 10)
+    assert stop == 60 and rec_mod.SHUTDOWN_WRITE_DEADLINE_S + br.JOURNAL_TIMEOUT_S <= stop
+
+
+@pytest.mark.parametrize("typ", ["ok", "error", "something_new"])
+def test_an_explicit_null_msg_is_a_parse_error(tmp_path, typ):
+    r, _, _ = _recorder(tmp_path)
+    null = json.dumps({"type": typ, "id": 4, "msg": None}).encode()
+    absent = json.dumps({"type": typ, "id": 5}).encode()
+    asyncio.run(_feed(r, null, absent))
+    r.sink.flush()
+    rows = {x["raw"]: x for x in _parquet_rows(tmp_path)}
+    assert rows[null]["parse_error"] == "msg is null"
+    assert rows[absent]["parse_error"] is None  # an ABSENT msg is not malformed
