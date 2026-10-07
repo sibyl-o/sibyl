@@ -19,6 +19,7 @@ These drive the real script against a scratch repo with stubbed `systemctl`,
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -116,6 +117,10 @@ def stub_bin(tmp_path: Path) -> Path:
         'case "$*" in\n'
         '  *"--show-toplevel"*) echo "$SIBYL_TEST_ROOT" ;;\n'
         '  *"rev-parse HEAD"*) echo "NEWSHA000000" ;;\n'
+        # the paths a pull changed, for the diff gate (`--since`): one per line
+        # A large list comes from a FILE: Linux caps one env string at 128 KiB.
+        '  *"diff --name-only"*) if [ -n "${STUB_CHANGED_FILE:-}" ]; then cat "$STUB_CHANGED_FILE";'
+        ' else printf "%s" "${STUB_CHANGED:-}"; fi ;;\n'
         "  *) exit 0 ;;\n"
         "esac",
     )
@@ -132,6 +137,11 @@ def _run(root: Path, stub_bin: Path, *args: str, extra_env: dict | None = None):
     env["XDG_CONFIG_HOME"] = str(root / "xdg")
     env["SIBYL_RESTART_STAGGER_S"] = "0"
     env.update(extra_env or {})
+    # Linux caps a single argv/env string at MAX_ARG_STRLEN (131072 bytes); one larger
+    # fails the exec with E2BIG before bash runs, on CI's runners but not on a Mac.
+    # A large changed-path list goes through STUB_CHANGED_FILE instead.
+    big = {k: len(v.encode()) for k, v in env.items() if len(v.encode()) > 100_000}
+    assert not big, f"env values over 100 KB would E2BIG on Linux: {big}"
     return subprocess.run(
         ["bash", str(RESTART), *args],
         capture_output=True,
@@ -446,3 +456,282 @@ exit 0
         )
         assert "cannot read Transient" in r.stdout + r.stderr
         assert r.returncode == 0
+
+
+class TestOnlyAMigrationRevisionDefersTheRestart:
+    """tau, 2026-10-06: the schema gate matched ANY path under migrations/, so a
+    docs-only merge that touched migrations/README.md deferred every restart
+    ("migrations changed — NOT auto-restarting") until a manual deploy-local.sh.
+
+    Only a revision under migrations/versions/ changes the schema. README.md,
+    env.py, alembic.ini and script.py.mako do not, and neither does a file under
+    versions/ that is not a .py revision. Each case drives the real script through
+    the `--since` diff gate."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "migrations/README.md",
+            "migrations/env.py",
+            "migrations/alembic.ini",
+            "migrations/script.py.mako",
+            "migrations/versions/README.md",
+            "migrations/versions/070_add_x.py.bak",
+            # CONTROL for the anchor: not under the top-level migrations/ at all
+            "docs/migrations/versions/070_add_x.py",
+        ],
+    )
+    def test_a_path_that_is_not_a_revision_does_not_defer(self, root, stub_bin, path):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": path + "\n"})
+        assert "migrations changed" not in r.stdout, r.stdout
+        # the gate went on to the daemon-relevance check, which a docs path fails
+        assert "no daemon-relevant code changed" in r.stdout, r.stdout
+        assert not (root / "data" / "deploy" / "pending-restart.json").exists()
+        assert r.returncode == 0
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            "migrations/versions/070_add_x.py",
+            "docs/a.md\nmigrations/README.md\nmigrations/versions/070_add_x.py",
+            # a nested revision directory still defers: fail closed
+            "migrations/versions/archive/070_add_x.py",
+        ],
+        ids=["a-revision", "a-revision-among-docs", "a-nested-revision"],
+    )
+    def test_a_revision_still_defers(self, root, stub_bin, changed):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": changed + "\n"})
+        assert "migrations changed — NOT auto-restarting" in r.stdout, r.stdout
+        marker = root / "data" / "deploy" / "pending-restart.json"
+        assert marker.exists() and "migrations_changed" in marker.read_text()
+        assert r.returncode == 0
+
+    def test_a_readme_beside_daemon_code_restarts_instead_of_deferring(self, root, stub_bin):
+        """The fleet-wide cost of the over-broad match: daemon code that changed in
+        the same pull as the migrations README never restarted."""
+        log = root / "stub.log"
+        r = _run(
+            root,
+            stub_bin,
+            "--since",
+            "OLDSHA",
+            extra_env={
+                "STUB_CHANGED": "migrations/README.md\nsrc/sibyl/x.py\n",
+                "STUB_LOG": str(log),
+            },
+        )
+        assert "migrations changed" not in r.stdout, r.stdout
+        assert "RESTARTED" in (log.read_text() if log.exists() else ""), r.stdout
+
+
+class TestEveryOcamlPathButAKnownNonBuildFileDefersTheRestart:
+    """The `^ocaml/` gate had the migrations/ gate's defect: any path under ocaml/,
+    a README or a design doc included, deferred every restart (tau, 2026-10-06).
+
+    FAIL-CLOSED (panel round 1: DeepSeek HIGH, Kimi MEDIUM). Every changed ocaml/
+    path defers unless it is on the deny-list of known non-build files: a .md
+    anywhere, ocaml/docs/, the top-level .gitignore, and test/*.py. An allow-list of
+    build inputs misses the next one (an included dune.inc, a data file a rule
+    embeds) and restarts daemons onto a stale binary; the deny-list's worst case is a
+    deferred restart. ocaml/configs/*.toml, which the dx-deribit units pass as
+    `-config`, stay deferring."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "ocaml/README.md",
+            "ocaml/lib/pricing/NOTES.md",
+            "ocaml/docs/plans/2026-02-26-dx-phase6-plan.md",
+            "ocaml/docs/diagram.png",
+            "ocaml/docs/architecture.svg",
+            "ocaml/docs/photo.jpg",
+            "ocaml/docs/notes.txt",
+            "ocaml/.gitignore",
+            "ocaml/test/reference_rough_prices.py",
+            # CONTROL for the anchor: not under the top-level ocaml/ at all
+            "docs/ocaml/pricing.ml",
+        ],
+    )
+    def test_each_known_non_build_file_alone_does_not_defer(self, root, stub_bin, path):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": path + "\n"})
+        assert "ocaml/ changed" not in r.stdout, r.stdout
+        assert "no daemon-relevant code changed" in r.stdout, r.stdout
+        assert not (root / "data" / "deploy" / "pending-restart.json").exists()
+        assert r.returncode == 0
+
+    @pytest.mark.parametrize(
+        "changed",
+        [
+            "ocaml/lib/pricing.ml",
+            "ocaml/lib/pricing.mli",
+            "ocaml/lib/dune",
+            "ocaml/dune-project",
+            "ocaml/sibyl_dx.opam",
+            "ocaml/configs/paper_vol_arb.toml",
+            # unknown NEW files: fail closed
+            "ocaml/lib/params.json",
+            "ocaml/lib/dune.inc",
+            "ocaml/lib/stubs.c",
+            "ocaml/lib/pricing.ml.orig",
+            "ocaml/README.md.orig",
+            "ocaml/lib/.gitignore",
+            "ocaml/test/test_pricing.ml",
+            "ocaml/docs.ml",
+            "ocaml/docs-logo.png",
+            # docs/ counts only by a non-build extension
+            "ocaml/docs/x.ml",
+            "ocaml/docs/dune",
+            # a mixed change
+            "ocaml/README.md\nocaml/lib/pricing.ml",
+        ],
+    )
+    def test_any_other_ocaml_path_defers(self, root, stub_bin, changed):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env={"STUB_CHANGED": changed + "\n"})
+        assert "ocaml/ changed — NOT auto-restarting" in r.stdout, r.stdout
+        marker = root / "data" / "deploy" / "pending-restart.json"
+        assert marker.exists() and "ocaml_changed" in marker.read_text()
+        assert r.returncode == 0
+
+    def test_a_readme_beside_daemon_code_restarts_instead_of_deferring(self, root, stub_bin):
+        log = root / "stub.log"
+        r = _run(
+            root,
+            stub_bin,
+            "--since",
+            "OLDSHA",
+            extra_env={"STUB_CHANGED": "ocaml/README.md\nsrc/sibyl/x.py\n", "STUB_LOG": str(log)},
+        )
+        assert "ocaml/ changed" not in r.stdout, r.stdout
+        assert "RESTARTED" in (log.read_text() if log.exists() else ""), r.stdout
+
+
+#: Larger than any pipe buffer (64 KiB), so a `printf | grep -q` that stops at the
+#: first match leaves printf writing into a closed pipe: SIGPIPE, rc 141, and under
+#: pipefail the test reads FALSE. 4,000 paths is about 150 KB.
+_BULK = "".join(f"tests/unit/bulk/test_module_{i:05d}.py\n" for i in range(4000))
+
+
+def _changed_file(root: Path, text: str) -> dict[str, str]:
+    """A changed-path list too large for one env string, through a file."""
+    path = root / "changed_paths.txt"
+    path.write_text(text)
+    return {"STUB_CHANGED_FILE": str(path)}
+
+
+class TestALargePullIsGatedLikeASmallOne:
+    """Measured 2026-10-06: with 6,000 changed paths and a migration revision listed
+    FIRST, the `printf | grep -q` gate did not defer, in 5 runs of 5. Every gate reads
+    its whole input now (`changed_matching`)."""
+
+    def test_a_revision_first_in_a_large_pull_still_defers(self, root, stub_bin):
+        changed = "migrations/versions/070_add_x.py\n" + _BULK
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env=_changed_file(root, changed))
+        assert "migrations changed — NOT auto-restarting" in r.stdout, r.stdout[-500:]
+
+    def test_an_ocaml_source_first_in_a_large_pull_still_defers(self, root, stub_bin):
+        changed = "ocaml/lib/pricing.ml\n" + _BULK
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env=_changed_file(root, changed))
+        assert "ocaml/ changed — NOT auto-restarting" in r.stdout, r.stdout[-500:]
+
+    def test_daemon_code_first_in_a_large_pull_still_restarts(self, root, stub_bin):
+        """The relevance check failed the other way: SIGPIPE read as "docs/tests only",
+        so a large pull with code changes restarted nothing, silently."""
+        log = root / "stub.log"
+        changed = "src/sibyl/x.py\n" + _BULK
+        r = _run(
+            root,
+            stub_bin,
+            "--since",
+            "OLDSHA",
+            extra_env={**_changed_file(root, changed), "STUB_LOG": str(log)},
+        )
+        assert "no daemon-relevant code changed" not in r.stdout, r.stdout[-500:]
+        assert "RESTARTED" in (log.read_text() if log.exists() else ""), r.stdout[-500:]
+
+    def test_the_bulk_is_larger_than_any_pipe_buffer(self):
+        """The cases above prove nothing unless the list outruns the pipe buffer."""
+        assert len(_BULK.encode()) > 2 * 65536
+
+    def test_control_a_large_docs_only_pull_restarts_nothing(self, root, stub_bin):
+        r = _run(root, stub_bin, "--since", "OLDSHA", extra_env=_changed_file(root, _BULK))
+        assert "no daemon-relevant code changed" in r.stdout, r.stdout[-500:]
+
+
+def _gate_pattern(name: str) -> str:
+    """The script's own pattern, read from its assignment line by bash itself."""
+    done = subprocess.run(
+        ["bash", "-c", f'eval "$(grep -E "^{name}=" "$0")"; printf %s "${name}"', str(RESTART)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert done.stdout, name
+    return done.stdout
+
+
+def _matching(name: str, paths: list[str], *, invert: bool = False) -> set[str]:
+    done = subprocess.run(
+        ["grep", "-vE" if invert else "-E", _gate_pattern(name)],
+        input="".join(p + "\n" for p in paths),
+        capture_output=True,
+        text=True,
+    )
+    return set(done.stdout.splitlines())
+
+
+def _tracked(prefix: str) -> list[str]:
+    out = subprocess.run(
+        ["git", "-C", str(REPO), "ls-files", prefix], capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+    assert out, prefix
+    return out
+
+
+def test_every_tracked_migration_file_is_classified_by_its_kind() -> None:
+    """Against the REAL tree: every revision defers, and nothing else does."""
+    tracked = _tracked("migrations")
+    revisions = {p for p in tracked if p.startswith("migrations/versions/") and p.endswith(".py")}
+    assert revisions, "no revisions found"
+    assert _matching("MIGRATION_REVISION", tracked) == revisions
+
+
+def test_every_tracked_ocaml_file_is_classified_by_its_kind() -> None:
+    """Against the REAL tree: only the docs, the top-level .gitignore and the test
+    reference scripts are non-build; every source, build file and config defers."""
+    tracked = _tracked("ocaml")
+    non_build = {
+        p
+        for p in tracked
+        if p.endswith(".md")
+        or (p.startswith("ocaml/docs/") and p.endswith((".md", ".png", ".svg", ".jpg", ".txt")))
+        or p == "ocaml/.gitignore"
+        or (p.startswith("ocaml/test/") and p.endswith(".py"))
+    }
+    assert non_build and len(non_build) < len(tracked)
+    assert _matching("OCAML_NON_BUILD", tracked) == non_build
+    deferring = _matching("OCAML_NON_BUILD", tracked, invert=True)
+    assert deferring == set(tracked) - non_build
+    assert {p for p in tracked if p.endswith((".ml", ".mli"))} <= deferring
+
+
+def test_every_tracked_ocaml_config_defers() -> None:
+    """The dx-deribit units pass these as `-config`: a changed one is a behaviour change."""
+    configs = [p for p in _tracked("ocaml/configs") if p.endswith(".toml")]
+    assert configs
+    assert _matching("OCAML_NON_BUILD", configs) == set()
+
+
+def test_no_dune_rule_names_a_python_file_a_doc_or_docs() -> None:
+    """test/*.py and the docs are on the deny-list only because no dune rule names one
+    (Kimi; DeepSeek for the docs). A rule that did would make it a build input, and its
+    change would restart daemons onto a binary built without it. On 2026-10-06, 0 of the
+    18 tracked dune files name a .py, a .md or docs/."""
+    dune_files = [p for p in _tracked("ocaml") if re.search(r"(^|/)dune[^/]*$", p)]
+    assert len(dune_files) >= 18
+    offenders = [
+        f"{p}: {line.strip()}"
+        for p in dune_files
+        for line in (REPO / p).read_text().splitlines()
+        if re.search(r"\.py\b|\.md\b|docs/", line)
+    ]
+    assert not offenders, offenders

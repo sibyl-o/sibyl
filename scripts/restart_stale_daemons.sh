@@ -63,6 +63,24 @@ done
 
 log() { printf '[restart-daemons] %s\n' "$*"; }
 
+# The paths that make a pull unsafe to auto-restart (the diff gate below).
+# - A migration REVISION: only one changes the schema.
+# - Under ocaml/, FAIL-CLOSED: any changed path defers unless it is on this deny-list
+#   of known non-build files. An allow-list of build inputs misses the next one (an
+#   included dune.inc, a data file a rule embeds), and a miss restarts daemons onto a
+#   stale binary; the deny-list's worst case is a deferred restart. docs/ counts only
+#   by a non-build extension, and test/*.py and the docs are safe only while no dune
+#   rule names a .py, a .md or docs/: a test reads every tracked dune file for one.
+MIGRATION_REVISION='^migrations/versions/.+\.py$'
+OCAML_NON_BUILD='^ocaml/(.+\.md|docs/.+\.(md|png|svg|jpg|txt)|\.gitignore|test/.+\.py)$'
+
+# Every path in $changed matching the ERE $1. It reads ALL of its input: a
+# `printf | grep -q` stops at the first match, and under pipefail a list larger than
+# the pipe buffer then dies of SIGPIPE (141), so the test reads FALSE. Measured
+# 2026-10-06 with 6,000 paths and the revision first: no deferral, 5 runs of 5. Every
+# gate here would fail OPEN on exactly the large pulls it exists for.
+changed_matching() { printf '%s\n' "$changed" | grep -E "$1" || true; }
+
 # A deferral must be a TRACKED STATE, not a memory. This script runs DETACHED
 # from a git hook, so its stdout usually goes nowhere a human will ever read —
 # an early `exit 0` that leaves no artifact makes "why is this box stale?"
@@ -90,7 +108,11 @@ if [ "$FORCE" -eq 0 ]; then
         # not be migrated yet — restarting daemons onto code that expects the
         # new schema crash-loops them. Defer to ./scripts/deploy-local.sh, which
         # runs `alembic upgrade heads` BEFORE restarting. Don't auto-restart.
-        if printf '%s\n' "$changed" | grep -qE '^migrations/'; then
+        # Only a REVISION changes the schema: a .py under migrations/versions/ (any
+        # depth, so a nested revision directory still defers). README.md, env.py,
+        # alembic.ini and script.py.mako do not; matching all of migrations/ let a
+        # docs-only merge defer every restart (2026-10-06).
+        if [ -n "$(changed_matching "$MIGRATION_REVISION")" ]; then
             log "migrations changed — NOT auto-restarting (would risk un-migrated schema)."
             log "  run ./scripts/deploy-local.sh (smoke → alembic upgrade heads → restart) instead."
             defer_marker "migrations_changed" "$SINCE..HEAD"
@@ -139,7 +161,14 @@ if [ "$FORCE" -eq 0 ]; then
         # Same resolution as migrations: this path cannot do the work safely
         # (dune build needs opam and can fail), so it defers rather than
         # pretending.
-        if printf '%s\n' "$changed" | grep -qE '^ocaml/'; then
+        # FAIL-CLOSED (OCAML_NON_BUILD above): every changed ocaml/ path defers except
+        # a known non-build file. That keeps ocaml/configs/*.toml in, the live configs
+        # the dx-deribit units pass as `-config` (top-level configs/ has its own gate
+        # above; this is the only guard on these), and lets a README, the design docs
+        # or a test's Python reference script restart normally (2026-10-06, the
+        # migrations/ defect's twin).
+        ocaml_build="$(changed_matching '^ocaml/' | grep -vE "$OCAML_NON_BUILD" || true)"
+        if [ -n "$ocaml_build" ]; then
             log "ocaml/ changed — NOT auto-restarting (the binary is not rebuilt here)."
             log "  run ./scripts/deploy-local.sh (dune build → restart) instead."
             defer_marker "ocaml_changed" "$SINCE..HEAD"
@@ -184,8 +213,8 @@ if [ "$FORCE" -eq 0 ]; then
         # changed ExecStart, a new drop-in — was classified "docs/tests only"
         # and restarted nothing, leaving systemd on the old definition with no
         # trace. Unit files are the daemons' code as much as src/ is.
-        if [ -n "$changed" ] && ! printf '%s\n' "$changed" |
-            grep -qE '^(src/sibyl/|scripts/|configs/|deploy/systemd-user/|pyproject\.toml|uv\.lock)'; then
+        if [ -n "$changed" ] && [ -z "$(changed_matching \
+            '^(src/sibyl/|scripts/|configs/|deploy/systemd-user/|pyproject\.toml|uv\.lock)')" ]; then
             log "no daemon-relevant code changed (docs/tests only) — nothing to restart"
             exit 0
         fi
