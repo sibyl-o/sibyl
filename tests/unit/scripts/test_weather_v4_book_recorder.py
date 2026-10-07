@@ -1787,6 +1787,15 @@ spec.loader.exec_module(m)
 br = m.br
 m.SHUTDOWN_WRITE_DEADLINE_S, m.SHUTDOWN_WARN_EVERY_S = 2, 0.5
 root = Path(sys.argv[2])
+if sys.argv[3] == "broken-pipe":  # every flush raises, as a closed journal pipe would
+    class Broken:
+        def __init__(self, inner):
+            self.inner = inner
+        def write(self, s):
+            return self.inner.write(s)
+        def flush(self):
+            raise BrokenPipeError("the reader is gone")
+    sys.stdout = Broken(sys.stdout)
 
 def stalled(table, where, **kw):  # a writer that hangs mid-file, far past the deadline
     Path(where).write_bytes(b"PAR1-partial")
@@ -1817,6 +1826,8 @@ async def go():
     task = asyncio.create_task(rec.run(stop))
     while rec.inflight is None:
         await asyncio.sleep(0.01)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "stop_at").write_text(str(time.time()))
     print(f"STOP_AT {time.time()}")
     stop.set()
     await task
@@ -1826,17 +1837,20 @@ print("UNREACHABLE: a normal exit")
 """
 
 
-def test_a_stalled_writer_at_sigterm_exits_within_the_deadline(tmp_path):
+def _run_stalled(tmp_path, mode):
     root = tmp_path / "root"
     res = subprocess.run(
-        [sys.executable, "-c", _STALLED_WRITER, str(_PATH), str(root)],
+        [sys.executable, "-c", _STALLED_WRITER, str(_PATH), str(root), mode],
         capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
     )  # fmt: skip
-    ended = time.time()
+    return res, time.time() - float((root / "stop_at").read_text()), root
+
+
+def test_a_stalled_writer_at_sigterm_exits_within_the_deadline(tmp_path):
+    res, after_stop, root = _run_stalled(tmp_path, "plain")
     out = res.stdout
-    stop_at = float(next(ln.split()[1] for ln in out.splitlines() if ln.startswith("STOP_AT")))
     assert res.returncode == 1, (res.returncode, out[-2000:], res.stderr[-2000:])
-    assert ended - stop_at <= 2 + 5
+    assert after_stop <= 2 + 5
     assert "WARNING: still writing at shutdown" in out
     assert "ERROR: the shutdown write deadline (2 s) passed; up to" in out
     assert "v4-forward SUMMARY recorder final day=" in out and "UNREACHABLE" not in out
@@ -1879,8 +1893,8 @@ def test_the_shutdown_deadline_fits_inside_the_units_stop_timeout():
     unit = _PATH.parents[1] / "deploy" / "systemd-user" / "sibyl-v4-kalshi-book-recorder.service"
     stop = int(next(ln.split("=")[1] for ln in unit.read_text().splitlines()
                     if ln.startswith("TimeoutStopSec=")))  # fmt: skip
-    assert (rec_mod.SHUTDOWN_WRITE_DEADLINE_S, rec_mod.SHUTDOWN_WARN_EVERY_S) == (40, 10)
-    assert stop == 60 and rec_mod.SHUTDOWN_WRITE_DEADLINE_S + br.JOURNAL_TIMEOUT_S <= stop
+    assert (rec_mod.SHUTDOWN_WRITE_DEADLINE_S, rec_mod.SHUTDOWN_WARN_EVERY_S) == (35, 10)
+    assert stop == 60 and rec_mod.SHUTDOWN_WRITE_DEADLINE_S + br.JOURNAL_TIMEOUT_S <= stop - 5
 
 
 @pytest.mark.parametrize("typ", ["ok", "error", "something_new"])
@@ -1911,3 +1925,49 @@ def test_a_stop_for_good_wins_whichever_order_the_tasks_finish_in():
 
     first, reverse = asyncio.run(go())
     assert isinstance(first, br.StopForGood) and isinstance(reverse, br.StopForGood)
+
+
+def test_a_flush_that_raises_cannot_skip_the_hard_exit(tmp_path):
+    res, after_stop, root = _run_stalled(tmp_path, "broken-pipe")
+    assert res.returncode == 1, (res.returncode, res.stderr[-2000:])
+    assert after_stop <= 2 + 5 and list(root.rglob("*.parquet")) == []
+
+
+def test_the_deadline_counts_from_the_stop_not_from_the_final_write(tmp_path, monkeypatch):
+    lines: list[str] = []
+    exits: list[int] = []
+    r, _, _ = _recorder(tmp_path, connect=_hanging, lines=lines)
+    r.hard_exit = exits.append
+    monkeypatch.setattr(rec_mod, "SHUTDOWN_WRITE_DEADLINE_S", 0.5)
+    monkeypatch.setattr(rec_mod, "SHUTDOWN_WARN_EVERY_S", 0.1)
+    real = r.sink.write
+    monkeypatch.setattr(r.sink, "write", lambda rows: (time.sleep(0.2), real(rows))[1])
+
+    async def slow_to_cancel():  # its cancellation cleanup takes 0.6 s, past the deadline
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.shield(asyncio.sleep(0.6))
+            raise
+
+    r.discover = slow_to_cancel
+    r.event("x")
+    stop = asyncio.Event()
+    stop.set()
+    asyncio.run(r.run(stop))
+    # the write itself (0.2 s) would fit a deadline counted from its own start
+    assert exits == [1] and any("ERROR: the shutdown write deadline" in ln for ln in lines)
+
+
+def test_a_cancelled_final_write_returns_false_and_never_raises(tmp_path):
+    r, _, _ = _recorder(tmp_path)
+
+    async def cancelled():
+        raise asyncio.CancelledError
+
+    r._final_writes = cancelled
+
+    async def go():
+        return await r._bounded_final_writes(0, asyncio.get_running_loop().time() + 5)
+
+    assert asyncio.run(go()) is False

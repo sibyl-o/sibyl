@@ -28,14 +28,15 @@ the module docstring), and a test pins that in a fresh interpreter. No api.weath
 Exit codes:
 - 0: stopped by SIGTERM/SIGINT. THE STOP IS BOUNDED (round 3):
   - It reconciles the in-flight write, then makes one final write, all within
-    ``SHUTDOWN_WRITE_DEADLINE_S`` = 40 s, logging a WARNING every ``SHUTDOWN_WARN_EVERY_S`` =
-    10 s while it waits.
+    ``SHUTDOWN_WRITE_DEADLINE_S`` = 35 s counted from the STOP (cancelling the tasks counts
+    against it), logging a WARNING every ``SHUTDOWN_WARN_EVERY_S`` = 10 s while it waits.
   - A journal read already under way finishes in its own thread, bounded at 20 s, concurrently.
-  - So the stop ends inside the unit's TimeoutStopSec = 60.
+  - So the stop ends inside the unit's TimeoutStopSec = 60, with 5 s to spare (35 + 20 ≤ 55).
   - Past the deadline, it logs an ERROR naming the rows that may be lost (the in-flight batch
     and the unwritten buffer), prints the final SUMMARY, flushes stdout and stderr, and leaves
-    with ``os._exit``: 1, or 3 when a tripwire had already stopped it. A worker thread cannot be
-    cancelled, and a normal exit would block joining it.
+    with ``os._exit``: 1, or 3 when a tripwire had already stopped it. The exit is in a
+    ``finally``, so a diagnostic that raises (a broken pipe) cannot skip it. A worker thread
+    cannot be cancelled, and a normal exit would block joining it.
   - A PUBLISHED file is never partial: a write goes to a temp file and is linked into place
     whole. At most a stray ``.<name>.tmp`` is left behind.
 - 1: a crash, a final write that failed (its rows are logged as lost), or the shutdown deadline.
@@ -79,7 +80,9 @@ DISCOVERY_EVERY_S = 3600
 DISCOVERY_LIMIT = 200
 QA_GAP_S = 3600 / br.QA_PER_HOUR
 MAINTENANCE_WAIT_S = 300
-SHUTDOWN_WRITE_DEADLINE_S = 40  # well inside the unit's TimeoutStopSec=60 (a test pins both)
+#: Counted from the STOP, so cancelling the tasks counts against it. With the 20 s journal bound
+#: it leaves 5 s under the unit's TimeoutStopSec=60 (a test pins 35 + 20 <= 60 - 5).
+SHUTDOWN_WRITE_DEADLINE_S = 35
 SHUTDOWN_WARN_EVERY_S = 10
 #: The connection's keepalive and frame bound: the library pings every 20 s and also answers
 #: the venue's own 10 s pings.
@@ -706,10 +709,13 @@ class Recorder:
             elif err is not None:
                 raise err
         finally:
+            deadline = (
+                asyncio.get_running_loop().time() + SHUTDOWN_WRITE_DEADLINE_S
+            )  # from the stop
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            written = await self._bounded_final_writes(code)
+            written = await self._bounded_final_writes(code, deadline)
             if not written:
                 self.out(
                     f"v4-forward recorder: the final write failed; {len(self.sink.rows)} rows "
@@ -727,11 +733,11 @@ class Recorder:
             self._settle()
         return await self._write(self.sink.take())
 
-    async def _bounded_final_writes(self, code: int) -> bool:
-        """``_final_writes`` within ``SHUTDOWN_WRITE_DEADLINE_S``, with a WARNING every
-        ``SHUTDOWN_WARN_EVERY_S``. Past the deadline the process leaves with ``os._exit``."""
+    async def _bounded_final_writes(self, code: int, deadline: float) -> bool:
+        """``_final_writes`` until ``deadline`` (loop time; set at the stop), with a WARNING every
+        ``SHUTDOWN_WARN_EVERY_S``. Past the deadline the process leaves with ``os._exit``, which
+        nothing can skip: it runs in a ``finally`` after the diagnostics."""
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + SHUTDOWN_WRITE_DEADLINE_S
         work = asyncio.ensure_future(self._final_writes())
         while not work.done():
             left = deadline - loop.time()
@@ -744,20 +750,25 @@ class Recorder:
                     f"({self.at_risk()} rows not yet written)"
                 )
         if work.done():
-            exc = None if work.cancelled() else work.exception()
+            if work.cancelled():  # never work.result(): it would raise CancelledError
+                self.out("v4-forward recorder: the final write was cancelled")
+                return False
+            exc = work.exception()
             if exc is not None:
                 self.out(f"v4-forward recorder: the final write raised {type(exc).__name__}")
                 return False
             return bool(work.result())
-        self.out(
-            f"v4-forward recorder: ERROR: the shutdown write deadline "
-            f"({SHUTDOWN_WRITE_DEADLINE_S} s) passed; up to {self.at_risk()} rows may be lost "
-            "(the in-flight batch and the unwritten buffer)"
-        )
-        self.out(self.summary(final=True))
-        sys.stdout.flush()
-        sys.stderr.flush()
-        self.hard_exit(3 if code == 3 else 1)
+        try:  # diagnostics may raise (a broken pipe): the hard exit runs regardless
+            self.out(
+                f"v4-forward recorder: ERROR: the shutdown write deadline "
+                f"({SHUTDOWN_WRITE_DEADLINE_S} s) passed; up to {self.at_risk()} rows may be lost "
+                "(the in-flight batch and the unwritten buffer)"
+            )
+            self.out(self.summary(final=True))
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            self.hard_exit(3 if code == 3 else 1)
         return False  # reached only when hard_exit is a test double
 
     def at_risk(self) -> int:
