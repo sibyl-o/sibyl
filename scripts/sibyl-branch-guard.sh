@@ -54,7 +54,11 @@ CWD=$(echo "$INPUT" | jq -r '.tool_input.cwd // empty' 2>/dev/null)
 # ─── 2. Skip non-commit commands ───────────────────────────────────────────
 # Match `git commit ...` but NOT `git commit-tree`, `git commit-graph`, etc.
 # Also tolerate leading env-var assignments (`FOO=1 git commit ...`).
-if ! echo "$CMD" | grep -qE '(^|[;&|(])\s*([A-Za-z_][A-Za-z0-9_]*=\S+\s+)*git\s+commit(\s|$)'; then
+# Drained, never `| grep -q` (#2492): grep -q exits at its first match, the producer
+# then takes SIGPIPE (141), and under pipefail the pipeline reads FALSE on a large input.
+# A long command (a big heredoc) with the commit early read as "not a commit", and the
+# guard was skipped.
+if ! printf '%s\n' "$CMD" | grep -E '(^|[;&|(])\s*([A-Za-z_][A-Za-z0-9_]*=\S+\s+)*git\s+commit(\s|$)' >/dev/null; then
     exit 0
 fi
 
@@ -66,7 +70,7 @@ fi
 # shell — not in this hook's process. So we also pattern-match the
 # command string for an inline assignment before git.
 [ "${SIBYL_BRANCH_GUARD_DISABLE:-}" = "1" ] && exit 0
-if echo "$CMD" | grep -qE '(^|[;&|(])\s*SIBYL_BRANCH_GUARD_DISABLE=1\s+'; then
+if printf '%s\n' "$CMD" | grep -E '(^|[;&|(])\s*SIBYL_BRANCH_GUARD_DISABLE=1\s+' >/dev/null; then
     exit 0
 fi
 

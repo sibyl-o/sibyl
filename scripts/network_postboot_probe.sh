@@ -96,7 +96,8 @@ ts_online() {
         ip=$(echo "$j" | jq -r '.Self.TailscaleIPs[0] // "none"')
         [ "$(echo "$j" | jq -r '.Self.Online // false')" = "true" ] && { echo "$ip"; return 0; }
     else
-        echo "$j" | grep -q '"Online":true' && { echo "substring"; return 0; }
+        # Drained, never `| grep -q` (#2492): a large status JSON must not read "offline".
+        printf '%s\n' "$j" | grep '"Online":true' >/dev/null && { echo "substring"; return 0; }
     fi
     echo "${ip:-?}"
     return 1

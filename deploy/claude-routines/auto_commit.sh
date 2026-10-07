@@ -32,7 +32,8 @@ MESSAGE="$1"
 shift
 PATHS=("$@")
 
-cd /home/sibyl/sibyl
+# The repo it commits in. Overridable only so a test can run it in a sandbox.
+cd "${SIBYL_AUTO_COMMIT_REPO:-/home/sibyl/sibyl}"
 
 # Configure the bot identity (idempotent — no-op if already set).
 if ! git config --local user.name >/dev/null 2>&1; then
@@ -45,7 +46,11 @@ git add -- "${PATHS[@]}"
 
 # Secret-leak guard: scan the staged diff for API-key-shaped strings.
 STAGED=$(git diff --staged --no-color)
-if echo "$STAGED" | grep -qE "(ALPACA|PUBLIC|POLYGON|FRED|UW|ANTHROPIC|OPENAI|GEMINI)_API_(KEY|SECRET|TOKEN)=[A-Za-z0-9]{20,}" ; then
+# Drained, never `| grep -q` (#2492): grep -q exits at its first match, the producer
+# then takes SIGPIPE (141), and under pipefail the pipeline reads FALSE on a large input.
+# A staged diff over the pipe buffer with a key early read as "no secret", and it was
+# committed and pushed.
+if printf '%s\n' "$STAGED" | grep -E "(ALPACA|PUBLIC|POLYGON|FRED|UW|ANTHROPIC|OPENAI|GEMINI)_API_(KEY|SECRET|TOKEN)=[A-Za-z0-9]{20,}" >/dev/null ; then
     echo "[auto-commit] REFUSING: staged diff contains what looks like a secret." >&2
     echo "[auto-commit] paths: ${PATHS[*]}" >&2
     git reset HEAD -- "${PATHS[@]}"

@@ -1757,3 +1757,47 @@ def test_t11_the_repo_ships_the_allowlist_unset():
     """A value committed here would vouch for whoever it named on every machine."""
     settings = json.loads((_SCRIPTS.parent / ".claude" / "settings.json").read_text())
     assert "SIBYL_PANEL_AUTHORS" not in json.dumps(settings.get("env") or {})
+
+
+# #2492 — a payload larger than the pipe buffer, with the token EARLY. `printf | grep -q`
+# under pipefail: grep exits at the match, printf takes SIGPIPE, the pipeline reads FALSE.
+
+_BIG = "x" * 200_000  # well over a 64 KiB pipe buffer
+
+
+def _big_command(head: str) -> dict:
+    return {
+        "tool_name": "Bash",
+        "tool_input": {"command": f"{head} && cat <<'EOF'\n{_BIG}\nEOF"},
+    }
+
+
+def test_prefilter_a_large_payload_with_an_early_token_starts_python_cleanly(tmp_path):
+    """The prefilter's own grep: a SIGPIPE read as "grep failed (rc=141)", logged a false
+    hook_error row, then fell through to Python. Python must start, with no such row."""
+    bin_dir, marker = _fake_python3(tmp_path, "cat >/dev/null; exit 0")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+        "SIBYL_HOOK_BLOCKS_LOG": str(tmp_path / "hook_blocks.log"),
+    }
+    res = _run_prefilter(_big_command("gh pr merge 5"), env)
+    assert res.returncode == 0, res.stderr
+    assert marker.exists()
+    assert not [r for r in _blocks(tmp_path) if r.get("predicate") == "hook_error"], _blocks(
+        tmp_path
+    )
+
+
+def test_prefilter_blocks_a_merge_in_a_large_payload_when_python3_is_missing(tmp_path):
+    """The no-python3 merge check failed OPEN on a large payload: the merge read as absent,
+    and the wrapper exited 0. 'Cannot verify' is a BLOCK for a merge."""
+    env = {
+        **os.environ,
+        "PATH": str(_bin_without_python3(tmp_path)),
+        "SIBYL_HOOK_BLOCKS_LOG": str(tmp_path / "hook_blocks.log"),
+    }
+    env.pop("SIBYL_ACTION_PREDICATES_DISABLE", None)
+    res = _run_prefilter(_big_command("gh pr merge 2112"), env)
+    assert res.returncode == 2, res.stderr
+    assert "python3 is not on PATH" in res.stderr

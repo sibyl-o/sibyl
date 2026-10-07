@@ -51,7 +51,14 @@ _is_live() {
     # Ground truth: a running process cwd'd at/under the worktree. Best-effort
     # — lsof absence is NOT proof of death, so this only ADDS protection.
     if command -v lsof >/dev/null 2>&1; then
-        lsof -d cwd 2>/dev/null | grep -qF "$wt" && return 0
+        # Drained, never `| grep -q` (#2492): grep -q exits at its first match, the producer
+        # then takes SIGPIPE (141), and under pipefail the pipeline reads FALSE on a large input.
+        # Measured 2026-10-07 on the Mac: `lsof -d cwd` printed 80,630 bytes, and the
+        # `| grep -q` form read a live worktree as idle. Captured first, so lsof's own
+        # exit status cannot hide output it did produce either.
+        local cwds
+        cwds=$(lsof -d cwd 2>/dev/null || true)
+        printf '%s\n' "$cwds" | grep -F -- "$wt" >/dev/null && return 0
     fi
     return 1
 }

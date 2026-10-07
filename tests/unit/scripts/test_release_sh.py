@@ -493,3 +493,24 @@ def test_a_restore_that_fails_keeps_the_backups_and_claims_nothing(tmp_path, stu
         for backup in kept.values():
             backup.unlink(missing_ok=True)
         (work / ".git" / "index.lock").unlink(missing_ok=True)
+
+
+def test_a_tag_already_on_origin_is_found_in_a_large_tag_list(tmp_path):
+    """#2492: `git ls-remote --tags origin | grep -q` under pipefail. Once origin's tag list
+    outgrew the pipe buffer, an EARLY match read as absent and the preflight passed."""
+    origin, work, env = _sandbox(tmp_path)
+    sha = _ok(["git", "rev-parse", "main"], origin, env).strip()
+    refs = f"create refs/tags/v1.1.1 {sha}\n" + "".join(
+        f"create refs/tags/zz-filler-{i:05d} {sha}\n" for i in range(2000)
+    )
+    subprocess.run(
+        ["git", "update-ref", "--stdin"], cwd=origin, env=env, input=refs, text=True, check=True
+    )
+    listing = _ok(["git", "ls-remote", "--tags", str(origin)], tmp_path, env)
+    assert listing.splitlines()[0].endswith("refs/tags/v1.1.1")
+    assert len(listing.encode()) > 2 * 65536
+    before = _state(origin, work, env)
+    done = _run(["bash", str(_RELEASE), "v1.1.1"], work, env)
+    assert done.returncode == 1, (done.stdout, done.stderr)
+    assert "tag 'v1.1.1' already exists on origin" in done.stderr, done.stderr
+    _assert_untouched(tmp_path, before, _state(origin, work, env))
