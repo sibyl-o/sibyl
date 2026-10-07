@@ -151,7 +151,7 @@ def test_the_rest_cell_changes_round_1_at_ny_09_30_only():
     cells = {key: n for key, _b, n in m["events"]}
     assert len(cells) == 30 and cells[NY] == 6  # 5 priced + the missing leg's cell
     pop = _load(_db(_round1()["events"]))
-    assert (pop.missing_leg_events, pop.missing_yes_events) == (1, 0)
+    assert pop.missing_leg_events == 1
 
 
 def test_the_identity_theta_no_longer_moves_on_the_missing_leg_event():
@@ -180,17 +180,15 @@ def test_ny_09_30_gets_a_rest_cell_for_its_missing_leg():
     assert rest.mid_yes == pytest.approx(0.005)
 
 
-def test_a_yes_on_the_missing_leg_is_scored_yes_not_excluded():
-    # The same pass, the venue's YES on the leg nothing recorded: every known leg NO.
-    # Before, "not exactly one YES" excluded it: the omission that cost most was unscored.
+def test_no_known_yes_is_excluded_not_guessed_into_the_missing_leg():
+    # The same pass with every known leg NO. Its YES may be on the leg nothing recorded,
+    # or the venue may have settled EVERY cell NO (a fractional value, R4 branch B1A): a
+    # leg nothing captured has no verdict to tell them apart, so the event is excluded,
+    # never scored with a guessed YES.
     ev = _as_round1_shape(_two_events()[NY])
-    db = _db({NY: ev}, verdict={"KXHIGHNY-26SEP30-B74.5": "no"})
-    pop = _load(db)
-    rows = [r for r in pop.rows if r.event_key == NY]
-    (rest,) = [r for r in rows if r.is_rest]
-    assert (len(rows), rest.label) == (6, True)
-    assert (pop.missing_leg_events, pop.missing_yes_events) == (1, 1)
-    assert "event_not_exactly_one_yes" not in pop.excluded
+    pop = _load(_db({NY: ev}, verdict={"KXHIGHNY-26SEP30-B74.5": "no"}))
+    assert not pop.rows and pop.excluded["event_not_exactly_one_yes"] == 5
+    assert pop.missing_leg_events == 0
 
 
 def test_two_known_yes_are_still_excluded():
@@ -272,13 +270,10 @@ def test_an_over_committed_complete_pass_gets_no_rest_cell():
     assert len(rows) == 2 and not any(r.is_rest for r in rows)
 
 
-def test_an_over_committed_pass_whose_yes_is_unrecorded_scores_a_zero_yes_cell():
-    # S > 1 and no known YES: the YES is in a leg nothing recorded, which the pass gave 0.
+def test_an_over_committed_pass_with_no_known_yes_is_excluded():
     ev = _complete({"B72.5": 0.6, "T72": 0.5}, "none")
     pop = _load(_db({NY: ev}))
-    (rest,) = [r for r in pop.rows if r.is_rest]
-    assert (rest.p_yes, rest.label) == (0.0, True)
-    assert pop.incoherent_passes == 1
+    assert not pop.rows and pop.excluded["event_not_exactly_one_yes"] == 2
 
 
 # ── the round's notes, and what must not move ────────────────────────────────────────
@@ -291,7 +286,7 @@ def test_the_round_notes_count_the_missing_leg_events():
         window_days=7,
         db=_db(_round1()["events"]),
     )
-    assert "missing_leg_events=1 missing_yes_events=0 " in r.notes
+    assert "missing_leg_events=1 unfinalized_labels=" in r.notes
 
 
 def test_the_paired_gate_spec_and_bar_v3_digests_are_unchanged():
@@ -306,12 +301,10 @@ def test_the_paired_gate_spec_and_bar_v3_digests_are_unchanged():
     assert WEATHER_PROMOTION_BAR_V3.digest() == "046a5e7c3cbda2db"
 
 
-def test_a_known_unpriced_leg_with_no_known_yes_counts_the_missing_yes_only():
-    # DEN 09-23 with every known leg NO: its unpriced T83 is a KNOWN leg, so the event is
-    # an incomplete pass (not a missing-leg event), and its YES is in a leg nothing saw.
+def test_a_known_unpriced_leg_with_no_known_yes_is_excluded_as_before():
+    # DEN 09-23 with every known leg NO: no verdict says where its YES is, so the event
+    # is excluded exactly as before the rest cell (its unpriced T83 is a KNOWN leg).
     ev = _as_round1_shape(_two_events()[DEN])
     pop = _load(_db({DEN: ev}, verdict={"KXHIGHDEN-26SEP23-T76": "no"}))
-    (rest,) = [r for r in pop.rows if r.is_rest]
-    assert (rest.contract_id, rest.label) == ("KXHIGHDEN-26SEP23-T83", True)
-    assert (pop.incomplete_pass_events, pop.unpriced_legs) == (1, 1)
-    assert (pop.missing_leg_events, pop.missing_yes_events) == (0, 1)
+    assert not pop.rows and pop.excluded["event_not_exactly_one_yes"] == 5
+    assert (pop.incomplete_pass_events, pop.missing_leg_events) == (0, 0)

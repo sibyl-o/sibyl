@@ -30,17 +30,20 @@ WHAT IS SCORED, and why each filter is there:
 * **R2b, exactly one YES per event.** A daily-high ladder is a mutually exclusive
   partition. An event is scored only if EVERY leg of the event — every captured leg
   and every leg the cohort priced — is decided by the venue, none is contradictory or
-  unreadable, and at most one is YES. Two or more is a broken partition and is
-  excluded. NONE means the one YES is in a leg nothing recorded (below).
+  unreadable, and exactly one is YES. Anything else is a broken partition or an
+  incomplete one, and scoring it would mix a capture defect into the fitness. NONE is
+  excluded too when a leg is missing: the venue can settle every cell NO (a fractional
+  value, R4 branch B1A), and a leg nothing captured has no verdict to say otherwise.
 * **A MISSING leg is in the rest cell (ADR-026 amendment 2026-10-07, the G2 rest
   cell).** A leg the venue listed but neither the cohort priced nor the capture saw (a
   one-sided touch is never recorded, so never captured) belonged to no cell. NY
   2026-09-30 scored 5 cells summing to 0.9223; the family renormalised them, and G2's
   max-stat crit for round 1 went to 699.28. Now the mass the pass left is always one
-  rest cell: when a known leg is unpriced (as below), when no known leg is YES, or when
-  the pass leaves more than :data:`MISSING_LEG_MASS_TOL`. The cell is YES iff no known
-  leg is YES or a known leg in it is. A complete pass (every leg known, mass 1) scores
-  exactly as before, and a round with no missing leg keeps its notes byte for byte.
+  rest cell: when a known leg is unpriced (as below), or when no known leg is but the
+  pass leaves more than :data:`MISSING_LEG_MASS_TOL`. The cell is YES iff the event's
+  one (known) YES is in it, so a cell of missing legs alone is NO. A complete pass
+  (every leg known, mass 1) scores exactly as before, and a round with no missing leg
+  keeps its notes byte for byte.
 * **Incomplete passes: the unpriced legs are ONE cell at the mass the pass left.**
   A pass often lacks some legs of its ladder — 14 of 16 events in the 30 days to
   2026-09-24 19:11Z, usually the tails. The funnel at four scored pre-cutoff passes:
@@ -265,11 +268,9 @@ class FitnessPopulation:
     unpriced_legs: int = 0
     #: Passes whose priced legs sum above 1 — the rest cell is then clamped to 0.
     incoherent_passes: int = 0
-    #: Scored events whose rest cell holds only a MISSING leg (no known leg went
-    #: unpriced, yet the pass left mass or the YES was in no known leg), and scored events
-    #: whose one YES was in no known leg (ADR-026 amendment, the G2 rest cell).
+    #: Scored events whose rest cell holds only a MISSING leg: no known leg went unpriced,
+    #: yet the pass left mass (ADR-026 amendment, the G2 rest cell).
     missing_leg_events: int = 0
-    missing_yes_events: int = 0
     #: Legs of scored events whose label came through the 24h FALLBACK — a verdict the
     #: venue had determined but not finalized (#2326). Reported in every round's notes.
     unfinalized_labels: int = 0
@@ -444,20 +445,22 @@ def load_weather_fitness_rows(
             pop.excluded["event_undecided"] += len(rows)
             continue
         n_yes = sum(1 for t in legs if labels[t])
-        if n_yes > 1:
+        # No known YES stays EXCLUDED, a missing leg or not: the venue can settle EVERY
+        # cell NO (a fractional value, R4 branch B1A), and a leg nothing captured has no
+        # verdict, so "its YES is in the missing leg" would be a guess, never a label.
+        if n_yes != 1:
             pop.excluded["event_not_exactly_one_yes"] += len(rows)
             continue
         unpriced = legs - {str(r["contract_id"]) for r in rows}
-        priced_mass = sum(float(r["predicted_prob"]) for r in rows)
         # THE MISSING LEG (ADR-026 amendment, the G2 rest cell). A leg the venue listed
         # but nothing here recorded (the cohort skips a one-sided touch, so it is never
-        # priced, and so never captured) is in no known leg. The ladder is a partition with
-        # exactly one YES, so a YES among no known leg is in the missing ones, and the
-        # pass's mass for them is what it left: 1 - S. Before this, such an event either
-        # scored without that cell (one YES known: the family renormalised its priced
-        # cells over S, and the max-stat crit blew up) or was excluded (none known).
-        missing_yes = n_yes == 0
-        missing_mass = not unpriced and 1.0 - priced_mass > MISSING_LEG_MASS_TOL
+        # priced, and so never captured) is in no known leg, and the pass's mass for it is
+        # what it left: 1 - S. Before this, the event scored without that cell, the family
+        # renormalised its priced cells over S, and G2's max-stat crit blew up.
+        missing_mass = (
+            not unpriced
+            and 1.0 - sum(float(r["predicted_prob"]) for r in rows) > MISSING_LEG_MASS_TOL
+        )
         pop.unfinalized_labels += sum(
             1 for v in settled.values() if v is not None and v[1] == SETTLE_REASON_UNFINALIZED
         )
@@ -479,16 +482,10 @@ def load_weather_fitness_rows(
         if unpriced:
             pop.incomplete_pass_events += 1
             pop.unpriced_legs += len(unpriced)
-        elif missing_yes or missing_mass:
+        elif missing_mass:
             pop.missing_leg_events += 1
-        if missing_yes:
-            pop.missing_yes_events += 1
-        if unpriced or missing_yes or missing_mass:
-            pop.rows.append(
-                _rest_of_ladder(
-                    event_key, rows, mids, unpriced, labels, pop, missing_yes=missing_yes
-                )
-            )
+        if unpriced or missing_mass:
+            pop.rows.append(_rest_of_ladder(event_key, rows, mids, unpriced, labels, pop))
     return pop
 
 
@@ -499,15 +496,14 @@ def _rest_of_ladder(
     unpriced: set[str],
     labels: dict[str, bool],
     pop: FitnessPopulation,
-    *,
-    missing_yes: bool = False,
 ) -> FitnessRow:
     """The legs a pass did not price, scored as ONE cell at the mass the pass left for them.
 
     ``unpriced`` are the KNOWN legs it did not price; a leg nothing recorded (the missing
-    leg, ADR-026 amendment) is in this cell too, at the same mass. ``missing_yes`` says
-    the event's one YES is in no known leg, so it is in this cell. With no known
-    unpriced leg the cell carries the event's ticker plus ``+uncaptured``.
+    leg, ADR-026 amendment) is in this cell too, at the same mass. Its label is derived:
+    YES iff the event's one YES (a known leg; R2b) is among ``unpriced``, so a cell
+    holding only missing legs is NO. With no known unpriced leg it carries the event's
+    ticker plus ``+uncaptured``.
 
     A daily-high ladder is a partition, so the pass's own probability for the legs it
     did not record is ``1 - sum(priced)`` — never negative on production (no pass since
@@ -554,7 +550,7 @@ def _rest_of_ladder(
         predicted_at=rows[0]["predicted_at"],
         p_yes=max(0.0, 1.0 - priced_mass),
         mid_yes=market_rest,
-        label=missing_yes or any(labels[t] for t in unpriced),
+        label=any(labels[t] for t in unpriced),
         is_rest=True,
     )
 
@@ -681,11 +677,7 @@ def score_round_for_weather_venue(
 
     # Only a round that HAS a missing leg names it: every other round's notes stay
     # byte-identical to before the rest cell (ADR-026 amendment 2026-10-07).
-    missing = (
-        f"missing_leg_events={pop.missing_leg_events} missing_yes_events={pop.missing_yes_events} "
-        if pop.missing_leg_events or pop.missing_yes_events
-        else ""
-    )
+    missing = f"missing_leg_events={pop.missing_leg_events} " if pop.missing_leg_events else ""
     notes = (
         f"label=venue_determination scored={COHORT_STRATEGY} {window} "
         f"n_events={n_events} n_legs={n_legs} brier={brier:.4f} "

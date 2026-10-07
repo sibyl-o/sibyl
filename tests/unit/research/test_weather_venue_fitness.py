@@ -260,20 +260,12 @@ def test_an_event_with_two_venue_yes_is_excluded_and_counted():
     assert "event_not_exactly_one_yes=2" in r.notes
 
 
-def test_an_event_with_no_known_yes_scores_its_yes_in_the_rest_cell():
-    """Every known leg NO: the ladder is a partition with exactly one YES, so it is in a
-    leg nothing recorded, at the mass the pass left for it (here 0: the full penalty).
-    Before the G2 rest cell (ADR-026 amendment 2026-10-07) this event was excluded, and
-    the omission that cost the forecast most went unscored."""
+def test_an_event_with_no_venue_yes_is_excluded():
     db = _FakeDB(
         cohort=[_row("KXHIGHNY-26SEP22-B67.5", 0.5), _row("KXHIGHNY-26SEP22-B69.5", 0.5)],
         captures={"KXHIGHNY-26SEP22-B67.5": ["no"], "KXHIGHNY-26SEP22-B69.5": ["no"]},
     )
-    r = _score(_with_twin(db))
-    assert r.n_observations == 2
-    assert r.ic == pytest.approx(1 - (0.25 + 0.25 + 1.0) / 3)
-    assert "missing_leg_events=2 missing_yes_events=2 " in r.notes
-    assert "event_not_exactly_one_yes" not in r.notes
+    assert "event_not_exactly_one_yes=2" in _score(db).notes
 
 
 def test_a_leg_the_pass_did_not_price_is_scored_at_the_mass_the_pass_left_for_it():
