@@ -1730,3 +1730,45 @@ def test_unsubscribe_drops_the_series_queued_snapshots(tmp_path):
     r.snap_q = {7: "KXHIGHNY"}
     asyncio.run(r.unsubscribe("KXHIGHNY"))
     assert r.snap_q == {} and r.sids == {}
+
+
+def test_concurrent_flushes_are_serialized_and_settle_each_write(tmp_path, monkeypatch):
+    import threading
+
+    r, _, _ = _recorder(tmp_path)
+    gate, calls = threading.Event(), []
+    real = r.sink.write
+
+    def slow(rows):
+        calls.append(len(rows))
+        if len(calls) == 1:
+            gate.wait(5)
+            raise OSError("disk")  # the first write fails, after the second flush has begun
+        return real(rows)
+
+    monkeypatch.setattr(r.sink, "write", slow)
+    r.event("first")
+
+    async def go():
+        a = asyncio.create_task(r.flush())
+        while r.inflight is None:
+            await asyncio.sleep(0.005)
+        r.event("second")
+        b = asyncio.create_task(r.flush())  # must wait for the first write to settle
+        await asyncio.sleep(0.05)
+        gate.set()
+        await asyncio.gather(a, b)
+        await r.flush()
+
+    asyncio.run(go())
+    raws = [x["raw"] for x in _parquet_rows(tmp_path)]
+    assert raws.count(b"first") == 1 and raws.count(b"second") == 1
+
+
+def test_event_text_is_made_encodable(tmp_path):
+    lines: list[str] = []
+    r, _, _ = _recorder(tmp_path, lines=lines)
+    r.event("venue said \ud800")  # a lone surrogate, as a venue string can carry
+    r.sink.flush()
+    row = next(x for x in _parquet_rows(tmp_path) if x["kind"] == "event")
+    assert row["raw"] == b"venue said ?" and lines[-1].encode("utf-8")
