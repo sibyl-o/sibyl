@@ -165,6 +165,25 @@ def test_the_probe_refuses_a_scorer_that_is_neither(monkeypatch):
         rr.probe_identity_scorer()
 
 
+def test_the_default_mode_probe_accepts_the_raw_scorer_and_pre_2498_code(monkeypatch, capsys):
+    monkeypatch.setattr(
+        wf, "_incumbent_brier", lambda rows: wf._brier([(r.p_yes, r.label) for r in rows])
+    )
+    rr.probe_raw_scorer()
+    monkeypatch.delattr(wf, "_incumbent_brier")
+    rr.probe_raw_scorer()
+    out = capsys.readouterr().out
+    assert out.count("[rescore] guard scorer: ok (scores the raw incumbent (G2a))") == 2
+
+
+def test_the_default_mode_probe_refuses_this_scorer_and_a_scorer_that_is_neither(monkeypatch):
+    with pytest.raises(rr.Refused, match=r"scores the incumbent through the identity θ \(#2498\)"):
+        rr.probe_raw_scorer()
+    monkeypatch.setattr(wf, "_incumbent_brier", lambda rows: 0.5)
+    with pytest.raises(rr.Refused, match=r"probe: 0\.5; identity "):
+        rr.probe_raw_scorer()
+
+
 def test_the_probe_refuses_code_with_no_identity_scorer(monkeypatch):
     monkeypatch.delattr(wf, "_incumbent_brier")
     with pytest.raises(rr.Refused, match=r"no identity-scored incumbent \(pre-#2498 code\)"):

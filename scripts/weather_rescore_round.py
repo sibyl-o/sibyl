@@ -16,6 +16,8 @@ It REFUSES (exit 2), before writing anything, unless all of these hold:
   (default: --as-of);
 - the weekly round's unit (``sibyl-tournament-round@weather``, USER scope) is visible to
   this user's manager and idle (ActiveState inactive or failed, SubState dead or failed);
+- the running scorer is the one the approved change assumes: the raw incumbent (G2a)
+  for ``APPROVED_CHANGES``' constants, the identity-scored one under the rule (a probe);
 - the round has an approved change: ``APPROVED_CHANGES``' constants, or, under
   ``--rule identity-baseline`` (#2498), a RULE read from the persisted matrix alone. The
   rule also needs the running scorer to score the incumbent through the identity θ (a
@@ -352,16 +354,13 @@ def identity_digest() -> str:
     return str(wp.predictor_digest(wp.canonical_predictor(1.0, 0.0)))
 
 
-def probe_identity_scorer() -> None:
-    """Refuse the rule on a scorer that does not score the incumbent through the identity
-    θ (pre-#2498 code): on a fixed event where the clip binds, the scorer's incumbent
-    Brier must be the identity's, and not the raw incumbent's."""
+def _probe() -> tuple[Any, float, float]:
+    """The running scorer's incumbent Brier on a fixed event where the clip binds
+    (``_PROBE_EVENT``), the identity θ's, and the raw incumbent's. The scorer's is None on
+    pre-#2498 code, which has no ``_incumbent_brier``: that code scores the raw incumbent."""
     from sibyl.research import weather_fitness as wf
     from sibyl.research import weather_predictor as wp
 
-    helper = getattr(wf, "_incumbent_brier", None)
-    if helper is None:
-        raise Refused("the running scorer has no identity-scored incumbent (pre-#2498 code)")
     at = datetime(2026, 10, 1, tzinfo=UTC)
     rows = [
         wf.FitnessRow(f"probe-{i}", "WX:DAILY_HIGH:2026-10-01:PROBE", at, p, m, label)
@@ -371,13 +370,38 @@ def probe_identity_scorer() -> None:
     q = wp.predict_event(wp.canonical_predictor(1.0, 0.0), cells)
     want = wf._brier([(x, r.label) for x, r in zip(q, rows, strict=True)])
     raw = wf._brier([(r.p_yes, r.label) for r in rows])
-    got = helper(rows)
+    helper = getattr(wf, "_incumbent_brier", None)
+    return (None if helper is None else helper(rows)), want, raw
+
+
+def probe_identity_scorer() -> None:
+    """Refuse the rule on a scorer that does not score the incumbent through the identity
+    θ (pre-#2498 code): on a fixed event where the clip binds, the scorer's incumbent
+    Brier must be the identity's, and not the raw incumbent's."""
+    got, want, raw = _probe()
+    if got is None:
+        raise Refused("the running scorer has no identity-scored incumbent (pre-#2498 code)")
     if got != want or got == raw:
         raise Refused(
             "the running scorer does not score the incumbent through the identity θ "
             f"(probe: {got!r}; identity {want!r}; raw {raw!r})"
         )
     guard_ok("scorer", "scores the incumbent through the identity θ (#2498)")
+
+
+def probe_raw_scorer() -> None:
+    """The default mode's inverse (#2498 review P2): ``APPROVED_CHANGES`` pins round 1's
+    G2a change, which a scorer that scores the incumbent through the identity can never
+    reproduce. Its matrix check would only fail AFTER the backup and the child, so a
+    #2498 scorer is refused here, before any write: re-score under ``--rule``."""
+    got, want, raw = _probe()
+    if got is not None and (got != raw or got == want):
+        raise Refused(
+            "the running scorer scores the incumbent through the identity θ (#2498), but "
+            "APPROVED_CHANGES pins the raw-incumbent (G2a) change: re-score under --rule "
+            f"{RULE_IDENTITY_BASELINE} (probe: {got!r}; identity {want!r}; raw {raw!r})"
+        )
+    guard_ok("scorer", "scores the raw incumbent (G2a)")
 
 
 def _under_rule(matrix: dict[str, Any], identity: str) -> bool:
@@ -710,7 +734,11 @@ def _rescore(
     guard_ok("round", f"a matrix recorded at {key}")
     guard_later_rounds(tournament, key, args.through_key)
     unit_before = guard_unit(unit_state)
-    approved = approved_rule(tournament, key) if args.rule else approved_change(key)
+    if args.rule:
+        approved: dict[str, dict[str, Any]] | str = approved_rule(tournament, key)
+    else:
+        probe_raw_scorer()
+        approved = approved_change(key)
     k, digests = family_evidence(tournament, args.expect_digests)
     if (refusal := baseline_refused(tournament)) is not None:
         raise Refused(f"the round would refuse: {refusal}")
