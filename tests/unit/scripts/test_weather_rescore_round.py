@@ -655,9 +655,9 @@ def test_dry_run_drives_the_real_scorer_and_writes_nothing(tmp_path, capsys, g2a
 
 
 REFUSED_2498 = (
-    "REFUSED: the running scorer scores the incumbent through the identity θ (#2498), but "
-    "APPROVED_CHANGES pins the raw-incumbent (G2a) change: re-score under --rule "
-    "identity-baseline"
+    "REFUSED: the running scorer scores the incumbent through the identity θ (#2498), or "
+    "not as the raw incumbent, but APPROVED_CHANGES pins the raw-incumbent (G2a) change: "
+    "re-score under --rule identity-baseline"
 )
 
 
