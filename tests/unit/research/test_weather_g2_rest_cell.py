@@ -127,17 +127,22 @@ def test_the_fixtures_are_the_captured_rows():
 
 def test_round_1_crit_is_sane_with_the_rest_cell():
     # Persisted (and rebuilt through the pre-fix loader): crit 699.2812, 12 of 12 FAIL.
+    # With the rest cell it was 1.9973 (frozen: round1_g2a_matrix_20261005.json); with
+    # the identity-scored incumbent too (#2498, ADR-026 amendment 2026-10-08), 1.9493.
     _bounds, crit = _maxstat(_matrix(_db(_round1()["events"])))
-    assert crit == pytest.approx(1.9973, abs=5e-4)
+    assert crit == pytest.approx(1.9493, abs=5e-4)
 
 
-def test_round_1_under_the_rest_cell_passes_seven_theta():
+def test_round_1_under_the_rest_cell_passes():
+    # 7 θ under the rest cell alone; 9 once the identity is excluded as designed (#2498).
     bounds, _crit = _maxstat(_matrix(_db(_round1()["events"])))
     delta = pg.PAIRED_GATE_V1.delta
     passing = sorted(d[:12] for d, lb in bounds.items() if lb is not None and lb > delta)
     assert passing == [
+        "1cdc8ba5c14a",
         "1e314a4d55f0",
         "459dd56fdedc",
+        "506eda588ff6",
         "58e1b99e8a07",
         "74a3c473293a",
         "9027e61fbd8b",
@@ -156,14 +161,13 @@ def test_the_rest_cell_changes_round_1_at_ny_09_30_only():
 
 def test_the_identity_theta_no_longer_moves_on_the_missing_leg_event():
     # Pre-fix, the identity renormalised NY's 5 cells by 1/S: gain -0.0244, its only
-    # material gain, which put it in the max-stat. Now it keeps the incumbent's mass, but
-    # it is NOT exactly the incumbent: predict_event clips at EPS = 1e-4, so a NY cell
-    # priced at 5.9985e-06 is clipped up to EPS, leaving a residual gain of 2.36e-5
-    # (pre-existing; #2498).
+    # material gain, which put it in the max-stat. The rest cell removed that; the EPS
+    # clip still left 2.36e-5 (a NY cell priced at 5.9985e-06 clipped up to EPS). Since
+    # #2498 the incumbent is scored through the identity itself, so the gain is exactly 0.
     m = _matrix(_db(_round1()["events"]))
     i = [e[0] for e in m["events"]].index(NY)
     gain = m["events"][i][1] - m["b_ch"][IDENTITY][i]
-    assert gain == pytest.approx(2.36e-5, rel=0.01)
+    assert gain == 0.0
 
 
 # ── NY 09-30: the missing leg's cell ─────────────────────────────────────────────────

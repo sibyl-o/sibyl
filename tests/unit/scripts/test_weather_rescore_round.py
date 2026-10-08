@@ -32,6 +32,7 @@ from typing import Any
 
 import pytest
 
+from sibyl.research import weather_fitness as wf
 from sibyl.research import weather_predictor as wp
 from sibyl.research.tournament import TournamentState, WeatherTournament, _utc_round_at
 
@@ -43,7 +44,6 @@ from ..research.test_weather_g2_rest_cell import (
     ROUND1_AT,
     _db,
     _family,
-    _matrix,
     _round1,
 )
 
@@ -73,8 +73,21 @@ OK_SUMMARY = json.dumps({"domain": "weather", "skip_reasons": {}, "scores_only":
 
 @pytest.fixture(scope="module")
 def fixed() -> dict[str, Any]:
-    """The matrix the re-run records: round 1's real rows under the rest cell."""
-    return _matrix(_db(_round1()["events"]))
+    """The matrix this runbook's re-run records: round 1's real rows under the G2a rule
+    (the incumbent's raw Brier), frozen 2026-10-08 before #2498 moved the comparator.
+    That is what the 2026-10-11 re-score records."""
+    return json.loads((FIX / "round1_g2a_matrix_20261005.json").read_text())["matrix"]
+
+
+@pytest.fixture
+def g2a_scorer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scorer this runbook runs on (2026-10-11): the G2a rule, b_base = the raw
+    incumbent's event Brier. #2498 (ADR-026 amendment 2026-10-08) scores the incumbent
+    through the family's identity, and this runbook's round-1 approved change predates it
+    (``test_after_2498_this_runbook_refuses_round_1`` pins that it then refuses)."""
+    monkeypatch.setattr(
+        wf, "_incumbent_brier", lambda rows: wf._brier([(r.p_yes, r.label) for r in rows])
+    )
 
 
 def _name(digest: str) -> str:
@@ -622,7 +635,7 @@ def test_a_round_that_would_refuse_is_refused(tmp_path, capsys):
 # ── the dry run is a full rehearsal that writes nothing (RB2, M23, X01) ─────────────
 
 
-def test_dry_run_drives_the_real_scorer_and_writes_nothing(tmp_path, capsys):
+def test_dry_run_drives_the_real_scorer_and_writes_nothing(tmp_path, capsys, g2a_scorer):
     before = _before()
     run = _main(tmp_path, capsys, "--dry-run", before=before, db=_db(_round1()["events"]))
     assert run.rc == 0, run.err
@@ -635,6 +648,18 @@ def test_dry_run_drives_the_real_scorer_and_writes_nothing(tmp_path, capsys):
     _assert_guards_before_any_write(run, dry=True)
 
 
+def test_after_2498_this_runbook_refuses_round_1(tmp_path, capsys):
+    # The deploy-order constraint, pinned. On the #2498 scorer (no g2a_scorer here) the
+    # incumbent is scored through the identity: NY 09-30's b_base moves 2.364e-5, far past
+    # APPROVED_TOL, and ten other clipped events move too. So this runbook's G2a approved
+    # change no longer matches, and its dry run FAILs, writing nothing.
+    run = _main(tmp_path, capsys, "--dry-run", db=_db(_round1()["events"]))
+    assert run.rc == 1
+    assert f"{NY}: not the approved change (b_base " in run.err
+    assert "changed, and not an approved change" in run.err
+    assert _files(tmp_path) == [STATE]
+
+
 def test_dry_run_with_no_matrix_fails(tmp_path, capsys):
     run = _main(tmp_path, capsys, "--dry-run", db=_db({}))
     assert run.rc == 1 and "DRY RUN FAILED: no matrix would be recorded: window=" in run.err
@@ -642,7 +667,7 @@ def test_dry_run_with_no_matrix_fails(tmp_path, capsys):
 
 
 @pytest.mark.parametrize("crit", ["2.2", "1.8"])
-def test_dry_run_applies_the_expected_crit(tmp_path, capsys, crit):
+def test_dry_run_applies_the_expected_crit(tmp_path, capsys, crit, g2a_scorer):
     run = _main(tmp_path, capsys, "--dry-run", "--expect-crit", crit, db=_db(_round1()["events"]))
     assert run.rc == 1 and f"crit 1.9973, expected {float(crit)} ± 0.1" in run.err
 

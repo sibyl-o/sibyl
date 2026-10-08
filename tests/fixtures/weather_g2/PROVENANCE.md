@@ -39,3 +39,15 @@ tests use it as the persisted round the re-score is pinned to (G2b, RB4).
 sha256 of `json.dumps(matrix, sort_keys=True)`:
 `3cc9a0474ea373b2967c25d6c4d84e8c947f15011447c626c1863c9b704c0bfb` (re-derived by
 `test_weather_rescore_round.py::test_the_persisted_matrix_is_gmks_round_1`).
+
+`round1_g2a_matrix_20261005.json` is round 1's family matrix as the G2a rule (#2500,
+ADR-026 amendment 2026-10-07: b_base = the raw incumbent's event Brier) computes it from
+`round1_20261005.json`'s real rows: the matrix the 2026-10-11 re-score will record (crit
+1.997284281371891, 12 θ x 30 events). Frozen 2026-10-08 at origin/main 8aef907cc, before
+#2498 moved the comparator, by `score_family_round` on those rows (sibyl-26). The G2b
+runbook's tests pin their round-1 approved change against it; #2498's tests use it as the
+"before".
+
+sha256 of `json.dumps(matrix, sort_keys=True)`:
+`9ea1ebe04a50960baf2f6d5a23f46890d4a6a9e3eeb9ff5cf0da22fd6600728a` (re-derived by
+`test_weather_eps_identity.py::test_the_g2a_matrix_is_frozen`).
