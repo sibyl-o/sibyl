@@ -22,6 +22,7 @@ Price fixtures carry NYSE trading-day bars only, as the store does.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -421,6 +422,19 @@ class TestGiveUpNeedsPositiveEvidence:
         assert t.row(1, "AAPL")["matured"] is False
         assert dict(res.retry_reasons) == {"ticker_gap": 1}
 
+    def test_a_zero_entry_close_is_retried_as_a_bad_price(self) -> None:
+        """Round 2: a corrupt close at T, AAPL trading on: retried, and the
+        report says why (it was labelled a ticker gap)."""
+        t = _Table()
+        t.seed(1, "AAPL", retried=True)
+        store = _store(aapl_through=date(2026, 12, 31))
+        aapl = store.frames["AAPL"]
+        aapl.loc[aapl["date"] == pd.Timestamp(ENTRY, tz="UTC"), "close"] = 0.0
+        res = _shadow(t, store).sweep(as_of=DUE + timedelta(days=90))
+        assert t.row(1, "AAPL")["matured"] is False
+        assert dict(res.retry_reasons) == {"bad_price": 1}
+        assert "(bad_price 1)" in res.summary()
+
     def test_the_last_bar_is_logged_with_each_give_up(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -432,6 +446,50 @@ class TestGiveUpNeedsPositiveEvidence:
                 as_of=DUE + timedelta(days=40)
             )
         assert "BK 1 (last bar 2026-05-20)" in caplog.text
+
+    def test_every_given_up_ticker_is_logged_with_its_last_bar(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Round 2: a rename wave must show every last bar, not the top 10,
+        on log lines of bounded length."""
+        t = _Table()
+        frames = {"SPY": _series(date(2026, 5, 1), date(2026, 12, 31), 500.0)}
+        ended = [f"R{k:03d}" for k in range(150)]
+        for k, ticker in enumerate(ended):
+            frames[ticker] = _series(date(2026, 1, 2), BK_LAST - timedelta(days=k % 3), 9.0)
+            t.seed(1, ticker, retried=True)
+        with caplog.at_level("WARNING", logger="sibyl.trading.festina.shadow_pnl"):
+            res = _shadow(t, _Store(frames)).sweep(as_of=DUE + timedelta(days=40))
+        assert sum(res.gave_up.values()) == 150
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) > 1
+        text = "\n".join(warnings)
+        for ticker in ended:
+            assert f"{ticker} 1 (last bar {res.last_bar[ticker]})" in text, ticker
+        prefix = len(warnings[0]) - len(warnings[0].split("[", 1)[1])
+        assert all(len(w) <= prefix + sp.GIVE_UP_LOG_LINE_CHARS + 1 for w in warnings)
+        assert all(f"({i}/{len(warnings)})" in w for i, w in enumerate(warnings, 1))
+
+
+class TestLastBarLines:
+    ENTRIES = Counter({"AAA": 2, "BBB": 1})
+    BARS = {"AAA": date(2026, 5, 20), "BBB": None}
+    A = "AAA 2 (last bar 2026-05-20)"
+    B = "BBB 1 (last bar none)"
+
+    def test_two_entries_that_fit_share_a_line(self) -> None:
+        width = len(self.A) + 2 + len(self.B)
+        assert sp._last_bar_lines(self.ENTRIES, self.BARS, width) == [f"{self.A}, {self.B}"]
+
+    def test_one_character_less_splits_them(self) -> None:
+        width = len(self.A) + 2 + len(self.B) - 1
+        assert sp._last_bar_lines(self.ENTRIES, self.BARS, width) == [self.A, self.B]
+
+    def test_an_entry_wider_than_the_line_is_never_cut_or_dropped(self) -> None:
+        assert sp._last_bar_lines(self.ENTRIES, self.BARS, 5) == [self.A, self.B]
+
+    def test_nothing_given_up_logs_nothing(self) -> None:
+        assert sp._last_bar_lines(Counter(), {}, 100) == []
 
 
 class TestGiveUpEvidenceBounds:
@@ -572,6 +630,45 @@ class TestNoPriceReason:
 
     def test_never_retried(self) -> None:
         assert self._reason(retried_before=False) == "ended_not_yet_retried"
+
+    # A non-positive close at T is what ``excess_forward_return`` rejects
+    # (forward_returns.py, "non-positive price at T"): a bad price, not a gap.
+    def _trading_on(self, entry_close: float) -> dict[datetime, float]:
+        bars = self._bars(date(2026, 1, 2), date(2026, 12, 31))
+        bars[datetime(2026, 5, 26, tzinfo=UTC)] = entry_close
+        return bars
+
+    def test_a_zero_entry_close_is_a_bad_price(self) -> None:
+        assert self._reason(ticker_bars=self._trading_on(0.0)) == "bad_price"
+
+    def test_a_negative_entry_close_is_a_bad_price(self) -> None:
+        assert self._reason(ticker_bars=self._trading_on(-1.0)) == "bad_price"
+
+    def test_the_smallest_positive_entry_close_is_a_gap(self) -> None:
+        assert self._reason(ticker_bars=self._trading_on(1e-9)) == "ticker_gap"
+
+    def test_a_non_positive_benchmark_entry_close_is_a_bad_price(self) -> None:
+        spy = self._bars(date(2026, 1, 2), date(2026, 12, 31))
+        spy[datetime(2026, 5, 26, tzinfo=UTC)] = 0.0
+        trading = self._bars(date(2026, 1, 2), date(2026, 12, 31))
+        assert self._reason(ticker_bars=trading, benchmark_bars=spy) == "bad_price"
+
+    def test_the_bad_close_is_the_snapped_entry_bar(self) -> None:
+        """Entry on Saturday 05-23 snaps to Tuesday 05-26 (Memorial Day 05-25):
+        a zero on that bar is a bad price; a zero on any other bar is not."""
+        window = (datetime(2026, 5, 23, tzinfo=UTC), datetime(2026, 6, 22, tzinfo=UTC))
+        assert self._reason(window=window, ticker_bars=self._trading_on(0.0)) == "bad_price"
+        bars = self._bars(date(2026, 1, 2), date(2026, 12, 31))
+        bars[datetime(2026, 5, 22, tzinfo=UTC)] = 0.0  # the Friday before: not used
+        bars[datetime(2026, 5, 27, tzinfo=UTC)] = 0.0  # the day after: not used
+        assert self._reason(window=window, ticker_bars=bars) == "ticker_gap"
+
+    def test_a_bad_close_on_an_ended_series_still_gives_up(self) -> None:
+        """A series that ended before its exit is closed whatever its entry bar."""
+        bars = self._bars(date(2026, 1, 2), BK_LAST)
+        bars[datetime(2026, 5, 20, tzinfo=UTC)] = 0.0
+        window = (datetime(2026, 5, 20, tzinfo=UTC), datetime(2026, 6, 19, tzinfo=UTC))
+        assert self._reason(window=window, ticker_bars=bars) == sp.GIVE_UP
 
 
 # ── reporting: per-ticker counts in the log, the result and the CLI ────────

@@ -115,13 +115,24 @@ NO_PRICE_CLOSED_SQL = "matured AND excess_return_pct IS NULL"
 # that no sweep has touched in this long mean the sweep is not running (#2515).
 SWEEP_STALE_AFTER = timedelta(hours=26)
 
-# A sweep that runs but prices nothing (a stale or missing price store, #2515):
-# a row that fell due on or after the newest priced row's day is still unpriced
-# more than this many days later. A healthy store prices a row by D+5 (a
-# Saturday exit before a Monday holiday snaps to Tuesday's bar, ingested
-# Wednesday, swept Thursday). A row due BEFORE the newest priced row was left by
-# a sweep that priced its batch-mates, so a dead ticker's retries never count.
+# A sweep that runs but prices nothing new (a stale or missing price store,
+# #2515). ``priced_through`` is the newest DUE date among priced rows: how far
+# the store's data reaches, not when a sweep wrote it. A first sweep that prices
+# an old backlog, or a daily trickle of late prices for old holes, says nothing
+# about rows due after the data's reach (round 2). ``stalled``: a row due AFTER
+# ``priced_through`` is still unpriced more than this many days after it fell
+# due. A healthy store prices a row by D+5 (a Saturday exit before a Monday
+# holiday snaps to Tuesday's bar, ingested Wednesday, swept Thursday). A dead
+# ticker's row due on or before ``priced_through`` shares its due date with, or
+# precedes, a row that priced, so its retries never count. Latency: the card's
+# rows fall due weekly (Mondays), so a store that stops is flagged 6-12 days
+# after the first sweep that runs without a bar a healthy store would hold.
 PRICING_STALL_DAYS = 7
+
+# The give-up warning names every closed ticker with its last bar, packed into
+# log lines of at most this many characters (not a top-N: a rename wave must
+# show every last bar).
+GIVE_UP_LOG_LINE_CHARS = 1000
 
 
 @dataclass
@@ -155,18 +166,31 @@ class MaturitySweep:
         )
 
 
-def _top(counts: Counter[str], top_n: int, last_bar: dict[str, date | None] | None = None) -> str:
+def _top(counts: Counter[str], top_n: int) -> str:
     if not counts:
         return ""
-
-    def _one(t: str, n: int) -> str:
-        if last_bar is None:
-            return f"{t} {n}"
-        return f"{t} {n} (last bar {last_bar.get(t) or 'none'})"
-
-    shown = ", ".join(_one(t, n) for t, n in counts.most_common(top_n))
+    shown = ", ".join(f"{t} {n}" for t, n in counts.most_common(top_n))
     more = len(counts) - top_n
     return f" [{shown}{f', +{more} more ticker(s)' if more > 0 else ''}]"
+
+
+def _last_bar_lines(
+    counts: Counter[str], last_bar: dict[str, date | None], max_chars: int
+) -> list[str]:
+    """Every ticker in ``counts`` with its last bar, packed into lines of at
+    most ``max_chars`` (one entry is never split)."""
+    lines: list[str] = []
+    line = ""
+    for t, n in counts.most_common():
+        entry = f"{t} {n} (last bar {last_bar.get(t) or 'none'})"
+        if line and len(line) + 2 + len(entry) > max_chars:
+            lines.append(line)
+            line = entry
+        else:
+            line = f"{line}, {entry}" if line else entry
+    if line:
+        lines.append(line)
+    return lines
 
 
 def _utc_midnight(d: date) -> datetime:
@@ -196,6 +220,11 @@ def no_price_reason(
         return "no_ticker_prices"
     exit_bar = window[1]
     if max(ticker_bars) >= exit_bar:
+        # The pricing rejects a non-positive close at T (``excess_forward_return``).
+        for bars in (ticker_bars, benchmark_bars):
+            key = _snap_forward(bars, window[0], MAX_SLIPPAGE_DAYS)
+            if key is not None and bars[key] <= 0:
+                return "bad_price"
         return "ticker_gap"
     evidence_from = exit_bar + timedelta(days=NO_PRICE_GIVE_UP_DAYS)
     if max(benchmark_bars) < evidence_from or _utc_midnight(as_of) < evidence_from:
@@ -218,8 +247,9 @@ def maturity_sweep_state(
     ``last_swept_at`` is the newest ``updated_at`` the sweep wrote: it stamps
     every due row it examines, matured or retried. Rows due for less than
     ``SWEEP_STALE_AFTER`` are waiting for their first scheduled sweep.
-    ``oldest_awaiting_price`` is the oldest unpriced due date on or after the
-    newest priced row's day (see ``PRICING_STALL_DAYS``).
+    ``oldest_awaiting_price`` is the oldest unpriced due date after
+    ``priced_through``, the newest priced row's due date (see
+    ``PRICING_STALL_DAYS``).
     """
     if due_unmatured <= 0 or oldest_due_date is None:
         return "idle"
@@ -252,7 +282,7 @@ def maturity_status(
             FROM festina_shadow_pnl
             WHERE cohort = %(cohort)s AND horizon_days = %(horizon)s
         ), priced AS (
-            SELECT max(updated_at) AS last_priced_at
+            SELECT max(updated_at) AS last_priced_at, max(due_on) AS priced_through
             FROM scope WHERE matured AND excess_return_pct IS NOT NULL
         )
         SELECT
@@ -263,16 +293,16 @@ def maturity_status(
             count(*) FILTER (WHERE matured AND hypothetical_pnl_cents IS NOT NULL) AS matured_n,
             max(last_priced_at) AS last_priced_at,
             min(due_on) FILTER (WHERE NOT matured AND due_on <= %(today)s
-                AND (last_priced_at IS NULL
-                     OR due_on >= (last_priced_at AT TIME ZONE 'UTC')::date))
-                AS oldest_awaiting_price
+                AND (priced_through IS NULL OR due_on > priced_through))
+                AS oldest_awaiting_price,
+            max(priced_through) AS priced_through
         FROM scope CROSS JOIN priced
         """,
         # UTC: the sweep's own due rule (``as_of`` defaults to the UTC day).
         {"today": civil_day(now, Basis.INTERNAL_UTC), "cohort": cohort, "horizon": horizon},
     )
-    row = cur.fetchone() or (0, None, None, 0, 0, None, None)
-    due, oldest, last, no_price, matured_n, last_priced, awaiting = row
+    row = cur.fetchone() or (0, None, None, 0, 0, None, None, None)
+    due, oldest, last, no_price, matured_n, last_priced, awaiting, priced_through = row
     return {
         "state": maturity_sweep_state(
             due_unmatured=int(due or 0),
@@ -285,6 +315,7 @@ def maturity_status(
         "oldest_due_date": oldest.isoformat() if oldest else None,
         "last_swept_at": last.isoformat() if last else None,
         "last_priced_at": last_priced.isoformat() if last_priced else None,
+        "priced_through": priced_through.isoformat() if priced_through else None,
         "oldest_awaiting_price_date": awaiting.isoformat() if awaiting else None,
         "no_price_closed": int(no_price or 0),
         "matured_n": int(matured_n or 0),
@@ -636,13 +667,18 @@ class FestinaShadowPnL:
 
         logger.info("festina mature: %s%s", "" if write else "(dry-run) ", result.summary())
         if result.gave_up:
-            logger.warning(
-                "festina mature: closed %d rows without a price: each ticker's series "
-                "ended before its exit, the benchmark is current %d+ days past it%s",
-                sum(result.gave_up.values()),
-                NO_PRICE_GIVE_UP_DAYS,
-                _top(result.gave_up, 10, result.last_bar),
-            )
+            lines = _last_bar_lines(result.gave_up, result.last_bar, GIVE_UP_LOG_LINE_CHARS)
+            for i, line in enumerate(lines, 1):
+                logger.warning(
+                    "festina mature: closed %d rows without a price (%d/%d): each ticker's "
+                    "series ended before its exit, the benchmark is current %d+ days past it "
+                    "[%s]",
+                    sum(result.gave_up.values()),
+                    i,
+                    len(lines),
+                    NO_PRICE_GIVE_UP_DAYS,
+                    line,
+                )
         return result
 
     # ─── Helpers ──────────────────────────────────────────────

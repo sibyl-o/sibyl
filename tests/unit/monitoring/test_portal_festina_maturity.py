@@ -14,9 +14,14 @@ horizon); a running sweep that prices nothing reads ``stalled``, not ``ok``;
 ``/api/festina/pnl``'s ``mature_n`` excludes rows closed without a price; the IC
 trend is the card's own (90 d, SPY) series and counts pending RUNS.
 
-Static page checks here are Python reads of ``festina.html``; the card's note
-is also executed under node when node is on PATH. The rendered DOM (badge
-colour) needs a browser (``--panels`` capture).
+Fold 2: the stall cutoff is ``priced_through`` (a due date, not a processing
+time), and every branch of the card's note is pinned by a static check that
+cannot skip.
+
+Static page checks here are Python reads of ``festina.html``; every branch of
+the card's note is pinned there, condition and text. The note is also executed
+under node when node is on PATH. The rendered DOM (badge colour) needs a
+browser (``--panels`` capture).
 """
 
 from __future__ import annotations
@@ -188,8 +193,8 @@ class _DB:
 
 
 # (due_unmatured, oldest_due_date, last_swept_at, no_price_closed, matured_n,
-#  last_priced_at, oldest_awaiting_price)
-_GMK_20261009 = (14_806, date(2026, 6, 25), None, 0, 0, None, date(2026, 6, 25))
+#  last_priced_at, oldest_awaiting_price, priced_through)
+_GMK_20261009 = (14_806, date(2026, 6, 25), None, 0, 0, None, date(2026, 6, 25), None)
 
 
 def _pnl_db(status_row: tuple[Any, ...]) -> _DB:
@@ -221,25 +226,32 @@ class TestShadowPnlRoute:
         from sibyl.monitoring.portal_routes import _read_festina_shadow_pnl
 
         recent = datetime.now(UTC) - timedelta(hours=2)
-        row = (125, date(2026, 7, 9), recent, 114, 3_200, recent, None)
+        row = (125, date(2026, 7, 9), recent, 114, 3_200, recent, None, date(2026, 10, 5))
         monkeypatch.setattr("sibyl.db.get_db", lambda: _pnl_db(row))
         out = _read_festina_shadow_pnl(90, "SPY", 180)
         assert out["maturity"]["state"] == "ok"
         assert out["maturity"]["no_price_closed"] == 114
         assert out["maturity"]["last_swept_at"] == recent.isoformat()
         assert out["maturity"]["last_priced_at"] == recent.isoformat()
+        assert out["maturity"]["priced_through"] == "2026-10-05"
         assert out["matured_n"] == 3_200
 
     def test_reader_reports_a_stalled_price_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Swept 2 h ago, nothing priced for 10 days while rows fell due."""
+        """The backlog shape (round 2): a sweep 2 h ago priced 3,200 old rows,
+        but nothing due after priced_through, and the oldest such row has waited
+        10 days."""
         from sibyl.monitoring.portal_routes import _read_festina_shadow_pnl
 
         now = datetime.now(UTC)
+        swept = now - timedelta(hours=2)
         awaiting = now.date() - timedelta(days=10)
-        row = (900, date(2026, 6, 25), now - timedelta(hours=2), 0, 3_200, None, awaiting)
+        through = awaiting - timedelta(days=7)
+        row = (900, date(2026, 6, 25), swept, 0, 3_200, swept, awaiting, through)
         monkeypatch.setattr("sibyl.db.get_db", lambda: _pnl_db(row))
         out = _read_festina_shadow_pnl(90, "SPY", 180)
         assert out["maturity"]["state"] == "stalled"
+        assert out["maturity"]["last_priced_at"] == swept.isoformat()
+        assert out["maturity"]["priced_through"] == through.isoformat()
         assert out["maturity"]["oldest_awaiting_price_date"] == awaiting.isoformat()
         assert out["maturity"]["stall_after_days"] == 7
 
@@ -464,6 +476,82 @@ class TestShadowPnlStatusDegrades:
         assert 'mat.state === "unknown") return head + "maturity status unavailable"' in body
 
 
+# ── the card's note, every branch pinned statically (never skips) ──────────
+
+# ``maturityNote``'s if/else-if chain, in order: (condition, what the branch
+# says), whitespace-normalised. ``None`` is the final ``else``. Round 2: the
+# node tests below skip without node, so these are the pins that always run.
+_NOTE_BRANCHES: list[tuple[str | None, str]] = [
+    (
+        'mat.state === "not_running"',
+        'note = "maturity sweep not running: " + fmtN(mat.due_unmatured) + " rows past horizon,'
+        ' 0 matured in the last day · last sweep " + at(mat.last_swept_at);',
+    ),
+    (
+        'mat.state === "stalled"',
+        'note = "pricing stalled: " + fmtN(mat.due_unmatured) + " rows past horizon, " +'
+        ' (mat.priced_through ? "none due after " + mat.priced_through + " priced"'
+        ' : "never priced") + ", oldest waiting since " + mat.oldest_awaiting_price_date +'
+        ' " while the sweep runs · check the equity price store";',
+    ),
+    (
+        "mat.due_unmatured > 0",
+        'note = fmtN(mat.due_unmatured) + " rows past horizon awaiting a price (retried daily)";',
+    ),
+    ("maturedN > 0", 'note = "matured with a computed excess";'),
+    ("closed", 'return head + closed + " · 0 priced";'),
+    (None, 'note = "no cohort has reached its horizon yet";'),
+]
+_BRANCH_IDS = ["not_running", "stalled", "awaiting", "priced", "closed_only", "no_cohort"]
+
+
+def _note_src() -> str:
+    return " ".join(_fn(_html(), "maturityNote").split())
+
+
+def _note_branches() -> list[tuple[str | None, str]]:
+    body = _note_src()
+    chain = body[body.index("let note; ") + len("let note; ") : body.rindex(" return head + note")]
+    return [
+        (m.group(1), m.group(2))
+        for m in re.finditer(r"(?:if \((.+?)\) \{|else \{) (.+?) \}", chain)
+    ]
+
+
+class TestMaturityNoteStatic:
+    @pytest.mark.parametrize("i", range(len(_NOTE_BRANCHES)), ids=_BRANCH_IDS)
+    def test_each_branch_has_its_condition_and_text(self, i: int) -> None:
+        branches = _note_branches()
+        assert len(branches) > i, branches
+        assert branches[i] == _NOTE_BRANCHES[i]
+
+    def test_the_chain_has_exactly_these_branches_in_this_order(self) -> None:
+        """Order is meaning: stalled after not_running, closed-only before
+        "no cohort has reached its horizon yet" (OpenAI round 1)."""
+        assert _note_branches() == _NOTE_BRANCHES
+
+    def test_the_frame_around_the_chain(self) -> None:
+        src = _note_src()
+        assert 'const head = horizonDays + "d horizon · ";' in src
+        assert (
+            "const closed = mat.no_price_closed > 0 ? fmtN(mat.no_price_closed) +"
+            ' " closed without a price" : "";'
+        ) in src
+        assert src.index('mat.state === "unknown"') < src.index("let note;")
+        assert src.endswith('return head + note + (closed ? " · " + closed : ""); }')
+
+    def test_times_are_read_with_their_offset(self) -> None:
+        """OpenAI round 2: ``03:00-04:00`` is 07:00Z, not 03:00Z."""
+        src = _note_src()
+        assert 'const t = new Date(String(iso).replace(/(\\.\\d{3})\\d+/, "$1"));' in src
+        assert 't.toISOString().slice(0, 16).replace("T", " ") + "Z"' in src
+        assert "iso.slice(" not in src
+
+    def test_never_priced_is_said_plainly(self) -> None:
+        assert "since never" not in _html()
+        assert "since " + "at(mat.last_priced_at)" not in _note_src()
+
+
 # ── the card's note, executed (node) ───────────────────────────────────────
 
 
@@ -517,11 +605,37 @@ class TestMaturityNoteExecuted:
         )
 
     def test_stalled(self) -> None:
-        m = _mat("stalled", due_unmatured=900, last_priced_at="2026-10-01T07:00:12+00:00")
+        """The backlog shape: priced minutes ago, but nothing due after 08-31."""
+        m = _mat(
+            "stalled",
+            due_unmatured=900,
+            last_priced_at="2026-10-09T07:00:12.345678+00:00",
+            priced_through="2026-08-31",
+            oldest_awaiting_price_date="2026-09-07",
+        )
         (note,) = _notes([(m, 3_200)])
-        assert note.startswith("90d horizon · pricing stalled: 900 rows past horizon")
-        assert "none priced since 2026-10-01 07:00Z" in note
-        assert "check the equity price store" in note
+        assert note == (
+            "90d horizon · pricing stalled: 900 rows past horizon, none due after 2026-08-31"
+            " priced, oldest waiting since 2026-09-07 while the sweep runs"
+            " · check the equity price store"
+        )
+
+    def test_stalled_with_nothing_ever_priced(self) -> None:
+        m = _mat("stalled", due_unmatured=12, oldest_awaiting_price_date="2026-10-01")
+        (note,) = _notes([(m, 0)])
+        assert note == (
+            "90d horizon · pricing stalled: 12 rows past horizon, never priced, oldest"
+            " waiting since 2026-10-01 while the sweep runs · check the equity price store"
+        )
+
+    def test_times_render_in_utc_whatever_the_offset(self) -> None:
+        stamps = [
+            "2026-10-01T03:00:12.123456-04:00",
+            "2026-10-01T07:00:12+00:00",
+            "2026-10-01T07:00:12Z",
+        ]
+        notes = _notes([(_mat("not_running", due_unmatured=1, last_swept_at=s), 0) for s in stamps])
+        assert {n.rsplit("last sweep ", 1)[1] for n in notes} == {"2026-10-01 07:00Z"}
 
     def test_unknown_and_missing(self) -> None:
         assert (

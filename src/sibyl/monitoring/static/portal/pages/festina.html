@@ -413,7 +413,13 @@
   // and horizon). Pure — state + counts in, text out.
   function maturityNote(mat, maturedN, horizonDays) {
     const fmtN = (n) => Number(n || 0).toLocaleString("en-US");
-    const at = (iso) => (iso ? iso.slice(0, 16).replace("T", " ") + "Z" : "never");
+    // The instant in UTC, whatever offset the route rendered it with
+    // (microseconds cut to milliseconds, which every Date parser accepts).
+    const at = (iso) => {
+      if (!iso) return "never";
+      const t = new Date(String(iso).replace(/(\.\d{3})\d+/, "$1"));
+      return isNaN(t) ? String(iso) : t.toISOString().slice(0, 16).replace("T", " ") + "Z";
+    };
     const head = horizonDays + "d horizon · ";
     if (!mat || mat.state === "unknown") return head + "maturity status unavailable";
     const closed = mat.no_price_closed > 0 ? fmtN(mat.no_price_closed) + " closed without a price" : "";
@@ -422,8 +428,10 @@
       note = "maturity sweep not running: " + fmtN(mat.due_unmatured) +
         " rows past horizon, 0 matured in the last day · last sweep " + at(mat.last_swept_at);
     } else if (mat.state === "stalled") {
-      note = "pricing stalled: " + fmtN(mat.due_unmatured) + " rows past horizon, none priced since " +
-        at(mat.last_priced_at) + " while the sweep runs · check the equity price store";
+      note = "pricing stalled: " + fmtN(mat.due_unmatured) + " rows past horizon, " +
+        (mat.priced_through ? "none due after " + mat.priced_through + " priced" : "never priced") +
+        ", oldest waiting since " + mat.oldest_awaiting_price_date +
+        " while the sweep runs · check the equity price store";
     } else if (mat.due_unmatured > 0) {
       note = fmtN(mat.due_unmatured) + " rows past horizon awaiting a price (retried daily)";
     } else if (maturedN > 0) {
