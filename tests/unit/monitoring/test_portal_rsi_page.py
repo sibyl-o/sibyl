@@ -182,6 +182,52 @@ def test_a_pending_rescore_marks_the_crit_wherever_it_is_shown() -> None:
     assert "critText(scored)" in hero and "critText(r)" in rounds
 
 
+#: Each PR-1b section: its mount and the renderer that fills it.
+_SECTIONS = {
+    "rsi-rescore": "renderRescore",
+    "rsi-books": "renderBooks",
+    "rsi-incidents": "renderIncidents",
+    "rsi-recorders": "renderRecorders",
+    "rsi-postflip": "renderPostflip",
+}
+
+
+def _section_problems(page: str) -> list[str]:
+    """A section is wired when its mount exists, its renderer fills that mount, and load()
+    runs the renderer on a read."""
+    js = _script(page)
+    load = js[js.index("async function load()") :]
+    problems = []
+    for mount, fn in _SECTIONS.items():
+        if f'id="{mount}"' not in page:
+            problems.append(f"{mount}: no mount")
+        start = js.find(f"function {fn}(d) {{")
+        body = js[start : js.find("\n  function ", start + 1)] if start >= 0 else ""
+        if f'document.getElementById("{mount}")' not in body:
+            problems.append(f"{fn}: does not fill {mount}")
+        if f", {fn});" not in load:
+            problems.append(f"{fn}: never run by load()")
+    return problems
+
+
+def test_every_section_is_mounted_rendered_and_run() -> None:
+    assert _section_problems(PAGE) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('    run("postflip", renderPostflip);\n', ""),
+        ('<div id="rsi-recorders"></div>', "<div></div>"),
+        ('document.getElementById("rsi-books")', 'document.getElementById("rsi-bookz")'),
+    ],
+    ids=["not-run", "no-mount", "wrong-mount"],
+)
+def test_the_section_check_rejects_an_unwired_section(old: str, new: str) -> None:
+    assert PAGE.count(old) == 1, old
+    assert _section_problems(PAGE.replace(old, new)) != []
+
+
 def test_the_page_builds_no_html_from_strings() -> None:
     js = _script(PAGE)
     assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "outerHTML" not in js

@@ -149,16 +149,23 @@ def _state(
             for d in digests:
                 if d not in m["b_ch"]:
                     continue
-                rows = zip(m["events"], m["b_ch"][d], strict=True)
+                paired = [
+                    [k, b, bc, n] for (k, b, n), bc in zip(m["events"], m["b_ch"][d], strict=True)
+                ]
+                # The writer's own record (weather_fitness.score_round_for_weather_challenger):
+                # ic = 1 - the event-mean Brier, and the paired baseline's event-mean Brier.
                 records.append(
                     {
                         "challenger_name": _name(d),
                         "round_at": at,
-                        "ic": 0.05,
+                        "ic": 1.0 - sum(e[2] for e in paired) / len(paired),
                         "n_observations": len(m["events"]),
                         "n_tickers": 0,
                         "predictor_digest": d,
-                        "paired": {"events": [[k, b, bc, n] for (k, b, n), bc in rows]},
+                        "paired": {
+                            "baseline_brier": sum(e[1] for e in paired) / len(paired),
+                            "events": paired,
+                        },
                     }
                 )
             base = {
@@ -201,6 +208,11 @@ class _Registry:
             )
             for d in self.digests
         ]
+
+    def transitions(self, model_id: str, model_version: int) -> list[Any]:
+        return list(self.entered.get(model_id, []))
+
+    entered: dict[str, list[Any]] = {}  # noqa: RUF012 — a per-test override, set on the instance
 
 
 def _usec(ts: datetime) -> int:
@@ -1047,9 +1059,13 @@ def test_a_registry_status_move_invalidates_the_cache(client, project_root, seam
     assert {s for d, s in after.items() if d != flipped} == {"experimental"}
 
 
-def test_the_gate_reads_the_registry_rows_the_key_hashed(client, project_root, seams) -> None:
+def test_the_gate_reads_the_registry_rows_the_key_hashed(
+    client, project_root, seams, monkeypatch
+) -> None:
     """F2: one registry read per acquisition. K, the digests and the statuses come from the
-    rows the cache key hashed, never from a second read at compute time."""
+    rows the cache key hashed, never from a second read at compute time. (§9 reads the
+    registry in its own section; it is stubbed here so the count is the gate's alone.)"""
+    monkeypatch.setattr(rsi, "read_postflip_section", lambda *a: {"state": "stubbed"})
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
     d = _get(client)
     assert seams["registry"].reads == 1
@@ -1977,6 +1993,145 @@ def test_missing_recorder_folders_are_named_not_raised(client, project_root, sea
     rec = _recorders(client, seams, {})
     assert rec["recorder"]["files"] == {"error": "the recorder's directory is missing"}
     assert rec["capture"]["files"] == {"error": "the capture directory is missing"}
+
+
+# ---------------------------------------------------------------- §9 after the flip
+
+#: A fixed clock 4 days after round 1 (inside Layer 0's 8-day freshness), and one 15 days after.
+FRESH = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
+STALE = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
+
+
+def _flipped(tier: str = "shadow_production") -> tuple[_Registry, str]:
+    market = next(d for d in PRE_FIX["b_ch"] if d.startswith("1cdc8ba5c14a"))
+    return _Registry(PRE_FIX["b_ch"], statuses={market: tier}), market
+
+
+def test_the_section_is_collapsed_while_no_theta_holds_a_flip_tier(
+    client, project_root, seams
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert _get(client)["postflip"] == {
+        "state": "collapsed",
+        "reason": "no weather θ is shadow_production or paper_active today",
+        "n_family": 12,
+    }
+
+
+def test_a_registry_fault_is_an_error_never_collapsed(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"] = _Registry(PRE_FIX["b_ch"], broken=True)
+    post = _get(client)["postflip"]
+    assert set(post) == {"error"} and post["error"].startswith("internal error")
+
+
+def test_a_shadow_theta_shows_the_canarys_own_layer0_and_its_look1(project_root, seams) -> None:
+    """Layer 0 is ``weather_layer0_snapshot`` itself (a shadow θ: no entry bound), read on
+    the state at the project root; the look-1 store is read READ ONLY (no record: absent)."""
+    from sibyl.autopilot.weather_layer0 import weather_layer0_snapshot
+
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], market = _flipped()
+    seams["ops_db"] = _Db(scripted=[("FROM live_gate_decisions", [])])
+    post = rsi.read_postflip_section(project_root, FRESH)
+    (row,) = post["holders"]
+    entry = next(e for e in seams["registry"].list_all() if e.status == "shadow_production")
+    own = weather_layer0_snapshot(
+        entry, not_before=None, now=FRESH, state_path=project_root / T.WEATHER_VENUE_STATE_PATH
+    ).to_dict()
+    assert (row["tier"], row["digest12"]) == ("shadow_production", market[:12])
+    assert row["layer0"]["kind"] == "snapshot" and row["layer0"]["round_at"] == own["round_at"]
+    assert (row["layer0"]["shadow"], row["layer0"]["prod"]) == (own["shadow"], own["prod"])
+    assert row["look1"] == {"state": "absent"}
+    conn = seams["ops_db"].connection_running("SELECT")
+    assert conn.log[:2] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 10000"]
+    assert "FROM live_gate_decisions" in conn.log[2]
+
+
+def test_a_stale_layer0_is_its_hold_code_and_leaks_no_path(project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], _ = _flipped()
+    post = rsi.read_postflip_section(project_root, STALE)
+    assert post["holders"][0]["layer0"] == {"kind": "hold", "code": "layer0_stale"}
+    assert str(project_root) not in json.dumps(post)
+
+
+def test_a_paper_active_theta_without_its_entry_record_is_held(project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], _ = _flipped("paper_active")
+    row = rsi.read_postflip_section(project_root, FRESH)["holders"][0]
+    assert row["layer0"] == {"kind": "hold", "code": "no_entry_record"}
+
+
+def test_a_paper_active_theta_waits_the_canarys_dwell_after_its_entry(project_root, seams) -> None:
+    """Entered paper_active after round 1: no counted round at or after entry + 7 days."""
+    from sibyl.autopilot import single_look_canary as canary
+
+    assert rsi._GRADUATION_DWELL == canary.GRADUATION_DWELL
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    registry, market = _flipped("paper_active")
+    registry.entered = {
+        _name(market): [SimpleNamespace(to_status="paper_active", at="2026-10-06T07:00:00+00:00")]
+    }
+    seams["registry"] = registry
+    row = rsi.read_postflip_section(project_root, FRESH)["holders"][0]
+    assert row["layer0"] == {"kind": "hold", "code": "layer0_no_round_after_entry"}
+
+
+def test_a_recorded_look1_is_shown_in_bounded_fields(project_root, seams, monkeypatch) -> None:
+    from sibyl.autopilot import look1_decisions as l1
+
+    record = SimpleNamespace(
+        outcome="PASS",
+        reason_code="pass_superiority",
+        decided_at="2026-11-09 06:01:00+00",
+        window_start="2026-11-02",
+        window_end="2026-11-09",
+        event_set_sha256="ab" * 32,
+    )
+    monkeypatch.setattr(l1, "read_first", lambda db, key: record)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], _ = _flipped()
+    seams["ops_db"] = _Db()
+    look1 = rsi.read_postflip_section(project_root, FRESH)["holders"][0]["look1"]
+    assert look1 == {
+        "state": "recorded",
+        "outcome": "pass",
+        "reason_code": "pass_superiority",
+        "decided_at": "2026-11-09 06:01:00+00",
+        "window": ["2026-11-02", "2026-11-09"],
+        "event_set_sha256": "ab" * 32,
+    }
+
+
+def test_pg_unreachable_hides_only_the_look1(project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], _ = _flipped()
+    row = rsi.read_postflip_section(project_root, FRESH)["holders"][0]
+    assert row["look1"] == {"error": "PG unreachable: the look-1 store is not shown"}
+    assert row["layer0"]["kind"] == "snapshot"
+
+
+def test_the_read_only_adapter_returns_one_row_by_its_columns() -> None:
+    class Cur:
+        description = [("decision_key",), ("outcome",)]
+
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            self.sql.append(sql)
+
+        def fetchone(self) -> tuple[str, str] | None:
+            return ("live_look1:x", "PASS") if len(self.sql) == 1 else None
+
+    cur = Cur()
+    adapter = rsi._ReadOnlyDicts(cur)
+    assert adapter.fetch_one_dict("SELECT 1", ("k",)) == {
+        "decision_key": "live_look1:x",
+        "outcome": "PASS",
+    }
+    assert adapter.fetch_one_dict("SELECT 2") is None
 
 
 # ---------------------------------------------------------------- provenance

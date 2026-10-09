@@ -42,6 +42,10 @@
     <div id="rsi-recorders"></div>
   </div>
   <div>
+    <div class="pu-eyebrow">9 · After the flip <span class="note">— collapsed until a weather θ is shadow_production or paper_active</span></div>
+    <div id="rsi-postflip"></div>
+  </div>
+  <div>
     <div class="pu-eyebrow">10 · Provenance <span class="note">— what every number above was read from</span></div>
     <div id="rsi-footer" class="rsi-muted rsi-mono"></div>
   </div>
@@ -349,6 +353,26 @@
     );
   }
 
+  function renderPostflip(d) {
+    const mount = document.getElementById("rsi-postflip");
+    if (!mount) return;
+    const sec = d.postflip;
+    if (!sec || sec.error) { errorBox(mount, sec); return; }
+    if (sec.state === "collapsed") {
+      mount.replaceChildren(el("div", { cls: "rsi-muted", text: "Collapsed: " + sec.reason + " (" + sec.n_family + " family θ read)." }));
+      return;
+    }
+    const l0 = (x) => (!x ? "—" : x.error ? "unavailable: " + x.error : x.kind === "hold" ? "hold: " + x.code :
+      "round " + day(x.round_at) + " · shadow " + num(x.shadow, 4) + " vs prod " + num(x.prod, 4) + (x.beats_parent ? " · beats the parent" : ""));
+    const l1 = (x) => (!x ? "—" : x.error ? "unavailable: " + x.error : x.state !== "recorded" ? x.state :
+      x.outcome + " (" + (x.reason_code || "—") + ") at " + day(x.decided_at));
+    const rows = (sec.holders || []).map((h) => [h.model_id + " v" + h.version, h.tier, h.digest12, l0(h.layer0), l1(h.look1)]);
+    mount.replaceChildren(
+      table(["θ", "tier", "digest", "Layer 0", "look-1 (first record)"], rows),
+      el("div", { cls: "rsi-muted", text: "The live verdict is " + sec.live_verdict + "; M4 is " + sec.m4 + "." }),
+    );
+  }
+
   function renderFooter(d) {
     const mount = document.getElementById("rsi-footer");
     if (!mount) return;
@@ -400,6 +424,7 @@
     run("books", renderBooks);
     run("incidents", renderIncidents);
     run("recorders", renderRecorders);
+    run("postflip", renderPostflip);
     run("footer", renderFooter);
   }
 

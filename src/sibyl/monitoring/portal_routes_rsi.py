@@ -1640,6 +1640,136 @@ def read_recorders_section(
     }
 
 
+# ---------------------------------------------------------------- §9 after the flip
+
+_FLIP_TIERS = ("shadow_production", "paper_active")
+#: The canary's Lane-P dwell after a θ enters paper_active (``single_look_canary``; a test
+#: pins the two equal, so this module never imports the canary).
+_GRADUATION_DWELL = timedelta(days=7)
+
+
+class _ReadOnlyDicts:
+    """``fetch_one_dict`` over ONE read-only cursor: all ``look1_decisions.read_first``
+    reads, so the look-1 store is read in a READ ONLY transaction."""
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+
+    def fetch_one_dict(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+        self._cur.execute(sql, params)
+        row = self._cur.fetchone()
+        if row is None:
+            return None
+        return dict(zip([d[0] for d in self._cur.description], row, strict=True))
+
+
+def _layer0(entry: Any, registry: Any, path: Path, now: datetime) -> dict[str, Any]:
+    """θ's Layer-0 snapshot or its named hold, as the canary composes it: a shadow θ from
+    any round, a paper_active θ from its entry plus the dwell. A hold shows its code only
+    (its reason names the state's path)."""
+    from sibyl.autopilot.weather_layer0 import weather_layer0_snapshot
+
+    not_before = None
+    if entry.status == "paper_active":
+        entered = [
+            t
+            for t in registry.transitions(entry.model_id, int(entry.version))
+            if t.to_status == "paper_active"
+        ]
+        if not entered:
+            return {"kind": "hold", "code": "no_entry_record"}
+        not_before = datetime.fromisoformat(str(entered[-1].at)) + _GRADUATION_DWELL
+    if not path.is_file():
+        return {"kind": "hold", "code": "state_missing"}
+    got = weather_layer0_snapshot(entry, not_before=not_before, now=now, state_path=path)
+    d = got.to_dict()
+    if "code" in d:
+        return {"kind": "hold", "code": _safe_code(d.get("code"))}
+    shadow, _ = _number(d.get("shadow"))
+    prod, _ = _number(d.get("prod"))
+    return {
+        "kind": "snapshot",
+        "round_at": d.get("round_at"),
+        "digest12": str(d.get("predictor_digest") or "")[:12],
+        "n_events": d.get("n_events"),
+        "shadow": shadow,
+        "prod": prod,
+        "beats_parent": d.get("beats_parent") is True,
+    }
+
+
+def _look1(db: Any, entry: Any) -> dict[str, Any]:
+    """The FIRST durable look-1 decision for θ's trial key (the store, READ ONLY)."""
+    from sibyl.autopilot import look1_decisions as l1
+    from sibyl.research.weather_live_gate import WEATHER_LIVE_METRIC_KIND
+
+    if db is None:
+        return {"error": "PG unreachable: the look-1 store is not shown"}
+    key = l1.decision_key(WEATHER_LIVE_METRIC_KIND, entry.model_id, int(entry.version))
+    with _read_only(db) as cur:
+        rec = l1.read_first(_ReadOnlyDicts(cur), key)
+    if rec is l1.ABSENT:
+        return {"state": "absent"}
+    if rec is l1.UNREADABLE:
+        return {"state": "unreadable"}
+    return {
+        "state": "recorded",
+        "outcome": _safe_code(str(rec.outcome).lower()),
+        "reason_code": _safe_code(rec.reason_code),
+        "decided_at": None if rec.decided_at is None else str(rec.decided_at),
+        "window": [str(rec.window_start), str(rec.window_end)],
+        "event_set_sha256": _safe_code(rec.event_set_sha256),
+    }
+
+
+def read_postflip_section(project_root: Path, now: datetime) -> dict[str, Any]:
+    """§9: collapsed until a weather family θ is ``shadow_production`` or ``paper_active``
+    (a read fault is its own error, never "collapsed"). Each such θ: its Layer-0 snapshot
+    or hold and its look-1 record. The on-read live verdict is on the Promotion page, and
+    M4 is read with the v1.1.1 scorecard."""
+    from sibyl.research import weather_predictor as wp
+
+    registry = _registry(project_root)
+    family = wp._in_family(registry.list_all(domain="weather"))
+    holders = sorted(
+        (e for e in family.values() if getattr(e, "status", None) in _FLIP_TIERS),
+        key=lambda e: e.model_id,
+    )
+    if not holders:
+        return {
+            "state": "collapsed",
+            "reason": "no weather θ is shadow_production or paper_active today",
+            "n_family": len(family),
+        }
+    path = state_path(project_root)
+    db = _ops_db()
+    rows = []
+    for entry in holders:
+        digest = (entry.metrics or {}).get("config_hash")
+        row: dict[str, Any] = {
+            "model_id": entry.model_id,
+            "version": entry.version,
+            "tier": entry.status,
+            "digest12": (digest or "")[:12],
+        }
+        for key, read in (
+            ("layer0", lambda e=entry: _layer0(e, registry, path, now)),
+            ("look1", lambda e=entry: _look1(db, e)),
+        ):
+            try:
+                row[key] = read()
+            except Exception as exc:  # noqa: BLE001 — one part fails alone
+                logger.warning("rsi: post-flip %s unreadable", key, exc_info=True)
+                row[key] = {"error": _safe_error(exc)}
+        rows.append(row)
+    return {
+        "state": "open",
+        "holders": rows,
+        "live_verdict": "on the Promotion page (Layer-1 computed on read)",
+        "m4": "read with the v1.1.1 scorecard (§5)",
+    }
+
+
 # ---------------------------------------------------------------- the composite
 
 
@@ -1715,10 +1845,11 @@ async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) 
         ]
     out["rounds"] = sections["rounds"]
     out["thetas"] = thetas
-    out["books"], out["incidents"], out["recorders"] = await asyncio.gather(
+    out["books"], out["incidents"], out["recorders"], out["postflip"] = await asyncio.gather(
         _thread_section("books", read_books_section, project_root, runner, now),
         _thread_section("incidents", read_incidents_section),
         _thread_section("recorders", read_recorders_section, project_root, runner, now),
+        _thread_section("postflip", read_postflip_section, project_root, now),
     )
     out["timeline"] = sections["timeline"]
     pinned = _pinned_bar_digest()
