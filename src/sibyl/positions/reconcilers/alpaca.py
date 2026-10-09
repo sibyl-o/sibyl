@@ -43,7 +43,7 @@ import logging
 from typing import Any
 
 from sibyl.positions.ledger import PositionsLedger
-from sibyl.positions.reconcilers.base import Reconciler, ReconcilerResult
+from sibyl.positions.reconcilers.base import ABSENT_REASON, Reconciler, ReconcilerResult
 
 logger = logging.getLogger(__name__)
 
@@ -216,6 +216,17 @@ class AlpacaReconciler(Reconciler):
             logger.debug("alpaca get_balance_cents failed", exc_info=True)
             return []
 
+    def fetch_positions(self) -> list[Any]:
+        """ONE broker read: every position Alpaca reports. Raises on failure.
+
+        ``GET /v2/positions`` is unpaginated: one body lists every open
+        position. The client drops sub-share holdings (int quantity), so those
+        never become ledger rows either, and it turns a body that is not a list
+        (a 204, an empty body, an object) into ``[]``: the empty snapshot
+        :class:`~sibyl.positions.reconcilers.base.AbsentPolicy` guards.
+        """
+        return list(asyncio.run(self._get_client().get_positions()))
+
     def reconcile(self) -> ReconcilerResult:
         from datetime import UTC, datetime
 
@@ -227,19 +238,20 @@ class AlpacaReconciler(Reconciler):
         self._adopt_legacy_rows(result)
 
         try:
-            client = self._get_client()
+            self._get_client()
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"alpaca client init failed: {exc}")
             result.finished_at = datetime.now(UTC)
             return result
 
         try:
-            positions = asyncio.run(client.get_positions())
+            positions = self.fetch_positions()
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"alpaca get_positions failed: {exc}")
             result.finished_at = datetime.now(UTC)
             return result
 
+        seen: set[tuple[str, str]] = set()
         for pos in positions:
             result.rows_seen += 1
             try:
@@ -247,6 +259,7 @@ class AlpacaReconciler(Reconciler):
                 side_str = (
                     pos.side.value.upper() if hasattr(pos.side, "value") else str(pos.side).upper()
                 )
+                seen.add((pos.contract_id, side_str))
                 qty = int(pos.quantity)
                 # Apply the contract multiplier (options ×100) so an option's
                 # basis isn't understated 100× vs IBKR for the same economic
@@ -284,6 +297,8 @@ class AlpacaReconciler(Reconciler):
                     extras={
                         "avg_entry_cents": int(pos.avg_entry_cents),
                         "asset_class": asset_class,
+                        # reported again: clear a stamp an earlier run left (#2508)
+                        ABSENT_REASON: None,
                     },
                 )
                 updated = self._ledger.apply_broker_truth(
@@ -315,5 +330,6 @@ class AlpacaReconciler(Reconciler):
                 logger.warning("alpaca reconciler: %s", msg)
                 result.errors.append(msg)
 
+        self._reconcile_absent(self._ledger, result, account=self.account, seen=seen, ts=broker_ts)
         result.finished_at = datetime.now(UTC)
         return result

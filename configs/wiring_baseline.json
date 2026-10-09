@@ -31,6 +31,10 @@
     "class": "DARK_TOOL",
     "reason": "tool/experiment/helper not meant to auto-run (verified)"
   },
+  "src/sibyl/doctor/probes/positions_vs_broker.py": {
+    "class": "WIRED_FP",
+    "reason": "PositionsVsBrokerProbe (#2508) is registered in src/sibyl/doctor/__init__.py _PROBE_TYPES, an __init__ importer this audit does not count. Run by `sibyl doctor run` (get_probe/all_probes), which scripts/doctor_digest.py invokes daily from sibyl-doctor-digest.timer; positions_vs_broker is in its EXPECTED_PROBES."
+  },
   "src/sibyl/domains/crypto/chart_vision.py": {
     "class": "DARK_TOOL",
     "reason": "tool/experiment/helper not meant to auto-run (verified)"

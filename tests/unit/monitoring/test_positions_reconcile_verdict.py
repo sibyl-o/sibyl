@@ -183,3 +183,13 @@ class TestExecutedFixtures:
         assert out["total"] == 0
         assert out["current"] == 0
         assert out["stale"] == 0
+
+
+def test_rows_absent_at_broker_have_their_own_pill_ahead_of_not_compared() -> None:
+    """#2508: the hero says 'N absent at broker' from the route's summary, and ranks
+    it above NOT COMPARED (an absent row is known wrong, not merely unverified)."""
+    js = _js()
+    assert "summary.n_absent_at_broker" in js
+    assert '" ABSENT AT BROKER"' in js
+    assert "summary.absent_at_broker_value_cents" in js
+    assert js.index('" ABSENT AT BROKER"') < js.index('" NOT COMPARED"')

@@ -564,3 +564,29 @@ class TestEnums:
 
     def test_valid_sides_match_migration_check_constraint(self) -> None:
         assert VALID_SIDES == {"YES", "NO", "BUY", "SELL", "LONG", "SHORT"}
+
+
+# ── merge_extras (#2508: the absent-at-broker stamp) ───────────────────
+
+
+class TestMergeExtras:
+    def test_merges_jsonb_and_bumps_version_only(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 1
+        stamp = {"absent_at_broker": {"reason": "absent_at_broker"}}
+        assert ledger.merge_extras(account="live:public", contract_id="SKHYV", side="BUY",
+                                   extras=stamp)  # fmt: skip
+        sql, params = cur.execute.call_args.args
+        sets = sql.split("SET", 1)[1].split("WHERE", 1)[0]
+        assert "extras = positions_ledger.extras || %s::jsonb" in sets
+        assert "version = positions_ledger.version + 1" in sets
+        # an annotation: quantities, basis and local_updated_ts are not touched
+        for col in ("local_qty", "local_basis_cents", "broker_qty", "local_updated_ts", "mark"):
+            assert col not in sets
+        assert json.loads(params[0]) == stamp
+        assert params[1:] == ("live:public", "SKHYV", "BUY")
+
+    def test_missing_row_returns_false(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 0
+        assert not ledger.merge_extras(account="a", contract_id="c", side="BUY", extras={})

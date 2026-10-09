@@ -4557,6 +4557,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """
         from sibyl.positions.drift import DriftEvaluator
         from sibyl.positions.ledger import PositionsLedger
+        from sibyl.positions.reconcilers.base import ABSENT_REASON
 
         ledger = PositionsLedger()
         rows = ledger.snapshot(domain=domain, account=account, open_only=open_only)
@@ -4565,12 +4566,19 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         by_account: dict[str, int] = {}
         by_domain: dict[str, int] = {}
         total_basis = 0
+        # #2508: open rows the last complete broker snapshot omitted (stamped by
+        # the reconciler; closed rows are not open, so they are not counted).
+        n_absent = 0
+        absent_value = 0
         oldest_reconciled: datetime | None = None
         newest_reconciled: datetime | None = None
         for r in rows:
             by_account[r.account] = by_account.get(r.account, 0) + 1
             by_domain[r.domain] = by_domain.get(r.domain, 0) + 1
             total_basis += r.local_basis_cents
+            if r.local_qty > 0 and (r.extras or {}).get(ABSENT_REASON):
+                n_absent += 1
+                absent_value += (r.mark_cents or 0) * r.local_qty
             # Track BOTH the oldest and the newest broker reconcile across rows.
             # `reconcile_age_s` — the front-end's "is the reconcile job alive?"
             # freshness — derives from the NEWEST: the last time the job touched
@@ -4606,6 +4614,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "total_basis_cents": total_basis,
                 "drift_breach_count": len(drift_report.breaches),
                 "drift_breaches": [b.to_dict() for b in drift_report.breaches],
+                "n_absent_at_broker": n_absent,
+                "absent_at_broker_value_cents": absent_value,
                 # reconcile_age_s = age of the NEWEST reconcile (job heartbeat);
                 # the front-end greys/flags the page when it exceeds the ~10-min
                 # cadence. oldest_broker_reconciled_ts stays as the secondary

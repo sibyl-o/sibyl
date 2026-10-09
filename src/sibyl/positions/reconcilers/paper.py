@@ -155,7 +155,6 @@ class PaperStateReconciler(Reconciler):
 
     def reconcile(self) -> ReconcilerResult:
         result = self._start_result()
-        broker_ts = result.started_at
 
         for stem, (domain, broker) in _DOMAIN_MAP.items():
             path = self.data_dir / f"{stem}.json"
@@ -164,6 +163,11 @@ class PaperStateReconciler(Reconciler):
                 continue
 
             try:
+                # "Reconciled" is when the BOOK last wrote its state, not when this
+                # job read it: a dead daemon's frozen file read "51s ago" (#2508,
+                # positions-04). Stat before reading, so a file replaced in between
+                # is stamped older than its content, never newer.
+                broker_ts = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
                 positions = _parse_state_file(path)
             except (OSError, json.JSONDecodeError) as exc:
                 msg = f"failed to read {path.name}: {exc}"

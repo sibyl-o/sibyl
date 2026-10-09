@@ -185,16 +185,22 @@
     else if (breaches > 0) bigEl.style.color = "var(--breach)";
     else bigEl.style.color = "";
 
+    /* #2508: open rows the last complete broker snapshot omitted. They stay
+       counted at their last mark until the operator arms the close. */
+    const absentN = summary.n_absent_at_broker ?? 0;
+
     /* status pill (inline-built, DOM-safe). Priority: dead reconcile JOB →
-       actual drift breach (the only red, per the color law) → rows not yet
-       compared (amber = not-yet-verified, NOT a breach) → CLEAN. CLEAN is
-       only reachable when EVERY row is fresh (v.stale === 0). */
+       actual drift breach (the only red, per the color law) → rows absent at
+       the broker → rows not yet compared (amber = not-yet-verified, NOT a
+       breach) → CLEAN. CLEAN is only reachable when EVERY row is fresh. */
     subEl.replaceChildren();
     let pillCls, pillText;
     if (reconStale) {
       pillCls = "warn"; pillText = "RECONCILE STALE";
     } else if (breaches > 0) {
       pillCls = "fail"; pillText = "DRIFT BREACH";
+    } else if (absentN > 0) {
+      pillCls = "warn"; pillText = absentN + " ABSENT AT BROKER";
     } else if (v.verdict !== "CLEAN") {
       pillCls = "warn"; pillText = v.stale + "/" + v.total + " NOT COMPARED";
     } else {
@@ -211,6 +217,8 @@
         ? ` · stale ${recAge != null ? (App.fmtAge ? App.fmtAge(recAge) : Math.round(recAge) + "s") : "?"} · ${breaches} last seen`
         : breaches > 0
           ? " · ledger ≠ broker"
+          : absentN > 0
+            ? ` · ${fmtCents(summary.absent_at_broker_value_cents || 0)} at last mark, not held by the broker`
           : v.verdict !== "CLEAN"
             ? ` · ${v.stale} stale (max ${v.maxAgeDays === Infinity ? "∞" : v.maxAgeDays.toFixed(1) + "d"}, `
               + `${fmtCents(v.staleValueCents)} unverified) · ${v.current} current`

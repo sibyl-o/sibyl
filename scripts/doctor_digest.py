@@ -52,6 +52,7 @@ EXPECTED_PROBES = (
     "parity",
     "weather_straddle",
     "venue_rules_captured",
+    "positions_vs_broker",
     "venue_rules",
 )
 

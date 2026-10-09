@@ -125,6 +125,18 @@ Shared mechanics across the live reconcilers:
   `apply_broker_truth`, because before the trade emitter writes `local_*`
   directly (a planned follow-up) the reconciler is the only writer of either
   half. `apply_broker_truth` returning `False` ⇒ counted as `rows_inserted`.
+- **Rows absent at the broker (#2508; Public and Alpaca)** — after a COMPLETE
+  snapshot (the fetch and every row's write succeeded) the account's open rows
+  the broker omitted are listed in `ReconcilerResult.absent` and counted in
+  `rows_orphaned`. `AbsentPolicy` (set per run by `scripts/positions_reconcile.py`)
+  decides the rest: `--dry-run` writes nothing; unarmed (the default) stamps
+  `extras.absent_at_broker` and keeps the quantity (the Positions hero shows
+  "N ABSENT AT BROKER"); `SIBYL_RECONCILE_CLOSE_ABSENT=1` closes them in place
+  (both qtys and bases 0, the pre-close values in the stamp, marks untouched,
+  never deleted). An EMPTY snapshot closes nothing unless
+  `--confirm-empty <account>` names the account. A row the broker reports again
+  reopens and its stamp is cleared. The `positions_vs_broker` doctor probe checks
+  the result against one fresh fetch per account.
 - **Fail-soft marks** — `apply_mark` is called only when a price is available.
   `KalshiReconciler` is special: it fetches positions *and* their marks in **one
   event loop** (the client holds a persistent `AsyncClient` bound to that loop,
@@ -140,7 +152,9 @@ construction). It recognizes a fixed filename→domain map (equities, crypto,
 economics, nhl, mlb, vrp, weather); auxiliary/dormant `paper_*_state.json` files
 (copy_trader, harvester, mm_economics) are skipped. Parsing is defensive: bad
 sides, negative/missing quantities are skipped; basis is summed from the
-`fills_fifo` FIFO list.
+`fills_fifo` FIFO list. `broker_reconciled_ts` and `mark_ts` are the state
+file's own last write (its mtime, read before the file), not the job's run
+time, so a dead book's frozen file reads as stale (#2508, positions-04).
 
 ## `drift.py` — `DriftEvaluator`
 

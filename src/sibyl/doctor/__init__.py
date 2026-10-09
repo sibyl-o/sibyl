@@ -18,6 +18,7 @@ from sibyl.doctor.probe import (
 from sibyl.doctor.probes.capacity import CapacityProbe
 from sibyl.doctor.probes.ledger import LedgerProbe
 from sibyl.doctor.probes.parity import ParityProbe
+from sibyl.doctor.probes.positions_vs_broker import PositionsVsBrokerProbe
 from sibyl.doctor.probes.state import StateProbe
 from sibyl.doctor.probes.units import UnitsProbe
 from sibyl.doctor.probes.venue_rules import VenueRulesCapturedProbe, VenueRulesProbe
@@ -41,9 +42,11 @@ from sibyl.doctor.probes.weather_straddle import WeatherStraddleProbe
 # on gmk it would push a fact table into the daily digest. Its surface is
 # `sibyl doctor state`, which has its own exit contract (0 = read completed).
 #
-# `VenueRulesProbe` is last: it is the only probe that reads the network (about 57 paced
-# public GETs, about 70 seconds), and a slow venue must not delay the host-level answers.
+# `VenueRulesProbe` is last: it reads the network longest (about 57 paced public GETs,
+# about 70 seconds), and a slow venue must not delay the host-level answers.
 # `VenueRulesCapturedProbe` (its captured half, #2397) reads only the database.
+# `PositionsVsBrokerProbe` (#2508) makes one positions read per broker account: two
+# fast authenticated GETs, so it goes before the slow venue walk.
 _PROBE_TYPES: tuple[type[Probe], ...] = (
     UnitsProbe,
     CapacityProbe,
@@ -51,6 +54,7 @@ _PROBE_TYPES: tuple[type[Probe], ...] = (
     ParityProbe,
     WeatherStraddleProbe,
     VenueRulesCapturedProbe,
+    PositionsVsBrokerProbe,
     VenueRulesProbe,
 )
 
@@ -78,6 +82,7 @@ __all__ = [
     "CapacityProbe",
     "Finding",
     "LedgerProbe",
+    "PositionsVsBrokerProbe",
     "Probe",
     "ProbeResult",
     "Severity",

@@ -1,0 +1,20 @@
+{
+  "_source": "The 13 open positions_ledger rows of account live:public, read-only from gmk PG (docker sibyl-db-1, SET default_transaction_read_only=on) at 2026-10-09T17:00Z, base 8aef907cc. Every row except SKHYV was written by the 16:57:49Z reconcile from PublicClient.get_positions(), so each row's qty, avg_entry_cents and mark_cents ARE that call's output (sdk_position_to_sibyl: contract_id=instrument.symbol, side BUY, int qty, domain equities, asset_class us_equity, multiplier 1). Public reported 12 positions (journal: '[public] seen=12'); SKHYV is the pre-conversion ticker of SKHY that the broker stopped reporting on 2026-07-11 (#2508, live-01). The ledger's market value over these 13 rows was 2671386 cents (PG sum(mark_cents*local_qty) at the same read).",
+  "account": "live:public",
+  "broker_omits": ["SKHYV"],
+  "ledger": [
+    {"id": 1091423, "contract_id": "DIOD",  "side": "BUY", "local_qty": 11, "local_basis_cents": 93500,  "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 9452,   "avg_entry_cents": 8500},
+    {"id": 1279464, "contract_id": "IRDM",  "side": "BUY", "local_qty": 20, "local_basis_cents": 100620, "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 4717,   "avg_entry_cents": 5031},
+    {"id": 1245138, "contract_id": "MRAAY", "side": "BUY", "local_qty": 60, "local_basis_cents": 195000, "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 2510,   "avg_entry_cents": 3250},
+    {"id": 1091426, "contract_id": "MU",    "side": "BUY", "local_qty": 3,  "local_basis_cents": 98994,  "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 102890, "avg_entry_cents": 32998},
+    {"id": 1282548, "contract_id": "SKHY",  "side": "BUY", "local_qty": 20, "local_basis_cents": 336000, "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 16983,  "avg_entry_cents": 16800},
+    {"id": 1280648, "contract_id": "SKHYV", "side": "BUY", "local_qty": 20, "local_basis_cents": 336000, "broker_reconciled_ts": "2026-07-11T06:18:33.632905+00:00", "mark_cents": 17214,  "avg_entry_cents": 16800},
+    {"id": 1091427, "contract_id": "SNDK",  "side": "BUY", "local_qty": 2,  "local_basis_cents": 240628, "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 160260, "avg_entry_cents": 120314},
+    {"id": 1189517, "contract_id": "SPCX",  "side": "BUY", "local_qty": 28, "local_basis_cents": 560000, "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 16250,  "avg_entry_cents": 20000},
+    {"id": 1507418, "contract_id": "SYK",   "side": "BUY", "local_qty": 3,  "local_basis_cents": 99000,  "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 27912,  "avg_entry_cents": 33000},
+    {"id": 1091425, "contract_id": "TSM",   "side": "BUY", "local_qty": 3,  "local_basis_cents": 99426,  "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 45016,  "avg_entry_cents": 33142},
+    {"id": 1211350, "contract_id": "TTDKY", "side": "BUY", "local_qty": 50, "local_basis_cents": 117500, "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 2081,   "avg_entry_cents": 2350},
+    {"id": 1170674, "contract_id": "TXN",   "side": "BUY", "local_qty": 4,  "local_basis_cents": 110992, "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 28242,  "avg_entry_cents": 27748},
+    {"id": 1091424, "contract_id": "WDC",   "side": "BUY", "local_qty": 3,  "local_basis_cents": 106500, "broker_reconciled_ts": "2026-10-09T16:57:49.049266+00:00", "mark_cents": 39514,  "avg_entry_cents": 35500}
+  ]
+}

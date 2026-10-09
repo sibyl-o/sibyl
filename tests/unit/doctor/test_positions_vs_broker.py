@@ -1,0 +1,267 @@
+"""``positions_vs_broker``: the ledger's open rows against one broker fetch (#2508, M1).
+
+The fixtures are the recorded ones the reconciler tests use: the 13 open live:public
+rows gmk's PG held at 2026-10-09T17:00Z, and Public's 12-position answer (SKHYV gone).
+Every fetch is injected; no broker is called.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from sibyl.doctor import all_probes, get_probe, run_probes
+from sibyl.doctor.probe import Severity
+from sibyl.doctor.probes import positions_vs_broker as pvb
+from sibyl.markets.base import Position as BrokerPosition
+from sibyl.markets.base import Side
+
+REPO = Path(__file__).resolve().parents[3]
+FIXTURE = REPO / "tests/unit/positions/test_reconcilers/fixtures/public_live_2026-10-09.json"
+LIVE = "live:public"
+
+
+class Ledger:
+    def __init__(self, rows: list[Any]) -> None:
+        self.rows = rows
+        self.calls: list[dict[str, Any]] = []
+
+    def snapshot(self, *, account: str, open_only: bool = True) -> list[Any]:
+        self.calls.append({"account": account, "open_only": open_only})
+        return [r for r in self.rows if r.account == account]
+
+
+def _world(*, ghost: bool = True) -> tuple[Ledger, list[BrokerPosition]]:
+    fx = json.loads(FIXTURE.read_text())
+    rows, broker = [], []
+    for r in fx["ledger"]:
+        if r["contract_id"] in fx["broker_omits"]:
+            if ghost:
+                rows.append(SimpleNamespace(account=LIVE, contract_id=r["contract_id"], side="BUY",
+                                            local_qty=r["local_qty"], mark_cents=r["mark_cents"]))  # fmt: skip
+            continue
+        rows.append(SimpleNamespace(account=LIVE, contract_id=r["contract_id"], side="BUY",
+                                    local_qty=r["local_qty"], mark_cents=r["mark_cents"]))  # fmt: skip
+        broker.append(
+            BrokerPosition(
+                contract_id=r["contract_id"], side=Side.BUY, quantity=r["local_qty"],
+                avg_entry_cents=r["avg_entry_cents"], domain="equities", asset_class="us_equity",
+                current_price_cents=r["mark_cents"],
+            )
+        )  # fmt: skip
+    return Ledger(rows), broker
+
+
+def _run(ledger: Ledger, sources: list[tuple[str, Any]]):
+    (result,) = run_probes([pvb.PositionsVsBrokerProbe(ledger=ledger, sources=sources)])
+    return result
+
+
+# ── red-first: the SKHYV ghost fails the probe, with its id ─────────────────
+
+
+def test_the_skhyv_ghost_is_critical_on_real_capital_with_its_id():
+    ledger, broker = _world()
+    result = _run(ledger, [(LIVE, lambda: broker)])
+    (f,) = result.findings
+    assert f.severity is Severity.CRITICAL
+    assert f.measured["only_in_ledger"] == ["SKHYV/BUY"]
+    assert (f.measured["ledger_open_rows"], f.measured["broker_positions"]) == (13, 12)
+    assert (f.measured["ledger_value_cents"], f.measured["broker_value_cents"]) == (
+        2_671_386,
+        2_327_106,
+    )
+    assert f.measured["value_gap_cents"] == 344_280
+    assert "SKHYV/BUY" in f.headline
+
+
+def test_after_the_close_the_account_is_ok():
+    ledger, broker = _world(ghost=False)
+    (f,) = _run(ledger, [(LIVE, lambda: broker)]).findings
+    assert f.severity is Severity.OK
+    assert f.measured["value_gap_cents"] == 0
+
+
+def test_one_fetch_per_account():
+    ledger, broker = _world(ghost=False)
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return broker
+
+    _run(ledger, [(LIVE, fetch), ("broker-paper:equities-alpaca", lambda: [])])
+    assert len(calls) == 1
+    assert [c["account"] for c in ledger.calls] == [LIVE, "broker-paper:equities-alpaca"]
+    assert all(c["open_only"] for c in ledger.calls)
+
+
+def test_a_broker_paper_mismatch_is_warn():
+    ledger, broker = _world()
+    for r in ledger.rows:
+        r.account = "broker-paper:equities-alpaca"
+    (f,) = _run(ledger, [("broker-paper:equities-alpaca", lambda: broker)]).findings
+    assert f.severity is Severity.WARN
+
+
+def test_a_broker_position_missing_from_the_ledger_fails():
+    ledger, broker = _world(ghost=False)
+    ledger.rows = [r for r in ledger.rows if r.contract_id != "MU"]
+    (f,) = _run(ledger, [(LIVE, lambda: broker)]).findings
+    assert f.severity is Severity.CRITICAL
+    assert f.measured["only_at_broker"] == ["MU/BUY"]
+
+
+def test_a_quantity_mismatch_fails_with_both_quantities():
+    ledger, broker = _world(ghost=False)
+    next(r for r in ledger.rows if r.contract_id == "TSM").local_qty = 4
+    (f,) = _run(ledger, [(LIVE, lambda: broker)]).findings
+    assert f.severity is Severity.CRITICAL
+    assert f.measured["qty_mismatch"] == ["TSM/BUY: ledger 4 broker 3"]
+
+
+def test_a_side_mismatch_is_two_ids():
+    ledger, broker = _world(ghost=False)
+    next(r for r in ledger.rows if r.contract_id == "MU").side = "SELL"
+    (f,) = _run(ledger, [(LIVE, lambda: broker)]).findings
+    assert (f.measured["only_in_ledger"], f.measured["only_at_broker"]) == (["MU/SELL"], ["MU/BUY"])
+
+
+# ── the value comparison and its tolerance ──────────────────────────────────
+
+
+def test_a_x100_mark_with_matching_ids_fails_on_value():
+    ledger, broker = _world(ghost=False)
+    next(r for r in ledger.rows if r.contract_id == "SYK").mark_cents *= 100
+    (f,) = _run(ledger, [(LIVE, lambda: broker)]).findings
+    assert f.severity is Severity.CRITICAL
+    assert f.measured["only_in_ledger"] == f.measured["qty_mismatch"] == []
+    assert f.measured["value_gap_cents"] == 27_912 * 99 * 3
+
+
+def _shifted(gap_cents: int) -> Any:
+    """A world whose ledger value differs from the broker's by exactly ``gap_cents``."""
+    ledger, broker = _world(ghost=False)
+    next(r for r in ledger.rows if r.contract_id == "TTDKY").mark_cents += gap_cents // 50  # qty 50
+    return _run(ledger, [(LIVE, lambda: broker)]).findings[0]
+
+
+def test_tolerance_is_two_percent_of_the_broker_value():
+    tol = 2_327_106 * 200 // 10_000
+    assert tol == 46_542
+    assert _shifted(46_500).severity is Severity.OK  # under the tolerance
+    assert _shifted(46_550).severity is Severity.CRITICAL  # just past it
+    assert _shifted(46_550).measured["value_tolerance_cents"] == tol
+
+
+@pytest.mark.parametrize(
+    ("mark", "severity"),
+    [
+        (10_200, Severity.OK),
+        (10_201, Severity.CRITICAL),
+        (9_800, Severity.OK),
+        (9_799, Severity.CRITICAL),
+    ],
+)
+def test_the_tolerance_bound_is_inclusive_and_judged_by_size(mark, severity):
+    """Broker value 10,000c: tolerance 200c. A gap of exactly 200c either way passes."""
+    rows = [
+        SimpleNamespace(account=LIVE, contract_id="A", side="BUY", local_qty=1, mark_cents=mark)
+    ]
+    broker = [BrokerPosition(contract_id="A", side=Side.BUY, quantity=1, avg_entry_cents=1,
+                             current_price_cents=10_000)]  # fmt: skip
+    f = pvb.compare(LIVE, rows, broker)
+    assert f.measured["value_tolerance_cents"] == 200
+    assert f.severity is severity
+
+
+def test_the_floor_applies_to_a_small_account():
+    rows = [
+        SimpleNamespace(account=LIVE, contract_id="A", side="BUY", local_qty=1, mark_cents=1_099)
+    ]
+    broker = [BrokerPosition(contract_id="A", side=Side.BUY, quantity=1, avg_entry_cents=1,
+                             current_price_cents=1_000)]  # fmt: skip
+    f = pvb.compare(LIVE, rows, broker)
+    assert f.measured["value_tolerance_cents"] == 100 and f.severity is Severity.OK
+    rows[0].mark_cents = 1_101
+    assert pvb.compare(LIVE, rows, broker).severity is Severity.CRITICAL
+
+
+def test_an_option_is_valued_with_its_multiplier():
+    rows = [SimpleNamespace(account="broker-paper:x", contract_id="SPY261023P00745000", side="BUY",
+                            local_qty=1, mark_cents=5_800)]  # fmt: skip
+    broker = [BrokerPosition(contract_id="SPY261023P00745000", side=Side.BUY, quantity=1,
+                             avg_entry_cents=320, multiplier=100, current_price_cents=58)]  # fmt: skip
+    f = pvb.compare("broker-paper:x", rows, broker)
+    assert f.measured["broker_value_cents"] == 5_800 and f.severity is Severity.OK
+
+
+# ── the instrument ──────────────────────────────────────────────────────────
+
+
+def test_a_broker_that_cannot_be_read_is_an_error_not_a_pass():
+    ledger, _ = _world()
+
+    def fetch():
+        raise ConnectionError("public get_portfolio timed out")
+
+    result = _run(ledger, [(LIVE, fetch)])
+    assert result.severity is Severity.ERROR
+
+
+def test_an_account_without_credentials_is_named(monkeypatch):
+    for var in ("PUBLIC_API_SECRET", "PUBLIC_ACCOUNT_ID", "ALPACA_API_KEY", "ALPACA_API_SECRET"):
+        monkeypatch.delenv(var, raising=False)
+    ledger, _ = _world()
+    result = run_probes([pvb.PositionsVsBrokerProbe(ledger=ledger)])[0]
+    assert [f.headline for f in result.findings] == [
+        "public: not checked here, its credentials are absent",
+        "alpaca: not checked here, its credentials are absent",
+    ]
+    assert {f.severity for f in result.findings} == {Severity.NOTE}
+    assert ledger.calls == []
+
+
+def test_the_probe_is_registered_and_the_digest_expects_it():
+    assert get_probe("positions_vs_broker").name == "positions_vs_broker"
+    assert "positions_vs_broker" in {p.name for p in all_probes()}
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_digest_pvb", REPO / "scripts/doctor_digest.py")
+    assert spec is not None and spec.loader is not None
+    digest = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(digest)
+    assert "positions_vs_broker" in digest.EXPECTED_PROBES
+
+
+@pytest.mark.parametrize("module", ["sibyl.doctor", "sibyl.doctor.probes.positions_vs_broker"])
+def test_importing_it_loads_no_ledger_broker_or_db_code(module):
+    """The doctor is on every ``sibyl`` CLI start, the weather books' included."""
+    code = (
+        f"import sys; import {module}; "
+        "print([m for m in sys.modules if m.startswith(('sibyl.positions', 'sibyl.exchanges', "
+        "'sibyl.db', 'psycopg2', 'httpx', 'public_api_sdk'))])"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True,
+        env={"PYTHONPATH": str(REPO / "src"), "PATH": "/usr/bin:/bin"},
+    ).stdout.strip()  # fmt: skip
+    assert out == "[]"
+
+
+def test_a_position_the_broker_lists_twice_fails_on_count():
+    """Same ids on both sides and the value within tolerance (the second listing has
+    no price), but the broker reports 13 positions to the ledger's 12."""
+    ledger, broker = _world(ghost=False)
+    twice = BrokerPosition(contract_id="DIOD", side=Side.BUY, quantity=11, avg_entry_cents=8500)
+    (f,) = _run(ledger, [(LIVE, lambda: [*broker, twice])]).findings
+    assert f.measured["only_in_ledger"] == f.measured["only_at_broker"] == []
+    assert f.measured["qty_mismatch"] == [] and f.measured["value_gap_cents"] == 0
+    assert (f.measured["ledger_open_rows"], f.measured["broker_positions"]) == (12, 13)
+    assert f.severity is Severity.CRITICAL

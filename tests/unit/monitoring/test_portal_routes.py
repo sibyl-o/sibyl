@@ -1368,6 +1368,29 @@ class TestPositionsLedgerEndpoint:
         assert body["summary"]["total_basis_cents"] == 18500 + 21000
         assert body["summary"]["by_account"]["live:equities-alpaca"] == 2
         assert body["summary"]["drift_breach_count"] == 0
+        assert body["summary"]["n_absent_at_broker"] == 0
+
+    def test_counts_open_rows_stamped_absent_at_broker(self, client, monkeypatch):
+        """#2508: the hero's 'N absent at broker' — open stamped rows only."""
+        from sibyl.positions.drift import DriftReport
+        from sibyl.positions.ledger import PositionsLedger
+
+        stamp = {"absent_at_broker": {"reason": "absent_at_broker"}}
+        rows = [
+            self._fake_position(contract_id="SKHYV", local_qty=20, mark_cents=17214, extras=stamp),
+            self._fake_position(contract_id="SKHY", local_qty=20, mark_cents=16983,
+                                extras={"absent_at_broker": None}),
+            # closed by the reconciler: stamped, but not open
+            self._fake_position(contract_id="OLD", local_qty=0, broker_qty=0, mark_cents=100,
+                                extras=stamp),
+        ]  # fmt: skip
+        monkeypatch.setattr(PositionsLedger, "snapshot", lambda self, **kw: rows)
+        monkeypatch.setattr(
+            "sibyl.positions.drift.DriftEvaluator.evaluate", lambda self: DriftReport()
+        )
+        summary = client.get("/api/portal/positions/ledger?open_only=false").json()["summary"]
+        assert summary["n_absent_at_broker"] == 1
+        assert summary["absent_at_broker_value_cents"] == 17214 * 20
 
     def test_domain_filter_propagates(self, client, monkeypatch):
         from sibyl.positions.drift import DriftReport

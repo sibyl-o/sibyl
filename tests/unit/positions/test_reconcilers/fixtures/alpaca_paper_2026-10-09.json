@@ -1,0 +1,18 @@
+{
+  "_source": "Account broker-paper:equities-alpaca, 2026-10-09, base 8aef907cc. 'ledger' holds six open positions_ledger rows read-only from gmk PG (docker sibyl-db-1) at 2026-10-09T17:00Z: four the 16:57:48Z reconcile refreshed (DRI, ADBE, and the SPY 10-23 put spread legs) and two option rows last refreshed before their own expiry (AAPL260724P00270000 on 2026-06-30, SPY260918P00749000 on 2026-09-19), which Alpaca no longer reports (#2508, positions-01). 'v2_positions' is the GET /v2/positions body for the four live rows in Alpaca's own field names and string encoding (the fields AlpacaPosition.from_api reads, plus cost_basis and exchange), its values taken from those ledger rows: qty, avg_entry_price and current_price per unit (the ledger stores option marks and bases x100); a short is side 'short' with a negative qty, cost_basis and market_value.",
+  "account": "broker-paper:equities-alpaca",
+  "ledger": [
+    {"id": 316,     "domain": "equities", "contract_id": "DRI",                 "side": "BUY",  "local_qty": 3, "local_basis_cents": 64755, "broker_reconciled_ts": "2026-10-09T16:57:48.454852+00:00", "mark_cents": 19858, "avg_entry_cents": 21585, "asset_class": "us_equity"},
+    {"id": 1207288, "domain": "equities", "contract_id": "ADBE",                "side": "BUY",  "local_qty": 2, "local_basis_cents": 51234, "broker_reconciled_ts": "2026-10-09T16:57:48.454852+00:00", "mark_cents": 24195, "avg_entry_cents": 25617, "asset_class": "us_equity"},
+    {"id": 1678265, "domain": "options",  "contract_id": "SPY261023P00745000",  "side": "BUY",  "local_qty": 1, "local_basis_cents": 32000, "broker_reconciled_ts": "2026-10-09T16:57:48.454852+00:00", "mark_cents": 5800,  "avg_entry_cents": 320,   "asset_class": "us_option"},
+    {"id": 1678266, "domain": "options",  "contract_id": "SPY261023P00750000",  "side": "SELL", "local_qty": 1, "local_basis_cents": 38100, "broker_reconciled_ts": "2026-10-09T16:57:48.454852+00:00", "mark_cents": 7800,  "avg_entry_cents": 381,   "asset_class": "us_option"},
+    {"id": 1234577, "domain": "options",  "contract_id": "AAPL260724P00270000", "side": "SELL", "local_qty": 1, "local_basis_cents": 28300, "broker_reconciled_ts": "2026-06-30T19:42:17.483228+00:00", "mark_cents": 17900, "avg_entry_cents": 283,   "asset_class": "us_option"},
+    {"id": 1479697, "domain": "options",  "contract_id": "SPY260918P00749000",  "side": "SELL", "local_qty": 1, "local_basis_cents": 47200, "broker_reconciled_ts": "2026-09-19T01:38:51.13593+00:00",  "mark_cents": 100,   "avg_entry_cents": 472,   "asset_class": "us_option"}
+  ],
+  "v2_positions": [
+    {"symbol": "DRI",                "exchange": "NYSE", "asset_class": "us_equity", "qty": "3",  "side": "long",  "avg_entry_price": "215.85", "current_price": "198.58", "market_value": "595.74", "cost_basis": "647.55", "unrealized_pl": "-51.81"},
+    {"symbol": "ADBE",               "exchange": "NASDAQ", "asset_class": "us_equity", "qty": "2", "side": "long", "avg_entry_price": "256.17", "current_price": "241.95", "market_value": "483.9", "cost_basis": "512.34", "unrealized_pl": "-28.44"},
+    {"symbol": "SPY261023P00745000", "exchange": "", "asset_class": "us_option", "qty": "1",  "side": "long",  "avg_entry_price": "3.2",    "current_price": "0.58",   "market_value": "58",     "cost_basis": "320",    "unrealized_pl": "-262"},
+    {"symbol": "SPY261023P00750000", "exchange": "", "asset_class": "us_option", "qty": "-1", "side": "short", "avg_entry_price": "3.81",   "current_price": "0.78",   "market_value": "-78",    "cost_basis": "-381",   "unrealized_pl": "303"}
+  ]
+}

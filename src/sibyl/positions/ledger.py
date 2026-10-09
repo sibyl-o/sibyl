@@ -340,6 +340,32 @@ class PositionsLedger:
             )
             return bool(cur.rowcount > 0)
 
+    def merge_extras(
+        self,
+        *,
+        account: str,
+        contract_id: str,
+        side: str,
+        extras: dict[str, Any],
+    ) -> bool:
+        """Merge ``extras`` into one row's JSONB, touching nothing else but ``version``.
+
+        For an annotation such as a reconciler's ``absent_at_broker`` stamp
+        (#2508): unlike :meth:`upsert` it leaves the quantities, the basis and
+        ``local_updated_ts`` as they were. Returns True iff the row exists.
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE positions_ledger SET
+                    extras = positions_ledger.extras || %s::jsonb,
+                    version = positions_ledger.version + 1
+                WHERE account = %s AND contract_id = %s AND side = %s
+                """,
+                (json.dumps(extras), account, contract_id, side),
+            )
+            return bool(cur.rowcount > 0)
+
     def close(
         self,
         *,

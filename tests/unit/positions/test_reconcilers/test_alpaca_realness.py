@@ -13,6 +13,7 @@ is covered in test_ledger.py / test_balances.py).
 """
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from sibyl.positions.reconcilers.alpaca import AlpacaReconciler
@@ -202,6 +203,24 @@ class _FakeLedger:
             self.rows[k] = {"qty": 0, "basis": 0}
             closed += 1
         return (moved, closed)
+
+    # The absent-at-broker pass (#2508) reads the account's open rows after the
+    # fetch. These cycles fetch an EMPTY snapshot, so the pass may only stamp.
+    def snapshot(self, *, account: str, open_only: bool = True) -> list[SimpleNamespace]:
+        return [
+            SimpleNamespace(
+                id=0, domain="equities", account=a, broker="alpaca", contract_id=c, side=s,
+                local_qty=v["qty"], local_basis_cents=v["basis"], broker_qty=v["qty"],
+                broker_basis_cents=v["basis"], broker_reconciled_ts=None, mark_cents=None,
+                extras={},
+            )
+            for (a, c, s), v in self.rows.items()
+            if a == account and (v["qty"] > 0 or not open_only)
+        ]  # fmt: skip
+
+    def merge_extras(self, **kw: object) -> bool:
+        self.stamped = [*getattr(self, "stamped", []), kw]
+        return True
 
 
 class TestFlipBackAfterCollision:

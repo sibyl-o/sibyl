@@ -16,7 +16,18 @@ Usage:
     positions-reconcile --only paper           # paper only
     positions-reconcile --only alpaca,kalshi   # subset
     positions-reconcile --only ibkr            # IBKR only (Stream 5)
-    positions-reconcile --dry-run              # don't write the lesson
+    positions-reconcile --dry-run              # write no lesson, cash, NAV or absent row
+    positions-reconcile --confirm-empty live:public   # that account IS flat
+
+Rows the broker stopped reporting (#2508). On a COMPLETE broker snapshot (the
+fetch and every row's write succeeded) the Public and Alpaca reconcilers find
+the account's open rows the broker omitted. Unarmed (the default), each is
+stamped ``extras.absent_at_broker`` and keeps its quantity; ``--dry-run`` writes
+nothing and lists what WOULD close, per account, with ids and values. The close
+is armed by the operator with ``SIBYL_RECONCILE_CLOSE_ABSENT=1`` in the unit's
+environment, and never acts on an EMPTY snapshot unless ``--confirm-empty``
+names the account. ``--dry-run`` still refreshes the rows the broker reports,
+as it always has.
 """
 
 from __future__ import annotations
@@ -24,12 +35,56 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("positions_reconcile")
+
+#: Present and "1" in the unit's environment: close rows absent at the broker.
+ARM_CLOSE_ENV = "SIBYL_RECONCILE_CLOSE_ABSENT"
+
+
+def absent_policy(*, dry_run: bool, confirm_empty: list[str], environ: Any = os.environ) -> Any:
+    """The run's :class:`AbsentPolicy`: a dry run writes nothing, the env var arms the close."""
+    from sibyl.positions.reconcilers.base import AbsentPolicy
+
+    return AbsentPolicy(
+        write=not dry_run,
+        close=environ.get(ARM_CLOSE_ENV, "") == "1",
+        confirm_empty=frozenset(confirm_empty),
+    )
+
+
+def _report_absent(results: list[Any], policy: Any) -> None:
+    """Per account: the rows absent at the broker, what happened to each, ids and values."""
+    if not policy.write:
+        mode = "dry run: nothing written"
+    elif policy.close:
+        mode = "close armed"
+    else:
+        mode = f"close not armed, stamped only; {ARM_CLOSE_ENV}=1 arms it"
+    by_account: dict[str, list[dict[str, Any]]] = {}
+    for r in results:
+        for e in r.absent:
+            by_account.setdefault(e["account"], []).append(e)
+    for account, entries in sorted(by_account.items()):
+        value = sum(e["value_cents"] or 0 for e in entries)
+        actions = dict(sorted(Counter(e["action"] for e in entries).items()))
+        print(
+            f"[absent] {account}: {len(entries)} absent at broker, "
+            f"value_cents={value} {actions} ({mode})"
+        )
+        for e in entries:
+            expired = " expired" if e.get("expired") else ""
+            print(
+                f"[absent]   {e['action']} id={e['id']} {e['contract_id']}/{e['side']} "
+                f"qty={e['qty']} mark_cents={e['mark_cents']} value_cents={e['value_cents']}"
+                f"{expired} last_seen={e['last_seen_at_broker']}"
+            )
 
 
 def _build_reconcilers(only: set[str] | None) -> list[Any]:
@@ -270,7 +325,16 @@ def main() -> int:
     p.add_argument(
         "--dry-run",
         action="store_true",
-        help="don't write the outcome lesson",
+        help="write no lesson, cash or NAV point, and nothing about rows absent at the "
+        "broker: list what would close instead",
+    )
+    p.add_argument(
+        "--confirm-empty",
+        action="append",
+        default=[],
+        metavar="ACCOUNT",
+        help="the operator confirms ACCOUNT is flat: an EMPTY broker snapshot may act on "
+        "its rows (repeatable)",
     )
     args = p.parse_args()
 
@@ -293,14 +357,17 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         bal_ledger = None
 
+    policy = absent_policy(dry_run=args.dry_run, confirm_empty=args.confirm_empty)
     results = []
     for rec in reconcilers:
+        rec.absent_policy = policy
         result = rec.reconcile()
         results.append(result)
         print(
             f"[{rec.name}] seen={result.rows_seen} updated={result.rows_updated} "
             f"errors={len(result.errors)} duration={result.duration_s:.2f}s"
         )
+    _report_absent(results, policy)
 
     # Cash pass: FRESH reconciler instances. reconcile()'s asyncio.run() closes
     # the event loop the broker client's async session was bound to, so calling
