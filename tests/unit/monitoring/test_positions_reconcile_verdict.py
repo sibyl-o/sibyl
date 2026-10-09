@@ -184,6 +184,60 @@ class TestExecutedFixtures:
         assert out["current"] == 0
         assert out["stale"] == 0
 
+    def test_a_stale_long_and_a_stale_short_never_net_toward_zero(self) -> None:
+        """#2509 round 1 (Gemini): market_value_cents is side-signed since #2509, so the
+        'unverified' figure sums magnitudes: a stale +10,000c long and a stale -10,000c
+        short are 20,000c unverified, not 0. A fresh short stays out of it."""
+        out = _run_verdict(
+            [
+                _row("2026-07-14T12:00:00Z", 10_000),
+                _row("2026-07-14T12:00:00Z", -10_000),
+                _row("2026-07-17T06:00:00Z", -99_999),
+            ]
+        )
+        assert out["stale"] == 2
+        assert out["staleValueCents"] == 20_000
+
+
+def _run_absent_text(net: int | None, gross: int | None) -> str:
+    """Execute the page's real absentValueText under node, with a plain formatter."""
+    script = "\n".join(
+        [
+            _extract_js_function(_js(), "absentValueText"),
+            "const fmt = (c) => '$' + (c / 100).toFixed(2);",
+            f"console.log(absentValueText({json.dumps(net)}, {json.dumps(gross)}, fmt));",
+        ]
+    )
+    proc = subprocess.run(  # noqa: S603 — fixed argv, no shell, our own script
+        [str(_NODE), "-e", script], capture_output=True, text=True, timeout=30
+    )
+    assert proc.returncode == 0, f"node failed:\n{proc.stderr}"
+    return proc.stdout.strip()
+
+
+@pytest.mark.skipif(_NODE is None, reason="node not available — executed fixtures skipped")
+@pytest.mark.parametrize(
+    ("net", "gross", "text"),
+    [
+        (344_280, 344_280, "$3442.80"),  # all long: the net is the gross
+        (344_280 - 17_900, 344_280 + 17_900, "$3263.80 net, $3621.80 gross"),
+        (-17_900, 17_900, "$-179.00"),  # all short: the sign says it
+        (None, None, "$0.00"),
+        (5, None, "$0.05"),  # a route without the gross field: the net alone
+    ],
+)
+def test_the_absent_value_shows_the_gross_beside_the_deliberate_net(net, gross, text) -> None:
+    """#2509 round 1: the route's absent value is a deliberate NET (a short ghost is a
+    liability at its last mark); where a long and a short net down, the gross is shown
+    too, so an absent long and short never read as nearly nothing."""
+    assert _run_absent_text(net, gross) == text
+
+
+def test_the_absent_label_reads_the_net_and_the_gross() -> None:
+    js = _js()
+    assert "summary.absent_at_broker_gross_value_cents" in js
+    assert "absentValueText(" in js.split("function absentValueText", 1)[1]
+
 
 def test_rows_absent_at_broker_have_their_own_pill_ahead_of_not_compared() -> None:
     """#2508: the hero says 'N absent at broker' from the route's summary, and ranks

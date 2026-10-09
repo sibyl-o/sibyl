@@ -168,6 +168,14 @@ Shared mechanics across the live reconcilers:
   error (exit 1, the webhook), so that run's absent pass judges nothing. The
   `positions_vs_broker` doctor probe checks the result against one fresh fetch per
   account.
+- **The cash row (#2509)** — `cash_balances()` gives the broker's CASH (Alpaca's
+  `cash`, never its `equity`, which already holds the positions nav.py adds).
+  `AlpacaClient.get_account` refuses a body without a finite `cash` and `equity`,
+  and a read that fails or is refused raises `CashReadError` naming the account:
+  the script's cash pass writes nothing for it (the last good row stays, never a
+  fabricated 0), lists it in the summary's `cash_unreadable` and counts it as a
+  run error (exit 1). The probe compares the stored row with a fresh read's cash
+  (WARN at most).
 - **Fail-soft marks** — `apply_mark` is called only when a price is available.
   `KalshiReconciler` is special: it fetches positions *and* their marks in **one
   event loop** (the client holds a persistent `AsyncClient` bound to that loop,

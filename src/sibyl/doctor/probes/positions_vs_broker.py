@@ -27,22 +27,33 @@ own ``fetch_snapshot``, so both read the same client output):
   is named in ``value_mismatch``. A row unpriced on BOTH sides adds 0 to both sums, so it is
   listed in ``unpriced``: the value check cannot see it.
 
-AND, per Alpaca account, from ONE ``GET /v2/account`` read (#2509, M3, live-02): the
-stored cash row plus the ledger's signed value, which nav.py shows as that account's
-NAV, against the broker's own equity (Alpaca: equity = cash + long market value + short
-market value, shorts negative). It fails when the cash row holds equity (the gap is the
-whole position value) or a short is stored as long (twice its value), once the gap
-passes the same tolerance on the ledger's gross value. The value comparison above uses
-one sign rule on both sides, so it cannot see a wrong sign; this one can, past that
-tolerance.
+AND, per Alpaca account, from ONE ``GET /v2/account`` read (#2509, M3, live-02), two
+checks (split in #2509 round 1, so a cash move is never a position error):
+- ``compare_equity``, the broker's own valuation of the positions: the read's cash plus
+  the ledger's signed value against the read's equity (Alpaca: equity = cash + long
+  market value + short market value, shorts negative). Cash and equity are one read,
+  so a cash move since the last reconcile cannot open the gap. It fails when a short is
+  stored as long (twice its value) or a mark or multiplier is wrong, once the gap passes
+  the same tolerance as above, on the broker's GROSS value from this run's positions
+  fetch (a ghost the ledger still marks cannot widen it). An account whose positions
+  read failed has no such bound, so its equity is not checked (ERROR). The value
+  comparison above uses one sign rule on both sides, so it cannot see a wrong sign; this
+  one can, past that tolerance.
+- ``compare_cash_row``, the stored cash row (what nav.py adds to that value) against the
+  read's cash. A row written within ``CASH_ROW_FRESH_S`` (two reconciles) may differ by a
+  cash move since (a fill, a dividend, interest, a fee, a transfer) of up to
+  ``CASH_ROW_TOLERANCE_BPS`` of the equity; an older row, or one of unknown age, by the
+  floor only (the cash pass stopped writing it). A row holding equity (live-02) misses
+  by the broker's whole position value.
 
 SEVERITY. Any mismatch is CRITICAL on a ``live:`` account (real capital) and WARN on
-any other; a dropped holding WITH a ledger row is a mismatch (its row keeps the old
-whole quantity). Unpriced rows with no other mismatch are ERROR on ``live:`` (the value
-check is blind there) and WARN on any other; on a mismatch they are named in its
-headline. A sub-share holding with NO ledger row and nothing else wrong is WARN, "not
-tracked (by design)": the reconciler never writes a dropped holding, so it would
-otherwise page every day (#2508 round 2). A position the broker lists at quantity 0 is
+any other, except the cash row's: WARN at most on any account, since a stale cash row
+misstates NAV, never a position. A dropped holding WITH a ledger row is a mismatch (its
+row keeps the old whole quantity). Unpriced rows with no other mismatch are ERROR on
+``live:`` (the value check is blind there) and WARN on any other; on a mismatch they are
+named in its headline. A sub-share holding with NO ledger row and nothing else wrong is
+WARN, "not tracked (by design)": the reconciler never writes a dropped holding, so it
+would otherwise page every day (#2508 round 2). A position the broker lists at quantity 0 is
 not a holding (``listed_at_zero``). An account whose broker or ledger cannot be read is
 an ERROR finding for THAT account, named by its account label; the other accounts are
 still checked and reported. An account whose credentials are not in this environment
@@ -57,12 +68,24 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from sibyl.doctor.probe import Finding, Severity
 
 VALUE_TOLERANCE_BPS = 200  # 2% of the gross position value
 VALUE_TOLERANCE_FLOOR_CENTS = 100
+
+#: The positions-reconcile timer's cadence (sibyl-positions-reconcile.timer:
+#: OnUnitActiveSec=10min); its cash pass rewrites each broker's cash row every run.
+RECONCILE_CADENCE_S = 600
+#: A cash row written at most this long before the account read is FRESH: one late
+#: run is not yet a cash pass that stopped writing.
+CASH_ROW_FRESH_S = 2 * RECONCILE_CADENCE_S
+#: A fresh cash row may differ from the read's cash by a cash move since it was
+#: written, up to 0.5% of the read's equity (and at least the floor). An older row,
+#: or one of unknown age, by the floor only.
+CASH_ROW_TOLERANCE_BPS = 50
 
 #: (account, fetch): ``fetch()`` is ONE broker read, a ``sibyl.markets.base.PositionsSnapshot``.
 Source = tuple[str, Callable[[], Any]]
@@ -276,31 +299,51 @@ def compare(
 
 def _read_failed(account: str, exc: Exception, *, check: str = "positions") -> Finding:
     """An account the probe could not read: the instrument's ERROR, for that account
-    (and that ``check``: its positions, or its Alpaca equity) only."""
+    (and that ``check``: its positions, its Alpaca equity, or its cash row) only."""
     detail = f"{type(exc).__name__}: {exc}"[:300]
     what = "not checked" if check == "positions" else f"{check} not checked"
     return Finding(
         probe=_NAME,
         severity=Severity.ERROR,
         headline=f"{account}: {what}, the read failed: {detail}",
-        measured={"read_error": detail, f"{check}_compared": 0},
+        measured={"read_error": detail, f"{check.replace(' ', '_')}_compared": 0},
+    )
+
+
+def _positions_unread(account: str) -> Finding:
+    """An Alpaca account whose positions read failed this run: no broker gross value to
+    bound its equity gap, so the equity is not checked; a bound is never guessed."""
+    return Finding(
+        probe=_NAME,
+        severity=Severity.ERROR,
+        headline=f"{account}: equity not checked, its positions read failed",
+        measured={"equity_compared": 0},
+        inferred="the equity bound is 2% of the broker's gross position value, from that read",
     )
 
 
 def compare_equity(
-    account: str, cash_cents: int | None, ledger_rows: Sequence[Any], broker_account: Any
+    account: str, ledger_rows: Sequence[Any], broker_values: Sequence[int], broker_account: Any
 ) -> Finding:
-    """One account's NAV (stored cash row + signed ledger value) against ONE account read."""
-    values = _ledger_values(ledger_rows)
-    ledger_value = sum(values)
+    """One account's positions against the broker's own valuation of them, from ONE
+    account read: the read's cash plus the ledger's signed value against its equity.
+
+    Cash and equity come from the same read, so a cash move since the last reconcile
+    cannot open the gap (#2509 round 1, DeepSeek R2); the stored cash row is judged by
+    ``compare_cash_row``. ``broker_values`` are this run's broker position values
+    (``_broker_value_cents``): the bound is 2% of their GROSS, as ``compare``'s, so a
+    ghost row the ledger still marks cannot widen it (round 1).
+    """
+    ledger_value = sum(_ledger_values(ledger_rows))
+    cash = int(broker_account.cash_cents)
     equity = int(broker_account.equity_cents)
-    gap = (cash_cents or 0) + ledger_value - equity
-    tolerance = _tolerance(values)
+    gap = cash + ledger_value - equity
+    tolerance = _tolerance(broker_values)
     measured: dict[str, Any] = {
-        "ledger_cash_cents": cash_cents,
         "ledger_value_cents": ledger_value,
-        "broker_cash_cents": int(broker_account.cash_cents),
+        "broker_cash_cents": cash,
         "broker_equity_cents": equity,
+        "broker_position_value_cents": equity - cash,
         "equity_gap_cents": gap,
         "equity_tolerance_cents": tolerance,
     }
@@ -308,23 +351,94 @@ def compare_equity(
         return Finding(
             probe=_NAME,
             severity=Severity.OK,
-            headline=f"{account}: cash row + position value match the broker's equity",
+            headline=f"{account}: the broker's cash + ledger value match its equity",
             measured=measured,
         )
-    cash = "absent" if cash_cents is None else f"{cash_cents}c"
     return Finding(
         probe=_NAME,
         severity=Severity.CRITICAL if account.startswith("live:") else Severity.WARN,
         headline=(
-            f"{account}: cash row {cash} + ledger value {ledger_value}c vs broker equity "
-            f"{equity}c (gap {gap}c)"
+            f"{account}: ledger value {ledger_value}c vs the broker's {equity - cash}c "
+            f"(equity {equity}c less cash {cash}c; gap {gap}c)"
         ),
         measured=measured,
         inferred=(
-            "a gap equal to the ledger value is a cash row holding equity; twice a short "
-            "leg's value is that leg stored as long; an absent cash row counts as 0"
+            "a gap of twice a short leg's value is that leg stored as long; cash and equity "
+            "are one read, so a cash move cannot open it"
         ),
-        remedy="the next positions-reconcile writes the broker's cash to the cash row (#2509)",
+        remedy=(
+            "first rule out what this account's positions finding already shows: marks up "
+            "to one reconcile old (the next positions-reconcile, within 10 min, refreshes "
+            "them), a sub-share or rounded quantity (its dropped_by_parse: the int parse "
+            "rounds, the broker's equity does not), a ghost row the ledger still marks "
+            "(its only_in_ledger); otherwise a short stored as long, or a mark or "
+            "multiplier error"
+        ),
+    )
+
+
+def compare_cash_row(
+    account: str, cash_rows: Sequence[Any], broker_account: Any, *, now: datetime
+) -> Finding:
+    """The stored cash row, which nav.py adds to the account's position value, against
+    the cash of ONE account read (#2509 round 1). WARN at most, on any account.
+
+    A row written at most ``CASH_ROW_FRESH_S`` before ``now`` may differ by a cash move
+    since, up to ``CASH_ROW_TOLERANCE_BPS`` of the read's equity; an older row, or one
+    of unknown age, by ``VALUE_TOLERANCE_FLOOR_CENTS`` only. Several rows are summed, as
+    nav.py sums them, and aged by the oldest. An absent row is WARN whatever the broker's
+    cash: the cash pass never wrote one.
+    """
+    stored = sum(int(r.cash_cents) for r in cash_rows) if cash_rows else None
+    broker_cash = int(broker_account.cash_cents)
+    equity = int(broker_account.equity_cents)
+    stamps = [r.reconciled_ts for r in cash_rows]
+    age_s = (
+        int((now - min(stamps)).total_seconds())
+        if stamps and all(ts is not None for ts in stamps)
+        else None
+    )
+    fresh = age_s is not None and age_s <= CASH_ROW_FRESH_S
+    tolerance = VALUE_TOLERANCE_FLOOR_CENTS
+    if fresh:
+        tolerance = max(tolerance, abs(equity) * CASH_ROW_TOLERANCE_BPS // 10_000)
+    gap = (stored or 0) - broker_cash
+    measured: dict[str, Any] = {
+        "ledger_cash_cents": stored,
+        "broker_cash_cents": broker_cash,
+        "broker_equity_cents": equity,
+        "cash_gap_cents": gap,
+        "cash_tolerance_cents": tolerance,
+        "cash_row_age_s": age_s,
+        "cash_row_fresh": fresh,
+    }
+    if stored is not None and abs(gap) <= tolerance:
+        return Finding(
+            probe=_NAME,
+            severity=Severity.OK,
+            headline=f"{account}: the cash row matches the broker's cash",
+            measured=measured,
+        )
+    row = "absent" if stored is None else f"{stored}c"
+    age = "age unknown" if age_s is None else f"{age_s}s old"
+    return Finding(
+        probe=_NAME,
+        severity=Severity.WARN,
+        headline=(
+            f"{account}: cash row {row} vs the broker's cash {broker_cash}c (gap {gap}c; row {age})"
+        ),
+        measured=measured,
+        inferred=(
+            "nav.py adds this row to the account's position value, so the gap is that "
+            "account's NAV error; an absent row counts as 0; a gap equal to the broker's "
+            "position value (equity less cash) is a row holding equity (live-02)"
+        ),
+        remedy=(
+            "on a fresh row, a cash move (a fill, a dividend, interest, a fee or a "
+            "transfer) since the row was written; the next positions-reconcile (every "
+            "10 min) rewrites it. A row older than two reconciles was not rewritten: see "
+            "that run's cash_unreadable"
+        ),
     )
 
 
@@ -332,7 +446,8 @@ class PositionsVsBrokerProbe:
     name = _NAME
     summary = (
         "Per broker account, from one fetch: open ledger rows, quantities and value vs the "
-        "broker; per Alpaca account, the cash row plus that value vs the broker's equity."
+        "broker; per Alpaca account, from one account read, its cash plus that value vs its "
+        "equity, and the stored cash row vs its cash."
     )
 
     def __init__(
@@ -385,17 +500,24 @@ class PositionsVsBrokerProbe:
                     continue
                 try:
                     rec = cls(ledger=ledger)
-                    # Alpaca's account read gets its own reconciler, so its own client:
-                    # fetch_snapshot's asyncio.run closes the event loop the first
-                    # client's HTTP session is bound to.
-                    acct = alpaca.AlpacaReconciler(ledger=ledger) if broker == "alpaca" else None
                 except Exception as exc:  # noqa: BLE001 — one broker must not hide another
                     findings.append(_read_failed(labels[broker], exc))
                     continue
                 sources.append((rec.account, rec.fetch_snapshot))
-                if acct is not None:
-                    equity_sources.append((rec.account, acct.fetch_account))
+                if broker != "alpaca":
+                    continue
+                # Alpaca's account read gets its own reconciler, so its own client:
+                # fetch_snapshot's asyncio.run closes the event loop the first client's
+                # HTTP session is bound to. Its own ``try`` too: a reader that cannot be
+                # built is the equity check's ERROR, never the positions check's.
+                try:
+                    acct = alpaca.AlpacaReconciler(ledger=ledger)
+                except Exception as exc:  # noqa: BLE001
+                    findings.append(_read_failed(rec.account, exc, check="equity"))
+                    continue
+                equity_sources.append((rec.account, acct.fetch_account))
         rows_by_account: dict[str, Sequence[Any]] = {}
+        broker_values_by_account: dict[str, list[int]] = {}
         for account, fetch in sources:
             # Per account: a broker or ledger that cannot be read is that account's
             # ERROR, and every other account is still checked and reported.
@@ -405,6 +527,7 @@ class PositionsVsBrokerProbe:
                     raise TypeError(f"expected a PositionsSnapshot, got {type(snap).__name__}")
                 rows = ledger.snapshot(account=account, open_only=True)
                 rows_by_account[account] = rows
+                broker_values_by_account[account] = [_broker_value_cents(p) for p in snap.positions]
                 findings.append(
                     compare(
                         account,
@@ -419,20 +542,33 @@ class PositionsVsBrokerProbe:
                 findings.append(_read_failed(account, exc))
         balances = self._balances
         for account, fetch_account in equity_sources:
-            # Per account too: a failed account, ledger or cash-row read is that
-            # account's ERROR, and the findings already made are kept.
+            # Per account too: a failed account read is that account's ERROR (its cash
+            # row needs the read as well), a failed cash-row read the cash row's, and
+            # the findings already made are kept.
             try:
                 broker_account = fetch_account()  # ONE read: its cash and equity together
-                rows = rows_by_account.get(account)
-                if rows is None:
-                    rows = ledger.snapshot(account=account, open_only=True)
+                now = datetime.now(UTC)
+                if account in rows_by_account:
+                    findings.append(
+                        compare_equity(
+                            account,
+                            rows_by_account[account],
+                            broker_values_by_account[account],
+                            broker_account,
+                        )
+                    )
+                else:
+                    findings.append(_positions_unread(account))
+            except Exception as exc:  # noqa: BLE001
+                findings.append(_read_failed(account, exc, check="equity"))
+                continue
+            try:
                 if balances is None:
                     from sibyl.positions.balances import BalancesLedger
 
                     balances = BalancesLedger()
                 cash_rows = balances.snapshot(account=account)
-                cash = sum(b.cash_cents for b in cash_rows) if cash_rows else None
-                findings.append(compare_equity(account, cash, rows, broker_account))
+                findings.append(compare_cash_row(account, cash_rows, broker_account, now=now))
             except Exception as exc:  # noqa: BLE001
-                findings.append(_read_failed(account, exc, check="equity"))
+                findings.append(_read_failed(account, exc, check="cash row"))
         return findings

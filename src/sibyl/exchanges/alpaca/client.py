@@ -42,6 +42,7 @@ from sibyl.exchanges.alpaca.schemas import (
     AlpacaPosition,
     AlpacaQuote,
     _dollars_to_cents,
+    require_dollar_amounts,
 )
 from sibyl.markets.base import (
     Contract,
@@ -648,8 +649,15 @@ class AlpacaClient(MarketClient):
         return account.equity_cents
 
     async def get_account(self) -> AlpacaAccount:
-        """``GET /v2/account``, parsed: its cash and its equity come from ONE response."""
-        return AlpacaAccount.from_api(await self._request("GET", "/v2/account"))
+        """``GET /v2/account``, parsed: its cash and its equity come from ONE response.
+
+        Raises ``ValueError`` unless the body carries a finite ``cash`` and ``equity``
+        (#2509 round 1): the lenient parse reads a missing, null or invalid amount as 0,
+        and a 0 written as the cash row, or judged as equity, is a wrong number.
+        """
+        data = await self._request("GET", "/v2/account")
+        require_dollar_amounts(data, ("cash", "equity"))
+        return AlpacaAccount.from_api(data)
 
     async def get_fills(self, order_id: str | None = None) -> list[Fill]:
         """Get fills from filled orders.

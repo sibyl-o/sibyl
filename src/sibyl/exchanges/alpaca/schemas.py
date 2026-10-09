@@ -25,8 +25,12 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +54,24 @@ def _dollars_to_cents(s: str | float | int | None) -> int:
         return int(round(float(s) * 100))
     except (ValueError, TypeError):
         return 0
+
+
+def require_dollar_amounts(data: Mapping[str, Any], keys: Iterable[str]) -> None:
+    """Raise ``ValueError`` unless each of ``keys`` in ``data`` is a finite amount: a
+    JSON number or a numeric string (0 and negatives are amounts; a bool is not).
+
+    ``_dollars_to_cents`` reads a missing, null or invalid amount as 0. That is right
+    for an optional display field and wrong for an amount written as money: a 200
+    ``/v2/account`` body without ``cash`` wrote a $0 cash row (#2509 round 1).
+    """
+    for key in keys:
+        raw = data.get(key)
+        amount = math.nan
+        if isinstance(raw, str | int | float) and not isinstance(raw, bool):
+            with contextlib.suppress(ValueError):
+                amount = float(raw)
+        if not math.isfinite(amount):
+            raise ValueError(f"{key} is not an amount: {raw!r}"[:200])
 
 
 # ---------------------------------------------------------------------------

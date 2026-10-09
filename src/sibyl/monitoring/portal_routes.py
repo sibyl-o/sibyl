@@ -4623,6 +4623,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         # rows are counted apart and never shown as "not held by the broker".
         n_absent = 0
         absent_value = 0
+        absent_gross = 0
         n_refused_empty = 0
         refused_empty_accounts: set[str] = set()
         oldest_reconciled: datetime | None = None
@@ -4638,8 +4639,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     refused_empty_accounts.add(r.account)
                 else:
                     n_absent += 1
-                    # side-signed like the rows' market_value_cents (#2509)
-                    absent_value += position_value_cents(r.side, r.mark_cents or 0, r.local_qty)
+                    # side-signed like the rows' market_value_cents (#2509): the net is
+                    # deliberate, a short ghost is a liability; the gross is beside it
+                    value = position_value_cents(r.side, r.mark_cents or 0, r.local_qty)
+                    absent_value += value
+                    absent_gross += abs(value)
             # Track BOTH the oldest and the newest broker reconcile across rows.
             # `reconcile_age_s` — the front-end's "is the reconcile job alive?"
             # freshness — derives from the NEWEST: the last time the job touched
@@ -4677,6 +4681,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "drift_breaches": [b.to_dict() for b in drift_report.breaches],
                 "n_absent_at_broker": n_absent,
                 "absent_at_broker_value_cents": absent_value,
+                "absent_at_broker_gross_value_cents": absent_gross,
                 "n_refused_empty_snapshot": n_refused_empty,
                 "refused_empty_snapshot_accounts": sorted(refused_empty_accounts),
                 # reconcile_age_s = age of the NEWEST reconcile (job heartbeat);

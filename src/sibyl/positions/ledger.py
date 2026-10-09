@@ -63,16 +63,22 @@ VALID_SIDES = frozenset({"YES", "NO", "BUY", "SELL", "LONG", "SHORT"})
 SHORT_SIDES = frozenset({"SELL", "SHORT"})
 
 
+def _is_short(side: str) -> bool:
+    """``side`` as a row stores it ("SELL") or as ``markets.base.Side``, a StrEnum whose
+    value is lower case ("sell"): either is short (#2509 round 1)."""
+    return str(side).upper() in SHORT_SIDES
+
+
 def position_value_cents(side: str, mark_cents: int, qty: int) -> int:
     """Market value of ``qty`` units marked at ``mark_cents``: a short leg's is negative."""
     value = mark_cents * qty
-    return -value if side in SHORT_SIDES else value
+    return -value if _is_short(side) else value
 
 
 def position_unrealized_cents(side: str, mark_cents: int, qty: int, basis_cents: int) -> int:
     """Long: value less the cost paid. Short: the credit received less the cost to close."""
     value = position_value_cents(side, mark_cents, qty)
-    return basis_cents + value if side in SHORT_SIDES else value - basis_cents
+    return basis_cents + value if _is_short(side) else value - basis_cents
 
 
 # Serializes account adoption across processes (merge-gate 2026-07-17 A): a

@@ -909,7 +909,14 @@ def _alpaca(body: Any, policy=ARMED, ledger: FakeLedger | None = None):
         for row in fx["ledger"]:
             ledger.seed(fx["account"], "alpaca", row)
     client = AlpacaClient(auth=AlpacaAuth(api_key="k", api_secret="s", paper=True))
-    client._request = AsyncMock(return_value=fx["v2_positions"] if body == "recorded" else body)  # type: ignore[method-assign]
+    positions = fx["v2_positions"] if body == "recorded" else body
+    account = _load("alpaca_paper_account_2026-10-09.json")["v2_account"]
+    # Each path answers its own body (#2509 round 1): the cash pass's GET /v2/account
+    # got the positions list here, a shape Alpaca never sends, and a refused account
+    # body is now a run error.
+    client._request = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda method, path, **kw: account if path == "/v2/account" else positions
+    )
     balances = MagicMock()
     balances.reassign_account.return_value = (0, 0)
     rec = AlpacaReconciler(client=client, ledger=ledger, balances=balances)  # type: ignore[arg-type]
@@ -1080,7 +1087,12 @@ def test_only_the_env_var_arms_the_close_and_a_dry_run_writes_nothing(dry_run, e
 
 
 def _drive(monkeypatch, capsys, argv, *, env=None, returns=None, others=()):
+    class NoPg:
+        def upsert(self, **kw: Any) -> None:  # the cash pass's rows never reach PG here
+            pass
+
     mod = _script()
+    monkeypatch.setattr("sibyl.positions.balances.BalancesLedger", NoPg)
     ledger, broker, _ = _public_world()
     rec = _public(ledger, returns=broker if returns is None else returns, policy=AbsentPolicy())
     monkeypatch.setattr(mod, "_build_reconcilers", lambda only: [*others, rec])

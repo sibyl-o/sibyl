@@ -1446,6 +1446,8 @@ class TestPositionsLedgerEndpoint:
         short = by_id["SPY261023P00747000"]
         assert (short["market_value_cents"], short["unrealized_pnl_cents"]) == (-7700, 30500)
         assert body["summary"]["absent_at_broker_value_cents"] == 17214 * 20 - 17900
+        # #2509 round 1: the net stays deliberate; the gross is beside it
+        assert body["summary"]["absent_at_broker_gross_value_cents"] == 17214 * 20 + 17900
 
     def test_domain_filter_propagates(self, client, monkeypatch):
         from sibyl.positions.drift import DriftReport

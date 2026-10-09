@@ -49,6 +49,19 @@ BULK_CLOSE_FLOOR = 3
 BULK_WINDOW = timedelta(hours=24)
 _WINDOW_TEXT = f"{BULK_WINDOW.total_seconds() / 3600:g} h"
 
+
+class CashReadError(Exception):
+    """``account``'s cash could not be read (#2509 round 1): the read failed, or its
+    body carried no cash amount. ``cash_balances`` raises it so that the cash pass
+    writes nothing for the account (its last good row stays, never a fabricated 0)
+    and records an unreadable cash read, a run error, naming the account."""
+
+    def __init__(self, account: str, detail: str) -> None:
+        self.account = account
+        self.detail = detail[:300]
+        super().__init__(f"{account}: cash not read: {self.detail}")
+
+
 # The pre-close values a close records in its stamp.
 _PREV_KEYS = (
     "prev_local_qty",
@@ -253,9 +266,12 @@ class Reconciler(abc.ABC):
 
         Opt-in (default: none) so the balances refresh (dashboard audit H3/M3)
         only queries brokers that implement it. A reconciler may own several
-        accounts (paper books) → returns a list. Like :meth:`reconcile` it MUST
-        NOT raise — return ``[]`` on any broker error (the cash row just stays
-        stale, never breaks the reconcile job)."""
+        accounts (paper books) → returns a list. Like :meth:`reconcile` it never
+        breaks the reconcile job: it raises nothing but :class:`CashReadError`,
+        which names an account whose cash it could not read (the cash pass writes
+        nothing for it, so the row stays as it was, and records a run error).
+        Returning ``[]`` on a broker error leaves the row stale SILENTLY; Kalshi's
+        still does."""
         return []
 
     def _start_result(self) -> ReconcilerResult:

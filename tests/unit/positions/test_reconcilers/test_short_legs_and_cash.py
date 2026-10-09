@@ -86,6 +86,20 @@ def test_an_unmarked_row_has_no_value_either_side(side):
     assert _value(_pos(side, basis=38_200, mark=None)) == (None, None)
 
 
+def test_a_side_enum_is_valued_by_its_side():
+    """#2509 round 1 (Kimi): ``markets.base.Side`` is a StrEnum whose value is lower
+    case ("sell"), so a caller passing it was priced as long. Both functions normalise."""
+    from sibyl.markets.base import Side
+
+    assert ledger_mod.position_value_cents(Side.SELL, 7_700, 1) == -7_700
+    assert ledger_mod.position_unrealized_cents(Side.SELL, 7_700, 1, 38_200) == 30_500
+    assert ledger_mod.position_value_cents("sell", 7_700, 1) == -7_700
+    assert ledger_mod.position_unrealized_cents("short", 7_700, 1, 38_200) == 30_500
+    # must-survive control: a long enum stays long
+    assert ledger_mod.position_value_cents(Side.BUY, 5_800, 1) == 5_800
+    assert ledger_mod.position_unrealized_cents(Side.BUY, 5_800, 1, 32_300) == 5_800 - 32_300
+
+
 def test_the_side_and_broker_sets_are_pinned():
     """trade_recorder.py imports exactly these two sets from ledger.py, and the weather
     books reach ledger.py only through it (trade_logger.py -> trade_recorder.py)."""
@@ -198,9 +212,136 @@ def test_one_account_read_gives_cash_and_equity_together():
 
 
 def test_an_account_read_that_fails_writes_no_cash_row():
+    """A read that raises is an unreadable cash read, named by its account: the cash
+    pass writes nothing for it and records a run error (#2509 round 1)."""
+    from sibyl.positions.reconcilers.base import CashReadError
+
     rec, _, _, _ = _alpaca_world()
     rec._client._request = AsyncMock(side_effect=ConnectionError("alpaca timed out"))
-    assert rec.cash_balances() == []
+    with pytest.raises(CashReadError) as err:
+        rec.cash_balances()
+    assert err.value.account == BPAPER
+    assert "ConnectionError: alpaca timed out" in err.value.detail
+
+
+# ── #2509 round 1 (MUST 1): an account body without a cash amount writes no row ──
+
+_GOOD_ACCOUNT = {"id": "a", "status": "ACTIVE", "cash": "97245.95", "equity": "98305.59"}
+
+
+def _account_reads(body: Any) -> Any:
+    """The broker-paper reconciler whose real AlpacaClient answers GET /v2/account with
+    ``body`` (the HTTP call is faked; the parse is the client's own)."""
+    rec, _, _, _ = _alpaca_world()
+    rec._client._request = AsyncMock(return_value=body)
+    return rec
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {**_GOOD_ACCOUNT, "cash": None},
+        {k: v for k, v in _GOOD_ACCOUNT.items() if k != "cash"},
+        {**_GOOD_ACCOUNT, "cash": "invalid"},
+        {**_GOOD_ACCOUNT, "cash": ""},
+        {**_GOOD_ACCOUNT, "cash": "NaN"},
+        {**_GOOD_ACCOUNT, "cash": "inf"},
+        {**_GOOD_ACCOUNT, "cash": True},
+        {**_GOOD_ACCOUNT, "cash": {"amount": "1.00"}},
+        {**_GOOD_ACCOUNT, "equity": None},
+        {k: v for k, v in _GOOD_ACCOUNT.items() if k != "equity"},
+        {},  # what AlpacaClient._request returns for a 204 or an empty 200
+    ],
+    ids=["cash-null", "cash-missing", "cash-invalid", "cash-empty", "cash-nan", "cash-inf",
+         "cash-bool", "cash-object", "equity-null", "equity-missing", "empty-body"],
+)  # fmt: skip
+def test_an_account_body_without_a_cash_amount_writes_no_cash_row(body):
+    """OpenAI HIGH / GLM MEDIUM, CONFIRMED by repro_q1.py R1: at d29a46eda each of these
+    200 bodies parsed to cash_cents=0 and cash_balances() returned a 0 row, which the cash
+    pass wrote over the last good one (nav then showed $0 cash). The body is refused."""
+    from sibyl.positions.reconcilers.base import CashReadError
+
+    rec = _account_reads(body)
+    with pytest.raises(CashReadError) as err:
+        rec.cash_balances()
+    assert err.value.account == BPAPER
+    assert str(err.value).startswith(f"{BPAPER}: cash not read: ValueError")
+
+
+@pytest.mark.parametrize(
+    ("cash", "cents"),
+    [("0", 0), ("0.00", 0), ("-1234.56", -123_456), (4881, 488_100), (4881.5, 488_150)],
+)
+def test_a_zero_or_negative_cash_is_an_amount_and_is_written(cash, cents):
+    """Must-survive controls: zero is an amount, margin cash is negative, and Alpaca's
+    string encoding is not the only one the parse reads."""
+    assert _account_reads({**_GOOD_ACCOUNT, "cash": cash}).cash_balances() == [
+        (BPAPER, "alpaca", cents)
+    ]
+
+
+def _reconcile_run(monkeypatch, capsys, account_body: Any) -> tuple[int, list[Any], Any, str]:
+    """Drive ``scripts/positions_reconcile.py``'s ``main()``: the broker-paper reconcile,
+    then the cash pass's fresh reconciler, whose GET /v2/account returns ``account_body``.
+    The balances ledger records each upsert; no broker or database is touched."""
+    import importlib.util
+    import json
+    import sys
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[4] / "scripts" / "positions_reconcile.py"
+    spec = importlib.util.spec_from_file_location("positions_reconcile_cash", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+
+    def build(only: Any) -> list[Any]:
+        rec, _, fx, _ = _alpaca_world()
+        bodies = {"/v2/positions": fx["v2_positions"], "/v2/account": account_body}
+        rec._client._request = AsyncMock(side_effect=lambda method, path, **kw: bodies[path])
+        return [rec]
+
+    upserts: list[tuple[str, str, int]] = []
+
+    class Balances:
+        def upsert(self, *, account: str, broker: str, cash_cents: int) -> None:
+            upserts.append((account, broker, cash_cents))
+
+    monkeypatch.setattr("sibyl.positions.balances.BalancesLedger", Balances)
+    monkeypatch.setattr(mod, "_build_reconcilers", build)
+    monkeypatch.setattr(mod, "_check_drift_after", lambda: {"n_breaches": 0})
+    monkeypatch.setattr(mod, "_record_nav_snapshot", lambda: False)
+    monkeypatch.setattr(mod, "_write_outcome_lesson", lambda summary, drift: None)
+    monkeypatch.setattr(mod, "_escalate", lambda summary, drift: False)
+    monkeypatch.setattr("sys.argv", ["positions_reconcile.py", "--only", "alpaca"])
+    monkeypatch.delenv("SIBYL_RECONCILE_CLOSE_ABSENT", raising=False)
+    rc = mod.main()
+    out = capsys.readouterr().out
+    return rc, upserts, json.loads(out.strip().splitlines()[-1]), out
+
+
+def test_a_reconcile_run_keeps_the_last_cash_row_on_a_bad_account_body(monkeypatch, capsys):
+    """The run writes nothing for the account (its last good row stays), records the
+    unreadable cash read naming it, and counts it as a run error: exit 1."""
+    rc, upserts, payload, out = _reconcile_run(
+        monkeypatch, capsys, {"id": "a", "equity": "98305.59", "cash": None}
+    )
+    assert upserts == []
+    assert rc == 1
+    assert payload["total_errors"] == 1
+    (unreadable,) = payload["cash_unreadable"]
+    assert unreadable["account"] == BPAPER
+    assert unreadable["error"].startswith("ValueError: cash is not an amount")
+    assert f"[balances] {BPAPER}: cash not read, its last row is kept: ValueError" in out
+
+
+def test_a_reconcile_run_writes_alpacas_cash(monkeypatch, capsys):
+    """Must-survive control: the same run with the recorded body writes its cash, clean."""
+    acct = _load("alpaca_paper_account_2026-10-09.json")["v2_account"]
+    rc, upserts, payload, _ = _reconcile_run(monkeypatch, capsys, acct)
+    assert upserts == [(BPAPER, "alpaca", 9_724_595)]
+    assert (rc, payload["total_errors"], payload["cash_unreadable"]) == (0, 0, [])
 
 
 def test_broker_paper_nav_is_alpacas_equity(monkeypatch):

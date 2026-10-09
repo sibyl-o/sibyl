@@ -55,6 +55,7 @@ from sibyl.markets.base import PositionsSnapshot
 from sibyl.positions.ledger import PositionsLedger
 from sibyl.positions.reconcilers.base import (
     ABSENT_REASON,
+    CashReadError,
     Reconciler,
     ReconcilerResult,
     require_snapshot,
@@ -262,12 +263,18 @@ class AlpacaReconciler(Reconciler):
 
         Equity already holds the positions, and nav.py adds this account's position
         values from the positions ledger, so equity here counted them twice.
+
+        Raises :class:`CashReadError` naming the account when the read fails or its
+        body carries no cash amount (``AlpacaClient.get_account`` refuses it): the cash
+        pass then writes nothing, so the last good row stays, and records a run error.
+        The lenient parse used to turn a null, missing or invalid ``cash`` into a
+        written $0 row (#2509 round 1).
         """
         try:
-            return [(self.account, "alpaca", int(self.fetch_account().cash_cents))]
-        except Exception:  # noqa: BLE001 — never break the reconcile job
-            logger.debug("alpaca get_account failed", exc_info=True)
-            return []
+            account = self.fetch_account()
+        except Exception as exc:  # noqa: BLE001 — the one error the cash pass records
+            raise CashReadError(self.account, f"{type(exc).__name__}: {exc}") from exc
+        return [(self.account, "alpaca", int(account.cash_cents))]
 
     def fetch_account(self) -> Any:
         """ONE ``GET /v2/account`` read (an ``AlpacaAccount``). Raises on failure."""
