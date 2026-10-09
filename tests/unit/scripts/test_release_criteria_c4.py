@@ -11,6 +11,7 @@ pre-TM1 route's body (no ``streak_measured``) can never PASS (round 1, MUST 7).
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -22,11 +23,12 @@ _SCRIPT = _REPO / "scripts" / "verify_release_criteria.sh"
 
 def _c4(clock: dict | str | None, *, p1c: str = "0") -> tuple[str, str]:
     """check_c4 alone, sourced, with 0 open P1-C issues and the portal answering ``clock``
-    (a dict as JSON, a str verbatim)."""
+    (a dict as JSON, a str verbatim). The body travels in the environment, never inside
+    the bash source, so a quote in it cannot break the stub."""
     answer = "" if clock is None else clock if isinstance(clock, str) else json.dumps(clock)
     snippet = (
         f"count_open_label_issues() {{ echo {p1c}; }}\n"
-        f"remote_portal_get() {{ printf '%s' {answer!r}; }}\n"
+        "remote_portal_get() { printf '%s' \"$C4_CLOCK\"; }\n"
         "USE_REMOTE=1\n"
         "check_c4\n"
         'printf "%s|%s\\n" "${STATUSES[0]}" "${DETAILS[0]}"\n'
@@ -37,6 +39,7 @@ def _c4(clock: dict | str | None, *, p1c: str = "0") -> tuple[str, str]:
         text=True,
         timeout=60,
         cwd=str(_REPO),
+        env={**os.environ, "C4_CLOCK": answer},
     )
     assert done.returncode == 0, done.stderr
     status, _, detail = done.stdout.strip().splitlines()[-1].partition("|")
@@ -117,7 +120,8 @@ def test_ready_beside_an_active_halt_is_a_fail() -> None:
 def test_a_measured_streak_is_graded_at_seven_days(days: int, expected: str) -> None:
     """Both sides of the bound: 7 measured days PASS, 6 FAIL."""
     status, detail = _c4(_measured(days))
-    assert status == expected and f"{days}/7 days (measured)" in detail
+    # The PASS/FAIL text carries what "measured" means (round 2, MUST 4).
+    assert status == expected and f"{days}/7 days (measured, PG-visible trips)" in detail
 
 
 def test_a_non_json_answer_is_unparsed_never_a_pass() -> None:
@@ -127,13 +131,13 @@ def test_a_non_json_answer_is_unparsed_never_a_pass() -> None:
 
 def test_v11_mode_never_runs_check_c4() -> None:
     """The nightly runs --v11: its scorecard (R rows, then M1-M9; M7 re-runs C8/C10/C11) has no
-    C4, so this fold changes nothing there."""
+    C4, so this fold changes nothing there. Every check is stubbed to record itself EXCEPT
+    check_m7, whose real body runs (round 2, MUST 3): a check_m7 that called check_c4 fails."""
     snippet = (
         "calls=()\n"
-        "for f in $(declare -F | awk '{print $3}' | grep -E '^check_'); do\n"
+        "for f in $(declare -F | awk '{print $3}' | grep -E '^check_' | grep -vx check_m7); do\n"
         '  eval "$f() { calls+=($f); }"\n'
         "done\n"
-        "check_m7() { calls+=(check_m7); check_c8; check_c10; check_c11; }\n"
         "remote_preflight() { :; }; emit_r_rows() { :; }; evaluate_anchor() { :; }\n"
         'run_m() { "$2"; }; record_released_bindings() { :; }; print_scorecard() { :; }\n'
         "V11=1\n"
@@ -151,9 +155,20 @@ def test_v11_mode_never_runs_check_c4() -> None:
     calls = done.stdout.split()
     assert "check_c4" not in calls
     assert calls[:4] == ["check_r1", "check_r2", "check_r3", "check_r4"]
-    assert "check_m9" in calls and calls.count("check_c8") == 1
+    # The real check_m7 ran between M6 and M8, and called exactly C8, C10, C11.
+    m7 = calls[calls.index("check_m6") + 1 : calls.index("check_m8")]
+    assert m7 == ["check_c8", "check_c10", "check_c11"]
+    assert "check_m7" not in calls and calls[-1] == "check_m9"
 
 
 def test_open_p1c_issues_fail_before_the_clock_is_read() -> None:
     status, detail = _c4(None, p1c="2")
     assert status == "FAIL" and "2 open P1-C" in detail
+
+
+def test_a_quote_in_the_body_is_read_as_data() -> None:
+    """The stub carries the body in the environment: a reason with a quote is not bash."""
+    clock = _measured(7)
+    clock["c4"]["reason"] = "measured (PG-visible trips) from the operator's anchor; it's fine"
+    status, detail = _c4(clock)
+    assert status == "PASS" and "7/7 days (measured, PG-visible trips)" in detail

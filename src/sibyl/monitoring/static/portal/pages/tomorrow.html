@@ -244,7 +244,8 @@
       if (el && !el.firstChild) App.renderLoading(el);
     });
     // Three independent reads, started together: no section waits on another's read.
-    // The settle only tells the poll that this pass is done.
+    // loadAll resolves once every section has rendered (nothing awaits it today: the
+    // poll fires on its own timer).
     await Promise.allSettled([
       section(App.fetchJSON("/api/portal/tomorrow"), renderTomorrow, renderTomorrowError),
       section(App.fetchJSON("/api/portal/calendar/24h"), renderCalendar, (msg) => renderCalendar({ _error: msg })),
@@ -445,8 +446,9 @@
       row.appendChild(el("span", { cls: "muted", text: label + ": " }));
       // Coerce by Node-ness, not typeof-string: a NUMBER kid (run_id=92) fed
       // raw to appendChild throws "parameter 1 is not of type 'Node'" — and
-      // because loadAll() renders every section in ONE try, that single kid
-      // blanked the whole page into "Load failed" (2026-07-12).
+      // when loadAll() rendered every section in ONE try, that single kid
+      // blanked the whole page into "Load failed" (2026-07-12). Each read's
+      // section now fails alone (TM1), but the coercion stays.
       for (const k of kids) {
         row.appendChild(k instanceof Node ? k : document.createTextNode(String(k)));
       }

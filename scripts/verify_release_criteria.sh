@@ -86,8 +86,11 @@
 #        '- [ ] **P1-B' boxes in TODOS.md.
 #   C4 — open P1-C issues counted via `gh issue list` (excludes PRs; the REST
 #        /issues endpoint returns PRs too) + the streak half reads
-#        /api/portal/v1_release_clock (c4.days/c4.ready), the endpoint built
-#        for this gate, not the runbook's defunct /opt/sibyl/state path.
+#        /api/portal/v1_release_clock (c4.streak_measured/days/any_halt_active,
+#        typed), the endpoint built for this gate, not the runbook's defunct
+#        /opt/sibyl/state path. Only a measured streak is graded, and "measured"
+#        means PG-visible trips (c4.streak_basis; the route's docstring lists
+#        what it cannot see).
 #   C5 — incident count uses the SEARCH API (`gh search issues`) with a
 #        `created:>=` qualifier and OR over the two severity labels via two
 #        calls. The REST /issues `labels=a,b` form is AND (no issue carries
@@ -403,9 +406,9 @@ check_c4() {
         record C4 FAIL "0 P1-C issues but a halt is ACTIVE on $REMOTE_HOST (streak reset)"
     elif [ "$active" = "false" ] && [ "$measured" = "true" ] && [[ "$days" =~ ^[0-9]+$ ]]; then
         if [ "$days" -ge 7 ]; then
-            record C4 PASS "0 P1-C issues; halt clean streak ${days}/7 days (measured), no active halt"
+            record C4 PASS "0 P1-C issues; halt clean streak ${days}/7 days (measured, PG-visible trips), no active halt"
         else
-            record C4 FAIL "0 P1-C issues; halt clean streak ${days}/7 days (measured) — not yet 7"
+            record C4 FAIL "0 P1-C issues; halt clean streak ${days}/7 days (measured, PG-visible trips) — not yet 7"
         fi
     elif [ "$measured" != "true" ] && { [ "$active" = "false" ] || [ "$active" = "null" ]; }; then
         record C4 SKIP "issue half PASS (0 P1-C); halt-streak half not measured: $reason"

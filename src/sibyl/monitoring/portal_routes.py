@@ -6813,10 +6813,20 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           to day 0 (``c4_ready=false``). Otherwise the streak is measured only from the
           operator's sidecar ``c4_reset_at`` anchor, and only when PG ``sibyl_events``
           holds NO ``kill_switch`` event since it (a trip that was later cleared leaves no
-          checkpoint trace). PG unreadable, a trip since the anchor, no anchor, or the
-          checkpoints unreadable: ``days`` and ``ready`` are null, ``streak_measured`` is
-          false, and ``reason`` says which. (The clock once read ``tripped`` and
-          ``last_trip_at``, keys no checkpoint carries, so no trip could ever reset it.)
+          checkpoint trace). PG unreadable, a trip since the anchor, no anchor, an
+          unparseable or future anchor, or the checkpoints unreadable: ``days`` and
+          ``ready`` are null, ``streak_measured`` is false, and ``reason`` says which.
+          (The clock once read ``tripped`` and ``last_trip_at``, keys no checkpoint
+          carries, so no trip could ever reset it.)
+
+          What "measured" cannot see (``streak_basis``: PG-visible trips): an OCaml trip
+          that a clean shutdown clears (``graceful_shutdown`` writes no
+          ``kill_switch_state``) and never reached PG, and a trip published while the
+          PgEventBus was degraded. And the running dx-paper checkpoint
+          (``data/dx_paper_alpaca_checkpoint.json``) is not read by C4 until B1 (#2520 B1)
+          lands with C4 reading broker_paper books (today's reader reads
+          ``ocaml/data/dx_edge_harvest_checkpoint.json``, absent on gmk), so that book's
+          halts are invisible to C4.
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
@@ -6866,6 +6876,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "sibyl_events) and no c4_reset_at anchor is set; the v1.0 clock is historical"
         )
         c4_anchor: _dt.datetime | None = None
+        c4_anchor_bad: str | None = None
 
         # Optional operator-maintained reset file. If `data/v1_release_clock.json`
         # exists with `c5_reset_at: "<iso>"`, that overrides _V040_AT for
@@ -6891,7 +6902,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                             c5_days = min(_C5_TARGET_DAYS, elapsed)
                             c5_ready = elapsed >= _C5_TARGET_DAYS
                     except (TypeError, ValueError):
-                        pass
+                        if name == "c4":
+                            c4_anchor_bad = "unparseable"
         except Exception as exc:  # noqa: BLE001
             logger.warning("v1_release_clock sidecar read failed: %s", exc)
 
@@ -6900,8 +6912,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         elif any_tripped:
             c4_days, c4_ready, c4_measured = 0, False, True
             c4_reason = f"{n_triggered} book(s) halted now: the streak is at day 0"
+        elif c4_anchor_bad is not None:
+            c4_reason = "not measured: the c4_reset_at anchor is unparseable"
+        elif c4_anchor is not None and c4_anchor > now:
+            c4_reason = (
+                f"not measured: the c4_reset_at anchor ({c4_anchor.isoformat()}) is in the future"
+            )
         elif c4_anchor is not None:
-            events = _kill_switch_events_since(c4_anchor)
+            # Off the event loop (a blocking PG read, under portal_routes_rsi._PG_LOCK).
+            events = await asyncio.to_thread(_kill_switch_events_since, c4_anchor)
             if events is None:
                 c4_reason = (
                     "not measured: PG sibyl_events is unreadable, so a trip since the "
@@ -6918,8 +6937,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 c4_ready = elapsed >= _C4_TARGET_DAYS
                 c4_measured = True
                 c4_reason = (
-                    "measured from the operator's c4_reset_at anchor: no kill_switch event "
-                    "in sibyl_events since it"
+                    "measured (PG-visible trips) from the operator's c4_reset_at anchor: no "
+                    "kill_switch event in sibyl_events since it. Not seen: an OCaml trip a "
+                    "clean shutdown cleared, a trip published while the event bus was "
+                    "degraded, and the running dx-paper checkpoint, which is not read by C4 "
+                    "until B1 (#2520 B1) lands with C4 reading broker_paper books"
                 )
 
         return {
@@ -6930,6 +6952,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "any_halt_active": any_tripped,
                 "n_triggered": n_triggered,
                 "streak_measured": c4_measured,
+                "streak_basis": "PG-visible trips",
                 "reason": c4_reason,
                 "label": "Halt clean streak",
                 "criterion": "ADR-006 §C4",

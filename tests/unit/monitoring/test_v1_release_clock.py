@@ -10,6 +10,7 @@ checkpoints at all.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -81,8 +82,14 @@ class _Pg:
         self.row, self.fail = (n, newest), fail
         self.log: list[tuple[str, Any]] = []
         self.autocommit = False
+        self.on_event_loop: bool | None = None  # None: never read
 
     def get_connection(self) -> _Pg:
+        try:
+            asyncio.get_running_loop()
+            self.on_event_loop = True  # a blocking read on the loop's thread
+        except RuntimeError:
+            self.on_event_loop = False
         return self
 
     def __enter__(self) -> _Pg:
@@ -178,17 +185,86 @@ def test_the_sidecar_is_read_at_the_project_root_not_the_cwd(
     assert (c5["days"], c5["ready"]) == (3, False)
 
 
-def test_an_ocaml_killed_book_resets_c4(client, project_root) -> None:
-    """The reader folds ``triggered``, ``active`` and the OCaml checkpoint's ``killed`` into
-    ``kill_switch_active``; C4 reads the fold, so an OCaml halt counts (round 1, MUST 4)."""
-    _book(project_root, "dx_paper", {"killed": True, "reason": "max_drawdown"})
+def _ocaml_checkpoint(root: Path, *, killed: bool) -> None:
+    """The OCaml writer's checkpoint (ocaml/bin/main.ml), its keys and nesting as gmk's
+    data/dx_paper_alpaca_checkpoint.json carried them (read-only, 2026-10-09T22:26Z), at the
+    path the reader reads (ops_dashboard: ocaml/data/dx_edge_harvest_checkpoint.json)."""
+    ks = {
+        "killed": killed,
+        "reason": "max_drawdown" if killed else None,
+        "peak_equity_cents": 9_781_474,
+        "current_equity_cents": 9_100_000 if killed else 9_781_474,
+        "day_start_equity_cents": 9_781_474,
+        "current_day": "2026-10-09@NYSE_SESSION",
+        "consecutive_errors": 0,
+        "events": [
+            {
+                "reason": "max_drawdown",
+                "trigger_value": 0.07,
+                "threshold": 0.05,
+                "equity_at_trigger_cents": 9_100_000,
+                "peak_equity_cents": 9_781_474,
+                "triggered_at": "2026-10-09T15:00:00Z",
+            }
+        ]
+        if killed
+        else [],
+    }
+    body = {
+        "available_cents": 9_000_000,
+        "cycle_count": 120,
+        "greeks_snapshot": {"delta": 0.1, "gamma": 0.0, "theta": -1.2, "vega": 3.4, "rho": 0.0},
+        "kill_switch_state": ks,
+        "order_tracker_state": {
+            "total_submitted": 3,
+            "total_filled": 3,
+            "total_cancelled": 0,
+            "total_stale": 0,
+            "in_flight_count": 0,
+            "in_flight": [],
+        },
+        "pnl_tracker_state": {
+            "session_realized_cents": 0,
+            "session_unrealized_cents": 0,
+            "total_fills": 3,
+            "last_equity_cents": 9_781_474,
+            "peak_equity_cents": 9_781_474,
+            "trough_equity_cents": 9_700_000,
+        },
+        "positions": [],
+        "saved_at": "2026-10-09T22:26:03Z",
+        "slippage_state": {
+            "mean_bps": 1.0,
+            "worst_bps": 2.0,
+            "count": 3,
+            "total_slippage_cents": 12,
+            "buy_mean_bps": 1.0,
+            "sell_mean_bps": 1.0,
+        },
+        "total_equity_cents": 9_781_474,
+        "total_orders": 3,
+    }
+    path = root / "ocaml" / "data" / "dx_edge_harvest_checkpoint.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(body))
+
+
+@pytest.mark.parametrize("killed", [True, False])
+def test_an_ocaml_checkpoint_halt_resets_c4(client, project_root, killed: bool) -> None:
+    """The OCaml writer's own checkpoint: the reader maps ``kill_switch_state`` to
+    ``kill_switch`` (ops_dashboard ``_parse_ocaml_checkpoint``) and folds ``killed`` into
+    ``kill_switch_active``; C4 reads the fold (round 2, MUST 2; round 1, MUST 4). Both sides:
+    killed is a halt at day 0, not killed is no halt."""
+    _ocaml_checkpoint(project_root, killed=killed)
     c4 = _clock(client)["c4"]
-    assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["streak_measured"]) == (
-        True,
-        0,
-        False,
-        True,
-    )
+    want = (True, 0, False, True, 1) if killed else (False, None, None, False, 0)
+    assert (
+        c4["any_halt_active"],
+        c4["days"],
+        c4["ready"],
+        c4["streak_measured"],
+        c4["n_triggered"],
+    ) == want
 
 
 def test_unread_checkpoints_are_unmeasured_never_ready(client, project_root, monkeypatch) -> None:
@@ -227,6 +303,12 @@ def test_an_anchor_with_no_trip_since_it_is_measured(
     monkeypatch.chdir(tmp_path_factory.mktemp("elsewhere"))
     c4 = _clock(client)["c4"]
     assert (c4["days"], c4["ready"], c4["streak_measured"]) == (7, True, True)
+    assert pg.on_event_loop is False  # read in a worker thread, never on the loop (MUST 1)
+    # What "measured" cannot see is said where the PASS is read (round 2, MUST 4).
+    assert c4["streak_basis"] == "PG-visible trips"
+    assert c4["reason"].startswith("measured (PG-visible trips) from the operator's c4_reset_at")
+    for caveat in ("clean shutdown", "event bus was degraded", "until B1 (#2520 B1) lands"):
+        assert caveat in c4["reason"], caveat
     assert [q for q, _ in pg.log[:2]] == [
         "SET TRANSACTION READ ONLY",
         "SET LOCAL statement_timeout = 10000",
@@ -282,3 +364,23 @@ def test_a_halted_book_wins_over_a_clean_anchor(client, project_root, monkeypatc
     monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: _Pg(0))
     c4 = _clock(client)["c4"]
     assert (c4["any_halt_active"], c4["days"], c4["ready"]) == (True, 0, False)
+
+
+def test_a_future_anchor_is_unmeasured_and_never_read(client, project_root, monkeypatch) -> None:
+    """A ``c4_reset_at`` typo'd into the future is not a measured 0-day streak (round 2)."""
+    _anchor(project_root, -30)
+    pg = _Pg(0)
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: pg)
+    c4 = _clock(client)["c4"]
+    assert (c4["days"], c4["ready"], c4["streak_measured"]) == (None, None, False)
+    assert "is in the future" in c4["reason"] and pg.log == []
+
+
+def test_an_unparseable_anchor_says_so(client, project_root, monkeypatch) -> None:
+    (project_root / "data" / "v1_release_clock.json").write_text(
+        json.dumps({"c4_reset_at": "last tuesday"})
+    )
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: _Pg(0))
+    c4 = _clock(client)["c4"]
+    assert (c4["days"], c4["ready"], c4["streak_measured"]) == (None, None, False)
+    assert c4["reason"] == "not measured: the c4_reset_at anchor is unparseable"

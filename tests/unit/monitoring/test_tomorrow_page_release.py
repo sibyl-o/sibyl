@@ -44,6 +44,17 @@ def _fn(page: str, name: str) -> str:
     return " ".join("\n".join(lines).split())
 
 
+def _code(page: str, name: str) -> str:
+    """``_fn`` without ``//`` line comments: rewording a comment is not a regression."""
+    js = _script(page)
+    start = js.find(f"function {name}(")
+    if start < 0:
+        return ""
+    end = min(e for e in (js.find("\n  function ", start + 1), len(js)) if e >= 0)
+    lines = [re.sub(r"\s*//.*$", "", line) for line in js[start:end].split("\n")]
+    return " ".join(" ".join(lines).split())
+
+
 def _release_problems(page: str) -> list[str]:
     problems = []
     if RELABEL not in page:
@@ -76,6 +87,15 @@ _RENDER_TOMORROW = (
 )
 
 
+#: loadAll, whole (comments aside): the shimmer, then the reads. An early ``return`` dies.
+_LOAD_ALL = (
+    'function loadAll() { ["tomorrow-domains-mount", "tomorrow-festina-mount",'
+    ' "tomorrow-promotion-mount", "tomorrow-halts-mount", "tomorrow-autonomous-mount"]'
+    ".forEach(id => { const el = document.getElementById(id); if (el && !el.firstChild)"
+    " App.renderLoading(el); });"
+)
+
+
 def _section_problems(page: str) -> list[str]:
     load = _fn(page, "loadAll")
     problems = []
@@ -86,6 +106,8 @@ def _section_problems(page: str) -> list[str]:
     wiring = "await Promise.allSettled([ " + ", ".join(_SECTIONS) + ", ]); }"
     if not load.endswith(wiring):
         problems.append("the reads are not started together, each wired to its own section")
+    if _code(page, "loadAll") != _LOAD_ALL + " " + wiring:
+        problems.append("loadAll is not the shimmer then the reads (an early return?)")
     rest = load.replace(wiring, "")
     if re.search(r"\brender(?!Loading)[A-Z]\w*\(", rest) or "await App.fetchJSON" in rest:
         problems.append("loadAll renders (or reads) outside a section")
@@ -172,8 +194,31 @@ def _text_branches(page: str) -> list[tuple[str, str]]:
     return out
 
 
+def _whole_failure() -> str:
+    """rsiLineFailure as its branches compose it, whole: nothing before or between them."""
+    ifs = " ".join(f"if ({c}) return {r};" for c, r in _FAILURE_BRANCHES if c is not None)
+    return f"function rsiLineFailure(d) {{ {ifs} return null; }}"
+
+
+def _whole_text() -> str:
+    """rsiLineText as its frame and branches compose it, whole."""
+    parts = []
+    for guard, part in _TEXT_BRANCHES:
+        if guard == "else":
+            parts.append(f"else parts.push({part});")
+        elif guard.startswith("else if "):
+            parts.append(f"else if ({guard.removeprefix('else if ')}) parts.push({part});")
+        else:
+            parts.append(f"if ({guard}) parts.push({part});")
+    return _TEXT_FRAME + " ".join(parts) + ' return parts.join(" · "); }'
+
+
 def _rsi_line_problems(page: str) -> list[str]:
     problems = []
+    if _fn(page, "rsiLineFailure") != _whole_failure():
+        problems.append("rsiLineFailure is not exactly its branches (an early return?)")
+    if _fn(page, "rsiLineText") != _whole_text():
+        problems.append("rsiLineText is not exactly its frame and branches (an early return?)")
     if _fn(page, "renderRsiLine") != _RENDER_RSI_LINE:
         problems.append("renderRsiLine is not the failure-or-text line with its link")
     if _failure_branches(page) != _FAILURE_BRANCHES:
@@ -233,6 +278,21 @@ def test_section_5_is_one_rsi_line_and_a_link() -> None:
             "  function renderRsiLine(d) {\n    return;\n",
         ),
         (
+            _section_problems,
+            "  async function loadAll() {\n",
+            "  async function loadAll() {\n    return;\n",
+        ),
+        (
+            _rsi_line_problems,
+            "  function rsiLineFailure(d) {\n",
+            "  function rsiLineFailure(d) {\n    return null;\n",
+        ),
+        (
+            _rsi_line_problems,
+            '    const parts = ["Weather v3 → v1.1.1"];\n',
+            '    const parts = ["Weather v3 → v1.1.1"];\n    return parts.join(" · ");\n',
+        ),
+        (
             _rsi_line_problems,
             "    else if ((scored.rescore || {}).under_rule === true) parts.push(",
             "    else if (true) parts.push(",
@@ -260,6 +320,9 @@ def test_section_5_is_one_rsi_line_and_a_link() -> None:
         "waits-on-a-read",
         "part-skipped",
         "early-return",
+        "loadall-early-return",
+        "failure-early-return",
+        "text-early-return",
         "pre-rule-count",
         "section-error-as-stat",
         "timeline-error-as-stat",
@@ -381,3 +444,10 @@ def test_the_other_shapes() -> None:
     assert empty.startswith("Weather v3 → v1.1.1 · no θ in the family · 2 of 12")
     assert "no scored round" in unscored
     assert frozen.endswith("· frozen: the weekly round is running · RSI page →[#rsi]")
+
+
+def test_rewording_a_load_all_comment_is_not_a_regression() -> None:
+    """A control: the loadAll pin is on code, not on comments."""
+    old = "    // Three independent reads, started together: no section waits on another's read.\n"
+    assert PAGE.count(old) == 1
+    assert _section_problems(PAGE.replace(old, "    // Reads, together.\n")) == []
