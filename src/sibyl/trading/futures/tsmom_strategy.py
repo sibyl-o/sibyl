@@ -27,7 +27,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from math import copysign
 from pathlib import Path
 from typing import Any
@@ -35,6 +35,7 @@ from typing import Any
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.markets.continuous_series import ContinuousPoint, annualized_return
 from sibyl.markets.futures_registry import FuturesContractRegistry
+from sibyl.trading.futures.contract_expiry import is_expired, last_trading_day
 from sibyl.trading.futures.macro_regime_overlay import RegimeMultiplierParams
 from sibyl.trading.signal import Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
@@ -124,10 +125,13 @@ class TSMOMStrategy(TradingStrategy):
         vol_tracker: VolatilityTracker | None = None,
         macro_provider: object | None = None,
         regime_params: RegimeMultiplierParams | None = None,
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         super().__init__(config or TSMOMConfig())
         self._tsmom_config: TSMOMConfig = self.config  # type: ignore[assignment]
         self._registry = registry or FuturesContractRegistry()
+        # The cycle's "now": it dates the front month AND which held months are live.
+        self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
         self._series_fetcher = series_fetcher
         self._vol_tracker = vol_tracker
         self._states: dict[str, FamilyState] = {
@@ -231,8 +235,10 @@ class TSMOMStrategy(TradingStrategy):
         """
         equity = equity_cents or self._tsmom_config.base_capital_cents
         signals: list[Signal] = []
-        now = datetime.now(UTC)
-        positions_by_root = self._group_positions_by_root(positions)
+        now = self._clock()
+        positions_by_root, expired_by_root, undatable_by_root = self._split_positions_by_root(
+            positions, now.date()
+        )
         # Audit 2026-05-25 §3f follow-up: collect per-root signal state
         # for the /api/portal/futures dashboard widget. Captures the
         # full latest-cycle picture (every active root, not just the
@@ -264,14 +270,22 @@ class TSMOMStrategy(TradingStrategy):
                 continue
 
             direction = self._direction_from_return(ret)
-            target_quantity = self._target_quantity(
-                root=root,
-                direction=direction,
-                latest_price_cents=series[-1].adjusted_settle_cents,
-                equity_cents=equity,
+            target_quantity = self._cap_live_position(
+                root,
+                self._target_quantity(
+                    root=root,
+                    direction=direction,
+                    latest_price_cents=series[-1].adjusted_settle_cents,
+                    equity_cents=equity,
+                ),
             )
 
+            # LIVE months only. An expired month can be neither added to nor closed
+            # by an order in the front month, so netting it in hides the live
+            # position (futures-01: VX +5 +3 -3 expired, -11 live, read as -6).
             current_qty = positions_by_root.get(root, 0)
+            expired_legs = expired_by_root.get(root, {})
+            undatable_legs = undatable_by_root.get(root, {})
             delta = target_quantity - current_qty
 
             # Resolve front month for the dashboard row even when delta
@@ -290,9 +304,22 @@ class TSMOMStrategy(TradingStrategy):
                 "target_quantity": int(target_quantity),
                 "current_quantity": int(current_qty),
                 "delta": int(delta),
+                # Held months past their last trading day: quarantined, not netted.
+                "expired_quantity": int(sum(expired_legs.values())),
+                "expired_contracts": dict(sorted(expired_legs.items())),
+                "undatable_contracts": dict(sorted(undatable_legs.items())),
             }
 
             if delta == 0:
+                continue
+            if undatable_legs:
+                # Fail closed: live or expired, a month the registry cannot date makes
+                # the live position unknown, and either guess can over-trade the cap.
+                logger.error(
+                    "TSMOM: no %s order: held %s cannot be dated by the registry",
+                    root,
+                    sorted(undatable_legs),
+                )
                 continue
 
             sig = self._build_signal(
@@ -376,8 +403,28 @@ class TSMOMStrategy(TradingStrategy):
         # Macro-regime overlay scales gross exposure (never direction).
         target_notional = int(equity_cents * leverage * self._macro_exposure_multiplier)
         contracts = target_notional // notional_per_contract_cents
-        contracts = max(0, min(contracts, self._tsmom_config.max_contracts_per_family))
+        # Uncapped here: max_contracts_per_family binds in _cap_live_position.
+        contracts = max(0, contracts)
         return direction * int(contracts)
+
+    def _cap_live_position(self, root: str, target: int) -> int:
+        """Bound the LIVE position a rebalance leaves behind to +/-max_contracts_per_family.
+
+        The order is ``target - current_live``, so it leaves exactly the target.
+        Capping the target therefore refuses any opening beyond the cap, and a live
+        position already beyond it (VXV26 -11 against 10) can only be reduced.
+        """
+        cap = self._tsmom_config.max_contracts_per_family
+        capped = max(-cap, min(cap, target))
+        if capped != target:
+            logger.info(
+                "TSMOM: %s target %+d capped to %+d (max_contracts_per_family=%d)",
+                root,
+                target,
+                capped,
+                cap,
+            )
+        return capped
 
     def _vol_target_leverage(self) -> float:
         """Lookup live vol-target multiplier; fall back to 1.0 if unavailable."""
@@ -388,16 +435,41 @@ class TSMOMStrategy(TradingStrategy):
             max_leverage=self._tsmom_config.max_leverage_per_family,
         )
 
-    def _group_positions_by_root(self, positions: list[Position]) -> dict[str, int]:
-        """Aggregate signed contract counts per family root."""
-        out: dict[str, int] = {}
+    def _split_positions_by_root(
+        self, positions: list[Position], as_of: date
+    ) -> tuple[dict[str, int], dict[str, dict[str, int]], dict[str, dict[str, int]]]:
+        """Signed contract counts per family root: LIVE, EXPIRED and UNDATABLE months.
+
+        A month is expired once ``as_of`` is past its last trading day by the
+        registry's own rule. A month the registry cannot date is kept apart, in
+        neither count: the caller places no order for its root.
+        """
+        live: dict[str, int] = {}
+        expired: dict[str, dict[str, int]] = {}
+        undatable: dict[str, dict[str, int]] = {}
         for pos in positions:
             root = self._infer_root(pos.contract_id)
             if root is None:
                 continue
             signed = pos.quantity if pos.side in (Side.BUY, Side.YES) else -pos.quantity
-            out[root] = out.get(root, 0) + signed
-        return out
+            state = is_expired(self._registry, pos.contract_id, as_of)
+            if state is None:
+                legs = undatable.setdefault(root, {})
+                legs[pos.contract_id] = legs.get(pos.contract_id, 0) + signed
+            elif state:
+                legs = expired.setdefault(root, {})
+                legs[pos.contract_id] = legs.get(pos.contract_id, 0) + signed
+                logger.warning(
+                    "TSMOM: held %s %+d is past its last trading day %s; quarantined, "
+                    "not netted into %s (awaiting a final settlement, #2479 D2)",
+                    pos.contract_id,
+                    signed,
+                    last_trading_day(self._registry, pos.contract_id),
+                    root,
+                )
+            else:
+                live[root] = live.get(root, 0) + signed
+        return live, expired, undatable
 
     def _infer_root(self, contract_id: str) -> str | None:
         """Strip the trailing 3-char month-year suffix to get the root."""
