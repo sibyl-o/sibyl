@@ -37,9 +37,14 @@
   if (!App) return;
   const { el } = window.SibylWidgets.dom;
 
-  // One page timer, held on window: a same-page re-navigation skips teardown (portal.js
-  // navigate() tears down only when page !== prevPage), so a re-run must clear the old one.
+  // Polling guards. One page timer, held on window: a same-page re-navigation re-runs this
+  // script but skips teardown (portal.js navigate() tears down only when page !== prevPage),
+  // so a re-run clears the old timer and aborts the old request first. One request at a time,
+  // and a generation captured before each request: a response from before a re-run or a
+  // teardown is dropped, so an older response never overwrites a newer one.
   if (window.__sibylRsiTimer) { clearInterval(window.__sibylRsiTimer); window.__sibylRsiTimer = null; }
+  if (window.__sibylRsiAbort) { window.__sibylRsiAbort.abort(); window.__sibylRsiAbort = null; }
+  window.__sibylRsiGen = (window.__sibylRsiGen || 0) + 1;
   // The rounds table (with its open <details>) is redrawn only when the gate sections were
   // recomputed: computed_at changes iff they were (a new state, registry or archived verdict,
   // the TTL, or the end of a freeze), never on a frozen or cached read.
@@ -48,6 +53,7 @@
   const num = (v, dp) => (typeof v === "number" ? v.toFixed(dp) : "—");
   const signed = (v, dp) => (typeof v === "number" ? (v >= 0 ? "+" : "") + v.toFixed(dp) : "—");
   const day = (iso) => (iso ? String(iso).slice(0, 16).replace("T", " ") + "Z" : "—");
+  const hhmm = (iso) => (iso ? String(iso).slice(11, 16) + "Z" : "—");
   const pill = (text, kind) => el("span", { cls: "pu-pill " + kind, text: text });
   const errorBox = (mount, sec) => {
     mount.replaceChildren(el("div", { cls: "rsi-red", text: "unavailable: " + ((sec && sec.error) || "no data") }));
@@ -66,17 +72,28 @@
     if (!a) return "—";
     if (a.state === "judged") return (a.passed ? "PASS" : "fail") + " · LB " + num(a.lb, 5) + " · " + (a.method || "?");
     if (a.state === "not_judged") return "not judged at round time (" + (a.decision || "?") + ")";
+    if (a.state === "not_in_run") return "not in the archived run";
     return a.state || "—";
+  }
+  function flipText(f) {
+    if (!f) return "—";
+    if (f.status === "not_eligible") return "not projected: " + f.detail;
+    if (!f.at) return f.detail || "—";
+    return f.window_end ? day(f.at) + "–" + hhmm(f.window_end) + " (window, projection)" : day(f.at) + " (projection)";
   }
 
   function renderBanner(d) {
     const mount = document.getElementById("rsi-banner");
     if (!mount) return;
     const bits = [];
-    if (d.frozen) bits.push(el("div", { cls: "rsi-band", text: "The weekly round is running: the numbers are frozen at the last stable read." }));
-    const bar = ((d.provenance || {}).bar) || {};
+    const p = d.provenance || {};
+    if (d.frozen) bits.push(el("div", { cls: "rsi-band", text: "Frozen: " + (d.frozen_reason || "?") + ". The numbers are the last stable read, with its own provenance." }));
+    const bar = p.bar || {};
     if (bar.pinned === false) bits.push(el("div", { cls: "rsi-red", text: "The bar's digest " + bar.digest + " is not the pinned " + bar.pinned_digest + "." }));
-    if ((d.provenance || {}).archive_newest_unreadable === true) bits.push(el("div", { cls: "rsi-red", text: "The newest archived family_run write is unreadable: an older record must not stand in for it (see provenance)." }));
+    const bad = p.archive_newest_unreadable;
+    if (bad) bits.push(el("div", { cls: "rsi-red", text: "The newest archived family_run write (verdict " + bad.verdict_id + ", " + bad.code + ") is unreadable: an older record must not stand in for it." }));
+    const tl = d.timeline || {};
+    if (tl.archive_newer_than_state) bits.push(el("div", { cls: "rsi-band", text: "The archive holds a newer round (" + day(tl.newest_in_archive) + ") than the state (" + day(tl.newest_in_state) + "): the latest attempted round is not the latest scored one." }));
     mount.replaceChildren(...bits);
   }
 
@@ -86,19 +103,21 @@
     const rounds = Array.isArray(d.rounds) ? d.rounds : null;
     const thetas = Array.isArray(d.thetas) ? d.thetas : null;
     if (!rounds) { errorBox(mount, d.rounds); return; }
-    const newest = rounds.length ? rounds[rounds.length - 1] : null;
+    const tl = d.timeline || {};
+    const scored = rounds.find((r) => r.round_at === tl.latest_scored) || null;
     const req = thetas && thetas.length ? thetas[0].streak_required : null;
     const best = thetas && thetas.length ? Math.max(...thetas.map((t) => t.streak || 0)) : 0;
     const clock = d.clock || {};
     const parts = [];
     parts.push("Best streak " + best + " of " + (req == null ? "?" : req) + " rounds needed");
-    if (newest) {
-      parts.push(newest.n_pass + " of " + newest.n_judged + " θ pass G2 at " + day(newest.round_at) +
-        " (" + newest.method + ", crit " + critText(newest) + ")");
-      parts.push("best LB − δ " + signed(newest.best_lb_minus_delta, 5));
+    if (scored) {
+      parts.push(scored.n_pass + " of " + scored.n_judged + " θ pass G2 at " + day(scored.round_at) +
+        " (" + scored.method + ", crit " + critText(scored) + ")");
+      parts.push("best challenger LB − δ " + signed(scored.best_lb_minus_delta, 5));
     } else {
       parts.push("no round scored yet");
     }
+    if (tl.latest_attempted && tl.latest_attempted !== tl.latest_scored) parts.push("latest attempted " + day(tl.latest_attempted));
     parts.push("next round " + day(clock.next_round) + " (" + (clock.next_round_source || "?") + ")");
     mount.replaceChildren(el("div", { cls: "rsi-hero-line rsi-mono", text: parts.join(" · ") }));
   }
@@ -113,12 +132,16 @@
       el("div", { text: "The bar's own claim: " + (bar.edge_claim || "unknown") + "." }),
       el("div", { text: "Market-only θ (a = 0) in the family: " + (market.length ? market.join(", ") : "none") +
         ". A PASS beats the incumbent; it is not evidence of edge over the venue." }),
+      el("div", { text: "The control " + ((d.provenance || {}).control12 || "?") + " = (1, 0) is the incumbent's identity copy: it is shown, never ranked as the best challenger." }),
     );
   }
 
   function archivePill(r) {
     const a = r.archived || {};
-    if (a.state !== "archived") return pill(a.state === "error" ? "archive unreadable" : "no archive", "mute");
+    if (a.state === "refused") return pill("refused" + (a.refused ? ": " + a.refused : ""), "warn");
+    if (a.state === "corrupt") return pill("corrupt (" + (a.code || "?") + ")", "fail");
+    if (a.state === "error") return pill("archive unreadable", "mute");
+    if (a.state !== "archived") return pill("no archive", "mute");
     return r.differs_from_state ? pill("differs", "warn") : pill("same", "ok");
   }
 
@@ -129,20 +152,20 @@
     if (!Array.isArray(rounds)) { errorBox(mount, rounds); return; }
     if (!rounds.length) { mount.replaceChildren(el("div", { cls: "rsi-muted", text: "No round recorded yet." })); return; }
     const rows = rounds.map((r) => [
-      day(r.round_at), r.n_events, "[" + r.n_judged + ", " + r.k + "]", r.method, critText(r),
+      day(r.round_at) + (r.in_state ? "" : " (archive only)"), r.n_events, "[" + r.n_judged + ", " + r.k + "]", r.method, critText(r),
       r.n_live, r.n_pass + " of " + r.n_judged, signed(r.best_lb_minus_delta, 5), r.event_set_sha256,
-      (r.archived && r.archived.state === "archived")
-        ? "verdict " + r.archived.verdict_id + " · " + r.archived.reason_code
-        : (r.archived ? (r.archived.error || r.archived.problem || r.archived.state) : "—"),
+      r.archived && r.archived.verdict_id != null
+        ? "verdict " + r.archived.verdict_id + " · " + (r.archived.reason_code || "—")
+        : (r.archived ? (r.archived.error || r.archived.state) : "—"),
       archivePill(r),
     ]);
     const kids = [table(["round_at", "events", "judged / K", "method", "crit", "θ in the max", "pass",
-      "best LB − δ", "event set", "archived at round time", "archive vs state"], rows)];
+      "best challenger LB − δ", "event set", "archived at round time", "archive vs state"], rows)];
     rounds.slice().reverse().forEach((r) => {
       const trows = (r.thetas || []).map((t) => {
         const c = t.current || {};
         return [
-          t.digest12, "(" + t.a + ", " + t.b + ")" + (t.market_only ? " market" : ""),
+          t.digest12 + (t.control ? " (control)" : ""), "(" + t.a + ", " + t.b + ")" + (t.market_only ? " market" : ""),
           c.state === "judged" ? (c.passed ? pill("PASS", "ok") : pill("fail", "mute")) : (c.state || "—"),
           c.state === "judged" ? num(c.lb, 5) : "—", c.state === "judged" ? signed(c.lb_minus_delta, 5) : "—",
           c.state === "judged" ? (c.lb_reason || c.method) : (c.code || ""),
@@ -162,17 +185,17 @@
     if (!mount) return;
     const thetas = d.thetas;
     if (!Array.isArray(thetas)) { errorBox(mount, thetas); return; }
+    const gap = (t) => ((t.judged || {}).lb_minus_delta ?? -Infinity);
     const rows = thetas
       .slice()
-      .sort((x, y) => ((y.judged && y.judged.lb_minus_delta) || -1e9) - ((x.judged && x.judged.lb_minus_delta) || -1e9))
+      .sort((x, y) => (x.control === y.control ? gap(y) - gap(x) : (x.control ? 1 : -1)))
       .map((t) => {
         const j = t.judged || {};
-        const flip = t.earliest_flip || {};
         return [
-          t.digest12, "(" + t.a + ", " + t.b + ")" + (t.market_only ? " market" : ""),
+          t.digest12 + (t.control ? " · incumbent (control)" : ""), "(" + t.a + ", " + t.b + ")" + (t.market_only ? " market" : ""),
           (t.registry_status || "?") + (t.active === false ? " · inactive" : ""),
-          t.streak + " of " + t.streak_required, t.code, signed(j.lb_minus_delta, 5),
-          (t.g4 || {}).detail, flip.at ? day(flip.at) + " (projection)" : (flip.detail || "—"),
+          t.streak + " of " + t.streak_required, t.code_note ? "G2–G5 met · " + t.code_note : t.code, signed(j.lb_minus_delta, 5),
+          (t.g4 || {}).detail, flipText(t.earliest_flip),
         ];
       });
     mount.replaceChildren(table(["θ", "(a, b)", "status", "streak", "gate code", "newest LB − δ", "G4 floor",
@@ -191,7 +214,8 @@
       ["last trigger", day(c.last_trigger)],
       ["clock source", c.source],
       ["round service", (c.service_state || "unread") + (c.running ? " · RUNNING" : "")],
-      ["straddle tripwire", "next " + day(s.next) + " · last " + day(s.last) + " · last exit " + (s.last_exit_meaning || "?")],
+      ["straddle tripwire", "next " + day(s.next) + " · last " + day(s.last) + " · last run " + (s.last_exit_meaning || "?") +
+        (s.last_start ? " (started " + s.last_start + ")" : "")],
     ]));
   }
 
@@ -203,25 +227,33 @@
     const bar = p.bar || {};
     const spec = p.spec || {};
     const lines = [
-      "state " + (st.path || "?") + " · sha256 " + (st.sha256 || (st.exists === false ? "MISSING" : st.error || "?")) + " · mtime " + (st.mtime || "—"),
+      "state " + (st.source || "?") + " " + (st.path || "") + " · sha256 " + (st.sha256 || (st.exists === false ? "MISSING" : st.error || "?")) + " · mtime " + (st.mtime || "—"),
       "bar " + (bar.version || "?") + " " + (bar.digest || "?") + " (pinned " + (bar.pinned_digest || "?") + ") · spec " + (spec.version || "?") + " " + (spec.digest || "?") + " · δ " + (spec.delta == null ? "?" : spec.delta),
       "K " + (p.k == null ? "unreadable" : p.k) + " · family digests " + (p.n_family_digests == null ? "?" : p.n_family_digests) +
         (p.registry_error ? " · registry: " + p.registry_error : "") + (p.archive_error ? " · archive: " + p.archive_error : "") +
-        ((p.archive_unattributed || []).length ? " · unreadable archive rows: " + p.archive_unattributed.map((u) => u.verdict_id + " (" + u.why + ")").join("; ") : ""),
-      "code " + (p.code_sha || "?") + " · computed " + (p.computed_at || "?") + " · served " + (d.generated_at || "?") + (d.frozen ? " · FROZEN" : ""),
+        ((p.archive_unattributed || []).length ? " · unreadable archive rows: " + p.archive_unattributed.map((u) => u.verdict_id + " (" + u.code + ")").join("; ") : ""),
+      "code " + (p.code_sha || "?") + " · acquired " + (p.acquired_at || "?") + " · computed " + (p.computed_at || "?") + " · served " + (d.generated_at || "?") + (d.frozen ? " · FROZEN" : ""),
     ];
     mount.replaceChildren(...lines.map((t) => el("div", { text: t })));
   }
 
   async function load() {
+    if (window.__sibylRsiAbort) return;  // one request at a time
+    const gen = window.__sibylRsiGen;
+    const ctl = new AbortController();
+    window.__sibylRsiAbort = ctl;
     let d;
     try {
-      d = await App.fetchJSON("/api/portal/rsi/weather", { noCache: true });
+      d = await App.fetchJSON("/api/portal/rsi/weather", { noCache: true, signal: ctl.signal });
     } catch (e) {
+      if (gen !== window.__sibylRsiGen || ctl.signal.aborted) return;
       const mount = document.getElementById("rsi-hero");
       if (mount) App.renderError(mount, "RSI read failed: " + e.message);
       return;
+    } finally {
+      if (window.__sibylRsiAbort === ctl) window.__sibylRsiAbort = null;
     }
+    if (gen !== window.__sibylRsiGen) return;  // a re-run or teardown since: stale
     if (d.error) { const m = document.getElementById("rsi-hero"); if (m) errorBox(m, d); return; }
     const computed = (d.provenance || {}).computed_at || null;
     const run = (name, fn) => { try { fn(d); } catch (e) { console.warn("rsi " + name + ":", e); } };
@@ -244,6 +276,8 @@
   };
   App.pages.rsi.teardown = function () {
     if (window.__sibylRsiTimer) { clearInterval(window.__sibylRsiTimer); window.__sibylRsiTimer = null; }
+    if (window.__sibylRsiAbort) { window.__sibylRsiAbort.abort(); window.__sibylRsiAbort = null; }
+    window.__sibylRsiGen = (window.__sibylRsiGen || 0) + 1;
   };
 })();
 </script>

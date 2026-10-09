@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 PORTAL = REPO / "src" / "sibyl" / "monitoring" / "static" / "portal"
 PAGE = (PORTAL / "pages" / "rsi.html").read_text()
@@ -72,16 +74,72 @@ def _script(page: str) -> str:
     return page[page.index("<script>") : page.index("</script>")]
 
 
-def test_one_timer_cleared_on_rerun_gated_on_visibility_and_torn_down() -> None:
+_ABORT = (
+    "if (window.__sibylRsiAbort) { window.__sibylRsiAbort.abort(); window.__sibylRsiAbort = null; }"
+)
+_CLEAR = "if (window.__sibylRsiTimer) { clearInterval(window.__sibylRsiTimer); window.__sibylRsiTimer = null; }"
+_BUMP = "window.__sibylRsiGen = (window.__sibylRsiGen || 0) + 1;"
+
+
+def _polling_problems(js: str) -> list[str]:
+    """Every rule the page's polling must keep (F8), as a list of what is broken. CI runs no
+    browser, so these are properties of the source text, checked statically."""
+    problems = []
+    if js.count("setInterval(") != 1:
+        problems.append("exactly one setInterval")
+    if "setTimeout(" in js or "requestAnimationFrame(" in js:
+        problems.append("no other timer (a recursive setTimeout escapes the guards)")
+    start = js.index("App.pages.rsi = function") if "App.pages.rsi = function" in js else -1
+    head = js[:start]
+    if not (_CLEAR in head and _ABORT in head and _BUMP in head):
+        problems.append("a re-run clears the timer, aborts the request and bumps the generation")
+    tick = js[js.index("setInterval(") :] if "setInterval(" in js else ""
+    if 'if (document.visibilityState !== "visible") return;' not in tick.split("}, 60000);")[0]:
+        problems.append("the tick is gated on visibility")
+    teardown = js[js.index("App.pages.rsi.teardown") :] if "App.pages.rsi.teardown" in js else ""
+    if not (_CLEAR in teardown and _ABORT in teardown and _BUMP in teardown):
+        problems.append("teardown clears the timer, aborts the request and bumps the generation")
+    load = js[js.index("async function load()") :] if "async function load()" in js else ""
+    fetch_at = load.find("await App.fetchJSON(")
+    if not load.startswith("async function load() {\n    if (window.__sibylRsiAbort) return;"):
+        problems.append("load() starts with the one-request-at-a-time guard")
+    if not (0 <= load.find("const gen = window.__sibylRsiGen;") < fetch_at):
+        problems.append("the generation is captured before the request")
+    if "if (gen !== window.__sibylRsiGen) return;" not in load[fetch_at:]:
+        problems.append("a stale response is dropped after the request")
+    if "signal: ctl.signal" not in load:
+        problems.append("the request can be aborted")
+    return problems
+
+
+def test_the_page_keeps_every_polling_guard() -> None:
+    assert _polling_problems(_script(PAGE)) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            "    load();\n    window.__sibylRsiTimer",
+            "    setTimeout(load, 0);\n    window.__sibylRsiTimer",
+        ),
+        ("    if (gen !== window.__sibylRsiGen) return;  // a re-run", "    // a re-run"),
+        ("    if (window.__sibylRsiAbort) return;  // one request at a time\n", ""),
+        ("noCache: true, signal: ctl.signal", "noCache: true"),
+        ('      if (document.visibilityState !== "visible") return;\n', ""),
+    ],
+    ids=[
+        "recursive-settimeout",
+        "no-stale-drop",
+        "no-in-flight-guard",
+        "no-abort",
+        "no-visibility",
+    ],
+)
+def test_the_polling_check_rejects_a_page_without_a_guard(old: str, new: str) -> None:
     js = _script(PAGE)
-    assert js.count("setInterval(") == 1
-    assigned = js.index("App.pages.rsi = function")
-    cleared = js.index("if (window.__sibylRsiTimer) { clearInterval(window.__sibylRsiTimer)")
-    assert cleared < assigned, "a same-page re-run must clear the previous timer first"
-    tick = js[js.index("setInterval(") : js.index("}, 60000);")]
-    assert 'if (document.visibilityState !== "visible") return;' in tick
-    teardown = js[js.index("App.pages.rsi.teardown = function") :]
-    assert "clearInterval(window.__sibylRsiTimer)" in teardown
+    assert js.count(old) == 1, old
+    assert _polling_problems(js.replace(old, new)) != []
 
 
 def test_the_rounds_table_redraws_on_a_recompute_not_on_the_state_sha() -> None:
@@ -91,6 +149,20 @@ def test_the_rounds_table_redraws_on_a_recompute_not_on_the_state_sha() -> None:
     assert "const computed = (d.provenance || {}).computed_at || null;" in js
     assert 'computed !== lastComputed) { run("rounds", renderRounds);' in js
     assert "sha256 || null" not in js
+
+
+def test_the_theta_sort_keeps_a_zero_gap() -> None:
+    """``||`` would sort a θ with LB − δ exactly 0 as if it had none; ``??`` does not."""
+    js = _script(PAGE)
+    assert "const gap = (t) => ((t.judged || {}).lb_minus_delta ?? -Infinity);" in js
+    assert "|| -1e9" not in js
+
+
+def test_the_archive_pill_names_every_archive_state() -> None:
+    js = _script(PAGE)
+    pill = js[js.index("function archivePill(") : js.index("function renderRounds(")]
+    for state in ('"refused"', '"corrupt"', '"error"', '"archived"'):
+        assert f"a.state === {state}" in pill or f"a.state !== {state}" in pill, state
 
 
 def test_the_page_builds_no_html_from_strings() -> None:

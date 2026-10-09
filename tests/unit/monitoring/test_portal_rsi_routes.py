@@ -10,11 +10,15 @@ pass, 11 θ in the max). Each pin is checked three ways: the route's value, the 
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import dataclasses
 import hashlib
 import importlib.util
 import json
 import sys
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,6 +81,9 @@ def _identity_rule(matrix: dict[str, Any]) -> dict[str, Any]:
 
 
 IDENTITY_RULE = _identity_rule(G2A)
+IDENTITY_RULE_PASS_DIGESTS = sorted(
+    d for d in IDENTITY_RULE["b_ch"] if d[:12] in IDENTITY_RULE_PASS
+)
 
 
 def _family() -> dict[str, dict[str, Any]]:
@@ -157,7 +164,25 @@ def _usec(ts: datetime) -> int:
     return int(ts.timestamp() * 1_000_000)
 
 
-def _runner(*, next_fire: datetime, service: str = "inactive") -> Any:
+#: What ``systemctl --user show`` answers for a unit the manager does not have.
+_NOT_FOUND = {"LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"}
+#: The straddle service after a clean run (``SuccessExitStatus=0 42`` makes 0 and 42 success).
+_STRADDLE_CLEAN = {
+    "LoadState": "loaded",
+    "Result": "success",
+    "ExecMainStatus": "0",
+    "ExecMainStartTimestamp": "Sun 2026-10-11 19:50:00 EDT",
+}
+
+
+def _runner(
+    *,
+    next_fire: datetime,
+    service: str | None = "inactive",
+    units: dict[str, dict[str, str]] | None = None,
+) -> Any:
+    """``service`` None: the round service's state cannot be read (the clock is unknown)."""
+    answers = {rsi.STRADDLE_SERVICE: _STRADDLE_CLEAN, **(units or {})}
     timer = [
         {
             "next": _usec(next_fire),
@@ -182,9 +207,14 @@ def _runner(*, next_fire: datetime, service: str = "inactive") -> Any:
     def run(argv: list[str], timeout: float) -> CommandResult:
         if "list-timers" in argv:
             return CommandResult(0, json.dumps(straddle if rsi.STRADDLE_TIMER in argv else timer))
-        if "ExecMainStatus" in argv:
-            return CommandResult(0, "0\n")
+        prop = next((a for a in argv if a.startswith("--property=")), None)
+        if prop is not None:  # show_unit: one user unit, Key=Value lines
+            unit = answers.get(argv[3], _NOT_FOUND)
+            wanted = prop.removeprefix("--property=").split(",")
+            return CommandResult(0, "".join(f"{p}={unit[p]}\n" for p in wanted if p in unit))
         if "ActiveState" in argv:
+            if service is None:
+                return CommandResult(1, "", "Failed to connect to bus")
             return CommandResult(0, f"{service}\n")
         return CommandResult(1, "", f"unexpected {argv}")
 
@@ -192,8 +222,8 @@ def _runner(*, next_fire: datetime, service: str = "inactive") -> Any:
 
 
 class _Cursor:
-    def __init__(self, rows: list[tuple[Any, ...]], log: list[str]) -> None:
-        self.rows, self.log = rows, log
+    def __init__(self, conn: _Conn) -> None:
+        self.conn, self.db, self.sql = conn, conn.db, ""
 
     def __enter__(self) -> _Cursor:
         return self
@@ -202,15 +232,27 @@ class _Cursor:
         return None
 
     def execute(self, sql: str, params: Any = None) -> None:
-        self.log.append(" ".join(sql.split()))
+        self.sql = " ".join(sql.split())
+        with self.db.lock:
+            self.db.log.append(self.sql)
+        self.conn.log.append(self.sql)
+        self.conn.params.append(params)
 
     def fetchall(self) -> list[tuple[Any, ...]]:
-        return list(self.rows)
+        return list(self.db.answer(self.sql))
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        rows = self.fetchall()
+        return rows[0] if rows else None
 
 
 class _Conn:
-    def __init__(self, rows: list[tuple[Any, ...]], log: list[str]) -> None:
-        self.rows, self.log = rows, log
+    """One connection (one transaction): its own statement log, in order."""
+
+    def __init__(self, db: _Db) -> None:
+        self.db, self.autocommit = db, db.autocommit
+        self.log: list[str] = []
+        self.params: list[Any] = []
 
     def __enter__(self) -> _Conn:
         return self
@@ -219,17 +261,44 @@ class _Conn:
         return None
 
     def cursor(self) -> _Cursor:
-        return _Cursor(self.rows, self.log)
+        return _Cursor(self)
 
 
 class _Db:
-    """The archive's PG: one family_run read in a READ ONLY transaction, logged."""
+    """A PG fake: every statement is logged, per connection too. The archive's newest-verdict
+    probe is answered from ``rows``; any other SELECT by the first scripted needle it
+    contains, else by ``rows`` (the family_run rows)."""
 
-    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
-        self.rows, self.log = rows, []
+    def __init__(
+        self,
+        rows: list[tuple[Any, ...]] | None = None,
+        scripted: list[tuple[str, list[tuple[Any, ...]]]] | None = None,
+        *,
+        autocommit: bool = False,
+    ) -> None:
+        self.rows, self.scripted = list(rows or []), list(scripted or [])
+        self.autocommit = autocommit
+        self.log: list[str] = []
+        self.connections: list[_Conn] = []
+        self.lock = threading.Lock()
+
+    def answer(self, sql: str) -> list[tuple[Any, ...]]:
+        if sql.startswith("SET "):
+            return []
+        if sql.startswith("SELECT max(verdict_id), count(*) FROM ("):
+            return [(max((r[0] for r in self.rows), default=None), len(self.rows))]
+        return next((rows for needle, rows in self.scripted if needle in sql), self.rows)
 
     def get_connection(self) -> _Conn:
-        return _Conn(self.rows, self.log)
+        conn = _Conn(self)
+        with self.lock:
+            self.connections.append(conn)
+        return conn
+
+    def connection_running(self, prefix: str) -> _Conn:
+        """The one connection with a statement starting with ``prefix``."""
+        (conn,) = [c for c in self.connections if any(s.startswith(prefix) for s in c.log)]
+        return conn
 
 
 def _run_row(
@@ -305,7 +374,8 @@ def client(project_root: Path, seams: dict[str, Any], monkeypatch: pytest.Monkey
 
     reload_keys()
     reset_event_bus()
-    rsi._reset_rsi_cache()
+    # Every GET acquires afresh here; the single-flight TTL has its own test.
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
     return TestClient(create_app(project_root))
 
 
@@ -385,13 +455,53 @@ def test_round_1_crit_is_the_gates_own(
     assert {t["current"]["coverage"][0] for t in r["thetas"]} == {12}
     assert r["n_live"] == pg.maxstat_bounds(*_bounds_args(matrix))[2]
     delta = pg.PAIRED_GATE_V1.delta
-    gaps = []
+    gaps, control = [], []
     for t in r["thetas"]:
         c = t["current"]
         if c["lb"] is not None:
             assert c["lb_minus_delta"] == pytest.approx(c["lb"] - delta, abs=1e-12)
-            gaps.append(c["lb_minus_delta"])
+            (control if t["control"] else gaps).append(c["lb_minus_delta"])
+    # LIVE-2: the incumbent's identity copy is the control, never the "best" challenger.
+    assert [t["digest"] for t in r["thetas"] if t["control"]] == [IDENTITY]
     assert len(set(gaps)) > 1 and r["best_lb_minus_delta"] == max(gaps)
+    if control and control[0] > max(gaps):  # the control would have been "best"
+        assert r["best_lb_minus_delta"] != control[0]
+
+
+#: DESIGN §3e.2's per-θ pin: the pure-market θ's LB on the pre-fix matrix (F10).
+PRE_FIX_MARKET_LB = -10.533415699798283
+
+
+def test_one_thetas_lb_is_pinned_exactly(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    (r,) = _get(client)["rounds"]
+    (market,) = [t for t in r["thetas"] if t["digest12"] == "1cdc8ba5c14a"]
+    assert market["current"]["lb"] == pytest.approx(PRE_FIX_MARKET_LB, abs=1e-12)
+    judged = _gate_judged(project_root, seams["registry"], market["digest"], ROUND1_AT)
+    assert market["current"]["lb"] == judged.bound.lb
+
+
+@pytest.mark.parametrize("matrix", [PRE_FIX, G2A, IDENTITY_RULE], ids=["pre-fix", "g2a", "rule"])
+def test_the_newest_round_equals_the_paired_verdict_snapshot(
+    client, project_root, seams, matrix
+) -> None:
+    """F10: per θ, the newest round's {lb, method, passed, crit} is the snapshot
+    ``_paired_verdict`` itself returns (the θ-now column's source)."""
+    _write(project_root, _state({ROUND1_AT: matrix}))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    (r,) = _get(client)["rounds"]
+    t = T.WeatherTournament(state_path=project_root / T.WEATHER_VENUE_STATE_PATH)
+    t.trials_registry = seams["registry"]
+    spec = T.paired_gate_spec(t.PROMOTION_BAR)
+    for row in r["thetas"]:
+        snap = t._paired_verdict(row["name"], spec).snapshot["judged"]
+        c = row["current"]
+        assert (c["lb"], c["method"], c["passed"], c["crit"]) == (
+            snap["lb"],
+            snap["method"],
+            snap["passed"],
+            snap["crit"],
+        ), row["digest12"]
 
 
 def _bounds_args(matrix: dict[str, Any]) -> tuple[Any, Any, Any]:
@@ -525,15 +635,19 @@ def test_the_registry_unreadable_is_k_unreadable_not_an_error_page(
 
 def test_a_missing_state_is_an_error_never_an_empty_list(client, project_root) -> None:
     d = _get(client)
-    for section in ("rounds", "thetas"):
-        assert isinstance(d[section], dict) and d[section]["error"].startswith("state file missing")
-    assert d["provenance"]["state"]["exists"] is False
+    for section in ("rounds", "thetas", "timeline"):
+        assert d[section] == {"error": "weather_v3_state: state file missing"}
+    assert d["provenance"]["state"] == {
+        "source": "weather_v3_state",
+        "path": str(T.WEATHER_VENUE_STATE_PATH),
+        "exists": False,
+    }
 
 
 def test_the_state_file_is_never_written(client, project_root) -> None:
     path = _write(project_root, _state({ROUND1_AT: PRE_FIX}))
     before = (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns)
-    rsi._reset_rsi_cache()
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
     first = _get(client)
     second = _get(client)
     assert (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns) == before
@@ -577,7 +691,7 @@ def test_the_archive_is_read_read_only_and_a_difference_is_flagged(
     moved = sorted(judged)[0]
     judged[moved] = {**judged[moved], "lb": judged[moved]["lb"] - 0.5}
     seams["db"] = _Db([_run_row(781, ROUND1_AT, judged)])
-    rsi._reset_rsi_cache()
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
     (r,) = _get(client)["rounds"]
     states = {t["digest"]: t["archive_state"] for t in r["thetas"]}
     assert states[moved] == "differs"
@@ -589,11 +703,13 @@ def test_the_archive_is_read_read_only_and_a_difference_is_flagged(
         "decided_at": "2026-10-05 06:44:31+00",
         "state": "archived",
     }
-    assert seams["db"].log[:2] == [
-        "SET TRANSACTION READ ONLY",
-        "SET LOCAL statement_timeout = 10000",
-    ]
-    assert seams["db"].log[2].startswith("SELECT verdict_id")
+    # Two transactions, each READ ONLY: the cheap key probe at acquisition, and the full
+    # archive read only on the recompute.
+    for needle in ("SELECT max(verdict_id), count(*) FROM (", "SELECT verdict_id"):
+        conn = seams["db"].connection_running(needle)
+        assert conn.log[:2] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 10000"]
+        assert conn.log[2].startswith(needle)
+        assert conn.params[2] == (PROBE.PINNED_BAR_DIGEST,)
 
 
 def _g2a_round(client: Any, project_root: Path, seams: dict[str, Any]) -> dict[str, Any]:
@@ -614,7 +730,7 @@ def test_the_newest_verdict_of_a_round_wins_in_any_row_order(
     older = {**same, moved: {**same[moved], "lb": same[moved]["lb"] - 0.5}}
     rows = [_run_row(782, ROUND1_AT, same), _run_row(781, ROUND1_AT, older)]
     seams["db"] = _Db(rows[::-1] if ascending else rows)
-    rsi._reset_rsi_cache()
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
     (r,) = _get(client)["rounds"]
     assert r["archived"]["verdict_id"] == 782
     assert {t["archive_state"] for t in r["thetas"]} == {"same"}
@@ -633,10 +749,11 @@ def test_a_refused_run_is_never_read_as_a_run(
     first = _g2a_round(client, project_root, seams)
     row = _run_row(781, ROUND1_AT, _judged_as_current(first), reason_code=reason_code, extra=extra)
     seams["db"] = _Db([row])
-    rsi._reset_rsi_cache()
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
     (r,) = _get(client)["rounds"]
-    assert r["archived"]["state"] == "unreadable" and "refused" in r["archived"]["problem"]
-    assert {t["archive_state"] for t in r["thetas"]} == {"unreadable"}
+    assert r["archived"]["state"] == "refused"
+    assert r["archived"]["reason_code"] == reason_code  # a bounded identifier: shown
+    assert {t["archive_state"] for t in r["thetas"]} == {"refused"}
 
 
 def _bad_row(verdict_id: int, detail_type: str, detail: Any) -> tuple:
@@ -644,23 +761,27 @@ def _bad_row(verdict_id: int, detail_type: str, detail: Any) -> tuple:
 
 
 @pytest.mark.parametrize(
-    ("bad", "why"),
+    ("bad", "code"),
     [
-        (_bad_row(783, "string", "{}"), "a JSON string"),
-        (_bad_row(783, "object", {"as_of": "2026-10-05 06:44:27", "family": []}), "canonical"),
+        (_bad_row(783, "string", "{}"), "detail_not_object"),
+        (
+            _bad_row(783, "object", {"as_of": "2026-10-05 06:44:27", "family": []}),
+            "as_of_not_canonical",
+        ),
     ],
     ids=["jsonb-string", "non-canonical-as-of"],
 )
 def test_an_unreadable_newest_write_is_listed_never_dropped(
-    client, project_root, seams, bad, why
+    client, project_root, seams, bad, code
 ) -> None:
     first = _g2a_round(client, project_root, seams)
     seams["db"] = _Db([bad, _run_row(781, ROUND1_AT, _judged_as_current(first))])
-    rsi._reset_rsi_cache()
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
     d = _get(client)
-    (u,) = d["provenance"]["archive_unattributed"]
-    assert u["verdict_id"] == 783 and why in u["why"]
-    assert d["provenance"]["archive_newest_unreadable"] is True
+    assert d["provenance"]["archive_unattributed"] == [{"verdict_id": 783, "code": code}]
+    # The probe's own pick_run: a malformed row written after the chosen one is its corrupt row.
+    assert PROBE.pick_run(seams["db"].rows)["corrupt_row"]["verdict_id"] == 783
+    assert d["provenance"]["archive_newest_unreadable"] == {"verdict_id": 783, "code": code}
     assert d["rounds"][0]["archived"]["verdict_id"] == 781  # history stays readable
 
 
@@ -669,10 +790,11 @@ def test_an_unreadable_older_write_is_listed_but_not_newest(client, project_root
     first = _g2a_round(client, project_root, seams)
     rows = [_run_row(781, ROUND1_AT, _judged_as_current(first)), _bad_row(779, "string", "{}")]
     seams["db"] = _Db(rows)
-    rsi._reset_rsi_cache()
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
     p = _get(client)["provenance"]
     assert [u["verdict_id"] for u in p["archive_unattributed"]] == [779]
-    assert p["archive_newest_unreadable"] is False
+    assert PROBE.pick_run(rows)["corrupt_row"] is None
+    assert p["archive_newest_unreadable"] is None
 
 
 def test_a_new_archived_verdict_invalidates_the_cache(client, project_root, seams) -> None:
@@ -680,7 +802,7 @@ def test_a_new_archived_verdict_invalidates_the_cache(client, project_root, seam
     first = _g2a_round(client, project_root, seams)
     judged = _judged_as_current(first)
     seams["db"] = _Db([_run_row(780, ROUND1_AT, dict.fromkeys(judged))])
-    rsi._reset_rsi_cache()
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
     assert _get(client)["rounds"][0]["archived"]["verdict_id"] == 780
     seams["db"] = _Db(
         [_run_row(781, ROUND1_AT, judged), _run_row(780, ROUND1_AT, dict.fromkeys(judged))]
@@ -728,6 +850,148 @@ def test_the_numbers_freeze_while_the_round_runs(client, project_root, seams) ->
     assert after["rounds"][0]["crit"] == pytest.approx(G2A_CRIT, abs=1e-9)
 
 
+@pytest.mark.parametrize(
+    ("service", "error"),
+    [
+        ("activating", "round running; no stable snapshot"),
+        (None, "round clock unknown; no stable snapshot"),
+    ],
+    ids=["running", "clock-unknown"],
+)
+def test_a_cold_start_while_frozen_computes_nothing(
+    client, project_root, seams, monkeypatch, service, error
+) -> None:
+    """F1: the freeze fails CLOSED. With the round running, or its clock unreadable, and no
+    stable snapshot yet, the route serves an error and never computes."""
+    calls: list[str] = []
+    monkeypatch.setattr(rsi, "compute_gate", lambda *a, **k: calls.append("compute"))
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC), service=service
+    )
+    d = _get(client)
+    assert d["frozen"] is True
+    assert d["rounds"] == d["thetas"] == {"error": error}
+    assert calls == []
+
+
+def test_the_frozen_page_is_the_snapshot_with_its_own_provenance_and_clock(
+    client, project_root, seams
+) -> None:
+    """F1: frozen numbers carry the provenance they were computed from, and the flip
+    projection uses the clock of that snapshot, not the running round's."""
+    path = _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    stable = _get(client)
+    path.write_text(json.dumps(_state({ROUND1_AT: PRE_FIX})))
+    seams["runner"] = _runner(next_fire=datetime(2026, 10, 19, 6, 50, tzinfo=UTC), service=None)
+    frozen = _get(client)
+    assert (
+        frozen["frozen"] is True and frozen["frozen_reason"] == "the round clock could not be read"
+    )
+    for key in ("state", "cache_key", "computed_at", "acquired_at"):
+        assert frozen["provenance"][key] == stable["provenance"][key], key
+    assert frozen["provenance"]["state"]["sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()
+    flips = {t["digest12"]: t["earliest_flip"]["at"] for t in frozen["thetas"]}
+    assert {flips[d] for d in IDENTITY_RULE_PASS} == {"2026-10-19T06:30:00+00:00"}  # the 10-12 draw
+
+
+def test_the_numbers_are_parsed_from_the_bytes_they_are_hashed_from(
+    client, project_root, seams, monkeypatch
+) -> None:
+    """F2: one read. The state on disk changes after acquisition read it; the numbers and the
+    sha256 shown are both the acquired bytes'."""
+    acquired = json.dumps(_state({ROUND1_AT: G2A})).encode()
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))  # what a second read would see
+    monkeypatch.setattr(rsi, "_read_state_bytes", lambda path: acquired)
+    seams["registry"] = _Registry(G2A["b_ch"])
+    d = _get(client)
+    assert d["rounds"][0]["crit"] == pytest.approx(G2A_CRIT, abs=1e-9)
+    assert d["provenance"]["state"]["sha256"] == hashlib.sha256(acquired).hexdigest()
+
+
+def test_one_acquisition_serves_repeated_and_concurrent_reads(
+    project_root, seams, monkeypatch
+) -> None:
+    """F3: the clock, state, registry and newest-verdict reads run once per TTL, however many
+    callers ask, sequentially or at the same time."""
+    calls: list[str] = []
+    real = rsi.acquire
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        calls.append("acquire")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rsi, "acquire", counting)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rsi._reset_rsi_cache()  # the real TTL
+
+    async def many() -> list[dict[str, Any]]:
+        first = await asyncio.gather(*(rsi.build_rsi_weather(project_root) for _ in range(4)))
+        again = await rsi.build_rsi_weather(project_root)
+        return [*first, again]
+
+    reads = asyncio.run(many())
+    assert calls == ["acquire"]
+    assert {r["provenance"]["cache_key"] for r in reads} == {reads[0]["provenance"]["cache_key"]}
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+
+
+def test_a_slow_gate_read_times_out_and_its_result_serves_the_next_read(
+    project_root, seams, monkeypatch
+) -> None:
+    """F4: the compute is bounded; the timed-out computation keeps running and is awaited by
+    the next read instead of being started twice."""
+    calls: list[str] = []
+    done = threading.Event()
+    real = rsi._gate_sections
+
+    def slow(*args: Any) -> Any:
+        calls.append("compute")
+        time.sleep(0.4)
+        try:
+            return real(*args)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(rsi, "_gate_sections", slow)
+    monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+
+    async def twice() -> tuple[dict[str, Any], dict[str, Any]]:
+        first = await rsi.build_rsi_weather(project_root)
+        assert not done.is_set()  # it timed out while still running
+        while not done.is_set():
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05)  # let the worker's result reach its future
+        return first, await rsi.build_rsi_weather(project_root)
+
+    first, second = asyncio.run(twice())
+    assert first["rounds"] == {"error": "timeout: the gate read did not finish in 0 s"}
+    assert second["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+    assert calls == ["compute"]
+
+
+def test_a_digest_less_family_row_invalidates_the_cache(client, project_root, seams) -> None:
+    """F6: K counts a family row without a digest on its own; the key covers it."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert _get(client)["provenance"]["k"] == 12
+    registry = _Registry(PRE_FIX["b_ch"])
+    plain = registry.list_all
+    extra = SimpleNamespace(
+        model_id="weather_blend_nodigest",
+        domain="weather",
+        version=1,
+        tags=[wp.FAMILY_TAG],
+        metrics={},
+        status="experimental",
+    )
+    registry.list_all = lambda domain=None: [*plain(domain), extra]  # type: ignore[method-assign]
+    seams["registry"] = registry
+    assert _get(client)["provenance"]["k"] == 13
+
+
 def test_computed_at_changes_iff_the_gate_sections_were_recomputed(
     client, project_root, seams
 ) -> None:
@@ -754,18 +1018,38 @@ def test_the_clock_reads_the_timer_draw(client, project_root, seams) -> None:
 
 
 @pytest.mark.parametrize(
-    ("streak", "next_round", "expected"),
+    ("streak", "next_round", "start", "end"),
     [
-        (0, datetime(2026, 10, 19, 6, 50, tzinfo=UTC), "2026-11-02T06:50:00+00:00"),
-        (1, datetime(2026, 10, 12, 6, 49, tzinfo=UTC), "2026-10-19T06:49:00+00:00"),
-        (0, datetime(2026, 10, 12, 6, 49, tzinfo=UTC), "2026-10-26T06:49:00+00:00"),
-        (2, datetime(2026, 10, 19, 6, 50, tzinfo=UTC), "2026-10-19T06:50:00+00:00"),
+        # Across the 2026-11-01 DST end: Mon 11-02 02:30-03:00 EST is 07:30-08:00Z.
+        (
+            0,
+            datetime(2026, 10, 19, 6, 50, tzinfo=UTC),
+            "2026-11-02T07:30:00+00:00",
+            "2026-11-02T08:00:00+00:00",
+        ),
+        # Still EDT: 02:30-03:00 local is 06:30-07:00Z.
+        (
+            1,
+            datetime(2026, 10, 12, 6, 49, tzinfo=UTC),
+            "2026-10-19T06:30:00+00:00",
+            "2026-10-19T07:00:00+00:00",
+        ),
+        (
+            0,
+            datetime(2026, 10, 12, 6, 49, tzinfo=UTC),
+            "2026-10-26T06:30:00+00:00",
+            "2026-10-26T07:00:00+00:00",
+        ),
+        # One round to go: the timer's own draw, no window.
+        (2, datetime(2026, 10, 19, 6, 50, tzinfo=UTC), "2026-10-19T06:50:00+00:00", None),
     ],
-    ids=["round-2-failed", "round-1-passed", "persisted-zero", "one-to-go"],
+    ids=["round-2-failed-across-dst", "round-1-passed", "persisted-zero", "one-to-go"],
 )
-def test_earliest_flip(streak: int, next_round: datetime, expected: str) -> None:
+def test_earliest_flip_is_the_timers_window_in_new_york(
+    streak: int, next_round: datetime, start: str, end: str | None
+) -> None:
     flip = rsi.earliest_flip(streak, 3, next_round)
-    assert flip["status"] == "projection" and flip["at"] == expected
+    assert (flip["status"], flip["at"], flip["window_end"]) == ("projection", start, end)
     assert flip["rounds_needed"] == 3 - streak
 
 
@@ -773,6 +1057,7 @@ def test_earliest_flip_edges() -> None:
     assert rsi.earliest_flip(3, 3, None)["status"] == "streak_complete"
     assert rsi.earliest_flip(0, 3, None) == {
         "at": None,
+        "window_end": None,
         "status": "unknown",
         "rounds_needed": 3,
         "detail": "the next round's time is unknown",
@@ -794,13 +1079,14 @@ def test_round_2_failing_resets_every_streak_and_the_flip_moves_to_11_02(
     client, project_root, seams
 ) -> None:
     """The identity rule passes 9 θ in round 1 (streak 1 → flip 10-19); a round 2 that fails
-    every θ resets every streak, so with the next round on 10-19 the earliest flip is 11-02."""
+    every θ resets every streak, so with the next round on 10-19 the earliest flip is the
+    11-02 round (07:30-08:00Z, past the DST end). The control is never projected."""
     _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
     seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
     before = {t["digest12"]: t for t in _get(client)["thetas"]}
     assert sorted(d for d, t in before.items() if t["streak"] == 1) == IDENTITY_RULE_PASS
     assert {before[d]["earliest_flip"]["at"] for d in IDENTITY_RULE_PASS} == {
-        "2026-10-19T06:49:40+00:00"
+        "2026-10-19T06:30:00+00:00"
     }
 
     _write(project_root, _state({ROUND1_AT: IDENTITY_RULE, ROUND2_AT: _failing_round_2()}))
@@ -809,7 +1095,237 @@ def test_round_2_failing_resets_every_streak_and_the_flip_moves_to_11_02(
     assert [r["round_at"] for r in d["rounds"]] == [ROUND1_AT, ROUND2_AT]
     assert d["rounds"][1]["n_pass"] == 0
     assert {t["streak"] for t in d["thetas"]} == {0}
-    assert {t["earliest_flip"]["at"] for t in d["thetas"]} == {"2026-11-02T06:51:00+00:00"}
+    flips = {t["digest"]: t["earliest_flip"] for t in d["thetas"]}
+    assert flips.pop(IDENTITY)["status"] == "not_eligible"
+    assert {(f["at"], f["window_end"]) for f in flips.values()} == {
+        ("2026-11-02T07:30:00+00:00", "2026-11-02T08:00:00+00:00")
+    }
+
+
+# ---------------------------------------------------------------- the timeline (F5)
+
+
+def _tombstone(verdict_id: int, as_of: str) -> tuple:
+    """The writer's own refusal tombstone (``WeatherTournament._write_refused_run``)."""
+    detail = {"as_of": as_of, "refused": "no_baseline_round", "detail": "no baseline round"}
+    return (
+        verdict_id,
+        "refused:no_baseline_round",
+        "object",
+        detail,
+        {"bar_digest": PROBE.PINNED_BAR_DIGEST},
+        "2026-10-12 06:50:02+00",
+        f"weekly_run:weather:x:{as_of}:y",
+    )
+
+
+def test_a_refusal_tombstone_is_a_round_in_the_timeline(client, project_root, seams) -> None:
+    """Round 1 scored in the state; round 2 exists only as the archive's refusal tombstone.
+    It is in the timeline as the latest ATTEMPTED round, round 1 stays the latest SCORED."""
+    first = _g2a_round(client, project_root, seams)
+    seams["db"] = _Db(
+        [_tombstone(782, ROUND2_AT), _run_row(781, ROUND1_AT, _judged_as_current(first))]
+    )
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    d = _get(client)
+    r1, r2 = d["rounds"]
+    assert (r1["round_at"], r1["in_state"], r1["archived"]["state"]) == (
+        ROUND1_AT,
+        True,
+        "archived",
+    )
+    assert (r2["round_at"], r2["in_state"], r2["n_judged"]) == (ROUND2_AT, False, 0)
+    assert r2["archived"] == {
+        "verdict_id": 782,
+        "reason_code": "refused:no_baseline_round",
+        "decided_at": "2026-10-12 06:50:02+00",
+        "state": "refused",
+        "refused": "no_baseline_round",
+    }
+    assert {t["current"]["state"] for t in r2["thetas"]} == {"no_record"}
+    assert d["timeline"] == {
+        "latest_attempted": ROUND2_AT,
+        "latest_scored": ROUND1_AT,
+        "newest_in_state": ROUND1_AT,
+        "newest_in_archive": ROUND2_AT,
+        "archive_newer_than_state": True,
+    }
+
+
+def test_the_timeline_without_an_archive_is_the_states(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert _get(client)["timeline"] == {
+        "latest_attempted": ROUND1_AT,
+        "latest_scored": ROUND1_AT,
+        "newest_in_state": ROUND1_AT,
+        "newest_in_archive": None,
+        "archive_newer_than_state": False,
+    }
+
+
+# ---------------------------------------------------------------- redaction (F9), PG guard
+
+
+def test_an_unreadable_state_leaks_no_path(client, project_root, seams, monkeypatch) -> None:
+    def denied(path: Path) -> bytes:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(rsi, "_read_state_bytes", denied)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    res = _get(client)
+    body = json.dumps(res)
+    assert str(project_root) not in body and "Permission denied" not in body
+    assert res["rounds"]["error"].startswith("weather_v3_state: state unreadable (internal error")
+
+
+def test_free_text_in_an_archive_row_never_reaches_the_page(client, project_root, seams) -> None:
+    """Refusal reasons, corrupt shapes and malformed as_of values are logged, not served."""
+    first = _g2a_round(client, project_root, seams)
+    secret = "PRIVATE-NOTE operator only"
+    corrupt = _run_row(781, ROUND1_AT, _judged_as_current(first))
+    corrupt[3]["family"][0]["name"] = 7  # a shape problem carrying the row's own text
+    corrupt[3]["family"][0]["judged"] = {"note": secret}
+    rows = [
+        _bad_row(784, "object", {"as_of": f"{secret} 2026", "family": []}),
+        (
+            783,
+            f"refused:{secret}",
+            "object",
+            {"as_of": ROUND2_AT, "refused": secret},
+            {},
+            None,
+            "k",
+        ),
+        corrupt,
+    ]
+    seams["db"] = _Db(rows)
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    d = _get(client)
+    assert secret not in json.dumps(d)
+    r1, r2 = d["rounds"]
+    assert r1["archived"]["state"] == "corrupt" and r1["archived"]["code"] == "shape_problem"
+    assert r2["archived"]["state"] == "refused" and "refused" not in r2["archived"]
+    assert r2["archived"]["reason_code"] is None
+    assert d["provenance"]["archive_unattributed"] == [
+        {"verdict_id": 784, "code": "as_of_not_canonical"}
+    ]
+
+
+def test_an_autocommit_connection_is_refused(client, project_root, seams) -> None:
+    """SET TRANSACTION would cover only itself on an autocommit connection: refused, and the
+    current column still renders."""
+    seams["db"] = _Db([], autocommit=True)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    d = _get(client)
+    assert d["rounds"][0]["archived"]["state"] == "error"
+    assert d["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+    assert all(c.log == [] for c in seams["db"].connections)  # not one statement ran
+
+
+# ---------------------------------------------------------------- SHOULD items
+
+
+@pytest.mark.parametrize(
+    ("unit", "meaning"),
+    [
+        (_STRADDLE_CLEAN, "clean"),
+        ({**_STRADDLE_CLEAN, "ExecMainStatus": "42"}, "detected and paged"),
+        (
+            {**_STRADDLE_CLEAN, "Result": "exit-code", "ExecMainStatus": "1"},
+            "broken (Result=exit-code, exit 1)",
+        ),
+        ({**_STRADDLE_CLEAN, "ExecMainStartTimestamp": ""}, "never run"),
+        (_NOT_FOUND, "unread"),
+    ],
+    ids=["clean", "paged", "broken", "never-run", "not-found"],
+)
+def test_the_straddle_reads_result_and_start_not_the_status_alone(
+    client, project_root, seams, unit, meaning
+) -> None:
+    """LIVE-3: Result decides success (SuccessExitStatus=0 42); a unit that never started is
+    not "clean"."""
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC), units={rsi.STRADDLE_SERVICE: unit}
+    )
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert _get(client)["clock"]["straddle"]["last_exit_meaning"] == meaning
+
+
+def test_a_decided_g6_shows_the_note_not_r2_unmeasured(
+    client, project_root, seams, monkeypatch
+) -> None:
+    """FAITH-3: G2-G5 met leaves r2_unmeasured off-round (only the round reads R2)."""
+    real = T.WeatherTournament._paired_verdict
+
+    def g6(self: Any, name: str, spec: Any) -> Any:
+        v = real(self, name, spec)
+        return dataclasses.replace(v, code=pg.R2_UNMEASURED) if name.endswith("1cdc8ba5c14a") else v
+
+    monkeypatch.setattr(T.WeatherTournament, "_paired_verdict", g6)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    notes = {t["digest12"]: t["code_note"] for t in _get(client)["thetas"]}
+    assert notes.pop("1cdc8ba5c14a") == rsi._G6_NOTE
+    assert set(notes.values()) == {None}
+
+
+def test_a_flip_is_projected_only_for_a_theta_that_can_flip(client, project_root, seams) -> None:
+    """FAITH-7: the control, an inactive θ and a held shadow tier are labelled, not projected."""
+    state = _state({ROUND1_AT: IDENTITY_RULE})
+    inactive = _name(IDENTITY_RULE_PASS_DIGESTS[0])
+    state["challengers"][inactive]["active"] = False
+    _write(project_root, state)
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    flips = {t["name"]: t["earliest_flip"] for t in _get(client)["thetas"]}
+    assert flips[_name(IDENTITY)] == {
+        "at": None,
+        "status": "not_eligible",
+        "detail": "the incumbent's identity copy (control): it cannot beat itself",
+    }
+    assert flips[inactive]["detail"] == "inactive in the tournament"
+    holder = SimpleNamespace(
+        model_id="weather_v2_shadow",
+        domain="weather",
+        version=3,
+        tags=[],
+        metrics={},
+        status="shadow_production",
+    )
+    registry = _Registry(IDENTITY_RULE["b_ch"])
+    plain = registry.list_all
+    registry.list_all = lambda domain=None: [*plain(domain), holder]  # type: ignore[method-assign]
+    seams["registry"] = registry
+    held = {t["earliest_flip"]["detail"] for t in _get(client)["thetas"] if not t["control"]}
+    assert held == {
+        "inactive in the tournament",
+        "withheld: the weather shadow tier is held by weather_v2_shadow",
+    }
+
+
+def test_the_round_summary_names_zero_se_and_mixed_methods() -> None:
+    """FAITH-8 and T4, on the summary itself."""
+    zero = {"method": "maxstat", "detail": "", "lb_reason": rsi._ZERO_SE_REASON}
+    assert rsi._round_summary([zero, zero], [])["crit_reason"] == "no θ is live (zero se)"
+    live = {
+        "method": "maxstat",
+        "detail": "bootstrap-t max-stat over 12 of 12 θ",
+        "lb_reason": None,
+    }
+    bonf = {"method": "bonferroni", "detail": "", "lb_reason": None}
+    mixed = rsi._round_summary([live, bonf], [])
+    assert (mixed["method"], mixed["methods"]) == ("mixed", ["bonferroni", "maxstat"])
+    assert mixed["crit_reason"] == "the gate fell back to Bonferroni: no max-stat crit"
+
+
+def test_the_gates_detail_carries_the_live_theta_count_the_route_parses(
+    project_root, seams
+) -> None:
+    """n_live is parsed from the gate's own detail: pin that format on the gate itself."""
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+    judged = _gate_judged(
+        project_root, _Registry(IDENTITY_RULE["b_ch"]), IDENTITY_RULE_PASS_DIGESTS[0], ROUND1_AT
+    )
+    m = rsi._N_LIVE_RE.search(judged.bound.detail)
+    assert m is not None and (int(m.group(1)), int(m.group(2))) == (11, 12)
 
 
 # ---------------------------------------------------------------- provenance
