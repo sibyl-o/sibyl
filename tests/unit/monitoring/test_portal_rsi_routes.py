@@ -1980,6 +1980,22 @@ def test_the_redactor_keeps_unit_names_and_tickers() -> None:
     assert rsi._redact(text) == text
     plain = "monkey=1 turkey: 2 the key round is next; task-1234 failed"
     assert rsi._redact(plain) == plain  # a credential word inside a word is not a key
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("SLACK_TOKEN_V2=zzz999 rotated", "<redacted> rotated"),  # a _suffix after the word
+        ("ACCESS_KEYS: k1,k2 listed", "<redacted> listed"),  # a plural
+        ("ssh mongodb+srv://u:p@db/x failed", "ssh <url> failed"),  # a scheme with +
+        ("sk-abcdefgh12345678 revoked", "<redacted> revoked"),
+        ("github_pat_11ABCDEFG_xyz revoked", "<redacted> revoked"),
+        ("Basic dXNlcjpwYXNz= sent", "<redacted> sent"),
+    ],
+    ids=["suffix", "plural", "scheme-plus", "sk", "github-pat", "basic"],
+)
+def test_each_redaction_arm(text: str, expected: str) -> None:
+    assert rsi._redact(text) == expected
     assert rsi._redact("x" * 400).endswith("…") and len(rsi._redact("x" * 400) or "") == 300
 
 
