@@ -3714,7 +3714,8 @@ paths:
         Clears the strategy's halt file and its paper-state `kill_switch.triggered`.
         REFUSED (409) for a weather book (`scripts/check_r3.py` `BOOKS`), in any spelling
         (book, ledger domain, `paper_<x>`, checkpoint stem, or any name containing
-        "weather"): the dashboard never clears a weather book's kill switch. A daily
+        "weather"): `clear_halt` never clears a weather book's kill switch, for any
+        caller (the dashboard, MCP, Slack, the CLI). A daily
         drawdown / daily-loss trip resets through #2501's gated path,
         `scripts/paper_killswitch_daily_reset.py`; any other weather trip or halt file is
         an operator's decision outside the dashboard. A refusal spends no rate limit.

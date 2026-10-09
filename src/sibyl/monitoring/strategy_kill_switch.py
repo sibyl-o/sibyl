@@ -142,9 +142,11 @@ def _resolve_paper_state_path(strategy: str) -> Path | None:
 
 
 #: The weather books (``scripts/check_r3.py``'s ``BOOKS``, pinned to it by a test):
-#: (book, ledger domain, the checkpoint its config names). The dashboard never clears a
-#: weather book's kill switch: a daily-limit trip resets through #2501's gated path, and
-#: any other weather trip or halt is an operator's decision, made outside the dashboard.
+#: (book, ledger domain, the checkpoint its config names). :func:`clear_halt` never
+#: clears a weather book's kill switch, whoever calls it (the dashboard and MCP, Slack
+#: ``/sibyl resume``, ``sibyl kill-switches clear``, the halt scrubber): a daily-limit
+#: trip resets through #2501's gated path, and any other weather trip or halt is an
+#: operator's decision, made by hand. There is no override.
 WEATHER_BOOKS: tuple[tuple[str, str, str], ...] = (
     ("paper-weather", "weather", "paper_state_weather_v2.json"),
     ("paper-weather-ensemble", "weather_ensemble", "paper_weather_ensemble_state.json"),
@@ -185,16 +187,21 @@ def weather_book_for(strategy: str) -> str | None:
     return None
 
 
+class WeatherClearRefused(RuntimeError):
+    """:func:`clear_halt` refused a weather book; ``str(exc)`` says what to do instead."""
+
+
 def weather_clear_refusal(strategy: str) -> str | None:
-    """Why the dashboard refuses to clear ``strategy``'s kill switch, or None."""
+    """Why :func:`clear_halt` refuses ``strategy``'s kill switch, or None."""
     book = weather_book_for(strategy)
     if book is None:
         return None
     return (
         f"refused: {strategy!r} is {book if book.startswith('a ') else 'the ' + book + ' book'}, "
-        "whose kill switch the dashboard does not clear. A daily drawdown / daily-loss "
-        f"trip resets through #2501's gated path, {WEATHER_RESET_PATH}; any other weather "
-        "trip or halt file is an operator's decision, made outside the dashboard."
+        "whose kill switch is never cleared by clear_halt (the dashboard, MCP, Slack and "
+        "the CLI all refuse). A daily drawdown / daily-loss trip resets through #2501's "
+        f"gated path, {WEATHER_RESET_PATH}; any other weather trip or halt file is an "
+        "operator's decision, made by hand."
     )
 
 
@@ -240,7 +247,15 @@ def clear_halt(strategy: str, reason: str = "operator_cleared") -> bool:
          button looked functional but didn't reset state.
 
     This function now clears BOTH. Returns True if anything was cleared.
+
+    Raises :class:`WeatherClearRefused` for a weather book (:data:`WEATHER_BOOKS`, or any
+    identifier that says "weather") before touching any file: this is the one choke
+    point every clear path goes through (PR-S).
     """
+    refusal = weather_clear_refusal(strategy)
+    if refusal is not None:
+        logger.warning("kill-switch clear refused: %s — %s", strategy, refusal)
+        raise WeatherClearRefused(refusal)
     cleared_anything = False
 
     # 1. Halt file (manual halts).

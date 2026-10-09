@@ -43,9 +43,7 @@ logger = logging.getLogger(__name__)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
 
-def _fetch_recent_risk_events(
-    domains: list[str], window_hours: int = 24
-) -> dict[str, list[str]]:
+def _fetch_recent_risk_events(domains: list[str], window_hours: int = 24) -> dict[str, list[str]]:
     """Return ``{lowercase_domain: [channel, ...]}`` for recent risk evidence.
 
     Looks for ``sibyl_events`` rows where ``channel`` is in the
@@ -171,7 +169,7 @@ def scrub(
         dry_run: If True, log what would be cleared but make no changes.
     """
     from sibyl.monitoring.decision_support import list_active_halts
-    from sibyl.monitoring.strategy_kill_switch import clear_halt
+    from sibyl.monitoring.strategy_kill_switch import WeatherClearRefused, clear_halt
 
     min_age_s = int(min_age_hours * 3600)
     paper_states = _load_paper_states()
@@ -234,7 +232,17 @@ def scrub(
             )
             continue
 
-        cleared = clear_halt(halt.strategy, reason="auto_clear_stale")
+        try:
+            cleared = clear_halt(halt.strategy, reason="auto_clear_stale")
+        except WeatherClearRefused as exc:
+            # A weather book is never cleared by clear_halt (PR-S): kept, and the run
+            # goes on to the other halts.
+            decision["action"] = "skip"
+            decision["skip_reason"] = "weather_book"
+            n_skipped += 1
+            logger.info("stale halt kept (weather book): %s — %s", halt.strategy, exc)
+            decisions.append(decision)
+            continue
         if cleared:
             n_cleared += 1
             decision["action"] = "cleared"

@@ -191,7 +191,7 @@ exports `=1`, so a hand-run worker opens PRs without merging them.
 | `[needs-human]` draft PRs piling up | Gate stayed red after `SIBYL_AUTODEV_MAX_ITERS` (default 4) fix-up turns | Open the PR's `<details>` gate tail, fix by hand or bump `MAX_ITERS`. |
 | Task stuck `in_progress`, no progress in logs | Worker waiting out a Max-plan **usage limit** (by design) | Expected — it sleeps to reset, bounded by `SIBYL_AUTODEV_MAX_WAIT_S` (8h), then requeues `retry=True`. Check the log for `rate_limit`. |
 | Worker exits 3 immediately | `SIBYL_DISPATCH_WORKER` not `1` | Set it (the unit/supervisor do; hand-runs need it or `--force`). |
-| PR opened but never merges | Diff not safe-path, or CI red, or `AUTOMERGE` off | Non-safe diffs are tap-to-approve via Telegram → `pr_merge_consumer`. Check `gh pr checks`. |
+| PR opened but never merges | Diff not safe-path, or CI red, or `AUTOMERGE` off | Non-safe diffs are tap-to-approve via Telegram → `pr_merge_consumer`, which merges only through `merge_gate.gated_merge`: outside the quiet windows, with a `PANEL-VERDICT: MERGEABLE` for the current head (else the action records the refusal; confirm again later). Check `gh pr checks`. |
 | launchd never starts the script | Bad path / PATH in plist | Read `auto-dev.launchd.log`; fix absolute paths; `kickstart -k`. |
 | Lockfile churn in a PR diff | `uv run` rewrote `uv.lock` | Worker discards lock churn + sets `UV_FROZEN=1`; confirm the env var is exported. |
 | Same task retried forever | — | It won't: `fail(retry=True)` stops at `MAX_RETRIES` (2), then terminal. |

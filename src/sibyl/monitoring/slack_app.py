@@ -492,10 +492,17 @@ def halt_strategy(strategy: str, *, actor: str) -> dict[str, Any]:
 
 
 def resume_strategy(strategy: str, *, actor: str) -> dict[str, Any]:
-    """Clear the per-strategy halt + write audit."""
+    """Clear the per-strategy halt + write audit.
+
+    A weather book is refused by ``clear_halt`` itself (PR-S): the refusal is audited
+    and returned as ``error``, and nothing is cleared."""
     from sibyl.monitoring import strategy_kill_switch as sks
 
-    cleared = sks.clear_halt(strategy, reason=f"manual via slack actor={actor}")
+    try:
+        cleared = sks.clear_halt(strategy, reason=f"manual via slack actor={actor}")
+    except sks.WeatherClearRefused as exc:
+        write_audit(actor=actor, action="resume", target=strategy, extra={"refused": str(exc)})
+        return {"ok": False, "strategy": strategy, "error": str(exc)}
     write_audit(
         actor=actor,
         action="resume",
@@ -717,14 +724,15 @@ def _register_handlers(bolt: Any) -> None:
         meta = json.loads(body["view"]["private_metadata"])
         strategy = meta["strategy"]
         actor = body["user"]["id"]
-        resume_strategy(strategy, actor=actor)
+        result = resume_strategy(strategy, actor=actor)
+        if "error" in result:
+            text = f":no_entry: <@{actor}> resume of `{strategy}` refused: {result['error']}"
+        else:
+            text = f":white_check_mark: <@{actor}> resumed strategy `{strategy}`"
         channel = os.environ.get("SLACK_CHANNEL_OPS", "").strip()
         if channel:
             try:
-                await client.chat_postMessage(
-                    channel=channel,
-                    text=f":white_check_mark: <@{actor}> resumed strategy `{strategy}`",
-                )
+                await client.chat_postMessage(channel=channel, text=text)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ops channel post failed: %s", exc)
 

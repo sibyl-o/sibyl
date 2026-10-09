@@ -540,12 +540,12 @@ def test_a_safe_merge_refusal_is_reported_not_merged(client, monkeypatch, panel_
 
 
 def test_a_merge_whose_panel_check_cannot_load_is_refused(client, monkeypatch, panel_authors):
-    from sibyl.monitoring import portal_routes
+    from sibyl.monitoring import merge_gate
 
     def broken():
         raise ImportError("no _claude_hook_common")
 
-    monkeypatch.setattr(portal_routes, "_action_predicates", broken)
+    monkeypatch.setattr(merge_gate, "action_predicates", broken)
     fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/prs/123/merge")
@@ -571,10 +571,10 @@ def _predicates(verdict):
 def test_the_merge_endpoint_decides_on_the_predicate_modules_verdict(client, monkeypatch):
     """Driven through the endpoint: the 409 carries the module's own reason, the call
     hands it the PR's data and the module's allowlist, and a pass merges."""
-    from sibyl.monitoring import portal_routes
+    from sibyl.monitoring import merge_gate
 
     module, seen = _predicates((False, "0123456", "SENTINEL-REASON"))
-    monkeypatch.setattr(portal_routes, "_action_predicates", lambda: module)
+    monkeypatch.setattr(merge_gate, "action_predicates", lambda: module)
     fake = FakeExec({"pr view": _pr(), "safe-merge.sh": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/prs/123/merge")
@@ -583,34 +583,34 @@ def test_the_merge_endpoint_decides_on_the_predicate_modules_verdict(client, mon
     assert fake.ran("safe-merge.sh") == []
 
     module, _ = _predicates((True, "0123456", "ok"))
-    monkeypatch.setattr(portal_routes, "_action_predicates", lambda: module)
+    monkeypatch.setattr(merge_gate, "action_predicates", lambda: module)
     r = client.post("/api/portal/prs/123/merge")
     assert r.status_code == 200 and r.json()["ok"] is True
     assert len(fake.ran("safe-merge.sh")) == 1
 
 
 def test_a_merge_whose_verdict_raises_is_refused(client, monkeypatch):
-    from sibyl.monitoring import portal_routes
+    from sibyl.monitoring import merge_gate
 
     module, _ = _predicates(RuntimeError("bad record"))
-    monkeypatch.setattr(portal_routes, "_action_predicates", lambda: module)
+    monkeypatch.setattr(merge_gate, "action_predicates", lambda: module)
     fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/prs/123/merge")
-    # _safe_error masks the exception's text behind an id; the refusal is what matters.
+    # The exception's text is masked behind an id; the refusal is what matters.
     assert r.status_code == 409 and "check could not run (" in r.json()["detail"]
     assert fake.ran("safe-merge.sh") == []
 
 
-def test_the_predicates_load_from_scripts_and_leave_sys_path_alone():
-    from sibyl.monitoring import portal_routes
+def test_the_predicates_load_from_scripts_and_leave_sys_path_alone(monkeypatch):
+    from sibyl.monitoring import merge_gate
 
-    portal_routes._action_predicates_module = None
+    monkeypatch.setattr(merge_gate, "_action_predicates_module", None)
     before = list(sys.path)
-    module = portal_routes._action_predicates()
+    module = merge_gate.action_predicates()
     assert sys.path == before
     assert Path(module.__file__) == REPO_ROOT / "scripts" / "_claude_action_predicates.py"
-    assert portal_routes._action_predicates() is module  # loaded once
+    assert merge_gate.action_predicates() is module  # loaded once
 
 
 # ── rerun-failed: quiet windows, then one CI run at a time ────────────────────────────
@@ -790,3 +790,287 @@ def test_each_spelling_names_its_own_weather_book(strategy, book):
 def test_an_unknown_weather_name_is_refused_by_the_catch_all(client, project_root):
     r = client.post("/api/portal/clear-killswitch", json={"strategy": "weather_v1"})
     assert r.status_code == 409 and "'weather_v1' is a weather book" in r.json()["detail"]
+
+
+# ── the ChatOps-confirmed merge goes through the SAME gated merge ─────────────────────
+
+
+def _confirmed_pr_action(pr: int = 123):
+    from sibyl.chat_ops.actions import ChatAction
+
+    now = datetime.now(UTC)
+    return ChatAction(
+        action_id=77,
+        kind="PR",
+        payload={"pr_url": f"https://github.com/sibyl-o/sibyl/pull/{pr}"},
+        requested_by="auto-dev",
+        requested_at=now,
+        expires_at=now,
+        status="confirmed",
+        resolved_by="telegram:@dro",
+    )
+
+
+def _consume(monkeypatch, fake: FakeExec):
+    """Run the real consumer (its default merger, the real gate) on one confirmed PR
+    action, with ``gh`` faked at both seams: the consumer's own runner (state
+    preflight) and ``asyncio.create_subprocess_exec`` (the gate)."""
+    from unittest.mock import MagicMock
+
+    from sibyl.dispatch import pr_merge_consumer as pmc
+
+    runner_calls: list[list[str]] = []
+
+    def gh(args):
+        runner_calls.append(args)
+        return (0, json.dumps({"state": "OPEN"}), "") if args[:2] == ["pr", "view"] else (0, "", "")
+
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    ca = MagicMock()
+    ca.consumable.return_value = [_confirmed_pr_action()]
+    counts = pmc.consume_pending_prs(chat_actions=ca, gh_runner=gh)
+    return counts, runner_calls, ca.mark_consumed.call_args.kwargs["outcome"]
+
+
+def _no_merge_spawned(fake: FakeExec, runner_calls: list[list[str]]) -> bool:
+    return (
+        fake.ran("safe-merge.sh") == []
+        and not [a for a, _ in fake.calls if a[1:3] == ["pr", "merge"]]
+        and [a[:2] for a in runner_calls] == [["pr", "view"]]  # only the state preflight
+    )
+
+
+@pytest.mark.parametrize(
+    ("when", "window"),
+    [(datetime(2026, 10, 7, 13, 0, tzinfo=UTC), "daily"),
+     (datetime(2026, 10, 12, 1, 0, tzinfo=UTC), "weekly")],
+    ids=["daily", "weekly"],
+)  # fmt: skip
+def test_a_chatops_confirmed_merge_in_a_quiet_window_is_refused_and_spawns_no_merge(
+    monkeypatch, panel_authors, when, window
+):
+    _at(monkeypatch, when)
+    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0)})
+    counts, runner_calls, outcome = _consume(monkeypatch, fake)
+    assert counts == {"merged": 0, "closed": 0, "errors": 1}
+    assert fake.calls == [] and _no_merge_spawned(fake, runner_calls)
+    assert "PR 123 merge refused" in outcome["error"] and window in outcome["error"]
+
+
+@pytest.mark.parametrize(
+    "records",
+    [(), (("raold", f"PANEL-VERDICT: MERGEABLE head={OLD_HEAD}"),),
+     (MERGEABLE, ("raold", f"PANEL-VERDICT: HOLD head={HEAD}"))],
+    ids=["no-record", "older-head", "later-hold"],
+)  # fmt: skip
+def test_a_chatops_confirmed_merge_without_a_verdict_is_refused_and_spawns_no_merge(
+    monkeypatch, panel_authors, records
+):
+    _at(monkeypatch, CLEAR)
+    fake = FakeExec({"pr view": _pr(*records), "safe-merge.sh": _Proc(0)})
+    counts, runner_calls, outcome = _consume(monkeypatch, fake)
+    assert counts == {"merged": 0, "closed": 0, "errors": 1}
+    assert _no_merge_spawned(fake, runner_calls)
+    assert "no MERGEABLE panel verdict" in outcome["error"]
+
+
+def test_a_chatops_confirmed_merge_with_no_allowlist_is_refused_naming_the_env(monkeypatch):
+    _at(monkeypatch, CLEAR)
+    monkeypatch.delenv("SIBYL_PANEL_AUTHORS", raising=False)
+    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0)})
+    counts, runner_calls, outcome = _consume(monkeypatch, fake)
+    assert counts["errors"] == 1 and fake.calls == [] and _no_merge_spawned(fake, runner_calls)
+    assert "SIBYL_PANEL_AUTHORS is unset" in outcome["error"]
+    assert "/etc/sibyl/env" in outcome["error"]
+
+
+def test_control_a_chatops_confirmed_mergeable_pr_merges_exactly_as_the_dashboard_does(
+    client, monkeypatch, panel_authors
+):
+    """One gated merge: the consumer spawns the very safe-merge call the button does."""
+    dash = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0, b"merged")})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", dash)
+    assert client.post("/api/portal/prs/123/merge").json()["ok"] is True
+
+    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0, b"merged")})
+    counts, runner_calls, outcome = _consume(monkeypatch, fake)
+    assert counts == {"merged": 1, "closed": 0, "errors": 0}
+    assert outcome["merged"] is True and outcome["head"] == HEAD
+    assert [a[:2] for a in runner_calls] == [["pr", "view"]]  # no update-branch, no merge
+    ((argv, kwargs),) = [c for c in fake.calls if Path(c[0][0]).name == "safe-merge.sh"]
+    ((dash_argv, dash_kwargs),) = [c for c in dash.calls if Path(c[0][0]).name == "safe-merge.sh"]
+    assert argv == dash_argv == [str(REPO_ROOT / "scripts" / "safe-merge.sh"), "123", "--",
+                                 "--match-head-commit", HEAD, "--delete-branch",
+                                 "--repo", "sibyl-o/sibyl"]  # fmt: skip
+    assert kwargs["cwd"] == dash_kwargs["cwd"] == str(REPO_ROOT)
+    assert kwargs["env"]["GH_REPO"] == dash_kwargs["env"]["GH_REPO"] == "sibyl-o/sibyl"
+
+
+# ── clear_halt is the one choke point: every caller refuses a weather book ────────────
+
+
+@pytest.fixture()
+def books(project_root, monkeypatch):
+    """Both weather checkpoints tripped plus a weather halt file, and an economics
+    control (checkpoint tripped, halt file). Returns ``(data, weather_bytes)``, where
+    ``weather_bytes()`` snapshots every weather file."""
+    data = project_root / "data"
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(data))
+    weather = [
+        _seed_state(data, "paper_state_weather_v2.json"),
+        _seed_state(data, "paper_weather_ensemble_state.json"),
+    ]
+    halt = data / "kill_switches" / "paper-weather.halted"
+    halt.write_text('{"halted_at": "2026-10-04T00:00:00Z"}')
+    weather.append(halt)
+    _seed_state(data, "paper_economics_state.json")
+    (data / "kill_switches" / "economics.halted").write_text('{"halted_at": "2026-10-04"}')
+    return data, (lambda: {p: p.read_bytes() for p in weather})
+
+
+def _control_cleared(data: Path) -> bool:
+    state = json.loads((data / "paper_economics_state.json").read_text())
+    return (
+        state["kill_switch"]["triggered"] is False
+        and not (data / "kill_switches" / "economics.halted").exists()
+    )
+
+
+@pytest.mark.parametrize(
+    "strategy", ["paper-weather", "weather", "weather_v2", "paper-weather-ensemble",
+                 "Weather_Ensemble", "weather_v1"],
+)  # fmt: skip
+def test_clear_halt_itself_refuses_a_weather_book_and_writes_nothing(books, strategy):
+    from sibyl.monitoring.strategy_kill_switch import WeatherClearRefused, clear_halt
+
+    data, weather_bytes = books
+    before = weather_bytes()
+    with pytest.raises(WeatherClearRefused) as exc:
+        clear_halt(strategy, reason="test")
+    assert "#2501" in str(exc.value) and "scripts/paper_killswitch_daily_reset.py" in str(exc.value)
+    assert weather_bytes() == before
+    assert not list((data / "kill_switches").glob("*.cleared.*"))
+
+
+def test_control_clear_halt_still_clears_a_non_weather_book(books):
+    from sibyl.monitoring.strategy_kill_switch import clear_halt
+
+    data, weather_bytes = books
+    before = weather_bytes()
+    assert clear_halt("economics", reason="test") is True
+    assert _control_cleared(data) and weather_bytes() == before
+
+
+def test_the_cli_clear_refuses_a_weather_book(books):
+    from typer.testing import CliRunner
+
+    from sibyl.cli.kill_switch_cli import kill_switch_app
+
+    data, weather_bytes = books
+    before = weather_bytes()
+    r = CliRunner().invoke(kill_switch_app, ["clear", "paper-weather"])
+    assert r.exit_code == 1, r.output
+    assert "#2501" in r.output and "paper_killswitch_daily_reset.py" in r.output
+    assert weather_bytes() == before
+    r = CliRunner().invoke(kill_switch_app, ["clear", "economics"])  # control
+    assert r.exit_code == 0 and "cleared halt for economics" in r.output, r.output
+    assert _control_cleared(data) and weather_bytes() == before
+
+
+class _Bolt:
+    """A Slack bolt app that only records the view handlers it is given."""
+
+    def __init__(self) -> None:
+        self.views: dict = {}
+
+    def view(self, name):
+        def deco(fn):
+            self.views[name] = fn
+            return fn
+
+        return deco
+
+    def __getattr__(self, _name):
+        return lambda *a, **k: lambda fn: fn
+
+
+async def test_slack_resume_refuses_a_weather_book_and_says_so(books, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from sibyl.monitoring import slack_app
+
+    data, weather_bytes = books
+    before = weather_bytes()
+    result = slack_app.resume_strategy("paper-weather", actor="U0SLACK")
+    assert result["ok"] is False and "#2501" in result["error"]
+    assert weather_bytes() == before
+
+    # The confirm-modal handler posts the refusal, not a "resumed" check mark.
+    bolt = _Bolt()
+    slack_app._register_handlers(bolt)
+    monkeypatch.setenv("SLACK_CHANNEL_OPS", "C0OPS")
+    client = types.SimpleNamespace(chat_postMessage=AsyncMock())
+    body = {"view": {"private_metadata": json.dumps({"strategy": "paper-weather"})},
+            "user": {"id": "U0SLACK"}}  # fmt: skip
+    await bolt.views["sibyl_confirm_resume"](AsyncMock(), body, client)
+    text = client.chat_postMessage.call_args.kwargs["text"]
+    assert ":no_entry:" in text and "refused" in text and "#2501" in text
+    assert weather_bytes() == before
+
+    assert slack_app.resume_strategy("economics", actor="U0SLACK")["ok"] is True  # control
+    assert _control_cleared(data) and weather_bytes() == before
+
+
+async def test_the_mcp_clear_tool_reaches_the_refusal_through_the_dashboard(
+    app, books, monkeypatch
+):
+    """MCP → the real dashboard endpoint → the refusal; the weather files are unchanged."""
+    import httpx
+
+    server = _import_mcp_server(monkeypatch)
+    try:
+        monkeypatch.setattr(
+            server,
+            "_client",
+            lambda: httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t"),
+        )
+        data, weather_bytes = books
+        before = weather_bytes()
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await server.sibyl_clear_killswitch("paper-weather")
+        assert "409" in str(exc.value) and "#2501" in str(exc.value)
+        assert weather_bytes() == before
+        out = await server.sibyl_clear_killswitch("economics")  # control
+        assert out == {"ok": True, "strategy": "economics", "cleared": True}
+        assert _control_cleared(data) and weather_bytes() == before
+    finally:
+        sys.modules.pop("sibyl.mcp.server", None)
+
+
+def test_the_halt_scrubber_keeps_a_weather_halt_and_clears_the_rest(books):
+    from unittest.mock import patch
+
+    from sibyl.monitoring.decision_support import HaltContext
+
+    def halt(strategy):
+        return HaltContext(strategy=strategy, halted=True, halt_type="auto", reason="daily_loss",
+                           layer="KillSwitch", halted_at="2026-10-04T00:00:00+00:00",
+                           age_s=30 * 3600, halted_by=None, threshold=None,
+                           current_value=None, exceeded_pct=None)  # fmt: skip
+
+    data, weather_bytes = books
+    before = weather_bytes()
+    scrubber = _load_script("clear_stale_halts.py")
+    with (
+        patch.object(scrubber, "_load_paper_states", return_value=[]),
+        patch("sibyl.monitoring.decision_support.list_active_halts",
+              return_value=[halt("paper-weather"), halt("economics")]),
+        patch.object(scrubber, "_fetch_recent_risk_events", return_value={}),
+        patch.object(scrubber, "_write_lesson"),
+    ):  # fmt: skip
+        n_cleared, n_skipped, decisions = scrubber.scrub()
+    by_strategy = {d["strategy"]: d for d in decisions}
+    assert by_strategy["paper-weather"]["skip_reason"] == "weather_book"
+    assert by_strategy["economics"]["action"] == "cleared"
+    assert (n_cleared, n_skipped) == (1, 1)
+    assert weather_bytes() == before and _control_cleared(data)

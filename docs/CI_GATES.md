@@ -149,12 +149,14 @@ Rules the hook applies (`panel_verdict_for_head`):
   merge on a fresh clone blocks until an operator sets it. That is the intended
   failure mode, not a bug; the block banner names the variable and points here.
 
-  **The ops dashboard's merge button reads the same variable from its own
-  environment** (PR-S: `POST /api/portal/prs/{n}/merge` judges the record with
-  this same `panel_verdict_for_head`). None of the three places above reaches it:
-  the `sibyl-dashboard` user unit gets its environment from
-  `EnvironmentFile=/etc/sibyl/env`. Set it there and restart the unit; until then
-  the button refuses every merge, naming the file.
+  **The ops dashboard's merge button and the ChatOps consumer read the same
+  variable from their own environment** (PR-S: both merge through
+  `monitoring/merge_gate.gated_merge`, which judges the record with this same
+  `panel_verdict_for_head`). None of the three places above reaches them: the
+  `sibyl-dashboard` user unit gets its environment from
+  `EnvironmentFile=/etc/sibyl/env`, and the consumer's cron line sources that file.
+  Set it there and restart the dashboard; until then both refuse every merge,
+  naming the file.
 - **Exactly one marker per record**, as the record's FINAL non-blank line,
   OUTSIDE every ``` fence. A marker quoted inside a fenced example (this
   section has one) does not count, and two markers in one record void that
