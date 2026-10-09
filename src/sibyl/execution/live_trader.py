@@ -1131,6 +1131,8 @@ class LiveTrader:
         # poll cycle (a stranded futures position is otherwise caught by the dormancy /
         # reconciliation monitors). Cleared when the position finally closes.
         self._futures_settle_unmarked: set[str] = set()
+        # Futures contracts already logged as refused while unpriced (#2479 F0b).
+        self._futures_unpriced_logged: set[str] = set()
         # Forecast-sweep skip accounting (ledger re-key, 2026-07-01): the starvation
         # bugs this observability replaces were invisible because every early return
         # was silent. First skip per reason logs at INFO, repeats at DEBUG.
@@ -2580,6 +2582,31 @@ class LiveTrader:
             except Exception:
                 logger.debug("on_cycle callback error", exc_info=True)
 
+    def _futures_unpriced(self, signal: Signal) -> bool:
+        """True for a futures signal whose contract the paper client does not price
+        real-dollar (#2479 F0b), logged once per contract.
+
+        Only ``FuturesPriceFeed`` registers a contract real-dollar. Until it has, the
+        contract is unregistered or the 50¢ binary restart seed, and a BUY limit (capped
+        at 99¢) fills against it at 50¢. Every other domain, and a client that prices its
+        own book (no ``is_real_dollar``), passes.
+        """
+        if signal.domain != "futures" or not hasattr(self._client, "is_real_dollar"):
+            return False
+        cid = signal.contract_id
+        if self._client.is_real_dollar(cid):
+            return False
+        if cid not in self._futures_unpriced_logged:
+            self._futures_unpriced_logged.add(cid)
+            logger.warning(
+                "futures %s %d %s refused: not real-dollar priced yet (the 50¢ binary "
+                "restart seed, or unregistered); retried next cycle (#2479 F0b)",
+                signal.side.value,
+                signal.quantity,
+                cid,
+            )
+        return True
+
     async def _process_cycle_signals(
         self,
         signals: list[Signal],
@@ -2637,6 +2664,23 @@ class LiveTrader:
                 signal
             ):
                 self._record_alpha_prediction(signal)
+
+            # #2479 F0b: no futures order until FuturesPriceFeed has priced the contract
+            # real-dollar. Before that its paper book is the 50¢ binary restart seed, and
+            # this pipeline runs before the cycle's feed update. Skip, don't block-after.
+            if self._futures_unpriced(signal):
+                self._signals_blocked += 1
+                self._cycle_signals.append(
+                    {
+                        "contract_id": signal.contract_id,
+                        "side": signal.side.value,
+                        "quantity": signal.quantity,
+                        "price_cents": signal.price_cents,
+                        "approved": False,
+                        "reason": "futures_unpriced",
+                    }
+                )
+                continue
 
             # Quote-quality gate (quote-fix): trading requires a fresh, tight,
             # REAL kalshi_live quote. AFTER the pre-gate record (the forecast
