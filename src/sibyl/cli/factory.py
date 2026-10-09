@@ -3105,7 +3105,12 @@ def _restore_checkpoint(
 
                 if isinstance(client, PaperMarketClient):
                     for cid in missing:
-                        client.register_contract(cid, mid_price_cents=50)
+                        # Never over a real-dollar mark. The boot FuturesPriceFeed update
+                        # has priced the held front months; a 50¢ binary seed over them
+                        # filled cycle 1's TSMOM BUYs at 50¢ (#2479 F0b). A binary
+                        # contract is never real-dollar, so every Kalshi book is unchanged.
+                        if not client.is_real_dollar(cid):
+                            client.register_contract(cid, mid_price_cents=50)
 
         # Restore position state into paper client so strategy sees
         # existing holdings (prevents duplicate signals after restart).
