@@ -32,10 +32,14 @@ from sibyl.monitoring.books import (
     NO_STATE_FILE,
     OCAML,
     PAPER,
+    PORTAL_FILE_NOTE,
     RETIRED_ATTRIBUTION,
     RETIRED_BOOKS,
     TRACKER,
+    dq_halt_mode,
     enumerate_books,
+    kill_switch_triggered,
+    position_exposure_cents,
 )
 
 # Per-process CSP nonce (audit 2026-05-02 C1). Generated once at module
@@ -413,14 +417,20 @@ class DashboardDataReader:
             parsed["state_age_s"] = round(time.time() - path.stat().st_mtime, 1)
         except OSError:
             parsed["state_age_s"] = None
-        # Normalize kill switch — different formats across domains
-        ks = parsed.get("kill_switch", {})
-        if isinstance(ks, dict):
-            parsed["kill_switch_active"] = bool(
-                ks.get("triggered") or ks.get("active") or ks.get("killed")
-            )
-        else:
-            parsed["kill_switch_active"] = False
+        # Normalize kill switch — each writer's shape (books.kill_switch_triggered):
+        # PnLTracker triggered, market maker active, OCaml killed, and the copy
+        # trader's top-level kill_switch_active.
+        latch = kill_switch_triggered(
+            {
+                "kill_switch": parsed.get("kill_switch"),
+                **(
+                    {"kill_switch_active": parsed["kill_switch_flag"]}
+                    if parsed.get("kill_switch_flag") is not None
+                    else {}
+                ),
+            }
+        )
+        parsed["kill_switch_active"] = bool(latch)
 
     @staticmethod
     def _parse_equities_value_ledger(path: Path | None) -> dict[str, Any] | None:
@@ -553,11 +563,21 @@ class DashboardDataReader:
             "trade_count": trade_count,
             "winning_trades": winning,
             "win_rate": round(win_rate, 1),
-            "open_positions": len(positions),
+            # Each writer's own position shape (B1 fold): a PnLTracker
+            # {quantity, ...}, the market maker's {net_yes, avg_entry_cents,
+            # cost_cents}, the copy trader's {token: shares}. A flat entry is not
+            # an open position.
+            "open_positions": sum(
+                1
+                for v in (positions.values() if isinstance(positions, dict) else positions or [])
+                if _position_quantity(v)
+            ),
             "positions": positions,
             "pnl_history": pnl_history,
             "start_time": raw.get("start_time"),
             "kill_switch": raw.get("kill_switch", {}),
+            # The copy trader persists its latch top-level (copy_cli.py).
+            "kill_switch_flag": raw.get("kill_switch_active"),
             "sharpe": metrics["sharpe"],
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
@@ -600,52 +620,92 @@ class DashboardDataReader:
         except (json.JSONDecodeError, OSError):
             return None
 
-        # Detect OCaml format: has total_equity_cents but not initial_equity_cents
-        if "total_equity_cents" not in raw or "initial_equity_cents" in raw:
+        # Detect the OCaml format by its own blocks (checkpoint.ml), not by one
+        # field: a checkpoint missing total_equity_cents is still an OCaml checkpoint
+        # (its equity is then unknown), never a PnLTracker state.
+        ocaml_markers = ("pnl_tracker_state", "kill_switch_state", "total_equity_cents")
+        if "initial_equity_cents" in raw or not any(k in raw for k in ocaml_markers):
             # Not an OCaml checkpoint — fall back to standard parser
             return DashboardDataReader._parse_paper_state(path)
 
-        pnl_state = raw.get("pnl_tracker_state", {})
-        initial = pnl_state.get("initial_equity_cents", 1_000_000)
-        total_equity = raw.get("total_equity_cents", initial)
-        realized = pnl_state.get("realized_pnl_cents", total_equity - initial)
-        unrealized = pnl_state.get("unrealized_pnl_cents", 0)
-        trade_count = raw.get("total_orders", 0)
-        winning = pnl_state.get("winning_trades", 0)
+        # The OCaml tracker's snapshot (ocaml/lib/trading/pnl_tracker.ml) is
+        # session_realized_cents / session_unrealized_cents / total_fills / last,
+        # peak and trough equity: NO initial equity and NO lifetime realized P&L.
+        # Unknown stays None. (The old parser assumed a $1M initial and derived
+        # realized = equity - initial: $87,814.74 of fabricated P&L on a $97,814.74
+        # account, B1 fold.)
+        pnl_state = raw.get("pnl_tracker_state")
+        if not isinstance(pnl_state, dict):
+            pnl_state = {}
 
-        # Convert OCaml variant-tagged positions
+        def _int(value: Any) -> int | None:
+            return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+        total_equity = _int(raw.get("total_equity_cents"))
+        unrealized = _int(pnl_state.get("session_unrealized_cents"))
+        trade_count = _int(raw.get("total_orders")) or 0
+
+        # Positions: ocaml/lib/trading/checkpoint.ml checkpoint_position =
+        # {instrument = ["Option"|"Future"|"Binary", spec], quantity, avg_price_cents
+        # (per unit), unrealized_pnl_cents}. An option or a future carries its
+        # contract multiplier in its spec (instrument.ml); a binary contract is one
+        # unit. A multiplier the file does not carry is None: that position's
+        # exposure is unknown, never x1.
         positions: dict[str, Any] = {}
-        for p in raw.get("positions", []):
-            inst = p.get("instrument", [])
-            if isinstance(inst, list) and len(inst) >= 2 and isinstance(inst[1], dict):
-                key = inst[1].get("contract_id", f"pos_{len(positions)}")
+        for p in raw.get("positions") or []:
+            if not isinstance(p, dict):
+                continue
+            inst = p.get("instrument")
+            kind, spec = (
+                (inst[0], inst[1])
+                if isinstance(inst, list) and len(inst) >= 2 and isinstance(inst[1], dict)
+                else (None, {})
+            )
+            if kind == "Binary":
+                multiplier: int | None = 1
             else:
-                key = f"pos_{len(positions)}"
+                multiplier = _int(spec.get("multiplier"))
+            key = str(
+                spec.get("contract_id")
+                or ":".join(
+                    str(spec.get(k))
+                    for k in ("underlying", "expiry", "strike_cents", "option_type")
+                    if spec.get(k) is not None
+                )
+                or f"pos_{len(positions)}"
+            )
+            qty = _int(p.get("quantity")) or 0
+            avg = _int(p.get("avg_price_cents"))
             positions[key] = {
-                "quantity": p.get("quantity", 0),
-                "fills_fifo": [[p.get("avg_price_cents", 50), abs(p.get("quantity", 0))]],
+                "quantity": qty,
+                "fills_fifo": [[avg, abs(qty)]] if avg is not None else [],
+                "multiplier": multiplier,
+                "instrument_kind": kind,
+                "unrealized_pnl_cents": _int(p.get("unrealized_pnl_cents")),
             }
 
-        pnl_history = pnl_state.get("pnl_history", [])
-        total_pnl_cents = realized + unrealized
-        win_rate = (winning / trade_count * 100) if trade_count > 0 else 0.0
-
-        equity_series = [h.get("equity_cents", 0) for h in pnl_history]
-        metrics = _compute_metrics(equity_series, initial)
+        pnl_history = pnl_state.get("pnl_history") or []
+        equity_series = [h.get("equity_cents", 0) for h in pnl_history if isinstance(h, dict)]
+        metrics = _compute_metrics(equity_series, 0)
 
         result: dict[str, Any] = {
             "version": "dx-edge",
-            "initial_equity_cents": initial,
+            "initial_equity_cents": None,
             "equity_cents": total_equity,
-            "cash_cents": raw.get("available_cents", 0),
-            "realized_pnl_cents": realized,
+            "cash_cents": _int(raw.get("available_cents")),
+            "realized_pnl_cents": None,
+            # This engine session's realized P&L, as the tracker writes it.
+            "session_realized_cents": _int(pnl_state.get("session_realized_cents")),
             "unrealized_pnl_cents": unrealized,
-            "total_pnl_cents": total_pnl_cents,
-            "total_pnl_pct": (total_pnl_cents / initial * 100) if initial else 0.0,
+            "total_pnl_cents": None,
+            "total_pnl_pct": None,
             "trade_count": trade_count,
-            "winning_trades": winning,
-            "win_rate": round(win_rate, 1),
-            "open_positions": len(positions),
+            "total_fills": _int(pnl_state.get("total_fills")),
+            "peak_equity_cents": _int(pnl_state.get("peak_equity_cents")),
+            "trough_equity_cents": _int(pnl_state.get("trough_equity_cents")),
+            "winning_trades": None,
+            "win_rate": None,
+            "open_positions": sum(1 for v in positions.values() if v["quantity"]),
             "positions": positions,
             "pnl_history": pnl_history,
             "start_time": raw.get("saved_at"),
@@ -1723,6 +1783,20 @@ class DashboardDataReader:
 # ---------------------------------------------------------------------------
 
 
+def _position_quantity(pos: Any) -> float:
+    """A position's size in its writer's shape: a PnLTracker ``quantity``, the market
+    maker's ``net_yes``, a value ledger's ``shares``, or the copy trader's bare count."""
+    if isinstance(pos, dict):
+        for key in ("quantity", "net_yes", "shares"):
+            value = pos.get(key)
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                return float(value)
+        return 0.0
+    if isinstance(pos, int | float) and not isinstance(pos, bool):
+        return float(pos)
+    return 0.0
+
+
 def _compute_metrics(
     equity_series: list[int | float], initial_equity: int | float
 ) -> dict[str, float | None]:
@@ -2257,9 +2331,11 @@ def _read_trading_with_status(reader: DashboardDataReader) -> list[dict[str, Any
     # Cross-reference with model registry for status badges
     models = reader.read_model_registry()
     model_status: dict[str, str] = {}
+    by_model_id: dict[str, str] = {}
     domain_status: dict[str, str] = {}
     for m in models:
         mid = m.get("model_id", "")
+        by_model_id[mid] = m.get("status", "")
         # crypto_v11 → v11
         version_key = mid.split("_", 1)[-1] if "_" in mid else ""
         if version_key:
@@ -2269,6 +2345,13 @@ def _read_trading_with_status(reader: DashboardDataReader) -> list[dict[str, Any
         if d and s == "production":
             domain_status[d] = "production"
     for s in states:
+        if s.get("challenger"):
+            # A challenger is never "production": its own registry row's status if
+            # it has one (a production row for a challenger book is a contradiction,
+            # shown as "challenger"), never the domain's production fallback.
+            own = by_model_id.get(s.get("book", "")) or by_model_id.get(s.get("version", ""))
+            s["model_status"] = own if own and own != "production" else "challenger"
+            continue
         status = model_status.get(s["version"], "unknown")
         if status == "unknown":
             status = domain_status.get(s.get("domain", ""), "unknown")
@@ -3103,12 +3186,11 @@ def create_app(project_root: Path | None = None) -> Any:
                     if key in seen:
                         continue
                     state = states.get(book.key)
-                    # Halt state, in priority: (a) a halt file under data/halts/ (manual
-                    # halts from chat_ops `/halt` or the portal); (b) the book's own
-                    # kill switch (auto-halts write back to its state, never a halt
-                    # file); (c) the derived kill_switch_active. Mirrors
-                    # decision_support.list_active_halts.
-                    halted_via_file = is_halted(key) or is_halted(book.key)
+                    # HALTED is the book's OWN kill switch (its state's latch, in each
+                    # writer's shape: read_paper_states' kill_switch_active). A portal
+                    # halt file is shown as present, never as a halt: no book's trader
+                    # reads it (books.halt_reader; B1 fold).
+                    portal_file = is_halted(key) or is_halted(book.key)
                     book_row: dict[str, Any] = {
                         "strategy": key,
                         "domain": book.key,
@@ -3117,6 +3199,11 @@ def create_app(project_root: Path | None = None) -> Any:
                         "venue": book.venue,
                         "challenger": book.challenger,
                         "halt_note": book.halt_note,
+                        "portal_halt_file": portal_file,
+                        "portal_halt_note": PORTAL_FILE_NOTE if portal_file else None,
+                        # The data-quality halt this book's trader reads: "enforced",
+                        # "logged only", or None (it reads none).
+                        "dq_halt": dq_halt_mode(book, reader.project_root),
                         "n_pending": 0,
                         "n_rejected": 0,
                         # Paper books don't track rolling 7d/30d realized PnL — null
@@ -3138,35 +3225,36 @@ def create_app(project_root: Path | None = None) -> Any:
                                 "n_filled": None,
                                 "total_realized_cents": None,
                                 "realized_90d_cents": None,
-                                "halted": halted_via_file,
+                                # No state: no latch to read.
+                                "halted": False,
+                                "kill_switch_known": False,
                                 "win_rate": None,
                                 "open_positions": None,
                                 "unrealized_pnl_cents": None,
                             }
                         )
                     else:
-                        realized = state.get("realized_pnl_cents") or 0
+                        # Unknown realized stays None (the OCaml DX checkpoint carries
+                        # none), never a substituted 0.
+                        realized = state.get("realized_pnl_cents")
                         # Ledger rows: trade_count = nav_history rebalance cycles,
                         # matching the paper-trading page.
                         trades = state.get("trade_count") or 0
                         wins = state.get("winning_trades")
-                        halted_via_state = bool(
-                            (state.get("kill_switch") or {}).get("triggered")
-                            or state.get("kill_switch_active")
-                        )
                         book_row.update(
                             {
                                 "n_filled": trades,
                                 "total_realized_cents": realized,
                                 "realized_90d_cents": realized,
-                                "halted": halted_via_file or halted_via_state,
+                                "halted": bool(state.get("kill_switch_active")),
+                                "kill_switch_known": True,
                                 # Wins over activity; None when the book can't score
                                 # round-trips (value ledgers) — never a fabricated 0.
                                 "win_rate": (wins / trades)
                                 if (wins is not None and trades)
                                 else None,
                                 "open_positions": state.get("open_positions") or 0,
-                                "unrealized_pnl_cents": state.get("unrealized_pnl_cents") or 0,
+                                "unrealized_pnl_cents": state.get("unrealized_pnl_cents"),
                             }
                         )
                     seen[key] = book_row
@@ -3359,8 +3447,12 @@ def create_app(project_root: Path | None = None) -> Any:
     ) -> dict[str, Any]:
         """Daily risk analytics: VaR, stress testing, concentration.
 
-        Every live book of both venues (B1): the Alpaca paper account's exposure is
-        risk, even though it is never counted as a simulated paper book.
+        The top level is the SIMULATED paper books (``scope: "paper"``), as it was
+        before B1. The broker-paper books (the Alpaca paper accounts) are a separate
+        report under ``by_venue.broker_paper``, never pooled into one VaR (B1 fold).
+        Each position is sized in its writer's own shape
+        (``books.position_exposure_cents``); one the file cannot size is listed in
+        ``unknown_exposure``, never counted at a guessed price or x1.
         """
         states = reader.read_paper_states(venues=(PAPER, BROKER_PAPER))
         ledger_books = {b.key for b in enumerate_books() if b.parser == LEDGER}
@@ -3375,67 +3467,43 @@ def create_app(project_root: Path | None = None) -> Any:
                 if ver:
                     deprecated.add(ver)
 
-        # Build position list from active paper states
-        positions: list[dict[str, Any]] = []
-        # Per-strategy equity curves — NOT a single flattened list. Flat-
-        # concatenating pnl_history across strategies of wildly different
-        # scale ($100k futures vs ~$1k nhl) injected fake ±80% boundary
-        # "days" into the return series and degenerated VaR (2026-05-29
-        # audit). daily_report pools per-strategy RETURNS instead.
-        per_strategy_equity: list[list[int | float]] = []
+        # Per venue: VaR positions and per-strategy equity curves — NOT a single
+        # flattened list. Flat-concatenating pnl_history across strategies of wildly
+        # different scale ($100k futures vs ~$1k nhl) injected fake ±80% boundary
+        # "days" into the return series and degenerated VaR (2026-05-29 audit).
+        # daily_report pools per-strategy RETURNS instead.
+        positions: dict[str, list[dict[str, Any]]] = {PAPER: [], BROKER_PAPER: []}
+        curves: dict[str, list[list[int | float]]] = {PAPER: [], BROKER_PAPER: []}
+        unknown: list[dict[str, Any]] = []
 
         for s in states:
             if s.get("version") in deprecated:
                 continue
             domain = s.get("domain", "unknown")
+            venue = s.get("venue") or PAPER
             # The value-ledger books are read authoritatively from their ledgers
-            # below (audit 2026-06-09 F#20): their holdings use a
-            # {shares, entry_price} schema this fills_fifo loop can't size, and
-            # their nav series would be pooled twice if also taken from here.
+            # below (audit 2026-06-09 F#20): their nav series would be pooled twice
+            # if also taken from here.
             if s.get("book") in ledger_books:
                 continue
-            # Each paper state represents a strategy with open positions
-            for _cid, pos in (s.get("positions") or {}).items():
-                if isinstance(pos, dict):
-                    # The Alpaca account's snapshot marks each position itself
-                    # (market_value_cents); it has no fills_fifo.
-                    if pos.get("market_value_cents") is not None and not pos.get("fills_fifo"):
-                        try:
-                            value = abs(int(pos["market_value_cents"]))
-                        except (TypeError, ValueError):
-                            continue
-                        if value:
-                            positions.append({"value_cents": value, "domain": domain})
-                        continue
-                    qty = pos.get("quantity", 0)
-                    fills = pos.get("fills_fifo", [])
-                    # Skip un-priced positions rather than defaulting to a 50¢
-                    # avg price — fabricating a mid silently distorts VaR/ES and
-                    # concentration. A fill-less position has no basis to size.
-                    if not (fills and fills[0]):
-                        continue
-                    avg_price = fills[0][0]
-                    # Apply the contract multiplier so options (×100) and futures
-                    # (×50/×10) notional isn't understated in VaR/ES/concentration
-                    # (audit M1). Defaults to 1 (current behaviour) for books whose
-                    # paper-state record doesn't carry a multiplier yet — the
-                    # write-side (PnLTracker position serialization) threading the
-                    # field through is the follow-up that makes this bite.
-                    multiplier = int(pos.get("multiplier", 1) or 1)
-                    positions.append(
-                        {
-                            "value_cents": abs(qty) * avg_price * multiplier,
-                            "domain": domain,
-                        }
-                    )
+            raw_positions = s.get("positions") or {}
+            if not isinstance(raw_positions, dict):
+                raw_positions = {}
+            for cid, pos in raw_positions.items():
+                value = position_exposure_cents(pos)
+                if value is None:
+                    unknown.append({"book": s.get("book"), "position": str(cid)})
+                    continue
+                if value:
+                    positions[venue].append({"value_cents": value, "domain": domain})
             # Collect this strategy's own equity curve (kept separate).
             strat_equity: list[int | float] = [
                 int(h["equity_cents"])
                 for h in s.get("pnl_history", [])
-                if h.get("equity_cents") is not None
+                if isinstance(h, dict) and h.get("equity_cents") is not None
             ]
             if strat_equity:
-                per_strategy_equity.append(strat_equity)
+                curves[venue].append(strat_equity)
 
         # Equities value books — the dominant paper book (~6 × ~$25k NAV), and
         # the one the loop above can't see. PR #683 repointed the value strategy
@@ -3457,31 +3525,19 @@ def create_app(project_root: Path | None = None) -> Any:
                 continue
             if not isinstance(raw, dict):
                 continue
-            # (a) One VaR position per holding. value = shares × mark; the ledger
-            #     persists only entry_price (cost basis), so prefer any live mark
-            #     and fall back to entry_price. Cents — never floats-for-money.
+            # (a) One VaR position per holding: shares × mark (else entry_price, the
+            #     ledger's cost basis). Cents — never floats-for-money.
             holdings = raw.get("holdings") or {}
             if isinstance(holdings, dict):
-                for _ticker, lot in holdings.items():
-                    if not isinstance(lot, dict):
+                for ticker, lot in holdings.items():
+                    value = position_exposure_cents(lot)
+                    if value is None:
+                        unknown.append({"book": ledger_book.key, "position": str(ticker)})
                         continue
-                    try:
-                        shares = float(lot.get("shares") or 0.0)
-                    except (TypeError, ValueError):
-                        continue
-                    mark = lot.get("mark") or lot.get("mark_price") or lot.get("entry_price") or 0.0
-                    try:
-                        price = float(mark)
-                    except (TypeError, ValueError):
-                        continue
-                    if shares == 0.0 or price <= 0.0:
-                        continue
-                    positions.append(
-                        {
-                            "value_cents": round(abs(shares) * price * 100),
-                            "domain": "equities",
-                        }
-                    )
+                    if value:
+                        positions[ledger_book.venue].append(
+                            {"value_cents": value, "domain": "equities"}
+                        )
             # (b) nav_history → one pooled equity series (cents) for VaR. nav is
             #     in dollars; ×100 → cents. One ledger == one strategy curve.
             nav_series: list[int | float] = [
@@ -3490,12 +3546,20 @@ def create_app(project_root: Path | None = None) -> Any:
                 if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
             ]
             if len(nav_series) > 1:
-                per_strategy_equity.append(nav_series)
+                curves[ledger_book.venue].append(nav_series)
 
-        report = risk_analyzer.daily_report(
-            positions, equity_series_by_strategy=per_strategy_equity or None
-        )
-        return risk_analyzer.report_to_dict(report)
+        def _report(venue: str) -> dict[str, Any]:
+            return risk_analyzer.report_to_dict(
+                risk_analyzer.daily_report(
+                    positions[venue], equity_series_by_strategy=curves[venue] or None
+                )
+            )
+
+        out = _report(PAPER)
+        out["scope"] = "paper (simulated books)"
+        out["by_venue"] = {BROKER_PAPER: {**_report(BROKER_PAPER), "scope": "broker paper"}}
+        out["unknown_exposure"] = unknown
+        return out
 
     # -- Database health endpoint ---------------------------------------------
     #

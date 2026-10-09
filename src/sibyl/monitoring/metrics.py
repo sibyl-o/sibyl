@@ -38,9 +38,10 @@ logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # The books come from sibyl.monitoring.books (B1), through the dashboard reader's
-# read_paper_states: one enumeration for every reader. The per-book families label
-# each series with the BOOK key (``strategy=`` or ``domain=``), so paper and
-# broker-paper books, and a challenger, are never summed into one series. (This
+# read_paper_states: one enumeration for every reader. The per-book families carry
+# the book's real ``domain`` and its ``book`` key as separate labels (the strategy
+# families label ``strategy=<book key>``), so paper and broker-paper books, and a
+# challenger, are never summed into one series. (This
 # module kept its own per-domain file map until B1; it still pointed weather at the
 # retired paper_weather_fx_state.json.)
 # ---------------------------------------------------------------------------
@@ -114,7 +115,7 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         "heartbeat_age_seconds": Gauge(
             "sibyl_heartbeat_age_seconds",
             "Seconds since the named domain heartbeat was last written.",
-            labelnames=("domain",),
+            labelnames=("domain", "book"),
             registry=registry,
         ),
         "open_positions": Gauge(
@@ -150,13 +151,13 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         "open_positions_count": Gauge(
             "sibyl_open_positions_count",
             "Open position count per domain (positions dict size).",
-            labelnames=("domain",),
+            labelnames=("domain", "book"),
             registry=registry,
         ),
         "gross_exposure_usd": Gauge(
             "sibyl_gross_exposure_usd",
             "Sum of |position notional| per domain in USD.",
-            labelnames=("domain",),
+            labelnames=("domain", "book"),
             registry=registry,
         ),
         # -- Execution quality ------------------------------------------------
@@ -220,7 +221,7 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         "account_nav_usd": Gauge(
             "sibyl_account_nav_usd",
             "Account NAV USD per domain (equity_cents, else initial+realized+unrealized).",
-            labelnames=("domain",),
+            labelnames=("domain", "book"),
             registry=registry,
         ),
         # -- Ops --------------------------------------------------------------
@@ -357,14 +358,16 @@ def _collect_heartbeat_ages(
     try:
         if pulse_path.is_file():
             age = time.time() - pulse_path.stat().st_mtime
-            metrics["heartbeat_age_seconds"].labels(domain="live_trader").set(age)
+            metrics["heartbeat_age_seconds"].labels(domain="live_trader", book="").set(age)
     except OSError as exc:
         logger.warning("metrics: heartbeat pulse stat failed: %s", exc)
 
     for state in states:
         state_age = state.get("state_age_s")
         if isinstance(state_age, int | float):
-            metrics["heartbeat_age_seconds"].labels(domain=state["book"]).set(state_age)
+            metrics["heartbeat_age_seconds"].labels(
+                domain=state.get("domain") or "unknown", book=state["book"]
+            ).set(state_age)
 
 
 def _collect_open_positions(metrics: dict[str, Any], reader: Any) -> None:
@@ -443,66 +446,41 @@ def _collect_pnl_family(metrics: dict[str, Any], states: list[dict[str, Any]]) -
                 logger.debug("metrics: drawdown calc failed for %s: %s", domain, exc)
 
 
-def _position_notional_cents(pos: dict[str, Any]) -> float | None:
-    """Best-effort notional of one position, by the book's schema: an exported
-    ``notional_cents``; the Alpaca account's ``market_value_cents``; a quantity times a
-    cents price (``avg_price_cents``/``entry_price_cents``/``price_cents``, else the
-    first FIFO fill's); or a value ledger's shares times its dollar mark."""
-    notional = pos.get("notional_cents")
-    if notional is None:
-        notional = pos.get("market_value_cents")
-    if notional is not None:
-        try:
-            return abs(float(notional))
-        except (TypeError, ValueError):
-            return None
-    try:
-        shares = pos.get("shares")
-        if shares is not None:
-            mark = pos.get("mark") or pos.get("mark_price") or pos.get("entry_price")
-            return abs(float(shares)) * abs(float(mark)) * 100.0 if mark is not None else None
-        qty = pos.get("quantity")
-        price = pos.get("avg_price_cents") or pos.get("entry_price_cents") or pos.get("price_cents")
-        if price is None:
-            fills = pos.get("fills_fifo") or []
-            price = fills[0][0] if fills and fills[0] else None
-        if qty is None or price is None:
-            return None
-        return abs(float(qty)) * abs(float(price))
-    except (TypeError, ValueError, IndexError):
-        return None
-
-
 def _collect_open_positions_per_domain(
     metrics: dict[str, Any], states: list[dict[str, Any]]
 ) -> None:
-    """Per-book open position counts and gross USD exposure (``domain=<book key>``)."""
+    """Per-book open position counts and gross USD exposure, labelled with the book's
+    real ``domain`` and its ``book`` key (so the Grafana ``$domain`` selector keeps its
+    meaning). Each position is sized in its writer's shape
+    (``books.position_exposure_cents``); one the file cannot size (a copy trader's
+    bare share count, an option with no multiplier) adds nothing to the gross."""
+    from sibyl.monitoring.books import position_exposure_cents
+
     for state in states:
-        domain = state["book"]
+        book = state["book"]
+        domain = state.get("domain") or "unknown"
         positions = state.get("positions")
         if not isinstance(positions, dict):
             continue
 
         count = 0
-        gross_cents = 0.0
+        gross_cents = 0
         for pos in positions.values():
-            if not isinstance(pos, dict):
-                continue
-            if not (pos.get("quantity") or pos.get("shares")):
+            size = (
+                pos.get("quantity") or pos.get("net_yes") or pos.get("shares")
+                if isinstance(pos, dict)
+                else pos
+            )
+            if not size:
                 continue
             count += 1
-            notional = _position_notional_cents(pos)
-            if notional is not None:
-                try:
-                    gross_cents += abs(float(notional))
-                except (TypeError, ValueError):
-                    pass
+            gross_cents += position_exposure_cents(pos) or 0
 
         try:
-            metrics["open_positions_count"].labels(domain=domain).set(count)
-            metrics["gross_exposure_usd"].labels(domain=domain).set(gross_cents / 100.0)
+            metrics["open_positions_count"].labels(domain=domain, book=book).set(count)
+            metrics["gross_exposure_usd"].labels(domain=domain, book=book).set(gross_cents / 100.0)
         except Exception as exc:
-            logger.debug("metrics: per-domain position set failed for %s: %s", domain, exc)
+            logger.debug("metrics: per-book position set failed for %s: %s", book, exc)
 
 
 def _collect_fill_latency(metrics: dict[str, Any], project_root: Path) -> None:
@@ -728,11 +706,13 @@ def _collect_account_nav(metrics: dict[str, Any], states: list[dict[str, Any]]) 
     positions (audit 2026-05-30 HIGH-1). Aligned here.
     """
     for state in states:
-        domain = state["book"]
+        book = state["book"]
         try:
             equity = state.get("equity_cents")
             if equity is not None:
                 equity_cents = int(equity)
+            elif state.get("initial_equity_cents") is None:
+                continue  # neither equity nor a base in the file: unknown, never $0
             else:
                 initial = int(state.get("initial_equity_cents") or 0)
                 unreal = int(state.get("unrealized_pnl_cents") or 0)
@@ -742,7 +722,9 @@ def _collect_account_nav(metrics: dict[str, Any], states: list[dict[str, Any]]) 
             continue
         nav_usd = equity_cents / 100.0
         try:
-            metrics["account_nav_usd"].labels(domain=domain).set(nav_usd)
+            metrics["account_nav_usd"].labels(
+                domain=state.get("domain") or "unknown", book=book
+            ).set(nav_usd)
         except Exception:
             continue
 

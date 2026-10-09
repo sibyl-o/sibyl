@@ -2176,6 +2176,10 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
             "n_strategies": len(strategies_out),
             "total_equity_cents": total_equity,
             "total_equity_cents_by_venue": by_venue,
+            # The challenger books' share of that total (v8c: a running paper book).
+            "total_equity_cents_challenger": sum(
+                s["equity_cents"] for s in strategies_out if s.get("challenger")
+            ),
             "worst_dd_pct": worst_dd,
             "best_sortino_30d": round(best_sortino, 3) if best_sortino is not None else None,
         },
@@ -3972,6 +3976,13 @@ def _read_portfolio_nav(reader: Any, *, window_h: int = 168, curve: bool = True)
 
     snap = navmod.compute_snapshot(states)
     out = snap.to_dict()
+    # The challenger books (v8c) are running paper books, so they ARE in the paper
+    # total; their share is shown, never hidden (B1 fold).
+    challengers = [st for st in states if st.get("challenger")]
+    out["paper_equity_challenger_cents"] = sum(
+        int(st.get("equity_cents") or 0) for st in challengers
+    )
+    out["n_paper_books_challenger"] = len(challengers)
 
     day_open = navmod.day_open_nav_cents()
     if day_open is not None:
@@ -7213,7 +7224,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         settlements: list[dict[str, Any]] = []
         data_dir = project_root / "data"
         if data_dir.is_dir():
-            for state_path in data_dir.glob("paper_*_state.json"):
+            # The book table's PnLTracker books (B1): tracked_orders live only in
+            # those checkpoints, and the old paper_*_state.json glob missed
+            # weather_v2's (paper_state_weather_v2.json).
+            from sibyl.monitoring.books import TRACKER, enumerate_books
+
+            for book in enumerate_books():
+                state_path = book.path(project_root)
+                if book.parser != TRACKER or state_path is None or not state_path.is_file():
+                    continue
                 try:
                     blob = json.loads(state_path.read_text())
                 except (OSError, json.JSONDecodeError):
@@ -7237,7 +7256,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         continue
                     settlements.append(
                         {
-                            "domain": state_path.stem.replace("paper_", "").replace("_state", ""),
+                            # The book key (a filename stem read "state_weather_v2").
+                            "domain": book.key,
                             "contract_id": order.get("contract_id"),
                             "expires_at": exp_dt.isoformat(),
                             "hours_to_expiry": round((exp_dt - now).total_seconds() / 3600.0, 1),

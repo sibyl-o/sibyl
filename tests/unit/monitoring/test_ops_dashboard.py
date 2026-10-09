@@ -1262,13 +1262,17 @@ class TestUniversalDiscovery:
             "cycle_count": 50,
             "total_orders": 15,
             "saved_at": "2026-03-01T12:00:00Z",
-            "kill_switch_state": {"triggered": False},
+            # The OCaml writers' real shapes (B1 fold): the kill switch says "killed",
+            # the tracker's snapshot carries session realized/unrealized and equity
+            # marks, NO initial equity and NO lifetime realized (pnl_tracker.ml).
+            "kill_switch_state": {"killed": False},
             "pnl_tracker_state": {
-                "initial_equity_cents": 1_000_000,
-                "realized_pnl_cents": 10_000,
-                "unrealized_pnl_cents": 0,
-                "winning_trades": 8,
-                "pnl_history": [],
+                "session_realized_cents": 10_000,
+                "session_unrealized_cents": 0,
+                "total_fills": 8,
+                "last_equity_cents": 1_010_000,
+                "peak_equity_cents": 1_010_000,
+                "trough_equity_cents": 1_000_000,
             },
             "greeks_snapshot": {"delta": 0.5, "gamma": 0.1},
         }
@@ -1280,8 +1284,12 @@ class TestUniversalDiscovery:
         dx = [s for s in states if s["domain"] == "dx"]
         assert len(dx) == 1
         assert dx[0]["label"] == "DX (paper-alpaca)"
-        assert dx[0]["initial_equity_cents"] == 1_000_000
-        assert dx[0]["realized_pnl_cents"] == 10_000
+        # Nothing the checkpoint does not carry is derived (the old parser assumed a
+        # $1M initial and computed realized = equity - initial).
+        assert dx[0]["initial_equity_cents"] is None
+        assert dx[0]["realized_pnl_cents"] is None
+        assert dx[0]["session_realized_cents"] == 10_000
+        assert dx[0]["positions"]["ABC-123"]["multiplier"] == 1  # a binary contract
         assert dx[0]["open_positions"] == 1
         assert "ABC-123" in dx[0]["positions"]
         assert dx[0]["cycle_count"] == 50

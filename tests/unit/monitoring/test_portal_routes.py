@@ -2658,7 +2658,9 @@ class TestPaperTradingEndpoint:
             "equity_cents": 1_035_000,
             "trade_count": 12,
             "winning_trades": 8,
-            "positions": {"BTC-26DEC": {"qty": 5}},
+            # A PnLTracker position's real field is "quantity" (B1 fold: positions are
+            # counted in each writer's shape; "qty" was a legacy Alpaca key).
+            "positions": {"BTC-26DEC": {"quantity": 5}},
             "pnl_history": [
                 {"ts": 1700000000, "equity_cents": 1_000_000},
                 {"ts": 1700086400, "equity_cents": 1_035_000},

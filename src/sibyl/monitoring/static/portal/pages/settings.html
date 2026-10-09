@@ -167,7 +167,10 @@
               ? `<button class="success" onclick="window.__sibylClearHalt('${App.escapeHtml(r.strategy)}')">clear</button>`
               : `<button class="danger" onclick="window.__sibylHalt('${App.escapeHtml(r.strategy)}')">halt</button>`)
               // B1: what the button does for this book (no effect until PO6).
-              + (r.halt_note ? `<div class="muted" style="font-size:10.5px">${App.escapeHtml(r.halt_note)}</div>` : "") },
+              + (r.halt_note ? `<div class="muted" style="font-size:10.5px">${App.escapeHtml(r.halt_note)}</div>` : "")
+              // B1 fold: the portal file is inert; the DQ halt says enforced or logged only.
+              + (r.portal_halt_note ? `<div class="muted" style="font-size:10.5px">${App.escapeHtml(r.portal_halt_note)}</div>` : "")
+              + (r.dq_halt ? `<div class="muted" style="font-size:10.5px">data-quality halt (${App.escapeHtml(r.dq_halt)})</div>` : "") },
         ],
       });
     } catch (err) {

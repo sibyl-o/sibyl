@@ -348,20 +348,31 @@ class TestListActiveStrategies:
         # one position with quantity > 0
         assert nhl["open_positions"] == 1
 
-    def test_uses_kill_switch_for_armed(self, llm_tools_module, tmp_path, monkeypatch):
+    def test_armed_follows_the_books_own_kill_switch(self, llm_tools_module, tmp_path, monkeypatch):
+        """B1 fold: "armed" is the book's OWN latch; the portal halt file has no effect
+        on any book's trader, so it is reported as present, never as a halt."""
         (tmp_path / "paper_nhl_state.json").write_text(
-            json.dumps({"cash_cents": 100, "realized_pnl_cents": 0, "positions": {}})
-        )
-
-        # Mock is_halted to return True for nhl
+            json.dumps(
+                {"cash_cents": 100, "realized_pnl_cents": 0, "positions": {},
+                 "kill_switch": {"triggered": True}}
+            )
+        )  # fmt: skip
+        (tmp_path / "paper_mlb_state.json").write_text(
+            json.dumps(
+                {"cash_cents": 100, "realized_pnl_cents": 0, "positions": {},
+                 "kill_switch": {"triggered": False}}
+            )
+        )  # fmt: skip
         with patch(
             "sibyl.monitoring.strategy_kill_switch.is_halted",
-            side_effect=lambda name: name == "nhl",
+            side_effect=lambda name: name == "mlb",
         ):
             out = llm_tools_module.list_active_strategies()
 
-        nhl = next(r for r in out if r["name"] == "nhl")
-        assert nhl["armed"] is False  # halted → not armed
+        rows = {r["name"]: r for r in out}
+        assert rows["nhl"]["armed"] is False  # its own latch
+        assert rows["mlb"]["armed"] is True  # a portal file, but its latch is clear
+        assert rows["mlb"]["portal_halt_file"] is True
 
     def test_includes_tournament_variants(self, llm_tools_module, tmp_path):
         (tmp_path / "tournament").mkdir()

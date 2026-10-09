@@ -593,16 +593,25 @@ def _open_position_count(state: dict[str, Any]) -> int:
     positions = state.get("positions") or {}
     if not isinstance(positions, dict):
         return 0
-    return sum(1 for p in positions.values() if isinstance(p, dict) and p.get("quantity"))
+    # Each writer's shape: a PnLTracker {quantity}, the market maker's {net_yes}, the
+    # copy trader's {token: shares} (B1 fold).
+    return sum(
+        1
+        for p in positions.values()
+        if (p.get("quantity") or p.get("net_yes") if isinstance(p, dict) else p)
+    )
 
 
-def _day_pnl_usd(state: dict[str, Any]) -> float:
+def _day_pnl_usd(state: dict[str, Any]) -> float | None:
     """Estimate today's PnL in USD from the paper-state snapshot.
 
     Prefer ``day_start_equity_cents`` + current equity = realized + cash
     + unrealized. Falls back to ``realized_pnl_cents`` when the day
-    snapshot isn't present.
+    snapshot isn't present. None when the state carries no realized P&L (the
+    OCaml DX checkpoint): unknown, never a substituted 0 (B1 fold).
     """
+    if state.get("realized_pnl_cents") is None:
+        return None
     try:
         cash = int(state.get("cash_cents") or 0)
         realized = int(state.get("realized_pnl_cents") or 0)
@@ -652,15 +661,27 @@ def list_active_strategies() -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
 
     # 1) The books (B1).
-    from sibyl.monitoring.books import NO_CHECKPOINT, NO_STATE_FILE, enumerate_books
+    from sibyl.monitoring.books import (
+        NO_CHECKPOINT,
+        NO_STATE_FILE,
+        PORTAL_FILE_NOTE,
+        enumerate_books,
+        kill_switch_triggered,
+    )
 
     for book in enumerate_books():
         state = _book_state(book, data)
+        # "armed" is the book's OWN kill switch (None: its state carries none). The
+        # portal halt file has no effect on any book (halt_note), so it is reported
+        # as present, never as a halt (B1 fold).
+        latch = kill_switch_triggered(state)
+        portal_file = is_halted(book.strategy) or is_halted(book.key)
         row: dict[str, Any] = {
             "name": book.key,
             "domain": book.domain,
-            # The halt file this checks has no effect on the book (halt_note).
-            "armed": not (is_halted(book.strategy) or is_halted(book.key)),
+            "armed": None if latch is None else not latch,
+            "portal_halt_file": portal_file,
+            "portal_halt_note": PORTAL_FILE_NOTE if portal_file else None,
             "venue": book.venue,
             "challenger": book.challenger,
             "halt_note": book.halt_note,

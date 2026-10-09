@@ -13,8 +13,10 @@ every sidecar, backup, residual stub, lock and retired book the globs tripped on
 
 from __future__ import annotations
 
+import ast
 import json
 import re
+import sys
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -36,6 +38,7 @@ from sibyl.monitoring.books import (
     LEDGER,
     MEASURED,
     NO_CHECKPOINT,
+    NOT_BOOK_UNITS,
     OCAML,
     PAPER,
     RETIRED_BOOKS,
@@ -206,13 +209,14 @@ def _tracker() -> dict[str, Any]:
     }
 
 
-def _copy_trader() -> dict[str, Any]:
-    """The copy trader's own state: NO pnl_history (measured)."""
+def _copy_trader(*, latched: bool = False) -> dict[str, Any]:
+    """The copy trader's own state (copy_cli.py writes it): NO pnl_history (measured),
+    positions as {token: shares} with no price, and its latch TOP-LEVEL."""
     return {
         "closed_trades": 3,
         "initial_equity_cents": 500_000,
-        "kill_switch_active": False,
-        "positions": {},
+        "kill_switch_active": latched,
+        "positions": {"0xa1b2": 120, "0xc3d4": 40},
         "realized_pnl_cents": 1_200,
         "start_time": "2026-09-01T00:00:00+00:00",
         "trade_count": 3,
@@ -269,16 +273,88 @@ def _ledger(horizon: int) -> dict[str, Any]:
     }
 
 
+def _mm() -> dict[str, Any]:
+    """The econ market maker's state (scripts/paper_mm_kalshi.py): its own keys
+    (measured on gmk) and positions {ticker: {net_yes, avg_entry_cents, cost_cents}}."""
+    return {
+        "ask_fills": 1, "bid_fills": 2, "cash_cents": 99_600, "closing_trades": 0,
+        "day_start_equity_cents": 100_000, "domain": "economics", "drawdown": {},
+        "equity_cents": 100_000, "fill_log": [], "initial_equity_cents": 100_000,
+        "kill_switch": {"active": False, "triggered": False},
+        "last_scan_time": NOW.isoformat(), "open_positions": 1,
+        "pnl_history": _history(100_000),
+        "positions": {
+            "KXCPI-26OCT-T3.0": {"net_yes": 10, "avg_entry_cents": 40, "cost_cents": 400},
+            "KXCPI-26OCT-T3.1": {"net_yes": 0, "avg_entry_cents": 0, "cost_cents": 0},
+        },
+        "quote_log": [], "quotes_generated": 30, "realized_pnl_cents": 0, "scan_count": 9,
+        "spread_captured_cents": 4, "start_time": "2026-09-01T00:00:00+00:00",
+        "total_fills": 3, "total_pnl_cents": 0, "total_pnl_pct": 0.0, "trade_count": 3,
+        "unrealized_pnl_cents": 0, "winning_trades": 0,
+    }  # fmt: skip
+
+
+def _vrp() -> dict[str, Any]:
+    """The VRP book's state (scripts/paper_vrp.py): its own keys (measured on gmk; no
+    cash or equity field) and its positions' real fields."""
+    return {
+        "drawdown": {"max_drawdown_pct": 0.0}, "errors": 0, "initial_equity_cents": 1_000_000,
+        "kill_switch": {"active": False}, "last_realized_vol": 12.0, "last_scan_time": NOW.isoformat(),
+        "last_vix": 18.0, "last_vrp": 6.0, "pnl_history": _history(1_000_000),
+        "positions": {
+            "KXINXD-26OCT31": {
+                "ticker": "KXINXD-26OCT31", "side": "yes", "quantity": 3, "avg_price": 150,
+                "entry_time": NOW.isoformat(), "fills_fifo": [[150, 3]],
+                "model_prob_at_entry": 0.6, "vix_at_entry": 18.0, "realized_vol_at_entry": 12.0,
+                "vrp_at_entry": 6.0, "signal_type": "vrp", "settlement_date": "2026-10-31",
+            }
+        },
+        "realized_pnl_cents": 0, "scan_count": 5, "settled_positions": [],
+        "signals_generated": 2, "start_time": "2026-09-01T00:00:00+00:00", "trade_count": 1,
+        "trade_log": [], "unrealized_pnl_cents": 0, "vrp_snapshots": [], "winning_trades": 0,
+    }  # fmt: skip
+
+
 def _ocaml() -> dict[str, Any]:
-    """The OCaml DX checkpoint: its pnl_tracker_state holds NO pnl_history (measured)."""
+    """The OCaml DX checkpoint (ocaml/lib/trading/checkpoint.ml): its pnl_tracker_state
+    is the tracker's snapshot (session realized/unrealized, total_fills, last/peak/trough
+    equity: NO initial equity, NO lifetime realized, NO pnl_history), its kill switch
+    says ``killed``, and a position is {instrument = [kind, spec], quantity,
+    avg_price_cents (per unit), unrealized_pnl_cents}; an option's spec carries its
+    multiplier."""
     return {
         "available_cents": 960_000,
         "cycle_count": 50,
         "greeks_snapshot": {},
-        "kill_switch_state": {"triggered": False},
+        "kill_switch_state": {"killed": False, "reason": None, "peak_equity_cents": 1_010_000},
         "order_tracker_state": {},
-        "pnl_tracker_state": {"initial_equity_cents": 1_000_000, "realized_pnl_cents": 0},
-        "positions": [],
+        "pnl_tracker_state": {
+            "session_realized_cents": 1_500,
+            "session_unrealized_cents": -300,
+            "total_fills": 4,
+            "last_equity_cents": 1_010_000,
+            "peak_equity_cents": 1_012_000,
+            "trough_equity_cents": 990_000,
+        },  # fmt: skip
+        "positions": [
+            {
+                "instrument": [
+                    "Option",
+                    {
+                        "underlying": "SPY",
+                        "strike_cents": 50_000,
+                        "option_type": ["Put"],
+                        "style": ["American"],
+                        "expiry": "2026-11-20",
+                        "multiplier": 100,
+                        "exchange": ["Alpaca"],
+                    },
+                ],  # fmt: skip
+                "quantity": -1,
+                "avg_price_cents": 250,
+                "unrealized_pnl_cents": -300,
+            }
+        ],
         "saved_at": NOW.isoformat(),
         "slippage_state": {},
         "total_equity_cents": 1_010_000,
@@ -309,6 +385,10 @@ def _content(name: str) -> str:
         return json.dumps(_ocaml())
     if base == "paper_copy_trader_state.json":
         return json.dumps(_copy_trader())
+    if base == "paper_mm_economics_state.json":
+        return json.dumps(_mm())
+    if base == "paper_vrp_state.json":
+        return json.dumps(_vrp())
     if base == "paper_equities_state.json":
         return json.dumps(_mirror())
     # Every other name (each book's checkpoint, its backups, the retired books, the
@@ -379,8 +459,16 @@ def _make_client(gmk_root: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     return TestClient(create_app(gmk_root))
 
 
+def _label_sets(body: str, family: str) -> list[dict[str, str]]:
+    """Every sample's label set for a Prometheus family."""
+    out = []
+    for inner in re.findall(rf"^{family}\{{([^}}]*)\}} ", body, re.M):
+        out.append(dict(re.findall(r'(\w+)="([^"]*)"', inner)))
+    return out
+
+
 def _labels(body: str, family: str, label: str) -> set[str]:
-    return set(re.findall(rf'^{family}\{{{label}="([^"]+)"\}}', body, re.M))
+    return {d[label] for d in _label_sets(body, family) if label in d}
 
 
 # ---------------------------------------------------------------------------
@@ -433,13 +521,12 @@ class TestOneBookSet:
             **{k: "no samples in the 30d window" for k in NO_HISTORY},
         }
 
-        # /metrics: one series per book with state, on every per-book family.
+        # /metrics: one series per book with state, on every per-book family; the
+        # ``domain`` label stays the REAL domain, the book key rides in ``book``.
         body = client.get("/metrics").text
-        assert _labels(body, "sibyl_heartbeat_age_seconds", "domain") - {"live_trader"} == set(
-            STATEFUL
-        )
-        assert _labels(body, "sibyl_account_nav_usd", "domain") == set(STATEFUL)
-        assert _labels(body, "sibyl_open_positions_count", "domain") == set(STATEFUL)
+        assert _labels(body, "sibyl_heartbeat_age_seconds", "book") - {""} == set(STATEFUL)
+        assert _labels(body, "sibyl_account_nav_usd", "book") == set(STATEFUL)
+        assert _labels(body, "sibyl_open_positions_count", "book") == set(STATEFUL)
 
         # The LLM tools (Slack /ask): every live book.
         from sibyl.monitoring import llm_tools
@@ -518,6 +605,7 @@ ETC_SIBYL_MEASURED: dict[str, tuple[str, str | None]] = {
 }
 #: The scope each unit RUNS in on gmk (several have a twin in the other scope).
 UNIT_SCOPE: dict[str, str] = {
+    "sibyl-equities-paper": "systemd",
     "sibyl-paper-econ-mm": "systemd",
     "sibyl-paper-vrp": "systemd",
     "sibyl-equities-v8c-paper": "systemd",
@@ -605,6 +693,11 @@ class TestTheTableAgainstReality:
 #: tripwire until it is classified here AND every book it acts on has its halt_reader
 #: updated in books.BOOKS.
 STRATEGY_HALT_READERS: dict[str, tuple[str, ...]] = {
+    # Writes tournament-variant halts and reads them only to avoid writing one twice;
+    # no tournament trader reads them (a finding of its own, outside B1).
+    "scripts/tournament_rank.py": ("dedupe",),
+    # Seeds a fixture tree (data/kill_switches/*.halted); reads nothing.
+    "scripts/trace_worklist.py": ("tooling",),
     "src/sibyl/cli/festina_cli.py": ("acts", "festina"),
     "src/sibyl/trading/basis/orchestrator.py": ("acts", "basis_harvest"),
     "src/sibyl/trading/put_write_orchestrator.py": ("acts", "put_write"),
@@ -618,31 +711,96 @@ STRATEGY_HALT_READERS: dict[str, tuple[str, ...]] = {
     "src/sibyl/supervisor/analyst.py": ("display",),
 }
 #: Every reader of the IPC halt.json (the ChatOps /halt path), Python and OCaml
-#: (ocaml/lib and ocaml/bin; the OCaml tests read it too).
+#: (ocaml/lib and ocaml/bin, the definition in bridge.ml excluded; the OCaml tests read
+#: it too).
 IPC_HALT_READERS = {"ocaml/lib/trading/trader.ml"}
 
-_IS_HALTED = re.compile(
-    r"strategy_kill_switch\s+import\s*\(?[^)]*?\bis_halted\b"
-    r"|\bsks\.is_halted\(|strategy_kill_switch\.is_halted\(",
-    re.S,
-)
-_HALT_DIR = re.compile(r'"kill_switches"')
+#: The strategy-halt read functions, however they are imported.
+_HALT_READ_FNS = {"is_halted", "_halt_path", "_halt_dir"}
+
+
+def _dotted(node: ast.AST) -> str | None:
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return None
+
+
+def _strategy_halt_readers() -> set[str]:
+    """Every src/ or scripts/ file that READS a strategy halt file: a call to
+    ``is_halted`` / ``_halt_path`` / ``_halt_dir`` through ANY import form
+    (``from ... import is_halted as x``, ``import ...strategy_kill_switch as k`` then
+    ``k.is_halted``, ``from sibyl.monitoring import strategy_kill_switch as sks``), or a
+    literal reach into the ``data/kill_switches`` directory."""
+    found: set[str] = set()
+    files = sorted((REPO / "src" / "sibyl").rglob("*.py")) + sorted(
+        (REPO / "scripts").rglob("*.py")
+    )
+    for path in files:
+        rel = path.relative_to(REPO).as_posix()
+        if rel == "src/sibyl/monitoring/strategy_kill_switch.py":
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "strategy_kill_switch" not in text and '"kill_switches"' not in text:
+            continue
+        tree = ast.parse(text)
+        modules: set[str] = set()
+        functions: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name.endswith("strategy_kill_switch"):
+                        modules.add(alias.asname or alias.name)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module.endswith("strategy_kill_switch"):
+                    functions |= {
+                        a.asname or a.name for a in node.names if a.name in _HALT_READ_FNS
+                    }
+                elif node.module.endswith("monitoring"):
+                    modules |= {
+                        a.asname or a.name for a in node.names if a.name == "strategy_kill_switch"
+                    }
+        reads = '"kill_switches"' in text
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            f = node.func
+            if isinstance(f, ast.Name) and f.id in functions:
+                reads = True
+            elif isinstance(f, ast.Attribute) and f.attr in _HALT_READ_FNS:
+                if _dotted(f.value) in modules:
+                    reads = True
+        if reads:
+            found.add(rel)
+    return found
 
 
 class TestHalt:
     def test_tripwire_every_strategy_halt_reader_is_classified(self):
-        found = set()
-        for path in sorted((REPO / "src" / "sibyl").rglob("*.py")):
-            rel = path.relative_to(REPO).as_posix()
-            if rel == "src/sibyl/monitoring/strategy_kill_switch.py":
-                continue
-            text = path.read_text(encoding="utf-8")
-            if _IS_HALTED.search(text) or _HALT_DIR.search(text):
-                found.add(rel)
-        assert found == set(STRATEGY_HALT_READERS), (
+        assert _strategy_halt_readers() == set(STRATEGY_HALT_READERS), (
             "a strategy halt reader appeared or went: classify it here and update "
             "books.BOOKS halt_reader for every book it acts on"
         )
+
+    def test_the_tripwire_sees_every_import_form(self, tmp_path: Path, monkeypatch):
+        """CONTROL for the scanner itself: each import form is caught, a writer-only
+        file is not."""
+        forms = {
+            "a.py": "from sibyl.monitoring.strategy_kill_switch import is_halted as q\nq('x')\n",
+            "b.py": "import sibyl.monitoring.strategy_kill_switch as k\nk.is_halted('x')\n",
+            "c.py": "from sibyl.monitoring import strategy_kill_switch as sks\nsks._halt_path('x').exists()\n",
+            "d.py": "from sibyl.monitoring.strategy_kill_switch import halt_file\nhalt_file('x', 'r')\n",
+        }  # fmt: skip
+        (tmp_path / "src" / "sibyl").mkdir(parents=True)
+        (tmp_path / "scripts").mkdir()
+        for name, body in forms.items():
+            (tmp_path / "scripts" / name).write_text(body)
+        monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+        assert _strategy_halt_readers() == {"scripts/a.py", "scripts/b.py", "scripts/c.py"}
 
     def test_tripwire_every_ipc_halt_reader_is_classified(self):
         found = {
@@ -650,14 +808,42 @@ class TestHalt:
             for top in ("lib", "bin")
             for p in (REPO / "ocaml" / top).rglob("*.ml")
             if "/_build/" not in p.as_posix()
-            and "Bridge.read_halt" in p.read_text(encoding="utf-8", errors="replace")
+            and p.name != "bridge.ml"  # the definition
+            and re.search(r"\bread_halt\b", p.read_text(encoding="utf-8", errors="replace"))
         }
-        found |= {
-            p.relative_to(REPO).as_posix()
-            for p in (REPO / "src" / "sibyl").rglob("*.py")
-            if re.search(r"\.read_halt\(", p.read_text(encoding="utf-8"))
-        }
+        for top in ("src", "scripts"):
+            for p in (REPO / top).rglob("*.py"):
+                if p.relative_to(REPO).as_posix() == "src/sibyl/ipc/bridge.py":
+                    continue
+                tree = ast.parse(p.read_text(encoding="utf-8", errors="replace"))
+                if any(
+                    isinstance(n, ast.Call)
+                    and isinstance(n.func, ast.Attribute)
+                    and n.func.attr == "read_halt"
+                    for n in ast.walk(tree)
+                ):
+                    found.add(p.relative_to(REPO).as_posix())
         assert found == IPC_HALT_READERS
+
+    def test_converse_every_book_writing_unit_is_a_book_or_declared(self):
+        """Every deploy unit that runs a book writer is a book's unit, one of its
+        trader units, a retired book's unit, or declared in books.NOT_BOOK_UNITS with
+        its reason; and every declared one still exists."""
+        writer = re.compile(
+            r"/bin/sibyl run\b|/bin/sibyl copy run\b|main\.exe\s+paper-|scripts/paper_\w+\.py"
+        )
+        units = set()
+        for path in (REPO / "deploy").rglob("sibyl-*.service"):
+            text = re.sub(r"\\\n\s*", " ", path.read_text())
+            if any(writer.search(ln) for ln in text.splitlines() if ln.startswith("ExecStart=")):
+                units.add(path.stem)
+        known = (
+            {b.unit for b in BOOKS}
+            | {u for b in BOOKS for u in b.trader_units}
+            | {b.unit for b in RETIRED_BOOKS}
+        )
+        assert units - known - set(NOT_BOOK_UNITS) == set()
+        assert set(NOT_BOOK_UNITS) <= units, set(NOT_BOOK_UNITS) - units
 
     def test_no_reader_acts_on_a_book(self):
         acting = [keys[1:] for keys in STRATEGY_HALT_READERS.values() if keys[0] == "acts"]
@@ -665,14 +851,21 @@ class TestHalt:
             for key in keys:
                 assert book_for_strategy(key) is None, key
 
-    def test_each_books_halt_reader_follows_from_what_its_unit_runs(self):
-        """``sibyl run`` (LiveTrader) and ``sibyl copy run`` go through
-        RiskManager.check_signal, which reads the data-quality halt; the Python scripts
-        use no RiskManager; the OCaml binary polls the IPC halt.json."""
+    def test_each_books_halt_reader_follows_from_what_its_trader_runs(self):
+        """The OCaml engine polls the IPC halt.json. A value ledger runs ``sibyl run``
+        but its strategy is HEADLESS (no signal reaches check_signal): none. A script
+        with no RiskManager: none. A LiveTrader whose strategy emits signals, and the
+        copy trader: the data-quality halt. A book traded by OTHER units (the Alpaca
+        account) is judged by those."""
+        headless = (REPO / "src" / "sibyl" / "trading" / "equities_value.py").read_text()
+        assert "return []  # headless — all trading happens in the internal ledger" in headless
         for book in BOOKS:
-            start = _exec_start(book.unit)
+            start = _exec_start(book.unit if not book.trader_units else book.trader_units[0])
             if "main.exe" in start:
                 want = HALT_READER_IPC
+            elif book.parser == LEDGER:
+                assert "/bin/sibyl run " in start
+                want = HALT_READER_NONE
             elif "/bin/sibyl run " in start or "/bin/sibyl copy run " in start:
                 want = HALT_READER_DQ
             else:
@@ -680,6 +873,30 @@ class TestHalt:
                 want = HALT_READER_NONE
             assert book.halt_reader == want, book.key
         assert [b.key for b in BOOKS if b.halt_reader == HALT_READER_IPC] == ["dx"]
+
+    def test_the_dq_books_run_strategies_that_emit_signals(self):
+        """A DQ book's config runs a signal-emitting strategy (never only the headless
+        equities_value). Repo configs read from their bytes; the /etc/sibyl ones are
+        pinned to their measurement (gmk 2026-10-09T22:47:37Z)."""
+        etc_measured = {
+            "/etc/sibyl/paper-mlb.toml": ["directional"],
+            "/etc/sibyl/paper_nhl.toml": ["directional"],
+            "/etc/sibyl/paper_nfl.toml": ["directional"],
+            "/etc/sibyl/paper_weather.toml": ["directional"],
+            "/etc/sibyl/paper_weather_ensemble.toml": ["weather"],
+            "/etc/sibyl/paper_equities_v8c.toml": ["directional"],
+            "/etc/sibyl/paper-equities-alpaca.toml": ["directional"],
+        }
+        for book in BOOKS:
+            if book.halt_reader != HALT_READER_DQ or book.key == "copy_trader":
+                continue
+            cfg = book.trader_config or book.config
+            assert cfg is not None, book.key
+            if cfg.startswith("configs/"):
+                sections = sorted(tomllib.loads((REPO / cfg).read_text()).get("strategy", {}))
+            else:
+                sections = etc_measured[cfg]
+            assert sections and sections != ["equities_value"], book.key
 
     def test_the_halt_reader_classes_rest_on_the_code(self):
         def text(rel: str) -> str:
@@ -844,19 +1061,34 @@ class TestReaderRules:
         econ = book_for_strategy("economics")
         assert econ is not None and _book_series_points(econ, raw) == [{"ts": "x"}]
 
-    def test_the_risk_report_counts_the_alpaca_account_and_each_ledger_once(self, client: Any):
+    def test_the_risk_report_keeps_the_venues_apart(self, client: Any):
+        """The top level is the simulated paper books (as before B1); the Alpaca paper
+        accounts are their own report; a position the file cannot size is listed."""
         report = client.get("/api/risk-report").json()
+        assert report["scope"] == "paper (simulated books)"
         ledgers = [b for b in BOOKS if b.parser == LEDGER]
-        # Each ledger holds AAPL 10 sh @ $150 (cents); the Alpaca account marks SPY at
-        # 510_000c; each tracker book holds 5 contracts at 40c; the copy trader and DX
-        # hold nothing.
+        # PnLTracker books holding KX-A (5 @ 40c), each in the paper venue.
         trackers = [
             b
             for b in BOOKS
-            if b.parser == TRACKER and b.state_file and b.key not in ("copy_trader", "equities")
+            if b.parser == TRACKER
+            and b.venue == PAPER
+            and b.state_file
+            and b.key not in ("copy_trader", "mm_economics", "vrp")
         ]
-        assert report["domain_exposure"]["equities"] == len(ledgers) * 150_000 + 510_000 + 200
-        assert report["position_count"] == len(ledgers) + 1 + len(trackers)
+        # Paper: each ledger's AAPL 10 sh @ $150, v8c's 200c, the MM's 400c cost, the
+        # VRP's 3 @ 150c.
+        assert report["domain_exposure"]["equities"] == len(ledgers) * 150_000 + 200
+        assert report["position_count"] == len(ledgers) + len(trackers) + 1 + 1
+        # Broker paper: the Alpaca snapshot's 510,000c, and DX's short put at 250c x 100.
+        bp = report["by_venue"]["broker_paper"]
+        assert bp["domain_exposure"] == {"equities": 510_000, "dx": 25_000}
+        assert bp["position_count"] == 2
+        # The copy trader's positions are share counts with no price: unknown.
+        assert report["unknown_exposure"] == [
+            {"book": "copy_trader", "position": "0xa1b2"},
+            {"book": "copy_trader", "position": "0xc3d4"},
+        ]
 
     def test_metrics_exposure_and_realized_follow_each_books_schema(self, client: Any):
         body = client.get("/metrics").text
@@ -865,10 +1097,17 @@ class TestReaderRules:
             m = re.search(rf"^{re.escape(line)} (\S+)$", body, re.M)
             return float(m.group(1)) if m else None
 
-        # The Alpaca account: its own market_value_cents; a ledger: shares x mark.
-        assert value('sibyl_gross_exposure_usd{domain="equities"}') == 5_100.0
-        assert value('sibyl_gross_exposure_usd{domain="equities_30d"}') == 1_500.0
-        assert value('sibyl_gross_exposure_usd{domain="economics"}') == 2.0
+        # The Alpaca account: its own market_value_cents; a ledger: shares x mark; DX:
+        # quantity x price x the option's multiplier; the MM: its cost; the copy
+        # trader: unknown (no price), so nothing.
+        assert value('sibyl_gross_exposure_usd{book="equities",domain="equities"}') == 5_100.0
+        assert value('sibyl_gross_exposure_usd{book="equities_30d",domain="equities"}') == 1_500.0
+        assert value('sibyl_gross_exposure_usd{book="economics",domain="economics"}') == 2.0
+        assert value('sibyl_gross_exposure_usd{book="dx",domain="dx"}') == 250.0
+        assert value('sibyl_gross_exposure_usd{book="mm_economics",domain="economics"}') == 4.0
+        assert value('sibyl_gross_exposure_usd{book="copy_trader",domain="copy"}') == 0.0
+        assert value('sibyl_open_positions_count{book="copy_trader",domain="copy"}') == 2.0
+        assert value('sibyl_open_positions_count{book="mm_economics",domain="economics"}') == 1.0
         # Sortino per book: every book whose history has a downside (the trackers and the
         # Alpaca account; the ledgers' NAV only rises; the copy trader and DX keep none).
         with_dip = {
@@ -888,15 +1127,14 @@ class TestReaderRules:
         body = client.get("/metrics").text
         assert re.search(r'^sibyl_strategy_slippage_bps\{strategy="futures"\} 100\.0$', body, re.M)
 
-    def test_llm_tools_reads_each_book_by_its_parser_and_honours_its_halt(self, client: Any):
+    def test_llm_tools_reads_each_book_by_its_parser(self, client: Any):
         from sibyl.monitoring import llm_tools
 
-        client.post("/api/portal/halt-strategy", json={"strategy": "paper_economics"})
         rows = {r["name"]: r for r in llm_tools.list_active_strategies()}
-        assert rows["economics"]["armed"] is False
-        assert rows["nhl"]["armed"] is True
         assert rows["equities_30d"]["open_positions"] == 1  # the ledger's holdings
-        assert rows["dx"]["open_positions"] == 0
+        assert rows["dx"]["open_positions"] == 1  # the short put
+        assert rows["copy_trader"]["open_positions"] == 2  # {token: shares}
+        assert rows["mm_economics"]["open_positions"] == 1  # net_yes != 0 only
 
     def test_v8c_version_is_its_book_key(self, reader: Any):
         rows = {s["book"]: s for s in reader.read_paper_states()}
@@ -947,3 +1185,234 @@ class TestReaderRules:
         assert once.var_95_cents != twice.var_95_cents  # CONTROL: the test can tell them apart
         assert report["var_95_cents"] == once.var_95_cents
         assert report["position_count"] == 1
+
+
+# ---------------------------------------------------------------------------
+# B1 fold (panel round 1): surfacing a book means owning its numbers
+# ---------------------------------------------------------------------------
+
+
+class TestFold:
+    def test_dx_reports_what_its_checkpoint_says_and_nothing_derived(
+        self, client: Any, reader: Any
+    ):
+        """MUST 1: the old parser assumed a $1M initial and derived realized = equity
+        - initial ($87.8k of fabricated P&L on gmk). The OCaml checkpoint carries no
+        initial and no lifetime realized: both are None."""
+        from sibyl.monitoring import llm_tools
+
+        dx = {s["book"]: s for s in reader.read_paper_states(venues=(PAPER, BROKER_PAPER))}["dx"]
+        assert dx["initial_equity_cents"] is None and dx["realized_pnl_cents"] is None
+        assert dx["total_pnl_cents"] is None and dx["total_pnl_pct"] is None
+        assert dx["session_realized_cents"] == 1_500
+        assert dx["unrealized_pnl_cents"] == -300
+        assert dx["equity_cents"] == 1_010_000
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert rows["paper_dx"]["total_realized_cents"] is None
+        body = client.get("/metrics").text
+        assert "dx" not in _labels(body, "sibyl_realized_pnl_usd_total", "strategy")
+        llm = {r["name"]: r for r in llm_tools.list_active_strategies()}
+        assert llm["dx"]["day_pnl_usd"] is None
+
+    def test_dx_option_exposure_keeps_its_multiplier_or_is_unknown(
+        self, client: Any, gmk_root: Path
+    ):
+        """MUST 2: an option's exposure is quantity x price x its contract multiplier
+        (25,000c in test_the_risk_report_keeps_the_venues_apart); one with no
+        multiplier in the file is unknown, never x1."""
+        ckpt = gmk_root / "data" / "dx_paper_alpaca_checkpoint.json"
+        raw = json.loads(ckpt.read_text())
+        del raw["positions"][0]["instrument"][1]["multiplier"]
+        ckpt.write_text(json.dumps(raw))
+        report = client.get("/api/risk-report").json()
+        assert "dx" not in report["by_venue"]["broker_paper"]["domain_exposure"]
+        assert {"book": "dx", "position": "SPY:2026-11-20:50000:['Put']"} in report[
+            "unknown_exposure"
+        ]
+
+    def test_a_binary_contract_is_one_unit(self, gmk_root: Path):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        ckpt = gmk_root / "data" / "dx_paper_alpaca_checkpoint.json"
+        raw = json.loads(ckpt.read_text())
+        raw["positions"] = [
+            {
+                "instrument": ["Binary", {"contract_id": "KX-1"}],
+                "quantity": 10,
+                "avg_price_cents": 40,
+                "unrealized_pnl_cents": 0,
+            }
+        ]
+        ckpt.write_text(json.dumps(raw))
+        parsed = DashboardDataReader._parse_ocaml_checkpoint(ckpt)
+        assert parsed is not None
+        assert parsed["positions"]["KX-1"]["multiplier"] == 1
+
+    def test_a_list_of_positions_never_breaks_the_read(self, gmk_root: Path):
+        """A checkpoint whose positions are a list (the OCaml shape) is read without
+        raising, whichever parser it reaches: a raise there emptied every reader."""
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        path = gmk_root / "data" / "paper_mlb_state.json"
+        raw = json.loads(path.read_text())
+        raw["positions"] = [{"quantity": 2}, {"quantity": 0}]
+        path.write_text(json.dumps(raw))
+        assert DashboardDataReader._parse_paper_state(path)["open_positions"] == 1
+
+    def test_each_writers_position_shape_is_sized(self):
+        from sibyl.monitoring.books import position_exposure_cents as pe
+
+        assert pe({"quantity": 5, "fills_fifo": [[40, 5]], "mark_cents": 41, "side": "yes"}) == 200
+        assert pe({"net_yes": 10, "avg_entry_cents": 40, "cost_cents": 400}) == 400
+        assert pe({"net_yes": -10, "avg_entry_cents": 40}) == 400
+        assert pe({"shares": 10.0, "entry_price": 150.0}) == 150_000
+        assert pe({"quantity": -1, "fills_fifo": [[250, 1]], "multiplier": 100}) == 25_000
+        assert pe({"quantity": -1, "fills_fifo": [[250, 1]], "multiplier": None}) is None
+        assert pe({"market_value_cents": -510_000}) == 510_000
+        assert pe({"quantity": 3, "fills_fifo": []}) is None
+        assert pe(120) is None  # the copy trader's bare share count
+
+    def test_a_tripped_copy_trader_reads_halted(self, client: Any, gmk_root: Path, reader: Any):
+        """MUST 3: copy_cli persists its latch TOP-LEVEL (kill_switch_active)."""
+        from sibyl.monitoring import llm_tools
+
+        (gmk_root / "data" / "paper_copy_trader_state.json").write_text(
+            json.dumps(_copy_trader(latched=True))
+        )
+        assert {s["book"]: s for s in reader.read_paper_states()}["copy_trader"][
+            "kill_switch_active"
+        ] is True
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert rows["paper_copy_trader"]["halted"] is True
+        llm = {r["name"]: r for r in llm_tools.list_active_strategies()}
+        assert llm["copy_trader"]["armed"] is False
+
+    def test_a_challenger_is_never_production(self, client: Any, gmk_root: Path):
+        """MUST 4: v8c fell back to the domain's production status."""
+        registry = {
+            "equities_v7": {
+                "domain": "equities",
+                "version": 7,
+                "status": "production",
+                "metrics": {},
+            }
+        }
+        (gmk_root / "models" / "registry.json").write_text(json.dumps(registry))
+        trading = {r["book"]: r for r in client.get("/api/trading").json()}
+        assert trading["equities_v8c"]["model_status"] == "challenger"
+        assert trading["equities_30d"]["model_status"] == "production"  # CONTROL
+
+    def test_the_dq_halt_says_whether_it_is_enforced(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """MUST 5: enforce_data_quality_halt defaults False (it only logs); the copy
+        trader's RiskManager never reads it; a headless ledger reads no DQ halt."""
+        from sibyl.monitoring.books import DQ_ENFORCED, DQ_LOGGED_ONLY, dq_halt_mode
+
+        etc = tmp_path / "etc"
+        etc.mkdir()
+        monkeypatch.setattr(books_mod, "ETC_SIBYL", etc)
+        (etc / "paper_nhl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        (etc / "paper-mlb.toml").write_text("[risk]\nmax_drawdown_pct = 0.1\n")
+        (etc / "paper_copy_trader.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        (etc / "paper_weather.toml").write_text("not [toml")
+        book = {b.key: b for b in BOOKS}
+        assert dq_halt_mode(book["nhl"], tmp_path) == DQ_ENFORCED
+        assert dq_halt_mode(book["mlb"], tmp_path) == DQ_LOGGED_ONLY
+        assert dq_halt_mode(book["copy_trader"], tmp_path) == DQ_LOGGED_ONLY
+        assert dq_halt_mode(book["weather_v2"], tmp_path) is None  # unreadable
+        # A headless ledger and DX read no DQ halt, even with a readable [risk].
+        (tmp_path / "configs").mkdir()
+        (tmp_path / "configs" / "paper_equities_30d.toml").write_text("[risk]\n")
+        (tmp_path / "configs" / "paper_alpaca_delta_hedge.toml").write_text("[risk]\n")
+        assert dq_halt_mode(book["equities_30d"], tmp_path) is None  # headless
+        assert dq_halt_mode(book["dx"], tmp_path) is None  # the IPC halt instead
+        factory = (REPO / "src" / "sibyl" / "cli" / "factory.py").read_text()
+        assert "enforce_data_quality_halt=risk.enforce_data_quality_halt" in factory
+        copy = (REPO / "src" / "sibyl" / "cli" / "copy_cli.py").read_text()
+        block = copy[copy.index("    rm_config = RiskManagerConfig(") :][:600]
+        assert "enforce_data_quality_halt" not in block
+
+    def test_a_portal_halt_file_is_shown_never_a_halt(self, client: Any):
+        """MUST 6: no book's trader reads the portal file, so it never makes a book
+        HALTED (Strategies) or un-armed (llm_tools)."""
+        from sibyl.monitoring import llm_tools
+        from sibyl.monitoring.books import PORTAL_FILE_NOTE
+
+        client.post("/api/portal/halt-strategy", json={"strategy": "paper_economics"})
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert rows["paper_economics"]["halted"] is False
+        assert rows["paper_economics"]["portal_halt_file"] is True
+        assert rows["paper_economics"]["portal_halt_note"] == PORTAL_FILE_NOTE
+        llm = {r["name"]: r for r in llm_tools.list_active_strategies()}
+        assert llm["economics"]["armed"] is True and llm["economics"]["portal_halt_file"] is True
+
+    def test_the_metrics_domain_label_is_the_real_domain(self, client: Any):
+        """MUST 8: the Grafana $domain selector keys on ``domain``; the book key rides
+        in ``book``."""
+        body = client.get("/metrics").text
+        pairs = {(d["domain"], d["book"]) for d in _label_sets(body, "sibyl_account_nav_usd")}
+        assert pairs == {(b.domain, b.key) for b in BOOKS if b.key in STATEFUL}
+
+    def test_the_challenger_share_is_shown(self, client: Any):
+        """SHOULD: v8c is a running paper book, in the paper totals, shown as a line."""
+        nav = client.get("/api/portal/portfolio/nav").json()
+        assert nav["n_paper_books_challenger"] == 1
+        assert nav["paper_equity_challenger_cents"] == 1_000_000
+        series = client.get("/api/portal/risk/series").json()
+        assert series["summary"]["total_equity_cents_challenger"] == 1_002_000
+
+    def test_a_killed_dx_engine_reads_halted(self, client: Any, gmk_root: Path):
+        ckpt = gmk_root / "data" / "dx_paper_alpaca_checkpoint.json"
+        raw = json.loads(ckpt.read_text())
+        raw["kill_switch_state"]["killed"] = True
+        ckpt.write_text(json.dumps(raw))
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert rows["paper_dx"]["halted"] is True
+
+    def test_positions_are_counted_in_each_writers_shape(self, reader: Any):
+        rows = {s["book"]: s for s in reader.read_paper_states()}
+        assert rows["mm_economics"]["open_positions"] == 1  # the flat net_yes=0 one is not
+        assert rows["copy_trader"]["open_positions"] == 2
+        assert rows["vrp"]["open_positions"] == 1
+
+    def test_a_challengers_production_registry_row_still_reads_challenger(
+        self, client: Any, gmk_root: Path
+    ):
+        registry = {
+            "equities_v8c": {
+                "domain": "equities",
+                "version": 8,
+                "status": "production",
+                "metrics": {},
+            }
+        }
+        (gmk_root / "models" / "registry.json").write_text(json.dumps(registry))
+        trading = {r["book"]: r for r in client.get("/api/trading").json()}
+        assert trading["equities_v8c"]["model_status"] == "challenger"
+
+    def test_the_strategies_row_states_its_dq_halt_mode(
+        self, client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        etc = tmp_path / "etc_dq"
+        etc.mkdir()
+        (etc / "paper_nhl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        (etc / "paper-mlb.toml").write_text("[risk]\n")
+        monkeypatch.setattr(books_mod, "ETC_SIBYL", etc)
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert rows["paper_nhl"]["dq_halt"] == "enforced"
+        assert rows["paper_mlb"]["dq_halt"] == "logged only"
+        assert rows["paper_vrp"]["dq_halt"] is None
+
+    def test_a_book_with_no_equity_and_no_base_has_no_nav_series(self, client: Any, gmk_root: Path):
+        ckpt = gmk_root / "data" / "dx_paper_alpaca_checkpoint.json"
+        raw = json.loads(ckpt.read_text())
+        del raw["total_equity_cents"]
+        raw["total_equity_cents_unused"] = 0
+        ckpt.write_text(json.dumps(raw))
+        body = client.get("/metrics").text
+        assert "dx" not in _labels(body, "sibyl_account_nav_usd", "book")
+        # Non-vacuous: the book is still READ (its age and positions are series);
+        # only its NAV, which the file does not carry, is missing.
+        assert "dx" in _labels(body, "sibyl_heartbeat_age_seconds", "book")
+        assert "dx" in _labels(body, "sibyl_open_positions_count", "book")

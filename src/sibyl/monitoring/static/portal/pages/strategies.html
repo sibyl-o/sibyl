@@ -282,7 +282,11 @@
           render: s => (s.halted
             ? `<button type="button" class="strat-act" data-clear="${App.escapeHtml(s.strategy)}">resume</button>`
             : `<button type="button" class="strat-act" data-halt="${App.escapeHtml(s.strategy)}">halt</button>`)
-            + (s.halt_note ? `<span class="strat-halt-note">${App.escapeHtml(s.halt_note)}</span>` : ""),
+            + (s.halt_note ? `<span class="strat-halt-note">${App.escapeHtml(s.halt_note)}</span>` : "")
+            // B1 fold: HALTED is the book's own kill switch; a portal halt file is
+            // only "present (no effect)", and the data-quality halt says its mode.
+            + (s.portal_halt_note ? `<span class="strat-halt-note">${App.escapeHtml(s.portal_halt_note)}</span>` : "")
+            + (s.dq_halt ? `<span class="strat-tag">data-quality halt (${App.escapeHtml(s.dq_halt)})</span>` : ""),
         },
       ],
     });

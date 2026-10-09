@@ -174,16 +174,16 @@ class TestOpenPositions:
         }
         (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
         body = _render(book_reader, project_root)
-        assert 'sibyl_open_positions_count{domain="economics"} 2' in body
+        assert 'sibyl_open_positions_count{book="economics",domain="economics"} 2' in body
         # 100*50 + 25*80 = 5000 + 2000 = 7000 cents → $70
-        line = _line_for(body, 'sibyl_gross_exposure_usd{domain="economics"}')
+        line = _line_for(body, 'sibyl_gross_exposure_usd{book="economics",domain="economics"}')
         assert line is not None
         assert line.endswith(" 70.0") or line.endswith(" 70")
 
     def test_missing_paper_state_omits_metric(self, book_reader, project_root: Path):
         body = _render(book_reader, project_root)
         # No paper state → no domain-labeled samples.
-        assert 'sibyl_open_positions_count{domain="economics"}' not in body
+        assert 'sibyl_open_positions_count{book="economics",domain="economics"}' not in body
 
 
 class TestAccountNav:
@@ -203,7 +203,7 @@ class TestAccountNav:
         }
         (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
         body = _render(book_reader, project_root)
-        line = _line_for(body, 'sibyl_account_nav_usd{domain="economics"}')
+        line = _line_for(body, 'sibyl_account_nav_usd{book="economics",domain="economics"}')
         assert line is not None
         assert line.endswith(" 1010.0") or line.endswith(" 1010")
 
@@ -219,13 +219,13 @@ class TestAccountNav:
         }
         (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
         body = _render(book_reader, project_root)
-        line = _line_for(body, 'sibyl_account_nav_usd{domain="economics"}')
+        line = _line_for(body, 'sibyl_account_nav_usd{book="economics",domain="economics"}')
         assert line is not None
         assert line.endswith(" 1013.0") or line.endswith(" 1013")
 
     def test_missing_state_omits(self, book_reader, project_root: Path):
         body = _render(book_reader, project_root)
-        assert 'sibyl_account_nav_usd{domain="economics"}' not in body
+        assert 'sibyl_account_nav_usd{book="economics",domain="economics"}' not in body
 
     def test_missing_fields_default_zero(self, book_reader, project_root: Path):
         # Only cash present, no equity/initial/pnl → NAV = $0 (cash excluded).
@@ -233,7 +233,7 @@ class TestAccountNav:
             json.dumps({"cash_cents": 20000})
         )
         body = _render(book_reader, project_root)
-        line = _line_for(body, 'sibyl_account_nav_usd{domain="nhl"}')
+        line = _line_for(body, 'sibyl_account_nav_usd{book="nhl",domain="nhl"}')
         assert line is not None
         assert line.endswith(" 0.0") or line.endswith(" 0")
 

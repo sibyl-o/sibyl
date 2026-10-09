@@ -209,7 +209,18 @@
 
       // VaR: informational number — no limit available so neutral ink, never red
       const varVal = r.var_95_cents > 0 ? fmtCents(r.var_95_cents) : "—";
-      checks.push({ label: "VaR-95", value: varVal, note: "99 " + (r.var_99_cents > 0 ? fmtCents(r.var_99_cents) : "—"), status: "mute" });
+      checks.push({ label: "VaR-95", value: varVal, note: "99 " + (r.var_99_cents > 0 ? fmtCents(r.var_99_cents) : "—") + " · paper books", status: "mute" });
+      // B1 fold: the broker-paper accounts are their own report, never pooled into
+      // the paper VaR; a position the file cannot size is counted, never guessed.
+      const bp = r.by_venue && r.by_venue.broker_paper;
+      if (bp) {
+        checks.push({ label: "Broker-paper VaR-95", value: bp.var_95_cents > 0 ? fmtCents(bp.var_95_cents) : "—", note: "Alpaca paper accounts", status: "mute" });
+      }
+      if (Array.isArray(r.unknown_exposure) && r.unknown_exposure.length) {
+        // Informational: the copy trader's positions never carry a price, so a warn
+        // here would hold the hero amber forever.
+        checks.push({ label: "Unsized", value: r.unknown_exposure.length + " positions", note: "exposure unknown (no price or multiplier in the file)", status: "mute" });
+      }
 
       // Concentration: has a real threshold (20%)
       const concPct = r.concentration_pct != null ? r.concentration_pct : null;

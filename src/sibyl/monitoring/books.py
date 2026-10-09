@@ -28,12 +28,16 @@ put-write and funding orchestrators, none of them a book here. So the button has
 effect on any book; the label says so until PO6. What each trader DOES read:
 
 - ``data_quality_only``: the per-domain data-quality halt, through
-  ``RiskManager.check_signal`` (``risk/data_quality_halt.py``): every ``sibyl run`` book
-  (LiveTrader) and the copy trader;
+  ``RiskManager.check_signal`` (``risk/data_quality_halt.py``): the LiveTrader books whose
+  strategy emits signals, the Alpaca account's LiveTrader (``sibyl-equities-paper``) and
+  the copy trader. That halt only LOGS unless the book's config sets
+  ``[risk] enforce_data_quality_halt = true`` (:func:`dq_halt_mode`); no book's does
+  today, and the copy trader's RiskManager never reads the flag;
 - ``ipc_halt_json``: the IPC ``/tmp/sibyl-dx/halt.json`` (``ocaml/lib/trading/trader.ml``),
   which the ChatOps ``/halt`` consumer writes (``risk/halt_consumer.py``): DX;
-- ``none``: no halt file at all: the econ market maker, VRP and the Alpaca snapshot
-  scripts, none of which uses RiskManager.
+- ``none``: no halt file at all: the econ market maker and VRP scripts (no RiskManager),
+  and the six value-ledger books, whose strategy is headless (``equities_value.py``
+  returns no signal, so nothing reaches ``check_signal``).
 
 ``tests/unit/monitoring/test_dashboard_books.py`` ties each value to the book's unit and
 fails if a new reader of any of these files appears without a table edit.
@@ -41,8 +45,10 @@ fails if a new reader of any of these files appears without a table edit.
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 #: When and where the table's unit → config → state-file rows were measured.
 MEASURED = "2026-10-09T19:19Z, gmk HEAD d89b15056"
@@ -64,8 +70,12 @@ OCAML = "ocaml_checkpoint"  # the OCaml DX checkpoint
 HALT_READER_NONE = "none"
 #: The book's trader reads only the per-domain DATA-QUALITY halt, through
 #: ``RiskManager.check_signal`` (``risk/data_quality_halt.py``); nothing on the portal
-#: writes that one, and it never reads the strategy halt file the button writes.
+#: writes that one, and it never reads the strategy halt file the button writes. Whether
+#: that halt stops anything is per book: :func:`dq_halt_mode`.
 HALT_READER_DQ = "data_quality_only"
+#: :func:`dq_halt_mode` values.
+DQ_ENFORCED = "enforced"
+DQ_LOGGED_ONLY = "logged only"
 #: The book's trader reads only the IPC halt.json (/tmp/sibyl-dx), which ChatOps
 #: ``/halt`` writes; never the strategy halt file the portal's button writes.
 HALT_READER_IPC = "ipc_halt_json"
@@ -86,10 +96,16 @@ _HALT_NOTES = {
     HALT_READER_DQ: (HALT_NO_EFFECT, HALT_WRITTEN_NO_EFFECT),
     HALT_READER_IPC: (HALT_IPC_NO_EFFECT, HALT_WRITTEN_IPC_NO_EFFECT),
 }
+#: Shown when a portal halt file exists for a book: present, and inert.
+PORTAL_FILE_NOTE = "portal halt file present (no effect)"
 #: A running book whose unit's config sets no checkpoint: counted, no NAV.
 NO_CHECKPOINT = "no checkpoint configured"
 #: A declared book whose state file is absent.
 NO_STATE_FILE = "state file missing"
+
+#: The directory the gmk-only configs live in (``/etc/sibyl/*.toml``); tests point it
+#: elsewhere.
+ETC_SIBYL = Path("/etc/sibyl")
 
 
 @dataclass(frozen=True)
@@ -107,14 +123,23 @@ class Book:
     config: str | None
     parser: str = TRACKER
     venue: str = PAPER
-    #: A challenger shadow: never production, never in a production-only aggregate.
+    #: A challenger shadow: its model status is never "production". It is still a
+    #: running paper book, so it IS in the paper totals, shown as a challenger line.
     challenger: bool = False
-    #: What the book's trader reads to halt. The default is what every LiveTrader book
-    #: (``sibyl run``) reads; the script-run books and DX declare theirs.
+    #: What the book's trader reads to halt. The default is what a LiveTrader book whose
+    #: strategy emits signals reads; every other book declares its own.
     halt_reader: str = HALT_READER_DQ
     #: An equities ledger book's residual snapshot, read only when the ledger has no NAV.
     fallback_file: str | None = None
     retired: bool = False
+    #: The units that place the book's orders, when they are not ``unit`` (the Alpaca
+    #: account: ``unit`` writes the snapshot, these trade it).
+    trader_units: tuple[str, ...] = ()
+    #: The config of the process that reads the halt, when it is not ``config``.
+    trader_config: str | None = None
+    #: False when the book's RiskManager is built without the config's
+    #: ``enforce_data_quality_halt`` (the copy trader's), so its DQ halt only logs.
+    dq_flag_honoured: bool = True
 
     @property
     def strategy(self) -> str:
@@ -136,6 +161,16 @@ class Book:
     def path(self, project_root: Path) -> Path | None:
         return None if self.state_file is None else project_root / self.state_file
 
+    def config_path(self, project_root: Path, config: str | None = None) -> Path | None:
+        """A config on this host: ``/etc/sibyl/...`` under :data:`ETC_SIBYL`, anything
+        else under the project root (default: the book's own ``config``)."""
+        rel = self.config if config is None else config
+        if rel is None:
+            return None
+        if rel.startswith("/etc/sibyl/"):
+            return ETC_SIBYL / rel.removeprefix("/etc/sibyl/")
+        return project_root / rel
+
 
 def _ledger(horizon: str, unit: str, config: str, ledger: str) -> Book:
     return Book(
@@ -147,6 +182,9 @@ def _ledger(horizon: str, unit: str, config: str, ledger: str) -> Book:
         config=config,
         parser=LEDGER,
         fallback_file=f"data/paper_equities_{horizon}_state.json",
+        # Headless: equities_value.py's strategy returns no signal (its trading
+        # happens in the internal ledger), so nothing reaches check_signal.
+        halt_reader=HALT_READER_NONE,
     )
 
 
@@ -180,12 +218,18 @@ BOOKS: tuple[Book, ...] = (
     # The config sets no checkpoint_path; copy_cli writes the state itself (copy_cli.py,
     # /opt/sibyl/shared/state, which is the data/ directory on gmk).
     Book("copy_trader", "copy", "Copy trader", "data/paper_copy_trader_state.json",
-         "sibyl-paper-copy-trader", "/etc/sibyl/paper_copy_trader.toml"),
+         "sibyl-paper-copy-trader", "/etc/sibyl/paper_copy_trader.toml",
+         dq_flag_honoured=False),  # copy_cli builds RiskManagerConfig without the flag
     # The Alpaca paper account's snapshot (scripts/paper_equities.py, via the equities
     # rebalance/snapshot units): broker-paper, never a simulated paper book.
+    # Its orders are placed by sibyl-equities-paper (a LiveTrader: the data-quality
+    # halt) and the monthly sibyl-equities-rebalance script (no halt read); its config
+    # persists no checkpoint, so the book's state is the snapshot's.
     Book("equities", "equities", "Equities (Alpaca paper account)",
          "data/paper_equities_state.json", "sibyl-equities-snapshot", None,
-         venue=BROKER_PAPER, halt_reader=HALT_READER_NONE),
+         venue=BROKER_PAPER,
+         trader_units=("sibyl-equities-paper", "sibyl-equities-rebalance"),
+         trader_config="/etc/sibyl/paper-equities-alpaca.toml"),
     _ledger("30d", "sibyl-paper-equities-30d", "configs/paper_equities_30d.toml",
             "equities_value_30d_ledger.json"),
     _ledger("60d", "sibyl-paper-equities-60d", "configs/paper_equities_60d.toml",
@@ -241,6 +285,154 @@ RETIRED_BOOKS: tuple[Book, ...] = (
 RETIRED_ATTRIBUTION: frozenset[str] = frozenset(
     {"crypto_aggressive", "crypto_conservative", "crypto_baseline"}
 )
+
+
+#: Deploy units that run a book writer (``sibyl run``, ``sibyl copy run``, an OCaml
+#: ``paper-*`` engine, a ``scripts/paper_*.py``) but are not a book row, with the reason
+#: (measured on gmk 2026-10-09T22:45:14Z). The converse tripwire in the tests fails on a
+#: new such unit that is neither a book's unit nor listed here.
+NOT_BOOK_UNITS: dict[str, str] = {
+    "sibyl-equities-paper": (
+        "places the Alpaca account's orders (book `equities`, the snapshot); "
+        "persists no checkpoint"
+    ),
+    "sibyl-equities-rebalance": "the monthly Alpaca rebalance; book `equities`",
+    "sibyl-tournament@": (
+        "tournament variants (data/tournament/<v>/), shown on the tournament "
+        "leaderboard; @equities_baseline and @equities_v8c_shadow running"
+    ),
+    "sibyl-copy-trader": (
+        "the system-scope twin of sibyl-paper-copy-trader: inactive, disabled"
+    ),
+    "sibyl-dx-paper-covered-call": "a per-sleeve OCaml engine: inactive, disabled",
+    "sibyl-strat@": "the per-sleeve OCaml engines (paper_alpaca_<sleeve>.toml): no instance loaded",
+    "sibyl-paper-crypto-v7": "retired crypto variant: inactive, disabled",
+    "sibyl-paper-crypto-v9": "retired crypto variant: inactive, disabled",
+    "sibyl-paper-crypto-dx": "retired crypto variant: inactive, disabled",
+    "sibyl-paper-kraken": "inactive, disabled",
+    "sibyl-paper-ibkr-dx": "inactive, disabled",
+    "sibyl-paper-kalshi-dx": "inactive, disabled",
+    "sibyl-trader": "the LIVE trader template (/etc/sibyl/config.toml): inactive, static",
+    "sibyl-trader-debian": "the LIVE trader template: inactive, static",
+    "sibyl-paper-killswitch-reset": "tooling: re-arms kill switches, writes no book",
+    "sibyl-paper-ledger-soak": "tooling: the ledger soak check, writes no book",
+    "sibyl-paper-watchdog": "tooling: the paper-daemon watchdog, writes no book",
+}  # fmt: skip
+
+
+def risk_config(book: Book, project_root: Path) -> dict[str, Any] | None:
+    """The ``[risk]`` section of the config the book's halt-reading process runs, or
+    None when there is none or it cannot be read."""
+    path = book.config_path(project_root, book.trader_config or book.config)
+    if path is None:
+        return None
+    try:
+        cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return None
+    risk = cfg.get("risk")
+    return risk if isinstance(risk, dict) else {}
+
+
+def dq_halt_mode(book: Book, project_root: Path) -> str | None:
+    """Whether the book's data-quality halt STOPS a signal (:data:`DQ_ENFORCED`) or only
+    logs one (:data:`DQ_LOGGED_ONLY`); None for a book that reads no DQ halt, or whose
+    config cannot be read. ``enforce_data_quality_halt`` defaults to False
+    (``RiskConfig``), and the copy trader's RiskManager never reads it."""
+    if book.halt_reader != HALT_READER_DQ:
+        return None
+    if not book.dq_flag_honoured:
+        return DQ_LOGGED_ONLY
+    risk = risk_config(book, project_root)
+    if risk is None:
+        return None
+    return DQ_ENFORCED if risk.get("enforce_data_quality_halt") is True else DQ_LOGGED_ONLY
+
+
+def kill_switch_triggered(raw: Any) -> bool | None:
+    """Whether a checkpoint's own kill switch is LATCHED; None when it carries none.
+
+    The shapes differ by writer: PnLTracker ``kill_switch.triggered``, the market
+    maker's ``active``, the OCaml engine's ``kill_switch_state.killed``, and the copy
+    trader's top-level ``kill_switch_active``.
+    """
+    if not isinstance(raw, dict):
+        return None
+    flags: list[Any] = []
+    for key in ("kill_switch", "kill_switch_state"):
+        ks = raw.get(key)
+        if isinstance(ks, dict):
+            flags.extend(ks[k] for k in ("triggered", "active", "killed") if k in ks)
+    if "kill_switch_active" in raw:
+        flags.append(raw["kill_switch_active"])
+    if not flags:
+        return None
+    return any(bool(f) for f in flags)
+
+
+def _num(value: Any) -> float | None:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    return None
+
+
+def position_exposure_cents(pos: Any) -> int | None:
+    """One position's gross exposure in cents, read in its WRITER's shape; None when
+    the file does not carry what sizing it needs (never a guessed price or x1).
+
+    - the Alpaca snapshot: its own ``market_value_cents``; an exported
+      ``notional_cents`` likewise;
+    - the econ market maker: ``cost_cents`` (else ``net_yes`` x ``avg_entry_cents``);
+    - a value ledger holding: ``shares`` x its dollar mark (else ``entry_price``);
+    - a PnLTracker or OCaml position: ``quantity`` x its cents price (``avg_price_cents``
+      / ``entry_price_cents`` / ``price_cents``, else the first FIFO fill's) x its
+      ``multiplier``. A position that CARRIES a multiplier key set to None (an OCaml
+      option or future whose spec has none) is unknown; a PnLTracker position carries
+      none and counts as one unit, as it always has (the futures multiplier is
+      risk-02, outside B1);
+    - the copy trader's bare share count: unknown (no price in the file).
+    """
+    if not isinstance(pos, dict):
+        return None
+    for key in ("market_value_cents", "notional_cents"):
+        if pos.get(key) is not None:
+            v = _num(pos[key])
+            return None if v is None else int(abs(round(v)))
+    if "net_yes" in pos:
+        cost = _num(pos.get("cost_cents"))
+        if cost is not None:
+            return int(abs(round(cost)))
+        qty, avg = _num(pos.get("net_yes")), _num(pos.get("avg_entry_cents"))
+        return None if qty is None or avg is None else int(abs(round(qty * avg)))
+    if "shares" in pos:
+        shares = _num(pos.get("shares"))
+        mark = _num(pos.get("mark") or pos.get("mark_price") or pos.get("entry_price"))
+        if shares is None or mark is None:
+            return None
+        return int(abs(round(shares * mark * 100)))
+    qty = _num(pos.get("quantity"))
+    if qty is None:
+        return None
+    price = _num(
+        pos.get("avg_price_cents") or pos.get("entry_price_cents") or pos.get("price_cents")
+    )
+    if price is None:
+        fills = pos.get("fills_fifo") or []
+        price = _num(fills[0][0]) if fills and isinstance(fills[0], list) and fills[0] else None
+    if price is None:
+        return None
+    if "multiplier" in pos:
+        mult = _num(pos.get("multiplier"))
+        if mult is None:
+            return None
+    else:
+        mult = 1.0
+    return int(abs(round(qty * price * mult)))
 
 
 def enumerate_books(*, venues: tuple[str, ...] = (PAPER, BROKER_PAPER)) -> tuple[Book, ...]:
