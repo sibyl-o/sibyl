@@ -267,13 +267,18 @@ def sdk_position_to_sibyl(pos: PortfolioPosition) -> Position | None:
 def sdk_positions_snapshot(sdk_positions: Sequence[PortfolioPosition]) -> PositionsSnapshot:
     """A portfolio's positions through :func:`sdk_position_to_sibyl`, with what it dropped.
 
-    A sub-share holding (|qty| < 1) is not a ``Position``, but Public holds it, so it
-    is returned in ``dropped`` with its own quantity (#2508: the positions reconciler
-    must not read a dropped holding as absent at the broker).
+    A sub-share holding (0 < |qty| < 1) is not a ``Position``, but Public holds it, so
+    it is returned in ``dropped`` with its own quantity (#2508: the positions
+    reconciler must not read a dropped holding as absent at the broker). A position
+    listed at quantity 0 is not a holding: its symbol is in ``flat``.
     """
     positions: list[Position] = []
     dropped: list[DroppedPosition] = []
+    flat: list[str] = []
     for pos in sdk_positions:
+        if pos.quantity == 0:
+            flat.append(pos.instrument.symbol)
+            continue
         sibyl_pos = sdk_position_to_sibyl(pos)
         if sibyl_pos is not None:
             positions.append(sibyl_pos)
@@ -286,7 +291,10 @@ def sdk_positions_snapshot(sdk_positions: Sequence[PortfolioPosition]) -> Positi
             )
         )
     return PositionsSnapshot(
-        positions=tuple(positions), dropped=tuple(dropped), raw_count=len(sdk_positions)
+        positions=tuple(positions),
+        dropped=tuple(dropped),
+        raw_count=len(sdk_positions),
+        flat=tuple(flat),
     )
 
 

@@ -390,3 +390,72 @@ def test_a_source_that_returns_a_bare_list_is_that_accounts_error():
     (result,) = run_probes([probe])
     (f,) = result.findings
     assert f.severity is Severity.ERROR and "PositionsSnapshot" in f.headline
+
+
+# ── round-2 fold (ADJUDICATION_R2 SHOULDs) ──────────────────────────────────
+
+
+def test_a_sub_share_holding_with_no_ledger_row_is_a_warn_not_a_daily_critical():
+    """R-d: XOM 0.15 share at Public with no ledger row (the reconciler never writes a
+    dropped holding), and the ledger agrees with the parse on everything else. That is
+    by design, so it is WARN on real capital, named, not a CRITICAL every day."""
+    ledger, broker = _world(ghost=False)
+    xom = [DroppedPosition(contract_id="XOM", side=Side.BUY, raw_quantity="0.15")]
+    f = pvb.compare(LIVE, ledger.snapshot(account=LIVE), broker, dropped=xom)
+    assert f.severity is Severity.WARN
+    assert "sub-share holding, not tracked (by design)" in f.headline and "XOM/BUY" in f.headline
+    assert f.measured["dropped_by_parse"] == ["XOM/BUY: broker 0.15, not in the ledger"]
+    # Must-survive control: with a real mismatch beside it, the account is CRITICAL.
+    ghost, broker = _world()
+    f = pvb.compare(LIVE, ghost.snapshot(account=LIVE), broker, dropped=xom)
+    assert f.severity is Severity.CRITICAL
+
+
+def test_a_reconciler_that_cannot_be_built_is_that_accounts_error(monkeypatch):
+    """A survivor of the round-2 sweep (the constructor ``try``): Public's reconciler
+    raises when built. That is live:public's ERROR, named by its account; Alpaca is
+    still checked. No broker is called."""
+    import sibyl.positions.reconcilers.alpaca as alpaca_mod
+    import sibyl.positions.reconcilers.public as public_mod
+
+    for var in ("PUBLIC_API_SECRET", "PUBLIC_ACCOUNT_ID", "ALPACA_API_KEY", "ALPACA_API_SECRET"):
+        monkeypatch.setenv(var, "x")
+
+    class Broken:
+        def __init__(self, **kw: Any) -> None:
+            raise RuntimeError("PublicAuth: no such account")
+
+    class Alpaca:
+        account = "broker-paper:equities-alpaca"
+
+        def __init__(self, **kw: Any) -> None:
+            pass
+
+        def fetch_snapshot(self) -> PositionsSnapshot:
+            return _snap([])
+
+    monkeypatch.setattr(public_mod, "PublicReconciler", Broken)
+    monkeypatch.setattr(alpaca_mod, "AlpacaReconciler", Alpaca)
+    ledger, _ = _world(ghost=False)
+    (result,) = run_probes([pvb.PositionsVsBrokerProbe(ledger=ledger)])
+    assert result.error is None
+    public = next(f for f in result.findings if "PublicAuth" in f.headline)
+    assert public.severity is Severity.ERROR
+    assert public.headline.startswith("live:public: not checked")
+    alpaca = next(f for f in result.findings if f.headline.startswith(Alpaca.account))
+    assert alpaca.severity is Severity.OK
+
+
+def test_unpriced_rows_are_named_in_a_mismatch_headline():
+    """Kimi LOW 6: on a mismatch, the unpriced rows were in ``measured`` only."""
+    ledger, broker = _world()  # the SKHYV ghost: CRITICAL
+    rows = [*ledger.snapshot(account=LIVE),
+            SimpleNamespace(account=LIVE, contract_id="ZZZ", side="BUY", local_qty=1,
+                            mark_cents=None)]  # fmt: skip
+    broker = [
+        *broker,
+        BrokerPosition(contract_id="ZZZ", side=Side.BUY, quantity=1, avg_entry_cents=1),
+    ]
+    f = pvb.compare(LIVE, rows, broker)
+    assert f.severity is Severity.CRITICAL
+    assert "SKHYV/BUY" in f.headline and "ZZZ/BUY: unpriced" in f.headline

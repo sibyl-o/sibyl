@@ -486,12 +486,20 @@ class PositionsLedger:
         CLOSED as absent at the broker (#2508) is all-zero too, but it is not a
         scar: its ``extras.absent_at_broker`` stamp is the only record of the
         pre-close quantities, so a row carrying a non-null stamp is never
-        deleted. Such a row under the target key can still block a legacy row's
-        move; the legacy row then takes the collision close below, logged.
+        deleted.
+
+        Held collisions (#2508 round 2): such a stamped row under the target key
+        still blocks a legacy row's move, and zeroing the OPEN legacy row there
+        would close the position under both labels while the broker may still
+        hold it (a sub-share answer writes nothing that would reopen it). So a
+        legacy row whose target row carries a stamp OBJECT is not
+        collision-closed: both rows are left as they are, and an ERROR names both
+        ids for the operator. It stays under the legacy label (and is logged
+        again every run) until the operator resolves it.
 
         Idempotent: steady state returns ``(0, 0)`` and logs nothing.
 
-        Returns ``(n_moved, n_collisions_closed)``.
+        Returns ``(n_moved, n_collisions_closed)``; held collisions are in neither.
         """
         if old_account == new_account:
             return (0, 0)
@@ -534,11 +542,12 @@ class PositionsLedger:
             )
             moved = int(cur.rowcount or 0)
             # Collisions: whatever remains non-zero under the old key has a
-            # counterpart under the new key. Close (zero) it — never merge.
-            # The prev CTE snapshots the PRE-zero amounts for the audit log
-            # (a bare RETURNING on UPDATE yields the post-update zeros); the
-            # <> 0 guard is redundant after the scar DELETE but kept as
-            # defense in depth.
+            # counterpart under the new key. Close (zero) it — never merge —
+            # unless that counterpart carries an absent_at_broker stamp: then
+            # it is HELD (statement 4). The prev CTE snapshots the PRE-zero
+            # amounts for the audit log (a bare RETURNING on UPDATE yields the
+            # post-update zeros); the <> 0 guard is redundant after the scar
+            # DELETE but kept as defense in depth.
             cur.execute(
                 """
                 WITH prev AS (
@@ -549,6 +558,13 @@ class PositionsLedger:
                       AND (local_qty <> 0 OR local_basis_cents <> 0
                            OR COALESCE(broker_qty, 0) <> 0
                            OR COALESCE(broker_basis_cents, 0) <> 0)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM positions_ledger t
+                          WHERE t.account = %s
+                            AND t.contract_id = positions_ledger.contract_id
+                            AND t.side = positions_ledger.side
+                            AND jsonb_typeof(t.extras -> 'absent_at_broker') = 'object'
+                      )
                     FOR UPDATE
                 )
                 UPDATE positions_ledger SET
@@ -563,9 +579,39 @@ class PositionsLedger:
                           prev.local_basis_cents, prev.broker_qty,
                           prev.broker_basis_cents
                 """,
-                (old_account,),
+                (old_account, new_account),
             )
             collided = cur.fetchall() or []
+            # The held collisions, for the operator: both ids.
+            cur.execute(
+                """
+                SELECT o.id, t.id, o.contract_id, o.side, o.local_qty, o.broker_qty
+                FROM positions_ledger o
+                JOIN positions_ledger t
+                  ON t.account = %s AND t.contract_id = o.contract_id AND t.side = o.side
+                WHERE o.account = %s
+                  AND (o.local_qty <> 0 OR o.local_basis_cents <> 0
+                       OR COALESCE(o.broker_qty, 0) <> 0
+                       OR COALESCE(o.broker_basis_cents, 0) <> 0)
+                  AND jsonb_typeof(t.extras -> 'absent_at_broker') = 'object'
+                """,
+                (new_account, old_account),
+            )
+            held = cur.fetchall() or []
+        for legacy_id, target_id, contract_id, side, lq, bq in held:
+            logger.error(
+                "positions_ledger: adoption HELD %s/%s for the operator: legacy row id=%s "
+                "under %s is open (local_qty=%s broker_qty=%s) and target row id=%s under %s "
+                "carries an absent_at_broker stamp; neither row was changed",
+                contract_id,
+                side,
+                legacy_id,
+                old_account,
+                lq,
+                bq,
+                target_id,
+                new_account,
+            )
         for contract_id, side, lq, lb, bq, bb in collided:
             logger.warning(
                 "positions_ledger: %s/%s already exists under %s — closed the "
@@ -584,6 +630,26 @@ class PositionsLedger:
         return (moved, len(collided))
 
     # ── reads ──────────────────────────────────────────────────────────
+
+    def absent_close_times(self, *, account: str) -> list[str]:
+        """The ``closed_at`` of every ``absent_at_broker`` stamp under ``account``, raw.
+
+        The positions reconcilers count an account's closes within their rolling
+        window from these (#2508 round 2); the window test is theirs. A row whose
+        stamp has no ``closed_at`` (stamped but never closed) is not listed. The key
+        literal is ``reconcilers.base.ABSENT_REASON`` (a unit test pins the two).
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT extras -> 'absent_at_broker' ->> 'closed_at'
+                FROM positions_ledger
+                WHERE account = %s
+                  AND extras -> 'absent_at_broker' ->> 'closed_at' IS NOT NULL
+                """,
+                (account,),
+            )
+            return [str(r[0]) for r in cur.fetchall() or []]
 
     def has_rows(self, *, account: str) -> bool:
         """Whether ANY row, open or closed, sits under ``account``."""

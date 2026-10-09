@@ -492,7 +492,7 @@ class TestReassignAccount:
     def test_moves_rows_and_reports_counts(self, ledger, fake_db) -> None:
         _db, cur = fake_db
         cur.rowcount = 2
-        cur.fetchall.return_value = [self._COLLIDED]
+        cur.fetchall.side_effect = [[self._COLLIDED], []]  # the close, then nothing held
         assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (2, 1)
         move_sql, move_params = cur.execute.call_args_list[2].args
         assert "UPDATE positions_ledger" in move_sql
@@ -505,14 +505,14 @@ class TestReassignAccount:
     def test_collision_rows_are_closed_not_merged(self, ledger, fake_db) -> None:
         _db, cur = fake_db
         cur.rowcount = 0
-        cur.fetchall.return_value = [self._COLLIDED]
+        cur.fetchall.side_effect = [[self._COLLIDED], []]
         assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1)
         close_sql, close_params = cur.execute.call_args_list[3].args
         # Quantities from two eras must never be summed — the legacy
         # duplicate is zeroed in place under its old key.
         assert "local_qty = 0" in close_sql
         assert "broker_qty = 0" in close_sql
-        assert close_params == (self.OLD,)
+        assert close_params == (self.OLD, self.NEW)  # NEW: the held-collision guard
 
     def test_collision_close_returns_pre_zero_values(self, ledger, fake_db, caplog) -> None:
         """Merge-gate D: history must be reconstructable from logs — the close
@@ -523,7 +523,7 @@ class TestReassignAccount:
 
         _db, cur = fake_db
         cur.rowcount = 0
-        cur.fetchall.return_value = [self._COLLIDED]
+        cur.fetchall.side_effect = [[self._COLLIDED], []]
         with caplog.at_level(logging.WARNING, logger="sibyl.positions.ledger"):
             ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
         close_sql, _ = cur.execute.call_args_list[3].args
@@ -667,3 +667,62 @@ class TestHasRows:
         assert "EXISTS" in sql and params == ("live:equities-alpaca",)
         cur.fetchone.return_value = (False,)
         assert not ledger.has_rows(account="live:equities-alpaca")
+
+
+# ── round-2 fold (#2508): a stamped target holds the collision; the window read ──
+
+
+class TestAdoptionHeldCollision:
+    OLD = "live:equities-alpaca"
+    NEW = "broker-paper:equities-alpaca"
+
+    def test_a_collision_against_a_stamped_target_is_held_and_logged_with_both_ids(
+        self, ledger, fake_db, caplog
+    ) -> None:
+        """An OPEN legacy row whose target row carries an ``absent_at_broker`` stamp is not
+        zeroed: the collision close excludes it, and an ERROR names both ids. Statement 4
+        reads those held pairs (the real SQL runs on PG in the fold's pg_verify)."""
+        import logging
+
+        from sibyl.positions.reconcilers.base import ABSENT_REASON
+
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.side_effect = [[], [(77, 1207288, "ADBE", "BUY", 2, 2)]]
+        with caplog.at_level(logging.ERROR, logger="sibyl.positions.ledger"):
+            assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 0)
+        close_sql, close_params = cur.execute.call_args_list[3].args
+        guard = f"jsonb_typeof(t.extras -> '{ABSENT_REASON}') = 'object'"
+        assert "NOT EXISTS" in close_sql.split("FOR UPDATE")[0] and guard in close_sql
+        assert close_params == (self.OLD, self.NEW)
+        held_sql, held_params = cur.execute.call_args_list[4].args
+        assert guard in held_sql and held_params == (self.NEW, self.OLD)
+        (err,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+        msg = err.getMessage()
+        assert "77" in msg and "1207288" in msg and "ADBE/BUY" in msg
+
+    def test_nothing_held_logs_nothing(self, ledger, fake_db, caplog) -> None:
+        import logging
+
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        with caplog.at_level(logging.ERROR, logger="sibyl.positions.ledger"):
+            ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        assert not [r for r in caplog.records if r.levelno == logging.ERROR]
+
+
+class TestAbsentCloseTimes:
+    def test_reads_the_closed_at_of_every_stamp_under_the_account(self, ledger, fake_db) -> None:
+        from sibyl.positions.reconcilers.base import ABSENT_REASON
+
+        _db, cur = fake_db
+        cur.fetchall.return_value = [("2026-10-09T19:00:00+00:00",)]
+        assert ledger.absent_close_times(account="live:public") == ["2026-10-09T19:00:00+00:00"]
+        sql, params = cur.execute.call_args.args
+        select, where = sql.split("FROM positions_ledger", 1)
+        assert (
+            select.split("SELECT", 1)[1].strip() == f"extras -> '{ABSENT_REASON}' ->> 'closed_at'"
+        )
+        assert f"extras -> '{ABSENT_REASON}' ->> 'closed_at' IS NOT NULL" in where
+        assert "account = %s" in where and params == ("live:public",)

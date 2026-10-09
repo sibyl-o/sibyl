@@ -16,7 +16,10 @@ Auth: ``PUBLIC_API_SECRET`` + ``PUBLIC_ACCOUNT_ID`` from the environment. Does
 NOT raise on credential/network failure — errors accumulate in
 :class:`ReconcilerResult.errors`.
 
-Default account label: ``"live:public"``.
+Default account label: :data:`DEFAULT_ACCOUNT` (``"live:public"``).
+
+``--dry-run`` (``absent_policy.write=False``) writes nothing to the ledger: the
+reported positions are counted, never refreshed (#2508).
 """
 
 from __future__ import annotations
@@ -36,16 +39,20 @@ from sibyl.positions.reconcilers.base import (
 
 logger = logging.getLogger(__name__)
 
+#: The account label a ``PublicReconciler`` writes under unless told otherwise.
+DEFAULT_ACCOUNT = "live:public"
+
 
 class PublicReconciler(Reconciler):
     name = "public"
+    dry_run_read_only = True
 
     def __init__(
         self,
         *,
         client: Any | None = None,
         ledger: PositionsLedger | None = None,
-        account: str = "live:public",
+        account: str = DEFAULT_ACCOUNT,
     ) -> None:
         # client is `Any` so tests can pass a MagicMock without dragging the
         # Public SDK import path into the test surface.
@@ -98,6 +105,7 @@ class PublicReconciler(Reconciler):
             return result
 
         seen = self._seen_with_dropped(snapshot, result, account=self.account)
+        open_keys = {(p.contract_id, p.side) for p in before or ()}
         for pos in snapshot.positions:
             result.rows_seen += 1
             try:
@@ -105,6 +113,14 @@ class PublicReconciler(Reconciler):
                     pos.side.value.upper() if hasattr(pos.side, "value") else str(pos.side).upper()
                 )
                 seen.add((pos.contract_id, side_str))
+                if not self.absent_policy.write:
+                    # --dry-run writes nothing to the ledger (#2508 round 2): count
+                    # what a real run would refresh, and refresh nothing.
+                    if (pos.contract_id, side_str) in open_keys:
+                        result.rows_would_update += 1
+                    else:
+                        result.rows_would_insert += 1
+                    continue
                 qty = int(pos.quantity)
                 # Contract multiplier (options ×100); equities/crypto ×1.
                 multiplier = int(getattr(pos, "multiplier", 1) or 1)

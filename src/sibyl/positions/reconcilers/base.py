@@ -16,8 +16,9 @@ from __future__ import annotations
 import abc
 import logging
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sibyl.markets.base import PositionsSnapshot
@@ -33,11 +34,18 @@ ABSENT_REASON = "absent_at_broker"
 #: to be absent, so the page must not say "not held by the broker".
 REFUSED_EMPTY_REASON = "refused_empty_snapshot"
 
-#: One run closes at most ``max(BULK_CLOSE_FLOOR, 25% of the account's open rows)``
-#: rows unless the operator confirms the bulk close (``--confirm-bulk``). A broker
-#: answer that is non-empty but truncated is otherwise indistinguishable from truth;
-#: the steady state is 0-2 absences a run.
+#: An account's closes within :data:`BULK_WINDOW` stay at most
+#: ``max(BULK_CLOSE_FLOOR, 25% of its open rows at the window's start)`` unless the
+#: operator confirms the bulk close (``--confirm-bulk ACCOUNT=N``). A broker answer
+#: that is non-empty but truncated is otherwise indistinguishable from truth, and
+#: a limit per RUN let a persistent truncation drain the account over successive
+#: runs (#2508 round 2); the steady state is 0-2 absences a run.
 BULK_CLOSE_FLOOR = 3
+
+#: The rolling window the bulk limit counts an account's closes over: a close
+#: counts while ``closed_at`` is LATER than the run's start minus this.
+BULK_WINDOW = timedelta(hours=24)
+_WINDOW_TEXT = f"{BULK_WINDOW.total_seconds() / 3600:g} h"
 
 # The pre-close values a close records in its stamp.
 _PREV_KEYS = (
@@ -52,7 +60,8 @@ _OCC = re.compile(r"^[A-Z.]{1,6}(\d{6})[CP]\d{8}$")
 
 
 def bulk_close_limit(n_open: int) -> int:
-    """The most rows one run may close in an account holding ``n_open`` open rows.
+    """The most rows that may close within :data:`BULK_WINDOW` in an account that held
+    ``n_open`` open rows at the window's start.
 
     ``max(BULK_CLOSE_FLOOR, n_open // 4)``: for a whole number of rows, "more than a
     quarter" and "more than ``n_open // 4``" are the same test.
@@ -64,8 +73,12 @@ def bulk_close_limit(n_open: int) -> int:
 class AbsentPolicy:
     """What a broker reconciler does with open rows a complete snapshot omits.
 
-    ``write=False`` is the CLI's ``--dry-run``: absent rows are reported, never
-    written (and the Alpaca legacy adoption is skipped). With ``write=True`` and
+    ``write=False`` is the CLI's ``--dry-run``: the reconciler writes NOTHING to the
+    ledger. The rows the broker reports are counted (``rows_would_update`` /
+    ``rows_would_insert``), never refreshed; absent rows are reported with what a
+    real run would do; the Alpaca legacy adoption is skipped (#2508 round 2: a dry
+    run that refreshed rows while legacy rows awaited adoption created duplicates
+    under the new label). With ``write=True`` and
     ``close=False`` (the default: unarmed) each absent row is STAMPED
     ``extras.absent_at_broker`` and keeps its quantity, so the page can say "N
     absent at broker" before anyone arms the close. With ``close=True`` (armed by
@@ -73,21 +86,26 @@ class AbsentPolicy:
     pre-close values stay in the stamp, and the mark columns are left as they
     were. Nothing is ever deleted.
 
-    ``confirm_empty`` names the accounts for which an EMPTY broker snapshot may
-    act. Without it an empty snapshot closes nothing: a client error path that
-    yields ``[]`` and a genuinely flat account look identical, and only the
-    operator can tell them apart. A confirmed empty snapshot is also a confirmed
-    bulk close.
+    ``confirm_empty`` maps an account to the number of open rows the operator
+    reviewed (``--confirm-empty ACCOUNT=N``) for an EMPTY broker snapshot. Without
+    it an empty snapshot closes nothing: a client error path that yields ``[]`` and
+    a genuinely flat account look identical, and only the operator can tell them
+    apart. It acts only when this run's open rows number exactly N, and then it is
+    also a confirmed bulk close; any other count is refused like no confirmation.
 
-    ``confirm_bulk`` names the accounts for which one run may close more than
-    :func:`bulk_close_limit` rows. Without it such a run stamps the rows (as if
-    unarmed, ``held: bulk``) and closes none.
+    ``confirm_bulk`` maps an account to the number of absent rows the operator
+    reviewed in a dry run (``--confirm-bulk ACCOUNT=N``). Without it, closes past
+    :func:`bulk_close_limit` within :data:`BULK_WINDOW` are held: the run stamps
+    the rows (``held: bulk``) and closes none. With it, the run closes its absent
+    rows only when it finds exactly N; any other count holds every one of them
+    (``held: confirm_mismatch``), because the broker's answer is not the one the
+    operator reviewed.
     """
 
     write: bool = True
     close: bool = False
-    confirm_empty: frozenset[str] = frozenset()
-    confirm_bulk: frozenset[str] = frozenset()
+    confirm_empty: Mapping[str, int] = field(default_factory=dict)
+    confirm_bulk: Mapping[str, int] = field(default_factory=dict)
 
 
 def _expired(contract_id: str, at: datetime) -> bool | None:
@@ -133,17 +151,25 @@ class ReconcilerResult:
             returned True.
         rows_inserted: ledger rows the reconciler created because the
             broker reported a position Sibyl had no record of.
+        rows_would_update / rows_would_insert: under ``--dry-run`` (nothing is
+            written), the reported positions a real run would refresh: those
+            with an open row read before the fetch, and those without one (a
+            new row, or a closed one reopened).
         rows_orphaned: ledger rows the broker did NOT report — these
             either represent positions Sibyl thinks it has but the
             broker disagrees (real drift), or stale closed positions.
         absent: from a broker reconciler, one entry per such row: its id,
             quantity, mark, value and the ``action`` taken (``closed``,
-            ``marked``, ``held_bulk``, ``refused_empty``, ``would_close``,
-            ``would_hold_bulk``, or ``skipped_changed`` when another writer
-            touched the row during the run).
+            ``marked``, ``held_bulk``, ``held_confirm_mismatch``,
+            ``refused_empty``, ``would_close``, ``would_hold_bulk``,
+            ``would_hold_confirm_mismatch``, or ``skipped_changed`` when another
+            writer touched the row during the run).
         absent_accounts: per account the absent pass judged: its open rows
-            read before the fetch, how many were absent, the bulk limit and
-            whether the close was held for exceeding it.
+            read before the fetch, how many were absent, the closes already in
+            the rolling window (read only where the bulk limit applies, else 0),
+            the window's bulk limit, the operator's confirmed count (or None),
+            whether an empty answer was refused, and the hold (``bulk``,
+            ``confirm_mismatch`` or None).
         dropped: holdings the broker listed that the int-quantity parse could
             not represent (a sub-share remainder). They count as held: a
             dropped holding never makes its row absent.
@@ -156,6 +182,8 @@ class ReconcilerResult:
     rows_seen: int = 0
     rows_updated: int = 0
     rows_inserted: int = 0
+    rows_would_update: int = 0
+    rows_would_insert: int = 0
     rows_orphaned: int = 0
     absent: list[dict[str, Any]] = field(default_factory=list)
     absent_accounts: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -179,6 +207,8 @@ class ReconcilerResult:
             "rows_seen": self.rows_seen,
             "rows_updated": self.rows_updated,
             "rows_inserted": self.rows_inserted,
+            "rows_would_update": self.rows_would_update,
+            "rows_would_insert": self.rows_would_insert,
             "rows_orphaned": self.rows_orphaned,
             "absent": self.absent,
             "absent_accounts": self.absent_accounts,
@@ -199,6 +229,9 @@ class Reconciler(abc.ABC):
     name: str = "base"
     #: set per run by ``scripts/positions_reconcile.py``; the default is unarmed.
     absent_policy: AbsentPolicy = AbsentPolicy()
+    #: True when ``absent_policy.write=False`` makes the whole run read-only for the
+    #: ledger (Public, Alpaca). ``--dry-run`` skips every other reconciler.
+    dry_run_read_only: bool = False
 
     @abc.abstractmethod
     def reconcile(self) -> ReconcilerResult:
@@ -250,6 +283,8 @@ class Reconciler(abc.ABC):
         is stored for a sub-share holding is unchanged (#2508).
         """
         seen: set[tuple[str, str]] = set()
+        for contract_id in snapshot.flat:
+            logger.info("%s: %s listed at quantity 0: not a holding", account, contract_id)
         for d in snapshot.dropped:
             side = _side_str(d.side)
             seen.add((d.contract_id, side))
@@ -272,6 +307,17 @@ class Reconciler(abc.ABC):
             )
         return seen
 
+    def _closes_in_window(self, ledger: Any, account: str, ts: datetime) -> int:
+        """How many of ``account``'s rows an absent close closed within :data:`BULK_WINDOW`
+        before ``ts`` (#2508 round 2), from the ``closed_at`` of their stamps. A
+        ``closed_at`` that does not parse raises: the pass then judges nothing."""
+        since = ts - BULK_WINDOW
+        return sum(
+            1
+            for closed_at in ledger.absent_close_times(account=account)
+            if datetime.fromisoformat(closed_at) > since
+        )
+
     def _reconcile_absent(
         self,
         ledger: Any,
@@ -289,12 +335,18 @@ class Reconciler(abc.ABC):
         row's write) is not a complete picture of the account, so it acts on
         nothing. ``before`` is the account's open rows as read BEFORE the fetch;
         ``seen`` holds every ``(contract_id, side)`` the broker reported, the
-        holdings the parse dropped included. An empty ``seen`` is the empty
-        snapshot, which acts only for an account the operator named in
-        ``absent_policy.confirm_empty``; more than :func:`bulk_close_limit`
-        absent rows close only for an account named in ``confirm_bulk``. What it
-        does per row is :class:`AbsentPolicy`'s; every row is listed in
-        ``result.absent``.
+        holdings the parse dropped included. What it does per row is
+        :class:`AbsentPolicy`'s; every row is listed in ``result.absent``.
+
+        - An empty ``seen`` is the empty snapshot. It acts only when
+          ``absent_policy.confirm_empty`` names the account with exactly this
+          run's number of open rows; otherwise it is refused.
+        - Without ``confirm_bulk`` for the account, the closes are held when this
+          run's absent rows plus the account's closes within :data:`BULK_WINDOW`
+          exceed :func:`bulk_close_limit` of the rows open at the window's start
+          (the open rows now plus those closes).
+        - With ``confirm_bulk`` the absent rows close only when they number
+          exactly the operator's N; any other count holds every one of them.
 
         Concurrency: every write is a compare-and-set on the row's ``version`` as
         read before the fetch, inside the one statement that writes it. A row any
@@ -306,34 +358,63 @@ class Reconciler(abc.ABC):
         policy = self.absent_policy
         try:
             absent = [p for p in before if (p.contract_id, p.side) not in seen]
-            refused = not seen and account not in policy.confirm_empty
-            limit = bulk_close_limit(len(before))
-            bulk_confirmed = account in policy.confirm_bulk or (
-                not seen and account in policy.confirm_empty
-            )
-            hold = not refused and len(absent) > limit and not bulk_confirmed
+            n = len(absent)
+            recent = 0  # read only where the bulk limit applies
+            hold: str | None = None
+            if not seen:
+                confirmed = policy.confirm_empty.get(account)
+                refused = confirmed != n
+            else:
+                confirmed = policy.confirm_bulk.get(account)
+                refused = False
+                if confirmed is None:
+                    recent = self._closes_in_window(ledger, account, ts) if absent else 0
+                    if recent + n > bulk_close_limit(len(before) + recent):
+                        hold = "bulk"
+                elif confirmed != n:
+                    hold = "confirm_mismatch"
+            limit = bulk_close_limit(len(before) + recent)
             result.absent_accounts[account] = {
                 "open_rows": len(before),
-                "absent": len(absent),
+                "absent": n,
+                "closed_in_window": recent,
                 "bulk_limit": limit,
-                "bulk_held": hold,
+                "confirmed": confirmed,
+                "refused_empty": refused,
+                "hold": hold,
             }
             if refused and absent:
                 logger.warning(
-                    "%s: the broker reported 0 positions against %d open ledger rows; "
-                    "closing none (an operator confirms a flat account with --confirm-empty)",
+                    "%s: the broker reported 0 positions against %d open ledger rows; closing "
+                    "none (the operator confirms a flat account with --confirm-empty %s=%d%s)",
                     account,
-                    len(absent),
+                    n,
+                    account,
+                    n,
+                    "" if confirmed is None else f"; {confirmed} was confirmed",
                 )
-            if hold and policy.close:
+            if hold == "bulk" and policy.close:
                 logger.warning(
-                    "%s: %d of %d open rows are absent at the broker, over the bulk limit %d; "
-                    "closing none (an operator confirms with --confirm-bulk %s)",
+                    "%s: %d absent at the broker plus %d closed in the last %s is over the "
+                    "bulk limit %d of the %d rows open at the window's start; closing none "
+                    "(review a --dry-run, then --confirm-bulk %s=%d)",
                     account,
-                    len(absent),
-                    len(before),
+                    n,
+                    recent,
+                    _WINDOW_TEXT,
                     limit,
+                    len(before) + recent,
                     account,
+                    n,
+                )
+            if hold == "confirm_mismatch" and policy.close:
+                logger.warning(
+                    "%s: --confirm-bulk %s=%s was reviewed, but this run finds %d absent; "
+                    "closing none (the broker's answer is not the one reviewed)",
+                    account,
+                    account,
+                    confirmed,
+                    n,
                 )
             for p in absent:
                 result.absent.append(self._act_on_absent(ledger, p, account, ts, refused, hold))
@@ -345,7 +426,7 @@ class Reconciler(abc.ABC):
             result.errors.append(msg)
 
     def _act_on_absent(
-        self, ledger: Any, p: Any, account: str, ts: datetime, refused: bool, hold: bool
+        self, ledger: Any, p: Any, account: str, ts: datetime, refused: bool, hold: str | None
     ) -> dict[str, Any]:
         """One absent row: decide, write (compare-and-set), and return its ``absent`` entry."""
         policy = self.absent_policy
@@ -375,9 +456,9 @@ class Reconciler(abc.ABC):
         if refused:
             entry["action"], stamp["refused"] = "refused_empty", "empty_snapshot"
         elif not policy.write:
-            entry["action"] = "would_hold_bulk" if hold else "would_close"
+            entry["action"] = f"would_hold_{hold}" if hold else "would_close"
         elif policy.close and hold:
-            entry["action"], stamp["held"] = "held_bulk", "bulk"
+            entry["action"], stamp["held"] = f"held_{hold}", hold
         elif policy.close:
             entry["action"] = "closed"
             stamp.update(

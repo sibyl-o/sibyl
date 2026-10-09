@@ -22,10 +22,11 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import logging
 import os
 import sys
 import types
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -77,13 +78,16 @@ class FakeLedger:
       caller read does not change under it when another writer writes;
     - ``reassign_account`` runs the real statements in order: the scar DELETE (an
       all-zero row under either account with no ``absent_at_broker`` stamp), the
-      guarded move, the collision close.
+      guarded move, the collision close, which holds (never zeroes) a legacy row
+      whose target row carries a stamp (round-2 fold), recorded in ``held``;
+    - ``absent_close_times`` returns every ``closed_at`` of the account's stamps.
     """
 
     def __init__(self) -> None:
         self.rows: dict[tuple[str, str, str], Position] = {}
         self.writes: list[str] = []
         self.reassign_calls: list[tuple[str, str]] = []
+        self.held: list[tuple[int, int]] = []
         self._next_id = 9_000_000
 
     def seed(self, account: str, broker: str, row: dict[str, Any]) -> None:
@@ -191,8 +195,21 @@ class FakeLedger:
     def has_rows(self, *, account):
         return any(r.account == account for r in self.rows.values())
 
+    def absent_close_times(self, *, account):
+        return [
+            r.extras[ABSENT_REASON]["closed_at"]
+            for r in self.rows.values()
+            if r.account == account
+            and isinstance((r.extras or {}).get(ABSENT_REASON), dict)
+            and r.extras[ABSENT_REASON].get("closed_at") is not None
+        ]
+
     def _scar(self, r: Position) -> bool:
         return _all_zero(r) and (r.extras or {}).get(ABSENT_REASON) is None
+
+    def _holds_collision(self, target: Position) -> bool:
+        """The collision close's guard: a target row carrying a stamp OBJECT."""
+        return isinstance((target.extras or {}).get(ABSENT_REASON), dict)
 
     def reassign_account(self, *, old_account, new_account):
         self.reassign_calls.append((old_account, new_account))
@@ -210,8 +227,12 @@ class FakeLedger:
                 self.rows[(new_account, r.contract_id, r.side)] = r
                 moved += 1
         closed = 0
-        for r in self.rows.values():
+        for r in list(self.rows.values()):
             if r.account == old_account and not _all_zero(r):
+                target = self.rows[(new_account, r.contract_id, r.side)]
+                if self._holds_collision(target):
+                    self.held.append((r.id, target.id))
+                    continue
                 r.local_qty = r.local_basis_cents = 0
                 r.broker_qty = r.broker_basis_cents = 0
                 r.version += 1
@@ -227,6 +248,13 @@ class PreFixScarLedger(FakeLedger):
 
     def _scar(self, r: Position) -> bool:
         return _all_zero(r)
+
+
+class PreFold2CollisionLedger(FakeLedger):
+    """The collision close as it stood at 2093922c6: EVERY open legacy row is zeroed."""
+
+    def _holds_collision(self, target: Position) -> bool:
+        return False
 
 
 def _load(name: str) -> dict[str, Any]:
@@ -559,7 +587,7 @@ def test_an_empty_snapshot_closes_nothing_without_the_operators_confirmation():
 def test_an_empty_snapshot_the_operator_confirmed_closes_the_account():
     """A confirmed flat account is also a confirmed bulk close: 13 of 13 close."""
     ledger, _, _ = _public_world()
-    policy = AbsentPolicy(write=True, close=True, confirm_empty=frozenset({"live:public"}))
+    policy = AbsentPolicy(write=True, close=True, confirm_empty={"live:public": 13})
     result = _public(ledger, returns=[], policy=policy).reconcile()
     assert ledger.snapshot(account="live:public") == []
     assert {e["action"] for e in result.absent} == {"closed"}
@@ -568,7 +596,7 @@ def test_an_empty_snapshot_the_operator_confirmed_closes_the_account():
 def test_confirming_another_account_does_not_unlock_this_one():
     """Must-survive control for the confirmation: it is per account."""
     ledger, _, _ = _public_world()
-    policy = AbsentPolicy(write=True, close=True, confirm_empty=frozenset({"live:other"}))
+    policy = AbsentPolicy(write=True, close=True, confirm_empty={"live:other": 13})
     _public(ledger, returns=[], policy=policy).reconcile()
     assert len(ledger.snapshot(account="live:public")) == 13
 
@@ -582,7 +610,8 @@ def test_a_one_row_snapshot_is_judged_not_refused_and_the_bulk_limit_holds_it():
     assert {e["action"] for e in result.absent} == {"held_bulk"}
     assert ledger.row("live:public", "SKHY").extras[ABSENT_REASON]["held"] == "bulk"
     assert result.absent_accounts["live:public"] == {
-        "open_rows": 13, "absent": 12, "bulk_limit": 3, "bulk_held": True,
+        "open_rows": 13, "absent": 12, "closed_in_window": 0, "bulk_limit": 3,
+        "confirmed": None, "refused_empty": False, "hold": "bulk",
     }  # fmt: skip
 
 
@@ -635,10 +664,10 @@ def test_the_quarter_five_absent_of_twenty_close_six_do_not(reported, closed):
 
 def test_confirm_bulk_closes_over_the_limit_for_that_account_only():
     ledger = _twenty_rows()
-    other = AbsentPolicy(write=True, close=True, confirm_bulk=frozenset({"live:other"}))
+    other = AbsentPolicy(write=True, close=True, confirm_bulk={"live:other": 18})
     assert {e["action"] for e in _public(ledger, returns=_held_of(2), policy=other)
             .reconcile().absent} == {"held_bulk"}  # fmt: skip
-    mine = AbsentPolicy(write=True, close=True, confirm_bulk=frozenset({"live:public"}))
+    mine = AbsentPolicy(write=True, close=True, confirm_bulk={"live:public": 18})
     result = _public(ledger, returns=_held_of(2), policy=mine).reconcile()
     assert {e["action"] for e in result.absent} == {"closed"} and len(result.absent) == 18
     assert len(ledger.snapshot(account="live:public")) == 2
@@ -1036,18 +1065,18 @@ def _script():
 )
 def test_only_the_env_var_arms_the_close_and_a_dry_run_writes_nothing(dry_run, env, write, close):
     policy = _script().absent_policy(
-        dry_run=dry_run, confirm_empty=["live:public"], confirm_bulk=[BP], environ=env
+        dry_run=dry_run, confirm_empty=[("live:public", 13)], confirm_bulk=[(BP, 61)], environ=env
     )
     assert (policy.write, policy.close) == (write, close)
-    assert policy.confirm_empty == frozenset({"live:public"})
-    assert policy.confirm_bulk == frozenset({BP})
+    assert policy.confirm_empty == {"live:public": 13}
+    assert policy.confirm_bulk == {BP: 61}
 
 
-def _drive(monkeypatch, capsys, argv, *, env=None, returns=None):
+def _drive(monkeypatch, capsys, argv, *, env=None, returns=None, others=()):
     mod = _script()
     ledger, broker, _ = _public_world()
     rec = _public(ledger, returns=broker if returns is None else returns, policy=AbsentPolicy())
-    monkeypatch.setattr(mod, "_build_reconcilers", lambda only: [rec])
+    monkeypatch.setattr(mod, "_build_reconcilers", lambda only: [*others, rec])
     monkeypatch.setattr(mod, "_check_drift_after", lambda: {"n_breaches": 0})
     monkeypatch.setattr(mod, "_record_nav_snapshot", lambda: False)
     monkeypatch.setattr(mod, "_write_outcome_lesson", lambda summary, drift: None)
@@ -1102,7 +1131,7 @@ def test_an_unarmed_run_stamps_only(monkeypatch, capsys):
 
 def test_confirm_empty_reaches_the_reconciler(monkeypatch, capsys):
     rc, ledger, out = _drive(
-        monkeypatch, capsys, ["--confirm-empty", "live:public"],
+        monkeypatch, capsys, ["--confirm-empty", "live:public=13"],
         env={"SIBYL_RECONCILE_CLOSE_ABSENT": "1"}, returns=[],
     )  # fmt: skip
     assert rc == 0
@@ -1119,15 +1148,15 @@ def test_an_armed_run_over_the_bulk_limit_holds_and_says_how_to_confirm(monkeypa
     assert len(ledger.snapshot(account="live:public")) == 13
     assert "{'held_bulk': 12} (close armed)" in out
     assert (
-        "[absent] live:public: 12 of 13 open rows absent, over the bulk limit 3: no close; "
-        "--confirm-bulk live:public confirms this run's close"
+        "[absent] live:public: 12 of 13 open rows absent, with 0 closed in the last 24 h, over "
+        "the bulk limit 3: nothing closed; after a --dry-run: --confirm-bulk live:public=12"
     ) in out
 
 
 def test_confirm_bulk_reaches_the_reconciler(monkeypatch, capsys):
     _, broker, _ = _public_world()
     rc, ledger, out = _drive(
-        monkeypatch, capsys, ["--confirm-bulk", "live:public"],
+        monkeypatch, capsys, ["--confirm-bulk", "live:public=12"],
         env={"SIBYL_RECONCILE_CLOSE_ABSENT": "1"}, returns=broker[:1],
     )  # fmt: skip
     assert rc == 0
@@ -1164,3 +1193,374 @@ def test_a_closed_row_is_not_listed_again():
     _public(ledger, returns=broker).reconcile()
     again = _public(ledger, returns=broker).reconcile()
     assert again.absent == [] and again.rows_orphaned == 0
+
+
+# ── round-2 fold (ADJUDICATION_R2): the reviewer's repros, red first ────────
+
+LEG = "live:equities-alpaca"
+ARM_ENV = {"SIBYL_RECONCILE_CLOSE_ABSENT": "1"}
+T0 = datetime(2026, 10, 10, 12, 0, tzinfo=UTC)
+
+
+def _pos(contract_id: str) -> BrokerPosition:
+    return BrokerPosition(contract_id=contract_id, side=Side.BUY, quantity=1, avg_entry_cents=100,
+                          current_price_cents=100)  # fmt: skip
+
+
+def _adbe() -> dict[str, Any]:
+    return next(
+        r for r in _load("alpaca_paper_2026-10-09.json")["ledger"] if r["contract_id"] == "ADBE"
+    )
+
+
+def _alpaca_body(**qty: str) -> list[dict[str, Any]]:
+    """The recorded /v2/positions body with some symbols' ``qty`` replaced."""
+    body = copy.deepcopy(_load("alpaca_paper_2026-10-09.json")["v2_positions"])
+    for item in body:
+        if item["symbol"] in qty:
+            item["qty"] = qty[item["symbol"]]
+    return body
+
+
+# MUST 1: --dry-run writes nothing to the ledger
+
+
+def test_a_dry_run_writes_nothing_to_the_ledger_not_even_the_reported_rows():
+    """The dry run used to refresh every reported row. Now it writes nothing and counts
+    what a real run would update (an open row) or insert (no open row)."""
+    ledger, broker, _ = _public_world()
+    before = copy.deepcopy(ledger.rows)
+    result = _public(
+        ledger, returns=[*broker, _pos("NEW")], policy=AbsentPolicy(write=False, close=True)
+    ).reconcile()
+    assert ledger.writes == []
+    assert ledger.rows == before
+    assert (result.rows_would_update, result.rows_would_insert) == (12, 1)
+    assert (result.rows_updated, result.rows_inserted) == (0, 0)
+    assert [(e["contract_id"], e["action"]) for e in result.absent] == [("SKHYV", "would_close")]
+
+
+def test_a_dry_run_while_a_row_awaits_adoption_creates_no_duplicate(caplog):
+    """Repro G1 (Gemini HIGH): ADBE sits only under the legacy label. The dry run upserted
+    it under the new label, so the next real run found that key taken, zeroed the legacy
+    row as a collision, and the row's id and history were gone. Now the dry run writes
+    nothing (and says adoption is pending), and the next real run moves the row intact."""
+    ledger = FakeLedger()
+    ledger.seed(LEG, "alpaca", _adbe())
+    rec, _, _ = _alpaca("recorded", ledger=ledger, policy=AbsentPolicy(write=False, close=True))
+    with caplog.at_level(logging.WARNING, logger="sibyl.positions.reconcilers.alpaca"):
+        rec.reconcile()
+    assert (BP, "ADBE", "BUY") not in ledger.rows
+    assert ledger.writes == [] and ledger.reassign_calls == []
+    assert ledger.row(LEG, "ADBE").local_qty == 2
+    assert "await adoption" in caplog.text
+
+    rec2, _, _ = _alpaca("recorded", ledger=ledger, policy=AbsentPolicy())  # the next timer run
+    rec2.reconcile()
+    moved = ledger.row(BP, "ADBE")
+    assert (moved.id, moved.local_qty, moved.broker_qty) == (1_207_288, 2, 2)
+    assert (LEG, "ADBE", "BUY") not in ledger.rows
+
+
+def test_a_real_run_moves_a_legacy_row_intact():
+    """Must-survive control for the repro above: with no dry run first, the row moves."""
+    ledger = FakeLedger()
+    ledger.seed(LEG, "alpaca", _adbe())
+    rec, _, _ = _alpaca("recorded", ledger=ledger, policy=AbsentPolicy())
+    rec.reconcile()
+    assert ledger.row(BP, "ADBE").id == 1_207_288
+    assert (LEG, "ADBE", "BUY") not in ledger.rows
+
+
+class _WritesOnly:
+    """A reconciler with no read-only mode (paper, Kalshi, IBKR): it always writes."""
+
+    name = "paper"
+
+    def __init__(self) -> None:
+        self.ran = False
+
+    def reconcile(self):
+        from sibyl.positions.reconcilers.base import ReconcilerResult
+
+        self.ran = True
+        now = datetime.now(UTC)
+        return ReconcilerResult(reconciler_name=self.name, started_at=now, finished_at=now)
+
+    def cash_balances(self) -> list[tuple[str, str, int]]:
+        return []
+
+
+def test_a_dry_run_skips_a_reconciler_that_cannot_run_without_writing(monkeypatch, capsys):
+    writer = _WritesOnly()
+    rc, ledger, out = _drive(monkeypatch, capsys, ["--dry-run"], others=[writer])
+    assert rc == 0 and not writer.ran
+    assert ledger.writes == []
+    assert "[paper] skipped: a --dry-run writes nothing" in out
+    assert "would_update=12 would_insert=0" in out
+    # Must-survive control: a real run still runs it.
+    writer = _WritesOnly()
+    _drive(monkeypatch, capsys, [], others=[writer])
+    assert writer.ran
+
+
+def test_only_public_and_alpaca_run_in_a_dry_run():
+    """The flag the CLI reads: only these two honour ``absent_policy.write=False``. Paper,
+    Kalshi and IBKR write in every run, so a dry run must skip them."""
+    from sibyl.positions import reconcilers as r
+
+    classes = (r.PaperStateReconciler, r.AlpacaReconciler, r.KalshiReconciler,
+               r.IbkrReconciler, r.PublicReconciler)  # fmt: skip
+    assert {c.__name__ for c in classes if c.dry_run_read_only} == {
+        "AlpacaReconciler",
+        "PublicReconciler",
+    }
+
+
+# MUST 2: an adoption never zeroes an open legacy row against a stamped target row
+
+
+def _stamped_closed_target_and_open_legacy(ledger: FakeLedger) -> None:
+    ledger.seed(BP, "alpaca", _adbe())
+    target = ledger.row(BP, "ADBE")
+    target.local_qty = target.local_basis_cents = target.broker_qty = target.broker_basis_cents = 0
+    target.extras = {**target.extras, ABSENT_REASON: {
+        "reason": ABSENT_REASON, "closed_at": "2026-10-01T00:00:00+00:00", "prev_local_qty": 1,
+    }}  # fmt: skip
+    ledger.seed(LEG, "alpaca", {**_adbe(), "id": 77})
+
+
+def test_an_open_legacy_row_is_held_not_zeroed_against_a_stamped_target():
+    """Repro O1 (OpenAI HIGH 1): ADBE is closed and stamped under the target label and OPEN
+    (2 shares) under the legacy one; Alpaca now lists ADBE at 0.5 (dropped: no write
+    repairs it). The collision close zeroed the open legacy row, so both were closed while
+    the broker holds the stock. Now the key is held for the operator and nothing changes;
+    the ERROR naming both ids is the ledger's (test_ledger.py, and real PG)."""
+    ledger = FakeLedger()
+    _stamped_closed_target_and_open_legacy(ledger)
+    rec, _, _ = _alpaca(_alpaca_body(ADBE="0.5"), ledger=ledger, policy=AbsentPolicy())
+    result = rec.reconcile()
+    legacy, target = ledger.row(LEG, "ADBE"), ledger.row(BP, "ADBE")
+    assert (legacy.local_qty, legacy.broker_qty, legacy.local_basis_cents) == (2, 2, 51_234)
+    assert (target.local_qty, target.extras[ABSENT_REASON]["closed_at"]) == (
+        0,
+        "2026-10-01T00:00:00+00:00",
+    )
+    assert ledger.held == [(77, 1_207_288)]
+    assert [d["contract_id"] for d in result.dropped] == ["ADBE"]
+    # The defect, on the collision close as it stood at 2093922c6: both rows closed.
+    old = PreFold2CollisionLedger()
+    _stamped_closed_target_and_open_legacy(old)
+    rec, _, _ = _alpaca(_alpaca_body(ADBE="0.5"), ledger=old, policy=AbsentPolicy())
+    rec.reconcile()
+    assert old.row(LEG, "ADBE").local_qty == old.row(BP, "ADBE").local_qty == 0
+
+
+# MUST 3: the bulk limit is rolling over 24 hours
+
+
+def test_a_persistently_truncated_answer_closes_at_most_the_limit_in_24_hours():
+    """Repro R-a (GLM MEDIUM): every run the broker lists all but the last 3 open rows. Each
+    run was under its own limit, so 7 runs closed 19 of 20. The window counts this
+    account's closes in the last 24 h: 3 close, then every run holds them."""
+    ledger = _twenty_rows()
+    closed = 0
+    for _ in range(7):
+        open_ids = sorted(r.contract_id for r in ledger.snapshot(account="live:public"))
+        listed = open_ids[:-3] if len(open_ids) > 3 else open_ids[:1]
+        result = _public(ledger, returns=[_pos(c) for c in listed]).reconcile()
+        closed += sum(e["action"] == "closed" for e in result.absent)
+    assert closed == 3 <= bulk_close_limit(20)
+    assert len(ledger.snapshot(account="live:public")) == 17
+    assert {e["action"] for e in result.absent} == {"held_bulk"}
+    j = result.absent_accounts["live:public"]
+    assert (j["open_rows"], j["closed_in_window"], j["bulk_limit"], j["hold"]) == (17, 3, 5, "bulk")
+
+
+@pytest.mark.parametrize(("more", "closes"), [(4, True), (5, False)])
+def test_the_window_limit_is_that_of_the_rows_open_at_its_start(more, closes):
+    """20 rows open at the window's start: 5 closes in 24 h. One closed; 4 more fit
+    (1 + 4 = 5; a limit of the 19 open NOW would allow 4 in all); 5 more do not."""
+    ledger = _twenty_rows()
+    _public(ledger, returns=_held_of(19)).reconcile()  # T19 closes
+    result = _public(ledger, returns=_held_of(19 - more)).reconcile()
+    assert len(result.absent) == more
+    assert {e["action"] for e in result.absent} == ({"closed"} if closes else {"held_bulk"})
+    j = result.absent_accounts["live:public"]
+    assert (j["closed_in_window"], j["bulk_limit"]) == (1, 5)
+
+
+@pytest.mark.parametrize(
+    ("age", "closes"),
+    [(timedelta(hours=24), True), (timedelta(hours=24) - timedelta(microseconds=1), False)],
+)
+def test_a_close_counts_against_the_limit_for_24_hours(age, closes):
+    """Three of 20 rows were closed ``age`` before this run, and three more are absent now.
+    Inside the window 3 + 3 = 6 is over 5 (the limit of the 20 open at its start): held.
+    A close exactly 24 h old has left the window: 3 of 17 is within 4: closed."""
+    ledger = _twenty_rows()
+    for cid in ("T17", "T18", "T19"):
+        r = ledger.row("live:public", cid)
+        r.local_qty = r.local_basis_cents = r.broker_qty = r.broker_basis_cents = 0
+        r.extras = {**r.extras, ABSENT_REASON: {"reason": ABSENT_REASON,
+                                                "closed_at": (T0 - age).isoformat()}}  # fmt: skip
+    rec = _public(ledger, returns=[])
+    result = rec._start_result()
+    rec._reconcile_absent(
+        ledger, result, account="live:public", seen={(f"T{i:02d}", "BUY") for i in range(14)},
+        ts=T0, before=ledger.snapshot(account="live:public"),
+    )  # fmt: skip
+    assert [e["contract_id"] for e in result.absent] == ["T14", "T15", "T16"]
+    assert {e["action"] for e in result.absent} == ({"closed"} if closes else {"held_bulk"})
+
+
+# MUST 4: a confirmation is bound to the count the operator reviewed
+
+
+@pytest.mark.parametrize(("named", "closes"), [(17, False), (18, True), (19, False)])
+def test_confirm_bulk_closes_only_the_count_the_operator_reviewed(named, closes):
+    ledger = _twenty_rows()
+    policy = AbsentPolicy(write=True, close=True, confirm_bulk={"live:public": named})
+    result = _public(ledger, returns=_held_of(2), policy=policy).reconcile()
+    assert len(result.absent) == 18
+    assert {e["action"] for e in result.absent} == (
+        {"closed"} if closes else {"held_confirm_mismatch"}
+    )
+    assert len(ledger.snapshot(account="live:public")) == (2 if closes else 20)
+    if not closes:
+        assert ledger.row("live:public", "T19").extras[ABSENT_REASON]["held"] == "confirm_mismatch"
+
+
+def test_a_one_position_answer_under_the_reviewed_count_closes_nothing():
+    """Repro R-b (GLM MEDIUM): the operator reviewed a dry run with 18 absent and passed
+    --confirm-bulk live:public=18; the armed run's answer lists ONE position, 19 absent.
+    It closed 19 of 20; now nothing closes and both counts are reported."""
+    ledger = _twenty_rows()
+    policy = AbsentPolicy(write=True, close=True, confirm_bulk={"live:public": 18})
+    result = _public(ledger, returns=_held_of(1), policy=policy).reconcile()
+    assert len(ledger.snapshot(account="live:public")) == 20
+    assert {e["action"] for e in result.absent} == {"held_confirm_mismatch"}
+    j = result.absent_accounts["live:public"]
+    assert (j["absent"], j["confirmed"], j["hold"]) == (19, 18, "confirm_mismatch")
+
+
+@pytest.mark.parametrize(("named", "closes"), [(12, False), (13, True), (14, False)])
+def test_confirm_empty_closes_only_the_rows_the_operator_reviewed(named, closes):
+    ledger, _, _ = _public_world()
+    policy = AbsentPolicy(write=True, close=True, confirm_empty={"live:public": named})
+    result = _public(ledger, returns=[], policy=policy).reconcile()
+    assert {e["action"] for e in result.absent} == ({"closed"} if closes else {"refused_empty"})
+    assert len(ledger.snapshot(account="live:public")) == (0 if closes else 13)
+    assert result.absent_accounts["live:public"]["confirmed"] == named
+
+
+def test_the_dry_run_prints_the_confirmation_to_use(monkeypatch, capsys):
+    _, broker, _ = _public_world()
+    rc, ledger, out = _drive(monkeypatch, capsys, ["--dry-run"], env=ARM_ENV, returns=broker[:1])
+    assert rc == 0 and ledger.writes == []
+    assert "--confirm-bulk live:public=12" in out
+    rc, ledger, out = _drive(monkeypatch, capsys, ["--dry-run"], env=ARM_ENV, returns=[])
+    assert rc == 0 and ledger.writes == []
+    assert "--confirm-empty live:public=13" in out
+
+
+def test_an_armed_run_closes_with_the_reviewed_count_and_holds_when_the_answer_changed(
+    monkeypatch, capsys
+):
+    _, broker, _ = _public_world()
+    rc, ledger, out = _drive(monkeypatch, capsys, ["--confirm-bulk", "live:public=12"],
+                             env=ARM_ENV, returns=broker[:1])  # fmt: skip
+    assert rc == 0 and len(ledger.snapshot(account="live:public")) == 1
+    assert "{'closed': 12} (close armed)" in out
+    rc, ledger, out = _drive(monkeypatch, capsys, ["--confirm-bulk", "live:public=12"],
+                             env=ARM_ENV, returns=broker[:2])  # fmt: skip
+    assert rc == 0 and len(ledger.snapshot(account="live:public")) == 13
+    assert "{'held_confirm_mismatch': 11} (close armed)" in out
+    assert (
+        "--confirm-bulk live:public=12 was reviewed, this run finds 11 absent (-1): nothing closed"
+    ) in out
+
+
+@pytest.mark.parametrize("flag", ["--confirm-bulk", "--confirm-empty"])
+def test_a_confirmation_without_the_reviewed_count_is_a_usage_error(monkeypatch, capsys, flag):
+    with pytest.raises(SystemExit) as exc:
+        _drive(monkeypatch, capsys, [flag, "live:public"], env=ARM_ENV, returns=[])
+    assert exc.value.code == 2
+
+
+def test_an_unarmed_run_over_the_limit_never_says_a_confirmation_closes(monkeypatch, capsys):
+    _, broker, _ = _public_world()
+    rc, ledger, out = _drive(monkeypatch, capsys, [], returns=broker[:1])
+    (hint,) = [line for line in out.splitlines() if "over the bulk limit" in line]
+    assert "confirms" not in hint and "not armed" in hint
+    assert len(ledger.snapshot(account="live:public")) == 13
+
+
+# SHOULD: a holding at quantity 0 is not a holding; a fractional short; since
+
+
+def test_an_alpaca_position_listed_at_quantity_zero_is_absent():
+    """R-c: DRI listed with qty "0" was counted as a dropped sub-share, so its row was
+    held forever. Only 0 < qty < 1 is a sub-share; qty 0 is absent by the normal rules."""
+    rec, ledger, _ = _alpaca(_alpaca_body(DRI="0"))
+    result = rec.reconcile()
+    assert result.dropped == []
+    assert sorted(e["contract_id"] for e in result.absent) == [
+        "AAPL260724P00270000", "DRI", "SPY260918P00749000",
+    ]  # fmt: skip
+    assert ledger.row(BP, "DRI").local_qty == 0  # 3 of 6: within the limit, closed
+
+
+def test_alpaca_dust_above_zero_is_still_a_held_sub_share():
+    """Must-survive control: 0 < qty < 1, however small, is held."""
+    rec, ledger, _ = _alpaca(_alpaca_body(DRI="0.00005"))
+    result = rec.reconcile()
+    assert [(d["contract_id"], d["raw_quantity"]) for d in result.dropped] == [("DRI", "0.00005")]
+    assert ledger.row(BP, "DRI").local_qty == 3
+
+
+def test_a_public_position_listed_at_quantity_zero_is_absent(public_client_cls):
+    """R-c on Public, through the real client parse: DIOD at quantity 0 is not a holding."""
+    fx = _load("public_live_2026-10-09.json")
+    ledger, _, _ = _public_world()
+    sdk = [
+        _sdk_position(r["contract_id"], "0" if r["contract_id"] == "DIOD" else str(r["local_qty"]),
+                      r["avg_entry_cents"], r["mark_cents"])
+        for r in fx["ledger"]
+        if r["contract_id"] not in fx["broker_omits"]
+    ]  # fmt: skip
+    rec = PublicReconciler(client=_real_public_client(public_client_cls, sdk), ledger=ledger)  # type: ignore[arg-type]
+    rec.absent_policy = ARMED
+    result = rec.reconcile()
+    assert result.dropped == []
+    assert sorted(e["contract_id"] for e in result.absent) == ["DIOD", "SKHYV"]
+    assert ledger.row("live:public", "DIOD").local_qty == 0
+
+
+def test_an_alpaca_fractional_short_holds_its_sell_row():
+    """A survivor of the round-2 sweep (the dropped side always BUY): the short put leg is
+    now listed at qty "-0.4", side "short". It is dropped as SELL and holds its SELL row."""
+    rec, ledger, _ = _alpaca(_alpaca_body(SPY261023P00750000="-0.4"))
+    result = rec.reconcile()
+    assert [(d["contract_id"], d["side"]) for d in result.dropped] == [
+        ("SPY261023P00750000", "SELL")
+    ]
+    row = ledger.row(BP, "SPY261023P00750000", "SELL")
+    assert row.local_qty == 1 and ABSENT_REASON not in row.extras
+    assert sorted(e["contract_id"] for e in result.absent) == [
+        "AAPL260724P00270000", "SPY260918P00749000",
+    ]  # fmt: skip
+
+
+def test_an_absent_stamp_keeps_the_since_of_its_first_run():
+    """A survivor of the round-2 sweep (``since`` never carried): unarmed, SKHYV is stamped
+    on every run and ``since`` stays the first run's; a stamp of another reason (a refused
+    empty answer) starts its own."""
+    ledger, broker, _ = _public_world()
+    _public(ledger, returns=broker, policy=AbsentPolicy()).reconcile()
+    first = ledger.row("live:public", "SKHYV").extras[ABSENT_REASON]["since"]
+    _public(ledger, returns=broker, policy=AbsentPolicy()).reconcile()
+    assert ledger.row("live:public", "SKHYV").extras[ABSENT_REASON]["since"] == first
+    _public(ledger, returns=[], policy=AbsentPolicy()).reconcile()
+    refused = ledger.row("live:public", "SKHYV").extras[ABSENT_REASON]
+    assert refused["reason"] == REFUSED_EMPTY_REASON and refused["since"] > first

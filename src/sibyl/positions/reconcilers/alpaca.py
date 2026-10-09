@@ -36,6 +36,13 @@ re-keys them to the current resolved account (collisions are closed, never
 merged — see :meth:`PositionsLedger.reassign_account`). The positions re-key
 runs only when the legacy label holds rows, and a ``--dry-run`` adopts nothing
 (#2508: its scar DELETE must not run on every cycle against closed rows).
+
+``--dry-run`` (``absent_policy.write=False``) writes nothing to the ledger: no
+adoption, and the reported positions are counted, never refreshed. A dry run that
+refreshed them while legacy rows awaited adoption created duplicates under the new
+label, which the next real run then collision-closed (#2508 round 2). When legacy
+rows await adoption the dry run says so: a real run adopts them first, so its
+counts can differ from the dry run's.
 """
 
 from __future__ import annotations
@@ -64,6 +71,7 @@ _CANONICAL_ACCOUNTS = ("live:equities-alpaca", "broker-paper:equities-alpaca")
 
 class AlpacaReconciler(Reconciler):
     name = "alpaca"
+    dry_run_read_only = True
 
     def __init__(
         self,
@@ -220,6 +228,24 @@ class AlpacaReconciler(Reconciler):
                 failed_side,
             )
 
+    def _report_pending_adoption(self) -> None:
+        """Under ``--dry-run``: say when legacy rows await adoption (read only)."""
+        if self.account not in _CANONICAL_ACCOUNTS:
+            return
+        legacy = next(a for a in _CANONICAL_ACCOUNTS if a != self.account)
+        try:
+            pending = self._ledger.has_rows(account=legacy)
+        except Exception as exc:  # noqa: BLE001 — a report must not fail the dry run
+            logger.warning("alpaca: dry run: could not read the legacy label %s: %s", legacy, exc)
+            return
+        if pending:
+            logger.warning(
+                "alpaca: dry run: rows under the legacy label %s await adoption into %s; "
+                "a real run adopts them first, so its counts can differ from this dry run's",
+                legacy,
+                self.account,
+            )
+
     # ── reconcile ──────────────────────────────────────────────────────
 
     def cash_balances(self) -> list[tuple[str, str, int]]:
@@ -254,6 +280,8 @@ class AlpacaReconciler(Reconciler):
         # writes nothing, adoption included (#2508).
         if self.absent_policy.write:
             self._adopt_legacy_rows(result)
+        else:
+            self._report_pending_adoption()
 
         try:
             self._get_client()
@@ -271,6 +299,7 @@ class AlpacaReconciler(Reconciler):
             return result
 
         seen = self._seen_with_dropped(snapshot, result, account=self.account)
+        open_keys = {(p.contract_id, p.side) for p in before or ()}
         for pos in snapshot.positions:
             result.rows_seen += 1
             try:
@@ -279,6 +308,14 @@ class AlpacaReconciler(Reconciler):
                     pos.side.value.upper() if hasattr(pos.side, "value") else str(pos.side).upper()
                 )
                 seen.add((pos.contract_id, side_str))
+                if not self.absent_policy.write:
+                    # --dry-run writes nothing to the ledger (#2508 round 2): count
+                    # what a real run would refresh, and refresh nothing.
+                    if (pos.contract_id, side_str) in open_keys:
+                        result.rows_would_update += 1
+                    else:
+                        result.rows_would_insert += 1
+                    continue
                 qty = int(pos.quantity)
                 # Apply the contract multiplier (options ×100) so an option's
                 # basis isn't understated 100× vs IBKR for the same economic

@@ -580,22 +580,28 @@ class AlpacaClient(MarketClient):
         A holding that rounds below one whole unit is not a ``Position``, but the
         broker holds it, so it is returned in ``dropped`` with Alpaca's own ``qty``
         (#2508: the positions reconciler must not read a dropped holding as absent).
+        A position listed at qty 0 is not a holding: its symbol is in ``flat``, and
+        a row for it is absent by the reconciler's normal rules (#2508 round 2).
         ``raw_count`` is the body's own length.
         """
         data = await self._request("GET", "/v2/positions")
 
         positions: list[Position] = []
         dropped: list[DroppedPosition] = []
+        flat: list[str] = []
         items: list[dict] = data if isinstance(data, list) else []
         for item in items:
             ap = AlpacaPosition.from_api(item)
             side = Side.BUY if ap.side == "long" else Side.SELL
             qty_float = abs(float(ap.qty))
+            if qty_float == 0:
+                flat.append(ap.symbol)
+                continue
             # Round to nearest whole share. Drop only if rounding gives 0
             # (i.e. fractional positions ≤ 0.5 shares) — those can't be
             # represented as an int-valued Order without inflating to a
             # full share.
-            qty_int = 0 if qty_float < 0.0001 else int(round(qty_float))
+            qty_int = int(round(qty_float))
             if qty_int < 1:
                 dropped.append(
                     DroppedPosition(contract_id=ap.symbol, side=side, raw_quantity=str(ap.qty))
@@ -629,7 +635,10 @@ class AlpacaClient(MarketClient):
             )
 
         return PositionsSnapshot(
-            positions=tuple(positions), dropped=tuple(dropped), raw_count=len(items)
+            positions=tuple(positions),
+            dropped=tuple(dropped),
+            raw_count=len(items),
+            flat=tuple(flat),
         )
 
     async def get_balance_cents(self) -> int:

@@ -25,11 +25,16 @@ Values are unsigned, as the ledger and nav store them today; M2 (#2509) signs sh
 legs, on both sides of this comparison (``_broker_value_cents`` and the ledger sum).
 
 SEVERITY. Any mismatch is CRITICAL on a ``live:`` account (real capital) and WARN on
-any other. Unpriced rows with no other mismatch are ERROR on ``live:`` (the value check
-is blind there) and WARN on any other. An account whose broker or ledger cannot be read
-is an ERROR finding for THAT account; the other accounts are still checked and
-reported. An account whose credentials are not in this environment is a NOTE, named,
-never silently absent.
+any other; a dropped holding WITH a ledger row is a mismatch (its row keeps the old
+whole quantity). Unpriced rows with no other mismatch are ERROR on ``live:`` (the value
+check is blind there) and WARN on any other; on a mismatch they are named in its
+headline. A sub-share holding with NO ledger row and nothing else wrong is WARN, "not
+tracked (by design)": the reconciler never writes a dropped holding, so it would
+otherwise page every day (#2508 round 2). A position the broker lists at quantity 0 is
+not a holding (``listed_at_zero``). An account whose broker or ledger cannot be read is
+an ERROR finding for THAT account, named by its account label; the other accounts are
+still checked and reported. An account whose credentials are not in this environment
+is a NOTE, named, never silently absent.
 
 READ-ONLY. It fetches positions and reads the ledger; it never calls ``reconcile()``.
 The reconcilers are imported inside ``run()``: the doctor is imported at every CLI
@@ -76,13 +81,15 @@ def compare(
     *,
     dropped: Sequence[Any] = (),
     raw_count: int | None = None,
+    flat: Sequence[str] = (),
 ) -> Finding:
     """One account's verdict: the ledger's open rows against one broker fetch.
 
-    ``broker`` is what the parse kept, ``dropped`` what it could not represent, and
-    ``raw_count`` the broker's own position count (default: the two together).
+    ``broker`` is what the parse kept, ``dropped`` what it could not represent,
+    ``flat`` the positions listed at quantity 0 (not holdings), and ``raw_count`` the
+    broker's own list length (default: the three together).
     """
-    raw = len(broker) + len(dropped) if raw_count is None else raw_count
+    raw = len(broker) + len(dropped) if raw_count is None else raw_count - len(flat)
     led = {(r.contract_id, r.side): r for r in ledger_rows}
     brk = {(p.contract_id, _side(p)): p for p in broker}
     drp = {(d.contract_id, _side(d)): d for d in dropped}
@@ -92,6 +99,15 @@ def compare(
         f"{c}/{s}: broker {d.raw_quantity}, "
         + (f"ledger {led[c, s].local_qty}" if (c, s) in led else "not in the ledger")
         for (c, s), d in drp.items()
+    )
+    # A dropped holding with a ledger row is a mismatch; one with no row is untracked.
+    dropped_rows = sorted(
+        f"{c}/{s}: broker {d.raw_quantity}, ledger {led[c, s].local_qty}"
+        for (c, s), d in drp.items()
+        if (c, s) in led
+    )
+    untracked = sorted(
+        f"{c}/{s} {d.raw_quantity}" for (c, s), d in drp.items() if (c, s) not in led
     )
     qty = sorted(
         f"{c}/{s}: ledger {led[c, s].local_qty} broker {int(brk[c, s].quantity)}"
@@ -120,13 +136,27 @@ def compare(
         "qty_mismatch": qty,
         "dropped_by_parse": dropped_ids,
         "unpriced": unpriced,
+        "listed_at_zero": sorted(flat),
     }
     live = account.startswith("live:")
     matched = (
-        len(ledger_rows) == len(broker) == raw
-        and not (only_ledger or only_broker or qty or dropped_ids)
+        len(ledger_rows) == len(broker) == raw - len(untracked)
+        and not (only_ledger or only_broker or qty or dropped_rows)
         and abs(gap) <= tolerance
     )
+    if matched and not unpriced and untracked:
+        return Finding(
+            probe=_NAME,
+            severity=Severity.WARN,
+            headline=(
+                f"{account}: rows and value match the broker; {len(untracked)} "
+                "sub-share holding, not tracked (by design): "
+                + ", ".join(untracked[:5])
+                + (f" +{len(untracked) - 5} more" if len(untracked) > 5 else "")
+            ),
+            measured=measured,
+            inferred="the reconciler counts a dropped holding as held and never writes it",
+        )
     if matched and not unpriced:
         return Finding(
             probe=_NAME,
@@ -147,7 +177,7 @@ def compare(
             measured=measured,
             inferred="a row with no mark and no broker price adds 0 to both value sums",
         )
-    ids = only_ledger + only_broker + qty + dropped_ids
+    ids = only_ledger + only_broker + qty + dropped_ids + [f"{u}: unpriced" for u in unpriced]
     shown = ", ".join(ids[:5]) + (f" +{len(ids) - 5} more" if len(ids) > 5 else "")
     return Finding(
         probe=_NAME,
@@ -206,10 +236,18 @@ class PositionsVsBrokerProbe:
         findings: list[Finding] = []
         sources = list(self._sources) if self._sources is not None else []
         if self._sources is None:
-            from sibyl.positions.reconcilers.alpaca import AlpacaReconciler
-            from sibyl.positions.reconcilers.public import PublicReconciler
+            from sibyl.positions.reconcilers import alpaca, public
 
-            for broker, cls in (("public", PublicReconciler), ("alpaca", AlpacaReconciler)):
+            # The account label each reconciler writes under, for a reconciler that
+            # cannot even be built (Alpaca's is realness-derived: either canonical one).
+            labels = {
+                "public": public.DEFAULT_ACCOUNT,
+                "alpaca": " or ".join(alpaca._CANONICAL_ACCOUNTS),
+            }
+            for broker, cls in (
+                ("public", public.PublicReconciler),
+                ("alpaca", alpaca.AlpacaReconciler),
+            ):
                 missing = [v for v in _CREDENTIALS[broker] if not os.environ.get(v)]
                 if missing:
                     findings.append(
@@ -224,7 +262,7 @@ class PositionsVsBrokerProbe:
                 try:
                     rec = cls(ledger=ledger)
                 except Exception as exc:  # noqa: BLE001 — one broker must not hide another
-                    findings.append(_read_failed(broker, exc))
+                    findings.append(_read_failed(labels[broker], exc))
                     continue
                 sources.append((rec.account, rec.fetch_snapshot))
         for account, fetch in sources:
@@ -242,6 +280,7 @@ class PositionsVsBrokerProbe:
                         snap.positions,
                         dropped=snap.dropped,
                         raw_count=snap.raw_count,
+                        flat=snap.flat,
                     )
                 )
             except Exception as exc:  # noqa: BLE001
