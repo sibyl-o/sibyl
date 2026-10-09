@@ -818,6 +818,20 @@ def test_a_new_archived_verdict_invalidates_the_cache(client, project_root, seam
     assert {t["archive_state"] for t in r["thetas"]} == {"same"}
 
 
+def test_a_newer_verdict_at_the_same_row_count_invalidates_the_cache(
+    client, project_root, seams
+) -> None:
+    """The key carries the newest verdict id, not only the row count: one row replaced by a
+    newer one (same count) is still a new key."""
+    first = _g2a_round(client, project_root, seams)
+    judged = _judged_as_current(first)
+    seams["db"] = _Db([_run_row(780, ROUND1_AT, dict.fromkeys(judged))])
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    assert _get(client)["rounds"][0]["archived"]["verdict_id"] == 780
+    seams["db"] = _Db([_run_row(781, ROUND1_AT, judged)])
+    assert _get(client)["rounds"][0]["archived"]["verdict_id"] == 781
+
+
 def test_a_run_that_judged_nothing_reads_not_judged(client, project_root, seams) -> None:
     """Row 780's shape: the run's members carry judged null (decision no_mean_ic)."""
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
@@ -1261,10 +1275,15 @@ def test_an_autocommit_connection_is_refused(client, project_root, seams) -> Non
             {**_STRADDLE_CLEAN, "Result": "exit-code", "ExecMainStatus": "1"},
             "broken (Result=exit-code, exit 1)",
         ),
+        # Killed at TimeoutStartSec: the status in the legend, the Result not success.
+        (
+            {**_STRADDLE_CLEAN, "Result": "timeout", "ExecMainStatus": "0"},
+            "broken (Result=timeout, exit 0)",
+        ),
         ({**_STRADDLE_CLEAN, "ExecMainStartTimestamp": ""}, "never run"),
         (_NOT_FOUND, "unread"),
     ],
-    ids=["clean", "paged", "broken", "never-run", "not-found"],
+    ids=["clean", "paged", "broken", "timeout-exit-0", "never-run", "not-found"],
 )
 def test_the_straddle_reads_result_and_start_not_the_status_alone(
     client, project_root, seams, unit, meaning
