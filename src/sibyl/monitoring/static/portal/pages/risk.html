@@ -237,30 +237,49 @@
       degrade("warn");
     }
 
-    // Drawdown: threshold 10% per spec
-    if (s && Array.isArray(s.strategies)) {
-      const worst = s.summary && s.summary.worst_dd_pct != null ? s.summary.worst_dd_pct : 0;
-      const ddStatus = worst > 10 ? "breach" : worst > 5 ? "warn" : "ok";
-      degrade(ddStatus);
+    // Envelope (K1): the SERVER judges each book's CURRENT drawdown against the
+    // limit its own config declares, and its own kill switch's latch
+    // (s.summary.envelope_status; portal_routes._envelope). Never a page constant.
+    if (s && s.summary && s.summary.envelope_status) {
+      const env = s.summary.envelope_status;
+      const breaching = s.summary.breaching || [];
+      const warning = s.summary.warning || [];
+      const envStatus = env === "breach" ? "breach" : env === "warn" ? "warn" : env === "ok" ? "ok" : "mute";
+      degrade(envStatus);
       checks.push({
-        label: "Max DD",
+        label: "Envelope",
+        value: env === "breach" ? breaching.length + " breach"
+          : env === "warn" ? warning.length + " near limit"
+          : env === "ok" ? "all within" : "no data",
+        note: env === "breach" ? breaching.join(", ")
+          : env === "warn" ? warning.join(", ") + " (half their limit)"
+          : "current drawdown vs each book's limit",
+        status: envStatus,
+      });
+      // The window's worst drawdown is HISTORY: informational, never the verdict.
+      const worst = s.summary.worst_dd_pct != null ? s.summary.worst_dd_pct : 0;
+      checks.push({
+        label: "Window max DD",
         value: worst.toFixed(2) + "%",
-        note: worst > 10 ? "above 10%" : "below 10%",
-        status: ddStatus,
+        note: "history, " + s.window_days + "d",
+        status: "mute",
       });
     }
 
-    // Data freshness: staleness of backing paper_*_state.json files (audit H7)
-    if (s && s.data_age_s != null) {
-      const ageS = s.data_age_s;
-      // Panel ruling 2026-07-11: staleness trips no gate here — warn max, never
-      // breach (a red "envelope exceeded" for stale plumbing is a false alarm).
-      const freshStatus = ageS > 3600 ? "warn" : "ok";
+    // Data freshness (K2): each book against its OWN write cadence
+    // (s.summary.stale_books). A once-a-weekday ledger is old by design.
+    // Panel ruling 2026-07-11: staleness trips no gate here — warn max, never
+    // breach (a red "envelope exceeded" for stale plumbing is a false alarm).
+    if (s && s.summary && Array.isArray(s.summary.stale_books)) {
+      const stale = s.summary.stale_books;
+      const freshStatus = stale.length ? "warn" : "ok";
       degrade(freshStatus);
       checks.push({
         label: "Data age",
-        value: App.fmtAge(ageS) + " ago",
-        note: freshStatus === "ok" ? "fresh" : ageS > 86400 ? ">24h — plumbing trust, not a trading breach" : ">1h",
+        value: stale.length ? stale.length + " stale" : "fresh",
+        note: stale.length
+          ? stale.map(b => b.strategy + " " + App.fmtAge(b.age_s)).join(", ")
+          : "each book within its write cadence",
         status: freshStatus,
       });
     }
@@ -476,10 +495,11 @@
     svgEl2.appendChild(line);
     tile.appendChild(svgEl2);
 
-    // Footer: drawdown severity uses maturity/severity color law (§2.1)
-    // A 3.28% dd is not a breach — muted unless >5% (warn), >10% (breach)
-    const ddV = st.dd_pct || 0;
-    const ddColor = ddV > 10 ? "var(--breach)" : ddV > 5 ? "var(--warn)" : "var(--muted)";
+    // Footer: the CURRENT drawdown, coloured by the server's envelope verdict for
+    // this book (K1): its own limit and its own kill switch, never a page constant.
+    const ddV = st.current_dd_pct != null ? st.current_dd_pct : (st.dd_pct || 0);
+    const ddColor = st.envelope === "breach" ? "var(--breach)"
+      : st.envelope === "warn" ? "var(--warn)" : "var(--muted)";
     const ddEl = el("span", { text: ddV.toFixed(2) + "%" });
     ddEl.style.color = ddColor;
     const sortino = st.sortino_30d == null ? "—" : st.sortino_30d.toFixed(2);
@@ -499,15 +519,14 @@
       if (summary) summary.textContent = "";
       return;
     }
-    // audit H7: surface data_age_s so a frozen-writer page can't masquerade as live.
-    // This same age stamps /api/risk-report, applying to the whole page.
-    const ageStr = s.data_age_s != null ? App.fmtAge(s.data_age_s) : "?";
+    // audit H7 / K2: a frozen writer must not masquerade as live, so name the books
+    // that are stale against their OWN cadence (each tile also carries its age).
+    const stale = (s.summary && s.summary.stale_books) || [];
     if (summary) {
-      summary.textContent = s.strategies.length + " strategies · " + s.window_days + "d window · as of " + ageStr + " ago";
+      summary.textContent = s.strategies.length + " strategies · " + s.window_days + "d window · " +
+        (stale.length ? stale.length + " stale: " + stale.map(b => b.strategy).join(", ") : "every book within its cadence");
       summary.classList.remove("warn", "neg");
-      if (s.data_age_s != null && s.data_age_s > 3600) {
-        summary.classList.add(s.data_age_s > 86400 ? "neg" : "warn");
-      }
+      if (stale.length) summary.classList.add("warn");
     }
     if (!mount) return;
     mount.replaceChildren();
@@ -524,30 +543,26 @@
       return;
     }
 
-    // Aggregate underwater chart
-    const tsMap = {};
-    for (const st of s.strategies) {
-      for (const p of (st.points || [])) {
-        const t = new Date(p.ts).getTime();
-        tsMap[t] = (tsMap[t] || 0) + (p.equity_cents || 0);
-      }
-    }
-    const tsSorted = Object.keys(tsMap).map(Number).sort((a, b) => a - b);
+    // Aggregate underwater chart (K2): the server's forward-fill as-of curve, one
+    // per venue (paper and broker-paper are never summed). Summing exact timestamps
+    // here dropped whole books in and out of the total (-108%).
     if (!mount) return;
     mount.replaceChildren();
-    if (tsSorted.length >= 2) {
-      let peak = tsMap[tsSorted[0]];
-      const ddPoints = tsSorted.map(t => {
-        const eq = tsMap[t];
-        if (eq > peak) peak = eq;
-        const dd = peak > 0 ? (eq - peak) / peak : 0;
-        return [t, dd];
-      });
+    const agg = s.aggregate || {};
+    const aggSeries = [
+      { key: "paper", color: "#E5534B", label: "Aggregate drawdown (paper)" },
+      { key: "broker_paper", color: "#E8713D", label: "Aggregate drawdown (broker paper)" },
+    ].filter(v => Array.isArray(agg[v.key]) && agg[v.key].length >= 2)
+      .map(v => ({
+        points: agg[v.key].map(p => [new Date(p.ts).getTime(), p.dd]),
+        color: v.color, label: v.label, area: v.key === "paper",
+      }));
+    if (aggSeries.length) {
       const chartDiv = el("div", { attrs: { id: "risk-dd-chart-mount" } });
       chartDiv.style.marginBottom = "8px";
       mount.appendChild(chartDiv);
       W.LineChart.render(chartDiv, {
-        series: [{ points: ddPoints, color: "#E5534B", label: "Aggregate drawdown", area: true }],
+        series: aggSeries,
         threshold: { value: 0, color: "#555", label: "0%" },
         yMax: 0,
         height: 120,
@@ -555,26 +570,35 @@
       });
     }
 
-    // Per-strategy drawdown bars — severity colors per §2.1 (not all red)
-    const sorted = s.strategies.slice().sort((a, b) => (b.dd_pct || 0) - (a.dd_pct || 0));
+    // Per-strategy CURRENT drawdown bars (K1), coloured by the server's envelope
+    // verdict for the book (its own limit, its own kill switch); the window's worst
+    // drawdown and the limit are shown beside it, as history and as context.
+    const cur = st => (st.current_dd_pct != null ? st.current_dd_pct : (st.dd_pct || 0));
+    const sorted = s.strategies.slice().sort((a, b) => cur(b) - cur(a));
     if (summary) {
-      summary.textContent = "worst " + (s.summary.worst_dd_pct || 0).toFixed(2) + "%";
+      summary.textContent = "worst now " + (s.summary.worst_current_dd_pct || 0).toFixed(2) +
+        "% · window worst " + (s.summary.worst_dd_pct || 0).toFixed(2) + "%";
     }
-    const maxDd = sorted[0].dd_pct || 1;
+    const maxDd = cur(sorted[0]) || 1;
     for (const st of sorted) {
-      const dd = st.dd_pct || 0;
+      const dd = cur(st);
       const barW = Math.min(100, (dd / maxDd) * 100).toFixed(1);
-      // Color law §2.1: breach (>10%) = red; warn (>5%) = orange; else muted
-      const fillColor = dd > 10 ? "var(--breach)" : dd > 5 ? "var(--warn)" : "var(--faint)";
-      const ddTextColor = dd > 10 ? "var(--breach)" : dd > 5 ? "var(--warn)" : "var(--muted)";
+      const fillColor = st.envelope === "breach" ? "var(--breach)"
+        : st.envelope === "warn" ? "var(--warn)" : "var(--faint)";
+      const ddTextColor = st.envelope === "breach" ? "var(--breach)"
+        : st.envelope === "warn" ? "var(--warn)" : "var(--muted)";
 
       const fill = el("div", { cls: "bar-fill" });
       fill.style.cssText = "background:" + fillColor + ";opacity:0.85";
       fill.style.width = barW + "%";
       const track = el("div", { cls: "bar-track" }, [fill]);
 
-      const ddNum = el("div", { text: dd.toFixed(2) + "%" });
+      const ddNum = el("div", { text: dd.toFixed(2) + "%" + (st.limit_dd_pct != null ? " / " + st.limit_dd_pct.toFixed(0) + "%" : "") });
       ddNum.style.cssText = "text-align:right;color:" + ddTextColor;
+      // Context, not verdict: the window's worst drawdown (history) and the limit's source.
+      ddNum.title = "now " + dd.toFixed(2) + "% · window worst " + (st.window_max_dd_pct || 0).toFixed(2) +
+        "% · limit " + (st.limit_dd_pct != null ? st.limit_dd_pct + "%" : "none") + " (" + (st.limit_source || "") + ")" +
+        (st.kill_switch_triggered ? " · KILL SWITCH LATCHED" : "");
 
       mount.appendChild(el("div", { cls: "risk-dd-row" }, [
         el("div", {}, [el("strong", { text: st.strategy })]),

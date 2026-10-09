@@ -974,6 +974,8 @@ table.dense .truncate {
 .pu-pill.warn { color: var(--warn-c); background: rgba(232,113,61,.13); }
 .pu-pill.accruing { color: var(--accrue); background: rgba(232,163,61,.12); }
 .pu-pill.fail { color: var(--breach); background: rgba(229,83,75,.12); }
+/* risk-08: the Risk hero's breach pill had no rule and rendered as bare grey text. */
+.pu-pill.breach { color: var(--breach); background: rgba(229,83,75,.12); }
 .pu-pill.mute { color: var(--muted); background: rgba(139,147,163,.1); }
 .pu-pill.confirmed { color: var(--confirmed); background: rgba(43,217,124,.1); }
 

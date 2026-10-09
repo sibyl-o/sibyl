@@ -1023,13 +1023,31 @@ components:
               name:
                 type: string
                 enum: [KillSwitch, PositionLimits, LiquidityGate, FeatureHealth, CVaRGate, DriftGate]
+              status:
+                type: string
+                enum: [ok, tripped, no-data]
               currently_tripped:
                 type: boolean
+              latching:
+                type: boolean
+                description: Only the KillSwitch layer latches (a trip holds until reset).
+              latched:
+                type: boolean
+                description: A latching layer that is currently tripped. Only this is a breach.
+              filtering:
+                type: boolean
+                description: A per-signal layer whose newest decision rejected a signal (amber, never a breach).
+              rejections_24h:
+                type: integer
               last_trip_ts:
                 type: string
                 nullable: true
               trips_recent:
                 type: integer
+        n_latched:
+          type: integer
+        n_filtering:
+          type: integer
 
     HaltsActiveResponse:
       type: object
@@ -4469,11 +4487,15 @@ paths:
   /api/portal/risk/series:
     get:
       tags: [portal]
-      summary: Risk-gate trip-rate time series
+      summary: Per-book equity, drawdown and risk-envelope series (the Risk page)
       description: |
-        Surfaces per-layer trip-rate over a window from the
-        `sibyl_events` table (channel='kill_switch' OR channel matching
-        other risk layers). Powers the dashboard's risk-trends panel.
+        One entry per live book of the book table (`monitoring/books.py`): the
+        windowed equity points, the window's worst drawdown (history), the
+        CURRENT drawdown, the limit the book's own config declares, its kill
+        switch's latch and its `envelope` verdict; `absent` lists the books
+        that cannot be plotted, with the reason; `aggregate` is the forward-fill
+        as-of underwater curve per venue; `summary.envelope_status` and
+        `summary.stale_books` (per-book cadence) feed the hero.
       parameters:
         - in: query
           name: days

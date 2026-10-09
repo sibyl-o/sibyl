@@ -160,7 +160,7 @@
   // Cross-section cache so the hero verdict can fuse halts + risk-gates + units
   // that arrive in different render calls. Read-only snapshot, never authoritative
   // for the individual sections — it only drives the top-of-page verdict pill.
-  const _verdict = { halts: null, tripped: null, services: null, nav: null, dayPnl: null,
+  const _verdict = { halts: null, tripped: null, filtering: 0, services: null, nav: null, dayPnl: null,
     realized: null, spark: null, paperPct: null, paperCents: null, liveCents: null,
     brokerPaperCents: null };
 
@@ -210,7 +210,7 @@
   App.pages.live.teardown = function () {
     // Reset the verdict cache so a Live->X->Live re-entry starts in READING
     // instead of replaying the prior visit's fused verdict (panel note).
-    _verdict.halts = null; _verdict.tripped = null; _verdict.services = null;
+    _verdict.halts = null; _verdict.tripped = null; _verdict.filtering = 0; _verdict.services = null;
     if (App.pages.live._healthTimer) { clearInterval(App.pages.live._healthTimer); App.pages.live._healthTimer = null; }
     if (App.pages.live._recsTimer) { clearInterval(App.pages.live._recsTimer); App.pages.live._recsTimer = null; }
     if (App.pages.live._ksHandler) { App.off("kill_switch_change", App.pages.live._ksHandler); App.pages.live._ksHandler = null; }
@@ -283,8 +283,11 @@
       state = "DEGRADED"; sub = services + " service" + (services === 1 ? "" : "s") + " down — book unhalted, infra needs eyes";
       cls = "warn"; dotCls = "warn";
     } else {
-      state = "TRADING CLEAN"; sub = "no halts · no tripped gates · services up"; cls = "ok"; dotCls = "ok";
+      state = "TRADING CLEAN"; sub = "no halts · no latched gates · services up"; cls = "ok"; dotCls = "ok";
     }
+    // A gate FILTERING signals (per-signal rejections) is not a breach: say so beside
+    // the verdict instead of flipping it (K1, live-10).
+    if (_verdict.filtering) sub += " · " + _verdict.filtering + " gate" + (_verdict.filtering === 1 ? "" : "s") + " filtering";
 
     // left column — the verdict + honesty pills (paper share / live-confirmed alpha).
     // Verdict at .pu-state scale (26px); semantic color inline so we don't inherit
@@ -935,22 +938,27 @@
       const layers = data.layers || [];
       if (!layers.length) {
         App.renderEmpty(root, "no risk-gate telemetry — layers will populate when the risk manager reports.");
-        _verdict.tripped = 0; renderHero();
+        _verdict.tripped = 0; _verdict.filtering = 0; renderHero();
         return;
       }
-      let tripped = 0;
+      // K1 (live-10): only a LATCHED layer (the KillSwitch class) is a breach. A
+      // per-signal gate's rejection is that gate FILTERING: amber, with its rate.
+      let tripped = 0, filtering = 0;
       const kids = layers.map(l => {
         // status: ok | tripped | no-data (fall back to the legacy boolean).
         const status = l.status || (l.currently_tripped ? "tripped" : "ok");
-        if (status === "tripped") tripped++;
-        // color law: tripped = the legit BREACH red; no-data = mute; ok = cyan.
-        const pillCls = status === "tripped" ? "fail" : (status === "no-data" ? "mute" : "ok");
-        const label = status === "tripped" ? "TRIPPED" : (status === "no-data" ? "NO DATA" : "OK");
+        if (l.latched) tripped++;
+        if (l.filtering) filtering++;
+        // color law: latched = the legit BREACH red; filtering = amber; no-data = mute; ok = cyan.
+        const pillCls = l.latched ? "fail" : l.filtering ? "warn" : (status === "no-data" ? "mute" : "ok");
+        const label = l.latched ? "TRIPPED"
+          : l.filtering ? "FILTERING " + (l.rejections_24h || 0) + "/24h"
+          : (status === "no-data" ? "NO DATA" : "OK");
         // A11Y-STATTILE-04: role="group" + aria-label so screen readers
         // announce the gate tile as a named group (e.g. "KillSwitch group").
         const meta = (l.trips_recent || 0) + " historical · " +
           (l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never");
-        return el("div", { cls: "lv-gate" + (status === "tripped" ? " breach" : ""),
+        return el("div", { cls: "lv-gate" + (l.latched ? " breach" : ""),
           attrs: { role: "group", "aria-label": String(l.name || "") } }, [
           el("div", { cls: "nm" }, [
             el("span", { text: String(l.name || "?") }),
@@ -960,12 +968,15 @@
         ]);
       });
       root.replaceChildren(...kids);
-      // feed the hero verdict: tripped gate count.
+      // feed the hero verdict: LATCHED gate count, and the filtering count beside it.
       _verdict.tripped = tripped;
+      _verdict.filtering = filtering;
       renderHero();
       if (summary) summary.textContent = tripped
-        ? `— ${tripped} of ${layers.length} tripped · BREACH`
-        : `— all ${layers.length} gates clear`;
+        ? `— ${tripped} of ${layers.length} latched · BREACH`
+        : filtering
+          ? `— ${filtering} of ${layers.length} filtering signals · none latched`
+          : `— all ${layers.length} gates clear`;
     } catch (err) {
       App.renderError(root, String(err));
     }

@@ -2016,7 +2016,47 @@ def _risk_series_entry_from_points(
     Returns ``None`` when no in-window points survive so the caller drops the
     strategy. Shared by the paper-state loop and the equities-value-ledger loop
     in ``_compute_risk_series`` so both emit a byte-identical entry shape.
+
+    ``dd_pct`` / ``window_max_dd_pct`` is the window's WORST drawdown: history, never
+    the book's state (K1, risk-01: a 21-second mid-sweep dip read as BREACH).
+    ``current_dd`` (a fraction) / ``current_dd_pct`` is where the book stands NOW:
+    its last point against the window's peak.
     """
+    windowed = _window_points(points, cutoff)
+    if not windowed:
+        return None
+
+    equities = [float(p["equity_cents"]) for p in windowed]
+    # Period returns for Sortino — equity_cents → fractional change vs the
+    # prior sample. Skips zero-base anomalies.
+    returns: list[float] = []
+    for prev, curr in zip(equities, equities[1:]):
+        if prev > 0:
+            returns.append((curr - prev) / prev)
+    sortino = _compute_sortino(returns)
+    dd = _compute_drawdown(equities)
+    peak = max(equities)
+    current = (peak - equities[-1]) / peak if peak > 0 else 0.0
+    return {
+        "strategy": strategy_name,
+        "equity_cents": int(equities[-1]),
+        "first_equity_cents": int(equities[0]),
+        "delta_cents": int(equities[-1] - equities[0]),
+        "dd_pct": round(dd * 100.0, 2),
+        "window_max_dd_pct": round(dd * 100.0, 2),
+        "current_dd": current,
+        "current_dd_pct": round(current * 100.0, 2),
+        "sortino_30d": round(sortino, 3) if sortino is not None else None,
+        "n_points": len(windowed),
+        # Age of this strategy's source file (s); lets the page grey out
+        # individual stale books rather than trusting a global as_of.
+        "state_age_s": (round(now_epoch - mtime, 1) if mtime is not None else None),
+        "points": _downsample(windowed, max_n=200),
+    }
+
+
+def _window_points(points: list[dict[str, Any]], cutoff: datetime) -> list[dict[str, Any]]:
+    """The ``[{ts, equity_cents}]`` samples at or after ``cutoff`` (UTC ISO ``ts``)."""
     windowed: list[dict[str, Any]] = []
     for h in points:
         if not isinstance(h, dict):
@@ -2034,32 +2074,71 @@ def _risk_series_entry_from_points(
         if t < cutoff:
             continue
         windowed.append({"ts": t.isoformat(), "equity_cents": int(eq)})
+    return windowed
 
-    if not windowed:
-        return None
 
-    equities = [float(p["equity_cents"]) for p in windowed]
-    # Period returns for Sortino — equity_cents → fractional change vs the
-    # prior sample. Skips zero-base anomalies.
-    returns: list[float] = []
-    for prev, curr in zip(equities, equities[1:]):
-        if prev > 0:
-            returns.append((curr - prev) / prev)
-    sortino = _compute_sortino(returns)
-    dd = _compute_drawdown(equities)
-    return {
-        "strategy": strategy_name,
-        "equity_cents": int(equities[-1]),
-        "first_equity_cents": int(equities[0]),
-        "delta_cents": int(equities[-1] - equities[0]),
-        "dd_pct": round(dd * 100.0, 2),
-        "sortino_30d": round(sortino, 3) if sortino is not None else None,
-        "n_points": len(windowed),
-        # Age of this strategy's source file (s); lets the page grey out
-        # individual stale books rather than trusting a global as_of.
-        "state_age_s": (round(now_epoch - mtime, 1) if mtime is not None else None),
-        "points": _downsample(windowed, max_n=200),
-    }
+def _envelope(current: float | None, limit: float | None, triggered: bool | None) -> str:
+    """One book's risk-envelope verdict (K1), from its CURRENT state only.
+
+    ``breach``: its own kill switch is latched, or its current drawdown is at or past
+    its configured limit; ``warn``: at or past half the limit; ``ok`` below that.
+    ``no-limit``: no limit is configured, so the drawdown cannot be judged;
+    ``no-data``: no current drawdown (no state, or no samples in the window).
+    """
+    if triggered:
+        return "breach"
+    if current is None:
+        return "no-data"
+    if limit is None:
+        return "no-limit"
+    if current >= limit:
+        return "breach"
+    if current >= limit / 2:
+        return "warn"
+    return "ok"
+
+
+def _asof_aggregate(series: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """One venue's aggregate equity and underwater curve (K2).
+
+    A forward-fill as-of join: at each sample time every book counts at its LAST
+    known equity, so books sampled at offset timestamps never drop in and out of the
+    sum (the old chart summed exact timestamps and reached -108%). A book enters the
+    sum at its first sample.
+    """
+    events: list[tuple[datetime, int, int]] = []
+    for i, points in enumerate(series):
+        for p in points:
+            events.append((datetime.fromisoformat(p["ts"]), i, int(p["equity_cents"])))
+    events.sort(key=lambda e: (e[0], e[1]))
+    last: dict[int, int] = {}
+    out: list[dict[str, Any]] = []
+    peak = 0
+    j = 0
+    while j < len(events):
+        t = events[j][0]
+        while j < len(events) and events[j][0] == t:
+            last[events[j][1]] = events[j][2]
+            j += 1
+        total = sum(last.values())
+        peak = max(peak, total)
+        # Bounded at -100%, as _compute_drawdown is: only negative equity goes past it.
+        dd = max((total - peak) / peak, -1.0) if peak > 0 else 0.0
+        out.append({"ts": t.isoformat(), "equity_cents": total, "dd": dd})
+    return out
+
+
+def _downsample_keep_deepest(points: list[dict[str, Any]], max_n: int) -> list[dict[str, Any]]:
+    """:func:`_downsample`, but the deepest drawdown point always survives, so the
+    chart never hides its own worst dip."""
+    out = _downsample(points, max_n)
+    if not points:
+        return out
+    deepest = min(points, key=lambda p: p["dd"])
+    if not any(p is deepest for p in out):
+        out.append(deepest)
+        out.sort(key=lambda p: p["ts"])
+    return out
 
 
 def _book_series_points(book: Any, raw: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2085,7 +2164,9 @@ def _book_series_points(book: Any, raw: dict[str, Any]) -> list[dict[str, Any]]:
     return history if isinstance(history, list) else []
 
 
-def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any]:
+def _compute_risk_series(
+    project_root: Path, *, days: int = 30, now: datetime | None = None
+) -> dict[str, Any]:
     """Build the risk-page series payload from the book table (B1).
 
     One entry per live book of both venues (``books.enumerate_books``), never a
@@ -2094,8 +2175,27 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
     listed in ``absent`` with its reason (no checkpoint configured, state file
     missing, unreadable, no samples in the window): never silently dropped. 30s TTL
     cache so repeated polls don't re-read every book.
+
+    K1: every book, plotted or absent, carries its risk ``envelope``
+    (:func:`_envelope`): its CURRENT drawdown against the limit its own config
+    declares (``books.dd_limit``), and its own kill switch's latch. The summary's
+    ``envelope_status`` answers the hero's question; ``worst_dd_pct`` stays the
+    window's worst drawdown, as history.
+    K2: ``aggregate`` is the forward-fill as-of underwater curve per venue (paper and
+    broker-paper never summed), and ``summary.stale_books`` judges each book's state
+    age against its own write cadence (``books.STALE_AFTER_S``), never the oldest file.
     """
-    from sibyl.monitoring.books import NO_CHECKPOINT, NO_STATE_FILE, enumerate_books
+    from sibyl.monitoring.books import (
+        BROKER_PAPER,
+        LEDGER,
+        NO_CHECKPOINT,
+        NO_STATE_FILE,
+        PAPER,
+        STALE_AFTER_S,
+        dd_limit,
+        enumerate_books,
+        kill_switch_triggered,
+    )
 
     cache_key = (str(project_root.resolve()), days)
     cached = _RISK_SERIES_CACHE.get(cache_key)
@@ -2104,47 +2204,89 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
 
     from datetime import timedelta
 
-    cutoff = datetime.now(UTC) - timedelta(days=days)
-    now_epoch = datetime.now(UTC).timestamp()
+    now_dt = now or datetime.now(UTC)
+    cutoff = now_dt - timedelta(days=days)
+    now_epoch = now_dt.timestamp()
     strategies_out: list[dict[str, Any]] = []
     absent: list[dict[str, Any]] = []
+    stale_books: list[dict[str, Any]] = []
+    venue_series: dict[str, list[list[dict[str, Any]]]] = {PAPER: [], BROKER_PAPER: []}
     # Track each contributing state file's mtime so `as_of` reflects the data's
     # actual freshness (the OLDEST file) rather than wall-clock now — H7: the
     # risk page previously stamped `now` regardless of how stale the inputs were.
     mtimes: list[float] = []
 
+    def _latch(book: Any, raw: dict[str, Any] | None) -> bool | None:
+        """The book's own kill switch: in its state, or (a value ledger) in its
+        LiveTrader's checkpoint."""
+        if book.parser != LEDGER:
+            return kill_switch_triggered(raw)
+        ks_path = book.kill_switch_path(project_root)
+        if ks_path is None or ks_path == book.path(project_root):
+            return None
+        try:
+            return kill_switch_triggered(json.loads(ks_path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError):
+            return None
+
     for book in enumerate_books():
+        limit, limit_source = dd_limit(book, project_root)
         ident = {
             "strategy": book.key,
             "label": book.label,
             "venue": book.venue,
             "challenger": book.challenger,
+            "cadence": book.cadence,
+            "limit_dd_pct": round(limit * 100.0, 2) if limit is not None else None,
+            "limit_source": limit_source,
         }
+
+        def _absent(reason: str, triggered: bool | None, ident: dict[str, Any] = ident) -> None:
+            absent.append(
+                {
+                    **ident,
+                    "reason": reason,
+                    "kill_switch_triggered": triggered,
+                    "envelope": _envelope(None, None, triggered),
+                }
+            )
+
         state_path = book.path(project_root)
         if state_path is None:
-            absent.append({**ident, "reason": NO_CHECKPOINT})
+            _absent(NO_CHECKPOINT, None)
             continue
         try:
             raw = json.loads(state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            absent.append({**ident, "reason": NO_STATE_FILE})
+            _absent(NO_STATE_FILE, None)
             continue
         except (OSError, json.JSONDecodeError):
-            absent.append({**ident, "reason": "state file unreadable"})
+            _absent("state file unreadable", None)
             continue
         if not isinstance(raw, dict):
-            absent.append({**ident, "reason": "state file unreadable"})
+            _absent("state file unreadable", None)
             continue
         try:
             mtime = state_path.stat().st_mtime
         except OSError:
             mtime = None
+        if mtime is not None:
+            allowed = STALE_AFTER_S[book.cadence]
+            age = now_epoch - mtime
+            if age > allowed:
+                stale_books.append(
+                    {"strategy": book.key, "age_s": round(age, 1), "allowed_s": allowed}
+                )
+        triggered = _latch(book, raw)
         points = _book_series_points(book, raw)
         entry = _risk_series_entry_from_points(book.key, points, cutoff, mtime, now_epoch)
         if entry is None:
-            absent.append({**ident, "reason": f"no samples in the {days}d window"})
+            _absent(f"no samples in the {days}d window", triggered)
             continue
         entry.update({k: v for k, v in ident.items() if k != "strategy"})
+        entry["kill_switch_triggered"] = triggered
+        entry["envelope"] = _envelope(entry["current_dd"], limit, triggered)
+        venue_series[book.venue].append(_window_points(points, cutoff))
         if mtime is not None:
             mtimes.append(mtime)
         strategies_out.append(entry)
@@ -2158,12 +2300,29 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
     for s in strategies_out:
         by_venue[s["venue"]] = by_venue.get(s["venue"], 0) + s["equity_cents"]
     worst_dd = max((s["dd_pct"] for s in strategies_out), default=0.0)
+    worst_current = max((s["current_dd_pct"] for s in strategies_out), default=0.0)
     best_sortino_vals = [s["sortino_30d"] for s in strategies_out if s["sortino_30d"] is not None]
     best_sortino = max(best_sortino_vals) if best_sortino_vals else None
 
+    verdicts = {e["strategy"]: e["envelope"] for e in strategies_out}
+    verdicts.update({a["strategy"]: a["envelope"] for a in absent})
+    breaching = sorted(k for k, v in verdicts.items() if v == "breach")
+    warning = sorted(k for k, v in verdicts.items() if v == "warn")
+    if breaching:
+        envelope_status = "breach"
+    elif warning:
+        envelope_status = "warn"
+    elif "ok" in verdicts.values():
+        envelope_status = "ok"
+    else:
+        envelope_status = "no-data"
+    stale_books.sort(key=lambda x: x["age_s"] / x["allowed_s"], reverse=True)
+
     # as_of = the OLDEST contributing file's mtime (the page is only as fresh as
     # its stalest input); data_age_s lets the front-end render an "as of <age>"
-    # staleness badge. Falls back to now when no files contributed.
+    # staleness badge. Falls back to now when no files contributed. Staleness is
+    # JUDGED per book (summary.stale_books, K2): a once-a-weekday ledger is old by
+    # design.
     oldest_mtime = min(mtimes) if mtimes else now_epoch
     payload = {
         "window_days": days,
@@ -2172,6 +2331,11 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
         "strategies": strategies_out,
         # Live books with no plottable series, each with its reason (B1).
         "absent": absent,
+        # The underwater curves, one per venue, never summed together (K2).
+        "aggregate": {
+            venue: _downsample_keep_deepest(_asof_aggregate(series), max_n=400)
+            for venue, series in venue_series.items()
+        },
         "summary": {
             "n_strategies": len(strategies_out),
             "total_equity_cents": total_equity,
@@ -2180,7 +2344,13 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
             "total_equity_cents_challenger": sum(
                 s["equity_cents"] for s in strategies_out if s.get("challenger")
             ),
+            # History: the window's worst drawdown. Never the hero's verdict (K1).
             "worst_dd_pct": worst_dd,
+            "worst_current_dd_pct": worst_current,
+            "envelope_status": envelope_status,
+            "breaching": breaching,
+            "warning": warning,
+            "stale_books": stale_books,
             "best_sortino_30d": round(best_sortino, 3) if best_sortino is not None else None,
         },
     }
@@ -4018,7 +4188,7 @@ def _read_portfolio_nav(reader: Any, *, window_h: int = 168, curve: bool = True)
     return out
 
 
-def _read_risk_gates(project_root: Path) -> dict[str, Any]:
+def _read_risk_gates(project_root: Path, *, now: datetime | None = None) -> dict[str, Any]:
     """Assemble the /api/portal/risk-gates payload — risk layers + currently-
     tripped flag + last-trip timestamps, sourced from RISK_CHECK audit events
     with KillSwitch history from PG.
@@ -4075,6 +4245,12 @@ def _read_risk_gates(project_root: Path) -> dict[str, Any]:
     # sector_concentration / cash_reserve / … breaches were dropped.
     for _sub in POSITION_LIMIT_SUBCHECK_LAYERS:
         alias[_sub] = "PositionLimits"
+    # K1 (live-10): only the KillSwitch layer LATCHES (a trip holds until it is
+    # reset). Every other layer rejects one signal at a time: a rejection there is
+    # the gate FILTERING, an amber rate, never a breach.
+    latching = {"KillSwitch"}
+    day_ago = (now or datetime.now(UTC)) - timedelta(hours=24)
+    rejections_24h: dict[str, int] = {n: 0 for n in layers}
     last_trip: dict[str, str] = {}
     last_count: dict[str, int] = {n: 0 for n in layers}
     currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
@@ -4111,6 +4287,15 @@ def _read_risk_gates(project_root: Path) -> dict[str, Any]:
                 ts = evt.get("timestamp") or ""
                 if ts and (panel not in last_trip or ts > last_trip[panel]):
                     last_trip[panel] = ts
+                try:
+                    t = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+                except ValueError:
+                    t = None
+                if t is not None:
+                    if t.tzinfo is None:
+                        t = t.replace(tzinfo=UTC)
+                    if t >= day_ago:
+                        rejections_24h[panel] += 1
     except Exception as exc:  # noqa: BLE001
         logger.warning("risk-gates audit read failed: %s", exc)
 
@@ -4133,17 +4318,24 @@ def _read_risk_gates(project_root: Path) -> dict[str, Any]:
             return "tripped"
         return "ok" if name in decided else "no-data"
 
+    rows = [
+        {
+            "name": layer,
+            "status": _layer_status(layer),
+            "currently_tripped": currently_tripped.get(layer, False),
+            "latching": layer in latching,
+            "latched": layer in latching and currently_tripped.get(layer, False),
+            "filtering": layer not in latching and currently_tripped.get(layer, False),
+            "rejections_24h": rejections_24h.get(layer, 0),
+            "last_trip_ts": last_trip.get(layer),
+            "trips_recent": last_count.get(layer, 0),
+        }
+        for layer in layers
+    ]
     return {
-        "layers": [
-            {
-                "name": layer,
-                "status": _layer_status(layer),
-                "currently_tripped": currently_tripped.get(layer, False),
-                "last_trip_ts": last_trip.get(layer),
-                "trips_recent": last_count.get(layer, 0),
-            }
-            for layer in layers
-        ],
+        "layers": rows,
+        "n_latched": sum(1 for r in rows if r["latched"]),
+        "n_filtering": sum(1 for r in rows if r["filtering"]),
     }
 
 

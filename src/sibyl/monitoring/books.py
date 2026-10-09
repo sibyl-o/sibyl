@@ -113,9 +113,12 @@ PORTAL_FILE_NOTE = "portal halt file present (no effect)"
 NO_CHECKPOINT = "no checkpoint configured"
 #: A declared book whose state file is absent.
 NO_STATE_FILE = "state file missing"
+#: :func:`dd_limit`'s source when the book's config exists but cannot be parsed: the
+#: book is UNASSESSED, never silently limitless.
+CONFIG_UNREADABLE = "config unreadable"
 
-#: The directory the gmk-only configs live in (``/etc/sibyl/*.toml``); tests point it
-#: elsewhere.
+#: The directory the gmk-only configs live in (``/etc/sibyl/*.toml``): the dashboard
+#: reads each book's limits there; tests point it elsewhere.
 ETC_SIBYL = Path("/etc/sibyl")
 #: :func:`dq_halt_mode` when a config source the trader merges cannot be read here.
 DQ_UNKNOWN = "unknown"
@@ -136,6 +139,14 @@ KS_HALTED = "HALTED"
 KS_ARMED = "ARMED"
 KS_UNKNOWN = "unknown"
 KS_NONE = "no kill switch"
+
+#: How often a book's writer checkpoints, so staleness is judged per book (K2), never
+#: by the oldest file on the page.
+CONTINUOUS = "continuous"  # every cycle: stale after an hour
+#: Once per weekday (the value ledgers' rebalance, the Alpaca snapshot's Mon..Fri
+#: 16:30 ET timer): stale only after a long weekend has passed with no write.
+WEEKDAY_DAILY = "weekday_daily"
+STALE_AFTER_S: dict[str, int] = {CONTINUOUS: 3_600, WEEKDAY_DAILY: 74 * 3_600}
 
 
 @dataclass(frozen=True)
@@ -173,6 +184,15 @@ class Book:
     #: What the book persists of its kill switch (:data:`LATCH_STATE` /
     #: :data:`LATCH_NONE` / :data:`LATCH_UNPERSISTED`); read by :func:`book_latch`.
     latch: str = LATCH_STATE
+    #: The book's KillSwitch checkpoint when it is NOT the state file: a value ledger's
+    #: LiveTrader checkpoints its kill switch to the config's ``trader.checkpoint_path``.
+    kill_switch_file: str | None = None
+    #: How often the writer checkpoints (:data:`CONTINUOUS` / :data:`WEEKDAY_DAILY`).
+    cadence: str = CONTINUOUS
+    #: The book's trading runs a risk engine that holds its config's ``[risk]`` limits
+    #: (a LiveTrader, value ledgers included even though their strategy is headless; the
+    #: copy trader; the OCaml engine). False for the market maker and VRP scripts.
+    risk_engine: bool = True
 
     @property
     def strategy(self) -> str:
@@ -204,8 +224,13 @@ class Book:
             return ETC_SIBYL / rel.removeprefix("/etc/sibyl/")
         return project_root / rel
 
+    def kill_switch_path(self, project_root: Path) -> Path | None:
+        """Where the book's own kill switch is checkpointed."""
+        rel = self.kill_switch_file or self.state_file
+        return None if rel is None else project_root / rel
 
-def _ledger(horizon: str, unit: str, config: str, ledger: str) -> Book:
+
+def _ledger(horizon: str, unit: str, config: str, ledger: str, *, kill_switch: str | None) -> Book:
     return Book(
         key=f"equities_{horizon}",
         domain="equities",
@@ -218,6 +243,8 @@ def _ledger(horizon: str, unit: str, config: str, ledger: str) -> Book:
         # Headless: equities_value.py's strategy returns no signal (its trading
         # happens in the internal ledger), so nothing reaches check_signal.
         halt_reader=HALT_READER_NONE,
+        kill_switch_file=kill_switch,
+        cadence=WEEKDAY_DAILY,
     )
 
 
@@ -227,7 +254,8 @@ BOOKS: tuple[Book, ...] = (
          "sibyl-paper-economics", "configs/paper_economics.toml"),
     # scripts/paper_mm_kalshi.py's default path; its MarketMaker uses no RiskManager.
     Book("mm_economics", "economics", "Econ MM", "data/paper_mm_economics_state.json",
-         "sibyl-paper-econ-mm", None, halt_reader=HALT_READER_NONE, latch=LATCH_NONE),
+         "sibyl-paper-econ-mm", None, halt_reader=HALT_READER_NONE, latch=LATCH_NONE,
+         risk_engine=False),
     Book("futures", "futures", "Futures", "data/paper_futures_state.json",
          "sibyl-paper-futures", "configs/paper_futures.toml"),
     Book("futures_commodity", "futures", "Futures (Commodity/FX)",
@@ -248,7 +276,7 @@ BOOKS: tuple[Book, ...] = (
     # scripts/paper_vrp.py: no RiskManager.
     Book("vrp", "vrp", "VRP Harvest", "data/paper_vrp_state.json",
          "sibyl-paper-vrp", "/etc/sibyl/paper_vrp.toml", halt_reader=HALT_READER_NONE,
-         latch=LATCH_NONE),
+         latch=LATCH_NONE, risk_engine=False),
     # The config sets no checkpoint_path; copy_cli writes the state itself (copy_cli.py,
     # /opt/sibyl/shared/state, which is the data/ directory on gmk).
     Book("copy_trader", "copy", "Copy trader", "data/paper_copy_trader_state.json",
@@ -266,20 +294,29 @@ BOOKS: tuple[Book, ...] = (
          trader_config="/etc/sibyl/paper-equities-alpaca.toml",
          # The snapshot's kill_switch block is a constant; the LiveTrader's own latch
          # is never checkpointed (its config sets no checkpoint_path).
-         latch=LATCH_UNPERSISTED),
+         latch=LATCH_UNPERSISTED,
+         cadence=WEEKDAY_DAILY),
+    # Each ledger's LiveTrader checkpoints its kill switch to the config's
+    # trader.checkpoint_path (pinned against the configs in CI).
     _ledger("30d", "sibyl-paper-equities-30d", "configs/paper_equities_30d.toml",
-            "equities_value_30d_ledger.json"),
+            "equities_value_30d_ledger.json",
+            kill_switch="data/equities_value_30d_checkpoint.json"),
     _ledger("60d", "sibyl-paper-equities-60d", "configs/paper_equities_60d.toml",
-            "equities_value_60d_ledger.json"),
+            "equities_value_60d_ledger.json",
+            kill_switch="data/equities_value_60d_checkpoint.json"),
     _ledger("90d", "sibyl-paper-equities-90d", "configs/paper_equities_90d.toml",
-            "equities_value_90d_ledger.json"),
+            "equities_value_90d_ledger.json",
+            kill_switch="data/equities_value_90d_checkpoint.json"),
     _ledger("120d", "sibyl-paper-equities-120d", "configs/paper_equities_120d.toml",
-            "equities_value_120d_ledger.json"),
+            "equities_value_120d_ledger.json",
+            kill_switch="data/equities_value_120d_checkpoint.json"),
     _ledger("250d", "sibyl-paper-equities-250d", "configs/paper_equities_250d.toml",
-            "equities_value_250d_ledger.json"),
-    # The primary book's ledger carries no horizon token; its strategy holds 252d.
+            "equities_value_250d_ledger.json",
+            kill_switch="data/equities_value_250d_checkpoint.json"),
+    # The primary book's ledger carries no horizon token; its strategy holds 252d. Its
+    # config sets no trader.checkpoint_path, so its kill switch is not persisted.
     _ledger("252d", "sibyl-paper-equities", "configs/paper_equities.toml",
-            "equities_value_ledger.json"),
+            "equities_value_ledger.json", kill_switch=None),
     # v7 is production; v8c is a challenger shadow and never reads as production.
     Book("equities_v8c", "equities", "Equities v8c (challenger)",
          "data/equities_v8c/paper_state.json", "sibyl-equities-v8c-paper",
@@ -740,6 +777,38 @@ def enumerate_books(*, venues: tuple[str, ...] = (PAPER, BROKER_PAPER)) -> tuple
     """The live books every dashboard reader shows, in display order (never a retired
     one: :data:`RETIRED_BOOKS` is listed only in the Strategies page's Retired group)."""
     return tuple(b for b in BOOKS if b.venue in venues)
+
+
+def dd_limit(book: Book, project_root: Path) -> tuple[float | None, str]:
+    """The book's configured drawdown limit (a FRACTION) and where it came from (K1).
+
+    Read from the book's own config (``[risk] max_drawdown_pct``), never a page
+    constant. A RiskManager book whose config omits the key runs on the RiskManager
+    default (``RiskConfig``); the OCaml engine has no such default here. A script-run
+    book has no limit at all, whatever its config says, because nothing reads it.
+    """
+    if not book.risk_engine:
+        return None, "no risk engine reads a [risk] section"
+    config = book.trader_config or book.config
+    path = book.config_path(project_root, config)
+    if path is None:
+        return None, "no config"
+    try:
+        cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return None, CONFIG_UNREADABLE
+    risk = cfg.get("risk")
+    value = risk.get("max_drawdown_pct") if isinstance(risk, dict) else None
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return float(value), f"{config} [risk] max_drawdown_pct"
+    if book.parser == OCAML:
+        return None, f"{config} declares no [risk] max_drawdown_pct"
+    from sibyl.config.schema import RiskConfig
+
+    return (
+        RiskConfig().max_drawdown_pct,
+        f"RiskConfig default ({config} declares no [risk] max_drawdown_pct)",
+    )
 
 
 def book_for_strategy(strategy: str) -> Book | None:
