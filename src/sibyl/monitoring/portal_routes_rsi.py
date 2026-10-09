@@ -200,7 +200,7 @@ def earliest_flip(streak: int, required: int, next_round: datetime | None) -> di
         "at": _iso(at),
         "status": "projection",
         "rounds_needed": needed,
-        "detail": f"{needed} more passing round(s), from {next_round:%Y-%m-%d}",
+        "detail": f"{needed} more passing round(s), from the round at {_iso(next_round)}",
     }
 
 
