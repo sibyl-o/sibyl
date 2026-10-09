@@ -112,6 +112,22 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
     2026-10-09). Once `gh run rerun` is spawned, every outcome (success, timeout,
     cancellation, a transport failure, a gh error) keeps the hold, measured from the
     spawn; only a refusal before the spawn or a spawn that failed to start releases it.
+- **The /prs fleet model is server-side (DB-16 PRS, 2026-10-09).** `_load_prs_payload`
+  runs three gh reads at once: `gh pr list`, main's required checks
+  (`.../branches/main/protection/required_status_checks`, `_REQUIRED_CHECKS_CACHE`,
+  30 min; a failed read is never cached) and a GraphQL `commits(last:1)` head-commit
+  query (`gh pr list --json commits` exceeds GitHub's 500k-node cap at `--limit 100`).
+  **Mergeable** = mergeStateStatus CLEAN on a non-draft, never gh's conflict-free
+  `mergeable` (10-09: 11 "mergeable", 4 CLEAN, 7 BLOCKED by missing required checks).
+  Drafts are never mergeable, blocked or conflicting. `summary.verdict` is BREACH only
+  for a NON-DRAFT conflict or red CI, and `prs.html` renders it without re-deriving it.
+  A PR's `ci_status` is green only when every required check is present and passing
+  (`incomplete` otherwise; `unverified` when the required set can't be read, so it is
+  never a false ✓). **Stale** = the newer of the head commit's committedDate and
+  `createdAt` is >3 d old; never `updatedAt`, because a bulk label touch moves it.
+  `_PRS_CACHE` is a `SingleFlightTTL` (60 s), so concurrent cold requests share ONE
+  fetch. Pinned by `tests/unit/monitoring/test_portal_prs_fleet.py`, including static
+  checks over `prs.html`.
 
 ## Incident management (`incident_*.py`, 15 modules)
 

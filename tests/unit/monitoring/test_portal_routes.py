@@ -2319,6 +2319,50 @@ class TestPRsEndpoint:
         assert body["prs"][0]["number"] == 250
         assert body["prs"][0]["ci_rollup"] == "success"
 
+    def test_route_serves_the_fleet_model_through_fake_gh(self, client, monkeypatch):
+        """Drive GET /api/portal/prs end to end, not a canned payload (DB-16 PRS): a
+        CLEAN PR, a MERGEABLE+BLOCKED PR and a conflicting draft read 1 mergeable,
+        1 blocked and no BREACH."""
+        import json as _json
+
+        from sibyl.monitoring import portal_routes
+
+        portal_routes._reset_cicd_cache()
+        base = {
+            "title": "t",
+            "isDraft": False,
+            "state": "OPEN",
+            "baseRefName": "main",
+            "author": {"login": "raold"},
+            "createdAt": "2026-10-01T00:00:00Z",
+            "updatedAt": "2026-10-09T00:00:00Z",
+            "additions": 1,
+            "deletions": 0,
+            "statusCheckRollup": [{"name": "lint", "conclusion": "SUCCESS"}],
+            "reviewDecision": "REVIEW_REQUIRED",
+            "mergeable": "MERGEABLE",
+            "url": "https://example/x",
+        }
+        prs = [
+            dict(base, number=1, headRefName="a", headRefOid="1", mergeStateStatus="CLEAN"),
+            dict(base, number=2, headRefName="b", headRefOid="2", mergeStateStatus="BLOCKED"),
+            dict(base, number=3, headRefName="c", headRefOid="3", isDraft=True,
+                 mergeable="CONFLICTING", mergeStateStatus="DIRTY"),
+        ]  # fmt: skip
+        monkeypatch.setattr(
+            "asyncio.create_subprocess_exec", _fake_gh_exec(_json.dumps(prs).encode())
+        )
+        try:
+            r = client.get("/api/portal/prs")
+        finally:
+            portal_routes._reset_cicd_cache()
+        assert r.status_code == 200
+        s = r.json()["summary"]
+        assert s["mergeable_clean"] == 1
+        assert s["blocked_by_protection"] == 1
+        assert s["mergeable_blocked"] == 0
+        assert s["verdict"] == "FLEET CLEAR"
+
 
 class TestPRDetailEndpoint:
     def test_returns_canned_detail(self, client, monkeypatch):
@@ -2352,6 +2396,40 @@ class TestPRDetailEndpoint:
     def test_non_int_pr_number_returns_422(self, client):
         r = client.get("/api/portal/prs/not-a-number")
         assert r.status_code == 422
+
+
+def _fake_gh_exec(prs_json: bytes):
+    """Fake ``asyncio.create_subprocess_exec`` for the PR fleet's three gh reads.
+
+    ``gh pr list`` gets ``prs_json``; the branch-protection read gets an empty (known)
+    required set, and the head-commit GraphQL query no nodes (each PR falls back to its
+    ``createdAt``). Any other command is a test bug."""
+
+    async def fake_exec(*args, **kwargs):  # noqa: ARG001
+        if args[1:3] == ("pr", "list"):
+            out = prs_json
+        elif args[1:3] == ("api", "graphql"):
+            out = b'{"data": {"repository": {"pullRequests": {"nodes": []}}}}'
+        elif args[2].endswith("/protection/required_status_checks"):
+            out = b'{"contexts": [], "checks": []}'
+        else:
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        class _Fake:
+            returncode = 0
+
+            async def communicate(self):
+                return (out, b"")
+
+            def kill(self):
+                pass
+
+            async def wait(self):
+                return 0
+
+        return _Fake()
+
+    return fake_exec
 
 
 class TestPRStackedDetection:
@@ -2428,22 +2506,7 @@ class TestPRStackedDetection:
         ]
         prs_json = _json.dumps(prs).encode("utf-8")
 
-        async def fake_exec(*args, **kwargs):  # noqa: ARG001
-            class _Fake:
-                returncode = 0
-
-                async def communicate(self):
-                    return (prs_json, b"")
-
-                def kill(self):
-                    pass
-
-                async def wait(self):
-                    return 0
-
-            return _Fake()
-
-        monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("asyncio.create_subprocess_exec", _fake_gh_exec(prs_json))
         payload = asyncio.run(portal_routes._read_prs_payload())
 
         prs_by_number = {p["number"]: p for p in payload["prs"]}
@@ -2458,40 +2521,30 @@ class TestPRStackedDetection:
         assert s["ci_pending"] == 1
         assert s["ci_red"] == 0
         assert s["drafts_count"] == 1
-        assert s["mergeable_clean"] == 3
+        # #102 is CLEAN but a draft: drafts are never counted mergeable (DB-16 PRS).
+        assert s["mergeable_clean"] == 2
 
 
 class TestPRsMergeableGate:
-    """mergeable_clean/blocked are driven from gh's `mergeable` tri-state
-    (MERGEABLE/CONFLICTING/UNKNOWN), NOT mergeStateStatus.
+    """mergeable_clean is mergeStateStatus CLEAN on a non-draft (DB-16 PRS, prs-02);
+    mergeable_blocked is a NON-DRAFT ``mergeable`` CONFLICTING.
 
-    Root cause of prs-mergeable-stuck (dashboard audit 2026-06-21):
-    mergeStateStatus stays UNKNOWN until GitHub forces a recompute on push/
-    visit, so the old code would always report 0 mergeable_clean and keep the
-    strip hero stuck at "computing…" and the Merge button permanently disabled.
+    History: the 2026-06-21 audit (prs-mergeable-stuck) switched the count to gh's
+    ``mergeable`` tri-state because mergeStateStatus could sit at UNKNOWN. On 10-09
+    that read 11 of 17 "mergeable" while only 4 were CLEAN: 7 were MERGEABLE but
+    BLOCKED by branch protection (required checks missing). A PR whose merge state is
+    UNKNOWN is now counted ``merge_state_unknown``, never mergeable.
     """
 
     def _make_fake_exec(self, prs_json: bytes):
-        async def fake_exec(*args, **kwargs):  # noqa: ARG001
-            class _Fake:
-                returncode = 0
+        return _fake_gh_exec(prs_json)
 
-                async def communicate(self):
-                    return (prs_json, b"")
-
-                def kill(self):
-                    pass
-
-                async def wait(self):
-                    return 0
-
-            return _Fake()
-
-        return fake_exec
-
-    def test_mergeable_true_with_unknown_mergestatestatus(self, project_root, monkeypatch):
-        """When mergeStateStatus=UNKNOWN but mergeable=MERGEABLE, the PR counts
-        as clean — the merge button can enable and the strip shows 1 not 0."""
+    def test_mergeable_with_unknown_merge_state_is_not_counted_mergeable(
+        self, project_root, monkeypatch
+    ):
+        """mergeStateStatus=UNKNOWN with mergeable=MERGEABLE is NOT mergeable: gh's
+        ``mergeable`` says conflict-free, not merge-ready (it is MERGEABLE on a PR that
+        branch protection BLOCKS too). It is counted as unknown instead."""
         import asyncio
         import json as _json
 
@@ -2526,8 +2579,8 @@ class TestPRsMergeableGate:
         payload = asyncio.run(portal_routes._read_prs_payload())
 
         s = payload["summary"]
-        # Was 0 before the fix (driven from mergeStateStatus=UNKNOWN → merge_state="unknown")
-        assert s["mergeable_clean"] == 1, "MERGEABLE tri-state must count as clean"
+        assert s["mergeable_clean"] == 0, "only mergeStateStatus CLEAN counts as mergeable"
+        assert s["merge_state_unknown"] == 1
         assert s["mergeable_blocked"] == 0
 
         pr = payload["prs"][0]
@@ -2535,7 +2588,7 @@ class TestPRsMergeableGate:
         assert pr["merge_state"] == "unknown"  # mergeStateStatus still UNKNOWN — that's OK
 
     def test_conflicting_counts_as_blocked(self, project_root, monkeypatch):
-        """CONFLICTING counts toward mergeable_blocked."""
+        """A non-draft CONFLICTING counts toward mergeable_blocked and raises BREACH."""
         import asyncio
         import json as _json
 
@@ -2571,6 +2624,7 @@ class TestPRsMergeableGate:
         s = payload["summary"]
         assert s["mergeable_clean"] == 0
         assert s["mergeable_blocked"] == 1
+        assert s["verdict"] == "BREACH"
 
 
 # ─────────────────────────────────────────────────────────────────────
