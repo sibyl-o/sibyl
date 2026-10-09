@@ -72,7 +72,7 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
     through `scripts/safe-merge.sh <n> -- --match-head-commit <head> --delete-branch
     --repo sibyl-o/sibyl` (an explicit `--repo` keeps `gh pr merge` from deleting a local
     branch in, or switching and pulling, the production checkout). All of it is
-    `merge_gate.gated_merge`, which the ChatOps-confirmed merge
+    `gated_merge` in `merge_gate.py`, which the ChatOps-confirmed merge
     (`dispatch/pr_merge_consumer.py`) also calls: a refusal there is the action's
     recorded error, and it no longer runs `gh pr update-branch` (that pushes a head no
     verdict names). The worker's safe-path automerge (`dispatch/automerge.py`) is a
