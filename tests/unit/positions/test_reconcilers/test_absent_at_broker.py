@@ -925,7 +925,8 @@ def test_a_recorded_alpaca_body_closes_the_expired_option_ghosts():
     closed = {e["contract_id"]: e for e in result.absent}
     assert set(closed) == {"AAPL260724P00270000", "SPY260918P00749000"}
     assert all(e["action"] == "closed" and e["expired"] is True for e in closed.values())
-    assert closed["AAPL260724P00270000"]["value_cents"] == 17_900
+    # A short ghost: its value at the last mark is a liability (#2509).
+    assert closed["AAPL260724P00270000"]["value_cents"] == -17_900
     for cid in closed:
         assert ledger.row(rec.account, cid, "SELL").local_qty == 0
     open_rows = ledger.snapshot(account=rec.account)
@@ -935,13 +936,9 @@ def test_a_recorded_alpaca_body_closes_the_expired_option_ghosts():
         ("SPY261023P00745000", "BUY"),
         ("SPY261023P00750000", "SELL"),
     ]
-    # Value over the open rows is the broker's own (unsigned, pre-M2) sum.
-    body_sum = sum(
-        round(float(p["current_price"]) * 100) * abs(int(p["qty"]))
-        * (100 if p["asset_class"] == "us_option" else 1)
-        for p in fx["v2_positions"]
-    )  # fmt: skip
-    assert sum(r.mark_cents * r.local_qty for r in open_rows) == body_sum  # type: ignore[operator]
+    # Value over the open rows is the broker's own signed market_value sum (#2509).
+    body_sum = sum(round(float(p["market_value"]) * 100) for p in fx["v2_positions"])
+    assert sum(r.to_dict()["market_value_cents"] for r in open_rows) == body_sum == 105_964
 
 
 def test_a_non_list_alpaca_body_is_an_empty_snapshot_and_closes_nothing():

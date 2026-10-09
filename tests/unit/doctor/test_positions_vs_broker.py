@@ -352,7 +352,11 @@ def test_a_holding_the_real_alpaca_parse_drops_is_visible(monkeypatch):
 
     fx = json.loads((FIXTURE.parent / "alpaca_paper_2026-10-09.json").read_text())
     body = [*fx["v2_positions"], {**fx["v2_positions"][0], "symbol": "XOM", "qty": "0.3"}]
-    monkeypatch.setattr(AlpacaClient, "_request", AsyncMock(return_value=body))
+    acct = json.loads((FIXTURE.parent / "alpaca_paper_account_2026-10-09.json").read_text())
+    bodies = {"/v2/positions": body, "/v2/account": acct["v2_account"]}  # #2509: both reads
+    monkeypatch.setattr(
+        AlpacaClient, "_request", AsyncMock(side_effect=lambda method, path, **kw: bodies[path])
+    )
     for var in ("PUBLIC_API_SECRET", "PUBLIC_ACCOUNT_ID", "ALPACA_PAPER"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("ALPACA_API_KEY", "k")
@@ -364,11 +368,13 @@ def test_a_holding_the_real_alpaca_parse_drops_is_visible(monkeypatch):
         for r in fx["ledger"]
         if r["contract_id"] in {p["symbol"] for p in fx["v2_positions"]}
     ]  # fmt: skip
-    (result,) = run_probes([pvb.PositionsVsBrokerProbe(ledger=Ledger(rows))])
+    probe = pvb.PositionsVsBrokerProbe(ledger=Ledger(rows), balances=Balances({account: 9_724_595}))
+    (result,) = run_probes([probe])
     by = {f.headline.split(":")[0]: f for f in result.findings}
-    f = next(f for f in result.findings if f.headline.startswith(account))
+    f, equity = (f for f in result.findings if f.headline.startswith(account))
     assert by["public"].severity is Severity.NOTE
     assert f.severity is Severity.WARN
+    assert equity.measured["equity_gap_cents"] == 0 and equity.severity is Severity.OK
     assert f.measured["dropped_by_parse"] == ["XOM/BUY: broker 0.3, not in the ledger"]
     assert (f.measured["broker_raw_positions"], f.measured["broker_positions"]) == (5, 4)
     assert f.measured["only_in_ledger"] == f.measured["qty_mismatch"] == []
@@ -414,7 +420,7 @@ def test_a_sub_share_holding_with_no_ledger_row_is_a_warn_not_a_daily_critical()
 def test_a_reconciler_that_cannot_be_built_is_that_accounts_error(monkeypatch):
     """A survivor of the round-2 sweep (the constructor ``try``): Public's reconciler
     raises when built. That is live:public's ERROR, named by its account; Alpaca is
-    still checked. No broker is called."""
+    still checked, its positions and (#2509) its equity. No broker is called."""
     import sibyl.positions.reconcilers.alpaca as alpaca_mod
     import sibyl.positions.reconcilers.public as public_mod
 
@@ -434,16 +440,21 @@ def test_a_reconciler_that_cannot_be_built_is_that_accounts_error(monkeypatch):
         def fetch_snapshot(self) -> PositionsSnapshot:
             return _snap([])
 
+        def fetch_account(self) -> Any:  # #2509: the probe's equity read
+            return SimpleNamespace(cash_cents=500, equity_cents=500)
+
     monkeypatch.setattr(public_mod, "PublicReconciler", Broken)
     monkeypatch.setattr(alpaca_mod, "AlpacaReconciler", Alpaca)
     ledger, _ = _world(ghost=False)
-    (result,) = run_probes([pvb.PositionsVsBrokerProbe(ledger=ledger)])
+    probe = pvb.PositionsVsBrokerProbe(ledger=ledger, balances=Balances({Alpaca.account: 500}))
+    (result,) = run_probes([probe])
     assert result.error is None
     public = next(f for f in result.findings if "PublicAuth" in f.headline)
     assert public.severity is Severity.ERROR
     assert public.headline.startswith("live:public: not checked")
-    alpaca = next(f for f in result.findings if f.headline.startswith(Alpaca.account))
-    assert alpaca.severity is Severity.OK
+    alpaca = [f for f in result.findings if f.headline.startswith(Alpaca.account)]
+    assert [f.severity for f in alpaca] == [Severity.OK, Severity.OK]
+    assert "equity" in alpaca[1].headline
 
 
 def test_unpriced_rows_are_named_in_a_mismatch_headline():
@@ -459,3 +470,225 @@ def test_unpriced_rows_are_named_in_a_mismatch_headline():
     f = pvb.compare(LIVE, rows, broker)
     assert f.severity is Severity.CRITICAL
     assert "SKHYV/BUY" in f.headline and "ZZZ/BUY: unpriced" in f.headline
+
+
+# ── #2509 (plan M2): short legs are signed on both sides ────────────────────
+
+ALPACA_FX = REPO / "tests/unit/positions/test_reconcilers/fixtures/alpaca_paper_2026-10-09.json"
+ACCOUNT_FX = (
+    REPO / "tests/unit/positions/test_reconcilers/fixtures/alpaca_paper_account_2026-10-09.json"
+)
+BPAPER = "broker-paper:equities-alpaca"
+
+
+def _alpaca_world() -> tuple[list[Any], list[BrokerPosition], dict[str, Any], Any]:
+    """The four broker-paper rows Alpaca still reports, the real client's parse of the
+    recorded /v2/positions body, the body itself, and the parsed /v2/account body."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from sibyl.exchanges.alpaca.auth import AlpacaAuth
+    from sibyl.exchanges.alpaca.client import AlpacaClient
+    from sibyl.exchanges.alpaca.schemas import AlpacaAccount
+
+    fx = json.loads(ALPACA_FX.read_text())
+    live = {p["symbol"] for p in fx["v2_positions"]}
+    rows = [
+        SimpleNamespace(account=BPAPER, contract_id=r["contract_id"], side=r["side"],
+                        local_qty=r["local_qty"], mark_cents=r["mark_cents"])
+        for r in fx["ledger"] if r["contract_id"] in live
+    ]  # fmt: skip
+    client = AlpacaClient(auth=AlpacaAuth(api_key="k", api_secret="s", paper=True))
+    client._request = AsyncMock(return_value=fx["v2_positions"])  # type: ignore[method-assign]
+    broker = asyncio.run(client.get_positions())
+    account = AlpacaAccount.from_api(json.loads(ACCOUNT_FX.read_text())["v2_account"])
+    return rows, broker, fx, account
+
+
+def test_a_short_leg_is_signed_on_both_sides():
+    rows = [SimpleNamespace(account=BPAPER, contract_id="SPY261023P00750000", side="SELL",
+                            local_qty=1, mark_cents=7_800)]  # fmt: skip
+    broker = [BrokerPosition(contract_id="SPY261023P00750000", side=Side.SELL, quantity=1,
+                             avg_entry_cents=381, multiplier=100, current_price_cents=78)]  # fmt: skip
+    f = pvb.compare(BPAPER, rows, broker)
+    assert (f.measured["ledger_value_cents"], f.measured["broker_value_cents"]) == (-7_800, -7_800)
+    assert f.severity is Severity.OK
+
+
+def test_both_sums_are_alpacas_own_signed_market_value():
+    rows, broker, fx, _ = _alpaca_world()
+    alpaca = sum(round(float(p["market_value"]) * 100) for p in fx["v2_positions"])
+    assert alpaca == 59_574 + 48_390 + 5_800 - 7_800 == 105_964
+    f = pvb.compare(BPAPER, rows, broker)
+    assert f.measured["ledger_value_cents"] == f.measured["broker_value_cents"] == alpaca
+    assert f.severity is Severity.OK
+
+
+@pytest.mark.parametrize(
+    ("ledger_mark", "severity"), [(10_300, Severity.OK), (10_401, Severity.WARN)]
+)
+def test_the_value_tolerance_is_judged_on_gross_value_not_the_net(ledger_mark, severity):
+    """A long and a short of 10,000c each net to 0, but both marks can be stale: the
+    tolerance stays 2% of the 20,000c gross, as it was before values were signed."""
+    rows = [
+        SimpleNamespace(account=BPAPER, contract_id="L", side="BUY", local_qty=1, mark_cents=ledger_mark),
+        SimpleNamespace(account=BPAPER, contract_id="S", side="SELL", local_qty=1, mark_cents=10_000),
+    ]  # fmt: skip
+    broker = [
+        BrokerPosition(contract_id="L", side=Side.BUY, quantity=1, avg_entry_cents=1, current_price_cents=10_000),
+        BrokerPosition(contract_id="S", side=Side.SELL, quantity=1, avg_entry_cents=1, current_price_cents=10_000),
+    ]  # fmt: skip
+    f = pvb.compare(BPAPER, rows, broker)
+    assert f.measured["broker_value_cents"] == 0
+    assert f.measured["value_tolerance_cents"] == 400
+    assert f.severity is severity
+
+
+# ── #2509 (plan M3): stored cash + signed value against Alpaca's equity ─────
+
+
+def test_cash_plus_signed_value_is_the_equity():
+    rows, _, _, account = _alpaca_world()
+    f = pvb.compare_equity(BPAPER, account.cash_cents, rows, account)
+    assert f.measured["equity_gap_cents"] == 0
+    assert f.measured["equity_tolerance_cents"] == 121_564 * 200 // 10_000 == 2_431
+    assert f.severity is Severity.OK
+
+
+def test_equity_stored_as_cash_counts_the_positions_twice():
+    """live-02: the cash row held 9,830,559c, Alpaca's equity."""
+    rows, _, _, account = _alpaca_world()
+    f = pvb.compare_equity(BPAPER, 9_830_559, rows, account)
+    assert f.measured["equity_gap_cents"] == 105_964
+    assert f.measured["broker_cash_cents"] == 9_724_595
+    assert f.severity is Severity.WARN
+    assert "9830559" in f.headline
+
+
+def test_a_short_stored_as_long_misses_the_equity_by_twice_its_value():
+    rows, _, _, account = _alpaca_world()
+    next(r for r in rows if r.side == "SELL").side = "BUY"
+    f = pvb.compare_equity(BPAPER, account.cash_cents, rows, account)
+    assert f.measured["equity_gap_cents"] == 2 * 7_800
+    assert f.severity is Severity.WARN
+
+
+@pytest.mark.parametrize(("extra", "severity"), [(2_431, Severity.OK), (2_432, Severity.WARN),
+                                                 (-2_431, Severity.OK), (-2_432, Severity.WARN)])  # fmt: skip
+def test_the_equity_tolerance_bound_is_inclusive(extra, severity):
+    rows, _, _, account = _alpaca_world()
+    f = pvb.compare_equity(BPAPER, account.cash_cents + extra, rows, account)
+    assert f.measured["equity_gap_cents"] == extra
+    assert f.severity is severity
+
+
+def test_an_account_with_no_cash_row_misses_by_the_cash():
+    rows, _, _, account = _alpaca_world()
+    f = pvb.compare_equity(BPAPER, None, rows, account)
+    assert f.measured["ledger_cash_cents"] is None
+    assert f.measured["equity_gap_cents"] == -9_724_595
+    assert f.severity is Severity.WARN
+
+
+def test_an_equity_mismatch_on_real_capital_is_critical():
+    rows, _, _, account = _alpaca_world()
+    f = pvb.compare_equity("live:equities-alpaca", account.equity_cents, rows, account)
+    assert f.severity is Severity.CRITICAL
+
+
+class Balances:
+    def __init__(self, cash: dict[str, int]) -> None:
+        self.cash = cash
+        self.calls: list[str] = []
+
+    def snapshot(self, *, account: str) -> list[Any]:
+        self.calls.append(account)
+        return [SimpleNamespace(account=account, broker="alpaca", cash_cents=self.cash[account])
+                ] if account in self.cash else []  # fmt: skip
+
+
+def test_the_probe_checks_equity_from_one_account_read_and_one_ledger_read():
+    rows, broker, _, account = _alpaca_world()
+    ledger = Ledger(rows)
+    reads: list[str] = []
+
+    def fetch_account():
+        reads.append("account")
+        return account
+
+    probe = pvb.PositionsVsBrokerProbe(
+        ledger=ledger, sources=[(BPAPER, lambda: _snap(broker))],
+        balances=Balances({BPAPER: account.cash_cents}), equity_sources=[(BPAPER, fetch_account)],
+    )  # fmt: skip
+    (result,) = run_probes([probe])
+    positions, equity = result.findings
+    assert positions.severity is equity.severity is Severity.OK
+    assert equity.measured["equity_gap_cents"] == 0
+    assert reads == ["account"]
+    assert [c["account"] for c in ledger.calls] == [BPAPER]
+
+
+def test_the_probe_reads_alpaca_equity_from_a_fresh_reconciler(monkeypatch):
+    """``fetch_snapshot`` runs its own event loop; a second ``asyncio.run`` on the same
+    AlpacaClient would meet a closed one, so the account read gets its own instance."""
+    for var in ("ALPACA_API_KEY", "ALPACA_API_SECRET"):
+        monkeypatch.setenv(var, "x")
+    for var in ("PUBLIC_API_SECRET", "PUBLIC_ACCOUNT_ID"):
+        monkeypatch.delenv(var, raising=False)
+    rows, broker, _, account = _alpaca_world()
+    built: list[Any] = []
+
+    class FakeAlpaca:
+        def __init__(self, *, ledger: Any) -> None:
+            self.account = BPAPER
+            self.reads: list[str] = []
+            built.append(self)
+
+        def fetch_snapshot(self) -> PositionsSnapshot:
+            self.reads.append("positions")
+            return _snap(broker)
+
+        def fetch_account(self) -> Any:
+            self.reads.append("account")
+            return account
+
+    monkeypatch.setattr("sibyl.positions.reconcilers.alpaca.AlpacaReconciler", FakeAlpaca)
+    probe = pvb.PositionsVsBrokerProbe(
+        ledger=Ledger(rows), balances=Balances({BPAPER: account.cash_cents})
+    )
+    (result,) = run_probes([probe])
+    assert [f.severity for f in result.findings] == [Severity.NOTE, Severity.OK, Severity.OK]
+    assert [b.reads for b in built] == [["positions"], ["account"]]
+
+
+def test_an_account_without_a_cash_row_is_named_absent_not_zero():
+    rows, broker, _, account = _alpaca_world()
+    probe = pvb.PositionsVsBrokerProbe(
+        ledger=Ledger(rows), sources=[(BPAPER, lambda: _snap(broker))], balances=Balances({}),
+        equity_sources=[(BPAPER, lambda: account)],
+    )  # fmt: skip
+    _, equity = run_probes([probe])[0].findings
+    assert equity.measured["ledger_cash_cents"] is None
+    assert "cash row absent" in equity.headline and equity.severity is Severity.WARN
+
+
+def test_a_failed_account_read_is_that_accounts_error_and_hides_nothing_else():
+    """#2508's isolation holds for the equity check too: the failed read is ERROR for
+    that account, its positions finding stays, and a later account is still judged."""
+    rows, broker, _, account = _alpaca_world()
+
+    def down():
+        raise ConnectionError("alpaca /v2/account timed out")
+
+    probe = pvb.PositionsVsBrokerProbe(
+        ledger=Ledger(rows), sources=[(BPAPER, lambda: _snap(broker))],
+        balances=Balances({BPAPER: account.cash_cents}),
+        equity_sources=[(BPAPER, down), ("live:equities-alpaca", lambda: account)],
+    )  # fmt: skip
+    (result,) = run_probes([probe])
+    positions, failed, live = result.findings
+    assert positions.severity is Severity.OK
+    assert failed.severity is Severity.ERROR
+    assert failed.headline.startswith(f"{BPAPER}: equity not checked, the read failed")
+    assert failed.measured["equity_compared"] == 0
+    assert live.headline.startswith("live:equities-alpaca") and live.severity is Severity.CRITICAL

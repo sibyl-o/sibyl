@@ -647,6 +647,10 @@ class AlpacaClient(MarketClient):
         account = AlpacaAccount.from_api(data)
         return account.equity_cents
 
+    async def get_account(self) -> AlpacaAccount:
+        """``GET /v2/account``, parsed: its cash and its equity come from ONE response."""
+        return AlpacaAccount.from_api(await self._request("GET", "/v2/account"))
+
     async def get_fills(self, order_id: str | None = None) -> list[Fill]:
         """Get fills from filled orders.
 

@@ -22,6 +22,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sibyl.markets.base import PositionsSnapshot
+from sibyl.positions.ledger import position_value_cents
 
 logger = logging.getLogger(__name__)
 
@@ -455,7 +456,11 @@ class Reconciler(abc.ABC):
             "side": p.side,
             "qty": p.local_qty,
             "mark_cents": p.mark_cents,
-            "value_cents": None if p.mark_cents is None else p.mark_cents * p.local_qty,
+            "value_cents": (
+                None
+                if p.mark_cents is None
+                else position_value_cents(p.side, p.mark_cents, p.local_qty)
+            ),
             "last_seen_at_broker": last_seen,
         }
         prior = (p.extras or {}).get(ABSENT_REASON) or {}

@@ -258,13 +258,20 @@ class AlpacaReconciler(Reconciler):
     # ── reconcile ──────────────────────────────────────────────────────
 
     def cash_balances(self) -> list[tuple[str, str, int]]:
-        """Alpaca account equity (cash + positions value) for the cash row."""
+        """Alpaca's ``cash`` for the cash row, never its ``equity`` (#2509 M3, live-02).
+
+        Equity already holds the positions, and nav.py adds this account's position
+        values from the positions ledger, so equity here counted them twice.
+        """
         try:
-            cents = asyncio.run(self._get_client().get_balance_cents())
-            return [(self.account, "alpaca", int(cents))]
+            return [(self.account, "alpaca", int(self.fetch_account().cash_cents))]
         except Exception:  # noqa: BLE001 — never break the reconcile job
-            logger.debug("alpaca get_balance_cents failed", exc_info=True)
+            logger.debug("alpaca get_account failed", exc_info=True)
             return []
+
+    def fetch_account(self) -> Any:
+        """ONE ``GET /v2/account`` read (an ``AlpacaAccount``). Raises on failure."""
+        return asyncio.run(self._get_client().get_account())
 
     def fetch_snapshot(self) -> PositionsSnapshot:
         """ONE broker read: every position Alpaca reports. Raises on failure.

@@ -76,9 +76,13 @@ A thin CRUD wrapper around the table. No business logic; just typed reads/writes
 output and **derives** the money fields from the mark:
 
 ```
-market_value_cents    = mark_cents × local_qty
-unrealized_pnl_cents  = mark_cents × local_qty − local_basis_cents
+long  (BUY, LONG, YES, NO):  market_value = mark × qty    unrealized = mark × qty − basis
+short (SELL, SHORT):         market_value = −mark × qty   unrealized = basis − mark × qty
 ```
+
+A short row stores a positive `local_qty` and a positive `local_basis_cents`
+(the credit received); the sign is in `side` (`SHORT_SIDES`, #2509). nav.py uses
+the same two functions (`position_value_cents`, `position_unrealized_cents`).
 
 Both are `None` when the row is unmarked, so the dashboard renders `—` instead
 of a fabricated value (dashboard audit C1).

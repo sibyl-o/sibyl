@@ -4606,7 +4606,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             }
         """
         from sibyl.positions.drift import DriftEvaluator
-        from sibyl.positions.ledger import PositionsLedger
+        from sibyl.positions.ledger import PositionsLedger, position_value_cents
         from sibyl.positions.reconcilers.base import ABSENT_REASON, REFUSED_EMPTY_REASON
 
         ledger = PositionsLedger()
@@ -4638,7 +4638,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     refused_empty_accounts.add(r.account)
                 else:
                     n_absent += 1
-                    absent_value += (r.mark_cents or 0) * r.local_qty
+                    # side-signed like the rows' market_value_cents (#2509)
+                    absent_value += position_value_cents(r.side, r.mark_cents or 0, r.local_qty)
             # Track BOTH the oldest and the newest broker reconcile across rows.
             # `reconcile_age_s` — the front-end's "is the reconcile job alive?"
             # freshness — derives from the NEWEST: the last time the job touched
