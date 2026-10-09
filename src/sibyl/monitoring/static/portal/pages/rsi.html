@@ -22,6 +22,10 @@
     <div id="rsi-thetas"></div>
   </div>
   <div>
+    <div class="pu-eyebrow">3 · Re-score status <span class="note">— #2498's identity-baseline rule, inferred from each round's persisted matrix (no producer declares it)</span></div>
+    <div id="rsi-rescore"></div>
+  </div>
+  <div>
     <div class="pu-eyebrow">4 · Next round and clock <span class="note">— the round timer and the straddle tripwire</span></div>
     <div id="rsi-clock"></div>
   </div>
@@ -65,8 +69,12 @@
     return el("div", { cls: "rsi-x" }, [el("table", { cls: "dense" }, [thead, tbody])]);
   }
   function critText(r) {
-    if (typeof r.crit === "number") return r.crit.toFixed(6);
-    return "— (" + (r.crit_reason || "no crit") + ")";
+    if (typeof r.crit === "number") return r.crit.toFixed(6) + pendingText(r);
+    return "— (" + (r.crit_reason || "no crit") + ")" + pendingText(r);
+  }
+  // LIVE-1: a round whose matrix is not under #2498's rule shows its pre-rule crit, marked.
+  function pendingText(r) {
+    return r.rescore && r.rescore.pending === true ? " (re-score pending)" : "";
   }
   function archiveText(a) {
     if (!a) return "—";
@@ -180,6 +188,33 @@
     mount.replaceChildren(...kids);
   }
 
+  function renderRescore(d) {
+    const mount = document.getElementById("rsi-rescore");
+    if (!mount) return;
+    const rounds = d.rounds;
+    if (!Array.isArray(rounds)) { errorBox(mount, rounds); return; }
+    if (!rounds.length) { mount.replaceChildren(el("div", { cls: "rsi-muted", text: "No round recorded yet." })); return; }
+    const rows = rounds.map((r) => {
+      const s = r.rescore || {};
+      if (s.error) return [day(r.round_at), "unavailable: " + s.error, "", "", "", "", "", "", ""];
+      const rec = s.records_at_round || {};
+      const ev = Array.isArray(s.identity_events) ? s.identity_events[0] + " of " + s.identity_events[1] : "—";
+      return [
+        day(r.round_at), s.status + " (" + s.basis + ")", s.why_not || "—", ev,
+        s.identity_in_max == null ? "—" : (s.identity_in_max ? "yes" : "no (zero se)"),
+        rec.min === rec.max ? String(rec.max) : rec.min + "–" + rec.max,
+        s.approved_constants ? "yes" : "no", s.baseline_missing_leg_events == null ? "—" : String(s.baseline_missing_leg_events),
+        s.pending ? (s.next_in_line ? "yes: oldest first" : "no: an older round is pending") : "—",
+      ];
+    });
+    mount.replaceChildren(
+      table(["round_at", "status", "why not under the rule", "identity events b_base = row", "identity in the max",
+        "records per θ", "G2a constants", "missing_leg_events", "next to re-score"], rows),
+      el("div", { cls: "rsi-muted", text: "Under the rule is not re-scored: a round first recorded by post-#2498 code meets it as recorded, " +
+        "so re-runs are counted from the raw records. A re-score never rewrites the archived column, so §1 shows 'differs' after one." }),
+    );
+  }
+
   function renderThetas(d) {
     const mount = document.getElementById("rsi-thetas");
     if (!mount) return;
@@ -260,7 +295,11 @@
     run("banner", renderBanner);
     run("hero", renderHero);
     run("honesty", renderHonesty);
-    if (computed === null || computed !== lastComputed) { run("rounds", renderRounds); lastComputed = computed; }
+    if (computed === null || computed !== lastComputed) {
+      run("rounds", renderRounds);
+      run("rescore", renderRescore);
+      lastComputed = computed;
+    }
     run("thetas", renderThetas);
     run("clock", renderClock);
     run("footer", renderFooter);

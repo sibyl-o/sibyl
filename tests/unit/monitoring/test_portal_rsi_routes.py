@@ -16,6 +16,7 @@ import dataclasses
 import hashlib
 import importlib.util
 import json
+import math
 import sys
 import threading
 import time
@@ -97,8 +98,15 @@ def _name(digest: str) -> str:
     return f"weather_blend_{digest[:12]}"
 
 
-def _state(rounds: dict[str, dict[str, Any]], *, matrices: bool = True) -> dict[str, Any]:
-    """gmk's state shape: 12 θ + the baseline, one record per θ per round, the matrices."""
+def _state(
+    rounds: dict[str, dict[str, Any]],
+    *,
+    matrices: bool = True,
+    copies: int = 1,
+    baseline_notes: str | None = None,
+) -> dict[str, Any]:
+    """gmk's state shape: 12 θ + the baseline, ``copies`` records per θ per round (a re-run
+    APPENDS), the matrices, and optionally the baseline record's notes."""
     family = _family()
     digests = sorted(next(iter(rounds.values()))["b_ch"])
     challengers: dict[str, Any] = {BASE: {"name": BASE, "parent_model_id": "weather_v2"}}
@@ -111,29 +119,33 @@ def _state(rounds: dict[str, dict[str, Any]], *, matrices: bool = True) -> dict[
             "registered_at": REGISTERED,
         }
     records = []
-    for at, m in rounds.items():
-        for d in digests:
-            rows = zip(m["events"], m["b_ch"][d], strict=True)
-            records.append(
-                {
-                    "challenger_name": _name(d),
-                    "round_at": at,
-                    "ic": 0.05,
-                    "n_observations": len(m["events"]),
-                    "n_tickers": 0,
-                    "predictor_digest": d,
-                    "paired": {"events": [[k, b, bc, n] for (k, b, n), bc in rows]},
-                }
-            )
-        records.append(
-            {
+    for _ in range(copies):
+        for at, m in rounds.items():
+            for d in digests:
+                if d not in m["b_ch"]:
+                    continue
+                rows = zip(m["events"], m["b_ch"][d], strict=True)
+                records.append(
+                    {
+                        "challenger_name": _name(d),
+                        "round_at": at,
+                        "ic": 0.05,
+                        "n_observations": len(m["events"]),
+                        "n_tickers": 0,
+                        "predictor_digest": d,
+                        "paired": {"events": [[k, b, bc, n] for (k, b, n), bc in rows]},
+                    }
+                )
+            base = {
                 "challenger_name": BASE,
                 "round_at": at,
                 "ic": 0.8,
                 "n_observations": len(m["events"]),
                 "n_tickers": 0,
             }
-        )
+            if baseline_notes is not None:
+                base["notes"] = baseline_notes
+            records.append(base)
     return {
         "challengers": challengers,
         "rounds": records,
@@ -1372,6 +1384,175 @@ def test_the_gates_detail_carries_the_live_theta_count_the_route_parses(
     )
     m = rsi._N_LIVE_RE.search(judged.bound.detail)
     assert m is not None and (int(m.group(1)), int(m.group(2))) == (11, 12)
+
+
+# ---------------------------------------------------------------- §3 re-score status
+
+
+def _without_identity(matrix: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(matrix)
+    del out["b_ch"][IDENTITY]
+    return out
+
+
+def _one_ulp(matrix: dict[str, Any], i: int) -> dict[str, Any]:
+    out = copy.deepcopy(matrix)
+    out["events"][i][1] = math.nextafter(out["events"][i][1], 1.0)
+    return out
+
+
+def _negative_zero(matrix: dict[str, Any], i: int) -> dict[str, Any]:
+    """b_base -0.0 against an identity cell of 0.0: equal as floats, different bits."""
+    out = copy.deepcopy(matrix)
+    out["b_ch"][IDENTITY][i] = 0.0
+    out["events"][i][1] = -0.0
+    return out
+
+
+@pytest.mark.parametrize(
+    ("matrix", "events"),
+    [
+        (IDENTITY_RULE, [30, 30]),
+        (PRE_FIX, [19, 30]),
+        (G2A, [19, 30]),
+        (_without_identity(IDENTITY_RULE), None),
+        (_one_ulp(IDENTITY_RULE, 4), [29, 30]),
+        (_negative_zero(IDENTITY_RULE, 7), [29, 30]),
+    ],
+    ids=["identity-rule", "pre-fix", "g2a", "no-identity-row", "one-ulp", "negative-zero"],
+)
+def test_the_rescore_rule_is_the_runbooks_own_check(
+    client, project_root, seams, matrix, events
+) -> None:
+    """§3 parity: the route's verdict is ``weather_rescore_round._rule_problem`` on the
+    persisted matrix, string for string, labelled as inferred from the matrix."""
+    _write(project_root, _state({ROUND1_AT: matrix}))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    (r,) = _get(client)["rounds"]
+    rs = r["rescore"]
+    expected = RESCORE._rule_problem(matrix, IDENTITY)
+    assert rs["why_not"] == expected and rs["under_rule"] is (expected is None)
+    assert (rs["rule"], rs["basis"]) == (RESCORE.RULE_IDENTITY_BASELINE, "inferred from the matrix")
+    assert rs["identity_events"] == events
+    assert rs["identity12"] == IDENTITY[:12]
+
+
+def test_a_round_without_a_matrix_is_not_under_the_rule(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}, matrices=False))
+    (r,) = _get(client)["rounds"]
+    assert r["rescore"]["why_not"] == RESCORE._rule_problem(None, IDENTITY) == "no valid matrix"
+    assert r["rescore"]["identity_events"] is None and r["rescore"]["identity_in_max"] is None
+
+
+@pytest.mark.parametrize(
+    ("matrix", "copies", "status", "rerun"),
+    [
+        (IDENTITY_RULE, 1, "under the identity-baseline rule as recorded", False),
+        (IDENTITY_RULE, 2, "re-run; under the identity-baseline rule", True),
+        (PRE_FIX, 1, "re-score pending: not under the identity-baseline rule", False),
+        (
+            PRE_FIX,
+            2,
+            "re-score pending: not under the identity-baseline rule (re-run under another rule)",
+            True,
+        ),
+    ],
+    ids=["rule-as-recorded", "rule-rerun", "pre-fix", "pre-fix-rerun"],
+)
+def test_the_rescore_status_reads_the_rule_and_the_raw_records(
+    client, project_root, seams, matrix, copies, status, rerun
+) -> None:
+    """Under the rule is not re-scored: re-runs come from the raw records at the round (a
+    re-run APPENDS), never from where a backup file sits."""
+    _write(project_root, _state({ROUND1_AT: matrix}, copies=copies))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    rs = _get(client)["rounds"][0]["rescore"]
+    assert (rs["status"], rs["rerun"]) == (status, rerun)
+    assert rs["records_at_round"] == {"challengers": 13, "min": copies, "max": copies}
+
+
+@pytest.mark.parametrize(
+    ("notes", "expected"),
+    [
+        ("window=[2026-09-28,2026-10-05) missing_leg_events=3 n=30", 3),
+        ("window=[2026-09-28,2026-10-05) n=30", "absent"),
+        (None, "absent"),
+    ],
+    ids=["token", "no-token", "no-notes"],
+)
+def test_the_baseline_missing_leg_token_is_absent_never_zero(
+    client, project_root, seams, notes, expected
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}, baseline_notes=notes))
+    assert _get(client)["rounds"][0]["rescore"]["baseline_missing_leg_events"] == expected
+
+
+@pytest.mark.parametrize(
+    ("matrix", "in_max"), [(IDENTITY_RULE, False), (PRE_FIX, True)], ids=["rule", "pre-fix"]
+)
+def test_the_identity_in_the_max_is_the_gates_zero_se_exclusion(
+    client, project_root, seams, matrix, in_max
+) -> None:
+    _write(project_root, _state({ROUND1_AT: matrix}))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    (r,) = _get(client)["rounds"]
+    assert r["rescore"]["identity_in_max"] is in_max
+    assert r["n_live"] == (11 if not in_max else 12)
+
+
+def test_the_approved_constants_flag_reads_the_runbooks_table(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE, ROUND2_AT: _failing_round_2()}))
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    flags = [r["rescore"]["approved_constants"] for r in _get(client)["rounds"]]
+    assert flags == [ROUND1_AT in RESCORE.APPROVED_CHANGES, ROUND2_AT in RESCORE.APPROVED_CHANGES]
+    assert flags == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("round1", "pending", "next_in_line"),
+    [
+        # Round 1 under the rule: round 2 is the one pending, and next (oldest first).
+        (IDENTITY_RULE, [False, True], [False, True]),
+        # Round 1 still pre-fix: both pending, only round 1 is next.
+        (PRE_FIX, [True, True], [True, False]),
+    ],
+    ids=["round-1-done", "round-1-pending"],
+)
+def test_a_round_not_under_the_rule_is_a_pending_rescore_oldest_first(
+    client, project_root, seams, round1, pending, next_in_line
+) -> None:
+    """LIVE-1: the pre-rule crit is marked pending; the next one to re-score follows the
+    runbook's oldest-first rule (``approved_rule``) and needs the identity row."""
+    _write(project_root, _state({ROUND1_AT: round1, ROUND2_AT: _failing_round_2()}))
+    seams["registry"] = _Registry(round1["b_ch"])
+    rounds = _get(client)["rounds"]
+    assert [r["rescore"]["pending"] for r in rounds] == pending
+    assert [r["rescore"]["next_in_line"] for r in rounds] == next_in_line
+    assert all(r["rescore"]["pending"] is (not r["rescore"]["under_rule"]) for r in rounds)
+
+
+def test_a_pending_round_without_the_identity_row_is_not_next(client, project_root, seams) -> None:
+    """``approved_rule`` refuses a matrix with no identity row: it is never next in line."""
+    _write(project_root, _state({ROUND1_AT: _without_identity(PRE_FIX)}))
+    (r,) = _get(client)["rounds"]
+    assert (r["rescore"]["pending"], r["rescore"]["next_in_line"]) == (True, False)
+
+
+def test_a_rescore_failure_leaves_the_round_standing(
+    client, project_root, seams, monkeypatch
+) -> None:
+    def broken() -> Any:
+        raise RuntimeError("the runbook script is unreadable")
+
+    monkeypatch.setattr(rsi, "_rescore_script", broken)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    (r,) = _get(client)["rounds"]
+    assert "error" in r["rescore"]
+    assert r["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+
+
+def test_the_route_loads_the_committed_runbook() -> None:
+    assert Path(rsi._rescore_script().__file__) == REPO / "scripts" / "weather_rescore_round.py"
 
 
 # ---------------------------------------------------------------- provenance

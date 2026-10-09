@@ -147,7 +147,11 @@ def test_the_rounds_table_redraws_on_a_recompute_not_on_the_state_sha() -> None:
     route's ``computed_at`` changes exactly when the gate sections were recomputed."""
     js = _script(PAGE)
     assert "const computed = (d.provenance || {}).computed_at || null;" in js
-    assert 'computed !== lastComputed) { run("rounds", renderRounds);' in js
+    start = js.index("if (computed === null || computed !== lastComputed) {")
+    block = js[start : js.index("}", start)]
+    assert 'run("rounds", renderRounds);' in block and 'run("rescore", renderRescore);' in block
+    assert "lastComputed = computed;" in block
+    assert js.count('run("rounds"') == 1 and js.count('run("rescore"') == 1
     assert "sha256 || null" not in js
 
 
@@ -163,6 +167,19 @@ def test_the_archive_pill_names_every_archive_state() -> None:
     pill = js[js.index("function archivePill(") : js.index("function renderRounds(")]
     for state in ('"refused"', '"corrupt"', '"error"', '"archived"'):
         assert f"a.state === {state}" in pill or f"a.state !== {state}" in pill, state
+
+
+def test_a_pending_rescore_marks_the_crit_wherever_it_is_shown() -> None:
+    """LIVE-1: a pre-rule crit is never shown bare. ``critText`` is the page's one crit
+    formatter (the hero and the rounds table both use it), and it appends the marker."""
+    js = _script(PAGE)
+    crit = js[js.index("function critText(") : js.index("function archiveText(")]
+    assert crit.count("+ pendingText(r)") == 2
+    assert 'r.rescore && r.rescore.pending === true ? " (re-score pending)" : ""' in crit
+    assert js.count(".toFixed(6)") == 1  # no second crit formatter
+    hero = js[js.index("function renderHero(") : js.index("function renderHonesty(")]
+    rounds = js[js.index("function renderRounds(") : js.index("function renderRescore(")]
+    assert "critText(scored)" in hero and "critText(r)" in rounds
 
 
 def test_the_page_builds_no_html_from_strings() -> None:

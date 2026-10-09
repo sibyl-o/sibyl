@@ -60,6 +60,9 @@ logger = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 #: The archive reader the v1.1.1 probe itself uses (M1-M3): loaded from the deployed checkout.
 _PROBE_PATH = _REPO_ROOT / "scripts" / "check_v111_weather.py"
+#: The #2498 re-score runbook: only its pure rule check, constants and identity digest are read.
+_RESCORE_PATH = _REPO_ROOT / "scripts" / "weather_rescore_round.py"
+_MISSING_LEG_RE = re.compile(r"\bmissing_leg_events=(\d+)\b")
 #: The state's logical id in public payloads (never a filesystem path outside the project).
 STATE_SOURCE = "weather_v3_state"
 CLOCK_TIMEOUT_S = 10.0
@@ -90,7 +93,8 @@ _ACQUIRE = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
 _COMPUTES: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]] = {}
 _LAST_STABLE: dict[str, Any] | None = None
 _LAST_STABLE_LOCK = threading.Lock()
-_PROBE_MODULE: ModuleType | None = None
+_SCRIPTS: dict[str, ModuleType] = {}
+_SCRIPTS_LOCK = threading.Lock()
 _CODE_SHA: str | None = None
 
 
@@ -161,18 +165,32 @@ def _safe_code(value: Any) -> str | None:
     return value if isinstance(value, str) and _SAFE_CODE_RE.fullmatch(value) else None
 
 
+def _load_script(path: Path, name: str) -> ModuleType:
+    """A repo script, loaded once from the deployed checkout under a private module name."""
+    with _SCRIPTS_LOCK:
+        module = _SCRIPTS.get(name)
+        if module is None:
+            spec = importlib.util.spec_from_file_location(name, path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"cannot load {path}")
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _SCRIPTS[name] = module
+        return module
+
+
 def _probe() -> ModuleType:
-    """``scripts/check_v111_weather.py``, loaded once (it has no import-time side effects; its
-    ``gather()`` writes ``PGOPTIONS`` and is never called here)."""
-    global _PROBE_MODULE
-    if _PROBE_MODULE is None:
-        spec = importlib.util.spec_from_file_location("_rsi_check_v111_weather", _PROBE_PATH)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot load {_PROBE_PATH}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _PROBE_MODULE = module
-    return _PROBE_MODULE
+    """``scripts/check_v111_weather.py`` (no import-time side effects; its ``gather()`` writes
+    ``PGOPTIONS`` and is never called here)."""
+    return _load_script(_PROBE_PATH, "_rsi_check_v111_weather")
+
+
+def _rescore_script() -> ModuleType:
+    """``scripts/weather_rescore_round.py`` (stdlib-only at import). Only ``_rule_problem``,
+    ``_bits``, ``_finite``, ``identity_digest``, ``APPROVED_CHANGES`` and
+    ``RULE_IDENTITY_BASELINE`` are read: its lock, backup, unit, registry and child-process
+    paths are never called."""
+    return _load_script(_RESCORE_PATH, "_rsi_weather_rescore_round")
 
 
 def _code_sha() -> str | None:
@@ -602,6 +620,90 @@ def _round_summary(views: list[dict[str, Any]], raw_crits: list[Any]) -> dict[st
     return out
 
 
+def _rescore_status(
+    t: Any,
+    at: str,
+    raw: Any,
+    parses: bool,
+    per_theta: list[dict[str, Any]],
+    utc_round_at: Callable[[Any], str | None],
+    older_under: bool,
+) -> dict[str, Any]:
+    """§3: is this round's persisted matrix under #2498's identity-baseline rule?
+
+    Inferred from the matrix by the runbook's own ``_rule_problem`` (each event's b_base
+    bitwise equal to the identity θ's row), never from where a backup sits (the runbook
+    archives backups away), and never "declared": no producer writes a rule log. Being under
+    the rule is not being re-scored: a round first recorded by post-#2498 code meets it as
+    recorded, so re-runs are shown separately, from the raw records at the round.
+
+    A round not under the rule is a re-score PENDING (its crit is the pre-rule one). It is
+    ``next_in_line`` when the runbook's own matrix-side checks would let it go now: the
+    identity row is in its matrix and every older state round is under the rule (oldest
+    first, ``approved_rule``). The runbook's scorer probe is not run here.
+    """
+    rs = _rescore_script()
+    identity = rs.identity_digest()
+    why = rs._rule_problem(raw, identity)
+    events = None
+    row = (raw.get("b_ch") or {}).get(identity) if parses and isinstance(raw, dict) else None
+    if row is not None:
+        pairs = list(zip(raw["events"], row, strict=True))
+        same = sum(
+            1
+            for e, b in pairs
+            if rs._finite(e[1]) and rs._finite(b) and rs._bits(e[1]) == rs._bits(b)
+        )
+        events = [same, len(pairs)]
+    baselines = {n for n, s in t.state.challengers.items() if t._is_baseline(n, s)}
+    counts: dict[str, int] = {}
+    baseline_notes: str | None = None
+    for rec in t.state.rounds:  # raw records: a re-run APPENDS (rounds_for keeps the last)
+        if utc_round_at(rec.get("round_at")) != at:
+            continue
+        name = str(rec.get("challenger_name"))
+        counts[name] = counts.get(name, 0) + 1
+        if name in baselines:
+            baseline_notes = str(rec.get("notes") or "")
+    rerun = any(n > 1 for n in counts.values())
+    token = _MISSING_LEG_RE.search(baseline_notes) if baseline_notes is not None else None
+    ident = next((r.get("current") or {} for r in per_theta if r.get("digest") == identity), {})
+    in_max = None
+    if ident.get("state") == "judged" and ident.get("method") == "maxstat":
+        in_max = ident.get("lb_reason") != _ZERO_SE_REASON
+    rule = rs.RULE_IDENTITY_BASELINE
+    under = why is None
+    if under:
+        status = f"re-run; under the {rule} rule" if rerun else f"under the {rule} rule as recorded"
+    else:
+        status = f"re-score pending: not under the {rule} rule" + (
+            " (re-run under another rule)" if rerun else ""
+        )
+    return {
+        "rule": rule,
+        "basis": "inferred from the matrix",
+        "under_rule": under,
+        "pending": not under,
+        "next_in_line": not under and row is not None and older_under,
+        "why_not": why,
+        "status": status,
+        "identity12": identity[:12],
+        "identity_events": events,
+        "identity_in_max": in_max,
+        "records_at_round": {
+            "challengers": len(counts),
+            "min": min(counts.values(), default=0),
+            "max": max(counts.values(), default=0),
+        },
+        "rerun": rerun,
+        "approved_constants": at in rs.APPROVED_CHANGES,
+        # Written only when the count is > 0: absence is "absent", never 0.
+        "baseline_missing_leg_events": (
+            None if baseline_notes is None else int(token.group(1)) if token else "absent"
+        ),
+    }
+
+
 def _eligibility(
     name: str,
     s: dict[str, Any],
@@ -677,6 +779,7 @@ def compute_gate(
         }
 
     rounds: list[dict[str, Any]] = []
+    older_under = True
     for at in round_ats:
         raw_matrix = matrices.get(at)
         fm = pg._dated_matrix(pg.parse_matrix(raw_matrix)) if raw_matrix is not None else None
@@ -726,6 +829,15 @@ def compute_gate(
         summary = _round_summary(views, raw_crits)
         # The control (the incumbent's identity copy) is never the "best" challenger.
         lbs = [v["lb_minus_delta"] for v in contest if v["lb_minus_delta"] is not None]
+        try:
+            rescore = _rescore_status(
+                t, at, raw_matrix, fm is not None, per_theta, T._utc_round_at, older_under
+            )
+        except Exception as exc:  # noqa: BLE001 — §3 fails alone; §1 and §2 still render
+            logger.warning("rsi: re-score status unreadable", exc_info=True)
+            rescore = {"error": _safe_error(exc)}
+        if at in state_rounds:  # oldest first, over the rounds the state holds
+            older_under = older_under and rescore.get("under_rule") is True
         rounds.append(
             {
                 "round_at": at,
@@ -743,6 +855,7 @@ def compute_gate(
                 "differs_from_state": any(
                     r["archive_state"] in ("differs", "not_judged") for r in per_theta
                 ),
+                "rescore": rescore,
                 "thetas": per_theta,
             }
         )
