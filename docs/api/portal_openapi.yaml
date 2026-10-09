@@ -3933,11 +3933,15 @@ paths:
         checks are green; the pin refuses if the head moved; `--repo` keeps gh off the
         local checkout). Before that it REFUSES (409):
         - inside a merge quiet window (12:30-17:00Z daily; Sun 20:00 - Mon 04:30
-          America/New_York);
+          America/New_York), checked again at the spawn, or when the merge could still
+          be running 90 s later as one opens;
+        - on a head that is not a full 40-hex sha;
         - unless an author in `SIBYL_PANEL_AUTHORS` posted `PANEL-VERDICT: MERGEABLE
           head=<sha>` for the PR's CURRENT head (judged by the merge predicate's own
           `panel_verdict_for_head`; an unset allowlist or an unreadable PR refuses —
           the dashboard reads `SIBYL_PANEL_AUTHORS` from its unit's `/etc/sibyl/env`).
+        A light cooldown answers 429 (Retry-After) within 30 s of the button's last
+        merge attempt; a gate refusal spends none.
         Returns `{ok, message, pr_number}`; a safe-merge refusal is `ok: false` with
         its output's tail.
       parameters:
@@ -3953,6 +3957,8 @@ paths:
               schema: { type: object, additionalProperties: true }
         '409':
           $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
         '4XX':
           description: gh CLI error or merge precondition failure
 
@@ -3999,10 +4005,12 @@ paths:
         Trigger GitHub Actions "rerun failed jobs" for a specific run.
         Useful for transient flakes that don't warrant a full rerun.
         REFUSED (409) inside a merge quiet window (12:30-17:00Z daily; Sun 20:00 -
-        Mon 04:30 America/New_York), while any other run is not yet completed (each
-        busy status is queried server-side, plus the newest 50 runs, where any status
-        but `completed` counts), and for 120 s after a re-run was requested (CI runs one
-        at a time on the shared runners); a run list that cannot be read refuses too.
+        Mon 04:30 America/New_York; checked again at the spawn, and refused when the
+        re-run could still be submitting 30 s later as a window opens), while any other
+        run is not yet completed (each busy status is queried server-side, plus the
+        newest 50 runs, where any status but `completed` counts), and for 120 s after a
+        re-run was attempted, across every dashboard process (CI runs one at a time on
+        the shared runners); a run list or hold that cannot be read refuses too.
       security:
         - APIKeyHeader: []
       parameters:

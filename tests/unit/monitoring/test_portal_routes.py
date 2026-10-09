@@ -1732,12 +1732,12 @@ class TestCICDRerunFailed:
     """POST /rerun-failed gating + cache invalidation."""
 
     def test_rerun_failed_admin_only(self, project_root, monkeypatch):
-        """The happy path: with CI idle, ADMIN queues the re-run and both CI caches are
-        cleared.
+        """Non-ADMIN sessions get 403 and reach no gh call; ADMIN, with CI idle, queues
+        the re-run and both CI caches are cleared.
 
-        Auth is short-circuited (``SIBYL_AUTH_DISABLED=1`` resolves every request to
-        ADMIN), so this does NOT test the 403; the PR-S gates (quiet windows, busy CI,
-        the re-run hold) are tested in ``test_portal_safety_gates.py``. Skips on missing
+        RBAC is ON here (ANALYST + ADMIN keys, ``SIBYL_AUTH_DISABLED`` unset), the
+        idiom of ``TestAdminRequired``. The PR-S gates (quiet windows, busy CI, the
+        re-run hold) are tested in ``test_portal_safety_gates.py``. Skips on missing
         fastapi — same idiom as other tests in this file.
         """
         try:
@@ -1745,9 +1745,10 @@ class TestCICDRerunFailed:
         except ImportError:
             pytest.skip("fastapi not installed")
 
-        # ADMIN gating: keep auth on, ADMIN key matches.
         monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
-        monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
+        monkeypatch.setenv("SIBYL_DASHBOARD_ANALYST_KEY", "an-key")
+        monkeypatch.setenv("SIBYL_DASHBOARD_ADMIN_KEY", "ad-key")
+        monkeypatch.delenv("SIBYL_AUTH_DISABLED", raising=False)
         monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
         monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
         from sibyl.monitoring.auth import reload_keys
@@ -1768,7 +1769,6 @@ class TestCICDRerunFailed:
             lambda: datetime(2026, 10, 7, 10, 0, tzinfo=UTC),
         )
 
-        portal_routes._rerun_hold.clear()
         calls: list[tuple[str, ...]] = []
 
         async def fake_exec(*args, **kwargs):  # noqa: ARG001
@@ -1797,10 +1797,14 @@ class TestCICDRerunFailed:
         portal_routes._CICD_CACHE.set("seed", {})
         portal_routes._CICD_RUN_CACHE.set(1, {})
         assert (len(portal_routes._CICD_CACHE), len(portal_routes._CICD_RUN_CACHE)) == (1, 1)
-        try:
-            r = client.post("/api/portal/cicd/run/1819/rerun-failed")
-        finally:
-            portal_routes._rerun_hold.clear()
+        client.headers["X-API-Key"] = "an-key"
+        r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+        assert r.status_code == 403, r.text
+        assert calls == []  # refused before any gh call
+        assert (len(portal_routes._CICD_CACHE), len(portal_routes._CICD_RUN_CACHE)) == (1, 1)
+
+        client.headers["X-API-Key"] = "ad-key"
+        r = client.post("/api/portal/cicd/run/1819/rerun-failed")
         assert r.status_code == 200
         body = r.json()
         assert body["ok"] is True

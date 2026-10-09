@@ -61,9 +61,15 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
     drawdown / daily-loss trip resets through #2501's
     `scripts/paper_killswitch_daily_reset.py`, which keeps every other trip for an
     operator and never reads a `.halted` file; the rest is an operator decision.
+  - **Quiet windows are checked at the spawn, with look-ahead** (round 1): on entry
+    AND again immediately before safe-merge / `gh run rerun` is spawned, refusing too
+    when `now + worst case` (merge 90 s `MERGE_WORST_CASE`, rerun 30 s
+    `_RERUN_WORST_CASE`) reaches a window, so no action straddles an opening.
   - `POST /api/portal/prs/{n}/merge` refuses inside the quiet windows
     (`merge_windows.py`: 12:30–17:00Z daily; Sun 20:00 – Mon 04:30 America/New_York,
-    wall clock) and without a `PANEL-VERDICT: MERGEABLE` for the current head, judged by
+    wall clock), on a head that is not a full 40-hex sha (never `--match-head-commit ""`),
+    within `_MERGE_COOLDOWN_S` (30 s, 429) of the button's last attempt (a gate refusal
+    spends none), and without a `PANEL-VERDICT: MERGEABLE` for the current head, judged by
     the merge predicate's own `panel_verdict_for_head`. **`SIBYL_PANEL_AUTHORS` must be
     in `/etc/sibyl/env`** (the dashboard unit's `EnvironmentFile`, and the ChatOps
     consumer's cron line sources it; the `.claude/settings.local.json` route in
@@ -80,8 +86,13 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   - `POST /api/portal/cicd/run/{id}/rerun-failed` refuses inside the quiet windows,
     while any run is not yet completed (one `gh run list --status` query per busy state,
     plus the newest 50 runs where any status but `completed` counts), and for
-    `_RERUN_HOLD_S` (120 s) after a re-run was requested — one CI run at a time on the
-    shared runners. The hold is process-local; the dashboard is one uvicorn process.
+    `_RERUN_HOLD_S` (120 s) after a re-run was attempted — one CI run at a time on the
+    shared runners. The hold (and the merge cooldown) is `action_hold.py`: a file under
+    `<data>/dashboard_holds/` read and claimed under an exclusive `fcntl` lock, so it
+    binds every process and worker (gmk's ExecStart has no `--workers` today, observed
+    2026-10-09). Once `gh run rerun` is spawned, every outcome (success, timeout,
+    cancellation, a transport failure, a gh error) keeps the hold, measured from the
+    spawn; only a refusal before the spawn or a spawn that failed to start releases it.
 
 ## Incident management (`incident_*.py`, 15 modules)
 

@@ -4063,19 +4063,14 @@ from sibyl.monitoring.merge_gate import (  # noqa: E402
 #: runs can miss it).
 _CI_BUSY_STATES = ("in_progress", "queued", "waiting", "pending", "requested")
 _RUN_FIELDS = "databaseId,status,workflowName,headBranch"
-#: After a re-run is requested, the next is refused for this long, so the new attempt
-#: shows in the run list before another can be queued beside it. Process-local: the
-#: dashboard runs as one uvicorn process.
+#: After a re-run is attempted, the next is refused for this long, so the new attempt
+#: shows in the run list before another can be queued beside it. Held in
+#: ``action_hold`` (an fcntl-locked file), so it binds every worker, not one process.
 _RERUN_HOLD_S = 120.0
-_rerun_hold: dict[str, float] = {}
-
-
-def _rerun_clock() -> float:
-    """The re-run hold's clock (a test pins it; patching ``time.monotonic`` would move
-    the event loop's clock too)."""
-    import time as _time
-
-    return _time.monotonic()
+#: The longest ``gh run rerun`` may still be submitting after its spawn-time check.
+_RERUN_WORST_CASE = timedelta(seconds=30)
+#: One merge to main per this many seconds from the button (each merge is a deploy).
+_MERGE_COOLDOWN_S = 30.0
 
 
 async def _ci_busy_refusal() -> str | None:
@@ -5167,44 +5162,65 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Returns ``{ok, message, run_id}``; the frontend invalidates
         the run-detail cache and polls the main payload for refresh.
 
-        Refused (409) inside a merge quiet window (``merge_windows``), while another run
-        is not yet completed, and for ``_RERUN_HOLD_S`` after a re-run was requested
-        (until the new attempt shows in the run list): the runners are shared, and CI
-        runs one at a time. A run list that cannot be read refuses too.
+        Refused (409) inside a merge quiet window (``merge_windows``) or when the re-run
+        could still be submitting as one opens (``_RERUN_WORST_CASE``), checked on entry
+        and again at the spawn; while another run is not yet completed; and for
+        ``_RERUN_HOLD_S`` after a re-run was attempted (until the new attempt shows in
+        the run list): the runners are shared, and CI runs one at a time. A run list or
+        hold that cannot be read refuses too.
+
+        The hold is claimed before the first await (``action_hold``, locked across
+        processes). It is released only when ``gh run rerun`` definitely never ran (a
+        refusal before the spawn, or a spawn that failed to start). Once it is spawned,
+        every outcome keeps the hold, measured from the spawn: a timeout, a
+        cancellation or a transport failure may still have queued the re-run.
         """
         import asyncio as _asyncio
 
-        refusal = _quiet_window_refusal("re-running CI")
-        since = _rerun_hold.get("since")
-        if refusal is None and since is not None:
-            age = _rerun_clock() - since
-            if age < _RERUN_HOLD_S:
+        from sibyl.monitoring import action_hold
+
+        refusal = _quiet_window_refusal("re-running CI", lookahead=_RERUN_WORST_CASE)
+        token = 0.0
+        if refusal is None:
+            try:
+                age, token = action_hold.claim("rerun", _RERUN_HOLD_S)
+            except OSError as exc:
                 refusal = (
-                    f"refused: another CI re-run was requested {age:.0f}s ago and may not "
-                    "show in the run list yet; CI runs one at a time"
+                    f"refused: the one-at-a-time re-run hold cannot be read ({_safe_error(exc)})"
                 )
+            else:
+                if age is not None:
+                    refusal = (
+                        f"refused: another CI re-run was requested {age:.0f}s ago and may "
+                        "not show in the run list yet; CI runs one at a time"
+                    )
         if refusal is not None:
             raise HTTPException(status_code=409, detail=refusal)
-        # Claimed before the first await, so a second request in flight meets the hold
-        # instead of passing the same busy check; released unless a re-run was queued.
-        _rerun_hold["since"] = _rerun_clock()
-        queued = False
+        spawned = False
         try:
-            refusal = await _ci_busy_refusal()
+            refusal = await _ci_busy_refusal() or _quiet_window_refusal(
+                "re-running CI", lookahead=_RERUN_WORST_CASE
+            )  # the window again at the spawn: the busy check above can take 15 s
             if refusal is not None:
                 raise HTTPException(status_code=409, detail=refusal)
             try:
-                proc = await _asyncio.create_subprocess_exec(
-                    "gh",
-                    "run",
-                    "rerun",
-                    str(run_id),
-                    "--repo",
-                    _GH_REPO,
-                    "--failed",
-                    stdout=_asyncio.subprocess.PIPE,
-                    stderr=_asyncio.subprocess.PIPE,
-                )
+                token = action_hold.renew("rerun")  # measured from the attempt
+                spawned = True  # from here on, the re-run may have been submitted
+                try:
+                    proc = await _asyncio.create_subprocess_exec(
+                        "gh",
+                        "run",
+                        "rerun",
+                        str(run_id),
+                        "--repo",
+                        _GH_REPO,
+                        "--failed",
+                        stdout=_asyncio.subprocess.PIPE,
+                        stderr=_asyncio.subprocess.PIPE,
+                    )
+                except OSError:
+                    spawned = False  # gh never started: nothing was submitted
+                    raise
                 try:
                     _out, err_b = await _asyncio.wait_for(proc.communicate(), timeout=10.0)
                 except TimeoutError:
@@ -5212,7 +5228,6 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     await proc.wait()
                     return {"ok": False, "message": "gh run rerun: timeout", "run_id": run_id}
                 if proc.returncode == 0:
-                    queued = True
                     # Invalidate caches so the next /api/portal/cicd poll
                     # picks up the new attempt + queued state.
                     _CICD_CACHE.clear()
@@ -5228,8 +5243,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             except Exception as exc:  # noqa: BLE001
                 return {"ok": False, "message": _safe_error(exc), "run_id": run_id}
         finally:
-            if not queued:
-                _rerun_hold.pop("since", None)
+            if not spawned:
+                try:
+                    action_hold.release("rerun", token)
+                except OSError:
+                    logger.warning("re-run hold could not be released", exc_info=True)
 
     # -- PR fleet (Tier-1 audit, 2026-05-21) ---------------------------------
     #
@@ -5273,11 +5291,33 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         that head with an explicit ``--repo`` (see ``merge_gate``). A gate that refuses
         before anything runs answers 409 with its reason.
 
+        Light cooldown: one merge attempt per ``_MERGE_COOLDOWN_S`` from this button
+        (429 with Retry-After), since each merge is a deploy. A gate refusal spends none.
+
         Returns ``{ok, message, pr_number}`` (safe-merge's outcome); the frontend
         invalidates both PR caches and re-polls.
         """
+        import math
+
+        from sibyl.monitoring import action_hold
+
+        try:
+            age, token = action_hold.claim("merge", _MERGE_COOLDOWN_S)
+        except OSError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"refused: the merge cooldown cannot be read ({_safe_error(exc)})",
+            ) from None
+        if age is not None:
+            retry = max(1, math.ceil(_MERGE_COOLDOWN_S - age))
+            raise HTTPException(
+                status_code=429,
+                detail=f"a merge was attempted {age:.0f}s ago; retry in {retry}s",
+                headers={"Retry-After": str(retry)},
+            )
         result = await _gated_merge(pr_number)
         if result.refused is not None:
+            action_hold.release("merge", token)  # nothing ran: no cooldown spent
             raise HTTPException(status_code=409, detail=result.refused)
         if result.merged:
             _PRS_CACHE.clear()

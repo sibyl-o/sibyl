@@ -3,7 +3,10 @@
 A merge to main is a deploy: gmk pulls main and its post-merge hook restarts the stale
 daemons. So :func:`gated_merge`, in order:
 
-1. refuses inside a merge quiet window (:mod:`sibyl.monitoring.merge_windows`);
+1. refuses inside a merge quiet window (:mod:`sibyl.monitoring.merge_windows`), or when
+   the merge could still be running as one opens (``now + MERGE_WORST_CASE``), checked
+   on entry AND again immediately before safe-merge is spawned, since the verdict read
+   in between takes up to 20 s;
 2. refuses unless the PR carries an allowlisted ``PANEL-VERDICT: MERGEABLE`` record for
    its CURRENT head, judged by the PreToolUse merge predicate's own
    ``panel_verdict_for_head`` (an unset ``SIBYL_PANEL_AUTHORS``, an unreadable PR or a
@@ -27,7 +30,10 @@ import asyncio
 import json
 import logging
 import os
+import re
+import threading
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +44,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SAFE_MERGE = _REPO_ROOT / "scripts" / "safe-merge.sh"
 _ACTION_PREDICATES = _REPO_ROOT / "scripts" / "_claude_action_predicates.py"
 _action_predicates_module: Any = None
+_action_predicates_lock = threading.Lock()
+#: The longest a merge may still be running after its spawn-time check: safe-merge's
+#: own ``gh pr view`` plus ``gh pr merge`` (its 60 s timeout does not stop gh children).
+MERGE_WORST_CASE = timedelta(seconds=90)
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 @dataclass(frozen=True)
@@ -63,14 +74,26 @@ def _masked(exc: BaseException) -> str:
     return f"internal error (id={request_id})"
 
 
-def quiet_window_refusal(action: str) -> str | None:
-    """Why ``action`` may not run now (a quiet window holds), or None."""
+def quiet_window_refusal(action: str, *, lookahead: timedelta = timedelta(0)) -> str | None:
+    """Why ``action`` may not run now, or None: a quiet window holds now, or opens before
+    ``now + lookahead`` (the action's worst-case duration), so it cannot straddle one.
+
+    Checking the far end alone is exact because every window is far longer than any
+    lookahead: no window can open and close between ``now`` and ``now + lookahead``."""
     from sibyl.monitoring import merge_windows
 
-    window = merge_windows.quiet_window_at(merge_windows.utcnow())
-    if window is None:
-        return None
-    return f"refused: {action} is not allowed inside {window.describe()}"
+    now = merge_windows.utcnow()
+    window = merge_windows.quiet_window_at(now)
+    if window is not None:
+        return f"refused: {action} is not allowed inside {window.describe()}"
+    if lookahead > timedelta(0):
+        window = merge_windows.quiet_window_at(now + lookahead)
+        if window is not None:
+            return (
+                f"refused: {action} can take up to {lookahead.total_seconds():.0f}s, so it "
+                f"could still be running when {window.describe()} opens"
+            )
+    return None
 
 
 def action_predicates() -> Any:
@@ -79,29 +102,37 @@ def action_predicates() -> Any:
     once; its import puts ``scripts/`` on ``sys.path`` for its sibling, and that is
     undone, so the caller's import path is unchanged."""
     global _action_predicates_module
-    if _action_predicates_module is None:
-        import importlib.util
-        import sys
-
-        spec = importlib.util.spec_from_file_location(
-            "_sibyl_merge_gate_action_predicates", _ACTION_PREDICATES
-        )
-        if spec is None or spec.loader is None:
-            raise ImportError(f"cannot load {_ACTION_PREDICATES}")
-        module = importlib.util.module_from_spec(spec)
-        # Registered before it runs: its dataclasses resolve their module through
-        # sys.modules, and an unregistered one raises inside @dataclass.
-        sys.modules[spec.name] = module
-        saved = list(sys.path)
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            sys.modules.pop(spec.name, None)
-            raise
-        finally:
-            sys.path[:] = saved
-        _action_predicates_module = module
+    # sys.path is process-global, so its save/restore is serialised. Restoring it is safe
+    # only because the module imports its sibling (_claude_hook_common) at module top,
+    # never inside a function; a test pins that (no indented import in the script).
+    with _action_predicates_lock:
+        if _action_predicates_module is None:
+            _action_predicates_module = _load_action_predicates()
     return _action_predicates_module
+
+
+def _load_action_predicates() -> Any:
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "_sibyl_merge_gate_action_predicates", _ACTION_PREDICATES
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {_ACTION_PREDICATES}")
+    module = importlib.util.module_from_spec(spec)
+    # Registered before it runs: its dataclasses resolve their module through
+    # sys.modules, and an unregistered one raises inside @dataclass.
+    sys.modules[spec.name] = module
+    saved = list(sys.path)
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        sys.modules.pop(spec.name, None)
+        raise
+    finally:
+        sys.path[:] = saved
+    return module
 
 
 async def gh_json(args: list[str], *, timeout: float) -> tuple[Any, str]:
@@ -169,9 +200,18 @@ async def panel_verdict_refusal(pr_number: int) -> tuple[str | None, str]:
 async def gated_merge(pr_number: int) -> MergeResult:
     """Squash-merge PR ``pr_number`` behind every gate (see the module docstring)."""
     head = ""
-    refusal = quiet_window_refusal("a merge to main")
+    refusal = quiet_window_refusal("a merge to main", lookahead=MERGE_WORST_CASE)
     if refusal is None:
         refusal, head = await panel_verdict_refusal(pr_number)
+    if refusal is None and not _FULL_SHA.fullmatch(head):
+        # The pin is the whole TOCTOU guard: never spawn `--match-head-commit ""`.
+        refusal = (
+            f"refused: PR #{pr_number}'s head sha is not a full sha ({head!r}), so the "
+            "merge cannot be pinned to it"
+        )
+    if refusal is None:
+        # Again at the spawn: the verdict read above can take 20 s.
+        refusal = quiet_window_refusal("a merge to main", lookahead=MERGE_WORST_CASE)
     if refusal is not None:
         return MergeResult(merged=False, message=refusal, refused=refusal)
     try:

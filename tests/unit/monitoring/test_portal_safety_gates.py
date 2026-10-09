@@ -151,20 +151,30 @@ def test_a_naive_instant_is_refused():
 
 
 class _Proc:
-    """A finished subprocess. ``ticks`` yields to the loop that many times inside
-    ``communicate`` (a request in flight); ``hang`` makes it time out."""
+    """A started subprocess. ``ticks`` yields to the loop that many times inside
+    ``communicate`` (a request in flight); ``hang`` makes it time out, and ``raises``
+    makes it fail after the spawn (a transport failure)."""
 
     def __init__(
-        self, rc: int, out: bytes = b"", err: bytes = b"", *, ticks: int = 0, hang: bool = False
+        self,
+        rc: int,
+        out: bytes = b"",
+        err: bytes = b"",
+        *,
+        ticks: int = 0,
+        hang: bool = False,
+        raises: BaseException | None = None,
     ) -> None:
         self.returncode, self._out, self._err = rc, out, err
-        self._ticks, self._hang = ticks, hang
+        self._ticks, self._hang, self._raises = ticks, hang, raises
 
     async def communicate(self):
         for _ in range(self._ticks):
             await asyncio.sleep(0)
         if self._hang:
             raise TimeoutError
+        if self._raises is not None:
+            raise self._raises
         return self._out, self._err
 
     def kill(self):
@@ -196,7 +206,8 @@ class FakeExec:
             raise route
         proc = route(list(argv)) if callable(route) else route
         if kwargs.get("stderr") is asyncio.subprocess.STDOUT:
-            return _Proc(proc.returncode, proc._out + proc._err, b"")
+            return _Proc(proc.returncode, proc._out + proc._err, b"", ticks=proc._ticks,
+                         hang=proc._hang, raises=proc._raises)  # fmt: skip
         return proc
 
     def ran(self, key: str) -> list[list[str]]:
@@ -228,9 +239,8 @@ def app(project_root: Path, monkeypatch: pytest.MonkeyPatch):
 
     portal_routes.reset_event_bus()
     portal_routes._reset_halt_rate_limit()
-    portal_routes._rerun_hold.clear()
-    yield create_app(project_root)
-    portal_routes._rerun_hold.clear()
+    # The holds (rerun, merge) live under SIBYL_DATA_DIR, so each test starts with none.
+    return create_app(project_root)
 
 
 @pytest.fixture()
@@ -711,11 +721,15 @@ def test_a_rerun_whose_run_list_cannot_be_read_is_refused(client, monkeypatch, r
     assert fake.ran("run rerun") == []
 
 
-def test_a_rerun_right_after_a_rerun_is_refused_until_the_hold_ends(client, monkeypatch):
-    from sibyl.monitoring import portal_routes
+def _hold_since(name: str) -> float | None:
+    from sibyl.monitoring import action_hold
 
+    return action_hold._read(action_hold.holds_dir() / f"{name}.json")
+
+
+def test_a_rerun_right_after_a_rerun_is_refused_until_the_hold_ends(client, monkeypatch):
     now = [1000.0]
-    monkeypatch.setattr(portal_routes, "_rerun_clock", lambda: now[0])
+    monkeypatch.setattr("sibyl.monitoring.action_hold.clock", lambda: now[0])
     fake = FakeExec({"run list": _run_list(), "run rerun": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     assert client.post("/api/portal/cicd/run/1819/rerun-failed").status_code == 200
@@ -729,25 +743,58 @@ def test_a_rerun_right_after_a_rerun_is_refused_until_the_hold_ends(client, monk
     now[0] = 1000.0 + 120.0
     assert client.post("/api/portal/cicd/run/1820/rerun-failed").status_code == 200
     assert [a[3] for a in fake.ran("run rerun")] == ["1819", "1820"]
-    assert portal_routes._rerun_hold["since"] == 1120.0  # the new re-run holds from now
+    assert _hold_since("rerun") == 1120.0  # the new re-run holds from now
 
 
 @pytest.mark.parametrize(
     "first",
     [{"run list": _run_list([_row(0, "queued")]), "run rerun": _Proc(0)},
-     {"run list": _run_list(), "run rerun": _Proc(1, err=b"run is not rerunnable")},
-     {"run list": _run_list(), "run rerun": FileNotFoundError("gh")}],
-    ids=["refused-busy", "rerun-failed", "gh-missing"],
+     {"run list": _run_list(), "run rerun": FileNotFoundError("gh")},
+     {"run list": _run_list(), "run rerun": PermissionError("gh")}],
+    ids=["refused-busy", "gh-missing", "gh-unstartable"],
 )  # fmt: skip
-def test_a_rerun_that_queued_nothing_releases_the_hold(client, monkeypatch, first):
+def test_a_rerun_that_never_reached_gh_releases_the_hold(client, monkeypatch, first):
+    """Only 'definitely never submitted' releases it: refused before the spawn, or a
+    spawn that failed to start."""
     fake = FakeExec(first)
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/cicd/run/1819/rerun-failed")
     assert r.status_code == 409 or r.json()["ok"] is False
+    assert _hold_since("rerun") is None
     fake = FakeExec({"run list": _run_list(), "run rerun": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/cicd/run/1819/rerun-failed")
     assert r.status_code == 200 and r.json()["ok"] is True, r.text
+
+
+@pytest.mark.parametrize(
+    "rerun",
+    [_Proc(0, hang=True), _Proc(1, err=b"HTTP 502"), _Proc(0, raises=ConnectionResetError("reset")),
+     _Proc(1, err=b"run is not rerunnable")],
+    ids=["accepted-but-response-lost", "gh-5xx", "transport-failure", "gh-refused"],
+)  # fmt: skip
+def test_a_spawned_rerun_with_any_outcome_keeps_the_hold_from_the_attempt(
+    client, monkeypatch, rerun
+):
+    """Once `gh run rerun` is spawned the request may have been submitted, so every
+    outcome keeps the hold, and it is measured from the spawn, not from the claim."""
+    now = [1000.0]
+    monkeypatch.setattr("sibyl.monitoring.action_hold.clock", lambda: now[0])
+
+    def slow_list(argv):  # the busy check takes 10 s
+        now[0] = 1010.0
+        return _Proc(0, b"[]")
+
+    fake = FakeExec({"run list": slow_list, "run rerun": rerun})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+    assert r.status_code == 200 and r.json()["ok"] is False, r.text
+    assert _hold_since("rerun") == 1010.0  # measured from the attempt
+    fake2 = FakeExec({"run list": _run_list(), "run rerun": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake2)
+    r = client.post("/api/portal/cicd/run/1820/rerun-failed")
+    assert r.status_code == 409 and "requested 0s ago" in r.json()["detail"], r.text
+    assert fake2.calls == []
 
 
 async def test_two_reruns_in_flight_together_queue_one(app, monkeypatch):
@@ -1074,3 +1121,312 @@ def test_the_halt_scrubber_keeps_a_weather_halt_and_clears_the_rest(books):
     assert by_strategy["economics"]["action"] == "cleared"
     assert (n_cleared, n_skipped) == (1, 1)
     assert weather_bytes() == before and _control_cleared(data)
+
+
+# ── round 1 (panel): the window at the spawn, the head pin, the hold across processes ─
+
+# The daily window opens at 12:30Z; the weekly one at Sun 20:00 America/New_York
+# (2026-10-11 is an EDT Sunday, so 20:00 EDT = Mon 2026-10-12 00:00Z).
+DAILY_OPEN = datetime(2026, 10, 7, 12, 30, tzinfo=UTC)
+WEEKLY_OPEN = datetime(2026, 10, 12, 0, 0, tzinfo=UTC)
+
+
+def _clock(monkeypatch, start: datetime) -> list[datetime]:
+    now = [start]
+    monkeypatch.setattr("sibyl.monitoring.merge_windows.utcnow", lambda: now[0])
+    return now
+
+
+def _advancing(now: list[datetime], to: datetime, proc: _Proc):
+    """A route whose call moves the clock to ``to`` (the preflight takes that long)."""
+
+    def answer(argv):
+        now[0] = to
+        return proc
+
+    return answer
+
+
+@pytest.mark.parametrize("opens", [DAILY_OPEN, WEEKLY_OPEN], ids=["daily", "weekly"])
+def test_a_window_that_opens_during_the_verdict_read_refuses_the_merge(
+    client, monkeypatch, panel_authors, opens
+):
+    """Clear on entry (opens - 10 min), but the `gh pr view` takes until the window
+    opens: the spawn-time check refuses and safe-merge never runs."""
+    now = _clock(monkeypatch, opens - timedelta(minutes=10))
+    fake = FakeExec({"pr view": _advancing(now, opens, _pr(MERGEABLE)), "safe-merge.sh": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/prs/123/merge")
+    assert r.status_code == 409 and "quiet window" in r.json()["detail"], r.text
+    assert len(fake.ran("pr view")) == 1 and fake.ran("safe-merge.sh") == []
+
+
+@pytest.mark.parametrize("opens", [DAILY_OPEN, WEEKLY_OPEN], ids=["daily", "weekly"])
+def test_a_merge_that_could_still_run_when_a_window_opens_is_refused(
+    client, monkeypatch, panel_authors, opens
+):
+    """The worst case is 90 s: at opens - 90 s it would end AT the opening (refused);
+    one microsecond earlier it ends before it (allowed)."""
+    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0, b"merged")})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    _clock(monkeypatch, opens - timedelta(seconds=90))
+    r = client.post("/api/portal/prs/123/merge")
+    assert r.status_code == 409 and "could still be running" in r.json()["detail"], r.text
+    assert fake.calls == []
+    _clock(monkeypatch, opens - timedelta(seconds=90) - EPS)
+    r = client.post("/api/portal/prs/123/merge")
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+
+
+@pytest.mark.parametrize("opens", [DAILY_OPEN, WEEKLY_OPEN], ids=["daily", "weekly"])
+def test_a_window_that_opens_during_the_busy_check_refuses_the_rerun(client, monkeypatch, opens):
+    now = _clock(monkeypatch, opens - timedelta(minutes=10))
+    fake = FakeExec({"run list": _advancing(now, opens, _Proc(0, b"[]")), "run rerun": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+    assert r.status_code == 409 and "quiet window" in r.json()["detail"], r.text
+    assert fake.ran("run rerun") == []
+    assert _hold_since("rerun") is None  # never spawned, so the hold is released
+
+
+@pytest.mark.parametrize("opens", [DAILY_OPEN, WEEKLY_OPEN], ids=["daily", "weekly"])
+def test_a_rerun_that_could_still_submit_when_a_window_opens_is_refused(client, monkeypatch, opens):
+    """The worst case is 30 s, pinned from both sides of the exact instant."""
+    fake = FakeExec({"run list": _run_list(), "run rerun": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    _clock(monkeypatch, opens - timedelta(seconds=30))
+    r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+    assert r.status_code == 409 and "could still be running" in r.json()["detail"], r.text
+    assert fake.calls == []
+    _clock(monkeypatch, opens - timedelta(seconds=30) - EPS)
+    r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+
+
+@pytest.mark.parametrize("opens", [DAILY_OPEN, WEEKLY_OPEN], ids=["daily", "weekly"])
+def test_a_chatops_merge_whose_window_opens_during_the_verdict_read_spawns_no_merge(
+    monkeypatch, panel_authors, opens
+):
+    now = _clock(monkeypatch, opens - timedelta(minutes=10))
+    fake = FakeExec({"pr view": _advancing(now, opens, _pr(MERGEABLE)), "safe-merge.sh": _Proc(0)})
+    counts, runner_calls, outcome = _consume(monkeypatch, fake)
+    assert counts["errors"] == 1 and _no_merge_spawned(fake, runner_calls)
+    assert "quiet window" in outcome["error"]
+
+
+@pytest.mark.parametrize("head", ["", "0123456", "Z" * 40, HEAD + "0"], ids=lambda h: repr(h))
+def test_a_passing_verdict_without_a_full_head_sha_refuses_before_the_spawn(
+    client, monkeypatch, head
+):
+    """The pin is the whole TOCTOU guard: never `--match-head-commit ""`."""
+    from sibyl.monitoring import merge_gate
+
+    module, _ = _predicates((True, head[:7], "ok"))
+    monkeypatch.setattr(merge_gate, "action_predicates", lambda: module)
+    fake = FakeExec({"pr view": _pr(MERGEABLE, head=head), "safe-merge.sh": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/prs/123/merge")
+    assert r.status_code == 409 and "not a full sha" in r.json()["detail"], r.text
+    assert fake.ran("safe-merge.sh") == []
+
+
+def test_the_rerun_hold_is_one_lock_across_processes(project_root, monkeypatch):
+    """A second process blocks on the hold's fcntl lock while this one holds it, then
+    sees this process's claim and is refused: the check and the claim are one step for
+    every process, not only for one event loop."""
+    import subprocess
+
+    from sibyl.monitoring import action_hold
+
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+    child = (
+        "import sys; from sibyl.monitoring import action_hold; print('ready', flush=True); "
+        "age, token = action_hold.claim('rerun', 120.0); print('refused' if age is not None "
+        "else 'claimed', flush=True)"
+    )
+    env = {**__import__("os").environ, "PYTHONPATH": str(REPO_ROOT / "src")}
+    with action_hold._locked() as directory:
+        action_hold._write(directory / "rerun.json", action_hold.clock())
+        proc = subprocess.Popen(
+            [sys.executable, "-c", child], env=env, stdout=subprocess.PIPE, text=True,
+            stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+        assert proc.stdout is not None
+        assert proc.stdout.readline().strip() == "ready"
+        import time
+
+        time.sleep(0.5)
+        assert proc.poll() is None  # blocked on the lock this process holds
+    out, _ = proc.communicate(timeout=30)
+    assert out.strip() == "refused" and proc.returncode == 0
+
+
+def test_control_a_second_process_claims_a_released_hold(project_root, monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+    child = (
+        "from sibyl.monitoring import action_hold; age, token = action_hold.claim('rerun', "
+        "120.0); print('refused' if age is not None else 'claimed')"
+    )
+    env = {**__import__("os").environ, "PYTHONPATH": str(REPO_ROOT / "src")}
+    out = subprocess.run(
+        [sys.executable, "-c", child], env=env, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, timeout=30, check=True,
+    ).stdout  # fmt: skip
+    assert out.strip() == "claimed"
+    from sibyl.monitoring import action_hold
+
+    age, _ = action_hold.claim("rerun", 120.0)
+    assert age is not None  # and this process now sees the child's claim
+
+
+def test_a_stale_or_garbled_hold_is_expired_not_eternal(project_root, monkeypatch):
+    from sibyl.monitoring import action_hold
+
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+    directory = action_hold.holds_dir()
+    directory.mkdir(parents=True)
+    monkeypatch.setattr(action_hold, "clock", lambda: 1000.0)
+    (directory / "rerun.json").write_text('{"since": 5000.0}')  # dated in the future
+    assert action_hold.claim("rerun", 120.0) == (None, 1000.0)
+    (directory / "rerun.json").write_text("not json")
+    assert action_hold.claim("rerun", 120.0) == (None, 1000.0)
+
+
+@pytest.fixture()
+def rbac_client(project_root, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+    monkeypatch.setenv("SIBYL_DASHBOARD_ANALYST_KEY", "an-key")
+    monkeypatch.setenv("SIBYL_DASHBOARD_ADMIN_KEY", "ad-key")
+    monkeypatch.delenv("SIBYL_AUTH_DISABLED", raising=False)
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+    monkeypatch.setattr("sibyl.monitoring.merge_windows.utcnow", lambda: CLEAR)
+    from sibyl.monitoring import portal_routes
+    from sibyl.monitoring.auth import reload_keys
+    from sibyl.monitoring.ops_dashboard import create_app
+
+    reload_keys()
+    portal_routes.reset_event_bus()
+    portal_routes._reset_halt_rate_limit()
+    return TestClient(create_app(project_root))
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [("/api/portal/cicd/run/1819/rerun-failed", None), ("/api/portal/prs/123/merge", None),
+     ("/api/portal/clear-killswitch", {"strategy": "economics"})],
+    ids=["rerun", "merge", "clear"],
+)  # fmt: skip
+def test_the_three_buttons_are_admin_only(rbac_client, monkeypatch, panel_authors, path, body):
+    """ANALYST gets 403 and reaches no subprocess; the same request as ADMIN is not 403."""
+    fake = FakeExec({"run list": _run_list(), "run rerun": _Proc(0), "pr view": _pr(MERGEABLE),
+                     "safe-merge.sh": _Proc(0, b"merged")})  # fmt: skip
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    rbac_client.headers["X-API-Key"] = "an-key"
+    r = rbac_client.post(path, json=body)
+    assert r.status_code == 403, r.text
+    assert fake.calls == []
+    rbac_client.headers["X-API-Key"] = "ad-key"
+    r = rbac_client.post(path, json=body)
+    assert r.status_code == 200, r.text
+
+
+def test_the_merge_button_cools_down_and_a_refusal_spends_none(client, monkeypatch, panel_authors):
+    now = [1000.0]
+    monkeypatch.setattr("sibyl.monitoring.action_hold.clock", lambda: now[0])
+    fake = FakeExec({"pr view": _pr(), "safe-merge.sh": _Proc(0, b"merged")})  # no verdict
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    assert client.post("/api/portal/prs/123/merge").status_code == 409  # refused: spends none
+    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0, b"merged")})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    assert client.post("/api/portal/prs/123/merge").status_code == 200
+    now[0] = 1000.0 + 10.0
+    r = client.post("/api/portal/prs/124/merge")
+    assert r.status_code == 429 and r.headers["Retry-After"] == "20", r.text
+    now[0] = 1000.0 + 30.0 - 1e-6
+    r = client.post("/api/portal/prs/124/merge")
+    assert r.status_code == 429 and r.headers["Retry-After"] == "1", r.text
+    assert len(fake.ran("safe-merge.sh")) == 1
+    now[0] = 1000.0 + 30.0
+    assert client.post("/api/portal/prs/124/merge").status_code == 200
+
+
+def test_the_predicate_script_imports_its_sibling_only_at_module_top():
+    """merge_gate restores sys.path after loading it, which is safe only while no import
+    runs later from inside a function: pinned here."""
+    import ast
+
+    scripts = REPO_ROOT / "scripts"
+    siblings = {p.stem for p in scripts.glob("*.py")}
+    tree = ast.parse((scripts / "_claude_action_predicates.py").read_text())
+    top = {id(node) for node in tree.body}
+    late = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import | ast.ImportFrom) and id(node) not in top:
+            names = (
+                [a.name for a in node.names]
+                if isinstance(node, ast.Import)
+                else [node.module or ""]
+            )
+            late += [n for n in names if n.split(".")[0] in siblings]
+    assert late == []
+    assert "_claude_hook_common" in siblings  # the sibling it does import, at module top
+
+
+class _Blocking(_Proc):
+    """A started subprocess that never answers; ``started`` is set once it is waited on."""
+
+    def __init__(self, started: asyncio.Event) -> None:
+        super().__init__(0)
+        self._started = started
+
+    async def communicate(self):
+        self._started.set()
+        await asyncio.Event().wait()
+
+
+@pytest.mark.parametrize("stage", ["after-spawn", "before-spawn"])
+async def test_a_cancelled_rerun_keeps_the_hold_only_once_spawned(app, monkeypatch, stage):
+    """Cancelled while `gh run rerun` runs: it may have submitted, so the hold stays.
+    Cancelled during the busy check, before any spawn: nothing was submitted, so the
+    hold is released (the control)."""
+    import httpx
+
+    started = asyncio.Event()
+    if stage == "after-spawn":
+        routes = {"run list": _run_list(), "run rerun": _Blocking(started)}
+    else:
+        routes = {"run list": lambda argv: _Blocking(started), "run rerun": _Proc(0)}
+    fake = FakeExec(routes)
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        task = asyncio.create_task(c.post("/api/portal/cicd/run/1819/rerun-failed"))
+        await asyncio.wait_for(started.wait(), timeout=10)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    if stage == "after-spawn":
+        assert len(fake.ran("run rerun")) == 1 and _hold_since("rerun") is not None
+    else:
+        assert fake.ran("run rerun") == [] and _hold_since("rerun") is None
+
+
+def test_a_stale_release_never_drops_a_newer_claim(project_root, monkeypatch):
+    from sibyl.monitoring import action_hold
+
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
+    now = [1000.0]
+    monkeypatch.setattr(action_hold, "clock", lambda: now[0])
+    _, first = action_hold.claim("rerun", 120.0)
+    now[0] = 1005.0
+    renewed = action_hold.renew("rerun")
+    action_hold.release("rerun", first)  # the claim it names is gone: a no-op
+    assert _hold_since("rerun") == renewed == 1005.0
+    action_hold.release("rerun", renewed)  # control: its own claim is released
+    assert _hold_since("rerun") is None
