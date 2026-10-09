@@ -141,6 +141,7 @@ class _FakeGh:
         self.delay = delay
         self.pr_list_missing = pr_list_missing
         self.spawns: Counter[str] = Counter()
+        self.argv: dict[str, tuple[str, ...]] = {}
 
     @classmethod
     def required_fails(cls, prs, **kw):  # type: ignore[no-untyped-def]
@@ -159,6 +160,7 @@ class _FakeGh:
         else:
             raise AssertionError(f"unexpected gh call: {argv}")
         self.spawns[kind] += 1
+        self.argv[kind] = argv
         if kind == "pr_list":
             if self.pr_list_missing:
                 raise FileNotFoundError("gh")
@@ -259,6 +261,21 @@ class TestFleetMergeableAndVerdict:
         s = _payload(monkeypatch, _FakeGh([_pr(1, draft=True, merge_state="BLOCKED")]))["summary"]
         assert s["blocked_by_protection"] == 0
 
+    def test_a_draft_is_counted_in_no_merge_or_breach_bucket(self, monkeypatch):
+        drafts = [
+            _pr(1, draft=True),
+            _pr(2, draft=True, mergeable="CONFLICTING", merge_state="DIRTY"),
+            _pr(3, draft=True, merge_state="BLOCKED"),
+            _pr(4, draft=True, merge_state="UNKNOWN"),
+            _pr(5, draft=True, checks=[_check("lint", "FAILURE")]),
+        ]
+        s = _payload(monkeypatch, _FakeGh(drafts))["summary"]
+        assert s["drafts_count"] == 5
+        for bucket in ("mergeable_clean", "mergeable_blocked", "blocked_by_protection",
+                       "merge_state_unknown", "ci_red_ready"):  # fmt: skip
+            assert s[bucket] == 0, bucket
+        assert s["verdict"] == "FLEET CLEAR"
+
     def test_an_empty_fleet_reads_queue_empty(self, monkeypatch):
         s = _payload(monkeypatch, _FakeGh([]))["summary"]
         assert s["verdict"] == "QUEUE EMPTY"
@@ -311,6 +328,14 @@ class TestRequiredChecks:
         ]
         p = _payload(monkeypatch, _FakeGh([_pr(1, checks=checks)]))
         assert p["prs"][0]["ci_status"] == "success"
+
+    def test_a_required_check_with_one_run_still_in_flight_is_unmet(self, monkeypatch):
+        """Every run of a required check must pass: one green run beside a re-run still
+        in flight is not a met check."""
+        checks = [*_all_required_green(), _check("lint", "", "IN_PROGRESS")]
+        p = _payload(monkeypatch, _FakeGh([_pr(1, checks=checks)]))
+        assert p["prs"][0]["required_checks_unmet"] == ["lint"]
+        assert p["prs"][0]["ci_status"] == "pending"
 
     def test_required_checks_unreadable_says_unknown_and_never_green(self, monkeypatch):
         p = _payload(monkeypatch, _FakeGh.required_fails([_pr(1)]))
@@ -400,6 +425,31 @@ class TestStaleness:
         by = _by_number(_payload(monkeypatch, _FakeGh(prs)))
         assert by[1]["is_stale"] is False
         assert by[2]["is_stale"] is True
+
+    def test_exactly_three_days_is_not_yet_stale(self, monkeypatch):
+        """The bound at the exact instant: stale means OLDER than 3 days."""
+        now = 1_800_000_000
+        at = datetime.fromtimestamp(now - 3 * 86400, UTC)
+        old = datetime.fromtimestamp(now - 30 * 86400, UTC)
+        prs = [_pr(1, created=old, head=at), _pr(2, created=old, head=at - timedelta(seconds=1))]
+        monkeypatch.setattr("time.time", lambda: float(now))
+        by = _by_number(_payload(monkeypatch, _FakeGh(prs)))
+        assert by[1]["is_stale"] is False
+        assert by[2]["is_stale"] is True
+
+    def test_the_head_query_asks_for_the_last_commit_of_open_prs(self, monkeypatch):
+        """``commits(last: 1)`` is the head; the fake cannot model GraphQL, so pin the
+        query (verified against the live API on 10-09: 17 of 17 oids were the head)."""
+        fake = _FakeGh([_pr(1)])
+        _payload(monkeypatch, fake)
+        argv = fake.argv["head_dates"]
+        (query,) = [a for a in argv if a.startswith("query=")]
+        assert "pullRequests(states:OPEN,first:100)" in query
+        assert "commits(last:1){nodes{commit{committedDate}}}" in query
+        assert "owner=sibyl-o" in argv and "name=sibyl" in argv
+        assert fake.argv["required"][2] == (
+            "repos/sibyl-o/sibyl/branches/main/protection/required_status_checks"
+        )
 
     def test_head_dates_unreadable_reports_staleness_unknown_not_fresh(self, monkeypatch):
         pr = _pr(1, created=NOW - timedelta(days=30), updated=NOW - timedelta(minutes=5),
