@@ -23,7 +23,7 @@ pytestmark = pytest.mark.integration
 _SHADOW = """WITH incidents(id, event_type, domain, entity, severity, state, first_seen_at,
   last_seen_at, occurrence_count, recovery_pending_since, payload) AS (VALUES
  (1, 'system', NULL, NULL, 'critical', 'open', now(), now(), 1, NULL::timestamptz,
-  '{"message": "weather straddle (clock, state): x", "details": {"probe": "weather_straddle"}}'::jsonb),
+  '{"message": "clock drift on the round timer", "details": {"probe": "weather_straddle"}}'::jsonb),
  (2, 'doctor_probe', NULL, NULL, 'warning', 'open', now(), now(), 2, NULL,
   '{"message": "venue", "details": {"probe": "venue_rules"}}'::jsonb),
  (3, 'single_look_stuck', 'weather', NULL, 'warning', 'investigating', now(), now(), 1, now(),
@@ -71,11 +71,11 @@ class _Db:
         return self.conn
 
 
-def test_the_incident_match_labels_each_tier(conn: Any) -> None:
+def _match(conn: Any, probes: list[str]) -> tuple[list[tuple[int, str]], Any]:
     rows_sql, count_sql = rsi._incident_sql()
     params = {
         "dom": "weather",
-        "probes": rsi._INCIDENT_PROBES,
+        "probes": probes,
         "pat_w": "%weather%",
         "pat_s": "%straddle%",
         "limit": 50,
@@ -87,6 +87,11 @@ def test_the_incident_match_labels_each_tier(conn: Any) -> None:
         cur.execute(_SHADOW + count_sql, params)
         counts = cur.fetchone()
     conn.rollback()
+    return got, counts
+
+
+def test_the_incident_match_labels_each_tier(conn: Any) -> None:
+    got, counts = _match(conn, rsi._INCIDENT_PROBES)
     # Critical first, then newest, then id descending; the straddle page (event_type
     # 'system', no domain) is found by its probe tag alone.
     assert got == [
@@ -106,3 +111,11 @@ def test_the_trip_and_incident_reads_run_on_the_real_tables(conn: Any) -> None:
     incidents = rsi.read_incidents(_Db(conn))
     assert isinstance(incidents["n_active"], int)
     assert 0 <= incidents["n_weather"] <= incidents["n_active"]
+
+
+def test_the_straddle_page_is_found_by_its_probe_tag_alone(conn: Any) -> None:
+    """Its message names neither weather nor the straddle, its event_type is 'system' and its
+    domain is NULL: without the probe arm the row is lost."""
+    got, counts = _match(conn, [])
+    assert [i for i, _ in got] == [5, 4, 3]  # the straddle (1) and venue (2) pages are gone
+    assert counts == (3, 7)

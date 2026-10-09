@@ -1578,22 +1578,52 @@ def test_a_round_not_under_the_rule_is_a_pending_rescore_oldest_first(
 
 
 def test_a_pending_round_without_the_identity_row_is_not_next(client, project_root, seams) -> None:
-    """``approved_rule`` refuses a matrix with no identity row: it is never next in line."""
+    """``approved_rule`` refuses a matrix with no identity row: it is never next in line, and
+    the server says why (the page renders this reason, never a guess)."""
     _write(project_root, _state({ROUND1_AT: _without_identity(PRE_FIX)}))
     (r,) = _get(client)["rounds"]
-    assert (r["rescore"]["pending"], r["rescore"]["next_in_line"]) == (True, False)
+    rs = r["rescore"]
+    assert (rs["pending"], rs["next_in_line"], rs["next_reason"]) == (
+        True,
+        False,
+        "no_identity_row",
+    )
+
+
+@pytest.mark.parametrize(
+    ("rounds", "reasons"),
+    [
+        ({ROUND1_AT: PRE_FIX, ROUND2_AT: _failing_round_2()}, [None, "older_pending"]),
+        ({ROUND1_AT: IDENTITY_RULE, ROUND2_AT: _failing_round_2()}, [None, None]),
+    ],
+    ids=["round-1-pending", "round-1-done"],
+)
+def test_the_next_reason_is_the_servers(client, project_root, seams, rounds, reasons) -> None:
+    _write(project_root, _state(rounds))
+    seams["registry"] = _Registry(next(iter(rounds.values()))["b_ch"])
+    assert [r["rescore"]["next_reason"] for r in _get(client)["rounds"]] == reasons
+
+
+def test_a_round_without_a_matrix_is_not_next_for_lack_of_one(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}, matrices=False))
+    assert _get(client)["rounds"][0]["rescore"]["next_reason"] == "no_valid_matrix"
 
 
 def test_a_rescore_failure_leaves_the_round_standing(
     client, project_root, seams, monkeypatch
 ) -> None:
+    """Fail CLOSED: with the status unreadable, rule compliance is not established, so the
+    round reads as a pending re-score (the page marks its crit)."""
+
     def broken() -> Any:
         raise RuntimeError("the runbook script is unreadable")
 
     monkeypatch.setattr(rsi, "_rescore_script", broken)
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
     (r,) = _get(client)["rounds"]
-    assert "error" in r["rescore"]
+    assert r["rescore"]["error"].startswith("internal error")
+    assert (r["rescore"]["under_rule"], r["rescore"]["pending"]) == (None, True)
+    assert r["rescore"]["status"] == "re-score pending / status unavailable"
     assert r["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
 
 
@@ -1865,6 +1895,59 @@ def test_incidents_are_read_read_only_with_their_match_and_denominator(
     assert "weather_straddle" in conn.params[2]["probes"]
 
 
+def test_an_incidents_free_text_is_redacted_in_the_response(client, project_root, seams) -> None:
+    """Every field is allowlisted: the message is redacted (paths, URLs, credentials, opaque
+    tokens), and the entity, signature and payload are never served, displayed or not."""
+    sentinels = [
+        "/home/sibyl/sibyl/data/paper_state_weather_v2.json",
+        "https://hooks.slack.com/services/T000/B000/SENTINEL",
+        "api_key=SENTINEL-SECRET-1",
+        "xoxb-1111-2222-SENTINEL",
+        "c37751ce9cb79768fef3ac11aa89ec61264e070bcba3295d701b96c649c0f249",
+        "acct-SENTINEL-778899",
+    ]
+    message = (
+        f"weather book down: read {sentinels[0]} failed, see {sentinels[1]} with {sentinels[2]}"
+        f" {sentinels[3]} sha {sentinels[4]}"
+    )
+    row = list(_incident_row(1, "paper_daemon_down", "message_text", "critical"))
+    row[3] = sentinels[5]  # entity
+    row[10] = message
+    row[4] = "critical; DROP TABLE"  # not a bounded code: never echoed
+    seams["ops_db"] = _Db(
+        scripted=[("count(*) FILTER", [(1, 3)]), ("FROM incidents", [tuple(row)])]
+    )
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    res = _get(client)
+    body = json.dumps(res)
+    for s in sentinels:
+        assert s not in body, s
+    (inc,) = res["incidents"]["incidents"]
+    assert "entity" not in inc and inc["severity"] is None
+    assert inc["message"].startswith("weather book down: read <path> failed, see <url> with")
+    assert "<redacted>" in inc["message"]
+    assert set(inc) == {
+        "id",
+        "event_type",
+        "domain",
+        "severity",
+        "state",
+        "first_seen_at",
+        "last_seen_at",
+        "occurrence_count",
+        "closing",
+        "message",
+        "probe",
+        "matched_by",
+    }
+
+
+def test_the_redactor_keeps_unit_names_and_tickers() -> None:
+    text = "Paper daemon(s) not active: sibyl-paper-weather-ensemble=failed KXHIGHNY-26OCT09-B75.5"
+    assert rsi._redact(text) == text
+    assert rsi._redact("x" * 400).endswith("…") and len(rsi._redact("x" * 400) or "") == 300
+
+
 def test_pg_unreachable_hides_only_the_incidents(client, project_root, seams) -> None:
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
     d = _get(client)
@@ -1911,6 +1994,35 @@ def test_the_recorders_are_v4_and_read_in_their_own_legends(client, project_root
     assert rec["recorder"]["last_exit_meaning"] == "tripwire: stopped until tau reads the journal"
     assert rec["capture"]["last_exit_meaning"] == "skipped (NWS timeouts)"
     assert rec["recorder"]["state"]["MainPID"] == "0"
+
+
+@pytest.mark.parametrize(
+    ("unit", "meaning"),
+    [
+        (_RECORDER_RUNNING, "running (pid 4242)"),
+        ({**_RECORDER_RUNNING, "ActiveState": "activating", "MainPID": "0"}, "running"),
+        (
+            {
+                **_RECORDER_TRIPPED,
+                "ActiveState": "activating",
+                "SubState": "auto-restart",
+                "ExecMainStatus": "1",
+            },
+            "restarting after: crashed or the final write failed; restarts after 120 s",
+        ),
+    ],
+    ids=["running", "starting", "auto-restart"],
+)
+def test_a_run_in_progress_is_running_not_an_exit(
+    client, project_root, seams, unit, meaning
+) -> None:
+    """The state and the pid are read before the legend: a live run's ExecMainStatus (0 while
+    it runs) is not an exit."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert (
+        _recorders(client, seams, {rsi.RECORDER_UNIT: unit})["recorder"]["last_exit_meaning"]
+        == meaning
+    )
 
 
 @pytest.mark.parametrize(
@@ -1993,6 +2105,70 @@ def test_missing_recorder_folders_are_named_not_raised(client, project_root, sea
     rec = _recorders(client, seams, {})
     assert rec["recorder"]["files"] == {"error": "the recorder's directory is missing"}
     assert rec["capture"]["files"] == {"error": "the capture directory is missing"}
+
+
+def test_the_capture_files_are_read_within_a_byte_cap(client, project_root, seams) -> None:
+    """STOPPED is append-only: only its tail is read (the line count is then unknown, the
+    newest stamp is not); an oversized state.json is not parsed."""
+    base = project_root / "data/v4_forward/capture"
+    base.mkdir(parents=True)
+    lines = [f"20261008T17{i % 60:02d}02Z stopped: a reason {i}" for i in range(4000)]
+    lines.append("20261009T171702Z stopped: the newest")
+    (base / "STOPPED").write_text("\n".join(lines) + "\n")
+    (base / "state.json").write_text(json.dumps({"last_end": "2026-10-07", "pad": "x" * 70_000}))
+    assert (base / "STOPPED").stat().st_size > rsi._READ_CAP
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    files = _recorders(client, seams, {})["capture"]["files"]
+    assert files == {
+        "stopped": True,
+        "stopped_lines": None,
+        "stopped_last_stamp": "20261009T171702Z",
+        "last_end": None,
+    }
+
+
+# ---------------------------------------------------------------- PG thread safety
+
+
+class _OverlapProbeDb(_Db):
+    """A PG fake that measures how many transactions are open at once (each held briefly)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.active = self.peak = self.opened = 0
+        self.guard = threading.Lock()
+
+    def get_connection(self) -> Any:
+        conn = super().get_connection()
+        db = self
+
+        class Held:
+            def __enter__(self) -> Any:
+                with db.guard:
+                    db.active += 1
+                    db.opened += 1
+                    db.peak = max(db.peak, db.active)
+                time.sleep(0.05)
+                return conn
+
+            def __exit__(self, *a: Any) -> None:
+                with db.guard:
+                    db.active -= 1
+
+        return Held()
+
+
+def test_the_sections_never_use_pg_at_once(client, project_root, seams) -> None:
+    """The trips, incidents and look-1 sections run in worker threads at the same time: the
+    route's PG lock opens one transaction at a time (each on its own pooled connection)."""
+    db = _OverlapProbeDb()
+    seams["db"] = seams["ops_db"] = db
+    market = next(d for d in PRE_FIX["b_ch"] if d.startswith("1cdc8ba5c14a"))
+    seams["registry"] = _Registry(PRE_FIX["b_ch"], statuses={market: "shadow_production"})
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    d = _get(client)
+    assert d["postflip"]["holders"][0]["look1"] == {"state": "absent"}
+    assert db.opened >= 5 and db.peak == 1
 
 
 # ---------------------------------------------------------------- §9 after the flip

@@ -88,9 +88,13 @@
     if (typeof r.crit === "number") return r.crit.toFixed(6) + pendingText(r);
     return "— (" + (r.crit_reason || "no crit") + ")" + pendingText(r);
   }
-  // LIVE-1: a round whose matrix is not under #2498's rule shows its pre-rule crit, marked.
+  // LIVE-1, fail CLOSED: a crit is shown bare only when the round is positively under
+  // #2498's rule; a pre-rule crit, or one whose status could not be read, is marked.
   function pendingText(r) {
-    return r.rescore && r.rescore.pending === true ? " (re-score pending)" : "";
+    if (typeof r.crit !== "number") return "";
+    const s = r.rescore || {};
+    if (s.under_rule === true) return "";
+    return s.error || s.under_rule == null ? " (re-score pending / status unavailable)" : " (re-score pending)";
   }
   function archiveText(a) {
     if (!a) return "—";
@@ -220,12 +224,12 @@
         s.identity_in_max == null ? "—" : (s.identity_in_max ? "yes" : "no (zero se)"),
         rec.min === rec.max ? String(rec.max) : rec.min + "–" + rec.max,
         s.approved_constants ? "yes" : "no", s.baseline_missing_leg_events == null ? "—" : String(s.baseline_missing_leg_events),
-        s.pending ? (s.next_in_line ? "yes: oldest first" : "no: an older round is pending") : "—",
+        s.pending ? (s.next_in_line ? "yes: oldest first" : "no: " + (s.next_reason || "unknown")) : "—",
       ];
     });
     mount.replaceChildren(
       table(["round_at", "status", "why not under the rule", "identity events b_base = row", "identity in the max",
-        "records per θ", "G2a constants", "missing_leg_events", "next to re-score"], rows),
+        "records per θ", "G2a constants approved for this round", "missing_leg_events", "next to re-score"], rows),
       el("div", { cls: "rsi-muted", text: "Under the rule is not re-scored: a round first recorded by post-#2498 code meets it as recorded, " +
         "so re-runs are counted from the raw records. A re-score never rewrites the archived column, so §1 shows 'differs' after one." }),
     );
@@ -292,7 +296,7 @@
         ks.triggered ? pill("TRIGGERED", "fail") : pill("clear", "ok"), ks.reason || "—",
         pct(ks.drawdown_pct) + " of " + pct(ks.drawdown_limit),
         pct(ks.daily_pnl_pct) + " (limit −" + pct(ks.daily_loss_limit) + ")",
-        ks.consecutive_errors + " of " + ks.max_consecutive_errors,
+        (ks.consecutive_errors == null ? "—" : ks.consecutive_errors) + " of " + ks.max_consecutive_errors,
       ];
     });
     const kids = [table(["book", "unit", "checkpoint age", "kill switch", "reason", "drawdown vs limit",

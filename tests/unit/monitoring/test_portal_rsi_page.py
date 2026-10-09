@@ -169,17 +169,60 @@ def test_the_archive_pill_names_every_archive_state() -> None:
         assert f"a.state === {state}" in pill or f"a.state !== {state}" in pill, state
 
 
-def test_a_pending_rescore_marks_the_crit_wherever_it_is_shown() -> None:
-    """LIVE-1: a pre-rule crit is never shown bare. ``critText`` is the page's one crit
-    formatter (the hero and the rounds table both use it), and it appends the marker."""
-    js = _script(PAGE)
+def _marker_problems(js: str) -> list[str]:
+    """LIVE-1, fail closed: ``critText`` is the page's one crit formatter (hero and rounds
+    table), it appends ``pendingText``, and the ONLY bare path is a round positively under
+    the rule; an unreadable status is marked too."""
+    problems = []
     crit = js[js.index("function critText(") : js.index("function archiveText(")]
-    assert crit.count("+ pendingText(r)") == 2
-    assert 'r.rescore && r.rescore.pending === true ? " (re-score pending)" : ""' in crit
-    assert js.count(".toFixed(6)") == 1  # no second crit formatter
+    if crit.count("+ pendingText(r)") != 2:
+        problems.append("critText does not append the marker on both paths")
+    if js.count(".toFixed(6)") != 1:
+        problems.append("a second crit formatter")
+    body = crit[crit.index("function pendingText(") :] if "function pendingText(" in crit else ""
+    bare = body.count('return "";')
+    if bare != 2 or 'if (s.under_rule === true) return "";' not in body:
+        problems.append("a bare crit on a path other than under_rule === true (or a non-number)")
+    if '" (re-score pending / status unavailable)"' not in body:
+        problems.append("an unreadable status is not marked")
     hero = js[js.index("function renderHero(") : js.index("function renderHonesty(")]
     rounds = js[js.index("function renderRounds(") : js.index("function renderRescore(")]
-    assert "critText(scored)" in hero and "critText(r)" in rounds
+    if "critText(scored)" not in hero or "critText(r)" not in rounds:
+        problems.append("a crit rendered without critText")
+    return problems
+
+
+def test_a_pre_rule_crit_is_never_shown_bare() -> None:
+    assert _marker_problems(_script(PAGE)) == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ('if (s.under_rule === true) return "";', 'if (s.pending !== true) return "";'),
+        (" (re-score pending / status unavailable)", " (re-score pending)"),
+        ("return r.crit.toFixed(6) + pendingText(r);", "return r.crit.toFixed(6);"),
+    ],
+    ids=["keyed-on-pending", "unread-unmarked", "bare-number"],
+)
+def test_the_marker_check_rejects_a_bare_crit(old: str, new: str) -> None:
+    js = _script(PAGE)
+    assert js.count(old) == 1, old
+    assert _marker_problems(js.replace(old, new)) != []
+
+
+def test_next_to_rescore_renders_the_servers_reason() -> None:
+    """The page renders ``next_reason`` (older_pending / no_identity_row / no_valid_matrix),
+    never its own guess at why."""
+    js = _script(PAGE)
+    rescore = js[js.index("function renderRescore(") : js.index("function renderThetas(")]
+    assert '"no: " + (s.next_reason || "unknown")' in rescore
+    assert "an older round is pending" not in js
+
+
+def test_a_missing_error_count_is_a_dash() -> None:
+    js = _script(PAGE)
+    assert '(ks.consecutive_errors == null ? "—" : ks.consecutive_errors) + " of "' in js
 
 
 #: Each PR-1b section: its mount and the renderer that fills it.

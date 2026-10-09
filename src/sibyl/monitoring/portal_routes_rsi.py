@@ -103,6 +103,8 @@ _LAST_STABLE: dict[str, Any] | None = None
 _LAST_STABLE_LOCK = threading.Lock()
 _SCRIPTS: dict[str, ModuleType] = {}
 _SCRIPTS_LOCK = threading.Lock()
+#: One RSI PG transaction at a time, across the worker threads (``_read_only``).
+_PG_LOCK = threading.Lock()
 _CODE_SHA: str | None = None
 
 
@@ -313,8 +315,12 @@ class _UnreadableRegistry:
 @contextmanager
 def _read_only(db: Any) -> Iterator[Any]:
     """A cursor in ONE READ ONLY transaction with a statement timeout. On an autocommit
-    connection ``SET TRANSACTION`` would cover only itself, so one is refused."""
-    with db.get_connection() as conn:
+    connection ``SET TRANSACTION`` would cover only itself, so one is refused.
+
+    Thread safety: each call borrows its own connection (``SibylDatabase.get_connection`` is
+    a ``ThreadedConnectionPool``), and ``_PG_LOCK`` runs the route's transactions one at a
+    time across the worker threads, so no two sections ever use PG at once."""
+    with _PG_LOCK, db.get_connection() as conn:
         if getattr(conn, "autocommit", False) is True:
             raise RuntimeError("an autocommit connection cannot hold a READ ONLY transaction")
         with conn.cursor() as cur:
@@ -725,6 +731,16 @@ def _rescore_status(
         "under_rule": under,
         "pending": not under,
         "next_in_line": not under and row is not None and older_under,
+        # Why a pending round is not next, in the runbook's own order of checks.
+        "next_reason": None
+        if under
+        else "no_valid_matrix"
+        if not parses or not isinstance(raw, dict)
+        else "no_identity_row"
+        if row is None
+        else "older_pending"
+        if not older_under
+        else None,
         "why_not": why,
         "status": status,
         "identity12": identity[:12],
@@ -875,7 +891,14 @@ def compute_gate(
             )
         except Exception as exc:  # noqa: BLE001 — §3 fails alone; §1 and §2 still render
             logger.warning("rsi: re-score status unreadable", exc_info=True)
-            rescore = {"error": _safe_error(exc)}
+            # Fail CLOSED: compliance with the rule is not established, so the round's
+            # crit is still pre-rule as far as the page knows.
+            rescore = {
+                "error": _safe_error(exc),
+                "under_rule": None,
+                "pending": True,
+                "status": "re-score pending / status unavailable",
+            }
         if at in state_rounds:  # oldest first, over the rounds the state holds
             older_under = older_under and rescore.get("under_rule") is True
         rounds.append(
@@ -1321,11 +1344,10 @@ def _read_book(
             risk.bankroll_cents,
             risk.day_basis,
         )
-        with _KS_CACHE_LOCK:
+        with _KS_CACHE_LOCK:  # one restore per write, even across concurrent readers
             view = _KS_CACHE.get(key)
-        if view is None:
-            view = _kill_switch_view(path.read_bytes(), risk)
-            with _KS_CACHE_LOCK:
+            if view is None:
+                view = _kill_switch_view(path.read_bytes(), risk)
                 if len(_KS_CACHE) >= 32:
                     _KS_CACHE.clear()
                 _KS_CACHE[key] = view
@@ -1465,18 +1487,67 @@ def read_incidents(db: Any) -> dict[str, Any]:
         rows = list(cur.fetchall())
         cur.execute(count_sql, params)
         counts = cur.fetchone()
-    items = []
-    for row in rows:
-        item = dict(zip(_INCIDENT_COLUMNS, row, strict=True))
-        for key in ("first_seen_at", "last_seen_at"):
-            if isinstance(item[key], datetime):
-                item[key] = _iso(item[key])
-        items.append(item)
+    items = [_incident_view(dict(zip(_INCIDENT_COLUMNS, row, strict=True))) for row in rows]
     return {
         "incidents": items,
         "n_weather": None if counts is None else int(counts[0]),
         "n_active": None if counts is None else int(counts[1]),
         "limit": _INCIDENT_LIMIT,
+    }
+
+
+_REDACTIONS = (
+    (re.compile(r"https?://\S+"), "<url>"),
+    (
+        re.compile(
+            r"(?i)\b(?:api[_-]?key|token|secret|password|passwd|bearer|authorization)\b\S*"
+            r"(?:\s*[=:]\s*|\s+)\S+"
+        ),
+        "<redacted>",
+    ),
+    (re.compile(r"\bxox[abprs]-[\w-]+"), "<redacted>"),  # a Slack token
+    (re.compile(r"(?:~|\.{0,2})?/(?:[\w.@+-]+/)+[\w.@+-]*"), "<path>"),
+    # Opaque tokens: long hex, or long base64-like runs with a digit (unit names, which
+    # carry hyphens, are not matched).
+    (re.compile(r"\b[0-9a-fA-F]{32,}\b"), "<redacted>"),
+    (re.compile(r"\b(?=[A-Za-z0-9+/]*\d)[A-Za-z0-9+/]{32,}={0,2}"), "<redacted>"),
+)
+_MESSAGE_LIMIT = 300
+
+
+def _redact(text: Any) -> str | None:
+    """Free text from an incident, made safe to serve: URLs, credentials, filesystem paths
+    and long opaque tokens are replaced, and the rest is capped."""
+    if not isinstance(text, str):
+        return None
+    out: str = text
+    for pattern, mark in _REDACTIONS:
+        out = pattern.sub(mark, out)
+    return out if len(out) <= _MESSAGE_LIMIT else out[: _MESSAGE_LIMIT - 1] + "…"
+
+
+def _incident_view(item: dict[str, Any]) -> dict[str, Any]:
+    """An incident row through an allowlist: bounded codes as codes, the message redacted,
+    and no entity, signature or payload (account ids and URLs travel there)."""
+    return {
+        "id": item["id"],
+        "event_type": _safe_code(item["event_type"]),
+        "domain": _safe_code(item["domain"]),
+        "severity": _safe_code(item["severity"]),
+        "state": _safe_code(item["state"]),
+        "first_seen_at": _iso(item["first_seen_at"])
+        if isinstance(item["first_seen_at"], datetime)
+        else None,
+        "last_seen_at": _iso(item["last_seen_at"])
+        if isinstance(item["last_seen_at"], datetime)
+        else None,
+        "occurrence_count": item["occurrence_count"]
+        if isinstance(item["occurrence_count"], int)
+        else None,
+        "closing": item["closing"] is True,
+        "message": _redact(item["message"]),
+        "probe": _safe_code(item["probe"]),
+        "matched_by": _safe_code(item["matched_by"]),
     }
 
 
@@ -1532,6 +1603,13 @@ def _exit_meaning(props: dict[str, Any], legend: dict[int, str]) -> str:
         return f"not loaded ({props.get('LoadState')})"
     raw = str(props.get("ExecMainStatus", ""))
     status = int(raw) if raw.lstrip("-").isdigit() else None
+    pid = props.get("MainPID")
+    if props.get("SubState") == "auto-restart":
+        last = "unread" if status is None else legend.get(status, f"unknown exit {status}")
+        return f"restarting after: {last}"
+    if props.get("ActiveState") in ("active", "activating", "reloading", "deactivating"):
+        # A run in progress: its ExecMainStatus is not an exit yet.
+        return "running" + (f" (pid {pid})" if pid and pid != "0" else "")
     if status is None:
         return "unread"
     if not props.get("ExecMainStartTimestamp"):
@@ -1592,6 +1670,18 @@ def _recorder_files(project_root: Path, main_pid: str | None, now: datetime) -> 
     }
 
 
+_READ_CAP = 65_536
+
+
+def _read_capped(path: Path, *, tail: bool) -> tuple[bytes, bool]:
+    """At most ``_READ_CAP`` bytes of a file (its end, for an append-only log), and whether
+    it was cut."""
+    with path.open("rb") as fh:
+        size = fh.seek(0, 2)
+        fh.seek(max(0, size - _READ_CAP) if tail else 0)
+        return fh.read(_READ_CAP), size > _READ_CAP
+
+
 def _capture_files(project_root: Path) -> dict[str, Any]:
     """The capture's latch and progress: ``STOPPED`` (append-only ``<stamp> <reason>`` lines:
     only the count and the newest stamp are shown) and ``state.json``'s ``last_end``."""
@@ -1600,12 +1690,16 @@ def _capture_files(project_root: Path) -> dict[str, Any]:
         return {"error": "the capture directory is missing"}
     out: dict[str, Any] = {"stopped": (base / "STOPPED").is_file()}
     if out["stopped"]:
-        lines = [x for x in (base / "STOPPED").read_text().splitlines() if x.strip()]
+        tail, truncated = _read_capped(base / "STOPPED", tail=True)
+        lines = [x for x in tail.decode("utf-8", "replace").splitlines() if x.strip()]
+        if truncated and lines:
+            lines = lines[1:]  # the first line of a tail may be cut
         stamp = lines[-1].split(" ", 1)[0] if lines else ""
-        out["stopped_lines"] = len(lines)
+        out["stopped_lines"] = len(lines) if not truncated else None
         out["stopped_last_stamp"] = stamp if _STOPPED_STAMP_RE.fullmatch(stamp) else None
     try:
-        state = json.loads((base / "state.json").read_text())
+        head, truncated = _read_capped(base / "state.json", tail=False)
+        state = None if truncated else json.loads(head)
     except (OSError, ValueError):
         state = None
     last_end = state.get("last_end") if isinstance(state, dict) else None
