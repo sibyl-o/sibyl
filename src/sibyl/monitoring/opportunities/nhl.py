@@ -323,7 +323,13 @@ class NHLOpportunityScanner:
             return None
 
         model_prob = full.get("probability")
-        if model_prob is None or model_prob <= 0 or model_prob >= 1:
+        if full.get("should_trade") is False:
+            # The model declined the contract (#2519: NHL futures are gated off,
+            # ADR-031). Keep the market row but drop its model number, as MLB does
+            # for its uniform_prior futures. Its 0.5 placeholder would otherwise
+            # reach compute_edges and show a fake edge (+40c on a 10c ask).
+            model_prob = None
+        elif model_prob is None or model_prob <= 0 or model_prob >= 1:
             return None
 
         # Reference (sportsbook) — only for game-level moneylines
@@ -385,7 +391,7 @@ class NHLOpportunityScanner:
             yes_last_cents=int(res.last_price or 0),
             volume=int(res.volume or 0),
             open_interest=float(res.open_interest or 0),
-            model_prob=float(model_prob),
+            model_prob=float(model_prob) if model_prob is not None else None,
             model_confidence=float(full.get("confidence", 0.0) or 0.0),
             model_prob_lower=full.get("prob_lower"),
             model_prob_upper=full.get("prob_upper"),
@@ -666,6 +672,8 @@ class NHLOpportunityScanner:
     @staticmethod
     def _model_notes(full: dict[str, Any], ctype: str) -> str:
         bits: list[str] = []
+        if full.get("gated_reason"):
+            bits.append(str(full["gated_reason"]))
         if "bayesian_prob" in full:
             bits.append(f"Bayesian blend (60/40): bayes={full['bayesian_prob']:.3f}")
         if ctype in ("stanley_cup", "conference", "division"):
