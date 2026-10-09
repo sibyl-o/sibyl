@@ -348,7 +348,7 @@
           " · " + rf.files_today + " today (" + rf.today + ")" +
           (rf.by_running_pid ? " · " + rf.by_running_pid[0] + " of " + rf.by_running_pid[1] + " by the running pid" : "")],
       [c.unit, unitText(c.state), c.last_exit_meaning,
-        (cf.error ? cf.error : (cf.stopped ? "STOPPED latched (" + cf.stopped_lines + " line(s), newest " + (cf.stopped_last_stamp || "?") + ")" : "not stopped") +
+        (cf.error ? cf.error : (cf.stopped ? "STOPPED latched (" + (cf.stopped_lines == null ? "—" : cf.stopped_lines) + " line(s), newest " + (cf.stopped_last_stamp || "?") + ")" : "not stopped") +
           " · last_end " + (cf.last_end || "—")) + " · timer next " + day(tm.next) + ", last " + day(tm.last)],
     ];
     mount.replaceChildren(

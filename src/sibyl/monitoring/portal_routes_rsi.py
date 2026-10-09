@@ -897,6 +897,8 @@ def compute_gate(
                 "error": _safe_error(exc),
                 "under_rule": None,
                 "pending": True,
+                "next_in_line": False,
+                "next_reason": "status_unavailable",
                 "status": "re-score pending / status unavailable",
             }
         if at in state_rounds:  # oldest first, over the rounds the state holds
@@ -1496,16 +1498,29 @@ def read_incidents(db: Any) -> dict[str, Any]:
     }
 
 
+#: Credential words: a key may carry ``PREFIX_`` segments and a ``_suffix`` (KALSHI_API_KEY,
+#: SIBYL_SLACK_TOKEN, secret_key, tokens); only ``key=value`` / ``key: value`` is redacted.
+_CREDENTIAL = (
+    r"(?:private_?keys?|access_?keys?|api_?keys?|keys?|tokens?|secrets?|passwords?|passwd|pwd"
+    r"|credentials?|authorization|auth)"
+)
 _REDACTIONS = (
-    (re.compile(r"https?://\S+"), "<url>"),
+    # Any scheme's URL (postgresql://user:pass@host, https://hooks...).
+    (re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+"), "<url>"),
+    # An Authorization scheme's value.
+    (re.compile(r"(?i)\b(?:bearer|basic)\s+\S+"), "<redacted>"),
+    # Known token shapes: GitHub, OpenAI-style keys, Slack.
     (
         re.compile(
-            r"(?i)\b(?:api[_-]?key|token|secret|password|passwd|bearer|authorization)\b\S*"
-            r"(?:\s*[=:]\s*|\s+)\S+"
+            r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}"
+            r"|xox[abprs]-[\w-]+)"
         ),
         "<redacted>",
     ),
-    (re.compile(r"\bxox[abprs]-[\w-]+"), "<redacted>"),  # a Slack token
+    (
+        re.compile(rf"(?i)\b(?:[A-Za-z0-9]+_)*{_CREDENTIAL}[A-Za-z0-9_]*\s*[=:]\s*\S+"),
+        "<redacted>",
+    ),
     (re.compile(r"(?:~|\.{0,2})?/(?:[\w.@+-]+/)+[\w.@+-]*"), "<path>"),
     # Opaque tokens: long hex, or long base64-like runs with a digit (unit names, which
     # carry hyphens, are not matched).

@@ -220,6 +220,11 @@ def test_next_to_rescore_renders_the_servers_reason() -> None:
     assert "an older round is pending" not in js
 
 
+def test_a_truncated_stopped_count_is_a_dash() -> None:
+    js = _script(PAGE)
+    assert '(cf.stopped_lines == null ? "—" : cf.stopped_lines) + " line(s)' in js
+
+
 def test_a_missing_error_count_is_a_dash() -> None:
     js = _script(PAGE)
     assert '(ks.consecutive_errors == null ? "—" : ks.consecutive_errors) + " of "' in js

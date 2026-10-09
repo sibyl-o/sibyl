@@ -1623,6 +1623,10 @@ def test_a_rescore_failure_leaves_the_round_standing(
     (r,) = _get(client)["rounds"]
     assert r["rescore"]["error"].startswith("internal error")
     assert (r["rescore"]["under_rule"], r["rescore"]["pending"]) == (None, True)
+    assert (r["rescore"]["next_in_line"], r["rescore"]["next_reason"]) == (
+        False,
+        "status_unavailable",
+    )
     assert r["rescore"]["status"] == "re-score pending / status unavailable"
     assert r["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
 
@@ -1926,6 +1930,35 @@ def test_an_incidents_free_text_is_redacted_in_the_response(client, project_root
     assert "entity" not in inc and inc["severity"] is None
     assert inc["message"].startswith("weather book down: read <path> failed, see <url> with")
     assert "<redacted>" in inc["message"]
+
+
+#: The delta read's seven leaks (tau, 2a00baad7): each input, and the secret it carries.
+_LEAKS = [
+    ("KALSHI_API_KEY=abcd1234 rejected", "abcd1234"),
+    ("SIBYL_SLACK_TOKEN=xyz987", "xyz987"),
+    ("Authorization: Bearer eyJhbGciOi.abc.def", "eyJhbGciOi"),
+    ("postgresql://sibyl:hunter2@127.0.0.1:5432/sibyl", "hunter2"),
+    ("ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "A1b2C3d4E5f6"),
+    ("tokens=abc123", "abc123"),
+    ("secret_key: abc123", "abc123"),
+]
+
+
+@pytest.mark.parametrize(("text", "secret"), _LEAKS, ids=[s for _, s in _LEAKS])
+def test_a_credential_in_an_incident_message_never_reaches_the_response(
+    client, project_root, seams, text, secret
+) -> None:
+    row = list(_incident_row(1, "system", "probe"))
+    row[10] = f"weather probe failed: {text} (retrying)"
+    seams["ops_db"] = _Db(
+        scripted=[("count(*) FILTER", [(1, 1)]), ("FROM incidents", [tuple(row)])]
+    )
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    res = _get(client)
+    assert secret not in json.dumps(res)
+    (inc,) = res["incidents"]["incidents"]
+    assert inc["message"].startswith("weather probe failed: <")
+    assert inc["message"].endswith("(retrying)")
     assert set(inc) == {
         "id",
         "event_type",
@@ -1945,6 +1978,8 @@ def test_an_incidents_free_text_is_redacted_in_the_response(client, project_root
 def test_the_redactor_keeps_unit_names_and_tickers() -> None:
     text = "Paper daemon(s) not active: sibyl-paper-weather-ensemble=failed KXHIGHNY-26OCT09-B75.5"
     assert rsi._redact(text) == text
+    plain = "monkey=1 turkey: 2 the key round is next; task-1234 failed"
+    assert rsi._redact(plain) == plain  # a credential word inside a word is not a key
     assert rsi._redact("x" * 400).endswith("…") and len(rsi._redact("x" * 400) or "") == 300
 
 
