@@ -14,6 +14,9 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
 - **Endpoints** (all `portal_routes.py`):
   `/api/portal/{futures,dx-live,festina/ocaml-outputs,rolling-ic,calendar/24h,lessons/embeddings_status,deep-hedger}`.
   Page `/portal/futures` (nav `g u`).
+- **RSI page** (`portal_routes_rsi.py`): `/api/portal/rsi/weather`, page `rsi` (nav `g n`; Promotion
+  moved to `g j`, because `g g` can never fire). Reads the gate's own judgement only (`paired_streak`'s
+  `judged`, the PG `family_run` archive): never recompute a crit, bound or streak in the route.
 - **Boot-composite endpoints** (mirror `/api/portal/tomorrow`; #1062):
   `/api/portal/{live,festina,chatops/overview}` fan each page's per-page boot
   XHR (was 13-14 cold fetches) into ONE in-process response with per-section
