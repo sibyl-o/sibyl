@@ -142,19 +142,25 @@ def _state(rounds: dict[str, dict[str, Any]], *, matrices: bool = True) -> dict[
 
 
 class _Registry:
-    def __init__(self, digests: list[str], *, broken: bool = False) -> None:
+    def __init__(
+        self, digests: list[str], *, broken: bool = False, statuses: dict[str, str] | None = None
+    ) -> None:
         self.digests, self.broken = sorted(digests), broken
+        self.statuses = dict(statuses or {})
+        self.reads = 0
 
     def list_all(self, domain: str | None = None) -> list[Any]:
+        self.reads += 1
         if self.broken:
             raise RuntimeError("the registry is unreachable")
         return [
             SimpleNamespace(
                 model_id=_name(d),
                 domain="weather",
+                version=1,
                 tags=[wp.FAMILY_TAG],
                 metrics={"config_hash": d},
-                status="experimental",
+                status=self.statuses.get(d, "experimental"),
             )
             for d in self.digests
         ]
@@ -971,6 +977,27 @@ def test_a_slow_gate_read_times_out_and_its_result_serves_the_next_read(
     assert first["rounds"] == {"error": "timeout: the gate read did not finish in 0 s"}
     assert second["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
     assert calls == ["compute"]
+
+
+def test_a_registry_status_move_invalidates_the_cache(client, project_root, seams) -> None:
+    """F6: a flip moves a θ's status, not its digest."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    flipped = sorted(PRE_FIX["b_ch"])[0]
+    first = {t["digest"]: t["registry_status"] for t in _get(client)["thetas"]}
+    assert first[flipped] == "experimental"
+    seams["registry"] = _Registry(PRE_FIX["b_ch"], statuses={flipped: "shadow_production"})
+    after = {t["digest"]: t["registry_status"] for t in _get(client)["thetas"]}
+    assert after[flipped] == "shadow_production"
+    assert {s for d, s in after.items() if d != flipped} == {"experimental"}
+
+
+def test_the_gate_reads_the_registry_rows_the_key_hashed(client, project_root, seams) -> None:
+    """F2: one registry read per acquisition. K, the digests and the statuses come from the
+    rows the cache key hashed, never from a second read at compute time."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    d = _get(client)
+    assert seams["registry"].reads == 1
+    assert d["provenance"]["k"] == 12 and d["provenance"]["n_registry_rows"] == 12
 
 
 def test_a_digest_less_family_row_invalidates_the_cache(client, project_root, seams) -> None:
