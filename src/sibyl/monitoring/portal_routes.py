@@ -4042,6 +4042,130 @@ def _read_dx_live() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# PR-S: the gates on the merge, CI-rerun and clear-killswitch buttons
+# ---------------------------------------------------------------------------
+#
+# Each returns why its button is refused, or None, and the endpoint answers 409 with
+# that text. Every gate fails CLOSED: an oracle that cannot answer refuses.
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+_SAFE_MERGE = _REPO_ROOT / "scripts" / "safe-merge.sh"
+_ACTION_PREDICATES = _REPO_ROOT / "scripts" / "_claude_action_predicates.py"
+#: Run states in which CI holds the shared runners: CI runs one at a time.
+_CI_BUSY_STATES = frozenset({"in_progress", "queued", "waiting", "pending", "requested"})
+_action_predicates_module: Any = None
+
+
+def _quiet_window_refusal(action: str) -> str | None:
+    """Why ``action`` may not run now (a quiet window holds), or None."""
+    from sibyl.monitoring import merge_windows
+
+    window = merge_windows.quiet_window_at(merge_windows.utcnow())
+    if window is None:
+        return None
+    return f"refused: {action} is not allowed inside {window.describe()}"
+
+
+def _action_predicates() -> Any:
+    """The merge predicate's own module (``scripts/_claude_action_predicates.py``), so
+    the dashboard judges a panel verdict exactly as the PreToolUse hook does. Loaded by
+    path once; its import puts ``scripts/`` on ``sys.path`` for its sibling, and that
+    is undone, so the dashboard's import path is unchanged."""
+    global _action_predicates_module
+    if _action_predicates_module is None:
+        import importlib.util
+        import sys
+
+        spec = importlib.util.spec_from_file_location(
+            "_sibyl_dashboard_action_predicates", _ACTION_PREDICATES
+        )
+        if spec is None or spec.loader is None:
+            raise ImportError(f"cannot load {_ACTION_PREDICATES}")
+        module = importlib.util.module_from_spec(spec)
+        # Registered before it runs: its dataclasses resolve their module through
+        # sys.modules, and an unregistered one raises inside @dataclass.
+        sys.modules[spec.name] = module
+        saved = list(sys.path)
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            sys.modules.pop(spec.name, None)
+            raise
+        finally:
+            sys.path[:] = saved
+        _action_predicates_module = module
+    return _action_predicates_module
+
+
+async def _gh_json(args: list[str], *, timeout: float) -> tuple[Any, str]:
+    """``gh <args>`` parsed as JSON: ``(data, "ok")``, or ``(None, why)``."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "gh", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+    except FileNotFoundError:
+        return None, "gh CLI not installed"
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return None, f"gh {' '.join(args[:2])}: timeout"
+    if proc.returncode != 0:
+        tail = (err or b"").decode("utf-8", errors="replace").strip()[:200]
+        return None, tail or f"gh exited {proc.returncode}"
+    try:
+        return json.loads(out), "ok"
+    except ValueError:
+        return None, "gh returned non-JSON"
+
+
+async def _panel_verdict_refusal(pr_number: int) -> tuple[str | None, str]:
+    """``(refusal, head)``: why PR ``pr_number`` may not merge on its PANEL-VERDICT
+    record (None when it may), and the full head sha the verdict names."""
+    data, why = await _gh_json(
+        ["pr", "view", str(pr_number), "--repo", "sibyl-o/sibyl",
+         "--json", "headRefOid,number,comments,reviews"],
+        timeout=20.0,
+    )  # fmt: skip
+    if not isinstance(data, dict):
+        return f"refused: PR #{pr_number}'s panel record cannot be read ({why})", ""
+    try:
+        passes, short, reason = _action_predicates().panel_verdict_for_head(data)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run refuses
+        return f"refused: the panel-verdict check could not run ({_safe_error(exc)})", ""
+    if not passes:
+        return (
+            f"refused: PR #{pr_number} has no MERGEABLE panel verdict for head {short}: {reason}",
+            "",
+        )
+    return None, str(data.get("headRefOid") or "")
+
+
+async def _ci_busy_refusal() -> str | None:
+    """Why CI may not be re-queued now (another run holds the runners), or None."""
+    data, why = await _gh_json(
+        ["run", "list", "--repo", "sibyl-o/sibyl", "--limit", "50",
+         "--json", "databaseId,status,workflowName,headBranch"],
+        timeout=15.0,
+    )  # fmt: skip
+    if not isinstance(data, list):
+        return f"refused: whether CI is busy cannot be told ({why}); CI runs one at a time"
+    busy = [r for r in data if isinstance(r, dict) and r.get("status") in _CI_BUSY_STATES]
+    if not busy:
+        return None
+    named = ", ".join(
+        f"{r.get('workflowName')} #{r.get('databaseId')} ({r.get('status')}, {r.get('headBranch')})"
+        for r in busy[:3]
+    )
+    more = f" and {len(busy) - 3} more" if len(busy) > 3 else ""
+    return (
+        f"refused: another CI run is in progress ({named}{more}); CI runs one at a time "
+        "on the shared runners"
+    )
+
+
+# ---------------------------------------------------------------------------
 # Router builder
 # ---------------------------------------------------------------------------
 
@@ -4300,7 +4424,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         body: dict[str, Any] = Body(default_factory=dict),
         _role: Role = require_role(Role.ADMIN),
     ) -> dict[str, Any]:
-        """Clear an active kill switch (operator override)."""
+        """Clear an active kill switch (operator override).
+
+        Refused (409) for a weather book (``check_r3.BOOKS``): its kill switch is reset
+        only through #2501's gated path, which finds the book from its unit and rebases
+        behind safety gates. The refusal comes before the rate limit, so it spends none.
+        """
         strategy = (body.get("strategy") or "").strip()
         reason = (body.get("reason") or "operator_cleared_via_portal").strip()
         if not strategy:
@@ -4310,6 +4439,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 status_code=400,
                 detail="strategy must be alphanumeric + _-.; max 64 chars",
             )
+        from sibyl.monitoring.strategy_kill_switch import weather_clear_refusal
+
+        weather_refusal = weather_clear_refusal(strategy)
+        if weather_refusal is not None:
+            raise HTTPException(status_code=409, detail=weather_refusal)
         cooldown = _check_halt_cooldown(strategy, "clear")
         if cooldown is not None:
             raise HTTPException(
@@ -5078,9 +5212,16 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         trigger downstream side effects (deploy jobs, notifications).
         Returns ``{ok, message, run_id}``; the frontend invalidates
         the run-detail cache and polls the main payload for refresh.
+
+        Refused (409) inside a merge quiet window (``merge_windows``) and while
+        another run is in progress or queued: the runners are shared, and CI runs one
+        at a time. A run list that cannot be read refuses too.
         """
         import asyncio as _asyncio
 
+        refusal = _quiet_window_refusal("re-running CI") or await _ci_busy_refusal()
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
         try:
             proc = await _asyncio.create_subprocess_exec(
                 "gh",
@@ -5150,37 +5291,52 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         pr_number: int,
         _role: Role = require_role(Role.ADMIN),
     ) -> dict[str, Any]:
-        """Squash-merge a PR (ADMIN only) iff CI is green + mergeable.
+        """Squash-merge a PR (ADMIN only) through ``scripts/safe-merge.sh``.
 
-        Thin wrapper around ``gh pr merge --squash``. We require ADMIN
-        because merging has irrevocable side effects (the squash commit
-        landing on main triggers downstream deploy hooks via the
-        post-receive pipeline). Returns ``{ok, message, pr_number}``;
-        the frontend invalidates both PR caches and re-polls.
+        Merging is irrevocable, and a merge to main is a deploy: gmk pulls main and
+        its post-merge hook restarts the stale daemons. So, in order:
+
+        1. refused (409) inside a merge quiet window (``merge_windows``);
+        2. refused (409) unless the PR carries an allowlisted ``PANEL-VERDICT:
+           MERGEABLE`` record for its CURRENT head, judged by the PreToolUse merge
+           predicate's own ``panel_verdict_for_head`` (unset ``SIBYL_PANEL_AUTHORS`` or
+           an unreadable PR refuses: fail closed);
+        3. ``safe-merge.sh <n> -- --match-head-commit <that head> --delete-branch``:
+           safe-merge refuses unless the PR's blocking checks are green, and the pin
+           refuses if the head moved after the verdict was read.
+
+        Returns ``{ok, message, pr_number}``; the frontend invalidates both PR caches
+        and re-polls.
         """
         import asyncio as _asyncio
 
+        head = ""
+        refusal = _quiet_window_refusal("a merge to main")
+        if refusal is None:
+            refusal, head = await _panel_verdict_refusal(pr_number)
+        if refusal is not None:
+            raise HTTPException(status_code=409, detail=refusal)
         try:
             proc = await _asyncio.create_subprocess_exec(
-                "gh",
-                "pr",
-                "merge",
+                str(_SAFE_MERGE),
                 str(pr_number),
-                "--repo",
-                "sibyl-o/sibyl",
-                "--squash",
+                "--",
+                "--match-head-commit",
+                head,
                 "--delete-branch",
+                cwd=str(_REPO_ROOT),
+                env={**os.environ, "GH_REPO": "sibyl-o/sibyl"},
                 stdout=_asyncio.subprocess.PIPE,
-                stderr=_asyncio.subprocess.PIPE,
+                stderr=_asyncio.subprocess.STDOUT,
             )
             try:
-                _out, err_b = await _asyncio.wait_for(proc.communicate(), timeout=30.0)
+                out_b, _err = await _asyncio.wait_for(proc.communicate(), timeout=60.0)
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
                 return {
                     "ok": False,
-                    "message": "gh pr merge: timeout",
+                    "message": "safe-merge: timeout",
                     "pr_number": pr_number,
                 }
             if proc.returncode == 0:
@@ -5188,16 +5344,20 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 _PR_DETAIL_CACHE.clear()
                 return {
                     "ok": True,
-                    "message": "merged + branch deleted",
+                    "message": f"merged at head {head[:7]} + branch deleted",
                     "pr_number": pr_number,
                 }
             return {
                 "ok": False,
-                "message": err_b.decode("utf-8", errors="replace")[:200],
+                "message": (out_b or b"").decode("utf-8", errors="replace").strip()[-300:],
                 "pr_number": pr_number,
             }
         except FileNotFoundError:
-            return {"ok": False, "message": "gh CLI not installed", "pr_number": pr_number}
+            return {
+                "ok": False,
+                "message": f"{_SAFE_MERGE.name} or the gh CLI not found",
+                "pr_number": pr_number,
+            }
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "message": _safe_error(exc), "pr_number": pr_number}
 

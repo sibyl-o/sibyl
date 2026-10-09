@@ -1757,15 +1757,24 @@ class TestCICDRerunFailed:
         app = create_app(project_root)
         client = TestClient(app)
 
-        # Patch the subprocess so we don't actually shell to gh.
+        # Patch the subprocess so we don't actually shell to gh. The rerun first asks
+        # `gh run list` whether CI is busy (PR-S), so that call answers an idle list,
+        # and the clock is pinned outside the merge quiet windows.
         from sibyl.monitoring import portal_routes
 
+        monkeypatch.setattr(
+            "sibyl.monitoring.merge_windows.utcnow",
+            lambda: datetime(2026, 10, 7, 10, 0, tzinfo=UTC),
+        )
+
         async def fake_exec(*args, **kwargs):  # noqa: ARG001
+            out = b"[]" if args[1:3] == ("run", "list") else b"queued"
+
             class _Fake:
                 returncode = 0
 
                 async def communicate(self):
-                    return (b"queued", b"")
+                    return (out, b"")
 
                 def kill(self):
                     pass

@@ -3710,6 +3710,12 @@ paths:
     post:
       tags: [admin-mutations, risk]
       summary: Clear an active kill switch
+      description: |
+        Clears the strategy's halt file and its paper-state `kill_switch.triggered`.
+        REFUSED (409) for a weather book (`scripts/check_r3.py` `BOOKS`), in any spelling
+        (book, ledger domain, `paper_<x>`, checkpoint stem, or any name containing
+        "weather"): a weather book's kill switch is reset only through #2501's gated
+        path, `scripts/paper_killswitch_daily_reset.py`. A refusal spends no rate limit.
       requestBody:
         required: true
         content:
@@ -3725,6 +3731,8 @@ paths:
                 $ref: '#/components/schemas/OkResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/portal/approve-rec:
     post:
@@ -3915,11 +3923,18 @@ paths:
   /api/portal/prs/{pr_number}/merge:
     post:
       tags: [portal]
-      summary: Squash-merge a PR (operator-gated)
+      summary: Squash-merge a PR through safe-merge (operator-gated)
       description: |
-        Proxy to `gh pr merge <pr_number> --squash --delete-branch`.
-        Added in PR #273 so operators can merge from the dashboard.
-        Returns the GitHub API response payload verbatim.
+        Runs `scripts/safe-merge.sh <pr_number> -- --match-head-commit <head>
+        --delete-branch` (safe-merge refuses unless the PR's blocking checks are green;
+        the pin refuses if the head moved). Before that it REFUSES (409):
+        - inside a merge quiet window (12:30-17:00Z daily; Sun 20:00 - Mon 04:30
+          America/New_York);
+        - unless an author in `SIBYL_PANEL_AUTHORS` posted `PANEL-VERDICT: MERGEABLE
+          head=<sha>` for the PR's CURRENT head (judged by the merge predicate's own
+          `panel_verdict_for_head`; an unset allowlist or an unreadable PR refuses).
+        Returns `{ok, message, pr_number}`; a safe-merge refusal is `ok: false` with
+        its output's tail.
       parameters:
         - in: path
           name: pr_number
@@ -3931,6 +3946,8 @@ paths:
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
+        '409':
+          $ref: '#/components/responses/Conflict'
         '4XX':
           description: gh CLI error or merge precondition failure
 
@@ -3976,6 +3993,10 @@ paths:
       description: |
         Trigger GitHub Actions "rerun failed jobs" for a specific run.
         Useful for transient flakes that don't warrant a full rerun.
+        REFUSED (409) inside a merge quiet window (12:30-17:00Z daily; Sun 20:00 -
+        Mon 04:30 America/New_York) and while another run is in progress or queued
+        (CI runs one at a time on the shared runners); a run list that cannot be read
+        refuses too.
       security:
         - APIKeyHeader: []
       parameters:
@@ -3989,6 +4010,8 @@ paths:
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
+        '409':
+          $ref: '#/components/responses/Conflict'
 
   /api/portal/dispatch/list:
     get:
