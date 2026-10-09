@@ -32,6 +32,8 @@ hypothetical PnL in cents (notional $10,000 per +1 unit; the constant
 from __future__ import annotations
 
 import logging
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
 
@@ -41,8 +43,9 @@ from typing import Any, Protocol
 # (`MISSING — monkeypatch.setattr target no longer exists`).
 from psycopg2.extras import execute_values
 
+from sibyl.civil import Basis, civil_day
 from sibyl.db import SibylDatabase, get_db
-from sibyl.trading.festina.forward_returns import excess_forward_return
+from sibyl.trading.festina.forward_returns import _load_date_close, excess_forward_return
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,119 @@ VERDICT_WEIGHTS: dict[str, float] = {
     "EXIT": -1.0,
 }
 
+# A due row whose excess return cannot be computed stays ``matured = FALSE``
+# and the next sweep retries it (#2515). The timer fires before the equity
+# price ingest, so a row is normally unpriced on the day it falls due. After
+# this many days past its horizon the sweep stops retrying and closes the row
+# ``matured = TRUE`` with a NULL excess: the ticker's series ended (delisting,
+# rename, acquisition). Never while the benchmark itself lacks the exit bar —
+# that is our outage, not the ticker's.
+NO_PRICE_GIVE_UP_DAYS = 30
+
+# A matured row with no excess is, by construction, one the sweep closed
+# without a price; no other writer sets ``matured = TRUE``. Readers count it
+# with this predicate (no schema column carries the status).
+NO_PRICE_CLOSED_SQL = "matured AND excess_return_pct IS NULL"
+
+# The maturity sweep is daily. Rows due (since 00:00 UTC) for longer than this
+# that no sweep has touched in this long mean the sweep is not running (#2515).
+SWEEP_STALE_AFTER = timedelta(hours=26)
+
+
+@dataclass
+class MaturitySweep:
+    """What one maturity sweep did, per ticker for the rows it could not price."""
+
+    as_of: date
+    due: int = 0
+    priced: int = 0
+    # Left matured = FALSE for lack of a price; retried by the next sweep.
+    unpriced: Counter[str] = field(default_factory=Counter)
+    # Closed matured = TRUE with no price, NO_PRICE_GIVE_UP_DAYS past horizon.
+    gave_up: Counter[str] = field(default_factory=Counter)
+
+    @property
+    def matured(self) -> int:
+        return self.priced + sum(self.gave_up.values())
+
+    def summary(self, top_n: int = 10) -> str:
+        return (
+            f"as_of={self.as_of} due={self.due} matured={self.matured} "
+            f"(priced {self.priced}, closed without a price {sum(self.gave_up.values())}); "
+            f"left unmatured for lack of price {sum(self.unpriced.values())}"
+            f"{_top(self.unpriced, top_n)}"
+        )
+
+
+def _top(counts: Counter[str], top_n: int) -> str:
+    if not counts:
+        return ""
+    shown = ", ".join(f"{t} {n}" for t, n in counts.most_common(top_n))
+    more = len(counts) - top_n
+    return f" [{shown}{f', +{more} more ticker(s)' if more > 0 else ''}]"
+
+
+def maturity_sweep_state(
+    *,
+    due_unmatured: int,
+    oldest_due_date: date | None,
+    last_swept_at: datetime | None,
+    now: datetime,
+) -> str:
+    """``idle`` (nothing due), ``ok``, or ``not_running`` (#2515).
+
+    ``last_swept_at`` is the newest ``updated_at`` the sweep wrote: it stamps
+    every due row it examines, matured or retried. Rows due for less than
+    ``SWEEP_STALE_AFTER`` are waiting for their first scheduled sweep.
+    """
+    if due_unmatured <= 0 or oldest_due_date is None:
+        return "idle"
+    due_since = datetime.combine(oldest_due_date, datetime.min.time(), tzinfo=UTC)
+    if now - due_since <= SWEEP_STALE_AFTER:
+        return "ok"
+    if last_swept_at is not None and now - last_swept_at <= SWEEP_STALE_AFTER:
+        return "ok"
+    return "not_running"
+
+
+def maturity_status(
+    cur: Any, *, now: datetime, horizon: int, cohort: str = COHORT_FESTINA
+) -> dict[str, Any]:
+    """Read the sweep's liveness from ``festina_shadow_pnl`` (one aggregate).
+
+    ``matured_n`` counts the panel's own (cohort, horizon) rows with a P&L —
+    uncapped, unlike the chart series.
+    """
+    cur.execute(
+        f"""
+        SELECT
+            count(*) FILTER (WHERE NOT matured
+                             AND entry_date + horizon_days <= %(today)s) AS due_unmatured,
+            min(entry_date + horizon_days) FILTER (WHERE NOT matured
+                             AND entry_date + horizon_days <= %(today)s) AS oldest_due,
+            max(updated_at) FILTER (WHERE updated_at > created_at) AS last_swept_at,
+            count(*) FILTER (WHERE {NO_PRICE_CLOSED_SQL}) AS no_price_closed,
+            count(*) FILTER (WHERE matured AND cohort = %(cohort)s
+                             AND horizon_days = %(horizon)s
+                             AND hypothetical_pnl_cents IS NOT NULL) AS matured_n
+        FROM festina_shadow_pnl
+        """,
+        # UTC: the sweep's own due rule (``as_of`` defaults to the UTC day).
+        {"today": civil_day(now, Basis.INTERNAL_UTC), "cohort": cohort, "horizon": horizon},
+    )
+    due, oldest, last, no_price, matured_n = cur.fetchone() or (0, None, None, 0, 0)
+    return {
+        "state": maturity_sweep_state(
+            due_unmatured=int(due or 0), oldest_due_date=oldest, last_swept_at=last, now=now
+        ),
+        "due_unmatured": int(due or 0),
+        "oldest_due_date": oldest.isoformat() if oldest else None,
+        "last_swept_at": last.isoformat() if last else None,
+        "no_price_closed": int(no_price or 0),
+        "matured_n": int(matured_n or 0),
+        "stale_after_hours": int(SWEEP_STALE_AFTER.total_seconds() // 3600),
+    }
+
 
 class _PriceStore(Protocol):
     """Structural type for the price-store argument."""
@@ -98,9 +214,9 @@ class FestinaShadowPnL:
 
     - :meth:`mature` walks rows where ``entry_date + horizon_days`` has
       passed and ``matured = FALSE``, fills in the exit-price + excess
-      return + hypothetical-PnL, then flips the flag. Idempotent — safe
-      to invoke daily, even if the previous run already matured some
-      rows.
+      return + hypothetical-PnL, then flips the flag. A row it cannot
+      price stays unmatured and is retried (see ``NO_PRICE_GIVE_UP_DAYS``).
+      Idempotent — safe to invoke daily.
     """
 
     def __init__(
@@ -233,16 +349,27 @@ class FestinaShadowPnL:
     # ─── Maturing ─────────────────────────────────────────────
 
     def mature(self, as_of: date | None = None) -> int:
+        """Run one maturity sweep; return the rows that transitioned to matured
+        (priced, plus any closed without a price). See :meth:`sweep`."""
+        return self.sweep(as_of).matured
+
+    def sweep(self, as_of: date | None = None, *, write: bool = True) -> MaturitySweep:
         """Fill exit-price + excess-return + hypothetical-PnL for any rows
         whose horizon clock has elapsed AND matured = FALSE.
 
-        Idempotent — uses the `matured = FALSE` filter so re-running on
-        the same day is a no-op for already-filled rows.
+        A row whose excess return cannot be computed is left ``matured =
+        FALSE`` and retried by the next sweep (#2515) — until
+        ``NO_PRICE_GIVE_UP_DAYS`` past its horizon, when it is closed with
+        a NULL excess, provided the benchmark has a bar on/after the exit
+        date. Every retried row gets ``updated_at`` stamped: that is the
+        sweep's heartbeat for the dashboard's liveness check.
 
-        Returns the number of rows that transitioned to matured.
+        ``write=False`` computes the same result without any UPDATE (the
+        CLI's ``--dry-run``).
         """
         if as_of is None:
             as_of = datetime.now(tz=UTC).date()
+        result = MaturitySweep(as_of=as_of)
 
         # Pull all pending rows. Filtering server-side; the partial index
         # `festina_shadow_pnl_pending_idx` makes the scan tight.
@@ -262,9 +389,12 @@ class FestinaShadowPnL:
 
         if not pending:
             logger.info("festina mature: no pending rows at %s", as_of)
-            return 0
+            return result
+        result.due = len(pending)
+        benchmark_last = self._last_bar(self._benchmark)
 
         updates: list[tuple[Any, ...]] = []
+        retried: list[tuple[Any, ...]] = []
         for run_id, ticker, cohort, horizon_days, entry_date, entry_cents, verdict in pending:
             try:
                 excess = excess_forward_return(
@@ -283,10 +413,21 @@ class FestinaShadowPnL:
                 )
                 excess = None
 
+            exit_date = entry_date + timedelta(days=horizon_days)
+            if excess is None:
+                give_up_on = exit_date + timedelta(days=NO_PRICE_GIVE_UP_DAYS)
+                exit_bar = datetime.combine(exit_date, datetime.min.time(), tzinfo=UTC)
+                if as_of < give_up_on or benchmark_last is None or benchmark_last < exit_bar:
+                    result.unpriced[ticker] += 1
+                    retried.append((run_id, ticker, cohort, horizon_days))
+                    continue
+                result.gave_up[ticker] += 1
+            else:
+                result.priced += 1
+
             # Exit price — best-effort; row matures even if we can only
             # compute excess return (the benchmark-adjusted view), since
             # that's the primary attribution signal.
-            exit_date = entry_date + timedelta(days=horizon_days)
             exit_cents = self._close_price_cents(ticker, exit_date)
 
             weight = VERDICT_WEIGHTS.get(verdict or "HOLD", 0.0)
@@ -339,33 +480,61 @@ class FestinaShadowPnL:
                 )
             )
 
-        # Bulk UPDATE — one round-trip per row via executemany is fine
-        # at the typical run scale (a few hundred rows per maturity day).
-        with self.db.transaction() as conn:
-            with conn.cursor() as cur:
-                cur.executemany(
-                    """
-                    UPDATE festina_shadow_pnl
-                    SET exit_price_cents       = %s,
-                        benchmark_return_pct   = %s,
-                        excess_return_pct      = %s,
-                        hypothetical_pnl_cents = %s,
-                        net_pnl_cents          = %s,
-                        turnover_cost_cents    = %s,
-                        matured                = TRUE,
-                        updated_at             = now()
-                    WHERE run_id       = %s
-                      AND ticker       = %s
-                      AND cohort       = %s
-                      AND horizon_days = %s
-                    """,
-                    updates,
-                )
+        if write:
+            # Bulk UPDATE — one round-trip per row via executemany is fine
+            # at the typical run scale (a few hundred rows per maturity day).
+            with self.db.transaction() as conn:
+                with conn.cursor() as cur:
+                    if updates:
+                        cur.executemany(
+                            """
+                            UPDATE festina_shadow_pnl
+                            SET exit_price_cents       = %s,
+                                benchmark_return_pct   = %s,
+                                excess_return_pct      = %s,
+                                hypothetical_pnl_cents = %s,
+                                net_pnl_cents          = %s,
+                                turnover_cost_cents    = %s,
+                                matured                = TRUE,
+                                updated_at             = now()
+                            WHERE run_id       = %s
+                              AND ticker       = %s
+                              AND cohort       = %s
+                              AND horizon_days = %s
+                            """,
+                            updates,
+                        )
+                    if retried:
+                        cur.executemany(
+                            """
+                            UPDATE festina_shadow_pnl SET updated_at = now()
+                            WHERE run_id = %s AND ticker = %s
+                              AND cohort = %s AND horizon_days = %s
+                            """,
+                            retried,
+                        )
 
-        logger.info("festina mature: matured %d rows at %s", len(updates), as_of)
-        return len(updates)
+        logger.info("festina mature: %s%s", "" if write else "(dry-run) ", result.summary())
+        if result.gave_up:
+            logger.warning(
+                "festina mature: closed %d rows without a price, %d+ days past horizon%s",
+                sum(result.gave_up.values()),
+                NO_PRICE_GIVE_UP_DAYS,
+                _top(result.gave_up, 10),
+            )
+        return result
 
     # ─── Helpers ──────────────────────────────────────────────
+
+    def _last_bar(self, ticker: str) -> datetime | None:
+        """``ticker``'s newest bar, keyed exactly as ``excess_forward_return``
+        keys it (UTC midnight of the bar's date); None if it has none."""
+        try:
+            bars = _load_date_close(self.store, ticker)
+            return max(bars) if bars else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("festina mature: cannot read %s prices: %s", ticker, exc)
+            return None
 
     def _close_price_cents(self, ticker: str, target_date: date) -> int | None:
         """Look up the close price for `ticker` on or after `target_date`.

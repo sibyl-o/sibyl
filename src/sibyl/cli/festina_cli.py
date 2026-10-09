@@ -3481,15 +3481,17 @@ def mature(
     dry_run: bool = typer.Option(
         False,
         "--dry-run",
-        help="Print the row count that would mature without writing.",
+        help="Compute the sweep (prices included) and print its report without writing.",
     ),
 ) -> None:
     """Mature pending festina_shadow_pnl rows (2026-05-21 audit Phase 3).
 
     Walks rows where ``entry_date + horizon_days`` has elapsed AND
     ``matured = FALSE``; fills in exit_price + excess_return +
-    hypothetical_pnl_cents; flips the flag. Idempotent — safe to run
-    daily (drives the ``sibyl-festina-mature.timer`` systemd unit).
+    hypothetical_pnl_cents; flips the flag. A row it cannot price stays
+    unmatured and is retried; the report names those tickers (#2515).
+    Idempotent — safe to run daily (drives the ``sibyl-festina-mature.timer``
+    systemd unit).
     """
     from datetime import date as _date
 
@@ -3505,31 +3507,11 @@ def mature(
     else:
         target = datetime.now(tz=UTC).date()
 
-    shadow_pnl = FestinaShadowPnL()
-    if dry_run:
-        # Count-only pass — no writes.
-        try:
-            with shadow_pnl.db.transaction() as conn:
-                with conn.cursor() as cur:
-                    cur.execute(
-                        """
-                        SELECT count(*) FROM festina_shadow_pnl
-                        WHERE matured = FALSE
-                          AND entry_date + (horizon_days || ' days')::interval <= %s::date
-                        """,
-                        (target,),
-                    )
-                    n = cur.fetchone()[0]
-        except Exception as exc:  # noqa: BLE001
-            console.print(f"[red]festina mature dry-run failed:[/] {exc}")
-            raise typer.Exit(code=1) from exc
-        console.print(f"[dim]festina mature[/] (dry-run, as_of={target}): would mature {n} rows")
-        return
-
+    label = "festina mature (dry-run, nothing written)" if dry_run else "festina mature"
     try:
-        n = shadow_pnl.mature(as_of=target)
+        result = FestinaShadowPnL().sweep(as_of=target, write=not dry_run)
     except Exception as exc:  # noqa: BLE001
-        console.print(f"[red]festina mature failed:[/] {exc}")
+        console.print(f"[red]{label} failed:[/] {exc}")
         logger.exception("festina mature failed")
         raise typer.Exit(code=1) from exc
-    console.print(f"[green]festina mature[/] (as_of={target}): matured {n} rows")
+    console.print(f"[green]{label}[/]: {result.summary(top_n=15)}", soft_wrap=True)
