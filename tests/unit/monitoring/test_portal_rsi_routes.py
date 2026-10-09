@@ -1932,7 +1932,7 @@ def test_an_incidents_free_text_is_redacted_in_the_response(client, project_root
     assert "<redacted>" in inc["message"]
 
 
-#: The delta read's seven leaks (tau, 2a00baad7): each input, and the secret it carries.
+#: The delta reads' leaks (tau, 2a00baad7 and 2f2fa9b9e): each input, and its secret.
 _LEAKS = [
     ("KALSHI_API_KEY=abcd1234 rejected", "abcd1234"),
     ("SIBYL_SLACK_TOKEN=xyz987", "xyz987"),
@@ -1941,6 +1941,9 @@ _LEAKS = [
     ("ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "A1b2C3d4E5f6"),
     ("tokens=abc123", "abc123"),
     ("secret_key: abc123", "abc123"),
+    # The second delta read: a quote between the key and its separator (reprs, JSON).
+    ("bad config {'api_key': 'abc123xyz'}", "abc123xyz"),
+    ('{"password": "hunter2"}', "hunter2"),
 ]
 
 
@@ -1957,7 +1960,8 @@ def test_a_credential_in_an_incident_message_never_reaches_the_response(
     res = _get(client)
     assert secret not in json.dumps(res)
     (inc,) = res["incidents"]["incidents"]
-    assert inc["message"].startswith("weather probe failed: <")
+    assert inc["message"].startswith("weather probe failed: ")
+    assert "<redacted>" in inc["message"] or "<url>" in inc["message"]
     assert inc["message"].endswith("(retrying)")
     assert set(inc) == {
         "id",
@@ -1991,8 +1995,9 @@ def test_the_redactor_keeps_unit_names_and_tickers() -> None:
         ("sk-abcdefgh12345678 revoked", "<redacted> revoked"),
         ("github_pat_11ABCDEFG_xyz revoked", "<redacted> revoked"),
         ("Basic dXNlcjpwYXNz= sent", "<redacted> sent"),
+        ("key AKIAIOSFODNN7EXAMPLE leaked", "key <redacted> leaked"),  # an AWS key id
     ],
-    ids=["suffix", "plural", "scheme-plus", "sk", "github-pat", "basic"],
+    ids=["suffix", "plural", "scheme-plus", "sk", "github-pat", "basic", "aws"],
 )
 def test_each_redaction_arm(text: str, expected: str) -> None:
     assert rsi._redact(text) == expected

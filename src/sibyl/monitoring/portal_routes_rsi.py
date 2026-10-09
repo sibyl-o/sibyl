@@ -1518,9 +1518,12 @@ _REDACTIONS = (
         "<redacted>",
     ),
     (
-        re.compile(rf"(?i)\b(?:[A-Za-z0-9]+_)*{_CREDENTIAL}[A-Za-z0-9_]*\s*[=:]\s*\S+"),
+        # An optional closing quote before the separator: dict reprs and JSON
+        # ({'api_key': 'x'}, {"password": "x"}).
+        re.compile(rf"(?i)\b(?:[A-Za-z0-9]+_)*{_CREDENTIAL}[A-Za-z0-9_]*['\"]?\s*[=:]\s*\S+"),
         "<redacted>",
     ),
+    (re.compile(r"\bA(?:KIA|SIA)[A-Z0-9]{16}\b"), "<redacted>"),  # an AWS access key id
     (re.compile(r"(?:~|\.{0,2})?/(?:[\w.@+-]+/)+[\w.@+-]*"), "<path>"),
     # Opaque tokens: long hex, or long base64-like runs with a digit (unit names, which
     # carry hyphens, are not matched).
