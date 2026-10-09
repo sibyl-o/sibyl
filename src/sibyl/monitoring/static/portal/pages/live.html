@@ -576,7 +576,9 @@
         btn.addEventListener("click", async () => {
           const s = btn.dataset.clearStrategy;
           if (!W.ActionPanel.confirm(`Clear halt on ${s}? Logged as an operator override.`)) return;
-          await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy: s, reason: "operator_cleared_via_portal" }, null);
+          const res = await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy: s, reason: "operator_cleared_via_portal" }, null);
+          // A refusal (e.g. a weather book: 409) carries its reason; show it, never drop it.
+          if (res && res.ok === false) window.alert(`Clear not done on ${s}: ${res.error || "unknown error"}`);
           await bootSystemHealth();
           await bootStats();
         });

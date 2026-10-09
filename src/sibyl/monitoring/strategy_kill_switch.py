@@ -142,14 +142,17 @@ def _resolve_paper_state_path(strategy: str) -> Path | None:
 
 
 #: The weather books (``scripts/check_r3.py``'s ``BOOKS``, pinned to it by a test):
-#: (book, ledger domain, the checkpoint its config names). A weather book's kill switch
-#: is reset only through #2501's gated path, never by rewriting its checkpoint here.
+#: (book, ledger domain, the checkpoint its config names). The dashboard never clears a
+#: weather book's kill switch: a daily-limit trip resets through #2501's gated path, and
+#: any other weather trip or halt is an operator's decision, made outside the dashboard.
 WEATHER_BOOKS: tuple[tuple[str, str, str], ...] = (
     ("paper-weather", "weather", "paper_state_weather_v2.json"),
     ("paper-weather-ensemble", "weather_ensemble", "paper_weather_ensemble_state.json"),
 )
 #: #2501's gated reset: it finds each book from the unit that runs it, rebases at the
-#: tracker's equity, and stops and starts a unit only if it was active.
+#: tracker's equity, and stops and starts a unit only if it was active. It resets only
+#: a ``drawdown`` / ``daily_loss`` trip after the book's day rolls; it keeps every other
+#: trip for an operator and never reads a ``data/kill_switches/*.halted`` file.
 WEATHER_RESET_PATH = "scripts/paper_killswitch_daily_reset.py (run it with --dry-run first)"
 
 
@@ -189,8 +192,9 @@ def weather_clear_refusal(strategy: str) -> str | None:
         return None
     return (
         f"refused: {strategy!r} is {book if book.startswith('a ') else 'the ' + book + ' book'}, "
-        f"whose kill switch is reset only through #2501's gated path, {WEATHER_RESET_PATH}. "
-        "The dashboard does not rewrite a weather checkpoint."
+        "whose kill switch the dashboard does not clear. A daily drawdown / daily-loss "
+        f"trip resets through #2501's gated path, {WEATHER_RESET_PATH}; any other weather "
+        "trip or halt file is an operator's decision, made outside the dashboard."
     )
 
 

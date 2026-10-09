@@ -3714,8 +3714,10 @@ paths:
         Clears the strategy's halt file and its paper-state `kill_switch.triggered`.
         REFUSED (409) for a weather book (`scripts/check_r3.py` `BOOKS`), in any spelling
         (book, ledger domain, `paper_<x>`, checkpoint stem, or any name containing
-        "weather"): a weather book's kill switch is reset only through #2501's gated
-        path, `scripts/paper_killswitch_daily_reset.py`. A refusal spends no rate limit.
+        "weather"): the dashboard never clears a weather book's kill switch. A daily
+        drawdown / daily-loss trip resets through #2501's gated path,
+        `scripts/paper_killswitch_daily_reset.py`; any other weather trip or halt file is
+        an operator's decision outside the dashboard. A refusal spends no rate limit.
       requestBody:
         required: true
         content:
@@ -3926,13 +3928,15 @@ paths:
       summary: Squash-merge a PR through safe-merge (operator-gated)
       description: |
         Runs `scripts/safe-merge.sh <pr_number> -- --match-head-commit <head>
-        --delete-branch` (safe-merge refuses unless the PR's blocking checks are green;
-        the pin refuses if the head moved). Before that it REFUSES (409):
+        --delete-branch --repo sibyl-o/sibyl` (safe-merge refuses unless the PR's blocking
+        checks are green; the pin refuses if the head moved; `--repo` keeps gh off the
+        local checkout). Before that it REFUSES (409):
         - inside a merge quiet window (12:30-17:00Z daily; Sun 20:00 - Mon 04:30
           America/New_York);
         - unless an author in `SIBYL_PANEL_AUTHORS` posted `PANEL-VERDICT: MERGEABLE
           head=<sha>` for the PR's CURRENT head (judged by the merge predicate's own
-          `panel_verdict_for_head`; an unset allowlist or an unreadable PR refuses).
+          `panel_verdict_for_head`; an unset allowlist or an unreadable PR refuses —
+          the dashboard reads `SIBYL_PANEL_AUTHORS` from its unit's `/etc/sibyl/env`).
         Returns `{ok, message, pr_number}`; a safe-merge refusal is `ok: false` with
         its output's tail.
       parameters:
@@ -3994,9 +3998,10 @@ paths:
         Trigger GitHub Actions "rerun failed jobs" for a specific run.
         Useful for transient flakes that don't warrant a full rerun.
         REFUSED (409) inside a merge quiet window (12:30-17:00Z daily; Sun 20:00 -
-        Mon 04:30 America/New_York) and while another run is in progress or queued
-        (CI runs one at a time on the shared runners); a run list that cannot be read
-        refuses too.
+        Mon 04:30 America/New_York), while any other run is not yet completed (each
+        busy status is queried server-side, plus the newest 50 runs, where any status
+        but `completed` counts), and for 120 s after a re-run was requested (CI runs one
+        at a time on the shared runners); a run list that cannot be read refuses too.
       security:
         - APIKeyHeader: []
       parameters:

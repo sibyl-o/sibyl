@@ -296,7 +296,9 @@
   });
   window.__sibylClearHalt = window.__sibylClearHalt || (async function (strategy) {
     if (!W.ActionPanel.confirm("Clear halt for " + strategy + "?")) return;
-    await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy }, null);
+    const res = await W.ActionPanel.callApi("/api/portal/clear-killswitch", { strategy }, null);
+    // A refusal (e.g. a weather book: 409) carries its reason; show it, never drop it.
+    if (res && res.ok === false) window.alert("Clear not done: " + (res.error || "unknown error"));
     App.navigate("settings");
   });
 })();

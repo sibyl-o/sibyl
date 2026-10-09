@@ -1,12 +1,12 @@
 """PR-S: the dashboard's three irreversible buttons are gated (critic M5, M6; 2026-10-09).
 
 * ``POST /api/portal/clear-killswitch`` refuses every weather book (``check_r3.BOOKS``):
-  their kill switch is reset only through #2501's gated path.
+  the dashboard never clears one (a daily-limit trip resets through #2501's gated path).
 * ``POST /api/portal/prs/{n}/merge`` refuses inside a merge quiet window and without an
   allowlisted PANEL-VERDICT for the current head, then merges only through
-  ``scripts/safe-merge.sh --match-head-commit <head>``.
-* ``POST /api/portal/cicd/run/{id}/rerun-failed`` refuses inside a quiet window and while
-  another CI run holds the shared runners.
+  ``scripts/safe-merge.sh --match-head-commit <head> --repo sibyl-o/sibyl``.
+* ``POST /api/portal/cicd/run/{id}/rerun-failed`` refuses inside a quiet window, while
+  another CI run is not completed, and while a re-run it just requested settles.
 
 Each refusal has a must-pass control. ``gh`` and ``safe-merge.sh`` are faked at
 ``asyncio.create_subprocess_exec``, and the clock at ``merge_windows.utcnow``.
@@ -14,10 +14,13 @@ Each refusal has a must-pass control. ``gh`` and ``safe-merge.sh`` are faked at
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 import importlib.util
 import json
 import sys
 import tomllib
+import types
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -29,6 +32,8 @@ CLEAR = datetime(2026, 10, 7, 10, 0, tzinfo=UTC)
 HEAD = "0123456789abcdef0123456789abcdef01234567"
 OLD_HEAD = "fedcba9876543210fedcba9876543210fedcba98"
 EPS = timedelta(microseconds=1)
+# Written out, not read from portal_routes: the states a run holds the runners in.
+BUSY_STATES = ["in_progress", "queued", "waiting", "pending", "requested"]
 
 
 # ── the quiet windows, pinned at every edge from both sides ───────────────────────────
@@ -49,9 +54,18 @@ def _window(at: datetime) -> str | None:
         (datetime(2026, 10, 7, 17, 0, tzinfo=UTC) - EPS, "daily"),
         (datetime(2026, 10, 7, 17, 0, tzinfo=UTC), None),  # closes AT 17:00Z
         (datetime(2026, 10, 10, 14, 0, tzinfo=UTC), "daily"),  # a Saturday too
+        # Sunday and Monday, the two days the weekly branch also looks at.
+        (datetime(2026, 10, 11, 12, 30, tzinfo=UTC) - EPS, None),
+        (datetime(2026, 10, 11, 12, 30, tzinfo=UTC), "daily"),
+        (datetime(2026, 10, 12, 12, 30, tzinfo=UTC), "daily"),
+        (datetime(2026, 10, 12, 17, 0, tzinfo=UTC) - EPS, "daily"),
+        (datetime(2026, 10, 12, 17, 0, tzinfo=UTC), None),
+        (datetime(2026, 11, 1, 14, 0, tzinfo=UTC), "daily"),  # the DST-end Sunday
     ],
-    ids=["before-open", "at-open", "before-close", "at-close", "saturday"],
-)
+    ids=["before-open", "at-open", "before-close", "at-close", "saturday",
+         "sunday-before-open", "sunday-at-open", "monday-at-open", "monday-before-close",
+         "monday-at-close", "dst-end-sunday"],
+)  # fmt: skip
 def test_the_daily_window_is_12_30_to_17_00_utc_half_open(at, expected):
     assert _window(at) == expected
 
@@ -81,6 +95,12 @@ def test_the_daily_window_is_12_30_to_17_00_utc_half_open(at, expected):
         # Neither Sunday-evening nor Monday-early: Sunday afternoon, Monday 05:00.
         (datetime(2026, 10, 11, 18, 0, tzinfo=UTC), None),
         (datetime(2026, 10, 12, 9, 0, tzinfo=UTC), None),
+        # The same wall-clock stretch on the other nights is NOT a window.
+        (datetime(2026, 10, 13, 0, 0, tzinfo=UTC), None),  # Mon 20:00 EDT
+        (datetime(2026, 10, 13, 7, 0, tzinfo=UTC), None),  # Tue 03:00 EDT
+        (datetime(2026, 10, 14, 1, 0, tzinfo=UTC), None),  # Tue 21:00 EDT
+        (datetime(2026, 10, 10, 1, 0, tzinfo=UTC), None),  # Fri 21:00 EDT
+        (datetime(2026, 10, 11, 0, 0, tzinfo=UTC), None),  # Sat 20:00 EDT
     ],
     ids=[
         "edt-before-open", "edt-at-open", "edt-before-close", "edt-at-close",
@@ -88,6 +108,7 @@ def test_the_daily_window_is_12_30_to_17_00_utc_half_open(at, expected):
         "dst-end-sunday-19:30", "dst-end-sunday-20:00",
         "dst-start-sunday-20:00", "dst-start-before-close", "dst-start-monday-05:00",
         "sunday-afternoon", "monday-05:00-edt",
+        "monday-20:00", "tuesday-03:00", "tuesday-21:00", "friday-21:00", "saturday-20:00",
     ],
 )  # fmt: skip
 def test_the_weekly_window_is_sun_20_00_to_mon_04_30_new_york_wall_clock(at, expected):
@@ -117,10 +138,20 @@ def test_a_naive_instant_is_refused():
 
 
 class _Proc:
-    def __init__(self, rc: int, out: bytes = b"", err: bytes = b"") -> None:
+    """A finished subprocess. ``ticks`` yields to the loop that many times inside
+    ``communicate`` (a request in flight); ``hang`` makes it time out."""
+
+    def __init__(
+        self, rc: int, out: bytes = b"", err: bytes = b"", *, ticks: int = 0, hang: bool = False
+    ) -> None:
         self.returncode, self._out, self._err = rc, out, err
+        self._ticks, self._hang = ticks, hang
 
     async def communicate(self):
+        for _ in range(self._ticks):
+            await asyncio.sleep(0)
+        if self._hang:
+            raise TimeoutError
         return self._out, self._err
 
     def kill(self):
@@ -131,9 +162,12 @@ class _Proc:
 
 
 class FakeExec:
-    """``asyncio.create_subprocess_exec``: answers by argv, records every call."""
+    """``asyncio.create_subprocess_exec``: answers by argv, records every call.
 
-    def __init__(self, routes: dict[str, _Proc]) -> None:
+    A route is a ``_Proc``, a callable ``argv -> _Proc``, or an exception to raise. Like
+    the real call, ``stderr=STDOUT`` folds the process's stderr into its stdout."""
+
+    def __init__(self, routes: dict) -> None:
         self.routes, self.calls = routes, []
 
     async def __call__(self, *argv, **kwargs):
@@ -144,7 +178,13 @@ class FakeExec:
             key = Path(argv[0]).name  # "safe-merge.sh"
         if key not in self.routes:
             raise AssertionError(f"unexpected subprocess {argv}")
-        return self.routes[key]
+        route = self.routes[key]
+        if isinstance(route, BaseException):
+            raise route
+        proc = route(list(argv)) if callable(route) else route
+        if kwargs.get("stderr") is asyncio.subprocess.STDOUT:
+            return _Proc(proc.returncode, proc._out + proc._err, b"")
+        return proc
 
     def ran(self, key: str) -> list[list[str]]:
         return [a for a, _ in self.calls if " ".join(a[1:3]) == key or Path(a[0]).name == key]
@@ -160,25 +200,31 @@ def project_root(tmp_path: Path) -> Path:
 
 
 @pytest.fixture()
-def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
-    try:
-        from fastapi.testclient import TestClient
-    except ImportError:
-        pytest.skip("fastapi not installed")
+def app(project_root: Path, monkeypatch: pytest.MonkeyPatch):
+    pytest.importorskip("fastapi")
     monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
     monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
     monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
     monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
     monkeypatch.setattr("sibyl.monitoring.merge_windows.utcnow", lambda: CLEAR)
+    from sibyl.monitoring import portal_routes
     from sibyl.monitoring.auth import reload_keys
 
     reload_keys()
     from sibyl.monitoring.ops_dashboard import create_app
-    from sibyl.monitoring.portal_routes import _reset_halt_rate_limit, reset_event_bus
 
-    reset_event_bus()
-    _reset_halt_rate_limit()
-    return TestClient(create_app(project_root))
+    portal_routes.reset_event_bus()
+    portal_routes._reset_halt_rate_limit()
+    portal_routes._rerun_hold.clear()
+    yield create_app(project_root)
+    portal_routes._rerun_hold.clear()
+
+
+@pytest.fixture()
+def client(app):
+    from fastapi.testclient import TestClient
+
+    return TestClient(app)
 
 
 def _at(monkeypatch, when: datetime) -> None:
@@ -216,6 +262,18 @@ def test_a_weather_book_clear_is_refused_and_nothing_is_written(client, project_
     assert sorted(x.name for x in (data / "kill_switches").iterdir()) == [halt.name]
 
 
+def test_the_weather_refusal_claims_only_what_the_reset_path_does():
+    """#2501's path resets a daily drawdown / daily-loss trip and nothing else (it keeps
+    a manual trip and never reads a halt file), so the refusal says so, not 'only'."""
+    from sibyl.monitoring.strategy_kill_switch import weather_clear_refusal
+
+    detail = weather_clear_refusal("paper-weather")
+    assert detail is not None
+    assert "daily drawdown / daily-loss trip resets through #2501's gated path" in detail
+    assert "any other weather trip or halt file is an operator's decision" in detail
+    assert "only through" not in detail
+
+
 def test_control_a_non_weather_clear_behaves_as_before(client, project_root):
     path = _seed_state(project_root / "data", "paper_economics_state.json")
     r = client.post("/api/portal/clear-killswitch", json={"strategy": "economics"})
@@ -238,6 +296,78 @@ def test_control_non_weather_identifiers_name_no_weather_book(strategy):
     from sibyl.monitoring.strategy_kill_switch import weather_book_for
 
     assert weather_book_for(strategy) is None
+
+
+@pytest.mark.parametrize("page", ["strategies.html", "settings.html", "live.html"])
+def test_each_clear_button_shows_a_refusal_instead_of_dropping_it(page):
+    """``callApi`` turns the 409 into ``{ok: false, error}`` and only logs it; each caller
+    must show that error, or a refused clear reads as a silent no-op."""
+    src = (REPO_ROOT / "src/sibyl/monitoring/static/portal/pages" / page).read_text()
+    (call,) = [ln for ln in src.splitlines() if '"/api/portal/clear-killswitch"' in ln]
+    assert call.strip().startswith("const res = await W.ActionPanel.callApi(")
+    after = src[src.index(call) + len(call) :].splitlines()[:3]
+    assert any("res.ok === false" in ln and "window.alert(" in ln and "res.error" in ln
+               for ln in after), after  # fmt: skip
+
+
+def _import_mcp_server(monkeypatch):
+    """``sibyl.mcp.server`` without the optional ``mcp`` package (a stub FastMCP) and
+    without reading ``/etc/sibyl/env`` on a host that has one."""
+    fastmcp = types.ModuleType("mcp.server.fastmcp")
+
+    class _FastMCP:
+        def __init__(self, *a, **k):
+            pass
+
+        def tool(self, *a, **k):
+            return lambda fn: fn
+
+    fastmcp.FastMCP = _FastMCP
+    for name, mod in (("mcp", types.ModuleType("mcp")),
+                      ("mcp.server", types.ModuleType("mcp.server")),
+                      ("mcp.server.fastmcp", fastmcp)):  # fmt: skip
+        monkeypatch.setitem(sys.modules, name, mod)
+    real_is_file = Path.is_file
+    monkeypatch.setattr(
+        Path, "is_file", lambda p: False if str(p) == "/etc/sibyl/env" else real_is_file(p)
+    )
+    monkeypatch.delitem(sys.modules, "sibyl.mcp.server", raising=False)
+    server = importlib.import_module("sibyl.mcp.server")
+    return server
+
+
+async def test_the_mcp_clear_tool_carries_the_refusals_reason(monkeypatch):
+    import httpx
+
+    server = _import_mcp_server(monkeypatch)
+    try:
+        detail = "refused: 'paper-weather' is the paper-weather book ... #2501 ..."
+
+        def handler(request):
+            return httpx.Response(409, json={"detail": detail})
+
+        monkeypatch.setattr(
+            server,
+            "_client",
+            lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://t"),
+        )
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await server.sibyl_clear_killswitch("paper-weather")
+        assert "409" in str(exc.value) and detail in str(exc.value)
+
+        def plain(request):  # control: no detail, httpx's own message is kept
+            return httpx.Response(500, text="oops")
+
+        monkeypatch.setattr(
+            server,
+            "_client",
+            lambda: httpx.AsyncClient(transport=httpx.MockTransport(plain), base_url="http://t"),
+        )
+        with pytest.raises(httpx.HTTPStatusError) as exc:
+            await server.sibyl_clear_killswitch("economics")
+        assert "detail:" not in str(exc.value)
+    finally:
+        sys.modules.pop("sibyl.mcp.server", None)
 
 
 def _load_script(name: str):
@@ -291,17 +421,19 @@ def panel_authors(monkeypatch):
 def test_control_a_mergeable_verdict_merges_through_safe_merge_pinned_to_the_head(
     client, monkeypatch, panel_authors
 ):
-    from sibyl.monitoring import portal_routes
-
     fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0, b"merged")})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/prs/123/merge")
     assert r.status_code == 200, r.text
     assert r.json()["ok"] is True
     ((argv, kwargs),) = [c for c in fake.calls if Path(c[0][0]).name == "safe-merge.sh"]
-    assert argv == [str(portal_routes._SAFE_MERGE), "123", "--", "--match-head-commit", HEAD,
-                    "--delete-branch"]  # fmt: skip
+    safe_merge = REPO_ROOT / "scripts" / "safe-merge.sh"
+    assert safe_merge.is_file()
+    # --repo: an explicit flag keeps gh pr merge off the local checkout it runs in.
+    assert argv == [str(safe_merge), "123", "--", "--match-head-commit", HEAD,
+                    "--delete-branch", "--repo", "sibyl-o/sibyl"]  # fmt: skip
     assert kwargs["cwd"] == str(REPO_ROOT) and kwargs["env"]["GH_REPO"] == "sibyl-o/sibyl"
+    assert kwargs["stderr"] is asyncio.subprocess.STDOUT  # safe-merge's reasons are stderr
     assert not [c for c in fake.calls if c[0][:3] == ["gh", "pr", "merge"]]  # never direct
 
 
@@ -342,35 +474,122 @@ def test_a_merge_without_a_mergeable_verdict_for_the_head_is_refused(
     assert fake.ran("safe-merge.sh") == []
 
 
-def test_a_merge_with_no_panel_author_allowlist_is_refused(client, monkeypatch):
-    """SIBYL_PANEL_AUTHORS unset: no record can vouch, so nothing merges (fail closed)."""
-    monkeypatch.delenv("SIBYL_PANEL_AUTHORS", raising=False)
+@pytest.mark.parametrize("value", [None, "", " , "], ids=["unset", "empty", "commas-only"])
+def test_a_merge_with_no_panel_author_allowlist_is_refused_naming_the_dashboards_env(
+    client, monkeypatch, value
+):
+    """No allowlisted author: no record can vouch, so nothing merges (fail closed), and
+    the refusal names where the DASHBOARD reads it, not a Claude session's settings."""
+    if value is None:
+        monkeypatch.delenv("SIBYL_PANEL_AUTHORS", raising=False)
+    else:
+        monkeypatch.setenv("SIBYL_PANEL_AUTHORS", value)
     fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/prs/123/merge")
-    assert r.status_code == 409 and "SIBYL_PANEL_AUTHORS is unset" in r.json()["detail"]
-    assert fake.ran("safe-merge.sh") == []
+    detail = r.json()["detail"]
+    assert r.status_code == 409 and "SIBYL_PANEL_AUTHORS is unset" in detail
+    assert "/etc/sibyl/env" in detail and "restart sibyl-dashboard" in detail
+    assert fake.calls == []
 
 
-def test_a_merge_whose_pr_cannot_be_read_is_refused(client, monkeypatch, panel_authors):
-    fake = FakeExec({"pr view": _Proc(1, err=b"HTTP 502"), "safe-merge.sh": _Proc(0)})
+@pytest.mark.parametrize(
+    ("route", "why"),
+    [(_Proc(1, err=b"HTTP 502"), "cannot be read (HTTP 502)"),
+     (FileNotFoundError("gh"), "cannot be read (gh CLI not installed)"),
+     (PermissionError("gh"), "cannot be read (gh could not start"),
+     (_Proc(0, hang=True), "cannot be read (gh pr view: timeout)"),
+     (_Proc(0, b"[1, 2]"), "cannot be read (gh pr view returned a non-object)")],
+    ids=["rc-1", "gh-missing", "gh-unstartable", "timeout", "not-an-object"],
+)  # fmt: skip
+def test_a_merge_whose_pr_cannot_be_read_is_refused(client, monkeypatch, panel_authors, route, why):
+    fake = FakeExec({"pr view": route, "safe-merge.sh": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/prs/123/merge")
-    assert r.status_code == 409 and "cannot be read (HTTP 502)" in r.json()["detail"]
+    assert r.status_code == 409 and why in r.json()["detail"], r.text
     assert fake.ran("safe-merge.sh") == []
 
 
 def test_a_safe_merge_refusal_is_reported_not_merged(client, monkeypatch, panel_authors):
-    out = b"safe-merge: blocking checks not green:\n  test (non-domains): failure\n"
-    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(1, out)})
+    """The real script prints its reason to STDERR (``>&2``) and only 'inspecting' to
+    stdout, so the endpoint must fold stderr in to report it."""
+    out = b"safe-merge: inspecting checks for PR #123 ...\n"
+    err = (
+        "safe-merge: BLOCKING — these required checks are not green:\n"
+        "  ✗ fail  test (non-domains)\n"
+        "safe-merge: refusing to merge. Re-run with --force to override.\n"
+    ).encode()
+    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(1, out, err)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/prs/123/merge")
     assert r.status_code == 200 and r.json()["ok"] is False
-    assert "test (non-domains): failure" in r.json()["message"]
+    assert "✗ fail  test (non-domains)" in r.json()["message"]
 
 
-def test_the_verdict_is_judged_by_the_merge_predicates_own_module():
-    """Loaded by path from scripts/, with sys.path restored after its import."""
+def test_a_merge_whose_panel_check_cannot_load_is_refused(client, monkeypatch, panel_authors):
+    from sibyl.monitoring import portal_routes
+
+    def broken():
+        raise ImportError("no _claude_hook_common")
+
+    monkeypatch.setattr(portal_routes, "_action_predicates", broken)
+    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/prs/123/merge")
+    assert r.status_code == 409 and "check could not run" in r.json()["detail"], r.text
+    assert fake.calls == []
+
+
+def _predicates(verdict):
+    """A stand-in for the predicate module: its verdict decides, and it records calls."""
+    seen: list = []
+
+    def panel_verdict_for_head(data, authors=None):
+        seen.append((data, authors))
+        if isinstance(verdict, BaseException):
+            raise verdict
+        return verdict
+
+    return types.SimpleNamespace(
+        panel_authors=lambda: frozenset({"raold"}), panel_verdict_for_head=panel_verdict_for_head
+    ), seen
+
+
+def test_the_merge_endpoint_decides_on_the_predicate_modules_verdict(client, monkeypatch):
+    """Driven through the endpoint: the 409 carries the module's own reason, the call
+    hands it the PR's data and the module's allowlist, and a pass merges."""
+    from sibyl.monitoring import portal_routes
+
+    module, seen = _predicates((False, "0123456", "SENTINEL-REASON"))
+    monkeypatch.setattr(portal_routes, "_action_predicates", lambda: module)
+    fake = FakeExec({"pr view": _pr(), "safe-merge.sh": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/prs/123/merge")
+    assert r.status_code == 409 and "SENTINEL-REASON" in r.json()["detail"]
+    assert seen[0][0]["headRefOid"] == HEAD and seen[0][1] == frozenset({"raold"})
+    assert fake.ran("safe-merge.sh") == []
+
+    module, _ = _predicates((True, "0123456", "ok"))
+    monkeypatch.setattr(portal_routes, "_action_predicates", lambda: module)
+    r = client.post("/api/portal/prs/123/merge")
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert len(fake.ran("safe-merge.sh")) == 1
+
+
+def test_a_merge_whose_verdict_raises_is_refused(client, monkeypatch):
+    from sibyl.monitoring import portal_routes
+
+    module, _ = _predicates(RuntimeError("bad record"))
+    monkeypatch.setattr(portal_routes, "_action_predicates", lambda: module)
+    fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/prs/123/merge")
+    # _safe_error masks the exception's text behind an id; the refusal is what matters.
+    assert r.status_code == 409 and "check could not run (" in r.json()["detail"]
+    assert fake.ran("safe-merge.sh") == []
+
+
+def test_the_predicates_load_from_scripts_and_leave_sys_path_alone():
     from sibyl.monitoring import portal_routes
 
     portal_routes._action_predicates_module = None
@@ -378,25 +597,47 @@ def test_the_verdict_is_judged_by_the_merge_predicates_own_module():
     module = portal_routes._action_predicates()
     assert sys.path == before
     assert Path(module.__file__) == REPO_ROOT / "scripts" / "_claude_action_predicates.py"
-    assert module.panel_verdict_for_head.__module__ == module.__name__
+    assert portal_routes._action_predicates() is module  # loaded once
 
 
 # ── rerun-failed: quiet windows, then one CI run at a time ────────────────────────────
 
 
-def _runs(*statuses: str) -> _Proc:
-    rows = [{"databaseId": 900 + i, "status": s, "workflowName": "ci", "headBranch": "b"}
-            for i, s in enumerate(statuses)]  # fmt: skip
-    return _Proc(0, json.dumps(rows).encode())
+def _row(i: int, status: str | None = "completed") -> dict:
+    row = {"databaseId": 900 + i, "workflowName": "ci", "headBranch": "b"}
+    if status is not None:
+        row["status"] = status
+    return row
+
+
+def _run_list(page=(), **by_status):
+    """A ``gh run list`` fake: ``--status s`` answers ``by_status[s]`` (else no rows);
+    the unfiltered call answers ``page``. A value may be a ``_Proc`` itself."""
+
+    def answer(argv):
+        rows = by_status.get(argv[argv.index("--status") + 1], []) if "--status" in argv else page
+        return rows if isinstance(rows, _Proc) else _Proc(0, json.dumps(list(rows)).encode())
+
+    return answer
+
+
+def _statuses_queried(fake: FakeExec) -> set[str]:
+    return {a[a.index("--status") + 1] for a in fake.ran("run list") if "--status" in a}
 
 
 def test_control_a_rerun_with_ci_idle_is_queued(client, monkeypatch):
-    fake = FakeExec({"run list": _runs("completed", "completed"), "run rerun": _Proc(0)})
+    fake = FakeExec({"run list": _run_list([_row(0), _row(1)]), "run rerun": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/cicd/run/1819/rerun-failed")
     assert r.status_code == 200 and r.json()["ok"] is True
     assert fake.ran("run rerun") == [["gh", "run", "rerun", "1819", "--repo", "sibyl-o/sibyl",
                                       "--failed"]]  # fmt: skip
+    assert _statuses_queried(fake) == set(BUSY_STATES)
+    # and the newest 50, unfiltered
+    assert [a for a in fake.ran("run list") if "--status" not in a] == [
+        ["gh", "run", "list", "--repo", "sibyl-o/sibyl", "--limit", "50",
+         "--json", "databaseId,status,workflowName,headBranch"]
+    ]  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -405,7 +646,7 @@ def test_control_a_rerun_with_ci_idle_is_queued(client, monkeypatch):
     ids=["daily-open", "weekly-open"],
 )
 def test_a_rerun_inside_a_quiet_window_is_refused_before_anything_runs(client, monkeypatch, when):
-    fake = FakeExec({"run list": _runs(), "run rerun": _Proc(0)})
+    fake = FakeExec({"run list": _run_list(), "run rerun": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     _at(monkeypatch, when)
     r = client.post("/api/portal/cicd/run/1819/rerun-failed")
@@ -413,21 +654,107 @@ def test_a_rerun_inside_a_quiet_window_is_refused_before_anything_runs(client, m
     assert fake.calls == []
 
 
-@pytest.mark.parametrize("busy", ["in_progress", "queued", "waiting", "pending", "requested"])
-def test_a_rerun_while_another_run_holds_the_runners_is_refused(client, monkeypatch, busy):
-    fake = FakeExec({"run list": _runs("completed", busy), "run rerun": _Proc(0)})
+@pytest.mark.parametrize("busy", BUSY_STATES)
+def test_a_busy_run_past_the_newest_page_is_found_by_its_status(client, monkeypatch, busy):
+    """A re-run of an older run keeps its createdAt, so it can sit past the newest 50;
+    the server-side ``--status`` query still finds it."""
+    page = [_row(i) for i in range(50)]
+    fake = FakeExec({"run list": _run_list(page, **{busy: [_row(51, busy)]}),
+                     "run rerun": _Proc(0)})  # fmt: skip
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/cicd/run/1819/rerun-failed")
-    assert r.status_code == 409 and f"ci #901 ({busy}, b)" in r.json()["detail"]
+    assert r.status_code == 409 and f"ci #951 ({busy}, b)" in r.json()["detail"], r.text
     assert fake.ran("run rerun") == []
 
 
-def test_a_rerun_whose_run_list_cannot_be_read_is_refused(client, monkeypatch):
-    fake = FakeExec({"run list": _Proc(0, b"not json"), "run rerun": _Proc(0)})
+@pytest.mark.parametrize(
+    "row",
+    [_row(1, "in_progress"), _row(1, "mystery"), _row(1, None), _row(1, "")],
+    ids=["in_progress", "unknown-status", "no-status", "empty-status"],
+)
+def test_any_not_completed_run_on_the_newest_page_is_busy(client, monkeypatch, row):
+    """Fail closed on the status word too: anything but ``completed`` holds the runners."""
+    fake = FakeExec({"run list": _run_list([_row(0), row]), "run rerun": _Proc(0)})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     r = client.post("/api/portal/cicd/run/1819/rerun-failed")
-    assert r.status_code == 409 and "cannot be told (gh returned non-JSON)" in r.json()["detail"]
+    assert r.status_code == 409 and "ci #901" in r.json()["detail"], r.text
     assert fake.ran("run rerun") == []
+
+
+@pytest.mark.parametrize(
+    ("route", "why"),
+    [(_run_list(_Proc(0, b"not json")), "cannot be told (gh returned non-JSON)"),
+     (_run_list([_row(0), "a string"]), "cannot be told (a run row is not an object)"),
+     (_run_list(queued=_Proc(1, err=b"HTTP 502")), "cannot be told (HTTP 502)"),
+     (_run_list(waiting=_Proc(0, hang=True)), "cannot be told (gh run list: timeout)"),
+     (FileNotFoundError("gh"), "cannot be told (gh CLI not installed)")],
+    ids=["page-not-json", "row-not-object", "status-query-fails", "timeout", "gh-missing"],
+)  # fmt: skip
+def test_a_rerun_whose_run_list_cannot_be_read_is_refused(client, monkeypatch, route, why):
+    fake = FakeExec({"run list": route, "run rerun": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+    assert r.status_code == 409 and why in r.json()["detail"], r.text
+    assert fake.ran("run rerun") == []
+
+
+def test_a_rerun_right_after_a_rerun_is_refused_until_the_hold_ends(client, monkeypatch):
+    from sibyl.monitoring import portal_routes
+
+    now = [1000.0]
+    monkeypatch.setattr(portal_routes, "_rerun_clock", lambda: now[0])
+    fake = FakeExec({"run list": _run_list(), "run rerun": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    assert client.post("/api/portal/cicd/run/1819/rerun-failed").status_code == 200
+    n = len(fake.calls)
+    r = client.post("/api/portal/cicd/run/1820/rerun-failed")
+    assert r.status_code == 409 and "requested 0s ago" in r.json()["detail"], r.text
+    assert len(fake.calls) == n  # refused before any gh call
+    # The hold is [since, since + 120 s): refused just before its end, allowed AT it.
+    now[0] = 1000.0 + 120.0 - 1e-6
+    assert client.post("/api/portal/cicd/run/1820/rerun-failed").status_code == 409
+    now[0] = 1000.0 + 120.0
+    assert client.post("/api/portal/cicd/run/1820/rerun-failed").status_code == 200
+    assert [a[3] for a in fake.ran("run rerun")] == ["1819", "1820"]
+    assert portal_routes._rerun_hold["since"] == 1120.0  # the new re-run holds from now
+
+
+@pytest.mark.parametrize(
+    "first",
+    [{"run list": _run_list([_row(0, "queued")]), "run rerun": _Proc(0)},
+     {"run list": _run_list(), "run rerun": _Proc(1, err=b"run is not rerunnable")},
+     {"run list": _run_list(), "run rerun": FileNotFoundError("gh")}],
+    ids=["refused-busy", "rerun-failed", "gh-missing"],
+)  # fmt: skip
+def test_a_rerun_that_queued_nothing_releases_the_hold(client, monkeypatch, first):
+    fake = FakeExec(first)
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+    assert r.status_code == 409 or r.json()["ok"] is False
+    fake = FakeExec({"run list": _run_list(), "run rerun": _Proc(0)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+    assert r.status_code == 200 and r.json()["ok"] is True, r.text
+
+
+async def test_two_reruns_in_flight_together_queue_one(app, monkeypatch):
+    """Both requests reach the busy check while neither has re-run anything: the hold is
+    claimed before the first await, so the second is refused instead of both passing."""
+    import httpx
+
+    def slow_idle(argv):
+        return _Proc(0, b"[]", ticks=50)
+
+    fake = FakeExec({"run list": slow_idle, "run rerun": _Proc(0, ticks=50)})
+    monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://t") as c:
+        a, b = await asyncio.gather(
+            c.post("/api/portal/cicd/run/1819/rerun-failed"),
+            c.post("/api/portal/cicd/run/1820/rerun-failed"),
+        )
+    assert sorted([a.status_code, b.status_code]) == [200, 409], (a.text, b.text)
+    assert len(fake.ran("run rerun")) == 1
 
 
 @pytest.mark.parametrize(

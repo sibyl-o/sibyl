@@ -1732,12 +1732,13 @@ class TestCICDRerunFailed:
     """POST /rerun-failed gating + cache invalidation."""
 
     def test_rerun_failed_admin_only(self, project_root, monkeypatch):
-        """Non-ADMIN sessions get 403; ADMIN proceeds.
+        """The happy path: with CI idle, ADMIN queues the re-run and both CI caches are
+        cleared.
 
-        Builds a TestClient with RBAC enabled (separate from the
-        default `client` fixture which short-circuits auth). Skips
-        on missing fastapi — same idiom as other RBAC tests in this
-        file.
+        Auth is short-circuited (``SIBYL_AUTH_DISABLED=1`` resolves every request to
+        ADMIN), so this does NOT test the 403; the PR-S gates (quiet windows, busy CI,
+        the re-run hold) are tested in ``test_portal_safety_gates.py``. Skips on missing
+        fastapi — same idiom as other tests in this file.
         """
         try:
             from fastapi.testclient import TestClient
@@ -1767,7 +1768,11 @@ class TestCICDRerunFailed:
             lambda: datetime(2026, 10, 7, 10, 0, tzinfo=UTC),
         )
 
+        portal_routes._rerun_hold.clear()
+        calls: list[tuple[str, ...]] = []
+
         async def fake_exec(*args, **kwargs):  # noqa: ARG001
+            calls.append(args)
             out = b"[]" if args[1:3] == ("run", "list") else b"queued"
 
             class _Fake:
@@ -1785,16 +1790,27 @@ class TestCICDRerunFailed:
             return _Fake()
 
         monkeypatch.setattr("asyncio.create_subprocess_exec", fake_exec)
-        r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+        # Seeded (after dropping a neighbour test's entries), so the clear below is the
+        # endpoint's doing.
+        portal_routes._CICD_CACHE.clear()
+        portal_routes._CICD_RUN_CACHE.clear()
+        portal_routes._CICD_CACHE.set("seed", {})
+        portal_routes._CICD_RUN_CACHE.set(1, {})
+        assert (len(portal_routes._CICD_CACHE), len(portal_routes._CICD_RUN_CACHE)) == (1, 1)
+        try:
+            r = client.post("/api/portal/cicd/run/1819/rerun-failed")
+        finally:
+            portal_routes._rerun_hold.clear()
         assert r.status_code == 200
         body = r.json()
         assert body["ok"] is True
         assert body["run_id"] == 1819
-        # Cache invalidation side-effect: payload cache cleared, so a
-        # subsequent /api/portal/cicd hit would call into the helper
-        # again (we don't assert this directly to avoid relying on
-        # subprocess mocks, but the call shouldn't 500).
+        assert any(c[1:3] == ("run", "list") for c in calls)  # the busy check ran
+        assert [c for c in calls if c[1:3] == ("run", "rerun")] == [
+            ("gh", "run", "rerun", "1819", "--repo", "sibyl-o/sibyl", "--failed")
+        ]
         assert len(portal_routes._CICD_CACHE) == 0
+        assert len(portal_routes._CICD_RUN_CACHE) == 0
 
 
 class TestCICDRunnerPoolFoldIn:

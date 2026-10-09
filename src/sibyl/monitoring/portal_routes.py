@@ -4051,9 +4051,27 @@ def _read_dx_live() -> dict[str, Any]:
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _SAFE_MERGE = _REPO_ROOT / "scripts" / "safe-merge.sh"
 _ACTION_PREDICATES = _REPO_ROOT / "scripts" / "_claude_action_predicates.py"
-#: Run states in which CI holds the shared runners: CI runs one at a time.
-_CI_BUSY_STATES = frozenset({"in_progress", "queued", "waiting", "pending", "requested"})
+_GH_REPO = "sibyl-o/sibyl"
+#: The states GitHub reports for a run that has not finished, each queried by
+#: ``gh run list --status``: the server filters, so a busy run is found however old
+#: it is (a re-run keeps its original createdAt, so an unfiltered page of the newest
+#: runs can miss it).
+_CI_BUSY_STATES = ("in_progress", "queued", "waiting", "pending", "requested")
+_RUN_FIELDS = "databaseId,status,workflowName,headBranch"
+#: After a re-run is requested, the next is refused for this long, so the new attempt
+#: shows in the run list before another can be queued beside it. Process-local: the
+#: dashboard runs as one uvicorn process.
+_RERUN_HOLD_S = 120.0
+_rerun_hold: dict[str, float] = {}
 _action_predicates_module: Any = None
+
+
+def _rerun_clock() -> float:
+    """The re-run hold's clock (a test pins it; patching ``time.monotonic`` would move
+    the event loop's clock too)."""
+    import time as _time
+
+    return _time.monotonic()
 
 
 def _quiet_window_refusal(action: str) -> str | None:
@@ -4105,6 +4123,8 @@ async def _gh_json(args: list[str], *, timeout: float) -> tuple[Any, str]:
         )
     except FileNotFoundError:
         return None, "gh CLI not installed"
+    except OSError as exc:
+        return None, f"gh could not start ({_safe_error(exc)})"
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
     except TimeoutError:
@@ -4123,15 +4143,29 @@ async def _gh_json(args: list[str], *, timeout: float) -> tuple[Any, str]:
 async def _panel_verdict_refusal(pr_number: int) -> tuple[str | None, str]:
     """``(refusal, head)``: why PR ``pr_number`` may not merge on its PANEL-VERDICT
     record (None when it may), and the full head sha the verdict names."""
+    try:
+        predicates = _action_predicates()
+        authors = predicates.panel_authors()
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run refuses
+        return f"refused: the panel-verdict check could not run ({_safe_error(exc)})", ""
+    if not authors:
+        return (
+            "refused: SIBYL_PANEL_AUTHORS is unset in the dashboard's environment, so no "
+            "panel record can vouch for a merge (fail CLOSED). The dashboard unit reads "
+            "/etc/sibyl/env: set it there to the reviewer GitHub login(s), comma-separated, "
+            "and restart sibyl-dashboard.",
+            "",
+        )
     data, why = await _gh_json(
-        ["pr", "view", str(pr_number), "--repo", "sibyl-o/sibyl",
+        ["pr", "view", str(pr_number), "--repo", _GH_REPO,
          "--json", "headRefOid,number,comments,reviews"],
         timeout=20.0,
     )  # fmt: skip
     if not isinstance(data, dict):
+        why = why if data is None else "gh pr view returned a non-object"
         return f"refused: PR #{pr_number}'s panel record cannot be read ({why})", ""
     try:
-        passes, short, reason = _action_predicates().panel_verdict_for_head(data)
+        passes, short, reason = predicates.panel_verdict_for_head(data, authors)
     except Exception as exc:  # noqa: BLE001 - a check that cannot run refuses
         return f"refused: the panel-verdict check could not run ({_safe_error(exc)})", ""
     if not passes:
@@ -4143,24 +4177,40 @@ async def _panel_verdict_refusal(pr_number: int) -> tuple[str | None, str]:
 
 
 async def _ci_busy_refusal() -> str | None:
-    """Why CI may not be re-queued now (another run holds the runners), or None."""
-    data, why = await _gh_json(
-        ["run", "list", "--repo", "sibyl-o/sibyl", "--limit", "50",
-         "--json", "databaseId,status,workflowName,headBranch"],
-        timeout=15.0,
-    )  # fmt: skip
-    if not isinstance(data, list):
-        return f"refused: whether CI is busy cannot be told ({why}); CI runs one at a time"
-    busy = [r for r in data if isinstance(r, dict) and r.get("status") in _CI_BUSY_STATES]
+    """Why CI may not be re-queued now (another run holds the runners), or None.
+
+    Two reads, and an unreadable answer from either refuses. One ``--status`` query per
+    state in :data:`_CI_BUSY_STATES` finds a busy run past any page; the newest page,
+    unfiltered, counts ANY run whose status is not ``completed`` (or is missing) as
+    busy, so a state GitHub adds later still blocks while it is recent."""
+    queries = [
+        ["run", "list", "--repo", _GH_REPO, "--status", state, "--limit", "20",
+         "--json", _RUN_FIELDS]
+        for state in _CI_BUSY_STATES
+    ] + [["run", "list", "--repo", _GH_REPO, "--limit", "50", "--json", _RUN_FIELDS]]  # fmt: skip
+    answers = await asyncio.gather(*(_gh_json(q, timeout=15.0) for q in queries))
+    busy: dict[Any, dict[str, Any]] = {}
+    for data, why in answers:
+        if not isinstance(data, list):
+            return f"refused: whether CI is busy cannot be told ({why}); CI runs one at a time"
+        for row in data:
+            if not isinstance(row, dict):
+                return (
+                    "refused: whether CI is busy cannot be told (a run row is not an "
+                    "object); CI runs one at a time"
+                )
+            if row.get("status") != "completed":
+                busy.setdefault(row.get("databaseId", id(row)), row)
     if not busy:
         return None
+    rows = list(busy.values())
     named = ", ".join(
         f"{r.get('workflowName')} #{r.get('databaseId')} ({r.get('status')}, {r.get('headBranch')})"
-        for r in busy[:3]
+        for r in rows[:3]
     )
-    more = f" and {len(busy) - 3} more" if len(busy) > 3 else ""
+    more = f" and {len(rows) - 3} more" if len(rows) > 3 else ""
     return (
-        f"refused: another CI run is in progress ({named}{more}); CI runs one at a time "
+        f"refused: another CI run is not completed ({named}{more}); CI runs one at a time "
         "on the shared runners"
     )
 
@@ -4426,9 +4476,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """Clear an active kill switch (operator override).
 
-        Refused (409) for a weather book (``check_r3.BOOKS``): its kill switch is reset
-        only through #2501's gated path, which finds the book from its unit and rebases
-        behind safety gates. The refusal comes before the rate limit, so it spends none.
+        Refused (409) for a weather book (``check_r3.BOOKS``): a daily-limit trip resets
+        through #2501's gated path, which finds the book from its unit and rebases
+        behind safety gates, and any other weather trip or halt is an operator's call
+        outside the dashboard. The refusal comes before the rate limit, so it spends none.
         """
         strategy = (body.get("strategy") or "").strip()
         reason = (body.get("reason") or "operator_cleared_via_portal").strip()
@@ -5213,48 +5264,69 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Returns ``{ok, message, run_id}``; the frontend invalidates
         the run-detail cache and polls the main payload for refresh.
 
-        Refused (409) inside a merge quiet window (``merge_windows``) and while
-        another run is in progress or queued: the runners are shared, and CI runs one
-        at a time. A run list that cannot be read refuses too.
+        Refused (409) inside a merge quiet window (``merge_windows``), while another run
+        is not yet completed, and for ``_RERUN_HOLD_S`` after a re-run was requested
+        (until the new attempt shows in the run list): the runners are shared, and CI
+        runs one at a time. A run list that cannot be read refuses too.
         """
         import asyncio as _asyncio
 
-        refusal = _quiet_window_refusal("re-running CI") or await _ci_busy_refusal()
+        refusal = _quiet_window_refusal("re-running CI")
+        since = _rerun_hold.get("since")
+        if refusal is None and since is not None:
+            age = _rerun_clock() - since
+            if age < _RERUN_HOLD_S:
+                refusal = (
+                    f"refused: another CI re-run was requested {age:.0f}s ago and may not "
+                    "show in the run list yet; CI runs one at a time"
+                )
         if refusal is not None:
             raise HTTPException(status_code=409, detail=refusal)
+        # Claimed before the first await, so a second request in flight meets the hold
+        # instead of passing the same busy check; released unless a re-run was queued.
+        _rerun_hold["since"] = _rerun_clock()
+        queued = False
         try:
-            proc = await _asyncio.create_subprocess_exec(
-                "gh",
-                "run",
-                "rerun",
-                str(run_id),
-                "--repo",
-                "sibyl-o/sibyl",
-                "--failed",
-                stdout=_asyncio.subprocess.PIPE,
-                stderr=_asyncio.subprocess.PIPE,
-            )
+            refusal = await _ci_busy_refusal()
+            if refusal is not None:
+                raise HTTPException(status_code=409, detail=refusal)
             try:
-                _out, err_b = await _asyncio.wait_for(proc.communicate(), timeout=10.0)
-            except TimeoutError:
-                proc.kill()
-                await proc.wait()
-                return {"ok": False, "message": "gh run rerun: timeout", "run_id": run_id}
-            if proc.returncode == 0:
-                # Invalidate caches so the next /api/portal/cicd poll
-                # picks up the new attempt + queued state.
-                _CICD_CACHE.clear()
-                _CICD_RUN_CACHE.clear()
-                return {"ok": True, "message": "rerun queued", "run_id": run_id}
-            return {
-                "ok": False,
-                "message": err_b.decode("utf-8", errors="replace")[:200],
-                "run_id": run_id,
-            }
-        except FileNotFoundError:
-            return {"ok": False, "message": "gh CLI not installed", "run_id": run_id}
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "message": _safe_error(exc), "run_id": run_id}
+                proc = await _asyncio.create_subprocess_exec(
+                    "gh",
+                    "run",
+                    "rerun",
+                    str(run_id),
+                    "--repo",
+                    _GH_REPO,
+                    "--failed",
+                    stdout=_asyncio.subprocess.PIPE,
+                    stderr=_asyncio.subprocess.PIPE,
+                )
+                try:
+                    _out, err_b = await _asyncio.wait_for(proc.communicate(), timeout=10.0)
+                except TimeoutError:
+                    proc.kill()
+                    await proc.wait()
+                    return {"ok": False, "message": "gh run rerun: timeout", "run_id": run_id}
+                if proc.returncode == 0:
+                    queued = True
+                    # Invalidate caches so the next /api/portal/cicd poll
+                    # picks up the new attempt + queued state.
+                    _CICD_CACHE.clear()
+                    _CICD_RUN_CACHE.clear()
+                    return {"ok": True, "message": "rerun queued", "run_id": run_id}
+                return {
+                    "ok": False,
+                    "message": err_b.decode("utf-8", errors="replace")[:200],
+                    "run_id": run_id,
+                }
+            except FileNotFoundError:
+                return {"ok": False, "message": "gh CLI not installed", "run_id": run_id}
+            except Exception as exc:  # noqa: BLE001
+                return {"ok": False, "message": _safe_error(exc), "run_id": run_id}
+        finally:
+            if not queued:
+                _rerun_hold.pop("since", None)
 
     # -- PR fleet (Tier-1 audit, 2026-05-21) ---------------------------------
     #
@@ -5301,9 +5373,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
            MERGEABLE`` record for its CURRENT head, judged by the PreToolUse merge
            predicate's own ``panel_verdict_for_head`` (unset ``SIBYL_PANEL_AUTHORS`` or
            an unreadable PR refuses: fail closed);
-        3. ``safe-merge.sh <n> -- --match-head-commit <that head> --delete-branch``:
-           safe-merge refuses unless the PR's blocking checks are green, and the pin
-           refuses if the head moved after the verdict was read.
+        3. ``safe-merge.sh <n> -- --match-head-commit <that head> --delete-branch
+           --repo sibyl-o/sibyl``: safe-merge refuses unless the PR's blocking checks
+           are green, and the pin refuses if the head moved after the verdict was read.
+           The explicit ``--repo`` keeps ``gh pr merge`` off the local checkout (with it,
+           gh deletes only the remote branch; GH_REPO alone would let it delete a local
+           branch or switch and pull the production checkout it runs in).
 
         Returns ``{ok, message, pr_number}``; the frontend invalidates both PR caches
         and re-polls.
@@ -5324,8 +5399,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "--match-head-commit",
                 head,
                 "--delete-branch",
+                "--repo",
+                _GH_REPO,
                 cwd=str(_REPO_ROOT),
-                env={**os.environ, "GH_REPO": "sibyl-o/sibyl"},
+                env={**os.environ, "GH_REPO": _GH_REPO},
                 stdout=_asyncio.subprocess.PIPE,
                 stderr=_asyncio.subprocess.STDOUT,
             )

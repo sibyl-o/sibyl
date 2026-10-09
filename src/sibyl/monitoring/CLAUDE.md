@@ -53,19 +53,28 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   refusal is a 409 with the reason, and every gate fails CLOSED.
   - `POST /api/portal/clear-killswitch` refuses the weather books
     (`strategy_kill_switch.WEATHER_BOOKS`, pinned by test to `check_r3.BOOKS` and to the
-    configs' checkpoints) in any spelling, and any name containing "weather". Their
-    kill switch is reset only by #2501's `scripts/paper_killswitch_daily_reset.py`.
-    The Slack `/resume` and `sibyl kill-switch clear` paths still call `clear_halt`
-    ungated.
+    configs' checkpoints) in any spelling, and any name containing "weather". A daily
+    drawdown / daily-loss trip resets through #2501's
+    `scripts/paper_killswitch_daily_reset.py`, which keeps every other trip for an
+    operator and never reads a `.halted` file; the rest is an operator decision. The
+    Slack `/sibyl resume` and `sibyl kill-switches clear` paths still call `clear_halt`
+    ungated, and so does the dashboard for every non-weather book.
   - `POST /api/portal/prs/{n}/merge` refuses inside the quiet windows
     (`merge_windows.py`: 12:30–17:00Z daily; Sun 20:00 – Mon 04:30 America/New_York,
     wall clock) and without a `PANEL-VERDICT: MERGEABLE` for the current head, judged by
-    the merge predicate's own `panel_verdict_for_head`. **The dashboard's environment
-    needs `SIBYL_PANEL_AUTHORS`** (the allowlisted reviewer logins); unset, every merge
-    is refused. It then merges only through `scripts/safe-merge.sh <n> --
-    --match-head-commit <head> --delete-branch`.
-  - `POST /api/portal/cicd/run/{id}/rerun-failed` refuses inside the quiet windows and
-    while any run is in progress or queued (one CI run at a time on the shared runners).
+    the merge predicate's own `panel_verdict_for_head`. **The dashboard needs
+    `SIBYL_PANEL_AUTHORS` in `/etc/sibyl/env`** (its unit's `EnvironmentFile`; the
+    `.claude/settings.local.json` route in `docs/CI_GATES.md` is for Claude sessions and
+    does not reach it), then a `sibyl-dashboard` restart; unset, every merge is refused.
+    It then merges only through `scripts/safe-merge.sh <n> -- --match-head-commit <head>
+    --delete-branch --repo sibyl-o/sibyl` (an explicit `--repo` keeps `gh pr merge` from
+    deleting a local branch in, or switching and pulling, the production checkout).
+    The ChatOps-confirm merge (`dispatch/pr_merge_consumer.py`) is a separate, ungated path.
+  - `POST /api/portal/cicd/run/{id}/rerun-failed` refuses inside the quiet windows,
+    while any run is not yet completed (one `gh run list --status` query per busy state,
+    plus the newest 50 runs where any status but `completed` counts), and for
+    `_RERUN_HOLD_S` (120 s) after a re-run was requested — one CI run at a time on the
+    shared runners. The hold is process-local; the dashboard is one uvicorn process.
 
 ## Incident management (`incident_*.py`, 15 modules)
 
