@@ -3715,6 +3715,32 @@ def _kill_switch_history_from_pg() -> tuple[int | None, str | None]:
     return count, last_iso
 
 
+def _kill_switch_events_since(at: datetime) -> tuple[int, str | None] | None:
+    """``(n, newest ISO)`` of the ``kill_switch`` events in PG ``sibyl_events`` at or after
+    ``at``, read in ONE READ ONLY transaction; None when PG is unreachable or the read fails
+    (the caller then cannot rule a trip out)."""
+    db = _try_pg()
+    if db is None:
+        return None
+    try:
+        from sibyl.monitoring.portal_routes_rsi import _read_only
+
+        with _read_only(db) as cur:
+            cur.execute(
+                "SELECT count(*), max(created_at) FROM sibyl_events "
+                "WHERE channel = 'kill_switch' AND created_at >= %s",
+                (at,),
+            )
+            row = cur.fetchone()
+    except Exception as exc:  # noqa: BLE001 — the streak is then unmeasured, never ready
+        logger.warning("v1_release_clock: PG kill_switch events read failed: %s", exc)
+        return None
+    if row is None:
+        return None
+    n, newest = row
+    return int(n), newest.isoformat() if hasattr(newest, "isoformat") else None
+
+
 def list_workspaces(project_root: Path) -> list[dict[str, Any]]:
     """Return all saved workspaces (most recently updated first)."""
     db = _try_pg()
@@ -6781,22 +6807,24 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         Two clocks, one card:
 
-        * **C4** — halt-re-trip clean streak. A book checkpoint's ``kill_switch`` block is
-          ``KillSwitch.snapshot_state()``: it carries ``triggered`` and NO trip time. Any
-          triggered book pins the streak to day 0 (``c4_ready=false``). Otherwise the
-          streak cannot be measured from checkpoints: ``days`` and ``ready`` are null,
-          unless the operator's sidecar declares a ``c4_reset_at`` anchor. (The clock once
-          read ``tripped`` and ``last_trip_at``, keys no checkpoint carries, so no trip
-          could ever reset it.)
+        * **C4** — halt-re-trip clean streak. A book checkpoint carries a halt flag and NO
+          trip time; the flag is the reader's folded ``kill_switch_active`` (``triggered``,
+          ``active`` or the OCaml checkpoint's ``killed``). Any halted book pins the streak
+          to day 0 (``c4_ready=false``). Otherwise the streak is measured only from the
+          operator's sidecar ``c4_reset_at`` anchor, and only when PG ``sibyl_events``
+          holds NO ``kill_switch`` event since it (a trip that was later cleared leaves no
+          checkpoint trace). PG unreadable, a trip since the anchor, no anchor, or the
+          checkpoints unreadable: ``days`` and ``ready`` are null, ``streak_measured`` is
+          false, and ``reason`` says which. (The clock once read ``tripped`` and
+          ``last_trip_at``, keys no checkpoint carries, so no trip could ever reset it.)
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
           when v1.0 ships and tag rotates). Target: 30 days.
 
-        Both gates are mechanical (ADR-006 §6); the widget on
-        ``index.html`` reads this endpoint at the 60s portal refresh
-        cadence. Returns NaN-free integers so the stat-card renders
-        cleanly even when paper_states are empty.
+        Both gates are mechanical (ADR-006 §6). No page reads this endpoint since
+        Tomorrow's v1.0 card was retired (TM1); ``check_c4`` reads ``c4``, and passes
+        only a measured streak.
         """
         import datetime as _dt
         import json as _json
@@ -6812,31 +6840,32 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         c5_days = min(_C5_TARGET_DAYS, c5_days_elapsed)
         c5_ready = c5_days_elapsed >= _C5_TARGET_DAYS
 
-        # C4: every book's kill_switch block, keyed on the writer's own ``triggered``.
-        any_tripped = False
+        # C4: every book's folded kill_switch_active (the reader folds ``triggered``,
+        # ``active`` and the OCaml checkpoint's ``killed``). Unread checkpoints are
+        # unmeasured, never clean.
+        any_tripped: bool | None = False
         n_triggered = 0
+        states_unread = False
         try:
             # read_paper_states() returns list[dict[str, Any]]; each entry
             # is a parsed paper_state_*.json with `domain` / `label`
             # injected. We iterate by value, not key.
             for st in reader.read_paper_states() or []:
-                ks = (st or {}).get("kill_switch") or {}
-                if ks.get("triggered") is True:
+                if (st or {}).get("kill_switch_active") is True:
                     any_tripped = True
                     n_triggered += 1
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("v1_release_clock paper_states read failed: %s", exc)
+            states_unread, any_tripped = True, None
 
         c4_days: int | None = None
         c4_ready: bool | None = None
         c4_measured = False
         c4_reason = (
             "not measured: a book checkpoint carries no trip time (the trips are in PG "
-            "sibyl_events); the v1.0 clock is historical"
+            "sibyl_events) and no c4_reset_at anchor is set; the v1.0 clock is historical"
         )
-        if any_tripped:
-            c4_days, c4_ready, c4_measured = 0, False, True
-            c4_reason = f"{n_triggered} book(s) triggered now: the streak is at day 0"
+        c4_anchor: _dt.datetime | None = None
 
         # Optional operator-maintained reset file. If `data/v1_release_clock.json`
         # exists with `c5_reset_at: "<iso>"`, that overrides _V040_AT for
@@ -6847,10 +6876,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             sidecar = project_root / "data" / "v1_release_clock.json"  # never the cwd
             if sidecar.is_file():
                 data = _json.loads(sidecar.read_text())
-                for key, name, target, override_days, override_ready in (
-                    ("c4_reset_at", "c4", _C4_TARGET_DAYS, "c4_days", "c4_ready"),
-                    ("c5_reset_at", "c5", _C5_TARGET_DAYS, "c5_days", "c5_ready"),
-                ):
+                for key, name in (("c4_reset_at", "c4"), ("c5_reset_at", "c5")):
                     iso = data.get(key)
                     if not iso:
                         continue
@@ -6858,21 +6884,43 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         t = _dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
                         if t.tzinfo is None:
                             t = t.replace(tzinfo=_dt.UTC)
-                        elapsed = max(0, int((now - t).total_seconds() // 86400))
-                        if name == "c4" and any_tripped:
-                            continue  # tripped state already pins to 0
-                        if override_days == "c4_days":
-                            c4_days = min(target, elapsed)
-                            c4_ready = elapsed >= target
-                            c4_measured = True
-                            c4_reason = "measured from the operator's c4_reset_at anchor"
+                        if name == "c4":
+                            c4_anchor = t
                         else:
-                            c5_days = min(target, elapsed)
-                            c5_ready = elapsed >= target
+                            elapsed = max(0, int((now - t).total_seconds() // 86400))
+                            c5_days = min(_C5_TARGET_DAYS, elapsed)
+                            c5_ready = elapsed >= _C5_TARGET_DAYS
                     except (TypeError, ValueError):
                         pass
         except Exception as exc:  # noqa: BLE001
             logger.warning("v1_release_clock sidecar read failed: %s", exc)
+
+        if states_unread:
+            c4_reason = "not measured: the book checkpoints could not be read"
+        elif any_tripped:
+            c4_days, c4_ready, c4_measured = 0, False, True
+            c4_reason = f"{n_triggered} book(s) halted now: the streak is at day 0"
+        elif c4_anchor is not None:
+            events = _kill_switch_events_since(c4_anchor)
+            if events is None:
+                c4_reason = (
+                    "not measured: PG sibyl_events is unreadable, so a trip since the "
+                    "c4_reset_at anchor cannot be ruled out"
+                )
+            elif events[0] > 0:
+                c4_reason = (
+                    f"not measured: {events[0]} kill_switch event(s) in sibyl_events since "
+                    f"the c4_reset_at anchor (the newest at {events[1]})"
+                )
+            else:
+                elapsed = max(0, int((now - c4_anchor).total_seconds() // 86400))
+                c4_days = min(_C4_TARGET_DAYS, elapsed)
+                c4_ready = elapsed >= _C4_TARGET_DAYS
+                c4_measured = True
+                c4_reason = (
+                    "measured from the operator's c4_reset_at anchor: no kill_switch event "
+                    "in sibyl_events since it"
+                )
 
         return {
             "c4": {

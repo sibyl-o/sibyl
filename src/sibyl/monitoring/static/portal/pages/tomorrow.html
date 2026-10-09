@@ -222,11 +222,18 @@
 
   /* Wave 0: shared DOM builders */
   const { el } = window.SibylWidgets.dom;
-  const { rail } = window.SibylWidgets.Sparkline;
 
   const state = { pollTimer: null, lastPayload: null };
 
-  // ── Single fetch · single composer ─────────────────────────────────
+  // ── Independent reads · one section each ───────────────────────────
+
+  const why = (r) => String((r && r.message) || r);
+
+  // One read's section: it renders as soon as its own read resolves, and fails alone. A
+  // failed read renders its error; so does a renderer that throws (never a blank section).
+  function section(read, render, renderFailure) {
+    return read.then(render, (err) => renderFailure(why(err))).catch((err) => renderFailure(why(err)));
+  }
 
   async function loadAll() {
     // Show loading shimmer on initial mount (EMPTY-04 — tells operator "fetching",
@@ -236,35 +243,27 @@
       const el = document.getElementById(id);
       if (el && !el.firstChild) App.renderLoading(el);
     });
-    // Three independent reads, in parallel: one failing never blanks the others.
-    const [tmw, cal, rsi] = await Promise.allSettled([
-      App.fetchJSON("/api/portal/tomorrow"),
-      App.fetchJSON("/api/portal/calendar/24h"),
-      App.fetchJSON("/api/portal/rsi/weather"),
+    // Three independent reads, started together: no section waits on another's read.
+    // The settle only tells the poll that this pass is done.
+    await Promise.allSettled([
+      section(App.fetchJSON("/api/portal/tomorrow"), renderTomorrow, renderTomorrowError),
+      section(App.fetchJSON("/api/portal/calendar/24h"), renderCalendar, (msg) => renderCalendar({ _error: msg })),
+      section(App.fetchJSON("/api/portal/rsi/weather"), renderRsiLine, (msg) => renderRsiLine({ error: msg })),
     ]);
-    const why = (r) => String((r && r.message) || r);
-    if (tmw.status === "fulfilled") {
-      try {
-        const data = tmw.value;
-        state.lastPayload = data;
-        renderBadge(data);
-        renderHero(data);
-        renderDomains(data);
-        renderFestina(data);
-        renderPromotion(data);
-        renderHalts(data);
-        renderAutonomous(data);
-      } catch (err) {
-        renderTomorrowError(why(err));
-      }
-    } else {
-      renderTomorrowError(why(tmw.reason));
-    }
-    renderCalendar(cal.status === "fulfilled" ? cal.value : { _error: why(cal.reason) });
-    renderRsiLine(rsi.status === "fulfilled" ? rsi.value : { error: why(rsi.reason) });
   }
 
   // ── Renderers ──────────────────────────────────────────────────────
+
+  function renderTomorrow(data) {
+    state.lastPayload = data;
+    renderBadge(data);
+    renderHero(data);
+    renderDomains(data);
+    renderFestina(data);
+    renderPromotion(data);
+    renderHalts(data);
+    renderAutonomous(data);
+  }
 
   function renderBadge(data) {
     const badge = document.getElementById("tomorrow-generated-badge");
@@ -675,28 +674,40 @@
   }
 
   // §5: one line from the RSI page's route, and a link. No crit here: a pre-rule crit is
-  // shown only on the RSI page, beside its re-score marker.
+  // shown only on the RSI page, beside its re-score marker. A section {error} (a gate read
+  // that timed out, a freeze with no stable snapshot) is never a stat: the line says the
+  // status is unavailable, as rsi.html's errorBox does.
   function renderRsiLine(d) {
     const mount = document.getElementById("tmw-rsi-line");
     if (!mount) return;
-    if (!d || d.error) {
-      mount.replaceChildren(el("span", { text: "RSI read failed: " + String((d && d.error) || "no data") + " · " }),
-        el("a", { text: "RSI page →", attrs: { href: "#rsi" } }));
-      return;
-    }
-    const tl = d.timeline || {};
-    const rounds = Array.isArray(d.rounds) ? d.rounds : [];
-    const thetas = Array.isArray(d.thetas) ? d.thetas : [];
-    const scored = rounds.find((r) => r.round_at === tl.latest_scored) || null;
-    const best = thetas.length ? Math.max(...thetas.map((t) => t.streak || 0)) : 0;
-    const req = thetas.length ? thetas[0].streak_required : null;
+    const failure = rsiLineFailure(d);
+    const text = failure ? "RSI status unavailable (" + failure + ")" : rsiLineText(d);
+    mount.replaceChildren(el("span", { text: text + " · " }), el("a", { text: "RSI page →", attrs: { href: "#rsi" } }));
+  }
+  // Why the line cannot be drawn, or null: no payload, a top-level error, or a section the
+  // line reads (rounds, thetas, timeline) that is not in its served shape.
+  function rsiLineFailure(d) {
+    if (!d || d.error) return String((d && d.error) || "no data");
+    if (!Array.isArray(d.rounds)) return "rounds: " + String((d.rounds && d.rounds.error) || "unavailable");
+    if (!Array.isArray(d.thetas)) return "thetas: " + String((d.thetas && d.thetas.error) || "unavailable");
+    if (!d.timeline || d.timeline.error) return "timeline: " + String((d.timeline && d.timeline.error) || "unavailable");
+    return null;
+  }
+  // Fail CLOSED, as rsi.html's pendingText: a round's pass count is shown only when the
+  // round is positively under #2498's rule; otherwise its re-score is pending.
+  function rsiLineText(d) {
+    const scored = d.rounds.find((r) => r.round_at === d.timeline.latest_scored) || null;
+    const req = d.thetas.length ? d.thetas[0].streak_required : null;
     const next = (d.clock || {}).next_round;
-    const parts = ["Weather v3 → v1.1.1: best streak " + best + " of " + (req == null ? "?" : req)];
-    if (scored) parts.push(scored.n_pass + " of " + scored.n_judged + " θ pass G2 in round " + String(scored.round_at).slice(0, 10));
+    const parts = ["Weather v3 → v1.1.1"];
+    if (!d.thetas.length) parts.push("no θ in the family");
+    else parts.push("best streak " + Math.max(...d.thetas.map((t) => t.streak || 0)) + " of " + (req == null ? "?" : req));
+    if (!scored) parts.push("no scored round");
+    else if ((scored.rescore || {}).under_rule === true) parts.push(scored.n_pass + " of " + scored.n_judged + " θ pass G2 in round " + String(scored.round_at).slice(0, 10));
+    else parts.push("round " + String(scored.round_at).slice(0, 10) + ": re-score pending, no pass count");
     if (next) parts.push("next round " + String(next).slice(0, 16).replace("T", " ") + "Z");
     if (d.frozen) parts.push("frozen: " + (d.frozen_reason || "round running"));
-    mount.replaceChildren(el("span", { text: parts.join(" · ") + " · " }),
-      el("a", { text: "RSI page →", attrs: { href: "#rsi" } }));
+    return parts.join(" · ");
   }
 
   function renderCalendar(data) {

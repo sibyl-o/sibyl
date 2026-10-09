@@ -2153,11 +2153,14 @@ paths:
       tags: [risk]
       summary: ADR-006 §C4 + §C5 v1.0 release clocks (HISTORICAL since v1.0.0, 2026-06-15)
       description: |
-        Kept for `verify_release_criteria.sh check_c4`; no page reads it. C4 keys on each book
-        checkpoint's `kill_switch.triggered` (a triggered book pins the streak to 0). A checkpoint
-        carries no trip time, so otherwise `c4.days`/`c4.ready` are null with `c4.reason`, unless
-        an operator `c4_reset_at` (`<project_root>/data/v1_release_clock.json`) anchors it.
-        `historical: true` and `shipped: {tag, at}` mark the shipped release.
+        Kept for `verify_release_criteria.sh check_c4`; no page reads it. C4 keys on each book's
+        folded `kill_switch_active` (`triggered`, `active` or the OCaml `killed`): a halted book
+        pins the streak to 0. A checkpoint carries no trip time, so otherwise `c4.days`/`c4.ready`
+        are null, `c4.streak_measured` false and `c4.reason` says why, unless an operator
+        `c4_reset_at` (`<project_root>/data/v1_release_clock.json`) anchors it AND PG
+        `sibyl_events` holds no `kill_switch` event since the anchor (PG unreadable: unmeasured).
+        Unreadable checkpoints: unmeasured, `any_halt_active` null. `historical: true` and
+        `shipped: {tag, at}` mark the shipped release.
       responses:
         '200':
           description: ok
