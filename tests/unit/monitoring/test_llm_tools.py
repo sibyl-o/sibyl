@@ -312,7 +312,8 @@ class TestAuditTrailWindow:
 
 class TestListActiveStrategies:
     def test_aggregates_paper_states(self, llm_tools_module, tmp_path, monkeypatch):
-        # Three paper-state files; one with positions, one barren, one missing.
+        # Book files: one with positions, one retired (B1: never listed), the rest
+        # absent (listed with their state, never silently dropped).
         (tmp_path / "paper_nhl_state.json").write_text(
             json.dumps(
                 {
@@ -335,7 +336,10 @@ class TestListActiveStrategies:
 
         names = {r["name"] for r in out}
         assert "nhl" in names
-        assert "crypto" in names
+        assert "crypto" not in names  # retired book
+        nfl = next(r for r in out if r["name"] == "nfl")
+        assert nfl["state"] == "no checkpoint configured"
+        assert nfl["day_pnl_usd"] is None
 
         nhl = next(r for r in out if r["name"] == "nhl")
         assert nhl["domain"] == "nhl"
@@ -383,7 +387,11 @@ class TestListActiveStrategies:
         assert v["open_positions"] == 4
         assert v["day_pnl_usd"] == pytest.approx(15.0)
 
-    def test_empty_when_no_data(self, llm_tools_module, tmp_path):
-        # No paper_state files in tmp_path
+    def test_every_book_listed_without_data(self, llm_tools_module, tmp_path):
+        # No book files in tmp_path: every live book is still listed (B1), each
+        # with the reason it has no numbers; no tournament rows.
+        from sibyl.monitoring.books import enumerate_books
+
         out = llm_tools_module.list_active_strategies()
-        assert out == []
+        assert [r["name"] for r in out] == [b.key for b in enumerate_books()]
+        assert all(r["day_pnl_usd"] is None and r.get("state") for r in out)

@@ -314,7 +314,7 @@ def list_active_halts(
     # "Weather (Ensemble)".lower() != PG domain "weather", so the join missed
     # and the panel showed a bare "auto_halt" with the paper-state mtime as a
     # bogus age. ``read_paper_states`` always sets both ``domain`` and
-    # ``label`` from ``_PAPER_STATE_REGISTRY``; older callers that pass only a
+    # ``label`` from the book table (``books.BOOKS``); older callers that pass only a
     # label still work via the ``or label`` fallback (label.lower() == domain
     # for the simple sports/crypto cases).
     tripped: list[tuple[str, str, dict[str, Any]]] = [

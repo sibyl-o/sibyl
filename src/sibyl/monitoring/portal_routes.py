@@ -2062,13 +2062,41 @@ def _risk_series_entry_from_points(
     }
 
 
-def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any]:
-    """Build the risk-page series payload from paper_*_state.json files.
+def _book_series_points(book: Any, raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """One book's ``[{ts, equity_cents}]`` series, by the book's parser (B1)."""
+    from sibyl.monitoring.books import LEDGER, OCAML
 
-    Best-effort per file: a corrupt or missing state file just drops
-    that strategy from the response (no exception propagates to the
-    route). 30s TTL cache so repeated polls don't re-read 12 files.
+    if book.parser == LEDGER:
+        # nav_history rows are {date, ts, nav, cash, n_holdings}; nav is dollars.
+        # Fall back to ``date`` for older rows that predate the ``ts`` field.
+        nav_history = raw.get("nav_history") or []
+        if not isinstance(nav_history, list):
+            return []
+        return [
+            {"ts": h.get("ts") or h.get("date"), "equity_cents": round(float(h["nav"]) * 100)}
+            for h in nav_history
+            if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
+        ]
+    if book.parser == OCAML:
+        tracker = raw.get("pnl_tracker_state") or {}
+        history = tracker.get("pnl_history") if isinstance(tracker, dict) else None
+    else:
+        history = raw.get("pnl_history")
+    return history if isinstance(history, list) else []
+
+
+def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any]:
+    """Build the risk-page series payload from the book table (B1).
+
+    One entry per live book of both venues (``books.enumerate_books``), never a
+    filename glob: the old ``paper_*_state.json`` glob missed weather_v2, DX and v8c
+    and named the value ledgers by their filename. A book that cannot be plotted is
+    listed in ``absent`` with its reason (no checkpoint configured, state file
+    missing, unreadable, no samples in the window): never silently dropped. 30s TTL
+    cache so repeated polls don't re-read every book.
     """
+    from sibyl.monitoring.books import NO_CHECKPOINT, NO_STATE_FILE, enumerate_books
+
     cache_key = (str(project_root.resolve()), days)
     cached = _RISK_SERIES_CACHE.get(cache_key)
     if cached is not None:
@@ -2078,77 +2106,45 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
 
     cutoff = datetime.now(UTC) - timedelta(days=days)
     now_epoch = datetime.now(UTC).timestamp()
-    data_dir = project_root / "data"
     strategies_out: list[dict[str, Any]] = []
+    absent: list[dict[str, Any]] = []
     # Track each contributing state file's mtime so `as_of` reflects the data's
     # actual freshness (the OLDEST file) rather than wall-clock now — H7: the
     # risk page previously stamped `now` regardless of how stale the inputs were.
     mtimes: list[float] = []
 
-    for state_path in sorted(data_dir.glob("paper_*_state.json")):
+    for book in enumerate_books():
+        ident = {
+            "strategy": book.key,
+            "label": book.label,
+            "venue": book.venue,
+            "challenger": book.challenger,
+        }
+        state_path = book.path(project_root)
+        if state_path is None:
+            absent.append({**ident, "reason": NO_CHECKPOINT})
+            continue
         try:
             raw = json.loads(state_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            absent.append({**ident, "reason": NO_STATE_FILE})
+            continue
         except (OSError, json.JSONDecodeError):
+            absent.append({**ident, "reason": "state file unreadable"})
             continue
         if not isinstance(raw, dict):
+            absent.append({**ident, "reason": "state file unreadable"})
             continue
-        history = raw.get("pnl_history") or []
-        if not isinstance(history, list) or not history:
-            continue
-
         try:
             mtime = state_path.stat().st_mtime
         except OSError:
             mtime = None
-
-        # strip "paper_<name>_state" → "<name>"; windowing + metrics shared
-        # with the equities-ledger loop below via _risk_series_entry_from_points.
-        strategy_name = state_path.stem.removeprefix("paper_").removesuffix("_state")
-        entry = _risk_series_entry_from_points(strategy_name, history, cutoff, mtime, now_epoch)
+        points = _book_series_points(book, raw)
+        entry = _risk_series_entry_from_points(book.key, points, cutoff, mtime, now_epoch)
         if entry is None:
+            absent.append({**ident, "reason": f"no samples in the {days}d window"})
             continue
-        if mtime is not None:
-            mtimes.append(mtime)
-        strategies_out.append(entry)
-
-    # Equities value books — the equity-curves panel globs paper_*_state.json,
-    # which never matches the value ledgers (data/equities_value_*ledger.json,
-    # PR #683), so the six real ~$25k books were invisible while the retired
-    # Alpaca-mirror stub rendered as a 1-point tile. Plot the ledgers' dollar
-    # NAV (×100 → cents) so the panel shows the real books (audit 2026-06-09
-    # F#20). One glob matches the horizon ledgers + the bare 252d book.
-    for ledger_path in sorted(data_dir.glob("equities_value_*ledger.json")):
-        try:
-            raw = json.loads(ledger_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(raw, dict):
-            continue
-        nav_history = raw.get("nav_history") or []
-        if not isinstance(nav_history, list) or not nav_history:
-            continue
-        # nav_history rows are {date, ts, nav, cash, n_holdings}; nav is dollars.
-        # Fall back to ``date`` for older rows that predate the ``ts`` field.
-        points = [
-            {"ts": h.get("ts") or h.get("date"), "equity_cents": round(float(h["nav"]) * 100)}
-            for h in nav_history
-            if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
-        ]
-        try:
-            mtime = ledger_path.stat().st_mtime
-        except OSError:
-            mtime = None
-        # equities_value_30d_ledger → "equities_value_30d"; the bare book
-        # (equities_value_ledger) takes its horizon from max_holding_days (252).
-        stem = ledger_path.stem.removesuffix("_ledger")
-        if stem == "equities_value":
-            mhd = raw.get("max_holding_days")
-            strategy_name = f"equities_value_{int(mhd)}d" if mhd else stem
-        else:
-            strategy_name = stem
-        entry = _risk_series_entry_from_points(strategy_name, points, cutoff, mtime, now_epoch)
-        if entry is None:
-            continue
+        entry.update({k: v for k, v in ident.items() if k != "strategy"})
         if mtime is not None:
             mtimes.append(mtime)
         strategies_out.append(entry)
@@ -2157,6 +2153,10 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
     strategies_out.sort(key=lambda s: s["equity_cents"], reverse=True)
 
     total_equity = sum(s["equity_cents"] for s in strategies_out)
+    # Paper and broker-paper are never one number without their split (B1).
+    by_venue: dict[str, int] = {}
+    for s in strategies_out:
+        by_venue[s["venue"]] = by_venue.get(s["venue"], 0) + s["equity_cents"]
     worst_dd = max((s["dd_pct"] for s in strategies_out), default=0.0)
     best_sortino_vals = [s["sortino_30d"] for s in strategies_out if s["sortino_30d"] is not None]
     best_sortino = max(best_sortino_vals) if best_sortino_vals else None
@@ -2170,9 +2170,12 @@ def _compute_risk_series(project_root: Path, *, days: int = 30) -> dict[str, Any
         "as_of": datetime.fromtimestamp(oldest_mtime, UTC).isoformat(timespec="seconds"),
         "data_age_s": round(now_epoch - oldest_mtime, 1),
         "strategies": strategies_out,
+        # Live books with no plottable series, each with its reason (B1).
+        "absent": absent,
         "summary": {
             "n_strategies": len(strategies_out),
             "total_equity_cents": total_equity,
+            "total_equity_cents_by_venue": by_venue,
             "worst_dd_pct": worst_dd,
             "best_sortino_30d": round(best_sortino, 3) if best_sortino is not None else None,
         },
@@ -4793,7 +4796,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             await get_event_bus().publish(
                 {"event": "kill_switch_change", "strategy": strategy, "halted": True}
             )
-            return {"ok": True, "strategy": strategy, "halted": True}
+            # The file is written; say what it does (B1). A book's trader does not
+            # read it (books.halt_reader), so the answer says so instead of a bare
+            # "halted". Any other key keeps the plain answer.
+            from sibyl.monitoring.books import book_for_strategy
+
+            book = book_for_strategy(strategy)
+            result: dict[str, Any] = {"ok": True, "strategy": strategy, "halted": True}
+            if book is not None and book.halt_result is not None:
+                result.update(
+                    {"effect": "none", "halt_reader": book.halt_reader, "note": book.halt_result}
+                )
+            return result
         except Exception as exc:  # noqa: BLE001
             logger.exception("halt failed")
             return {"ok": False, "error": _safe_error(exc)}
@@ -5927,12 +5941,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     ) -> dict[str, Any]:
         """Per-strategy equity / drawdown / Sortino series from paper books.
 
-        Reads ``data/paper_*_state.json`` directly (the same source the
-        Strategies and Live pages already use) plus the equities value
-        ledgers ``data/equities_value_*ledger.json`` (the dominant ~$25k
-        books, whose dollar NAV lives outside the paper-state checkpoints —
-        audit 2026-06-09 F#20), filters each series to the last ``days``,
-        and computes:
+        Reads every live book of the book table (``books.enumerate_books``, B1:
+        the same set the Strategies and Settings pages show), including the
+        equities value ledgers (the dominant ~$25k books, whose dollar NAV lives
+        outside the paper-state checkpoints — audit 2026-06-09 F#20), filters
+        each series to the last ``days``, and computes:
           - equity points (downsampled to ≤200 per series for chart UI)
           - peak-to-trough drawdown over the window
           - per-strategy 30d annualised Sortino (downside deviation only)
@@ -5943,8 +5956,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         ``{
             "window_days": int,
             "as_of": iso_ts,
-            "strategies": [{strategy, equity_cents, dd_pct, sortino_30d,
-                points: [{ts, equity_cents}, ...]}],
+            "strategies": [{strategy, label, venue, challenger, equity_cents,
+                dd_pct, sortino_30d, points: [{ts, equity_cents}, ...]}],
+            "absent": [{strategy, label, venue, challenger, reason}],
             "summary": {total_equity_cents, worst_dd_pct, best_sortino, ...}
         }``
         """

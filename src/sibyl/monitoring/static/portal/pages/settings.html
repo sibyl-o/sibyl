@@ -154,13 +154,20 @@
         rows,
         pageSize: 50,
         columns: [
-          { key: "strategy", label: "Strategy" },
+          // B1: the book's state when it has none to show (NFL: no checkpoint
+          // configured), and the Alpaca account tagged broker paper.
+          { key: "strategy", label: "Strategy",
+            render: r => App.escapeHtml(r.strategy)
+              + (r.venue === "broker_paper" ? ` <span class="muted">broker paper</span>` : "")
+              + (r.state ? ` <span class="muted">${App.escapeHtml(r.state)}</span>` : "") },
           { key: "halted", label: "Halted",
             render: r => `<span class="pill ${r.halted ? 'halted' : 'armed'}">${r.halted ? 'HALTED' : 'ARMED'}</span>` },
           { key: "actions", label: "",
-            render: r => r.halted
+            render: r => (r.halted
               ? `<button class="success" onclick="window.__sibylClearHalt('${App.escapeHtml(r.strategy)}')">clear</button>`
-              : `<button class="danger" onclick="window.__sibylHalt('${App.escapeHtml(r.strategy)}')">halt</button>` },
+              : `<button class="danger" onclick="window.__sibylHalt('${App.escapeHtml(r.strategy)}')">halt</button>`)
+              // B1: what the button does for this book (no effect until PO6).
+              + (r.halt_note ? `<div class="muted" style="font-size:10.5px">${App.escapeHtml(r.halt_note)}</div>` : "") },
         ],
       });
     } catch (err) {
@@ -291,7 +298,9 @@
   window.__sibylHalt = window.__sibylHalt || (async function (strategy) {
     const reason = window.prompt("Halt reason for " + strategy + ":", "manual_halt_via_portal");
     if (reason === null) return;
-    await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
+    const res = await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
+    // B1: the route says what the halt did; a "no effect" answer is shown, never dropped.
+    if (res && res.note) window.alert(res.note);
     App.navigate("settings");
   });
   window.__sibylClearHalt = window.__sibylClearHalt || (async function (strategy) {

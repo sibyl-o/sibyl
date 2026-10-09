@@ -295,25 +295,28 @@ class TestHaltsActive:
 
     def test_auto_halt_from_paper_state_surfaced(self, client, project_root):
         # Paper state with triggered=True but no halt file → still appears.
-        _write_paper_state(project_root, "crypto", triggered=True, label="Crypto")
+        # A LIVE book (B1: crypto's book is retired, so its file is no row); the
+        # display name is the book table's label.
+        _write_paper_state(project_root, "economics", triggered=True)
         r = client.get("/api/portal/halts/active")
         assert r.status_code == 200
         body = r.json()
         names = [h["strategy"] for h in body["halts"]]
-        assert "Crypto" in names
-        h = next(x for x in body["halts"] if x["strategy"] == "Crypto")
+        assert "Economics" in names
+        h = next(x for x in body["halts"] if x["strategy"] == "Economics")
         assert h["halt_type"] == "auto"
         assert h["reason"] == "auto_halt"
 
     def test_halt_file_takes_precedence_over_paper_state(self, client, project_root):
-        # Both sources name 'crypto' as the strategy; halt-file row should win.
-        _write_paper_state(project_root, "crypto", triggered=True, label="crypto")
-        _write_halt_file(project_root, "crypto", "drawdown")
+        # Both sources name 'Economics' as the strategy (a live book's label: B1
+        # retired crypto's book); the halt-file row should win.
+        _write_paper_state(project_root, "economics", triggered=True)
+        _write_halt_file(project_root, "Economics", "drawdown")
         r = client.get("/api/portal/halts/active")
         body = r.json()
-        crypto_rows = [h for h in body["halts"] if h["strategy"] == "crypto"]
-        assert len(crypto_rows) == 1, "halt file should de-dupe paper-state entry"
-        assert crypto_rows[0]["halt_type"] == "auto"  # 'drawdown' starts with auto-key
+        rows = [h for h in body["halts"] if h["strategy"] == "Economics"]
+        assert len(rows) == 1, "halt file should de-dupe paper-state entry"
+        assert rows[0]["halt_type"] == "auto"  # 'drawdown' starts with auto-key
 
     def test_malformed_halt_file_skipped_not_500(self, client, project_root):
         bad = project_root / "data" / "kill_switches" / "broken.halted"
@@ -1573,13 +1576,14 @@ class TestRiskSeriesEndpoint:
             }
             for i in range(50)
         ]
-        self._seed_paper_state(project_root, "test_strat", history)
+        # A live book's file (B1: the risk series reads the book table).
+        self._seed_paper_state(project_root, "economics", history)
         r = client.get("/api/portal/risk/series?days=30")
         assert r.status_code == 200
         body = r.json()
         assert body["summary"]["n_strategies"] == 1
         s = body["strategies"][0]
-        assert s["strategy"] == "test_strat"
+        assert s["strategy"] == "economics"
         assert s["equity_cents"] == 1_000_000 + 49 * 1_000
         assert s["delta_cents"] == 49_000
         assert s["dd_pct"] == 0.0  # monotonically rising
@@ -1613,10 +1617,10 @@ class TestRiskSeriesEndpoint:
             {"ts": (now - timedelta(hours=10 - i)).isoformat(), "equity_cents": eq}
             for i, eq in enumerate(equities)
         ]
-        self._seed_paper_state(project_root, "drawdown_test", history)
+        self._seed_paper_state(project_root, "nhl", history)
         r = client.get("/api/portal/risk/series?days=30")
         body = r.json()
-        s = next(s for s in body["strategies"] if s["strategy"] == "drawdown_test")
+        s = next(s for s in body["strategies"] if s["strategy"] == "nhl")
         # Peak 1.0M → trough 0.8M = 20% drawdown.
         assert abs(s["dd_pct"] - 20.0) < 0.01
 
@@ -1635,10 +1639,10 @@ class TestRiskSeriesEndpoint:
             }
             for i in range(10)
         ]
-        self._seed_paper_state(project_root, "short", history)
+        self._seed_paper_state(project_root, "mlb", history)
         r = client.get("/api/portal/risk/series?days=30")
         body = r.json()
-        s = next(s for s in body["strategies"] if s["strategy"] == "short")
+        s = next(s for s in body["strategies"] if s["strategy"] == "mlb")
         assert s["sortino_30d"] is None
 
     def test_unauthenticated_returns_401(self, unauth_client):

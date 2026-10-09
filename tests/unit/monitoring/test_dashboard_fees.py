@@ -17,8 +17,9 @@ def test_read_paper_states_exposes_cumulative_fees(tmp_path: Path):
         "pnl_history": [],
     }
     (tmp_path / "data").mkdir()
-    (tmp_path / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
+    # A live book's file (crypto's book is retired since B1, so no row reads it).
+    (tmp_path / "data" / "paper_economics_state.json").write_text(json.dumps(state))
     reader = DashboardDataReader(tmp_path)
     rows = reader.read_paper_states()
-    crypto = next(r for r in rows if r.get("domain") == "crypto")
-    assert crypto["cumulative_fees_cents"] == 1_974_328
+    econ = next(r for r in rows if r.get("book") == "economics")
+    assert econ["cumulative_fees_cents"] == 1_974_328

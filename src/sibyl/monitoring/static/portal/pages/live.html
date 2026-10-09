@@ -601,13 +601,10 @@
     if (!mount) return;
     if (!mount.firstChild) App.renderLoading(mount, "loading traders…");
     try {
-      const rawRows = Array.isArray(data) ? data : (data.strategies || []);
-      // Drop settlement-mirror ghost books (e.g. weather_v2_settled_contracts):
-      // $0-equity mirrors of a settled market that always render "fresh" and
-      // crowd out the real trading books. They're bookkeeping, not a book.
-      // Anchor to the end so a legit book merely containing "settled" isn't
-      // false-dropped from a trust panel — only true *_settled_contract(s) mirrors.
-      const rows = rawRows.filter(r => !/settled[_-]?contracts?$/i.test(String(r.label || r.domain || r.version || "")));
+      // The rows are the book table's (B1, sibyl.monitoring.books): a sidecar
+      // (e.g. a *_settled_contracts mirror) is never a book server-side, so the
+      // client keeps no filter of its own.
+      const rows = Array.isArray(data) ? data : (data.strategies || []);
       if (!rows.length) {
         App.renderEmpty(mount, "no trading books reporting — paper/live traders may be down.");
         if (summary) summary.textContent = "— 0 books";

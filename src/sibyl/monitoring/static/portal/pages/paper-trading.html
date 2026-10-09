@@ -31,7 +31,7 @@
     <div id="pt-freshness-mount"></div>
   </div>
 
-  <!-- 2 · ALL PAPER BOOKS — dense table, Pulse-skinned; ghost-book filtered -->
+  <!-- 2 · ALL PAPER BOOKS — dense table, Pulse-skinned; the book table's books (B1) -->
   <div>
     <div class="pu-eyebrow">2 · All paper books <span class="note" id="pt-books-eyebrow">— writer liveness · kill-switch state</span></div>
     <div id="paper-trading-books-mount"></div>
@@ -371,20 +371,16 @@
 
   /* ─────────────────────────────────────────
      2 · ALL PAPER BOOKS
-     Ghost-book fix (spec §6): filter rows
-     matching /settled[_-]?contracts?$/i from
-     the display list; backend sums untouched.
+     The rows are the book table's (B1,
+     sibyl.monitoring.books): a sidecar is never
+     a book server-side, so no client filter.
   ──────────────────────────────────────────── */
   function renderBooks(rows, summary) {
     const root = document.getElementById("paper-trading-books-mount");
     const eyebrow = document.getElementById("pt-books-eyebrow");
     if (!root) return;
 
-    // Drop settlement-mirror ghost books (e.g. weather_v2_settled_contracts).
-    // Same pattern as live.html line 590.
-    const ghostRe = /settled[_-]?contracts?$/i;
-    const displayed = rows.filter(r => !ghostRe.test(String(r.book || r.domain || "")));
-    const nGhost = rows.length - displayed.length;
+    const displayed = rows;
 
     // Update verdict hero with writer-liveness counts (market-closed-aware:
     // equities books idling within the closed-market grace are counted as
@@ -404,14 +400,12 @@
     _verdict.idleClosed = idleClosed;
     renderHero();
 
-    // Eyebrow caption — honest about ghost filtering
+    // Eyebrow caption
     if (eyebrow) {
       let cap = "— " + displayed.length + " books";
-      if (nGhost > 0) cap += " (" + rows.length + " total — " + nGhost + " settlement mirrors hidden)";
       // If summary totals come from the backend, caption them honestly
       if (summary && summary.total_nav_cents != null) {
         cap += " · backend NAV $" + (summary.total_nav_cents / 100).toLocaleString();
-        if (nGhost > 0) cap += " (includes hidden rows)";
       }
       eyebrow.textContent = cap;
     }

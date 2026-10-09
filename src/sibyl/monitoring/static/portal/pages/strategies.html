@@ -33,6 +33,16 @@
   .pill.halted { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
     border-radius: 3px; white-space: nowrap;
     color: var(--breach); background: rgba(229,83,75,.12); }
+  /* B1: a retired book is RETIRED, never ARMED; a book's tags and halt note. */
+  .pill.retired { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
+    border-radius: 3px; white-space: nowrap;
+    color: var(--muted); background: rgba(140,150,165,.12); }
+  .strat-tag { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+    margin-left: 6px; }
+  .strat-halt-note { display: block; font-size: 10.5px; color: var(--warn-c);
+    margin-top: 2px; white-space: normal; max-width: 260px; }
+  #strategies-retired summary { cursor: pointer; color: var(--muted);
+    font-family: var(--font-mono); font-size: 12px; margin-top: 10px; }
 
   /* search */
   #strat-search { background: var(--surf); border: 1px solid var(--hair);
@@ -54,6 +64,11 @@
     <div class="widget" data-widget-id="strategies-table">
       <div class="widget-body">
         <div id="strategies-table"></div>
+        <!-- B1: retired books, collapsed; never counted, never ARMED. -->
+        <details id="strategies-retired" hidden>
+          <summary>Retired</summary>
+          <div id="strategies-retired-table"></div>
+        </details>
       </div>
     </div>
   </div>
@@ -203,7 +218,16 @@
       rows,
       pageSize: 50,
       columns: [
-        { key: "strategy", label: "Strategy" },
+        {
+          // B1: the book's own tags, from the book table: a challenger is never
+          // read as production, the Alpaca account is broker paper, and a book
+          // without state says why (NFL: no checkpoint configured).
+          key: "strategy", label: "Strategy",
+          render: s => App.escapeHtml(s.strategy)
+            + (s.challenger ? `<span class="strat-tag">challenger (paper)</span>` : "")
+            + (s.venue === "broker_paper" ? `<span class="strat-tag">broker paper</span>` : "")
+            + (s.state ? `<span class="strat-tag">${App.escapeHtml(s.state)}</span>` : ""),
+        },
         {
           key: "domain", label: "Domain",
           render: s => App.escapeHtml(s.domain || inferDomain(s.strategy)),
@@ -253,9 +277,12 @@
           // portal CSP (no unsafe-inline) also blocks inline handlers. Emit a
           // data-attribute button + a delegated listener (below) that reads the
           // strategy from dataset (never a code context) and calls the shared global.
-          render: s => s.halted
+          // B1: halt_note says what the button does for this book (its trader
+          // does not read the halt file until PO6); shown beside the button.
+          render: s => (s.halted
             ? `<button type="button" class="strat-act" data-clear="${App.escapeHtml(s.strategy)}">resume</button>`
-            : `<button type="button" class="strat-act" data-halt="${App.escapeHtml(s.strategy)}">halt</button>`,
+            : `<button type="button" class="strat-act" data-halt="${App.escapeHtml(s.strategy)}">halt</button>`)
+            + (s.halt_note ? `<span class="strat-halt-note">${App.escapeHtml(s.halt_note)}</span>` : ""),
         },
       ],
     });
@@ -292,6 +319,26 @@
     }
   }
 
+  // ── retired group (B1) ───────────────────────────────────────────────────
+  // Listed, collapsed, never counted in the hero, never ARMED, no halt button.
+  function renderRetired(retired) {
+    const box = document.getElementById("strategies-retired");
+    const tbl = document.getElementById("strategies-retired-table");
+    if (!box || !tbl) return;
+    box.hidden = !retired.length;
+    if (!retired.length) return;
+    box.querySelector("summary").textContent = "Retired (" + retired.length + ")";
+    W.DenseTable.render(tbl, {
+      rows: retired,
+      pageSize: 50,
+      columns: [
+        { key: "strategy", label: "Strategy" },
+        { key: "label", label: "Book", render: s => App.escapeHtml(s.label || "—") },
+        { key: "state", label: "State", render: () => `<span class="pill retired">RETIRED</span>` },
+      ],
+    });
+  }
+
   // ── page entry-point ─────────────────────────────────────────────────────
   App.pages.strategies = async function (root) {
     // Paint READING synchronously — never silently blank.
@@ -302,6 +349,7 @@
       App.renderLoading(tbl, "loading strategies…");
       const data = await App.fetchJSON("/api/strategies");
       const strategies = data.strategies || [];
+      renderRetired(data.retired || []);
 
       if (!strategies.length) {
         App.renderEmpty(tbl, "no strategies reporting — the strategy daemon may be down.");
@@ -322,7 +370,9 @@
   window.__sibylHalt = window.__sibylHalt || async function (strategy) {
     const reason = window.prompt("Halt reason for " + strategy + ":", "manual_halt_via_portal");
     if (reason === null) return;
-    await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
+    const res = await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
+    // B1: the route says what the halt did; a "no effect" answer is shown, never dropped.
+    if (res && res.note) window.alert(res.note);
     App.navigate("strategies");
   };
   window.__sibylClearHalt = window.__sibylClearHalt || async function (strategy) {
