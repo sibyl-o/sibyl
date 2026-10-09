@@ -1016,6 +1016,48 @@ def _reset_festina_weights_cache() -> None:
     _FESTINA_WEIGHTS_CACHE.clear()
 
 
+# Composite IC trend window: the newest runs whose horizon has elapsed. The
+# fetch bound covers it with room to spare — weekly runs leave ~13 inside a
+# 90 d horizon. The series is the shadow-P&L card's own (90 d, SPY):
+# ``festina_composite_stats`` is keyed (run_id, horizon_days, benchmark).
+_FESTINA_TREND_LIMIT = 26
+_FESTINA_TREND_FETCH = 104
+_FESTINA_TREND_HORIZON = 90
+_FESTINA_TREND_BENCHMARK = "SPY"
+
+
+def _festina_elapsed_trend(
+    rows: list[tuple[Any, ...]], now: datetime, limit: int = _FESTINA_TREND_LIMIT
+) -> tuple[list[dict[str, Any]], int]:
+    """``festina_composite_stats`` rows (newest first) → (elapsed trend, pending runs).
+
+    A run is plotted once ``run_at <= now - horizon_days`` (its own horizon);
+    newer runs are counted (distinct ``run_id``), not shown. ``mean_excess``
+    is NOT NULL in the schema and an unmeasured run stores 0.0, so
+    ``n_tickers == 0`` → None.
+    """
+    trend: list[dict[str, Any]] = []
+    pending: set[Any] = set()
+    for run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess, horizon_days in rows:
+        if run_at is None or run_at > now - timedelta(days=int(horizon_days)):
+            pending.add(run_id)
+            continue
+        if len(trend) >= limit:
+            continue
+        measured = bool(n_tickers)
+        trend.append(
+            {
+                "run_id": run_id,
+                "run_at": run_at.isoformat(),
+                "rank_ic": float(rank_ic) if rank_ic is not None else None,
+                "hit_rate": float(hit_rate) if hit_rate is not None else None,
+                "n_tickers": n_tickers,
+                "mean_excess": float(mean_excess) if measured and mean_excess is not None else None,
+            }
+        )
+    return trend, len(pending)
+
+
 def _festina_details_pg_queries(latest_run_id: Any) -> dict[str, Any]:
     """Synchronous helper — all PG reads for api_portal_festina_details.
 
@@ -1124,22 +1166,18 @@ def _festina_details_pg_queries(latest_run_id: Any) -> dict[str, Any]:
                 for r in cur.fetchall()
             ]
 
-            # Composite IC trend — last 8 runs.
+            # Composite IC trend — runs whose horizon has ELAPSED (#2515). The
+            # newest 8 weekly runs span 49 days, inside the 90 d horizon, so
+            # none of them can carry a measured IC.
             cur.execute(
-                "SELECT run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess "
-                "FROM festina_composite_stats ORDER BY run_at DESC LIMIT 8"
+                "SELECT run_id, run_at, rank_ic, hit_rate, n_tickers, mean_excess, horizon_days "
+                "FROM festina_composite_stats WHERE horizon_days = %s AND benchmark = %s "
+                "ORDER BY run_at DESC LIMIT %s",
+                (_FESTINA_TREND_HORIZON, _FESTINA_TREND_BENCHMARK, _FESTINA_TREND_FETCH),
             )
-            partial["composite_trend"] = [
-                {
-                    "run_id": r[0],
-                    "run_at": r[1].isoformat() if r[1] else None,
-                    "rank_ic": float(r[2]) if r[2] is not None else None,
-                    "hit_rate": float(r[3]) if r[3] is not None else None,
-                    "n_tickers": r[4],
-                    "mean_excess": float(r[5]) if r[5] is not None else None,
-                }
-                for r in cur.fetchall()
-            ]
+            trend, pending_n = _festina_elapsed_trend(cur.fetchall(), datetime.now(UTC))
+            partial["composite_trend"] = trend
+            partial["composite_trend_pending_n"] = pending_n
 
             # Conviction distribution — all composites for the run,
             # bucketed into 20 bins from -1.0 to +1.0.
@@ -1200,6 +1238,7 @@ async def _read_festina_details(reader: DashboardDataReader, project_root: Path)
         "top_exits": [],
         "source_stats": [],
         "composite_trend": [],
+        "composite_trend_pending_n": None,
         "configured_weights": [],
         "next_cadence_utc": None,
         "next_cadence_in_seconds": None,
@@ -1297,6 +1336,7 @@ def _read_festina_shadow_pnl(
     """
     try:
         from sibyl.db import get_db
+        from sibyl.trading.festina.shadow_pnl import maturity_status
 
         db = get_db()
         with db.get_connection() as conn, conn.cursor() as cur:
@@ -1316,6 +1356,14 @@ def _read_festina_shadow_pnl(
                 (horizon, limit),
             )
             rows = cur.fetchall()
+            # #2515: tell "accruing" from "the maturity sweep is not running".
+            # Its own failure must not take the P&L series down with it.
+            maturity: dict[str, Any]
+            try:
+                maturity = maturity_status(cur, now=datetime.now(UTC), horizon=horizon)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("festina shadow_pnl maturity status failed: %s", exc)
+                maturity = {"state": "unknown", "error": _safe_error(exc), "matured_n": None}
     except Exception as exc:  # noqa: BLE001
         logger.warning("festina shadow_pnl read failed: %s", exc)
         return {
@@ -1383,6 +1431,8 @@ def _read_festina_shadow_pnl(
         "cost_drag_pct": cost_drag_pct,
         "profitable": (cumulative > 0) if series else None,
         "n_rows": len(series),
+        "matured_n": maturity.pop("matured_n"),
+        "maturity": maturity,
     }
 
 
@@ -7950,7 +8000,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           - verdict distribution for the latest run (count of HOLD/WATCH/TRIM/EXIT)
           - top-10 HOLDs and top-10 EXITs by composite (most-actionable signals)
           - per-source IC/IR snapshot from festina_source_stats
-          - composite IC trend across last 8 runs from festina_composite_stats
+          - composite IC trend over runs whose horizon has elapsed (festina_composite_stats)
           - time-to-next-cadence (Tue 09:00 ET = 13:00 UTC)
           - configured priors from FestinaConfig
 
@@ -8037,12 +8087,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "excess_vs_baseline_pct_90d": float
               },
               "hit_rate_by_verdict": {"HOLD": {"win": n, "loss": n}, ...},
-              "mature_n": int,
+              "mature_n": int,            # priced rows only (#2515)
+              "no_price_closed_n": int,   # matured with no price (series ended)
               "pending_n": int
             }
         """
         try:
             from sibyl.db import get_db
+            from sibyl.trading.festina.shadow_pnl import NO_PRICE_CLOSED_SQL
 
             db = get_db()
         except Exception as exc:  # noqa: BLE001
@@ -8077,6 +8129,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                                sum(CASE WHEN excess_return_pct < 0 THEN 1 ELSE 0 END) AS losses
                         FROM festina_shadow_pnl
                         WHERE matured = TRUE
+                          AND excess_return_pct IS NOT NULL
                           AND cohort = 'festina_composite'
                           AND verdict IS NOT NULL
                         GROUP BY verdict
@@ -8087,8 +8140,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     # Pending count for the "still maturing" pill.
                     cur.execute("SELECT count(*) FROM festina_shadow_pnl WHERE matured = FALSE")
                     pending_n = int(cur.fetchone()[0] or 0)
-                    cur.execute("SELECT count(*) FROM festina_shadow_pnl WHERE matured = TRUE")
-                    mature_n = int(cur.fetchone()[0] or 0)
+                    # #2515: a row the sweep closed without a price is matured
+                    # but has no P&L; it is counted apart, never as matured.
+                    cur.execute(
+                        "SELECT count(*) FILTER (WHERE matured AND excess_return_pct IS NOT NULL), "
+                        f"count(*) FILTER (WHERE {NO_PRICE_CLOSED_SQL}) "
+                        "FROM festina_shadow_pnl"
+                    )
+                    mature_n, no_price_closed_n = (int(v or 0) for v in cur.fetchone())
         except Exception as exc:  # noqa: BLE001
             logger.warning("festina_pnl query failed: %s", exc)
             return {"cohorts": {}, "attribution": {}, "error": _safe_error(exc)}
@@ -8142,6 +8201,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "attribution": attribution,
             "hit_rate_by_verdict": hit_rate_by_verdict,
             "mature_n": mature_n,
+            "no_price_closed_n": no_price_closed_n,
             "pending_n": pending_n,
         }
 
