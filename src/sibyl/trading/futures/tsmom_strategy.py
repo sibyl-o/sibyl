@@ -32,6 +32,7 @@ from math import copysign
 from pathlib import Path
 from typing import Any
 
+from sibyl.civil import Basis, civil_day
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.markets.continuous_series import ContinuousPoint, annualized_return
 from sibyl.markets.futures_registry import FuturesContractRegistry
@@ -237,8 +238,10 @@ class TSMOMStrategy(TradingStrategy):
         equity = equity_cents or self._tsmom_config.base_capital_cents
         signals: list[Signal] = []
         now = self._clock()
+        # The UTC day, as front_month's as_of and the futures settler date it; the
+        # exchange's own trade date is the rest of #2479 D2.
         positions_by_root, expired_by_root, undatable_by_root = self._split_positions_by_root(
-            positions, now.date()
+            positions, civil_day(now, Basis.INTERNAL_UTC)
         )
         # Audit 2026-05-25 §3f follow-up: collect per-root signal state
         # for the /api/portal/futures dashboard widget. Captures the
