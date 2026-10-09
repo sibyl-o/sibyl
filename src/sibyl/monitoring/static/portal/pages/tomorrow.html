@@ -85,26 +85,6 @@
   /* Eyebrow sections */
   .tmw-section { display: flex; flex-direction: column; gap: 8px; }
 
-  /* Release clock maturity rails */
-  .tmw-clock-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-  .tmw-clock-card {
-    background: #12141a;
-    border: 1px solid #1e2130;
-    border-radius: 4px;
-    padding: 12px 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .tmw-clock-card .ck-title { font-size: 11px; color: var(--muted); }
-  .tmw-clock-card .ck-val {
-    font-family: var(--font-mono);
-    font-size: var(--fs-big, 28px);
-    font-variant-numeric: tabular-nums;
-    line-height: 1;
-  }
-  .tmw-clock-card .ck-sub { font-size: 10.5px; color: var(--muted); }
-
   /* Calendar 3-col */
   .tmw-cal-grid { display: grid; grid-template-columns: 4fr 5fr 3fr; gap: 12px; }
   .tmw-cal-col-hdr {
@@ -217,22 +197,17 @@
     </div>
   </div>
 
-  <!-- ── 5 · v1.0 RELEASE CLOCKS ────────────────────────────────── -->
-  <!-- v1.0 release soak clocks (ADR-006 §C4 + §C5). The cut runs when
-       both rows are green; until then the operator sees how many days
-       remain on each clock at a glance. Both cards reset to 0 if their
-       gate trips (C4 on any halt; C5 on any new P0/P1). See
-       docs/runbooks/v1.0-release.md for the operator workflow. -->
+  <!-- ── 5 · RELEASE ──────────────────────────────────────────── -->
+  <!-- The v1.0 release clocks (ADR-006 §C4 + §C5) are history: v1.0 shipped on
+       2026-06-15 (tag v1.0.0), and C4's streak cannot be measured from book
+       checkpoints. The live release gate is weather v3 → v1.1.1: one line from the
+       RSI page's route, and a link (TM1, tomorrow-03). -->
   <div class="tmw-section">
-    <div class="pu-eyebrow">5 · v1.0 Release Clock <span class="note" id="v1-clock-status">ADR-006 §C4 + §C5 · soaking</span></div>
-    <div class="tmw-clock-grid">
-      <div id="v1-c4-card"></div>
-      <div id="v1-c5-card"></div>
-    </div>
+    <div class="pu-eyebrow">5 · Release <span class="note" id="v1-clock-status">v1.0 shipped 2026-06-15 · historical, C4/C5 not live-tracked</span></div>
+    <div id="tmw-rsi-line" class="tmw-honesty"></div>
     <div class="tmw-honesty">
-      C4 resets on any halt re-trip; C5 resets on any new P0/P1.
-      Operator override sidecar: <code>data/v1_release_clock.json</code> ·
-      runbook: <a href="https://github.com/sibyl-o/sibyl/blob/main/docs/runbooks/v1.0-release.md">v1.0-release.md</a>.
+      v1.0 shipped 2026-06-15 (tag v1.0.0). Its release clocks are historical: C4/C5 are not
+      live-tracked here. The live gate is weather v3 → v1.1.1, on the <a href="#rsi">RSI page</a>.
     </div>
   </div>
 
@@ -261,46 +236,32 @@
       const el = document.getElementById(id);
       if (el && !el.firstChild) App.renderLoading(el);
     });
-    try {
-      const data = await App.fetchJSON("/api/portal/tomorrow");
-      state.lastPayload = data;
-      renderBadge(data);
-      renderHero(data);
-      renderDomains(data);
-      renderFestina(data);
-      renderPromotion(data);
-      renderHalts(data);
-      renderAutonomous(data);
-      // Fetch calendar separately — independent from /tomorrow composer
-      // so a degraded calendar source doesn't blank the page.
+    // Three independent reads, in parallel: one failing never blanks the others.
+    const [tmw, cal, rsi] = await Promise.allSettled([
+      App.fetchJSON("/api/portal/tomorrow"),
+      App.fetchJSON("/api/portal/calendar/24h"),
+      App.fetchJSON("/api/portal/rsi/weather"),
+    ]);
+    const why = (r) => String((r && r.message) || r);
+    if (tmw.status === "fulfilled") {
       try {
-        const cal = await App.fetchJSON("/api/portal/calendar/24h");
-        renderCalendar(cal);
-      } catch (calErr) {
-        renderCalendar({ _error: calErr.message || String(calErr) });
+        const data = tmw.value;
+        state.lastPayload = data;
+        renderBadge(data);
+        renderHero(data);
+        renderDomains(data);
+        renderFestina(data);
+        renderPromotion(data);
+        renderHalts(data);
+        renderAutonomous(data);
+      } catch (err) {
+        renderTomorrowError(why(err));
       }
-      // v1.0 release clock — independent fetch so a transient
-      // dashboard error on this endpoint doesn't blank the page.
-      try {
-        const clock = await App.fetchJSON("/api/portal/v1_release_clock");
-        renderReleaseClock(clock);
-      } catch (clockErr) {
-        renderReleaseClock({ _error: clockErr.message || String(clockErr) });
-      }
-    } catch (err) {
-      // Use App.renderError (EMPTY-04): consistent error-state UI, message via textContent.
-      const msg = String(err.message || err);
-      ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
-       "tomorrow-halts-mount", "tomorrow-autonomous-mount"].forEach(id => {
-        const elNode = document.getElementById(id);
-        if (elNode) App.renderError(elNode, "/tomorrow fetch failed: " + msg);
-      });
-      // Hero error state
-      const hv = document.getElementById("tmw-hero-verdict");
-      const hs = document.getElementById("tmw-hero-sub");
-      if (hv) hv.textContent = "—";
-      if (hs) { hs.textContent = "compositor fetch failed — retry in 30s"; hs.style.color = "var(--warn)"; }
+    } else {
+      renderTomorrowError(why(tmw.reason));
     }
+    renderCalendar(cal.status === "fulfilled" ? cal.value : { _error: why(cal.reason) });
+    renderRsiLine(rsi.status === "fulfilled" ? rsi.value : { error: why(rsi.reason) });
   }
 
   // ── Renderers ──────────────────────────────────────────────────────
@@ -699,56 +660,43 @@
   }
 
   // ── 3g: Next-24h operational calendar ─────────────────────────────
-  function renderReleaseClock(data) {
-    // Two maturity-rail cards (C4 + C5) side-by-side. Progress is rendered
-    // as a shared rail() + big-number days. Reset semantics (any halt → C4=0;
-    // any new P0/P1 → C5=0) handled server-side; we just render.
-    // Color law: soaking = accruing (amber), READY = cyan (gate passed,
-    // not live-confirmed money — green reserved), HALT ACTIVE = warn-orange.
-    const c4Root = document.getElementById("v1-c4-card");
-    const c5Root = document.getElementById("v1-c5-card");
-    const statusEl = document.getElementById("v1-clock-status");
-    if (!c4Root || !c5Root) return;
+  function renderTomorrowError(msg) {
+    // Use App.renderError (EMPTY-04): consistent error-state UI, message via textContent.
+    ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
+     "tomorrow-halts-mount", "tomorrow-autonomous-mount"].forEach(id => {
+      const elNode = document.getElementById(id);
+      if (elNode) App.renderError(elNode, "/tomorrow fetch failed: " + msg);
+    });
+    // Hero error state
+    const hv = document.getElementById("tmw-hero-verdict");
+    const hs = document.getElementById("tmw-hero-sub");
+    if (hv) hv.textContent = "—";
+    if (hs) { hs.textContent = "compositor fetch failed — retry in 30s"; hs.style.color = "var(--warn)"; }
+  }
 
-    if (data._error) {
-      c4Root.replaceChildren(el("div", { cls: "page-error",
-        text: "release-clock fetch failed: " + String(data._error) }));
-      c5Root.replaceChildren();
-      if (statusEl) statusEl.textContent = "—";
+  // §5: one line from the RSI page's route, and a link. No crit here: a pre-rule crit is
+  // shown only on the RSI page, beside its re-score marker.
+  function renderRsiLine(d) {
+    const mount = document.getElementById("tmw-rsi-line");
+    if (!mount) return;
+    if (!d || d.error) {
+      mount.replaceChildren(el("span", { text: "RSI read failed: " + String((d && d.error) || "no data") + " · " }),
+        el("a", { text: "RSI page →", attrs: { href: "#rsi" } }));
       return;
     }
-
-    const c4 = data.c4 || {};
-    const c5 = data.c5 || {};
-
-    // Color law: soaking = accruing (not bad), ready = cyan (ok), halt-active = warn
-    const c4Color = c4.ready ? "var(--live)" : (c4.any_halt_active ? "var(--warn)" : "var(--accrue)");
-    const c5Color = c5.ready ? "var(--live)" : "var(--accrue)";
-
-    function buildClockCard(root, clockData, color) {
-      root.replaceChildren();
-      const card = el("div", { cls: "tmw-clock-card" });
-      card.appendChild(el("div", { cls: "ck-title", text: clockData.label || "Soak clock" }));
-      card.appendChild(el("div", { cls: "ck-val", style: "color:" + color,
-        text: String(clockData.days ?? 0) + " / " + String(clockData.target_days ?? "?") + " d" }));
-      // Maturity rail: soaking is accruing (amber)
-      const n = clockData.days ?? 0;
-      const N = clockData.target_days ?? 1;
-      card.appendChild(rail(Math.min(n, N), N, { done: !!clockData.ready }));
-      const deltaText = clockData.ready ? "READY"
-        : (clockData.any_halt_active ? "HALT ACTIVE" : "soaking");
-      card.appendChild(el("div", { cls: "ck-sub", text: deltaText + " · " + (clockData.criterion || "") }));
-      root.appendChild(card);
-    }
-
-    buildClockCard(c4Root, c4, c4Color);
-    buildClockCard(c5Root, c5, c5Color);
-
-    if (statusEl) {
-      statusEl.textContent = data.all_ready
-        ? "both gates READY — eligible to cut v1.0"
-        : "ADR-006 §C4 + §C5 · soaking";
-    }
+    const tl = d.timeline || {};
+    const rounds = Array.isArray(d.rounds) ? d.rounds : [];
+    const thetas = Array.isArray(d.thetas) ? d.thetas : [];
+    const scored = rounds.find((r) => r.round_at === tl.latest_scored) || null;
+    const best = thetas.length ? Math.max(...thetas.map((t) => t.streak || 0)) : 0;
+    const req = thetas.length ? thetas[0].streak_required : null;
+    const next = (d.clock || {}).next_round;
+    const parts = ["Weather v3 → v1.1.1: best streak " + best + " of " + (req == null ? "?" : req)];
+    if (scored) parts.push(scored.n_pass + " of " + scored.n_judged + " θ pass G2 in round " + String(scored.round_at).slice(0, 10));
+    if (next) parts.push("next round " + String(next).slice(0, 16).replace("T", " ") + "Z");
+    if (d.frozen) parts.push("frozen: " + (d.frozen_reason || "round running"));
+    mount.replaceChildren(el("span", { text: parts.join(" · ") + " · " }),
+      el("a", { text: "RSI page →", attrs: { href: "#rsi" } }));
   }
 
   function renderCalendar(data) {

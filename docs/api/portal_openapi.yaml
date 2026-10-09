@@ -2151,7 +2151,13 @@ paths:
   /api/portal/v1_release_clock:
     get:
       tags: [risk]
-      summary: ADR-006 §C4 + §C5 days-remaining card (halt clean streak + 30d no-P0/P1 soak since v0.4.0)
+      summary: ADR-006 §C4 + §C5 v1.0 release clocks (HISTORICAL since v1.0.0, 2026-06-15)
+      description: |
+        Kept for `verify_release_criteria.sh check_c4`; no page reads it. C4 keys on each book
+        checkpoint's `kill_switch.triggered` (a triggered book pins the streak to 0). A checkpoint
+        carries no trip time, so otherwise `c4.days`/`c4.ready` are null with `c4.reason`, unless
+        an operator `c4_reset_at` (`<project_root>/data/v1_release_clock.json`) anchors it.
+        `historical: true` and `shipped: {tag, at}` mark the shipped release.
       responses:
         '200':
           description: ok

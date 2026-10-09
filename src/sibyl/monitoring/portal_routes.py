@@ -70,6 +70,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: v1.0 GA shipped: the ``v1.0.0`` tag's commit time (a test pins it to the tag). The
+#: v1.0 release clock is history since.
+V1_SHIPPED_TAG = "v1.0.0"
+V1_SHIPPED_AT = "2026-06-15T14:31:33+00:00"
+
 
 # ---------------------------------------------------------------------------
 # Static assets — one canonical location relative to this module
@@ -6771,15 +6776,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     async def api_portal_v1_release_clock(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """ADR-006 §C4 + §C5 days-remaining card.
+        """ADR-006 §C4 + §C5 days-remaining card: HISTORICAL since v1.0 shipped
+        (``V1_SHIPPED_TAG``). The route stays for ``verify_release_criteria.sh check_c4``.
 
         Two clocks, one card:
 
-        * **C4** — halt-re-trip clean streak. Resets to day 0 whenever
-          any paper-state's ``kill_switch.tripped`` is true or any
-          ``kill_switch.last_trip_at`` is newer than the current
-          streak start. Target: 7 consecutive clean days. While any
-          halt is active, ``c4_ready=false`` and ``c4_days=0``.
+        * **C4** — halt-re-trip clean streak. A book checkpoint's ``kill_switch`` block is
+          ``KillSwitch.snapshot_state()``: it carries ``triggered`` and NO trip time. Any
+          triggered book pins the streak to day 0 (``c4_ready=false``). Otherwise the
+          streak cannot be measured from checkpoints: ``days`` and ``ready`` are null,
+          unless the operator's sidecar declares a ``c4_reset_at`` anchor. (The clock once
+          read ``tripped`` and ``last_trip_at``, keys no checkpoint carries, so no trip
+          could ever reset it.)
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
@@ -6792,7 +6800,6 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """
         import datetime as _dt
         import json as _json
-        from pathlib import Path as _Path
 
         # v0.4.0 cut timestamp — the C5 window anchor. UTC. Update when
         # v1.0 ships and the next minor's clock starts.
@@ -6805,43 +6812,31 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         c5_days = min(_C5_TARGET_DAYS, c5_days_elapsed)
         c5_ready = c5_days_elapsed >= _C5_TARGET_DAYS
 
-        # C4 streak: look at every paper_state's kill_switch block.
-        # If any is currently tripped → streak resets to 0. Otherwise
-        # take the max last_trip_at across all states and compute
-        # (now - that) / 86400; if no state has ever tripped, anchor
-        # to v0.4.0 (we don't have older audit-trail context). This
-        # is the same denominator the §1 runbook check uses.
-        c4_anchor = _V040_AT
+        # C4: every book's kill_switch block, keyed on the writer's own ``triggered``.
         any_tripped = False
+        n_triggered = 0
         try:
             # read_paper_states() returns list[dict[str, Any]]; each entry
             # is a parsed paper_state_*.json with `domain` / `label`
             # injected. We iterate by value, not key.
-            paper_states = reader.read_paper_states() or []
-            for st in paper_states:
+            for st in reader.read_paper_states() or []:
                 ks = (st or {}).get("kill_switch") or {}
-                if ks.get("tripped"):
+                if ks.get("triggered") is True:
                     any_tripped = True
-                last_trip_iso = ks.get("last_trip_at") or ks.get("tripped_at")
-                if last_trip_iso:
-                    try:
-                        t = _dt.datetime.fromisoformat(str(last_trip_iso).replace("Z", "+00:00"))
-                        if t.tzinfo is None:
-                            t = t.replace(tzinfo=_dt.UTC)
-                        if t > c4_anchor:
-                            c4_anchor = t
-                    except (TypeError, ValueError):
-                        pass
+                    n_triggered += 1
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("v1_release_clock paper_states read failed: %s", exc)
 
+        c4_days: int | None = None
+        c4_ready: bool | None = None
+        c4_measured = False
+        c4_reason = (
+            "not measured: a book checkpoint carries no trip time (the trips are in PG "
+            "sibyl_events); the v1.0 clock is historical"
+        )
         if any_tripped:
-            c4_days = 0
-            c4_ready = False
-        else:
-            c4_elapsed = max(0, int((now - c4_anchor).total_seconds() // 86400))
-            c4_days = min(_C4_TARGET_DAYS, c4_elapsed)
-            c4_ready = c4_elapsed >= _C4_TARGET_DAYS
+            c4_days, c4_ready, c4_measured = 0, False, True
+            c4_reason = f"{n_triggered} book(s) triggered now: the streak is at day 0"
 
         # Optional operator-maintained reset file. If `data/v1_release_clock.json`
         # exists with `c5_reset_at: "<iso>"`, that overrides _V040_AT for
@@ -6849,7 +6844,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         # postmortem closes and they want to re-anchor without recutting
         # v0.4.0. Same shape for `c4_reset_at`. Missing file → silent no-op.
         try:
-            sidecar = _Path("data/v1_release_clock.json")
+            sidecar = project_root / "data" / "v1_release_clock.json"  # never the cwd
             if sidecar.is_file():
                 data = _json.loads(sidecar.read_text())
                 for key, name, target, override_days, override_ready in (
@@ -6869,6 +6864,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         if override_days == "c4_days":
                             c4_days = min(target, elapsed)
                             c4_ready = elapsed >= target
+                            c4_measured = True
+                            c4_reason = "measured from the operator's c4_reset_at anchor"
                         else:
                             c5_days = min(target, elapsed)
                             c5_ready = elapsed >= target
@@ -6883,6 +6880,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "target_days": _C4_TARGET_DAYS,
                 "ready": c4_ready,
                 "any_halt_active": any_tripped,
+                "n_triggered": n_triggered,
+                "streak_measured": c4_measured,
+                "reason": c4_reason,
                 "label": "Halt clean streak",
                 "criterion": "ADR-006 §C4",
             },
@@ -6894,7 +6894,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "label": "30d no-P0/P1 soak",
                 "criterion": "ADR-006 §C5",
             },
-            "all_ready": c4_ready and c5_ready,
+            "all_ready": c4_ready is True and c5_ready,
+            "historical": True,
+            "shipped": {"tag": V1_SHIPPED_TAG, "at": V1_SHIPPED_AT},
         }
 
     # -- Per-section handler error rates (audit R-P2-4) --------------------

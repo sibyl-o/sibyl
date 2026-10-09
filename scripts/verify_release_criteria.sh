@@ -392,12 +392,18 @@ check_c4() {
     days=$(printf '%s' "$clock" | jq -r '.c4.days' 2>/dev/null)
     ready=$(printf '%s' "$clock" | jq -r '.c4.ready' 2>/dev/null)
     active=$(printf '%s' "$clock" | jq -r '.c4.any_halt_active' 2>/dev/null)
-    if [ "$ready" = "true" ]; then
-        record C4 PASS "0 P1-C issues; halt clean streak ${days}/7 days, no active halt"
-    elif [ "$active" = "true" ]; then
+    # An active halt first. The streak itself is measurable only from an operator's
+    # c4_reset_at anchor: a book checkpoint carries no trip time, so the clock reports a
+    # null streak, and that is a named SKIP, never a PASS (v1.0 shipped; the clock is
+    # historical).
+    if [ "$active" = "true" ]; then
         record C4 FAIL "0 P1-C issues but a halt is ACTIVE on $REMOTE_HOST (streak reset)"
+    elif [ "$ready" = "true" ]; then
+        record C4 PASS "0 P1-C issues; halt clean streak ${days}/7 days, no active halt"
     elif [ -n "$days" ] && [ "$days" != "null" ]; then
         record C4 FAIL "0 P1-C issues; halt clean streak ${days}/7 days — not yet 7"
+    elif [ "$days" = "null" ] && [ "$active" = "false" ]; then
+        record C4 SKIP "issue half PASS (0 P1-C); halt-streak half not measured: a book checkpoint carries no trip time (the v1.0 clock is historical)"
     else
         record C4 SKIP "issue half PASS (0 P1-C); could not parse v1_release_clock response"
     fi
