@@ -17,8 +17,11 @@ The equities are the books' last-day equity in the same files.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from sibyl.markets.base import Position, Side
 from sibyl.markets.continuous_series import ContinuousPoint
@@ -211,3 +214,58 @@ def test_a_smaller_cap_binds_the_same_way(tmp_path) -> None:
     strat = _strategy(("VX",), tmp_path, cap=4)
     signals = strat.generate_signals(positions=[], equity_cents=HUGE)
     assert _orders(signals) == [("VXV26", "sell", 4)]
+
+
+# ---------------------------------------------------------------------------
+# Round-1 panel SHOULDs: a signed year is undatable; per-cycle logs fire per change
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cid", ["VXZ+6", "VXZ-6", "VXZ 6", "VXZ٢٦"])
+def test_a_signed_or_padded_year_is_undatable_not_2006(tmp_path, cid) -> None:
+    # int() takes '+6', '-6' and ' 6'. VXZ+6 was dated 2006, so expired, so not
+    # netted, and VX opened a full +10 beside the +10 it held (OpenAI, round 1).
+    # It also takes non-ASCII digits: VXZ with Arabic-Indic 26 read as December 2026.
+    up = {"VX": _trend(1_200, 1_508)}
+    config = TSMOMConfig(
+        enabled_roots=("VX",), max_contracts_per_family=10, state_dir=str(tmp_path)
+    )
+    strat = TSMOMStrategy(config=config, series_fetcher=up.get, clock=lambda: AS_OF)
+    signals = strat.generate_signals(positions=[_pos(cid, Side.BUY, 10, 1_500)], equity_cents=HUGE)
+    assert signals == []
+    assert _last_row(tmp_path)["VX"]["undatable_contracts"] == {cid: 10}
+
+
+def test_an_expired_leg_is_warned_once_per_change_not_every_cycle(tmp_path, caplog) -> None:
+    strat = _strategy(("VX",), tmp_path)
+    smaller = [
+        _pos("VXU26", Side.SELL, 2, 1720) if p.contract_id == "VXU26" else p for p in INDEX_BOOK
+    ]
+    with caplog.at_level(logging.WARNING, logger="sibyl.trading.futures.tsmom_strategy"):
+        for book in (INDEX_BOOK, INDEX_BOOK, INDEX_BOOK, smaller):
+            strat.generate_signals(positions=book, equity_cents=INDEX_EQUITY)
+    held = [m.split()[2:4] for r in caplog.records if "past its last" in (m := r.getMessage())]
+    assert held == [["VXN26", "+5"], ["VXQ26", "+3"], ["VXU26", "-3"], ["VXU26", "-2"]]
+
+
+def test_the_cap_is_logged_once_per_change_not_every_cycle(tmp_path, caplog) -> None:
+    strat = _strategy(("VX",), tmp_path)
+    with caplog.at_level(logging.INFO, logger="sibyl.trading.futures.tsmom_strategy"):
+        # Capped, capped again, within the cap (-6), capped again, capped from further.
+        for equity in (HUGE, HUGE, INDEX_EQUITY, HUGE, 2 * HUGE):
+            strat.generate_signals(positions=[], equity_cents=equity)
+    capped = [m.split()[3:6] for r in caplog.records if "capped to" in (m := r.getMessage())]
+    assert len(capped) == 3
+    assert capped[0] == capped[1] != capped[2]
+    assert all(c[1:] == ["capped", "to"] for c in capped)
+    assert int(capped[2][0]) < int(capped[0][0]) < -10
+
+
+def test_one_roots_cap_log_is_not_reset_by_anothers(tmp_path, caplog) -> None:
+    # NG is capped (+15 wanted, +10 allowed) and 6E is not: two cycles, one NG line.
+    strat = _strategy(("NG", "6E"), tmp_path)
+    with caplog.at_level(logging.INFO, logger="sibyl.trading.futures.tsmom_strategy"):
+        for _ in range(2):
+            strat.generate_signals(positions=COMMODITY_BOOK, equity_cents=COMMODITY_EQUITY)
+    capped = [m for r in caplog.records if "capped to" in (m := r.getMessage())]
+    assert len(capped) == 1 and capped[0].startswith("TSMOM: NG target +15 capped to +10")

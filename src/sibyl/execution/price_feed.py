@@ -979,7 +979,8 @@ class FuturesPriceFeed:
     async def update(self, contract_ids: list[str]) -> None:
         """Register/update the front-month (and any held live contract) at the real settle.
 
-        A held contract past its last trading day is carried at cost instead.
+        A contract past its last trading day is halted instead, and a held one carried
+        at cost.
         """
         settle: dict[str, int | None] = {}
 
@@ -1002,14 +1003,17 @@ class FuturesPriceFeed:
                 handled.add(cid)
         # 2. Any other passed contract (e.g. a held live back month) at its root's
         #    settle. NOT a contract past its last trading day: the root's settle is
-        #    today's front-month price, not that contract's (#2479 D2). A held one is
-        #    quarantined at cost; an unheld one is left alone.
+        #    today's front-month price, not that contract's (#2479 D2). It is halted
+        #    FIRST: no order on it may fill, and set_price would sweep its resting
+        #    orders at the new mark. A held one is then carried at cost; an unheld one
+        #    is left alone.
         quarantined: set[str] = set()
         cost: dict[str, int] | None = None
         for cid in contract_ids:
             if cid in handled:
                 continue
             if _futures_root(cid) is not None and self._is_expired(cid):
+                self._paper.halt_contract(cid)
                 if cost is None:
                     cost = {
                         p.contract_id: int(p.avg_entry_cents)
@@ -1018,6 +1022,16 @@ class FuturesPriceFeed:
                 if cost.get(cid, 0) > 0:
                     self._quarantine(cid, cost[cid])
                     quarantined.add(cid)
+                elif cid in cost:
+                    # Held with no usable cost. One the client does not list at all is
+                    # the client/tracker divergence tripwire's to report, not this one.
+                    self._warn_once(
+                        f"nocost:{cid}",
+                        "futures quarantine: held %s is past its last trading day but its "
+                        "cost is %d¢; not carried at cost, its mark is left as it is",
+                        cid,
+                        cost[cid],
+                    )
                 continue
             price = latest(_futures_root(cid))
             if price is not None:
@@ -1041,20 +1055,27 @@ class FuturesPriceFeed:
             return False
 
     def _quarantine(self, contract_id: str, cost_cents: int) -> None:
-        """Carry a held, expired contract at its average entry: zero unrealized P&L.
+        """Carry a held, expired contract at its average entry: about zero unrealized P&L.
 
         Nothing is booked (no fill, ledger row or realized P&L). Only the mark moves,
         and the unrealized P&L derived from it; both are recomputed every cycle, so
         reverting this restores the old marks on the next one. Real-dollar, so it is
-        never the 50¢ binary boot seed. A provenance final settlement restates it
-        (the rest of #2479 D2). Not covered here: the futures settler still closes a
-        held contract at its current mark if its signal-registry entry survives.
+        never the 50¢ binary boot seed. The futures settler does not close a halted
+        contract at this mark; a provenance final settlement restates it (the rest of
+        #2479 D2).
+
+        About zero, not zero: the cost is the paper client's whole-cent average entry,
+        while the tracker values each FIFO lot. At boot the client takes the tracker's
+        FIFO average, floored: under 1¢ a contract is left (VXV26 -11 carried at 1590
+        keeps +7¢). A partial reduction earlier in the same process leaves more, since
+        the client keeps its average where the FIFO drops the oldest lot (buy 1000, buy
+        2000, sell 1 is carried at 1500 against a 2000 lot: -500¢) until a restart.
         """
         self._warn_once(
             f"quarantine:{contract_id}",
             "futures quarantine: held %s is past its last trading day; carried at "
-            "cost %d¢, not re-marked at the front-month settle, until a final "
-            "settlement restates it (#2479 D2)",
+            "cost %d¢ (about zero unrealized), not re-marked at the front-month settle, "
+            "until a final settlement restates it (#2479 D2)",
             contract_id,
             cost_cents,
         )

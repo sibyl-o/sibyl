@@ -132,6 +132,7 @@ class TSMOMStrategy(TradingStrategy):
         self._registry = registry or FuturesContractRegistry()
         # The cycle's "now": it dates the front month AND which held months are live.
         self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
+        self._logged: dict[str, object] = {}  # _log_on_change: last value per key
         self._series_fetcher = series_fetcher
         self._vol_tracker = vol_tracker
         self._states: dict[str, FamilyState] = {
@@ -416,15 +417,26 @@ class TSMOMStrategy(TradingStrategy):
         """
         cap = self._tsmom_config.max_contracts_per_family
         capped = max(-cap, min(cap, target))
-        if capped != target:
-            logger.info(
-                "TSMOM: %s target %+d capped to %+d (max_contracts_per_family=%d)",
-                root,
-                target,
-                capped,
-                cap,
-            )
+        self._log_on_change(
+            f"cap:{root}",
+            (target, capped) if capped != target else None,
+            "TSMOM: %s target %+d capped to %+d (max_contracts_per_family=%d)",
+            root,
+            target,
+            capped,
+            cap,
+            level=logging.INFO,
+        )
         return capped
+
+    def _log_on_change(
+        self, key: str, value: object, msg: str, *args: Any, level: int = logging.WARNING
+    ) -> None:
+        """Log ``msg`` when ``value`` changes for ``key`` (None: nothing to log), once,
+        not on every poll cycle while it holds."""
+        if value is not None and self._logged.get(key) != value:
+            logger.log(level, msg, *args)
+        self._logged[key] = value
 
     def _vol_target_leverage(self) -> float:
         """Lookup live vol-target multiplier; fall back to 1.0 if unavailable."""
@@ -459,7 +471,9 @@ class TSMOMStrategy(TradingStrategy):
             elif state:
                 legs = expired.setdefault(root, {})
                 legs[pos.contract_id] = legs.get(pos.contract_id, 0) + signed
-                logger.warning(
+                self._log_on_change(
+                    f"expired:{pos.contract_id}",
+                    signed,
                     "TSMOM: held %s %+d is past its last trading day %s; quarantined, "
                     "not netted into %s (awaiting a final settlement, #2479 D2)",
                     pos.contract_id,

@@ -17,12 +17,14 @@ read the way ``LiveTrader._poll_cycle`` reads them (``current_mark_cents``).
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date
 
 import pandas as pd
 import pytest
 
 from sibyl.execution.price_feed import FuturesPriceFeed
+from sibyl.markets.base import Order, OrderStatus, Side
 from sibyl.markets.paper_client import PaperMarketClient
 from sibyl.monitoring.pnl_tracker import PnLTracker
 
@@ -143,6 +145,7 @@ async def test_an_unheld_expired_config_month_is_not_re_marked(tmp_path) -> None
     assert client.current_mark_cents("VXM26") == 50
     assert not client.is_real_dollar("VXM26")
     assert "VXM26" not in feed.quarantined_contract_ids
+    assert client.is_halted("VXM26")  # held or not, nothing on it fills
 
 
 @pytest.mark.parametrize(
@@ -184,3 +187,116 @@ async def test_an_undatable_held_month_is_priced_as_before(tmp_path) -> None:
     marks = await _cycle(tracker, client, feed, ids)
     assert marks == {"ESF27": 754_950}
     assert feed.quarantined_contract_ids == set()
+
+
+# ---------------------------------------------------------------------------
+# A contract past its last trading day never fills (round-1 panel, MUST 1)
+# ---------------------------------------------------------------------------
+
+VXN26_ONLY = {**INDEX_CHECKPOINT, "positions": {"VXN26": INDEX_CHECKPOINT["positions"]["VXN26"]}}
+
+
+def _sweep_fills_reach(client: PaperMarketClient, tracker: PnLTracker) -> None:
+    # LiveTrader._on_sweep_fill's bookkeeping: a resting-order sweep fill is recorded.
+    client.set_fill_listener(
+        lambda f, _o: tracker.record_fill(f.contract_id, f.side, f.price_cents, f.quantity)
+    )
+
+
+def _order(order_id: str, cid: str, side: Side, price: int, qty: int) -> Order:
+    return Order(order_id=order_id, contract_id=cid, side=side, price_cents=price, quantity=qty)
+
+
+async def test_a_quarantine_never_fills_a_resting_order(tmp_path) -> None:
+    # The reproduced input: VXN26 held +5 at 50c, marked 1508 by a running book, with a
+    # resting BUY 5 @99. Moving its mark to the 50c cost swept the order: BUY 5 @50
+    # filled and the position became 10.
+    tracker, client, feed, _ = _boot(tmp_path, VXN26_ONLY, [], INDEX_SETTLES)
+    client.register_contract("VXN26", mid_price_cents=1508, real_dollar=True)
+    _sweep_fills_reach(client, tracker)
+    resting = await client.place_order(_order("rest", "VXN26", Side.BUY, 99, 5))
+    assert resting.status == OrderStatus.OPEN
+    balance = await client.get_balance_cents()
+
+    await feed.update(["VXN26"])
+
+    assert client.current_mark_cents("VXN26") == 50  # carried at cost
+    assert await client.get_fills() == []
+    assert tracker.position_quantity("VXN26") == 5
+    assert [(p.contract_id, p.quantity) for p in await client.get_positions()] == [("VXN26", 5)]
+    # Cancelled, as a venue cancels working orders at expiry; its reservation refunded.
+    assert resting.status == OrderStatus.CANCELLED
+    assert await client.get_balance_cents() == balance + 99 * 5
+
+
+async def test_no_order_on_an_expired_contract_fills_afterwards(tmp_path) -> None:
+    tracker, client, feed, ids = _boot(tmp_path, VXN26_ONLY, [], INDEX_SETTLES)
+    await feed.update(ids)  # halted, carried at cost: 50c, so a 99c bid crosses
+    late = await client.place_order(_order("late", "VXN26", Side.BUY, 99, 5))
+    assert late.status == OrderStatus.OPEN  # not filled at placement
+    await feed.update(ids)  # the next cycle's re-mark does not fill it either
+    assert await client.get_fills() == []
+    assert [(p.contract_id, p.quantity) for p in await client.get_positions()] == [("VXN26", 5)]
+    assert late.status == OrderStatus.CANCELLED
+
+
+async def test_a_live_contracts_resting_order_still_fills_on_the_feeds_move(tmp_path) -> None:
+    # Control: VXV26 is live (last trading day 10-21). A resting BUY 1 @1520 fills when
+    # the feed moves its mark to the 1508 VX settle, and the tracker sees the fill.
+    tracker, client, feed, ids = _boot(tmp_path, INDEX_CHECKPOINT, INDEX_CONFIG_IDS, INDEX_SETTLES)
+    client.register_contract("VXV26", mid_price_cents=1600, real_dollar=True, half_spread_cents=0)
+    _sweep_fills_reach(client, tracker)
+    resting = await client.place_order(_order("live", "VXV26", Side.BUY, 1520, 1))
+    assert resting.status == OrderStatus.OPEN
+
+    await feed.update(ids)
+
+    assert resting.status == OrderStatus.FILLED
+    assert [(f.contract_id, f.price_cents) for f in await client.get_fills()] == [("VXV26", 1508)]
+    assert tracker.position_quantity("VXV26") == 10  # short 11, bought 1 back
+
+
+# ---------------------------------------------------------------------------
+# The carry's residual, and a held month with no cost (round-1 panel, SHOULDs)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_carry_leaves_the_residual_its_docstring_names(tmp_path) -> None:
+    # At boot the client's cost is the tracker's FIFO average, floored: VXV26 -11 has
+    # 17,497c of lots, carried at 1590 it keeps +7c. ZBZ26 is live: +16.
+    tracker, client, feed, ids = _boot(
+        tmp_path, INDEX_CHECKPOINT, INDEX_CONFIG_IDS, INDEX_SETTLES, as_of=date(2026, 10, 22)
+    )
+    await _cycle(tracker, client, feed, ids)
+    assert tracker.unrealized_pnl_cents == 7 + 16
+
+    # Mid-process, a partial reduction: the client keeps its 1500 average where the
+    # tracker's FIFO dropped the 1000 lot, so the carry is 500c under the 2000 lot.
+    client = PaperMarketClient(initial_balance_cents=10_000_000)
+    tracker = PnLTracker(initial_equity_cents=10_000_000)
+    client.register_contract("VXN26", mid_price_cents=1000, real_dollar=True, half_spread_cents=0)
+    for n, (side, price) in enumerate(((Side.BUY, 1000), (Side.BUY, 2000), (Side.SELL, 2000))):
+        client.set_price("VXN26", price)
+        filled = await client.place_order(_order(f"o{n}", "VXN26", side, price, 1))
+        tracker.record_fill("VXN26", side, filled.avg_fill_price_cents, 1)
+    feed = FuturesPriceFeed(client, parquet_dir=str(tmp_path), as_of=AS_OF)
+    assert await _cycle(tracker, client, feed, ["VXN26"]) == {"VXN26": 1500}
+    assert tracker.unrealized_pnl_cents == -500
+
+
+async def test_a_held_expired_month_with_no_cost_is_warned_once(tmp_path, caplog) -> None:
+    # A position adopted without an average entry carries a 0c lot. Not carried at a 0c
+    # cost: its mark is left as it is, and that is said once per month, not every
+    # cycle. The unheld expired config months (ESM26, VXM26, ...) are not warned about.
+    no_cost = {"side": "buy", "quantity": 5, "fills_fifo": [[0, 5]]}
+    checkpoint = {**INDEX_CHECKPOINT, "positions": {"VXN26": no_cost, "VXQ26": no_cost}}
+    tracker, client, feed, ids = _boot(tmp_path, checkpoint, INDEX_CONFIG_IDS, INDEX_SETTLES)
+    with caplog.at_level(logging.WARNING, logger="sibyl.execution.price_feed"):
+        await _cycle(tracker, client, feed, ids)
+        marks = await _cycle(tracker, client, feed, ids)
+    warned = [m for r in caplog.records if "past its last trading day" in (m := r.getMessage())]
+    assert sorted(m.split()[3] for m in warned) == ["VXN26", "VXQ26"]
+    assert all("cost is 0" in m for m in warned)
+    assert marks == {"VXN26": 50, "VXQ26": 50}  # the boot seed, left as it is
+    assert feed.quarantined_contract_ids == set()
+    assert client.is_halted("VXN26")  # still never fills

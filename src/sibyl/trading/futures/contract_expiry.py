@@ -26,10 +26,13 @@ class ExpiryRegistry(Protocol):
 
 def last_trading_day(registry: ExpiryRegistry, contract_id: str) -> date | None:
     """The registry's last trading day for ``contract_id``, or None when it cannot say."""
+    year = contract_id[-2:]
+    if not (year.isascii() and year.isdigit()):
+        return None  # int() alone takes '+6', '-6' and ' 6': VXZ+6 would read as 2006
     try:
         # expiry_for raises KeyError (unknown root) or ValueError (month outside the
-        # family's cycle, or not a month code); int() raises ValueError on a bad year.
-        return registry.expiry_for(contract_id[:-3], 2000 + int(contract_id[-2:]), contract_id[-3])
+        # family's cycle, or not a month code).
+        return registry.expiry_for(contract_id[:-3], 2000 + int(year), contract_id[-3])
     except (KeyError, ValueError, IndexError):
         return None
 

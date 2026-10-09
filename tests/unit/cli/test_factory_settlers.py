@@ -1661,7 +1661,7 @@ class TestFuturesSettler:
         self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
 
         signal_registry = {"MESH26": {"side": "buy", "price_cents": 500000, "registered_at": ""}}
-        settle = factory_mod._make_futures_settler(signal_registry)
+        settle = factory_mod._make_futures_settler(signal_registry, client=None)
         # settle (510_000) > entry (500_000) and side=buy → favorable
         assert settle({"MESH26"}) == [("MESH26", True)]
 
@@ -1671,7 +1671,7 @@ class TestFuturesSettler:
         self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
 
         signal_registry = {"MESH26": {"side": "sell", "price_cents": 500000, "registered_at": ""}}
-        settle = factory_mod._make_futures_settler(signal_registry)
+        settle = factory_mod._make_futures_settler(signal_registry, client=None)
         assert settle({"MESH26"}) == [("MESH26", False)]
 
     def test_skips_before_expiry(self, monkeypatch):
@@ -1680,7 +1680,7 @@ class TestFuturesSettler:
         self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
 
         signal_registry = {"MESH30": {"side": "buy", "price_cents": 500000, "registered_at": ""}}
-        settle = factory_mod._make_futures_settler(signal_registry)
+        settle = factory_mod._make_futures_settler(signal_registry, client=None)
         assert settle({"MESH30"}) == []
 
     def test_skips_when_signal_registry_empty(self, monkeypatch):
@@ -1688,14 +1688,14 @@ class TestFuturesSettler:
         series = [_StubPoint(expiry, 500000)]
         self._patch(monkeypatch, series_map={"MES": series}, expiry=expiry)
 
-        settle = factory_mod._make_futures_settler({})
+        settle = factory_mod._make_futures_settler({}, client=None)
         assert settle({"MESH26"}) == []
 
     def test_unknown_root_returns_empty(self, monkeypatch):
         self._patch(monkeypatch, series_map={}, expiry=self._past_expiry(30))
 
         signal_registry = {"MESH26": {"side": "buy", "price_cents": 500000, "registered_at": ""}}
-        settle = factory_mod._make_futures_settler(signal_registry)
+        settle = factory_mod._make_futures_settler(signal_registry, client=None)
         # No series for MES → skip
         assert settle({"MESH26"}) == []
 
@@ -1733,7 +1733,7 @@ class TestFuturesSettler:
         monkeypatch.setattr(pqsf, "build_parquet_series_fetcher", _fake_builder, raising=True)
 
         signal_registry = {"MESH26": {"side": "buy", "price_cents": 500000, "registered_at": ""}}
-        settle = factory_mod._make_futures_settler(signal_registry)
+        settle = factory_mod._make_futures_settler(signal_registry, client=None)
 
         # First call: empty parquet → skip. Cache must NOT pin [].
         assert settle({"MESH26"}) == []
