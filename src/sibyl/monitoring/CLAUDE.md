@@ -53,16 +53,21 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   tags every run in `/api/portal/cicd` `{is_ci_main, is_dispatcher, scheduled, skipped}`,
   and `_compute_ci_main_verdict` decides "is main green?" ONCE, as `ci_main`.
   `is_ci_main` = a `CI_MAIN_WORKFLOWS` run (`CI`, `Test`: pinned by test to
-  `ci-fail-dispatch.yml`'s `workflow_run` list) on `main` that is not a `pull_request` or
-  `schedule` run; `is_dispatcher` = `event == "workflow_run"` (not a name list);
-  `scheduled` = `event == "schedule"`. Verdict, first match wins: unknown if gh failed;
-  red if either workflow's newest decisive run failed; running if either has a newer run
-  in flight; unknown if either has no decisive main run in the window; green only if both
+  `ci-fail-dispatch.yml`'s `workflow_run` list) on `main` with `event == "push"`, a
+  positive allowlist (a `pull_request`, `schedule` or `workflow_dispatch` run, which can
+  run at an old ref, never decides); `is_dispatcher` = `event == "workflow_run"` (not a
+  name list); `scheduled` = `event == "schedule"`. Verdict, first match wins: unknown if
+  gh failed; red if either workflow's newest decisive run failed; running if either has
+  a newer run in flight; unknown if either has no decisive main run in the window (its
+  `as_of` and `reason` still name the build that is present); green only if both
   passed. Cancelled and skipped runs decide nothing. The /cicd hero and the topbar dot
-  both render it through `ciMainView` in `portal.js`, so they cannot disagree; never
+  both render it through `ciMainView` in `portal.js`, so they cannot disagree on the
+  state or its colour (the hero alone adds the fails, queue and pool tints); never
   re-derive it from `recent_runs` on the client. Sparklines colour only a success ok,
   heatmap buckets count skipped runs apart (`skipped`, not activity), and the offenders
-  and recent-runs table filter on `is_dispatcher`.
+  and recent-runs table filter on `is_dispatcher`. The rollups (heatmap, fails split,
+  `fail_24h`, offenders) count the verdict's failing set `_CICD_FAIL`, and the heatmap
+  its in-flight set (the heatmap still counts `cancelled` as fail: a follow-up).
 - **The three irreversible buttons are gated (PR-S, 2026-10-09; critic M5/M6).** Each
   refusal is a 409 with the reason, and every gate fails CLOSED.
   - `POST /api/portal/clear-killswitch` refuses the weather books

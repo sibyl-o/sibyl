@@ -702,9 +702,11 @@
 
     /* C1 (#2514): the ONE reading of the server's "is main green?" verdict
      * (`ci_main` in /api/portal/cicd, computed from the newest completed CI and
-     * Test runs on main). The topbar dot and the /cicd hero both render through
-     * this, so they cannot disagree. A missing or unknown state reads UNKNOWN,
-     * never green. */
+     * Test push runs on main). The topbar dot and the /cicd hero both render
+     * through this, so they cannot disagree on the state or its colour: `dot` is
+     * the dot class of the hero's `cls` (the hero alone adds its fails, queue and
+     * pool tints). A missing or unknown state reads UNKNOWN, never green; it keeps
+     * the server's `as_of` (when the main build that is present last passed). */
     ciMainView(ci) {
       const state = ci && typeof ci.state === "string" ? ci.state : "unknown";
       const reason = (ci && ci.reason) || "no CI verdict in the payload";
@@ -713,7 +715,7 @@
       if (state === "red") return { state: "RED", cls: "fail", dot: "dead", label: "CI ✗", mark: "✗ red", reason, at };
       if (state === "running") return { state: "RUNNING", cls: "accruing", dot: "warn", label: "CI …", mark: "● running", reason, at };
       const unreadable = !!(ci && ci.list_error);
-      return { state: "UNKNOWN", cls: unreadable ? "fail" : "mute", dot: "", label: "CI ?", mark: "?", reason, at: null };
+      return { state: "UNKNOWN", cls: unreadable ? "fail" : "mute", dot: unreadable ? "dead" : "", label: "CI ?", mark: "?", reason, at };
     },
 
     async _refreshCiHealth() {

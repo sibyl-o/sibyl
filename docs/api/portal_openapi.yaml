@@ -3975,7 +3975,7 @@ paths:
         `is_ci_main`, `is_dispatcher`, `scheduled` and `skipped`, and the
         payload carries ONE `ci_main` verdict (`state` green|red|running|unknown,
         `reason`, `evidence` runs, `as_of`, `list_error`, per-workflow
-        `workflows`) from the newest completed CI and Test runs on main. The
+        `workflows`) from the newest completed CI and Test push runs on main. The
         /cicd hero and the topbar CI dot both render `ci_main`.
         `hourly_buckets` rows carry `skipped` (not counted in `runs`).
       responses:

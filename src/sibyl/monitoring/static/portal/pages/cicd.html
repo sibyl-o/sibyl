@@ -399,11 +399,13 @@
     const ghListFailed = errors.some(e => /^gh run list:/.test(e));
 
     // "Main green?" is the SERVER's verdict (C1, #2514): one classifier tags
-    // every run, and ci_main comes from the newest completed CI and Test runs on
-    // main (red if either failed, running if either is building, unknown if
+    // every run, and ci_main comes from the newest completed CI and Test push runs
+    // on main (red if either failed, running if either is building, unknown if
     // either is missing, green only if both passed). Scheduled jobs, dispatcher
-    // echoes, PR runs and cancelled runs never decide it. The topbar dot renders
-    // the same field through the same App.ciMainView, so the dot agrees with this.
+    // echoes, manual dispatches, PR runs and cancelled runs never decide it. The
+    // topbar dot renders the same field through the same App.ciMainView, so the
+    // dot agrees with this state and its colour; the fails, queue and pool tints
+    // below are the hero's alone.
     // Passing main → cyan-ok (green RESERVED for live-confirmed money).
     const view = App.ciMainView(p.ci_main);
     const checks = [];
@@ -417,7 +419,7 @@
     // a failure.
     const day = Date.now() - 24 * 3600 * 1000;
     const last24 = runs.filter(r => new Date(r.createdAt).getTime() >= day);
-    const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "timed_out");
+    const fail24 = last24.filter(r => r.conclusion === "failure" || r.conclusion === "timed_out" || r.conclusion === "startup_failure");
     const dispatcherSplit = (p.dispatcher_split) || { real: null, dispatcher: 0 };
     let realFails, failsTitle;
     if (dispatcherSplit.real != null) {
@@ -636,7 +638,7 @@
     const summary = document.getElementById("cicd-repeat-offenders-summary");
     if (!mount) return;
     const runs = (p && p.recent_runs) || [];
-    const failedRuns = runs.filter(r => !r.is_dispatcher && (r.conclusion === "failure" || r.conclusion === "timed_out"));
+    const failedRuns = runs.filter(r => !r.is_dispatcher && (r.conclusion === "failure" || r.conclusion === "timed_out" || r.conclusion === "startup_failure"));
     if (failedRuns.length === 0) {
       App.renderEmpty(mount, "no failed runs in the last 100 runs (dispatcher echoes excluded)");
       if (summary) summary.textContent = "— 0 failed runs · dispatchers excluded · last 100 runs";

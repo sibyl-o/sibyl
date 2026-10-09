@@ -1484,8 +1484,10 @@ def _classify_cicd_run(run: dict[str, Any]) -> dict[str, bool]:
     ``_read_cicd_payload`` stamps these tags on every run, and every /cicd panel
     and the topbar dot read them; nothing re-derives "is this main CI?" itself.
 
-    - ``is_ci_main``: a main build (``CI_MAIN_WORKFLOWS``) on ``main`` that is not a
-      pull-request or a scheduled run. Only these decide ``ci_main``.
+    - ``is_ci_main``: a ``push`` run of a main build (``CI_MAIN_WORKFLOWS``) on
+      ``main``. Only these decide ``ci_main``. A positive allowlist: a pull-request,
+      scheduled or manual (``workflow_dispatch``, which can run at an old ref) run,
+      or a row with no event, never decides "is main green?".
     - ``is_dispatcher``: ``event == "workflow_run"``, an echo of another run (CI
       Fail Dispatcher, Notify red main), never operator intent.
     - ``scheduled``: ``event == "schedule"`` (runner-census, Release Gate Sync,
@@ -1496,9 +1498,7 @@ def _classify_cicd_run(run: dict[str, Any]) -> dict[str, bool]:
     workflow = run.get("workflowName") or run.get("name") or ""
     return {
         "is_ci_main": (
-            workflow in CI_MAIN_WORKFLOWS
-            and run.get("headBranch") == "main"
-            and event not in ("pull_request", "schedule")
+            workflow in CI_MAIN_WORKFLOWS and run.get("headBranch") == "main" and event == "push"
         ),
         "is_dispatcher": event == "workflow_run",
         "scheduled": event == "schedule",
@@ -1533,7 +1533,9 @@ def _compute_ci_main_verdict(
     - ``unknown`` if either has no decisive main run in the window, never green;
     - ``green`` only when the newest decisive run of EACH succeeded (cites both).
 
-    Scheduled jobs, dispatchers and pull-request or branch runs never decide it.
+    Scheduled jobs, dispatchers, manual dispatches and pull-request or branch runs
+    never decide it. ``as_of`` is the newest createdAt of the evidence or, when a
+    workflow is missing, of the main build that IS present; none on a gh failure.
     """
     ordered = sorted(runs, key=lambda r: _parse_iso(r.get("createdAt")) or 0.0, reverse=True)
     newest: dict[str, dict[str, Any] | None] = {}
@@ -1556,6 +1558,7 @@ def _compute_ci_main_verdict(
     in_flight = [r for r in flying.values() if r is not None]
     missing = [wf for wf, r in newest.items() if r is None]
     evidence: list[dict[str, Any]] = []
+    fresh: list[dict[str, Any]] = []  # an unknown verdict's freshness, never its evidence
     if list_error:
         state, reason = "unknown", f"CI health cannot be read: {list_error}"
     elif failing:
@@ -1565,12 +1568,15 @@ def _compute_ci_main_verdict(
         state, evidence = "running", in_flight
         reason = ", ".join(_cicd_run_label(r) for r in in_flight) + " in flight on main"
     elif missing:
-        state = "unknown"
+        # Nothing failed or is in flight, so a main build that IS present passed: it
+        # decides nothing, but the reason names it and as_of keeps its freshness.
+        state, fresh = "unknown", [r for r in newest.values() if r is not None]
         reason = "no completed main " + " or ".join(missing) + " run in the window"
+        reason += "".join(f" · {_cicd_run_label(r)} passed" for r in fresh)
     else:
         state, evidence = "green", [r for r in newest.values() if r is not None]
         reason = " · ".join(_cicd_run_label(r) for r in evidence) + " passed on main"
-    stamps = [r.get("createdAt") for r in evidence]
+    stamps = [r.get("createdAt") for r in (evidence or fresh)]
     return {
         "state": state,
         "reason": reason,
@@ -1662,11 +1668,14 @@ def _compute_hourly_buckets(runs: list[dict[str, Any]], now_epoch: float) -> lis
             b["skipped"] += 1
             continue
         b["runs"] += 1
-        if r.get("status") in ("in_progress", "queued"):
+        # The verdict's own sets, so an hour agrees with ci_main on in flight and
+        # failed. ``cancelled`` still counts as fail here: a known follow-up (07-17).
+        concl = r.get("conclusion")
+        if r.get("status") in _CICD_IN_FLIGHT:
             b["in_flight"] += 1
-        elif r.get("conclusion") == "success":
+        elif concl == "success":
             b["success"] += 1
-        elif r.get("conclusion") in ("failure", "cancelled", "timed_out"):
+        elif concl in _CICD_FAIL or concl == "cancelled":
             b["fail"] += 1
     return buckets
 
@@ -1702,7 +1711,8 @@ def _compute_dispatcher_split(runs: list[dict[str, Any]], now_epoch: float) -> d
     ``dispatcher`` so operators can see (but not be mislead by) the
     feedback-loop volume.
 
-    Only ``failure``/``timed_out`` count as failures. ``cancelled`` is the
+    Only the verdict's failing conclusions (``_CICD_FAIL``: ``failure``,
+    ``timed_out``, ``startup_failure``) count as failures. ``cancelled`` is the
     autonomous-dev-loop's concurrency auto-cancel (a newer push superseded the
     run) — working-as-designed, not a failure — and is surfaced separately so it
     doesn't inflate the headline (the "65% failure" false-red).
@@ -1718,7 +1728,7 @@ def _compute_dispatcher_split(runs: list[dict[str, Any]], now_epoch: float) -> d
         if concl == "cancelled":
             cancelled += 1
             continue
-        if concl not in ("failure", "timed_out"):
+        if concl not in _CICD_FAIL:
             continue
         if _classify_cicd_run(r)["is_dispatcher"]:
             dispatcher += 1
@@ -2366,10 +2376,9 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
                     # concurrency auto-cancel (a newer push superseded the run) —
                     # working-as-designed, NOT a failure. Counting it as fail made
                     # the dashboard read ~65% (11/17) when the true failure rate
-                    # was a few percent. Surface cancellations separately.
-                    "fail_24h": sum(
-                        1 for r in last24 if r.get("conclusion") in ("failure", "timed_out")
-                    ),
+                    # was a few percent. Surface cancellations separately. The
+                    # failing set is the verdict's own (_CICD_FAIL, C1 #2514).
+                    "fail_24h": sum(1 for r in last24 if r.get("conclusion") in _CICD_FAIL),
                     "cancelled_24h": sum(1 for r in last24 if r.get("conclusion") == "cancelled"),
                 }
             )
