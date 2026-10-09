@@ -2359,6 +2359,7 @@ class TestPRsEndpoint:
         assert r.status_code == 200
         s = r.json()["summary"]
         assert s["mergeable_clean"] == 1
+        assert s["mergeable_now"] == 1  # CLEAN #1; BLOCKED #2 and the draft are not
         assert s["blocked_by_protection"] == 1
         assert s["mergeable_blocked"] == 0
         assert s["verdict"] == "FLEET CLEAR"
@@ -2402,14 +2403,14 @@ def _fake_gh_exec(prs_json: bytes):
     """Fake ``asyncio.create_subprocess_exec`` for the PR fleet's three gh reads.
 
     ``gh pr list`` gets ``prs_json``; the branch-protection read gets an empty (known)
-    required set, and the head-commit GraphQL query no nodes (each PR falls back to its
-    ``createdAt``). Any other command is a test bug."""
+    required set, and the head-commit GraphQL query answers no PR (so each PR's staleness
+    reads unknown). Any other command is a test bug."""
 
     async def fake_exec(*args, **kwargs):  # noqa: ARG001
         if args[1:3] == ("pr", "list"):
             out = prs_json
         elif args[1:3] == ("api", "graphql"):
-            out = b'{"data": {"repository": {"pullRequests": {"nodes": []}}}}'
+            out = b'{"data": {"repository": {}}}'
         elif args[2].endswith("/protection/required_status_checks"):
             out = b'{"contexts": [], "checks": []}'
         else:

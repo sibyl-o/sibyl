@@ -23,7 +23,8 @@
 
   Fleet model (DB-16 PRS) — the server owns every rule; this page renders it:
   - hero verdict = summary.verdict (drafts never raise BREACH); "mergeable" =
-    summary.mergeable_clean = mergeStateStatus CLEAN on a non-draft
+    summary.mergeable_now = a non-draft GitHub would merge (CLEAN, UNSTABLE,
+    HAS_HOOKS, or BEHIND when the base does not require an up-to-date branch)
   - CI glyph = r.ci_status: green only when every REQUIRED check passed;
     "incomplete" / "unverified" (required set unreadable) are never a ✓
   - Activity = r.last_activity_at (head commit or PR opening), never updatedAt
@@ -125,12 +126,13 @@
     unverified: { ch: "?", cls: "warn", label: "required checks unknown" },
   };
 
-  // Mergeable state badge color — clean is green, blocked/dirty/behind
-  // is red, unstable/has_hooks/unknown is amber.
+  // Mergeable state badge color — clean is green, blocked/dirty is red,
+  // behind/unstable/has_hooks is amber (GitHub merges them; behind unless the
+  // base requires an up-to-date branch), unknown is muted.
   const MERGE_CLS = {
     clean: "pos",
-    blocked: "neg", dirty: "neg", behind: "neg",
-    unstable: "warn", has_hooks: "warn", unknown: "muted",
+    blocked: "neg", dirty: "neg",
+    behind: "warn", unstable: "warn", has_hooks: "warn", unknown: "muted",
   };
 
   const REFRESH_MS = 60_000; // PR state moves slower than CI runs
@@ -188,7 +190,7 @@
   //   FETCH ERROR (warn) — network failure, or the server's gh pr list failed
   //   QUEUE EMPTY (mute) — open_count === 0, nothing to merge
   //   BREACH (red)       — a NON-DRAFT PR is red on CI or conflicting
-  //   FLEET CLEAR (cyan) — otherwise; "ready" counts mergeStateStatus CLEAN
+  //   FLEET CLEAR (cyan) — otherwise; "ready" counts summary.mergeable_now
   function bootHero(p, fetchErr) {
     const mount = document.getElementById("prs-hero");
     if (!mount) return;
@@ -230,10 +232,10 @@
       pillCls = "fail";
     } else if (s.verdict === "FLEET CLEAR") {
       state = "FLEET CLEAR";
-      const readyCount = s.mergeable_clean || 0;
+      const readyCount = s.mergeable_now || 0;
       sub = readyCount > 0
-        ? readyCount + " PR" + (readyCount === 1 ? "" : "s") + " ready to merge (CLEAN) · no CI red"
-        : "no conflicts · none CLEAN to merge yet";
+        ? readyCount + " PR" + (readyCount === 1 ? "" : "s") + " ready to merge · no CI red (drafts excluded)"
+        : "no conflicts · none mergeable yet";
       accentVar = "var(--live)";
       pillCls = "ok";
     } else {
@@ -298,13 +300,13 @@
     }
     left.appendChild(pills);
 
-    // Right column: mergeable big-number (mergeStateStatus CLEAN, non-draft)
+    // Right column: mergeable big-number (what GitHub would merge, non-draft)
     let bigText = "—", lblText = "mergeable";
     if (s) {
       if (s.verdict === "FETCH ERROR") {
         bigText = "?"; lblText = "fetch failed";
       } else {
-        bigText = (s.mergeable_clean || 0) + " / " + (s.open_count || 0);
+        bigText = (s.mergeable_now || 0) + " / " + (s.open_count || 0);
         lblText = "mergeable · open";
       }
     }
@@ -312,7 +314,7 @@
       el("div", { cls: "ph-count" }, [
         el("div", { cls: "big", text: bigText }),
         el("div", { cls: "lbl", text: lblText,
-          title: "mergeable = mergeStateStatus CLEAN on a non-draft PR (not gh's conflict-free `mergeable`)" }),
+          title: "mergeable = a non-draft PR GitHub would merge: mergeStateStatus CLEAN, UNSTABLE, HAS_HOOKS, or BEHIND when no up-to-date branch is required (not gh's conflict-free `mergeable`)" }),
       ]),
     ]);
 
@@ -408,10 +410,13 @@
 
     // STALE tile — last activity = head commit or PR opening, never updatedAt
     const staleUnknown = !ghFailed && s.stale_count == null;
+    // Fresh only when no PR is stale AND none has an unknown head date.
+    const staleNone = s.stale_count === 0 && !(s.stale_unknown > 0);
     const staleVal = ghFailed || staleUnknown ? "?" : String(s.stale_count);
     const stalePill = el("span", {
-      cls: "pu-pill " + (ghFailed || staleUnknown ? "warn" : s.stale_count === 0 ? "mute" : "warn"),
-      text: ghFailed ? "no data" : staleUnknown ? "unknown" : s.stale_count === 0 ? "fresh" : "stale",
+      cls: "pu-pill " + (ghFailed || staleUnknown ? "warn" : staleNone ? "mute" : "warn"),
+      text: ghFailed ? "no data" : staleUnknown ? "unknown"
+        : staleNone ? "fresh" : s.stale_count > 0 ? "stale" : "unknown",
     });
     const staleTile = el("div", { cls: "prs-tile" }, [
       el("div", { cls: "th" }, [
@@ -421,7 +426,8 @@
       el("div", { cls: "big", text: staleVal }),
       el("div", { cls: "sub", text: ghFailed ? "no data"
         : staleUnknown ? "head-commit dates unavailable"
-        : "no commit or PR opened >3d" }),
+        : "no commit or PR opened >3d"
+          + (s.stale_unknown > 0 ? " · " + s.stale_unknown + " unknown" : "") }),
     ]);
 
     // DRAFTS tile

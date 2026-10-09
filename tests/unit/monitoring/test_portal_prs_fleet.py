@@ -59,6 +59,7 @@ def _pr(
     created: datetime | None = None,
     updated: datetime | None = None,
     head: datetime | None = None,
+    base: str = "main",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """One open PR as ``gh pr list --json`` returns it, plus its head-commit GraphQL node."""
     oid = f"{number:040x}"
@@ -68,7 +69,7 @@ def _pr(
         "isDraft": draft,
         "state": "OPEN",
         "headRefName": f"claude/pr-{number}",
-        "baseRefName": "main",
+        "baseRefName": base,
         "headRefOid": oid,
         "author": {"login": "raold"},
         "createdAt": _iso(created or NOW - timedelta(days=2)),
@@ -116,10 +117,14 @@ _OK = object()
 class _FakeGh:
     """Stands in for ``asyncio.create_subprocess_exec`` for the fleet's three gh reads.
 
-    ``required``: the branch-protection body (default: ``REQUIRED`` as ``contexts``), or
-    ``None`` for a failed read (rc 1). ``heads``: ``_OK`` to answer from each PR's node,
-    or ``None`` for a failed read. Any other command is a test bug and raises, so
-    nothing here reaches a network."""
+    ``required``: the branch-protection body (default: ``REQUIRED`` as ``contexts``,
+    ``strict`` false), or ``None`` for a failed read (rc 1). ``heads``: ``_OK`` to answer
+    from each PR's node, or ``None`` for a failed read. Any other command is a test bug
+    and raises, so nothing here reaches a network.
+
+    It keeps GitHub's orders, read live (read-only) on 10-09: ``gh pr list --limit N``
+    returns the NEWEST N by creation; an unordered ``pullRequests(first:N)`` the OLDEST
+    N. A ``prN:pullRequest(number:N)`` alias is answered for that PR."""
 
     def __init__(
         self,
@@ -142,6 +147,7 @@ class _FakeGh:
         self.pr_list_missing = pr_list_missing
         self.spawns: Counter[str] = Counter()
         self.argv: dict[str, tuple[str, ...]] = {}
+        self.head_numbers: list[int] | None = None  # the PRs the head query named
 
     @classmethod
     def required_fails(cls, prs, **kw):  # type: ignore[no-untyped-def]
@@ -164,14 +170,27 @@ class _FakeGh:
         if kind == "pr_list":
             if self.pr_list_missing:
                 raise FileNotFoundError("gh")
-            return _Proc(0, json.dumps(self.rows).encode(), b"", self.delay)
+            limit = int(argv[argv.index("--limit") + 1])
+            newest = sorted(self.rows, key=lambda r: r["createdAt"], reverse=True)[:limit]
+            return _Proc(0, json.dumps(newest).encode(), b"", self.delay)
         if kind == "required":
             if self.required is None:
                 return _Proc(1, b"", b"HTTP 403: Resource not accessible (x)\nmore", self.delay)
             return _Proc(0, json.dumps(self.required).encode(), b"", self.delay)
         if self.heads is None:
             return _Proc(1, b"", b"GraphQL: rate limited", self.delay)
-        body = {"data": {"repository": {"pullRequests": {"nodes": self.nodes}}}}
+        (query,) = [a.removeprefix("query=") for a in argv if a.startswith("query=")]
+        node_of = {n["number"]: n for n in self.nodes}
+        asked = [(a, int(n)) for a, n in re.findall(r"(\w+):pullRequest\(number:(\d+)\)", query)]
+        if asked:
+            self.head_numbers = [n for _, n in asked]
+            repo: dict[str, Any] = {a: node_of[n] for a, n in asked}
+        elif "pullRequests(states:OPEN,first:100)" in query:
+            created = {r["number"]: r["createdAt"] for r in self.rows}
+            repo = {"pullRequests": {"nodes": sorted(self.nodes, key=lambda n: created[n["number"]])[:100]}}  # fmt: skip
+        else:
+            raise AssertionError(f"unexpected head query: {query}")
+        body = {"data": {"repository": repo}}
         return _Proc(0, json.dumps(body).encode(), b"", self.delay)
 
 
@@ -237,24 +256,51 @@ class TestFleetMergeableAndVerdict:
         assert s["verdict"] == "FLEET CLEAR"
 
     @pytest.mark.parametrize(
-        ("merge_state", "clean"),
-        [("CLEAN", 1), ("BLOCKED", 0), ("BEHIND", 0), ("UNSTABLE", 0), ("HAS_HOOKS", 0),
-         ("UNKNOWN", 0), ("DIRTY", 0)],
+        ("merge_state", "mergeable"),
+        [("CLEAN", 1), ("BEHIND", 1), ("UNSTABLE", 1), ("HAS_HOOKS", 1),
+         ("BLOCKED", 0), ("DIRTY", 0), ("DRAFT", 0), ("UNKNOWN", 0)],
     )  # fmt: skip
-    def test_mergeable_means_merge_state_clean_not_gh_mergeable(
-        self, monkeypatch, merge_state, clean
-    ):
-        s = _payload(monkeypatch, _FakeGh([_pr(1, merge_state=merge_state)]))["summary"]
-        assert s["mergeable_clean"] == clean
+    def test_mergeable_follows_github_merge_state(self, monkeypatch, merge_state, mergeable):
+        """With main's ``strict: false`` (live 10-09), GitHub merges a BEHIND, UNSTABLE or
+        HAS_HOOKS PR as well as a CLEAN one (GLM, 10-09). ``mergeable_clean`` still counts
+        CLEAN alone, and gh's ``mergeable`` (MERGEABLE here) is never the test."""
+        p = _payload(monkeypatch, _FakeGh([_pr(1, merge_state=merge_state)]))
+        s = p["summary"]
+        assert s["mergeable_now"] == mergeable
+        assert p["prs"][0]["mergeable_now"] is bool(mergeable)
+        assert s["mergeable_clean"] == (merge_state == "CLEAN")
+        assert s["blocked_by_protection"] == (merge_state == "BLOCKED")
+
+    def test_behind_is_not_mergeable_when_main_requires_up_to_date_branches(self, monkeypatch):
+        required = {"strict": True, "contexts": list(REQUIRED), "checks": []}
+        prs = [_pr(1, merge_state="BEHIND"), _pr(2, merge_state="UNSTABLE"), _pr(3)]
+        p = _payload(monkeypatch, _FakeGh(prs, required=required))
+        by = _by_number(p)
+        assert [by[n]["mergeable_now"] for n in (1, 2, 3)] == [False, True, True]
+        assert p["summary"]["mergeable_now"] == 2
+        assert p["required_checks"]["strict"] is True
+
+    def test_behind_is_not_mergeable_when_strict_is_unknown(self, monkeypatch):
+        unreadable = _FakeGh.required_fails([_pr(1, merge_state="BEHIND")])
+        no_strict = _FakeGh([_pr(1, merge_state="BEHIND")], required={"contexts": ["lint"]})
+        for fake in (unreadable, no_strict):
+            portal_routes._reset_cicd_cache()
+            p = _payload(monkeypatch, fake)
+            assert p["prs"][0]["mergeable_now"] is False
+            assert p["required_checks"]["strict"] is None
 
     def test_merge_state_unknown_is_counted_as_unknown_not_mergeable(self, monkeypatch):
         s = _payload(monkeypatch, _FakeGh([_pr(1, merge_state="UNKNOWN")]))["summary"]
         assert s["mergeable_clean"] == 0
+        assert s["mergeable_now"] == 0
         assert s["merge_state_unknown"] == 1
 
     def test_a_clean_draft_is_not_mergeable(self, monkeypatch):
-        s = _payload(monkeypatch, _FakeGh([_pr(1, draft=True)]))["summary"]
+        p = _payload(monkeypatch, _FakeGh([_pr(1, draft=True)]))
+        s = p["summary"]
         assert s["mergeable_clean"] == 0
+        assert s["mergeable_now"] == 0
+        assert p["prs"][0]["mergeable_now"] is False
         assert s["drafts_count"] == 1
 
     def test_a_blocked_draft_is_not_counted_blocked(self, monkeypatch):
@@ -271,14 +317,17 @@ class TestFleetMergeableAndVerdict:
         ]
         s = _payload(monkeypatch, _FakeGh(drafts))["summary"]
         assert s["drafts_count"] == 5
-        for bucket in ("mergeable_clean", "mergeable_blocked", "blocked_by_protection",
-                       "merge_state_unknown", "ci_red_ready"):  # fmt: skip
+        for bucket in ("mergeable_clean", "mergeable_now", "mergeable_blocked",
+                       "blocked_by_protection", "merge_state_unknown", "ci_red_ready"):  # fmt: skip
             assert s[bucket] == 0, bucket
         assert s["verdict"] == "FLEET CLEAR"
 
     def test_an_empty_fleet_reads_queue_empty(self, monkeypatch):
-        s = _payload(monkeypatch, _FakeGh([]))["summary"]
-        assert s["verdict"] == "QUEUE EMPTY"
+        fake = _FakeGh([])
+        p = _payload(monkeypatch, fake)
+        assert p["summary"]["verdict"] == "QUEUE EMPTY"
+        assert fake.spawns["head_dates"] == 0  # no PR to name, so no head query
+        assert p["errors"] == []
 
     def test_gh_missing_reads_fetch_error_not_queue_empty(self, monkeypatch):
         p = _payload(monkeypatch, _FakeGh([_pr(1)], pr_list_missing=True))
@@ -307,7 +356,12 @@ class TestRequiredChecks:
         assert p["summary"]["ci_green"] == 1
         assert p["prs"][0]["ci_status"] == "success"
         assert p["prs"][0]["required_checks_unmet"] == []
-        assert p["required_checks"] == {"known": True, "contexts": sorted(REQUIRED), "error": None}
+        assert p["required_checks"] == {
+            "known": True,
+            "contexts": sorted(REQUIRED),
+            "strict": False,
+            "error": None,
+        }
 
     def test_a_required_check_still_in_flight_is_pending_not_green(self, monkeypatch):
         checks = [
@@ -373,6 +427,28 @@ class TestRequiredChecks:
         assert p["required_checks"]["known"] is False
         assert p["prs"][0]["ci_status"] == "unverified"
 
+    def test_a_pr_on_another_base_is_not_held_to_mains_required_checks(self, monkeypatch):
+        """Protection is per branch, and on 10-09 only main was protected (0 rulesets,
+        read live). A PR stacked into claude/pr-1 has no required checks, so main's list
+        never makes it "incomplete", and main's being unreadable never makes it
+        "unverified" (OpenAI, 10-09)."""
+        stacked = _pr(2, base="claude/pr-1", checks=[_check("lint")])
+        by = _by_number(_payload(monkeypatch, _FakeGh([_pr(1), stacked])))
+        assert by[2]["parent_pr_number"] == 1
+        assert by[2]["required_checks_unmet"] == []
+        assert by[2]["ci_status"] == "success"
+
+        portal_routes._reset_cicd_cache()
+        by = _by_number(_payload(monkeypatch, _FakeGh.required_fails([_pr(1), stacked])))
+        assert by[1]["ci_status"] == "unverified"  # control: main's PR still can't be green
+        assert by[2]["ci_status"] == "success"
+
+    def test_behind_into_an_unprotected_base_is_mergeable(self, monkeypatch):
+        prs = [_pr(1), _pr(2, base="claude/pr-1", merge_state="BEHIND")]
+        required = {"strict": True, "contexts": list(REQUIRED)}  # main's rule, not the base's
+        by = _by_number(_payload(monkeypatch, _FakeGh(prs, required=required)))
+        assert by[2]["mergeable_now"] is True
+
     def test_required_checks_are_cached_long_and_a_failed_read_is_not_cached(self, monkeypatch):
         ok = _FakeGh([_pr(1)])
         _payload(monkeypatch, ok)
@@ -387,6 +463,51 @@ class TestRequiredChecks:
         portal_routes._PRS_CACHE.clear()
         _payload(monkeypatch, bad)
         assert bad.spawns["required"] == 2  # a failure retries on the next cold fetch
+
+
+# ── every CI state GitHub reports has a bucket ──────────────────────────
+
+
+def _one_check(shape: str, value: str) -> dict[str, Any]:
+    if shape == "state":  # a StatusContext
+        return {"__typename": "StatusContext", "context": "lint", "state": value}
+    if shape == "status":  # a CheckRun in flight: no conclusion yet
+        return _check("lint", "", value)
+    return _check("lint", value)
+
+
+class TestRollupStates:
+    @pytest.mark.parametrize(
+        ("shape", "value", "rollup"),
+        [
+            # CheckRun conclusion (CheckConclusionState, every value)
+            ("conclusion", "SUCCESS", "success"), ("conclusion", "NEUTRAL", "success"),
+            ("conclusion", "SKIPPED", "success"), ("conclusion", "FAILURE", "failure"),
+            ("conclusion", "CANCELLED", "failure"), ("conclusion", "TIMED_OUT", "failure"),
+            ("conclusion", "ACTION_REQUIRED", "failure"), ("conclusion", "STALE", "failure"),
+            ("conclusion", "STARTUP_FAILURE", "failure"),
+            # CheckRun status while the conclusion is empty (CheckStatusState, all but COMPLETED)
+            ("status", "QUEUED", "pending"), ("status", "IN_PROGRESS", "pending"),
+            ("status", "PENDING", "pending"), ("status", "WAITING", "pending"),
+            ("status", "REQUESTED", "pending"),
+            # StatusContext state (StatusState, every value)
+            ("state", "SUCCESS", "success"), ("state", "FAILURE", "failure"),
+            ("state", "ERROR", "failure"), ("state", "PENDING", "pending"),
+            ("state", "EXPECTED", "pending"),
+        ],
+    )  # fmt: skip
+    def test_every_github_check_state_has_a_bucket(self, monkeypatch, shape, value, rollup):
+        """No real state falls through to "mixed" (Gemini, Grok, 10-09). WAITING and
+        REQUESTED are in flight; ACTION_REQUIRED, STALE and STARTUP_FAILURE block a merge
+        like FAILURE does, so they are red and a non-draft one raises BREACH."""
+        p = _payload(monkeypatch, _FakeGh([_pr(1, checks=[_one_check(shape, value)])]))
+        assert p["prs"][0]["ci_rollup"] == rollup
+        assert (p["summary"]["verdict"] == "BREACH") is (rollup == "failure")
+
+    def test_control_an_unrecognised_state_reads_mixed_never_green(self, monkeypatch):
+        p = _payload(monkeypatch, _FakeGh([_pr(1, checks=[_check("lint", "BOGUS")])]))
+        assert p["prs"][0]["ci_rollup"] == "mixed"
+        assert p["prs"][0]["ci_status"] == "mixed"
 
 
 # ── staleness keys on the head commit, not updatedAt ─────────────────────
@@ -440,15 +561,18 @@ class TestStaleness:
         assert by[1]["is_stale"] is False
         assert by[2]["is_stale"] is True
 
-    def test_the_head_query_asks_for_the_last_commit_of_open_prs(self, monkeypatch):
+    def test_the_head_query_asks_for_the_last_commit_of_each_listed_pr(self, monkeypatch):
         """``commits(last: 1)`` is the head; the fake cannot model GraphQL, so pin the
-        query (verified against the live API on 10-09: 17 of 17 oids were the head)."""
-        fake = _FakeGh([_pr(1)])
+        query (verified against the live API on 10-09: 17 of 17 oids were the head; the
+        ``prN:pullRequest(number:N)`` alias form was run live, read-only, the same day)."""
+        fake = _FakeGh([_pr(1), _pr(7)])
         _payload(monkeypatch, fake)
         argv = fake.argv["head_dates"]
         (query,) = [a for a in argv if a.startswith("query=")]
-        assert "pullRequests(states:OPEN,first:100)" in query
-        assert "commits(last:1){nodes{commit{committedDate}}}" in query
+        for n in (1, 7):
+            node = f"pr{n}:pullRequest(number:{n}){{number commits(last:1){{nodes{{commit{{committedDate}}}}}}}}"  # fmt: skip
+            assert node in query, n
+        assert "pullRequests(" not in query
         assert "owner=sibyl-o" in argv and "name=sibyl" in argv
         assert fake.argv["required"][2] == (
             "repos/sibyl-o/sibyl/branches/main/protection/required_status_checks"
@@ -464,14 +588,37 @@ class TestStaleness:
         assert p["prs"][0]["last_activity_at"] is None
         assert any(e.startswith("gh api graphql (head commits): rc=1") for e in p["errors"])
 
-    def test_a_pr_missing_from_the_head_query_falls_back_to_its_creation(self, monkeypatch):
-        row, _node = _pr(1, created=NOW - timedelta(days=9), updated=NOW - timedelta(minutes=5))
-        fake = _FakeGh([])
-        fake.rows = [row]  # gh pr list sees it; the head query (run concurrently) does not
+    def test_over_100_open_the_head_query_covers_exactly_the_listed_prs(self, monkeypatch):
+        """gh pr list returns the NEWEST 100, an unordered ``pullRequests(first:100)`` the
+        OLDEST 100. So #101, the newest PR, had no head date and read stale off its
+        10-day-old createdAt despite a head pushed an hour ago (Gemini, OpenAI, Grok,
+        Kimi; 10-09). The head query now names exactly the listed PRs."""
+        opened = NOW - timedelta(days=10)
+        prs = [_pr(n, created=opened - timedelta(hours=101 - n)) for n in range(1, 102)]
+        fake = _FakeGh(prs)
         p = _payload(monkeypatch, fake)
+        by = _by_number(p)
+        assert by[101]["head_committed_at"] == _iso(NOW - timedelta(hours=1))
+        assert by[101]["is_stale"] is False
+        assert p["summary"]["stale_count"] == 0
+        assert sorted(by) == list(range(2, 102))  # --limit 100 keeps the newest 100
+        assert sorted(fake.head_numbers or []) == sorted(by)
+
+    def test_a_listed_pr_without_a_head_date_is_unknown_never_stale(self, monkeypatch):
+        """No head date means staleness is UNKNOWN, never "stale" off a createdAt fallback.
+        (Before the fold, the PR below read stale from its 9-day-old createdAt.)"""
+        opened = NOW - timedelta(days=9)
+        row, node = _pr(1, created=opened, updated=NOW - timedelta(minutes=5))
+        node["commits"]["nodes"] = []  # GitHub answered for the PR, but with no head date
+        p = _payload(monkeypatch, _FakeGh([(row, node), _pr(2, created=opened)]))
         assert p["head_dates_known"] is True
-        assert p["prs"][0]["head_committed_at"] is None
-        assert p["prs"][0]["is_stale"] is True
+        by = _by_number(p)
+        assert by[1]["head_committed_at"] is None
+        assert by[1]["last_activity_at"] is None
+        assert by[1]["is_stale"] is None
+        assert by[2]["is_stale"] is False  # control: a dated PR still reads
+        assert p["summary"]["stale_count"] == 0
+        assert p["summary"]["stale_unknown"] == 1
 
 
 # ── single-flight cache ───────────────────────────────────────────────
@@ -550,12 +697,35 @@ class TestPrsPageStatic:
         assert "s.ci_red_ready" in breach
         assert body.count("mergeable_blocked") == breach.count("mergeable_blocked") > 0
 
-    def test_hero_mergeable_number_and_label_come_from_the_clean_count(self, page):
+    def test_hero_mergeable_number_and_label_come_from_the_mergeable_now_count(self, page):
+        """The hero counts what GitHub would merge (``mergeable_now``), not CLEAN alone."""
         body = _js_block(page, "function bootHero(")
-        assert 'bigText = (s.mergeable_clean || 0) + " / " + (s.open_count || 0);' in body
+        assert 'bigText = (s.mergeable_now || 0) + " / " + (s.open_count || 0);' in body
         assert 'lblText = "mergeable · open";' in body
-        assert "const readyCount = s.mergeable_clean || 0;" in body
+        assert "const readyCount = s.mergeable_now || 0;" in body
+        assert "mergeable_clean" not in body and "(CLEAN)" not in body
         assert "MERGEABLE" not in body  # no client-side count from gh `mergeable`
+
+    def test_merge_cls_never_paints_a_mergeable_state_red(self, page):
+        """BEHIND was painted red beside a PR GitHub would merge (GLM, 10-09)."""
+        cls = dict(re.findall(r"(\w+): \"(\w+)\"", _js_block(page, "const MERGE_CLS =")))
+        for state in ("behind", "unstable", "has_hooks"):
+            assert cls[state] == "warn", state
+        assert cls["clean"] == "pos"
+        assert cls["blocked"] == cls["dirty"] == "neg"
+        assert cls["unknown"] == "muted"
+
+    def test_fleet_clear_sub_line_names_the_draft_exclusion(self, page):
+        """FLEET CLEAR allows a red DRAFT, which the CI tile counts red: the sub-line must
+        not say "no CI red" outright beside it (Kimi, 10-09)."""
+        body = _js_block(page, "function bootHero(")
+        clear = _js_block(body, 'else if (s.verdict === "FLEET CLEAR")')
+        assert clear.count("no CI red") == clear.count("no CI red (drafts excluded)") == 1
+
+    def test_stale_tile_says_fresh_only_when_no_pr_is_unknown(self, page):
+        tiles = _js_block(page, "function bootTiles(")
+        assert "const staleNone = s.stale_count === 0 && !(s.stale_unknown > 0);" in tiles
+        assert tiles.count('"fresh"') == tiles.count('staleNone ? "fresh"') == 1
 
     def test_tiles_and_table_paint_a_loading_placeholder_before_the_fetch(self, page):
         boot = _js_block(page, "App.pages.prs = async function")

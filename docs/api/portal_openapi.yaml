@@ -3898,6 +3898,9 @@ paths:
 
         Fleet model (DB-16 PRS, 2026-10-09). Single-flight, 60 s TTL.
         - `summary.mergeable_clean`: non-draft PRs whose mergeStateStatus is CLEAN.
+        - `summary.mergeable_now` (and `prs[].mergeable_now`): non-draft PRs
+          GitHub would merge: CLEAN, UNSTABLE or HAS_HOOKS, or BEHIND when the
+          base's `strict` is false (unknown counts as true). The hero shows it.
         - `summary.mergeable_blocked`: non-draft gh `mergeable` CONFLICTING.
         - `summary.blocked_by_protection` and `summary.merge_state_unknown`:
           non-draft BLOCKED and UNKNOWN.
@@ -3909,12 +3912,15 @@ paths:
           `incomplete` (a required check is missing or not passing) or
           `unverified` (the required set is unknown).
         - `summary.ci_green` counts `ci_status` success.
-        - `required_checks`: `{known, contexts, error}`, read from main's
-          branch protection.
+        - `required_checks`: `{known, contexts, strict, error}`, read from main's
+          branch protection. They apply to PRs into main only: no other branch is
+          protected, so a PR into another base has no required checks.
         - `prs[].last_activity_at` and `is_stale`: the newer of the head commit's
-          committedDate and createdAt, never updatedAt.
-        - `is_stale` and `summary.stale_count` are null when `head_dates_known`
-          is false.
+          committedDate and createdAt, never updatedAt. Head dates are read for
+          exactly the listed PRs.
+        - `is_stale` is null for a PR with no head date; `summary.stale_unknown`
+          counts those. `summary.stale_count` is null when `head_dates_known` is
+          false.
       responses:
         '200':
           description: ok
