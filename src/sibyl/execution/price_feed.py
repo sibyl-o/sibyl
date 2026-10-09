@@ -962,6 +962,8 @@ class FuturesPriceFeed:
         self._as_of = as_of  # test override; None → today
         self._registered: set[str] = set()
         self._warned: set[str] = set()  # debounce: one WARNING per (kind, root)
+        # Held contracts past their last trading day, as of the last update().
+        self.quarantined_contract_ids: set[str] = set()
 
     def _warn_once(self, key: str, msg: str, *args: Any) -> None:
         # A frozen futures book that emits nothing is the exact bug #26 retires, so a
@@ -975,7 +977,11 @@ class FuturesPriceFeed:
         """No-op — futures prices come from the parquet, not an asset feed."""
 
     async def update(self, contract_ids: list[str]) -> None:
-        """Register/update the front-month (and any held contract) at the real settle."""
+        """Register/update the front-month (and any held live contract) at the real settle.
+
+        A contract past its last trading day is halted instead, and a held one carried
+        at cost.
+        """
         settle: dict[str, int | None] = {}
 
         def latest(root: str | None) -> int | None:
@@ -995,14 +1001,85 @@ class FuturesPriceFeed:
             if cid is not None and price is not None:
                 self._apply(cid, price)
                 handled.add(cid)
-        # 2. Any other passed contract (e.g. an open position in a rolled-off month)
-        #    so its mark-to-market stays real.
+        # 2. Any other passed contract (e.g. a held live back month) at its root's
+        #    settle. NOT a contract past its last trading day: the root's settle is
+        #    today's front-month price, not that contract's (#2479 D2). It is halted
+        #    FIRST: no order on it may fill, and set_price would sweep its resting
+        #    orders at the new mark. A held one is then carried at cost; an unheld one
+        #    is left alone.
+        quarantined: set[str] = set()
+        cost: dict[str, int] | None = None
         for cid in contract_ids:
             if cid in handled:
+                continue
+            if _futures_root(cid) is not None and self._is_expired(cid):
+                self._paper.halt_contract(cid)
+                if cost is None:
+                    cost = {
+                        p.contract_id: int(p.avg_entry_cents)
+                        for p in await self._paper.get_positions()
+                    }
+                if cost.get(cid, 0) > 0:
+                    self._quarantine(cid, cost[cid])
+                    quarantined.add(cid)
+                elif cid in cost:
+                    # Held with no usable cost. One the client does not list at all is
+                    # the client/tracker divergence tripwire's to report, not this one.
+                    self._warn_once(
+                        f"nocost:{cid}",
+                        "futures quarantine: held %s is past its last trading day but its "
+                        "cost is %d¢; not carried at cost, its mark is left as it is",
+                        cid,
+                        cost[cid],
+                    )
                 continue
             price = latest(_futures_root(cid))
             if price is not None:
                 self._apply(cid, price)
+        self.quarantined_contract_ids = quarantined
+
+    def _is_expired(self, contract_id: str) -> bool:
+        """Past its last trading day by the registry's own rule. Undatable → False."""
+        from sibyl.trading.futures.contract_expiry import is_expired
+
+        try:
+            return is_expired(self._registry, contract_id, self._today()) is True
+        except Exception:
+            # Same stance as _front_month_contract: a registry that cannot answer
+            # leaves the contract priced as before, loudly, rather than freezing it.
+            self._warn_once(
+                f"expiry:{contract_id}",
+                "futures expiry check failed for %s; priced as a live contract",
+                contract_id,
+            )
+            return False
+
+    def _quarantine(self, contract_id: str, cost_cents: int) -> None:
+        """Carry a held, expired contract at its average entry: about zero unrealized P&L.
+
+        Nothing is booked (no fill, ledger row or realized P&L). Only the mark moves,
+        and the unrealized P&L derived from it; both are recomputed every cycle, so
+        reverting this restores the old marks on the next one. Real-dollar, so it is
+        never the 50¢ binary boot seed. The futures settler does not close a halted
+        contract at this mark; a provenance final settlement restates it (the rest of
+        #2479 D2).
+
+        About zero, not zero: the cost is the paper client's whole-cent average entry,
+        while the tracker values each FIFO lot. At boot the client takes the tracker's
+        FIFO average, floored: under 1¢ a contract is left (VXV26 -11 carried at 1590
+        keeps +7¢). A partial reduction earlier in the same process leaves more, since
+        the client keeps its average where the FIFO drops the oldest lot (buy 1000, buy
+        2000, sell 1 is carried at 1500 against a 2000 lot: -500¢) until a restart.
+        """
+        self._warn_once(
+            f"quarantine:{contract_id}",
+            "futures quarantine: held %s is past its last trading day; carried at "
+            "cost %d¢ (about zero unrealized), not re-marked at the front-month settle, "
+            "until a final settlement restates it (#2479 D2)",
+            contract_id,
+            cost_cents,
+        )
+        self._apply(contract_id, cost_cents)
 
     def _front_month_contract(self, root: str) -> str | None:
         try:

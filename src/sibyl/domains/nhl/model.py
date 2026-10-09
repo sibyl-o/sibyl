@@ -10,8 +10,9 @@ compatible with paper trading where no DB is configured.
 
 Uses math.erfc for normal CDF (no scipy dependency).
 
-Futures contracts (stanley_cup, conference, division) return 0.5 / 0.0
-until a dedicated futures model is trained.
+Futures contracts (stanley_cup, conference, division) are gated off
+(#2519, ADR-031): a declined 0.5 / 0.0 result, ``should_trade=False``,
+until a full-season futures model exists.
 
 Usage:
     from sibyl.domains.nhl.model import NHLPredictionModel
@@ -44,6 +45,18 @@ logger = logging.getLogger(__name__)
 
 # Contract types that are long-horizon futures with no trained model yet.
 _FUTURES_CONTRACT_TYPES = frozenset({"stanley_cup", "conference", "division"})
+
+# #2519 (ADR-031): the only futures model wired here (_get_futures_model) is a
+# 16-team playoff-bracket Monte Carlo seeded from the CURRENT standings, top 4
+# per division. The venue's KXNHL-<YY>-* contracts settle on the season's
+# champion, a different event while the season is being played: on 2026-10-09
+# a week-1 bracket priced KXNHL-27-CAR at 0.31, confidence 0.9, against a 10c
+# market. Every futures contract is declined until a full-season model exists.
+_FUTURES_GATED_REASON = (
+    "no full-season NHL futures model: the playoff-bracket sim seeded from "
+    "current standings prices a different event from the one the venue "
+    "settles (ADR-031, #2519)"
+)
 
 # Default standard deviations for puck line and total models.
 # NHL puck lines are tighter than MLB (~1.5 is standard, margin is low-scoring).
@@ -109,9 +122,10 @@ class NHLPredictionModel(PredictionModel):
         self._feature_extractor: NHLFeatureExtractor | None = None
         self._bayesian_expert: Any = None
         self.calibration_tracker: BayesianCalibrationTracker | None = None
-        # Futures model — lazy-loaded on first KXNHL-* contract. Built from
-        # Elo ratings sourced from the nhl_games table + 2026 playoff bracket.
-        # Pre-2026-04-19 futures returned a 0.5 uniform fallback.
+        # Futures model: Elo ratings from nhl_games + a playoff bracket from
+        # nhl_standings. Unreachable from predict_full while the #2519 gate
+        # declines every futures contract (_gated_futures).
+        self._futures_gate_logged: set[str] = set()
         self._futures_model: Any = None
         self._futures_load_failed: bool = False
         # Season that the futures bracket was actually seeded from (MAX(season)
@@ -273,18 +287,8 @@ class NHLPredictionModel(PredictionModel):
         self, contract_id: str, metadata: ContractMetadata, **context: Any
     ) -> dict[str, Any]:
         """Produce full prediction including probability and confidence."""
-        # Futures — Elo + bracket Monte Carlo via NHLFuturesModel.
-        # Pre-2026-04-19 returned uniform 0.5 fallback.
         if metadata.contract_type in _FUTURES_CONTRACT_TYPES:
-            futures = self._get_futures_model()
-            if futures is None:
-                return {"probability": 0.5, "confidence": 0.0}
-            try:
-                pred: dict[str, Any] = futures.predict_full(contract_id, metadata, **context)
-                return pred
-            except Exception as exc:
-                logger.warning("NHL futures prediction failed: %s", exc)
-                return {"probability": 0.5, "confidence": 0.0}
+            return self._gated_futures(contract_id, metadata.contract_type)
 
         if not self._loaded:
             return {"probability": 0.5, "confidence": 0.0}
@@ -446,6 +450,30 @@ class NHLPredictionModel(PredictionModel):
         if bayesian_prob is not None:
             result["bayesian_prob"] = round(bayesian_prob, 6)
         return result
+
+    def _gated_futures(self, contract_id: str, contract_type: str) -> dict[str, Any]:
+        """#2519: decline a futures contract, with no edge and no signal.
+
+        ``should_trade=False`` plus ``confidence=0.0`` makes the trade path's
+        PredictionQualityGate block the contract on two separate checks. The
+        dashboard scanner reads ``should_trade=False`` as "no model number".
+        The reason is logged once per contract type for each model instance.
+        """
+        if contract_type not in self._futures_gate_logged:
+            self._futures_gate_logged.add(contract_type)
+            logger.warning(
+                "NHL %s futures gated (first: %s): %s",
+                contract_type,
+                contract_id,
+                _FUTURES_GATED_REASON,
+            )
+        return {
+            "probability": 0.5,
+            "confidence": 0.0,
+            "should_trade": False,
+            "model_type": "futures_gated",
+            "gated_reason": _FUTURES_GATED_REASON,
+        }
 
     def _get_futures_model(self) -> Any:
         """Lazy-load the futures Monte Carlo model.

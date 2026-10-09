@@ -235,7 +235,7 @@ class TestMature:
 
         # Pre-load the SELECT result: one AAPL HOLD row at 30d horizon.
         # Columns match the SELECT: (run_id, ticker, cohort, horizon_days,
-        # entry_date, entry_price_cents, verdict)
+        # entry_date, entry_price_cents, verdict, updated_at > created_at)
         db.cursor.queue_rows(
             [
                 (
@@ -246,6 +246,7 @@ class TestMature:
                     entry_date,
                     15000,
                     "HOLD",
+                    False,
                 )
             ]
         )
@@ -284,7 +285,7 @@ class TestMature:
         notional and applied round-trip gives 133¢, so net = 99_867."""
         db = _FakeDB()
         shadow = FestinaShadowPnL(db=db, store=fake_store)
-        db.cursor.queue_rows([(99, "AAPL", COHORT_FESTINA, 30, entry_date, 15000, "HOLD")])
+        db.cursor.queue_rows([(99, "AAPL", COHORT_FESTINA, 30, entry_date, 15000, "HOLD", False)])
 
         shadow.mature(as_of=entry_date + timedelta(days=40))
         row = db.cursor.executed[-1][1][0]
@@ -307,7 +308,7 @@ class TestMature:
         """A TRIM verdict on a +10% AAPL move should produce negative
         hypothetical PnL (overlay was wrong to TRIM)."""
         db = _FakeDB()
-        db.cursor.queue_rows([(99, "AAPL", COHORT_FESTINA, 30, entry_date, 15000, "TRIM")])
+        db.cursor.queue_rows([(99, "AAPL", COHORT_FESTINA, 30, entry_date, 15000, "TRIM", False)])
         shadow = FestinaShadowPnL(db=db, store=fake_store)
         shadow.mature(as_of=entry_date + timedelta(days=40))
         update_rows = db.cursor.executed[-1][1]

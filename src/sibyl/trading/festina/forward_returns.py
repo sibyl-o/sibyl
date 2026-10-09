@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 _NY = ZoneInfo("America/New_York")
 _MARKET_CLOSE_HOUR_ET = 16
 
+# Calendar days a target date may snap forward to land on a bar.
+MAX_SLIPPAGE_DAYS = 5
+
 
 class _PriceStore(Protocol):
     """Structural type for the price-store argument.
@@ -50,7 +53,7 @@ def excess_forward_return(
     observed_at: datetime,
     horizon_days: int,
     *,
-    max_slippage_days: int = 5,
+    max_slippage_days: int = MAX_SLIPPAGE_DAYS,
 ) -> float | None:
     """Compute T+horizon excess return of `ticker` vs `benchmark`.
 
@@ -90,8 +93,7 @@ def excess_forward_return(
         logger.debug("forward_return: benchmark %s has no price history", benchmark)
         return None
 
-    t_target = _normalize(observed_at)
-    t_plus_h_target = t_target + timedelta(days=horizon_days)
+    t_target, t_plus_h_target = forward_window(observed_at, horizon_days)
 
     # Snap both dates forward to the next trading bar in each series.
     t_stock = _snap_forward(ticker_prices, t_target, max_slippage_days)
@@ -122,6 +124,18 @@ def excess_forward_return(
     stock_return = p_h_stock / p_t_stock - 1.0
     bench_return = p_h_bench / p_t_bench - 1.0
     return stock_return - bench_return
+
+
+def forward_window(observed_at: datetime, horizon_days: int) -> tuple[datetime, datetime]:
+    """The (T, T+H) bar keys :func:`excess_forward_return` snaps forward from.
+
+    Both are UTC midnights in the price-store's key convention; a caller that
+    must reason about the same bars (the maturity sweep's give-up, #2515) uses
+    this rather than re-deriving them.
+    """
+    _require_tz_aware(observed_at)
+    t_target = _normalize(observed_at)
+    return t_target, t_target + timedelta(days=horizon_days)
 
 
 def _require_tz_aware(dt: datetime) -> None:
