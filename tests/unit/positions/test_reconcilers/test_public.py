@@ -9,6 +9,7 @@ import pytest
 from sibyl.markets.base import Position as BrokerPosition
 from sibyl.markets.base import Side
 from sibyl.positions.reconcilers.public import PublicReconciler
+from unit.positions.test_reconcilers._broker_snapshots import serve_snapshots
 
 
 @pytest.fixture
@@ -35,6 +36,7 @@ def _equity(symbol="AAPL", qty=3, avg_entry_cents=15000, current=16000):
 def test_writes_with_public_broker_and_account(fake_ledger):
     client = MagicMock()
     client.get_positions = AsyncMock(return_value=[_equity()])
+    serve_snapshots(client)
     PublicReconciler(client=client, ledger=fake_ledger).reconcile()
     kw = fake_ledger.upsert.call_args.kwargs
     assert kw["broker"] == "public"
@@ -45,6 +47,7 @@ def test_writes_with_public_broker_and_account(fake_ledger):
 def test_applies_mark_from_current_price(fake_ledger):
     client = MagicMock()
     client.get_positions = AsyncMock(return_value=[_equity(current=16000)])
+    serve_snapshots(client)
     PublicReconciler(client=client, ledger=fake_ledger).reconcile()
     assert fake_ledger.apply_mark.call_args.kwargs["mark_cents"] == 16000
 
@@ -62,6 +65,7 @@ def test_option_multiplier_on_basis_and_mark(fake_ledger):
     )
     client = MagicMock()
     client.get_positions = AsyncMock(return_value=[opt])
+    serve_snapshots(client)
     PublicReconciler(client=client, ledger=fake_ledger).reconcile()
     assert fake_ledger.upsert.call_args.kwargs["local_basis_cents"] == 300 * 2 * 100
     assert fake_ledger.apply_mark.call_args.kwargs["mark_cents"] == 350 * 100
@@ -70,6 +74,7 @@ def test_option_multiplier_on_basis_and_mark(fake_ledger):
 def test_unmarked_position_skips_apply_mark(fake_ledger):
     client = MagicMock()
     client.get_positions = AsyncMock(return_value=[_equity(current=None)])
+    serve_snapshots(client)
     PublicReconciler(client=client, ledger=fake_ledger).reconcile()
     assert not fake_ledger.apply_mark.called
 
@@ -77,6 +82,7 @@ def test_unmarked_position_skips_apply_mark(fake_ledger):
 def test_get_positions_failure_recorded(fake_ledger):
     client = MagicMock()
     client.get_positions = AsyncMock(side_effect=RuntimeError("auth failed"))
+    serve_snapshots(client)
     res = PublicReconciler(client=client, ledger=fake_ledger).reconcile()
     assert any("public get_positions failed" in e for e in res.errors)
     assert not fake_ledger.upsert.called

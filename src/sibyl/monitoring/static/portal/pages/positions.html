@@ -186,19 +186,26 @@
     else bigEl.style.color = "";
 
     /* #2508: open rows the last complete broker snapshot omitted. They stay
-       counted at their last mark until the operator arms the close. */
+       counted at their last mark until the operator arms the close. A broker
+       that answered with NO positions was not judged (the close is refused
+       without --confirm-empty): those rows are NOT "absent", so they get their
+       own pill and never the "not held by the broker" text. */
     const absentN = summary.n_absent_at_broker ?? 0;
+    const refusedN = summary.n_refused_empty_snapshot ?? 0;
 
     /* status pill (inline-built, DOM-safe). Priority: dead reconcile JOB →
-       actual drift breach (the only red, per the color law) → rows absent at
-       the broker → rows not yet compared (amber = not-yet-verified, NOT a
-       breach) → CLEAN. CLEAN is only reachable when EVERY row is fresh. */
+       actual drift breach (the only red, per the color law) → a broker that
+       returned 0 positions → rows absent at the broker → rows not yet compared
+       (amber = not-yet-verified, NOT a breach) → CLEAN. CLEAN is only
+       reachable when EVERY row is fresh. */
     subEl.replaceChildren();
     let pillCls, pillText;
     if (reconStale) {
       pillCls = "warn"; pillText = "RECONCILE STALE";
     } else if (breaches > 0) {
       pillCls = "fail"; pillText = "DRIFT BREACH";
+    } else if (refusedN > 0) {
+      pillCls = "warn"; pillText = "BROKER RETURNED 0 POSITIONS";
     } else if (absentN > 0) {
       pillCls = "warn"; pillText = absentN + " ABSENT AT BROKER";
     } else if (v.verdict !== "CLEAN") {
@@ -217,6 +224,9 @@
         ? ` · stale ${recAge != null ? (App.fmtAge ? App.fmtAge(recAge) : Math.round(recAge) + "s") : "?"} · ${breaches} last seen`
         : breaches > 0
           ? " · ledger ≠ broker"
+          : refusedN > 0
+            ? ` · broker returned 0 positions; close refused · ${refusedN} rows kept at last mark`
+              + ` (${(summary.refused_empty_snapshot_accounts || []).join(", ")})`
           : absentN > 0
             ? ` · ${fmtCents(summary.absent_at_broker_value_cents || 0)} at last mark, not held by the broker`
           : v.verdict !== "CLEAN"

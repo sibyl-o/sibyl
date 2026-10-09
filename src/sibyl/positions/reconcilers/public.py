@@ -25,8 +25,14 @@ import asyncio
 import logging
 from typing import Any
 
+from sibyl.markets.base import PositionsSnapshot
 from sibyl.positions.ledger import PositionsLedger
-from sibyl.positions.reconcilers.base import ABSENT_REASON, Reconciler, ReconcilerResult
+from sibyl.positions.reconcilers.base import (
+    ABSENT_REASON,
+    Reconciler,
+    ReconcilerResult,
+    require_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,16 +64,17 @@ class PublicReconciler(Reconciler):
         self._client = PublicClient(auth=PublicAuth.from_env())
         return self._client
 
-    def fetch_positions(self) -> list[Any]:
+    def fetch_snapshot(self) -> PositionsSnapshot:
         """ONE broker read: every position Public reports. Raises on failure.
 
         What it returns is the whole account: ``get_portfolio`` is a single
-        unpaginated snapshot. The client drops sub-share holdings (int
-        quantity), so those never become ledger rows either. A portfolio whose
-        ``positions`` field is missing comes back as ``[]``, the empty snapshot
-        :class:`~sibyl.positions.reconcilers.base.AbsentPolicy` guards.
+        unpaginated snapshot. A sub-share holding is not a position (int
+        quantity) and comes back in ``dropped``, never silently omitted. A
+        portfolio whose ``positions`` field is missing comes back as an empty
+        snapshot, the one :class:`~sibyl.positions.reconcilers.base.AbsentPolicy`
+        guards.
         """
-        return list(asyncio.run(self._get_client().get_positions()))
+        return require_snapshot(asyncio.run(self._get_client().get_positions_snapshot()))
 
     def reconcile(self) -> ReconcilerResult:
         from datetime import UTC, datetime
@@ -82,15 +89,16 @@ class PublicReconciler(Reconciler):
             result.finished_at = datetime.now(UTC)
             return result
 
+        before = self._open_rows_before_fetch(self._ledger, result, account=self.account)
         try:
-            positions = self.fetch_positions()
+            snapshot = self.fetch_snapshot()
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"public get_positions failed: {exc}")
             result.finished_at = datetime.now(UTC)
             return result
 
-        seen: set[tuple[str, str]] = set()
-        for pos in positions:
+        seen = self._seen_with_dropped(snapshot, result, account=self.account)
+        for pos in snapshot.positions:
             result.rows_seen += 1
             try:
                 side_str = (
@@ -155,6 +163,8 @@ class PublicReconciler(Reconciler):
                 logger.warning("public reconciler: %s", msg)
                 result.errors.append(msg)
 
-        self._reconcile_absent(self._ledger, result, account=self.account, seen=seen, ts=broker_ts)
+        self._reconcile_absent(
+            self._ledger, result, account=self.account, seen=seen, ts=broker_ts, before=before
+        )
         result.finished_at = datetime.now(UTC)
         return result

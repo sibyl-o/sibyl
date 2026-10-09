@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from sibyl.positions.reconcilers.alpaca import AlpacaReconciler
+from unit.positions.test_reconcilers._broker_snapshots import serve_snapshots
 
 
 def _alpaca_position(
@@ -62,6 +63,7 @@ def _fake_balances(monkeypatch) -> MagicMock:
 def fake_client() -> MagicMock:
     cli = MagicMock()
     cli.get_positions = AsyncMock(return_value=[])
+    serve_snapshots(cli)
     return cli
 
 

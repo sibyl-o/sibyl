@@ -19,6 +19,7 @@ import pytest
 from sibyl.markets.base import Position as BrokerPosition
 from sibyl.markets.base import Side
 from sibyl.positions.reconcilers.public import PublicReconciler
+from unit.positions.test_reconcilers._broker_snapshots import serve_snapshots
 
 
 @pytest.fixture
@@ -32,6 +33,7 @@ def fake_ledger() -> MagicMock:
 def _client(positions: list) -> MagicMock:
     cli = MagicMock()
     cli.get_positions = AsyncMock(return_value=positions)
+    serve_snapshots(cli)
     return cli
 
 

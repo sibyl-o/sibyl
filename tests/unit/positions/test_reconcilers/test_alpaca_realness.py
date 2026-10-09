@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 from sibyl.positions.reconcilers.alpaca import AlpacaReconciler
+from unit.positions.test_reconcilers._broker_snapshots import serve_snapshots
 
 
 def test_paper_client_yields_broker_paper_prefix() -> None:
@@ -49,6 +50,7 @@ def _reconciler(
     client = MagicMock()
     client.is_paper = is_paper
     client.get_positions = AsyncMock(return_value=[])
+    serve_snapshots(client)
     ledger = MagicMock()
     ledger.reassign_account.return_value = (0, 0)
     balances = MagicMock()
@@ -204,7 +206,11 @@ class _FakeLedger:
             closed += 1
         return (moved, closed)
 
-    # The absent-at-broker pass (#2508) reads the account's open rows after the
+    # Adoption runs only when the legacy label holds rows (#2508).
+    def has_rows(self, *, account: str) -> bool:
+        return any(k[0] == account for k in self.rows)
+
+    # The absent-at-broker pass (#2508) reads the account's open rows before the
     # fetch. These cycles fetch an EMPTY snapshot, so the pass may only stamp.
     def snapshot(self, *, account: str, open_only: bool = True) -> list[SimpleNamespace]:
         return [
@@ -212,7 +218,7 @@ class _FakeLedger:
                 id=0, domain="equities", account=a, broker="alpaca", contract_id=c, side=s,
                 local_qty=v["qty"], local_basis_cents=v["basis"], broker_qty=v["qty"],
                 broker_basis_cents=v["basis"], broker_reconciled_ts=None, mark_cents=None,
-                extras={},
+                extras={}, version=1,
             )
             for (a, c, s), v in self.rows.items()
             if a == account and (v["qty"] > 0 or not open_only)
@@ -231,6 +237,7 @@ class TestFlipBackAfterCollision:
         client = MagicMock()
         client.is_paper = is_paper
         client.get_positions = AsyncMock(return_value=[])
+        serve_snapshots(client)
         balances = MagicMock()
         balances.reassign_account.return_value = (0, 0)
         rec = AlpacaReconciler(client=client, ledger=ledger, balances=balances)

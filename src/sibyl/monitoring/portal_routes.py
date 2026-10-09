@@ -4557,7 +4557,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """
         from sibyl.positions.drift import DriftEvaluator
         from sibyl.positions.ledger import PositionsLedger
-        from sibyl.positions.reconcilers.base import ABSENT_REASON
+        from sibyl.positions.reconcilers.base import ABSENT_REASON, REFUSED_EMPTY_REASON
 
         ledger = PositionsLedger()
         rows = ledger.snapshot(domain=domain, account=account, open_only=open_only)
@@ -4567,18 +4567,28 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         by_domain: dict[str, int] = {}
         total_basis = 0
         # #2508: open rows the last complete broker snapshot omitted (stamped by
-        # the reconciler; closed rows are not open, so they are not counted).
+        # the reconciler; closed rows are not open, so they are not counted). A
+        # stamp from a REFUSED empty snapshot is not a finding of absence: the
+        # broker returned no positions and the run declined to judge, so those
+        # rows are counted apart and never shown as "not held by the broker".
         n_absent = 0
         absent_value = 0
+        n_refused_empty = 0
+        refused_empty_accounts: set[str] = set()
         oldest_reconciled: datetime | None = None
         newest_reconciled: datetime | None = None
         for r in rows:
             by_account[r.account] = by_account.get(r.account, 0) + 1
             by_domain[r.domain] = by_domain.get(r.domain, 0) + 1
             total_basis += r.local_basis_cents
-            if r.local_qty > 0 and (r.extras or {}).get(ABSENT_REASON):
-                n_absent += 1
-                absent_value += (r.mark_cents or 0) * r.local_qty
+            stamp = (r.extras or {}).get(ABSENT_REASON)
+            if r.local_qty > 0 and isinstance(stamp, dict) and stamp:
+                if "refused" in stamp or stamp.get("reason") == REFUSED_EMPTY_REASON:
+                    n_refused_empty += 1
+                    refused_empty_accounts.add(r.account)
+                else:
+                    n_absent += 1
+                    absent_value += (r.mark_cents or 0) * r.local_qty
             # Track BOTH the oldest and the newest broker reconcile across rows.
             # `reconcile_age_s` — the front-end's "is the reconcile job alive?"
             # freshness — derives from the NEWEST: the last time the job touched
@@ -4616,6 +4626,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "drift_breaches": [b.to_dict() for b in drift_report.breaches],
                 "n_absent_at_broker": n_absent,
                 "absent_at_broker_value_cents": absent_value,
+                "n_refused_empty_snapshot": n_refused_empty,
+                "refused_empty_snapshot_accounts": sorted(refused_empty_accounts),
                 # reconcile_age_s = age of the NEWEST reconcile (job heartbeat);
                 # the front-end greys/flags the page when it exceeds the ~10-min
                 # cadence. oldest_broker_reconciled_ts stays as the secondary

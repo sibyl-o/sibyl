@@ -193,3 +193,17 @@ def test_rows_absent_at_broker_have_their_own_pill_ahead_of_not_compared() -> No
     assert '" ABSENT AT BROKER"' in js
     assert "summary.absent_at_broker_value_cents" in js
     assert js.index('" ABSENT AT BROKER"') < js.index('" NOT COMPARED"')
+
+
+def test_a_refused_empty_snapshot_has_its_own_pill_and_never_says_not_held() -> None:
+    """#2508 fold: 'broker returned 0 positions; close refused', ranked above the absent
+    pill, so a refused empty answer never renders as 'not held by the broker'."""
+    js = _js()
+    assert "summary.n_refused_empty_snapshot" in js
+    assert '"BROKER RETURNED 0 POSITIONS"' in js
+    assert "broker returned 0 positions; close refused" in js
+    assert js.index('"BROKER RETURNED 0 POSITIONS"') < js.index('" ABSENT AT BROKER"')
+    # the label chain tests the refused case before the absent text
+    assert js.index("broker returned 0 positions; close refused") < js.index(
+        "at last mark, not held by the broker"
+    )

@@ -15,6 +15,7 @@ import pytest
 
 from sibyl.positions.ledger import Position
 from sibyl.positions.reconcilers.kalshi import KalshiReconciler, _yes_no_mark_cents
+from unit.positions.test_reconcilers._broker_snapshots import serve_snapshots
 
 # ── _yes_no_mark_cents helper ──────────────────────────────────────────
 
@@ -105,6 +106,7 @@ def fake_ledger() -> MagicMock:
 def test_kalshi_applies_side_aware_mark(fake_ledger):
     client = MagicMock()
     client.get_positions = AsyncMock(return_value=[_kpos(side="yes")])
+    serve_snapshots(client)
     client.get_market_data = AsyncMock(return_value=_md(yes_bid=58, yes_ask=62))
     KalshiReconciler(client=client, ledger=fake_ledger).reconcile()
     assert fake_ledger.apply_mark.called
@@ -114,6 +116,7 @@ def test_kalshi_applies_side_aware_mark(fake_ledger):
 def test_kalshi_mark_failsoft_no_apply(fake_ledger):
     client = MagicMock()
     client.get_positions = AsyncMock(return_value=[_kpos(side="yes")])
+    serve_snapshots(client)
     client.get_market_data = AsyncMock(side_effect=RuntimeError("market data down"))
     res = KalshiReconciler(client=client, ledger=fake_ledger).reconcile()
     # The broker truth still lands; the mark is simply skipped (NULL), no error.
@@ -143,6 +146,7 @@ def test_alpaca_option_multiplier_and_mark(fake_ledger):
     )
     client = MagicMock()
     client.get_positions = AsyncMock(return_value=[opt])
+    serve_snapshots(client)
     # Inject a fake balances ledger — RC-1 legacy adoption would otherwise
     # lazily build a REAL BalancesLedger inside reconcile() (unit tests must
     # never reach a database).

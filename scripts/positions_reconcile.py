@@ -18,16 +18,25 @@ Usage:
     positions-reconcile --only ibkr            # IBKR only (Stream 5)
     positions-reconcile --dry-run              # write no lesson, cash, NAV or absent row
     positions-reconcile --confirm-empty live:public   # that account IS flat
+    positions-reconcile --confirm-bulk broker-paper:equities-alpaca  # this run may close many
 
 Rows the broker stopped reporting (#2508). On a COMPLETE broker snapshot (the
 fetch and every row's write succeeded) the Public and Alpaca reconcilers find
-the account's open rows the broker omitted. Unarmed (the default), each is
-stamped ``extras.absent_at_broker`` and keeps its quantity; ``--dry-run`` writes
-nothing and lists what WOULD close, per account, with ids and values. The close
-is armed by the operator with ``SIBYL_RECONCILE_CLOSE_ABSENT=1`` in the unit's
-environment, and never acts on an EMPTY snapshot unless ``--confirm-empty``
-names the account. ``--dry-run`` still refreshes the rows the broker reports,
-as it always has.
+the account's open rows, read BEFORE the fetch, that the broker omitted. A
+holding the int-quantity parse drops (a sub-share remainder) counts as held and
+is listed as ``[dropped]``. Unarmed (the default), each absent row is stamped
+``extras.absent_at_broker`` and keeps its quantity; ``--dry-run`` writes nothing
+about them and lists what WOULD close, per account, with ids and values. The
+close is armed by the operator with ``SIBYL_RECONCILE_CLOSE_ABSENT=1`` in the
+unit's environment. It never acts on an EMPTY snapshot unless ``--confirm-empty``
+names the account, and closes at most max(3, 25% of the account's open rows) in
+one run unless ``--confirm-bulk`` names the account (over the limit, the rows are
+stamped ``held: bulk`` and none closes). A row another writer touched after the
+run's ledger read is never closed on that run (``skipped_changed``).
+
+``--dry-run`` still refreshes the rows the broker reports, as it always has, and
+that refresh clears an absent stamp on a row the broker reports again. It skips
+the Alpaca legacy-account adoption, and writes no lesson, cash or NAV point.
 """
 
 from __future__ import annotations
@@ -48,7 +57,13 @@ logger = logging.getLogger("positions_reconcile")
 ARM_CLOSE_ENV = "SIBYL_RECONCILE_CLOSE_ABSENT"
 
 
-def absent_policy(*, dry_run: bool, confirm_empty: list[str], environ: Any = os.environ) -> Any:
+def absent_policy(
+    *,
+    dry_run: bool,
+    confirm_empty: list[str],
+    confirm_bulk: list[str] | None = None,
+    environ: Any = os.environ,
+) -> Any:
     """The run's :class:`AbsentPolicy`: a dry run writes nothing, the env var arms the close."""
     from sibyl.positions.reconcilers.base import AbsentPolicy
 
@@ -56,6 +71,7 @@ def absent_policy(*, dry_run: bool, confirm_empty: list[str], environ: Any = os.
         write=not dry_run,
         close=environ.get(ARM_CLOSE_ENV, "") == "1",
         confirm_empty=frozenset(confirm_empty),
+        confirm_bulk=frozenset(confirm_bulk or ()),
     )
 
 
@@ -68,7 +84,14 @@ def _report_absent(results: list[Any], policy: Any) -> None:
     else:
         mode = f"close not armed, stamped only; {ARM_CLOSE_ENV}=1 arms it"
     by_account: dict[str, list[dict[str, Any]]] = {}
+    judged: dict[str, dict[str, Any]] = {}
     for r in results:
+        for d in getattr(r, "dropped", []):
+            print(
+                f"[dropped] {d['account']}: {d['contract_id']}/{d['side']} "
+                f"raw_quantity={d['raw_quantity']} ({d['reason']}): counted as held, row unchanged"
+            )
+        judged.update(getattr(r, "absent_accounts", {}))
         for e in r.absent:
             by_account.setdefault(e["account"], []).append(e)
     for account, entries in sorted(by_account.items()):
@@ -78,6 +101,13 @@ def _report_absent(results: list[Any], policy: Any) -> None:
             f"[absent] {account}: {len(entries)} absent at broker, "
             f"value_cents={value} {actions} ({mode})"
         )
+        j = judged.get(account, {})
+        if j.get("bulk_held"):
+            print(
+                f"[absent] {account}: {j['absent']} of {j['open_rows']} open rows absent, over "
+                f"the bulk limit {j['bulk_limit']}: no close; --confirm-bulk {account} "
+                "confirms this run's close"
+            )
         for e in entries:
             expired = " expired" if e.get("expired") else ""
             print(
@@ -325,8 +355,9 @@ def main() -> int:
     p.add_argument(
         "--dry-run",
         action="store_true",
-        help="write no lesson, cash or NAV point, and nothing about rows absent at the "
-        "broker: list what would close instead",
+        help="write no lesson, cash or NAV point, no Alpaca legacy adoption, and nothing "
+        "about rows absent at the broker: list what would close instead. The rows the broker "
+        "reports are still refreshed, which clears an absent stamp on a row reported again",
     )
     p.add_argument(
         "--confirm-empty",
@@ -335,6 +366,14 @@ def main() -> int:
         metavar="ACCOUNT",
         help="the operator confirms ACCOUNT is flat: an EMPTY broker snapshot may act on "
         "its rows (repeatable)",
+    )
+    p.add_argument(
+        "--confirm-bulk",
+        action="append",
+        default=[],
+        metavar="ACCOUNT",
+        help="the operator confirms this run may close more than max(3, 25%%) of ACCOUNT's "
+        "open rows (repeatable); review a --dry-run first",
     )
     args = p.parse_args()
 
@@ -357,7 +396,9 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         bal_ledger = None
 
-    policy = absent_policy(dry_run=args.dry_run, confirm_empty=args.confirm_empty)
+    policy = absent_policy(
+        dry_run=args.dry_run, confirm_empty=args.confirm_empty, confirm_bulk=args.confirm_bulk
+    )
     results = []
     for rec in reconcilers:
         rec.absent_policy = policy

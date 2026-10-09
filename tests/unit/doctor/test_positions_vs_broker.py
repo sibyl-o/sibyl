@@ -2,7 +2,7 @@
 
 The fixtures are the recorded ones the reconciler tests use: the 13 open live:public
 rows gmk's PG held at 2026-10-09T17:00Z, and Public's 12-position answer (SKHYV gone).
-Every fetch is injected; no broker is called.
+Every fetch is injected; no broker is called (the Alpaca client's HTTP call is faked).
 """
 
 from __future__ import annotations
@@ -13,14 +13,15 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from sibyl.doctor import all_probes, get_probe, run_probes
 from sibyl.doctor.probe import Severity
 from sibyl.doctor.probes import positions_vs_broker as pvb
+from sibyl.markets.base import DroppedPosition, PositionsSnapshot, Side
 from sibyl.markets.base import Position as BrokerPosition
-from sibyl.markets.base import Side
 
 REPO = Path(__file__).resolve().parents[3]
 FIXTURE = REPO / "tests/unit/positions/test_reconcilers/fixtures/public_live_2026-10-09.json"
@@ -33,8 +34,20 @@ class Ledger:
         self.calls: list[dict[str, Any]] = []
 
     def snapshot(self, *, account: str, open_only: bool = True) -> list[Any]:
+        """The real predicate: open is ``local_qty > 0 OR broker_qty > 0``."""
         self.calls.append({"account": account, "open_only": open_only})
-        return [r for r in self.rows if r.account == account]
+        return [
+            r
+            for r in self.rows
+            if r.account == account
+            and (not open_only or r.local_qty > 0 or (getattr(r, "broker_qty", 0) or 0) > 0)
+        ]
+
+
+def _snap(positions: list[Any], dropped: list[Any] = ()) -> PositionsSnapshot:  # type: ignore[assignment]
+    return PositionsSnapshot(
+        positions=tuple(positions), dropped=tuple(dropped), raw_count=len(positions) + len(dropped)
+    )
 
 
 def _world(*, ghost: bool = True) -> tuple[Ledger, list[BrokerPosition]]:
@@ -59,7 +72,9 @@ def _world(*, ghost: bool = True) -> tuple[Ledger, list[BrokerPosition]]:
 
 
 def _run(ledger: Ledger, sources: list[tuple[str, Any]]):
-    (result,) = run_probes([pvb.PositionsVsBrokerProbe(ledger=ledger, sources=sources)])
+    """Each source's fetch returns a list here; the probe reads a snapshot of it."""
+    wrapped = [(a, (lambda f=f: _snap(f()))) for a, f in sources]
+    (result,) = run_probes([pvb.PositionsVsBrokerProbe(ledger=ledger, sources=wrapped)])
     return result
 
 
@@ -213,6 +228,8 @@ def test_a_broker_that_cannot_be_read_is_an_error_not_a_pass():
 
     result = _run(ledger, [(LIVE, fetch)])
     assert result.severity is Severity.ERROR
+    (f,) = result.findings
+    assert f.severity is Severity.ERROR and f.headline.startswith("live:public: not checked")
 
 
 def test_an_account_without_credentials_is_named(monkeypatch):
@@ -265,3 +282,111 @@ def test_a_position_the_broker_lists_twice_fails_on_count():
     assert f.measured["qty_mismatch"] == [] and f.measured["value_gap_cents"] == 0
     assert (f.measured["ledger_open_rows"], f.measured["broker_positions"]) == (12, 13)
     assert f.severity is Severity.CRITICAL
+
+
+# ── round-1 fold: accounts are isolated, blindness is never OK ──────────────
+
+
+def test_one_accounts_failed_read_does_not_hide_anothers_finding():
+    """A failed Alpaca read is that account's ERROR; Public's SKHYV ghost is still
+    reported CRITICAL, in either order."""
+    ledger, broker = _world()
+
+    def down():
+        raise ConnectionError("alpaca /v2/positions timed out")
+
+    for order in ([("broker-paper:equities-alpaca", down), (LIVE, lambda: broker)],
+                  [(LIVE, lambda: broker), ("broker-paper:equities-alpaca", down)]):  # fmt: skip
+        result = _run(ledger, order)
+        by = {f.headline.split(":", 2)[0] + ":" + f.headline.split(":", 2)[1]: f
+              for f in result.findings}  # fmt: skip
+        assert by["live:public"].severity is Severity.CRITICAL
+        assert by["live:public"].measured["only_in_ledger"] == ["SKHYV/BUY"]
+        assert by["broker-paper:equities-alpaca"].severity is Severity.ERROR
+        assert result.severity is Severity.ERROR
+
+
+@pytest.mark.parametrize(
+    ("account", "severity"), [(LIVE, Severity.ERROR), ("broker-paper:x", Severity.WARN)]
+)
+def test_a_row_unpriced_on_both_sides_is_not_ok(account, severity):
+    """Both sums add 0 for it, so a value match would be vacuous."""
+    rows = [SimpleNamespace(account=account, contract_id="A", side="BUY", local_qty=100,
+                            mark_cents=None)]  # fmt: skip
+    broker = [BrokerPosition(contract_id="A", side=Side.BUY, quantity=100, avg_entry_cents=1)]
+    f = pvb.compare(account, rows, broker)
+    assert f.severity is severity
+    assert f.measured["unpriced"] == ["A/BUY"]
+    assert "not verified" in f.headline
+
+
+def test_a_row_priced_on_either_side_is_not_unpriced():
+    """Must-survive control: one price is enough to be seen by the value check."""
+    rows = [SimpleNamespace(account=LIVE, contract_id="A", side="BUY", local_qty=1,
+                            mark_cents=10_000)]  # fmt: skip
+    broker = [BrokerPosition(contract_id="A", side=Side.BUY, quantity=1, avg_entry_cents=1,
+                             current_price_cents=10_000)]  # fmt: skip
+    f = pvb.compare(LIVE, rows, broker)
+    assert f.measured["unpriced"] == [] and f.severity is Severity.OK
+
+
+def test_a_dropped_holding_with_a_ledger_row_is_named_not_called_absent():
+    """MUST 1 keeps DIOD's row open when Public holds 0.9 share: the probe says so."""
+    ledger, broker = _world(ghost=False)
+    kept = [p for p in broker if p.contract_id != "DIOD"]
+    dropped = [DroppedPosition(contract_id="DIOD", side=Side.BUY, raw_quantity="0.9")]
+    rows = ledger.snapshot(account=LIVE)
+    f = pvb.compare(LIVE, rows, kept, dropped=dropped, raw_count=12)
+    assert f.severity is Severity.CRITICAL
+    assert f.measured["dropped_by_parse"] == ["DIOD/BUY: broker 0.9, ledger 11"]
+    assert f.measured["only_in_ledger"] == []
+    assert (f.measured["broker_raw_positions"], f.measured["broker_positions"]) == (12, 11)
+
+
+def test_a_holding_the_real_alpaca_parse_drops_is_visible(monkeypatch):
+    """Through the probe's own default path and the REAL AlpacaClient parse: Alpaca
+    lists 5 positions, one of them 0.3 share of XOM (rounds to 0). The ledger holds
+    the other 4 and agrees with the parse on all of them; before the fold the probe
+    said OK, blind to the fifth holding."""
+    from sibyl.exchanges.alpaca.client import AlpacaClient
+
+    fx = json.loads((FIXTURE.parent / "alpaca_paper_2026-10-09.json").read_text())
+    body = [*fx["v2_positions"], {**fx["v2_positions"][0], "symbol": "XOM", "qty": "0.3"}]
+    monkeypatch.setattr(AlpacaClient, "_request", AsyncMock(return_value=body))
+    for var in ("PUBLIC_API_SECRET", "PUBLIC_ACCOUNT_ID", "ALPACA_PAPER"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("ALPACA_API_KEY", "k")
+    monkeypatch.setenv("ALPACA_API_SECRET", "s")
+    account = "broker-paper:equities-alpaca"
+    rows = [
+        SimpleNamespace(account=account, contract_id=r["contract_id"], side=r["side"],
+                        local_qty=r["local_qty"], mark_cents=r["mark_cents"])
+        for r in fx["ledger"]
+        if r["contract_id"] in {p["symbol"] for p in fx["v2_positions"]}
+    ]  # fmt: skip
+    (result,) = run_probes([pvb.PositionsVsBrokerProbe(ledger=Ledger(rows))])
+    by = {f.headline.split(":")[0]: f for f in result.findings}
+    f = next(f for f in result.findings if f.headline.startswith(account))
+    assert by["public"].severity is Severity.NOTE
+    assert f.severity is Severity.WARN
+    assert f.measured["dropped_by_parse"] == ["XOM/BUY: broker 0.3, not in the ledger"]
+    assert (f.measured["broker_raw_positions"], f.measured["broker_positions"]) == (5, 4)
+    assert f.measured["only_in_ledger"] == f.measured["qty_mismatch"] == []
+
+
+def test_a_closed_row_is_not_compared():
+    """The ledger read is open rows only: a row the reconciler closed is history."""
+    ledger, broker = _world(ghost=False)
+    ledger.rows.append(SimpleNamespace(account=LIVE, contract_id="SKHYV", side="BUY",
+                                       local_qty=0, broker_qty=0, mark_cents=17_214))  # fmt: skip
+    (f,) = _run(ledger, [(LIVE, lambda: broker)]).findings
+    assert f.severity is Severity.OK
+
+
+def test_a_source_that_returns_a_bare_list_is_that_accounts_error():
+    """A bare list cannot say what the parse dropped, so it is not a reading."""
+    ledger, broker = _world(ghost=False)
+    probe = pvb.PositionsVsBrokerProbe(ledger=ledger, sources=[(LIVE, lambda: broker)])
+    (result,) = run_probes([probe])
+    (f,) = result.findings
+    assert f.severity is Severity.ERROR and "PositionsSnapshot" in f.headline

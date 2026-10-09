@@ -476,6 +476,19 @@ class TestReassignAccount:
         assert "COALESCE(broker_basis_cents, 0) = 0" in scar_sql
         assert scar_params == (self.OLD, self.NEW)
 
+    def test_scar_delete_spares_a_row_closed_as_absent_at_broker(self, ledger, fake_db) -> None:
+        """#2508 fold: a reconciler's absent close is all-zero too, but its stamp is the
+        only record of the pre-close values. Only a row whose ``absent_at_broker`` is
+        missing or JSON null is a scar."""
+        from sibyl.positions.reconcilers.base import ABSENT_REASON
+
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        scar_sql, _ = cur.execute.call_args_list[1].args
+        assert f"COALESCE(jsonb_typeof(extras -> '{ABSENT_REASON}'), 'null') = 'null'" in scar_sql
+
     def test_moves_rows_and_reports_counts(self, ledger, fake_db) -> None:
         _db, cur = fake_db
         cur.rowcount = 2
@@ -590,3 +603,67 @@ class TestMergeExtras:
         _db, cur = fake_db
         cur.rowcount = 0
         assert not ledger.merge_extras(account="a", contract_id="c", side="BUY", extras={})
+
+    def test_with_expected_version_it_is_a_compare_and_set(self, ledger, fake_db) -> None:
+        """#2508 fold: a stamp never lands on a row another writer touched since the read."""
+        _db, cur = fake_db
+        cur.rowcount = 0
+        assert not ledger.merge_extras(account="live:public", contract_id="SKHYV", side="BUY",
+                                       extras={}, expected_version=7)  # fmt: skip
+        sql, params = cur.execute.call_args.args
+        assert "AND version = %s" in sql.split("WHERE", 1)[1]
+        assert params[1:] == ("live:public", "SKHYV", "BUY", 7)
+
+
+# ── close_absent (#2508 fold: the close is ONE statement, version-gated) ───
+
+
+class TestCloseAbsent:
+    def _close(self, ledger, **over):
+        kw = dict(account="live:public", contract_id="SKHYV", side="BUY", source="public",
+                  extras={"absent_at_broker": {"reason": "absent_at_broker"}},
+                  ts=datetime(2026, 10, 9, 19, 0, tzinfo=UTC), expected_version=3)  # fmt: skip
+        return ledger.close_absent(**{**kw, **over})
+
+    def test_one_statement_zeroes_both_halves_stamps_and_gates_on_version(
+        self, ledger, fake_db
+    ) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 1
+        assert self._close(ledger)
+        assert cur.execute.call_count == 1  # no state with one half closed
+        sql, params = cur.execute.call_args.args
+        sets, where = sql.split("SET", 1)[1].split("WHERE", 1)
+        for col in ("local_qty = 0", "local_basis_cents = 0", "broker_qty = 0",
+                    "broker_basis_cents = 0", "broker_reconciled_ts = %s",
+                    "extras = positions_ledger.extras || %s::jsonb",
+                    "version = positions_ledger.version + 1"):  # fmt: skip
+            assert col in sets
+        assert "mark" not in sets  # the last-known mark is kept
+        assert "AND version = %s" in where
+        assert params[0] == "public" and json.loads(params[2]) == {
+            "absent_at_broker": {"reason": "absent_at_broker"}
+        }
+        assert params[3:] == ("live:public", "SKHYV", "BUY", 3)
+
+    def test_a_moved_version_closes_nothing(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 0
+        assert not self._close(ledger)
+
+    def test_validates_side_and_source(self, ledger) -> None:
+        with pytest.raises(ValueError):
+            self._close(ledger, side="LONGX")
+        with pytest.raises(ValueError):
+            self._close(ledger, source="")
+
+
+class TestHasRows:
+    def test_reads_any_row_under_the_account(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = (True,)
+        assert ledger.has_rows(account="live:equities-alpaca")
+        sql, params = cur.execute.call_args.args
+        assert "EXISTS" in sql and params == ("live:equities-alpaca",)
+        cur.fetchone.return_value = (False,)
+        assert not ledger.has_rows(account="live:equities-alpaca")

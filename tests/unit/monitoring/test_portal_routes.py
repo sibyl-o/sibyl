@@ -1392,6 +1392,37 @@ class TestPositionsLedgerEndpoint:
         assert summary["n_absent_at_broker"] == 1
         assert summary["absent_at_broker_value_cents"] == 17214 * 20
 
+    def test_a_refused_empty_snapshot_is_not_counted_as_absent(self, client, monkeypatch):
+        """#2508 fold: the broker returned 0 positions and the run declined to judge;
+        those rows are counted apart, never as 'not held by the broker'."""
+        from sibyl.positions.drift import DriftReport
+        from sibyl.positions.ledger import PositionsLedger
+
+        refused = {
+            "absent_at_broker": {"reason": "refused_empty_snapshot", "refused": "empty_snapshot"}
+        }
+        legacy_refused = {
+            "absent_at_broker": {"reason": "absent_at_broker", "refused": "empty_snapshot"}
+        }
+        absent = {"absent_at_broker": {"reason": "absent_at_broker"}}
+        rows = [
+            self._fake_position(contract_id="SKHY", local_qty=20, mark_cents=16983,
+                                extras=refused),
+            self._fake_position(contract_id="MU", local_qty=3, mark_cents=102890,
+                                extras=legacy_refused),
+            self._fake_position(contract_id="SKHYV", local_qty=20, mark_cents=17214,
+                                extras=absent),
+        ]  # fmt: skip
+        monkeypatch.setattr(PositionsLedger, "snapshot", lambda self, **kw: rows)
+        monkeypatch.setattr(
+            "sibyl.positions.drift.DriftEvaluator.evaluate", lambda self: DriftReport()
+        )
+        summary = client.get("/api/portal/positions/ledger").json()["summary"]
+        assert summary["n_refused_empty_snapshot"] == 2
+        assert summary["refused_empty_snapshot_accounts"] == ["live:equities-alpaca"]
+        assert summary["n_absent_at_broker"] == 1
+        assert summary["absent_at_broker_value_cents"] == 17214 * 20
+
     def test_domain_filter_propagates(self, client, monkeypatch):
         from sibyl.positions.drift import DriftReport
         from sibyl.positions.ledger import PositionsLedger

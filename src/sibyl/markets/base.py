@@ -244,6 +244,44 @@ class Position:
                 self.avg_entry_cents = fill.price_cents
 
 
+@dataclass(frozen=True)
+class DroppedPosition:
+    """A holding the broker listed that the ``int``-quantity parse could not represent.
+
+    ``Position.quantity`` is an ``int``, so a client drops a holding below one
+    whole unit (Public's ``0.9`` share, Alpaca's ``0.5`` rounding to 0). The broker
+    still HOLDS it: a caller that judges what the broker no longer holds must count
+    a dropped holding as held (#2508). ``raw_quantity`` is the broker's own value.
+    """
+
+    contract_id: str
+    side: Side
+    raw_quantity: str
+    reason: str = "sub_share"
+
+
+@dataclass(frozen=True)
+class PositionsSnapshot:
+    """ONE positions read: what parsed, what the parse dropped, and how many the broker listed.
+
+    ``raw_count`` is the length of the broker's own list, counted before the parse.
+    Every listed holding is either parsed or dropped, so a parse path that skipped
+    one without saying so fails here, at construction, rather than letting the
+    holding look absent at the broker (#2508).
+    """
+
+    positions: tuple[Position, ...]
+    dropped: tuple[DroppedPosition, ...]
+    raw_count: int
+
+    def __post_init__(self) -> None:
+        if self.raw_count != len(self.positions) + len(self.dropped):
+            raise ValueError(
+                f"positions snapshot lost holdings: the broker listed {self.raw_count}, "
+                f"parsed {len(self.positions)} + dropped {len(self.dropped)}"
+            )
+
+
 @dataclass
 class OrderBookLevel:
     """A single price level in the order book."""

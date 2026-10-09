@@ -90,7 +90,7 @@ from sibyl.exchanges.public.schemas import (
     build_order_request,
     sdk_instrument_to_contract,
     sdk_order_to_sibyl,
-    sdk_position_to_sibyl,
+    sdk_positions_snapshot,
     sdk_quote_to_market_data,
     sdk_quote_to_orderbook,
 )
@@ -108,6 +108,7 @@ from sibyl.markets.base import (
     OrderRejectedError,
     OrderStatus,
     Position,
+    PositionsSnapshot,
     RateLimitError,
     Side,
 )
@@ -257,15 +258,16 @@ class PublicClient(MarketClient):
         Fractional positions (e.g. 0.15 shares of XOM) are filtered out
         because the MarketClient ABC uses ``int`` quantities. Use
         ``get_portfolio_raw()`` for the full picture including fractionals.
+        The holdings it drops are reported by :meth:`get_positions_snapshot`.
         """
+        return list((await self.get_positions_snapshot()).positions)
+
+    async def get_positions_snapshot(self) -> PositionsSnapshot:
+        """ONE ``get_portfolio``: :meth:`get_positions`'s parse, plus the sub-share
+        holdings it dropped and the portfolio's own position count (#2508)."""
         sdk = await self._client()
         portfolio = await self._call_sdk(sdk.get_portfolio())
-        positions: list[Position] = []
-        for pos in portfolio.positions or []:
-            sibyl_pos = sdk_position_to_sibyl(pos)
-            if sibyl_pos is not None:
-                positions.append(sibyl_pos)
-        return positions
+        return sdk_positions_snapshot(portfolio.positions or [])
 
     async def get_balance_cents(self) -> int:
         """Get total account equity in cents.
