@@ -417,11 +417,14 @@ class TestStaleness:
         assert p["prs"][0]["last_activity_at"] == _iso(NOW - timedelta(hours=3))
 
     def test_the_stale_bound_is_three_days(self, monkeypatch):
+        # The clock is pinned to NOW: a ±10 min margin off an import-time NOW broke when
+        # a 42-minute full-suite run reached this test long after collection.
         old = NOW - timedelta(days=30)
         prs = [
             _pr(1, created=old, head=NOW - timedelta(days=3, minutes=-10)),
             _pr(2, created=old, head=NOW - timedelta(days=3, minutes=10)),
         ]
+        monkeypatch.setattr("time.time", lambda: NOW.timestamp())
         by = _by_number(_payload(monkeypatch, _FakeGh(prs)))
         assert by[1]["is_stale"] is False
         assert by[2]["is_stale"] is True
