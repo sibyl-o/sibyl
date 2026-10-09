@@ -9,20 +9,30 @@ accruing until the cohort matures". ``festina_composite_stats`` held 32 runs,
 weekly runs spanning 49 days, so none could be measured — and rendered each
 ``n_tickers = 0`` row as a green 0.00 %.
 
-Static page checks here are Python reads of ``festina.html``; the rendered
-DOM (badge colour, note text) needs a browser (``--panels`` capture).
+Fold 1 of the review: every count the card shows is the card's own (cohort,
+horizon); a running sweep that prices nothing reads ``stalled``, not ``ok``;
+``/api/festina/pnl``'s ``mature_n`` excludes rows closed without a price; the IC
+trend is the card's own (90 d, SPY) series and counts pending RUNS.
+
+Static page checks here are Python reads of ``festina.html``; the card's note
+is also executed under node when node is on PATH. The rendered DOM (badge
+colour) needs a browser (``--panels`` capture).
 """
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
+import shutil
+import subprocess
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from sibyl.civil import Basis, civil_day
 from sibyl.trading.festina import shadow_pnl as sp
 
 NOW = datetime(2026, 10, 9, 17, 41, tzinfo=UTC)
@@ -60,6 +70,54 @@ class TestMaturitySweepState:
     def test_rows_due_less_than_the_window_ago_wait_for_the_next_sweep(self) -> None:
         """Rows fall due at 00:00 UTC; the timer fires ~07:00 UTC. Not an alarm."""
         assert _state(oldest=NOW.date(), last=None) == "ok"
+
+    def test_stall_window_is_seven_days(self) -> None:
+        assert sp.PRICING_STALL_DAYS == 7
+
+    def test_a_running_sweep_that_priced_nothing_for_eight_days_is_stalled(self) -> None:
+        recent = NOW - timedelta(hours=2)
+        awaiting = NOW.date() - timedelta(days=sp.PRICING_STALL_DAYS + 1)
+        st = sp.maturity_sweep_state(
+            due_unmatured=400,
+            oldest_due_date=date(2026, 6, 25),
+            last_swept_at=recent,
+            now=NOW,
+            oldest_awaiting_price=awaiting,
+        )
+        assert st == "stalled"
+
+    def test_seven_days_unpriced_is_still_ok(self) -> None:
+        """A Saturday exit before a Monday holiday prices on D+5."""
+        st = sp.maturity_sweep_state(
+            due_unmatured=400,
+            oldest_due_date=date(2026, 6, 25),
+            last_swept_at=NOW - timedelta(hours=2),
+            now=NOW,
+            oldest_awaiting_price=NOW.date() - timedelta(days=sp.PRICING_STALL_DAYS),
+        )
+        assert st == "ok"
+
+    def test_dead_ticker_retries_alone_never_stall(self) -> None:
+        """Rows due before the newest priced row (its batch-mates priced) are
+        not awaiting a price: the SQL leaves oldest_awaiting_price NULL."""
+        st = sp.maturity_sweep_state(
+            due_unmatured=125,
+            oldest_due_date=date(2026, 6, 25),
+            last_swept_at=NOW - timedelta(hours=2),
+            now=NOW,
+            oldest_awaiting_price=None,
+        )
+        assert st == "ok"
+
+    def test_not_running_wins_over_stalled(self) -> None:
+        st = sp.maturity_sweep_state(
+            due_unmatured=400,
+            oldest_due_date=date(2026, 6, 25),
+            last_swept_at=None,
+            now=NOW,
+            oldest_awaiting_price=date(2026, 6, 25),
+        )
+        assert st == "not_running"
 
     def test_the_due_since_bound_is_inclusive(self) -> None:
         now = datetime(2026, 10, 10, 2, tzinfo=UTC)  # 26 h after 10-09 00:00 UTC
@@ -110,6 +168,9 @@ class _DB:
     def __init__(self, cur: _Cur) -> None:
         self.cur = cur
 
+    def transaction(self) -> Any:
+        return self.get_connection()
+
     def get_connection(self) -> Any:
         cur = self.cur
 
@@ -126,8 +187,9 @@ class _DB:
         return _Conn()
 
 
-# (due_unmatured, oldest_due_date, last_swept_at, no_price_closed, matured_n)
-_GMK_20261009 = (14_806, date(2026, 6, 25), None, 0, 0)
+# (due_unmatured, oldest_due_date, last_swept_at, no_price_closed, matured_n,
+#  last_priced_at, oldest_awaiting_price)
+_GMK_20261009 = (14_806, date(2026, 6, 25), None, 0, 0, None, date(2026, 6, 25))
 
 
 def _pnl_db(status_row: tuple[Any, ...]) -> _DB:
@@ -159,13 +221,41 @@ class TestShadowPnlRoute:
         from sibyl.monitoring.portal_routes import _read_festina_shadow_pnl
 
         recent = datetime.now(UTC) - timedelta(hours=2)
-        row = (125, date(2026, 7, 9), recent, 114, 3_200)
+        row = (125, date(2026, 7, 9), recent, 114, 3_200, recent, None)
         monkeypatch.setattr("sibyl.db.get_db", lambda: _pnl_db(row))
         out = _read_festina_shadow_pnl(90, "SPY", 180)
         assert out["maturity"]["state"] == "ok"
         assert out["maturity"]["no_price_closed"] == 114
         assert out["maturity"]["last_swept_at"] == recent.isoformat()
+        assert out["maturity"]["last_priced_at"] == recent.isoformat()
         assert out["matured_n"] == 3_200
+
+    def test_reader_reports_a_stalled_price_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Swept 2 h ago, nothing priced for 10 days while rows fell due."""
+        from sibyl.monitoring.portal_routes import _read_festina_shadow_pnl
+
+        now = datetime.now(UTC)
+        awaiting = now.date() - timedelta(days=10)
+        row = (900, date(2026, 6, 25), now - timedelta(hours=2), 0, 3_200, None, awaiting)
+        monkeypatch.setattr("sibyl.db.get_db", lambda: _pnl_db(row))
+        out = _read_festina_shadow_pnl(90, "SPY", 180)
+        assert out["maturity"]["state"] == "stalled"
+        assert out["maturity"]["oldest_awaiting_price_date"] == awaiting.isoformat()
+        assert out["maturity"]["stall_after_days"] == 7
+
+    def test_status_counts_share_the_cards_scope(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Every aggregate reads one (cohort, horizon) scope — the card's."""
+        from sibyl.monitoring.portal_routes import _read_festina_shadow_pnl
+
+        db = _pnl_db(_GMK_20261009)
+        monkeypatch.setattr("sibyl.db.get_db", lambda: db)
+        _read_festina_shadow_pnl(60, "SPY", 180)
+        sql, params = next((s, p) for s, p in db.cur.executed if "count(*) FILTER" in s)
+        scope = sql[sql.index("WITH scope AS") : sql.index("priced AS")]
+        assert "WHERE cohort = %(cohort)s AND horizon_days = %(horizon)s" in scope
+        assert sql.count("FROM festina_shadow_pnl") == 1  # nothing reads the table unscoped
+        assert params["cohort"] == "festina_composite"
+        assert params["horizon"] == 60
 
     def test_status_query_counts_due_against_today_utc(
         self, monkeypatch: pytest.MonkeyPatch
@@ -174,33 +264,22 @@ class TestShadowPnlRoute:
 
         db = _pnl_db(_GMK_20261009)
         monkeypatch.setattr("sibyl.db.get_db", lambda: db)
+        before = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC)
         _read_festina_shadow_pnl(90, "SPY", 180)
+        after = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC)
         sql, params = next((s, p) for s, p in db.cur.executed if "count(*) FILTER" in s)
         assert "updated_at > created_at" in sql  # the sweep's heartbeat
         assert sp.NO_PRICE_CLOSED_SQL in sql
-        assert params["today"] == datetime.now(UTC).date()
+        # The read happened between the two clock reads; a run straddling
+        # 00:00 UTC sees either day, never a third.
+        assert params["today"] in {before, after}
         assert params["horizon"] == 90
 
     def test_http_route_carries_the_state(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        try:
-            from fastapi.testclient import TestClient
-        except ImportError:
-            pytest.skip("fastapi not installed")
-        (tmp_path / "data" / "kill_switches").mkdir(parents=True)
-        (tmp_path / "models").mkdir()
-        monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
-        monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
-        monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path / "data"))
-        monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
-        from sibyl.monitoring.auth import reload_keys
-
-        reload_keys()
-        from sibyl.monitoring.ops_dashboard import create_app
-
-        monkeypatch.setattr("sibyl.db.get_db", lambda: _pnl_db(_GMK_20261009))
-        r = TestClient(create_app(tmp_path)).get("/api/portal/festina/shadow-pnl")
+        client = _client(tmp_path, monkeypatch, _pnl_db(_GMK_20261009))
+        r = client.get("/api/portal/festina/shadow-pnl")
         assert r.status_code == 200
         body = r.json()
         assert body["maturity"]["state"] == "not_running"
@@ -286,8 +365,18 @@ class TestCompositeTrend:
         assert len(out["composite_trend"]) == 19
         assert out["composite_trend_pending_n"] == 13
         assert all(r["rank_ic"] is not None for r in out["composite_trend"])
-        sql = next(s for s, _ in db.cur.executed if "festina_composite_stats" in s)
+        sql, params = next((s, p) for s, p in db.cur.executed if "festina_composite_stats" in s)
         assert "LIMIT 8" not in sql
+        # The card's own series: the table is keyed (run_id, horizon, benchmark).
+        assert "WHERE horizon_days = %s AND benchmark = %s" in sql
+        assert params == (90, "SPY", pr._FESTINA_TREND_FETCH)
+
+    def test_pending_counts_runs_not_stats_rows(self) -> None:
+        """One run persisted at three horizons is one pending run."""
+        from sibyl.monitoring.portal_routes import _festina_elapsed_trend
+
+        rows = [(7, NOW - timedelta(days=10), None, None, 0, 0.0, h) for h in (90, 60, 30)]
+        assert _festina_elapsed_trend(rows, NOW) == ([], 1)
 
 
 # ── festina.html (static: Python reads of the page source) ─────────────────
@@ -312,8 +401,17 @@ class TestFestinaPage:
     def test_pnl_panel_renders_the_not_running_state(self) -> None:
         body = _fn(_html(), "renderShadowPnl")
         assert 'state === "not_running"' in body
-        assert "maturity sweep not running" in body
-        assert "rows past horizon, 0 matured in the last day" in body
+        assert "maturityNote(mat, maturedN" in body
+        note = _fn(_html(), "maturityNote")
+        assert "maturity sweep not running" in note
+        assert "rows past horizon, 0 matured in the last day" in note
+
+    def test_stalled_badge_is_a_fail_pill_and_wins_over_the_pnl_verdict(self) -> None:
+        body = _fn(_html(), "renderShadowPnl")
+        assert 'state === "stalled"' in body
+        assert body.index("else if (stalled)") < body.index("prof === true")
+        assert 'badge.className = "pu-pill fail"; badge.textContent = "PRICING STALLED"' in body
+        assert "(notRunning || stalled)" in body  # the note turns red too
 
     def test_not_running_badge_is_a_fail_pill_and_wins(self) -> None:
         body = _fn(_html(), "renderShadowPnl")
@@ -362,5 +460,122 @@ class TestShadowPnlStatusDegrades:
         assert out["matured_n"] is None
 
     def test_page_reads_unknown_as_unavailable(self) -> None:
-        body = _fn(_html(), "renderShadowPnl")
-        assert 'mat.state === "unknown") matNote += "maturity status unavailable"' in body
+        body = _fn(_html(), "maturityNote")
+        assert 'mat.state === "unknown") return head + "maturity status unavailable"' in body
+
+
+# ── the card's note, executed (node) ───────────────────────────────────────
+
+
+def _notes(cases: list[tuple[Any, int]]) -> list[str]:
+    """Run festina.html's own ``maturityNote`` over (maturity, matured_n) cases."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    script = (
+        _fn(_html(), "maturityNote")
+        + "\nconst cases = JSON.parse(process.argv[1]);"
+        + "\nconsole.log(JSON.stringify(cases.map(([m, n]) => maturityNote(m, n, 90))));"
+    )
+    out = subprocess.run(
+        [node, "-e", script, json.dumps(cases)], capture_output=True, text=True, check=True
+    )
+    return list(json.loads(out.stdout))
+
+
+def _mat(state: str, **kw: Any) -> dict[str, Any]:
+    return {"state": state, "due_unmatured": 0, "no_price_closed": 0, **kw}
+
+
+class TestMaturityNoteExecuted:
+    def test_every_row_closed_without_a_price_never_reads_as_not_reached(self) -> None:
+        """OpenAI round 1: one 90 d row closed without a price, none priced."""
+        (note,) = _notes([(_mat("idle", no_price_closed=1), 0)])
+        assert note == "90d horizon · 1 closed without a price · 0 priced"
+        assert "no cohort has reached its horizon yet" not in note
+
+    def test_nothing_due_and_nothing_closed_has_not_reached_its_horizon(self) -> None:
+        (note,) = _notes([(_mat("idle"), 0)])
+        assert note == "90d horizon · no cohort has reached its horizon yet"
+
+    def test_priced_rows_beside_closed_ones(self) -> None:
+        (note,) = _notes([(_mat("idle", no_price_closed=114), 3_200)])
+        assert note == "90d horizon · matured with a computed excess · 114 closed without a price"
+
+    def test_awaiting_rows(self) -> None:
+        (note,) = _notes([(_mat("ok", due_unmatured=1_250, no_price_closed=3), 9)])
+        assert note == (
+            "90d horizon · 1,250 rows past horizon awaiting a price (retried daily)"
+            " · 3 closed without a price"
+        )
+
+    def test_not_running(self) -> None:
+        (note,) = _notes([(_mat("not_running", due_unmatured=14_806), 0)])
+        assert note == (
+            "90d horizon · maturity sweep not running: 14,806 rows past horizon,"
+            " 0 matured in the last day · last sweep never"
+        )
+
+    def test_stalled(self) -> None:
+        m = _mat("stalled", due_unmatured=900, last_priced_at="2026-10-01T07:00:12+00:00")
+        (note,) = _notes([(m, 3_200)])
+        assert note.startswith("90d horizon · pricing stalled: 900 rows past horizon")
+        assert "none priced since 2026-10-01 07:00Z" in note
+        assert "check the equity price store" in note
+
+    def test_unknown_and_missing(self) -> None:
+        assert (
+            _notes([(_mat("unknown"), 0), (None, 0)])
+            == ["90d horizon · maturity status unavailable"] * 2
+        )
+
+
+# ── /api/festina/pnl (driven over HTTP) ────────────────────────────────────
+
+
+def _client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, db: Any) -> Any:
+    try:
+        from fastapi.testclient import TestClient
+    except ImportError:
+        pytest.skip("fastapi not installed")
+    (tmp_path / "data" / "kill_switches").mkdir(parents=True)
+    (tmp_path / "models").mkdir()
+    monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+    monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
+    monkeypatch.setenv("SIBYL_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+    from sibyl.monitoring.auth import reload_keys
+
+    reload_keys()
+    from sibyl.monitoring.ops_dashboard import create_app
+
+    monkeypatch.setattr("sibyl.db.get_db", lambda: db)
+    return TestClient(create_app(tmp_path))
+
+
+class TestFestinaPnlRoute:
+    def test_mature_n_excludes_rows_closed_without_a_price(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The dry-run's numbers: 14,567 priced + 114 closed = 14,681 matured."""
+        cur = _Cur(
+            [
+                (
+                    "GROUP BY cohort, horizon_days",
+                    [("festina_composite", 90, 14_567, 0.4, 9.0, 1, 1, 1)],
+                ),
+                ("GROUP BY verdict", [("HOLD", 8_000, 6_567)]),
+                ("WHERE matured = FALSE", [(125,)]),
+                # the pre-fold query: every matured row, the closed ones too
+                ("SELECT count(*) FROM festina_shadow_pnl WHERE matured = TRUE", [(14_681,)]),
+                ("excess_return_pct IS NOT NULL), ", [(14_567, 114)]),
+            ]
+        )
+        r = _client(tmp_path, monkeypatch, _DB(cur)).get("/api/festina/pnl")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["mature_n"] == 14_567
+        assert body["no_price_closed_n"] == 114
+        assert body["pending_n"] == 125
+        verdict_sql = next(s for s, _ in cur.executed if "GROUP BY verdict" in s)
+        assert "excess_return_pct IS NOT NULL" in verdict_sql

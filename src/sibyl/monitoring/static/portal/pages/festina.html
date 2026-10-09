@@ -408,6 +408,34 @@
     renderShadowPnl(data);
   }
 
+  // #2515: what the Matured-trades card says about the maturity pipeline,
+  // from the route's maturity{} block (every count is the card's own cohort
+  // and horizon). Pure — state + counts in, text out.
+  function maturityNote(mat, maturedN, horizonDays) {
+    const fmtN = (n) => Number(n || 0).toLocaleString("en-US");
+    const at = (iso) => (iso ? iso.slice(0, 16).replace("T", " ") + "Z" : "never");
+    const head = horizonDays + "d horizon · ";
+    if (!mat || mat.state === "unknown") return head + "maturity status unavailable";
+    const closed = mat.no_price_closed > 0 ? fmtN(mat.no_price_closed) + " closed without a price" : "";
+    let note;
+    if (mat.state === "not_running") {
+      note = "maturity sweep not running: " + fmtN(mat.due_unmatured) +
+        " rows past horizon, 0 matured in the last day · last sweep " + at(mat.last_swept_at);
+    } else if (mat.state === "stalled") {
+      note = "pricing stalled: " + fmtN(mat.due_unmatured) + " rows past horizon, none priced since " +
+        at(mat.last_priced_at) + " while the sweep runs · check the equity price store";
+    } else if (mat.due_unmatured > 0) {
+      note = fmtN(mat.due_unmatured) + " rows past horizon awaiting a price (retried daily)";
+    } else if (maturedN > 0) {
+      note = "matured with a computed excess";
+    } else if (closed) {
+      return head + closed + " · 0 priced";
+    } else {
+      note = "no cohort has reached its horizon yet";
+    }
+    return head + note + (closed ? " · " + closed : "");
+  }
+
   function renderShadowPnl(data) {
     const mount = document.getElementById("festina-shadow-pnl-mount");
     const badge = document.getElementById("festina-pnl-badge");
@@ -424,16 +452,19 @@
     const cum = data.cumulative_excess_cents || 0;
     const prof = data.profitable;
     const nRows = data.n_rows != null ? data.n_rows : series.length;
-    // #2515: the route says whether the maturity sweep is running. Rows past
-    // their horizon that no sweep has touched in a day are "pipeline off", not
-    // "accruing" — that state is red and wins over the P&L verdict.
+    // #2515: the route says whether the maturity sweep is running, and whether
+    // a running sweep prices anything. Rows past their horizon that no sweep
+    // has touched in a day are "pipeline off"; rows a daily sweep cannot price
+    // for a week are "pricing stalled". Both are red and win over the P&L verdict.
     const mat = data.maturity || null;
     const notRunning = !!(mat && mat.state === "not_running");
+    const stalled = !!(mat && mat.state === "stalled");
     const maturedN = data.matured_n != null ? data.matured_n : nRows;
     // Badge: profitable/underwater carry directional colour via pnl digits; the
     // "no matured trades" state is accruing-amber (immature, not a warning).
     if (badge) {
       if (notRunning) { badge.className = "pu-pill fail"; badge.textContent = "SWEEP NOT RUNNING"; }
+      else if (stalled) { badge.className = "pu-pill fail"; badge.textContent = "PRICING STALLED"; }
       else if (prof === true) { badge.className = "pu-pill ok"; badge.textContent = "PROFITABLE (shadow)"; }
       else if (prof === false) { badge.className = "pu-pill accruing"; badge.textContent = "UNDERWATER (shadow)"; }
       else { badge.className = "pu-pill accruing"; badge.textContent = "NO MATURED TRADES YET"; }
@@ -458,21 +489,11 @@
     // 30-trade floor mirrors the pulse falsification floor. The note states the
     // maturity pipeline's actual condition (#2515), never a blanket "accruing".
     const MATURE_FLOOR = 30;
-    const fmtN = (n) => Number(n || 0).toLocaleString("en-US");
-    let matNote = (data.horizon_days || 90) + "d horizon · ";
-    if (notRunning) {
-      matNote = "maturity sweep not running: " + fmtN(mat.due_unmatured) +
-        " rows past horizon, 0 matured in the last day · last sweep " +
-        (mat.last_swept_at ? mat.last_swept_at.slice(0, 16).replace("T", " ") + "Z" : "never");
-    } else if (!mat || mat.state === "unknown") matNote += "maturity status unavailable";
-    else if (mat.due_unmatured > 0) matNote += fmtN(mat.due_unmatured) + " rows past horizon awaiting a price (retried daily)";
-    else if (maturedN === 0) matNote += "no cohort has reached its horizon yet";
-    else matNote += "matured with a computed excess";
-    if (mat && mat.no_price_closed > 0) matNote += " · " + fmtN(mat.no_price_closed) + " closed without a price";
+    const matNote = maturityNote(mat, maturedN, data.horizon_days || 90);
     const cardB = el("div", { cls: "ft-m" }, [
       el("div", { cls: "lbl", text: "Matured trades" }),
       el("div", { cls: "val", style: "color:#E6EAF0", text: String(maturedN) }),
-      el("div", { cls: "note", style: notRunning ? "color:var(--breach)" : "", text: matNote }),
+      el("div", { cls: "note", style: (notRunning || stalled) ? "color:var(--breach)" : "", text: matNote }),
     ]);
     cardB.appendChild(rail(maturedN, MATURE_FLOOR, { done: maturedN >= MATURE_FLOOR }));
     grid.appendChild(cardB);

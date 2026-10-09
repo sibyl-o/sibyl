@@ -3489,7 +3489,9 @@ def mature(
     Walks rows where ``entry_date + horizon_days`` has elapsed AND
     ``matured = FALSE``; fills in exit_price + excess_return +
     hypothetical_pnl_cents; flips the flag. A row it cannot price stays
-    unmatured and is retried; the report names those tickers (#2515).
+    unmatured and is retried; it is closed without a price only once its
+    series is shown to have ended. The report names those tickers, why each
+    was retried, and each closed ticker's last bar (#2515).
     Idempotent — safe to run daily (drives the ``sibyl-festina-mature.timer``
     systemd unit).
     """
