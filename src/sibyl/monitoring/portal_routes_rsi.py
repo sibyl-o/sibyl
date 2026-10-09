@@ -266,9 +266,13 @@ def _read_straddle(runner: Callable[[list[str], float], Any], ws: ModuleType) ->
 def read_archive(db: Any) -> dict[str, Any]:
     """The weekly ``family_run`` rows by round, newest verdict per ``as_of`` (READ ONLY).
 
-    Returns ``{"by_round": {round_at: run}, "max_verdict_id": int|None}``; a run is
-    ``{"verdict_id", "reason_code", "decided_at", "members": {digest: member}}`` or carries a
-    ``problem``. Rows are validated with the probe's own ``_as_object`` / ``_shape_problem``.
+    Returns ``{"by_round": {round_at: run}, "max_verdict_id", "unattributed",
+    "newest_unreadable"}``; a run is ``{"verdict_id", "reason_code", "decided_at",
+    "members": {digest: member}}`` or carries a ``problem``. Each row is judged as the probe
+    judges it: ``_as_object``, the canonical-UTC ``as_of``, then a refusal (by reason_code OR a
+    ``refused`` key, before any shape check: ``_refusal``), then ``_shape_problem``. A row
+    whose round cannot be read is listed in ``unattributed``, never dropped; when it is the
+    newest write, ``newest_unreadable`` says so (the probe's ``corrupt_row``).
     """
     from sibyl.research.tournament import _utc_round_at
 
@@ -277,35 +281,53 @@ def read_archive(db: Any) -> dict[str, Any]:
         cur.execute("SET TRANSACTION READ ONLY")
         cur.execute(f"SET LOCAL statement_timeout = {_ARCHIVE_TIMEOUT_MS}")
         cur.execute(probe._ROWS_SQL, (probe.PINNED_BAR_DIGEST,))
-        rows = list(cur.fetchall())
+        # Newest verdict first, whatever order the driver returns (the SQL also orders so).
+        rows = sorted(cur.fetchall(), key=lambda row: row[0], reverse=True)
     by_round: dict[str, dict[str, Any]] = {}
+    unattributed: list[dict[str, Any]] = []
     max_id: int | None = None
     for verdict_id, reason_code, detail_type, raw, _bar, decided_at, _key in rows:
         max_id = verdict_id if max_id is None else max(max_id, verdict_id)
-        detail, _why = probe._as_object(detail_type, raw)
-        if detail is None:
+        detail, why = probe._as_object(detail_type, raw)
+        round_at = None
+        if detail is not None:
+            as_of = detail.get("as_of")
+            if probe._canonical_utc(as_of) is None:
+                why = f"has as_of {as_of!r}, which is not the writer's canonical UTC form"
+            else:
+                round_at = _utc_round_at(str(as_of))
+        if round_at is None:
+            unattributed.append({"verdict_id": verdict_id, "why": why or "as_of unreadable"})
             continue
-        as_of = _utc_round_at(detail.get("as_of")) if isinstance(detail.get("as_of"), str) else None
-        if as_of is None or as_of in by_round:  # rows come newest verdict first
+        if round_at in by_round:  # rows come newest verdict first
             continue
         run: dict[str, Any] = {
             "verdict_id": verdict_id,
             "reason_code": reason_code,
             "decided_at": None if decided_at is None else str(decided_at),
         }
+        refused = probe._refusal({"reason_code": reason_code}, detail)
         problem = probe._shape_problem(detail)
-        if problem is not None:
+        if refused is not None:
+            run["problem"] = refused
+        elif problem is not None:
             run["problem"] = problem
-        elif "refused" in detail:
-            run["problem"] = f"refused: {detail.get('refused')}"
         else:
             run["members"] = {
                 m.get("digest"): m
                 for m in detail.get("family", [])
                 if isinstance(m, dict) and m.get("digest")
             }
-        by_round[as_of] = run
-    return {"by_round": by_round, "max_verdict_id": max_id}
+        by_round[round_at] = run
+    attributed = [run["verdict_id"] for run in by_round.values()]
+    newest_bad = max((u["verdict_id"] for u in unattributed), default=None)
+    return {
+        "by_round": by_round,
+        "max_verdict_id": max_id,
+        "unattributed": unattributed,
+        "newest_unreadable": newest_bad is not None
+        and (not attributed or newest_bad > max(attributed)),
+    }
 
 
 def _archived_member(run: dict[str, Any] | None, digest: str, round_at: str) -> dict[str, Any]:
@@ -733,6 +755,8 @@ async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) 
         "n_registry_digests": inputs["n_registry_digests"],
         "registry_error": inputs["registry_error"],
         "archive_error": inputs["archive_error"],
+        "archive_unattributed": (inputs["archive"] or {}).get("unattributed"),
+        "archive_newest_unreadable": (inputs["archive"] or {}).get("newest_unreadable"),
         "code_sha": _code_sha(),
         "cache_key": inputs["key"],
         "computed_at": sections["computed_at"],

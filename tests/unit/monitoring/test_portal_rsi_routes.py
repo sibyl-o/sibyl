@@ -233,7 +233,12 @@ class _Db:
 
 
 def _run_row(
-    verdict_id: int, as_of: str, judged_by_digest: dict[str, dict[str, Any] | None]
+    verdict_id: int,
+    as_of: str,
+    judged_by_digest: dict[str, dict[str, Any] | None],
+    *,
+    reason_code: str = "no_promotion",
+    extra: dict[str, Any] | None = None,
 ) -> tuple:
     family = [
         {
@@ -251,11 +256,11 @@ def _run_row(
         }
         for d, j in sorted(judged_by_digest.items())
     ]
-    detail = {"as_of": as_of, "k": 12, "selected": None, "family": family}
+    detail = {"as_of": as_of, "k": 12, "selected": None, "family": family, **(extra or {})}
     assert PROBE._shape_problem(detail) is None  # the probe's own validator accepts it
     return (
         verdict_id,
-        "no_promotion",
+        reason_code,
         "object",
         detail,
         {"bar_digest": PROBE.PINNED_BAR_DIGEST},
@@ -379,6 +384,14 @@ def test_round_1_crit_is_the_gates_own(
     )
     assert {t["current"]["coverage"][0] for t in r["thetas"]} == {12}
     assert r["n_live"] == pg.maxstat_bounds(*_bounds_args(matrix))[2]
+    delta = pg.PAIRED_GATE_V1.delta
+    gaps = []
+    for t in r["thetas"]:
+        c = t["current"]
+        if c["lb"] is not None:
+            assert c["lb_minus_delta"] == pytest.approx(c["lb"] - delta, abs=1e-12)
+            gaps.append(c["lb_minus_delta"])
+    assert len(set(gaps)) > 1 and r["best_lb_minus_delta"] == max(gaps)
 
 
 def _bounds_args(matrix: dict[str, Any]) -> tuple[Any, Any, Any]:
@@ -462,6 +475,41 @@ def test_a_degenerate_round_reports_a_null_crit_with_its_reason(
     assert {t["current"]["lb_reason"] for t in r["thetas"]} == {"non-finite (-inf)"}
 
 
+def test_a_round_whose_thetas_disagree_on_the_crit_shows_none() -> None:
+    """Every θ of a round is judged on one matrix, so they share one crit; if they ever do
+    not, the round shows no crit and names the disagreement rather than picking one."""
+    view = {"method": "maxstat", "detail": "bootstrap-t max-stat over 12 of 12 θ (K=12)"}
+    split = rsi._round_summary([view, view], [1.5, 2.5])
+    assert split["crit"] is None and split["crit_reason"].startswith("θ disagree on the crit")
+    agree = rsi._round_summary([view, view], [1.5, 1.5])  # control
+    assert (agree["crit"], agree["crit_reason"], agree["n_live"]) == (1.5, None, 12)
+
+
+def test_theta_now_is_the_paired_verdicts_snapshot_and_its_floor(
+    client, project_root, seams
+) -> None:
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    rows = _get(client)["thetas"]
+    t = T.WeatherTournament(state_path=project_root / T.WEATHER_VENUE_STATE_PATH)
+    t.trials_registry = seams["registry"]
+    spec = T.paired_gate_spec(t.PROMOTION_BAR)
+    floors = set()
+    for row in rows:
+        v = t._paired_verdict(row["name"], spec)
+        j = v.snapshot["judged"]
+        assert row["code"] == v.code
+        assert (row["judged"]["method"], row["judged"]["passed"], row["judged"]["lb"]) == (
+            j["method"],
+            j["passed"],
+            j["lb"],
+        )
+        floor_code = pg.evidence_floor(v.streak, spec)[1]
+        assert row["g4"]["code"] == floor_code
+        floors.add(floor_code)
+    assert floors - {None}, "no θ has a G4 floor code: this check could not fail"
+
+
 def test_the_registry_unreadable_is_k_unreadable_not_an_error_page(
     client, project_root, seams
 ) -> None:
@@ -500,28 +548,32 @@ def test_the_state_file_is_never_written(client, project_root) -> None:
 # ---------------------------------------------------------------- the archived column
 
 
+def _judged_as_current(round_view: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """An archived ``judged`` per θ equal to the route's current column for the round."""
+    return {
+        t["digest"]: {
+            "round_at": ROUND1_AT,
+            "event_set_sha256": round_view["event_set_sha256"],
+            "n_events": 30,
+            "method": t["current"]["method"],
+            "coverage": t["current"]["coverage"],
+            "lb": t["current"]["lb"],
+            "crit": t["current"]["crit"],
+            "passed": t["current"]["passed"],
+            "code": t["current"]["code"],
+            "mean": t["current"]["mean"],
+        }
+        for t in round_view["thetas"]
+    }
+
+
 def test_the_archive_is_read_read_only_and_a_difference_is_flagged(
     client, project_root, seams
 ) -> None:
     _write(project_root, _state({ROUND1_AT: G2A}))
     seams["registry"] = _Registry(G2A["b_ch"])
     first = _get(client)["rounds"][0]
-    current = {t["digest"]: t["current"] for t in first["thetas"]}
-    judged = {
-        d: {
-            "round_at": ROUND1_AT,
-            "event_set_sha256": first["event_set_sha256"],
-            "n_events": 30,
-            "method": c["method"],
-            "coverage": c["coverage"],
-            "lb": c["lb"],
-            "crit": c["crit"],
-            "passed": c["passed"],
-            "code": c["code"],
-            "mean": c["mean"],
-        }
-        for d, c in current.items()
-    }
+    judged = _judged_as_current(first)
     moved = sorted(judged)[0]
     judged[moved] = {**judged[moved], "lb": judged[moved]["lb"] - 0.5}
     seams["db"] = _Db([_run_row(781, ROUND1_AT, judged)])
@@ -542,6 +594,100 @@ def test_the_archive_is_read_read_only_and_a_difference_is_flagged(
         "SET LOCAL statement_timeout = 10000",
     ]
     assert seams["db"].log[2].startswith("SELECT verdict_id")
+
+
+def _g2a_round(client: Any, project_root: Path, seams: dict[str, Any]) -> dict[str, Any]:
+    _write(project_root, _state({ROUND1_AT: G2A}))
+    seams["registry"] = _Registry(G2A["b_ch"])
+    return _get(client)["rounds"][0]
+
+
+@pytest.mark.parametrize("ascending", [False, True], ids=["sql-order", "reversed"])
+def test_the_newest_verdict_of_a_round_wins_in_any_row_order(
+    client, project_root, seams, ascending
+) -> None:
+    """Two writes of round 1: the newer (782) agrees with the current column, the older (781)
+    does not. 782 is shown, whichever order the driver returns the rows in."""
+    first = _g2a_round(client, project_root, seams)
+    same = _judged_as_current(first)
+    moved = sorted(same)[0]
+    older = {**same, moved: {**same[moved], "lb": same[moved]["lb"] - 0.5}}
+    rows = [_run_row(782, ROUND1_AT, same), _run_row(781, ROUND1_AT, older)]
+    seams["db"] = _Db(rows[::-1] if ascending else rows)
+    rsi._reset_rsi_cache()
+    (r,) = _get(client)["rounds"]
+    assert r["archived"]["verdict_id"] == 782
+    assert {t["archive_state"] for t in r["thetas"]} == {"same"}
+
+
+@pytest.mark.parametrize(
+    ("reason_code", "extra"),
+    [("refused:no_baseline_round", None), ("no_promotion", {"refused": None})],
+    ids=["by-reason-code", "by-null-key"],
+)
+def test_a_refused_run_is_never_read_as_a_run(
+    client, project_root, seams, reason_code, extra
+) -> None:
+    """The probe's tombstone rule (``_refusal``): a ``refused:`` reason_code, or a ``refused``
+    key of any value, beside a PASS-shaped family is a refusal, checked before the shape."""
+    first = _g2a_round(client, project_root, seams)
+    row = _run_row(781, ROUND1_AT, _judged_as_current(first), reason_code=reason_code, extra=extra)
+    seams["db"] = _Db([row])
+    rsi._reset_rsi_cache()
+    (r,) = _get(client)["rounds"]
+    assert r["archived"]["state"] == "unreadable" and "refused" in r["archived"]["problem"]
+    assert {t["archive_state"] for t in r["thetas"]} == {"unreadable"}
+
+
+def _bad_row(verdict_id: int, detail_type: str, detail: Any) -> tuple:
+    return (verdict_id, "no_promotion", detail_type, detail, {}, "2026-10-05 06:44:31+00", "k")
+
+
+@pytest.mark.parametrize(
+    ("bad", "why"),
+    [
+        (_bad_row(783, "string", "{}"), "a JSON string"),
+        (_bad_row(783, "object", {"as_of": "2026-10-05 06:44:27", "family": []}), "canonical"),
+    ],
+    ids=["jsonb-string", "non-canonical-as-of"],
+)
+def test_an_unreadable_newest_write_is_listed_never_dropped(
+    client, project_root, seams, bad, why
+) -> None:
+    first = _g2a_round(client, project_root, seams)
+    seams["db"] = _Db([bad, _run_row(781, ROUND1_AT, _judged_as_current(first))])
+    rsi._reset_rsi_cache()
+    d = _get(client)
+    (u,) = d["provenance"]["archive_unattributed"]
+    assert u["verdict_id"] == 783 and why in u["why"]
+    assert d["provenance"]["archive_newest_unreadable"] is True
+    assert d["rounds"][0]["archived"]["verdict_id"] == 781  # history stays readable
+
+
+def test_an_unreadable_older_write_is_listed_but_not_newest(client, project_root, seams) -> None:
+    """Control: the same bad row written BEFORE the readable one is history, not the newest."""
+    first = _g2a_round(client, project_root, seams)
+    rows = [_run_row(781, ROUND1_AT, _judged_as_current(first)), _bad_row(779, "string", "{}")]
+    seams["db"] = _Db(rows)
+    rsi._reset_rsi_cache()
+    p = _get(client)["provenance"]
+    assert [u["verdict_id"] for u in p["archive_unattributed"]] == [779]
+    assert p["archive_newest_unreadable"] is False
+
+
+def test_a_new_archived_verdict_invalidates_the_cache(client, project_root, seams) -> None:
+    """No cache reset between the reads: the newest verdict id is part of the cache key."""
+    first = _g2a_round(client, project_root, seams)
+    judged = _judged_as_current(first)
+    seams["db"] = _Db([_run_row(780, ROUND1_AT, dict.fromkeys(judged))])
+    rsi._reset_rsi_cache()
+    assert _get(client)["rounds"][0]["archived"]["verdict_id"] == 780
+    seams["db"] = _Db(
+        [_run_row(781, ROUND1_AT, judged), _run_row(780, ROUND1_AT, dict.fromkeys(judged))]
+    )
+    (r,) = _get(client)["rounds"]
+    assert r["archived"]["verdict_id"] == 781
+    assert {t["archive_state"] for t in r["thetas"]} == {"same"}
 
 
 def test_a_run_that_judged_nothing_reads_not_judged(client, project_root, seams) -> None:

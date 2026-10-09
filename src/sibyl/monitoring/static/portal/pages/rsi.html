@@ -76,6 +76,7 @@
     if (d.frozen) bits.push(el("div", { cls: "rsi-band", text: "The weekly round is running: the numbers are frozen at the last stable read." }));
     const bar = ((d.provenance || {}).bar) || {};
     if (bar.pinned === false) bits.push(el("div", { cls: "rsi-red", text: "The bar's digest " + bar.digest + " is not the pinned " + bar.pinned_digest + "." }));
+    if ((d.provenance || {}).archive_newest_unreadable === true) bits.push(el("div", { cls: "rsi-red", text: "The newest archived family_run write is unreadable: an older record must not stand in for it (see provenance)." }));
     mount.replaceChildren(...bits);
   }
 
@@ -205,7 +206,8 @@
       "state " + (st.path || "?") + " · sha256 " + (st.sha256 || (st.exists === false ? "MISSING" : st.error || "?")) + " · mtime " + (st.mtime || "—"),
       "bar " + (bar.version || "?") + " " + (bar.digest || "?") + " (pinned " + (bar.pinned_digest || "?") + ") · spec " + (spec.version || "?") + " " + (spec.digest || "?") + " · δ " + (spec.delta == null ? "?" : spec.delta),
       "K " + (p.k == null ? "unreadable" : p.k) + " · family digests " + (p.n_family_digests == null ? "?" : p.n_family_digests) +
-        (p.registry_error ? " · registry: " + p.registry_error : "") + (p.archive_error ? " · archive: " + p.archive_error : ""),
+        (p.registry_error ? " · registry: " + p.registry_error : "") + (p.archive_error ? " · archive: " + p.archive_error : "") +
+        ((p.archive_unattributed || []).length ? " · unreadable archive rows: " + p.archive_unattributed.map((u) => u.verdict_id + " (" + u.why + ")").join("; ") : ""),
       "code " + (p.code_sha || "?") + " · computed " + (p.computed_at || "?") + " · served " + (d.generated_at || "?") + (d.frozen ? " · FROZEN" : ""),
     ];
     mount.replaceChildren(...lines.map((t) => el("div", { text: t })));
