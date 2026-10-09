@@ -1397,6 +1397,96 @@ def read_books_section(
     return out
 
 
+# ---------------------------------------------------------------- §7b incidents touching weather
+
+#: The paging probes whose incidents are weather's. The straddle tripwire pages with
+#: event_type 'system' and no domain, so its rows are found only by this tag.
+_INCIDENT_PROBES = ["weather_straddle", "venue_rules", "venue_rules_captured"]
+_INCIDENT_LIMIT = 50
+_INCIDENT_MATCH = (
+    "(domain = %(dom)s OR payload->'details'->>'probe' = ANY(%(probes)s)"
+    " OR event_type ILIKE %(pat_w)s OR event_type ILIKE %(pat_s)s"
+    " OR payload->>'message' ILIKE %(pat_w)s)"
+)
+_INCIDENT_COLUMNS = (
+    "id",
+    "event_type",
+    "domain",
+    "entity",
+    "severity",
+    "state",
+    "first_seen_at",
+    "last_seen_at",
+    "occurrence_count",
+    "closing",
+    "message",
+    "probe",
+    "matched_by",
+)
+
+
+def _incident_sql() -> tuple[str, str]:
+    from sibyl.monitoring.incident_store import _ACTIVE_STATES  # the store's own SQL fragment
+
+    rows = (
+        "SELECT id, event_type, domain, entity, severity, state, first_seen_at, last_seen_at,"
+        " occurrence_count, recovery_pending_since IS NOT NULL AS closing,"
+        " left(payload->>'message', 600) AS message, payload->'details'->>'probe' AS probe,"
+        " CASE WHEN domain = %(dom)s THEN 'domain'"
+        " WHEN payload->'details'->>'probe' = 'weather_straddle' THEN 'straddle'"
+        " WHEN payload->'details'->>'probe' = ANY(%(probes)s) THEN 'probe'"
+        " WHEN event_type ILIKE %(pat_w)s OR event_type ILIKE %(pat_s)s THEN 'event_type'"
+        " ELSE 'message_text' END AS matched_by"
+        f" FROM incidents WHERE state IN {_ACTIVE_STATES} AND {_INCIDENT_MATCH}"
+        " ORDER BY (severity = 'critical') DESC, last_seen_at DESC, id DESC LIMIT %(limit)s"
+    )
+    count = (
+        f"SELECT count(*) FILTER (WHERE {_INCIDENT_MATCH}), count(*)"
+        f" FROM incidents WHERE state IN {_ACTIVE_STATES}"
+    )
+    return rows, count
+
+
+def read_incidents(db: Any) -> dict[str, Any]:
+    """§7b: active incidents touching weather (READ ONLY), each labelled with what matched
+    it, plus the denominator. Matched by the domain column, a weather paging probe's tag, an
+    event_type naming weather or the straddle, or (fuzzy, labelled) the message text.
+    Kill-switch halts are not incidents and are not read here."""
+    rows_sql, count_sql = _incident_sql()
+    params = {
+        "dom": "weather",
+        "probes": _INCIDENT_PROBES,
+        "pat_w": "%weather%",
+        "pat_s": "%straddle%",
+        "limit": _INCIDENT_LIMIT,
+    }
+    with _read_only(db) as cur:
+        cur.execute(rows_sql, params)
+        rows = list(cur.fetchall())
+        cur.execute(count_sql, params)
+        counts = cur.fetchone()
+    items = []
+    for row in rows:
+        item = dict(zip(_INCIDENT_COLUMNS, row, strict=True))
+        for key in ("first_seen_at", "last_seen_at"):
+            if isinstance(item[key], datetime):
+                item[key] = _iso(item[key])
+        items.append(item)
+    return {
+        "incidents": items,
+        "n_weather": None if counts is None else int(counts[0]),
+        "n_active": None if counts is None else int(counts[1]),
+        "limit": _INCIDENT_LIMIT,
+    }
+
+
+def read_incidents_section() -> dict[str, Any]:
+    db = _ops_db()
+    if db is None:
+        return {"error": "PG unreachable: incidents are not shown"}
+    return read_incidents(db)
+
+
 # ---------------------------------------------------------------- the composite
 
 
@@ -1472,7 +1562,10 @@ async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) 
         ]
     out["rounds"] = sections["rounds"]
     out["thetas"] = thetas
-    out["books"] = await _thread_section("books", read_books_section, project_root, runner, now)
+    out["books"], out["incidents"] = await asyncio.gather(
+        _thread_section("books", read_books_section, project_root, runner, now),
+        _thread_section("incidents", read_incidents_section),
+    )
     out["timeline"] = sections["timeline"]
     pinned = _pinned_bar_digest()
     out["provenance"] = {

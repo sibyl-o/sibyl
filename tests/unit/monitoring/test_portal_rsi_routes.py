@@ -1801,6 +1801,59 @@ def test_pg_unreachable_hides_only_the_trip_history(client, project_root, seams)
     assert _books({"books": books})["paper-weather"]["kill_switch"]["triggered"] is False
 
 
+# ---------------------------------------------------------------- §7b incidents
+
+
+def _incident_row(i: int, event_type: str, matched_by: str, severity: str = "warning") -> tuple:
+    seen = datetime(2026, 10, 8, 23, 42, i, tzinfo=UTC)
+    return (
+        i,
+        event_type,
+        None,
+        None,
+        severity,
+        "open",
+        seen,
+        seen,
+        1,
+        False,
+        f"message {i}",
+        "weather_straddle" if matched_by == "straddle" else None,
+        matched_by,
+    )
+
+
+def test_incidents_are_read_read_only_with_their_match_and_denominator(
+    client, project_root, seams
+) -> None:
+    """The SQL's logic runs on real PG in tests/integration/test_portal_rsi_sql_pg.py; here,
+    the route's handling: read-only, labelled rows, X of N, the straddle probe tag."""
+    rows = [_incident_row(1, "system", "straddle", "critical"), _incident_row(2, "x", "domain")]
+    seams["ops_db"] = _Db(scripted=[("count(*) FILTER", [(2, 7)]), ("FROM incidents", rows)])
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    inc = _get(client)["incidents"]
+    assert (inc["n_weather"], inc["n_active"]) == (2, 7)
+    first = inc["incidents"][0]
+    assert (first["id"], first["event_type"], first["matched_by"], first["probe"]) == (
+        1,
+        "system",
+        "straddle",
+        "weather_straddle",
+    )
+    assert first["last_seen_at"] == "2026-10-08T23:42:01+00:00"
+    conn = seams["ops_db"].connection_running("SELECT id, event_type")
+    assert conn.log[:2] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 10000"]
+    assert "payload->'details'->>'probe' = ANY(%(probes)s)" in conn.log[2]
+    assert "weather_straddle" in conn.params[2]["probes"]
+
+
+def test_pg_unreachable_hides_only_the_incidents(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    d = _get(client)
+    assert d["incidents"] == {"error": "PG unreachable: incidents are not shown"}
+    assert d["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+
+
 # ---------------------------------------------------------------- provenance
 
 

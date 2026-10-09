@@ -34,6 +34,10 @@
     <div id="rsi-books"></div>
   </div>
   <div>
+    <div class="pu-eyebrow">7b · Open incidents touching weather <span class="note">— the incidents table, each row labelled with what matched it</span></div>
+    <div id="rsi-incidents"></div>
+  </div>
+  <div>
     <div class="pu-eyebrow">10 · Provenance <span class="note">— what every number above was read from</span></div>
     <div id="rsi-footer" class="rsi-muted rsi-mono"></div>
   </div>
@@ -297,6 +301,25 @@
     mount.replaceChildren(...kids);
   }
 
+  function renderIncidents(d) {
+    const mount = document.getElementById("rsi-incidents");
+    if (!mount) return;
+    const sec = d.incidents;
+    if (!sec || sec.error || !Array.isArray(sec.incidents)) { errorBox(mount, sec); return; }
+    const head = el("div", { cls: "rsi-muted", text: sec.n_weather + " of " + sec.n_active + " active incidents touch weather" +
+      (sec.n_weather > sec.incidents.length ? " (newest " + sec.incidents.length + " shown)" : "") +
+      ". Matched by the domain column, a weather paging probe's tag (the straddle tripwire pages as 'system' with no domain), " +
+      "an event_type naming weather or the straddle, or the message text (fuzzy). Kill-switch halts are not incidents." });
+    if (!sec.incidents.length) { mount.replaceChildren(head); return; }
+    const rows = sec.incidents.map((i) => [
+      i.severity === "critical" ? pill("critical", "fail") : pill(i.severity, i.severity === "warning" ? "warn" : "mute"),
+      i.event_type, i.matched_by, i.message, day(i.first_seen_at), day(i.last_seen_at), i.occurrence_count,
+      i.state + (i.closing ? " · closing" : ""), i.id,
+    ]);
+    mount.replaceChildren(head, table(["severity", "event_type", "matched by", "message", "first seen", "last seen",
+      "count", "state", "id"], rows));
+  }
+
   function renderFooter(d) {
     const mount = document.getElementById("rsi-footer");
     if (!mount) return;
@@ -346,6 +369,7 @@
     run("thetas", renderThetas);
     run("clock", renderClock);
     run("books", renderBooks);
+    run("incidents", renderIncidents);
     run("footer", renderFooter);
   }
 
