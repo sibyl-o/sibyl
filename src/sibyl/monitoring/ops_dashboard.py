@@ -48,6 +48,7 @@ from sibyl.monitoring.books import (
     position_exposure_cents,
     position_is_open,
 )
+from sibyl.monitoring.pnl_history import history_coverage, relabel_history_coverage
 
 # Per-process CSP nonce (audit 2026-05-02 C1). Generated once at module
 # load and reused for the lifetime of the dashboard process. Inlined
@@ -429,11 +430,16 @@ class DashboardDataReader:
 
     @staticmethod
     def _inject_state_extras(parsed: dict[str, Any], path: Path) -> None:
-        """Add state_age_s and normalize kill_switch_active."""
+        """Add state_age_s, normalize kill_switch_active, and re-derive the metrics'
+        coverage span at THIS read (the parse is cached per file mtime)."""
         try:
             parsed["state_age_s"] = round(time.time() - path.stat().st_mtime, 1)
         except OSError:
             parsed["state_age_s"] = None
+        if isinstance(parsed.get("metrics_coverage"), dict):
+            parsed["metrics_coverage"] = relabel_history_coverage(
+                parsed["metrics_coverage"], time.time()
+            )
         # Normalize kill switch — each writer's latch shape (books.kill_switch_triggered):
         # PnLTracker triggered, market maker active, OCaml killed. kill_switch_active
         # is that LATCH only (None in kill_switch_latch: the state carries none). The
@@ -484,10 +490,18 @@ class DashboardDataReader:
             for h in nav_history[-64:]
             if h.get("nav") is not None
         ]
-        # Risk metrics over the nav-derived equity series — same helper the
-        # other paper books use, so SHARPE / MAX DD render instead of "—".
-        equity_series = [p["equity_cents"] for p in pnl_history]
+        # Risk metrics over the WHOLE nav-derived equity series (R1): the 64-point
+        # pnl_history above is the sparkline, and computing Max DD / Sharpe over it
+        # silently dropped every dip older than 64 rebalances. Same helper the other
+        # paper books use, so SHARPE / MAX DD render instead of "—".
+        full_series = [
+            {"ts": h.get("ts"), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
+            for h in nav_history
+            if h.get("nav") is not None
+        ]
+        equity_series = [p["equity_cents"] for p in full_series]
         metrics = _compute_metrics(equity_series, initial)
+        metrics_coverage = history_coverage(full_series, time.time())
         # MODEL column: the ledger carries model_dir ("models/equities_v7");
         # its basename is the model id every other surface keys on.
         model_dir = str(raw.get("model_dir") or "")
@@ -524,6 +538,8 @@ class DashboardDataReader:
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
+            # What Max DD / Sharpe / Sortino / Calmar actually span (R1).
+            "metrics_coverage": metrics_coverage,
             # Holding horizon (252 for the primary book) — lets callers label
             # the bare data/equities_value_ledger.json without re-reading it.
             "max_holding_days": raw.get("max_holding_days"),
@@ -568,9 +584,11 @@ class DashboardDataReader:
         win_denom = raw.get("closing_trades", trade_count)
         win_rate = (winning / win_denom * 100) if win_denom > 0 else 0.0
 
-        # Compute risk metrics from equity history
+        # Compute risk metrics from equity history: the RETAINED history, which a
+        # PnLTracker caps at 10,000 samples, so the span is stated (R1).
         equity_series = [h.get("equity_cents", 0) for h in pnl_history]
         metrics = _compute_metrics(equity_series, initial)
+        metrics_coverage = history_coverage(pnl_history, time.time())
 
         result: dict[str, Any] = {
             "version": version,
@@ -603,6 +621,8 @@ class DashboardDataReader:
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
+            # What Max DD / Sharpe / Sortino / Calmar actually span (R1).
+            "metrics_coverage": metrics_coverage,
             "cumulative_fees_cents": int(raw.get("cumulative_fees_cents") or 0),
         }
 
@@ -708,6 +728,7 @@ class DashboardDataReader:
         pnl_history = pnl_state.get("pnl_history") or []
         equity_series = [h.get("equity_cents", 0) for h in pnl_history if isinstance(h, dict)]
         metrics = _compute_metrics(equity_series, 0)
+        metrics_coverage = history_coverage(pnl_history, time.time())
 
         result: dict[str, Any] = {
             "version": "dx-edge",
@@ -735,6 +756,8 @@ class DashboardDataReader:
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
+            # What Max DD / Sharpe / Sortino / Calmar actually span (R1).
+            "metrics_coverage": metrics_coverage,
         }
 
         # DX-edge has no fee tracking; default 0 for API shape parity.

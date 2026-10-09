@@ -2025,6 +2025,11 @@ def _risk_series_entry_from_points(
     windowed = _window_points(points, cutoff)
     if not windowed:
         return None
+    from sibyl.monitoring.pnl_history import window_coverage
+
+    # R1: what the window actually covers. A tracker keeps 10,000 samples (~6.9 d),
+    # so a "30d" window over its history is usually only ~6.9 d of it.
+    coverage = window_coverage(points, now_epoch - cutoff.timestamp(), now_epoch)
 
     equities = [float(p["equity_cents"]) for p in windowed]
     # Period returns for Sortino — equity_cents → fractional change vs the
@@ -2046,7 +2051,9 @@ def _risk_series_entry_from_points(
         "window_max_dd_pct": round(dd * 100.0, 2),
         "current_dd": current,
         "current_dd_pct": round(current * 100.0, 2),
-        "sortino_30d": round(sortino, 3) if sortino is not None else None,
+        # A ratio NAMED for the window is null when the history cannot cover it (R1).
+        "sortino_30d": (round(sortino, 3) if sortino is not None and coverage["covered"] else None),
+        "coverage": coverage,
         "n_points": len(windowed),
         # Age of this strategy's source file (s); lets the page grey out
         # individual stale books rather than trusting a global as_of.
@@ -5694,13 +5701,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # collapsed all windows to the all-time figure).
             import time as _t
 
-            from sibyl.monitoring.pnl_history import pnl_window_cents
+            from sibyl.monitoring.pnl_history import covered_window_pnl_cents
             from sibyl.positions import nav as navmod
 
             now_s = _t.time()
 
-            def _pnl_window(seconds: int, history: list[Any] = pnl_history) -> int:
-                return pnl_window_cents(history, equity, seconds, now_s)
+            def _pnl_window(
+                seconds: int, history: list[Any] = pnl_history
+            ) -> tuple[int | None, dict[str, Any]]:
+                # R1: None when the retained history cannot cover the window (a
+                # PnLTracker keeps 10,000 samples, ~6.9 d), never the first sample's
+                # fallback that made Wk == Mo; the coverage says why.
+                return covered_window_pnl_cents(history, equity, seconds, now_s)
 
             # Day P&L uses the canonical NY-midnight-anchored computation (the
             # single SoT the Live page + portal.js also use), NOT a rolling-24h
@@ -5709,8 +5721,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # paper_day_pnl_cents([s]) sums to paper_day_pnl_cents(states), so
             # rows and the summary total stay internally consistent too.
             day_pnl = navmod.paper_day_pnl_cents([s])
-            wk_pnl = _pnl_window(7 * 24 * 3600)
-            mo_pnl = _pnl_window(30 * 24 * 3600)
+            wk_pnl, wk_cov = _pnl_window(7 * 24 * 3600)
+            mo_pnl, mo_cov = _pnl_window(30 * 24 * 3600)
 
             domain = s.get("domain") or ""
             row = {
@@ -5727,6 +5739,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "day_pnl_cents": day_pnl,
                 "wk_pnl_cents": wk_pnl,
                 "mo_pnl_cents": mo_pnl,
+                "wk_coverage": wk_cov,
+                "mo_coverage": mo_cov,
+                # What Sharpe / Max DD span: the retained history, stated (R1).
+                "metrics_coverage": s.get("metrics_coverage"),
                 "n_positions": int(s.get("open_positions") or 0),
                 # The book's tri-state status (B1 fold-3, MUST 5 end to end): HALTED,
                 # ARMED, unknown or "no kill switch", never "armed" by default.
@@ -5755,12 +5771,27 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             if row["kill_switch_active"]:
                 n_halted += 1
 
+        # Week / month totals (R1): a sum over books that all cover the window, or
+        # None with the books that do not; never an uncovered book added as zero.
+        def _total(key: str) -> tuple[int | None, list[str]]:
+            uncovered = [str(r["book"]) for r in rows if r[key] is None]
+            if uncovered:
+                return None, uncovered
+            return sum(int(r[key]) for r in rows), []
+
+        total_wk, wk_uncovered = _total("wk_pnl_cents")
+        total_mo, mo_uncovered = _total("mo_pnl_cents")
+
         from sibyl.monitoring.books import KS_ARMED, KS_NONE, KS_UNKNOWN
 
         statuses = [r["kill_switch_status"] for r in rows]
         summary = {
             "total_nav_cents": total_nav,
             "total_day_pnl_cents": total_day_pnl,
+            "total_wk_pnl_cents": total_wk,
+            "total_mo_pnl_cents": total_mo,
+            "wk_uncovered": wk_uncovered,
+            "mo_uncovered": mo_uncovered,
             "n_books": len(rows),
             # ARMED only: a book whose latch is unknown, or that has no kill switch,
             # is never counted armed (B1 fold-3).

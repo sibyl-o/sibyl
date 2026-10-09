@@ -255,7 +255,9 @@
     }
     const capBits = [];
     if (wkPnl !== null)  capBits.push("wk " + App.fmtUSDDelta(wkPnl / 100));
+    else if (_verdict.wkUncovered) capBits.push("wk — (" + _verdict.wkUncovered + " books' history < 7 d)");
     if (moPnl !== null)  capBits.push("mo " + App.fmtUSDDelta(moPnl / 100));
+    else if (_verdict.moUncovered) capBits.push("mo — (" + _verdict.moUncovered + " books' history < 30 d)");
     if (capBits.length) {
       money.appendChild(el("div", { cls: "cap", text: capBits.join(" · ") }));
     }
@@ -459,18 +461,22 @@
           render: r => el("span", { cls: "num", text: fmtCents(r.nav_cents) }) },
         { key: "day_pnl_cents", label: "Day",
           render: r => el("span", { cls: pnlCls(r.day_pnl_cents), text: App.fmtUSDDelta((r.day_pnl_cents || 0) / 100) }) },
+        // R1: a window the book's retained history cannot cover renders "—" and says
+        // its real span ("6.9 d of 30"); a covered one keeps its number, its span in
+        // the tooltip. Never an uncovered window shown as a number.
         { key: "wk_pnl_cents", label: "Wk",
-          render: r => el("span", { cls: pnlCls(r.wk_pnl_cents), text: App.fmtUSDDelta((r.wk_pnl_cents || 0) / 100) }) },
+          render: r => windowCell(r.wk_pnl_cents, r.wk_coverage) },
         { key: "mo_pnl_cents", label: "Mo",
-          render: r => el("span", { cls: pnlCls(r.mo_pnl_cents), text: App.fmtUSDDelta((r.mo_pnl_cents || 0) / 100) }) },
+          render: r => windowCell(r.mo_pnl_cents, r.mo_coverage) },
         { key: "n_positions",    label: "Pos"    },
         { key: "trade_count",    label: "Trades" },
         { key: "win_rate", label: "Win %",
           render: r => el("span", { text: r.win_rate == null ? "—" : r.win_rate + "%" }) },
+        // Sharpe / Max DD span the RETAINED history: state that span (R1).
         { key: "sharpe", label: "Sharpe",
-          render: r => el("span", { text: r.sharpe == null ? "—" : Number(r.sharpe).toFixed(2) }) },
+          render: r => spanCell(r.sharpe == null ? "—" : Number(r.sharpe).toFixed(2), r.metrics_coverage) },
         { key: "max_drawdown_pct", label: "Max DD",
-          render: r => el("span", { text: r.max_drawdown_pct == null ? "—" : Number(r.max_drawdown_pct).toFixed(1) + "%" }) },
+          render: r => spanCell(r.max_drawdown_pct == null ? "—" : Number(r.max_drawdown_pct).toFixed(1) + "%", r.metrics_coverage) },
         { key: "soak_verdict", label: "Soak",
           render: r => {
             if (!r.soak_verdict) return el("span", { cls: "muted", text: "—" });
@@ -895,13 +901,29 @@
   }
 
   /* ─────────────────────────────────────────
-     WEEK / MONTH P&L PATCH (from per-row data)
+     WINDOW CELLS (R1): the server's coverage, never a client guess
   ──────────────────────────────────────────── */
-  function patchWeekMonth(rows) {
-    let wk = 0, mo = 0;
-    for (const r of rows) { wk += r.wk_pnl_cents || 0; mo += r.mo_pnl_cents || 0; }
-    _verdict.wkPnl = wk;
-    _verdict.moPnl = mo;
+  function windowCell(cents, cov) {
+    const label = cov && cov.label ? cov.label : "";
+    if (cents == null) {
+      return el("span", { cls: "muted", text: "— " + label, attrs: { title: "history covers " + label + (cov && cov.truncated ? " (older samples dropped)" : "") } });
+    }
+    return el("span", { cls: pnlCls(cents), text: App.fmtUSDDelta(cents / 100), attrs: { title: "covers " + label } });
+  }
+  function spanCell(text, cov) {
+    const node = el("span", { text, attrs: { title: cov && cov.label ? "over " + cov.label : "" } });
+    if (cov && cov.truncated) node.appendChild(el("span", { cls: "muted", text: " (" + cov.label + ")" }));
+    return node;
+  }
+
+  /* ─────────────────────────────────────────
+     WEEK / MONTH P&L (R1): the server's totals, null when any book is uncovered
+  ──────────────────────────────────────────── */
+  function patchWeekMonth(summ) {
+    _verdict.wkPnl = summ.total_wk_pnl_cents ?? null;
+    _verdict.moPnl = summ.total_mo_pnl_cents ?? null;
+    _verdict.wkUncovered = (summ.wk_uncovered || []).length;
+    _verdict.moUncovered = (summ.mo_uncovered || []).length;
     renderHero();
   }
 
@@ -920,7 +942,7 @@
 
         const rawRows = d.rows || [];
         renderBooks(rawRows, summ);
-        patchWeekMonth(rawRows);
+        patchWeekMonth(summ);
       }).catch(err => failPanel(PANEL_MOUNTS.books, "paper_trading", err)),
 
       // /api/tournament: {leaderboard, halted, promoted} or bare list
