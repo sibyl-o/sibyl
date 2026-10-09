@@ -40,10 +40,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import json
 import logging
 import math
 import re
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -63,6 +65,9 @@ _PROBE_PATH = _REPO_ROOT / "scripts" / "check_v111_weather.py"
 #: The #2498 re-score runbook: only its pure rule check, constants and identity digest are read.
 _RESCORE_PATH = _REPO_ROOT / "scripts" / "weather_rescore_round.py"
 _MISSING_LEG_RE = re.compile(r"\bmissing_leg_events=(\d+)\b")
+#: The weather books (R3's own table: name, ledger domain, the config each unit runs).
+_CHECK_R3_PATH = _REPO_ROOT / "scripts" / "check_r3.py"
+_TRIPS_LIMIT = 5
 #: The state's logical id in public payloads (never a filesystem path outside the project).
 STATE_SOURCE = "weather_v3_state"
 CLOCK_TIMEOUT_S = 10.0
@@ -88,6 +93,9 @@ _FROZEN_UNKNOWN = "round clock unknown; no stable snapshot"
 #: The gate composite, content-addressed: a new state, registry or archived run is a new key.
 _GATE_CACHE = SingleFlightTTL(ttl_seconds=3600.0)
 _ACQUIRE = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
+#: The operational sections (books, incidents, recorders, post-flip), each read once per
+#: ``ACQUIRE_TTL_S`` for every caller.
+_OPS = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
 #: In-flight gate computations by cache key, with their event loop: a timed-out one is
 #: awaited again by the next request instead of being started twice.
 _COMPUTES: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]] = {}
@@ -101,14 +109,16 @@ _CODE_SHA: str | None = None
 def _reset_rsi_cache(*, acquire_ttl_s: float | None = None) -> None:
     """Test helper — drop every RSI cache and the last stable snapshot (optionally with a
     different acquisition TTL: a negative one makes every read acquire afresh)."""
-    global _LAST_STABLE, _ACQUIRE
+    global _LAST_STABLE, _ACQUIRE, _OPS
+    ttl = ACQUIRE_TTL_S if acquire_ttl_s is None else acquire_ttl_s
     _GATE_CACHE.clear()
-    _ACQUIRE = SingleFlightTTL(
-        ttl_seconds=ACQUIRE_TTL_S if acquire_ttl_s is None else acquire_ttl_s
-    )
+    _ACQUIRE = SingleFlightTTL(ttl_seconds=ttl)
+    _OPS = SingleFlightTTL(ttl_seconds=ttl)
     _COMPUTES.clear()
     with _LAST_STABLE_LOCK:
         _LAST_STABLE = None
+    with _KS_CACHE_LOCK:
+        _KS_CACHE.clear()
 
 
 # ---------------------------------------------------------------- seams (patched by tests)
@@ -133,6 +143,21 @@ def _archive_db() -> Any:
     from sibyl.monitoring import portal_routes
 
     return portal_routes._try_pg()
+
+
+def _ops_db() -> Any:
+    """The PG handle for the operational reads (kill-switch trips, incidents, look-1), or
+    None when PG is unreachable. Every read through it is a READ ONLY transaction."""
+    from sibyl.monitoring import portal_routes
+
+    return portal_routes._try_pg()
+
+
+def _book_config(path: str) -> Any:
+    """A weather book's config, loaded as the unit's ``sibyl run --config <path>`` loads it."""
+    from sibyl.config.loader import load_config
+
+    return load_config(path)
 
 
 def _read_state_bytes(path: Path) -> bytes | None:
@@ -165,8 +190,11 @@ def _safe_code(value: Any) -> str | None:
     return value if isinstance(value, str) and _SAFE_CODE_RE.fullmatch(value) else None
 
 
-def _load_script(path: Path, name: str) -> ModuleType:
-    """A repo script, loaded once from the deployed checkout under a private module name."""
+def _load_script(path: Path, name: str, *, register: bool = False) -> ModuleType:
+    """A repo script, loaded once from the deployed checkout under a private module name.
+
+    ``register`` puts the module in ``sys.modules`` first, which a script whose dataclasses
+    resolve their annotations through it needs (``check_r3``)."""
     with _SCRIPTS_LOCK:
         module = _SCRIPTS.get(name)
         if module is None:
@@ -174,7 +202,14 @@ def _load_script(path: Path, name: str) -> ModuleType:
             if spec is None or spec.loader is None:
                 raise RuntimeError(f"cannot load {path}")
             module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
+            if register:
+                sys.modules[name] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                if register:
+                    sys.modules.pop(name, None)
+                raise
             _SCRIPTS[name] = module
         return module
 
@@ -191,6 +226,13 @@ def _rescore_script() -> ModuleType:
     ``RULE_IDENTITY_BASELINE`` are read: its lock, backup, unit, registry and child-process
     paths are never called."""
     return _load_script(_RESCORE_PATH, "_rsi_weather_rescore_round")
+
+
+def _check_r3() -> ModuleType:
+    """``scripts/check_r3.py``, for its ``BOOKS`` table only (the weather books, by config).
+    Its import puts the repo's ``src`` on ``sys.path`` (already importable here); its
+    ``check``/``run``/``main`` read PG without a read-only guard and are never called."""
+    return _load_script(_CHECK_R3_PATH, "_rsi_check_r3", register=True)
 
 
 def _code_sha() -> str | None:
@@ -405,8 +447,6 @@ def _read_straddle(runner: Callable[[list[str], float], Any], ws: ModuleType) ->
     """The #2436 straddle tripwire's timer and its last run: ``Result`` (success covers the
     unit's ``SuccessExitStatus=0 42``), ``ExecMainStatus`` with the unit's own legend, and when
     that run started. A unit that never ran has no start time and is not "clean"."""
-    import json
-
     out: dict[str, Any] = {"timer": STRADDLE_TIMER}
     res = runner(
         ["systemctl", "--user", "list-timers", "--all", "-o", "json", STRADDLE_TIMER],
@@ -1173,7 +1213,205 @@ async def _bounded_compute(project_root: Path, acq: dict[str, Any]) -> dict[str,
     return result
 
 
+# ---------------------------------------------------------------- §7 books and kill switch
+
+
+def kill_switch_config(risk: Any) -> Any:
+    """``KillSwitchConfig`` from a book's ``[risk]``, field for field as
+    ``cli/factory.create_risk_manager`` builds it (a test pins the two equal)."""
+    from sibyl.risk.kill_switch import KillSwitchConfig
+
+    return KillSwitchConfig(
+        max_daily_loss_pct=risk.max_daily_loss_pct,
+        max_drawdown_pct=risk.max_drawdown_pct,
+        max_consecutive_errors=risk.max_consecutive_errors,
+        rolling_realized_loss_enabled=risk.rolling_realized_loss_enabled,
+        rolling_realized_loss_window_days=risk.rolling_realized_loss_window_days,
+        max_rolling_realized_loss_pct=risk.max_rolling_realized_loss_pct,
+    )
+
+
+def restored_kill_switch(block: dict[str, Any], risk: Any) -> Any:
+    """The book's kill switch as its trader rebuilds it on boot: constructed as
+    ``RiskManager`` constructs it for ``--domain weather``, then ``restore_state`` of the
+    checkpoint's block. In memory only: no event bus, no audit trail, nothing persisted."""
+    from sibyl.risk.kill_switch import KillSwitch
+    from sibyl.risk.risk_manager import _resolve_day_basis
+
+    ks = KillSwitch(
+        initial_equity_cents=int(risk.bankroll_cents),
+        config=kill_switch_config(risk),
+        domain="weather",
+        basis=_resolve_day_basis(risk.day_basis),
+    )
+    ks.restore_state(block)
+    return ks
+
+
+def _kill_switch_view(raw: bytes, risk: Any) -> dict[str, Any]:
+    """Keyed on ``triggered`` (never ``tripped``, a key the checkpoint never carries). The
+    checkpoint's historic ``drawdown.max_drawdown_pct`` is not distance-to-trip and is not
+    shown; the drawdown beside the limit is the restored switch's own."""
+    ck = json.loads(raw)
+    block = ck.get("kill_switch") if isinstance(ck, dict) else None
+    if not isinstance(block, dict):
+        return {"error": "the checkpoint has no kill_switch block"}
+    ks = restored_kill_switch(block, risk)
+    status = ks.status()
+    drawdown, drawdown_why = _number(ks.drawdown_pct)
+    daily, daily_why = _number(ks.daily_pnl_pct)
+    return {
+        "triggered": bool(ks.is_triggered),
+        "reason": ks.last_trigger_reason,
+        "drawdown_pct": drawdown,
+        "drawdown_reason": drawdown_why,
+        "drawdown_limit": ks.effective_drawdown_limit,
+        "daily_pnl_pct": daily,
+        "daily_pnl_reason": daily_why,
+        "daily_loss_limit": ks.effective_daily_loss_limit,
+        "consecutive_errors": status.get("consecutive_errors"),
+        "max_consecutive_errors": ks.config.max_consecutive_errors,
+        "current_equity_cents": status.get("current_equity_cents"),
+        "peak_equity_cents": status.get("peak_equity_cents"),
+        "day_start_equity_cents": status.get("day_start_equity_cents"),
+    }
+
+
+#: Restored kill switches by (checkpoint bytes identity, hour, risk config): a triggered
+#: restore logs a WARNING, so it runs once per checkpoint write, not once per poll.
+_KS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_KS_CACHE_LOCK = threading.Lock()
+
+
+def _read_book(
+    book: Any, project_root: Path, runner: Callable[[list[str], float], Any], now: datetime
+) -> dict[str, Any]:
+    unit = f"sibyl-{book.name}.service"
+    out: dict[str, Any] = {
+        "name": book.name,
+        "ledger_domain": book.ledger_domain,
+        "config": Path(book.config).name,  # a logical id: never an absolute path
+        "unit": unit,
+    }
+    try:
+        out["unit_state"] = show_unit(runner, unit, ("ActiveState", "SubState", "MainPID"))
+    except Exception as exc:  # noqa: BLE001 — the kill switch still renders
+        out["unit_state"] = {"error": _safe_error(exc)}
+    try:
+        cfg = _book_config(book.config)
+        rel = str(cfg.trader.checkpoint_path or "")
+        if not rel:
+            out["kill_switch"] = {"error": "the book's config names no checkpoint_path"}
+            return out
+        path = Path(rel) if Path(rel).is_absolute() else project_root / rel
+        out["checkpoint"] = Path(rel).name if Path(rel).is_absolute() else rel
+        if not path.is_file():
+            out["kill_switch"] = {"error": f"checkpoint missing ({book.name})"}
+            return out
+        st = path.stat()
+        out["checkpoint_mtime"] = _iso(datetime.fromtimestamp(st.st_mtime, tz=UTC))
+        out["checkpoint_age_s"] = round(max(0.0, now.timestamp() - st.st_mtime), 1)
+        risk = cfg.risk
+        key = (
+            str(path),
+            st.st_mtime_ns,
+            st.st_size,
+            int(now.timestamp() // 3600),  # restore_state reads the clock (day rollover)
+            repr(kill_switch_config(risk)),
+            risk.bankroll_cents,
+            risk.day_basis,
+        )
+        with _KS_CACHE_LOCK:
+            view = _KS_CACHE.get(key)
+        if view is None:
+            view = _kill_switch_view(path.read_bytes(), risk)
+            with _KS_CACHE_LOCK:
+                if len(_KS_CACHE) >= 32:
+                    _KS_CACHE.clear()
+                _KS_CACHE[key] = view
+        out["kill_switch"] = view
+    except Exception as exc:  # noqa: BLE001 — one book fails alone
+        logger.warning("rsi: book %s unreadable", book.name, exc_info=True)
+        out["kill_switch"] = {"error": _safe_error(exc)}
+    return out
+
+
+_TRIPS_SQL = (
+    "SELECT created_at, payload FROM sibyl_events WHERE channel = 'kill_switch' "
+    "AND event_type = 'trip' AND domain = %s ORDER BY created_at DESC, id DESC LIMIT %s"
+)
+_TRIPS_COUNT_SQL = (
+    "SELECT count(*) FROM sibyl_events WHERE channel = 'kill_switch' "
+    "AND event_type = 'trip' AND domain = %s"
+)
+
+
+def read_trips(db: Any) -> dict[str, Any]:
+    """The newest weather kill-switch trips, from PG ``sibyl_events`` (READ ONLY): the
+    checkpoint carries no trip time. Both weather books write ``domain='weather'`` and a trip
+    row names no book, so each trip is "weather (either book)"."""
+    with _read_only(db) as cur:
+        cur.execute(_TRIPS_SQL, ("weather", _TRIPS_LIMIT))
+        rows = list(cur.fetchall())
+        cur.execute(_TRIPS_COUNT_SQL, ("weather",))
+        total = cur.fetchone()
+    trips = []
+    for created_at, payload in rows:
+        p = json.loads(payload) if isinstance(payload, str) else payload
+        p = p if isinstance(p, dict) else {}
+        trips.append(
+            {
+                "at": _iso(created_at) if isinstance(created_at, datetime) else created_at,
+                "reason": p.get("reason"),
+                "value": _as_float(p.get("value")),
+                "threshold": _as_float(p.get("threshold")),
+            }
+        )
+    return {
+        "trips": trips,
+        "n_trips": None if total is None else int(total[0]),
+        "attribution": "weather (either book): a trip row names no book",
+    }
+
+
+def read_books_section(
+    project_root: Path, runner: Callable[[list[str], float], Any], now: datetime
+) -> dict[str, Any]:
+    """§7: each book in R3's own table (``check_r3.BOOKS``, never a ``paper_state_*`` glob,
+    which also matches sidecar files), its unit, checkpoint age and kill switch, and the trip
+    history. No halt or clear control: a weather book resets through #2501's gated path."""
+    out: dict[str, Any] = {
+        "source": "scripts/check_r3.py BOOKS",
+        "books": [_read_book(b, project_root, runner, now) for b in _check_r3().BOOKS],
+        "r3": "R3 settle health is read with the v1.1.1 scorecard (§5), not here",
+    }
+    try:
+        db = _ops_db()
+        out["last_trips"] = (
+            {"error": "PG unreachable: the trip history is not shown"}
+            if db is None
+            else read_trips(db)
+        )
+    except Exception as exc:  # noqa: BLE001 — the books still render
+        out["last_trips"] = {"error": _safe_error(exc)}
+    return out
+
+
 # ---------------------------------------------------------------- the composite
+
+
+async def _thread_section(name: str, fn: Callable[..., Any], *args: Any) -> Any:
+    """One operational section in a worker thread, behind its own single-flight; its failure
+    is that section's ``{error}`` alone."""
+
+    async def load() -> Any:
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
+            logger.warning("rsi: %s unreadable", name, exc_info=True)
+            return {"error": _safe_error(exc)}
+
+    return await _OPS.get_or_load(name, load)
 
 
 async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) -> dict[str, Any]:
@@ -1234,6 +1472,7 @@ async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) 
         ]
     out["rounds"] = sections["rounds"]
     out["thetas"] = thetas
+    out["books"] = await _thread_section("books", read_books_section, project_root, runner, now)
     out["timeline"] = sections["timeline"]
     pinned = _pinned_bar_digest()
     out["provenance"] = {

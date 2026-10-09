@@ -30,6 +30,10 @@
     <div id="rsi-clock"></div>
   </div>
   <div>
+    <div class="pu-eyebrow">7 · Books and kill switch <span class="note">— R3's own book table; each switch as its trader restores it on boot</span></div>
+    <div id="rsi-books"></div>
+  </div>
+  <div>
     <div class="pu-eyebrow">10 · Provenance <span class="note">— what every number above was read from</span></div>
     <div id="rsi-footer" class="rsi-muted rsi-mono"></div>
   </div>
@@ -254,6 +258,45 @@
     ]));
   }
 
+  const pct = (v) => (typeof v === "number" ? (v * 100).toFixed(2) + "%" : "—");
+  const age = (s) => (typeof s === "number" ? (s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h") : "—");
+  function unitText(u) {
+    if (!u) return "—";
+    if (u.error) return "unread: " + u.error;
+    if (u.LoadState && u.LoadState !== "loaded") return "LoadState " + u.LoadState;
+    return (u.ActiveState || "?") + "/" + (u.SubState || "?") + (u.MainPID && u.MainPID !== "0" ? " · pid " + u.MainPID : "");
+  }
+
+  function renderBooks(d) {
+    const mount = document.getElementById("rsi-books");
+    if (!mount) return;
+    const sec = d.books;
+    if (!sec || sec.error || !Array.isArray(sec.books)) { errorBox(mount, sec); return; }
+    const rows = sec.books.map((b) => {
+      const ks = b.kill_switch || {};
+      if (ks.error) return [b.name, unitText(b.unit_state), age(b.checkpoint_age_s), pill("unread", "mute"), ks.error, "—", "—", "—"];
+      return [
+        b.name, unitText(b.unit_state), age(b.checkpoint_age_s),
+        ks.triggered ? pill("TRIGGERED", "fail") : pill("clear", "ok"), ks.reason || "—",
+        pct(ks.drawdown_pct) + " of " + pct(ks.drawdown_limit),
+        pct(ks.daily_pnl_pct) + " (limit −" + pct(ks.daily_loss_limit) + ")",
+        ks.consecutive_errors + " of " + ks.max_consecutive_errors,
+      ];
+    });
+    const kids = [table(["book", "unit", "checkpoint age", "kill switch", "reason", "drawdown vs limit",
+      "day P&L", "errors"], rows)];
+    const trips = sec.last_trips || {};
+    if (trips.error) {
+      kids.push(el("div", { cls: "rsi-muted", text: "Trip history: " + trips.error }));
+    } else {
+      kids.push(table(["last trips (" + (trips.n_trips == null ? "?" : trips.n_trips) + " in all)", "reason", "value", "threshold"],
+        (trips.trips || []).map((t) => [day(t.at), t.reason, num(t.value, 4), num(t.threshold, 4)])));
+      kids.push(el("div", { cls: "rsi-muted", text: trips.attribution || "" }));
+    }
+    kids.push(el("div", { cls: "rsi-muted", text: (sec.r3 || "") + ". No halt or clear control here: a weather book resets through #2501's gated path." }));
+    mount.replaceChildren(...kids);
+  }
+
   function renderFooter(d) {
     const mount = document.getElementById("rsi-footer");
     if (!mount) return;
@@ -302,6 +345,7 @@
     }
     run("thetas", renderThetas);
     run("clock", renderClock);
+    run("books", renderBooks);
     run("footer", renderFooter);
   }
 

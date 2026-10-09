@@ -195,6 +195,14 @@ def test_every_table_is_wrapped_for_horizontal_scroll() -> None:
     assert "#rsi-root .rsi-x { overflow-x: auto;" in PAGE
 
 
+def test_the_page_carries_no_halt_or_clear_control() -> None:
+    """CRITIC M5: no halt or clear control on the RSI page (a weather book resets through
+    #2501's gated path); it only GETs its own route."""
+    for needle in ("clear-killswitch", "/halt", "POST", "<button", "method:", "<form"):
+        assert needle not in PAGE, needle
+    assert re.findall(r'fetchJSON\("([^"]+)"', _script(PAGE)) == ["/api/portal/rsi/weather"]
+
+
 #: The round-1 pins and the M4 date: none may be written into the page or the route.
 _PINNED = [
     r"699\.28",

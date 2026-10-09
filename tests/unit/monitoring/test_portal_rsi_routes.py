@@ -59,17 +59,40 @@ IDENTITY_RULE_PASS = [
 ]
 
 
-def _load_script(name: str) -> Any:
-    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+def _load_script(name: str, alias: str | None = None) -> Any:
+    alias = alias or name
+    spec = importlib.util.spec_from_file_location(alias, REPO / "scripts" / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
+    sys.modules[alias] = module
     spec.loader.exec_module(module)
     return module
 
 
 RESCORE = _load_script("weather_rescore_round")
 PROBE = _load_script("check_v111_weather")
+R3 = _load_script("check_r3", "_test_rsi_check_r3")
+#: Each weather book's checkpoint, as its repo config names it (configs/paper_weather*.toml).
+CHECKPOINTS = {
+    "paper-weather": "data/paper_state_weather_v2.json",
+    "paper-weather-ensemble": "data/paper_weather_ensemble_state.json",
+}
+
+
+def _book_cfg(checkpoint: str, **risk: Any) -> Any:
+    """A real ``SibylConfig`` with a weather book's [risk] and checkpoint (the repo configs:
+    bankroll 100_000, daily 0.10, drawdown 0.15, errors 10)."""
+    from sibyl.config.schema import SibylConfig
+
+    cfg = SibylConfig()
+    cfg.risk.bankroll_cents = 100_000
+    cfg.risk.max_daily_loss_pct = 0.10
+    cfg.risk.max_drawdown_pct = 0.15
+    cfg.risk.max_consecutive_errors = 10
+    for key, value in risk.items():
+        setattr(cfg.risk, key, value)
+    cfg.trader.checkpoint_path = checkpoint
+    return cfg
 
 
 def _identity_rule(matrix: dict[str, Any]) -> dict[str, Any]:
@@ -365,15 +388,20 @@ def project_root(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The route's three seams: the clock runner, the registry and the archive PG."""
+    """The route's seams: the systemctl runner, the registry, the archive PG, the ops PG
+    (trips, incidents, look-1) and each book's config (by the path its unit runs)."""
     box: dict[str, Any] = {
         "runner": _runner(next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC)),
         "registry": _Registry(PRE_FIX["b_ch"]),
         "db": None,
+        "ops_db": None,
+        "configs": {b.config: _book_cfg(CHECKPOINTS[b.name]) for b in R3.BOOKS},
     }
     monkeypatch.setattr(rsi, "_clock_runner", lambda: box["runner"])
     monkeypatch.setattr(rsi, "_registry", lambda root: box["registry"])
     monkeypatch.setattr(rsi, "_archive_db", lambda: box["db"])
+    monkeypatch.setattr(rsi, "_ops_db", lambda: box["ops_db"])
+    monkeypatch.setattr(rsi, "_book_config", lambda path: box["configs"][path])
     return box
 
 
@@ -1553,6 +1581,224 @@ def test_a_rescore_failure_leaves_the_round_standing(
 
 def test_the_route_loads_the_committed_runbook() -> None:
     assert Path(rsi._rescore_script().__file__) == REPO / "scripts" / "weather_rescore_round.py"
+
+
+# ---------------------------------------------------------------- §7 books and kill switch
+
+
+def _ks_block(*, peak: int, current: int) -> dict[str, Any]:
+    """A checkpoint's kill_switch block, written by the writer's own code
+    (``KillSwitch.snapshot_state``) after two equity updates; no bus, no audit trail."""
+    from sibyl.risk.kill_switch import KillSwitch
+
+    ks = KillSwitch(100_000, rsi.kill_switch_config(_book_cfg("x").risk), domain="weather")
+    ks.update_equity(peak)
+    ks.update_equity(current)
+    return ks.snapshot_state()
+
+
+def _checkpoint(project_root: Path, book: str, block: dict[str, Any] | None) -> Path:
+    path = project_root / CHECKPOINTS[book]
+    body: dict[str, Any] = {"drawdown": {"max_drawdown_pct": 0.1429}}
+    if block is not None:
+        body["kill_switch"] = block
+    path.write_text(json.dumps(body))
+    return path
+
+
+def _books(d: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {b["name"]: b for b in d["books"]["books"]}
+
+
+def test_the_books_are_r3s_own_table(client, project_root, seams) -> None:
+    """Books come from ``check_r3.BOOKS`` (the configs the units run); each unit name is the
+    one the restate script declares for the same book."""
+    restate = _load_script("restate_paper_books_from_venue", "_test_rsi_restate")
+    declared = {b.name: b for b in restate.BOOKS}
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    books = _get(client)["books"]
+    assert [b["name"] for b in books["books"]] == [b.name for b in R3.BOOKS]
+    for row, book in zip(books["books"], R3.BOOKS, strict=True):
+        assert row["config"] == Path(book.config).name  # a logical id, never the path
+        assert book.config == declared[book.name].config
+        assert row["unit"] == declared[book.name].unit
+    assert books["source"] == "scripts/check_r3.py BOOKS"
+
+
+@pytest.mark.parametrize(
+    ("peak", "current", "triggered", "reason"),
+    [(120_000, 101_000, True, "drawdown"), (101_000, 100_500, False, None)],
+    ids=["tripped", "clean"],
+)
+def test_the_kill_switch_is_the_restored_switch_keyed_on_triggered(
+    client, project_root, seams, peak, current, triggered, reason
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    block = _ks_block(peak=peak, current=current)
+    assert block["triggered"] is triggered  # the writer's own verdict
+    _checkpoint(project_root, "paper-weather", block)
+    ks = _books(_get(client))["paper-weather"]["kill_switch"]
+    assert (ks["triggered"], ks["reason"]) == (triggered, reason)
+    assert ks["drawdown_pct"] == pytest.approx((peak - current) / peak, abs=1e-12)
+    assert (ks["drawdown_limit"], ks["daily_loss_limit"]) == (0.15, 0.10)
+    assert (ks["peak_equity_cents"], ks["current_equity_cents"]) == (peak, current)
+    assert "max_drawdown_pct" not in json.dumps(ks)  # the historic max is never shown
+
+
+def test_a_tripped_key_is_not_a_trip(client, project_root, seams) -> None:
+    """Must-fail control: the checkpoint's key is ``triggered``; a stray ``tripped`` (the
+    key a v1.0 reader looks for) does not make a book read as tripped."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    block = {**_ks_block(peak=101_000, current=100_500), "tripped": True}
+    _checkpoint(project_root, "paper-weather", block)
+    assert _books(_get(client))["paper-weather"]["kill_switch"]["triggered"] is False
+
+
+@pytest.mark.parametrize("day_basis", [None, "KALSHI_ET", "INTERNAL_UTC"])
+def test_the_kill_switch_is_built_as_the_factory_builds_it(day_basis) -> None:
+    from sibyl.cli.factory import create_risk_manager
+
+    cfg = _book_cfg(
+        "x",
+        max_daily_loss_pct=0.07,
+        max_consecutive_errors=4,
+        rolling_realized_loss_enabled=True,
+        rolling_realized_loss_window_days=3,
+        max_rolling_realized_loss_pct=0.05,
+        day_basis=day_basis,
+    )
+    factory_ks = create_risk_manager(cfg, domain="weather")[0].kill_switch
+    mine = rsi.restored_kill_switch(_ks_block(peak=101_000, current=100_500), cfg.risk)
+    assert rsi.kill_switch_config(cfg.risk) == factory_ks.config == mine.config
+    assert mine._basis == factory_ks._basis
+
+
+def test_a_missing_checkpoint_fails_its_book_alone(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    _checkpoint(project_root, "paper-weather", _ks_block(peak=101_000, current=100_500))
+    d = _get(client)
+    books = _books(d)
+    assert books["paper-weather"]["kill_switch"]["triggered"] is False
+    assert books["paper-weather-ensemble"]["kill_switch"]["error"].startswith("checkpoint missing")
+    assert d["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+
+
+def test_a_checkpoint_without_a_kill_switch_block_says_so(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    _checkpoint(project_root, "paper-weather", None)
+    ks = _books(_get(client))["paper-weather"]["kill_switch"]
+    assert ks == {"error": "the checkpoint has no kill_switch block"}
+
+
+def test_a_checkpoint_is_restored_once_per_write(client, project_root, seams, monkeypatch) -> None:
+    """A triggered restore logs a WARNING: it runs once per checkpoint write, not per poll."""
+    calls: list[str] = []
+    real = rsi.restored_kill_switch
+
+    def counting(block: dict[str, Any], risk: Any) -> Any:
+        calls.append("restore")
+        return real(block, risk)
+
+    monkeypatch.setattr(rsi, "restored_kill_switch", counting)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    path = _checkpoint(project_root, "paper-weather", _ks_block(peak=120_000, current=101_000))
+    _get(client)
+    _get(client)
+    assert len(calls) == 1
+    path.write_text(json.dumps({"kill_switch": _ks_block(peak=101_000, current=100_500)}))
+    assert _books(_get(client))["paper-weather"]["kill_switch"]["triggered"] is False
+    assert len(calls) == 2
+
+
+def test_each_book_reads_its_unit_with_load_state(client, project_root, seams) -> None:
+    """LoadState is read beside ActiveState: a unit the manager does not have answers
+    inactive/dead like a stopped one."""
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC),
+        units={
+            "sibyl-paper-weather.service": {
+                "LoadState": "loaded",
+                "ActiveState": "active",
+                "SubState": "running",
+                "MainPID": "4242",
+            }
+        },
+    )
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    books = _books(_get(client))
+    assert books["paper-weather"]["unit_state"] == {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "MainPID": "4242",
+    }
+    ensemble = books["paper-weather-ensemble"]["unit_state"]
+    assert ensemble["LoadState"] == "not-found" and ensemble["unread"] == ["MainPID"]
+
+
+def _trip_db(n_total: int) -> _Db:
+    payload = {
+        "reason": "drawdown",
+        "value": 0.1767,
+        "threshold": 0.15,
+        "equity_at_trigger_cents": 75_455,
+        "peak_equity_cents": 91_682,
+        "positions_open": 3,
+        "orders_open": 0,
+    }
+    at = datetime(2026, 10, 4, 11, 33, 14, tzinfo=UTC)
+    return _Db(scripted=[("count(*)", [(n_total,)]), ("FROM sibyl_events", [(at, payload)])])
+
+
+def test_the_trip_history_is_read_read_only_and_names_no_book(client, project_root, seams) -> None:
+    seams["ops_db"] = _trip_db(3)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    trips = _get(client)["books"]["last_trips"]
+    assert trips["n_trips"] == 3 and trips["attribution"].startswith("weather (either book)")
+    (trip,) = trips["trips"]
+    assert trip == {
+        "at": "2026-10-04T11:33:14+00:00",
+        "reason": "drawdown",
+        "value": 0.1767,
+        "threshold": 0.15,
+    }
+    conn = seams["ops_db"].connection_running("SELECT created_at, payload FROM sibyl_events")
+    assert conn.log[:2] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 10000"]
+    assert "channel = 'kill_switch'" in conn.log[2] and "event_type = 'trip'" in conn.log[2]
+    assert conn.params[2] == ("weather", rsi._TRIPS_LIMIT)
+
+
+def test_the_ops_sections_are_read_once_per_ttl_for_every_caller(
+    project_root, seams, monkeypatch
+) -> None:
+    """F3's cost rule for the operational sections: units, checkpoints and PG are read once
+    per TTL however many callers ask (the ANALYST key is held by MCP agents)."""
+    calls: list[str] = []
+    real = rsi.read_books_section
+
+    def counting(*args: Any) -> Any:
+        calls.append("books")
+        return real(*args)
+
+    monkeypatch.setattr(rsi, "read_books_section", counting)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rsi._reset_rsi_cache()  # the real TTL
+
+    async def many() -> None:
+        await asyncio.gather(*(rsi.build_rsi_weather(project_root) for _ in range(3)))
+        await rsi.build_rsi_weather(project_root)
+
+    asyncio.run(many())
+    assert calls == ["books"]
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+
+
+def test_pg_unreachable_hides_only_the_trip_history(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    _checkpoint(project_root, "paper-weather", _ks_block(peak=101_000, current=100_500))
+    books = _get(client)["books"]
+    assert books["last_trips"] == {"error": "PG unreachable: the trip history is not shown"}
+    assert _books({"books": books})["paper-weather"]["kill_switch"]["triggered"] is False
 
 
 # ---------------------------------------------------------------- provenance
