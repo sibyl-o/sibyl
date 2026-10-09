@@ -1345,7 +1345,7 @@ def test_the_merge_button_cools_down_and_a_refusal_spends_none(client, monkeypat
     fake = FakeExec({"pr view": _pr(MERGEABLE), "safe-merge.sh": _Proc(0, b"merged")})
     monkeypatch.setattr("asyncio.create_subprocess_exec", fake)
     assert client.post("/api/portal/prs/123/merge").status_code == 200
-    now[0] = 1000.0 + 10.0
+    now[0] = 1000.0 + 10.5  # 19.5 s left: Retry-After rounds UP, never early
     r = client.post("/api/portal/prs/124/merge")
     assert r.status_code == 429 and r.headers["Retry-After"] == "20", r.text
     now[0] = 1000.0 + 30.0 - 1e-6
