@@ -493,7 +493,7 @@ class TestReassignAccount:
         _db, cur = fake_db
         cur.rowcount = 2
         cur.fetchall.side_effect = [[self._COLLIDED], []]  # the close, then nothing held
-        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (2, 1)
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (2, 1, [])
         move_sql, move_params = cur.execute.call_args_list[2].args
         assert "UPDATE positions_ledger" in move_sql
         # Collision guard: the move must never violate UNIQUE(account,
@@ -506,7 +506,7 @@ class TestReassignAccount:
         _db, cur = fake_db
         cur.rowcount = 0
         cur.fetchall.side_effect = [[self._COLLIDED], []]
-        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1)
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1, [])
         close_sql, close_params = cur.execute.call_args_list[3].args
         # Quantities from two eras must never be summed — the legacy
         # duplicate is zeroed in place under its old key.
@@ -547,13 +547,13 @@ class TestReassignAccount:
         _db, cur = fake_db
         cur.rowcount = 0
         cur.fetchall.return_value = []
-        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 0)
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 0, [])
         close_sql, _ = cur.execute.call_args_list[3].args
         assert "<> 0" in close_sql
 
     def test_same_account_is_a_noop(self, ledger, fake_db) -> None:
         _db, cur = fake_db
-        assert ledger.reassign_account(old_account=self.OLD, new_account=self.OLD) == (0, 0)
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.OLD) == (0, 0, [])
         cur.execute.assert_not_called()
 
 
@@ -681,7 +681,8 @@ class TestAdoptionHeldCollision:
     ) -> None:
         """An OPEN legacy row whose target row carries an ``absent_at_broker`` stamp is not
         zeroed: the collision close excludes it, and an ERROR names both ids. Statement 4
-        reads those held pairs (the real SQL runs on PG in the fold's pg_verify)."""
+        reads those held pairs, which are returned (the real SQL runs on PG in
+        tests/integration/test_positions_ledger_absent_pg.py)."""
         import logging
 
         from sibyl.positions.reconcilers.base import ABSENT_REASON
@@ -690,7 +691,11 @@ class TestAdoptionHeldCollision:
         cur.rowcount = 0
         cur.fetchall.side_effect = [[], [(77, 1207288, "ADBE", "BUY", 2, 2)]]
         with caplog.at_level(logging.ERROR, logger="sibyl.positions.ledger"):
-            assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 0)
+            assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (
+                0,
+                0,
+                [(77, 1207288, "ADBE", "BUY")],  # returned, for the caller's run error
+            )
         close_sql, close_params = cur.execute.call_args_list[3].args
         guard = f"jsonb_typeof(t.extras -> '{ABSENT_REASON}') = 'object'"
         assert "NOT EXISTS" in close_sql.split("FOR UPDATE")[0] and guard in close_sql

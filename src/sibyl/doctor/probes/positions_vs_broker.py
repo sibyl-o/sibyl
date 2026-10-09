@@ -87,7 +87,8 @@ def compare(
 
     ``broker`` is what the parse kept, ``dropped`` what it could not represent,
     ``flat`` the positions listed at quantity 0 (not holdings), and ``raw_count`` the
-    broker's own list length (default: the three together).
+    broker's own list length, flat entries included. ``broker_raw_positions`` counts
+    the holdings it listed: ``raw_count`` less ``flat`` (default: kept plus dropped).
     """
     raw = len(broker) + len(dropped) if raw_count is None else raw_count - len(flat)
     led = {(r.contract_id, r.side): r for r in ledger_rows}

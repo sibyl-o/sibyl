@@ -164,10 +164,10 @@ class AlpacaReconciler(Reconciler):
             # Only when something sits under the legacy label (#2508): the
             # re-key's scar DELETE runs inside reassign_account, and a steady
             # state with nothing to adopt has no reason to run it.
-            moved, closed = (
+            moved, closed, held = (
                 self._ledger.reassign_account(old_account=legacy, new_account=self.account)
                 if self._ledger.has_rows(account=legacy)
-                else (0, 0)
+                else (0, 0, [])
             )
             if moved or closed:
                 logger.info(
@@ -176,6 +176,15 @@ class AlpacaReconciler(Reconciler):
                     legacy,
                     self.account,
                     closed,
+                )
+            # A held collision needs the operator (#2508 round 3): a run error, so the
+            # run exits non-zero, the webhook fires, and the absent pass judges nothing.
+            for legacy_id, target_id, contract_id, side in held:
+                result.errors.append(
+                    f"legacy account adoption held {contract_id}/{side}: legacy row "
+                    f"id={legacy_id} under {legacy} is open and target row id={target_id} "
+                    f"under {self.account} carries an absent_at_broker stamp; the operator "
+                    "resolves it"
                 )
         except Exception as exc:  # noqa: BLE001 — adoption must never block reconcile
             pos_failed = True

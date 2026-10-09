@@ -146,11 +146,13 @@ Shared mechanics across the live reconcilers:
   <account>=<N>` names the account with N = its open rows (its stamp reason is
   `refused_empty_snapshot`, and the hero says "broker returned 0 positions; close
   refused"). The bulk limit is ROLLING: an account's absent closes within 24 h
-  (`closed_at`, read by `PositionsLedger.absent_close_times`) plus this run's stay
-  within `max(3, 25%)` of the rows open at the window's start, or nothing closes
-  (stamped `held: bulk`), unless `--confirm-bulk <account>=<N>` names the account
-  and the run finds exactly N absent (any other count holds them all, `held:
-  confirm_mismatch`). The dry run prints the exact confirmation to pass. Every
+  (`closed_at`, the time of the close, read by
+  `PositionsLedger.absent_close_times`) plus this run's stay within `max(3, 25%)` of
+  the rows open at the window's start (those closes plus the open rows whose
+  `created_at` is not inside it), or nothing closes (stamped `held: bulk`), unless
+  `--confirm-bulk <account>=<N>` names the account and the run finds exactly N
+  absent (any other count holds them all, `held: confirm_mismatch`). The dry run
+  prints the exact confirmation to pass. Every
   stamp and close is a compare-and-set on the row's `version` as read before the
   fetch, so a row a concurrent run confirmed or created is never closed on an
   older answer (`skipped_changed`). A row the broker reports again reopens and
@@ -158,8 +160,10 @@ Shared mechanics across the live reconcilers:
   carrying a non-null `absent_at_broker` stamp, and runs only when the legacy
   label holds rows; an OPEN legacy row whose target row carries a stamp is never
   collision-closed: the key is held, both rows unchanged, with an ERROR naming
-  both ids every run until the operator resolves it. The `positions_vs_broker`
-  doctor probe checks the result against one fresh fetch per account.
+  both ids every run until the operator resolves it; each held pair is also a run
+  error (exit 1, the webhook), so that run's absent pass judges nothing. The
+  `positions_vs_broker` doctor probe checks the result against one fresh fetch per
+  account.
 - **Fail-soft marks** — `apply_mark` is called only when a price is available.
   `KalshiReconciler` is special: it fetches positions *and* their marks in **one
   event loop** (the client holds a persistent `AsyncClient` bound to that loop,

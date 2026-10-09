@@ -452,7 +452,9 @@ class PositionsLedger:
         assert isinstance(version, int)  # default path; narrows the union for mypy
         return version
 
-    def reassign_account(self, *, old_account: str, new_account: str) -> tuple[int, int]:
+    def reassign_account(
+        self, *, old_account: str, new_account: str
+    ) -> tuple[int, int, list[tuple[int, int, str, str]]]:
         """Re-key every row under ``old_account`` to ``new_account``.
 
         Legacy-prefix adoption (2026-07-17 RC-1 follow-up): the Alpaca account
@@ -495,14 +497,16 @@ class PositionsLedger:
         legacy row whose target row carries a stamp OBJECT is not
         collision-closed: both rows are left as they are, and an ERROR names both
         ids for the operator. It stays under the legacy label (and is logged
-        again every run) until the operator resolves it.
+        again every run) until the operator resolves it. The held pairs are also
+        returned (round 3), so the caller can make each one a run error.
 
-        Idempotent: steady state returns ``(0, 0)`` and logs nothing.
+        Idempotent: steady state returns ``(0, 0, [])`` and logs nothing.
 
-        Returns ``(n_moved, n_collisions_closed)``; held collisions are in neither.
+        Returns ``(n_moved, n_collisions_closed, held)``: ``held`` lists each held
+        collision as ``(legacy_id, target_id, contract_id, side)``, in neither count.
         """
         if old_account == new_account:
-            return (0, 0)
+            return (0, 0, [])
         with self._db.transaction() as conn, conn.cursor() as cur:
             # Serialize adoption across processes (merge-gate A). xact lock —
             # released automatically at commit/rollback.
@@ -627,7 +631,7 @@ class PositionsLedger:
                 bq,
                 bb,
             )
-        return (moved, len(collided))
+        return (moved, len(collided), [(h[0], h[1], h[2], h[3]) for h in held])
 
     # ── reads ──────────────────────────────────────────────────────────
 

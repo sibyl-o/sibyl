@@ -19,6 +19,7 @@ write and a retry never overwrites its audit.
 
 from __future__ import annotations
 
+import argparse
 import copy
 import importlib.util
 import json
@@ -41,6 +42,7 @@ from sibyl.markets.base import Side
 from sibyl.positions.ledger import VALID_BROKERS, VALID_SIDES, Position
 from sibyl.positions.reconcilers.base import (
     ABSENT_REASON,
+    BULK_WINDOW,
     REFUSED_EMPTY_REASON,
     AbsentPolicy,
     bulk_close_limit,
@@ -52,6 +54,8 @@ from unit.positions.test_reconcilers._broker_snapshots import serve_snapshots
 FIXTURES = Path(__file__).parent / "fixtures"
 ARMED = AbsentPolicy(write=True, close=True)
 BP = "broker-paper:equities-alpaca"
+#: When a seeded row was created: long before any window these tests open.
+SEEDED_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 # ── an in-memory positions_ledger with the real write semantics ─────────────
@@ -80,7 +84,10 @@ class FakeLedger:
       all-zero row under either account with no ``absent_at_broker`` stamp), the
       guarded move, the collision close, which holds (never zeroes) a legacy row
       whose target row carries a stamp (round-2 fold), recorded in ``held``;
-    - ``absent_close_times`` returns every ``closed_at`` of the account's stamps.
+    - ``absent_close_times`` returns every ``closed_at`` of the account's stamps;
+    - ``created_at`` is the insert's time (``DEFAULT now()``); a seeded row was created
+      at :data:`SEEDED_AT` unless it names its own; ``reassign_account`` also returns
+      the held pairs ``(legacy_id, target_id, contract_id, side)`` (round-3 fold).
     """
 
     def __init__(self) -> None:
@@ -112,6 +119,7 @@ class FakeLedger:
             drift_cents=0,
             version=1,
             extras=extras,
+            created_at=row.get("created_at", SEEDED_AT),
             mark_cents=row["mark_cents"],
             mark_ts=ts,
         )
@@ -130,6 +138,7 @@ class FakeLedger:
                 local_basis_cents=local_basis_cents, local_updated_ts=datetime.now(UTC),
                 local_source=source, broker_qty=None, broker_basis_cents=None,
                 broker_reconciled_ts=None, drift_qty=0, drift_cents=0, version=0,
+                created_at=datetime.now(UTC),
             )  # fmt: skip
             self.rows[key] = row
         row.local_qty = local_qty
@@ -214,7 +223,7 @@ class FakeLedger:
     def reassign_account(self, *, old_account, new_account):
         self.reassign_calls.append((old_account, new_account))
         if old_account == new_account:
-            return (0, 0)
+            return (0, 0, [])
         for key, r in list(self.rows.items()):
             if r.account in (old_account, new_account) and self._scar(r):
                 del self.rows[key]
@@ -226,18 +235,19 @@ class FakeLedger:
                 r.version += 1
                 self.rows[(new_account, r.contract_id, r.side)] = r
                 moved += 1
-        closed = 0
+        closed, held = 0, []
         for r in list(self.rows.values()):
             if r.account == old_account and not _all_zero(r):
                 target = self.rows[(new_account, r.contract_id, r.side)]
                 if self._holds_collision(target):
                     self.held.append((r.id, target.id))
+                    held.append((r.id, target.id, r.contract_id, r.side))
                     continue
                 r.local_qty = r.local_basis_cents = 0
                 r.broker_qty = r.broker_basis_cents = 0
                 r.version += 1
                 closed += 1
-        return (moved, closed)
+        return (moved, closed, held)
 
     def row(self, account: str, contract_id: str, side: str = "BUY") -> Position:
         return self.rows[(account, contract_id, side)]
@@ -1564,3 +1574,155 @@ def test_an_absent_stamp_keeps_the_since_of_its_first_run():
     _public(ledger, returns=[], policy=AbsentPolicy()).reconcile()
     refused = ledger.row("live:public", "SKHYV").extras[ABSENT_REASON]
     assert refused["reason"] == REFUSED_EMPTY_REASON and refused["since"] > first
+
+
+# ── round-3 fold (ADJUDICATION_R3): the reviewer's repros, red first ────────
+
+# MUST 2: closed_at is the time of the close, not the run's start
+
+
+@pytest.mark.parametrize(
+    ("later", "closes"),
+    [
+        (timedelta(hours=24, minutes=1), False),  # the reviewer's run: 12:01 the next day
+        (timedelta(hours=24, minutes=10) - timedelta(microseconds=1), False),
+        (timedelta(hours=24, minutes=10), True),  # the closes are exactly 24 h old
+    ],
+)
+def test_a_slow_runs_closes_count_for_24_hours_from_the_close(monkeypatch, later, closes):
+    """Repro OpenAI-3: a run starts at 12:00 and its closes land at 12:10. Stamped 12:00, they
+    had left the window for a run starting at 12:01 the next day, which closed 3 more: 8
+    closes in 24 h against a limit of 5. ``closed_at`` is now the clock at the close."""
+    import sibyl.positions.reconcilers.base as base
+
+    t1 = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr(base, "_clock", lambda: t1 + timedelta(minutes=10), raising=False)
+    ledger = _twenty_rows()
+    rec = _public(ledger, returns=[])
+    first = rec._start_result()
+    rec._reconcile_absent(ledger, first, account="live:public",
+                          seen={(f"T{i:02d}", "BUY") for i in range(15)}, ts=t1,
+                          before=ledger.snapshot(account="live:public"))  # fmt: skip
+    second = rec._start_result()
+    rec._reconcile_absent(ledger, second, account="live:public",
+                          seen={(f"T{i:02d}", "BUY") for i in range(12)}, ts=t1 + later,
+                          before=ledger.snapshot(account="live:public"))  # fmt: skip
+    assert [e["action"] for e in first.absent] == ["closed"] * 5
+    assert [e["contract_id"] for e in second.absent] == ["T12", "T13", "T14"]
+    assert {e["action"] for e in second.absent} == ({"closed"} if closes else {"held_bulk"})
+    stamp = ledger.row("live:public", "T19").extras[ABSENT_REASON]
+    assert (stamp["closed_at"], stamp["since"]) == (
+        "2026-10-09T12:10:00+00:00",  # the close
+        "2026-10-09T12:00:00+00:00",  # the run that first found it absent
+    )
+
+
+# MUST 3: the window's limit is that of the rows open at its start
+
+
+def test_rows_created_inside_the_window_do_not_raise_its_limit():
+    """Repro OpenAI-1, through reconcile(): 20 rows open at the window's start, 5 closed. Four
+    new holdings arrive, then a truncated answer omits T14 (still held). Counted in the
+    window's start (19 open + 5 closed = 24, limit 6), the new rows let a 6th close; of
+    the 20 rows open at its start the limit is 5."""
+    ledger = _twenty_rows()
+    first = _public(ledger, returns=_held_of(15)).reconcile()
+    held_now = [f"T{i:02d}" for i in range(15)] + ["N1", "N2", "N3", "N4"]
+    _public(ledger, returns=[_pos(c) for c in held_now]).reconcile()  # inserts N1..N4
+    third = _public(ledger, returns=[_pos(c) for c in held_now if c != "T14"]).reconcile()
+    assert [e["action"] for e in first.absent] == ["closed"] * 5
+    assert [(e["contract_id"], e["action"]) for e in third.absent] == [("T14", "held_bulk")]
+    j = third.absent_accounts["live:public"]
+    assert (j["open_rows"], j["closed_in_window"], j["bulk_limit"]) == (19, 5, 5)
+    assert ledger.row("live:public", "T14").local_qty == 1
+
+
+@pytest.mark.parametrize(
+    ("created", "closes"),
+    [(timedelta(0), True), (timedelta(microseconds=1), False), (None, False)],
+)
+def test_a_row_counts_toward_the_window_start_iff_created_by_then(created, closes):
+    """16 rows were created long before the window, 4 at ``created`` after its start (None:
+    no creation time). Five are absent: within the limit of 20 rows (5), over that of 16
+    (4). A row created exactly at the start was open at it; one without a creation time
+    is not shown to have been, so it does not raise the limit."""
+    ledger = _twenty_rows()
+    for i in range(16, 20):
+        row = ledger.row("live:public", f"T{i:02d}")
+        row.created_at = None if created is None else T0 - BULK_WINDOW + created
+    rec = _public(ledger, returns=[])
+    result = rec._start_result()
+    rec._reconcile_absent(ledger, result, account="live:public",
+                          seen={(f"T{i:02d}", "BUY") for i in range(15)}, ts=T0,
+                          before=ledger.snapshot(account="live:public"))  # fmt: skip
+    assert [e["contract_id"] for e in result.absent] == ["T15", "T16", "T17", "T18", "T19"]
+    assert {e["action"] for e in result.absent} == ({"closed"} if closes else {"held_bulk"})
+
+
+# MUST 4: a held adoption collision is a run error
+
+
+def _held_world() -> tuple[Any, FakeLedger]:
+    """The O1 world (an OPEN legacy ADBE, its target closed and stamped; Alpaca lists ADBE at
+    0.5) plus GHOST, an open target-account row the broker no longer lists."""
+    ledger = FakeLedger()
+    _stamped_closed_target_and_open_legacy(ledger)
+    ledger.seed(BP, "alpaca", {**_adbe(), "id": 88, "contract_id": "GHOST"})
+    rec, _, _ = _alpaca(_alpaca_body(ADBE="0.5"), ledger=ledger, policy=ARMED)
+    return rec, ledger
+
+
+def test_a_held_adoption_collision_is_a_run_error_naming_both_rows():
+    """GLM: the held collision was an ERROR in the journal only; the run exited 0, and the
+    webhook and the digest stayed quiet. It needs the operator, so it is a run error, and
+    the absent pass judges nothing (the adoption did not complete)."""
+    rec, ledger = _held_world()
+    result = rec.reconcile()
+    (err,) = result.errors
+    assert "held ADBE/BUY" in err and "id=77" in err and "id=1207288" in err
+    assert not result.ok and result.absent == [] and result.absent_accounts == {}
+    assert ledger.row(BP, "GHOST").local_qty == 2  # not closed on an incomplete run
+    assert ledger.row(LEG, "ADBE").local_qty == 2  # held, not zeroed
+
+
+def test_a_held_adoption_collision_exits_non_zero(monkeypatch, capsys):
+    """Through main(): exit 1, and the error is in the summary the lesson and the digest
+    carry."""
+    rec, _ = _held_world()
+    rc, _, out = _drive(monkeypatch, capsys, [], env=ARM_ENV, others=[rec])
+    assert rc == 1 and "total_errors=1" in out and "held ADBE/BUY" in out
+
+
+def test_without_a_held_collision_the_adoption_is_no_error():
+    """Must-survive control: the same world with an unstamped target collision-closes the
+    legacy row (the classic adoption), records no error, and judges GHOST."""
+    rec, ledger = _held_world()
+    ledger.row(BP, "ADBE").extras.pop(ABSENT_REASON)
+    ledger.row(BP, "ADBE").local_qty = 1  # an open, unstamped target
+    result = rec.reconcile()
+    assert result.errors == [] and ledger.row(LEG, "ADBE").local_qty == 0
+    assert [(e["contract_id"], e["action"]) for e in result.absent] == [("GHOST", "closed")]
+
+
+# SHOULD: the confirmation parser's guards (Grok, Kimi)
+
+
+def test_an_account_label_may_hold_an_equals_sign():
+    """Grok: the LAST '=' splits ACCOUNT from N (``partition`` would read N as 'b=3')."""
+    assert _script().account_count("a=b=3") == ("a=b", 3)
+
+
+@pytest.mark.parametrize("value", ["live:public=\u0661\u0663", "live:public=-1", "=3"])
+def test_a_count_that_is_not_ascii_digits_is_refused(value):
+    """Kimi: ``int()`` reads the Arabic-Indic '\u0661\u0663' as 13, and ``isdigit`` accepts it."""
+    with pytest.raises(argparse.ArgumentTypeError):
+        _script().account_count(value)
+
+
+@pytest.mark.parametrize("flag", ["--confirm-bulk", "--confirm-empty"])
+def test_a_confirmation_naming_an_account_twice_is_a_usage_error(monkeypatch, capsys, flag):
+    """Kimi: two reviewed counts for one account never silently keep the last one."""
+    with pytest.raises(SystemExit) as exc:
+        _drive(monkeypatch, capsys, [flag, "live:public=12", flag, "live:public=13"],
+               env=ARM_ENV, returns=[])  # fmt: skip
+    assert exc.value.code == 2

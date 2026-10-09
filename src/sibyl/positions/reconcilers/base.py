@@ -43,7 +43,8 @@ REFUSED_EMPTY_REASON = "refused_empty_snapshot"
 BULK_CLOSE_FLOOR = 3
 
 #: The rolling window the bulk limit counts an account's closes over: a close
-#: counts while ``closed_at`` is LATER than the run's start minus this.
+#: counts while ``closed_at`` (the time of the close) is LATER than the run's start
+#: minus this.
 BULK_WINDOW = timedelta(hours=24)
 _WINDOW_TEXT = f"{BULK_WINDOW.total_seconds() / 3600:g} h"
 
@@ -57,6 +58,12 @@ _PREV_KEYS = (
 
 # An OCC option symbol: root, YYMMDD expiry, C/P, strike x1000.
 _OCC = re.compile(r"^[A-Z.]{1,6}(\d{6})[CP]\d{8}$")
+
+
+def _clock() -> datetime:
+    """Now: a close's ``closed_at`` (#2508 round 3: the run's start let a slow run's
+    closes leave the window early)."""
+    return datetime.now(UTC)
 
 
 def bulk_close_limit(n_open: int) -> int:
@@ -167,9 +174,10 @@ class ReconcilerResult:
         absent_accounts: per account the absent pass judged: its open rows
             read before the fetch, how many were absent, the closes already in
             the rolling window (read only where the bulk limit applies, else 0),
-            the window's bulk limit, the operator's confirmed count (or None),
-            whether an empty answer was refused, and the hold (``bulk``,
-            ``confirm_mismatch`` or None).
+            the window's bulk limit (of the rows open at the window's start
+            where the window was read, else of the open rows), the operator's
+            confirmed count (or None), whether an empty answer was refused, and
+            the hold (``bulk``, ``confirm_mismatch`` or None).
         dropped: holdings the broker listed that the int-quantity parse could
             not represent (a sub-share remainder). They count as held: a
             dropped holding never makes its row absent.
@@ -343,8 +351,10 @@ class Reconciler(abc.ABC):
           run's number of open rows; otherwise it is refused.
         - Without ``confirm_bulk`` for the account, the closes are held when this
           run's absent rows plus the account's closes within :data:`BULK_WINDOW`
-          exceed :func:`bulk_close_limit` of the rows open at the window's start
-          (the open rows now plus those closes).
+          exceed :func:`bulk_close_limit` of the rows open at the window's start:
+          those closes plus the open rows created by then (#2508 round 3: a row
+          created inside the window was not open at its start; one with no
+          ``created_at`` is not shown to have been).
         - With ``confirm_bulk`` the absent rows close only when they number
           exactly the operator's N; any other count holds every one of them.
 
@@ -360,6 +370,7 @@ class Reconciler(abc.ABC):
             absent = [p for p in before if (p.contract_id, p.side) not in seen]
             n = len(absent)
             recent = 0  # read only where the bulk limit applies
+            start = len(before)  # the rows open at the window's start, idem
             hold: str | None = None
             if not seen:
                 confirmed = policy.confirm_empty.get(account)
@@ -368,12 +379,17 @@ class Reconciler(abc.ABC):
                 confirmed = policy.confirm_bulk.get(account)
                 refused = False
                 if confirmed is None:
-                    recent = self._closes_in_window(ledger, account, ts) if absent else 0
-                    if recent + n > bulk_close_limit(len(before) + recent):
+                    if absent:
+                        recent = self._closes_in_window(ledger, account, ts)
+                        since = ts - BULK_WINDOW
+                        start = recent + sum(
+                            1 for p in before if p.created_at is not None and p.created_at <= since
+                        )
+                    if recent + n > bulk_close_limit(start):
                         hold = "bulk"
                 elif confirmed != n:
                     hold = "confirm_mismatch"
-            limit = bulk_close_limit(len(before) + recent)
+            limit = bulk_close_limit(start)
             result.absent_accounts[account] = {
                 "open_rows": len(before),
                 "absent": n,
@@ -403,7 +419,7 @@ class Reconciler(abc.ABC):
                     recent,
                     _WINDOW_TEXT,
                     limit,
-                    len(before) + recent,
+                    start,
                     account,
                     n,
                 )
@@ -462,7 +478,7 @@ class Reconciler(abc.ABC):
         elif policy.close:
             entry["action"] = "closed"
             stamp.update(
-                closed_at=ts.isoformat(),
+                closed_at=_clock().isoformat(),
                 prev_local_qty=p.local_qty,
                 prev_local_basis_cents=p.local_basis_cents,
                 prev_broker_qty=p.broker_qty,

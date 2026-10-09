@@ -40,8 +40,8 @@ def fake_ledger() -> MagicMock:
     led = MagicMock()
     led.upsert.return_value = 0
     led.apply_broker_truth.return_value = True
-    # RC-1 legacy adoption unpacks (moved, closed) at the top of reconcile().
-    led.reassign_account.return_value = (0, 0)
+    # RC-1 legacy adoption unpacks (moved, closed, held) at the top of reconcile().
+    led.reassign_account.return_value = (0, 0, [])
     return led
 
 

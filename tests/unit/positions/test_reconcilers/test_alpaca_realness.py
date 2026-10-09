@@ -52,7 +52,7 @@ def _reconciler(
     client.get_positions = AsyncMock(return_value=[])
     serve_snapshots(client)
     ledger = MagicMock()
-    ledger.reassign_account.return_value = (0, 0)
+    ledger.reassign_account.return_value = (0, 0, [])
     balances = MagicMock()
     balances.reassign_account.return_value = (0, 0)
     kwargs = {} if account is None else {"account": account}
@@ -97,7 +97,7 @@ class TestLegacyAdoption:
 
     def test_adoption_moves_are_logged_at_info(self, caplog) -> None:
         rec, _client, ledger, _balances = _reconciler(is_paper=True)
-        ledger.reassign_account.return_value = (3, 1)
+        ledger.reassign_account.return_value = (3, 1, [])
         with caplog.at_level(logging.INFO, logger="sibyl.positions.reconcilers.alpaca"):
             rec.reconcile()
         adopted = [r.getMessage() for r in caplog.records if "adopted" in r.getMessage()]
@@ -180,9 +180,11 @@ class _FakeLedger:
     def seed(self, account: str, contract_id: str, side: str, qty: int, basis: int) -> None:
         self.rows[(account, contract_id, side)] = {"qty": qty, "basis": basis}
 
-    def reassign_account(self, *, old_account: str, new_account: str) -> tuple[int, int]:
+    def reassign_account(
+        self, *, old_account: str, new_account: str
+    ) -> tuple[int, int, list[tuple[int, int, str, str]]]:
         if old_account == new_account:
-            return (0, 0)
+            return (0, 0, [])
         # Step 0 — scar hygiene: all-zero rows under EITHER account carry no
         # money and would only poison the move guard on a flip-back.
         for k in [
@@ -204,7 +206,7 @@ class _FakeLedger:
         ]:
             self.rows[k] = {"qty": 0, "basis": 0}
             closed += 1
-        return (moved, closed)
+        return (moved, closed, [])  # no row here carries an absent_at_broker stamp
 
     # Adoption runs only when the legacy label holds rows (#2508).
     def has_rows(self, *, account: str) -> bool:
