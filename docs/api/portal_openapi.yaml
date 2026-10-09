@@ -4557,7 +4557,32 @@ paths:
       description: |
         Lightweight wrapper around `systemctl --failed` output, both system
         and user scopes. Powers the Failed Units panel on the Live page
-        (R-P2-3, PR #97).
+        (R-P2-3, PR #97). Each unit carries its systemd `unit_type` (`Type=`),
+        `transient` (`Transient=`) and `kind`: `batch` for a oneshot unit or a
+        systemd-run transient, `service` for any other unit file, `null` when
+        `Type=` was unread. Live triages SERVICE FAILURES by `kind`, never by name.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/incidents/open:
+    get:
+      tags: [portal]
+      summary: Open incidents from the incidents table (read-only)
+      description: |
+        The incidents table is the system of record for what the pagers, probes
+        and doctor checks find wrong; Live and Tomorrow read it here (INC). Rows
+        in the store's active states (`incident_store._ACTIVE_STATES`), critical
+        first, at most `limit`, read in ONE READ ONLY transaction and served
+        through the RSI page's allowlist and redactor (no entity, signature or
+        payload; the message redacted). `n_open` and `by_severity`
+        (critical/warning/info/other) count the whole table, not the page. An
+        unreadable table is `{error}`, never zero incidents. Kill-switch halts
+        are not incidents (`/api/portal/halts/active`). Shared by every caller
+        for 15 s (single-flight).
       responses:
         '200':
           description: ok

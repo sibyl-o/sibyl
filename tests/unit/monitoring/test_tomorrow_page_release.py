@@ -1,5 +1,6 @@
 """TM1 (RSI PR-2): Tomorrow's §5 is the historical v1.0 note plus one RSI line, and each of
-the page's reads renders its own section as it resolves, failing alone (tomorrow-03).
+the page's reads renders its own section as it resolves, failing alone (tomorrow-03; INC added
+the open incidents, and the hero's own section over /tomorrow and the incidents).
 
 Round 1 (review fold): an RSI section ``{error}`` is never a stat, a round's pass count is
 shown only when the round is positively under #2498's rule, and no section waits on another's
@@ -22,7 +23,13 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 PAGE = (REPO / "src/sibyl/monitoring/static/portal/pages/tomorrow.html").read_text()
 RELABEL = "v1.0 shipped 2026-06-15 · historical, C4/C5 not live-tracked"
-SOURCES = ["/api/portal/tomorrow", "/api/portal/calendar/24h", "/api/portal/rsi/weather"]
+#: The page's reads, in source order (INC added the open incidents).
+SOURCES = [
+    "/api/portal/tomorrow",
+    "/api/portal/incidents/open",
+    "/api/portal/calendar/24h",
+    "/api/portal/rsi/weather",
+]
 
 
 def _script(page: str) -> str:
@@ -72,17 +79,26 @@ _SECTION = (
     "function section(read, render, renderFailure) { return read.then(render, (err) =>"
     " renderFailure(why(err))).catch((err) => renderFailure(why(err))); }"
 )
-#: Each read, its section's renderer and its failure renderer, in order.
+#: The two reads the hero shares (INC: a failed incidents read is an error, never zero).
+_SHARED_READS = (
+    'const tmw = App.fetchJSON("/api/portal/tomorrow"); const inc ='
+    ' App.fetchJSON("/api/portal/incidents/open").catch((err) => ({ error: why(err) }));'
+)
+#: Each read, its section's renderer and its failure renderer, in order. The hero is its
+#: own section over both of its reads.
 _SECTIONS = [
-    'section(App.fetchJSON("/api/portal/tomorrow"), renderTomorrow, renderTomorrowError)',
+    "section(tmw, renderTomorrow, renderTomorrowError)",
     'section(App.fetchJSON("/api/portal/calendar/24h"), renderCalendar, (msg) =>'
     " renderCalendar({ _error: msg }))",
     'section(App.fetchJSON("/api/portal/rsi/weather"), renderRsiLine, (msg) =>'
     " renderRsiLine({ error: msg }))",
+    "section(inc, renderIncidents, (msg) => renderIncidents({ error: msg }))",
+    "section(Promise.all([tmw, inc]), ([data, incidents]) => renderHero(data, incidents),"
+    " renderHeroError)",
 ]
 _RENDER_TOMORROW = (
     "function renderTomorrow(data) { state.lastPayload = data; renderBadge(data);"
-    " renderHero(data); renderDomains(data); renderFestina(data); renderPromotion(data);"
+    " renderDomains(data); renderFestina(data); renderPromotion(data);"
     " renderHalts(data); renderAutonomous(data); }"
 )
 
@@ -103,7 +119,7 @@ def _section_problems(page: str) -> list[str]:
         problems.append("a section does not render on its own read and fail alone")
     if re.findall(r'App\.fetchJSON\("([^"]+)"', load) != SOURCES:
         problems.append("loadAll does not read exactly its sources")
-    wiring = "await Promise.allSettled([ " + ", ".join(_SECTIONS) + ", ]); }"
+    wiring = _SHARED_READS + " await Promise.allSettled([ " + ", ".join(_SECTIONS) + ", ]); }"
     if not load.endswith(wiring):
         problems.append("the reads are not started together, each wired to its own section")
     if _code(page, "loadAll") != _LOAD_ALL + " " + wiring:
@@ -253,8 +269,8 @@ def test_section_5_is_one_rsi_line_and_a_link() -> None:
         (_release_problems, RELABEL, "ADR-006 §C4 + §C5 · soaking"),
         (
             _section_problems,
-            '      section(App.fetchJSON("/api/portal/tomorrow"), renderTomorrow, renderTomorrowError),\n',
-            '      App.fetchJSON("/api/portal/tomorrow").then(renderTomorrow),\n',
+            "      section(tmw, renderTomorrow, renderTomorrowError),\n",
+            "      tmw.then(renderTomorrow),\n",
         ),
         (
             _section_problems,

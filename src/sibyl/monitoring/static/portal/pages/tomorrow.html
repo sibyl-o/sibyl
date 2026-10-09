@@ -170,8 +170,10 @@
     <div class="pu-eyebrow">4 · Halts &amp; autonomous activity <span class="note">— what blocks tomorrow · 7d model mutations</span></div>
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px">
       <div>
-        <div class="tmw-cal-col-hdr">Active halts · what blocks tomorrow</div>
+        <div class="tmw-cal-col-hdr">Active kill-switch halts · what blocks tomorrow</div>
         <div id="tomorrow-halts-mount"></div>
+        <div class="tmw-cal-col-hdr" style="margin-top:10px">Open incidents · the incidents table</div>
+        <div id="tomorrow-incidents-mount"></div>
       </div>
       <div>
         <div class="tmw-cal-col-hdr">Autonomous activity · 7d</div>
@@ -239,17 +241,22 @@
     // Show loading shimmer on initial mount (EMPTY-04 — tells operator "fetching",
     // not "frozen" or "empty"). Subsequent refreshes overwrite in-place.
     ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
-     "tomorrow-halts-mount", "tomorrow-autonomous-mount"].forEach(id => {
+     "tomorrow-halts-mount", "tomorrow-incidents-mount", "tomorrow-autonomous-mount"].forEach(id => {
       const el = document.getElementById(id);
       if (el && !el.firstChild) App.renderLoading(el);
     });
-    // Three independent reads, started together: no section waits on another's read.
-    // loadAll resolves once every section has rendered (nothing awaits it today: the
-    // poll fires on its own timer).
+    // Four independent reads, started together: no section waits on another's read, but
+    // the hero, which needs /tomorrow AND the open incidents (INC). A failed incidents
+    // read is an error, never zero incidents. loadAll resolves once every section has
+    // rendered (nothing awaits it today: the poll fires on its own timer).
+    const tmw = App.fetchJSON("/api/portal/tomorrow");
+    const inc = App.fetchJSON("/api/portal/incidents/open").catch((err) => ({ error: why(err) }));
     await Promise.allSettled([
-      section(App.fetchJSON("/api/portal/tomorrow"), renderTomorrow, renderTomorrowError),
+      section(tmw, renderTomorrow, renderTomorrowError),
       section(App.fetchJSON("/api/portal/calendar/24h"), renderCalendar, (msg) => renderCalendar({ _error: msg })),
       section(App.fetchJSON("/api/portal/rsi/weather"), renderRsiLine, (msg) => renderRsiLine({ error: msg })),
+      section(inc, renderIncidents, (msg) => renderIncidents({ error: msg })),
+      section(Promise.all([tmw, inc]), ([data, incidents]) => renderHero(data, incidents), renderHeroError),
     ]);
   }
 
@@ -258,7 +265,6 @@
   function renderTomorrow(data) {
     state.lastPayload = data;
     renderBadge(data);
-    renderHero(data);
     renderDomains(data);
     renderFestina(data);
     renderPromotion(data);
@@ -273,14 +279,19 @@
     }
   }
 
-  function renderHero(data) {
+  function renderHero(data, inc) {
     const verdictEl = document.getElementById("tmw-hero-verdict");
     const subEl = document.getElementById("tmw-hero-sub");
     const tilesEl = document.getElementById("tmw-hero-tiles");
     if (!verdictEl || !tilesEl) return;
 
-    // ── halts (primary signal: breach if >0) ──
+    // ── kill-switch halts (primary signal: breach if >0) ──
     const haltCount = (data.halts && data.halts.count) || 0;
+    const haltsErr = Boolean(data.halts && data.halts.error);
+
+    // ── open incidents (the incidents table). crit is null when the table was
+    //    unreadable, and only crit === 0 lets the page say "unblocked" (INC). ──
+    const crit = !inc || inc.error ? null : (inc.by_severity || {}).critical;
 
     // ── domain candidates ──
     const opps = data.opportunities || {};
@@ -311,16 +322,27 @@
       verdictText = haltCount + " halt" + (haltCount === 1 ? "" : "s") + " active";
       verdictColor = "var(--breach)";
       subText = "trading is blocked — clear halts before the session opens";
+    } else if (haltsErr || crit !== 0) {
+      // Not "unblocked": a halts or incidents read failed, or a critical incident is
+      // open. An open incident does not itself halt a book, so this is not "blocked"
+      // either: it says what is known and what to check.
+      verdictText = haltsErr ? "halts unreadable"
+        : crit == null ? "incidents unreadable"
+        : crit + " critical incident" + (crit === 1 ? "" : "s") + " open";
+      verdictColor = "var(--warn)";
+      subText = haltsErr ? "the kill-switch halts could not be read — check them before the session opens"
+        : crit == null ? "no active kill-switch halts, but the open incidents could not be read — check them before the session opens"
+        : "no active kill-switch halts — triage the critical incidents before the session opens";
     } else if (festStale) {
       // Panel ruling 2026-07-11: stale Festina (the primary production strategy's
       // composite) degrades the verdict — candidates may be teed up on stale data.
       verdictText = oppCount + " candidate" + (oppCount === 1 ? "" : "s") + " teed up (stale)";
       verdictColor = "var(--warn)";
-      subText = "no halts, but the Festina composite is stale — verify before the session opens";
+      subText = "no halts or critical incidents, but the Festina composite is stale — verify before the session opens";
     } else {
       verdictText = oppCount + " candidate" + (oppCount === 1 ? "" : "s") + " teed up";
       verdictColor = "var(--live)";
-      subText = "no active halts — tomorrow is unblocked";
+      subText = "no active kill-switch halts · no critical incidents open — tomorrow is unblocked";
     }
     verdictEl.textContent = verdictText;
     verdictEl.style.color = verdictColor;
@@ -351,6 +373,18 @@
 
     // Autonomous 7d tile
     tilesEl.appendChild(mkTile("Autonomous 7d", String(aaCount), aaCount > 0 ? "var(--live)" : "var(--faint)"));
+
+    // Critical-incidents tile ("—" when the incidents table was unreadable)
+    tilesEl.appendChild(mkTile("Critical incidents", crit == null ? "—" : String(crit),
+      crit === 0 ? "var(--live)" : "var(--warn)"));
+  }
+
+  // The hero's own failure (its read or its render): "—" and why, never a stale verdict.
+  function renderHeroError(msg) {
+    const hv = document.getElementById("tmw-hero-verdict");
+    const hs = document.getElementById("tmw-hero-sub");
+    if (hv) hv.textContent = "—";
+    if (hs) { hs.textContent = "verdict unavailable: " + msg + " — retry in 30s"; hs.style.color = "var(--warn)"; }
   }
 
   function renderDomains(data) {
@@ -573,7 +607,9 @@
       recovery: Array.isArray(c.recovery_checklist) ? c.recovery_checklist.join(" · ") : (c.recovery_checklist || "—"),
     }));
     if (rows.length === 0) {
-      App.renderEmpty(root, "No active halts — tomorrow is unblocked.");
+      // A fact about the halts only: the verdict on tomorrow also needs the open
+      // incidents, and it is the hero's.
+      App.renderEmpty(root, "No active kill-switch halts.");
       return;
     }
     W.DenseTable.render(root, {
@@ -585,6 +621,47 @@
         { key: "reason", label: "Reason" },
         { key: "age", label: "Age" },
         { key: "recovery", label: "Recovery" },
+      ],
+      rows,
+    });
+  }
+
+  // The open incidents, from /api/portal/incidents/open (critical first, messages
+  // redacted server-side). A failed read is shown as an error, never as "none open".
+  function renderIncidents(inc) {
+    const root = document.getElementById("tomorrow-incidents-mount");
+    if (!root) return;
+    if (!inc || inc.error) {
+      App.renderError(root, "incidents: " + String((inc && inc.error) || "no response"));
+      return;
+    }
+    const items = Array.isArray(inc.incidents) ? inc.incidents : [];
+    if (inc.n_open === 0) {
+      App.renderEmpty(root, "No open incidents.");
+      return;
+    }
+    const rows = items.map(i => ({
+      severity: i.severity || "?",
+      event: i.event_type || "?",
+      domain: i.domain || "—",
+      message: i.message || "—",
+      seen: i.last_seen_at ? fmtAge(i.last_seen_at) + " ago" : "—",
+    }));
+    const sev = inc.by_severity || {};
+    const shown = inc.n_open > items.length ? " · showing " + items.length + " of " + inc.n_open : "";
+    root.replaceChildren(el("div", { cls: "note",
+      text: (sev.critical || 0) + " critical · " + inc.n_open + " open" + shown }));
+    const table = el("div");
+    root.appendChild(table);
+    W.DenseTable.render(table, {
+      pageSize: 10,
+      search: false,
+      columns: [
+        { key: "severity", label: "Severity" },
+        { key: "event", label: "Event" },
+        { key: "domain", label: "Domain" },
+        { key: "message", label: "Message" },
+        { key: "seen", label: "Last seen" },
       ],
       rows,
     });

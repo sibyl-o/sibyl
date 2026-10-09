@@ -21,6 +21,11 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   compute); keep its own timer with the in-flight/generation/abort guards (`App.poll` does not exist).
   No halt or clear control on the RSI page (a weather book resets through #2501's gated path);
   every section reads read-only (PG via `_read_only`, never `check_r3.check`/`gather()` in-process).
+- **Open incidents** (`portal_routes_incidents.py`): `/api/portal/incidents/open`, the incidents
+  table (the system of record) for Live and Tomorrow. Kill-switch halts are halts, never "incidents".
+  An unreadable table is `{error}`, never zero: Live's hero is TRADING CLEAN and Tomorrow says
+  "unblocked" only when it was read with 0 critical. Live triages failed units by `kind`
+  (`FailedUnit`: systemd `Type=oneshot` or `Transient=yes` is batch), never by a name regex.
 - **Boot-composite endpoints** (mirror `/api/portal/tomorrow`; #1062):
   `/api/portal/{live,festina,chatops/overview}` fan each page's per-page boot
   XHR (was 13-14 cold fetches) into ONE in-process response with per-section
