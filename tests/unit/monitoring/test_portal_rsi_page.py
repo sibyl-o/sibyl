@@ -84,6 +84,15 @@ def test_one_timer_cleared_on_rerun_gated_on_visibility_and_torn_down() -> None:
     assert "clearInterval(window.__sibylRsiTimer)" in teardown
 
 
+def test_the_rounds_table_redraws_on_a_recompute_not_on_the_state_sha() -> None:
+    """A new archived verdict or the end of a freeze leaves the state sha unchanged; the
+    route's ``computed_at`` changes exactly when the gate sections were recomputed."""
+    js = _script(PAGE)
+    assert "const computed = (d.provenance || {}).computed_at || null;" in js
+    assert 'computed !== lastComputed) { run("rounds", renderRounds);' in js
+    assert "sha256 || null" not in js
+
+
 def test_the_page_builds_no_html_from_strings() -> None:
     js = _script(PAGE)
     assert "innerHTML" not in js and "insertAdjacentHTML" not in js and "outerHTML" not in js

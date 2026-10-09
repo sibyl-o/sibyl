@@ -40,7 +40,10 @@
   // One page timer, held on window: a same-page re-navigation skips teardown (portal.js
   // navigate() tears down only when page !== prevPage), so a re-run must clear the old one.
   if (window.__sibylRsiTimer) { clearInterval(window.__sibylRsiTimer); window.__sibylRsiTimer = null; }
-  let lastSha = undefined;
+  // The rounds table (with its open <details>) is redrawn only when the gate sections were
+  // recomputed: computed_at changes iff they were (a new state, registry or archived verdict,
+  // the TTL, or the end of a freeze), never on a frozen or cached read.
+  let lastComputed = undefined;
 
   const num = (v, dp) => (typeof v === "number" ? v.toFixed(dp) : "—");
   const signed = (v, dp) => (typeof v === "number" ? (v >= 0 ? "+" : "") + v.toFixed(dp) : "—");
@@ -218,19 +221,19 @@
       return;
     }
     if (d.error) { const m = document.getElementById("rsi-hero"); if (m) errorBox(m, d); return; }
-    const sha = ((d.provenance || {}).state || {}).sha256 || null;
+    const computed = (d.provenance || {}).computed_at || null;
     const run = (name, fn) => { try { fn(d); } catch (e) { console.warn("rsi " + name + ":", e); } };
     run("banner", renderBanner);
     run("hero", renderHero);
     run("honesty", renderHonesty);
-    if (sha !== lastSha) { run("rounds", renderRounds); lastSha = sha; }
+    if (computed === null || computed !== lastComputed) { run("rounds", renderRounds); lastComputed = computed; }
     run("thetas", renderThetas);
     run("clock", renderClock);
     run("footer", renderFooter);
   }
 
   App.pages.rsi = function () {
-    lastSha = undefined;
+    lastComputed = undefined;
     load();
     window.__sibylRsiTimer = setInterval(() => {
       if (document.visibilityState !== "visible") return;

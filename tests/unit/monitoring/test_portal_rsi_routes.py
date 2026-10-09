@@ -582,6 +582,23 @@ def test_the_numbers_freeze_while_the_round_runs(client, project_root, seams) ->
     assert after["rounds"][0]["crit"] == pytest.approx(G2A_CRIT, abs=1e-9)
 
 
+def test_computed_at_changes_iff_the_gate_sections_were_recomputed(
+    client, project_root, seams
+) -> None:
+    """The page redraws the rounds table on a new ``computed_at``: a cached or frozen read
+    keeps it, a new state changes it (the end of a freeze then redraws)."""
+    path = _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    first = _get(client)["provenance"]["computed_at"]
+    assert _get(client)["provenance"]["computed_at"] == first  # cached
+    path.write_text(json.dumps(_state({ROUND1_AT: G2A})))
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 19, 6, 50, tzinfo=UTC), service="activating"
+    )
+    assert _get(client)["provenance"]["computed_at"] == first  # frozen
+    seams["runner"] = _runner(next_fire=datetime(2026, 10, 19, 6, 50, tzinfo=UTC))
+    assert _get(client)["provenance"]["computed_at"] != first  # recomputed
+
+
 def test_the_clock_reads_the_timer_draw(client, project_root, seams) -> None:
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
     c = _get(client)["clock"]
