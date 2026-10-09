@@ -262,6 +262,7 @@ class PaperMarketClient(MarketClient):
         self._markets: dict[str, SimulatedMarket] = {}  # contract_id → market
         self._contracts: dict[str, Contract] = {}  # contract_id → metadata
         self._resting_orders: dict[str, list[str]] = defaultdict(list)  # contract_id → [order_ids]
+        self._halted: set[str] = set()  # contracts no order may fill on (halt_contract)
 
     # -------------------------------------------------------------------
     # Market setup
@@ -352,6 +353,25 @@ class PaperMarketClient(MarketClient):
         """
         self._positions.pop(contract_id, None)
         self._markets.pop(contract_id, None)
+
+    def halt_contract(self, contract_id: str) -> None:
+        """Stop ``contract_id`` trading, as a futures month past its last trading day does.
+
+        Its resting orders are cancelled (reserved funds refunded), and from here on no
+        order on it fills, at placement or on a price move. Its mark can still move: the
+        futures feed carries a held expired month at cost, valuation only (#2479 D2).
+        """
+        self._halted.add(contract_id)
+        for order_id in self._resting_orders.pop(contract_id, []):
+            order = self._orders.get(order_id)
+            if order is not None and order.is_active:
+                self._balance_cents += order.price_cents * order.remaining_quantity
+                order.status = OrderStatus.CANCELLED
+                order.updated_at = datetime.now(UTC)
+
+    def is_halted(self, contract_id: str) -> bool:
+        """True once :meth:`halt_contract` has stopped ``contract_id`` trading."""
+        return contract_id in self._halted
 
     def set_price(self, contract_id: str, mid_price_cents: int) -> list[Fill]:
         """Update the simulated mid price and check resting orders for fills.
@@ -797,6 +817,8 @@ class PaperMarketClient(MarketClient):
         - Partial fills when order qty > depth at price level
         """
         fills: list[Fill] = []
+        if order.contract_id in self._halted:
+            return fills  # a halted contract never fills (halt_contract)
 
         if order.side == Side.YES:
             fill_price = market.best_ask_cents

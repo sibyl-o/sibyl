@@ -3402,7 +3402,7 @@ def _wire_optional_modules(
     if paper and "equities" in domain_names:
         settlers.append(_make_equities_settler(trader._signal_registry))
     if paper and "futures" in domain_names:
-        settlers.append(_make_futures_settler(trader._signal_registry))
+        settlers.append(_make_futures_settler(trader._signal_registry, client=trader._client))
     if paper and "economics" in domain_names:
         settlers.append(_make_economics_settler())
 
@@ -6862,6 +6862,7 @@ def _make_equities_settler(
 def _make_futures_settler(
     signal_registry: dict[str, dict],
     *,
+    client: Any,
     data_dir: str = "data/futures",
 ):
     """Settler for expired CME / CBOT futures paper positions.
@@ -6875,6 +6876,14 @@ def _make_futures_settler(
     A position resolves YES when the move from entry to settle is in
     the predicted direction. The side comes from
     ``signal_registry[cid]["side"]`` (``"buy"`` long, ``"sell"`` short).
+
+    ``LiveTrader._settle_expired`` closes a resolved position at the paper
+    ``client``'s CURRENT mark, so one resolves only on a real-dollar mark that is
+    not halted; otherwise it is PENDING (#2479 D2). A halted contract is past its
+    last trading day and carried at cost: closing there books zero, for good. A
+    binary mark is the 50¢ restart seed, which takes the binary settle path: the
+    client drops the leg and the tracker keeps it. ``client=None`` checks no mark
+    (tests of the settle rule alone).
     """
     from datetime import UTC, datetime
 
@@ -6919,11 +6928,14 @@ def _make_futures_settler(
                 return cand
         return None
 
-    def _settle(position_ids: set[str]) -> list[tuple[str, bool]]:
+    held_back: set[tuple[str, bool]] = set()  # (cid, halted) already warned
+
+    def _settle(position_ids: set[str]) -> SettlementBatch:
         if registry is None:
-            return []
+            return SettlementBatch()
 
         settlements: list[tuple[str, bool]] = []
+        pending: set[str] = set()
         today = datetime.now(UTC).date()
 
         for cid in position_ids:
@@ -6975,8 +6987,22 @@ def _make_futures_settler(
             else:
                 continue
 
+            halted = client is not None and client.is_halted(cid)
+            if halted or (client is not None and not client.is_real_dollar(cid)):
+                pending.add(cid)
+                if (cid, halted) not in held_back:
+                    held_back.add((cid, halted))
+                    logger.warning(
+                        "futures settle: %s left open, its mark is not a settlement price (%s)",
+                        cid,
+                        "halted past its last trading day, carried at cost; awaiting a "
+                        "provenance final settlement, #2479 D2"
+                        if halted
+                        else "the 50¢ binary restart seed; retried once the feed prices it",
+                    )
+                continue
             settlements.append((cid, favorable))
 
-        return settlements
+        return SettlementBatch(settlements, pending=pending)
 
     return _settle

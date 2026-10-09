@@ -530,7 +530,7 @@ class TestPerDomainSettlerEmitsEvent:
                 "registered_at": "",
             }
         }
-        settle = fmod._make_futures_settler(signal_registry)
+        settle = fmod._make_futures_settler(signal_registry, client=None)
         bus = SettlementBus()
         captured: list = []
         bus.subscribe(type("L", (), {"on_settlement": lambda self, e: captured.append(e)})())

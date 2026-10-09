@@ -15,7 +15,7 @@ Verifies:
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import MagicMock
 
 from sibyl.markets.base import Position, Side
@@ -86,6 +86,7 @@ def _make_strategy(
     fetcher=None,
     config_overrides: dict | None = None,
     vol_tracker=None,
+    clock=None,
 ) -> TSMOMStrategy:
     config_kwargs = dict(
         enabled_roots=("ES",),
@@ -99,6 +100,7 @@ def _make_strategy(
         config=config,
         series_fetcher=fetcher,
         vol_tracker=vol_tracker,
+        clock=clock,
     )
 
 
@@ -181,9 +183,12 @@ def test_already_at_target_no_signal() -> None:
 
 def test_position_sign_flip_emits_full_delta() -> None:
     """Held SHORT 1, signal says go LONG 2 → delta should be +3."""
+    # ESM26's last trading day is 2026-06-19: date the cycle while it is still live
+    # (after it, an expired month is not netted; test_tsmom_expired_months.py).
     strat = _make_strategy(
         fetcher=lambda root: _uptrending_series(),
         config_overrides={"max_contracts_per_family": 2},
+        clock=lambda: datetime(2026, 6, 1, 16, 0, tzinfo=UTC),
     )
     held_short = Position(
         contract_id="ESM26",
