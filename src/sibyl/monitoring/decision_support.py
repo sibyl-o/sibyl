@@ -512,15 +512,16 @@ class FailedUnit:
     failed_at: str | None  # ISO timestamp from ExecMainExitTimestamp
     age_s: int | None  # seconds since failed_at, None if unparseable
     unit_type: str | None = None  # systemd Type= ("simple" | "oneshot" | ...), None if unread
-    transient: bool | None = None  # systemd Transient= (a systemd-run unit), None if unread
+    transient: bool | None = None  # systemd Transient= (a systemd-run unit; shown, not a kind)
 
     @property
     def kind(self) -> str | None:
-        """``"batch"`` for a oneshot unit or a systemd-run transient, ``"service"`` for any
-        other unit file, None when ``Type=`` was unread (Live shows it as a service). By the
-        unit's own ``Type=``, never its name (INC; the measured misfiling of Live's old name
-        regex is in tests/unit/monitoring/test_failed_unit_kind.py)."""
-        if self.unit_type == "oneshot" or self.transient is True:
+        """``"batch"`` for a ``Type=oneshot`` unit, ``"service"`` for any other ``Type=``
+        (a long-running ``systemd-run`` transient included: transience says how a unit was
+        started, not that it is a job), None when ``Type=`` was unread (Live shows it as a
+        service). By the unit's own ``Type=``, never its name (INC; the measured misfiling of
+        Live's old name regex is in tests/unit/monitoring/test_failed_unit_kind.py)."""
+        if self.unit_type == "oneshot":
             return "batch"
         return "service" if self.unit_type else None
 

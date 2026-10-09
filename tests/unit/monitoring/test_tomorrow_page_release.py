@@ -26,9 +26,9 @@ RELABEL = "v1.0 shipped 2026-06-15 · historical, C4/C5 not live-tracked"
 #: The page's reads, in source order (INC added the open incidents).
 SOURCES = [
     "/api/portal/tomorrow",
-    "/api/portal/incidents/open",
     "/api/portal/calendar/24h",
     "/api/portal/rsi/weather",
+    "/api/portal/incidents/open",
 ]
 
 
@@ -79,36 +79,32 @@ _SECTION = (
     "function section(read, render, renderFailure) { return read.then(render, (err) =>"
     " renderFailure(why(err))).catch((err) => renderFailure(why(err))); }"
 )
-#: The two reads the hero shares (INC: a failed incidents read is an error, never zero).
-_SHARED_READS = (
-    'const tmw = App.fetchJSON("/api/portal/tomorrow"); const inc ='
-    ' App.fetchJSON("/api/portal/incidents/open").catch((err) => ({ error: why(err) }));'
-)
-#: Each read, its section's renderer and its failure renderer, in order. The hero is its
-#: own section over both of its reads.
-_SECTIONS = [
-    "section(tmw, renderTomorrow, renderTomorrowError)",
-    'section(App.fetchJSON("/api/portal/calendar/24h"), renderCalendar, (msg) =>'
-    " renderCalendar({ _error: msg }))",
-    'section(App.fetchJSON("/api/portal/rsi/weather"), renderRsiLine, (msg) =>'
-    " renderRsiLine({ error: msg }))",
-    "section(inc, renderIncidents, (msg) => renderIncidents({ error: msg }))",
-    "section(Promise.all([tmw, inc]), ([data, incidents]) => renderHero(data, incidents),"
-    " renderHeroError)",
-]
 _RENDER_TOMORROW = (
     "function renderTomorrow(data) { state.lastPayload = data; renderBadge(data);"
     " renderDomains(data); renderFestina(data); renderPromotion(data);"
     " renderHalts(data); renderAutonomous(data); }"
 )
 
-
-#: loadAll, whole (comments aside): the shimmer, then the reads. An early ``return`` dies.
+#: loadAll, whole (comments aside). A generation per poll, every render wrapped in
+#: ``current`` (a newer poll owns the page); the shimmer; four reads started together, each
+#: its own ``section``; the hero rendered from /tomorrow as soon as it lands and again when
+#: the incidents land (INC). An early ``return`` or a dropped wrapper dies.
 _LOAD_ALL = (
-    'function loadAll() { ["tomorrow-domains-mount", "tomorrow-festina-mount",'
-    ' "tomorrow-promotion-mount", "tomorrow-halts-mount", "tomorrow-autonomous-mount"]'
-    ".forEach(id => { const el = document.getElementById(id); if (el && !el.firstChild)"
-    " App.renderLoading(el); });"
+    "function loadAll() { const gen = ++state.gen; const current = (fn) => (x) => { if (gen"
+    ' === state.gen) fn(x); }; ["tomorrow-domains-mount", "tomorrow-festina-mount",'
+    ' "tomorrow-promotion-mount", "tomorrow-halts-mount", "tomorrow-incidents-mount",'
+    ' "tomorrow-autonomous-mount"].forEach(id => { const el = document.getElementById(id);'
+    " if (el && !el.firstChild) App.renderLoading(el); }); const got = { data: undefined,"
+    " inc: undefined }; const hero = () => { if (got.data === undefined) return; try {"
+    " renderHero(got.data, got.inc); } catch (err) { renderHeroError(why(err)); } }; const"
+    " landed = (inc) => { got.inc = inc; renderIncidents(inc); hero(); }; await"
+    ' Promise.allSettled([ section(App.fetchJSON("/api/portal/tomorrow"), current((data) =>'
+    " { got.data = data; renderTomorrow(data); hero(); }), current(renderTomorrowError)),"
+    ' section(App.fetchJSON("/api/portal/calendar/24h"), current(renderCalendar),'
+    " current((msg) => renderCalendar({ _error: msg }))),"
+    ' section(App.fetchJSON("/api/portal/rsi/weather"), current(renderRsiLine), current((msg)'
+    ' => renderRsiLine({ error: msg }))), section(App.fetchJSON("/api/portal/incidents/open"),'
+    " current(landed), current((msg) => landed({ error: msg }))), ]); }"
 )
 
 
@@ -119,14 +115,8 @@ def _section_problems(page: str) -> list[str]:
         problems.append("a section does not render on its own read and fail alone")
     if re.findall(r'App\.fetchJSON\("([^"]+)"', load) != SOURCES:
         problems.append("loadAll does not read exactly its sources")
-    wiring = _SHARED_READS + " await Promise.allSettled([ " + ", ".join(_SECTIONS) + ", ]); }"
-    if not load.endswith(wiring):
-        problems.append("the reads are not started together, each wired to its own section")
-    if _code(page, "loadAll") != _LOAD_ALL + " " + wiring:
-        problems.append("loadAll is not the shimmer then the reads (an early return?)")
-    rest = load.replace(wiring, "")
-    if re.search(r"\brender(?!Loading)[A-Z]\w*\(", rest) or "await App.fetchJSON" in rest:
-        problems.append("loadAll renders (or reads) outside a section")
+    if _code(page, "loadAll") != _LOAD_ALL:
+        problems.append("loadAll is not its pinned body (sections, generations, the hero)")
     if _fn(page, "renderTomorrow") != _RENDER_TOMORROW:
         problems.append("the /tomorrow section does not render each of its parts")
     return problems
@@ -267,11 +257,7 @@ def test_section_5_is_one_rsi_line_and_a_link() -> None:
     ("check", "old", "new"),
     [
         (_release_problems, RELABEL, "ADR-006 §C4 + §C5 · soaking"),
-        (
-            _section_problems,
-            "      section(tmw, renderTomorrow, renderTomorrowError),\n",
-            "      tmw.then(renderTomorrow),\n",
-        ),
+        (_section_problems, "current(renderTomorrowError)),", "current(() => {})),"),
         (
             _section_problems,
             ".catch((err) => renderFailure(why(err)));",
@@ -464,6 +450,8 @@ def test_the_other_shapes() -> None:
 
 def test_rewording_a_load_all_comment_is_not_a_regression() -> None:
     """A control: the loadAll pin is on code, not on comments."""
-    old = "    // Three independent reads, started together: no section waits on another's read.\n"
+    old = (
+        "    // Four independent reads, started together: no section waits on another's read. The\n"
+    )
     assert PAGE.count(old) == 1
     assert _section_problems(PAGE.replace(old, "    // Reads, together.\n")) == []

@@ -25,7 +25,9 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   table (the system of record) for Live and Tomorrow. Kill-switch halts are halts, never "incidents".
   An unreadable table is `{error}`, never zero: Live's hero is TRADING CLEAN and Tomorrow says
   "unblocked" only when it was read with 0 critical. Live triages failed units by `kind`
-  (`FailedUnit`: systemd `Type=oneshot` or `Transient=yes` is batch), never by a name regex.
+  (`FailedUnit`: systemd `Type=oneshot` is batch; anything else, a `systemd-run` transient
+  daemon included, is a service), never by a name regex. `/api/portal/halts/active` fails
+  closed (`available: false`, an error, `count` null), never `{halts: [], count: 0}`.
 - **Boot-composite endpoints** (mirror `/api/portal/tomorrow`; #1062):
   `/api/portal/{live,festina,chatops/overview}` fan each page's per-page boot
   XHR (was 13-14 cold fetches) into ONE in-process response with per-section

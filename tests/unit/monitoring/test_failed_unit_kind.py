@@ -1,12 +1,13 @@
-"""INC (DB-11): a failed unit is a SERVICE or a BATCH job by its systemd ``Type=`` (and
-``Transient=``), not by a name regex (live-09, AUDIT F-L6).
+"""INC (DB-11): a failed unit is a BATCH job when its systemd ``Type=`` is ``oneshot`` and a
+SERVICE otherwise, never by a name regex (live-09, AUDIT F-L6). Round 1 (MUST 4): ``Transient=``
+does not make a job: a long-running ``systemd-run`` daemon is a service.
 
 The fixture is gmk's own answer, captured read-only at 2026-10-09T21:05:51Z: the seven failed
-sibyl units, verbatim from ``systemctl list-units --failed --plain`` and ``systemctl show``. All
-seven are batch (five ``oneshot`` units, two ``systemd-run`` transients); Live's name regex filed
-four of them as SERVICE FAILURES. Over all 407 sibyl service unit files on gmk (21:03Z), the regex
-and ``Type=`` disagree on 198: 192 batch jobs it calls services, and 6 long-running daemons it
-hides as batch (the four paper cohort books, crypto-rv-soak and memory-pressure).
+sibyl units, verbatim from ``systemctl list-units --failed --plain`` and ``systemctl show``. Five
+are ``oneshot`` (batch); two are ``systemd-run`` transients of ``Type=simple`` (services). Over
+all 407 sibyl service unit files on gmk (21:03Z), Live's old name regex and ``Type=oneshot``
+disagree on 196: 190 oneshot jobs it called services, and 6 long-running daemons it hid as batch
+(the four paper cohort books, crypto-rv-soak and memory-pressure).
 """
 
 from __future__ import annotations
@@ -84,13 +85,16 @@ def _units(monkeypatch: pytest.MonkeyPatch, user: str, system: str = "") -> dict
     return {u.unit: u.to_dict() for u in ds.list_failed_units()}
 
 
-def test_gmks_seven_failed_units_are_all_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gmks_seven_failed_units_split_by_type(monkeypatch: pytest.MonkeyPatch) -> None:
     units = _units(monkeypatch, _LIST_USER, _LIST_SYSTEM)
     assert len(units) == 7
-    assert {u: d["kind"] for u, d in units.items()} == dict.fromkeys(units, "batch")
+    services = {"sibyl-a9-c4-r2.service", "sibyl-a9-c4.service"}  # Type=simple transients
+    assert {u: d["kind"] for u, d in units.items()} == {
+        u: "service" if u in services else "batch" for u in units
+    }
     assert units["sibyl-retrain-equities.service"]["scope"] == "system"
     a9 = units["sibyl-a9-c4-r2.service"]
-    assert (a9["unit_type"], a9["transient"]) == ("simple", True)  # batch by Transient=yes
+    assert (a9["unit_type"], a9["transient"]) == ("simple", True)  # shown; not a kind
     v4 = units["sibyl-v4-forward-capture.service"]
     assert (v4["unit_type"], v4["transient"], v4["exit_code"]) == ("oneshot", False, 7)
 
@@ -132,3 +136,10 @@ def test_show_asks_for_type_and_transient(monkeypatch: pytest.MonkeyPatch) -> No
     ds.list_failed_units()
     shows = [c for c in seen if "show" in c]
     assert shows and all({"Type", "Transient"} <= set(c) for c in shows)
+
+
+def test_a_long_running_transient_is_a_service(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 1, MUST 4: a ``systemd-run`` daemon (``Transient=yes``, ``Type=simple``) is in
+    SERVICE FAILURES and the hero's count; only ``Type=oneshot`` is batch."""
+    (d,) = _units(monkeypatch, _LIST_USER.splitlines()[0] + "\n").values()
+    assert (d["unit_type"], d["transient"], d["kind"]) == ("simple", True, "service")

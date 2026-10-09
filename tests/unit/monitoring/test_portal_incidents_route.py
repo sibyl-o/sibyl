@@ -1,7 +1,7 @@
 """INC (DB-11): ``GET /api/portal/incidents/open`` reads the incidents table, the system of
 record, through the RSI page's allowlist and redactor (live-09, tomorrow-04).
 
-The route's SQL runs on a real Postgres in tests/integration/test_portal_rsi_sql_pg.py; here, a
+The route's SQL runs on a real Postgres in tests/integration/test_portal_incidents_sql_pg.py; here, a
 fake connection records every statement, and the route's handling is pinned: one READ ONLY
 transaction, the store's own active states, critical first, counts by severity over the whole
 table (not the page), the redaction, and an unreadable table as an error, never as zero.
@@ -34,6 +34,7 @@ _FIELDS = {
     "message",
     "probe",
     "matched_by",
+    "muted",
 }
 
 
@@ -95,7 +96,9 @@ class _Db:
         return conn
 
 
-def _row(i: int, severity: str = "warning", message: str | None = None) -> tuple[Any, ...]:
+def _row(
+    i: int, severity: str = "warning", message: str | None = None, *, muted: bool = False
+) -> tuple[Any, ...]:
     seen = datetime(2026, 10, 9, 13, 19, i, tzinfo=UTC)
     return (
         i,
@@ -111,6 +114,7 @@ def _row(i: int, severity: str = "warning", message: str | None = None) -> tuple
         message or f"message {i}",
         None,
         None,
+        muted,
     )
 
 
@@ -242,10 +246,55 @@ def test_callers_inside_the_ttl_share_one_read(seam) -> None:
     assert first == second and len(seam["db"].connections) == 1
 
 
-def test_a_handler_error_here_counts_against_live() -> None:
-    from sibyl.monitoring.handler_error_counter import resolve_section
+@pytest.fixture()
+def counter(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A fresh process-wide handler-error counter."""
+    from sibyl.monitoring import handler_error_counter as hec
 
-    assert resolve_section(ROUTE) == "live"
+    fresh = hec.HandlerErrorCounter()
+    monkeypatch.setattr(hec, "_singleton", fresh)
+    return fresh
+
+
+def test_a_failed_read_counts_against_live(client, seam, counter, monkeypatch) -> None:
+    """Driven, not resolved: the route's handled failure bumps the Live bucket of the
+    handler-error widget (round 1: ``_safe_error`` without a path bumped ``unknown``)."""
+    seam["db"] = _Db([_row(1)], [("warning", 1)], fail_on="GROUP BY severity")
+    assert _get(client)["error"].startswith("internal error")
+    assert (counter.errors_in_window("live"), counter.errors_in_window("unknown")) == (1, 0)
+
+    def boom() -> Any:
+        raise RuntimeError("incidents exploded")
+
+    monkeypatch.setattr(inc, "read_open_incidents_section", boom)
+    assert client.get("/api/portal/live").json()["incidents_open"]["error"].startswith("internal")
+    assert (counter.errors_in_window("live"), counter.errors_in_window("unknown")) == (2, 0)
+
+
+def test_a_muted_incident_is_counted_and_labelled(client, seam) -> None:
+    """Its Slack notices are suppressed; it is still open, still counted, and says so."""
+    seam["db"] = _Db([_row(1, "critical", muted=True), _row(2, "critical")], [("critical", 2)])
+    body = _get(client)
+    assert [(i["id"], i["muted"]) for i in body["incidents"]] == [(1, True), (2, False)]
+    assert body["by_severity"]["critical"] == 2
+    (conn,) = seam["db"].connections
+    assert "coalesce(muted_until > now(), false) AS muted" in conn.log[2]
+
+
+def test_the_halts_route_fails_closed(client, counter, monkeypatch) -> None:
+    """Round 1, MUST 1: a server error reading the halts is ``available: false`` with an
+    error and no count, never ``{halts: [], count: 0}`` (which read as TRADING CLEAN)."""
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("kill_switches dir unreadable")
+
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._collect_active_halts", boom)
+    body = client.get("/api/portal/halts/active").json()
+    assert (body["available"], body["count"], body["halts"]) == (False, None, [])
+    assert body["error"].startswith("internal error") and "unreadable" not in body["error"]
+    composite = client.get("/api/portal/live").json()["halts_active"]
+    assert (composite["available"], composite["count"]) == (False, None)
+    assert counter.errors_in_window("live") == 2 and counter.errors_in_window("unknown") == 0
 
 
 def test_the_live_composite_carries_the_same_read(client, seam) -> None:

@@ -46,7 +46,12 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     # (an unreachable PG is that section's own error, pinned in test_portal_incidents_route).
     monkeypatch.setattr(
         "sibyl.monitoring.portal_routes_incidents.read_open_incidents_section",
-        lambda: {"incidents": [], "n_open": 0, "by_severity": {}, "limit": 100},
+        lambda: {
+            "incidents": [],
+            "n_open": 0,
+            "by_severity": {"critical": 0, "warning": 0, "info": 0, "other": 0},
+            "limit": 100,
+        },
     )
 
     from sibyl.monitoring.auth import reload_keys
@@ -277,7 +282,9 @@ class TestLiveCompositeSoftFail:
         assert r.status_code == 200
         data = r.json()
         assert data["halts_active"]["halts"] == []
-        assert data["halts_active"]["count"] == 0
+        # Fail closed (INC): no count, unavailable, never "0 halts".
+        assert data["halts_active"]["count"] is None
+        assert data["halts_active"]["available"] is False
         _assert_only_failed(data, "halts_active")
 
     def test_units_failed_failure_isolated(self, client, monkeypatch):

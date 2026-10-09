@@ -225,7 +225,7 @@
   /* Wave 0: shared DOM builders */
   const { el } = window.SibylWidgets.dom;
 
-  const state = { pollTimer: null, lastPayload: null };
+  const state = { pollTimer: null, lastPayload: null, gen: 0 };
 
   // ── Independent reads · one section each ───────────────────────────
 
@@ -238,6 +238,10 @@
   }
 
   async function loadAll() {
+    // Each poll is a generation: a late answer from an older poll never repaints over a
+    // newer one (INC). Every render below runs only while its poll is still current.
+    const gen = ++state.gen;
+    const current = (fn) => (x) => { if (gen === state.gen) fn(x); };
     // Show loading shimmer on initial mount (EMPTY-04 — tells operator "fetching",
     // not "frozen" or "empty"). Subsequent refreshes overwrite in-place.
     ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
@@ -245,18 +249,23 @@
       const el = document.getElementById(id);
       if (el && !el.firstChild) App.renderLoading(el);
     });
-    // Four independent reads, started together: no section waits on another's read, but
-    // the hero, which needs /tomorrow AND the open incidents (INC). A failed incidents
-    // read is an error, never zero incidents. loadAll resolves once every section has
-    // rendered (nothing awaits it today: the poll fires on its own timer).
-    const tmw = App.fetchJSON("/api/portal/tomorrow");
-    const inc = App.fetchJSON("/api/portal/incidents/open").catch((err) => ({ error: why(err) }));
+    // Four independent reads, started together: no section waits on another's read. The
+    // hero renders from /tomorrow as soon as it lands ("incidents loading" until they do)
+    // and again when the open incidents land (INC); a failed incidents read is an error,
+    // never zero incidents. loadAll resolves once every section has rendered (nothing
+    // awaits it today: the poll fires on its own timer).
+    const got = { data: undefined, inc: undefined };  // this poll's two hero reads, as they land
+    const hero = () => {
+      if (got.data === undefined) return;
+      try { renderHero(got.data, got.inc); } catch (err) { renderHeroError(why(err)); }
+    };
+    const landed = (inc) => { got.inc = inc; renderIncidents(inc); hero(); };
     await Promise.allSettled([
-      section(tmw, renderTomorrow, renderTomorrowError),
-      section(App.fetchJSON("/api/portal/calendar/24h"), renderCalendar, (msg) => renderCalendar({ _error: msg })),
-      section(App.fetchJSON("/api/portal/rsi/weather"), renderRsiLine, (msg) => renderRsiLine({ error: msg })),
-      section(inc, renderIncidents, (msg) => renderIncidents({ error: msg })),
-      section(Promise.all([tmw, inc]), ([data, incidents]) => renderHero(data, incidents), renderHeroError),
+      section(App.fetchJSON("/api/portal/tomorrow"),
+        current((data) => { got.data = data; renderTomorrow(data); hero(); }), current(renderTomorrowError)),
+      section(App.fetchJSON("/api/portal/calendar/24h"), current(renderCalendar), current((msg) => renderCalendar({ _error: msg }))),
+      section(App.fetchJSON("/api/portal/rsi/weather"), current(renderRsiLine), current((msg) => renderRsiLine({ error: msg }))),
+      section(App.fetchJSON("/api/portal/incidents/open"), current(landed), current((msg) => landed({ error: msg }))),
     ]);
   }
 
@@ -285,13 +294,16 @@
     const tilesEl = document.getElementById("tmw-hero-tiles");
     if (!verdictEl || !tilesEl) return;
 
-    // ── kill-switch halts (primary signal: breach if >0) ──
+    // ── kill-switch halts (primary signal: breach if >0); a missing or failed halts
+    //    read is unread, never "no halts" ──
     const haltCount = (data.halts && data.halts.count) || 0;
-    const haltsErr = Boolean(data.halts && data.halts.error);
+    const haltsErr = !data.halts || Boolean(data.halts.error) || data.halts.available === false;
 
-    // ── open incidents (the incidents table). crit is null when the table was
-    //    unreadable, and only crit === 0 lets the page say "unblocked" (INC). ──
-    const crit = !inc || inc.error ? null : (inc.by_severity || {}).critical;
+    // ── open incidents (the incidents table). inc is undefined while its read is in
+    //    flight; crit is null when the table was unreadable or answered without counts;
+    //    only crit === 0 lets the page say "unblocked" (INC). ──
+    const sev = inc && !inc.error && typeof inc.n_open === "number" ? (inc.by_severity || {}) : {};
+    const crit = inc === undefined ? undefined : typeof sev.critical === "number" ? sev.critical : null;
 
     // ── domain candidates ──
     const opps = data.opportunities || {};
@@ -322,7 +334,7 @@
       verdictText = haltCount + " halt" + (haltCount === 1 ? "" : "s") + " active";
       verdictColor = "var(--breach)";
       subText = "trading is blocked — clear halts before the session opens";
-    } else if (haltsErr || crit !== 0) {
+    } else if (haltsErr || (inc !== undefined && crit !== 0)) {
       // Not "unblocked": a halts or incidents read failed, or a critical incident is
       // open. An open incident does not itself halt a book, so this is not "blocked"
       // either: it says what is known and what to check.
@@ -333,6 +345,11 @@
       subText = haltsErr ? "the kill-switch halts could not be read — check them before the session opens"
         : crit == null ? "no active kill-switch halts, but the open incidents could not be read — check them before the session opens"
         : "no active kill-switch halts — triage the critical incidents before the session opens";
+    } else if (inc === undefined) {
+      // The incidents are still loading: no verdict on tomorrow yet, and none held over.
+      verdictText = oppCount + " candidate" + (oppCount === 1 ? "" : "s") + " teed up";
+      verdictColor = "var(--muted)";
+      subText = "no active kill-switch halts · open incidents loading…";
     } else if (festStale) {
       // Panel ruling 2026-07-11: stale Festina (the primary production strategy's
       // composite) degrades the verdict — candidates may be teed up on stale data.
@@ -375,14 +392,16 @@
     tilesEl.appendChild(mkTile("Autonomous 7d", String(aaCount), aaCount > 0 ? "var(--live)" : "var(--faint)"));
 
     // Critical-incidents tile ("—" when the incidents table was unreadable)
-    tilesEl.appendChild(mkTile("Critical incidents", crit == null ? "—" : String(crit),
-      crit === 0 ? "var(--live)" : "var(--warn)"));
+    tilesEl.appendChild(mkTile("Critical incidents", crit == null ? (inc === undefined ? "…" : "—") : String(crit),
+      crit === 0 ? "var(--live)" : inc === undefined ? "var(--muted)" : "var(--warn)"));
   }
 
   // The hero's own failure (its read or its render): "—" and why, never a stale verdict.
   function renderHeroError(msg) {
     const hv = document.getElementById("tmw-hero-verdict");
     const hs = document.getElementById("tmw-hero-sub");
+    const tiles = document.getElementById("tmw-hero-tiles");
+    if (tiles) tiles.replaceChildren();  // no previous poll's tile beside the error
     if (hv) hv.textContent = "—";
     if (hs) { hs.textContent = "verdict unavailable: " + msg + " — retry in 30s"; hs.style.color = "var(--warn)"; }
   }
@@ -635,13 +654,17 @@
       App.renderError(root, "incidents: " + String((inc && inc.error) || "no response"));
       return;
     }
+    if (typeof inc.n_open !== "number") {
+      App.renderError(root, "incidents: unavailable (no count in the response)");
+      return;
+    }
     const items = Array.isArray(inc.incidents) ? inc.incidents : [];
     if (inc.n_open === 0) {
       App.renderEmpty(root, "No open incidents.");
       return;
     }
     const rows = items.map(i => ({
-      severity: i.severity || "?",
+      severity: (i.severity || "?") + (i.muted ? " · muted" : ""),
       event: i.event_type || "?",
       domain: i.domain || "—",
       message: i.message || "—",
@@ -745,9 +768,11 @@
       const elNode = document.getElementById(id);
       if (elNode) App.renderError(elNode, "/tomorrow fetch failed: " + msg);
     });
-    // Hero error state
+    // Hero error state (no previous poll's tiles beside it)
     const hv = document.getElementById("tmw-hero-verdict");
     const hs = document.getElementById("tmw-hero-sub");
+    const tiles = document.getElementById("tmw-hero-tiles");
+    if (tiles) tiles.replaceChildren();
     if (hv) hv.textContent = "—";
     if (hs) { hs.textContent = "compositor fetch failed — retry in 30s"; hs.style.color = "var(--warn)"; }
   }

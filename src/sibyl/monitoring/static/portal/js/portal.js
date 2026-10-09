@@ -987,9 +987,10 @@
 
         // HALT cell (GLANCE-01) — dedicated kill-switch status.
         // Red+solid chip when any halt is active; muted+icon-only at 0.
-        // null = fetch failed (unknown state); [] = confirmed empty; [..] = halted.
+        // null = fetch failed or the route could not read the halts (unknown state, INC:
+        // its error body is never "confirmed empty"); [] = confirmed empty; [..] = halted.
         // Poll is the authoritative driver; WS event is an invalidation hint only.
-        const halts = (haltsData && Array.isArray(haltsData.halts)) ? haltsData.halts : null;
+        const halts = (haltsData && !haltsData.error && Array.isArray(haltsData.halts)) ? haltsData.halts : null;
         this.renderTopbarHalt(halts);
       } catch (err) {
         // Fail soft — topbar shouldn't error-page the whole shell.

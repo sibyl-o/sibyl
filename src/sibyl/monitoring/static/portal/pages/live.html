@@ -212,6 +212,7 @@
     // instead of replaying the prior visit's fused verdict (panel note).
     _verdict.halts = null; _verdict.haltsError = null; _verdict.tripped = null;
     _verdict.filtering = 0; _verdict.services = null; _verdict.incidents = null;
+    _healthGen++;  // a health read still in flight from this visit never paints the next one
     if (App.pages.live._healthTimer) { clearInterval(App.pages.live._healthTimer); App.pages.live._healthTimer = null; }
     if (App.pages.live._recsTimer) { clearInterval(App.pages.live._recsTimer); App.pages.live._recsTimer = null; }
     if (App.pages.live._ksHandler) { App.off("kill_switch_change", App.pages.live._ksHandler); App.pages.live._ksHandler = null; }
@@ -244,9 +245,10 @@
       renderStats({ trading: data.trading, risk: data.risk, recs: data.recommendations, navData: data.nav });
     }
     if (bad("trading")) loadTraders(); else renderTraders(data.trading);
-    if (bad("halts_active") || bad("units_failed") || bad("incidents_open")) loadSystemHealth();
-    else renderSystemHealth({ haltsResp: data.halts_active, unitsResp: data.units_failed,
-      incResp: data.incidents_open });
+    // Each health read the composite answered stands; only a bad one is fetched again, so a
+    // real halt never gives way to a fallback body (INC).
+    const good = (sec) => (bad(sec) ? null : data[sec]);
+    loadSystemHealth({ halts: good("halts_active"), units: good("units_failed"), inc: good("incidents_open") });
     if (bad("portfolio_greeks")) loadPortfolioGreeks(); else renderPortfolioGreeks(data.portfolio_greeks);
     if (bad("dx_live")) loadDxLive(); else renderDxLive(data.dx_live);
     if (bad("ipc")) loadIPCFeeds(); else renderIPCFeeds(data.ipc);
@@ -264,6 +266,8 @@
   //   BREACH  (red)   — any active halt OR any tripped risk gate.
   //   DEGRADED(orange)— no breach, but a genuine service is down, a critical
   //                     incident is open, or the halts or incidents were unreadable.
+  //   READING (grey)  — no breach and nothing degraded yet, but the incidents read
+  //                     is still in flight (it never holds back BREACH or DEGRADED).
   //   TRADING CLEAN(cyan) — nothing halted/tripped/down, and the incidents table
   //                     was read and holds no open critical incident.
   // All three signals are honest: a green *pill* is never used (ADR-021 —
@@ -272,13 +276,15 @@
   // Pure: the fused signals in, the verdict out. Panel blocker (PR #1273
   // review): READING is an || — with && a partial payload (health resolved,
   // gates in flight) short-circuits past READING and can render TRADING CLEAN
-  // while a tripped gate is still loading. INC: crit is null when the incidents
-  // were unreadable, and only crit === 0 is clean (an unread table never is).
+  // while a tripped gate is still loading. INC: v.incidents is null while its read is in
+  // flight; crit is null when the incidents were unreadable (or carried no count), and only
+  // crit === 0 is clean (an unread table never is).
   function heroVerdict(v) {
-    if (v.halts == null || v.tripped == null || v.incidents == null) {
-      return { state: "READING…", sub: "gathering halts, risk gates and incidents", cls: "mute" };
+    if (v.halts == null || v.tripped == null) {
+      return { state: "READING…", sub: "gathering halts and risk gates", cls: "mute" };
     }
-    const crit = v.incidents.error ? null : v.incidents.critical;
+    const inc = v.incidents;
+    const crit = inc == null ? undefined : typeof inc.critical === "number" ? inc.critical : null;
     const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
     if ((v.halts || 0) > 0 || (v.tripped || 0) > 0) {
       const bits = [];
@@ -289,23 +295,26 @@
       return { state: "BREACH", sub: bits.join(" · ") + " — trading is NOT clean", cls: "fail" };
     }
     // The copy trader's daily-loss cutout is a halt, never a BREACH by itself (K1+K2
-    // fold-2). What else needs eyes is still said beside it.
+    // fold-2). What else needs eyes is still said beside it (incidents only once read).
     if ((v.cutouts || 0) > 0) {
       const bits = [plural(v.cutouts, "book") + " halted by a daily-loss cutout (stays until manually reset)"];
       if (v.services) bits.push(plural(v.services, "service") + " down");
-      if (crit == null) bits.push("incidents unreadable");
-      else if (crit !== 0) bits.push(plural(crit, "critical incident") + " open");
+      if (inc != null && crit === null) bits.push("incidents unreadable");
+      else if (inc != null && crit !== 0) bits.push(plural(crit, "critical incident") + " open");
       return { state: "HALTED (CUTOUT)", sub: bits.join(" · "), cls: "warn" };
     }
-    if ((v.services || 0) > 0 || crit !== 0 || v.haltsError) {
+    if ((v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError) {
       const bits = [];
       if (v.services) bits.push(plural(v.services, "service") + " down");
-      if (crit == null) bits.push("incidents unreadable");
-      else if (crit !== 0) bits.push(plural(crit, "critical incident") + " open");
+      if (inc != null && crit === null) bits.push("incidents unreadable");
+      else if (inc != null && crit !== 0) bits.push(plural(crit, "critical incident") + " open");
       if (v.haltsError) bits.push("halts unreadable");
       // "book unhalted" only when the halts were read (0 of them).
       const tail = v.haltsError ? " — needs eyes" : " — book unhalted, needs eyes";
       return { state: "DEGRADED", sub: bits.join(" · ") + tail, cls: "warn" };
+    }
+    if (inc == null) {
+      return { state: "READING…", sub: "no halts · no latched gates · services up · incidents loading", cls: "mute" };
     }
     return { state: "TRADING CLEAN", sub: "no halts · no latched gates · no critical incidents · services up", cls: "ok" };
   }
@@ -499,16 +508,27 @@
 
   // ───────── 3 · system health (triaged: halts → incidents → services → batch) ─────────
   function bootSystemHealth() { return loadSystemHealth(); }
-  async function loadSystemHealth() {
+  // Each poll is a generation: a late answer from an older poll never repaints over a newer
+  // one (INC). `have` carries the reads the composite already answered.
+  let _healthGen = 0;
+  async function loadSystemHealth(have = {}) {
+    const gen = ++_healthGen;
+    const current = () => gen === _healthGen;
     const mount = document.getElementById("live-health-mount");
     if (mount && !mount.firstChild) App.renderLoading(mount, "loading health…");
     // A failed read is an error, never an empty list: an unread source is never "clean".
     const why = (e) => String((e && e.message) || e);
-    const [haltsResp, unitsResp, incResp] = await Promise.all([
-      App.fetchJSON("/api/portal/halts/active").catch((e) => ({ halts: [], error: why(e) })),
-      App.fetchJSON("/api/portal/units/failed").catch(() => ({ units: [] })),
-      App.fetchJSON("/api/portal/incidents/open").catch((e) => ({ error: why(e) })),
+    const read = (got, url, onError) => (got ? Promise.resolve(got) : App.fetchJSON(url).catch(onError));
+    const incRead = read(have.inc, "/api/portal/incidents/open", (e) => ({ error: why(e) }));
+    const [haltsResp, unitsResp] = await Promise.all([
+      read(have.halts, "/api/portal/halts/active", (e) => ({ halts: [], error: why(e) })),
+      read(have.units, "/api/portal/units/failed", () => ({ units: [] })),
     ]);
+    if (!current()) return;
+    // The halts and the services render now; the incidents augment them when they land.
+    if (!have.inc) renderSystemHealth({ haltsResp, unitsResp, incResp: undefined });
+    const incResp = await incRead;
+    if (!current()) return;
     renderSystemHealth({ haltsResp, unitsResp, incResp });
   }
   function renderSystemHealth({ haltsResp, unitsResp, incResp }) {
@@ -520,19 +540,24 @@
     if (!mount.firstChild) App.renderLoading(mount, "loading health…");
     try {
       // Kill-switch halts are halts. Incidents are the incidents table's open rows
-      // (the system of record, /api/portal/incidents/open): an unread table is an
-      // error, never zero.
+      // (the system of record, /api/portal/incidents/open): an unread table, or one
+      // answered without a count, is an error, never zero. incResp undefined: loading.
       const halts = haltsResp.halts || [];
-      const haltsErr = haltsResp.error ? String(haltsResp.error) : null;
-      const incErr = !incResp || incResp.error ? String((incResp && incResp.error) || "no response") : null;
-      const incidents = incErr ? [] : (incResp.incidents || []);
-      const sev = incErr ? {} : (incResp.by_severity || {});
-      const nOpen = incErr ? null : incResp.n_open;
+      const haltsErr = haltsResp.error || haltsResp.available === false
+        ? String(haltsResp.error || "halts unavailable") : null;
+      const incLoading = incResp === undefined;
+      const incErr = incLoading ? null
+        : !incResp || incResp.error ? String((incResp && incResp.error) || "no response")
+        : typeof incResp.n_open !== "number" ? "no count in the response" : null;
+      const incidents = incLoading || incErr ? [] : (incResp.incidents || []);
+      const sev = incLoading || incErr ? {} : (incResp.by_severity || {});
+      const nOpen = incLoading || incErr ? null : incResp.n_open;
       // Drop clean exits (exit-0 oneshots that hit a start-limit are not real
-      // failures). Split the rest by the unit's systemd Type= (INC): a oneshot unit
-      // or a systemd-run transient is a batch job, anything else is a service. A
-      // name says nothing (on gmk, 2026-10-09, the regex this replaces filed 192 of 407
-      // unit files as services and hid 6 daemons as batch). An unknown kind shows as a service.
+      // failures). Split the rest by the unit's systemd Type= (INC): a Type=oneshot unit
+      // is a batch job; anything else, a long-running systemd-run transient included, is a
+      // service. A name says nothing (on gmk, 2026-10-09, the regex this replaces disagreed
+      // with Type= on 196 of 407 unit files: 190 oneshot jobs filed as services, 6 daemons
+      // hidden as batch). An unknown kind shows as a service.
       const failed = (unitsResp.units || []).filter(u => u.exit_code !== 0);
       const services = failed.filter(u => u.kind !== "batch");
       const batch = failed.filter(u => u.kind === "batch");
@@ -544,18 +569,19 @@
       _verdict.halts = halts.length - _verdict.cutouts;
       _verdict.haltsError = haltsErr;
       _verdict.services = services.length;
-      _verdict.incidents = incErr ? { error: incErr } : { critical: sev.critical, open: nOpen };
+      _verdict.incidents = incLoading ? null
+        : incErr ? { error: incErr } : { critical: sev.critical, open: nOpen };
       renderHero();
 
       if (summary) {
-        const incText = incErr ? "incidents unreadable"
+        const incText = incLoading ? "incidents loading…" : incErr ? "incidents unreadable"
           : `${nOpen} open incident${nOpen === 1 ? "" : "s"} (${sev.critical || 0} critical)`;
         summary.textContent = "— " +
           (haltsErr ? "halts unreadable" : `${halts.length} kill-switch halt${halts.length === 1 ? "" : "s"}`) +
           ` · ${incText} · ${services.length} service · ${batch.length} batch`;
       }
 
-      if (!haltsErr && !incErr && halts.length === 0 && nOpen === 0 && services.length === 0 && batch.length === 0) {
+      if (!haltsErr && !incLoading && !incErr && halts.length === 0 && nOpen === 0 && services.length === 0 && batch.length === 0) {
         // Distinct "good empty" via App.renderEmpty (EMPTY-04):
         // operator can tell "nothing to do" from "load failed".
         App.renderEmpty(mount, "✓ all clear — no kill-switch halts, no open incidents, no failed services, no batch errors.");
@@ -590,7 +616,9 @@
       }
 
       // — Open incidents (the incidents table) — critical first, read-only.
-      if (incErr) {
+      if (incLoading) {
+        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--muted)", text: "OPEN INCIDENTS · loading…" }));
+      } else if (incErr) {
         blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--warn-c)", text: "OPEN INCIDENTS" }));
         blocks.push(el("div", { cls: "lv-inc", text: "incidents unreadable: " + incErr }));
       } else if (incidents.length) {
@@ -606,7 +634,7 @@
               el("span", { cls: "muted", style: "font-size:11px", text: String(i.event_type || "?") + (i.domain ? " · " + i.domain : "") }),
               el("span", { style: "flex:1", text: String(i.message || "—") }),
               el("span", { cls: "muted", style: "font-size:11px",
-                text: "#" + i.id + " · ×" + (i.occurrence_count == null ? "?" : i.occurrence_count) + (i.closing ? " · closing" : "") + " · " + seen }),
+                text: "#" + i.id + " · ×" + (i.occurrence_count == null ? "?" : i.occurrence_count) + (i.closing ? " · closing" : "") + (i.muted ? " · muted" : "") + " · " + seen }),
             ]),
           ]));
         }
