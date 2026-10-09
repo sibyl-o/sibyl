@@ -125,6 +125,45 @@ Shared mechanics across the live reconcilers:
   `apply_broker_truth`, because before the trade emitter writes `local_*`
   directly (a planned follow-up) the reconciler is the only writer of either
   half. `apply_broker_truth` returning `False` ⇒ counted as `rows_inserted`.
+- **Rows absent at the broker (#2508; Public and Alpaca)** — after a COMPLETE
+  snapshot (the fetch and every row's write succeeded) the account's open rows,
+  read BEFORE the fetch, that the broker omitted are listed in
+  `ReconcilerResult.absent` and counted in `rows_orphaned`. The fetch is one
+  `PositionsSnapshot` (`get_positions_snapshot`): a holding the int-quantity parse
+  drops (a sub-share remainder, `0 < |qty| < 1`) is in `dropped`, counts as HELD
+  and leaves its row as it is; a position listed at quantity 0 is in `flat` and is
+  not a holding. `AbsentPolicy` (set per run by `scripts/positions_reconcile.py`)
+  decides the rest: `--dry-run` writes NOTHING to the ledger (round 2: it used to
+  refresh the reported rows): Public and Alpaca count what they would update or
+  insert, list what would close or hold, skip the Alpaca legacy adoption and say
+  when legacy rows await it; the paper, Kalshi and IBKR reconcilers cannot run
+  read-only (`Reconciler.dry_run_read_only`), so a dry run skips them. Unarmed
+  (the default) stamps `extras.absent_at_broker` and keeps the quantity (the
+  Positions hero shows "N ABSENT AT BROKER"); `SIBYL_RECONCILE_CLOSE_ABSENT=1`
+  closes them in place with ONE statement (`PositionsLedger.close_absent`: both
+  qtys and bases 0, the pre-close values in the stamp, marks untouched, never
+  deleted). An EMPTY snapshot closes nothing unless `--confirm-empty
+  <account>=<N>` names the account with N = its open rows (its stamp reason is
+  `refused_empty_snapshot`, and the hero says "broker returned 0 positions; close
+  refused"). The bulk limit is ROLLING: an account's absent closes within 24 h
+  (`closed_at`, the time of the close, read by
+  `PositionsLedger.absent_close_times`) plus this run's stay within `max(3, 25%)` of
+  the rows open at the window's start (those closes plus the open rows whose
+  `created_at` is not inside it), or nothing closes (stamped `held: bulk`), unless
+  `--confirm-bulk <account>=<N>` names the account and the run finds exactly N
+  absent (any other count holds them all, `held: confirm_mismatch`). The dry run
+  prints the exact confirmation to pass. Every
+  stamp and close is a compare-and-set on the row's `version` as read before the
+  fetch, so a row a concurrent run confirmed or created is never closed on an
+  older answer (`skipped_changed`). A row the broker reports again reopens and
+  its stamp is cleared. The Alpaca adoption's scar DELETE never removes a row
+  carrying a non-null `absent_at_broker` stamp, and runs only when the legacy
+  label holds rows; an OPEN legacy row whose target row carries a stamp is never
+  collision-closed: the key is held, both rows unchanged, with an ERROR naming
+  both ids every run until the operator resolves it; each held pair is also a run
+  error (exit 1, the webhook), so that run's absent pass judges nothing. The
+  `positions_vs_broker` doctor probe checks the result against one fresh fetch per
+  account.
 - **Fail-soft marks** — `apply_mark` is called only when a price is available.
   `KalshiReconciler` is special: it fetches positions *and* their marks in **one
   event loop** (the client holds a persistent `AsyncClient` bound to that loop,
@@ -140,7 +179,9 @@ construction). It recognizes a fixed filename→domain map (equities, crypto,
 economics, nhl, mlb, vrp, weather); auxiliary/dormant `paper_*_state.json` files
 (copy_trader, harvester, mm_economics) are skipped. Parsing is defensive: bad
 sides, negative/missing quantities are skipped; basis is summed from the
-`fills_fifo` FIFO list.
+`fills_fifo` FIFO list. `broker_reconciled_ts` and `mark_ts` are the state
+file's own last write (its mtime, read before the file), not the job's run
+time, so a dead book's frozen file reads as stale (#2508, positions-04).
 
 ## `drift.py` — `DriftEvaluator`
 

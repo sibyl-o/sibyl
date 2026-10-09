@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from sibyl.positions.reconcilers.alpaca import AlpacaReconciler
+from unit.positions.test_reconcilers._broker_snapshots import serve_snapshots
 
 
 def _alpaca_position(
@@ -39,8 +40,8 @@ def fake_ledger() -> MagicMock:
     led = MagicMock()
     led.upsert.return_value = 0
     led.apply_broker_truth.return_value = True
-    # RC-1 legacy adoption unpacks (moved, closed) at the top of reconcile().
-    led.reassign_account.return_value = (0, 0)
+    # RC-1 legacy adoption unpacks (moved, closed, held) at the top of reconcile().
+    led.reassign_account.return_value = (0, 0, [])
     return led
 
 
@@ -62,6 +63,7 @@ def _fake_balances(monkeypatch) -> MagicMock:
 def fake_client() -> MagicMock:
     cli = MagicMock()
     cli.get_positions = AsyncMock(return_value=[])
+    serve_snapshots(cli)
     return cli
 
 

@@ -21,6 +21,7 @@ All monetary values are converted to cents internally.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from uuid import uuid4
@@ -53,6 +54,7 @@ from public_api_sdk.models.quote import Quote as SdkQuote
 from sibyl.markets.base import (
     Contract,
     ContractType,
+    DroppedPosition,
     MarketData,
     Order,
     OrderBook,
@@ -60,6 +62,7 @@ from sibyl.markets.base import (
     OrderStatus,
     OrderType,
     Position,
+    PositionsSnapshot,
     Side,
 )
 
@@ -258,6 +261,40 @@ def sdk_position_to_sibyl(pos: PortfolioPosition) -> Position | None:
         domain="equities",
         asset_class="us_equity",
         current_price_cents=current_price_cents,
+    )
+
+
+def sdk_positions_snapshot(sdk_positions: Sequence[PortfolioPosition]) -> PositionsSnapshot:
+    """A portfolio's positions through :func:`sdk_position_to_sibyl`, with what it dropped.
+
+    A sub-share holding (0 < |qty| < 1) is not a ``Position``, but Public holds it, so
+    it is returned in ``dropped`` with its own quantity (#2508: the positions
+    reconciler must not read a dropped holding as absent at the broker). A position
+    listed at quantity 0 is not a holding: its symbol is in ``flat``.
+    """
+    positions: list[Position] = []
+    dropped: list[DroppedPosition] = []
+    flat: list[str] = []
+    for pos in sdk_positions:
+        if pos.quantity == 0:
+            flat.append(pos.instrument.symbol)
+            continue
+        sibyl_pos = sdk_position_to_sibyl(pos)
+        if sibyl_pos is not None:
+            positions.append(sibyl_pos)
+            continue
+        dropped.append(
+            DroppedPosition(
+                contract_id=pos.instrument.symbol,
+                side=Side.SELL if pos.quantity < 0 else Side.BUY,
+                raw_quantity=str(pos.quantity),
+            )
+        )
+    return PositionsSnapshot(
+        positions=tuple(positions),
+        dropped=tuple(dropped),
+        raw_count=len(sdk_positions),
+        flat=tuple(flat),
     )
 
 

@@ -476,11 +476,24 @@ class TestReassignAccount:
         assert "COALESCE(broker_basis_cents, 0) = 0" in scar_sql
         assert scar_params == (self.OLD, self.NEW)
 
+    def test_scar_delete_spares_a_row_closed_as_absent_at_broker(self, ledger, fake_db) -> None:
+        """#2508 fold: a reconciler's absent close is all-zero too, but its stamp is the
+        only record of the pre-close values. Only a row whose ``absent_at_broker`` is
+        missing or JSON null is a scar."""
+        from sibyl.positions.reconcilers.base import ABSENT_REASON
+
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        scar_sql, _ = cur.execute.call_args_list[1].args
+        assert f"COALESCE(jsonb_typeof(extras -> '{ABSENT_REASON}'), 'null') = 'null'" in scar_sql
+
     def test_moves_rows_and_reports_counts(self, ledger, fake_db) -> None:
         _db, cur = fake_db
         cur.rowcount = 2
-        cur.fetchall.return_value = [self._COLLIDED]
-        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (2, 1)
+        cur.fetchall.side_effect = [[self._COLLIDED], []]  # the close, then nothing held
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (2, 1, [])
         move_sql, move_params = cur.execute.call_args_list[2].args
         assert "UPDATE positions_ledger" in move_sql
         # Collision guard: the move must never violate UNIQUE(account,
@@ -492,14 +505,14 @@ class TestReassignAccount:
     def test_collision_rows_are_closed_not_merged(self, ledger, fake_db) -> None:
         _db, cur = fake_db
         cur.rowcount = 0
-        cur.fetchall.return_value = [self._COLLIDED]
-        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1)
+        cur.fetchall.side_effect = [[self._COLLIDED], []]
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 1, [])
         close_sql, close_params = cur.execute.call_args_list[3].args
         # Quantities from two eras must never be summed — the legacy
         # duplicate is zeroed in place under its old key.
         assert "local_qty = 0" in close_sql
         assert "broker_qty = 0" in close_sql
-        assert close_params == (self.OLD,)
+        assert close_params == (self.OLD, self.NEW)  # NEW: the held-collision guard
 
     def test_collision_close_returns_pre_zero_values(self, ledger, fake_db, caplog) -> None:
         """Merge-gate D: history must be reconstructable from logs — the close
@@ -510,7 +523,7 @@ class TestReassignAccount:
 
         _db, cur = fake_db
         cur.rowcount = 0
-        cur.fetchall.return_value = [self._COLLIDED]
+        cur.fetchall.side_effect = [[self._COLLIDED], []]
         with caplog.at_level(logging.WARNING, logger="sibyl.positions.ledger"):
             ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
         close_sql, _ = cur.execute.call_args_list[3].args
@@ -534,13 +547,13 @@ class TestReassignAccount:
         _db, cur = fake_db
         cur.rowcount = 0
         cur.fetchall.return_value = []
-        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 0)
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (0, 0, [])
         close_sql, _ = cur.execute.call_args_list[3].args
         assert "<> 0" in close_sql
 
     def test_same_account_is_a_noop(self, ledger, fake_db) -> None:
         _db, cur = fake_db
-        assert ledger.reassign_account(old_account=self.OLD, new_account=self.OLD) == (0, 0)
+        assert ledger.reassign_account(old_account=self.OLD, new_account=self.OLD) == (0, 0, [])
         cur.execute.assert_not_called()
 
 
@@ -564,3 +577,157 @@ class TestEnums:
 
     def test_valid_sides_match_migration_check_constraint(self) -> None:
         assert VALID_SIDES == {"YES", "NO", "BUY", "SELL", "LONG", "SHORT"}
+
+
+# ── merge_extras (#2508: the absent-at-broker stamp) ───────────────────
+
+
+class TestMergeExtras:
+    def test_merges_jsonb_and_bumps_version_only(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 1
+        stamp = {"absent_at_broker": {"reason": "absent_at_broker"}}
+        assert ledger.merge_extras(account="live:public", contract_id="SKHYV", side="BUY",
+                                   extras=stamp)  # fmt: skip
+        sql, params = cur.execute.call_args.args
+        sets = sql.split("SET", 1)[1].split("WHERE", 1)[0]
+        assert "extras = positions_ledger.extras || %s::jsonb" in sets
+        assert "version = positions_ledger.version + 1" in sets
+        # an annotation: quantities, basis and local_updated_ts are not touched
+        for col in ("local_qty", "local_basis_cents", "broker_qty", "local_updated_ts", "mark"):
+            assert col not in sets
+        assert json.loads(params[0]) == stamp
+        assert params[1:] == ("live:public", "SKHYV", "BUY")
+
+    def test_missing_row_returns_false(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 0
+        assert not ledger.merge_extras(account="a", contract_id="c", side="BUY", extras={})
+
+    def test_with_expected_version_it_is_a_compare_and_set(self, ledger, fake_db) -> None:
+        """#2508 fold: a stamp never lands on a row another writer touched since the read."""
+        _db, cur = fake_db
+        cur.rowcount = 0
+        assert not ledger.merge_extras(account="live:public", contract_id="SKHYV", side="BUY",
+                                       extras={}, expected_version=7)  # fmt: skip
+        sql, params = cur.execute.call_args.args
+        assert "AND version = %s" in sql.split("WHERE", 1)[1]
+        assert params[1:] == ("live:public", "SKHYV", "BUY", 7)
+
+
+# ── close_absent (#2508 fold: the close is ONE statement, version-gated) ───
+
+
+class TestCloseAbsent:
+    def _close(self, ledger, **over):
+        kw = dict(account="live:public", contract_id="SKHYV", side="BUY", source="public",
+                  extras={"absent_at_broker": {"reason": "absent_at_broker"}},
+                  ts=datetime(2026, 10, 9, 19, 0, tzinfo=UTC), expected_version=3)  # fmt: skip
+        return ledger.close_absent(**{**kw, **over})
+
+    def test_one_statement_zeroes_both_halves_stamps_and_gates_on_version(
+        self, ledger, fake_db
+    ) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 1
+        assert self._close(ledger)
+        assert cur.execute.call_count == 1  # no state with one half closed
+        sql, params = cur.execute.call_args.args
+        sets, where = sql.split("SET", 1)[1].split("WHERE", 1)
+        for col in ("local_qty = 0", "local_basis_cents = 0", "broker_qty = 0",
+                    "broker_basis_cents = 0", "broker_reconciled_ts = %s",
+                    "extras = positions_ledger.extras || %s::jsonb",
+                    "version = positions_ledger.version + 1"):  # fmt: skip
+            assert col in sets
+        assert "mark" not in sets  # the last-known mark is kept
+        assert "AND version = %s" in where
+        assert params[0] == "public" and json.loads(params[2]) == {
+            "absent_at_broker": {"reason": "absent_at_broker"}
+        }
+        assert params[3:] == ("live:public", "SKHYV", "BUY", 3)
+
+    def test_a_moved_version_closes_nothing(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.rowcount = 0
+        assert not self._close(ledger)
+
+    def test_validates_side_and_source(self, ledger) -> None:
+        with pytest.raises(ValueError):
+            self._close(ledger, side="LONGX")
+        with pytest.raises(ValueError):
+            self._close(ledger, source="")
+
+
+class TestHasRows:
+    def test_reads_any_row_under_the_account(self, ledger, fake_db) -> None:
+        _db, cur = fake_db
+        cur.fetchone.return_value = (True,)
+        assert ledger.has_rows(account="live:equities-alpaca")
+        sql, params = cur.execute.call_args.args
+        assert "EXISTS" in sql and params == ("live:equities-alpaca",)
+        cur.fetchone.return_value = (False,)
+        assert not ledger.has_rows(account="live:equities-alpaca")
+
+
+# ── round-2 fold (#2508): a stamped target holds the collision; the window read ──
+
+
+class TestAdoptionHeldCollision:
+    OLD = "live:equities-alpaca"
+    NEW = "broker-paper:equities-alpaca"
+
+    def test_a_collision_against_a_stamped_target_is_held_and_logged_with_both_ids(
+        self, ledger, fake_db, caplog
+    ) -> None:
+        """An OPEN legacy row whose target row carries an ``absent_at_broker`` stamp is not
+        zeroed: the collision close excludes it, and an ERROR names both ids. Statement 4
+        reads those held pairs, which are returned (the real SQL runs on PG in
+        tests/integration/test_positions_ledger_absent_pg.py)."""
+        import logging
+
+        from sibyl.positions.reconcilers.base import ABSENT_REASON
+
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.side_effect = [[], [(77, 1207288, "ADBE", "BUY", 2, 2)]]
+        with caplog.at_level(logging.ERROR, logger="sibyl.positions.ledger"):
+            assert ledger.reassign_account(old_account=self.OLD, new_account=self.NEW) == (
+                0,
+                0,
+                [(77, 1207288, "ADBE", "BUY")],  # returned, for the caller's run error
+            )
+        close_sql, close_params = cur.execute.call_args_list[3].args
+        guard = f"jsonb_typeof(t.extras -> '{ABSENT_REASON}') = 'object'"
+        assert "NOT EXISTS" in close_sql.split("FOR UPDATE")[0] and guard in close_sql
+        assert close_params == (self.OLD, self.NEW)
+        held_sql, held_params = cur.execute.call_args_list[4].args
+        assert guard in held_sql and held_params == (self.NEW, self.OLD)
+        (err,) = [r for r in caplog.records if r.levelno == logging.ERROR]
+        msg = err.getMessage()
+        assert "77" in msg and "1207288" in msg and "ADBE/BUY" in msg
+
+    def test_nothing_held_logs_nothing(self, ledger, fake_db, caplog) -> None:
+        import logging
+
+        _db, cur = fake_db
+        cur.rowcount = 0
+        cur.fetchall.return_value = []
+        with caplog.at_level(logging.ERROR, logger="sibyl.positions.ledger"):
+            ledger.reassign_account(old_account=self.OLD, new_account=self.NEW)
+        assert not [r for r in caplog.records if r.levelno == logging.ERROR]
+
+
+class TestAbsentCloseTimes:
+    def test_reads_the_closed_at_of_every_stamp_under_the_account(self, ledger, fake_db) -> None:
+        from sibyl.positions.reconcilers.base import ABSENT_REASON
+
+        _db, cur = fake_db
+        cur.fetchall.return_value = [("2026-10-09T19:00:00+00:00",)]
+        assert ledger.absent_close_times(account="live:public") == ["2026-10-09T19:00:00+00:00"]
+        sql, params = cur.execute.call_args.args
+        select, where = sql.split("FROM positions_ledger", 1)
+        assert (
+            select.split("SELECT", 1)[1].strip() == f"extras -> '{ABSENT_REASON}' ->> 'closed_at'"
+        )
+        assert f"extras -> '{ABSENT_REASON}' ->> 'closed_at' IS NOT NULL" in where
+        assert "account = %s" in where and params == ("live:public",)

@@ -33,7 +33,16 @@ contract_id, side)`` / ``(account, broker)``, rows written under the OTHER
 canonical prefix (e.g. pre-rename ``live:`` rows on a paper broker) would be
 frozen forever. ``reconcile()`` starts with an idempotent adoption step that
 re-keys them to the current resolved account (collisions are closed, never
-merged — see :meth:`PositionsLedger.reassign_account`).
+merged — see :meth:`PositionsLedger.reassign_account`). The positions re-key
+runs only when the legacy label holds rows, and a ``--dry-run`` adopts nothing
+(#2508: its scar DELETE must not run on every cycle against closed rows).
+
+``--dry-run`` (``absent_policy.write=False``) writes nothing to the ledger: no
+adoption, and the reported positions are counted, never refreshed. A dry run that
+refreshed them while legacy rows awaited adoption created duplicates under the new
+label, which the next real run then collision-closed (#2508 round 2). When legacy
+rows await adoption the dry run says so: a real run adopts them first, so its
+counts can differ from the dry run's.
 """
 
 from __future__ import annotations
@@ -42,8 +51,14 @@ import asyncio
 import logging
 from typing import Any
 
+from sibyl.markets.base import PositionsSnapshot
 from sibyl.positions.ledger import PositionsLedger
-from sibyl.positions.reconcilers.base import Reconciler, ReconcilerResult
+from sibyl.positions.reconcilers.base import (
+    ABSENT_REASON,
+    Reconciler,
+    ReconcilerResult,
+    require_snapshot,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +71,7 @@ _CANONICAL_ACCOUNTS = ("live:equities-alpaca", "broker-paper:equities-alpaca")
 
 class AlpacaReconciler(Reconciler):
     name = "alpaca"
+    dry_run_read_only = True
 
     def __init__(
         self,
@@ -136,6 +152,8 @@ class AlpacaReconciler(Reconciler):
         idempotent (steady state = nothing moved, nothing logged). Runs only
         when ``self.account`` is one of the two canonical derived labels — an
         explicit custom ``account=`` override must never attract foreign rows.
+        The positions side calls ``reassign_account`` only when the legacy label
+        holds rows (``has_rows``); the balances side is unchanged.
         """
         if self.account not in _CANONICAL_ACCOUNTS:
             return
@@ -143,8 +161,13 @@ class AlpacaReconciler(Reconciler):
 
         pos_failed = False
         try:
-            moved, closed = self._ledger.reassign_account(
-                old_account=legacy, new_account=self.account
+            # Only when something sits under the legacy label (#2508): the
+            # re-key's scar DELETE runs inside reassign_account, and a steady
+            # state with nothing to adopt has no reason to run it.
+            moved, closed, held = (
+                self._ledger.reassign_account(old_account=legacy, new_account=self.account)
+                if self._ledger.has_rows(account=legacy)
+                else (0, 0, [])
             )
             if moved or closed:
                 logger.info(
@@ -153,6 +176,15 @@ class AlpacaReconciler(Reconciler):
                     legacy,
                     self.account,
                     closed,
+                )
+            # A held collision needs the operator (#2508 round 3): a run error, so the
+            # run exits non-zero, the webhook fires, and the absent pass judges nothing.
+            for legacy_id, target_id, contract_id, side in held:
+                result.errors.append(
+                    f"legacy account adoption held {contract_id}/{side}: legacy row "
+                    f"id={legacy_id} under {legacy} is open and target row id={target_id} "
+                    f"under {self.account} carries an absent_at_broker stamp; the operator "
+                    "resolves it"
                 )
         except Exception as exc:  # noqa: BLE001 — adoption must never block reconcile
             pos_failed = True
@@ -205,6 +237,24 @@ class AlpacaReconciler(Reconciler):
                 failed_side,
             )
 
+    def _report_pending_adoption(self) -> None:
+        """Under ``--dry-run``: say when legacy rows await adoption (read only)."""
+        if self.account not in _CANONICAL_ACCOUNTS:
+            return
+        legacy = next(a for a in _CANONICAL_ACCOUNTS if a != self.account)
+        try:
+            pending = self._ledger.has_rows(account=legacy)
+        except Exception as exc:  # noqa: BLE001 — a report must not fail the dry run
+            logger.warning("alpaca: dry run: could not read the legacy label %s: %s", legacy, exc)
+            return
+        if pending:
+            logger.warning(
+                "alpaca: dry run: rows under the legacy label %s await adoption into %s; "
+                "a real run adopts them first, so its counts can differ from this dry run's",
+                legacy,
+                self.account,
+            )
+
     # ── reconcile ──────────────────────────────────────────────────────
 
     def cash_balances(self) -> list[tuple[str, str, int]]:
@@ -216,6 +266,18 @@ class AlpacaReconciler(Reconciler):
             logger.debug("alpaca get_balance_cents failed", exc_info=True)
             return []
 
+    def fetch_snapshot(self) -> PositionsSnapshot:
+        """ONE broker read: every position Alpaca reports. Raises on failure.
+
+        ``GET /v2/positions`` is unpaginated: one body lists every open
+        position. A holding that rounds below one share is not a position
+        (int quantity) and comes back in ``dropped``, never silently omitted.
+        The client turns a body that is not a list (a 204, an empty body, an
+        object) into an empty snapshot: the one
+        :class:`~sibyl.positions.reconcilers.base.AbsentPolicy` guards.
+        """
+        return require_snapshot(asyncio.run(self._get_client().get_positions_snapshot()))
+
     def reconcile(self) -> ReconcilerResult:
         from datetime import UTC, datetime
 
@@ -223,30 +285,46 @@ class AlpacaReconciler(Reconciler):
         broker_ts = result.started_at
 
         # Adopt rows stranded under the other realness prefix FIRST — even a
-        # broker-down cycle heals the ledger (adoption needs only PG).
-        self._adopt_legacy_rows(result)
+        # broker-down cycle heals the ledger (adoption needs only PG). A dry run
+        # writes nothing, adoption included (#2508).
+        if self.absent_policy.write:
+            self._adopt_legacy_rows(result)
+        else:
+            self._report_pending_adoption()
 
         try:
-            client = self._get_client()
+            self._get_client()
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"alpaca client init failed: {exc}")
             result.finished_at = datetime.now(UTC)
             return result
 
+        before = self._open_rows_before_fetch(self._ledger, result, account=self.account)
         try:
-            positions = asyncio.run(client.get_positions())
+            snapshot = self.fetch_snapshot()
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"alpaca get_positions failed: {exc}")
             result.finished_at = datetime.now(UTC)
             return result
 
-        for pos in positions:
+        seen = self._seen_with_dropped(snapshot, result, account=self.account)
+        open_keys = {(p.contract_id, p.side) for p in before or ()}
+        for pos in snapshot.positions:
             result.rows_seen += 1
             try:
                 # Side enum is StrEnum with lowercase values; ledger wants upper.
                 side_str = (
                     pos.side.value.upper() if hasattr(pos.side, "value") else str(pos.side).upper()
                 )
+                seen.add((pos.contract_id, side_str))
+                if not self.absent_policy.write:
+                    # --dry-run writes nothing to the ledger (#2508 round 2): count
+                    # what a real run would refresh, and refresh nothing.
+                    if (pos.contract_id, side_str) in open_keys:
+                        result.rows_would_update += 1
+                    else:
+                        result.rows_would_insert += 1
+                    continue
                 qty = int(pos.quantity)
                 # Apply the contract multiplier (options ×100) so an option's
                 # basis isn't understated 100× vs IBKR for the same economic
@@ -284,6 +362,8 @@ class AlpacaReconciler(Reconciler):
                     extras={
                         "avg_entry_cents": int(pos.avg_entry_cents),
                         "asset_class": asset_class,
+                        # reported again: clear a stamp an earlier run left (#2508)
+                        ABSENT_REASON: None,
                     },
                 )
                 updated = self._ledger.apply_broker_truth(
@@ -315,5 +395,8 @@ class AlpacaReconciler(Reconciler):
                 logger.warning("alpaca reconciler: %s", msg)
                 result.errors.append(msg)
 
+        self._reconcile_absent(
+            self._ledger, result, account=self.account, seen=seen, ts=broker_ts, before=before
+        )
         result.finished_at = datetime.now(UTC)
         return result

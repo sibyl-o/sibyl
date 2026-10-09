@@ -16,7 +16,36 @@ Usage:
     positions-reconcile --only paper           # paper only
     positions-reconcile --only alpaca,kalshi   # subset
     positions-reconcile --only ibkr            # IBKR only (Stream 5)
-    positions-reconcile --dry-run              # don't write the lesson
+    positions-reconcile --dry-run              # read only: write NOTHING, report
+    positions-reconcile --confirm-empty live:public=13   # that account IS flat (13 rows)
+    positions-reconcile --confirm-bulk broker-paper:equities-alpaca=61  # close the 61 reviewed
+
+Rows the broker stopped reporting (#2508). On a COMPLETE broker snapshot (the
+fetch and every row's write succeeded) the Public and Alpaca reconcilers find
+the account's open rows, read BEFORE the fetch, that the broker omitted. A
+holding the int-quantity parse drops (a sub-share remainder) counts as held and
+is listed as ``[dropped]``; a position listed at quantity 0 is not a holding.
+Unarmed (the default), each absent row is stamped ``extras.absent_at_broker``
+and keeps its quantity. The close is armed by the operator with
+``SIBYL_RECONCILE_CLOSE_ABSENT=1`` in the unit's environment. A row another
+writer touched after the run's ledger read is never closed on that run
+(``skipped_changed``).
+
+Two operator confirmations, each bound to the count a ``--dry-run`` printed:
+- An EMPTY snapshot never acts unless ``--confirm-empty ACCOUNT=N`` names the
+  account with N = its open rows; any other count is refused.
+- An account's closes within 24 h stay at most max(3, 25% of its open rows at
+  the window's start); past that, the rows are stamped ``held: bulk`` and none
+  closes, unless ``--confirm-bulk ACCOUNT=N`` names the account with N = the
+  rows absent. The run then closes them only if it finds exactly N absent;
+  any other count holds them all (``held: confirm_mismatch``) and prints the
+  difference. The dry run prints the exact argument to pass.
+
+``--dry-run`` is READ-ONLY for the ledger (changed in #2508 round 2: it used to
+refresh the rows the broker reports). Public and Alpaca run without writing and
+report what a real run would update, insert, close or hold; they also skip the
+Alpaca legacy-account adoption. Paper, Kalshi and IBKR have no read-only mode,
+so a dry run skips them. It writes no lesson, cash or NAV point.
 """
 
 from __future__ import annotations
@@ -24,12 +53,126 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import sys
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger("positions_reconcile")
+
+#: Present and "1" in the unit's environment: close rows absent at the broker.
+ARM_CLOSE_ENV = "SIBYL_RECONCILE_CLOSE_ABSENT"
+
+
+def account_count(value: str) -> tuple[str, int]:
+    """``ACCOUNT=N`` for ``--confirm-empty`` / ``--confirm-bulk``: N is the dry run's count."""
+    account, sep, n = value.rpartition("=")
+    if not sep or not account or not (n.isascii() and n.isdigit()):
+        raise argparse.ArgumentTypeError(
+            f"expected ACCOUNT=N, N the count a --dry-run printed for ACCOUNT; got {value!r}"
+        )
+    return account, int(n)
+
+
+def _by_account(pairs: list[tuple[str, int]], flag: str) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for account, n in pairs:
+        if account in out:
+            raise ValueError(f"{flag} names {account} twice")
+        out[account] = n
+    return out
+
+
+def absent_policy(
+    *,
+    dry_run: bool,
+    confirm_empty: list[tuple[str, int]],
+    confirm_bulk: list[tuple[str, int]] | None = None,
+    environ: Any = os.environ,
+) -> Any:
+    """The run's :class:`AbsentPolicy`: a dry run writes nothing, the env var arms the close."""
+    from sibyl.positions.reconcilers.base import AbsentPolicy
+
+    return AbsentPolicy(
+        write=not dry_run,
+        close=environ.get(ARM_CLOSE_ENV, "") == "1",
+        confirm_empty=_by_account(confirm_empty, "--confirm-empty"),
+        confirm_bulk=_by_account(confirm_bulk or [], "--confirm-bulk"),
+    )
+
+
+def _hint(account: str, j: dict[str, Any], policy: Any) -> str | None:
+    """What the operator can do about an account's held or refused rows, or None."""
+    n, named = j["absent"], j.get("confirmed")
+    if j.get("refused_empty"):
+        if named is None:
+            return (
+                f"[absent] {account}: the broker returned 0 positions: nothing closes; if the "
+                f"account IS flat, --confirm-empty {account}={n}"
+            )
+        return (
+            f"[absent] {account}: --confirm-empty {account}={named} was reviewed, this run has "
+            f"{n} open rows ({n - named:+d}): refused"
+        )
+    if j.get("hold") == "confirm_mismatch":
+        return (
+            f"[absent] {account}: --confirm-bulk {account}={named} was reviewed, this run finds "
+            f"{n} absent ({n - named:+d}): nothing closed; run a new --dry-run"
+        )
+    if j.get("hold") != "bulk":
+        return None
+    over = (
+        f"[absent] {account}: {n} of {j['open_rows']} open rows absent, with "
+        f"{j['closed_in_window']} closed in the last 24 h, over the bulk limit {j['bulk_limit']}"
+    )
+    if not policy.write:
+        return f"{over}: a confirmed close takes --confirm-bulk {account}={n}"
+    if policy.close:
+        return f"{over}: nothing closed; after a --dry-run: --confirm-bulk {account}={n}"
+    return (
+        f"{over}: the close is not armed; an armed close of these rows would also need "
+        f"--confirm-bulk {account}={n}"
+    )
+
+
+def _report_absent(results: list[Any], policy: Any) -> None:
+    """Per account: the rows absent at the broker, what happened to each, ids and values."""
+    if not policy.write:
+        mode = "dry run: nothing written"
+    elif policy.close:
+        mode = "close armed"
+    else:
+        mode = f"close not armed, stamped only; {ARM_CLOSE_ENV}=1 arms it"
+    by_account: dict[str, list[dict[str, Any]]] = {}
+    judged: dict[str, dict[str, Any]] = {}
+    for r in results:
+        for d in getattr(r, "dropped", []):
+            print(
+                f"[dropped] {d['account']}: {d['contract_id']}/{d['side']} "
+                f"raw_quantity={d['raw_quantity']} ({d['reason']}): counted as held, row unchanged"
+            )
+        judged.update(getattr(r, "absent_accounts", {}))
+        for e in r.absent:
+            by_account.setdefault(e["account"], []).append(e)
+    for account, entries in sorted(by_account.items()):
+        value = sum(e["value_cents"] or 0 for e in entries)
+        actions = dict(sorted(Counter(e["action"] for e in entries).items()))
+        print(
+            f"[absent] {account}: {len(entries)} absent at broker, "
+            f"value_cents={value} {actions} ({mode})"
+        )
+        hint = _hint(account, judged[account], policy) if account in judged else None
+        if hint:
+            print(hint)
+        for e in entries:
+            expired = " expired" if e.get("expired") else ""
+            print(
+                f"[absent]   {e['action']} id={e['id']} {e['contract_id']}/{e['side']} "
+                f"qty={e['qty']} mark_cents={e['mark_cents']} value_cents={e['value_cents']}"
+                f"{expired} last_seen={e['last_seen_at_broker']}"
+            )
 
 
 def _build_reconcilers(only: set[str] | None) -> list[Any]:
@@ -270,7 +413,29 @@ def main() -> int:
     p.add_argument(
         "--dry-run",
         action="store_true",
-        help="don't write the outcome lesson",
+        help="READ-ONLY for the ledger (it used to refresh the reported rows): Public and "
+        "Alpaca report what a real run would update, insert, close or hold, and print the "
+        "confirmation to pass; paper, Kalshi and IBKR are skipped (they cannot run without "
+        "writing). No lesson, cash or NAV point",
+    )
+    p.add_argument(
+        "--confirm-empty",
+        action="append",
+        default=[],
+        type=account_count,
+        metavar="ACCOUNT=N",
+        help="the operator confirms ACCOUNT is flat: an EMPTY broker snapshot closes its "
+        "rows only if they number exactly N, the dry run's count (repeatable)",
+    )
+    p.add_argument(
+        "--confirm-bulk",
+        action="append",
+        default=[],
+        type=account_count,
+        metavar="ACCOUNT=N",
+        help="close ACCOUNT's absent rows past the 24 h bulk limit, only if this run finds "
+        "exactly N absent, the count a --dry-run printed; any other count closes none "
+        "(repeatable)",
     )
     args = p.parse_args()
 
@@ -293,14 +458,30 @@ def main() -> int:
     except Exception:  # noqa: BLE001
         bal_ledger = None
 
+    try:
+        policy = absent_policy(
+            dry_run=args.dry_run, confirm_empty=args.confirm_empty, confirm_bulk=args.confirm_bulk
+        )
+    except ValueError as exc:
+        p.error(str(exc))
     results = []
     for rec in reconcilers:
+        if args.dry_run and not getattr(rec, "dry_run_read_only", False):
+            print(f"[{rec.name}] skipped: a --dry-run writes nothing, and it cannot run read-only")
+            continue
+        rec.absent_policy = policy
         result = rec.reconcile()
         results.append(result)
+        would = (
+            f" would_update={result.rows_would_update} would_insert={result.rows_would_insert}"
+            if args.dry_run
+            else ""
+        )
         print(
-            f"[{rec.name}] seen={result.rows_seen} updated={result.rows_updated} "
+            f"[{rec.name}] seen={result.rows_seen} updated={result.rows_updated}{would} "
             f"errors={len(result.errors)} duration={result.duration_s:.2f}s"
         )
+    _report_absent(results, policy)
 
     # Cash pass: FRESH reconciler instances. reconcile()'s asyncio.run() closes
     # the event loop the broker client's async session was bound to, so calling

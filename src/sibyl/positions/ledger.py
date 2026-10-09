@@ -340,6 +340,88 @@ class PositionsLedger:
             )
             return bool(cur.rowcount > 0)
 
+    def merge_extras(
+        self,
+        *,
+        account: str,
+        contract_id: str,
+        side: str,
+        extras: dict[str, Any],
+        expected_version: int | None = None,
+    ) -> bool:
+        """Merge ``extras`` into one row's JSONB, touching nothing else but ``version``.
+
+        For an annotation such as a reconciler's ``absent_at_broker`` stamp
+        (#2508): unlike :meth:`upsert` it leaves the quantities, the basis and
+        ``local_updated_ts`` as they were. With ``expected_version`` the write is
+        a compare-and-set: it lands only if no write has bumped the row's version
+        since the caller read it. Returns True iff a row was written.
+        """
+        cas_predicate = "" if expected_version is None else "AND version = %s"
+        params: tuple[Any, ...] = (json.dumps(extras), account, contract_id, side)
+        if expected_version is not None:
+            params += (expected_version,)
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"""
+                UPDATE positions_ledger SET
+                    extras = positions_ledger.extras || %s::jsonb,
+                    version = positions_ledger.version + 1
+                WHERE account = %s AND contract_id = %s AND side = %s
+                {cas_predicate}
+                """,
+                params,
+            )
+            return bool(cur.rowcount > 0)
+
+    def close_absent(
+        self,
+        *,
+        account: str,
+        contract_id: str,
+        side: str,
+        source: str,
+        extras: dict[str, Any],
+        ts: datetime,
+        expected_version: int,
+    ) -> bool:
+        """Close one row in place, in ONE statement, iff its version is still ``expected_version``.
+
+        The positions reconcilers' close of a row the broker no longer reports
+        (#2508). Both quantity/basis pairs go to 0, ``broker_reconciled_ts`` is
+        ``ts``, ``extras`` (the stamp holding the pre-close values) is merged, and
+        the mark columns are left as they were. One UPDATE: there is no state in
+        which the local half is closed and the broker half is not, so a retry
+        after a failure reads the row exactly as it was.
+
+        The version gate is the concurrency guard: a row any writer touched after
+        the caller's read (a concurrent reconcile confirming it, a trade) is not
+        closed. Returns True iff the row was closed.
+        """
+        if side not in VALID_SIDES:
+            raise ValueError(f"unknown side {side!r}; expected one of {sorted(VALID_SIDES)}")
+        if not source:
+            raise ValueError("source must be non-empty (use a stable identifier for the writer)")
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE positions_ledger SET
+                    local_qty = 0,
+                    local_basis_cents = 0,
+                    local_updated_ts = now(),
+                    local_source = %s,
+                    broker_qty = 0,
+                    broker_basis_cents = 0,
+                    broker_reconciled_ts = %s,
+                    extras = positions_ledger.extras || %s::jsonb,
+                    version = positions_ledger.version + 1
+                WHERE account = %s AND contract_id = %s AND side = %s
+                  AND version = %s
+                """,
+                (source, ts, json.dumps(extras), account, contract_id, side, expected_version),
+            )
+            return bool(cur.rowcount > 0)
+
     def close(
         self,
         *,
@@ -370,7 +452,9 @@ class PositionsLedger:
         assert isinstance(version, int)  # default path; narrows the union for mypy
         return version
 
-    def reassign_account(self, *, old_account: str, new_account: str) -> tuple[int, int]:
+    def reassign_account(
+        self, *, old_account: str, new_account: str
+    ) -> tuple[int, int, list[tuple[int, int, str, str]]]:
         """Re-key every row under ``old_account`` to ``new_account``.
 
         Legacy-prefix adoption (2026-07-17 RC-1 follow-up): the Alpaca account
@@ -400,14 +484,29 @@ class PositionsLedger:
         real source rows would then fall through to the close and be
         destroyed. Scars carry no money; deleting them keeps the move guard
         truthful. (Supersedes the earlier keep-the-$0-scar position — data
-        integrity wins over history cosmetics.)
+        integrity wins over history cosmetics.) A row a positions reconciler
+        CLOSED as absent at the broker (#2508) is all-zero too, but it is not a
+        scar: its ``extras.absent_at_broker`` stamp is the only record of the
+        pre-close quantities, so a row carrying a non-null stamp is never
+        deleted.
 
-        Idempotent: steady state returns ``(0, 0)`` and logs nothing.
+        Held collisions (#2508 round 2): such a stamped row under the target key
+        still blocks a legacy row's move, and zeroing the OPEN legacy row there
+        would close the position under both labels while the broker may still
+        hold it (a sub-share answer writes nothing that would reopen it). So a
+        legacy row whose target row carries a stamp OBJECT is not
+        collision-closed: both rows are left as they are, and an ERROR names both
+        ids for the operator. It stays under the legacy label (and is logged
+        again every run) until the operator resolves it. The held pairs are also
+        returned (round 3), so the caller can make each one a run error.
 
-        Returns ``(n_moved, n_collisions_closed)``.
+        Idempotent: steady state returns ``(0, 0, [])`` and logs nothing.
+
+        Returns ``(n_moved, n_collisions_closed, held)``: ``held`` lists each held
+        collision as ``(legacy_id, target_id, contract_id, side)``, in neither count.
         """
         if old_account == new_account:
-            return (0, 0)
+            return (0, 0, [])
         with self._db.transaction() as conn, conn.cursor() as cur:
             # Serialize adoption across processes (merge-gate A). xact lock —
             # released automatically at commit/rollback.
@@ -415,7 +514,8 @@ class PositionsLedger:
                 "SELECT pg_advisory_xact_lock(hashtext(%s))",
                 (_ADOPTION_LOCK_KEY,),
             )
-            # Scar hygiene (merge-gate B) — see docstring.
+            # Scar hygiene (merge-gate B) — see docstring. The key literal is
+            # reconcilers.base.ABSENT_REASON (a unit test pins the two together).
             cur.execute(
                 """
                 DELETE FROM positions_ledger
@@ -423,6 +523,7 @@ class PositionsLedger:
                   AND local_qty = 0 AND local_basis_cents = 0
                   AND COALESCE(broker_qty, 0) = 0
                   AND COALESCE(broker_basis_cents, 0) = 0
+                  AND COALESCE(jsonb_typeof(extras -> 'absent_at_broker'), 'null') = 'null'
                 """,
                 (old_account, new_account),
             )
@@ -445,11 +546,12 @@ class PositionsLedger:
             )
             moved = int(cur.rowcount or 0)
             # Collisions: whatever remains non-zero under the old key has a
-            # counterpart under the new key. Close (zero) it — never merge.
-            # The prev CTE snapshots the PRE-zero amounts for the audit log
-            # (a bare RETURNING on UPDATE yields the post-update zeros); the
-            # <> 0 guard is redundant after the scar DELETE but kept as
-            # defense in depth.
+            # counterpart under the new key. Close (zero) it — never merge —
+            # unless that counterpart carries an absent_at_broker stamp: then
+            # it is HELD (statement 4). The prev CTE snapshots the PRE-zero
+            # amounts for the audit log (a bare RETURNING on UPDATE yields the
+            # post-update zeros); the <> 0 guard is redundant after the scar
+            # DELETE but kept as defense in depth.
             cur.execute(
                 """
                 WITH prev AS (
@@ -460,6 +562,13 @@ class PositionsLedger:
                       AND (local_qty <> 0 OR local_basis_cents <> 0
                            OR COALESCE(broker_qty, 0) <> 0
                            OR COALESCE(broker_basis_cents, 0) <> 0)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM positions_ledger t
+                          WHERE t.account = %s
+                            AND t.contract_id = positions_ledger.contract_id
+                            AND t.side = positions_ledger.side
+                            AND jsonb_typeof(t.extras -> 'absent_at_broker') = 'object'
+                      )
                     FOR UPDATE
                 )
                 UPDATE positions_ledger SET
@@ -474,9 +583,39 @@ class PositionsLedger:
                           prev.local_basis_cents, prev.broker_qty,
                           prev.broker_basis_cents
                 """,
-                (old_account,),
+                (old_account, new_account),
             )
             collided = cur.fetchall() or []
+            # The held collisions, for the operator: both ids.
+            cur.execute(
+                """
+                SELECT o.id, t.id, o.contract_id, o.side, o.local_qty, o.broker_qty
+                FROM positions_ledger o
+                JOIN positions_ledger t
+                  ON t.account = %s AND t.contract_id = o.contract_id AND t.side = o.side
+                WHERE o.account = %s
+                  AND (o.local_qty <> 0 OR o.local_basis_cents <> 0
+                       OR COALESCE(o.broker_qty, 0) <> 0
+                       OR COALESCE(o.broker_basis_cents, 0) <> 0)
+                  AND jsonb_typeof(t.extras -> 'absent_at_broker') = 'object'
+                """,
+                (new_account, old_account),
+            )
+            held = cur.fetchall() or []
+        for legacy_id, target_id, contract_id, side, lq, bq in held:
+            logger.error(
+                "positions_ledger: adoption HELD %s/%s for the operator: legacy row id=%s "
+                "under %s is open (local_qty=%s broker_qty=%s) and target row id=%s under %s "
+                "carries an absent_at_broker stamp; neither row was changed",
+                contract_id,
+                side,
+                legacy_id,
+                old_account,
+                lq,
+                bq,
+                target_id,
+                new_account,
+            )
         for contract_id, side, lq, lb, bq, bb in collided:
             logger.warning(
                 "positions_ledger: %s/%s already exists under %s — closed the "
@@ -492,9 +631,39 @@ class PositionsLedger:
                 bq,
                 bb,
             )
-        return (moved, len(collided))
+        return (moved, len(collided), [(h[0], h[1], h[2], h[3]) for h in held])
 
     # ── reads ──────────────────────────────────────────────────────────
+
+    def absent_close_times(self, *, account: str) -> list[str]:
+        """The ``closed_at`` of every ``absent_at_broker`` stamp under ``account``, raw.
+
+        The positions reconcilers count an account's closes within their rolling
+        window from these (#2508 round 2); the window test is theirs. A row whose
+        stamp has no ``closed_at`` (stamped but never closed) is not listed. The key
+        literal is ``reconcilers.base.ABSENT_REASON`` (a unit test pins the two).
+        """
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT extras -> 'absent_at_broker' ->> 'closed_at'
+                FROM positions_ledger
+                WHERE account = %s
+                  AND extras -> 'absent_at_broker' ->> 'closed_at' IS NOT NULL
+                """,
+                (account,),
+            )
+            return [str(r[0]) for r in cur.fetchall() or []]
+
+    def has_rows(self, *, account: str) -> bool:
+        """Whether ANY row, open or closed, sits under ``account``."""
+        with self._db.transaction() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM positions_ledger WHERE account = %s)",
+                (account,),
+            )
+            row = cur.fetchone()
+            return bool(row and row[0])
 
     def get(self, *, account: str, contract_id: str, side: str) -> Position | None:
         with self._db.transaction() as conn, conn.cursor() as cur:

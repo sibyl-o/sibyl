@@ -265,6 +265,21 @@ class TestGetPositions:
         positions = await client.get_positions()
         assert positions == []
 
+    @pytest.mark.asyncio
+    async def test_the_snapshot_reports_the_fractional_holding_it_drops(self):
+        """#2508: XOM (0.15 shares) is not a Position, but Public holds it. The
+        snapshot names it, so the reconciler never reads it as absent at the broker."""
+        client, mock_sdk = _make_client_with_mock()
+        mock_sdk.get_portfolio.return_value = _make_portfolio()
+
+        snap = await client.get_positions_snapshot()
+
+        assert [p.contract_id for p in snap.positions] == ["AAPL"]
+        assert [(d.contract_id, d.side, d.raw_quantity) for d in snap.dropped] == [
+            ("XOM", Side.BUY, "0.15")
+        ]
+        assert snap.raw_count == 2
+
 
 # ============================================================
 # Get Balance

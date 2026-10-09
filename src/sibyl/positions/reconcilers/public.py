@@ -16,7 +16,10 @@ Auth: ``PUBLIC_API_SECRET`` + ``PUBLIC_ACCOUNT_ID`` from the environment. Does
 NOT raise on credential/network failure — errors accumulate in
 :class:`ReconcilerResult.errors`.
 
-Default account label: ``"live:public"``.
+Default account label: :data:`DEFAULT_ACCOUNT` (``"live:public"``).
+
+``--dry-run`` (``absent_policy.write=False``) writes nothing to the ledger: the
+reported positions are counted, never refreshed (#2508).
 """
 
 from __future__ import annotations
@@ -25,21 +28,31 @@ import asyncio
 import logging
 from typing import Any
 
+from sibyl.markets.base import PositionsSnapshot
 from sibyl.positions.ledger import PositionsLedger
-from sibyl.positions.reconcilers.base import Reconciler, ReconcilerResult
+from sibyl.positions.reconcilers.base import (
+    ABSENT_REASON,
+    Reconciler,
+    ReconcilerResult,
+    require_snapshot,
+)
 
 logger = logging.getLogger(__name__)
+
+#: The account label a ``PublicReconciler`` writes under unless told otherwise.
+DEFAULT_ACCOUNT = "live:public"
 
 
 class PublicReconciler(Reconciler):
     name = "public"
+    dry_run_read_only = True
 
     def __init__(
         self,
         *,
         client: Any | None = None,
         ledger: PositionsLedger | None = None,
-        account: str = "live:public",
+        account: str = DEFAULT_ACCOUNT,
     ) -> None:
         # client is `Any` so tests can pass a MagicMock without dragging the
         # Public SDK import path into the test surface.
@@ -58,6 +71,18 @@ class PublicReconciler(Reconciler):
         self._client = PublicClient(auth=PublicAuth.from_env())
         return self._client
 
+    def fetch_snapshot(self) -> PositionsSnapshot:
+        """ONE broker read: every position Public reports. Raises on failure.
+
+        What it returns is the whole account: ``get_portfolio`` is a single
+        unpaginated snapshot. A sub-share holding is not a position (int
+        quantity) and comes back in ``dropped``, never silently omitted. A
+        portfolio whose ``positions`` field is missing comes back as an empty
+        snapshot, the one :class:`~sibyl.positions.reconcilers.base.AbsentPolicy`
+        guards.
+        """
+        return require_snapshot(asyncio.run(self._get_client().get_positions_snapshot()))
+
     def reconcile(self) -> ReconcilerResult:
         from datetime import UTC, datetime
 
@@ -65,25 +90,37 @@ class PublicReconciler(Reconciler):
         broker_ts = result.started_at
 
         try:
-            client = self._get_client()
+            self._get_client()
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"public client init failed: {exc}")
             result.finished_at = datetime.now(UTC)
             return result
 
+        before = self._open_rows_before_fetch(self._ledger, result, account=self.account)
         try:
-            positions = asyncio.run(client.get_positions())
+            snapshot = self.fetch_snapshot()
         except Exception as exc:  # noqa: BLE001
             result.errors.append(f"public get_positions failed: {exc}")
             result.finished_at = datetime.now(UTC)
             return result
 
-        for pos in positions:
+        seen = self._seen_with_dropped(snapshot, result, account=self.account)
+        open_keys = {(p.contract_id, p.side) for p in before or ()}
+        for pos in snapshot.positions:
             result.rows_seen += 1
             try:
                 side_str = (
                     pos.side.value.upper() if hasattr(pos.side, "value") else str(pos.side).upper()
                 )
+                seen.add((pos.contract_id, side_str))
+                if not self.absent_policy.write:
+                    # --dry-run writes nothing to the ledger (#2508 round 2): count
+                    # what a real run would refresh, and refresh nothing.
+                    if (pos.contract_id, side_str) in open_keys:
+                        result.rows_would_update += 1
+                    else:
+                        result.rows_would_insert += 1
+                    continue
                 qty = int(pos.quantity)
                 # Contract multiplier (options ×100); equities/crypto ×1.
                 multiplier = int(getattr(pos, "multiplier", 1) or 1)
@@ -110,6 +147,8 @@ class PublicReconciler(Reconciler):
                     extras={
                         "avg_entry_cents": int(pos.avg_entry_cents),
                         "asset_class": asset_class,
+                        # reported again: clear a stamp an earlier run left (#2508)
+                        ABSENT_REASON: None,
                     },
                 )
                 updated = self._ledger.apply_broker_truth(
@@ -140,5 +179,8 @@ class PublicReconciler(Reconciler):
                 logger.warning("public reconciler: %s", msg)
                 result.errors.append(msg)
 
+        self._reconcile_absent(
+            self._ledger, result, account=self.account, seen=seen, ts=broker_ts, before=before
+        )
         result.finished_at = datetime.now(UTC)
         return result
