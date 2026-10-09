@@ -692,3 +692,84 @@ def test_a_failed_account_read_is_that_accounts_error_and_hides_nothing_else():
     assert failed.headline.startswith(f"{BPAPER}: equity not checked, the read failed")
     assert failed.measured["equity_compared"] == 0
     assert live.headline.startswith("live:equities-alpaca") and live.severity is Severity.CRITICAL
+
+
+# ── per id: opposite errors cannot net out (#2508 round-1 SHOULD, on #2509's signs) ──
+
+
+def _long_and_short(long_mark: int, short_mark: int) -> tuple[list[Any], list[BrokerPosition]]:
+    """A long and a short leg, each 10,000c at the broker: net 0, gross 20,000c (tol 400c)."""
+    rows = [
+        SimpleNamespace(account=BPAPER, contract_id="L", side="BUY", local_qty=1, mark_cents=long_mark),
+        SimpleNamespace(account=BPAPER, contract_id="S", side="SELL", local_qty=1, mark_cents=short_mark),
+    ]  # fmt: skip
+    broker = [
+        BrokerPosition(contract_id="L", side=Side.BUY, quantity=1, avg_entry_cents=1, current_price_cents=10_000),
+        BrokerPosition(contract_id="S", side=Side.SELL, quantity=1, avg_entry_cents=1, current_price_cents=10_000),
+    ]  # fmt: skip
+    return rows, broker
+
+
+def test_two_marks_stale_the_same_way_on_a_long_and_a_short_do_not_net_out():
+    """Both ledger marks high (600c, 700c): signed, the long is +600 and the short -700,
+    so the net gap is -100c, inside the 400c tolerance. Per id the gaps sum to 1,300c,
+    and the ids are named largest first."""
+    rows, broker = _long_and_short(10_600, 10_700)
+    f = pvb.compare(BPAPER, rows, broker)
+    assert f.measured["value_gap_cents"] == -100
+    assert f.measured["value_gap_by_id_cents"] == 1_300
+    assert f.measured["value_mismatch"] == [
+        "S/SELL: ledger -10700c broker -10000c",
+        "L/BUY: ledger 10600c broker 10000c",
+    ]
+    assert f.severity is Severity.WARN
+    assert "S/SELL: ledger -10700c broker -10000c, L/BUY: ledger 10600c" in f.headline
+
+
+@pytest.mark.parametrize(
+    ("long_mark", "severity"), [(10_200, Severity.OK), (10_201, Severity.WARN)]
+)
+def test_the_per_id_bound_is_inclusive_on_the_sum_of_the_id_gaps(long_mark, severity):
+    """The short's mark is 200c high (gap -200), the long's 200c or 201c high: the net
+    gap is 0 or 1c, so only the per-id sum (400c or 401c, tolerance 400c) can decide."""
+    rows, broker = _long_and_short(long_mark, 10_200)
+    f = pvb.compare(BPAPER, rows, broker)
+    assert f.measured["value_gap_cents"] == long_mark - 10_200
+    assert f.measured["value_gap_by_id_cents"] == long_mark - 10_000 + 200
+    assert f.measured["value_tolerance_cents"] == 400
+    assert f.severity is severity
+
+
+def test_a_per_id_mismatch_on_real_capital_is_critical():
+    rows, broker = _long_and_short(10_600, 10_600)
+    for r in rows:
+        r.account = LIVE
+    assert pvb.compare(LIVE, rows, broker).severity is Severity.CRITICAL
+
+
+def test_a_sub_share_holding_does_not_soften_a_per_id_mismatch():
+    """DB-01 round 2's untracked sub-share WARN is for an account where everything else
+    matches: a per-id value mismatch beside it (net gap -100c, inside the 400c
+    tolerance) stays CRITICAL on real capital and names the ids."""
+    xom = [DroppedPosition(contract_id="XOM", side=Side.BUY, raw_quantity="0.15")]
+    rows, broker = _long_and_short(10_600, 10_700)
+    for r in rows:
+        r.account = LIVE
+    f = pvb.compare(LIVE, rows, broker, dropped=xom)
+    assert f.measured["value_gap_cents"] == -100
+    assert f.severity is Severity.CRITICAL
+    assert "S/SELL: ledger -10700c broker -10000c" in f.headline
+    # Must-survive control: the same holding with the ids inside the tolerance is the WARN.
+    rows, broker = _long_and_short(10_100, 10_000)
+    for r in rows:
+        r.account = LIVE
+    f = pvb.compare(LIVE, rows, broker, dropped=xom)
+    assert f.severity is Severity.WARN and "not tracked (by design)" in f.headline
+
+
+def test_ids_inside_the_tolerance_are_listed_but_do_not_fail():
+    """Must-survive control: a gap within the tolerance is measured, not a finding."""
+    rows, broker = _long_and_short(10_100, 10_000)
+    f = pvb.compare(BPAPER, rows, broker)
+    assert f.measured["value_mismatch"] == ["L/BUY: ledger 10100c broker 10000c"]
+    assert f.severity is Severity.OK

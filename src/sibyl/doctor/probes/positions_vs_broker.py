@@ -20,8 +20,12 @@ own ``fetch_snapshot``, so both read the same client output):
   one rule: a short leg is negative (#2509, M2). The ledger's marks are as old as the
   last reconcile (a 10-minute timer), so the gap may be up to ``VALUE_TOLERANCE_BPS`` of
   the broker's GROSS value (a long and a short net to 0 but both marks age), and at
-  least ``VALUE_TOLERANCE_FLOOR_CENTS``. A row unpriced on BOTH sides adds 0 to both
-  sums, so it is listed in ``unpriced``: the value check cannot see it.
+  least ``VALUE_TOLERANCE_FLOOR_CENTS``. Per id the same signed values are compared
+  too: the sum of the absolute per-id gaps (``value_gap_by_id_cents``) must fit the same
+  tolerance, so per-id errors of opposite sign cannot net out (two longs marked off in
+  opposite directions, or a long and a short marked off the same way); past it each id
+  is named in ``value_mismatch``. A row unpriced on BOTH sides adds 0 to both sums, so it is
+  listed in ``unpriced``: the value check cannot see it.
 
 AND, per Alpaca account, from ONE ``GET /v2/account`` read (#2509, M3, live-02): the
 stored cash row plus the ledger's signed value, which nav.py shows as that account's
@@ -101,6 +105,15 @@ def _ledger_values(rows: Sequence[Any]) -> list[int]:
     ]
 
 
+def _ledger_value_cents(row: Any) -> int:
+    """One ledger row's signed value at its mark; 0 when unmarked, as in the ledger sum."""
+    from sibyl.positions.ledger import position_value_cents
+
+    if row.mark_cents is None:
+        return 0
+    return position_value_cents(row.side, row.mark_cents, row.local_qty)
+
+
 def _tolerance(values: Sequence[int]) -> int:
     return max(
         VALUE_TOLERANCE_FLOOR_CENTS, sum(abs(v) for v in values) * VALUE_TOLERANCE_BPS // 10_000
@@ -158,6 +171,19 @@ def compare(
     broker_value = sum(broker_values)
     gap = ledger_value - broker_value
     tolerance = _tolerance(broker_values)
+    # Per id, on signed values: the SUM of the absolute per-id gaps must fit the same
+    # gross tolerance, so per-id errors of opposite sign cannot cancel in the net gap
+    # (#2508 round-1 SHOULD, deferred to #2509).
+    by_id = {
+        f"{c}/{s}": (_ledger_value_cents(led[c, s]), _broker_value_cents(brk[c, s]))
+        for c, s in led.keys() & brk.keys()
+    }
+    id_gap = sum(abs(lv - bv) for lv, bv in by_id.values())
+    value_ids = [
+        f"{k}: ledger {lv}c broker {bv}c"
+        for k, (lv, bv) in sorted(by_id.items(), key=lambda kv: (-abs(kv[1][0] - kv[1][1]), kv[0]))
+        if lv != bv
+    ]
     measured: dict[str, Any] = {
         "ledger_open_rows": len(ledger_rows),
         "broker_positions": len(broker),
@@ -166,6 +192,8 @@ def compare(
         "ledger_value_cents": ledger_value,
         "broker_value_cents": broker_value,
         "value_tolerance_cents": tolerance,
+        "value_gap_by_id_cents": id_gap,
+        "value_mismatch": value_ids,
         "only_in_ledger": only_ledger,
         "only_at_broker": only_broker,
         "qty_mismatch": qty,
@@ -178,6 +206,7 @@ def compare(
         len(ledger_rows) == len(broker) == raw - len(untracked)
         and not (only_ledger or only_broker or qty or dropped_rows)
         and abs(gap) <= tolerance
+        and id_gap <= tolerance
     )
     if matched and not unpriced and untracked:
         return Finding(
@@ -212,7 +241,14 @@ def compare(
             measured=measured,
             inferred="a row with no mark and no broker price adds 0 to both value sums",
         )
-    ids = only_ledger + only_broker + qty + dropped_ids + [f"{u}: unpriced" for u in unpriced]
+    ids = (
+        only_ledger
+        + only_broker
+        + qty
+        + dropped_ids
+        + (value_ids if id_gap > tolerance else [])
+        + [f"{u}: unpriced" for u in unpriced]
+    )
     shown = ", ".join(ids[:5]) + (f" +{len(ids) - 5} more" if len(ids) > 5 else "")
     return Finding(
         probe=_NAME,
@@ -228,7 +264,8 @@ def compare(
             "an only_in_ledger row is absent at the broker yet still counted at its last "
             "mark; a dropped_by_parse holding is held at the broker in a quantity the int "
             "parse cannot represent, so its row is left as it was; a value gap past the "
-            "tolerance that no id explains is a mark or multiplier error"
+            "tolerance that no id explains is a mark or multiplier error; a value_mismatch "
+            "past it whose net gap is small is per-id errors of opposite sign netting out"
         ),
         remedy=(
             "scripts/positions_reconcile.py --dry-run lists the rows absent at the broker; "
