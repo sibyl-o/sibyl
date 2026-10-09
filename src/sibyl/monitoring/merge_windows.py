@@ -48,26 +48,36 @@ def quiet_window_at(now: datetime) -> QuietWindow | None:
     """The quiet window ``now`` falls in, or None. ``now`` must be timezone-aware."""
     from zoneinfo import ZoneInfo
 
+    from sibyl.civil import Basis, civil_day
+
     if now.tzinfo is None:
         raise ValueError("quiet_window_at needs a timezone-aware instant")
     utc = now.astimezone(UTC)
-    day_start = datetime.combine(utc.date(), DAILY_START_UTC, tzinfo=UTC)
-    day_end = datetime.combine(utc.date(), DAILY_END_UTC, tzinfo=UTC)
+    # An internal policy window with no venue behind it, so its day is declared UTC.
+    day = civil_day(utc, Basis.INTERNAL_UTC)
+    day_start = datetime.combine(day, DAILY_START_UTC, tzinfo=UTC)
+    day_end = datetime.combine(day, DAILY_END_UTC, tzinfo=UTC)
     if day_start <= utc < day_end:
         return QuietWindow("the daily 12:30-17:00Z quiet window", day_start, day_end)
 
     zone = ZoneInfo(WEEKLY_TZ)
     local = utc.astimezone(zone)
     if local.weekday() == _SUNDAY:
-        sunday = local.date()
+        sunday = local
     elif local.weekday() == _MONDAY:
-        sunday = local.date() - timedelta(days=1)
+        sunday = local - timedelta(days=1)
     else:
         return None
-    # Wall-clock instants in the zone: ZoneInfo derives each one's offset from its own
-    # wall time, so a Sunday on either side of a DST change keeps 20:00 and 04:30.
-    start = datetime.combine(sunday, WEEKLY_START_LOCAL, tzinfo=zone)
-    end = datetime.combine(sunday + timedelta(days=1), WEEKLY_END_LOCAL, tzinfo=zone)
+    # Wall-clock arithmetic in the zone, no day coerced to a date: ``replace`` and
+    # ``+ timedelta`` on a zone-local instant move its wall clock, and ZoneInfo derives
+    # each bound's offset from its own wall time, so a Sunday on either side of a DST
+    # change keeps 20:00 and 04:30.
+    start = sunday.replace(
+        hour=WEEKLY_START_LOCAL.hour, minute=WEEKLY_START_LOCAL.minute, second=0, microsecond=0
+    )
+    end = (start + timedelta(days=1)).replace(
+        hour=WEEKLY_END_LOCAL.hour, minute=WEEKLY_END_LOCAL.minute
+    )
     if start <= local < end:
         return QuietWindow(
             "the weekly Sun 20:00 - Mon 04:30 America/New_York quiet window",

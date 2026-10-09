@@ -115,16 +115,29 @@ def test_the_weekly_window_is_sun_20_00_to_mon_04_30_new_york_wall_clock(at, exp
     assert _window(at) == expected
 
 
-def test_a_window_names_its_bounds_in_utc():
+@pytest.mark.parametrize(
+    ("at", "start", "end"),
+    [
+        # Monday 03:17:42.123456Z (Sun 22:17 EST): the bounds hold no seconds of `at`.
+        (datetime(2026, 11, 9, 3, 17, 42, 123456, tzinfo=UTC),
+         datetime(2026, 11, 9, 1, 0, tzinfo=UTC), datetime(2026, 11, 9, 9, 30, tzinfo=UTC)),
+        # Monday 07:59:59.5Z (Mon 02:59:59.5 EST), via the Monday branch.
+        (datetime(2026, 11, 9, 7, 59, 59, 500000, tzinfo=UTC),
+         datetime(2026, 11, 9, 1, 0, tzinfo=UTC), datetime(2026, 11, 9, 9, 30, tzinfo=UTC)),
+        # A daily instant mid-window.
+        (datetime(2026, 10, 7, 14, 5, 6, 7, tzinfo=UTC),
+         datetime(2026, 10, 7, 12, 30, tzinfo=UTC), datetime(2026, 10, 7, 17, 0, tzinfo=UTC)),
+    ],
+    ids=["weekly-sunday-branch", "weekly-monday-branch", "daily"],
+)  # fmt: skip
+def test_a_window_names_its_exact_bounds_in_utc(at, start, end):
     from sibyl.monitoring.merge_windows import quiet_window_at
 
-    w = quiet_window_at(datetime(2026, 11, 9, 3, 0, tzinfo=UTC))
+    w = quiet_window_at(at)
     assert w is not None
-    assert (w.start, w.end) == (
-        datetime(2026, 11, 9, 1, 0, tzinfo=UTC),
-        datetime(2026, 11, 9, 9, 30, tzinfo=UTC),
-    )
-    assert "2026-11-09 01:00Z to 2026-11-09 09:30Z" in w.describe()
+    assert (w.start, w.end) == (start, end)
+    assert w.start.utcoffset() == timedelta(0) and w.end.utcoffset() == timedelta(0)
+    assert f"{start:%Y-%m-%d %H:%M}Z to {end:%Y-%m-%d %H:%M}Z" in w.describe()
 
 
 def test_a_naive_instant_is_refused():
