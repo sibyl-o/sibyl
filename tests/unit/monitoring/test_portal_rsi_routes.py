@@ -17,6 +17,8 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
+import re
 import sys
 import threading
 import time
@@ -1852,6 +1854,129 @@ def test_pg_unreachable_hides_only_the_incidents(client, project_root, seams) ->
     d = _get(client)
     assert d["incidents"] == {"error": "PG unreachable: incidents are not shown"}
     assert d["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+
+
+# ---------------------------------------------------------------- §8 recorders
+
+_RECORDER_TRIPPED = {
+    "LoadState": "loaded",
+    "ActiveState": "failed",
+    "SubState": "failed",
+    "Result": "exit-code",
+    "NRestarts": "0",
+    "ExecMainStatus": "3",
+    "MainPID": "0",
+    "ExecMainStartTimestamp": "Thu 2026-10-08 13:17:02 EDT",
+}
+_CAPTURE_SKIPPED = {**_RECORDER_TRIPPED, "ActiveState": "inactive", "ExecMainStatus": "7"}
+_RECORDER_RUNNING = {
+    **_RECORDER_TRIPPED,
+    "ActiveState": "active",
+    "SubState": "running",
+    "Result": "success",
+    "ExecMainStatus": "0",
+    "MainPID": "4242",
+}
+
+
+def _recorders(client: Any, seams: dict[str, Any], units: dict[str, dict[str, str]]) -> Any:
+    seams["runner"] = _runner(next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC), units=units)
+    return _get(client)["recorders"]
+
+
+def test_the_recorders_are_v4_and_read_in_their_own_legends(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rec = _recorders(
+        client,
+        seams,
+        {rsi.RECORDER_UNIT: _RECORDER_TRIPPED, rsi.CAPTURE_UNIT: _CAPTURE_SKIPPED},
+    )
+    assert rec["label"] == "v4, not on the v1.1.1 path"
+    assert rec["recorder"]["last_exit_meaning"] == "tripwire: stopped until tau reads the journal"
+    assert rec["capture"]["last_exit_meaning"] == "skipped (NWS timeouts)"
+    assert rec["recorder"]["state"]["MainPID"] == "0"
+
+
+@pytest.mark.parametrize(
+    ("unit", "meaning"),
+    [
+        (None, "not loaded (not-found)"),
+        ({**_RECORDER_TRIPPED, "ExecMainStartTimestamp": ""}, "never run"),
+        ({**_RECORDER_TRIPPED, "ExecMainStatus": "9"}, "unknown exit 9"),
+    ],
+    ids=["not-found", "never-run", "unknown-exit"],
+)
+def test_a_recorder_that_is_absent_or_never_ran_is_not_clean(
+    client, project_root, seams, unit, meaning
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    units = {} if unit is None else {rsi.RECORDER_UNIT: unit}
+    assert _recorders(client, seams, units)["recorder"]["last_exit_meaning"] == meaning
+
+
+def test_the_legends_are_the_units_own(project_root) -> None:
+    """The recorder's unit keeps exits 2 and 3 down (RestartPreventExitStatus), the capture
+    script's docstring lists its exit codes: the route's legends are those, no more."""
+    unit = (REPO / "deploy/systemd-user/sibyl-v4-kalshi-book-recorder.service").read_text()
+    assert "RestartPreventExitStatus=2 3" in unit
+    assert "not restarted" in rsi._RECORDER_EXIT[2] and "tripwire" in rsi._RECORDER_EXIT[3]
+    script = (REPO / "scripts/weather_v4_capture.py").read_text()
+    listed = script[script.index("Exit codes:") : script.index('"""', script.index("Exit codes:"))]
+    assert {int(c) for c in re.findall(r"^- (\d+): ", listed, re.M)} == set(rsi._CAPTURE_EXIT)
+    assert re.search(r"^SKIP_EXIT = 7$", script, re.M) and "skipped" in rsi._CAPTURE_EXIT[7]
+
+
+def _recorder_file(folder: Path, name: str, age_s: float) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(b"PAR1")
+    stamp = time.time() - age_s
+    os.utime(path, (stamp, stamp))
+
+
+def test_the_recorders_files_say_who_wrote_today_and_how_fresh(client, project_root, seams) -> None:
+    """Today's folder is the writer's own civil_day(…, INTERNAL_UTC); a file's pid says
+    which process wrote it (X of N by the running MainPID)."""
+    from sibyl.civil import Basis, civil_day
+
+    today = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC).isoformat()
+    folder = project_root / "data/v4_forward/kalshi_book" / today
+    _recorder_file(folder, "010203_4242_1.parquet", 600)
+    _recorder_file(folder, "010503_4242_2.parquet", 120)
+    _recorder_file(folder, "011003_999_3.parquet", 300)
+    _recorder_file(folder, ".011503_4242_4.parquet.tmp", 10)  # a temp file is not a file
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    files = _recorders(client, seams, {rsi.RECORDER_UNIT: _RECORDER_RUNNING})["recorder"]["files"]
+    assert (files["today"], files["files_today"], files["by_running_pid"]) == (today, 3, [2, 3])
+    assert 100 <= files["newest_age_s"] < 200 and files["stale"] is False
+    for p in folder.iterdir():
+        os.utime(p, (time.time() - 3600, time.time() - 3600))
+    stale = _recorders(client, seams, {rsi.RECORDER_UNIT: _RECORDER_RUNNING})["recorder"]["files"]
+    assert stale["stale"] is True and stale["stale_after_s"] == 900
+
+
+def test_the_capture_latch_shows_its_stamp_never_its_text(client, project_root, seams) -> None:
+    base = project_root / "data/v4_forward/capture"
+    base.mkdir(parents=True)
+    secret = "https://private.example/key=SECRET"
+    (base / "STOPPED").write_text(f"20261008T171702Z stopped: non-200 from {secret}\n")
+    (base / "state.json").write_text(json.dumps({"last_end": "2026-10-07", "win0": "2026-10-02"}))
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rec = _recorders(client, seams, {})
+    assert rec["capture"]["files"] == {
+        "stopped": True,
+        "stopped_lines": 1,
+        "stopped_last_stamp": "20261008T171702Z",
+        "last_end": "2026-10-07",
+    }
+    assert secret not in json.dumps(rec)
+
+
+def test_missing_recorder_folders_are_named_not_raised(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rec = _recorders(client, seams, {})
+    assert rec["recorder"]["files"] == {"error": "the recorder's directory is missing"}
+    assert rec["capture"]["files"] == {"error": "the capture directory is missing"}
 
 
 # ---------------------------------------------------------------- provenance

@@ -1487,6 +1487,159 @@ def read_incidents_section() -> dict[str, Any]:
     return read_incidents(db)
 
 
+# ---------------------------------------------------------------- §8 recorders (v4, not v1.1.1)
+
+RECORDER_UNIT = "sibyl-v4-kalshi-book-recorder.service"
+CAPTURE_UNIT = "sibyl-v4-forward-capture.service"
+CAPTURE_TIMER = "sibyl-v4-forward-capture.timer"
+#: Each unit's own exit legend: the recorder's unit file ("2 = config (the key), 3 = a
+#: tripwire"; RestartPreventExitStatus=2 3) and docstring, and the capture script's docstring.
+_RECORDER_EXIT = {
+    0: "stopped by a signal; final write OK",
+    1: "crashed or the final write failed; restarts after 120 s",
+    2: "config error (the key); not restarted",
+    3: "tripwire: stopped until tau reads the journal",
+}
+_CAPTURE_EXIT = {
+    0: "done",
+    3: "stopped (non-200, a bad body, STOPPED, a tripwire or a non-IEM URL)",
+    4: "network error or run deadline",
+    5: "tripwire blind",
+    6: "another run holds the lock",
+    7: "skipped (NWS timeouts)",
+}
+#: The recorder's file name (``ParquetSink.write``): ``HHMMSS_<pid>_<n>.parquet``.
+_RECORDER_FILE_RE = re.compile(r"(\d{6})_(\d+)_(\d+)\.parquet")
+_STOPPED_STAMP_RE = re.compile(r"\d{8}T\d{6}Z")
+#: Display only, labelled as such: three missed 5-minute flushes.
+RECORDER_STALE = timedelta(minutes=15)
+_RECORDER_PROPS = (
+    "ActiveState",
+    "SubState",
+    "Result",
+    "NRestarts",
+    "ExecMainStatus",
+    "MainPID",
+    "ExecMainStartTimestamp",
+)
+
+
+def _exit_meaning(props: dict[str, Any], legend: dict[int, str]) -> str:
+    """The unit's last run in its own legend; never "clean" for a unit that never ran."""
+    if "error" in props:
+        return "unread"
+    if props.get("LoadState") not in (None, "loaded"):
+        return f"not loaded ({props.get('LoadState')})"
+    raw = str(props.get("ExecMainStatus", ""))
+    status = int(raw) if raw.lstrip("-").isdigit() else None
+    if status is None:
+        return "unread"
+    if not props.get("ExecMainStartTimestamp"):
+        return "never run"
+    return legend.get(status, f"unknown exit {status}")
+
+
+def _read_timer(
+    runner: Callable[[list[str], float], Any], ws: ModuleType, timer: str
+) -> dict[str, Any]:
+    res = runner(
+        ["systemctl", "--user", "list-timers", "--all", "-o", "json", timer], CLOCK_TIMEOUT_S
+    )
+    try:
+        entries = json.loads(res.stdout) if res.returncode == 0 else []
+    except ValueError:
+        entries = []
+    entry = next((e for e in entries if isinstance(e, dict) and e.get("unit") == timer), None)
+    return {
+        "timer": timer,
+        "next": _iso(ws._instant_usec(entry.get("next"))) if entry else None,
+        "last": _iso(ws._instant_usec(entry.get("last"))) if entry else None,
+    }
+
+
+def _recorder_files(project_root: Path, main_pid: str | None, now: datetime) -> dict[str, Any]:
+    """The recorder's newest file and today's count, from the file names it writes: the
+    folder is the writer's own ``civil_day(…, INTERNAL_UTC)`` of the batch, and the pid in a
+    name says which process wrote it. Never the journal."""
+    from sibyl.civil import Basis, civil_day
+
+    base = project_root / "data" / "v4_forward" / "kalshi_book"
+    if not base.is_dir():
+        return {"error": "the recorder's directory is missing"}
+    today = civil_day(now, Basis.INTERNAL_UTC).isoformat()
+    days = sorted(p.name for p in base.iterdir() if p.is_dir())
+
+    def files(day: str) -> list[Path]:
+        folder = base / day
+        if not folder.is_dir():
+            return []
+        return [p for p in folder.iterdir() if _RECORDER_FILE_RE.fullmatch(p.name)]
+
+    newest = max(
+        (f for d in days[-2:] for f in files(d)), key=lambda p: p.stat().st_mtime, default=None
+    )
+    todays = files(today)
+    pids = [m.group(2) for p in todays if (m := _RECORDER_FILE_RE.fullmatch(p.name))]
+    running = main_pid if main_pid and main_pid != "0" else None
+    age = None if newest is None else max(0.0, now.timestamp() - newest.stat().st_mtime)
+    return {
+        "today": today,
+        "files_today": len(todays),
+        "by_running_pid": None if running is None else [pids.count(running), len(todays)],
+        "newest_age_s": None if age is None else round(age, 1),
+        "stale_after_s": RECORDER_STALE.total_seconds(),
+        "stale": None if age is None else age > RECORDER_STALE.total_seconds(),
+    }
+
+
+def _capture_files(project_root: Path) -> dict[str, Any]:
+    """The capture's latch and progress: ``STOPPED`` (append-only ``<stamp> <reason>`` lines:
+    only the count and the newest stamp are shown) and ``state.json``'s ``last_end``."""
+    base = project_root / "data" / "v4_forward" / "capture"
+    if not base.is_dir():
+        return {"error": "the capture directory is missing"}
+    out: dict[str, Any] = {"stopped": (base / "STOPPED").is_file()}
+    if out["stopped"]:
+        lines = [x for x in (base / "STOPPED").read_text().splitlines() if x.strip()]
+        stamp = lines[-1].split(" ", 1)[0] if lines else ""
+        out["stopped_lines"] = len(lines)
+        out["stopped_last_stamp"] = stamp if _STOPPED_STAMP_RE.fullmatch(stamp) else None
+    try:
+        state = json.loads((base / "state.json").read_text())
+    except (OSError, ValueError):
+        state = None
+    last_end = state.get("last_end") if isinstance(state, dict) else None
+    out["last_end"] = last_end if isinstance(last_end, str) and len(last_end) <= 40 else None
+    return out
+
+
+def read_recorders_section(
+    project_root: Path, runner: Callable[[list[str], float], Any], now: datetime
+) -> dict[str, Any]:
+    """§8: the v4 forward recorders, labelled as NOT on the v1.1.1 path: each unit's state
+    with its own exit legend, and what its files say. The journal is never parsed."""
+    from sibyl.doctor.probes import weather_straddle as ws
+
+    recorder = show_unit(runner, RECORDER_UNIT, _RECORDER_PROPS)
+    capture = show_unit(runner, CAPTURE_UNIT, _RECORDER_PROPS)
+    return {
+        "label": "v4, not on the v1.1.1 path",
+        "recorder": {
+            "unit": RECORDER_UNIT,
+            "state": recorder,
+            "last_exit_meaning": _exit_meaning(recorder, _RECORDER_EXIT),
+            "files": _recorder_files(project_root, recorder.get("MainPID"), now),
+        },
+        "capture": {
+            "unit": CAPTURE_UNIT,
+            "state": capture,
+            "last_exit_meaning": _exit_meaning(capture, _CAPTURE_EXIT),
+            "timer": _read_timer(runner, ws, CAPTURE_TIMER),
+            "files": _capture_files(project_root),
+        },
+    }
+
+
 # ---------------------------------------------------------------- the composite
 
 
@@ -1562,9 +1715,10 @@ async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) 
         ]
     out["rounds"] = sections["rounds"]
     out["thetas"] = thetas
-    out["books"], out["incidents"] = await asyncio.gather(
+    out["books"], out["incidents"], out["recorders"] = await asyncio.gather(
         _thread_section("books", read_books_section, project_root, runner, now),
         _thread_section("incidents", read_incidents_section),
+        _thread_section("recorders", read_recorders_section, project_root, runner, now),
     )
     out["timeline"] = sections["timeline"]
     pinned = _pinned_bar_digest()

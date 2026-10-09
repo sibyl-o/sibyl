@@ -38,6 +38,10 @@
     <div id="rsi-incidents"></div>
   </div>
   <div>
+    <div class="pu-eyebrow">8 · Recorders <span class="note">— v4 forward capture: not on the v1.1.1 path</span></div>
+    <div id="rsi-recorders"></div>
+  </div>
+  <div>
     <div class="pu-eyebrow">10 · Provenance <span class="note">— what every number above was read from</span></div>
     <div id="rsi-footer" class="rsi-muted rsi-mono"></div>
   </div>
@@ -320,6 +324,31 @@
       "count", "state", "id"], rows));
   }
 
+  function renderRecorders(d) {
+    const mount = document.getElementById("rsi-recorders");
+    if (!mount) return;
+    const sec = d.recorders;
+    if (!sec || sec.error || !sec.recorder) { errorBox(mount, sec); return; }
+    const r = sec.recorder || {};
+    const c = sec.capture || {};
+    const rf = r.files || {};
+    const cf = c.files || {};
+    const tm = c.timer || {};
+    const rows = [
+      [r.unit, unitText(r.state), r.last_exit_meaning,
+        rf.error ? rf.error : "newest " + age(rf.newest_age_s) + (rf.stale ? " · STALE (over " + age(rf.stale_after_s) + ", display only)" : "") +
+          " · " + rf.files_today + " today (" + rf.today + ")" +
+          (rf.by_running_pid ? " · " + rf.by_running_pid[0] + " of " + rf.by_running_pid[1] + " by the running pid" : "")],
+      [c.unit, unitText(c.state), c.last_exit_meaning,
+        (cf.error ? cf.error : (cf.stopped ? "STOPPED latched (" + cf.stopped_lines + " line(s), newest " + (cf.stopped_last_stamp || "?") + ")" : "not stopped") +
+          " · last_end " + (cf.last_end || "—")) + " · timer next " + day(tm.next) + ", last " + day(tm.last)],
+    ];
+    mount.replaceChildren(
+      el("div", { cls: "rsi-muted", text: sec.label || "" }),
+      table(["unit", "state", "last run", "files"], rows),
+    );
+  }
+
   function renderFooter(d) {
     const mount = document.getElementById("rsi-footer");
     if (!mount) return;
@@ -370,6 +399,7 @@
     run("clock", renderClock);
     run("books", renderBooks);
     run("incidents", renderIncidents);
+    run("recorders", renderRecorders);
     run("footer", renderFooter);
   }
 
