@@ -49,6 +49,20 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   dead `/api/architect/*` backend remains unused. Renaming a page slug means
   updating file-stem tooling too (the hourly `dashboard_visual_audit.py` globs
   page file stems).
+- **One "CI on main" classifier (C1, #2514).** `_classify_cicd_run` (`portal_routes.py`)
+  tags every run in `/api/portal/cicd` `{is_ci_main, is_dispatcher, scheduled, skipped}`,
+  and `_compute_ci_main_verdict` decides "is main green?" ONCE, as `ci_main`.
+  `is_ci_main` = a `CI_MAIN_WORKFLOWS` run (`CI`, `Test`: pinned by test to
+  `ci-fail-dispatch.yml`'s `workflow_run` list) on `main` that is not a `pull_request` or
+  `schedule` run; `is_dispatcher` = `event == "workflow_run"` (not a name list);
+  `scheduled` = `event == "schedule"`. Verdict, first match wins: unknown if gh failed;
+  red if either workflow's newest decisive run failed; running if either has a newer run
+  in flight; unknown if either has no decisive main run in the window; green only if both
+  passed. Cancelled and skipped runs decide nothing. The /cicd hero and the topbar dot
+  both render it through `ciMainView` in `portal.js`, so they cannot disagree; never
+  re-derive it from `recent_runs` on the client. Sparklines colour only a success ok,
+  heatmap buckets count skipped runs apart (`skipped`, not activity), and the offenders
+  and recent-runs table filter on `is_dispatcher`.
 - **The three irreversible buttons are gated (PR-S, 2026-10-09; critic M5/M6).** Each
   refusal is a 409 with the reason, and every gate fails CLOSED.
   - `POST /api/portal/clear-killswitch` refuses the weather books

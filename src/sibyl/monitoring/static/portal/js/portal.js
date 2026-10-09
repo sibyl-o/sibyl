@@ -700,6 +700,22 @@
      * adds a 'warn' state for in-flight runs. */
     _ciState: { last: null, timer: null },
 
+    /* C1 (#2514): the ONE reading of the server's "is main green?" verdict
+     * (`ci_main` in /api/portal/cicd, computed from the newest completed CI and
+     * Test runs on main). The topbar dot and the /cicd hero both render through
+     * this, so they cannot disagree. A missing or unknown state reads UNKNOWN,
+     * never green. */
+    ciMainView(ci) {
+      const state = ci && typeof ci.state === "string" ? ci.state : "unknown";
+      const reason = (ci && ci.reason) || "no CI verdict in the payload";
+      const at = (ci && ci.as_of) || null;
+      if (state === "green") return { state: "GREEN", cls: "ok", dot: "live", label: "CI ✓", mark: "✓ green", reason, at };
+      if (state === "red") return { state: "RED", cls: "fail", dot: "dead", label: "CI ✗", mark: "✗ red", reason, at };
+      if (state === "running") return { state: "RUNNING", cls: "accruing", dot: "warn", label: "CI …", mark: "● running", reason, at };
+      const unreadable = !!(ci && ci.list_error);
+      return { state: "UNKNOWN", cls: unreadable ? "fail" : "mute", dot: "", label: "CI ?", mark: "?", reason, at: null };
+    },
+
     async _refreshCiHealth() {
       // Skip interval firings when hidden; visibilitychange handler calls us on return.
       if (document.visibilityState !== "visible") return;
@@ -708,34 +724,21 @@
       if (!dot || !txt) return;
       try {
         const data = await this.fetchJSON("/api/portal/cicd");
-        const runs = (data && data.recent_runs) || [];
-        // Take the most recent COMPLETED run on main as the canonical
-        // "is CI healthy" answer. In-flight runs flag the dot yellow.
-        const inFlight = runs.some(
-          (r) => (r.status === "in_progress" || r.status === "queued")
-                  && r.headBranch === "main"
-        );
-        const lastMain = runs.find((r) => r.status === "completed" && r.headBranch === "main");
-        const conclusion = lastMain ? lastMain.conclusion : null;
-        let cls, label;
-        if (conclusion === "success") {
-          cls = "live"; label = inFlight ? "CI ✓ (running)" : "CI ✓";
-        } else if (conclusion === "failure" || conclusion === "cancelled") {
-          cls = "dead"; label = inFlight ? "CI ✗ (running)" : "CI ✗";
-        } else if (inFlight) {
-          cls = "warn"; label = "CI …";
-        } else {
-          cls = ""; label = "CI ?";
-        }
-        dot.className = "conn-dot " + cls;
-        txt.textContent = label;
-        // Tooltip: short ago string + sha
-        if (lastMain) {
-          const sec = Math.max(1, Math.floor((Date.now() - new Date(lastMain.createdAt).getTime()) / 1000));
-          const ago = sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.floor(sec/60)}m`
-                    : sec < 86400 ? `${Math.floor(sec/3600)}h` : `${Math.floor(sec/86400)}d`;
-          const cell = document.getElementById("topbar-ci-cell");
-          if (cell) cell.title = `CI ${conclusion || "?"} ${ago} ago · ${(lastMain.headSha||"").slice(0,8)} · click for /cicd`;
+        // The server's verdict, through the view the /cicd hero uses. Never
+        // re-derive it from the run list here: the newest run on main is often
+        // a scheduled job or a skipped dispatcher echo, not CI.
+        const view = this.ciMainView(data && data.ci_main);
+        dot.className = "conn-dot " + view.dot;
+        txt.textContent = view.label;
+        const cell = document.getElementById("topbar-ci-cell");
+        if (cell) {
+          let ago = "";
+          if (view.at) {
+            const sec = Math.max(1, Math.floor((Date.now() - new Date(view.at).getTime()) / 1000));
+            ago = " · " + (sec < 60 ? `${sec}s` : sec < 3600 ? `${Math.floor(sec/60)}m`
+                  : sec < 86400 ? `${Math.floor(sec/3600)}h` : `${Math.floor(sec/86400)}d`) + " ago";
+          }
+          cell.title = `${view.state}: ${view.reason}${ago} · click for /cicd`;
         }
       } catch (err) {
         // 401 / network failure. Per audit 2026-05-24 §1.11, the initial

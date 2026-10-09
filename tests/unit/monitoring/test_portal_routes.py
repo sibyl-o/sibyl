@@ -2101,7 +2101,7 @@ class TestCICDDispatcherSplit:
             "cancelled": 0,
         }
 
-    def test_splits_by_workflow_name(self):
+    def test_splits_dispatchers_from_real_fails(self):
         from sibyl.monitoring.portal_routes import _compute_dispatcher_split
 
         now = self._now()
@@ -2109,13 +2109,29 @@ class TestCICDDispatcherSplit:
         from datetime import datetime, timedelta
 
         recent = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        wr = "workflow_run"  # C1 (#2514): a dispatcher is tagged by its event
         runs = [
-            {"workflowName": "CI", "conclusion": "failure", "createdAt": recent},
-            {"workflowName": "Test", "conclusion": "failure", "createdAt": recent},
-            {"workflowName": "CI Fail Dispatcher", "conclusion": "failure", "createdAt": recent},
-            {"workflowName": "Notify red main", "conclusion": "failure", "createdAt": recent},
+            {"workflowName": "CI", "event": "push", "conclusion": "failure", "createdAt": recent},
+            {"workflowName": "Test", "event": "push", "conclusion": "failure", "createdAt": recent},
+            {
+                "workflowName": "CI Fail Dispatcher",
+                "event": wr,
+                "conclusion": "failure",
+                "createdAt": recent,
+            },
+            {
+                "workflowName": "Notify red main",
+                "event": wr,
+                "conclusion": "failure",
+                "createdAt": recent,
+            },
             # Non-failures shouldn't count regardless of workflow.
-            {"workflowName": "CI Fail Dispatcher", "conclusion": "skipped", "createdAt": recent},
+            {
+                "workflowName": "CI Fail Dispatcher",
+                "event": wr,
+                "conclusion": "skipped",
+                "createdAt": recent,
+            },
             # Cancelled = concurrency auto-cancel: NOT a real/dispatcher failure,
             # counted separately so it doesn't inflate the headline.
             {"workflowName": "CI", "conclusion": "cancelled", "createdAt": recent},
@@ -2140,15 +2156,23 @@ class TestCICDDispatcherSplit:
             "cancelled": 0,
         }
 
-    def test_falls_back_to_name_when_workflowName_absent(self):
-        """gh's --json sometimes only emits `name`, not `workflowName`."""
+    def test_dispatcher_is_the_event_not_the_name(self):
+        """C1 (#2514): `is_dispatcher` is `event == "workflow_run"`, so a row that
+        carries only `name` (no `workflowName`) is still classified by its event."""
         from sibyl.monitoring.portal_routes import _compute_dispatcher_split
 
         now = self._now()
         from datetime import datetime, timedelta
 
         recent = (datetime.now(UTC) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        runs = [{"name": "CI Fail Dispatcher", "conclusion": "failure", "createdAt": recent}]
+        runs = [
+            {
+                "name": "CI Fail Dispatcher",
+                "event": "workflow_run",
+                "conclusion": "failure",
+                "createdAt": recent,
+            }
+        ]
         assert _compute_dispatcher_split(runs, now) == {
             "real": 0,
             "dispatcher": 1,
@@ -2166,7 +2190,14 @@ class TestCICDHourlyBuckets:
         out = _compute_hourly_buckets([], 0.0)
         assert len(out) == 24
         for i, b in enumerate(out):
-            assert b == {"hour_ago": i, "runs": 0, "success": 0, "fail": 0, "in_flight": 0}
+            assert b == {
+                "hour_ago": i,
+                "runs": 0,
+                "success": 0,
+                "fail": 0,
+                "in_flight": 0,
+                "skipped": 0,
+            }
 
     def test_attributes_to_correct_hour(self):
         from datetime import datetime, timedelta

@@ -161,9 +161,9 @@
     </div>
   </div>
 
-  <!-- 4 · REPEAT-OFFENDER FAILING JOBS -->
+  <!-- 4 · REPEAT-OFFENDER FAILING RUNS -->
   <div>
-    <div class="pu-eyebrow">4 · Repeat-offender failing jobs <span class="note" id="cicd-repeat-offenders-summary">— grouped by workflow + conclusion · in window</span></div>
+    <div class="pu-eyebrow">4 · Repeat-offender failing runs <span class="note" id="cicd-repeat-offenders-summary">— failed runs by workflow + scope · dispatchers excluded · last 100 runs</span></div>
     <div class="widget" data-widget-id="cicd-repeat-offenders" style="margin-top:8px">
       <div class="widget-body">
         <div id="cicd-repeat-offenders-mount"></div>
@@ -291,7 +291,7 @@
     App.renderLoading(document.getElementById("cicd-runner-grid-mount"), "loading runner pool…");
     App.renderLoading(document.getElementById("cicd-spark-mount"), "loading workflow activity…");
     App.renderLoading(document.getElementById("cicd-heatmap-mount"), "loading heatmap…");
-    App.renderLoading(document.getElementById("cicd-repeat-offenders-mount"), "loading failing jobs…");
+    App.renderLoading(document.getElementById("cicd-repeat-offenders-mount"), "loading failing runs…");
     App.renderLoading(document.getElementById("cicd-runs-mount"), "loading recent runs…");
   }
 
@@ -369,9 +369,8 @@
   // One question: "is main green right now — and if not, which workflow
   // broke it?" A rollup verdict (GREEN / RED / DEGRADED / RUNNING /
   // READING) plus a row of sub-check pills (main run · fails · queue p95 ·
-  // pool). Fail-closed: a broken `gh run list` reads `recent_runs` as [],
-  // which the naive counts would treat as "all green" — detect that and
-  // render UNKNOWN, never a false GREEN.
+  // pool). Fail-closed: a broken `gh run list` makes the server's ci_main
+  // "unknown" (with list_error), never a false GREEN.
   function renderHero(p, fetchErr) {
     const mount = document.getElementById("cicd-hero");
     if (!mount) return;
@@ -399,42 +398,18 @@
     const errors = (p.errors) || [];
     const ghListFailed = errors.some(e => /^gh run list:/.test(e));
 
-    // "Main green?" — the freshest non-skipped, non-cancelled main run.
-    // Skip "skipped" (Dependabot ignores) AND "cancelled" (superseded by a
-    // newer push via concurrency auto-cancel) — neither is a real CI
-    // verdict, and surfacing a cancelled run read as a false red.
-    const mainCandidate = runs.find(r =>
-      r.headBranch === "main" &&
-      r.conclusion !== "skipped" &&
-      r.conclusion !== "cancelled" &&
-      (r.status === "completed" || r.status === "in_progress"));
-
-    // Sub-checks.
+    // "Main green?" is the SERVER's verdict (C1, #2514): one classifier tags
+    // every run, and ci_main comes from the newest completed CI and Test runs on
+    // main (red if either failed, running if either is building, unknown if
+    // either is missing, green only if both passed). Scheduled jobs, dispatcher
+    // echoes, PR runs and cancelled runs never decide it. The topbar dot renders
+    // the same field through the same App.ciMainView, so the dot agrees with this.
+    // Passing main → cyan-ok (green RESERVED for live-confirmed money).
+    const view = App.ciMainView(p.ci_main);
     const checks = [];
-    let state, sub, cls, dotCls;
-
-    // Verdict rollup + main-run sub-check.
-    const mainLabel = mainCandidate
-      ? ((mainCandidate.workflowName || mainCandidate.name || "") +
-         (mainCandidate.number != null ? " #" + mainCandidate.number : "")).trim()
-      : "";
-    if (ghListFailed) {
-      state = "UNKNOWN"; sub = "gh run list failed — CI health cannot be read"; cls = "fail"; dotCls = "fail";
-      checks.push(pill("fail", "main ?", "gh run list errored"));
-    } else if (!mainCandidate) {
-      state = "NO DATA"; sub = "no recent main runs in the window"; cls = "mute"; dotCls = "mute";
-      checks.push(pill("mute", "main —"));
-    } else if (mainCandidate.status === "in_progress") {
-      state = "RUNNING"; sub = mainLabel + " — main build in flight"; cls = "accruing"; dotCls = "accruing";
-      checks.push(pill("accruing", "main ● running", mainLabel));
-    } else if (mainCandidate.conclusion === "success") {
-      // Passing main → cyan-ok (green RESERVED for live-confirmed money).
-      state = "GREEN"; sub = mainLabel + " passed · " + relTime(mainCandidate.createdAt); cls = "ok"; dotCls = "ok";
-      checks.push(pill("ok", "main ✓ green", mainLabel));
-    } else {
-      state = "RED"; sub = (mainCandidate.conclusion || "fail") + " · " + mainLabel; cls = "fail"; dotCls = "fail";
-      checks.push(pill("fail", "main ✗ " + (mainCandidate.conclusion || "fail"), mainLabel));
-    }
+    let state = view.state, sub = view.reason, cls = view.cls, dotCls = view.cls;
+    if (view.state === "GREEN" && view.at) sub = view.reason + " · " + relTime(view.at);
+    checks.push(pill(view.cls, "main " + view.mark, view.reason));
 
     // Fails (24h) sub-check — server-side real-vs-dispatcher split when
     // present (the CI-Fail-Dispatcher / Notify-red-main echo workflows
@@ -550,8 +525,10 @@
 
   // ── 2 · Workflow sparklines ────────────────────────────────────────────
   // Unicode-block sparklines (▁▂▃▄▅▆▇█) per workflow from server-side
-  // workflow_stats. Failures = red blocks, successes = cyan, cancelled =
-  // muted. Built oldest→newest so the eye reads "what just happened" right.
+  // workflow_stats. Failures = red blocks, successes = cyan, anything else
+  // (cancelled, and skipped: a dispatcher echo with nothing to do) = muted,
+  // never ok-coloured (C1, #2514). Built oldest→newest so the eye reads "what
+  // just happened" right.
   function bootSparklines(p) {
     const mount = document.getElementById("cicd-spark-mount");
     const summary = document.getElementById("cicd-spark-summary");
@@ -583,7 +560,7 @@
             return;
           }
           const idx = Math.max(0, Math.min(BLOCKS.length - 1, Math.floor((d / maxD) * (BLOCKS.length - 1))));
-          const cellCls = (concl === "failure" || concl === "timed_out") ? "fail" : (concl === "cancelled") ? "mute" : "ok";
+          const cellCls = (concl === "failure" || concl === "timed_out" || concl === "startup_failure") ? "fail" : (concl === "success") ? "ok" : "mute";
           bar.appendChild(el("span", { cls: "cicd-spark-cell " + cellCls, text: BLOCKS[idx],
             title: formatDuration(d) + " · " + (concl || "?") }));
         });
@@ -591,7 +568,9 @@
 
       const p95 = s.duration_p95_ms != null ? formatDuration(s.duration_p95_ms) : "—";
       const r24 = (s.success_24h) + "/" + (s.runs_24h);
-      const r24Cls = s.fail_24h === 0 && s.runs_24h > 0 ? "ok" : s.fail_24h > 0 ? "warn" : "mute";
+      // ok only when something passed and nothing failed: "24h 0/2" (two
+      // skipped echoes) is muted, not ok.
+      const r24Cls = s.fail_24h > 0 ? "warn" : s.success_24h > 0 ? "ok" : "mute";
 
       const row = el("div", { cls: "cicd-spark-row" }, [
         el("span", { cls: "cicd-spark-name", text: truncate(s.name, 22), title: s.name }),
@@ -608,6 +587,9 @@
   // visual reads left→right as a timeline, so reverse. Cell status maps to
   // the pill ladder: any fail → fail(red), any in-flight → accruing(amber),
   // else success → ok(cyan), empty → mute. Opacity scales with run volume.
+  // Skipped runs ran no job: the server counts them apart (bucket.skipped),
+  // never as activity, so an hour of skipped echoes stays mute (C1, #2514).
+  // The orientation note stays after load: the cells have no axis of their own.
   function bootHeatmap(p) {
     const mount = document.getElementById("cicd-heatmap-mount");
     const summary = document.getElementById("cicd-heatmap-summary");
@@ -621,7 +603,9 @@
     const ordered = buckets.slice().reverse();
     const totalRuns = ordered.reduce((s, b) => s + (b.runs || 0), 0);
     const activeHours = ordered.filter(b => (b.runs || 0) > 0).length;
-    if (summary) summary.textContent = "— " + totalRuns + " runs in 24h · " + activeHours + "/24 active hours";
+    const skipped = ordered.reduce((s, b) => s + (b.skipped || 0), 0);
+    if (summary) summary.textContent = "— " + totalRuns + " runs in 24h · " + activeHours + "/24 active hours" +
+      (skipped > 0 ? " · " + skipped + " skipped not counted" : "") + " · oldest left · newest right";
 
     mount.replaceChildren();
     ordered.forEach(b => {
@@ -632,32 +616,38 @@
       else if (b.in_flight > 0) cls = "warn";
       else cls = "ok";
       const intensity = total === 0 ? 0.15 : Math.min(1, 0.3 + (total / 20) * 0.7);
-      const tt = b.hour_ago + "h ago · " + total + " runs · " + b.success + " ok · " + b.fail + " fail · " + b.in_flight + " in-flight";
+      const tt = b.hour_ago + "h ago · " + total + " runs · " + b.success + " ok · " + b.fail + " fail · " + b.in_flight + " in-flight · " + (b.skipped || 0) + " skipped";
       const cell = el("div", { cls: "cicd-heatmap-cell " + cls, title: tt });
       cell.style.opacity = intensity.toFixed(2);
       mount.appendChild(cell);
     });
   }
 
-  // ── 4 · Repeat-offender failing jobs ───────────────────────────────────
+  // ── 4 · Repeat-offender failing runs ───────────────────────────────────
   // Groups recent_runs' failed entries by workflow name so the operator can
   // spot a flake/burst pattern without scrolling the full list. `cancelled`
   // is a concurrency auto-cancel (working-as-designed), NOT a fix target.
+  // C1 (#2514): a dispatcher echo (the server's is_dispatcher tag) is not an
+  // offender, as in the hero's fails pill; each row counts failed RUNS, not
+  // jobs; and a PR-branch failure is its own "branches" row, never folded into
+  // a main one.
   function bootRepeatOffenders(p) {
     const mount = document.getElementById("cicd-repeat-offenders-mount");
     const summary = document.getElementById("cicd-repeat-offenders-summary");
     if (!mount) return;
     const runs = (p && p.recent_runs) || [];
-    const failedRuns = runs.filter(r => r.conclusion === "failure" || r.conclusion === "timed_out");
+    const failedRuns = runs.filter(r => !r.is_dispatcher && (r.conclusion === "failure" || r.conclusion === "timed_out"));
     if (failedRuns.length === 0) {
-      App.renderEmpty(mount, "no failed runs in current window — CI is green ✓");
-      if (summary) summary.textContent = "— 0 failures in window";
+      App.renderEmpty(mount, "no failed runs in the last 100 runs (dispatcher echoes excluded)");
+      if (summary) summary.textContent = "— 0 failed runs · dispatchers excluded · last 100 runs";
       return;
     }
     const byName = new Map();
     for (const r of failedRuns) {
-      const key = String(r.name || r.workflow || "(unnamed)");
-      const existing = byName.get(key) || { name: key, count: 0, last_at: null, last_url: null, last_sha: null, last_branch: null };
+      const wf = String(r.workflowName || r.name || "(unnamed)");
+      const scope = (r.headBranch === "main" && r.event !== "pull_request") ? "main" : "branches";
+      const key = wf + " · " + scope;
+      const existing = byName.get(key) || { name: wf, scope, count: 0, last_at: null, last_url: null, last_sha: null, last_branch: null };
       existing.count += 1;
       const tsCandidate = r.createdAt || r.updatedAt;
       if (tsCandidate && (!existing.last_at || tsCandidate > existing.last_at)) {
@@ -669,7 +659,7 @@
       byName.set(key, existing);
     }
     const offenders = Array.from(byName.values()).sort((a, b) => b.count - a.count).slice(0, 10);
-    if (summary) summary.textContent = "— " + failedRuns.length + " failures · " + offenders.length + " unique workflows";
+    if (summary) summary.textContent = "— " + failedRuns.length + " failed runs · " + offenders.length + " workflow/scope rows · dispatchers excluded · last 100 runs";
 
     // Pulse-skinned dense table via the sanctioned inline-escape idiom
     // (DenseTable's cell renderers return HTML strings; the innerHTML lint
@@ -679,8 +669,9 @@
       pageSize: 10,
       columns: [
         { key: "name", label: "Workflow", render: r => `<strong>${App.escapeHtml(r.name)}</strong>` },
+        { key: "scope", label: "Scope", render: r => `<span class="muted">${App.escapeHtml(r.scope)}</span>` },
         {
-          key: "count", label: "Fails", num: true, sortKey: r => r.count,
+          key: "count", label: "Failed runs", num: true, sortKey: r => r.count,
           render: r => r.count >= 3
             ? `<span class="pu-pill fail">${App.escapeHtml(r.count + "×")}</span>`
             : `<span class="muted">${App.escapeHtml(r.count + "×")}</span>`,
@@ -711,9 +702,9 @@
 
     // Hide-dispatchers toggle. Default ON so the operator's first
     // impression isn't 12 rows of CI Fail Dispatcher noise. Persisted in
-    // localStorage so it survives reload + auto-refresh. Server-side
-    // DISPATCHER_WORKFLOWS is mirrored here — update both if it changes.
-    const DISPATCHER_WORKFLOWS = new Set(["CI Fail Dispatcher", "Notify red main"]);
+    // localStorage so it survives reload + auto-refresh. The server tags
+    // every run (is_dispatcher: event workflow_run, C1 #2514), so there is
+    // no client copy of the dispatcher list to drift.
     const hideNoise = localStorage.getItem("cicd-hide-noise") !== "0"; // default ON
     const toggleEl = document.getElementById("cicd-hide-noise");
     const noiseCountEl = document.getElementById("cicd-noise-count");
@@ -728,9 +719,9 @@
       }
     }
 
-    const noiseRuns = allRuns.filter(r => DISPATCHER_WORKFLOWS.has(r.workflowName || r.name));
+    const noiseRuns = allRuns.filter(r => r.is_dispatcher);
     const visibleSource = hideNoise
-      ? allRuns.filter(r => !DISPATCHER_WORKFLOWS.has(r.workflowName || r.name))
+      ? allRuns.filter(r => !r.is_dispatcher)
       : allRuns;
     const sorted = visibleSource.slice().sort((a, b) => {
       const aLive = liveStatuses.has(a.status) ? 0 : 1;
