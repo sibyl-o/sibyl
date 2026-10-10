@@ -204,3 +204,39 @@ class TestIdentitySelection:
         assert f.severity is Severity.ERROR
         assert "unmeasurable" in f.headline
         assert f.measured["query_timeout_ms"] == 5000
+
+
+def test_the_pooled_path_scopes_its_plan_settings_to_the_query() -> None:
+    """The parity queries must not depend on table statistics: with a stale
+    histogram the planner picked a rows=1 nested loop and hit the 5 s timeout on
+    6 of 6 daily digests (2026-10-10). Both settings are SET LOCAL (a shared pool
+    must not leak them) and come BEFORE the query."""
+    from contextlib import contextmanager
+
+    from sibyl.doctor.probes.parity import _fetch
+
+    executed: list[str] = []
+
+    class _Cur:
+        description = [("a",)]
+
+        def execute(self, sql: str, params: tuple = ()) -> None:
+            executed.append(sql)
+
+        def fetchall(self) -> list[tuple]:
+            return [(1,)]
+
+    class _Conn:
+        @contextmanager
+        def cursor(self):  # type: ignore[no-untyped-def]
+            yield _Cur()
+
+    class _Pool:
+        @contextmanager
+        def transaction(self):  # type: ignore[no-untyped-def]
+            yield _Conn()
+
+    assert _fetch(_Pool(), "SELECT 1", ()) == [{"a": 1}]
+    assert executed[-1] == "SELECT 1"
+    assert "SET LOCAL enable_nestloop = off" in executed[:-1]
+    assert any(s.startswith("SET LOCAL statement_timeout") for s in executed[:-1])
