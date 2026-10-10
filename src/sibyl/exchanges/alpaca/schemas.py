@@ -56,9 +56,24 @@ def _dollars_to_cents(s: str | float | int | None) -> int:
         return 0
 
 
+def amount_cents(raw: Any) -> int:
+    """``raw`` dollars in cents, or ``ValueError``: an amount is a JSON number or a numeric
+    string (0 and negatives are amounts; a bool is not) whose float AND cents form (x100)
+    are finite. ``float(10**400)`` overflows and ``"1e307"`` x 100 is inf: neither is an
+    amount, and neither raises anything but ``ValueError`` (#2509 round 2).
+    """
+    cents = math.nan
+    if isinstance(raw, str | int | float) and not isinstance(raw, bool):
+        with contextlib.suppress(ValueError, OverflowError):
+            cents = float(raw) * 100
+    if not math.isfinite(cents):
+        raise ValueError(f"not an amount: {raw!r}"[:200])
+    return int(round(cents))
+
+
 def require_dollar_amounts(data: Mapping[str, Any], keys: Iterable[str]) -> None:
-    """Raise ``ValueError`` unless each of ``keys`` in ``data`` is a finite amount: a
-    JSON number or a numeric string (0 and negatives are amounts; a bool is not).
+    """Raise ``ValueError`` unless each of ``keys`` in ``data`` is an amount (see
+    :func:`amount_cents`: finite, and finite in cents too), never another exception.
 
     ``_dollars_to_cents`` reads a missing, null or invalid amount as 0. That is right
     for an optional display field and wrong for an amount written as money: a 200
@@ -66,12 +81,10 @@ def require_dollar_amounts(data: Mapping[str, Any], keys: Iterable[str]) -> None
     """
     for key in keys:
         raw = data.get(key)
-        amount = math.nan
-        if isinstance(raw, str | int | float) and not isinstance(raw, bool):
-            with contextlib.suppress(ValueError):
-                amount = float(raw)
-        if not math.isfinite(amount):
-            raise ValueError(f"{key} is not an amount: {raw!r}"[:200])
+        try:
+            amount_cents(raw)
+        except ValueError:
+            raise ValueError(f"{key} is not an amount: {raw!r}"[:200]) from None
 
 
 # ---------------------------------------------------------------------------

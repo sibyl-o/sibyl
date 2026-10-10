@@ -42,6 +42,7 @@ from sibyl.exchanges.alpaca.schemas import (
     AlpacaPosition,
     AlpacaQuote,
     _dollars_to_cents,
+    amount_cents,
     require_dollar_amounts,
 )
 from sibyl.markets.base import (
@@ -584,12 +585,19 @@ class AlpacaClient(MarketClient):
         A position listed at qty 0 is not a holding: its symbol is in ``flat``, and
         a row for it is absent by the reconciler's normal rules (#2508 round 2).
         ``raw_count`` is the body's own length.
+
+        ``market_value_cents`` sums every holding's own ``market_value`` ("Total dollar
+        amount of the position", Alpaca's docs), dropped ones included, each signed by
+        its side: the docs do not say a short's is negative, and equity ("Cash +
+        long_market_value + short_market_value") holds only if it counts as one. None
+        unless every holding carries one (#2509 round 2: the doctor's equity identity).
         """
         data = await self._request("GET", "/v2/positions")
 
         positions: list[Position] = []
         dropped: list[DroppedPosition] = []
         flat: list[str] = []
+        values: list[int | None] = []
         items: list[dict] = data if isinstance(data, list) else []
         for item in items:
             ap = AlpacaPosition.from_api(item)
@@ -598,6 +606,14 @@ class AlpacaClient(MarketClient):
             if qty_float == 0:
                 flat.append(ap.symbol)
                 continue
+            value: int | None
+            try:
+                value = abs(amount_cents(item.get("market_value")))
+            except ValueError:
+                value = None
+            if value is not None and side is Side.SELL:
+                value = -value
+            values.append(value)
             # Round to nearest whole share. Drop only if rounding gives 0
             # (i.e. fractional positions ≤ 0.5 shares) — those can't be
             # represented as an int-valued Order without inflating to a
@@ -605,7 +621,12 @@ class AlpacaClient(MarketClient):
             qty_int = int(round(qty_float))
             if qty_int < 1:
                 dropped.append(
-                    DroppedPosition(contract_id=ap.symbol, side=side, raw_quantity=str(ap.qty))
+                    DroppedPosition(
+                        contract_id=ap.symbol,
+                        side=side,
+                        raw_quantity=str(ap.qty),
+                        market_value_cents=value,
+                    )
                 )
                 continue
 
@@ -640,6 +661,7 @@ class AlpacaClient(MarketClient):
             dropped=tuple(dropped),
             raw_count=len(items),
             flat=tuple(flat),
+            market_value_cents=None if None in values else sum(v for v in values if v),
         )
 
     async def get_balance_cents(self) -> int:

@@ -136,7 +136,9 @@ Shared mechanics across the live reconcilers:
   `PositionsSnapshot` (`get_positions_snapshot`): a holding the int-quantity parse
   drops (a sub-share remainder, `0 < |qty| < 1`) is in `dropped`, counts as HELD
   and leaves its row as it is; a position listed at quantity 0 is in `flat` and is
-  not a holding. `AbsentPolicy` (set per run by `scripts/positions_reconcile.py`)
+  not a holding. Alpaca's snapshot also carries `market_value_cents`, its own
+  side-signed value of every holding, dropped ones included, for the doctor's
+  equity identity (#2509 round 2; None unless every holding has one). `AbsentPolicy` (set per run by `scripts/positions_reconcile.py`)
   decides the rest: `--dry-run` writes NOTHING to the ledger (round 2: it used to
   refresh the reported rows): Public and Alpaca count what they would update or
   insert, list what would close or hold, skip the Alpaca legacy adoption and say

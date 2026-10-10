@@ -357,3 +357,109 @@ def test_broker_paper_nav_is_alpacas_equity(monkeypatch):
     assert broker_paper_cash + broker_paper_value == _cents(acct["equity"]) == 9_830_559
     snap = nav.compute_snapshot([], now=TS)
     assert snap.total_nav_cents == 9_830_559
+
+
+# ── #2509 round 2 (Kimi LOW): an amount whose float or cents form overflows ─────
+
+
+@pytest.mark.parametrize(
+    "cash", [10**400, "1e307", "-1e307", 1e307], ids=["int-overflow", "str-cents-inf",
+                                                       "neg-cents-inf", "float-cents-inf"]
+)  # fmt: skip
+def test_an_amount_whose_float_or_cents_form_overflows_is_refused_with_valueerror(cash):
+    """``float(10**400)`` raised OverflowError past the ValueError guard; "1e307" passed
+    it, and its cents form (x100) is inf, so the parse raised OverflowError. Both were
+    contained (no row, a run error), but the docstring said ValueError: now it is one."""
+    from sibyl.exchanges.alpaca.schemas import require_dollar_amounts
+    from sibyl.positions.reconcilers.base import CashReadError
+
+    with pytest.raises(ValueError, match="^cash is not an amount"):
+        require_dollar_amounts({**_GOOD_ACCOUNT, "cash": cash}, ("cash", "equity"))
+    with pytest.raises(CashReadError) as err:
+        _account_reads({**_GOOD_ACCOUNT, "cash": cash}).cash_balances()
+    assert str(err.value).startswith(f"{BPAPER}: cash not read: ValueError: cash is not an")
+
+
+@pytest.mark.parametrize("cash", ["1e306", "-1e306", 10**300], ids=["str", "neg-str", "int"])
+def test_a_large_amount_whose_cents_form_is_finite_is_read(cash):
+    """Must-survive controls: the bound is finiteness, not size."""
+    expected = round(float(cash) * 100)
+    assert _account_reads({**_GOOD_ACCOUNT, "cash": cash}).cash_balances() == [
+        (BPAPER, "alpaca", expected)
+    ]
+
+
+# ── #2509 round 2 (MUST 1): the positions read carries Alpaca's own market value ──
+#
+# The doctor's equity identity is judged only when the positions read and the account
+# read value the holdings alike (positions_vs_broker.compare_equity). Alpaca documents
+# a position's market_value as "Total dollar amount of the position"; it does not say a
+# short's is negative, so each is signed by its side, the ledger's one rule.
+
+
+def _snapshot(body: Any) -> Any:
+    rec, _, _, _ = _alpaca_world()
+    rec._client._request = AsyncMock(return_value=body)
+    return rec.fetch_snapshot()
+
+
+def _positions() -> list[dict[str, Any]]:
+    return _load("alpaca_paper_2026-10-09.json")["v2_positions"]
+
+
+XOM = {"symbol": "XOM", "exchange": "NYSE", "asset_class": "us_equity", "qty": "0.3",
+       "side": "long", "avg_entry_price": "110", "current_price": "112.4",
+       "market_value": "33.72", "cost_basis": "33", "unrealized_pl": "0.72"}  # fmt: skip
+SHORT_DROP = {**XOM, "symbol": "ZZZ", "qty": "-0.2", "side": "short", "market_value": "-10.5",
+              "cost_basis": "-10", "unrealized_pl": "-0.5"}  # fmt: skip
+
+
+def test_the_positions_read_carries_alpacas_own_market_value():
+    snap = _snapshot(_positions())
+    assert snap.market_value_cents == 59_574 + 48_390 + 5_800 - 7_800 == 105_964
+
+
+def test_a_shorts_market_value_is_signed_by_its_side():
+    """The same body with the short's market_value unsigned ("78"): still -7,800c."""
+    body = [{**p, "market_value": p["market_value"].lstrip("-")} for p in _positions()]
+    assert body[3]["market_value"] == "78"
+    assert _snapshot(body).market_value_cents == 105_964
+
+
+def test_a_dropped_holding_carries_its_market_value_into_the_sum():
+    snap = _snapshot([*_positions(), XOM, SHORT_DROP])
+    assert [(d.contract_id, d.market_value_cents) for d in snap.dropped] == [
+        ("XOM", 3_372), ("ZZZ", -1_050)
+    ]  # fmt: skip
+    assert snap.market_value_cents == 105_964 + 3_372 - 1_050
+
+
+def test_a_position_listed_at_zero_adds_nothing_to_the_sum():
+    """A qty-0 entry is not a holding (``flat``): its market value, even absent, is no term."""
+    flat = {k: v for k, v in XOM.items() if k != "market_value"} | {"symbol": "FLAT", "qty": "0"}
+    snap = _snapshot([*_positions(), flat])
+    assert snap.flat == ("FLAT",) and snap.market_value_cents == 105_964
+
+
+@pytest.mark.parametrize("value", [None, "absent", "abc", "NaN", "inf", "1e307", True])
+@pytest.mark.parametrize("where", ["kept", "dropped"])
+def test_one_holding_without_a_market_value_makes_the_sum_unknown(where, value):
+    """All or nothing: a sum that skipped one holding would be a wrong number."""
+    body = [*_positions(), XOM]
+    i = 0 if where == "kept" else len(body) - 1
+    body[i] = {k: v for k, v in body[i].items() if k != "market_value"}
+    if value != "absent":
+        body[i]["market_value"] = value
+    snap = _snapshot(body)
+    assert snap.market_value_cents is None
+    assert [d.market_value_cents for d in snap.dropped] == [3_372 if where == "kept" else None]
+
+
+def test_a_market_value_is_rounded_to_the_cent_not_truncated():
+    """A survivor of the round-2 sweep (S5): "1.15" x 100 is 114.99999999999999 in
+    floating point, so truncation reads 114c. Alpaca's $1.15 is 115c, long or short."""
+    body = [*_positions(), {**XOM, "market_value": "1.15"},
+            {**SHORT_DROP, "market_value": "-1.15"}]  # fmt: skip
+    snap = _snapshot(body)
+    assert [d.market_value_cents for d in snap.dropped] == [115, -115]
+    assert snap.market_value_cents == 105_964

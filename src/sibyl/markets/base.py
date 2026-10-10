@@ -251,13 +251,16 @@ class DroppedPosition:
     ``Position.quantity`` is an ``int``, so a client drops a holding below one
     whole unit (Public's ``0.9`` share, Alpaca's ``0.5`` rounding to 0). The broker
     still HOLDS it: a caller that judges what the broker no longer holds must count
-    a dropped holding as held (#2508). ``raw_quantity`` is the broker's own value.
+    a dropped holding as held (#2508). ``raw_quantity`` is the broker's own value, and
+    ``market_value_cents`` the broker's own value of the holding, side-signed, when it
+    reports one (#2509 round 2).
     """
 
     contract_id: str
     side: Side
     raw_quantity: str
     reason: str = "sub_share"
+    market_value_cents: int | None = None
 
 
 @dataclass(frozen=True)
@@ -269,12 +272,16 @@ class PositionsSnapshot:
     is not a holding (only ``0 < |qty| < 1`` is a dropped sub-share). A parse path
     that skipped one without saying so fails here, at construction, rather than
     letting the holding look absent at the broker (#2508).
+
+    ``market_value_cents`` is the broker's own value of every holding it listed, kept
+    and dropped, each side-signed: None unless it reported one for each (#2509 round 2).
     """
 
     positions: tuple[Position, ...]
     dropped: tuple[DroppedPosition, ...]
     raw_count: int
     flat: tuple[str, ...] = ()
+    market_value_cents: int | None = None
 
     def __post_init__(self) -> None:
         if self.raw_count != len(self.positions) + len(self.dropped) + len(self.flat):
