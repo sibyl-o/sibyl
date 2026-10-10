@@ -120,6 +120,7 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 | `model.py` | `EconomicsPredictionModel` -- rule-based + Bayesian blend, distribution model, fed_decision/fed_combo/cpi_max_yoy |
 | `features.py` | `EconomicsFeatureExtractor` -- 57 features across 12 groups |
 | `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
+| `release_calendar.py` | `expected_release_date()` / `resolution_date()` -- when a contract's outcome is determined; one schedule for the settler and the live trader's past-date universe filter |
 | `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, online updating |
 | `bayesian_update_subscriber.py` | `BayesianUpdateSubscriber` -- SettlementBus subscriber for online regime learning |
 | `backtest.py` | `EconomicsBacktester` -- historical event replay with Brier/calibration/PnL scoring |
