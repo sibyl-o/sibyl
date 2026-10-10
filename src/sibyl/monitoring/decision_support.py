@@ -31,7 +31,7 @@ import os
 import subprocess
 import threading
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -540,55 +540,33 @@ class FailedUnit:
         }
 
 
-#: UTC offsets (hours) of the zone abbreviations systemd prints on the US hosts we run on.
-#: gmk prints its LOCAL zone ("Fri 2026-10-09 08:01:35 EDT" for 12:01:35 UTC), so the zone is
-#: read, never assumed (INC-2: every failed unit's age read 4 h too old).
-_SYSTEMD_ZONES: dict[str, int] = {
-    "UTC": 0,
-    "GMT": 0,
-    "EST": -5,
-    "EDT": -4,
-    "CST": -6,
-    "CDT": -5,
-    "MST": -7,
-    "MDT": -6,
-    "PST": -8,
-    "PDT": -7,
-}
-
-
 def _parse_systemd_ts(ts_str: str | None) -> datetime | None:
-    """A systemd timestamp as an aware UTC datetime, or None.
+    """A systemd timestamp printed with ``--timestamp=unix`` (``"@1791547295"``) as an aware UTC
+    datetime, or None.
 
-    Two printings: ``"Fri 2026-10-09 08:01:35 EDT"`` (the default: the host's local time and
-    its zone abbreviation) and ``"@1791547295"`` (``--timestamp=unix``). A zone not in
-    ``_SYSTEMD_ZONES``, or none, is an unknown time, never read as UTC."""
-    if not ts_str or ts_str == "n/a":
-        return None
-    if ts_str.startswith("@"):
-        try:
-            return datetime.fromtimestamp(int(ts_str[1:]), tz=UTC)
-        except (ValueError, OverflowError, OSError):
-            return None
-    parts = ts_str.split()
-    if len(parts) != 4 or parts[3] not in _SYSTEMD_ZONES:
+    ``_systemctl_show`` asks for that printing, so no zone abbreviation is ever read (INC-2: the
+    default printing is the host's local time with an ambiguous abbreviation — gmk prints
+    ``"Fri 2026-10-09 08:01:35 EDT"`` for 12:01:35 UTC — and reading it as UTC put every
+    failed unit's age 4 h too old). Anything else, ``n/a`` and empty included, is None."""
+    if not ts_str or not ts_str.startswith("@"):
         return None
     try:
-        local = datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M:%S")
-    except ValueError:
+        return datetime.fromtimestamp(int(ts_str[1:]), tz=UTC)
+    except (ValueError, OverflowError, OSError):
         return None
-    return (local - timedelta(hours=_SYSTEMD_ZONES[parts[3]])).replace(tzinfo=UTC)
 
 
 def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
     """Read five systemd properties for a failed unit (why, when, and its ``Type=`` and
-    ``Transient=``, which classify it). Returns ``{}`` on any subprocess failure — caller
-    treats as "context unavailable" and omits the optional fields."""
+    ``Transient=``, which classify it), timestamps printed as ``@<epoch>``
+    (``--timestamp=unix``). Returns ``{}`` on any subprocess failure — caller treats as
+    "context unavailable" and omits the optional fields."""
     try:
         res = subprocess.run(
             [
                 "systemctl",
                 *scope_args,
+                "--timestamp=unix",
                 "show",
                 unit,
                 "-p",
@@ -623,7 +601,7 @@ def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
 # A 15 s TTL bounds that worst case so a cold ``/api/portal/live`` miss never
 # pays the subprocess ceiling. Singleton key — the scan has no parameters.
 #
-# TTLCache is not thread-safe, and ``list_failed_units`` is now reached from
+# TTLCache is not thread-safe, and ``scan_failed_units`` is now reached from
 # ``asyncio.to_thread`` worker threads (the /api/portal/live composite runs its
 # sub-reads in parallel, and the standalone /api/portal/units/failed route can
 # fire concurrently). The lock guards the cache mutations; the slow subprocess

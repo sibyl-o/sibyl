@@ -26,38 +26,29 @@ from sibyl.monitoring import decision_support as ds
 _EXIT = datetime(2026, 10, 9, 12, 1, 35, tzinfo=UTC)  # 1791547295
 
 
+def test_gmks_epoch_printing_of_an_exit_is_its_instant() -> None:
+    """``--timestamp=unix`` prints ``@1791547295`` for the exit gmk prints by default as
+    ``Fri 2026-10-09 08:01:35 EDT`` (12:01:35 UTC)."""
+    assert ds._parse_systemd_ts("@1791547295") == _EXIT
+
+
 @pytest.mark.parametrize(
     "printed",
-    ["Fri 2026-10-09 08:01:35 EDT", "Fri 2026-10-09 12:01:35 UTC", "@1791547295"],
-    ids=["edt-default", "utc", "unix"],
-)
-def test_gmks_three_printings_of_one_exit_are_one_instant(printed: str) -> None:
-    assert ds._parse_systemd_ts(printed) == _EXIT
-
-
-@pytest.mark.parametrize(
-    ("printed", "utc"),
     [
-        ("Sat 2026-01-10 08:01:35 EST", datetime(2026, 1, 10, 13, 1, 35, tzinfo=UTC)),
-        ("Fri 2026-10-09 07:01:35 CDT", datetime(2026, 10, 9, 12, 1, 35, tzinfo=UTC)),
-        ("Sat 2026-01-10 07:01:35 CST", datetime(2026, 1, 10, 13, 1, 35, tzinfo=UTC)),
-        ("Fri 2026-10-09 05:01:35 PDT", datetime(2026, 10, 9, 12, 1, 35, tzinfo=UTC)),
-        ("Sat 2026-01-10 05:01:35 PST", datetime(2026, 1, 10, 13, 1, 35, tzinfo=UTC)),
-        ("Fri 2026-10-09 12:01:35 GMT", datetime(2026, 10, 9, 12, 1, 35, tzinfo=UTC)),
+        "Fri 2026-10-09 08:01:35 EDT",
+        "Fri 2026-10-09 12:01:35 UTC",
+        "Fri 2026-10-09 08:01:35 CST",
+        "n/a",
+        "",
+        None,
+        "@",
+        "@abc",
     ],
-    ids=["est", "cdt", "cst", "pdt", "pst", "gmt"],
+    ids=["edt", "utc", "cst-ambiguous", "n/a", "empty", "none", "bare-at", "bad-epoch"],
 )
-def test_each_zone_is_its_own_offset(printed: str, utc: datetime) -> None:
-    assert ds._parse_systemd_ts(printed) == utc
-
-
-@pytest.mark.parametrize(
-    "printed",
-    ["Fri 2026-10-09 08:01:35 XYZ", "Fri 2026-10-09 08:01:35", "n/a", "", None, "@", "@abc"],
-    ids=["unknown-zone", "no-zone", "n/a", "empty", "none", "bare-at", "bad-epoch"],
-)
-def test_an_unknown_zone_is_not_guessed(printed: str | None) -> None:
-    """Never UTC by default: an unknown or missing zone is an unknown time (age None)."""
+def test_only_an_epoch_is_read(printed: str | None) -> None:
+    """No zone abbreviation is read (round 1: "CST" is US Central and China Standard Time);
+    the route asks systemd for ``@epoch``, and anything else is an unknown time."""
     assert ds._parse_systemd_ts(printed) is None
 
 
@@ -65,7 +56,7 @@ def test_an_unknown_zone_is_not_guessed(printed: str | None) -> None:
 
 _LINE = "sibyl-doctor-digest.service loaded failed failed Sibyl daily doctor digest\n"
 _SHOW = (
-    "Type=oneshot\nResult=exit-code\nExecMainExitTimestamp=Fri 2026-10-09 08:01:35 EDT\n"
+    "Type=oneshot\nResult=exit-code\nExecMainExitTimestamp=@1791547295\n"
     "ExecMainStatus=1\nTransient=no\n"
 )
 
@@ -207,3 +198,17 @@ def test_the_routes_scan_runs_off_the_event_loop(client, monkeypatch: pytest.Mon
     monkeypatch.setattr(ds, "scan_failed_units", scan)
     assert client.get("/api/portal/units/failed").json()["available"] is True
     assert seen == [False]
+
+
+def test_show_asks_for_epoch_timestamps(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[list[str]] = []
+    fake = _systemctl()
+
+    def run(cmd: list[str], **kw: Any) -> Any:
+        seen.append(cmd)
+        return fake(cmd, **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    ds.scan_failed_units()
+    shows = [c for c in seen if "show" in c]
+    assert shows and all("--timestamp=unix" in c for c in shows)

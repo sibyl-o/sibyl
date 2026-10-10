@@ -7268,10 +7268,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         instead of forcing the operator to ``journalctl --user`` to find
         out a unit died. Powers the Failed-units widget on the Live page.
 
-        Returns ``{units: [...], count: N}`` where each unit has the
-        :class:`FailedUnit` shape (unit / scope / description / result /
-        exit_code / failed_at / age_s). Returns empty list when systemctl
-        is unavailable (off-host dev) or no sibyl-* unit is failed.
+        Returns ``{units: [...], count: N, available: true}`` where each unit has
+        the :class:`FailedUnit` shape (unit / scope / description / result /
+        exit_code / failed_at / age_s / unit_type / transient / kind). Fails CLOSED
+        (INC-2): a scope that could not be listed (no systemctl off-host, no user
+        bus, a timeout) answers ``available: false``, ``count`` null,
+        ``unread_scopes`` and an ``error``, with the units that were listed; a scan
+        that raised answers ``available: false``, ``count`` null and an ``error``,
+        with no units. Never "no failed units" over a scan that did not run.
         """
         try:
             # The scan runs systemctl subprocesses: off the event loop.

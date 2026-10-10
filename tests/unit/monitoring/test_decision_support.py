@@ -519,7 +519,7 @@ class TestFailedUnits:
 
     def test_parse_systemd_ts_known_format(self):
         # systemd ExecMainExitTimestamp format
-        dt = _parse_systemd_ts("Fri 2026-05-15 06:48:17 UTC")
+        dt = _parse_systemd_ts("@1778827697")  # --timestamp=unix: 2026-05-15 06:48:17 UTC
         assert dt is not None
         assert dt.year == 2026
         assert dt.month == 5
@@ -559,11 +559,7 @@ class TestFailedUnits:
             "etckeeper.service loaded failed failed Etckeeper daemon\n"
             "sibyl-binary-smoketest.service loaded failed failed Smoke test\n"
         )
-        show_stdout = (
-            "Result=exit-code\n"
-            "ExecMainStatus=1\n"
-            "ExecMainExitTimestamp=Fri 2026-05-15 06:48:17 UTC\n"
-        )
+        show_stdout = "Result=exit-code\nExecMainStatus=1\nExecMainExitTimestamp=@1778827697\n"
 
         def fake_run(cmd, **_kwargs):
             class _R:

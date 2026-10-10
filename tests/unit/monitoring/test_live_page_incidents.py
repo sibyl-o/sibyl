@@ -57,18 +57,21 @@ def _code(page: str, name: str) -> str:
 #: and only a missing one is fetched; a failed read is an error; the halts and the services
 #: render first, the incidents augment them; a stale generation never renders.
 _LOAD_SYSTEM_HEALTH = (
-    "function loadSystemHealth(have = {}) { const gen = ++_healthGen; const current = () =>"
-    ' _visit.alive && gen === _healthGen; const mount = document.getElementById("live-health-mount"); if'
-    ' (mount && !mount.firstChild) App.renderLoading(mount, "loading health…"); const why ='
-    " (e) => String((e && e.message) || e); const read = (got, url, onError) => (got ?"
-    " Promise.resolve(got) : App.fetchJSON(url).catch(onError)); const incRead = have.inc ?"
-    f' Promise.resolve(have.inc) : timeboxed(App.fetchJSON("{ROUTE}"), 20000, "the incidents'
-    ' read").catch((e) => ({ error: why(e) })); const [haltsResp,'
-    ' unitsResp] = await Promise.all([ read(have.halts, "/api/portal/halts/active", (e) =>'
-    ' ({ halts: [], error: why(e) })), read(have.units, "/api/portal/units/failed", (e) =>'
-    " ({ units: [], error: why(e) })), ]); if (!current()) return; if (!have.inc) renderSystemHealth({"
-    " haltsResp, unitsResp, incResp: undefined }); const incResp = await incRead; if"
-    " (!current()) return; renderSystemHealth({ haltsResp, unitsResp, incResp }); }"
+    "function loadSystemHealth(have = {}) { const gen = ++_healthGen; const current = () => "
+    "_visit.alive && gen === _healthGen; const mount = "
+    'document.getElementById("live-health-mount"); if (mount && !mount.firstChild) '
+    'App.renderLoading(mount, "loading health…"); const why = (e) => String((e && '
+    "e.message) || e); const read = (got, url, what, onError) => (got ? "
+    "Promise.resolve(got) : timeboxed(App.fetchJSON(url), 20000, what).catch(onError)); "
+    "const incRead = have.inc ? Promise.resolve(have.inc) : "
+    'timeboxed(App.fetchJSON("/api/portal/incidents/open"), 20000, "the incidents '
+    'read").catch((e) => ({ error: why(e) })); const [haltsResp, unitsResp] = await '
+    'Promise.all([ read(have.halts, "/api/portal/halts/active", "the halts read", (e) => ({ '
+    'halts: [], error: why(e) })), read(have.units, "/api/portal/units/failed", "the '
+    'failed-units read", (e) => ({ units: [], error: why(e) })), ]); if (!current()) '
+    "return; if (!have.inc) renderSystemHealth({ haltsResp, unitsResp, incResp: undefined "
+    "}); const incResp = await incRead; if (!current()) return; renderSystemHealth({ "
+    "haltsResp, unitsResp, incResp }); }"
 )
 _COMPOSITE_HEALTH = (
     'if (healthStands()) loadSystemHealth({ halts: good("halts_active"), units:'
@@ -134,6 +137,10 @@ def _naming_problems(page: str) -> list[str]:
 def _triage_problems(page: str) -> list[str]:
     body = _raw(page, "renderSystemHealth")
     problems = []
+    if body.count('text: "SERVICE FAILURES"') != 1:
+        problems.append("SERVICE FAILURES is labelled more (or less) than once")
+    if "` · ${incText} · ${services.length} service · ${batch.length} batch` +" not in body:
+        problems.append("an unread scan drops the service and batch counts it did read")
     if re.search(r"BATCH\s*=\s*/", body) or ".test(u.unit" in body:
         problems.append("failed units are triaged by a name regex")
     if 'failed.filter(u => u.kind !== "batch")' not in body:
@@ -342,6 +349,17 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
         (_naming_problems, '(i.muted ? " · muted" : "")', '""'),
         (
             _triage_problems,
+            "      if (unitsErr) blocks.push(",
+            '      if (unitsErr) blocks.push(el("div", { cls: "lv-eyelabel", text: "SERVICE FAILURES" }));\n'
+            "      if (unitsErr) blocks.push(",
+        ),
+        (
+            _triage_problems,
+            "` · ${incText} · ${services.length} service · ${batch.length} batch` +",
+            '` · ${incText} · ` + (unitsErr ? "failed units unreadable" : `${services.length} service`) +',
+        ),
+        (
+            _triage_problems,
             'failed.filter(u => u.kind === "batch")',
             "failed.filter(u => /soak|cohort/.test(u.unit))",
         ),
@@ -376,8 +394,8 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
         (_hero_problems, " || v.haltsError || v.unitsError) {", " || v.unitsError) {"),
         (
             _read_problems,
-            '"/api/portal/units/failed", (e) => ({ units: [], error: why(e) })),',
-            '"/api/portal/units/failed", () => ({ units: [] })),',
+            '"/api/portal/units/failed", "the failed-units read", (e) => ({ units: [], error: why(e) })),',
+            '"/api/portal/units/failed", "the failed-units read", () => ({ units: [] })),',
         ),
         (_verdict_feed_problems, " || unitsResp.available === false", ""),
         (
@@ -407,6 +425,8 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
         "halts-as-incidents",
         "no-incidents-block",
         "muted-unlabelled",
+        "service-failures-twice",
+        "unread-drops-counts",
         "name-regex",
         "unknown-kind-hidden",
         "unread-as-zero",
