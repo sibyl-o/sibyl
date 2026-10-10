@@ -95,6 +95,8 @@ class TestOllamaClientHappyPath:
         assert fake.last_json["stream"] is False
         assert fake.last_json["options"]["temperature"] == 0.2
         assert fake.last_json["options"]["num_predict"] == 128
+        # Ollama's 4k default context silently truncates long prompts (2026-10-10).
+        assert fake.last_json["options"]["num_ctx"] == 12_288
 
     def test_system_prepended_as_first_message(self):
         fake_resp = _fake_response(

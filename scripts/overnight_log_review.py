@@ -220,12 +220,18 @@ def _review_chunks(
                 "aborted_reason": "llm_error",
             }
         else:
+            # Unparseable output is NOT a review either: score 0 counted the unit as
+            # reviewed and clean, and 19-22 of 71 units fell here every night (the
+            # model's context truncated their prompts; 2026-10-10 triage). It joins
+            # the not-reviewed machinery: never alertable, counted, exit 2.
             row = {
                 "service": svc,
-                "anomaly_score": 0,
-                "summary": "LLM output did not parse as JSON",
+                "anomaly_score": None,
+                "summary": "not reviewed: LLM output did not parse as JSON",
                 "action_recommended": "investigate manually",
                 "parse_error": True,
+                "aborted": True,
+                "aborted_reason": "parse_error",
             }
         row["elapsed_s"] = round(r.elapsed_s, 2)
         aggregated.append(row)
