@@ -1505,16 +1505,25 @@ class TestFold:
 
     def test_the_unit_parse_edges(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         """Scopes that disagree are unknown; an optional env file may be missing; a
-        quoted SIBYL_CONFIG is read; a non-bool flag is unknown. B1 R3: any construct
-        the parser does not model exactly is unknown, never a parsed value."""
-        from sibyl.monitoring.books import DQ_ENFORCED, DQ_LOGGED_ONLY, Book, dq_halt_mode
+        non-bool flag is unknown. B1 R4: the unit and the env file are ALLOW-listed:
+        only the plain forms resolve; every other form (each repro'd one pinned below)
+        is unknown, never a parsed value, and the reason echoes no value."""
+        from sibyl.monitoring.books import (
+            DQ_ENFORCED,
+            DQ_LOGGED_ONLY,
+            ENV_SYNTAX,
+            UNIT_SYNTAX,
+            Book,
+            dq_halt_mode,
+        )
 
         etc = _dq_root(tmp_path, monkeypatch, link_deploy=False)
         user = tmp_path / "deploy" / "systemd-user"
         system = tmp_path / "deploy" / "systemd"
         user.mkdir(parents=True)
         system.mkdir(parents=True)
-        body = "[Service]\nWorkingDirectory=/home/sibyl/sibyl\nEnvironmentFile=/etc/sibyl/env\n"
+        head = "[Service]\nWorkingDirectory=/home/sibyl/sibyl\n"
+        body = head + "EnvironmentFile=/etc/sibyl/env\n"
         book = Book("x", "x", "X", "data/x.json", "sibyl-x", "/etc/sibyl/x.toml")
         (etc / "x.toml").write_text("[risk]\n")
         (user / "sibyl-x.service").write_text(body)
@@ -1525,38 +1534,52 @@ class TestFold:
         )
         assert dq_halt_mode(book, tmp_path) == "unknown"  # they would merge differently
         (system / "sibyl-x.service").unlink()
-        (user / "sibyl-x.service").write_text(body + "EnvironmentFile=-/etc/sibyl/absent.env\n")
+        (user / "sibyl-x.service").write_text(head + "EnvironmentFile=-/etc/sibyl/absent.env\n")
         assert dq_halt_mode(book, tmp_path) == DQ_LOGGED_ONLY  # optional, missing: skipped
+        (user / "sibyl-x.service").write_text(body)
         (etc / "on.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
-        (etc / "env").write_text('# note=it\'s a comment\nSIBYL_CONFIG="/etc/sibyl/on.toml"\n')
-        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED  # quoted, comment skipped
+        (etc / "env").write_text(
+            "# note=it's a comment\n; another\n\nSIBYL_CONFIG=/etc/sibyl/on.toml\n"
+        )
+        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED  # CONTROL: the plain form resolves
         (etc / "on.toml").write_text('[risk]\nenforce_data_quality_halt = "yes"\n')
         assert dq_halt_mode(book, tmp_path) == "unknown"  # not a bool: never guessed
         (etc / "on.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
         for env, why in (
-            ('export SIBYL_CONFIG="/etc/sibyl/on.toml"\n', "export: systemd has no such prefix"),
+            ("export SIBYL_CONFIG=/etc/sibyl/on.toml\n", "export: systemd has no such prefix"),
+            ('SIBYL_CONFIG="/etc/sibyl/on.toml"\n', "any quote"),
             ('A="one\ntwo"\nSIBYL_CONFIG=/etc/sibyl/on.toml\n', "a quote spanning lines"),
-            ('SIBYL_CONFIG="/etc/sibyl/o n.toml"\n', "a quoted value holding a space"),
+            ('A="x\\"\nSIBYL_CONFIG=/etc/sibyl/on.toml\n"\n', "an escaped quote spanning lines"),
+            ("SIBYL_CONFIG=/etc/sibyl/o\\n.toml\n", "an unquoted backslash"),
             ("A=x \\\nSIBYL_CONFIG=/etc/sibyl/on.toml\n", "a backslash continuation"),
+            ("SIBYL_CONFIG=$HOME/on.toml\n", "a $ expansion"),
+            ("SIBYL_CONFIG=`x`\n", "a backtick"),
+            ("SIBYL_CONFIG=/etc/sibyl/o n.toml\n", "whitespace in a value"),
+            ("1A=x\nSIBYL_CONFIG=/etc/sibyl/on.toml\n", "a key that is not a name"),
         ):
             (etc / "env").write_text(env)
-            assert books_mod.dq_halt_detail(book, tmp_path) == (
-                "unknown",
-                "an env-file construct is not modelled",
-            ), why
+            assert books_mod.dq_halt_detail(book, tmp_path) == ("unknown", ENV_SYNTAX), why
+        assert ENV_SYNTAX == "env file uses syntax the dashboard does not parse"
         (etc / "env").write_text("SIBYL_CONFIG=/etc/sibyl/on.toml\n")
-        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED  # CONTROL: plain form read
         for directive, why in (
             ("Environment=\n", "an empty Environment= reset"),
             ('Environment="A=b c"\n', "a quoted token holding whitespace"),
+            ("Environment=SIBYL_CONFIG=%h/on.toml\n", "a % specifier"),
+            ('Environment="SIBYL_CONFIG=/etc/sibyl/\\x6fn.toml"\n', "a C-escape"),
+            ("Environment=A=1 \\\n SIBYL_CONFIG=/etc/sibyl/on.toml\n", "a continuation"),
+            ("UnsetEnvironment=SIBYL_CONFIG\n", "UnsetEnvironment="),
+            ("PassEnvironment=SIBYL_CONFIG\n", "PassEnvironment="),
+            ("EnvironmentFile=-/etc/sibyl/other.env\n", "a second EnvironmentFile="),
         ):
             (user / "sibyl-x.service").write_text(body + directive)
-            assert books_mod.dq_halt_detail(book, tmp_path) == (
-                "unknown",
-                "an Environment= construct is not modelled",
-            ), why
-        (user / "sibyl-x.service").write_text(body + 'Environment="HOME=/home/sibyl"\n')
-        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED  # CONTROL: a whole quoted token
+            assert books_mod.dq_halt_detail(book, tmp_path) == ("unknown", UNIT_SYNTAX), why
+        for entry, why in (("/etc/sibyl/*.env", "a glob"), ("env", "a relative path")):
+            (user / "sibyl-x.service").write_text(head + f"EnvironmentFile={entry}\n")
+            assert books_mod.dq_halt_detail(book, tmp_path) == ("unknown", UNIT_SYNTAX), why
+        (user / "sibyl-x.service").write_text(
+            body + 'Environment="HOME=/home/sibyl" PATH=/usr/bin:/bin\n'
+        )
+        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED  # CONTROL: plain tokens resolve
 
     def test_a_missing_explicit_config_is_unknown(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2050,3 +2073,45 @@ class TestFold3:
     def test_the_gross_exposure_panel_says_sized_books_only(self):
         dash = REPO / "deploy" / "observability" / "grafana" / "dashboards" / "sibyl-live.json"
         assert '"title": "Gross exposure % (sized books only)"' in dash.read_text()
+
+
+class TestFold4:
+    """B1 R4 (review_b1r4/ADJUDICATION_R4.md)."""
+
+    def test_paper_cli_carries_the_four_state_status(self, reader: Any):
+        """MUST 2: `sibyl paper status` collapsed unknown to armed."""
+        from sibyl.cli.paper_cli import _state_to_row, _summarize
+
+        states = reader.read_paper_states()
+        rows = [_state_to_row(s) for s in states]
+        by_book = {s["book"]: r for s, r in zip(states, rows, strict=True)}
+        assert by_book["mm_economics"]["kill_switch_status"] == "no kill switch"
+        assert by_book["equities_30d"]["kill_switch_status"] == "unknown"
+        assert by_book["economics"]["kill_switch_status"] == "ARMED"  # CONTROL
+        summ = _summarize(rows)
+        statuses = [r["kill_switch_status"] for r in rows]
+        assert summ["n_books_armed"] == statuses.count("ARMED") < len(rows) - summ["n_halted"]
+        assert summ["n_books_unknown"] == statuses.count("unknown") >= 1
+        assert summ["n_books_no_kill_switch"] == statuses.count("no kill switch") >= 2
+        text = (REPO / "src" / "sibyl" / "cli" / "paper_cli.py").read_text()
+        assert 'else "[green]armed[/green]"\n            if status == "ARMED"' in text
+
+    def test_an_execstart_continuation_is_not_a_directive(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Logical lines, as systemd joins them: an ExecStart argument line that reads
+        like a directive is never one, and the real units' multi-line ExecStart does
+        not make them unknown."""
+        from sibyl.monitoring.books import Book, dq_halt_mode
+
+        etc = _dq_root(tmp_path, monkeypatch, link_deploy=False)
+        user = tmp_path / "deploy" / "systemd-user"
+        user.mkdir(parents=True)
+        (etc / "x.toml").write_text("[risk]\n")
+        (etc / "on.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        (user / "sibyl-x.service").write_text(
+            "[Service]\nWorkingDirectory=/home/sibyl/sibyl\nEnvironmentFile=/etc/sibyl/env\n"
+            "ExecStart=/bin/sibyl run \\\n  Environment=SIBYL_CONFIG=/etc/sibyl/on.toml\n"
+        )
+        book = Book("x", "x", "X", "data/x.json", "sibyl-x", "/etc/sibyl/x.toml")
+        assert dq_halt_mode(book, tmp_path) == "logged only"

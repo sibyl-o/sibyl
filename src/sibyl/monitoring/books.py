@@ -55,6 +55,7 @@ fails if a new reader of any of these files appears without a table edit.
 
 from __future__ import annotations
 
+import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -375,82 +376,91 @@ def _unit_scopes(unit: str, project_root: Path) -> list[tuple[str, list[Path]]]:
     return out
 
 
+#: The unit directives :func:`_trader_config_sources` reads; the last two are refused.
+_UNIT_KEYS = (
+    "WorkingDirectory", "Environment", "EnvironmentFile", "User",
+    "UnsetEnvironment", "PassEnvironment",
+)  # fmt: skip
+#: An env-file line the dashboard trusts: ``KEY=VALUE`` with a plain key and a value
+#: holding no whitespace, quote, backslash, ``$`` or backtick (B1 fold-4: an ALLOW-list;
+#: systemd's grammar has escapes, continuations and quoting this parser does not chase).
+_PLAIN_ENV_LINE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^\s\"'\\$`]*")
+#: An ``Environment=`` token it trusts: the same plain assignment, bare or wholly
+#: double-quoted (systemd unquotes ``"PATH=/a:/b"``), and no ``%`` specifier.
+_PLAIN_ENV_TOKEN = re.compile(r"(\"?)([A-Za-z_][A-Za-z0-9_]*=[^\s\"'\\$`%]*)\1")
+#: An ``EnvironmentFile=`` it trusts: one absolute path, ``-`` allowed, no glob,
+#: specifier, quote or escape.
+_PLAIN_ENV_FILE = re.compile(r"-?/[^\s*?\[\]%$`\\\"']+")
+ENV_SYNTAX = "env file uses syntax the dashboard does not parse"
+UNIT_SYNTAX = "unit uses syntax the dashboard does not parse"
+
+
 def _directives(paths: list[Path]) -> dict[str, list[str]]:
-    """``WorkingDirectory`` / ``Environment`` / ``EnvironmentFile`` / ``User`` values."""
+    """The :data:`_UNIT_KEYS` directives' values, read from LOGICAL lines (a trailing
+    backslash joins the next line, as systemd does, so an ``ExecStart`` argument line is
+    never mistaken for a directive). ``"\\"`` is set when one of these directives is
+    itself continued over lines: refused, never parsed."""
     out: dict[str, list[str]] = {}
     for path in paths:
-        for line in path.read_text(encoding="utf-8").splitlines():
+        pending, continued = "", False
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            if raw.rstrip().endswith("\\"):
+                pending += raw.rstrip()[:-1] + " "
+                continued = True
+                continue
+            line, pending = pending + raw, ""
             key, sep, value = line.strip().partition("=")
-            if sep and key in ("WorkingDirectory", "Environment", "EnvironmentFile", "User"):
+            if sep and key in _UNIT_KEYS:
                 out.setdefault(key, []).append(value.strip())
+                if continued:
+                    out.setdefault("\\", []).append(key)
+            continued = False
     return out
 
 
-def _assignment_tokens(value: str) -> list[str] | None:
-    """An ``Environment=`` value split into assignments, or None for a construct this
-    parser does not model exactly (an empty reset, a quoted token holding whitespace,
-    an unbalanced quote): never a guessed value."""
-    if not value.strip():
-        return None  # `Environment=` alone resets the list
-    tokens = []
-    for token in value.split():
-        quote = token[0] if token[0] in "\"'" else ""
-        if quote:
-            if len(token) < 2 or token[-1] != quote:
-                return None  # the quote spans whitespace
-            token = token[1:-1]
-        if '"' in token or "'" in token:
-            return None
-        tokens.append(token)
-    return tokens
-
-
 def _env_file_sibyl_config(lines: list[str]) -> tuple[bool, str | None]:
-    """(modelled, value) of ``SIBYL_CONFIG`` in an env file. The whole file is read and
-    scanned (comment and blank lines skipped, the later line winning); only
-    ``SIBYL_CONFIG`` is kept. Any line this parser does not model exactly makes the
-    file unmodelled: an ``export`` prefix (systemd has none), a backslash
-    continuation, an unbalanced quote (it would span lines), or a ``SIBYL_CONFIG``
-    value holding whitespace or a quote it cannot strip cleanly."""
+    """(trusted, value) of ``SIBYL_CONFIG`` in an env file. The whole file is read and
+    scanned; it is trusted ONLY if every line is blank, a ``#``/``;`` comment, or a
+    :data:`_PLAIN_ENV_LINE`; only ``SIBYL_CONFIG`` is kept, the later line winning. No
+    value is ever echoed."""
     value: str | None = None
     for raw in lines:
         line = raw.strip()
         if not line or line[0] in "#;":
             continue
-        if line.startswith("export ") or line.endswith("\\"):
+        if not _PLAIN_ENV_LINE.fullmatch(line):
             return False, None
-        key, sep, val = line.partition("=")
-        if not sep:
-            continue
-        val = val.strip()
-        for quote in "\"'":
-            if val.count(quote) % 2:
-                return False, None
-        if key.strip() != "SIBYL_CONFIG":
-            continue
-        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
-            val = val[1:-1]
-        if any(c.isspace() for c in val) or '"' in val or "'" in val:
-            return False, None
-        value = val
+        key, _, val = line.partition("=")
+        if key == "SIBYL_CONFIG":
+            value = val
     return True, value
 
 
 def _sibyl_config_from_unit(d: dict[str, list[str]]) -> tuple[str | None, str | None]:
     """(reason it cannot be resolved, value) of ``SIBYL_CONFIG`` as the unit's process
-    sees it. systemd reads ``EnvironmentFile=`` after ``Environment=`` and lets the
-    files override it, the later file winning (systemd.exec(5); exec-invoke.c merges
-    ``files_env`` last)."""
+    sees it. Trusted ONLY for plain ``Environment=`` tokens, at most one absolute
+    ``EnvironmentFile=``, and no ``UnsetEnvironment=``/``PassEnvironment=`` or
+    continuation (:data:`UNIT_SYNTAX` otherwise). systemd reads ``EnvironmentFile=``
+    after ``Environment=`` and lets the file override it (systemd.exec(5);
+    exec-invoke.c merges ``files_env`` last)."""
+    if "\\" in d or "UnsetEnvironment" in d or "PassEnvironment" in d:
+        return UNIT_SYNTAX, None
     value: str | None = None
     for assignment in d.get("Environment", []):
-        tokens = _assignment_tokens(assignment)
-        if tokens is None:
-            return "an Environment= construct is not modelled", None
+        tokens = assignment.split()
+        if not tokens:
+            return UNIT_SYNTAX, None  # `Environment=` alone resets the list
         for token in tokens:
-            name, sep, val = token.partition("=")
-            if sep and name == "SIBYL_CONFIG":
+            m = _PLAIN_ENV_TOKEN.fullmatch(token)
+            if m is None:
+                return UNIT_SYNTAX, None
+            name, _, val = m.group(2).partition("=")
+            if name == "SIBYL_CONFIG":
                 value = val
-    for entry in d.get("EnvironmentFile", []):
+    files = d.get("EnvironmentFile", [])
+    if len(files) > 1 or any(not _PLAIN_ENV_FILE.fullmatch(f) for f in files):
+        return UNIT_SYNTAX, None
+    for entry in files:
         optional = entry.startswith("-")
         name = entry.lstrip("-")
         path = (
@@ -466,9 +476,9 @@ def _sibyl_config_from_unit(d: dict[str, list[str]]) -> tuple[str | None, str | 
             return "a required env file is missing", None
         except (OSError, UnicodeDecodeError):
             return "an env file is unreadable", None
-        modelled, file_value = _env_file_sibyl_config(lines)
-        if not modelled:
-            return "an env-file construct is not modelled", None
+        trusted, file_value = _env_file_sibyl_config(lines)
+        if not trusted:
+            return ENV_SYNTAX, None
         if file_value is not None:
             value = file_value
     return None, value

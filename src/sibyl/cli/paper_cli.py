@@ -243,7 +243,11 @@ def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
         "wk_pnl_cents": _pnl_window(7 * 24 * 3600),
         "mo_pnl_cents": _pnl_window(30 * 24 * 3600),
         "n_positions": int(state.get("open_positions") or 0),
-        "kill_switch_active": bool(state.get("kill_switch_active")),
+        "kill_switch_active": state.get("kill_switch_latch") is True,
+        # The book's tri-state status (B1 fold-4): HALTED, ARMED, unknown or "no kill
+        # switch"; a row without one is never "armed".
+        "kill_switch_status": state.get("kill_switch_status")
+        or ("HALTED" if state.get("kill_switch_latch") is True else "unknown"),
         "state_age_s": state.get("state_age_s"),
         "trade_count": int(state.get("trade_count") or 0),
         "win_rate": state.get("win_rate"),
@@ -255,13 +259,16 @@ def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
 def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     total_nav = sum(int(r.get("nav_cents") or 0) for r in rows)
     total_day = sum(int(r.get("day_pnl_cents") or 0) for r in rows)
-    halted = sum(1 for r in rows if r.get("kill_switch_active"))
+    statuses = [r.get("kill_switch_status") for r in rows]
     return {
         "total_nav_cents": total_nav,
         "total_day_pnl_cents": total_day,
         "n_books": len(rows),
-        "n_books_armed": len(rows) - halted,
-        "n_halted": halted,
+        # ARMED only: an unknown latch or a book with no kill switch is never armed.
+        "n_books_armed": statuses.count("ARMED"),
+        "n_books_unknown": statuses.count("unknown"),
+        "n_books_no_kill_switch": statuses.count("no kill switch"),
+        "n_halted": statuses.count("HALTED"),
     }
 
 
@@ -289,7 +296,14 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
             color = "green" if c > 0 else "red"
             return f"[{color}]{sign}${c / 100:,.2f}[/{color}]"
 
-        status_text = "[red]HALTED[/red]" if r["kill_switch_active"] else "[green]armed[/green]"
+        status = r.get("kill_switch_status") or "unknown"
+        status_text = (
+            "[red]HALTED[/red]"
+            if status == "HALTED"
+            else "[green]armed[/green]"
+            if status == "ARMED"
+            else f"[dim]{status}[/dim]"
+        )
         sharpe = r.get("sharpe")
         max_dd = r.get("max_drawdown_pct")
         table.add_row(
@@ -311,5 +325,7 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
     console.print(
         f"\n[bold]Total NAV:[/] ${summary['total_nav_cents'] / 100:,.2f}  "
         f"[bold]Day P&L:[/] ${summary['total_day_pnl_cents'] / 100:,.2f}  "
-        f"[bold]Armed/Halted:[/] {summary['n_books_armed']}/{summary['n_halted']}"
+        f"[bold]Armed/Halted:[/] {summary['n_books_armed']}/{summary['n_halted']}  "
+        f"[bold]Unknown/No kill switch:[/] {summary['n_books_unknown']}/"
+        f"{summary['n_books_no_kill_switch']}"
     )
