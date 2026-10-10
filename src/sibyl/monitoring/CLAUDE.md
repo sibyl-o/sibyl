@@ -28,6 +28,10 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   (`FailedUnit`: systemd `Type=oneshot` is batch; anything else, a `systemd-run` transient
   daemon included, is a service), never by a name regex. `/api/portal/halts/active` fails
   closed (`available: false`, an error, `count` null), never `{halts: [], count: 0}`.
+  Live and Tomorrow render under a per-poll generation AND a per-visit token (the router runs
+  a page script afresh on every visit; teardown retires the visit): a late read never repaints
+  a newer one or the next visit. Live's composite keeps its health only if no newer health read
+  started while it was in flight. The WS topbar push sends `halt_count: null` on a failed read.
 - **Boot-composite endpoints** (mirror `/api/portal/tomorrow`; #1062):
   `/api/portal/{live,festina,chatops/overview}` fan each page's per-page boot
   XHR (was 13-14 cold fetches) into ONE in-process response with per-section

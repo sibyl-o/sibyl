@@ -90,21 +90,23 @@ _RENDER_TOMORROW = (
 #: its own ``section``; the hero rendered from /tomorrow as soon as it lands and again when
 #: the incidents land (INC). An early ``return`` or a dropped wrapper dies.
 _LOAD_ALL = (
-    "function loadAll() { const gen = ++state.gen; const current = (fn) => (x) => { if (gen"
-    ' === state.gen) fn(x); }; ["tomorrow-domains-mount", "tomorrow-festina-mount",'
-    ' "tomorrow-promotion-mount", "tomorrow-halts-mount", "tomorrow-incidents-mount",'
-    ' "tomorrow-autonomous-mount"].forEach(id => { const el = document.getElementById(id);'
-    " if (el && !el.firstChild) App.renderLoading(el); }); const got = { data: undefined,"
-    " inc: undefined }; const hero = () => { if (got.data === undefined) return; try {"
-    " renderHero(got.data, got.inc); } catch (err) { renderHeroError(why(err)); } }; const"
-    " landed = (inc) => { got.inc = inc; renderIncidents(inc); hero(); }; await"
-    ' Promise.allSettled([ section(App.fetchJSON("/api/portal/tomorrow"), current((data) =>'
-    " { got.data = data; renderTomorrow(data); hero(); }), current(renderTomorrowError)),"
+    "function loadAll() { const gen = ++state.gen; const current = (fn) => (x) => { if"
+    ' (state.alive && gen === state.gen) fn(x); }; ["tomorrow-domains-mount",'
+    ' "tomorrow-festina-mount", "tomorrow-promotion-mount", "tomorrow-halts-mount",'
+    ' "tomorrow-incidents-mount", "tomorrow-autonomous-mount"].forEach(id => { const el ='
+    " document.getElementById(id); if (el && !el.firstChild) App.renderLoading(el); }); const"
+    " got = { data: undefined, inc: undefined }; const hero = () => { if (got.data ==="
+    " undefined) return; try { renderHero(got.data, got.inc); } catch (err) {"
+    " renderHeroError(why(err)); } }; const landed = (inc) => { got.inc = inc;"
+    " renderIncidents(inc); hero(); }; await Promise.allSettled(["
+    ' section(App.fetchJSON("/api/portal/tomorrow"), current((data) => { renderTomorrow(data);'
+    " got.data = data; hero(); }), current(renderTomorrowError)),"
     ' section(App.fetchJSON("/api/portal/calendar/24h"), current(renderCalendar),'
     " current((msg) => renderCalendar({ _error: msg }))),"
     ' section(App.fetchJSON("/api/portal/rsi/weather"), current(renderRsiLine), current((msg)'
-    ' => renderRsiLine({ error: msg }))), section(App.fetchJSON("/api/portal/incidents/open"),'
-    " current(landed), current((msg) => landed({ error: msg }))), ]); }"
+    ' => renderRsiLine({ error: msg }))), section(timeboxed(App.fetchJSON("/api/portal/incidents/open"),'
+    ' 20000, "the incidents read"), current(landed), current((msg) => landed({ error: msg }))),'
+    " ]); }"
 )
 
 

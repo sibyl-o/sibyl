@@ -108,9 +108,45 @@ def _hero_problems(page: str) -> list[str]:
 
 
 _INC_SECTION = (
-    'section(App.fetchJSON("/api/portal/incidents/open"), current(landed),'
-    " current((msg) => landed({ error: msg })))"
+    'section(timeboxed(App.fetchJSON("/api/portal/incidents/open"), 20000, "the incidents'
+    ' read"), current(landed), current((msg) => landed({ error: msg })))'
 )
+#: Round 2, MUST 2: a visit is a token. Teardown retires it (and stops its poll); every
+#: render checks it; the poll's self-check compares the visit, not only the mount.
+_RETIRE = (
+    "function retireVisit() { state.alive = false; state.gen++; if (state.pollTimer) {"
+    " clearInterval(state.pollTimer); state.pollTimer = null; } }"
+)
+_TIMEBOXED = (
+    "function timeboxed(read, ms, what) { let timer; const timeout = new Promise((_, reject) =>"
+    ' { timer = setTimeout(() => reject(new Error(what + " timed out after " + ms / 1000 + "'
+    ' s")), ms); }); return Promise.race([read, timeout]).finally(() => clearTimeout(timer)); }'
+)
+
+
+def _code(page: str, name: str) -> str:
+    lines = [re.sub(r"\s*//.*$", "", line) for line in _function(page, name).split("\n")]
+    return " ".join(" ".join(lines).split())
+
+
+def _visit_problems(page: str) -> list[str]:
+    problems = []
+    if (
+        "const current = (fn) => (x) => { if (state.alive && gen === state.gen) fn(x); };"
+        not in _flat(_function(page, "loadAll"))
+    ):
+        problems.append("a render does not check the visit")
+    if _code(page, "retireVisit") != _RETIRE:
+        problems.append("retiring the visit does not kill its token, generation and poll")
+    if 'App.pages["tomorrow"].teardown = retireVisit;' not in page:
+        problems.append("no teardown: a left visit's reads paint the next one")
+    if 'if (!state.alive || !document.getElementById("tomorrow-domains-mount")) {' not in page:
+        problems.append("the poll's self-check sees the mount, not the visit")
+    if _code(page, "timeboxed") != _TIMEBOXED:
+        problems.append("a hung incidents read is not timed out")
+    if 'if (subEl) { subEl.textContent = subText; subEl.style.color = ""; }' not in page:
+        problems.append("the hero keeps an error's colour on its next verdict")
+    return problems
 
 
 def _load_problems(page: str) -> list[str]:
@@ -118,8 +154,8 @@ def _load_problems(page: str) -> list[str]:
     problems = []
     if _INC_SECTION not in load:
         problems.append("a failed incidents read is not an error in its own section")
-    if "current((data) => { got.data = data; renderTomorrow(data); hero(); })" not in load:
-        problems.append("the hero does not render as soon as /tomorrow lands")
+    if "current((data) => { renderTomorrow(data); got.data = data; hero(); })" not in load:
+        problems.append("the hero does not render as soon as /tomorrow lands (after its parts)")
     if "const landed = (inc) => { got.inc = inc; renderIncidents(inc); hero(); };" not in load:
         problems.append("the incidents do not augment the hero when they land")
     hero_error = _flat(_function(page, "renderHeroError"))
@@ -165,6 +201,10 @@ def test_the_incidents_panel_never_reads_a_failure_as_none_open() -> None:
     assert _panel_problems(PAGE) == []
 
 
+def test_a_visit_is_a_token() -> None:
+    assert _visit_problems(PAGE) == []
+
+
 @pytest.mark.parametrize(
     ("check", "old", "new"),
     [
@@ -196,7 +236,33 @@ def test_the_incidents_panel_never_reads_a_failure_as_none_open() -> None:
             "current((msg) => landed({ error: msg }))",
             "current(() => landed({ n_open: 0, by_severity: { critical: 0 } }))",
         ),
-        (_load_problems, "renderTomorrow(data); hero(); }", "renderTomorrow(data); }"),
+        (
+            _load_problems,
+            "renderTomorrow(data); got.data = data; hero(); }",
+            "renderTomorrow(data); got.data = data; }",
+        ),
+        (
+            _load_problems,
+            "renderTomorrow(data); got.data = data; hero(); }",
+            "got.data = data; renderTomorrow(data); hero(); }",
+        ),
+        (
+            _visit_problems,
+            "if (state.alive && gen === state.gen) fn(x);",
+            "if (gen === state.gen) fn(x);",
+        ),
+        (_visit_problems, '  App.pages["tomorrow"].teardown = retireVisit;\n', ""),
+        (
+            _visit_problems,
+            'if (!state.alive || !document.getElementById("tomorrow-domains-mount")) {',
+            'if (!document.getElementById("tomorrow-domains-mount")) {',
+        ),
+        (_visit_problems, "    state.alive = false;\n    state.gen++;\n", "    state.gen++;\n"),
+        (
+            _visit_problems,
+            'if (subEl) { subEl.textContent = subText; subEl.style.color = ""; }',
+            "if (subEl) subEl.textContent = subText;",
+        ),
         (
             _load_problems,
             "    if (tiles) tiles.replaceChildren();  // no previous poll's tile beside the error\n",
@@ -225,6 +291,12 @@ def test_the_incidents_panel_never_reads_a_failure_as_none_open() -> None:
         "unblocked-elsewhere",
         "failure-as-zero",
         "hero-waits-on-incidents",
+        "hero-before-its-parts",
+        "render-without-visit",
+        "no-teardown",
+        "poll-sees-mount-only",
+        "retire-keeps-visit",
+        "error-colour-kept",
         "error-keeps-tiles",
         "tomorrow-error-keeps-tiles",
         "page-not-count",
@@ -340,7 +412,7 @@ def test_an_older_polls_late_answer_never_repaints() -> None:
     js = _script(PAGE)
     loader = js[js.index("  const why = ") : js.index("  // ── Renderers ──")]
     script = (
-        "const state = { gen: 0 }; const log = []; const waiting = {};\n"
+        "const state = { gen: 0, alive: true }; const log = []; const waiting = {};\n"
         "const App = { renderLoading() {}, fetchJSON: (url) => new Promise((res) =>"
         " (waiting[url] = waiting[url] || []).push(res)) };\n"
         "const document = { getElementById: () => ({ firstChild: true }) };\n"
@@ -370,3 +442,100 @@ def test_an_older_polls_late_answer_never_repaints() -> None:
         ["hero", "new", "loading"],
         ["hero", "new", "new"],
     ]
+
+
+_TWO_VISITS_DOM = (
+    "const node = () => ({ textContent: '', style: {}, kids: [], firstChild: true,"
+    " replaceChildren(...c) { this.kids = c; }, appendChild(c) { this.kids.push(c); } });\n"
+    "const els = { 'tmw-hero-verdict': node(), 'tmw-hero-sub': node(), 'tmw-hero-tiles': node() };\n"
+    "const document = { getElementById: (id) => els[id] || node() };\n"
+    "const el = (tag, o, kids) => ({ tag, o, kids }); const fmtDur = (s) => s + 's';\n"
+    "const waiting = [];\n"
+    "const App = { renderLoading() {}, fetchJSON: (url) => new Promise((res) => waiting.push({ url, res })) };\n"
+    "const tick = () => new Promise((r) => setTimeout(r, 0));\n"
+    "const SEV0 = { critical: 0, warning: 0, info: 0, other: 0 };\n"
+    "const base = (halts) => ({ halts, opportunities: { domains: { a: { count: 2 } } },"
+    " festina: { staleness: { is_stale: false, age_days: 1 } }, promotion_queue: {}, autonomous_activity: {} });\n"
+    "const answer = (i, body) => { waiting[i].done = true; waiting[i].res(body); };\n"
+    "const show = () => els['tmw-hero-verdict'].textContent + ' | ' + els['tmw-hero-sub'].textContent;\n"
+)
+
+
+def _tomorrow_visit() -> str:
+    """One Tomorrow visit, as the router makes it: the page's own state, loadAll (with its
+    section, timeboxed and retireVisit), renderHero and renderHeroError, in a closure."""
+    js = _script(PAGE)
+    loader = js[js.index("  const why = ") : js.index("  // ── Renderers ──")]
+    return (
+        "(() => { const state = { pollTimer: null, lastPayload: null, gen: 0, alive: true };"
+        " const renderTomorrow = () => {}; const renderTomorrowError = () => {};"
+        " const renderCalendar = () => {}; const renderRsiLine = () => {};"
+        " const renderIncidents = () => {};\n"
+        + loader
+        + "\n"
+        + _function(PAGE, "renderHero")
+        + "\n"
+        + _function(PAGE, "renderHeroError")
+        + "\n return { loadAll,"
+        " retireVisit: typeof retireVisit === 'function' ? retireVisit : () => {} }; })()"
+    )
+
+
+def test_a_left_visits_late_incidents_never_repaint_the_next_visit() -> None:
+    """The reviewer's repro (round 2, MUST 2): visit A's /tomorrow lands, the operator leaves
+    and comes back (visit B: a new closure), B renders "1 halt active", then A's incidents
+    land late. Retired, A paints nothing; B's verdict stands."""
+    script = (
+        _TWO_VISITS_DOM
+        + "(async () => { const log = [];"
+        + " const A = "
+        + _tomorrow_visit()
+        + "; A.loadAll();"
+        " const T = () => waiting.findIndex((w) => !w.done && w.url === '/api/portal/tomorrow');"
+        " const I = () => waiting.findIndex((w) => !w.done && w.url === '/api/portal/incidents/open');"
+        " answer(T(), base({ halts: [], count: 0 })); await tick();"
+        " A.retireVisit();" + " const B = " + _tomorrow_visit() + "; B.loadAll(); await tick();"
+        " const aInc = I(); waiting[aInc].done = true;"
+        " answer(T(), base({ halts: [{}], count: 1 }));"
+        " answer(I(), { incidents: [], n_open: 1, by_severity: { ...SEV0, warning: 1 }, limit: 100 });"
+        " await tick(); log.push(show());"
+        " waiting[aInc].res({ incidents: [], n_open: 0, by_severity: SEV0, limit: 100 });"
+        " for (let i = 0; i < 4; i++) await tick(); log.push(show());"
+        " console.log(JSON.stringify(log)); })();"
+    )
+    before, after = _node(script, None)
+    assert before.startswith("1 halt active")
+    assert after == before  # A's late incidents changed nothing
+    assert UNBLOCKED not in after
+
+
+def test_a_single_visit_still_renders_in_order() -> None:
+    """The control: one visit, its reads in order, renders the incidents-aware verdict."""
+    script = (
+        _TWO_VISITS_DOM + "(async () => { const A = " + _tomorrow_visit() + "; A.loadAll();"
+        " const T = waiting.findIndex((w) => w.url === '/api/portal/tomorrow');"
+        " const I = waiting.findIndex((w) => w.url === '/api/portal/incidents/open');"
+        " answer(T, base({ halts: [], count: 0 })); await tick();"
+        " const loading = show();"
+        " answer(I, { incidents: [], n_open: 0, by_severity: SEV0, limit: 100 });"
+        " for (let i = 0; i < 4; i++) await tick();"
+        " console.log(JSON.stringify([loading, show()])); })();"
+    )
+    loading, final = _node(script, None)
+    assert "open incidents loading" in loading
+    assert final.endswith("— " + UNBLOCKED)
+
+
+def test_a_verdict_after_an_error_is_not_painted_in_the_errors_colour() -> None:
+    script = (
+        _DOM
+        + _function(PAGE, "renderHeroError")
+        + "\n"
+        + _function(PAGE, "renderHero")
+        + "\nrenderHeroError('timeout'); const during = els['tmw-hero-sub'].style.color;"
+        " renderHero({ halts: { halts: [], count: 0 }, opportunities: {}, festina: { staleness: {} },"
+        " promotion_queue: {}, autonomous_activity: {} }, { incidents: [], n_open: 0,"
+        " by_severity: { critical: 0, warning: 0, info: 0, other: 0 }, limit: 100 });"
+        " console.log(JSON.stringify([during, els['tmw-hero-sub'].style.color]));"
+    )
+    assert _node(script, None) == ["var(--warn)", ""]

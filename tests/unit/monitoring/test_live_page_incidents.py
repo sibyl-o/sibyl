@@ -58,11 +58,12 @@ def _code(page: str, name: str) -> str:
 #: render first, the incidents augment them; a stale generation never renders.
 _LOAD_SYSTEM_HEALTH = (
     "function loadSystemHealth(have = {}) { const gen = ++_healthGen; const current = () =>"
-    ' gen === _healthGen; const mount = document.getElementById("live-health-mount"); if'
+    ' _visit.alive && gen === _healthGen; const mount = document.getElementById("live-health-mount"); if'
     ' (mount && !mount.firstChild) App.renderLoading(mount, "loading health…"); const why ='
     " (e) => String((e && e.message) || e); const read = (got, url, onError) => (got ?"
-    " Promise.resolve(got) : App.fetchJSON(url).catch(onError)); const incRead ="
-    f' read(have.inc, "{ROUTE}", (e) => ({{ error: why(e) }})); const [haltsResp,'
+    " Promise.resolve(got) : App.fetchJSON(url).catch(onError)); const incRead = have.inc ?"
+    f' Promise.resolve(have.inc) : timeboxed(App.fetchJSON("{ROUTE}"), 20000, "the incidents'
+    ' read").catch((e) => ({ error: why(e) })); const [haltsResp,'
     ' unitsResp] = await Promise.all([ read(have.halts, "/api/portal/halts/active", (e) =>'
     ' ({ halts: [], error: why(e) })), read(have.units, "/api/portal/units/failed", () =>'
     " ({ units: [] })), ]); if (!current()) return; if (!have.inc) renderSystemHealth({"
@@ -70,8 +71,21 @@ _LOAD_SYSTEM_HEALTH = (
     " (!current()) return; renderSystemHealth({ haltsResp, unitsResp, incResp }); }"
 )
 _COMPOSITE_HEALTH = (
-    'loadSystemHealth({ halts: good("halts_active"), units: good("units_failed"),'
-    ' inc: good("incidents_open") });'
+    'if (healthStands()) loadSystemHealth({ halts: good("halts_active"), units:'
+    ' good("units_failed"), inc: good("incidents_open") });'
+)
+#: The composite's own generation (round 2, MUST 1): the health generation when it STARTED;
+#: its health sections stand only if no newer health read started since, in a live visit.
+_COMPOSITE_GEN = [
+    "const healthGen = _healthGen;",
+    "const healthStands = () => _visit.alive && _healthGen === healthGen;",
+    "loadTraders(); if (healthStands()) loadSystemHealth(); loadPortfolioGreeks();",
+]
+_RETIRE = "function retireVisit() { _visit.alive = false; _healthGen++; }"
+_TIMEBOXED = (
+    "function timeboxed(read, ms, what) { let timer; const timeout = new Promise((_, reject) =>"
+    ' { timer = setTimeout(() => reject(new Error(what + " timed out after " + ms / 1000 + "'
+    ' s")), ms); }); return Promise.race([read, timeout]).finally(() => clearTimeout(timer)); }'
 )
 
 
@@ -86,8 +100,17 @@ def _read_problems(page: str) -> list[str]:
         problems.append("the composite does not hand its good health reads to the loader")
     if "renderSystemHealth(" in boot:
         problems.append("the composite renders health itself (a fallback could swap a real halt)")
-    if "_healthGen++;" not in _script(page).split("App.pages.live.teardown", 1)[-1][:900]:
-        problems.append("teardown does not retire the health generation")
+    for line in _COMPOSITE_GEN:
+        if line not in boot:
+            problems.append(f"the composite's health is not held to its start: {line}")
+    if boot.count("if (!_visit.alive) return;") != 2:
+        problems.append("a torn-down visit's composite can still paint")
+    if "retireVisit();" not in _script(page).split("App.pages.live.teardown", 1)[-1][:900]:
+        problems.append("teardown does not retire the visit")
+    if _code(page, "retireVisit") != _RETIRE:
+        problems.append("retiring a visit does not kill its token and its generation")
+    if _code(page, "timeboxed") != _TIMEBOXED:
+        problems.append("a hung incidents read is not timed out")
     return problems
 
 
@@ -243,16 +266,41 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
 @pytest.mark.parametrize(
     ("check", "old", "new"),
     [
-        (_read_problems, f'read(have.inc, "{ROUTE}"', 'read(have.inc, "/api/portal/halts/active"'),
         (
             _read_problems,
-            f'"{ROUTE}", (e) => ({{ error: why(e) }}));',
-            f'"{ROUTE}", () => ({{ incidents: [] }}));',
+            f'timeboxed(App.fetchJSON("{ROUTE}"), 20000',
+            'timeboxed(App.fetchJSON("/api/portal/halts/active"), 20000',
         ),
         (
             _read_problems,
-            '    loadSystemHealth({ halts: good("halts_active"), units: good("units_failed"),'
-            ' inc: good("incidents_open") });',
+            '"the incidents read").catch((e) => ({ error: why(e) }));',
+            '"the incidents read").catch(() => ({ incidents: [] }));',
+        ),
+        (
+            _read_problems,
+            "const current = () => _visit.alive && gen === _healthGen;",
+            "const current = () => gen === _healthGen;",
+        ),
+        (
+            _read_problems,
+            "    const healthGen = _healthGen;\n",
+            "    const healthGen = _healthGen + 0;\n",
+        ),
+        (
+            _read_problems,
+            "    if (healthStands()) loadSystemHealth({ halts:",
+            "    loadSystemHealth({ halts:",
+        ),
+        (_read_problems, "    _visit.alive = false;\n", ""),
+        (
+            _read_problems,
+            "    return Promise.race([read, timeout]).finally(() => clearTimeout(timer));",
+            "    return Promise.race([read, read]).finally(() => clearTimeout(timer));",
+        ),
+        (
+            _read_problems,
+            '    if (healthStands()) loadSystemHealth({ halts: good("halts_active"), units:'
+            ' good("units_failed"), inc: good("incidents_open") });',
             '    if (bad("incidents_open")) loadSystemHealth();\n    else renderSystemHealth({'
             " haltsResp: data.halts_active, unitsResp: data.units_failed, incResp:"
             " data.incidents_open });",
@@ -274,8 +322,8 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
         ),
         (
             _read_problems,
-            "    _healthGen++;  // a health read still in flight",
-            "    // a health read still in flight",
+            "    retireVisit();  // a read still in flight",
+            "    // a read still in flight",
         ),
         (
             _naming_problems,
@@ -331,6 +379,11 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
     ids=[
         "no-route",
         "failure-as-empty",
+        "generation-without-visit",
+        "composite-gen-not-captured",
+        "composite-health-unheld",
+        "retire-keeps-visit",
+        "no-timeout",
         "composite-swap",
         "stale-poll-paints",
         "blocks-on-incidents",
@@ -419,52 +472,210 @@ def test_the_verdict_executed() -> None:
     ]
 
 
+#: One Live visit, as the router makes it: the page's own health code (its generation, its
+#: visit token, retireVisit, timeboxed, loadSystemHealth) and bootComposite, in a closure of
+#: their own, sharing one recorder and one fetch queue with every other visit.
+_VISIT_STUBS = """
+const renders = []; const waiting = {};
+const App = { renderLoading() {}, fetchJSON: (url) => new Promise((res, rej) =>
+  (waiting[url] = waiting[url] || []).push({ res, rej })) };
+const document = { getElementById: () => ({ firstChild: true }) };
+const tick = () => new Promise((r) => setTimeout(r, 0));
+const H = '/api/portal/halts/active', U = '/api/portal/units/failed',
+  I = '/api/portal/incidents/open', C = '/api/portal/live';
+const answer = (url, i, body) => waiting[url][i].res(body);
+"""
+
+
+def _visit_factory() -> str:
+    js = _script(PAGE)
+    health = js[js.index("  let _healthGen = 0;") : js.index("\n  function renderSystemHealth(")]
+    boot = js[
+        js.index("  async function bootComposite()") : js.index("\n  // ───────── hero verdict")
+    ]
+    noop_names = (
+        "loadStats renderStats loadTraders renderTraders loadPortfolioGreeks renderPortfolioGreeks"
+        " loadDxLive renderDxLive loadIPCFeeds renderIPCFeeds loadBrokerStatus renderBrokerStatus"
+        " loadGates renderGates loadHeartbeats renderHeartbeats loadRecs renderRecs"
+    ).split()
+    return (
+        "const visit = (name) => {"
+        + "".join(f" const {n} = () => {{}};" for n in noop_names)
+        + " function renderSystemHealth(x) { renders.push([name, x.haltsResp.tag,"
+        " x.incResp === undefined ? 'loading' : x.incResp.tag]); }\n"
+        + health
+        + "\n"
+        + boot
+        # (retireVisit may be absent from an older page: the scenario still runs, so the
+        # page's behaviour, not a missing name, is what fails.)
+        + "\n return { bootComposite, loadSystemHealth,"
+        " retireVisit: typeof retireVisit === 'function' ? retireVisit : () => {} }; };\n"
+    )
+
+
+_INC_OK = {
+    "incidents": [],
+    "n_open": 0,
+    "by_severity": {"critical": 0, "warning": 0, "info": 0, "other": 0},
+    "limit": 100,
+}
+
+
+def _composite(*, inc_bad: bool) -> dict[str, Any]:
+    """The composite's body from BEFORE a halt tripped: 0 halts."""
+    return {
+        "trading": {"states": []},
+        "risk": {},
+        "recommendations": {},
+        "nav": {},
+        "halts_active": {"tag": "old-composite", "halts": [], "count": 0},
+        "units_failed": {"tag": "old-composite", "units": [], "count": 0},
+        "incidents_open": {"error": "internal error (id=1)"}
+        if inc_bad
+        else {**_INC_OK, "tag": "old-composite"},
+    }
+
+
+def _run(body: str) -> Any:
+    return _node(
+        _VISIT_STUBS
+        + _visit_factory()
+        + "(async () => {"
+        + body
+        + " console.log(JSON.stringify(renders)); })();",
+        None,
+    )
+
+
 def test_an_older_polls_late_answer_never_repaints() -> None:
     """Two polls; the newer one's reads land first, the older one's after. Only the newer
     poll renders, its halts and services before its incidents (round 1, MUSTs 2 and 3)."""
+    renders = _run(
+        " const v = visit('A'); const older = v.loadSystemHealth({}); const newer = v.loadSystemHealth({});"
+        " for (const u of [H, U, I]) answer(u, 1, { tag: 'new', halts: [], units: [] }); await newer;"
+        " for (const u of [H, U, I]) answer(u, 0, { tag: 'old', halts: [], units: [] }); await older;"
+        " for (let i = 0; i < 5; i++) await tick();"
+    )
+    assert renders == [["A", "new", "loading"], ["A", "new", "new"]]
+
+
+@pytest.mark.parametrize(
+    "inc_bad", [False, True], ids=["composite-all-good", "composite-incidents-bad"]
+)
+def test_a_late_composite_never_repaints_a_newer_health_read(inc_bad: bool) -> None:
+    """The reviewer's repro (round 2, MUST 1): the composite is in flight, a newer health read
+    (a kill_switch_change, the 30 s poll) answers 1 halt, then the composite lands with its
+    older 0-halt body. The page ends on the newer read; nothing the composite carried paints."""
+    composite = json.dumps(_composite(inc_bad=inc_bad))
+    renders = _run(
+        " const v = visit('A'); const boot = v.bootComposite(); const fresh = v.loadSystemHealth();"
+        " await tick();"
+        " answer(H, 0, { tag: 'new', halts: [{ strategy: 'x' }], count: 1 });"
+        " answer(U, 0, { tag: 'new', units: [] }); answer(I, 0, { tag: 'new' });"
+        " await fresh; await tick();"
+        f" answer(C, 0, {composite}); await boot; for (let i = 0; i < 5; i++) await tick();"
+    )
+    assert all(r[1] != "old-composite" for r in renders), renders
+    assert renders[-1] == ["A", "new", "new"]
+
+
+def test_an_in_order_composite_still_renders_its_health() -> None:
+    """The control: a composite with no newer read in flight renders its health."""
+    composite = json.dumps(_composite(inc_bad=False))
+    renders = _run(
+        " const v = visit('A'); const boot = v.bootComposite();"
+        f" answer(C, 0, {composite}); await boot; for (let i = 0; i < 5; i++) await tick();"
+    )
+    assert renders == [["A", "old-composite", "old-composite"]]
+
+
+def test_a_torn_down_visits_late_answers_never_paint_the_next_visit() -> None:
+    """Re-entry (round 2, MUST 1): visit A's composite and health read are in flight; A is torn
+    down; visit B renders; A's answers land late. A's closure bumps its own generation, but its
+    visit is dead, so nothing of A's paints."""
+    composite = json.dumps(_composite(inc_bad=True))
+    renders = _run(
+        " const a = visit('A'); const bootA = a.bootComposite(); const pollA = a.loadSystemHealth();"
+        " a.retireVisit(); const b = visit('B'); const pollB = b.loadSystemHealth();"
+        " for (const u of [H, U, I]) answer(u, 1, { tag: 'B', halts: [{ strategy: 'x' }], units: [] });"
+        " await pollB; for (const u of [H, U, I]) answer(u, 0, { tag: 'A-late', halts: [], units: [] });"
+        f" answer(C, 0, {composite}); await pollA; await bootA;"
+        " for (let i = 0; i < 6; i++) await tick();"
+        " for (const u of Object.keys(waiting)) for (const w of waiting[u].slice(2)) w.res({ tag: 'A-refetch', halts: [], units: [] });"
+        " for (let i = 0; i < 6; i++) await tick();"
+    )
+    assert all(r[0] == "B" for r in renders), renders
+    assert renders[-1] == ["B", "B", "B"]
+
+
+def test_a_hung_incidents_read_times_out_to_an_error() -> None:
+    """A read that never answers is an error after its timeout, not an endless READING."""
     js = _script(PAGE)
-    loader = js[
-        js.index("async function loadSystemHealth(") : js.index("\n  function renderSystemHealth(")
+    timeboxed = js[
+        js.index("  function timeboxed(") : js.index("\n  async function loadSystemHealth(")
     ]
     script = (
-        "let _healthGen = 0; const renders = []; const waiting = {};\n"
-        "const App = { renderLoading() {}, fetchJSON: (url) => new Promise((res) =>"
-        " (waiting[url] = waiting[url] || []).push(res)) };\n"
-        "const document = { getElementById: () => ({ firstChild: true }) };\n"
-        "function renderSystemHealth(x) { renders.push([x.haltsResp.tag, x.unitsResp.tag,"
-        " x.incResp === undefined ? 'loading' : x.incResp.tag]); }\n" + loader + "\n(async () => {"
-        " const older = loadSystemHealth({}); const newer = loadSystemHealth({});"
-        " const answer = (i, tag) => { for (const url of Object.keys(waiting))"
-        " waiting[url][i]({ tag, halts: [], units: [] }); };"
-        " answer(1, 'new'); await newer; answer(0, 'old'); await older;"
-        " console.log(JSON.stringify(renders)); })();"
+        timeboxed + "\ntimeboxed(new Promise(() => {}), 50, 'the incidents read')"
+        ".then(() => console.log(JSON.stringify('answered')), (e) => console.log(JSON.stringify(e.message)));"
     )
-    assert _node(script, None) == [["new", "new", "loading"], ["new", "new", "new"]]
+    assert _node(script, None) == "the incidents read timed out after 0.05 s"
 
 
 PORTAL_JS = (REPO / "src/sibyl/monitoring/static/portal/js/portal.js").read_text()
-_TOPBAR = (
-    "const halts = (haltsData && !haltsData.error && Array.isArray(haltsData.halts))"
-    " ? haltsData.halts : null;"
-)
 
 
-def test_the_topbar_reads_a_halts_error_as_unknown() -> None:
-    """The fail-closed halts body (an error and an empty list) is the amber "?" on every
-    page's topbar, never the reassuring "—" of a confirmed empty list (round 1, MUST 1)."""
-    assert PORTAL_JS.count(_TOPBAR) == 1
-    regressed = PORTAL_JS.replace(_TOPBAR, _TOPBAR.replace("!haltsData.error && ", ""))
-    assert regressed.count(_TOPBAR) == 0  # the control: the pin sees the regression
+def _js_slice(start: str, end: str) -> str:
+    """A span of portal.js's real bytes, from ``start`` up to (not including) ``end``."""
+    a = PORTAL_JS.index(start)
+    return PORTAL_JS[a : PORTAL_JS.index(end, a)]
+
+
+def _topbar(cases: list[Any], kind: str) -> list[str]:
+    """Drive the real topbar code: the poll's extraction line (``kind="poll"``, each case a
+    /halts/active body) or the WS push's halt block (``kind="push"``, each case a push event),
+    then the real ``renderTopbarHalt``; return the cell's label for each case."""
+    render = _js_slice("    renderTopbarHalt(halts) {", "\n\n    /* ─────── Latency annotation")
+    if kind == "poll":
+        step = _js_slice(
+            "        const halts = (haltsData", "\n        this.renderTopbarHalt(halts);"
+        )
+        body = "(haltsData) => { " + step + " app.renderTopbarHalt(halts); }"
+    else:
+        step = _js_slice(
+            "          const haltCount = typeof evt.halt_count", "\n          // Worklist"
+        )
+        body = "(evt) => { " + step.replace("this.", "app.") + " }"
     script = (
-        "const pick = (haltsData) => { " + _TOPBAR + " return halts; };"
-        "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(pick)));"
+        "const cell = { title: '', classList: { add() {}, remove() {}, toggle() {} } };"
+        " const link = { textContent: 'START' };"
+        " const document = { getElementById: (id) => (id === 'topbar-halt-cell' ? cell : link) };"
+        " const app = { " + render + " };"
+        " const run = " + body + ";"
+        " console.log(JSON.stringify(JSON.parse(process.argv[1]).map((c) => { link.textContent ="
+        " 'START'; run(c); return link.textContent; })));"
     )
-    got = _node(
-        script,
+    return list(_node(script, cases))
+
+
+def test_the_topbar_poll_reads_a_halts_error_as_unknown() -> None:
+    """The fail-closed halts body (an error and an empty list) is the amber "?" on every
+    page's topbar, never the reassuring "—" of a confirmed empty list (round 1, MUST 1); the
+    real portal.js code, sliced and run (round 2, MUST 3)."""
+    got = _topbar(
         [
             {"halts": [], "count": None, "available": False, "error": "internal error (id=1)"},
             {"halts": [], "count": 0},
+            {"halts": [{}, {}], "count": 2},
             None,
         ],
+        "poll",
     )
-    assert got == [None, [], None]
+    assert got == ["⚠ ?", "—", "⏹ 2", "⚠ ?"]
+
+
+def test_the_topbar_push_reads_an_unknown_halt_count_as_unknown() -> None:
+    """The WS push (round 2, MUST 4): ``halt_count: null`` (the server could not read the
+    halts) is the amber "?", never "—"; a number is a definite read; an absent field leaves
+    the cell to the poll."""
+    got = _topbar([{"halt_count": None}, {"halt_count": 0}, {"halt_count": 3}, {}], "push")
+    assert got == ["⚠ ?", "—", "⏹ 3", "START"]

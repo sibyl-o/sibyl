@@ -225,11 +225,30 @@
   /* Wave 0: shared DOM builders */
   const { el } = window.SibylWidgets.dom;
 
-  const state = { pollTimer: null, lastPayload: null, gen: 0 };
+  // alive: this visit (one run of this script: the router runs it afresh on every visit) is
+  // current; teardown retires it, and a retired visit's late read never paints (INC).
+  const state = { pollTimer: null, lastPayload: null, gen: 0, alive: true };
 
   // ── Independent reads · one section each ───────────────────────────
 
   const why = (r) => String((r && r.message) || r);
+
+  // Leaving the page retires this visit: its reads still in flight paint nothing, and its
+  // poll stops (INC).
+  function retireVisit() {
+    state.alive = false;
+    state.gen++;
+    if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  }
+  // A read that never answers is an error after `ms`, never an endless "loading" (INC). The
+  // timer is cleared once the race settles.
+  function timeboxed(read, ms, what) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(what + " timed out after " + ms / 1000 + " s")), ms);
+    });
+    return Promise.race([read, timeout]).finally(() => clearTimeout(timer));
+  }
 
   // One read's section: it renders as soon as its own read resolves, and fails alone. A
   // failed read renders its error; so does a renderer that throws (never a blank section).
@@ -241,7 +260,7 @@
     // Each poll is a generation: a late answer from an older poll never repaints over a
     // newer one (INC). Every render below runs only while its poll is still current.
     const gen = ++state.gen;
-    const current = (fn) => (x) => { if (gen === state.gen) fn(x); };
+    const current = (fn) => (x) => { if (state.alive && gen === state.gen) fn(x); };
     // Show loading shimmer on initial mount (EMPTY-04 — tells operator "fetching",
     // not "frozen" or "empty"). Subsequent refreshes overwrite in-place.
     ["tomorrow-domains-mount", "tomorrow-festina-mount", "tomorrow-promotion-mount",
@@ -262,10 +281,11 @@
     const landed = (inc) => { got.inc = inc; renderIncidents(inc); hero(); };
     await Promise.allSettled([
       section(App.fetchJSON("/api/portal/tomorrow"),
-        current((data) => { got.data = data; renderTomorrow(data); hero(); }), current(renderTomorrowError)),
+        current((data) => { renderTomorrow(data); got.data = data; hero(); }), current(renderTomorrowError)),
       section(App.fetchJSON("/api/portal/calendar/24h"), current(renderCalendar), current((msg) => renderCalendar({ _error: msg }))),
       section(App.fetchJSON("/api/portal/rsi/weather"), current(renderRsiLine), current((msg) => renderRsiLine({ error: msg }))),
-      section(App.fetchJSON("/api/portal/incidents/open"), current(landed), current((msg) => landed({ error: msg }))),
+      section(timeboxed(App.fetchJSON("/api/portal/incidents/open"), 20000, "the incidents read"),
+        current(landed), current((msg) => landed({ error: msg }))),
     ]);
   }
 
@@ -363,7 +383,7 @@
     }
     verdictEl.textContent = verdictText;
     verdictEl.style.color = verdictColor;
-    if (subEl) subEl.textContent = subText;
+    if (subEl) { subEl.textContent = subText; subEl.style.color = ""; }
 
     // ── supporting tiles (hierarchy: halts / festina / promote / auto) ──
     tilesEl.replaceChildren();
@@ -898,8 +918,9 @@
   function startPolling() {
     if (state.pollTimer) clearInterval(state.pollTimer);
     state.pollTimer = setInterval(() => {
-      // Self-teardown keyed on tomorrow-domains-mount — MUST stay in DOM
-      if (!document.getElementById("tomorrow-domains-mount")) {
+      // Self-teardown: this visit retired, or its mount gone (tomorrow-domains-mount MUST
+      // stay in the DOM). The mount alone cannot tell a later visit's page from this one.
+      if (!state.alive || !document.getElementById("tomorrow-domains-mount")) {
         clearInterval(state.pollTimer);
         state.pollTimer = null;
         return;
@@ -915,5 +936,6 @@
     loadAll();
     startPolling();
   };
+  App.pages["tomorrow"].teardown = retireVisit;
 })();
 </script>

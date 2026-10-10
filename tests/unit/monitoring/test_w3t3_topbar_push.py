@@ -440,3 +440,31 @@ class TestTopbarPushOffLoop:
         )
         # Sanity: the published event contains the fixed snap fields
         assert bus.published[0]["total_nav_cents"] == 12345
+
+
+class _UnreadableRiskReader(_FakeReader):
+    def read_risk_state(self) -> dict[str, Any]:
+        raise OSError("risk state unreadable")
+
+
+class TestUnreadHaltsArePushedUnknown:
+    """INC, round 2 (MUST 4): a risk state that could not be read pushes ``halt_count: None``
+    (the topbar's amber "?"), never 0, the confirmed-empty "—". The client side is pinned in
+    tests/unit/monitoring/test_live_page_incidents.py (the real portal.js, run in node)."""
+
+    def test_an_unread_risk_state_pushes_an_unknown_halt_count(self) -> None:
+        import sibyl.monitoring.portal_routes as pr
+
+        orig_nav, orig_wl = pr._NAV_CACHE, pr._WORKLIST_CACHE
+        try:
+            mock_nav = MagicMock()
+            mock_nav.get.return_value = {"total_nav_cents": 0, "day_pnl_cents": 0}
+            mock_wl = MagicMock()
+            mock_wl.get.return_value = {"n_items": 0, "items": []}
+            pr._NAV_CACHE, pr._WORKLIST_CACHE = mock_nav, mock_wl
+            unread = _compute_topbar_snapshot(_UnreadableRiskReader())
+            read = _compute_topbar_snapshot(_FakeReader())
+        finally:
+            pr._NAV_CACHE, pr._WORKLIST_CACHE = orig_nav, orig_wl
+        assert unread is not None and unread["halt_count"] is None
+        assert read is not None and read["halt_count"] == 0  # the control: a read, 0 halts

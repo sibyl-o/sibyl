@@ -9826,10 +9826,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             result["halts"] = await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001
             logger.warning("tomorrow: halts read failed: %s", exc)
+            # Fail CLOSED (INC), like the route and the Live composite.
             result["halts"] = {
                 "halts": [],
-                "count": 0,
-                "error": _safe_error(exc),
+                "count": None,
+                "available": False,
+                "error": _safe_error(exc, path="/api/portal/halts/active"),
             }
 
         # 6. Promotion queue — every candidate scored against the gate.
@@ -10065,7 +10067,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             _section(
                 "units_failed",
                 _load_units,
-                lambda e: {"units": [], "count": 0, "error": _safe_error(e)},
+                lambda e: {
+                    "units": [],
+                    "count": 0,
+                    "error": _safe_error(e, path="/api/portal/units/failed"),
+                },
             ),
             _section(
                 "incidents_open",

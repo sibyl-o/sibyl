@@ -198,11 +198,14 @@
             if (Number.isFinite(evt.day_pnl_cents)) merged.day_pnl_cents = evt.day_pnl_cents;
           }
           this.renderTopbarMoney(merged || evt);
-          // Halt cell — push carries halt_count (integer).
+          // Halt cell — push carries halt_count: an integer (a definite read), or null
+          // when the server could not read the halts (INC: unknown, the amber "?", never
+          // the confirmed-empty "—"). Absent: leave the cell to the poll. (The push reads
+          // the risk state's kill_switches, a different source from /halts/active.)
           // Synthesise a halts array so renderTopbarHalt's three-state logic
           // ("null=unknown", "[]= confirmed 0", "[..]=active") applies cleanly.
-          // halt_count is a definite read (no fetch failure) so we never pass null.
           const haltCount = typeof evt.halt_count === "number" ? evt.halt_count : null;
+          if (evt.halt_count === null) this.renderTopbarHalt(null);
           if (haltCount !== null) {
             // Build a minimal synthetic array of the right length; renderTopbarHalt
             // only checks .length and sets the chip label — it doesn't read items.

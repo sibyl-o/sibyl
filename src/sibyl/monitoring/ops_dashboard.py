@@ -2291,7 +2291,10 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
     Fields:
       total_nav_cents  — integer, whole-book NAV in cents.
       day_pnl_cents    — integer, day P&L in cents.
-      halt_count       — integer, number of active kill-switches.
+      halt_count       — integer, number of active kill-switches; None when the risk state
+                         could not be read (INC: the topbar shows unknown, never "0").
+                         Read from the risk state's kill_switches, a different source
+                         from /api/portal/halts/active.
       worklist_sig     — str, cheap content hash (count + top-item id/ts)
                          that lets the client detect worklist changes without
                          receiving the full payload.
@@ -2336,13 +2339,13 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
         nav_partial = True
 
     # ── Halt count ───────────────────────────────────────────────────────
-    halt_count: int = 0
+    halt_count: int | None = None  # unread until the risk state is read
     try:
         risk = reader.read_risk_state()
         ks = risk.get("kill_switches") or []
         halt_count = sum(1 for k in ks if k.get("active"))
     except Exception:  # noqa: BLE001
-        pass
+        logger.debug("topbar push: risk state unread; halt_count unknown", exc_info=True)
 
     # ── Worklist signature ────────────────────────────────────────────────
     # Build a cheap change-detector from the cached worklist when available,

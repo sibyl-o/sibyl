@@ -309,3 +309,18 @@ def test_the_live_composite_carries_the_same_read(client, seam) -> None:
     assert {k: v for k, v in section.items() if k != "generated_at"} == {
         k: v for k, v in _get(client).items() if k != "generated_at"
     }
+
+
+def test_the_tomorrow_composites_halts_fail_closed(client, counter, monkeypatch) -> None:
+    """Round 2 SHOULD: /api/portal/tomorrow's halts section answers like the route and the Live
+    composite: available false, count null, an attributed error (never "0 halts")."""
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("kill_switches dir unreadable")
+
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._collect_active_halts", boom)
+    halts = client.get("/api/portal/tomorrow").json()["halts"]
+    assert (halts["available"], halts["count"], halts["halts"]) == (False, None, [])
+    assert halts["error"].startswith("internal error")
+    # Attributed to Live (other /tomorrow sections may fail in this env, unattributed).
+    assert counter.errors_in_window("live") == 1
