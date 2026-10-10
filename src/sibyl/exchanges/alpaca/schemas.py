@@ -71,6 +71,24 @@ def amount_cents(raw: Any) -> int:
     return int(round(cents))
 
 
+#: The two sides a position has at Alpaca (``GET /v2/positions``).
+POSITION_SIDES = ("long", "short")
+
+
+def position_side(raw: Any) -> str:
+    """Alpaca's position ``side``, ``"long"`` or ``"short"`` in any case, lower-cased, or
+    ``ValueError`` (#2509 round 3, ADJUDICATION_R3 MUST 4).
+
+    A missing side was read as "long", and the client read anything but exactly "long"
+    as short, so one leg entered the ledger, and the doctor's sum, with the wrong sign
+    (tau's repro). A position whose side is not known fails the whole read instead.
+    """
+    side = raw.lower() if isinstance(raw, str) else raw
+    if side not in POSITION_SIDES:
+        raise ValueError(f"position side is not long or short: {raw!r}"[:200])
+    return str(side)
+
+
 def require_dollar_amounts(data: Mapping[str, Any], keys: Iterable[str]) -> None:
     """Raise ``ValueError`` unless each of ``keys`` in ``data`` is an amount (see
     :func:`amount_cents`: finite, and finite in cents too), never another exception.
@@ -197,11 +215,14 @@ class AlpacaPosition:
         responses missing the field — historically Alpaca's positions
         endpoint only returned equities, so unset = equity is a safe
         backward-compatible default.
+
+        ``side`` has no default: anything but "long" or "short" (any case) raises
+        ``ValueError`` (:func:`position_side`, #2509 round 3).
         """
         return cls(
             symbol=data.get("symbol", ""),
             qty=str(data.get("qty", "0")),
-            side=data.get("side", "long"),
+            side=position_side(data.get("side")),
             avg_entry_price=str(data.get("avg_entry_price", "0")),
             current_price=str(data.get("current_price", "0")),
             market_value=str(data.get("market_value", "0")),

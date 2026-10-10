@@ -251,16 +251,32 @@ class DroppedPosition:
     ``Position.quantity`` is an ``int``, so a client drops a holding below one
     whole unit (Public's ``0.9`` share, Alpaca's ``0.5`` rounding to 0). The broker
     still HOLDS it: a caller that judges what the broker no longer holds must count
-    a dropped holding as held (#2508). ``raw_quantity`` is the broker's own value, and
-    ``market_value_cents`` the broker's own value of the holding, side-signed, when it
-    reports one (#2509 round 2).
+    a dropped holding as held (#2508). ``raw_quantity`` is the broker's own value.
     """
 
     contract_id: str
     side: Side
     raw_quantity: str
     reason: str = "sub_share"
-    market_value_cents: int | None = None
+
+
+@dataclass(frozen=True)
+class BrokerHolding:
+    """One holding as the broker itself reports it, before the ``int``-quantity parse
+    (#2509 round 3): what the doctor's positions_vs_broker identity sums.
+
+    ``raw_quantity`` is the broker's own quantity, ``kept_quantity`` the ``int`` the
+    parse kept (0 when it dropped the holding), and ``market_value_cents`` the broker's
+    own value of it IN THE BROKER'S OWN SIGN (an Alpaca short's is negative), never
+    re-signed by the parse; None when the broker reported none that parses. ``side`` is
+    the parse's.
+    """
+
+    contract_id: str
+    side: Side
+    raw_quantity: str
+    kept_quantity: int
+    market_value_cents: int | None
 
 
 @dataclass(frozen=True)
@@ -273,15 +289,16 @@ class PositionsSnapshot:
     that skipped one without saying so fails here, at construction, rather than
     letting the holding look absent at the broker (#2508).
 
-    ``market_value_cents`` is the broker's own value of every holding it listed, kept
-    and dropped, each side-signed: None unless it reported one for each (#2509 round 2).
+    ``holdings`` is every holding the broker listed (kept and dropped, never flat) as it
+    reported it (:class:`BrokerHolding`), or empty when the client reports none: never a
+    part of them, which would make the broker's own sum a wrong number (#2509 round 3).
     """
 
     positions: tuple[Position, ...]
     dropped: tuple[DroppedPosition, ...]
     raw_count: int
     flat: tuple[str, ...] = ()
-    market_value_cents: int | None = None
+    holdings: tuple[BrokerHolding, ...] = ()
 
     def __post_init__(self) -> None:
         if self.raw_count != len(self.positions) + len(self.dropped) + len(self.flat):
@@ -289,6 +306,11 @@ class PositionsSnapshot:
                 f"positions snapshot lost holdings: the broker listed {self.raw_count}, "
                 f"parsed {len(self.positions)} + dropped {len(self.dropped)} "
                 f"+ flat {len(self.flat)}"
+            )
+        if self.holdings and len(self.holdings) != len(self.positions) + len(self.dropped):
+            raise ValueError(
+                f"positions snapshot holdings cover {len(self.holdings)} of the "
+                f"{len(self.positions) + len(self.dropped)} holdings it lists"
             )
 
 

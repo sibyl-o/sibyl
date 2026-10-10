@@ -46,6 +46,7 @@ from sibyl.exchanges.alpaca.schemas import (
     require_dollar_amounts,
 )
 from sibyl.markets.base import (
+    BrokerHolding,
     Contract,
     ContractNotFoundError,
     ContractType,
@@ -586,18 +587,24 @@ class AlpacaClient(MarketClient):
         a row for it is absent by the reconciler's normal rules (#2508 round 2).
         ``raw_count`` is the body's own length.
 
-        ``market_value_cents`` sums every holding's own ``market_value`` ("Total dollar
-        amount of the position", Alpaca's docs), dropped ones included, each signed by
-        its side: the docs do not say a short's is negative, and equity ("Cash +
-        long_market_value + short_market_value") holds only if it counts as one. None
-        unless every holding carries one (#2509 round 2: the doctor's equity identity).
+        ``holdings`` lists every holding as Alpaca reports it, dropped ones included
+        (:class:`~sibyl.markets.base.BrokerHolding`): its own ``qty``, the int kept, and
+        its own ``market_value`` ("Total dollar amount of the position", a required
+        field) IN ALPACA'S OWN SIGN, None when it does not parse. Never re-signed by
+        ``side``: the doctor's identity takes the broker's sign so that it can see a
+        side we read wrong (#2509 round 3). The recorded pair
+        (tests/fixtures/alpaca/{positions,account}.json, 2026-08-19) lists 3 shorts,
+        each with a negative market_value, and equity less cash is the sum to 1c.
+
+        A ``side`` other than "long" or "short" (any case) raises ``ValueError``
+        (``AlpacaPosition.from_api``): the whole read fails, never a guessed sign.
         """
         data = await self._request("GET", "/v2/positions")
 
         positions: list[Position] = []
         dropped: list[DroppedPosition] = []
         flat: list[str] = []
-        values: list[int | None] = []
+        holdings: list[BrokerHolding] = []
         items: list[dict] = data if isinstance(data, list) else []
         for item in items:
             ap = AlpacaPosition.from_api(item)
@@ -606,27 +613,28 @@ class AlpacaClient(MarketClient):
             if qty_float == 0:
                 flat.append(ap.symbol)
                 continue
-            value: int | None
-            try:
-                value = abs(amount_cents(item.get("market_value")))
-            except ValueError:
-                value = None
-            if value is not None and side is Side.SELL:
-                value = -value
-            values.append(value)
             # Round to nearest whole share. Drop only if rounding gives 0
             # (i.e. fractional positions ≤ 0.5 shares) — those can't be
             # represented as an int-valued Order without inflating to a
             # full share.
             qty_int = int(round(qty_float))
+            value: int | None
+            try:
+                value = amount_cents(item.get("market_value"))
+            except ValueError:
+                value = None
+            holdings.append(
+                BrokerHolding(
+                    contract_id=ap.symbol,
+                    side=side,
+                    raw_quantity=str(ap.qty),
+                    kept_quantity=qty_int,
+                    market_value_cents=value,
+                )
+            )
             if qty_int < 1:
                 dropped.append(
-                    DroppedPosition(
-                        contract_id=ap.symbol,
-                        side=side,
-                        raw_quantity=str(ap.qty),
-                        market_value_cents=value,
-                    )
+                    DroppedPosition(contract_id=ap.symbol, side=side, raw_quantity=str(ap.qty))
                 )
                 continue
 
@@ -661,7 +669,7 @@ class AlpacaClient(MarketClient):
             dropped=tuple(dropped),
             raw_count=len(items),
             flat=tuple(flat),
-            market_value_cents=None if None in values else sum(v for v in values if v),
+            holdings=tuple(holdings),
         )
 
     async def get_balance_cents(self) -> int:

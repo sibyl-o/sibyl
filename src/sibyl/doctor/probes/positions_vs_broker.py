@@ -27,23 +27,25 @@ own ``fetch_snapshot``, so both read the same client output):
   is named in ``value_mismatch``. A row unpriced on BOTH sides adds 0 to both sums, so it is
   listed in ``unpriced``: the value check cannot see it.
 
-AND, per Alpaca account, from ONE ``GET /v2/account`` read (#2509, M3, live-02), two
-checks (split in #2509 round 1, so a cash move is never a position error):
-- ``compare_equity``, the broker's own valuation of the positions: the read's cash plus
-  the ledger's signed value against the read's equity (Alpaca: equity = cash + long
-  market value + short market value, shorts negative). Cash and equity are one read,
-  so a cash move since the last reconcile cannot open the gap. It fails when a short is
-  stored as long (twice its value) or a mark or multiplier is wrong, once the gap passes
-  the same tolerance as above, on the broker's GROSS value from this run's positions
-  fetch (a ghost the ledger still marks cannot widen it). An account whose positions
-  read failed has no such bound, so its equity is not checked (ERROR). The value
-  comparison above uses one sign rule on both sides, so it cannot see a wrong sign; this
-  one can, past that tolerance. It is judged only when the positions read, taken first,
-  values the holdings as the account read does (its equity less its cash), within that
-  tolerance; otherwise the broker moved between the reads (a fill, a transfer, a
-  dividend) and the finding is WARN, "not judged" (#2509 round 2). A sub-share holding
-  the parse drops and the ledger never writes counts at the broker's own value, an
-  explained term (``untracked``), not a daily CRITICAL.
+AND, per Alpaca account (#2509 M3, live-02; redesigned in round 3, ADJUDICATION_R3):
+- ``compare_equity``, the identity: the ledger's signed value, plus what the ledger by
+  design cannot hold (``untracked``: a sub-share holding the parse drops and the ledger
+  never writes, and the part of a kept holding its int quantity rounds away), against
+  the sum of every holding's own ``market_value`` from the SAME positions read, in
+  ALPACA'S OWN SIGN (a short's is negative: the recorded pair in tests/fixtures/alpaca
+  shows it). No cash or equity enter it, so a move between the positions read and the
+  account read cannot open it. The value comparison above uses one sign rule on both
+  sides, so it cannot see a side read wrong; this one sees it twice over (the broker's
+  sign is not ours), and names a holding whose sign disagrees with its parsed side. It
+  fails past the tolerance above, on the broker's GROSS market value (a ghost the
+  ledger still marks cannot widen it). A holding without a market value leaves it
+  blind: ERROR on ``live:``, WARN otherwise, naming the holding; our parse never stands
+  in for the broker's value. An account whose positions read failed is not checked
+  (ERROR).
+- ``compare_reads``, the broker's own consistency, from ONE ``GET /v2/account`` read:
+  its equity less its cash against that same sum, within the same tolerance. WARN at
+  most, on any account ("a move between them, or value outside /v2/positions"); it never
+  suppresses or downgrades the identity.
 - ``compare_cash_row``, the stored cash row (what nav.py adds to that value) against the
   read's cash. A row written within ``CASH_ROW_FRESH_S`` (two reconciles) may differ by a
   cash move since (a fill, a dividend, interest, a fee, a transfer) of up to
@@ -53,7 +55,7 @@ checks (split in #2509 round 1, so a cash move is never a position error):
 
 SEVERITY. Any mismatch is CRITICAL on a ``live:`` account (real capital) and WARN on
 any other, except the cash row's: WARN at most on any account, since a stale cash row
-misstates NAV, never a position; an equity identity not judged is WARN too. A dropped
+misstates NAV, never a position; the broker's two reads disagreeing is WARN too. A dropped
 holding WITH a ledger row is a mismatch (its row keeps the old whole quantity).
 Unpriced rows with no other mismatch are ERROR on ``live:`` (the value check is blind
 there) and WARN on any other; on a mismatch they are named in its headline. A
@@ -75,6 +77,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Any
 
 from sibyl.doctor.probe import Finding, Severity
@@ -106,8 +109,9 @@ _CREDENTIALS = {
 }
 
 _NAME = "positions_vs_broker"
-#: What an account read that fails, or whose reader cannot be built, leaves unchecked.
-_ACCOUNT_CHECKS = ("equity", "cash row")
+#: What an account read that fails, or whose reader cannot be built, leaves unchecked
+#: (the identity needs no account read, #2509 round 3).
+_ACCOUNT_CHECKS = ("account value", "cash row")
 
 
 def _side(pos: Any) -> str:
@@ -321,134 +325,238 @@ def _read_failed(
     )
 
 
+def _raises(exc: Exception) -> Callable[[], Any]:
+    """An account read whose reader could not be built: it fails where the read would."""
+
+    def fetch() -> Any:
+        raise exc
+
+    return fetch
+
+
 def _positions_unread(account: str) -> Finding:
-    """An Alpaca account whose positions read failed this run: no broker gross value to
-    bound its equity gap, so the equity is not checked; a bound is never guessed."""
+    """An Alpaca account whose positions read failed this run: the identity and the
+    account value both compare against that read's market values, so neither is checked;
+    a value is never guessed."""
     return Finding(
         probe=_NAME,
         severity=Severity.ERROR,
-        headline=f"{account}: equity not checked, its positions read failed",
-        measured={"equity_compared": 0},
-        inferred="the equity bound is 2% of the broker's gross position value, from that read",
+        headline=f"{account}: identity and account value not checked, its positions read failed",
+        measured={"identity_compared": 0, "account_value_compared": 0},
+        inferred="both compare against the positions read's own market values",
     )
 
 
-def compare_equity(
-    account: str,
-    ledger_rows: Sequence[Any],
-    broker_values: Sequence[int],
-    broker_account: Any,
-    *,
-    positions_value_cents: int | None = None,
-    dropped: Sequence[Any] = (),
-) -> Finding:
-    """One account's positions against the broker's own valuation of them, from ONE
-    account read: the read's cash plus the ledger's signed value against its equity.
+def _holding_id(holding: Any) -> str:
+    return f"{holding.contract_id}/{_side(holding)}"
 
-    Cash and equity come from the same read, so a cash move since the last reconcile
-    cannot open the gap (#2509 round 1, DeepSeek R2); the stored cash row is judged by
-    ``compare_cash_row``. ``broker_values`` are this run's broker position values
-    (``_broker_value_cents``): the bound is 2% of their GROSS, as ``compare``'s, so a
-    ghost row the ledger still marks cannot widen it (round 1).
 
-    THE TWO READS (#2509 round 2, OpenAI MEDIUM). The positions read comes first, and a
-    fill, transfer or dividend before the account read changes one read and not the
-    other. Alpaca's docs (GET /v2/account, read 2026-10-09) define ``equity`` as "Cash +
-    long_market_value + short_market_value", ``cash`` as "Cash Balance", and
-    ``long_market_value`` as "Real-time MtM value of all long positions held in the
-    account" (``short_market_value`` likewise for shorts). So the account read's equity
-    less its cash is the broker's value of every position it holds. The identity is
-    judged only when the positions read values them the same, within the identity's own
-    tolerance; otherwise the finding is WARN on any account: "not judged".
-    ``positions_value_cents`` is that read's own value (the snapshot's
-    ``market_value_cents``, dropped holdings included). With it and every dropped
-    holding's own value, a dropped holding with no ledger row (never written, "not
-    tracked (by design)") is an explained term of the identity. Without them, the parsed
-    values stand in and nothing is explained (the ``parsed`` basis).
+def _shown(ids: Sequence[str]) -> str:
+    return ", ".join(ids[:5]) + (f" +{len(ids) - 5} more" if len(ids) > 5 else "")
+
+
+def _market_values(snapshot: Any) -> tuple[list[Any], list[str]]:
+    """The positions read's holdings, each with the broker's OWN market value, and the ids
+    of those it did not value. A snapshot with no ``holdings`` beside a listed holding
+    comes from a client that reports none (Public's): it values none of them. An empty
+    read values everything there is, at 0."""
+    holdings = list(snapshot.holdings)
+    if not holdings:
+        listed = [*snapshot.positions, *snapshot.dropped]
+        return [], sorted(_holding_id(h) for h in listed)
+    return holdings, sorted(_holding_id(h) for h in holdings if h.market_value_cents is None)
+
+
+def _remainder_cents(holding: Any) -> int:
+    """The broker's own value of the part of a kept holding the int parse rounded away,
+    ``market_value x (|raw qty| - kept) / |raw qty|``, to the cent: 10.4 shares kept as
+    10 leave 0.4 of the value; 10.6 kept as 11, minus 0.4 (#2509 round 3, H2)."""
+    raw = abs(Decimal(holding.raw_quantity))
+    part = Decimal(int(holding.market_value_cents)) * (raw - holding.kept_quantity) / raw
+    return int(part.to_integral_value(rounding=ROUND_HALF_EVEN))
+
+
+def compare_equity(account: str, ledger_rows: Sequence[Any], snapshot: Any) -> Finding:
+    """The identity (#2509 M3, redesigned in round 3, ADJUDICATION_R3 MUST 1, 3, 4): the
+    ledger's signed value ``L`` plus the untracked term ``U`` against ``R``, the sum of
+    every holding's own ``market_value`` from ONE positions read (``snapshot``), kept and
+    dropped, in ALPACA'S OWN SIGN: never ``abs()``ed, never re-signed by our side parse.
+
+    Why the broker's own sign: round 2 signed each raw value by our parsed side, so a
+    side read wrong entered the ledger and the check alike, and the check could not see
+    it (tau's repro). The recorded pair (tests/fixtures/alpaca/{positions,account}.json,
+    2026-08-19, 25 ms apart) holds 18 holdings, 3 of them short: every short's
+    market_value is negative, every long's >= 0, and equity less cash (468,589c) is
+    their sum (468,588c) to 1c. A leg whose side we read wrong misses ``R`` by twice its
+    value, and a holding whose nonzero sign disagrees with its parsed side is named.
+
+    ``U`` is what the ledger by design cannot hold: a dropped holding with no ledger row,
+    at its own market value, and the part a kept holding's int quantity rounds away
+    (:func:`_remainder_cents`). A dropped holding WITH a ledger row is valued by that
+    row; ``compare`` names it.
+
+    No cash and no equity enter it, so a fill, transfer or dividend between the positions
+    read and the account read cannot open it (``compare_reads`` judges that pair). The
+    bound is ``compare``'s: 2% of the broker's GROSS market value, at least 100c.
+
+    A holding without a market value makes ``R`` unknown: the identity is blind, ERROR on
+    ``live:`` and WARN otherwise, naming it. Our parse never stands in for ``R`` (round
+    2's parsed basis judged the ledger against the parse it shares).
     """
+    holdings, unvalued = _market_values(snapshot)
     ledger_value = sum(_ledger_values(ledger_rows))
-    cash = int(broker_account.cash_cents)
-    equity = int(broker_account.equity_cents)
-    tolerance = _tolerance(broker_values)
+    live = account.startswith("live:")
+    if unvalued:
+        return Finding(
+            probe=_NAME,
+            severity=Severity.ERROR if live else Severity.WARN,
+            headline=(
+                f"{account}: identity not checked, {len(unvalued)} holding(s) carry no "
+                f"market value: {_shown(unvalued)}"
+            ),
+            measured={
+                "ledger_value_cents": ledger_value,
+                "unvalued": unvalued,
+                "identity_compared": 0,
+            },
+            inferred=(
+                "the broker's side of the identity is the sum of every holding's own "
+                "market_value; one missing leaves it unknown, and our parse never stands "
+                "in for it; the account value is not compared either"
+            ),
+        )
+    values = [int(h.market_value_cents) for h in holdings]
+    broker_value = sum(values)
+    tolerance = _tolerance(values)
     held = {(r.contract_id, r.side) for r in ledger_rows}
-    untracked: list[Any] = []
-    if positions_value_cents is not None and all(d.market_value_cents is not None for d in dropped):
-        basis, read_value = "market_value", positions_value_cents
-        untracked = [d for d in dropped if (d.contract_id, _side(d)) not in held]
-    else:
-        basis, read_value = "parsed", sum(broker_values)
-    untracked_value = sum(int(d.market_value_cents) for d in untracked)
-    reads_gap = equity - cash - read_value
-    gap = cash + ledger_value + untracked_value - equity
+    untracked: list[tuple[str, int]] = []
+    for h in holdings:
+        if h.kept_quantity == 0:
+            if (h.contract_id, _side(h)) not in held:
+                untracked.append((f"{_holding_id(h)} {h.raw_quantity}", int(h.market_value_cents)))
+        elif abs(Decimal(h.raw_quantity)) != h.kept_quantity:
+            untracked.append(
+                (f"{_holding_id(h)} {h.raw_quantity}, {h.kept_quantity} kept", _remainder_cents(h))
+            )
+    untracked_value = sum(cents for _, cents in untracked)
+    named = sorted(f"{label}: {cents}c" for label, cents in untracked)
+    disagree = sorted(
+        _holding_id(h)
+        for h in holdings
+        if h.market_value_cents and (int(h.market_value_cents) < 0) != (_side(h) == "SELL")
+    )
+    gap = ledger_value + untracked_value - broker_value
     measured: dict[str, Any] = {
         "ledger_value_cents": ledger_value,
-        "broker_cash_cents": cash,
-        "broker_equity_cents": equity,
-        "broker_position_value_cents": equity - cash,
-        "positions_read_value_cents": read_value,
-        "positions_read_basis": basis,
-        "reads_gap_cents": reads_gap,
         "untracked_value_cents": untracked_value,
-        "untracked": sorted(
-            f"{d.contract_id}/{_side(d)} {d.raw_quantity}: {d.market_value_cents}c"
-            for d in untracked
-        ),
-        "equity_gap_cents": gap,
-        "equity_tolerance_cents": tolerance,
+        "untracked": named,
+        "positions_read_value_cents": broker_value,
+        "identity_gap_cents": gap,
+        "identity_tolerance_cents": tolerance,
+        "side_disagrees": disagree,
     }
-    if abs(reads_gap) > tolerance:
+    note = f", {untracked_value}c of it untracked by design: {_shown(named)}" if untracked else ""
+    sides = f"; side disagrees with the broker's own sign: {_shown(disagree)}" if disagree else ""
+    within = abs(gap) <= tolerance
+    if within and not disagree:
+        return Finding(
+            probe=_NAME,
+            severity=Severity.OK,
+            headline=f"{account}: ledger value matches the broker's own market value{note}",
+            measured=measured,
+        )
+    if within:
         return Finding(
             probe=_NAME,
             severity=Severity.WARN,
             headline=(
-                f"{account}: equity not judged: the account moved between the positions "
-                f"read and the account read (positions {read_value}c, account "
-                f"{equity - cash}c; gap {reads_gap}c)"
+                f"{account}: ledger value matches the broker's own market value{note}{sides}"
             ),
             measured=measured,
             inferred=(
-                "the account read's equity less its cash is the broker's value of every "
-                "position it holds, and the positions read, taken first, valued them "
-                "otherwise: a fill, transfer, dividend or corporate action between the reads"
-                + (
-                    "; on the parsed basis, a rounded or dropped quantity"
-                    if basis == "parsed"
-                    else ""
-                )
-            ),
-            remedy=(
-                "the next run reads both again; a gap that stays while nothing trades is "
-                "the broker's two endpoints disagreeing, which this identity cannot judge: "
-                "compare GET /v2/positions with GET /v2/account"
+                "the broker values a holding with the sign of the other side: the ledger "
+                "row's sign is in doubt, within the tolerance"
             ),
         )
-    note = f", {untracked_value}c of it untracked by design" if untracked else ""
+    return Finding(
+        probe=_NAME,
+        severity=Severity.CRITICAL if live else Severity.WARN,
+        headline=(
+            f"{account}: ledger value {ledger_value}c vs the broker's own market value "
+            f"{broker_value}c (gap {gap}c{note}){sides}"
+        ),
+        measured=measured,
+        inferred=(
+            "a gap of twice a short leg's value is that leg's side read wrong (ours or the "
+            "ledger's row); no cash or equity enter the identity, so a move between the "
+            "positions read and the account read cannot open it; a fill since the last "
+            "reconcile can, until the next one"
+        ),
+        remedy=(
+            "first rule out what this account's positions finding already shows: marks up "
+            "to one reconcile old and a fill since it (the next positions-reconcile, within "
+            "10 min, refreshes them), a ghost row the ledger still marks (its "
+            "only_in_ledger), a dropped holding the ledger still holds a whole row for (its "
+            "dropped_by_parse); sub-share holdings and rounded quantities are already "
+            "counted (untracked). Otherwise a short stored as long, or a mark or "
+            "multiplier error"
+        ),
+    )
+
+
+def compare_reads(account: str, snapshot: Any, broker_account: Any) -> Finding | None:
+    """The broker's own two reads against each other (#2509 round 3, ADJUDICATION_R3 MUST
+    2): ONE account read's equity less its cash against the positions read's own market
+    values (``R``, as in :func:`compare_equity`), within the identity's tolerance.
+
+    Alpaca's docs (GET /v2/account, read 2026-10-09): ``equity`` is "Cash +
+    long_market_value + short_market_value", so equity less cash is the broker's value of
+    every position it holds. A gap is a move between the reads (a fill, a transfer, a
+    dividend), or value the account holds outside /v2/positions. WARN at most, on any
+    account; it never suppresses or downgrades the identity. None when ``R`` is unknown:
+    the identity's blind finding names why.
+    """
+    holdings, unvalued = _market_values(snapshot)
+    if unvalued:
+        return None
+    values = [int(h.market_value_cents) for h in holdings]
+    read_value = sum(values)
+    cash = int(broker_account.cash_cents)
+    equity = int(broker_account.equity_cents)
+    tolerance = _tolerance(values)
+    gap = equity - cash - read_value
+    measured: dict[str, Any] = {
+        "positions_read_value_cents": read_value,
+        "account_value_cents": equity - cash,
+        "broker_cash_cents": cash,
+        "broker_equity_cents": equity,
+        "reads_gap_cents": gap,
+        "reads_tolerance_cents": tolerance,
+    }
     if abs(gap) <= tolerance:
         return Finding(
             probe=_NAME,
             severity=Severity.OK,
-            headline=f"{account}: the broker's cash + ledger value match its equity{note}",
+            headline=f"{account}: the broker's two reads agree on its positions' value",
             measured=measured,
         )
     return Finding(
         probe=_NAME,
-        severity=Severity.CRITICAL if account.startswith("live:") else Severity.WARN,
+        severity=Severity.WARN,
         headline=(
-            f"{account}: ledger value {ledger_value}c vs the broker's {equity - cash}c "
-            f"(equity {equity}c less cash {cash}c; gap {gap}c{note})"
+            f"{account}: the broker's two reads disagree: a move between them, or value "
+            f"outside /v2/positions (positions read {read_value}c, account read "
+            f"{equity - cash}c: equity {equity}c less cash {cash}c; gap {gap}c)"
         ),
         measured=measured,
         inferred=(
-            "a gap of twice a short leg's value is that leg stored as long; cash and equity "
-            "are one read, and the positions read agreed with it, so a move cannot open it"
+            "equity less cash is the broker's value of every position it holds; the "
+            "positions read, taken first, valued them otherwise. This never judges the "
+            "ledger: the identity does, apart"
         ),
         remedy=(
-            "first rule out what this account's positions finding already shows: marks up "
-            "to one reconcile old (the next positions-reconcile, within 10 min, refreshes "
-            "them), a sub-share or rounded quantity (its dropped_by_parse: the int parse "
-            "rounds, the broker's equity does not), a ghost row the ledger still marks "
-            "(its only_in_ledger); otherwise a short stored as long, or a mark or "
-            "multiplier error"
+            "the next run reads both again; a gap that stays while nothing trades is value "
+            "the account holds outside GET /v2/positions: compare it with GET /v2/account"
         ),
     )
 
@@ -522,8 +630,9 @@ class PositionsVsBrokerProbe:
     name = _NAME
     summary = (
         "Per broker account, from one fetch: open ledger rows, quantities and value vs the "
-        "broker; per Alpaca account, from one account read, its cash plus that value vs its "
-        "equity, and the stored cash row vs its cash."
+        "broker; per Alpaca account, the ledger's value vs that fetch's own market values, "
+        "and from one account read, its equity less cash vs those values and the stored "
+        "cash row vs its cash."
     )
 
     def __init__(
@@ -585,11 +694,12 @@ class PositionsVsBrokerProbe:
                 # Alpaca's account read gets its own reconciler, so its own client:
                 # fetch_snapshot's asyncio.run closes the event loop the first client's
                 # HTTP session is bound to. Its own ``try`` too: a reader that cannot be
-                # built is the equity check's ERROR, never the positions check's.
+                # built is the account read's ERROR, reported where that read would be,
+                # after the identity, which needs no account read (#2509 round 3).
                 try:
                     acct = alpaca.AlpacaReconciler(ledger=ledger)
                 except Exception as exc:  # noqa: BLE001
-                    findings.append(_read_failed(rec.account, exc, checks=_ACCOUNT_CHECKS))
+                    equity_sources.append((rec.account, _raises(exc)))
                     continue
                 equity_sources.append((rec.account, acct.fetch_account))
         rows_by_account: dict[str, Sequence[Any]] = {}
@@ -618,28 +728,27 @@ class PositionsVsBrokerProbe:
                 findings.append(_read_failed(account, exc))
         balances = self._balances
         for account, fetch_account in equity_sources:
-            # Per account too: a failed account read is that account's ERROR (its cash
-            # row needs the read as well), a failed cash-row read the cash row's, and
-            # the findings already made are kept.
+            # The identity needs only the positions read and the ledger (#2509 round 3):
+            # judged first, so a failed account read hides nothing of it.
+            snap = snaps_by_account.get(account)
+            if snap is None:
+                findings.append(_positions_unread(account))
+            else:
+                try:
+                    findings.append(compare_equity(account, rows_by_account[account], snap))
+                except Exception as exc:  # noqa: BLE001
+                    findings.append(_read_failed(account, exc, checks=("identity",)))
+            # Per account too: a failed account read is that account's ERROR (the
+            # account value and the cash row both need it), a failed cash-row read the
+            # cash row's, and the findings already made are kept.
             try:
                 broker_account = fetch_account()  # ONE read: its cash and equity together
                 now = datetime.now(UTC)
-                if account in rows_by_account:
-                    snap = snaps_by_account[account]
-                    findings.append(
-                        compare_equity(
-                            account,
-                            rows_by_account[account],
-                            [_broker_value_cents(p) for p in snap.positions],
-                            broker_account,
-                            positions_value_cents=snap.market_value_cents,
-                            dropped=snap.dropped,
-                        )
-                    )
-                else:
-                    findings.append(_positions_unread(account))
+                agree = None if snap is None else compare_reads(account, snap, broker_account)
+                if agree is not None:
+                    findings.append(agree)
             except Exception as exc:  # noqa: BLE001
-                # Kimi LOW (round 2): the cash row needs this read too; name both.
+                # Kimi LOW (round 2): name everything this read leaves unchecked.
                 findings.append(_read_failed(account, exc, checks=_ACCOUNT_CHECKS))
                 continue
             try:
