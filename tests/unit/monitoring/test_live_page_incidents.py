@@ -65,8 +65,8 @@ _LOAD_SYSTEM_HEALTH = (
     f' Promise.resolve(have.inc) : timeboxed(App.fetchJSON("{ROUTE}"), 20000, "the incidents'
     ' read").catch((e) => ({ error: why(e) })); const [haltsResp,'
     ' unitsResp] = await Promise.all([ read(have.halts, "/api/portal/halts/active", (e) =>'
-    ' ({ halts: [], error: why(e) })), read(have.units, "/api/portal/units/failed", () =>'
-    " ({ units: [] })), ]); if (!current()) return; if (!have.inc) renderSystemHealth({"
+    ' ({ halts: [], error: why(e) })), read(have.units, "/api/portal/units/failed", (e) =>'
+    " ({ units: [], error: why(e) })), ]); if (!current()) return; if (!have.inc) renderSystemHealth({"
     " haltsResp, unitsResp, incResp: undefined }); const incResp = await incRead; if"
     " (!current()) return; renderSystemHealth({ haltsResp, unitsResp, incResp }); }"
 )
@@ -153,6 +153,10 @@ _FEED = [
     "_verdict.incidents = incLoading ? null"
     " : incErr ? { error: incErr } : { critical: sev.critical, open: nOpen };",
     "_verdict.haltsError = haltsErr;",
+    # INC-2: a failed-unit scan that could not run is unread, never "no failures".
+    "const unitsErr = unitsResp.error || unitsResp.available === false"
+    ' ? String(unitsResp.error || "failed units unavailable") : null;',
+    "_verdict.unitsError = unitsErr;",
 ]
 
 
@@ -185,7 +189,10 @@ EXPECTED_BRANCHES = [
     ("(v.halts || 0) > 0 || (v.tripped || 0) > 0", "BREACH"),
     # Main's K1+K2 cutout (fold-2): a halt, never a BREACH by itself (rebase onto #2551).
     ("(v.cutouts || 0) > 0", "HALTED (CUTOUT)"),
-    ("(v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError", "DEGRADED"),
+    (
+        "(v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError || v.unitsError",
+        "DEGRADED",
+    ),
     ("inc == null", "READING…"),
     (None, "TRADING CLEAN"),
 ]
@@ -242,6 +249,7 @@ def _cutout_problems(page: str) -> list[str]:
     problems = []
     for bit, why in (
         ('if (v.services) bits.push(plural(v.services, "service") + " down");', "a down service"),
+        ('if (v.unitsError) bits.push("failed units unreadable");', "an unread failed-unit scan"),
         (
             'if (inc != null && crit === null) bits.push("incidents unreadable");',
             "an unreadable incidents table",
@@ -364,7 +372,14 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
             '    if (inc == null) {\n      return { state: "READING…"',
             '    if (false) {\n      return { state: "READING…"',
         ),
-        (_hero_problems, " || v.haltsError) {", ") {"),
+        (_hero_problems, " || v.haltsError || v.unitsError) {", " || v.haltsError) {"),
+        (_hero_problems, " || v.haltsError || v.unitsError) {", " || v.unitsError) {"),
+        (
+            _read_problems,
+            '"/api/portal/units/failed", (e) => ({ units: [], error: why(e) })),',
+            '"/api/portal/units/failed", () => ({ units: [] })),',
+        ),
+        (_verdict_feed_problems, " || unitsResp.available === false", ""),
         (
             _hero_problems,
             'typeof inc.critical === "number" ? inc.critical : null',
@@ -400,7 +415,10 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
         "no-teardown",
         "unread-is-clean",
         "clean-while-loading",
+        "unread-units-clean",
         "unread-halts-clean",
+        "units-failure-as-empty",
+        "unavailable-units-clean",
         "crit-defaults-zero",
         "unread-halts-unhalted",
     ],
@@ -428,7 +446,7 @@ def _node(script: str, arg: Any) -> Any:
 
 
 def _v(**kw: Any) -> dict[str, Any]:
-    return {"halts": 0, "tripped": 0, "services": 0, "haltsError": None, **kw}
+    return {"halts": 0, "tripped": 0, "services": 0, "haltsError": None, "unitsError": None, **kw}
 
 
 def test_the_verdict_executed() -> None:
@@ -448,6 +466,9 @@ def test_the_verdict_executed() -> None:
         _v(cutouts=1, services=2, incidents={"error": "PG unreachable"}),
         _v(cutouts=2, incidents=None),
         _v(cutouts=1, halts=1, incidents={"critical": 0, "open": 0}),
+        _v(incidents={"critical": 0, "open": 0}, unitsError="systemctl could not list"),
+        # A cutout never hides an unread failed-unit scan (rebase of INC-2 onto INC).
+        _v(cutouts=1, incidents={"critical": 0, "open": 0}, unitsError="systemctl could not list"),
     ]
     script = (
         _raw(PAGE, "heroVerdict")
@@ -469,6 +490,8 @@ def test_the_verdict_executed() -> None:
         ("HALTED (CUTOUT)", f"1 book {cutout} · 2 services down · incidents unreadable"),
         ("HALTED (CUTOUT)", f"2 books {cutout}"),
         ("BREACH", "1 halt · 1 cut out — trading is NOT clean"),
+        ("DEGRADED", "failed units unreadable — book unhalted, needs eyes"),
+        ("HALTED (CUTOUT)", f"1 book {cutout} · failed units unreadable"),
     ]
 
 

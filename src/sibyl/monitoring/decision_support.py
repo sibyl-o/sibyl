@@ -31,7 +31,7 @@ import os
 import subprocess
 import threading
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -540,20 +540,44 @@ class FailedUnit:
         }
 
 
-# systemd ExecMainExitTimestamp format: "Fri 2026-05-15 06:48:17 UTC"
-# Strip leading weekday + trailing tz to match strptime "%Y-%m-%d %H:%M:%S".
+#: UTC offsets (hours) of the zone abbreviations systemd prints on the US hosts we run on.
+#: gmk prints its LOCAL zone ("Fri 2026-10-09 08:01:35 EDT" for 12:01:35 UTC), so the zone is
+#: read, never assumed (INC-2: every failed unit's age read 4 h too old).
+_SYSTEMD_ZONES: dict[str, int] = {
+    "UTC": 0,
+    "GMT": 0,
+    "EST": -5,
+    "EDT": -4,
+    "CST": -6,
+    "CDT": -5,
+    "MST": -7,
+    "MDT": -6,
+    "PST": -8,
+    "PDT": -7,
+}
+
+
 def _parse_systemd_ts(ts_str: str | None) -> datetime | None:
+    """A systemd timestamp as an aware UTC datetime, or None.
+
+    Two printings: ``"Fri 2026-10-09 08:01:35 EDT"`` (the default: the host's local time and
+    its zone abbreviation) and ``"@1791547295"`` (``--timestamp=unix``). A zone not in
+    ``_SYSTEMD_ZONES``, or none, is an unknown time, never read as UTC."""
     if not ts_str or ts_str == "n/a":
         return None
-    try:
-        # "Fri 2026-05-15 06:48:17 UTC" → "2026-05-15 06:48:17"
-        parts = ts_str.split()
-        if len(parts) < 4:
+    if ts_str.startswith("@"):
+        try:
+            return datetime.fromtimestamp(int(ts_str[1:]), tz=UTC)
+        except (ValueError, OverflowError, OSError):
             return None
-        date_str = f"{parts[1]} {parts[2]}"
-        return datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
-    except (ValueError, IndexError):
+    parts = ts_str.split()
+    if len(parts) != 4 or parts[3] not in _SYSTEMD_ZONES:
         return None
+    try:
+        local = datetime.strptime(f"{parts[1]} {parts[2]}", "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+    return (local - timedelta(hours=_SYSTEMD_ZONES[parts[3]])).replace(tzinfo=UTC)
 
 
 def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
@@ -604,7 +628,16 @@ def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
 # sub-reads in parallel, and the standalone /api/portal/units/failed route can
 # fire concurrently). The lock guards the cache mutations; the slow subprocess
 # scan runs OUTSIDE it so a cold miss never serialises other callers.
-_UNITS_CACHE: TTLCache[str, list[FailedUnit]] = TTLCache(ttl_seconds=15.0)
+@dataclass(frozen=True)
+class FailedUnitScan:
+    """One scan of the failed sibyl-* units, and the scopes it could NOT list (INC-2): a
+    scope whose ``systemctl list-units`` did not run is unread, never "no failures"."""
+
+    units: list[FailedUnit]
+    unread_scopes: tuple[str, ...]
+
+
+_UNITS_CACHE: TTLCache[str, FailedUnitScan] = TTLCache(ttl_seconds=15.0)
 _UNITS_LOCK = threading.Lock()
 
 
@@ -614,38 +647,44 @@ def _reset_units_cache() -> None:
         _UNITS_CACHE.clear()
 
 
-def list_failed_units() -> list[FailedUnit]:
-    """Return all sibyl-* systemd units currently in the failed state (15 s cached).
+def scan_failed_units() -> FailedUnitScan:
+    """The failed sibyl-* units and the scopes that could not be listed (15 s cached).
 
-    Thin memoising wrapper over :func:`_list_failed_units_uncached`; see there
-    for the scan semantics. The cache bounds the cold-miss cost of the two
-    ``systemctl`` subprocess calls (empty list is a valid cached value).
-    Thread-safe: the cache read/write are lock-guarded so concurrent
-    ``to_thread`` callers cannot corrupt the (non-thread-safe) TTLCache.
+    Thin memoising wrapper over :func:`_scan_failed_units_uncached`; see there for the scan
+    semantics. The cache bounds the cold-miss cost of the two ``systemctl`` subprocess calls.
+    Thread-safe: the cache read/write are lock-guarded so concurrent ``to_thread`` callers
+    cannot corrupt the (non-thread-safe) TTLCache.
     """
     with _UNITS_LOCK:
         hit = _UNITS_CACHE.get("all")
     if hit is not None:
         return hit
-    units = _list_failed_units_uncached()
+    scan = _scan_failed_units_uncached()
     with _UNITS_LOCK:
-        _UNITS_CACHE.set("all", units)
-    return units
+        _UNITS_CACHE.set("all", scan)
+    return scan
 
 
-def _list_failed_units_uncached() -> list[FailedUnit]:
-    """Return all sibyl-* systemd units currently in the failed state.
+def list_failed_units() -> list[FailedUnit]:
+    """The failed sibyl-* units that could be listed. A reader that must tell "none failed"
+    from "could not look" reads :func:`scan_failed_units` instead."""
+    return scan_failed_units().units
+
+
+def _scan_failed_units_uncached() -> FailedUnitScan:
+    """All sibyl-* systemd units currently in the failed state, and the unread scopes.
 
     Scans both ``--user`` and system scope; merges results. Filters to
     units with the ``sibyl-`` prefix to keep noise out of the dashboard
     (system-scope failures from unrelated services like ``etckeeper`` are
     visible via ``systemctl --failed`` directly).
 
-    Best-effort: returns an empty list if systemctl is unavailable
-    (off-host dev), times out, or the per-scope query exits non-zero.
-    Same pattern as :func:`sibyl.auditing.checks.systemd._parse_systemctl_list_timers`.
+    A scope whose ``list-units`` is unavailable (no systemctl, off-host dev), times out or
+    exits non-zero is recorded in ``unread_scopes`` (INC-2: it was skipped silently, so the
+    dashboard read "no failed services" over a scan that never ran).
     """
     failures: list[FailedUnit] = []
+    unread: list[str] = []
     for scope, scope_args in (("user", ["--user"]), ("system", [])):
         try:
             res = subprocess.run(
@@ -664,8 +703,10 @@ def _list_failed_units_uncached() -> list[FailedUnit]:
                 timeout=10,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError):
+            unread.append(scope)
             continue
         if res.returncode != 0:
+            unread.append(scope)
             continue
         for line in res.stdout.splitlines():
             if not line.strip():
@@ -702,4 +743,4 @@ def _list_failed_units_uncached() -> list[FailedUnit]:
                     transient=transient,
                 )
             )
-    return failures
+    return FailedUnitScan(units=failures, unread_scopes=tuple(unread))

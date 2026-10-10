@@ -42,6 +42,14 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
     monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
     monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+    # The units section runs systemctl, which this fixture has none of: a full, clean scan
+    # here (an unread scope is that section's own error, pinned in test_failed_unit_scan).
+    from sibyl.monitoring.decision_support import FailedUnitScan
+
+    monkeypatch.setattr(
+        "sibyl.monitoring.decision_support.scan_failed_units",
+        lambda: FailedUnitScan(units=[], unread_scopes=()),
+    )
     # The incidents section reads PG, which this fixture has none of: an empty table here
     # (an unreachable PG is that section's own error, pinned in test_portal_incidents_route).
     monkeypatch.setattr(
@@ -291,13 +299,15 @@ class TestLiveCompositeSoftFail:
         def _boom(*_args: Any, **_kwargs: Any) -> Any:
             raise RuntimeError("units exploded")
 
-        monkeypatch.setattr("sibyl.monitoring.decision_support.list_failed_units", _boom)
+        monkeypatch.setattr("sibyl.monitoring.decision_support.scan_failed_units", _boom)
 
         r = client.get("/api/portal/live")
         assert r.status_code == 200
         data = r.json()
         assert data["units_failed"]["units"] == []
-        assert data["units_failed"]["count"] == 0
+        # Fail closed (INC-2): no count, unavailable, never "no failed units".
+        assert data["units_failed"]["count"] is None
+        assert data["units_failed"]["available"] is False
         _assert_only_failed(data, "units_failed")
 
     def test_incidents_open_failure_isolated(self, client, monkeypatch):

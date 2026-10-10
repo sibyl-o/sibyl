@@ -4569,7 +4569,12 @@ paths:
         `transient` (`Transient=`, shown only) and `kind`: `batch` for a
         `Type=oneshot` unit, `service` for any other `Type=` (a long-running
         systemd-run transient included), `null` when `Type=` was unread. Live
-        triages SERVICE FAILURES by `kind`, never by name.
+        triages SERVICE FAILURES by `kind`, never by name. Fails closed (INC-2): a
+        scope whose failed units could not be listed (no systemctl, no user bus, a
+        timeout) makes the body `available: false`, `count` null, `unread_scopes`
+        and an `error`, with the units that were listed; a scan that raised is the
+        same with no units. `failed_at`/`age_s` read the zone systemd prints (EDT,
+        EST, …; an unknown zone is an unknown time, never UTC).
       responses:
         '200':
           description: ok
