@@ -1716,7 +1716,20 @@ class TestUniverseFilter:
             def parse_contract(self, cid: str):
                 return self._p.parse(cid)
 
-        months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+        months = [
+            "JAN",
+            "FEB",
+            "MAR",
+            "APR",
+            "MAY",
+            "JUN",
+            "JUL",
+            "AUG",
+            "SEP",
+            "OCT",
+            "NOV",
+            "DEC",
+        ]
         today = datetime.now(UTC).date()
         old = today - timedelta(days=120)  # its CPI print and FOMC month are long past
         new = today + timedelta(days=120)

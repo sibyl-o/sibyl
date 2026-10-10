@@ -213,7 +213,9 @@ def test_unparseable_output_is_not_reviewed_and_drives_exit2(log_review_mod) -> 
     # never count as reviewed-and-clean (score 0), and it must be counted as aborted.
     chunks = {"sibyl-alpha": "log a", "sibyl-beta": "log b"}
     client = _FakeClient(scripted={"sibyl-alpha": "I could not read the whole log."})
-    rows = {r["service"]: r for r in log_review_mod._review_chunks(chunks, model="m", client=client)}
+    rows = {
+        r["service"]: r for r in log_review_mod._review_chunks(chunks, model="m", client=client)
+    }
     bad, good = rows["sibyl-alpha"], rows["sibyl-beta"]
     assert bad["anomaly_score"] is None
     assert bad["parse_error"] is True

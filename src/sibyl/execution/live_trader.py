@@ -6113,8 +6113,8 @@ class LiveTrader:
         """ISO event date parsed from a contract id, or None if unknown.
 
         Uses the domain registry parser metadata (weather ``target_date``,
-        MLB/NHL ``game_date``, economics' release calendar). Returns None — the caller keeps the contract,
-        fail-open — when no registry is wired, no parser matches, the
+        MLB/NHL ``game_date``, economics' release calendar). Returns None —
+        the caller keeps the contract, fail-open — when no registry is wired, no parser matches, the
         metadata carries no date, or the date string is malformed. Results
         are cached: the event date encoded in a ticker never changes.
         """
