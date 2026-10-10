@@ -452,6 +452,18 @@ def train(
             "freezing at year boundaries."
         ),
     ),
+    val_years: int | None = typer.Option(
+        None,
+        "--val-years",
+        min=1,
+        help=(
+            "Equities only: the validation window in years (default: the trainer's, 1). "
+            "At --horizon 252 the val->test purge needs >= 3: the 353-day embargo covers "
+            "the whole 1-year window (#2185), so 1 and 2 refuse with PurgeInfeasibleError. "
+            "A recipe change; a challenger trained with it is judged by the gate, never "
+            "promoted by this flag."
+        ),
+    ),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
     data_dir: str = typer.Option("data/crypto", help="Data directory (crypto)"),
     mlflow: bool = typer.Option(False, "--mlflow", help="Enable MLflow experiment tracking"),
@@ -786,6 +798,7 @@ def train(
         multi_horizon,
         quality_gate,
         val_window_days=val_window_days,
+        val_years=val_years,
         residualize_target=residualize_target,
         rank_normalize=rank_normalize,
         use_meta_features=use_meta_features,

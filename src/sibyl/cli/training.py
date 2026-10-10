@@ -862,6 +862,7 @@ def _train_equities(
     compute_pbo: bool = False,
     pretrain_only: bool = False,
     pretrain_window_days: int = 30,
+    val_years: int | None = None,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
@@ -957,6 +958,12 @@ def _train_equities(
             compute_pbo=compute_pbo,
             multi_horizon_set=multi_horizon_set,
         )
+    if val_years is not None:
+        # Applied after every preset so no branch can drop it (the v8 branch once
+        # silently ignored CLI levers). Default None keeps each preset's own value.
+        import dataclasses
+
+        config = dataclasses.replace(config, val_years=val_years)
 
     console.print("[bold green]Sibyl Train[/] -- Equities domain")
     if preset:
@@ -964,6 +971,7 @@ def _train_equities(
     console.print(f"  Output:     [cyan]{output_dir}[/]")
     console.print(f"  Mode:       [cyan]{config.mode}[/]")
     console.print(f"  Horizon:    [cyan]{config.target_horizon_days}d[/]")
+    console.print(f"  Val years:  [cyan]{config.val_years}[/]")
     console.print(f"  Ranker:     [cyan]{config.model_type}[/]")
     console.print(f"  Boruta:     [cyan]{config.use_boruta}[/]")
     console.print(f"  QualGate:   [cyan]{config.quality_gate_pct:.0%}[/]")
@@ -1158,6 +1166,7 @@ def train_impl(
     multi_horizon: bool,
     quality_gate: float = 0.0,
     val_window_days: int | None = None,
+    val_years: int | None = None,
     residualize_target: bool = False,
     rank_normalize: bool = False,
     use_meta_features: bool = False,
@@ -1345,6 +1354,7 @@ def train_impl(
             residualize_target=residualize_target,
             rank_normalize=rank_normalize,
             use_meta_features=use_meta_features,
+            val_years=val_years,
         )
         if bayesian and not pretrain_only:
             _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)
