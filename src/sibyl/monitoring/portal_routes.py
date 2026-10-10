@@ -5372,7 +5372,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "wk_pnl_cents": wk_pnl,
                 "mo_pnl_cents": mo_pnl,
                 "n_positions": int(s.get("open_positions") or 0),
-                "kill_switch_active": bool(s.get("kill_switch_active")),
+                # The book's tri-state status (B1 fold-3, MUST 5 end to end): HALTED,
+                # ARMED, unknown or "no kill switch", never "armed" by default.
+                "kill_switch_active": s.get("kill_switch_latch") is True,
+                "kill_switch_status": s.get("kill_switch_status"),
                 "state_age_s": s.get("state_age_s"),
                 "soak_verdict": soak_by_domain.get(domain),
                 "sharpe": s.get("sharpe"),
@@ -5396,11 +5399,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             if row["kill_switch_active"]:
                 n_halted += 1
 
+        from sibyl.monitoring.books import KS_ARMED, KS_NONE, KS_UNKNOWN
+
+        statuses = [r["kill_switch_status"] for r in rows]
         summary = {
             "total_nav_cents": total_nav,
             "total_day_pnl_cents": total_day_pnl,
             "n_books": len(rows),
-            "n_books_armed": len(rows) - n_halted,
+            # ARMED only: a book whose latch is unknown, or that has no kill switch,
+            # is never counted armed (B1 fold-3).
+            "n_books_armed": statuses.count(KS_ARMED),
+            "n_books_unknown": statuses.count(KS_UNKNOWN),
+            "n_books_no_kill_switch": statuses.count(KS_NONE),
             "n_halted": n_halted,
         }
         return {"rows": rows, "summary": summary}

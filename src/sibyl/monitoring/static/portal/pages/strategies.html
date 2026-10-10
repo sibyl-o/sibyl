@@ -119,9 +119,11 @@
       dotCls  = "fail";
       accentVar = "var(--breach)";
     } else if (other > 0) {
-      // Not every book's latch is readable: never "ALL ARMED" (neutral ink).
-      state   = "NONE LATCHED";
-      sub     = armed + " armed · " + other + " with no readable kill switch";
+      // Not every book's latch is readable: never "ALL ARMED" (neutral ink), and
+      // never "NONE LATCHED", which reads as "nothing is halted" (B1 fold-3).
+      state   = "NONE HALTED";
+      sub     = "none halted · " + (_h.unknown || 0) + " unknown · " + (_h.noKs || 0)
+        + " no kill switch · " + armed + " armed";
       dotCls  = "mute";
       accentVar = "var(--muted)";
     } else {
@@ -203,6 +205,8 @@
     const halted  = strategies.filter(s => ksStatus(s) === "HALTED").length;
     const armed   = strategies.filter(s => ksStatus(s) === "ARMED").length;
     const other   = total - halted - armed;
+    _h.unknown    = strategies.filter(s => ksStatus(s) === "unknown").length;
+    _h.noKs       = strategies.filter(s => ksStatus(s) === "no kill switch").length;
     const fills   = strategies.reduce((acc, s) => acc + (s.n_filled || 0), 0);
 
     // sumOrNullNonZero: treat all-zero window as untracked (paper books emit 0
@@ -301,7 +305,7 @@
             // B1 fold: HALTED is the book's own kill switch; a portal halt file is
             // only "present (no effect)", and the data-quality halt says its mode.
             + (s.portal_halt_note ? `<span class="strat-halt-note">${App.escapeHtml(s.portal_halt_note)}</span>` : "")
-            + (s.dq_halt ? `<span class="strat-tag">data-quality halt (${App.escapeHtml(s.dq_halt)})</span>` : ""),
+            + (s.dq_halt ? `<span class="strat-tag">data-quality halt (${App.escapeHtml(s.dq_halt + (s.dq_halt_note ? ", " + s.dq_halt_note : ""))})</span>` : ""),
         },
       ],
     });

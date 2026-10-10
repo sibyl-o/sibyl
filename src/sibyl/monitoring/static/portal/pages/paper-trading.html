@@ -152,7 +152,7 @@
        ALL LIVE — healthy
   ──────────────────────────────────────────── */
   const _verdict = { nav: null, dayPnl: null, wkPnl: null, moPnl: null,
-                      armed: null, halted: null, stale: null, idleClosed: 0 };
+                      armed: null, halted: null, unknown: null, noKs: null, stale: null, idleClosed: 0 };
 
   /* US-equities market-closed grace: the equities paper daemons idle to an
    * ~hourly heartbeat outside market hours (observed 50-55 min on a Sunday),
@@ -180,11 +180,21 @@
     return (row.domain === "equities" && usMarketClosed()) ? 7200 : 900;
   }
 
+  // B1 fold-3: the server's tri-state status; a row without one is never "armed".
+  function ptStatus(r) {
+    return r.kill_switch_status || (r.kill_switch_active ? "HALTED" : "unknown");
+  }
+
   function renderHero() {
     const mount = document.getElementById("pt-hero");
     if (!mount) return;
 
     const { nav, dayPnl, wkPnl, moPnl, armed, halted, stale } = _verdict;
+    // B1 fold-3: books whose latch is unknown, or that have no kill switch, are
+    // named beside the armed count, never folded into it.
+    const unreadable = [(_verdict.unknown || 0) ? _verdict.unknown + " unknown" : null,
+      (_verdict.noKs || 0) ? _verdict.noKs + " no kill switch" : null].filter(Boolean).join(" · ");
+    const armedTxt = (armed || 0) + " books armed" + (unreadable ? " · " + unreadable : "");
     let state, sub, cls;
 
     // READING state: paint synchronously before any data (no blank hero)
@@ -200,9 +210,9 @@
       cls = "warn";
     } else {
       state = "ALL LIVE";
-      sub = (armed || 0) + " books armed · no halts · all writers fresh";
+      sub = armedTxt + " · no halts · all writers fresh";
       if ((_verdict.idleClosed || 0) > 0) {
-        sub = (armed || 0) + " books armed · no halts · " + _verdict.idleClosed
+        sub = armedTxt + " · no halts · " + _verdict.idleClosed
           + " equities book" + (_verdict.idleClosed === 1 ? "" : "s")
           + " idle (market closed) · rest fresh";
       }
@@ -222,6 +232,7 @@
     const pills = el("div", { cls: "pt-pills" });
     if (armed !== null)  pills.appendChild(el("span", { cls: "pu-pill ok",   text: (armed  || 0) + " armed",  title: "kill-switch armed, LiveTrader running" }));
     if (halted !== null) pills.appendChild(el("span", { cls: "pu-pill " + ((halted || 0) > 0 ? "fail" : "mute"), text: (halted || 0) + " halted", title: "kill-switch tripped / halted books" }));
+    if (unreadable) pills.appendChild(el("span", { cls: "pu-pill mute", text: unreadable, title: "no readable kill-switch latch in the book's file" }));
     if (stale !== null && (stale || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: (stale || 0) + " stale", title: "books with writer last-seen > 15 min" }));
 
     const left = el("div", { cls: "pt-verdict" }, [verdictRow, subRow, pills]);
@@ -394,7 +405,10 @@
       if (r.state_age_s > (r.domain === "equities" && mktClosed ? 7200 : 900)) stale++;
       else if (r.domain === "equities" && mktClosed && r.state_age_s > 900) idleClosed++;
     }
-    _verdict.armed  = displayed.filter(r => !r.kill_switch_active).length;
+    // ARMED only by the server's status (B1 fold-3): never "not halted".
+    _verdict.armed  = displayed.filter(r => ptStatus(r) === "ARMED").length;
+    _verdict.unknown = displayed.filter(r => ptStatus(r) === "unknown").length;
+    _verdict.noKs   = displayed.filter(r => ptStatus(r) === "no kill switch").length;
     _verdict.halted = halted;
     _verdict.stale  = stale;
     _verdict.idleClosed = idleClosed;
@@ -461,10 +475,13 @@
             const cls = r.state_age_s > 3600 ? "fail" : r.state_age_s > 900 ? "warn" : "ok";
             return el("span", { cls: "pu-pill " + cls, text: App.fmtAge ? App.fmtAge(r.state_age_s) : Math.round(r.state_age_s) + "s" });
           } },
-        { key: "kill_switch_active", label: "Status",
-          render: r => r.kill_switch_active
-            ? el("span", { cls: "pu-pill fail", text: "HALTED" })
-            : el("span", { cls: "pu-pill ok",   text: "armed" }) },
+        { key: "kill_switch_status", label: "Status",
+          render: r => {
+            const st = ptStatus(r);
+            if (st === "HALTED") return el("span", { cls: "pu-pill fail", text: "HALTED" });
+            if (st === "ARMED") return el("span", { cls: "pu-pill ok", text: "armed" });
+            return el("span", { cls: "pu-pill mute", text: st });
+          } },
         { key: "sparkline", label: "Equity",
           render: r => inlineSpark(r.sparkline) },
       ],

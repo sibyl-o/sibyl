@@ -44,8 +44,10 @@ effect on any book; the label says so until PO6. What each trader DOES read:
 ``latch`` records what the book persists of its kill switch (fold-2): its state file's
 latch, ``none`` (the econ market maker and VRP: a constant block, never set), or
 ``unpersisted`` (the Alpaca account's LiveTrader keeps it in-process). The latch is
-TRI-STATE on every page (:func:`book_latch`, :func:`kill_switch_status`): HALTED, ARMED,
-unknown, or "no kill switch", never ARMED for a latch the file does not carry.
+TRI-STATE on every page that shows a book's latch (:func:`book_latch`,
+:func:`kill_switch_status`): Strategies, Settings, Paper Trading and ``llm_tools`` show
+HALTED, ARMED, unknown, or "no kill switch", never ARMED for a latch the file does not
+carry; Live shows only a HALT pill, for a latch that is set.
 
 ``tests/unit/monitoring/test_dashboard_books.py`` ties each value to the book's unit and
 fails if a new reader of any of these files appears without a table edit.
@@ -114,12 +116,18 @@ NO_STATE_FILE = "state file missing"
 #: The directory the gmk-only configs live in (``/etc/sibyl/*.toml``); tests point it
 #: elsewhere.
 ETC_SIBYL = Path("/etc/sibyl")
-#: The checkout every trader unit runs in (``WorkingDirectory``): on gmk, the project
-#: root the dashboard itself runs from, so a trader's ``./sibyl.toml`` is the
-#: dashboard's ``project_root / "sibyl.toml"`` (:func:`dq_halt_mode`).
+#: The checkout every trader unit runs in (``WorkingDirectory``), as the units name
+#: it; a trader's ``./sibyl.toml`` is read there (:data:`DEPLOY_CHECKOUT`,
+#: :func:`dq_halt_detail`).
 DEPLOY_ROOT = "/home/sibyl/sibyl"
 #: :func:`dq_halt_mode` when a config source the trader merges cannot be read here.
 DQ_UNKNOWN = "unknown"
+#: Where the deploy checkout (:data:`DEPLOY_ROOT`, every trader's WorkingDirectory)
+#: is on THIS host: a trader's ``./sibyl.toml`` and its relative paths are read here.
+DEPLOY_CHECKOUT = Path(DEPLOY_ROOT)
+#: The basis every resolved DQ label states: only the checkout's committed unit is
+#: read (installed host drop-ins and the user manager's environment are not).
+DQ_BASIS = "per the committed unit"
 
 #: What a book persists of its kill switch (fold-2 MUST 5). ``state``: its state file
 #: carries the latch. ``none``: the book has no kill switch (the econ market maker and
@@ -378,15 +386,68 @@ def _directives(paths: list[Path]) -> dict[str, list[str]]:
     return out
 
 
-def _sibyl_config_from_unit(d: dict[str, list[str]]) -> tuple[bool, str | None]:
-    """(resolved, value) of ``SIBYL_CONFIG`` as the unit's process sees it. systemd
-    reads ``EnvironmentFile=`` after ``Environment=`` and lets the files override it,
-    the later file winning; an env file is read for that ONE key only (never another
-    line). Unresolved: a required env file is missing, or any env file is unreadable."""
+def _assignment_tokens(value: str) -> list[str] | None:
+    """An ``Environment=`` value split into assignments, or None for a construct this
+    parser does not model exactly (an empty reset, a quoted token holding whitespace,
+    an unbalanced quote): never a guessed value."""
+    if not value.strip():
+        return None  # `Environment=` alone resets the list
+    tokens = []
+    for token in value.split():
+        quote = token[0] if token[0] in "\"'" else ""
+        if quote:
+            if len(token) < 2 or token[-1] != quote:
+                return None  # the quote spans whitespace
+            token = token[1:-1]
+        if '"' in token or "'" in token:
+            return None
+        tokens.append(token)
+    return tokens
+
+
+def _env_file_sibyl_config(lines: list[str]) -> tuple[bool, str | None]:
+    """(modelled, value) of ``SIBYL_CONFIG`` in an env file. The whole file is read and
+    scanned (comment and blank lines skipped, the later line winning); only
+    ``SIBYL_CONFIG`` is kept. Any line this parser does not model exactly makes the
+    file unmodelled: an ``export`` prefix (systemd has none), a backslash
+    continuation, an unbalanced quote (it would span lines), or a ``SIBYL_CONFIG``
+    value holding whitespace or a quote it cannot strip cleanly."""
+    value: str | None = None
+    for raw in lines:
+        line = raw.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("export ") or line.endswith("\\"):
+            return False, None
+        key, sep, val = line.partition("=")
+        if not sep:
+            continue
+        val = val.strip()
+        for quote in "\"'":
+            if val.count(quote) % 2:
+                return False, None
+        if key.strip() != "SIBYL_CONFIG":
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        if any(c.isspace() for c in val) or '"' in val or "'" in val:
+            return False, None
+        value = val
+    return True, value
+
+
+def _sibyl_config_from_unit(d: dict[str, list[str]]) -> tuple[str | None, str | None]:
+    """(reason it cannot be resolved, value) of ``SIBYL_CONFIG`` as the unit's process
+    sees it. systemd reads ``EnvironmentFile=`` after ``Environment=`` and lets the
+    files override it, the later file winning (systemd.exec(5); exec-invoke.c merges
+    ``files_env`` last)."""
     value: str | None = None
     for assignment in d.get("Environment", []):
-        for token in assignment.split():
-            name, sep, val = token.strip('"').partition("=")
+        tokens = _assignment_tokens(assignment)
+        if tokens is None:
+            return "an Environment= construct is not modelled", None
+        for token in tokens:
+            name, sep, val = token.partition("=")
             if sep and name == "SIBYL_CONFIG":
                 value = val
     for entry in d.get("EnvironmentFile", []):
@@ -402,29 +463,42 @@ def _sibyl_config_from_unit(d: dict[str, list[str]]) -> tuple[bool, str | None]:
         except FileNotFoundError:
             if optional:
                 continue
-            return False, None
-        except OSError:
-            return False, None
-        for line in lines:
-            key, sep, val = line.strip().removeprefix("export ").partition("=")
-            if sep and key.strip() == "SIBYL_CONFIG":
-                value = val.strip().strip('"').strip("'")
-    return True, value
+            return "a required env file is missing", None
+        except (OSError, UnicodeDecodeError):
+            return "an env file is unreadable", None
+        modelled, file_value = _env_file_sibyl_config(lines)
+        if not modelled:
+            return "an env-file construct is not modelled", None
+        if file_value is not None:
+            value = file_value
+    return None, value
 
 
-def _trader_config_sources(book: Book, project_root: Path) -> list[Path] | None:
+def _on_checkout(path: str) -> Path:
+    """A path the trader names, on this host: ``/etc/sibyl/...`` under
+    :data:`ETC_SIBYL`, another absolute path as itself, a relative one under the
+    trader's WorkingDirectory (:data:`DEPLOY_CHECKOUT`)."""
+    if path.startswith("/etc/sibyl/"):
+        return ETC_SIBYL / path.removeprefix("/etc/sibyl/")
+    return Path(path) if Path(path).is_absolute() else DEPLOY_CHECKOUT / path
+
+
+def _trader_config_sources(book: Book, project_root: Path) -> tuple[list[Path] | None, str]:
     """The config files the book's trader merges, in ``load_config`` order
     (``loader.py``): ``/etc/sibyl/config.toml``, the user config, ``./sibyl.toml`` in
-    its ``WorkingDirectory``, its ``--config``, ``SIBYL_CONFIG``. None when one of them
-    cannot be resolved from here: the unit is not in ``deploy/``, its scopes disagree,
-    it runs outside :data:`DEPLOY_ROOT` or as another user, or an env file is unreadable.
+    its WorkingDirectory, its ``--config``, ``SIBYL_CONFIG``; or None with the reason
+    one of them cannot be resolved from the checkout's committed unit: the unit is not
+    in ``deploy/``, its scopes disagree, it runs outside :data:`DEPLOY_ROOT` or as
+    another user, or its environment holds a construct this parser does not model.
+    Installed drop-ins and the user manager's environment are NOT read (the basis is
+    the committed unit, :data:`DQ_BASIS`; reading ``systemctl show`` is a follow-up).
     """
     from sibyl.config import loader
 
     unit = book.trader_units[0] if book.trader_units else book.unit
     scopes = _unit_scopes(unit, project_root)
     if not scopes:
-        return None
+        return None, "its unit is not in deploy/"
     seen: set[tuple[tuple[str, ...], str | None]] = set()
     for scope, files in scopes:
         d = _directives(files)
@@ -433,64 +507,70 @@ def _trader_config_sources(book: Book, project_root: Path) -> list[Path] | None:
         users = d.get("User", [])
         run_as = users[-1] if users else (None if scope.endswith("-user") else "root")
         if run_as not in (None, "sibyl"):
-            return None
-        resolved, value = _sibyl_config_from_unit(d)
-        if not resolved:
-            return None
+            return None, "it runs as another user"
+        reason, value = _sibyl_config_from_unit(d)
+        if reason is not None:
+            return None, reason
         seen.add((tuple(d.get("WorkingDirectory", [])[-1:]), value))
     if len(seen) != 1:
-        return None  # the scopes would merge different sources
+        return None, "its unit's scopes would merge different sources"
     ((cwd, sibyl_config),) = seen
     if cwd != (DEPLOY_ROOT,):
-        return None
+        return None, "it runs outside the deploy checkout"
     system = ETC_SIBYL / loader._SYSTEM_CONFIG.name
-    sources = [system, loader._USER_CONFIG, project_root / loader._PROJECT_CONFIG.name]
-    explicit = book.config_path(project_root, book.trader_config or book.config)
+    sources = [system, loader._USER_CONFIG, DEPLOY_CHECKOUT / loader._PROJECT_CONFIG.name]
+    explicit = book.trader_config or book.config
     if explicit is not None:
-        sources.append(explicit)
+        sources.append(_on_checkout(explicit))
     if sibyl_config:
-        sources.append(
-            ETC_SIBYL / sibyl_config.removeprefix("/etc/sibyl/")
-            if sibyl_config.startswith("/etc/sibyl/")
-            else Path(sibyl_config)
-            if Path(sibyl_config).is_absolute()
-            else project_root / sibyl_config
-        )
-    return sources
+        sources.append(_on_checkout(sibyl_config))
+    return sources, DQ_BASIS
 
 
-def dq_halt_mode(book: Book, project_root: Path) -> str | None:
-    """Whether the book's data-quality halt STOPS a signal (:data:`DQ_ENFORCED`) or only
-    logs one (:data:`DQ_LOGGED_ONLY`); None for a book that reads no DQ halt.
+def dq_halt_detail(book: Book, project_root: Path) -> tuple[str | None, str | None]:
+    """(mode, note): whether the book's data-quality halt STOPS a signal
+    (:data:`DQ_ENFORCED`) or only logs one (:data:`DQ_LOGGED_ONLY`), or
+    :data:`DQ_UNKNOWN`, with the label's basis or the reason it is unknown; (None,
+    None) for a book that reads no DQ halt.
 
-    The flag is resolved the way the trader builds it (fold-2 MUST 3): ``sibyl run
-    --config X`` takes ``RiskConfig`` from ``load_config``'s MERGED cascade, so a
-    ``[risk] enforce_data_quality_halt`` in any source counts, the last one that sets it
-    winning; unset, it defaults to False. A source this process cannot read, or a unit
-    whose sources it cannot resolve, is :data:`DQ_UNKNOWN`, never a default "logged
-    only". The copy trader's RiskManager never reads the flag.
+    The flag is resolved the way the trader builds it: ``sibyl run --config X`` takes
+    ``RiskConfig`` from ``load_config``'s MERGED cascade, so a ``[risk]
+    enforce_data_quality_halt`` in any source counts, the last one that sets it
+    winning; unset, it defaults to False. A missing explicit ``--config`` (load_config
+    raises), a source this process cannot read, or a unit whose sources it cannot
+    resolve is unknown, never a default "logged only". The copy trader's RiskManager
+    never reads the flag.
     """
     if book.halt_reader != HALT_READER_DQ:
-        return None
+        return None, None
     if not book.dq_flag_honoured:
-        return DQ_LOGGED_ONLY
-    sources = _trader_config_sources(book, project_root)
+        return DQ_LOGGED_ONLY, "its RiskManager is built without the flag"
+    sources, note = _trader_config_sources(book, project_root)
     if sources is None:
-        return DQ_UNKNOWN
+        return DQ_UNKNOWN, note
+    explicit = book.trader_config or book.config
+    explicit_path = _on_checkout(explicit) if explicit is not None else None
     value: Any = False
     for path in sources:
         try:
             cfg = tomllib.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            continue  # load_config skips a missing source too
+            if path == explicit_path:
+                return DQ_UNKNOWN, "config missing"  # load_config raises on it
+            continue  # load_config skips a missing cascade source
         except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-            return DQ_UNKNOWN
+            return DQ_UNKNOWN, "a config source is unreadable"
         risk = cfg.get("risk")
         if isinstance(risk, dict) and "enforce_data_quality_halt" in risk:
             value = risk["enforce_data_quality_halt"]
     if not isinstance(value, bool):
-        return DQ_UNKNOWN
-    return DQ_ENFORCED if value else DQ_LOGGED_ONLY
+        return DQ_UNKNOWN, "the flag is not a bool"
+    return (DQ_ENFORCED if value else DQ_LOGGED_ONLY), note
+
+
+def dq_halt_mode(book: Book, project_root: Path) -> str | None:
+    """The mode of :func:`dq_halt_detail`."""
+    return dq_halt_detail(book, project_root)[0]
 
 
 def kill_switch_triggered(raw: Any) -> bool | None:
@@ -564,7 +644,13 @@ def mm_never_sold(state: Any) -> bool:
     ``net_yes <= 0``, and recomputes ``avg_entry_cents`` from that stale cost on a
     rebuy: buy 10@40, sell 5, buy 5@60 writes cost 700 / avg 70 for a true basis of
     500, a state indistinguishable from a fresh 10@70. ``ask_fills`` counts every
-    sell from 0 (its fresh state), so 0 proves every position is a pure buy."""
+    sell from 0 (its fresh state), so on the writer's NORMAL paths 0 means every
+    position is a pure buy. Its shadow-failure path is the exception: a failed
+    shadow-ledger append raises inside ``_shadow_ledger_realized`` (an undefined
+    ``fill``, ``paper_mm_kalshi.py:500-508``) after realized P&L is booked but before
+    ``net_yes`` is reduced or ``ask_fills`` is bumped, so a sell can leave 0 behind.
+    That writer bug is tau's own follow-up (B1 R3); this reader claims only what the
+    normal paths write."""
     value = state.get("ask_fills") if isinstance(state, dict) else None
     return isinstance(value, int) and not isinstance(value, bool) and value == 0
 
@@ -603,6 +689,9 @@ def position_exposure_cents(pos: Any, *, mm_never_sold: bool = False) -> int | N
             return None
         if abs(cost - qty * avg) > 0.5:
             return None
+        # The writer's cost is an integer sum of price x qty, and avg = cost / qty, so
+        # sizing by net x avg would round to the same cents (0 of 281,529
+        # writer-reachable states differ: B1 R3); cost is the writer's own figure.
         return int(round(cost))
     if "shares" in pos:
         shares = _num(pos.get("shares"))

@@ -172,7 +172,7 @@
               + (r.halt_note ? `<div class="muted" style="font-size:10.5px">${App.escapeHtml(r.halt_note)}</div>` : "")
               // B1 fold: the portal file is inert; the DQ halt says enforced or logged only.
               + (r.portal_halt_note ? `<div class="muted" style="font-size:10.5px">${App.escapeHtml(r.portal_halt_note)}</div>` : "")
-              + (r.dq_halt ? `<div class="muted" style="font-size:10.5px">data-quality halt (${App.escapeHtml(r.dq_halt)})</div>` : "") },
+              + (r.dq_halt ? `<div class="muted" style="font-size:10.5px">data-quality halt (${App.escapeHtml(r.dq_halt + (r.dq_halt_note ? ", " + r.dq_halt_note : ""))})</div>` : "") },
         ],
       });
     } catch (err) {

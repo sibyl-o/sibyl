@@ -365,17 +365,18 @@
     }
     const exp = r.domain_exposure || {};
     const entries = Object.entries(exp).sort((a, b) => b[1] - a[1]);
-    if (entries.length === 0) {
-      if (mount) App.renderEmpty(mount, "no exposure data");
-      return;
-    }
     const total = entries.reduce((s, [, v]) => s + (v || 0), 0);
     if (summary) {
       summary.textContent = entries.length + " domains · $" + (total / 100).toFixed(0) + " total";
     }
     if (!mount) return;
     mount.replaceChildren();
-    const max = entries[0][1] || 1;
+    // B1 fold-3: an empty simulated-paper section says so and falls through, so it
+    // never hides the broker-paper group below.
+    if (entries.length === 0) {
+      mount.appendChild(el("div", { cls: "muted", text: "simulated paper: no sized exposure" }));
+    }
+    const max = entries.length ? (entries[0][1] || 1) : 1;
     for (const [dom, cents] of entries) {
       const pct = total > 0 ? (cents / total * 100) : 0;
       const barW = Math.min(100, (cents / max) * 100).toFixed(1);

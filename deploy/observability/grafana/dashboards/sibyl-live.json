@@ -199,7 +199,7 @@
           "refId": "A"
         }
       ],
-      "title": "Gross exposure %",
+      "title": "Gross exposure % (sized books only)",
       "type": "stat"
     },
     {

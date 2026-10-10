@@ -459,6 +459,7 @@ def _dq_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, link_deploy: bo
     etc.mkdir()
     (etc / "env").write_text("FOO=1\n")
     monkeypatch.setattr(books_mod, "ETC_SIBYL", etc)
+    monkeypatch.setattr(books_mod, "DEPLOY_CHECKOUT", tmp_path)
     monkeypatch.setattr(loader, "_USER_CONFIG", tmp_path / "no_user_config.toml")
     if link_deploy:
         (tmp_path / "deploy").symlink_to(REPO / "deploy")
@@ -896,7 +897,7 @@ class TestHalt:
             "e.py": 'from pathlib import Path\nD = Path("data/kill_switches")\n',
             "f.py": 'from pathlib import Path\nD = Path("data") / "kill_switches"\n',
             "g.py": 'import sibyl.monitoring.strategy_kill_switch as k\ngetattr(k, "is_halted")("x")\n',
-            "h.py": '"""Reads nothing from data/kill_switches."""\nx = 1\n',
+            "h.py": '"""Reads nothing from data/kill_switches/x.halted."""\nx = 1\n',
             "i.py": 'x = {"kill_switches_tripped": 1}\n',
         }  # fmt: skip
         (tmp_path / "src" / "sibyl").mkdir(parents=True)
@@ -1482,6 +1483,7 @@ class TestFold:
         units.mkdir(parents=True)
         body = "[Service]\nWorkingDirectory=/home/sibyl/sibyl\nEnvironmentFile=/etc/sibyl/env\n"
         (units / "sibyl-x.service").write_text(body)
+        (books_mod.ETC_SIBYL / "x.toml").write_text("[risk]\n")
         book = Book("x", "x", "X", "data/x.json", "sibyl-x", "/etc/sibyl/x.toml")
         assert dq_halt_mode(book, tmp_path) == DQ_LOGGED_ONLY  # CONTROL
         (units / "sibyl-x.service").write_text(body.replace("/home/sibyl/sibyl", "/srv/other"))
@@ -1502,8 +1504,9 @@ class TestFold:
         assert dq_halt_mode(book, tmp_path) == DQ_LOGGED_ONLY
 
     def test_the_unit_parse_edges(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-        """Scopes that disagree are unknown; an optional env file may be missing; an
-        ``export``ed, quoted SIBYL_CONFIG is read; a non-bool flag is unknown."""
+        """Scopes that disagree are unknown; an optional env file may be missing; a
+        quoted SIBYL_CONFIG is read; a non-bool flag is unknown. B1 R3: any construct
+        the parser does not model exactly is unknown, never a parsed value."""
         from sibyl.monitoring.books import DQ_ENFORCED, DQ_LOGGED_ONLY, Book, dq_halt_mode
 
         etc = _dq_root(tmp_path, monkeypatch, link_deploy=False)
@@ -1513,6 +1516,7 @@ class TestFold:
         system.mkdir(parents=True)
         body = "[Service]\nWorkingDirectory=/home/sibyl/sibyl\nEnvironmentFile=/etc/sibyl/env\n"
         book = Book("x", "x", "X", "data/x.json", "sibyl-x", "/etc/sibyl/x.toml")
+        (etc / "x.toml").write_text("[risk]\n")
         (user / "sibyl-x.service").write_text(body)
         (system / "sibyl-x.service").write_text(body + "User=sibyl\n")
         assert dq_halt_mode(book, tmp_path) == DQ_LOGGED_ONLY  # the scopes agree
@@ -1524,10 +1528,70 @@ class TestFold:
         (user / "sibyl-x.service").write_text(body + "EnvironmentFile=-/etc/sibyl/absent.env\n")
         assert dq_halt_mode(book, tmp_path) == DQ_LOGGED_ONLY  # optional, missing: skipped
         (etc / "on.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
-        (etc / "env").write_text('export SIBYL_CONFIG="/etc/sibyl/on.toml"\n')
-        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED
+        (etc / "env").write_text('# note=it\'s a comment\nSIBYL_CONFIG="/etc/sibyl/on.toml"\n')
+        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED  # quoted, comment skipped
         (etc / "on.toml").write_text('[risk]\nenforce_data_quality_halt = "yes"\n')
         assert dq_halt_mode(book, tmp_path) == "unknown"  # not a bool: never guessed
+        (etc / "on.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        for env, why in (
+            ('export SIBYL_CONFIG="/etc/sibyl/on.toml"\n', "export: systemd has no such prefix"),
+            ('A="one\ntwo"\nSIBYL_CONFIG=/etc/sibyl/on.toml\n', "a quote spanning lines"),
+            ('SIBYL_CONFIG="/etc/sibyl/o n.toml"\n', "a quoted value holding a space"),
+            ("A=x \\\nSIBYL_CONFIG=/etc/sibyl/on.toml\n", "a backslash continuation"),
+        ):
+            (etc / "env").write_text(env)
+            assert books_mod.dq_halt_detail(book, tmp_path) == (
+                "unknown",
+                "an env-file construct is not modelled",
+            ), why
+        (etc / "env").write_text("SIBYL_CONFIG=/etc/sibyl/on.toml\n")
+        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED  # CONTROL: plain form read
+        for directive, why in (
+            ("Environment=\n", "an empty Environment= reset"),
+            ('Environment="A=b c"\n', "a quoted token holding whitespace"),
+        ):
+            (user / "sibyl-x.service").write_text(body + directive)
+            assert books_mod.dq_halt_detail(book, tmp_path) == (
+                "unknown",
+                "an Environment= construct is not modelled",
+            ), why
+        (user / "sibyl-x.service").write_text(body + 'Environment="HOME=/home/sibyl"\n')
+        assert dq_halt_mode(book, tmp_path) == DQ_ENFORCED  # CONTROL: a whole quoted token
+
+    def test_a_missing_explicit_config_is_unknown(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """B1 R3 MUST 2a: load_config raises on a missing --config, so the row is
+        "unknown (config missing)", never "logged only"."""
+        from sibyl.config import loader
+        from sibyl.monitoring.books import DQ_BASIS, dq_halt_detail
+
+        etc = _dq_root(tmp_path, monkeypatch)
+        nhl = next(b for b in BOOKS if b.key == "nhl")
+        assert dq_halt_detail(nhl, tmp_path) == ("unknown", "config missing")
+        with pytest.raises(FileNotFoundError):
+            loader.load_config(etc / "paper_nhl.toml")
+        (etc / "paper_nhl.toml").write_text("[risk]\n")
+        assert dq_halt_detail(nhl, tmp_path) == ("logged only", DQ_BASIS)
+        assert DQ_BASIS == "per the committed unit"
+
+    def test_sibyl_toml_is_read_from_the_traders_working_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """B1 R3 MUST 2c: ./sibyl.toml is the trader's (DEPLOY_CHECKOUT), not the
+        dashboard's project root."""
+        from sibyl.monitoring.books import dq_halt_mode
+
+        etc = _dq_root(tmp_path, monkeypatch)
+        (etc / "paper_nhl.toml").write_text("[risk]\n")
+        checkout = tmp_path / "checkout"
+        checkout.mkdir()
+        monkeypatch.setattr(books_mod, "DEPLOY_CHECKOUT", checkout)
+        nhl = next(b for b in BOOKS if b.key == "nhl")
+        (tmp_path / "sibyl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        assert dq_halt_mode(nhl, tmp_path) == "logged only"  # the project root's: not read
+        (checkout / "sibyl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        assert dq_halt_mode(nhl, tmp_path) == "enforced"
 
     @pytest.mark.parametrize(
         "system,project,explicit,override",
@@ -1579,14 +1643,18 @@ class TestFold:
     def test_every_dq_book_s_unit_resolves_on_the_deploy_checkout(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """The cascade's inputs, read from the committed units: every data-quality
-        book's trader runs in the deploy checkout, as sibyl, with no SIBYL_CONFIG of
-        its own (so a gmk change to these reads "unknown", never a guess)."""
+        """The cascade's inputs, read from the checkout's COMMITTED units: every
+        data-quality book's trader runs in the deploy checkout, as sibyl, with no
+        unmodelled environment construct. A change to these committed units reads
+        "unknown"; installed host drop-ins and the user manager's environment are NOT
+        read (the label says "per the committed unit"; systemctl show is a follow-up)."""
         _dq_root(tmp_path, monkeypatch, link_deploy=False)
         for book in BOOKS:
             if book.halt_reader != books_mod.HALT_READER_DQ or not book.dq_flag_honoured:
                 continue
-            assert books_mod._trader_config_sources(book, REPO) is not None, book.key
+            sources, note = books_mod._trader_config_sources(book, REPO)
+            assert sources is not None, (book.key, note)
+            assert note == books_mod.DQ_BASIS
 
     def test_a_portal_halt_file_is_shown_never_a_halt(self, client: Any):
         """MUST 6: no book's trader reads the portal file, so it never makes a book
@@ -1900,3 +1968,85 @@ class TestFold2:
                         seen += 1
                         assert target.get("legendFormat") == "{{domain}} / {{book}}", (name, target)
         assert seen == 6
+
+
+class TestFold3:
+    """B1 R3 (review_b1r3/ADJUDICATION_R3.md)."""
+
+    def test_paper_trading_carries_the_tri_state_status(self, client: Any):
+        """MUST 1: /api/portal/paper_trading counted every not-halted book as armed, so
+        the MM and VRP (no kill switch) and the value ledgers (unknown) read armed."""
+        body = client.get("/api/portal/paper_trading").json()
+        rows = {r["domain"]: r for r in body["rows"]}
+        statuses = [r["kill_switch_status"] for r in body["rows"]]
+        summ = body["summary"]
+        assert summ["n_books_armed"] == statuses.count("ARMED")
+        assert summ["n_books_unknown"] == statuses.count("unknown")
+        assert summ["n_books_no_kill_switch"] == statuses.count("no kill switch")
+        assert summ["n_books_no_kill_switch"] >= 2  # the MM and VRP
+        assert summ["n_books_unknown"] >= 1  # a value ledger carries no latch
+        assert summ["n_books_armed"] < summ["n_books"] - summ["n_halted"]
+        assert all(s in {"HALTED", "ARMED", "unknown", "no kill switch"} for s in statuses)
+        assert rows  # CONTROL: the route returned books
+
+    def test_the_paper_trading_page_renders_all_four_states(self):
+        text = (PAGES / "paper-trading.html").read_text()
+        assert (
+            'return r.kill_switch_status || (r.kill_switch_active ? "HALTED" : "unknown");' in text
+        )
+        assert '_verdict.armed  = displayed.filter(r => ptStatus(r) === "ARMED").length;' in text
+        assert "displayed.filter(r => !r.kill_switch_active).length" not in text
+        assert 'text: "armed" }) },' not in text  # the old two-state cell
+        assert 'return el("span", { cls: "pu-pill mute", text: st });' in text
+
+    def test_strategies_never_says_none_latched(self):
+        text = (PAGES / "strategies.html").read_text()
+        assert 'state   = "NONE LATCHED"' not in text
+        assert 'state   = "NONE HALTED"' in text
+        assert (
+            'sub     = "none halted · " + (_h.unknown || 0) + " unknown · " + (_h.noKs || 0)'
+            in text
+        )
+
+    def test_broker_paper_exposure_is_never_hidden_by_an_empty_paper_section(self):
+        """MUST 3: bootDomainExposure returned on an empty paper section before the
+        broker-paper block."""
+        text = (PAGES / "risk.html").read_text()
+        fn = text[text.index("function bootDomainExposure") : text.index("/* ── 2: equity curve")]
+        assert 'App.renderEmpty(mount, "no exposure data")' not in fn
+        assert fn.count("return;") == 2  # only the no-report and no-mount exits
+        assert fn.index('"simulated paper: no sized exposure"') < fn.index(
+            "r.by_venue.broker_paper"
+        )
+
+    def test_the_dq_row_states_its_basis(
+        self, client: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """MUST 2d: the label carries its basis, or why it is unknown."""
+        etc = tmp_path / "etc_dq"
+        etc.mkdir()
+        (etc / "env").write_text("")
+        (etc / "paper_nhl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        monkeypatch.setattr(books_mod, "ETC_SIBYL", etc)
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert (rows["paper_nhl"]["dq_halt"], rows["paper_nhl"]["dq_halt_note"]) == (
+            "enforced",
+            "per the committed unit",
+        )
+        assert (rows["paper_mlb"]["dq_halt"], rows["paper_mlb"]["dq_halt_note"]) == (
+            "unknown",
+            "config missing",
+        )
+        assert (
+            rows["paper_copy_trader"]["dq_halt"],
+            rows["paper_copy_trader"]["dq_halt_note"],
+        ) == (
+            "logged only",
+            "its RiskManager is built without the flag",
+        )
+        for page in ("strategies.html", "settings.html"):
+            assert "dq_halt_note" in (PAGES / page).read_text(), page
+
+    def test_the_gross_exposure_panel_says_sized_books_only(self):
+        dash = REPO / "deploy" / "observability" / "grafana" / "dashboards" / "sibyl-live.json"
+        assert '"title": "Gross exposure % (sized books only)"' in dash.read_text()

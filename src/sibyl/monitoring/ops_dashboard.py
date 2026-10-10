@@ -37,7 +37,7 @@ from sibyl.monitoring.books import (
     RETIRED_ATTRIBUTION,
     RETIRED_BOOKS,
     TRACKER,
-    dq_halt_mode,
+    dq_halt_detail,
     enumerate_books,
     kill_switch_status,
     kill_switch_triggered,
@@ -3196,6 +3196,7 @@ def create_app(project_root: Path | None = None) -> Any:
                     # latch the file does not carry. A portal halt file is shown as
                     # present, never as a halt: no book's trader reads it (B1 fold).
                     portal_file = is_halted(key) or is_halted(book.key)
+                    dq = dq_halt_detail(book, reader.project_root)
                     book_row: dict[str, Any] = {
                         "strategy": key,
                         "domain": book.key,
@@ -3207,8 +3208,10 @@ def create_app(project_root: Path | None = None) -> Any:
                         "portal_halt_file": portal_file,
                         "portal_halt_note": PORTAL_FILE_NOTE if portal_file else None,
                         # The data-quality halt this book's trader reads: "enforced",
-                        # "logged only", or None (it reads none).
-                        "dq_halt": dq_halt_mode(book, reader.project_root),
+                        # "logged only", "unknown", or None (it reads none), with its
+                        # basis ("per the committed unit") or why it is unknown.
+                        "dq_halt": dq[0],
+                        "dq_halt_note": dq[1],
                         "n_pending": 0,
                         "n_rejected": 0,
                         # Paper books don't track rolling 7d/30d realized PnL — null
