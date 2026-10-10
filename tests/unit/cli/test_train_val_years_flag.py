@@ -53,3 +53,27 @@ def test_val_years_below_one_is_refused() -> None:
     assert result.exit_code == 2
     # The range check, not "No such option" (which would also exit 2).
     assert "not in the range" in result.output
+
+
+def test_multi_horizon_siblings_inherit_the_validation_window(monkeypatch, tmp_path) -> None:
+    """PR #2531 review (Mistral): siblings were built from a hand-picked field list that
+    dropped val_years, so a --val-years 3 run trained 252d siblings at 1 year."""
+    import sibyl.domains.equities.trainer as tr
+
+    seen: list[int] = []
+
+    class _Sibling:
+        def __init__(self, config) -> None:
+            seen.append(config.val_years)
+
+        def train(self):
+            return {"rank_ic": 0.0}
+
+    parent = tr.EquitiesTrainerConfig(
+        output_dir=str(tmp_path), target_horizon_days=252, val_years=3, multi_horizon_set=(21, 252)
+    )
+    trainer = object.__new__(tr.EquitiesModelTrainer)
+    trainer.config = parent
+    monkeypatch.setattr(tr, "EquitiesModelTrainer", _Sibling)
+    trainer._train_multi_horizon_siblings(store=None, universe=None, tickers=None)
+    assert seen and all(v == 3 for v in seen), seen
