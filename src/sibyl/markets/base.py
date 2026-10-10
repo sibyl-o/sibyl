@@ -261,6 +261,25 @@ class DroppedPosition:
 
 
 @dataclass(frozen=True)
+class BrokerHolding:
+    """One holding as the broker itself reports it, before the ``int``-quantity parse
+    (#2509 round 3): what the doctor's positions_vs_broker identity sums.
+
+    ``raw_quantity`` is the broker's own quantity, ``kept_quantity`` the ``int`` the
+    parse kept (0 when it dropped the holding), and ``market_value_cents`` the broker's
+    own value of it IN THE BROKER'S OWN SIGN (an Alpaca short's is negative), never
+    re-signed by the parse; None when the broker reported none that parses. ``side`` is
+    the parse's.
+    """
+
+    contract_id: str
+    side: Side
+    raw_quantity: str
+    kept_quantity: int
+    market_value_cents: int | None
+
+
+@dataclass(frozen=True)
 class PositionsSnapshot:
     """ONE positions read: what parsed, what the parse dropped, and how many the broker listed.
 
@@ -269,12 +288,17 @@ class PositionsSnapshot:
     is not a holding (only ``0 < |qty| < 1`` is a dropped sub-share). A parse path
     that skipped one without saying so fails here, at construction, rather than
     letting the holding look absent at the broker (#2508).
+
+    ``holdings`` is every holding the broker listed (kept and dropped, never flat) as it
+    reported it (:class:`BrokerHolding`), or empty when the client reports none: never a
+    part of them, which would make the broker's own sum a wrong number (#2509 round 3).
     """
 
     positions: tuple[Position, ...]
     dropped: tuple[DroppedPosition, ...]
     raw_count: int
     flat: tuple[str, ...] = ()
+    holdings: tuple[BrokerHolding, ...] = ()
 
     def __post_init__(self) -> None:
         if self.raw_count != len(self.positions) + len(self.dropped) + len(self.flat):
@@ -282,6 +306,11 @@ class PositionsSnapshot:
                 f"positions snapshot lost holdings: the broker listed {self.raw_count}, "
                 f"parsed {len(self.positions)} + dropped {len(self.dropped)} "
                 f"+ flat {len(self.flat)}"
+            )
+        if self.holdings and len(self.holdings) != len(self.positions) + len(self.dropped):
+            raise ValueError(
+                f"positions snapshot holdings cover {len(self.holdings)} of the "
+                f"{len(self.positions) + len(self.dropped)} holdings it lists"
             )
 
 

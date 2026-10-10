@@ -909,7 +909,14 @@ def _alpaca(body: Any, policy=ARMED, ledger: FakeLedger | None = None):
         for row in fx["ledger"]:
             ledger.seed(fx["account"], "alpaca", row)
     client = AlpacaClient(auth=AlpacaAuth(api_key="k", api_secret="s", paper=True))
-    client._request = AsyncMock(return_value=fx["v2_positions"] if body == "recorded" else body)  # type: ignore[method-assign]
+    positions = fx["v2_positions"] if body == "recorded" else body
+    account = _load("alpaca_paper_account_2026-10-09.json")["v2_account"]
+    # Each path answers its own body (#2509 round 1): the cash pass's GET /v2/account
+    # got the positions list here, a shape Alpaca never sends, and a refused account
+    # body is now a run error.
+    client._request = AsyncMock(  # type: ignore[method-assign]
+        side_effect=lambda method, path, **kw: account if path == "/v2/account" else positions
+    )
     balances = MagicMock()
     balances.reassign_account.return_value = (0, 0)
     rec = AlpacaReconciler(client=client, ledger=ledger, balances=balances)  # type: ignore[arg-type]
@@ -925,7 +932,8 @@ def test_a_recorded_alpaca_body_closes_the_expired_option_ghosts():
     closed = {e["contract_id"]: e for e in result.absent}
     assert set(closed) == {"AAPL260724P00270000", "SPY260918P00749000"}
     assert all(e["action"] == "closed" and e["expired"] is True for e in closed.values())
-    assert closed["AAPL260724P00270000"]["value_cents"] == 17_900
+    # A short ghost: its value at the last mark is a liability (#2509).
+    assert closed["AAPL260724P00270000"]["value_cents"] == -17_900
     for cid in closed:
         assert ledger.row(rec.account, cid, "SELL").local_qty == 0
     open_rows = ledger.snapshot(account=rec.account)
@@ -935,13 +943,9 @@ def test_a_recorded_alpaca_body_closes_the_expired_option_ghosts():
         ("SPY261023P00745000", "BUY"),
         ("SPY261023P00750000", "SELL"),
     ]
-    # Value over the open rows is the broker's own (unsigned, pre-M2) sum.
-    body_sum = sum(
-        round(float(p["current_price"]) * 100) * abs(int(p["qty"]))
-        * (100 if p["asset_class"] == "us_option" else 1)
-        for p in fx["v2_positions"]
-    )  # fmt: skip
-    assert sum(r.mark_cents * r.local_qty for r in open_rows) == body_sum  # type: ignore[operator]
+    # Value over the open rows is the broker's own signed market_value sum (#2509).
+    body_sum = sum(round(float(p["market_value"]) * 100) for p in fx["v2_positions"])
+    assert sum(r.to_dict()["market_value_cents"] for r in open_rows) == body_sum == 105_964
 
 
 def test_a_non_list_alpaca_body_is_an_empty_snapshot_and_closes_nothing():
@@ -1083,7 +1087,12 @@ def test_only_the_env_var_arms_the_close_and_a_dry_run_writes_nothing(dry_run, e
 
 
 def _drive(monkeypatch, capsys, argv, *, env=None, returns=None, others=()):
+    class NoPg:
+        def upsert(self, **kw: Any) -> None:  # the cash pass's rows never reach PG here
+            pass
+
     mod = _script()
+    monkeypatch.setattr("sibyl.positions.balances.BalancesLedger", NoPg)
     ledger, broker, _ = _public_world()
     rec = _public(ledger, returns=broker if returns is None else returns, policy=AbsentPolicy())
     monkeypatch.setattr(mod, "_build_reconcilers", lambda only: [*others, rec])

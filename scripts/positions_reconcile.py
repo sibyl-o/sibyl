@@ -46,6 +46,11 @@ refresh the rows the broker reports). Public and Alpaca run without writing and
 report what a real run would update, insert, close or hold; they also skip the
 Alpaca legacy-account adoption. Paper, Kalshi and IBKR have no read-only mode,
 so a dry run skips them. It writes no lesson, cash or NAV point.
+
+The cash pass (#2509): each broker's cash row holds its cash. A cash read that
+fails, or answers without a cash amount (``CashReadError``), writes nothing, so
+the account's last good row stays; it is listed in the summary's
+``cash_unreadable`` and counted as a run error (exit 1).
 """
 
 from __future__ import annotations
@@ -56,6 +61,7 @@ import logging
 import os
 import sys
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -196,15 +202,23 @@ def _build_reconcilers(only: set[str] | None) -> list[Any]:
     return [rec for _, rec in all_recs]
 
 
-def _summarize(results: list[Any]) -> dict[str, Any]:
-    """Aggregate per-reconciler results into a flat summary."""
+def _summarize(
+    results: list[Any], cash_unreadable: Sequence[dict[str, str]] = ()
+) -> dict[str, Any]:
+    """Aggregate per-reconciler results into a flat summary.
+
+    ``cash_unreadable``: the cash pass's unreadable cash reads, one per account
+    (``account``, ``error``). Each is a run error (#2509 round 1): that account's cash
+    row was not refreshed, so the run did not complete.
+    """
     total_seen = sum(r.rows_seen for r in results)
     total_updated = sum(r.rows_updated for r in results)
-    total_errors = sum(len(r.errors) for r in results)
+    total_errors = sum(len(r.errors) for r in results) + len(cash_unreadable)
     return {
         "total_rows_seen": total_seen,
         "total_rows_updated": total_updated,
         "total_errors": total_errors,
+        "cash_unreadable": list(cash_unreadable),
         "reconcilers": [r.to_dict() for r in results],
     }
 
@@ -486,11 +500,24 @@ def main() -> int:
     # Cash pass: FRESH reconciler instances. reconcile()'s asyncio.run() closes
     # the event loop the broker client's async session was bound to, so calling
     # cash_balances() (a second asyncio.run) on the SAME instance fails. Fresh
-    # instances each get a fresh client + first asyncio.run. Best-effort.
+    # instances each get a fresh client + first asyncio.run. A cash read that
+    # fails, or answers without a cash amount, writes nothing (the account's last
+    # good row stays) and is a run error naming the account (#2509 round 1).
+    from sibyl.positions.reconcilers.base import CashReadError
+
     bal_upserts = 0
+    cash_unreadable: list[dict[str, str]] = []
     if bal_ledger is not None and not args.dry_run:
         for rec in _build_reconcilers(only_set):
-            for account, broker, cents in rec.cash_balances():
+            try:
+                cash_rows = rec.cash_balances()
+            except CashReadError as exc:
+                cash_unreadable.append({"account": exc.account, "error": exc.detail})
+                print(
+                    f"[balances] {exc.account}: cash not read, its last row is kept: {exc.detail}"
+                )
+                continue
+            for account, broker, cents in cash_rows:
                 try:
                     bal_ledger.upsert(account=account, broker=broker, cash_cents=cents)
                     bal_upserts += 1
@@ -503,7 +530,7 @@ def main() -> int:
     if not args.dry_run:
         _record_nav_snapshot()
 
-    summary = _summarize(results)
+    summary = _summarize(results, cash_unreadable)
     drift = _check_drift_after()
     print(
         f"[summary] total_seen={summary['total_rows_seen']} "

@@ -25,8 +25,12 @@ Usage:
 
 from __future__ import annotations
 
+import contextlib
 import logging
+import math
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +54,55 @@ def _dollars_to_cents(s: str | float | int | None) -> int:
         return int(round(float(s) * 100))
     except (ValueError, TypeError):
         return 0
+
+
+def amount_cents(raw: Any) -> int:
+    """``raw`` dollars in cents, or ``ValueError``: an amount is a JSON number or a numeric
+    string (0 and negatives are amounts; a bool is not) whose float AND cents form (x100)
+    are finite. ``float(10**400)`` overflows and ``"1e307"`` x 100 is inf: neither is an
+    amount, and neither raises anything but ``ValueError`` (#2509 round 2).
+    """
+    cents = math.nan
+    if isinstance(raw, str | int | float) and not isinstance(raw, bool):
+        with contextlib.suppress(ValueError, OverflowError):
+            cents = float(raw) * 100
+    if not math.isfinite(cents):
+        raise ValueError(f"not an amount: {raw!r}"[:200])
+    return int(round(cents))
+
+
+#: The two sides a position has at Alpaca (``GET /v2/positions``).
+POSITION_SIDES = ("long", "short")
+
+
+def position_side(raw: Any) -> str:
+    """Alpaca's position ``side``, ``"long"`` or ``"short"`` in any case, lower-cased, or
+    ``ValueError`` (#2509 round 3, ADJUDICATION_R3 MUST 4).
+
+    A missing side was read as "long", and the client read anything but exactly "long"
+    as short, so one leg entered the ledger, and the doctor's sum, with the wrong sign
+    (tau's repro). A position whose side is not known fails the whole read instead.
+    """
+    side = raw.lower() if isinstance(raw, str) else raw
+    if side not in POSITION_SIDES:
+        raise ValueError(f"position side is not long or short: {raw!r}"[:200])
+    return str(side)
+
+
+def require_dollar_amounts(data: Mapping[str, Any], keys: Iterable[str]) -> None:
+    """Raise ``ValueError`` unless each of ``keys`` in ``data`` is an amount (see
+    :func:`amount_cents`: finite, and finite in cents too), never another exception.
+
+    ``_dollars_to_cents`` reads a missing, null or invalid amount as 0. That is right
+    for an optional display field and wrong for an amount written as money: a 200
+    ``/v2/account`` body without ``cash`` wrote a $0 cash row (#2509 round 1).
+    """
+    for key in keys:
+        raw = data.get(key)
+        try:
+            amount_cents(raw)
+        except ValueError:
+            raise ValueError(f"{key} is not an amount: {raw!r}"[:200]) from None
 
 
 # ---------------------------------------------------------------------------
@@ -162,11 +215,14 @@ class AlpacaPosition:
         responses missing the field — historically Alpaca's positions
         endpoint only returned equities, so unset = equity is a safe
         backward-compatible default.
+
+        ``side`` has no default: anything but "long" or "short" (any case) raises
+        ``ValueError`` (:func:`position_side`, #2509 round 3).
         """
         return cls(
             symbol=data.get("symbol", ""),
             qty=str(data.get("qty", "0")),
-            side=data.get("side", "long"),
+            side=position_side(data.get("side")),
             avg_entry_price=str(data.get("avg_entry_price", "0")),
             current_price=str(data.get("current_price", "0")),
             market_value=str(data.get("market_value", "0")),

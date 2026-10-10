@@ -211,15 +211,27 @@ def test_compute_snapshot_folds_live_without_double_count(monkeypatch) -> None:
             return [
                 # live, marked → counts
                 SimpleNamespace(
-                    account="live:public", mark_cents=11594, local_qty=11, local_basis_cents=93500
+                    account="live:public",
+                    side="BUY",
+                    mark_cents=11594,
+                    local_qty=11,
+                    local_basis_cents=93500,
                 ),
                 # live, unmarked → skipped
                 SimpleNamespace(
-                    account="live:public", mark_cents=None, local_qty=3, local_basis_cents=98994
+                    account="live:public",
+                    side="BUY",
+                    mark_cents=None,
+                    local_qty=3,
+                    local_basis_cents=98994,
                 ),
                 # paper, marked → skipped (already in paper equity)
                 SimpleNamespace(
-                    account="paper:crypto", mark_cents=50, local_qty=10, local_basis_cents=400
+                    account="paper:crypto",
+                    side="BUY",
+                    mark_cents=50,
+                    local_qty=10,
+                    local_basis_cents=400,
                 ),
             ]
 
@@ -294,13 +306,18 @@ def test_broker_paper_value_is_not_live_value(monkeypatch) -> None:
                 # broker-paper, marked → its own tier, not live_value.
                 SimpleNamespace(
                     account="broker-paper:equities-alpaca",
+                    side="BUY",
                     mark_cents=5000,
                     local_qty=20,
                     local_basis_cents=95000,
                 ),
                 # live, marked → real capital.
                 SimpleNamespace(
-                    account="live:public", mark_cents=11594, local_qty=11, local_basis_cents=93500
+                    account="live:public",
+                    side="BUY",
+                    mark_cents=11594,
+                    local_qty=11,
+                    local_basis_cents=93500,
                 ),
             ]
 
@@ -334,17 +351,26 @@ def test_total_nav_unchanged_by_tiering(monkeypatch) -> None:
         def snapshot(self, *, open_only=True):
             return [
                 SimpleNamespace(
-                    account="live:public", mark_cents=11594, local_qty=11, local_basis_cents=93500
+                    account="live:public",
+                    side="BUY",
+                    mark_cents=11594,
+                    local_qty=11,
+                    local_basis_cents=93500,
                 ),
                 SimpleNamespace(
                     account="broker-paper:equities-alpaca",
+                    side="BUY",
                     mark_cents=5000,
                     local_qty=20,
                     local_basis_cents=95000,
                 ),
                 # paper, marked → skipped (already in paper equity).
                 SimpleNamespace(
-                    account="paper:crypto", mark_cents=50, local_qty=10, local_basis_cents=400
+                    account="paper:crypto",
+                    side="BUY",
+                    mark_cents=50,
+                    local_qty=10,
+                    local_basis_cents=400,
                 ),
             ]
 

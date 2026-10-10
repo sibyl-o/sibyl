@@ -76,9 +76,13 @@ A thin CRUD wrapper around the table. No business logic; just typed reads/writes
 output and **derives** the money fields from the mark:
 
 ```
-market_value_cents    = mark_cents × local_qty
-unrealized_pnl_cents  = mark_cents × local_qty − local_basis_cents
+long  (BUY, LONG, YES, NO):  market_value = mark × qty    unrealized = mark × qty − basis
+short (SELL, SHORT):         market_value = −mark × qty   unrealized = basis − mark × qty
 ```
+
+A short row stores a positive `local_qty` and a positive `local_basis_cents`
+(the credit received); the sign is in `side` (`SHORT_SIDES`, #2509). nav.py uses
+the same two functions (`position_value_cents`, `position_unrealized_cents`).
 
 Both are `None` when the row is unmarked, so the dashboard renders `—` instead
 of a fabricated value (dashboard audit C1).
@@ -132,7 +136,11 @@ Shared mechanics across the live reconcilers:
   `PositionsSnapshot` (`get_positions_snapshot`): a holding the int-quantity parse
   drops (a sub-share remainder, `0 < |qty| < 1`) is in `dropped`, counts as HELD
   and leaves its row as it is; a position listed at quantity 0 is in `flat` and is
-  not a holding. `AbsentPolicy` (set per run by `scripts/positions_reconcile.py`)
+  not a holding. Alpaca's snapshot also carries `holdings`, every holding as Alpaca
+  reports it (its own qty, the int kept, its own `market_value` in Alpaca's own sign,
+  None when absent), dropped ones included, for the doctor's identity (#2509 round
+  3). A position whose `side` is not long or short (any case) fails the whole read,
+  so the run records an error and writes no row. `AbsentPolicy` (set per run by `scripts/positions_reconcile.py`)
   decides the rest: `--dry-run` writes NOTHING to the ledger (round 2: it used to
   refresh the reported rows): Public and Alpaca count what they would update or
   insert, list what would close or hold, skip the Alpaca legacy adoption and say
@@ -164,6 +172,14 @@ Shared mechanics across the live reconcilers:
   error (exit 1, the webhook), so that run's absent pass judges nothing. The
   `positions_vs_broker` doctor probe checks the result against one fresh fetch per
   account.
+- **The cash row (#2509)** — `cash_balances()` gives the broker's CASH (Alpaca's
+  `cash`, never its `equity`, which already holds the positions nav.py adds).
+  `AlpacaClient.get_account` refuses a body without a finite `cash` and `equity`,
+  and a read that fails or is refused raises `CashReadError` naming the account:
+  the script's cash pass writes nothing for it (the last good row stays, never a
+  fabricated 0), lists it in the summary's `cash_unreadable` and counts it as a
+  run error (exit 1). The probe compares the stored row with a fresh read's cash
+  (WARN at most).
 - **Fail-soft marks** — `apply_mark` is called only when a price is available.
   `KalshiReconciler` is special: it fetches positions *and* their marks in **one
   event loop** (the client holds a persistent `AsyncClient` bound to that loop,

@@ -156,12 +156,23 @@
         current += 1;
       } else {
         stale += 1;
-        staleValueCents += r.market_value_cents || 0;
+        // Magnitudes: market_value_cents is side-signed (#2509), and a stale long and
+        // a stale short are both unverified, never a net toward 0.
+        staleValueCents += Math.abs(r.market_value_cents || 0);
       }
     }
     const verdict = list.length === 0 ? "STALE"
       : (stale === 0 ? "CLEAN" : (current === 0 ? "STALE" : "PARTIAL"));
     return { verdict, total: list.length, current, stale, maxAgeDays, staleValueCents };
+  }
+
+  /* The absent-at-broker value: the route's NET is deliberate (a short ghost is a
+     liability at its last mark); where a long and a short net down, the gross is shown
+     beside it (#2509). A route without the gross field shows the net alone. */
+  function absentValueText(netCents, grossCents, fmt) {
+    const net = netCents || 0;
+    const gross = grossCents == null ? Math.abs(net) : grossCents;
+    return gross === Math.abs(net) ? fmt(net) : `${fmt(net)} net, ${fmt(gross)} gross`;
   }
 
   /* ── verdict hero ──────────────────────────────────────────────────── */
@@ -228,7 +239,8 @@
             ? ` · broker returned 0 positions; close refused · ${refusedN} rows kept at last mark`
               + ` (${(summary.refused_empty_snapshot_accounts || []).join(", ")})`
           : absentN > 0
-            ? ` · ${fmtCents(summary.absent_at_broker_value_cents || 0)} at last mark, not held by the broker`
+            ? ` · ${absentValueText(summary.absent_at_broker_value_cents,
+                summary.absent_at_broker_gross_value_cents, fmtCents)} at last mark, not held by the broker`
           : v.verdict !== "CLEAN"
             ? ` · ${v.stale} stale (max ${v.maxAgeDays === Infinity ? "∞" : v.maxAgeDays.toFixed(1) + "d"}, `
               + `${fmtCents(v.staleValueCents)} unverified) · ${v.current} current`

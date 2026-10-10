@@ -23,7 +23,9 @@ there's a real, growing equity curve.
 
 No double-counting: paper positions are inside the paper-book equity; broker-paper
 and live positions are in the ledger under ``broker-paper:*`` / ``live:*``
-accounts respectively. Three realness tiers, not two (2026-07-17 review RC-1):
+accounts respectively, and a broker's cash row holds its cash, never its equity
+(which already contains the positions: #2509 M3). Position value is side-signed:
+a short leg is a liability (#2509 M2). Three realness tiers, not two (2026-07-17 review RC-1):
 ``broker-paper:`` is a *real broker connection* (e.g. Alpaca) holding
 *simulated* money, and must never be folded into ``live_cash_cents`` /
 ``live_value_cents`` — those two fields mean **real capital only**. All money
@@ -174,12 +176,17 @@ def _live_aggregates() -> tuple[int, int, int, int, dict[str, Any], int, int]:
     except Exception as exc:  # noqa: BLE001 — fail-soft, NAV degrades to paper-only
         logger.debug("nav: balances ledger unavailable: %s", exc)
     try:
-        from sibyl.positions.ledger import PositionsLedger
+        from sibyl.positions.ledger import (
+            PositionsLedger,
+            position_unrealized_cents,
+            position_value_cents,
+        )
 
         for p in PositionsLedger().snapshot(open_only=True):
             if p.mark_cents is None:
                 continue
-            mv = p.mark_cents * p.local_qty
+            # Side-signed: a short leg is a liability (#2509).
+            mv = position_value_cents(p.side, p.mark_cents, p.local_qty)
             if p.account.startswith("broker-paper:"):
                 broker_paper_value += mv
                 broker_paper_value_by_account[p.account] = (
@@ -189,7 +196,9 @@ def _live_aggregates() -> tuple[int, int, int, int, dict[str, Any], int, int]:
             if not p.account.startswith("live:"):
                 continue
             live_value += mv
-            live_unreal += mv - p.local_basis_cents
+            live_unreal += position_unrealized_cents(
+                p.side, p.mark_cents, p.local_qty, p.local_basis_cents
+            )
             n_live += 1
             value_by_account[p.account] = value_by_account.get(p.account, 0) + mv
     except Exception as exc:  # noqa: BLE001 — fail-soft

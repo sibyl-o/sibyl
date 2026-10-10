@@ -125,29 +125,40 @@ def test_balance_row_to_dict():
 
 # ── reconciler cash_balances override ─────────────────────────────────────────
 def test_alpaca_cash_balances_returns_tuple():
+    """The row holds the account's CASH, never its equity (#2509 M3, live-02)."""
+    from sibyl.exchanges.alpaca.schemas import AlpacaAccount
     from sibyl.positions.reconcilers.alpaca import AlpacaReconciler
 
     client = MagicMock()
 
-    async def _bal() -> int:
-        return 488100
+    async def _account() -> AlpacaAccount:
+        return AlpacaAccount.from_api({"id": "a", "cash": "4881.00", "equity": "9762.00"})
 
-    client.get_balance_cents = _bal
+    client.get_account = _account
     rec = AlpacaReconciler(client=client, account="live:equities-alpaca")
     assert rec.cash_balances() == [("live:equities-alpaca", "alpaca", 488100)]
 
 
 def test_cash_balances_fail_soft_on_broker_error():
+    """A broker error is the one error the cash pass records, named by its account; it
+    writes nothing for it, so the last good row stays (#2509 round 1). Nothing else is
+    raised, so the reconcile job never breaks."""
     from sibyl.positions.reconcilers.alpaca import AlpacaReconciler
+    from sibyl.positions.reconcilers.base import CashReadError
 
     client = MagicMock()
 
     async def _boom() -> int:
         raise RuntimeError("broker down")
 
-    client.get_balance_cents = _boom
+    client.get_account = _boom
     rec = AlpacaReconciler(client=client, account="live:equities-alpaca")
-    assert rec.cash_balances() == []  # never raises
+    with pytest.raises(CashReadError) as err:
+        rec.cash_balances()
+    assert (err.value.account, err.value.detail) == (
+        "live:equities-alpaca",
+        "RuntimeError: broker down",
+    )
 
 
 def test_base_reconciler_cash_balances_default_empty():

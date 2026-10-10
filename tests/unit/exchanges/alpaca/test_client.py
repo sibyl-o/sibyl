@@ -673,16 +673,18 @@ class TestGetPositions:
         assert pos.domain == "equities"
 
     async def test_get_positions_short(self):
-        """Short position has side=SELL."""
+        """Short position has side=SELL. The body models Alpaca's (#2509 round 3, the
+        recorded tests/fixtures/alpaca/positions.json): a short's qty and market_value
+        are negative."""
         client, transport = _make_client()
-        short_pos = dict(SAMPLE_POSITION_RESPONSE)
-        short_pos["side"] = "short"
+        short_pos = {**SAMPLE_POSITION_RESPONSE, "side": "short", "qty": "-10",
+                     "market_value": "-1505.00"}  # fmt: skip
         transport._default = _mock_response(200, [short_pos])
 
         positions = await client.get_positions()
 
         assert len(positions) == 1
-        assert positions[0].side == Side.SELL
+        assert positions[0].side == Side.SELL and positions[0].quantity == 10
 
     async def test_get_positions_empty(self):
         """Empty position list returns empty."""

@@ -1,0 +1,12 @@
+{
+  "_source": "GET /v2/account body for broker-paper:equities-alpaca, CONSTRUCTED (no broker was called), in Alpaca's field names and string encoding: only the fields AlpacaAccount.from_api reads. 'equity' is the reading gmk's broker_balances held for that account at 2026-10-09T17:40:23Z (9830559 cents, read-only, docker sibyl-db-1), which the reconciler had stored as 'cash' (#2509 M3, live-02). 'cash' is chosen so the account obeys Alpaca's own identity equity = cash + long_market_value + short_market_value against the four positions in alpaca_paper_2026-10-09.json's v2_positions body: their market_value sum is 595.74 + 483.9 + 58 - 78 = 1059.64, so cash = 98305.59 - 1059.64 = 97245.95. portfolio_value is Alpaca's alias of equity; buying_power is not read by any assertion.",
+  "v2_account": {
+    "id": "00000000-0000-0000-0000-000000000000",
+    "status": "ACTIVE",
+    "cash": "97245.95",
+    "equity": "98305.59",
+    "portfolio_value": "98305.59",
+    "buying_power": "194491.9",
+    "pattern_day_trader": false
+  }
+}

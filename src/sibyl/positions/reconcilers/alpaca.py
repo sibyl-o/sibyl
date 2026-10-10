@@ -55,6 +55,7 @@ from sibyl.markets.base import PositionsSnapshot
 from sibyl.positions.ledger import PositionsLedger
 from sibyl.positions.reconcilers.base import (
     ABSENT_REASON,
+    CashReadError,
     Reconciler,
     ReconcilerResult,
     require_snapshot,
@@ -258,13 +259,26 @@ class AlpacaReconciler(Reconciler):
     # ── reconcile ──────────────────────────────────────────────────────
 
     def cash_balances(self) -> list[tuple[str, str, int]]:
-        """Alpaca account equity (cash + positions value) for the cash row."""
+        """Alpaca's ``cash`` for the cash row, never its ``equity`` (#2509 M3, live-02).
+
+        Equity already holds the positions, and nav.py adds this account's position
+        values from the positions ledger, so equity here counted them twice.
+
+        Raises :class:`CashReadError` naming the account when the read fails or its
+        body carries no cash amount (``AlpacaClient.get_account`` refuses it): the cash
+        pass then writes nothing, so the last good row stays, and records a run error.
+        The lenient parse used to turn a null, missing or invalid ``cash`` into a
+        written $0 row (#2509 round 1).
+        """
         try:
-            cents = asyncio.run(self._get_client().get_balance_cents())
-            return [(self.account, "alpaca", int(cents))]
-        except Exception:  # noqa: BLE001 — never break the reconcile job
-            logger.debug("alpaca get_balance_cents failed", exc_info=True)
-            return []
+            account = self.fetch_account()
+        except Exception as exc:  # noqa: BLE001 — the one error the cash pass records
+            raise CashReadError(self.account, f"{type(exc).__name__}: {exc}") from exc
+        return [(self.account, "alpaca", int(account.cash_cents))]
+
+    def fetch_account(self) -> Any:
+        """ONE ``GET /v2/account`` read (an ``AlpacaAccount``). Raises on failure."""
+        return asyncio.run(self._get_client().get_account())
 
     def fetch_snapshot(self) -> PositionsSnapshot:
         """ONE broker read: every position Alpaca reports. Raises on failure.

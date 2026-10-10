@@ -1423,6 +1423,32 @@ class TestPositionsLedgerEndpoint:
         assert summary["n_absent_at_broker"] == 1
         assert summary["absent_at_broker_value_cents"] == 17214 * 20
 
+    def test_a_short_leg_is_signed_in_the_rows_and_the_absent_value(self, client, monkeypatch):
+        """#2509: a SELL row's value is negative and its unrealized is the credit less
+        the cost to close; an absent short ghost is a liability at its last mark."""
+        from sibyl.positions.drift import DriftReport
+        from sibyl.positions.ledger import PositionsLedger
+
+        stamp = {"absent_at_broker": {"reason": "absent_at_broker"}}
+        rows = [
+            self._fake_position(contract_id="SPY261023P00747000", side="SELL", local_qty=1,
+                                local_basis_cents=38200, mark_cents=7700),
+            self._fake_position(contract_id="AAPL260724P00270000", side="SELL", local_qty=1,
+                                local_basis_cents=28300, mark_cents=17900, extras=stamp),
+            self._fake_position(contract_id="SKHYV", local_qty=20, mark_cents=17214, extras=stamp),
+        ]  # fmt: skip
+        monkeypatch.setattr(PositionsLedger, "snapshot", lambda self, **kw: rows)
+        monkeypatch.setattr(
+            "sibyl.positions.drift.DriftEvaluator.evaluate", lambda self: DriftReport()
+        )
+        body = client.get("/api/portal/positions/ledger").json()
+        by_id = {p["contract_id"]: p for p in body["positions"]}
+        short = by_id["SPY261023P00747000"]
+        assert (short["market_value_cents"], short["unrealized_pnl_cents"]) == (-7700, 30500)
+        assert body["summary"]["absent_at_broker_value_cents"] == 17214 * 20 - 17900
+        # #2509 round 1: the net stays deliberate; the gross is beside it
+        assert body["summary"]["absent_at_broker_gross_value_cents"] == 17214 * 20 + 17900
+
     def test_domain_filter_propagates(self, client, monkeypatch):
         from sibyl.positions.drift import DriftReport
         from sibyl.positions.ledger import PositionsLedger
