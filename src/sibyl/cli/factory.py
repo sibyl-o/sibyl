@@ -4868,36 +4868,11 @@ def _make_nhl_settler(db=None):
 
 
 def _expected_economics_release_date(contract_type: str, year: int, month: int):
-    """Hardcoded release-date schedule for economics contracts.
+    """The settler's release gate; the schedule lives in the economics domain, so the
+    live trader's universe filter reads the same dates (2026-10-10)."""
+    from sibyl.domains.economics.release_calendar import expected_release_date
 
-    No existing helper exists. Conservative dates ("definitely-released-by"):
-      cpi      → 13th of month-after the data month
-      payrolls → first Friday of month-after the data month
-
-    Returns datetime.date or None if the contract type is unsupported.
-    """
-    from datetime import date, timedelta
-
-    next_month = month + 1
-    next_year = year
-    if next_month > 12:
-        next_month = 1
-        next_year += 1
-
-    if contract_type == "cpi":
-        return date(next_year, next_month, 13)
-    if contract_type == "payrolls":
-        first = date(next_year, next_month, 1)
-        # weekday(): Mon=0 .. Fri=4 .. Sun=6
-        offset = (4 - first.weekday()) % 7
-        return first + timedelta(days=offset)
-    if contract_type == "gdp":
-        # BEA advance estimate lands ~the 30th of the month after quarter end
-        # (Q2 -> late Jul). 28th is a cheap earliest-attempt pre-filter; the
-        # real gate is the GDPC1 data-presence guard (parquet only has the
-        # quarter's row once BEA publishes and the FRED ingest lands it).
-        return date(next_year, next_month, 28)
-    return None
+    return expected_release_date(contract_type, year, month)
 
 
 # FOMC meeting dates (announcement-day = second day of two-day meeting).

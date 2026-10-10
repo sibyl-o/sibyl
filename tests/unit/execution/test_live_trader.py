@@ -1703,6 +1703,37 @@ class TestUniverseFilter:
 
         assert past in trader._config.contract_ids
 
+    async def test_economics_contracts_whose_outcome_is_determined_are_dropped(self):
+        """2026-10-10: economics ids carry year/month, not a date, so the filter kept the
+        book's frozen list of decided Jul–Sep events for good. They now drop on the
+        settler's release calendar; a contract still to resolve is kept."""
+        from sibyl.domains.economics.parser import EconomicsContractParser
+
+        class _EconRegistry:
+            def __init__(self) -> None:
+                self._p = EconomicsContractParser()
+
+            def parse_contract(self, cid: str):
+                return self._p.parse(cid)
+
+        months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+        today = datetime.now(UTC).date()
+        old = today - timedelta(days=120)  # its CPI print and FOMC month are long past
+        new = today + timedelta(days=120)
+        cpi_old = f"KXCPI-{old:%y}{months[old.month - 1]}-T0.2"
+        fed_old = f"KXFEDDECISION-{old:%y}{months[old.month - 1]}-H0"
+        cpi_new = f"KXCPI-{new:%y}{months[new.month - 1]}-T0.2"
+        cuts_new = f"KXRATECUTCOUNT-{new:%y}DEC31-T2"  # resolves at that year's end
+        trader, _ = _make_trader(contract_ids=[cpi_old, fed_old, cpi_new, cuts_new])
+        trader._domain_registry = _EconRegistry()
+
+        trader._filter_expired_contracts()
+
+        assert cpi_old not in trader._config.contract_ids
+        assert fed_old not in trader._config.contract_ids
+        assert cpi_new in trader._config.contract_ids
+        assert cuts_new in trader._config.contract_ids
+
     async def test_no_registry_fail_open(self):
         """Without a domain registry every contract is kept."""
         today = datetime.now(UTC).date()
