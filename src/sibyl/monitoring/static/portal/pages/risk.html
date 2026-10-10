@@ -192,6 +192,7 @@
   function computeVerdict(r, s) {
     const checks = [];
     let worstStatus = "ok";
+    let unassessedHero = null;
     const degrade = (st) => {
       if (st === "breach") worstStatus = "breach";
       else if (st === "warn" && worstStatus !== "breach") worstStatus = "warn";
@@ -244,18 +245,31 @@
       const env = s.summary.envelope_status;
       const breaching = s.summary.breaching || [];
       const warning = s.summary.warning || [];
+      const unassessed = s.summary.unassessed || [];
+      // K1 fold: "N of M assessed", and never "all within" over an unassessed book
+      // (the server reads "ok" only when every book with a risk engine was judged).
+      const assessedTxt = (s.summary.n_assessed || 0) + " of " + (s.summary.n_books || 0) + " assessed";
       const envStatus = env === "breach" ? "breach" : env === "warn" ? "warn" : env === "ok" ? "ok" : "mute";
       degrade(envStatus);
+      if (env !== "breach" && env !== "warn" && env !== "ok") unassessedHero = assessedTxt;
       checks.push({
         label: "Envelope",
         value: env === "breach" ? breaching.length + " breach"
           : env === "warn" ? warning.length + " near limit"
-          : env === "ok" ? "all within" : "no data",
-        note: env === "breach" ? breaching.join(", ")
-          : env === "warn" ? warning.join(", ") + " (half their limit)"
-          : "current drawdown vs each book's limit",
+          : env === "ok" ? "all within" : assessedTxt,
+        note: (env === "breach" ? breaching.join(", ") + " · "
+          : env === "warn" ? warning.join(", ") + " (half their limit) · " : "")
+          + (unassessed.length
+            ? "unassessed: " + unassessed.map(u => u.strategy + " (" + u.reason + ")").join(", ")
+            : assessedTxt),
         status: envStatus,
       });
+      // The copy trader's daily-loss cutout: a halt until the UTC day roll, never a
+      // breach and never its kill switch (K1 fold).
+      const cutouts = s.summary.cutouts || [];
+      if (cutouts.length) {
+        checks.push({ label: "Cutout", value: cutouts.map(c => c.strategy).join(", "), note: cutouts[0].label, status: "mute" });
+      }
       // The window's worst drawdown is HISTORY: informational, never the verdict.
       const worst = s.summary.worst_dd_pct != null ? s.summary.worst_dd_pct : 0;
       checks.push({
@@ -284,8 +298,11 @@
       });
     }
 
+    // Not every book with a limit was assessed: never "OK" (K1 fold).
+    if (worstStatus === "ok" && unassessedHero) worstStatus = "partial";
     const verdictLabel = worstStatus === "breach" ? "BREACH — envelope exceeded"
       : worstStatus === "warn" ? "WARN — check required"
+      : worstStatus === "partial" ? "NOT ALL ASSESSED — " + unassessedHero
       : "OK — within envelope";
 
     return { status: worstStatus, label: verdictLabel, checks };
@@ -298,11 +315,12 @@
     mount.replaceChildren();
 
     const verdict = computeVerdict(r, s);
-    const statusCls = verdict.status === "breach" ? "fail" : verdict.status === "warn" ? "warn" : "ok";
+    const statusCls = verdict.status === "breach" ? "fail" : verdict.status === "warn" ? "warn"
+      : verdict.status === "partial" ? "mute" : "ok";
 
-    /* Left: verdict */
+    /* Left: verdict (a partial verdict is neutral ink: cyan would read as a judged pass) */
     const stateColor = verdict.status === "breach" ? "var(--breach)"
-      : verdict.status === "warn" ? "var(--warn)" : "var(--live)";
+      : verdict.status === "warn" ? "var(--warn)" : verdict.status === "partial" ? "var(--muted)" : "var(--live)";
     const left = el("div", {}, [
       el("div", { cls: "pu-state", text: verdict.label, style: "color:" + stateColor }),
       el("div", { cls: "pu-substate", text: "Is any book currently outside its risk envelope?" }),
@@ -502,6 +520,7 @@
       : st.envelope === "warn" ? "var(--warn)" : "var(--muted)";
     const ddEl = el("span", { text: ddV.toFixed(2) + "%" });
     ddEl.style.color = ddColor;
+    ddEl.title = st.dd_basis_label || "";
     const sortino = st.sortino_30d == null ? "—" : st.sortino_30d.toFixed(2);
     tile.appendChild(el("div", { cls: "tile-foot" }, [
       el("span", {}, [document.createTextNode("dd "), ddEl]),
@@ -549,8 +568,11 @@
     if (!mount) return;
     mount.replaceChildren();
     const agg = s.aggregate || {};
+    // v8c is a running paper book, so it is IN the paper aggregate; its share is
+    // labelled, never hidden (K1 fold, consistent with B1's paper totals).
+    const chal = (s.summary && s.summary.total_equity_cents_challenger) || 0;
     const aggSeries = [
-      { key: "paper", color: "#E5534B", label: "Aggregate drawdown (paper)" },
+      { key: "paper", color: "#E5534B", label: "Aggregate drawdown (paper" + (chal > 0 ? ", incl. challenger " + App.fmtUSD(chal / 100) : "") + ")" },
       { key: "broker_paper", color: "#E8713D", label: "Aggregate drawdown (broker paper)" },
     ].filter(v => Array.isArray(agg[v.key]) && agg[v.key].length >= 2)
       .map(v => ({
@@ -593,12 +615,15 @@
       fill.style.width = barW + "%";
       const track = el("div", { cls: "bar-track" }, [fill]);
 
-      const ddNum = el("div", { text: dd.toFixed(2) + "%" + (st.limit_dd_pct != null ? " / " + st.limit_dd_pct.toFixed(0) + "%" : "") });
+      const ddNum = el("div", { text: dd.toFixed(2) + "%" + (st.limit_dd_pct != null ? " / " + st.limit_dd_pct.toFixed(0) + "%"
+        : st.envelope === "unassessed" ? " / unassessed" : "") });
       ddNum.style.cssText = "text-align:right;color:" + ddTextColor;
-      // Context, not verdict: the window's worst drawdown (history) and the limit's source.
-      ddNum.title = "now " + dd.toFixed(2) + "% · window worst " + (st.window_max_dd_pct || 0).toFixed(2) +
+      // Context, not verdict: the basis of "now" (its kill switch's peak, or the
+      // window's), the window's worst drawdown (history) and the limit's source.
+      ddNum.title = "now " + dd.toFixed(2) + "% " + (st.dd_basis_label || "") + " · window worst " + (st.window_max_dd_pct || 0).toFixed(2) +
         "% · limit " + (st.limit_dd_pct != null ? st.limit_dd_pct + "%" : "none") + " (" + (st.limit_source || "") + ")" +
-        (st.kill_switch_triggered ? " · KILL SWITCH LATCHED" : "");
+        (st.kill_switch_triggered ? " · KILL SWITCH LATCHED" : "") +
+        (st.daily_loss_cutout ? " · daily-loss cutout (resets at UTC day roll)" : "");
 
       mount.appendChild(el("div", { cls: "risk-dd-row" }, [
         el("div", {}, [el("strong", { text: st.strategy })]),
@@ -651,12 +676,14 @@
           },
         },
         {
-          key: "dd_pct", label: "Drawdown",
+          // The window's WORST drawdown: history. Its colour is the book's envelope
+          // verdict (its own limit, its own kill switch), never a page constant
+          // (K1 fold; a property scan pins that no drawdown threshold lives here).
+          key: "dd_pct", label: "Window worst",
           render: r => {
             const v = r.dd_pct || 0;
-            // §2.1 severity ladder: >10% breach-red, >5% warn-orange, else muted
-            const cls = v > 10 ? "neg" : v > 5 ? "warn" : "muted";
-            return `<span class="${cls}">${App.escapeHtml(v.toFixed(2) + "%")}</span>`;
+            const cls = r.envelope === "breach" ? "neg" : r.envelope === "warn" ? "warn" : "muted";
+            return `<span class="${cls}" title="window worst; envelope ${App.escapeHtml(r.envelope || "")}">${App.escapeHtml(v.toFixed(2) + "%")}</span>`;
           },
         },
         {

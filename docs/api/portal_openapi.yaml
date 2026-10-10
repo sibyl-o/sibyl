@@ -1037,8 +1037,17 @@ components:
               filtering:
                 type: boolean
                 description: A per-signal layer whose newest decision rejected a signal (amber, never a breach).
-              rejections_24h:
+              tripped_sources:
+                type: array
+                items:
+                  type: string
+                description: |
+                  The sources (a row's strategy, else its domain; "unattributed" when it
+                  names neither) whose newest decisive row at this layer is a rejection.
+                  One book's all_passed row never clears another book's latch.
+              rejections_in_tail:
                 type: integer
+                description: Rejections within rejection_window_s (the span the capped audit tail covers, at most 24 h).
               last_trip_ts:
                 type: string
                 nullable: true
@@ -1048,6 +1057,13 @@ components:
           type: integer
         n_filtering:
           type: integer
+        rejection_window_s:
+          type: number
+          nullable: true
+          description: The span the rejection counts cover, back to the tail's oldest row (at most 24 h); null when the tail is empty.
+        rejection_window_complete:
+          type: boolean
+          description: True when the tail reaches back a full 24 h.
 
     HaltsActiveResponse:
       type: object
@@ -4491,11 +4507,18 @@ paths:
       description: |
         One entry per live book of the book table (`monitoring/books.py`): the
         windowed equity points, the window's worst drawdown (history), the
-        CURRENT drawdown, the limit the book's own config declares, its kill
-        switch's latch and its `envelope` verdict; `absent` lists the books
-        that cannot be plotted, with the reason; `aggregate` is the forward-fill
-        as-of underwater curve per venue; `summary.envelope_status` and
-        `summary.stale_books` (per-book cadence) feed the hero.
+        CURRENT drawdown (on its kill switch's own peak when the checkpoint
+        carries one, else the window's peak: `dd_basis`), the limit the book's
+        risk engine runs on, its kill switch's latch, the copy trader's
+        daily-loss cutout, and its `envelope` verdict (breach, warn, ok,
+        unassessed, no-data, no-limit); `absent` lists the books that cannot be
+        plotted, with the reason; `aggregate` is the forward-fill as-of
+        underwater curve per venue; `summary.envelope_status` (breach, warn, ok,
+        partial, no-data: `ok` only when every book with a risk engine was
+        assessed), `summary.n_assessed` of `summary.n_books`,
+        `summary.unassessed`, `summary.cutouts` and `summary.stale_books`
+        (per-book cadence; a once-a-session writer by the NYSE calendar) feed
+        the hero.
       parameters:
         - in: query
           name: days

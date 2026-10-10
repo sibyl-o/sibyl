@@ -2077,16 +2077,31 @@ def _window_points(points: list[dict[str, Any]], cutoff: datetime) -> list[dict[
     return windowed
 
 
-def _envelope(current: float | None, limit: float | None, triggered: bool | None) -> str:
+#: Envelope verdicts that ASSESSED the book (K1 fold): every other verdict leaves it
+#: unassessed, and the hero never reads "all within" over an unassessed book.
+_ASSESSED = frozenset({"breach", "warn", "ok"})
+
+
+def _envelope(
+    current: float | None,
+    limit: float | None,
+    triggered: bool | None,
+    *,
+    limit_known: bool = True,
+) -> str:
     """One book's risk-envelope verdict (K1), from its CURRENT state only.
 
     ``breach``: its own kill switch is latched, or its current drawdown is at or past
     its configured limit; ``warn``: at or past half the limit; ``ok`` below that.
-    ``no-limit``: no limit is configured, so the drawdown cannot be judged;
-    ``no-data``: no current drawdown (no state, or no samples in the window).
+    ``unassessed``: its risk engine has a limit the dashboard cannot read
+    (``limit_known`` False: ``books.dd_limit``'s unassessed sources);
+    ``no-data``: no current drawdown (no state, or no samples and no kill-switch
+    basis); ``no-limit``: no risk engine holds a limit (the script books).
     """
     if triggered:
         return "breach"
+    if not limit_known:
+        return "unassessed"
     if current is None:
         return "no-data"
     if limit is None:
@@ -2096,6 +2111,25 @@ def _envelope(current: float | None, limit: float | None, triggered: bool | None
     if current >= limit / 2:
         return "warn"
     return "ok"
+
+
+def _weekday_writer_stale(mtime: float, now_dt: datetime) -> bool:
+    """A once-a-session writer (K2 fold, the NYSE calendar): stale once a whole NYSE
+    session day has passed with no write, i.e. a trading day lies strictly between
+    the last write's New York date and today's. A Monday holiday after a Friday
+    write is therefore not stale on Tuesday, where a flat 74 h read it stale."""
+    from sibyl.civil import Basis, civil_day
+    from sibyl.trading.festina.nyse_calendar import is_trading_day
+
+    day = civil_day(datetime.fromtimestamp(mtime, UTC), Basis.NYSE_SESSION) + timedelta(days=1)
+    today = civil_day(now_dt, Basis.NYSE_SESSION)
+    if (today - day).days > 10:  # any ten days hold a session
+        return True
+    while day < today:
+        if is_trading_day(day):
+            return True
+        day += timedelta(days=1)
+    return False
 
 
 def _asof_aggregate(series: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -2178,23 +2212,37 @@ def _compute_risk_series(
 
     K1: every book, plotted or absent, carries its risk ``envelope``
     (:func:`_envelope`): its CURRENT drawdown against the limit its own config
-    declares (``books.dd_limit``), and its own kill switch's latch. The summary's
-    ``envelope_status`` answers the hero's question; ``worst_dd_pct`` stays the
-    window's worst drawdown, as history.
+    declares (``books.dd_limit``), and its own kill switch's latch. The current
+    drawdown is on the kill switch's OWN basis when the checkpoint carries one
+    (``books.kill_switch_basis``: its peak, which a paper re-arm moves to current
+    equity), else against the window's peak, labelled as such (``dd_basis``). The
+    summary's ``envelope_status`` answers the hero's question, and reads ``ok`` only
+    when every book with a risk engine was assessed (``partial`` otherwise, with the
+    ``unassessed`` books and why); ``worst_dd_pct`` stays the window's worst drawdown,
+    as history. The copy trader's daily-loss cutout is reported as such
+    (``cutouts``), never as a breach.
     K2: ``aggregate`` is the forward-fill as-of underwater curve per venue (paper and
     broker-paper never summed), and ``summary.stale_books`` judges each book's state
-    age against its own write cadence (``books.STALE_AFTER_S``), never the oldest file.
+    age against its own write cadence (``books.STALE_AFTER_S``; a once-a-session
+    writer by the NYSE calendar), never the oldest file.
     """
     from sibyl.monitoring.books import (
         BROKER_PAPER,
+        DAILY_LOSS_CUTOUT_LABEL,
+        LATCH_STATE,
         LEDGER,
         NO_CHECKPOINT,
         NO_STATE_FILE,
         PAPER,
         STALE_AFTER_S,
+        UNASSESSED_PREFIX,
+        WEEKDAY_DAILY,
+        book_latch,
+        daily_loss_cutout,
         dd_limit,
         enumerate_books,
-        kill_switch_triggered,
+        kill_switch_basis,
+        own_latch,
     )
 
     cache_key = (str(project_root.resolve()), days)
@@ -2202,35 +2250,26 @@ def _compute_risk_series(
     if cached is not None:
         return cached
 
-    from datetime import timedelta
-
     now_dt = now or datetime.now(UTC)
     cutoff = now_dt - timedelta(days=days)
     now_epoch = now_dt.timestamp()
+    data_root = project_root / "data"
+    window_basis = f"vs {days}d window peak"
     strategies_out: list[dict[str, Any]] = []
     absent: list[dict[str, Any]] = []
     stale_books: list[dict[str, Any]] = []
+    cutouts: list[dict[str, Any]] = []
+    risk_engine: dict[str, bool] = {}
     venue_series: dict[str, list[list[dict[str, Any]]]] = {PAPER: [], BROKER_PAPER: []}
     # Track each contributing state file's mtime so `as_of` reflects the data's
     # actual freshness (the OLDEST file) rather than wall-clock now — H7: the
     # risk page previously stamped `now` regardless of how stale the inputs were.
     mtimes: list[float] = []
 
-    def _latch(book: Any, raw: dict[str, Any] | None) -> bool | None:
-        """The book's own kill switch: in its state, or (a value ledger) in its
-        LiveTrader's checkpoint."""
-        if book.parser != LEDGER:
-            return kill_switch_triggered(raw)
-        ks_path = book.kill_switch_path(project_root)
-        if ks_path is None or ks_path == book.path(project_root):
-            return None
-        try:
-            return kill_switch_triggered(json.loads(ks_path.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError):
-            return None
-
     for book in enumerate_books():
+        risk_engine[book.key] = book.risk_engine
         limit, limit_source = dd_limit(book, project_root)
+        limit_known = not limit_source.startswith(UNASSESSED_PREFIX)
         ident = {
             "strategy": book.key,
             "label": book.label,
@@ -2241,51 +2280,104 @@ def _compute_risk_series(
             "limit_source": limit_source,
         }
 
-        def _absent(reason: str, triggered: bool | None, ident: dict[str, Any] = ident) -> None:
-            absent.append(
-                {
-                    **ident,
-                    "reason": reason,
-                    "kill_switch_triggered": triggered,
-                    "envelope": _envelope(None, None, triggered),
-                }
-            )
+        def _absent(
+            reason: str,
+            triggered: bool | None,
+            *,
+            ks_dd: float | None = None,
+            cutout: bool | None = None,
+            ident: dict[str, Any] = ident,
+            limit: float | None = limit,
+            limit_known: bool = limit_known,
+        ) -> None:
+            row = {
+                **ident,
+                # A latched book whose state is missing is still latched (K1 fold).
+                "reason": f"latched ({reason})" if triggered else reason,
+                "kill_switch_triggered": triggered,
+                "daily_loss_cutout": cutout,
+                "envelope": _envelope(ks_dd, limit, triggered, limit_known=limit_known),
+            }
+            if ks_dd is not None:
+                row.update(
+                    current_dd=ks_dd,
+                    current_dd_pct=round(ks_dd * 100.0, 2),
+                    dd_basis="kill_switch_peak",
+                    dd_basis_label="vs its kill switch's peak",
+                )
+            absent.append(row)
 
         state_path = book.path(project_root)
         if state_path is None:
-            _absent(NO_CHECKPOINT, None)
+            _absent(NO_CHECKPOINT, own_latch(book, data_root, None))
             continue
         try:
             raw = json.loads(state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            _absent(NO_STATE_FILE, None)
+            _absent(NO_STATE_FILE, own_latch(book, data_root, None))
             continue
         except (OSError, json.JSONDecodeError):
-            _absent("state file unreadable", None)
+            _absent("state file unreadable", own_latch(book, data_root, None))
             continue
         if not isinstance(raw, dict):
-            _absent("state file unreadable", None)
+            _absent("state file unreadable", own_latch(book, data_root, None))
             continue
         try:
             mtime = state_path.stat().st_mtime
         except OSError:
             mtime = None
         if mtime is not None:
-            allowed = STALE_AFTER_S[book.cadence]
             age = now_epoch - mtime
-            if age > allowed:
+            if book.cadence == WEEKDAY_DAILY:
+                if _weekday_writer_stale(mtime, now_dt):
+                    stale_books.append(
+                        {
+                            "strategy": book.key,
+                            "age_s": round(age, 1),
+                            "allowed_s": None,
+                            "rule": "an NYSE session day passed with no write",
+                        }
+                    )
+            elif age > STALE_AFTER_S[book.cadence]:
                 stale_books.append(
-                    {"strategy": book.key, "age_s": round(age, 1), "allowed_s": allowed}
+                    {
+                        "strategy": book.key,
+                        "age_s": round(age, 1),
+                        "allowed_s": STALE_AFTER_S[book.cadence],
+                        "rule": "no write within its cadence",
+                    }
                 )
-        triggered = _latch(book, raw)
+        triggered = own_latch(book, data_root, book_latch(book, raw))
+        cutout = daily_loss_cutout(raw)
+        if cutout:
+            cutouts.append({"strategy": book.key, "label": DAILY_LOSS_CUTOUT_LABEL})
+        # A value ledger's LiveTrader is headless: its kill switch's equity is not the
+        # ledger's NAV, so a ledger has no kill-switch basis (books.own_latch).
+        basis = (
+            kill_switch_basis(raw) if book.parser != LEDGER and book.latch == LATCH_STATE else None
+        )
+        ks_dd = max(0.0, (basis[0] - basis[1]) / basis[0]) if basis else None
         points = _book_series_points(book, raw)
         entry = _risk_series_entry_from_points(book.key, points, cutoff, mtime, now_epoch)
         if entry is None:
-            _absent(f"no samples in the {days}d window", triggered)
+            _absent(f"no samples in the {days}d window", triggered, ks_dd=ks_dd, cutout=cutout)
             continue
         entry.update({k: v for k, v in ident.items() if k != "strategy"})
+        if basis is not None and ks_dd is not None:
+            entry.update(
+                current_dd=ks_dd,
+                current_dd_pct=round(ks_dd * 100.0, 2),
+                dd_basis="kill_switch_peak",
+                dd_basis_label="vs its kill switch's peak",
+                ks_peak_equity_cents=basis[0],
+            )
+        else:
+            entry.update(dd_basis="window_peak", dd_basis_label=window_basis)
         entry["kill_switch_triggered"] = triggered
-        entry["envelope"] = _envelope(entry["current_dd"], limit, triggered)
+        entry["daily_loss_cutout"] = cutout
+        entry["envelope"] = _envelope(
+            entry["current_dd"], limit, triggered, limit_known=limit_known
+        )
         venue_series[book.venue].append(_window_points(points, cutoff))
         if mtime is not None:
             mtimes.append(mtime)
@@ -2304,19 +2396,39 @@ def _compute_risk_series(
     best_sortino_vals = [s["sortino_30d"] for s in strategies_out if s["sortino_30d"] is not None]
     best_sortino = max(best_sortino_vals) if best_sortino_vals else None
 
-    verdicts = {e["strategy"]: e["envelope"] for e in strategies_out}
-    verdicts.update({a["strategy"]: a["envelope"] for a in absent})
+    rows = strategies_out + absent
+    verdicts = {r["strategy"]: r["envelope"] for r in rows}
     breaching = sorted(k for k, v in verdicts.items() if v == "breach")
     warning = sorted(k for k, v in verdicts.items() if v == "warn")
+    n_assessed = sum(1 for v in verdicts.values() if v in _ASSESSED)
+    # Unassessed: a book whose risk engine holds a limit and whose envelope was not
+    # judged (no data, or a limit the dashboard cannot read). The script books have
+    # no limit to judge: listed as no-limit, never as unassessed.
+    unassessed = sorted(
+        (
+            {
+                "strategy": r["strategy"],
+                "envelope": r["envelope"],
+                "reason": r["limit_source"].removeprefix(UNASSESSED_PREFIX)
+                if r["envelope"] == "unassessed"
+                else r.get("reason") or "no current drawdown",
+            }
+            for r in rows
+            if r["envelope"] not in _ASSESSED and risk_engine.get(r["strategy"], True)
+        ),
+        key=lambda u: u["strategy"],
+    )
     if breaching:
         envelope_status = "breach"
     elif warning:
         envelope_status = "warn"
-    elif "ok" in verdicts.values():
+    elif n_assessed and not unassessed:
         envelope_status = "ok"
+    elif n_assessed:
+        envelope_status = "partial"
     else:
         envelope_status = "no-data"
-    stale_books.sort(key=lambda x: x["age_s"] / x["allowed_s"], reverse=True)
+    stale_books.sort(key=lambda x: x["age_s"], reverse=True)
 
     # as_of = the OLDEST contributing file's mtime (the page is only as fresh as
     # its stalest input); data_age_s lets the front-end render an "as of <age>"
@@ -2350,6 +2462,12 @@ def _compute_risk_series(
             "envelope_status": envelope_status,
             "breaching": breaching,
             "warning": warning,
+            # "N of M assessed" (K1 fold): M is every live book.
+            "n_books": len(verdicts),
+            "n_assessed": n_assessed,
+            "unassessed": unassessed,
+            "no_limit": sorted(k for k, v in verdicts.items() if v == "no-limit"),
+            "cutouts": cutouts,
             "stale_books": stale_books,
             "best_sortino_30d": round(best_sortino, 3) if best_sortino is not None else None,
         },
@@ -4249,55 +4367,77 @@ def _read_risk_gates(project_root: Path, *, now: datetime | None = None) -> dict
     # reset). Every other layer rejects one signal at a time: a rejection there is
     # the gate FILTERING, an amber rate, never a breach.
     latching = {"KillSwitch"}
-    day_ago = (now or datetime.now(UTC)) - timedelta(hours=24)
-    rejections_24h: dict[str, int] = {n: 0 for n in layers}
+    now_dt = now or datetime.now(UTC)
+    day_ago = now_dt - timedelta(hours=24)
+    rejections_in_tail: dict[str, int] = {n: 0 for n in layers}
     last_trip: dict[str, str] = {}
     last_count: dict[str, int] = {n: 0 for n in layers}
-    currently_tripped: dict[str, bool] = dict.fromkeys(layers, False)
+    # Per SOURCE (K1 fold): the row's strategy, else its domain, "" when it names
+    # neither (the LiveTrader's own trip rows carry no strategy and no domain). Every
+    # book writes the one audit file, so a layer's state is each source's newest
+    # decisive row: one book's all_passed never clears another book's latch, and a
+    # pass that names no source clears no latch at all.
+    tripped_by: dict[str, set[str]] = {n: set() for n in layers}
+    decided_by: dict[str, set[str]] = {n: set() for n in layers}
     decided: set[str] = set()
+    oldest: datetime | None = None
     try:
         tail = read_audit_trail(
             project_root,
             event_type="RISK_CHECK",
             limit=2000,
         )
-        # Newest-first walk. The first decisive event we see for a panel
-        # layer fixes its current state; an ``all_passed`` row clears
-        # every not-yet-decided SOURCED layer (each gate passed at that
-        # instant). The same loop tallies historical rejections per layer —
-        # within the audit window only, so the PG override below replaces
-        # the KillSwitch count with the persistent one.
+        # Newest-first walk. The first decisive event we see for a (layer, source)
+        # fixes that source's state; an ``all_passed`` row clears every not-yet-
+        # decided SOURCED layer for its own source (each gate passed for it at that
+        # instant). The same loop tallies rejections per layer within the tail, so
+        # the PG override below replaces the KillSwitch history count.
         for evt in tail:
             raw = str(evt.get("layer") or "")
             approved = bool(evt.get("approved"))
+            src = str(evt.get("strategy") or evt.get("domain") or "")
+            ts = evt.get("timestamp") or ""
+            try:
+                t: datetime | None = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+            except ValueError:
+                t = None
+            if t is not None and t.tzinfo is None:
+                t = t.replace(tzinfo=UTC)
+            if t is not None and (oldest is None or t < oldest):
+                oldest = t
             if raw == "all_passed":
                 for name in layers:
-                    if name not in decided and name not in unsourced:
-                        decided.add(name)
-                        currently_tripped[name] = False
+                    if name in unsourced:
+                        continue
+                    # The gate passed at that instant: the layer has data...
+                    decided.add(name)
+                    # ...but a pass that names no source clears no latch.
+                    if name in latching and not src:
+                        continue
+                    decided_by[name].add(src)
                 continue
             panel = alias.get(raw)
             if panel is None:
                 continue
-            if panel not in decided:
+            if src not in decided_by[panel]:
+                decided_by[panel].add(src)
                 decided.add(panel)
-                currently_tripped[panel] = not approved
+                if not approved:
+                    tripped_by[panel].add(src)
             if not approved:
                 last_count[panel] += 1
-                ts = evt.get("timestamp") or ""
                 if ts and (panel not in last_trip or ts > last_trip[panel]):
                     last_trip[panel] = ts
-                try:
-                    t = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
-                except ValueError:
-                    t = None
-                if t is not None:
-                    if t.tzinfo is None:
-                        t = t.replace(tzinfo=UTC)
-                    if t >= day_ago:
-                        rejections_24h[panel] += 1
+                if t is not None and t >= day_ago:
+                    rejections_in_tail[panel] += 1
     except Exception as exc:  # noqa: BLE001
         logger.warning("risk-gates audit read failed: %s", exc)
+    currently_tripped = {n: bool(tripped_by[n]) for n in layers}
+    # The window the rejection counts actually cover (K1 fold): the tail is capped at
+    # 2,000 rows / 5 MB (about an hour on prod), so the count is over the span back
+    # to the tail's oldest row, at most 24 h; never labelled "24h" when it is not.
+    span_s = (now_dt - oldest).total_seconds() if oldest is not None else None
+    window_s = None if span_s is None else round(min(max(span_s, 0.0), 86_400.0), 1)
 
     # KillSwitch history from the persistent store. Falls back to the
     # (short-window) audit-file tally when PG is unavailable. The PG count
@@ -4326,7 +4466,10 @@ def _read_risk_gates(project_root: Path, *, now: datetime | None = None) -> dict
             "latching": layer in latching,
             "latched": layer in latching and currently_tripped.get(layer, False),
             "filtering": layer not in latching and currently_tripped.get(layer, False),
-            "rejections_24h": rejections_24h.get(layer, 0),
+            # Whose newest decisive row is a rejection ("unattributed": the row
+            # names no strategy or domain).
+            "tripped_sources": sorted(x or "unattributed" for x in tripped_by[layer]),
+            "rejections_in_tail": rejections_in_tail.get(layer, 0),
             "last_trip_ts": last_trip.get(layer),
             "trips_recent": last_count.get(layer, 0),
         }
@@ -4336,6 +4479,9 @@ def _read_risk_gates(project_root: Path, *, now: datetime | None = None) -> dict
         "layers": rows,
         "n_latched": sum(1 for r in rows if r["latched"]),
         "n_filtering": sum(1 for r in rows if r["filtering"]),
+        # The span rejections_in_tail covers (seconds, at most 24 h); None: no rows.
+        "rejection_window_s": window_s,
+        "rejection_window_complete": span_s is not None and span_s >= 86_400.0,
     }
 
 

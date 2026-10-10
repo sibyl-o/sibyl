@@ -209,13 +209,14 @@ def _tracker() -> dict[str, Any]:
     }
 
 
-def _copy_trader(*, latched: bool = False) -> dict[str, Any]:
+def _copy_trader(*, cut_out: bool = False) -> dict[str, Any]:
     """The copy trader's own state (copy_cli.py writes it): NO pnl_history (measured),
-    positions as {token: shares} with no price, and its latch TOP-LEVEL."""
+    positions as {token: shares} with no price, and its executor's DAILY-LOSS CUTOUT
+    top-level (``kill_switch_active``; its RiskManager latch is never checkpointed)."""
     return {
         "closed_trades": 3,
         "initial_equity_cents": 500_000,
-        "kill_switch_active": latched,
+        "kill_switch_active": cut_out,
         "positions": {"0xa1b2": 120, "0xc3d4": 40},
         "realized_pnl_cents": 1_200,
         "start_time": "2026-09-01T00:00:00+00:00",
@@ -1395,19 +1396,90 @@ class TestFold:
         assert pe(120) is None  # the copy trader's bare share count
 
     def test_a_tripped_copy_trader_reads_halted(self, client: Any, gmk_root: Path, reader: Any):
-        """MUST 3: copy_cli persists its latch TOP-LEVEL (kill_switch_active)."""
+        """MUST 3: copy_cli persists a TOP-LEVEL kill_switch_active. K1+K2 fold: that is
+        the executor's daily-loss cutout (copy_trade_executor._check_kill_switch, reset
+        at the UTC day roll), so the book reads HALTED with that label, and it is
+        never its kill-switch latch."""
+        from sibyl.monitoring import llm_tools
+        from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
+
+        (gmk_root / "data" / "paper_copy_trader_state.json").write_text(
+            json.dumps(_copy_trader(cut_out=True))
+        )
+        state = {s["book"]: s for s in reader.read_paper_states()}["copy_trader"]
+        assert state["kill_switch_active"] is False  # not a latch
+        assert state["kill_switch_latch"] is None  # its RiskManager latch: not persisted
+        assert state["daily_loss_cutout"] is True
+        assert state["halt_label"] == DAILY_LOSS_CUTOUT_LABEL
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert rows["paper_copy_trader"]["halted"] is True
+        assert rows["paper_copy_trader"]["halt_label"] == DAILY_LOSS_CUTOUT_LABEL
+        # Its status IS the cutout's label: a halt, never its kill switch (fold-2's
+        # tri-state status carries it).
+        assert rows["paper_copy_trader"]["kill_switch_status"] == DAILY_LOSS_CUTOUT_LABEL
+        assert rows["paper_copy_trader"]["kill_switch_latch"] is None
+        llm = {r["name"]: r for r in llm_tools.list_active_strategies()}
+        assert llm["copy_trader"]["armed"] is False
+        assert llm["copy_trader"]["halt_label"] == DAILY_LOSS_CUTOUT_LABEL
+        assert llm["copy_trader"]["kill_switch_status"] == DAILY_LOSS_CUTOUT_LABEL
+        assert reader.read_process_health()["kill_switches_tripped"] == 0
+
+    def test_a_copy_trader_without_its_cutout_has_an_unknown_latch(
+        self, client: Any, gmk_root: Path
+    ):
+        """The cutout off says nothing about the RiskManager latch (in-process only):
+        "armed" is unknown, never a claimed True."""
         from sibyl.monitoring import llm_tools
 
         (gmk_root / "data" / "paper_copy_trader_state.json").write_text(
-            json.dumps(_copy_trader(latched=True))
+            json.dumps(_copy_trader(cut_out=False))
         )
-        assert {s["book"]: s for s in reader.read_paper_states()}["copy_trader"][
-            "kill_switch_active"
-        ] is True
         rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
-        assert rows["paper_copy_trader"]["halted"] is True
+        assert rows["paper_copy_trader"]["halted"] is False
+        assert rows["paper_copy_trader"]["halt_label"] is None
         llm = {r["name"]: r for r in llm_tools.list_active_strategies()}
-        assert llm["copy_trader"]["armed"] is False
+        assert llm["copy_trader"]["armed"] is None
+        assert llm["copy_trader"]["halt_label"] is None
+
+    def test_a_ledgers_latch_reads_the_same_on_every_page(
+        self, client: Any, gmk_root: Path, reader: Any
+    ):
+        """K1+K2 fold: a value ledger's kill switch lives in its LiveTrader's checkpoint
+        (Book.kill_switch_file). Risk read it there while Strategies and llm_tools read
+        the ledger (which carries none) and showed ARMED: one reader now (own_latch)."""
+        from sibyl.monitoring import llm_tools
+
+        (gmk_root / "data" / "equities_value_30d_checkpoint.json").write_text(
+            json.dumps({"kill_switch": {"triggered": True}})
+        )
+        state = {s["book"]: s for s in reader.read_paper_states()}["equities_30d"]
+        assert state["kill_switch_active"] is True and state["kill_switch_latch"] is True
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert rows["paper_equities_30d"]["halted"] is True
+        assert rows["paper_equities_30d"]["kill_switch_status"] == "HALTED"
+        llm = {r["name"]: r for r in llm_tools.list_active_strategies()}
+        assert llm["equities_30d"]["armed"] is False
+        series = client.get("/api/portal/risk/series?days=30").json()
+        judged = {e["strategy"]: e for e in series["strategies"] + series["absent"]}
+        assert judged["equities_30d"]["kill_switch_triggered"] is True
+        # CONTROL: a ledger whose trader persists no kill switch (252d) is unknown.
+        assert rows["paper_equities_252d"]["kill_switch_status"] == "unknown"
+        assert llm["equities_252d"]["armed"] is None
+
+    def test_a_latched_ledger_with_no_state_still_reads_halted(self, client: Any, gmk_root: Path):
+        """SHOULD (DeepSeek, GLM): "latched (no data)", never a quiet ARMED."""
+        book = next(b for b in BOOKS if b.key == "equities_60d")
+        for rel in (book.state_file, book.fallback_file):
+            assert rel is not None
+            (gmk_root / rel).unlink(missing_ok=True)
+        assert book.kill_switch_file is not None
+        (gmk_root / book.kill_switch_file).write_text(
+            json.dumps({"kill_switch": {"triggered": True}})
+        )
+        rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
+        assert rows["paper_equities_60d"]["state"] == "state file missing"
+        assert rows["paper_equities_60d"]["halted"] is True
+        assert rows["paper_equities_60d"]["kill_switch_status"] == "HALTED"
 
     def test_a_challenger_is_never_production(self, client: Any, gmk_root: Path):
         """MUST 4: v8c fell back to the domain's production status."""
@@ -1905,18 +1977,23 @@ class TestFold2:
             assert text.count("kill_switch") == 1, mod  # one constant, never set
 
     def test_an_unknown_latch_is_unknown_end_to_end(self, client: Any, reader: Any):
-        """MUST 5b: a state that carries no latch (a value ledger) is None, never a
-        known False; NFL (no checkpoint) likewise."""
+        """MUST 5b: a latch no file carries is None, never a known False: the primary
+        value ledger (its config sets no trader.checkpoint_path) and NFL (no
+        checkpoint). K1+K2: the other ledgers' latch IS read, from their LiveTrader
+        checkpoints (Book.kill_switch_file), so it is known."""
         from sibyl.monitoring import llm_tools
 
-        led = {s["book"]: s for s in reader.read_paper_states()}["equities_30d"]
+        states = {s["book"]: s for s in reader.read_paper_states()}
+        led = states["equities_252d"]
         assert led["kill_switch_latch"] is None and led["kill_switch_active"] is False
+        assert states["equities_30d"]["kill_switch_latch"] is False  # its trader's checkpoint
         rows = {r["strategy"]: r for r in client.get("/api/strategies").json()["strategies"]}
-        assert rows["paper_equities_30d"]["kill_switch_status"] == "unknown"
+        assert rows["paper_equities_252d"]["kill_switch_status"] == "unknown"
+        assert rows["paper_equities_30d"]["kill_switch_status"] == "ARMED"
         assert rows["paper_nfl"]["kill_switch_status"] == "unknown"
-        assert "kill_switch_known" not in rows["paper_equities_30d"]
+        assert "kill_switch_known" not in rows["paper_equities_252d"]
         llm = {r["name"]: r for r in llm_tools.list_active_strategies()}
-        assert llm["equities_30d"]["armed"] is None
+        assert llm["equities_252d"]["armed"] is None
 
     def test_the_pages_never_render_armed_for_an_unknown_latch(self):
         text = (PAGES / "strategies.html").read_text()
@@ -2096,7 +2173,10 @@ class TestFold4:
         rows = [_state_to_row(s) for s in states]
         by_book = {s["book"]: r for s, r in zip(states, rows, strict=True)}
         assert by_book["mm_economics"]["kill_switch_status"] == "no kill switch"
-        assert by_book["equities_30d"]["kill_switch_status"] == "unknown"
+        # K1+K2: the 30d ledger's latch is read from its trader's checkpoint; the
+        # primary ledger (no trader.checkpoint_path) is the unknown one.
+        assert by_book["equities_252d"]["kill_switch_status"] == "unknown"
+        assert by_book["equities_30d"]["kill_switch_status"] == "ARMED"
         assert by_book["economics"]["kill_switch_status"] == "ARMED"  # CONTROL
         summ = _summarize(rows)
         statuses = [r["kill_switch_status"] for r in rows]

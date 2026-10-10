@@ -55,6 +55,7 @@ fails if a new reader of any of these files appears without a table edit.
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from dataclasses import dataclass
@@ -116,6 +117,15 @@ NO_STATE_FILE = "state file missing"
 #: :func:`dd_limit`'s source when the book's config exists but cannot be parsed: the
 #: book is UNASSESSED, never silently limitless.
 CONFIG_UNREADABLE = "config unreadable"
+#: A :func:`dd_limit` source that starts with this marks a book whose risk engine HAS a
+#: drawdown limit the dashboard cannot read: unassessed, never "no limit".
+UNASSESSED_PREFIX = "unassessed: "
+#: The copy trader's checkpointed ``kill_switch_active`` is the executor's DAILY-LOSS
+#: cutout (``copy_trade_executor._check_kill_switch``: set at ``max_daily_loss_cents``,
+#: cleared at the UTC day roll). It is not the RiskManager latch, which copy_cli keeps
+#: in-process only and never checkpoints. Shown with this label wherever a book's halt
+#: is shown; never an envelope breach and never a kill-switch latch on its own.
+DAILY_LOSS_CUTOUT_LABEL = "halted: daily-loss cutout (resets at UTC day roll)"
 
 #: The directory the gmk-only configs live in (``/etc/sibyl/*.toml``): the dashboard
 #: reads each book's limits there; tests point it elsewhere.
@@ -143,10 +153,12 @@ KS_NONE = "no kill switch"
 #: How often a book's writer checkpoints, so staleness is judged per book (K2), never
 #: by the oldest file on the page.
 CONTINUOUS = "continuous"  # every cycle: stale after an hour
-#: Once per weekday (the value ledgers' rebalance, the Alpaca snapshot's Mon..Fri
-#: 16:30 ET timer): stale only after a long weekend has passed with no write.
+#: Once per NYSE session (the value ledgers' Mon..Fri 09:45 ET wake, the Alpaca
+#: snapshot's Mon..Fri 16:30 ET timer): stale once a whole session day has passed with
+#: no write, by the NYSE calendar (``portal_routes._weekday_writer_stale``), so a
+#: Monday holiday is not a missed write.
 WEEKDAY_DAILY = "weekday_daily"
-STALE_AFTER_S: dict[str, int] = {CONTINUOUS: 3_600, WEEKDAY_DAILY: 74 * 3_600}
+STALE_AFTER_S: dict[str, int] = {CONTINUOUS: 3_600}
 
 
 @dataclass(frozen=True)
@@ -193,6 +205,11 @@ class Book:
     #: (a LiveTrader, value ledgers included even though their strategy is headless; the
     #: copy trader; the OCaml engine). False for the market maker and VRP scripts.
     risk_engine: bool = True
+    #: Set when the risk engine takes its limits from somewhere other than the book's
+    #: config (the copy trader's RiskManager reads the ``load_config(None)`` cascade,
+    #: copy_cli.py): the dashboard cannot resolve that limit, so the book is
+    #: UNASSESSED with this reason, never judged against a file the engine ignores.
+    limits_elsewhere: str | None = None
 
     @property
     def strategy(self) -> str:
@@ -281,7 +298,14 @@ BOOKS: tuple[Book, ...] = (
     # /opt/sibyl/shared/state, which is the data/ directory on gmk).
     Book("copy_trader", "copy", "Copy trader", "data/paper_copy_trader_state.json",
          "sibyl-paper-copy-trader", "/etc/sibyl/paper_copy_trader.toml",
-         dq_flag_honoured=False),  # copy_cli builds RiskManagerConfig without the flag
+         dq_flag_honoured=False,  # copy_cli builds RiskManagerConfig without the flag
+         # Its RiskManager latch is in-process only (copy_cli); the checkpointed
+         # kill_switch_active is the executor's daily-loss cutout (daily_loss_cutout).
+         latch=LATCH_UNPERSISTED,
+         limits_elsewhere=(
+             "its RiskManager reads the load_config cascade (/etc/sibyl/config.toml,"
+             " user, project, SIBYL_CONFIG), not this book's --config"
+         )),
     # The Alpaca paper account's snapshot (scripts/paper_equities.py, via the equities
     # rebalance/snapshot units): broker-paper, never a simulated paper book.
     # Its orders are placed by sibyl-equities-paper (a LiveTrader: the data-quality
@@ -631,8 +655,10 @@ def kill_switch_triggered(raw: Any) -> bool | None:
     """Whether a checkpoint's own kill switch is LATCHED; None when it carries none.
 
     The shapes differ by writer: PnLTracker ``kill_switch.triggered``, the market
-    maker's ``active``, the OCaml engine's ``kill_switch_state.killed``, and the copy
-    trader's top-level ``kill_switch_active``.
+    maker's ``active``, the OCaml engine's ``kill_switch_state.killed``. The copy
+    trader's top-level ``kill_switch_active`` is NOT a latch: it is the executor's
+    daily-loss cutout (:func:`daily_loss_cutout`), and its RiskManager latch is never
+    checkpointed, so the copy trader's latch reads None (unknown).
     """
     if not isinstance(raw, dict):
         return None
@@ -641,8 +667,6 @@ def kill_switch_triggered(raw: Any) -> bool | None:
         ks = raw.get(key)
         if isinstance(ks, dict):
             flags.extend(ks[k] for k in ("triggered", "active", "killed") if k in ks)
-    if "kill_switch_active" in raw:
-        flags.append(raw["kill_switch_active"])
     if not flags:
         return None
     return any(bool(f) for f in flags)
@@ -657,15 +681,75 @@ def book_latch(book: Book, raw: Any) -> bool | None:
     return kill_switch_triggered(raw)
 
 
-def kill_switch_status(book: Book, latch: bool | None) -> str:
+def kill_switch_status(book: Book, latch: bool | None, cutout: bool | None = None) -> str:
     """The status every page shows: :data:`KS_HALTED`, :data:`KS_ARMED`,
-    :data:`KS_UNKNOWN` (a latch the file does not carry) or :data:`KS_NONE`. Never
-    ARMED for an unknown latch or a book with no kill switch."""
+    :data:`KS_UNKNOWN` (a latch the file does not carry), :data:`KS_NONE`, or, while
+    the copy trader's daily-loss cutout holds, :data:`DAILY_LOSS_CUTOUT_LABEL` (a halt
+    that is never its kill switch). Never ARMED for an unknown latch or a book with no
+    kill switch."""
+    if latch is True:
+        return KS_HALTED
+    if cutout:
+        return DAILY_LOSS_CUTOUT_LABEL
     if book.latch == LATCH_NONE:
         return KS_NONE
     if latch is None:
         return KS_UNKNOWN
-    return KS_HALTED if latch else KS_ARMED
+    return KS_ARMED
+
+
+def daily_loss_cutout(raw: Any) -> bool | None:
+    """The copy trader's daily-loss cutout (its top-level ``kill_switch_active``, which
+    only the copy writers persist); None when the state carries none. It halts the
+    book until the UTC day roll (:data:`DAILY_LOSS_CUTOUT_LABEL`)."""
+    if not isinstance(raw, dict) or "kill_switch_active" not in raw:
+        return None
+    return bool(raw["kill_switch_active"])
+
+
+def kill_switch_basis(raw: Any) -> tuple[int, int] | None:
+    """The kill switch's own drawdown basis, ``(peak_equity_cents, current_equity_cents)``,
+    from the checkpointed block (PnLTracker ``kill_switch``, OCaml
+    ``kill_switch_state``); None when the block carries no positive peak.
+
+    The KillSwitch trips on ``(peak - current) / peak`` against its limit (the vol
+    scale is 1.0: nothing calls ``set_realized_vol``), and ``rebase_for_paper_reset``
+    moves that peak to current equity when a book is re-armed. A window peak taken
+    from ``pnl_history`` would still hold the old peak, so it reads a breach the
+    kill switch no longer measures; and a true peak older than the window drops out.
+    """
+    if not isinstance(raw, dict):
+        return None
+    for key in ("kill_switch", "kill_switch_state"):
+        ks = raw.get(key)
+        if not isinstance(ks, dict):
+            continue
+        peak, current = ks.get("peak_equity_cents"), ks.get("current_equity_cents")
+        if (
+            isinstance(peak, int)
+            and not isinstance(peak, bool)
+            and isinstance(current, int)
+            and not isinstance(current, bool)
+            and peak > 0
+        ):
+            return peak, current
+    return None
+
+
+def own_latch(book: Book, data_root: Path, state_latch: bool | None) -> bool | None:
+    """The book's own kill-switch latch: ``state_latch`` (read from its state file),
+    or, for a value ledger, its LiveTrader's checkpoint (``kill_switch_file``, under
+    ``data_root``). None when the book persists none."""
+    if book.parser != LEDGER:
+        return state_latch
+    rel = book.kill_switch_file
+    if rel is None or rel == book.state_file:
+        return None
+    try:
+        raw = json.loads((data_root / Path(rel).relative_to("data")).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return kill_switch_triggered(raw)
 
 
 def _num(value: Any) -> float | None:
@@ -782,27 +866,35 @@ def enumerate_books(*, venues: tuple[str, ...] = (PAPER, BROKER_PAPER)) -> tuple
 def dd_limit(book: Book, project_root: Path) -> tuple[float | None, str]:
     """The book's configured drawdown limit (a FRACTION) and where it came from (K1).
 
-    Read from the book's own config (``[risk] max_drawdown_pct``), never a page
+    Read from the config the book's risk engine runs (``[risk] max_drawdown_pct``;
+    ``trader_config`` when the trading process is not the state writer), never a page
     constant. A RiskManager book whose config omits the key runs on the RiskManager
-    default (``RiskConfig``); the OCaml engine has no such default here. A script-run
-    book has no limit at all, whatever its config says, because nothing reads it.
+    default (``RiskConfig``). A script-run book has no limit at all, whatever its
+    config says, because nothing reads it. Every other case is a limit the engine HAS
+    and the dashboard cannot read, so its source starts with :data:`UNASSESSED_PREFIX`:
+    a missing or unparseable config, an OCaml config without the key (no Python
+    default applies to it), or a book whose engine reads its limits elsewhere.
     """
     if not book.risk_engine:
         return None, "no risk engine reads a [risk] section"
+    if book.limits_elsewhere is not None:
+        return None, f"{UNASSESSED_PREFIX}{book.limits_elsewhere}"
     config = book.trader_config or book.config
     path = book.config_path(project_root, config)
     if path is None:
-        return None, "no config"
+        return None, f"{UNASSESSED_PREFIX}no config"
     try:
         cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, f"{UNASSESSED_PREFIX}{config} not found"
     except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
-        return None, CONFIG_UNREADABLE
+        return None, f"{UNASSESSED_PREFIX}{CONFIG_UNREADABLE}"
     risk = cfg.get("risk")
     value = risk.get("max_drawdown_pct") if isinstance(risk, dict) else None
     if isinstance(value, int | float) and not isinstance(value, bool):
         return float(value), f"{config} [risk] max_drawdown_pct"
     if book.parser == OCAML:
-        return None, f"{config} declares no [risk] max_drawdown_pct"
+        return None, f"{UNASSESSED_PREFIX}{config} declares no [risk] max_drawdown_pct"
     from sibyl.config.schema import RiskConfig
 
     return (

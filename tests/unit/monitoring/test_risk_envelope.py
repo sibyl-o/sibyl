@@ -19,12 +19,20 @@ dropped whole books in and out, reaching -108%), and "data age" was the oldest f
 age, so a once-a-day equities ledger turned the page amber. Now the aggregate is a
 forward-fill as-of join per venue, and staleness is judged per book against that
 book's own write cadence.
+
+Round-1 fold (review_k1k2/ADJUDICATION_R1.md): the current drawdown is on the kill
+switch's OWN peak when the checkpoint carries one (a paper re-arm moves that peak, the
+window's does not); "all within" never covers an unassessed book; the rejection count
+is over the span the capped audit tail covers, never labelled 24h; the copy trader's
+``kill_switch_active`` is its daily-loss cutout, never a breach or a latch; a latch is
+tracked per source; and no drawdown threshold literal lives in risk.html.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -49,7 +57,14 @@ def _points(values: list[int], *, start: datetime, step_s: int = 60, key: str = 
     ]
 
 
-def _tracker(history: list[dict], *, triggered: bool = False) -> dict[str, Any]:
+def _tracker(
+    history: list[dict], *, triggered: bool = False, ks: tuple[int, int] | None = None
+) -> dict[str, Any]:
+    """A PnLTracker checkpoint. ``ks`` = the KillSwitch snapshot's (peak, current):
+    ``KillSwitch.snapshot_state`` writes both; a fixture without it has no basis."""
+    kill_switch: dict[str, Any] = {"triggered": triggered}
+    if ks is not None:
+        kill_switch.update(peak_equity_cents=ks[0], current_equity_cents=ks[1])
     return {
         "initial_equity_cents": 100_000,
         "cash_cents": 100_000,
@@ -59,7 +74,7 @@ def _tracker(history: list[dict], *, triggered: bool = False) -> dict[str, Any]:
         "winning_trades": 0,
         "positions": {},
         "pnl_history": history,
-        "kill_switch": {"triggered": triggered},
+        "kill_switch": kill_switch,
     }
 
 
@@ -79,8 +94,8 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def _config(root: Path, book_key: str, body: str) -> None:
     book = next(b for b in BOOKS if b.key == book_key)
-    assert book.config is not None
-    path = book.config_path(root)
+    assert (book.trader_config or book.config) is not None
+    path = book.config_path(root, book.trader_config or book.config)
     assert path is not None
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
@@ -112,6 +127,15 @@ def _ensemble(root: Path, *, triggered: bool = False, current: int = CURRENT) ->
     )
 
 
+def _ledger_at(t: datetime) -> dict[str, Any]:
+    return {
+        "cash": 1000.0,
+        "holdings": {},
+        "nav_history": [{"date": "d", "ts": t.isoformat(), "nav": 25_000.0}],
+        "realized_cents": 0,
+    }
+
+
 # ---------------------------------------------------------------------------
 # K1: the envelope is CURRENT drawdown against the book's own limit, and its latch
 # ---------------------------------------------------------------------------
@@ -128,7 +152,8 @@ class TestEnvelope:
         assert row["limit_dd_pct"] == 15.0
         assert row["kill_switch_triggered"] is False
         assert row["envelope"] == "ok"
-        assert s["summary"]["envelope_status"] == "ok"
+        # Every other book is unassessed here (no data, no config): never "ok".
+        assert s["summary"]["envelope_status"] == "partial"
         assert s["summary"]["breaching"] == []
         # The history is still reported, as history.
         assert s["summary"]["worst_dd_pct"] == 15.3
@@ -180,11 +205,23 @@ class TestEnvelope:
     ):
         from sibyl.config.schema import RiskConfig
 
-        _config(root, "copy_trader", "[copy]\nbankroll_cents = 500000\n")
+        _config(root, "weather_ensemble", "[trader]\npoll_s = 60\n")
+        start = NOW - timedelta(minutes=10)
+        _state(root, "weather_ensemble", _tracker(_points([PEAK, CURRENT], start=start)))
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["weather_ensemble"]
+        assert row["limit_dd_pct"] == RiskConfig().max_drawdown_pct * 100
+        assert "default" in row["limit_source"]
+
+    def test_the_copy_traders_limit_is_unassessed_its_engine_reads_elsewhere(self, root: Path):
+        """copy_cli builds its RiskManager from load_config(None) (the system cascade),
+        never its --config: judging it against that file would be a guess."""
+        _config(root, "copy_trader", "[risk]\nmax_drawdown_pct = 0.05\n")
         _state(root, "copy_trader", {"initial_equity_cents": 500_000, "kill_switch_active": False})
         absent = {a["strategy"]: a for a in _series(root)["absent"]}
-        assert absent["copy_trader"]["limit_dd_pct"] == RiskConfig().max_drawdown_pct * 100
-        assert "default" in absent["copy_trader"]["limit_source"]
+        assert absent["copy_trader"]["limit_dd_pct"] is None
+        assert absent["copy_trader"]["limit_source"].startswith("unassessed: ")
+        assert "load_config" in absent["copy_trader"]["limit_source"]
+        assert absent["copy_trader"]["envelope"] == "unassessed"
 
     def test_a_script_book_has_no_drawdown_limit_whatever_its_config_says(self, root: Path):
         # VRP runs scripts/paper_vrp.py: no RiskManager reads that [risk] section.
@@ -195,14 +232,24 @@ class TestEnvelope:
         assert row["limit_dd_pct"] is None
         assert row["envelope"] == "no-limit"
 
-    def test_an_unreadable_config_is_no_limit_not_a_guess(self, root: Path):
+    def test_an_unreadable_config_is_unassessed_not_a_guess(self, root: Path):
         _config(root, "weather_ensemble", "this is [not toml")
         start = NOW - timedelta(minutes=10)
         _state(root, "weather_ensemble", _tracker(_points([PEAK, 60_000], start=start)))
-        row = {e["strategy"]: e for e in _series(root)["strategies"]}["weather_ensemble"]
+        s = _series(root)
+        row = {e["strategy"]: e for e in s["strategies"]}["weather_ensemble"]
         assert row["limit_dd_pct"] is None
-        assert row["limit_source"] == "config unreadable"
-        assert row["envelope"] == "no-limit"
+        assert row["limit_source"] == "unassessed: config unreadable"
+        assert row["envelope"] == "unassessed"
+        un = {u["strategy"]: u for u in s["summary"]["unassessed"]}
+        assert un["weather_ensemble"]["reason"] == "config unreadable"
+
+    def test_a_missing_config_is_unassessed(self, root: Path):
+        start = NOW - timedelta(minutes=10)
+        _state(root, "weather_ensemble", _tracker(_points([PEAK, CURRENT], start=start)))
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["weather_ensemble"]
+        assert row["limit_source"] == "unassessed: /etc/sibyl/paper_weather_ensemble.toml not found"
+        assert row["envelope"] == "unassessed"
 
     def test_a_ledger_books_latch_is_its_traders_checkpoint(self, root: Path):
         """The value ledger carries no kill switch; the LiveTrader running the book
@@ -230,8 +277,11 @@ class TestEnvelope:
         judged = {e["strategy"]: e["envelope"] for e in s["strategies"]}
         judged.update({a["strategy"]: a["envelope"] for a in s["absent"]})
         assert set(judged) == {b.key for b in enumerate_books()}
-        # NFL: no checkpoint, no state: never judged "ok".
-        assert judged["nfl"] == "no-data"
+        # NFL: no checkpoint, no state: never judged "ok" (no-data once its config is
+        # readable; unassessed while it is not).
+        assert judged["nfl"] == "unassessed"
+        _config(root, "nfl", "[risk]\nmax_drawdown_pct = 0.1\n")
+        assert {a["strategy"]: a for a in _series(root)["absent"]}["nfl"]["envelope"] == "no-data"
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +312,7 @@ class TestGates:
         liq = {x["name"]: x for x in g["layers"]}["LiquidityGate"]
         assert liq["currently_tripped"] is True  # unchanged field, kept for its readers
         assert liq["latched"] is False and liq["filtering"] is True
-        assert liq["rejections_24h"] == 1
+        assert liq["rejections_in_tail"] == 1
         assert g["n_latched"] == 0 and g["n_filtering"] == 1
 
     def test_a_kill_switch_rejection_is_the_latch(self, root: Path, monkeypatch):
@@ -284,9 +334,99 @@ class TestGates:
             {"timestamp": (NOW - timedelta(minutes=5)).isoformat(), "layer": "liquidity", "approved": False},
         ]  # fmt: skip
         _seed_risk_checks(root, rows)
-        liq = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["LiquidityGate"]
-        assert liq["rejections_24h"] == 2
+        g = _gates(root, monkeypatch)
+        liq = {x["name"]: x for x in g["layers"]}["LiquidityGate"]
+        assert liq["rejections_in_tail"] == 2
         assert liq["trips_recent"] == 3  # the existing all-window tally is unchanged
+        # The tail reaches back past 24 h, so this count IS a 24 h count.
+        assert g["rejection_window_complete"] is True and g["rejection_window_s"] == 86_400.0
+
+    def test_a_tail_shorter_than_a_day_says_its_real_span(self, root: Path, monkeypatch):
+        """All 7 legs: the tail is capped at 2,000 rows / 5 MB (about 1 h on prod), so a
+        "/24h" label over it was false."""
+        from sibyl.monitoring import portal_routes
+
+        monkeypatch.setattr(portal_routes, "_try_pg", lambda: None)
+        fixed = datetime(2026, 10, 9, 22, 0, 0, tzinfo=UTC)
+        rows = [
+            {"timestamp": (fixed - timedelta(minutes=72)).isoformat(), "layer": "liquidity", "approved": False},
+            {"timestamp": (fixed - timedelta(minutes=1)).isoformat(), "layer": "liquidity", "approved": False},
+        ]  # fmt: skip
+        _seed_risk_checks(root, rows)
+        g = portal_routes._read_risk_gates(root, now=fixed)
+        assert g["rejection_window_s"] == 72 * 60.0
+        assert g["rejection_window_complete"] is False
+        assert {x["name"]: x for x in g["layers"]}["LiquidityGate"]["rejections_in_tail"] == 2
+        assert "rejections_24h" not in {x["name"]: x for x in g["layers"]}["LiquidityGate"]
+
+    def test_an_empty_tail_has_no_window(self, root: Path, monkeypatch):
+        g = _gates(root, monkeypatch)
+        assert g["rejection_window_s"] is None and g["rejection_window_complete"] is False
+
+
+class TestLatchPerSource:
+    """MUST 5: every book writes ONE audit file; one book's all_passed row must not
+    clear another book's kill-switch latch."""
+
+    def _ks(self, t: datetime, **src: str) -> dict:
+        return {"timestamp": t.isoformat(), "layer": "kill_switch", "approved": False, **src}
+
+    def _pass(self, t: datetime, **src: str) -> dict:
+        return {"timestamp": t.isoformat(), "layer": "all_passed", "approved": True, **src}
+
+    def test_another_books_pass_never_clears_a_latch(self, root: Path, monkeypatch):
+        old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
+        _seed_risk_checks(root, [self._ks(old, strategy="a"), self._pass(new, strategy="b")])
+        ks = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["KillSwitch"]
+        assert ks["latched"] is True and ks["tripped_sources"] == ["a"]
+
+    def test_the_same_books_pass_clears_its_latch(self, root: Path, monkeypatch):
+        old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
+        _seed_risk_checks(root, [self._ks(old, strategy="a"), self._pass(new, strategy="a")])
+        ks = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["KillSwitch"]
+        assert ks["latched"] is False and ks["tripped_sources"] == []
+
+    def test_an_unattributed_trip_is_cleared_by_no_named_pass(self, root: Path, monkeypatch):
+        """The LiveTrader's trip rows name no strategy and no domain."""
+        old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
+        _seed_risk_checks(root, [self._ks(old), self._pass(new, strategy="a"), self._pass(new)])
+        g = _gates(root, monkeypatch)
+        ks = {x["name"]: x for x in g["layers"]}["KillSwitch"]
+        assert ks["latched"] is True and ks["tripped_sources"] == ["unattributed"]
+        assert g["n_latched"] == 1
+
+    def test_a_trip_is_keyed_by_domain_when_it_names_no_strategy(self, root: Path, monkeypatch):
+        old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
+        _seed_risk_checks(
+            root, [self._ks(old, domain="weather"), self._pass(new, domain="weather")]
+        )
+        ks = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["KillSwitch"]
+        assert ks["latched"] is False
+
+    def test_a_filtering_layer_is_also_per_source(self, root: Path, monkeypatch):
+        old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
+        rows = [
+            {
+                "timestamp": old.isoformat(),
+                "layer": "liquidity",
+                "approved": False,
+                "strategy": "a",
+            },
+            self._pass(new, strategy="b"),
+        ]
+        _seed_risk_checks(root, rows)
+        liq = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["LiquidityGate"]
+        assert liq["filtering"] is True and liq["tripped_sources"] == ["a"]
+        # An unattributed pass still clears an unattributed per-signal rejection.
+        _seed_risk_checks(
+            root,
+            [
+                {"timestamp": old.isoformat(), "layer": "liquidity", "approved": False},
+                self._pass(new),
+            ],
+        )
+        liq = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["LiquidityGate"]
+        assert liq["filtering"] is False
 
 
 # ---------------------------------------------------------------------------
@@ -367,17 +507,21 @@ class TestStaleness:
         assert [x["strategy"] for x in stale] == ["economics"]
         assert stale[0]["allowed_s"] == 3_600
 
-    def test_a_daily_ledger_is_stale_after_a_long_weekend(self, root: Path):
-        ledger = {
-            "cash": 1000.0,
-            "holdings": {},
-            "nav_history": [{"date": "d", "ts": (NOW - timedelta(hours=80)).isoformat(), "nav": 25_000.0}],
-            "realized_cents": 0,
-        }  # fmt: skip
-        led = _state(root, "equities_120d", ledger)
-        self._age(led, 75 * 3_600)
-        stale = _series(root)["summary"]["stale_books"]
-        assert [x["strategy"] for x in stale] == ["equities_120d"]
+    def test_a_daily_ledger_is_stale_once_a_session_passes_unwritten(self, root: Path):
+        """Written Mon 2026-10-05 16:30 ET; Tue 10-06 is a session. Fresh through Tue,
+        stale from Wed 00:00 ET (a whole session passed with no write)."""
+        from sibyl.monitoring.portal_routes import _compute_risk_series, _reset_risk_series_cache
+
+        written = datetime(2026, 10, 5, 20, 30, tzinfo=UTC)  # 16:30 EDT
+        path = _state(root, "equities_120d", _ledger_at(written))
+        os.utime(path, (written.timestamp(), written.timestamp()))
+        for now, stale in (
+            (datetime(2026, 10, 7, 3, 59, 59, tzinfo=UTC), False),  # Tue 23:59:59 EDT
+            (datetime(2026, 10, 7, 4, 0, 0, tzinfo=UTC), True),  # Wed 00:00 EDT
+        ):
+            _reset_risk_series_cache()
+            got = _compute_risk_series(root, days=30, now=now)["summary"]["stale_books"]
+            assert [x["strategy"] for x in got] == (["equities_120d"] if stale else []), now
 
     def test_a_ledgers_kill_switch_file_is_its_configs_trader_checkpoint(self):
         import tomllib
@@ -465,8 +609,11 @@ class TestEdges:
         assert ks({"kill_switch": {"active": True, "triggered": False}}) is True  # market maker
         assert ks({"kill_switch_state": {"killed": True}}) is True  # OCaml engine
         assert ks({"kill_switch_state": {"killed": False}}) is False
-        assert ks({"kill_switch_active": True}) is True  # copy trader
-        assert ks({"kill_switch_active": False}) is False
+        # The copy trader's top-level flag is its daily-loss cutout, not a latch.
+        assert ks({"kill_switch_active": True}) is None
+        assert books_mod.daily_loss_cutout({"kill_switch_active": True}) is True
+        assert books_mod.daily_loss_cutout({"kill_switch_active": False}) is False
+        assert books_mod.daily_loss_cutout({"kill_switch": {"triggered": True}}) is None
         assert ks({"cash": 1}) is None  # a ledger: carries none
         assert ks(["not", "a", "dict"]) is None
 
@@ -481,7 +628,7 @@ class TestEdges:
         _config(root, "dx", "[general]\nmode = 'paper'\n")
         dx = next(b for b in BOOKS if b.key == "dx")
         limit, source = books_mod.dd_limit(dx, root)
-        assert limit is None and "declares no" in source
+        assert limit is None and source.startswith("unassessed: ") and "declares no" in source
 
     def test_current_drawdown_is_against_the_window_peak_not_the_first_sample(self, root: Path):
         _config(root, "weather_ensemble", "[risk]\nmax_drawdown_pct = 0.15\n")
@@ -525,22 +672,36 @@ class TestEdges:
             got = _compute_risk_series(root, days=30, now=fixed)["summary"]["stale_books"]
             assert bool(got) is stale, age
 
-    def test_the_weekday_daily_bound_is_pinned_at_the_instant(self, root: Path):
+    def test_a_monday_holiday_is_not_a_missed_session(self, root: Path):
+        """SHOULD (Grok, DeepSeek): written Fri 2026-09-04 16:30 ET, Mon 09-07 is Labor
+        Day. On Tue at 15:00 ET (94.5 h, past the old flat 74 h) it is NOT stale; on
+        Wed it is (Tue was a session)."""
         from sibyl.monitoring.portal_routes import _compute_risk_series, _reset_risk_series_cache
 
-        fixed = datetime(2026, 10, 9, 22, 0, 0, tzinfo=UTC)
-        ledger = {
-            "cash": 1000.0,
-            "holdings": {},
-            "nav_history": [{"date": "d", "ts": (fixed - timedelta(hours=1)).isoformat(), "nav": 25_000.0}],
-            "realized_cents": 0,
-        }  # fmt: skip
-        path = _state(root, "equities_120d", ledger)
-        for age, stale in ((74 * 3_600, False), (74 * 3_600 + 1, True), (73 * 3_600, False)):
-            os.utime(path, (fixed.timestamp() - age, fixed.timestamp() - age))
+        written = datetime(2026, 9, 4, 20, 30, tzinfo=UTC)
+        path = _state(root, "equities_120d", _ledger_at(written))
+        os.utime(path, (written.timestamp(), written.timestamp()))
+        for now, stale in (
+            (datetime(2026, 9, 8, 19, 0, tzinfo=UTC), False),  # Tue 15:00 EDT
+            (datetime(2026, 9, 9, 4, 0, tzinfo=UTC), True),  # Wed 00:00 EDT
+        ):
             _reset_risk_series_cache()
-            got = _compute_risk_series(root, days=30, now=fixed)["summary"]["stale_books"]
-            assert bool(got) is stale, age
+            got = _compute_risk_series(root, days=30, now=now)["summary"]["stale_books"]
+            assert bool(got) is stale, now
+            if got:
+                assert got[0]["rule"] == "an NYSE session day passed with no write"
+        # CONTROL: the same gap over an ordinary Monday is stale on Tuesday.
+        written = datetime(2026, 9, 11, 20, 30, tzinfo=UTC)
+        os.utime(path, (written.timestamp(), written.timestamp()))
+        _reset_risk_series_cache()
+        got = _compute_risk_series(root, days=30, now=datetime(2026, 9, 15, 19, 0, tzinfo=UTC))
+        assert [x["strategy"] for x in got["summary"]["stale_books"]] == ["equities_120d"]
+
+    def test_a_writer_silent_for_weeks_is_stale(self, root: Path):
+        from sibyl.monitoring.portal_routes import _weekday_writer_stale
+
+        now = datetime(2026, 10, 9, 22, 0, tzinfo=UTC)
+        assert _weekday_writer_stale((now - timedelta(days=40)).timestamp(), now) is True
 
     def test_the_24h_rejection_window_is_pinned_at_the_instant(self, root: Path, monkeypatch):
         from sibyl.monitoring import portal_routes
@@ -553,7 +714,24 @@ class TestEdges:
         ]  # fmt: skip
         _seed_risk_checks(root, rows)
         g = portal_routes._read_risk_gates(root, now=fixed)
-        assert {x["name"]: x for x in g["layers"]}["LiquidityGate"]["rejections_24h"] == 1
+        assert {x["name"]: x for x in g["layers"]}["LiquidityGate"]["rejections_in_tail"] == 1
+        assert g["rejection_window_complete"] is True
+
+    def test_the_complete_window_bound_is_pinned_at_the_instant(self, root: Path, monkeypatch):
+        from sibyl.monitoring import portal_routes
+
+        monkeypatch.setattr(portal_routes, "_try_pg", lambda: None)
+        fixed = datetime(2026, 10, 9, 22, 0, 0, tzinfo=UTC)
+        for back, complete in (
+            (timedelta(hours=24), True),
+            (timedelta(hours=24) - timedelta(seconds=1), False),
+        ):
+            _seed_risk_checks(
+                root,
+                [{"timestamp": (fixed - back).isoformat(), "layer": "liquidity", "approved": True}],
+            )
+            g = portal_routes._read_risk_gates(root, now=fixed)
+            assert g["rejection_window_complete"] is complete, back
 
     def test_a_naive_audit_timestamp_reads_as_utc(self, root: Path, monkeypatch):
         from sibyl.monitoring import portal_routes
@@ -565,7 +743,8 @@ class TestEdges:
         )
         g = portal_routes._read_risk_gates(root, now=fixed)
         liq = {x["name"]: x for x in g["layers"]}["LiquidityGate"]
-        assert liq["rejections_24h"] == 1 and liq["filtering"] is True
+        assert liq["rejections_in_tail"] == 1 and liq["filtering"] is True
+        assert g["rejection_window_s"] == 3_600.0
 
     def test_the_live_hero_counts_only_latched_layers(self):
         text = (PAGES / "live.html").read_text()
@@ -573,16 +752,342 @@ class TestEdges:
         assert 'if (status === "tripped") tripped++;' not in text
 
     def test_a_latched_book_with_no_history_is_still_a_breach(self, root: Path):
-        """The copy trader keeps no pnl_history, so it is absent from the curves; its
-        own latch must still reach the hero."""
-        _state(root, "copy_trader", {"initial_equity_cents": 500_000, "kill_switch_active": True})
+        """A book absent from the curves (no samples in the window): its own latch must
+        still reach the hero."""
+        _state(root, "weather_ensemble", _tracker([], triggered=True))
         s = _series(root)
         absent = {a["strategy"]: a for a in s["absent"]}
-        assert absent["copy_trader"]["envelope"] == "breach"
+        assert absent["weather_ensemble"]["envelope"] == "breach"
+        assert absent["weather_ensemble"]["reason"] == "latched (no samples in the 30d window)"
         assert s["summary"]["envelope_status"] == "breach"
-        assert s["summary"]["breaching"] == ["copy_trader"]
+        assert s["summary"]["breaching"] == ["weather_ensemble"]
+
+    def test_the_copy_traders_cutout_is_never_a_breach(self, root: Path):
+        """MUST 4 (Grok): kill_switch_active is the executor's daily-loss cutout,
+        reset at the UTC day roll; never the RiskManager latch, never a breach."""
+        from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
+
+        _state(root, "copy_trader", {"initial_equity_cents": 500_000, "kill_switch_active": True})
+        s = _series(root)
+        row = {a["strategy"]: a for a in s["absent"]}["copy_trader"]
+        assert row["envelope"] != "breach"
+        assert row["kill_switch_triggered"] is None
+        assert row["daily_loss_cutout"] is True
+        assert s["summary"]["breaching"] == []
+        assert s["summary"]["cutouts"] == [
+            {"strategy": "copy_trader", "label": DAILY_LOSS_CUTOUT_LABEL}
+        ]
+        assert DAILY_LOSS_CUTOUT_LABEL == "halted: daily-loss cutout (resets at UTC day roll)"
+
+    def test_a_plotted_copy_trader_carries_its_cutout_never_a_breach(self, root: Path):
+        start = NOW - timedelta(minutes=10)
+        state = {**_tracker(_points([500_000, 499_000], start=start)), "kill_switch_active": True}
+        state.pop("kill_switch")
+        _state(root, "copy_trader", state)
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["copy_trader"]
+        assert row["daily_loss_cutout"] is True
+        assert row["kill_switch_triggered"] is None
+        assert row["envelope"] == "unassessed"
+
+    def test_a_latched_ledger_with_no_ledger_file_reads_latched(self, root: Path):
+        """SHOULD (DeepSeek, GLM): its kill switch lives in its LiveTrader checkpoint."""
+        (root / "data" / "equities_value_30d_checkpoint.json").write_text(
+            json.dumps({"kill_switch": {"triggered": True}})
+        )
+        row = {a["strategy"]: a for a in _series(root)["absent"]}["equities_30d"]
+        assert row["envelope"] == "breach"
+        assert row["reason"] == "latched (state file missing)"
 
     def test_the_risk_hero_is_gated_on_the_envelope_verdict(self):
         text = (PAGES / "risk.html").read_text()
         assert "    if (s && s.summary && s.summary.envelope_status) {" in text
         assert "      const env = s.summary.envelope_status;" in text
+
+
+# ---------------------------------------------------------------------------
+# Fold MUST 1: the envelope shares the kill switch's own basis
+# ---------------------------------------------------------------------------
+
+
+class TestKillSwitchBasis:
+    def test_a_rearmed_book_is_judged_on_its_kill_switchs_peak(self, root: Path):
+        """OpenAI HIGH (repro): paper_killswitch_daily_reset re-arms a book with
+        rebase_for_paper_reset (peak := current); pnl_history keeps the old peak. On
+        [100000, 84000, 84000] with KS peak 84000 the window read BREACH at 16% while
+        the kill switch measured 0%."""
+        _config(root, "weather_ensemble", "[risk]\nmax_drawdown_pct = 0.15\n")
+        start = NOW - timedelta(minutes=10)
+        values = [100_000, 84_000, 84_000]
+        _state(
+            root,
+            "weather_ensemble",
+            _tracker(_points(values, start=start), ks=(84_000, 84_000)),
+        )
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["weather_ensemble"]
+        assert row["envelope"] == "ok"
+        assert row["current_dd_pct"] == 0.0
+        assert row["dd_basis"] == "kill_switch_peak"
+        assert row["ks_peak_equity_cents"] == 84_000
+        assert row["window_max_dd_pct"] == 16.0  # the history is still there
+        # CONTROL: the same window with no kill-switch basis reads the window peak.
+        _state(root, "weather_ensemble", _tracker(_points(values, start=start)))
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["weather_ensemble"]
+        assert row["envelope"] == "breach"
+        assert row["dd_basis"] == "window_peak"
+        assert row["dd_basis_label"] == "vs 30d window peak"
+
+    def test_a_peak_older_than_the_window_still_counts(self, root: Path):
+        """Gemini CRITICAL: a true peak before the window dropped out of the window's
+        peak; the kill switch still holds it."""
+        _config(root, "weather_ensemble", "[risk]\nmax_drawdown_pct = 0.15\n")
+        start = NOW - timedelta(minutes=10)
+        _state(
+            root,
+            "weather_ensemble",
+            _tracker(_points([90_000, 88_000], start=start), ks=(110_000, 88_000)),
+        )
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["weather_ensemble"]
+        assert row["current_dd_pct"] == 20.0
+        assert row["envelope"] == "breach"
+
+    def test_the_ocaml_engines_kill_switch_state_is_its_basis(self):
+        raw = {
+            "kill_switch_state": {
+                "killed": False,
+                "peak_equity_cents": 100,
+                "current_equity_cents": 90,
+            }
+        }
+        assert books_mod.kill_switch_basis(raw) == (100, 90)
+
+    def test_a_basis_needs_a_positive_integer_peak(self):
+        basis = books_mod.kill_switch_basis
+        assert basis({"kill_switch": {"peak_equity_cents": 0, "current_equity_cents": 0}}) is None
+        assert basis({"kill_switch": {"peak_equity_cents": 1, "current_equity_cents": 0}}) == (1, 0)
+        assert (
+            basis({"kill_switch": {"peak_equity_cents": True, "current_equity_cents": 1}}) is None
+        )
+        assert (
+            basis({"kill_switch": {"peak_equity_cents": 10, "current_equity_cents": False}}) is None
+        )
+        assert (
+            basis({"kill_switch": {"peak_equity_cents": 10.0, "current_equity_cents": 9}}) is None
+        )
+        assert basis({"kill_switch": {"triggered": False}}) is None
+        assert basis([1]) is None
+
+    def test_a_ledger_is_judged_on_its_window_even_if_its_trader_has_a_basis(self, root: Path):
+        """A value ledger's LiveTrader is headless: its kill switch's equity is not the
+        ledger's NAV, so the ledger keeps the window basis, labelled."""
+        _config(root, "equities_30d", "[risk]\nmax_drawdown_pct = 0.2\n")
+        ledger = {
+            "cash": 1000.0,
+            "holdings": {},
+            "nav_history": [
+                {"date": "d", "ts": (NOW - timedelta(hours=3 - i)).isoformat(), "nav": v}
+                for i, v in enumerate([25_000.0, 20_000.0])
+            ],
+            "realized_cents": 0,
+        }
+        _state(root, "equities_30d", ledger)
+        (root / "data" / "equities_value_30d_checkpoint.json").write_text(
+            json.dumps(
+                {
+                    "kill_switch": {
+                        "triggered": False,
+                        "peak_equity_cents": 100,
+                        "current_equity_cents": 100,
+                    }
+                }
+            )
+        )
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["equities_30d"]
+        assert row["dd_basis"] == "window_peak"
+        assert row["current_dd_pct"] == 20.0
+        assert row["envelope"] == "breach"
+
+    def test_equity_above_the_checkpointed_peak_is_no_drawdown(self, root: Path):
+        _config(root, "weather_ensemble", "[risk]\nmax_drawdown_pct = 0.15\n")
+        start = NOW - timedelta(minutes=10)
+        _state(
+            root,
+            "weather_ensemble",
+            _tracker(_points([100_000, 101_000], start=start), ks=(100_000, 101_000)),
+        )
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["weather_ensemble"]
+        assert row["current_dd_pct"] == 0.0 and row["envelope"] == "ok"
+
+    def test_an_absent_book_with_a_basis_is_still_assessed(self, root: Path):
+        _config(root, "weather_ensemble", "[risk]\nmax_drawdown_pct = 0.15\n")
+        _state(root, "weather_ensemble", _tracker([], ks=(100_000, 80_000)))
+        row = {a["strategy"]: a for a in _series(root)["absent"]}["weather_ensemble"]
+        assert row["current_dd_pct"] == 20.0 and row["envelope"] == "breach"
+
+    def test_the_kill_switchs_limit_is_unscaled(self):
+        """The basis is shared only while KillSwitch.effective_drawdown_limit equals
+        max_drawdown_pct: the vol scale is 1.0 because nothing calls set_realized_vol."""
+        import ast
+
+        callers = []
+        for base in ("src", "scripts"):
+            for path in (REPO / base).rglob("*.py"):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "set_realized_vol"
+                    ):
+                        callers.append(f"{path.relative_to(REPO)}:{node.lineno}")
+        assert callers == []
+
+
+# ---------------------------------------------------------------------------
+# Fold MUST 2: never "all within" with an unassessed book
+# ---------------------------------------------------------------------------
+
+
+class TestAssessed:
+    def test_ok_only_when_every_book_with_a_limit_is_assessed(self, root: Path, monkeypatch):
+        """OpenAI HIGH (repro): envelope_status counted only books with data and a
+        limit, so "all within" covered books it never judged."""
+        books = {b.key: b for b in BOOKS}
+        _ensemble(root)
+        monkeypatch.setattr(
+            books_mod, "enumerate_books", lambda **_: (books["weather_ensemble"], books["vrp"])
+        )
+        s = _series(root)
+        # VRP has no state and no limit (a script): it does not block "ok".
+        assert s["summary"]["envelope_status"] == "ok"
+        assert s["summary"]["no_limit"] == [] and s["summary"]["unassessed"] == []
+        assert (s["summary"]["n_assessed"], s["summary"]["n_books"]) == (1, 2)
+        # Add a RiskManager book with no data: no longer "ok".
+        monkeypatch.setattr(
+            books_mod,
+            "enumerate_books",
+            lambda **_: (books["weather_ensemble"], books["vrp"], books["nhl"]),
+        )
+        _config(root, "nhl", "[risk]\nmax_drawdown_pct = 0.1\n")
+        s = _series(root)
+        assert s["summary"]["envelope_status"] == "partial"
+        assert s["summary"]["unassessed"] == [
+            {"strategy": "nhl", "envelope": "no-data", "reason": "state file missing"}
+        ]
+
+    def test_a_breach_still_wins_over_unassessed_books(self, root: Path):
+        _ensemble(root, triggered=True)
+        s = _series(root)
+        assert s["summary"]["envelope_status"] == "breach"
+        # A breach IS an assessment: never listed as unassessed.
+        assert s["summary"]["n_assessed"] == 1
+        assert "weather_ensemble" not in {u["strategy"] for u in s["summary"]["unassessed"]}
+
+    def test_the_script_books_hold_no_limit(self, root: Path):
+        """The econ market maker and VRP run scripts with no RiskManager: no limit to
+        judge, so never unassessed, whatever their files say."""
+        start = NOW - timedelta(minutes=10)
+        for key in ("mm_economics", "vrp"):
+            _state(root, key, _tracker(_points([100_000, 99_000], start=start)))
+        s = _series(root)
+        assert {"mm_economics", "vrp"} <= set(s["summary"]["no_limit"])
+        assert not {"mm_economics", "vrp"} & {u["strategy"] for u in s["summary"]["unassessed"]}
+        assert {b.key for b in BOOKS if not b.risk_engine} == {"mm_economics", "vrp"}
+
+    def test_a_script_book_with_a_series_is_listed_as_no_limit(self, root: Path):
+        start = NOW - timedelta(minutes=10)
+        _state(root, "vrp", _tracker(_points([100_000, 99_000], start=start)))
+        s = _series(root)
+        assert "vrp" in s["summary"]["no_limit"]
+        assert "vrp" not in {u["strategy"] for u in s["summary"]["unassessed"]}
+
+
+# ---------------------------------------------------------------------------
+# Fold: the pages render the verdicts (static checks over page source)
+# ---------------------------------------------------------------------------
+
+_LITERAL_CMP = re.compile(r"([\w.\[\]()\"]+)\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)\b")
+#: Every non-zero numeric comparison risk.html may hold: none is a drawdown threshold.
+_RISK_PAGE_LITERALS = sorted(
+    ["concPct > 20", "concPct > 20", "(pts.length < 2", "agg[v.key].length >= 2", "v > 1"]
+)
+
+
+def _literal_comparisons(text: str) -> list[str]:
+    return sorted(m.group(0) for m in _LITERAL_CMP.finditer(text) if float(m.group(3)) != 0)
+
+
+class TestFoldPages:
+    def test_no_drawdown_threshold_literal_lives_in_risk_html(self):
+        """MUST 6: the Strategy-detail drawdown cell coloured the window worst by page
+        constants (>10 red, >5 amber). Every non-zero literal comparison on the page
+        is declared, and none is a drawdown threshold."""
+        text = (PAGES / "risk.html").read_text()
+        assert _literal_comparisons(text[text.index("<script") :]) == _RISK_PAGE_LITERALS
+
+    def test_the_scan_sees_the_old_ladder(self):
+        """CONTROL: the scan flags the ladder it replaced."""
+        old = 'const cls = v > 10 ? "neg" : v > 5 ? "warn" : "muted";'
+        assert _literal_comparisons(old) == ["v > 10", "v > 5"]
+
+    def test_the_detail_cell_is_the_window_worst_coloured_by_envelope(self):
+        text = (PAGES / "risk.html").read_text()
+        assert 'key: "dd_pct", label: "Window worst"' in text
+        assert (
+            'const cls = r.envelope === "breach" ? "neg" : r.envelope === "warn" ? "warn" : "muted";'
+            in text
+        )
+
+    def test_the_risk_hero_never_says_ok_over_unassessed_books(self):
+        text = (PAGES / "risk.html").read_text()
+        assert 'if (worstStatus === "ok" && unassessedHero) worstStatus = "partial";' in text
+        assert '" of " + (s.summary.n_books || 0) + " assessed"' in text
+
+    def test_the_cutout_and_the_challenger_share_are_labelled(self):
+        risk = (PAGES / "risk.html").read_text()
+        assert "s.summary.cutouts" in risk
+        assert "total_equity_cents_challenger" in risk
+        live = (PAGES / "live.html").read_text()
+        assert "r.daily_loss_cutout" in live and 'cls: "pu-pill warn", text: e.cutout' in live
+        # Strategies and Settings show the server's status, which IS the cutout's label
+        # while it holds, styled as a halt (never HALTED's count).
+        strategies = (PAGES / "strategies.html").read_text()
+        assert "s.halted_str.startsWith('halted:')" in strategies
+        # The hero counts a cutout in its own bucket: never HALTED, never "no readable
+        # kill switch".
+        assert (
+            'const cutout  = strategies.filter(s => ksStatus(s).startsWith("halted:")).length;'
+            in strategies
+        )
+        assert "const other   = total - halted - armed - cutout;" in strategies
+        paper = (PAGES / "paper-trading.html").read_text()
+        assert (
+            'if (st.startsWith("halted:")) return el("span", { cls: "pu-pill warn", text: st });'
+            in paper
+        )
+        assert (
+            '_verdict.cutout = displayed.filter(r => ptStatus(r).startsWith("halted:")).length;'
+            in paper
+        )
+        assert 'st.startsWith("halted:")' in (PAGES / "settings.html").read_text()
+
+    def test_the_live_gate_label_says_its_real_window(self):
+        text = (PAGES / "live.html").read_text()
+        assert "l.rejections_in_tail" in text and "data.rejection_window_complete" in text
+        assert '"/24h"' in text  # only when the window IS complete
+        assert "rejections_24h" not in text
+
+
+class TestDeclaredLatch:
+    def test_a_book_that_persists_no_latch_reports_none_on_risk(self, root: Path):
+        """B1 fold-2's declaration (Book.latch) reaches the Risk series: the econ MM's
+        and the Alpaca snapshot's constant kill_switch blocks are not latches."""
+        start = NOW - timedelta(minutes=10)
+        _state(root, "mm_economics", _tracker(_points([100_000, 99_000], start=start)))
+        mirror = _tracker(_points([10_000_000, 9_990_000], start=start, key="timestamp"))
+        _state(root, "equities", mirror)
+        _state(root, "economics", _tracker(_points([100_000, 99_000], start=start)))
+        rows = {e["strategy"]: e for e in _series(root)["strategies"]}
+        assert rows["mm_economics"]["kill_switch_triggered"] is None
+        assert rows["equities"]["kill_switch_triggered"] is None
+        # CONTROL: a book whose state carries its latch reports it (the same block).
+        assert rows["economics"]["kill_switch_triggered"] is False

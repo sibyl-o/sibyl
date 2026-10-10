@@ -27,6 +27,7 @@ from typing import Any
 from sibyl.constants import IPC_BASE_DIR
 from sibyl.monitoring.books import (
     BROKER_PAPER,
+    DAILY_LOSS_CUTOUT_LABEL,
     LATCH_STATE,
     LEDGER,
     NO_CHECKPOINT,
@@ -37,11 +38,13 @@ from sibyl.monitoring.books import (
     RETIRED_ATTRIBUTION,
     RETIRED_BOOKS,
     TRACKER,
+    daily_loss_cutout,
     dq_halt_detail,
     enumerate_books,
     kill_switch_status,
     kill_switch_triggered,
     mm_never_sold,
+    own_latch,
     position_exposure_cents,
     position_is_open,
 )
@@ -394,11 +397,15 @@ class DashboardDataReader:
                 parsed["version"] = book.key
             self._inject_state_extras(parsed, source)
             # The book's declared latch (fold-2 MUST 5): a book that persists none
-            # is unknown or "no kill switch", whatever its file's constant says.
-            latch = parsed["kill_switch_latch"] if book.latch == LATCH_STATE else None
+            # is unknown or "no kill switch", whatever its file's constant says; a
+            # value ledger's lives in its LiveTrader's checkpoint (K1 fold).
+            state_latch = parsed["kill_switch_latch"] if book.latch == LATCH_STATE else None
+            latch = own_latch(book, self.project_root / "data", state_latch)
             parsed["kill_switch_latch"] = latch
             parsed["kill_switch_active"] = latch is True
-            parsed["kill_switch_status"] = kill_switch_status(book, latch)
+            parsed["kill_switch_status"] = kill_switch_status(
+                book, latch, parsed.get("daily_loss_cutout")
+            )
             results.append(parsed)
         return results
 
@@ -427,22 +434,18 @@ class DashboardDataReader:
             parsed["state_age_s"] = round(time.time() - path.stat().st_mtime, 1)
         except OSError:
             parsed["state_age_s"] = None
-        # Normalize kill switch — each writer's shape (books.kill_switch_triggered):
-        # PnLTracker triggered, market maker active, OCaml killed, and the copy
-        # trader's top-level kill_switch_active. TRI-STATE in kill_switch_latch (None:
-        # the state carries none); kill_switch_active is True only when latched.
-        latch = kill_switch_triggered(
-            {
-                "kill_switch": parsed.get("kill_switch"),
-                **(
-                    {"kill_switch_active": parsed["kill_switch_flag"]}
-                    if parsed.get("kill_switch_flag") is not None
-                    else {}
-                ),
-            }
-        )
+        # Normalize kill switch — each writer's latch shape (books.kill_switch_triggered):
+        # PnLTracker triggered, market maker active, OCaml killed. kill_switch_active
+        # is that LATCH only (None in kill_switch_latch: the state carries none). The
+        # copy trader's top-level kill_switch_active is its daily-loss cutout, kept
+        # apart with its label: never counted as a kill-switch latch (K1 fold).
+        latch = kill_switch_triggered({"kill_switch": parsed.get("kill_switch")})
         parsed["kill_switch_latch"] = latch
         parsed["kill_switch_active"] = latch is True
+        flag = parsed.get("kill_switch_flag")
+        cutout = daily_loss_cutout({} if flag is None else {"kill_switch_active": flag})
+        parsed["daily_loss_cutout"] = cutout
+        parsed["halt_label"] = DAILY_LOSS_CUTOUT_LABEL if cutout else None
 
     @staticmethod
     def _parse_equities_value_ledger(path: Path | None) -> dict[str, Any] | None:
@@ -3225,6 +3228,9 @@ def create_app(project_root: Path | None = None) -> Any:
                         "source": "paper_book",
                     }
                     if state is None:
+                        # No state: only a value ledger's latch is still readable (its
+                        # LiveTrader's checkpoint): "latched (no data)".
+                        latch = own_latch(book, reader.project_root / "data", None)
                         book_row.update(
                             {
                                 "state": NO_CHECKPOINT
@@ -3233,10 +3239,9 @@ def create_app(project_root: Path | None = None) -> Any:
                                 "n_filled": None,
                                 "total_realized_cents": None,
                                 "realized_90d_cents": None,
-                                # No state: no latch to read.
-                                "halted": False,
-                                "kill_switch_latch": None,
-                                "kill_switch_status": kill_switch_status(book, None),
+                                "halted": latch is True,
+                                "kill_switch_latch": latch,
+                                "kill_switch_status": kill_switch_status(book, latch),
                                 "win_rate": None,
                                 "open_positions": None,
                                 "unrealized_pnl_cents": None,
@@ -3255,7 +3260,14 @@ def create_app(project_root: Path | None = None) -> Any:
                                 "n_filled": trades,
                                 "total_realized_cents": realized,
                                 "realized_90d_cents": realized,
-                                "halted": state.get("kill_switch_latch") is True,
+                                # HALTED: its own latch, or the copy trader's daily-
+                                # loss cutout, shown with its label (K1 fold); the
+                                # status is tri-state (fold-2 MUST 5).
+                                "halted": state.get("kill_switch_latch") is True
+                                or bool(state.get("daily_loss_cutout")),
+                                "halt_label": state.get("halt_label")
+                                if state.get("kill_switch_latch") is not True
+                                else None,
                                 "kill_switch_latch": state.get("kill_switch_latch"),
                                 "kill_switch_status": state.get("kill_switch_status"),
                                 # Wins over activity; None when the book can't score

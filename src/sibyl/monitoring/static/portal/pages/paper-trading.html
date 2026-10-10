@@ -192,7 +192,8 @@
     const { nav, dayPnl, wkPnl, moPnl, armed, halted, stale } = _verdict;
     // B1 fold-3: books whose latch is unknown, or that have no kill switch, are
     // named beside the armed count, never folded into it.
-    const unreadable = [(_verdict.unknown || 0) ? _verdict.unknown + " unknown" : null,
+    const unreadable = [(_verdict.cutout || 0) ? _verdict.cutout + " cut out (daily-loss, resets at UTC day roll)" : null,
+      (_verdict.unknown || 0) ? _verdict.unknown + " unknown" : null,
       (_verdict.noKs || 0) ? _verdict.noKs + " no kill switch" : null].filter(Boolean).join(" · ");
     const armedTxt = (armed || 0) + " books armed" + (unreadable ? " · " + unreadable : "");
     let state, sub, cls;
@@ -409,6 +410,8 @@
     _verdict.armed  = displayed.filter(r => ptStatus(r) === "ARMED").length;
     _verdict.unknown = displayed.filter(r => ptStatus(r) === "unknown").length;
     _verdict.noKs   = displayed.filter(r => ptStatus(r) === "no kill switch").length;
+    // K1 fold: the copy trader's daily-loss cutout, a halt that is never its kill switch.
+    _verdict.cutout = displayed.filter(r => ptStatus(r).startsWith("halted:")).length;
     _verdict.halted = halted;
     _verdict.stale  = stale;
     _verdict.idleClosed = idleClosed;
@@ -480,6 +483,7 @@
             const st = ptStatus(r);
             if (st === "HALTED") return el("span", { cls: "pu-pill fail", text: "HALTED" });
             if (st === "ARMED") return el("span", { cls: "pu-pill ok", text: "armed" });
+            if (st.startsWith("halted:")) return el("span", { cls: "pu-pill warn", text: st });
             return el("span", { cls: "pu-pill mute", text: st });
           } },
         { key: "sparkline", label: "Equity",
