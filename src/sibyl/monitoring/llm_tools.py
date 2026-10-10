@@ -593,13 +593,12 @@ def _open_position_count(state: dict[str, Any]) -> int:
     positions = state.get("positions") or {}
     if not isinstance(positions, dict):
         return 0
-    # Each writer's shape: a PnLTracker {quantity}, the market maker's {net_yes}, the
-    # copy trader's {token: shares} (B1 fold).
-    return sum(
-        1
-        for p in positions.values()
-        if (p.get("quantity") or p.get("net_yes") if isinstance(p, dict) else p)
-    )
+    # Each writer's shape (books.position_is_open): a PnLTracker {quantity}, the
+    # market maker's {net_yes}, the copy trader's {token: shares}, and the Alpaca
+    # snapshot's truncated fractional holding (quantity 0, market value kept).
+    from sibyl.monitoring.books import position_is_open
+
+    return sum(1 for p in positions.values() if position_is_open(p))
 
 
 def _day_pnl_usd(state: dict[str, Any]) -> float | None:
@@ -665,21 +664,24 @@ def list_active_strategies() -> list[dict[str, Any]]:
         NO_CHECKPOINT,
         NO_STATE_FILE,
         PORTAL_FILE_NOTE,
+        book_latch,
         enumerate_books,
-        kill_switch_triggered,
+        kill_switch_status,
     )
 
     for book in enumerate_books():
         state = _book_state(book, data)
-        # "armed" is the book's OWN kill switch (None: its state carries none). The
-        # portal halt file has no effect on any book (halt_note), so it is reported
-        # as present, never as a halt (B1 fold).
-        latch = kill_switch_triggered(state)
+        # "armed" is the book's OWN kill switch, TRI-STATE like the Strategies page
+        # (fold-2 MUST 5): None when the latch is unknown or the book has none
+        # (kill_switch_status says which). The portal halt file has no effect on any
+        # book (halt_note), so it is reported as present, never as a halt (B1 fold).
+        latch = book_latch(book, state)
         portal_file = is_halted(book.strategy) or is_halted(book.key)
         row: dict[str, Any] = {
             "name": book.key,
             "domain": book.domain,
             "armed": None if latch is None else not latch,
+            "kill_switch_status": kill_switch_status(book, latch),
             "portal_halt_file": portal_file,
             "portal_halt_note": PORTAL_FILE_NOTE if portal_file else None,
             "venue": book.venue,

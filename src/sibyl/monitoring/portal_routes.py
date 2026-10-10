@@ -7047,8 +7047,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 or blob.get("equity_cents")
                 or blob.get("total_equity_cents")
             )
+            # The OCaml checkpoint carries no root realized/unrealized (B1 fold-2 MUST
+            # 6): those stay None, never a 0, and its pnl_tracker_state's SESSION
+            # fields are passed under their own names (pnl_tracker.ml).
             realized = blob.get("realized_pnl_cents")
             unrealized = blob.get("unrealized_pnl_cents")
+            tracker = blob.get("pnl_tracker_state")
+            tracker = tracker if isinstance(tracker, dict) else {}
             strategy_name = blob.get("strategy") or ckpt_path.stem.replace("dx_paper_", "").replace(
                 "_checkpoint", ""
             )
@@ -7059,6 +7064,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                     "nav_cents": nav,
                     "realized_pnl_cents": realized,
                     "unrealized_pnl_cents": unrealized,
+                    "session_realized_pnl_cents": tracker.get("session_realized_cents"),
+                    "session_unrealized_pnl_cents": tracker.get("session_unrealized_cents"),
                     "n_positions": (len(positions) if isinstance(positions, list) else 0),
                     "age_s": age_s,
                 }

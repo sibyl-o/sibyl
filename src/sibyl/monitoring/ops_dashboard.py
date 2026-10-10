@@ -27,6 +27,7 @@ from typing import Any
 from sibyl.constants import IPC_BASE_DIR
 from sibyl.monitoring.books import (
     BROKER_PAPER,
+    LATCH_STATE,
     LEDGER,
     NO_CHECKPOINT,
     NO_STATE_FILE,
@@ -38,8 +39,11 @@ from sibyl.monitoring.books import (
     TRACKER,
     dq_halt_mode,
     enumerate_books,
+    kill_switch_status,
     kill_switch_triggered,
+    mm_never_sold,
     position_exposure_cents,
+    position_is_open,
 )
 
 # Per-process CSP nonce (audit 2026-05-02 C1). Generated once at module
@@ -389,6 +393,12 @@ class DashboardDataReader:
                 # paper_state.json gives "state"); the book's key is its identity.
                 parsed["version"] = book.key
             self._inject_state_extras(parsed, source)
+            # The book's declared latch (fold-2 MUST 5): a book that persists none
+            # is unknown or "no kill switch", whatever its file's constant says.
+            latch = parsed["kill_switch_latch"] if book.latch == LATCH_STATE else None
+            parsed["kill_switch_latch"] = latch
+            parsed["kill_switch_active"] = latch is True
+            parsed["kill_switch_status"] = kill_switch_status(book, latch)
             results.append(parsed)
         return results
 
@@ -419,7 +429,8 @@ class DashboardDataReader:
             parsed["state_age_s"] = None
         # Normalize kill switch — each writer's shape (books.kill_switch_triggered):
         # PnLTracker triggered, market maker active, OCaml killed, and the copy
-        # trader's top-level kill_switch_active.
+        # trader's top-level kill_switch_active. TRI-STATE in kill_switch_latch (None:
+        # the state carries none); kill_switch_active is True only when latched.
         latch = kill_switch_triggered(
             {
                 "kill_switch": parsed.get("kill_switch"),
@@ -430,7 +441,8 @@ class DashboardDataReader:
                 ),
             }
         )
-        parsed["kill_switch_active"] = bool(latch)
+        parsed["kill_switch_latch"] = latch
+        parsed["kill_switch_active"] = latch is True
 
     @staticmethod
     def _parse_equities_value_ledger(path: Path | None) -> dict[str, Any] | None:
@@ -536,7 +548,13 @@ class DashboardDataReader:
         trade_count = raw.get("trade_count", 0)
         winning = raw.get("winning_trades", 0)
         positions = raw.get("positions", {})
-        pnl_history = raw.get("pnl_history", [])
+        # A non-dict history entry must not raise and empty every reader (it is the
+        # same class as the OCaml parser's guard; fold-2 SHOULD).
+        pnl_history = (
+            [h for h in (raw.get("pnl_history") or []) if isinstance(h, dict)]
+            if isinstance(raw.get("pnl_history"), list)
+            else []
+        )
 
         total_pnl_cents = realized + unrealized
         # equity_cents: use explicit field if present, else derive
@@ -570,7 +588,7 @@ class DashboardDataReader:
             "open_positions": sum(
                 1
                 for v in (positions.values() if isinstance(positions, dict) else positions or [])
-                if _position_quantity(v)
+                if position_is_open(v)
             ),
             "positions": positions,
             "pnl_history": pnl_history,
@@ -1781,20 +1799,6 @@ class DashboardDataReader:
 # ---------------------------------------------------------------------------
 # Metrics helpers
 # ---------------------------------------------------------------------------
-
-
-def _position_quantity(pos: Any) -> float:
-    """A position's size in its writer's shape: a PnLTracker ``quantity``, the market
-    maker's ``net_yes``, a value ledger's ``shares``, or the copy trader's bare count."""
-    if isinstance(pos, dict):
-        for key in ("quantity", "net_yes", "shares"):
-            value = pos.get(key)
-            if isinstance(value, int | float) and not isinstance(value, bool):
-                return float(value)
-        return 0.0
-    if isinstance(pos, int | float) and not isinstance(pos, bool):
-        return float(pos)
-    return 0.0
 
 
 def _compute_metrics(
@@ -3187,9 +3191,10 @@ def create_app(project_root: Path | None = None) -> Any:
                         continue
                     state = states.get(book.key)
                     # HALTED is the book's OWN kill switch (its state's latch, in each
-                    # writer's shape: read_paper_states' kill_switch_active). A portal
-                    # halt file is shown as present, never as a halt: no book's trader
-                    # reads it (books.halt_reader; B1 fold).
+                    # writer's shape), TRI-STATE (fold-2 MUST 5): kill_switch_status is
+                    # HALTED / ARMED / unknown / "no kill switch", never ARMED for a
+                    # latch the file does not carry. A portal halt file is shown as
+                    # present, never as a halt: no book's trader reads it (B1 fold).
                     portal_file = is_halted(key) or is_halted(book.key)
                     book_row: dict[str, Any] = {
                         "strategy": key,
@@ -3227,7 +3232,8 @@ def create_app(project_root: Path | None = None) -> Any:
                                 "realized_90d_cents": None,
                                 # No state: no latch to read.
                                 "halted": False,
-                                "kill_switch_known": False,
+                                "kill_switch_latch": None,
+                                "kill_switch_status": kill_switch_status(book, None),
                                 "win_rate": None,
                                 "open_positions": None,
                                 "unrealized_pnl_cents": None,
@@ -3246,8 +3252,9 @@ def create_app(project_root: Path | None = None) -> Any:
                                 "n_filled": trades,
                                 "total_realized_cents": realized,
                                 "realized_90d_cents": realized,
-                                "halted": bool(state.get("kill_switch_active")),
-                                "kill_switch_known": True,
+                                "halted": state.get("kill_switch_latch") is True,
+                                "kill_switch_latch": state.get("kill_switch_latch"),
+                                "kill_switch_status": state.get("kill_switch_status"),
                                 # Wins over activity; None when the book can't score
                                 # round-trips (value ledgers) — never a fabricated 0.
                                 "win_rate": (wins / trades)
@@ -3489,12 +3496,15 @@ def create_app(project_root: Path | None = None) -> Any:
             raw_positions = s.get("positions") or {}
             if not isinstance(raw_positions, dict):
                 raw_positions = {}
+            # The econ market maker's file can size a position only while it has
+            # never sold (books.mm_never_sold; fold-2 MUST 1).
+            never_sold = mm_never_sold(s)
             for cid, pos in raw_positions.items():
-                value = position_exposure_cents(pos)
+                value = position_exposure_cents(pos, mm_never_sold=never_sold)
                 if value is None:
+                    # Unknown is never a 0: it is listed, never sized or dropped.
                     unknown.append({"book": s.get("book"), "position": str(cid)})
-                    continue
-                if value:
+                elif value > 0:
                     positions[venue].append({"value_cents": value, "domain": domain})
             # Collect this strategy's own equity curve (kept separate).
             strat_equity: list[int | float] = [
@@ -3533,8 +3543,7 @@ def create_app(project_root: Path | None = None) -> Any:
                     value = position_exposure_cents(lot)
                     if value is None:
                         unknown.append({"book": ledger_book.key, "position": str(ticker)})
-                        continue
-                    if value:
+                    elif value > 0:
                         positions[ledger_book.venue].append(
                             {"value_cents": value, "domain": "equities"}
                         )

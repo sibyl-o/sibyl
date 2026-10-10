@@ -156,7 +156,15 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         ),
         "gross_exposure_usd": Gauge(
             "sibyl_gross_exposure_usd",
-            "Sum of |position notional| per domain in USD.",
+            "Sum of |position notional| per book in USD. Absent for a book holding any"
+            " position its file cannot size (see sibyl_unsized_positions_count).",
+            labelnames=("domain", "book"),
+            registry=registry,
+        ),
+        "unsized_positions_count": Gauge(
+            "sibyl_unsized_positions_count",
+            "Open positions per book whose exposure its file cannot size (no price or"
+            " multiplier, or a market-maker cost basis the writer has corrupted).",
             labelnames=("domain", "book"),
             registry=registry,
         ),
@@ -452,9 +460,11 @@ def _collect_open_positions_per_domain(
     """Per-book open position counts and gross USD exposure, labelled with the book's
     real ``domain`` and its ``book`` key (so the Grafana ``$domain`` selector keeps its
     meaning). Each position is sized in its writer's shape
-    (``books.position_exposure_cents``); one the file cannot size (a copy trader's
-    bare share count, an option with no multiplier) adds nothing to the gross."""
-    from sibyl.monitoring.books import position_exposure_cents
+    (``books.position_exposure_cents``). A book holding ANY position its file cannot
+    size (a copy trader's bare share count, an option with no multiplier, a market
+    maker that has sold) emits NO gross sample: absent means unknown, never a $0.00
+    beside a nonzero count (fold-2 MUST 2); its unsized count is its own gauge."""
+    from sibyl.monitoring.books import mm_never_sold, position_exposure_cents, position_is_open
 
     for state in states:
         book = state["book"]
@@ -463,22 +473,24 @@ def _collect_open_positions_per_domain(
         if not isinstance(positions, dict):
             continue
 
-        count = 0
-        gross_cents = 0
+        never_sold = mm_never_sold(state)
+        count = unsized = gross_cents = 0
         for pos in positions.values():
-            size = (
-                pos.get("quantity") or pos.get("net_yes") or pos.get("shares")
-                if isinstance(pos, dict)
-                else pos
-            )
-            if not size:
+            if not position_is_open(pos):
                 continue
             count += 1
-            gross_cents += position_exposure_cents(pos) or 0
+            value = position_exposure_cents(pos, mm_never_sold=never_sold)
+            if value is None:
+                unsized += 1
+            else:
+                gross_cents += value
 
         try:
-            metrics["open_positions_count"].labels(domain=domain, book=book).set(count)
-            metrics["gross_exposure_usd"].labels(domain=domain, book=book).set(gross_cents / 100.0)
+            labels = {"domain": domain, "book": book}
+            metrics["open_positions_count"].labels(**labels).set(count)
+            metrics["unsized_positions_count"].labels(**labels).set(unsized)
+            if not unsized:
+                metrics["gross_exposure_usd"].labels(**labels).set(gross_cents / 100.0)
         except Exception as exc:
             logger.debug("metrics: per-book position set failed for %s: %s", book, exc)
 

@@ -658,6 +658,14 @@
   /* ─────────────────────────────────────────
      5 · DX PAPER STRATEGIES
   ──────────────────────────────────────────── */
+  // B1 fold-2 MUST 6: the OCaml checkpoint carries no lifetime realized/unrealized.
+  // A null is "—", never +$0.00; its pnl_tracker SESSION figure is shown as such.
+  function dxPnl(value, session) {
+    if (value != null) return el("span", { cls: pnlCls(value), text: App.fmtUSDDelta(value / 100) });
+    if (session != null) return el("span", { cls: pnlCls(session), text: App.fmtUSDDelta(session / 100) + " (session)" });
+    return el("span", { cls: "muted", text: "—", title: "not in this checkpoint" });
+  }
+
   function renderDxStrategies(strategies) {
     const root = document.getElementById("paper-trading-dx-mount");
     if (!root) return;
@@ -671,12 +679,14 @@
       columns: [
         { key: "strategy",              label: "Strategy",    render: r => el("strong", { text: String(r.strategy || "") }) },
         { key: "nav_cents",             label: "NAV",         render: r => el("span", { text: fmtCents(r.nav_cents) }) },
-        { key: "realized_pnl_cents",    label: "Realized P&L", render: r => el("span", { cls: pnlCls(r.realized_pnl_cents), text: App.fmtUSDDelta((r.realized_pnl_cents || 0) / 100) }) },
-        { key: "unrealized_pnl_cents",  label: "Unrealized",  render: r => el("span", { cls: pnlCls(r.unrealized_pnl_cents), text: App.fmtUSDDelta((r.unrealized_pnl_cents || 0) / 100) }) },
+        { key: "realized_pnl_cents",    label: "Realized P&L", render: r => dxPnl(r.realized_pnl_cents, r.session_realized_pnl_cents) },
+        { key: "unrealized_pnl_cents",  label: "Unrealized",  render: r => dxPnl(r.unrealized_pnl_cents, r.session_unrealized_pnl_cents) },
         { key: "cumulative_fees_cents", label: "Fees",
-          render: r => el("span", { cls: "muted",
-            title: "exchange fees charged; gross " + App.fmtUSDDelta((r.gross_pnl_cents || 0) / 100),
-            text: fmtCents(r.cumulative_fees_cents || 0) }) },
+          render: r => r.cumulative_fees_cents == null
+            ? el("span", { cls: "muted", text: "—", title: "not in this checkpoint" })
+            : el("span", { cls: "muted",
+              title: "exchange fees charged" + (r.gross_pnl_cents == null ? "" : "; gross " + App.fmtUSDDelta(r.gross_pnl_cents / 100)),
+              text: fmtCents(r.cumulative_fees_cents) }) },
         { key: "n_positions", label: "Pos" },
         { key: "age_s",       label: "Age",
           render: r => {

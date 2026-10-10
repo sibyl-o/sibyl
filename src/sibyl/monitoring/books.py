@@ -30,14 +30,22 @@ effect on any book; the label says so until PO6. What each trader DOES read:
 - ``data_quality_only``: the per-domain data-quality halt, through
   ``RiskManager.check_signal`` (``risk/data_quality_halt.py``): the LiveTrader books whose
   strategy emits signals, the Alpaca account's LiveTrader (``sibyl-equities-paper``) and
-  the copy trader. That halt only LOGS unless the book's config sets
-  ``[risk] enforce_data_quality_halt = true`` (:func:`dq_halt_mode`); no book's does
-  today, and the copy trader's RiskManager never reads the flag;
+  the copy trader. That halt only LOGS unless the trader's MERGED config cascade
+  (``load_config``: ``/etc/sibyl/config.toml``, the user config, ``./sibyl.toml``,
+  ``--config``, ``SIBYL_CONFIG``) sets ``[risk] enforce_data_quality_halt = true``
+  (:func:`dq_halt_mode`; "unknown" when a source cannot be read); none did when
+  measured, and the copy trader's RiskManager never reads the flag;
 - ``ipc_halt_json``: the IPC ``/tmp/sibyl-dx/halt.json`` (``ocaml/lib/trading/trader.ml``),
   which the ChatOps ``/halt`` consumer writes (``risk/halt_consumer.py``): DX;
 - ``none``: no halt file at all: the econ market maker and VRP scripts (no RiskManager),
   and the six value-ledger books, whose strategy is headless (``equities_value.py``
   returns no signal, so nothing reaches ``check_signal``).
+
+``latch`` records what the book persists of its kill switch (fold-2): its state file's
+latch, ``none`` (the econ market maker and VRP: a constant block, never set), or
+``unpersisted`` (the Alpaca account's LiveTrader keeps it in-process). The latch is
+TRI-STATE on every page (:func:`book_latch`, :func:`kill_switch_status`): HALTED, ARMED,
+unknown, or "no kill switch", never ARMED for a latch the file does not carry.
 
 ``tests/unit/monitoring/test_dashboard_books.py`` ties each value to the book's unit and
 fails if a new reader of any of these files appears without a table edit.
@@ -106,6 +114,26 @@ NO_STATE_FILE = "state file missing"
 #: The directory the gmk-only configs live in (``/etc/sibyl/*.toml``); tests point it
 #: elsewhere.
 ETC_SIBYL = Path("/etc/sibyl")
+#: The checkout every trader unit runs in (``WorkingDirectory``): on gmk, the project
+#: root the dashboard itself runs from, so a trader's ``./sibyl.toml`` is the
+#: dashboard's ``project_root / "sibyl.toml"`` (:func:`dq_halt_mode`).
+DEPLOY_ROOT = "/home/sibyl/sibyl"
+#: :func:`dq_halt_mode` when a config source the trader merges cannot be read here.
+DQ_UNKNOWN = "unknown"
+
+#: What a book persists of its kill switch (fold-2 MUST 5). ``state``: its state file
+#: carries the latch. ``none``: the book has no kill switch (the econ market maker and
+#: VRP scripts write a constant ``kill_switch`` block they never set). ``unpersisted``:
+#: its trader holds one in-process only (the Alpaca account's LiveTrader persists no
+#: checkpoint; its snapshot writer's block is a constant), so the latch is unknown.
+LATCH_STATE = "state"
+LATCH_NONE = "none"
+LATCH_UNPERSISTED = "unpersisted"
+#: A book's kill-switch status as every page shows it (:func:`kill_switch_status`).
+KS_HALTED = "HALTED"
+KS_ARMED = "ARMED"
+KS_UNKNOWN = "unknown"
+KS_NONE = "no kill switch"
 
 
 @dataclass(frozen=True)
@@ -140,6 +168,9 @@ class Book:
     #: False when the book's RiskManager is built without the config's
     #: ``enforce_data_quality_halt`` (the copy trader's), so its DQ halt only logs.
     dq_flag_honoured: bool = True
+    #: What the book persists of its kill switch (:data:`LATCH_STATE` /
+    #: :data:`LATCH_NONE` / :data:`LATCH_UNPERSISTED`); read by :func:`book_latch`.
+    latch: str = LATCH_STATE
 
     @property
     def strategy(self) -> str:
@@ -194,7 +225,7 @@ BOOKS: tuple[Book, ...] = (
          "sibyl-paper-economics", "configs/paper_economics.toml"),
     # scripts/paper_mm_kalshi.py's default path; its MarketMaker uses no RiskManager.
     Book("mm_economics", "economics", "Econ MM", "data/paper_mm_economics_state.json",
-         "sibyl-paper-econ-mm", None, halt_reader=HALT_READER_NONE),
+         "sibyl-paper-econ-mm", None, halt_reader=HALT_READER_NONE, latch=LATCH_NONE),
     Book("futures", "futures", "Futures", "data/paper_futures_state.json",
          "sibyl-paper-futures", "configs/paper_futures.toml"),
     Book("futures_commodity", "futures", "Futures (Commodity/FX)",
@@ -214,7 +245,8 @@ BOOKS: tuple[Book, ...] = (
          "/etc/sibyl/paper_weather_ensemble.toml"),
     # scripts/paper_vrp.py: no RiskManager.
     Book("vrp", "vrp", "VRP Harvest", "data/paper_vrp_state.json",
-         "sibyl-paper-vrp", "/etc/sibyl/paper_vrp.toml", halt_reader=HALT_READER_NONE),
+         "sibyl-paper-vrp", "/etc/sibyl/paper_vrp.toml", halt_reader=HALT_READER_NONE,
+         latch=LATCH_NONE),
     # The config sets no checkpoint_path; copy_cli writes the state itself (copy_cli.py,
     # /opt/sibyl/shared/state, which is the data/ directory on gmk).
     Book("copy_trader", "copy", "Copy trader", "data/paper_copy_trader_state.json",
@@ -229,7 +261,10 @@ BOOKS: tuple[Book, ...] = (
          "data/paper_equities_state.json", "sibyl-equities-snapshot", None,
          venue=BROKER_PAPER,
          trader_units=("sibyl-equities-paper", "sibyl-equities-rebalance"),
-         trader_config="/etc/sibyl/paper-equities-alpaca.toml"),
+         trader_config="/etc/sibyl/paper-equities-alpaca.toml",
+         # The snapshot's kill_switch block is a constant; the LiveTrader's own latch
+         # is never checkpointed (its config sets no checkpoint_path).
+         latch=LATCH_UNPERSISTED),
     _ledger("30d", "sibyl-paper-equities-30d", "configs/paper_equities_30d.toml",
             "equities_value_30d_ledger.json"),
     _ledger("60d", "sibyl-paper-equities-60d", "configs/paper_equities_60d.toml",
@@ -320,33 +355,142 @@ NOT_BOOK_UNITS: dict[str, str] = {
 }  # fmt: skip
 
 
-def risk_config(book: Book, project_root: Path) -> dict[str, Any] | None:
-    """The ``[risk]`` section of the config the book's halt-reading process runs, or
-    None when there is none or it cannot be read."""
-    path = book.config_path(project_root, book.trader_config or book.config)
-    if path is None:
+def _unit_scopes(unit: str, project_root: Path) -> list[tuple[str, list[Path]]]:
+    """The unit's committed files per scope (``deploy/systemd-user``, ``deploy/systemd``),
+    each its main file then its drop-ins in systemd order."""
+    out: list[tuple[str, list[Path]]] = []
+    for scope in ("deploy/systemd-user", "deploy/systemd"):
+        main = project_root / scope / f"{unit}.service"
+        if main.is_file():
+            drop_ins = sorted((project_root / scope / f"{unit}.service.d").glob("*.conf"))
+            out.append((scope, [main, *drop_ins]))
+    return out
+
+
+def _directives(paths: list[Path]) -> dict[str, list[str]]:
+    """``WorkingDirectory`` / ``Environment`` / ``EnvironmentFile`` / ``User`` values."""
+    out: dict[str, list[str]] = {}
+    for path in paths:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.strip().partition("=")
+            if sep and key in ("WorkingDirectory", "Environment", "EnvironmentFile", "User"):
+                out.setdefault(key, []).append(value.strip())
+    return out
+
+
+def _sibyl_config_from_unit(d: dict[str, list[str]]) -> tuple[bool, str | None]:
+    """(resolved, value) of ``SIBYL_CONFIG`` as the unit's process sees it. systemd
+    reads ``EnvironmentFile=`` after ``Environment=`` and lets the files override it,
+    the later file winning; an env file is read for that ONE key only (never another
+    line). Unresolved: a required env file is missing, or any env file is unreadable."""
+    value: str | None = None
+    for assignment in d.get("Environment", []):
+        for token in assignment.split():
+            name, sep, val = token.strip('"').partition("=")
+            if sep and name == "SIBYL_CONFIG":
+                value = val
+    for entry in d.get("EnvironmentFile", []):
+        optional = entry.startswith("-")
+        name = entry.lstrip("-")
+        path = (
+            ETC_SIBYL / name.removeprefix("/etc/sibyl/")
+            if name.startswith("/etc/sibyl/")
+            else Path(name)
+        )
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            if optional:
+                continue
+            return False, None
+        except OSError:
+            return False, None
+        for line in lines:
+            key, sep, val = line.strip().removeprefix("export ").partition("=")
+            if sep and key.strip() == "SIBYL_CONFIG":
+                value = val.strip().strip('"').strip("'")
+    return True, value
+
+
+def _trader_config_sources(book: Book, project_root: Path) -> list[Path] | None:
+    """The config files the book's trader merges, in ``load_config`` order
+    (``loader.py``): ``/etc/sibyl/config.toml``, the user config, ``./sibyl.toml`` in
+    its ``WorkingDirectory``, its ``--config``, ``SIBYL_CONFIG``. None when one of them
+    cannot be resolved from here: the unit is not in ``deploy/``, its scopes disagree,
+    it runs outside :data:`DEPLOY_ROOT` or as another user, or an env file is unreadable.
+    """
+    from sibyl.config import loader
+
+    unit = book.trader_units[0] if book.trader_units else book.unit
+    scopes = _unit_scopes(unit, project_root)
+    if not scopes:
         return None
-    try:
-        cfg = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+    seen: set[tuple[tuple[str, ...], str | None]] = set()
+    for scope, files in scopes:
+        d = _directives(files)
+        # A user-scope unit runs as its manager's user; a system one as User=. Both
+        # must be sibyl, the dashboard's own user, so the user config is the same file.
+        users = d.get("User", [])
+        run_as = users[-1] if users else (None if scope.endswith("-user") else "root")
+        if run_as not in (None, "sibyl"):
+            return None
+        resolved, value = _sibyl_config_from_unit(d)
+        if not resolved:
+            return None
+        seen.add((tuple(d.get("WorkingDirectory", [])[-1:]), value))
+    if len(seen) != 1:
+        return None  # the scopes would merge different sources
+    ((cwd, sibyl_config),) = seen
+    if cwd != (DEPLOY_ROOT,):
         return None
-    risk = cfg.get("risk")
-    return risk if isinstance(risk, dict) else {}
+    system = ETC_SIBYL / loader._SYSTEM_CONFIG.name
+    sources = [system, loader._USER_CONFIG, project_root / loader._PROJECT_CONFIG.name]
+    explicit = book.config_path(project_root, book.trader_config or book.config)
+    if explicit is not None:
+        sources.append(explicit)
+    if sibyl_config:
+        sources.append(
+            ETC_SIBYL / sibyl_config.removeprefix("/etc/sibyl/")
+            if sibyl_config.startswith("/etc/sibyl/")
+            else Path(sibyl_config)
+            if Path(sibyl_config).is_absolute()
+            else project_root / sibyl_config
+        )
+    return sources
 
 
 def dq_halt_mode(book: Book, project_root: Path) -> str | None:
     """Whether the book's data-quality halt STOPS a signal (:data:`DQ_ENFORCED`) or only
-    logs one (:data:`DQ_LOGGED_ONLY`); None for a book that reads no DQ halt, or whose
-    config cannot be read. ``enforce_data_quality_halt`` defaults to False
-    (``RiskConfig``), and the copy trader's RiskManager never reads it."""
+    logs one (:data:`DQ_LOGGED_ONLY`); None for a book that reads no DQ halt.
+
+    The flag is resolved the way the trader builds it (fold-2 MUST 3): ``sibyl run
+    --config X`` takes ``RiskConfig`` from ``load_config``'s MERGED cascade, so a
+    ``[risk] enforce_data_quality_halt`` in any source counts, the last one that sets it
+    winning; unset, it defaults to False. A source this process cannot read, or a unit
+    whose sources it cannot resolve, is :data:`DQ_UNKNOWN`, never a default "logged
+    only". The copy trader's RiskManager never reads the flag.
+    """
     if book.halt_reader != HALT_READER_DQ:
         return None
     if not book.dq_flag_honoured:
         return DQ_LOGGED_ONLY
-    risk = risk_config(book, project_root)
-    if risk is None:
-        return None
-    return DQ_ENFORCED if risk.get("enforce_data_quality_halt") is True else DQ_LOGGED_ONLY
+    sources = _trader_config_sources(book, project_root)
+    if sources is None:
+        return DQ_UNKNOWN
+    value: Any = False
+    for path in sources:
+        try:
+            cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            continue  # load_config skips a missing source too
+        except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+            return DQ_UNKNOWN
+        risk = cfg.get("risk")
+        if isinstance(risk, dict) and "enforce_data_quality_halt" in risk:
+            value = risk["enforce_data_quality_halt"]
+    if not isinstance(value, bool):
+        return DQ_UNKNOWN
+    return DQ_ENFORCED if value else DQ_LOGGED_ONLY
 
 
 def kill_switch_triggered(raw: Any) -> bool | None:
@@ -370,6 +514,26 @@ def kill_switch_triggered(raw: Any) -> bool | None:
     return any(bool(f) for f in flags)
 
 
+def book_latch(book: Book, raw: Any) -> bool | None:
+    """The book's own kill-switch latch, TRI-STATE (fold-2 MUST 5): True latched, False
+    armed, None unknown. A book that persists no latch (:data:`LATCH_NONE`,
+    :data:`LATCH_UNPERSISTED`) is None whatever its file's constant block says."""
+    if book.latch != LATCH_STATE:
+        return None
+    return kill_switch_triggered(raw)
+
+
+def kill_switch_status(book: Book, latch: bool | None) -> str:
+    """The status every page shows: :data:`KS_HALTED`, :data:`KS_ARMED`,
+    :data:`KS_UNKNOWN` (a latch the file does not carry) or :data:`KS_NONE`. Never
+    ARMED for an unknown latch or a book with no kill switch."""
+    if book.latch == LATCH_NONE:
+        return KS_NONE
+    if latch is None:
+        return KS_UNKNOWN
+    return KS_HALTED if latch else KS_ARMED
+
+
 def _num(value: Any) -> float | None:
     if isinstance(value, int | float) and not isinstance(value, bool):
         return float(value)
@@ -381,13 +545,40 @@ def _num(value: Any) -> float | None:
     return None
 
 
-def position_exposure_cents(pos: Any) -> int | None:
+def position_is_open(pos: Any) -> bool:
+    """Whether a position is open, in its writer's shape: a nonzero ``quantity`` /
+    ``net_yes`` / ``shares`` or bare count, or a nonzero ``market_value_cents`` (the
+    Alpaca snapshot truncates a fractional ``qty`` to an int, so a 0.5-share holding is
+    written as quantity 0 beside its market value: ``paper_equities.py``)."""
+    if isinstance(pos, dict):
+        return any(
+            _num(pos.get(k)) for k in ("quantity", "net_yes", "shares", "market_value_cents")
+        )
+    return bool(_num(pos)) if not isinstance(pos, bool) else False
+
+
+def mm_never_sold(state: Any) -> bool:
+    """Whether the econ market maker's file can size its positions at all (fold-2 MUST
+    1): only while it has never filled a sell. Its writer (``paper_mm_kalshi.py``
+    ``_process_fills``) never reduces ``cost_cents`` on a partial sell, zeroes it at
+    ``net_yes <= 0``, and recomputes ``avg_entry_cents`` from that stale cost on a
+    rebuy: buy 10@40, sell 5, buy 5@60 writes cost 700 / avg 70 for a true basis of
+    500, a state indistinguishable from a fresh 10@70. ``ask_fills`` counts every
+    sell from 0 (its fresh state), so 0 proves every position is a pure buy."""
+    value = state.get("ask_fills") if isinstance(state, dict) else None
+    return isinstance(value, int) and not isinstance(value, bool) and value == 0
+
+
+def position_exposure_cents(pos: Any, *, mm_never_sold: bool = False) -> int | None:
     """One position's gross exposure in cents, read in its WRITER's shape; None when
     the file does not carry what sizing it needs (never a guessed price or x1).
 
     - the Alpaca snapshot: its own ``market_value_cents``; an exported
       ``notional_cents`` likewise;
-    - the econ market maker: ``cost_cents`` (else ``net_yes`` x ``avg_entry_cents``);
+    - the econ market maker: a flat position is 0; an open one is sized only in a book
+      that has never sold (``mm_never_sold``, from :func:`mm_never_sold`) and only when
+      ``cost_cents == net_yes x avg_entry_cents`` to the writer's float rounding; every
+      other state (a short, a reduced long, a reduce-then-rebuy) is unknown;
     - a value ledger holding: ``shares`` x its dollar mark (else ``entry_price``);
     - a PnLTracker or OCaml position: ``quantity`` x its cents price (``avg_price_cents``
       / ``entry_price_cents`` / ``price_cents``, else the first FIFO fill's) x its
@@ -404,11 +595,15 @@ def position_exposure_cents(pos: Any) -> int | None:
             v = _num(pos[key])
             return None if v is None else int(abs(round(v)))
     if "net_yes" in pos:
-        cost = _num(pos.get("cost_cents"))
-        if cost is not None:
-            return int(abs(round(cost)))
-        qty, avg = _num(pos.get("net_yes")), _num(pos.get("avg_entry_cents"))
-        return None if qty is None or avg is None else int(abs(round(qty * avg)))
+        qty = _num(pos.get("net_yes"))
+        if qty == 0:
+            return 0
+        avg, cost = _num(pos.get("avg_entry_cents")), _num(pos.get("cost_cents"))
+        if not mm_never_sold or qty is None or qty < 0 or avg is None or cost is None:
+            return None
+        if abs(cost - qty * avg) > 0.5:
+            return None
+        return int(round(cost))
     if "shares" in pos:
         shares = _num(pos.get("shares"))
         mark = _num(pos.get("mark") or pos.get("mark_price") or pos.get("entry_price"))

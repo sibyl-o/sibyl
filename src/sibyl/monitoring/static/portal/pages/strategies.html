@@ -33,6 +33,10 @@
   .pill.halted { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
     border-radius: 3px; white-space: nowrap;
     color: var(--breach); background: rgba(229,83,75,.12); }
+  /* B1 fold-2: a latch the file does not carry, or a book with no kill switch. */
+  .pill.unknown { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
+    border-radius: 3px; white-space: nowrap;
+    color: var(--muted); background: rgba(140,150,165,.12); }
   /* B1: a retired book is RETIRED, never ARMED; a book's tags and halt note. */
   .pill.retired { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
     border-radius: 3px; white-space: nowrap;
@@ -84,13 +88,16 @@
   // Synchronously paint a READING state before data arrives so the page is
   // never silently blank (recipe rule §4 / visual-audit contract).
   // Data calls renderHero() again with real values.
-  const _h = { armed: null, halted: null, pnl7d: null, total: null, fills: null };
+  const _h = { armed: null, halted: null, other: null, pnl7d: null, total: null, fills: null };
+  // B1 fold-2: a book's kill-switch status is the server's (HALTED / ARMED / unknown /
+  // "no kill switch"), never ARMED for a latch its file does not carry.
+  const ksStatus = s => s.kill_switch_status || (s.halted ? "HALTED" : "ARMED");
 
   function renderHero() {
     const mount = document.getElementById("strat-hero");
     if (!mount) return;
 
-    const armed = _h.armed, halted = _h.halted, pnl7d = _h.pnl7d;
+    const armed = _h.armed, halted = _h.halted, other = _h.other || 0, pnl7d = _h.pnl7d;
 
     // ── left: verdict ──
     let state, sub, dotCls, accentVar;
@@ -99,7 +106,7 @@
       sub     = "loading strategy state";
       dotCls  = "mute";
       accentVar = "var(--muted)";
-    } else if (armed === 0 && halted === 0) {
+    } else if (armed === 0 && halted === 0 && other === 0) {
       // Panel fix (PR #1281): zero strategies reporting is NOT "all armed" —
       // the strategy daemon is likely down. Degraded, not falsely healthy.
       state   = "NO STRATEGIES";
@@ -108,9 +115,15 @@
       accentVar = "var(--warn-c)";
     } else if (halted > 0) {
       state   = "HALTED";
-      sub     = halted + " of " + (armed + halted) + " strateg" + (halted === 1 ? "y" : "ies") + " halted — review required";
+      sub     = halted + " of " + (armed + halted + other) + " strateg" + (halted === 1 ? "y" : "ies") + " halted — review required";
       dotCls  = "fail";
       accentVar = "var(--breach)";
+    } else if (other > 0) {
+      // Not every book's latch is readable: never "ALL ARMED" (neutral ink).
+      state   = "NONE LATCHED";
+      sub     = armed + " armed · " + other + " with no readable kill switch";
+      dotCls  = "mute";
+      accentVar = "var(--muted)";
     } else {
       state   = "ALL ARMED";
       sub     = (armed + halted) + " strateg" + ((armed + halted) === 1 ? "y" : "ies") + " · 0 halted";
@@ -187,8 +200,9 @@
   // ── strip + table render ──────────────────────────────────────────────────
   function renderPage(strategies) {
     const total   = strategies.length;
-    const halted  = strategies.filter(s => s.halted).length;
-    const armed   = total - halted;
+    const halted  = strategies.filter(s => ksStatus(s) === "HALTED").length;
+    const armed   = strategies.filter(s => ksStatus(s) === "ARMED").length;
+    const other   = total - halted - armed;
     const fills   = strategies.reduce((acc, s) => acc + (s.n_filled || 0), 0);
 
     // sumOrNullNonZero: treat all-zero window as untracked (paper books emit 0
@@ -204,6 +218,7 @@
     // feed the hero verdict cache and repaint
     _h.armed  = armed;
     _h.halted = halted;
+    _h.other  = other;
     _h.pnl7d  = pnl7d;
     _h.total  = total;
     _h.fills  = fills;
@@ -213,7 +228,7 @@
     const tbl = document.getElementById("strategies-table");
     if (!tbl) return;
 
-    const rows = strategies.map(s => ({ ...s, halted_str: s.halted ? "HALTED" : "ARMED" }));
+    const rows = strategies.map(s => ({ ...s, halted_str: ksStatus(s) }));
     W.DenseTable.render(tbl, {
       rows,
       pageSize: 50,
@@ -238,7 +253,7 @@
           // audit asserts min_count 5 on both. Class names are NOT changed;
           // colors are overridden via page-private CSS above.
           key: "halted_str", label: "State",
-          render: s => `<span class="pill ${s.halted ? 'halted' : 'armed'}">${App.escapeHtml(s.halted_str)}</span>`,
+          render: s => `<span class="pill ${s.halted_str === 'HALTED' ? 'halted' : s.halted_str === 'ARMED' ? 'armed' : 'unknown'}">${App.escapeHtml(s.halted_str)}</span>`,
         },
         {
           key: "n_filled", label: "Fills", num: true,

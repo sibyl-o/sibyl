@@ -125,7 +125,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sibyl_open_positions_count{domain=~\"$domain\"}",
-          "legendFormat": "{{domain}}",
+          "legendFormat": "{{domain}} / {{book}}",
           "instant": true,
           "refId": "A"
         }
@@ -171,7 +171,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sibyl_heartbeat_age_seconds{domain=~\"$domain\"}",
-          "legendFormat": "{{domain}}",
+          "legendFormat": "{{domain}} / {{book}}",
           "instant": true,
           "refId": "A"
         }
@@ -217,7 +217,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sibyl_gross_exposure_usd{domain=~\"$domain\"}",
-          "legendFormat": "{{domain}}",
+          "legendFormat": "{{domain}} / {{book}}",
           "instant": true,
           "refId": "A"
         }

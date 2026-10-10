@@ -392,7 +392,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sibyl_gross_exposure_usd{domain=~\".+\"}",
-          "legendFormat": "{{domain}}",
+          "legendFormat": "{{domain}} / {{book}}",
           "instant": true,
           "refId": "A"
         }
@@ -519,7 +519,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sibyl_heartbeat_age_seconds{domain=~\".+\"}",
-          "legendFormat": "{{domain}}",
+          "legendFormat": "{{domain}} / {{book}}",
           "instant": true,
           "refId": "A"
         }

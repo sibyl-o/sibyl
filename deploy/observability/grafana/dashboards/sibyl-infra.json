@@ -340,7 +340,7 @@
         {
           "datasource": { "type": "prometheus", "uid": "prometheus" },
           "expr": "sibyl_heartbeat_age_seconds",
-          "legendFormat": "{{domain}}",
+          "legendFormat": "{{domain}} / {{book}}",
           "refId": "A"
         }
       ],

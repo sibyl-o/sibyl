@@ -741,6 +741,8 @@ table.dense .truncate {
 .pill.deprecated { background: rgba(112, 112, 128, 0.15); color: var(--muted); }
 .pill.halted { background: rgba(255, 61, 113, 0.15); color: var(--red); }
 .pill.armed { background: rgba(0, 214, 143, 0.15); color: var(--green); }
+/* B1 fold-2: a latch the file does not carry, or a book with no kill switch. */
+.pill.unknown { background: rgba(112, 112, 128, 0.15); color: var(--muted); }
 .pill.pending { background: rgba(255, 170, 0, 0.15); color: var(--amber); }
 .pill.approved { background: rgba(0, 214, 143, 0.15); color: var(--green); }
 .pill.rejected { background: rgba(255, 61, 113, 0.15); color: var(--red); }
