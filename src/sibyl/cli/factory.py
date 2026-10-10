@@ -4889,40 +4889,13 @@ def _populate_fomc_meetings():
     (typically ~6 months ahead). Add a new year here AND extend any
     upper-bound check below.
     """
-    from datetime import date
+    # The dates live in the economics domain (2026-10-10), so the live trader's
+    # universe filter reads the same announcement days as this settler.
+    from sibyl.domains.economics.release_calendar import FOMC_MEETINGS
 
     if 2026 in _FOMC_MEETINGS:
         return
-    _FOMC_MEETINGS[2026] = [
-        date(2026, 1, 28),
-        date(2026, 3, 18),
-        date(2026, 4, 29),
-        date(2026, 6, 17),
-        date(2026, 7, 29),
-        date(2026, 9, 16),
-        date(2026, 10, 28),
-        date(2026, 12, 9),
-    ]
-    _FOMC_MEETINGS[2027] = [
-        date(2027, 1, 27),
-        date(2027, 3, 17),
-        date(2027, 4, 28),
-        date(2027, 6, 16),
-        date(2027, 7, 28),
-        date(2027, 9, 22),
-        date(2027, 11, 3),
-        date(2027, 12, 15),
-    ]
-    _FOMC_MEETINGS[2028] = [
-        date(2028, 1, 26),
-        date(2028, 3, 22),
-        date(2028, 5, 3),
-        date(2028, 6, 14),
-        date(2028, 7, 26),
-        date(2028, 9, 20),
-        date(2028, 11, 1),
-        date(2028, 12, 13),
-    ]
+    _FOMC_MEETINGS.update({year: list(days) for year, days in FOMC_MEETINGS.items()})
 
 
 # Latest year for which FOMC dates are baked in. When a contract for a

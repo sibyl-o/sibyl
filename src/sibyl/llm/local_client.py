@@ -217,6 +217,8 @@ class OllamaClient:
             self._num_ctx = int(_os.environ.get("SIBYL_OLLAMA_NUM_CTX", str(DEFAULT_NUM_CTX)))
         except ValueError:
             self._num_ctx = DEFAULT_NUM_CTX
+        if self._num_ctx <= 0:  # PR #2530 review: 0 or negative is not a context size
+            self._num_ctx = DEFAULT_NUM_CTX
         if base_url is None:
             base_url = _os.environ.get("SIBYL_OLLAMA_URL", "http://localhost:11434")
         if read_timeout is None:

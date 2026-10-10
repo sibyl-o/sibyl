@@ -489,3 +489,13 @@ class TestCheckAvailable:
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
             result = OllamaClient().check_available()
         assert result is None
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"), [("16384", 16384), ("0", 12_288), ("-5", 12_288), ("abc", 12_288)]
+)
+def test_num_ctx_env_override_falls_back_on_invalid_values(monkeypatch, env, expected) -> None:
+    from sibyl.llm.local_client import OllamaClient
+
+    monkeypatch.setenv("SIBYL_OLLAMA_NUM_CTX", env)
+    assert OllamaClient(base_url="http://localhost:11434")._num_ctx == expected
