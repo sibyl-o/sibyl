@@ -67,8 +67,8 @@ journals (local, read-only).
     when an existing root has no usable state;
   - every ``TRIP_EVERY`` requests, since the run started;
   - and once more after the last request, even when the run is stopping.
-- That window is for STICKY lines. SKIP lines count only in the last ``SKIP_LOOKBACK`` (2 h)
-  before a check (2026-10-11). Over the whole window, the settler's routine morning NWS timeouts
+- That window is for STICKY lines. SKIP lines count only from ``SKIP_LOOKBACK`` (2 h) before a
+  check's start (2026-10-11). Over the whole window, the settler's routine morning NWS timeouts
   skipped the 17:18Z run on 4 of 5 days, and day 10-07 nearly aged out unacquired.
 - A POSITIVE CONTROL requires each book to have logged ≥ 1 line in the LAST 30 minutes,
   whatever the counting window.
@@ -179,7 +179,8 @@ MAX_CATCHUP = 10
 PRECHECK_FIRST = timedelta(hours=6)
 PRECHECK_CAP = timedelta(hours=26)
 CONTROL_LOOKBACK = timedelta(minutes=30)
-#: SKIP-class lines count only in the last 2 h before a check (operator, 2026-10-11). An NWS
+#: SKIP-class lines count only from 2 h before a check's start (one logged while the check reads
+#: the journals counts too: it is the freshest evidence) (operator, 2026-10-11). An NWS
 #: timeout or 5xx is routine (skip lines in 4 of the 5 daily windows 10-06..10-10, during the
 #: settler's 05:40-15:01Z fetches), and one hours before a 17:18Z run says nothing about
 #: api.weather.gov now, a host this capture never calls. Counted over the whole window, they
