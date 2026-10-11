@@ -1886,3 +1886,28 @@ def test_a_byte_array_message_is_decoded_and_classified_end_to_end(monkeypatch):
     monkeypatch.setattr(cap.subprocess, "run", run)
     row = cap.gmk_tripwire(NOW - timedelta(minutes=5), NOW - timedelta(minutes=30))
     assert row == {u: (2, 0, 1) for u in UNITS}  # journald's byte-array form: still a skip
+
+
+@pytest.mark.parametrize(
+    ("timeout_age_min", "skips"),
+    [(119.9, True), (120.1, False), (600, False)],
+)
+def test_a_skip_line_counts_only_in_the_last_two_hours(monkeypatch, timeout_age_min, skips):
+    """2026-10-11 (operator: loosen the rule). An NWS timeout hours before the check no longer
+    skips the run; one inside the last 2 h still does. Pinned at the bound from both sides."""
+    timeout = _nws("")  # the async backend's empty-text timeout: a SKIP-class line
+    entries = [(cap._us(NOW - timedelta(minutes=timeout_age_min)), timeout)] + _entries(5)
+    monkeypatch.setattr(cap, "journal_json", lambda unit, since: entries)
+    # A precheck over the 26 h window, as at 17:18Z after a morning of settler fetches.
+    row = cap.gmk_tripwire(NOW - timedelta(hours=26), NOW - cap.CONTROL_LOOKBACK)
+    assert all(v[2] == (1 if skips else 0) for v in row.values()), row
+    assert all(v[1] == 0 for v in row.values()), row
+
+
+def test_a_sticky_line_still_counts_over_the_whole_window(monkeypatch):
+    """The loosening is SKIP-only: a possible block 20 h ago still fires the tripwire."""
+    sticky = _sl("IEM fallback failed for KMDW/2026-10-02")
+    entries = [(cap._us(NOW - timedelta(hours=20)), sticky)] + _entries(5)
+    monkeypatch.setattr(cap, "journal_json", lambda unit, since: entries)
+    row = cap.gmk_tripwire(NOW - timedelta(hours=26), NOW - cap.CONTROL_LOOKBACK)
+    assert all(v[1] == 1 and v[2] == 0 for v in row.values()), row
