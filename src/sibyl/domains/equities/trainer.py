@@ -1015,6 +1015,10 @@ class EquitiesModelTrainer:
                     expanding_window=cfg.expanding_window,
                     use_causal=cfg.use_causal,
                     quality_gate_pct=cfg.quality_gate_pct,
+                    # The run's validation window carries to its siblings: without it a
+                    # `--val-years 3` run trained 252d siblings at the default 1 year, which
+                    # refuses (PurgeInfeasibleError) and the except below swallows (#2531).
+                    val_years=cfg.val_years,
                     multi_horizon=False,  # prevent recursion
                 )
                 sibling_trainer = EquitiesModelTrainer(config=sibling_config)
