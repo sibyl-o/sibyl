@@ -67,6 +67,9 @@ journals (local, read-only).
     when an existing root has no usable state;
   - every ``TRIP_EVERY`` requests, since the run started;
   - and once more after the last request, even when the run is stopping.
+- That window is for STICKY lines. SKIP lines count only from ``SKIP_LOOKBACK`` (2 h) before a
+  check's start (2026-10-11). Over the whole window, the settler's routine morning NWS timeouts
+  skipped the 17:18Z run on 4 of 5 days, and day 10-07 nearly aged out unacquired.
 - A POSITIVE CONTROL requires each book to have logged ≥ 1 line in the LAST 30 minutes,
   whatever the counting window.
   - Measured 2026-10-02 over the journals' retention then (from 2026-09-27 14:34 EDT, about
@@ -176,6 +179,14 @@ MAX_CATCHUP = 10
 PRECHECK_FIRST = timedelta(hours=6)
 PRECHECK_CAP = timedelta(hours=26)
 CONTROL_LOOKBACK = timedelta(minutes=30)
+#: SKIP-class lines count only from 2 h before a check's start (one logged while the check reads
+#: the journals counts too: it is the freshest evidence) (operator, 2026-10-11). An NWS
+#: timeout or 5xx is routine (skip lines in 4 of the 5 daily windows 10-06..10-10, during the
+#: settler's 05:40-15:01Z fetches), and one hours before a 17:18Z run says nothing about
+#: api.weather.gov now, a host this capture never calls. Counted over the whole window, they
+#: skipped the run almost every day, so days aged out unacquired. STICKY lines (a possible
+#: block) still count over the whole window.
+SKIP_LOOKBACK = timedelta(hours=2)
 URLOPEN_S, JOURNAL_S, DOCKER_S = 60, 30, 60
 TIMEOUT_START_S = 4800  # equal to the unit's TimeoutStartSec (a test pins it)
 DEADLINE_MARGIN_S = 300
@@ -344,16 +355,20 @@ def book_errors(messages: list[str]) -> tuple[int, int]:
 
 
 def gmk_tripwire(count_since: datetime, control_since: datetime) -> dict | None:
-    """Per book: (lines since ``control_since``, STICKY and SKIP lines since ``count_since``),
-    or None if any journal is unreadable."""
+    """Per book: (lines since ``control_since``, STICKY lines since ``count_since``, SKIP lines
+    since the later of ``count_since`` and the check's start less ``SKIP_LOOKBACK``), or None if
+    any journal is unreadable. The check passes ``control_since`` = its start less
+    ``CONTROL_LOOKBACK``, so the skip window is anchored on that, with no extra argument."""
     since = min(count_since, control_since)
     c_us, k_us = _us(count_since), _us(control_since)
+    s_us = max(c_us, _us(control_since + CONTROL_LOOKBACK - SKIP_LOOKBACK))
     out = {}
     for u in UNITS:
         entries = journal_json(u, since)
         if entries is None:
             return None
-        sticky, skip = book_errors([m for ts, m in entries if ts >= c_us])
+        sticky, _ = book_errors([m for ts, m in entries if ts >= c_us])
+        _, skip = book_errors([m for ts, m in entries if ts >= s_us])
         out[u] = (sum(1 for ts, _ in entries if ts >= k_us), sticky, skip)
     return out
 
