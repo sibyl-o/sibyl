@@ -6113,8 +6113,8 @@ class LiveTrader:
         """ISO event date parsed from a contract id, or None if unknown.
 
         Uses the domain registry parser metadata (weather ``target_date``,
-        MLB/NHL ``game_date``). Returns None — the caller keeps the contract,
-        fail-open — when no registry is wired, no parser matches, the
+        MLB/NHL ``game_date``, economics' release calendar). Returns None —
+        the caller keeps the contract, fail-open — when no registry is wired, no parser matches, the
         metadata carries no date, or the date string is malformed. Results
         are cached: the event date encoded in a ticker never changes.
         """
@@ -6126,6 +6126,14 @@ class LiveTrader:
                 meta = self._domain_registry.parse_contract(contract_id)
                 extra = getattr(meta, "extra", None) or {}
                 raw = extra.get("target_date") or extra.get("game_date")
+                if raw is None and getattr(meta, "domain", None) == "economics":
+                    # Economics ids carry year/month, not a date: read the date the
+                    # outcome is determined from the settler's own release calendar
+                    # (2026-10-10: the book was pricing decided Jul–Sep events).
+                    from sibyl.domains.economics.release_calendar import resolution_date
+
+                    resolved = resolution_date(getattr(meta, "contract_type", None), extra)
+                    raw = resolved.isoformat() if resolved is not None else None
                 if isinstance(raw, str):
                     date.fromisoformat(raw)  # validate — raises on garbage
                     event_date = raw

@@ -173,6 +173,10 @@ class _MessagesProxy:
         )
 
 
+#: The context window sent with every request (``SIBYL_OLLAMA_NUM_CTX`` overrides it).
+DEFAULT_NUM_CTX = 12_288
+
+
 class OllamaClient:
     """Drop-in ``anthropic.Anthropic``-shaped client backed by Ollama.
 
@@ -201,8 +205,20 @@ class OllamaClient:
         #   SIBYL_OLLAMA_URL → base_url
         #   SIBYL_OLLAMA_READ_TIMEOUT → read_timeout (seconds)
         #   SIBYL_OLLAMA_CONNECT_TIMEOUT → connect_timeout
+        #   SIBYL_OLLAMA_NUM_CTX → num_ctx (context window, tokens)
         import os as _os
 
+        # Ollama's default context is 4,096 tokens, and it silently TRUNCATES a
+        # longer prompt (keeping only its start). The overnight log review sends
+        # 4.5k-10.3k-token prompts, so 19-22 of 71 units came back unparseable
+        # every night (2026-10-10 triage). 12,288 holds the longest seen plus
+        # the reply.
+        try:
+            self._num_ctx = int(_os.environ.get("SIBYL_OLLAMA_NUM_CTX", str(DEFAULT_NUM_CTX)))
+        except ValueError:
+            self._num_ctx = DEFAULT_NUM_CTX
+        if self._num_ctx <= 0:  # PR #2530 review: 0 or negative is not a context size
+            self._num_ctx = DEFAULT_NUM_CTX
         if base_url is None:
             base_url = _os.environ.get("SIBYL_OLLAMA_URL", "http://localhost:11434")
         if read_timeout is None:
@@ -366,6 +382,7 @@ class OllamaClient:
                 # Ollama caps output by num_predict; map anthropic's
                 # max_tokens onto it. -1 would mean no cap.
                 "num_predict": int(max_tokens),
+                "num_ctx": self._num_ctx,
             },
         }
         url = f"{self._base_url}/api/chat"

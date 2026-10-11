@@ -4868,36 +4868,11 @@ def _make_nhl_settler(db=None):
 
 
 def _expected_economics_release_date(contract_type: str, year: int, month: int):
-    """Hardcoded release-date schedule for economics contracts.
+    """The settler's release gate; the schedule lives in the economics domain, so the
+    live trader's universe filter reads the same dates (2026-10-10)."""
+    from sibyl.domains.economics.release_calendar import expected_release_date
 
-    No existing helper exists. Conservative dates ("definitely-released-by"):
-      cpi      → 13th of month-after the data month
-      payrolls → first Friday of month-after the data month
-
-    Returns datetime.date or None if the contract type is unsupported.
-    """
-    from datetime import date, timedelta
-
-    next_month = month + 1
-    next_year = year
-    if next_month > 12:
-        next_month = 1
-        next_year += 1
-
-    if contract_type == "cpi":
-        return date(next_year, next_month, 13)
-    if contract_type == "payrolls":
-        first = date(next_year, next_month, 1)
-        # weekday(): Mon=0 .. Fri=4 .. Sun=6
-        offset = (4 - first.weekday()) % 7
-        return first + timedelta(days=offset)
-    if contract_type == "gdp":
-        # BEA advance estimate lands ~the 30th of the month after quarter end
-        # (Q2 -> late Jul). 28th is a cheap earliest-attempt pre-filter; the
-        # real gate is the GDPC1 data-presence guard (parquet only has the
-        # quarter's row once BEA publishes and the FRED ingest lands it).
-        return date(next_year, next_month, 28)
-    return None
+    return expected_release_date(contract_type, year, month)
 
 
 # FOMC meeting dates (announcement-day = second day of two-day meeting).
@@ -4914,40 +4889,13 @@ def _populate_fomc_meetings():
     (typically ~6 months ahead). Add a new year here AND extend any
     upper-bound check below.
     """
-    from datetime import date
+    # The dates live in the economics domain (2026-10-10), so the live trader's
+    # universe filter reads the same announcement days as this settler.
+    from sibyl.domains.economics.release_calendar import FOMC_MEETINGS
 
     if 2026 in _FOMC_MEETINGS:
         return
-    _FOMC_MEETINGS[2026] = [
-        date(2026, 1, 28),
-        date(2026, 3, 18),
-        date(2026, 4, 29),
-        date(2026, 6, 17),
-        date(2026, 7, 29),
-        date(2026, 9, 16),
-        date(2026, 10, 28),
-        date(2026, 12, 9),
-    ]
-    _FOMC_MEETINGS[2027] = [
-        date(2027, 1, 27),
-        date(2027, 3, 17),
-        date(2027, 4, 28),
-        date(2027, 6, 16),
-        date(2027, 7, 28),
-        date(2027, 9, 22),
-        date(2027, 11, 3),
-        date(2027, 12, 15),
-    ]
-    _FOMC_MEETINGS[2028] = [
-        date(2028, 1, 26),
-        date(2028, 3, 22),
-        date(2028, 5, 3),
-        date(2028, 6, 14),
-        date(2028, 7, 26),
-        date(2028, 9, 20),
-        date(2028, 11, 1),
-        date(2028, 12, 13),
-    ]
+    _FOMC_MEETINGS.update({year: list(days) for year, days in FOMC_MEETINGS.items()})
 
 
 # Latest year for which FOMC dates are baked in. When a contract for a

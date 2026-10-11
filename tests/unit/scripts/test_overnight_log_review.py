@@ -207,6 +207,26 @@ def test_review_chunks_backend_error_marks_unreviewed_not_clean(log_review_mod) 
         assert "not reviewed" in row["summary"]
 
 
+def test_unparseable_output_is_not_reviewed_and_drives_exit2(log_review_mod) -> None:
+    # A truncated prompt makes the model answer in prose (19-22 of 71 units a night
+    # under Ollama's 4k default context, 2026-10-10). That is not a review: it must
+    # never count as reviewed-and-clean (score 0), and it must be counted as aborted.
+    chunks = {"sibyl-alpha": "log a", "sibyl-beta": "log b"}
+    client = _FakeClient(scripted={"sibyl-alpha": "I could not read the whole log."})
+    rows = {
+        r["service"]: r for r in log_review_mod._review_chunks(chunks, model="m", client=client)
+    }
+    bad, good = rows["sibyl-alpha"], rows["sibyl-beta"]
+    assert bad["anomaly_score"] is None
+    assert bad["parse_error"] is True
+    assert bad["aborted"] is True
+    assert bad["aborted_reason"] == "parse_error"
+    assert "not reviewed" in bad["summary"]
+    # Control: a parseable reply is a review, not an abort.
+    assert good["anomaly_score"] == 0
+    assert not good.get("aborted")
+
+
 def test_run_log_review_backend_down_writes_aborted_and_drives_exit2(
     log_review_mod, tmp_path
 ) -> None:
@@ -244,19 +264,22 @@ def test_run_log_review_backend_down_writes_aborted_and_drives_exit2(
     assert log_review_mod._count_aborted_rows(out) == len(service_rows)
 
 
-def test_review_chunks_genuine_parse_failure_still_scores_zero(log_review_mod) -> None:
+def test_review_chunks_genuine_parse_failure_is_its_own_not_reviewed_reason(log_review_mod) -> None:
     # Regression guard: the backend-error branch must NOT swallow a genuine parse
-    # failure. When the model DID respond (non-empty text) but not with JSON, the
-    # unit WAS reviewed — keep the existing score-0 parse_error label, not the
-    # not-reviewed (None) treatment.
+    # failure: a model that DID respond (non-empty text) but not with JSON keeps its
+    # own parse_error label and reason, never "llm_error". It is NOT a review,
+    # though: the 2026-10-10 triage found every such reply came from a prompt the
+    # 4k context had truncated (19 of 19 parse errors, 0 of 49 normal rows), so it
+    # was scored 0 for a log the model never saw. It is counted as not reviewed.
     chunks = {"sibyl-gamma": "log g"}
     client = _FakeClient({"sibyl-gamma": "I cannot answer in JSON, sorry."})
     rows = log_review_mod._review_chunks(chunks, model="m", client=client)
     assert len(rows) == 1
     row = rows[0]
-    assert row["anomaly_score"] == 0
+    assert row["anomaly_score"] is None
     assert row.get("parse_error") is True
-    assert not row.get("aborted")
+    assert row["aborted"] is True
+    assert row["aborted_reason"] == "parse_error"
 
 
 def test_run_log_review_time_budget_writes_partial_and_no_false_alert(

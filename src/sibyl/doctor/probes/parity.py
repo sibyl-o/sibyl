@@ -122,6 +122,12 @@ def _fetch(db: Any, sql: str, params: tuple[Any, ...]) -> list[dict[str, Any]]:
     if hasattr(db, "transaction"):
         with db.transaction() as conn, conn.cursor() as cur:
             cur.execute(f"SET LOCAL statement_timeout = {int(_QUERY_TIMEOUT_MS)}")
+            # The plan must not hang on table statistics. With alpha_event_ledger's
+            # histogram stale (it ended 08-26 after the ~09-12 stats reset), the
+            # planner chose a rows=1 nested loop for the NFL pairs query and hit the
+            # timeout on 6 of 6 daily digests (10-05..10-10). The hash join it falls
+            # back to ran in 105-108 ms on the same data (2026-10-10 triage).
+            cur.execute("SET LOCAL enable_nestloop = off")
             cur.execute(sql, params)
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
