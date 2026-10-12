@@ -622,8 +622,11 @@ _RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl", "economi
 # interval read as a bound, a city centroid standing in for the venue's named
 # station). Capture runs BEFORE the settler call and is NOT conditioned on its
 # result: a determination that only exists where our settler succeeded is a record
-# of our own successes, not of the venue's verdicts.
-_DETERMINATION_CAPTURE_DOMAINS = frozenset({"weather"})
+# of our own successes, not of the venue's verdicts. Economics since 2026-10-12: its
+# settler decided outcomes from FRED, and KXGDP-26JUL30-T1.5 settled YES here where
+# the venue finalized NO (#2533). Economics is in `_RESULT_RESOLVABLE_DOMAINS`, so its
+# sweep reaches the capture (unlike crypto; see `sibyl/reality/README.md`).
+_DETERMINATION_CAPTURE_DOMAINS = frozenset({"weather", "economics"})
 # Kill switch. Default ON: an instrument that ships disabled is the "not
 # instrumented" state ADR-031 exists to make visible. Set to "0" on a host that
 # must not make the outbound public GET.
@@ -5447,7 +5450,7 @@ class LiveTrader:
 
         Selection, and why each clause is here:
 
-        * ``domain`` must be in ``_DETERMINATION_CAPTURE_DOMAINS`` — weather today.
+        * ``domain`` must be in ``_DETERMINATION_CAPTURE_DOMAINS`` — weather and economics.
         * the candidate pool is the sweep's OPEN contracts **plus a BACKFILL** of
           settled ledger contracts that still carry no usable FINALIZED
           determination. Open rows alone are not enough: a contract leaves that set

@@ -159,6 +159,21 @@ class TestSelection:
         trader._settle_signal_forecasts()
         assert batches == []
 
+    def test_economics_captures(self, monkeypatch):
+        # Economics settled on FRED, and KXGDP-26JUL30-T1.5 went YES here where the venue
+        # finalized NO (#2533): its sweep now asks the venue too, before its settler.
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        econ = "KXCPI-26SEP-T0.2"
+        trader = _weather_trader([_row(econ)], events)
+        trader._process_ledger_domain = lambda: "economics"  # type: ignore[method-assign]
+        trader._forecast_settle_domains = lambda: {"economics"}  # type: ignore[method-assign]
+        trader._settle_signal_forecasts()
+        assert batches == [(econ,)]
+        kinds = [e[0] for e in events]
+        assert kinds.index("capture") < kinds.index("settler")
+
     def test_the_kill_switch_stops_the_capture(self, monkeypatch):
         events: list = []
         batches: list = []
