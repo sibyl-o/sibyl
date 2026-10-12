@@ -732,21 +732,70 @@ def _challenger_events(
     return events, pre_registration, unquoted
 
 
+#: The family's identity θ: weight 1 on the incumbent's logit, 0 on the market's. It is a
+#: member of ``FAMILY_THETAS_V1`` (the grid point w = 0, s = 1); :func:`_incumbent_brier`
+#: checks that at every call.
+_IDENTITY_THETA = (1.0, 0.0)
+
+
+class IdentityThetaError(RuntimeError):
+    """The committed family has no identity θ (1, 0), so the incumbent cannot be scored as
+    the family's identity (ADR-026 amendment 2026-10-08). Never a ValueError, so no
+    per-θ handler swallows it: the round fails loudly instead."""
+
+
+def _cells(rows: list[FitnessRow]) -> list[Any]:
+    """One event's cells, as every scorer here hands them to ``predict_event``: the
+    incumbent's P(YES), the market's mid, and whether the cell is the rest cell."""
+    from sibyl.research import weather_predictor as wp
+
+    return [wp.Cell(r.p_yes, r.mid_yes, r.is_rest) for r in rows]
+
+
+def _incumbent_brier(rows: list[FitnessRow]) -> float:
+    """The incumbent's event Brier in the round's paired inputs: the incumbent AS THE
+    FAMILY'S IDENTITY θ PREDICTS IT (ADR-026 amendment 2026-10-08, #2498).
+
+    ``predict_event`` clips every input to [EPS, 1 − EPS] and renormalizes the priced
+    cells to the mass the rest cell leaves, so the identity departed from the raw
+    incumbent wherever its p < EPS (and, on an over-committed pass, by 1/S). Its tiny
+    gains had an se above ``ZERO_SE_TOL``, so it entered G2's studentized max-stat, where
+    one or two net-negative ones put crit at inf. Scored through the identity itself, the
+    incumbent IS the identity: its gains are exactly 0 and G2 excludes it as zero-se, as
+    designed. Only the same function gives the exact 0 (sigmoid(logit(x)) is not x
+    bitwise). The rest cell keeps the incumbent's mass, unclipped; every θ's predictions,
+    and the baseline challenger's own round score, are untouched. Raises
+    :class:`IdentityThetaError` if the committed family lost its identity θ, and
+    ``predict_event``'s errors for an event it cannot transform (see
+    :func:`score_family_round`)."""
+    from sibyl.research import weather_predictor as wp
+
+    if _IDENTITY_THETA not in wp.FAMILY_THETAS_V1:
+        raise IdentityThetaError(
+            f"the committed family has no identity θ {_IDENTITY_THETA}: the incumbent "
+            "cannot be scored as the family's identity"
+        )
+    q = wp.predict_event(wp.canonical_predictor(*_IDENTITY_THETA), _cells(rows))
+    return _brier([(x, r.label) for x, r in zip(q, rows, strict=True)])
+
+
 def _paired_entry(
     predictor: Any, key: str, rows: list[FitnessRow]
 ) -> tuple[list[Any], list[float], list[Any]]:
     """One event's paired record ``[event, baseline Brier, challenger Brier, cells]``,
-    with θ's cell probabilities and the cells. R2b leaves exactly one YES cell per event,
-    so the cell count is all a climatology floor needs to score a constant forecast on
-    these same events (RSI PR-3b). Raises ``PredictorOutputError`` as ``predict_event``
-    does. The challenger's round and the family matrix both build their rows here."""
+    with θ's cell probabilities and the cells. The baseline is the incumbent as the
+    family's identity scores it (:func:`_incumbent_brier`). R2b leaves exactly one YES
+    cell per event, so the cell count is all a climatology floor needs to score a
+    constant forecast on these same events (RSI PR-3b). Raises ``PredictorOutputError``
+    as ``predict_event`` does. The challenger's round, the family matrix and the live
+    gate all build their rows here."""
     from sibyl.research import weather_predictor as wp
 
-    cells = [wp.Cell(r.p_yes, r.mid_yes, r.is_rest) for r in rows]
+    cells = _cells(rows)
     p = wp.predict_event(predictor, cells)
     entry = [
         key,
-        _brier([(r.p_yes, r.label) for r in rows]),
+        _incumbent_brier(rows),
         _brier([(q, r.label) for q, r in zip(p, rows, strict=True)]),
         len(rows),
     ]
@@ -775,7 +824,16 @@ def score_family_round(
 
     A predictor whose digest does not reproduce, or that fails on an event, gets no row:
     the matrix then covers fewer than K θ, and the gate falls back too (fail-closed).
-    Returns ``{"events": [[key, b_base, n_cells], ...], "b_ch": {digest: [b, ...]}}``.
+    Returns ``{"events": [[key, b_base, n_cells], ...], "b_ch": {digest: [b, ...]}}``,
+    ``b_base`` from :func:`_incumbent_brier`, as each record's.
+
+    The events' ``b_base`` is computed outside the per-θ handler, so an event the
+    identity cannot transform (``predict_event`` raising, e.g. ``EventShapeError`` for an
+    event with no priced cell) RAISES here, named. The round script catches it
+    (``scripts/tournament_round.py``, the family-matrix step): no matrix is recorded, and
+    G2 falls back to Bonferroni over K, the fail-closed direction. No real event reaches
+    it: the loader's guards and :func:`_challenger_events` block every raise path
+    (measured on 96 of 96 event variants across 45 windows, 2026-10-08).
     """
     from sibyl.research import weather_predictor as wp
     from sibyl.research.tournament import _parse_utc
@@ -800,9 +858,7 @@ def score_family_round(
         except (wp.PredictorOutputError, ValueError) as exc:
             logger.error("family matrix: %s has no row: %s", digest[:16], exc)
     return {
-        "events": [
-            [key, _brier([(r.p_yes, r.label) for r in rows]), len(rows)] for key, rows in events
-        ],
+        "events": [[key, _incumbent_brier(rows), len(rows)] for key, rows in events],
         "b_ch": b_ch,
     }
 

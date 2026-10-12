@@ -23,7 +23,8 @@ challenger round does, with the same arguments, plus one (``as_of``, below):
   and the rest-of-ladder cell as the tournament builds it;
 - ``weather_fitness._challenger_events(pop, registered_at)``: events predicted before the
   registration, and events with a priced cell that has no quote, are left out;
-- ``weather_fitness._paired_entry`` per event: the incumbent's and θ's event Brier.
+- ``weather_fitness._paired_entry`` per event: the incumbent's event Brier (as the family's
+  identity θ scores it, ADR-026 amendment 2026-10-08) and θ's.
 
 The one addition is the strictness the ADR-021 gate asks for: an event predicted AT the
 registration instant is excluded too (the round admits it).
