@@ -5664,6 +5664,10 @@ class LiveTrader:
             )
             return
         if not open_rows:
+            # Nothing open, but the BACKFILL still has settled contracts to ask about: a
+            # book whose every forecast settled (an economics list that rotted, #2533) must
+            # not stop the instrument. Gated, budgeted and fail-soft inside (#2538 panel).
+            self._capture_venue_determinations(domain, set())
             return
         full_window = len(open_rows) >= _OPEN_FORECAST_DEFAULT_LIMIT
 

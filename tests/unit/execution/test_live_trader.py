@@ -3301,6 +3301,9 @@ class TestWeatherForecastSettlement:
         trader._process_ledger_domain = lambda: "economics"  # type: ignore[method-assign]
         trader._resolve_alpha_model_identity = lambda _mid: (3, None)  # type: ignore[method-assign]
 
+        # Economics is a capture domain since #2538; this test is about the FRED settler, not
+        # the venue capture (which needs a venue and a database), as for weather above.
+        trader._capture_venue_determinations = lambda *a, **k: None  # type: ignore[method-assign]
         cid = "KXFEDDECISION-26MAR-H0"  # an unfilled Fed-partition forecast
         settled: list = []
 
