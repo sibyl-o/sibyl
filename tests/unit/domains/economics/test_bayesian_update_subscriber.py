@@ -179,6 +179,41 @@ class TestBayesianUpdateSubscriber:
 
         assert not np.allclose(initial, expert.regime_probs)
 
+    def test_the_likelihood_is_taken_at_the_venue_cut_point(self):
+        # The model prices "more than 0.2% (single-decimal)" at 0.25 (venue_terms); the
+        # settled outcome is that event, so the update must use the same cut-point.
+        seen: list[dict] = []
+
+        class RecordingExpert:
+            is_fitted = True
+            regime_probs = np.array([0.5, 0.5])
+
+            def on_observation(self, **kwargs):
+                seen.append(kwargs)
+
+        sub = BayesianUpdateSubscriber(
+            plugin=self._make_mock_plugin(),
+            model=self._make_mock_model({"f0": 0.1}),
+            expert=RecordingExpert(),
+        )
+        for cid in ("KXCPI-26SEP-T0.2", "KXGDP-26OCT30-T1.5", "KXPAYROLLS-26OCT-T50000"):
+            sub.on_settlement(
+                SettlementEvent(
+                    contract_id=cid,
+                    predicted_prob=0.4,
+                    outcome=False,
+                    realized_pnl_cents=0,
+                    side="buy",
+                    domain="economics",
+                    settled_at=datetime.now(UTC),
+                )
+            )
+        assert [(s["indicator"], s["threshold"], s["direction"]) for s in seen] == [
+            ("CPI", 0.25, "above"),
+            ("GDP", 1.55, "above"),
+            ("PAYROLLS", 50.5, "above"),
+        ]
+
     def test_subscriber_ignores_non_economics(self):
         expert = _make_distributional_expert()
         plugin = self._make_mock_plugin()

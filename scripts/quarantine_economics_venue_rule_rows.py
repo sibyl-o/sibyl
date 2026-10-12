@@ -80,7 +80,7 @@ def plan(
         if len(found) != count:
             out["broken"].append((cid, f"found {len(found)} rows, measured {count}"))
             continue
-        moved = [str(r[0]) for r in found if r[2] is not outcome or r[3] != value]
+        moved = [str(r[0]) for r in found if r[2] != outcome or r[3] != value]
         if moved:
             out["broken"].append((cid, f"{len(moved)} row(s) moved off the measured verdict/value"))
             continue

@@ -32,6 +32,7 @@ What this module cannot fix, stated so nobody reads it as fixed:
 
 from __future__ import annotations
 
+import math
 from decimal import ROUND_HALF_UP, Decimal
 
 # Decimal places of the value the source agency publishes and the venue settles on, in
@@ -46,14 +47,34 @@ POINT_STRIKE_TYPES: frozenset[str] = frozenset({"rate_cuts"})
 def published_value(contract_type: str, value: float) -> float:
     """``value`` rounded half-up to the precision the agency publishes.
 
-    A type without a published precision is returned unchanged. ``contract_type`` is
-    matched case-insensitively, so the model's ``indicator`` (``"CPI"``) works too.
+    A type without a published precision, and a non-finite value, are returned
+    unchanged. ``contract_type`` is matched case-insensitively, so the model's
+    ``indicator`` (``"CPI"``) works too. ``float()`` first, so a NumPy scalar (whose
+    NumPy-2 ``repr`` is ``np.float64(…)``) is accepted.
     """
+    value = float(value)
     places = PUBLISHED_DECIMALS.get(contract_type.lower())
-    if places is None:
+    if places is None or not math.isfinite(value):
         return value
     quantum = Decimal(1).scaleb(-places)
     return float(Decimal(repr(value)).quantize(quantum, rounding=ROUND_HALF_UP))
+
+
+def published_cpi_change(curr_index: float, prev_index: float) -> float:
+    """The month-over-month CPI change as BLS publishes it, in percent.
+
+    BLS computes the change from indexes rounded to three decimals (which is what
+    CPIAUCSL carries) and publishes it to one decimal. Doing that arithmetic in binary
+    floating point can land a hair under a tie: 280.000 -> 280.700 is exactly +0.25%,
+    which publishes as 0.3, but the float quotient is 0.24999999999999592 and would
+    publish as 0.2. So the indexes are re-quantized to three decimals and divided in
+    ``Decimal``.
+    """
+    index_quantum = Decimal("0.001")
+    curr = Decimal(repr(float(curr_index))).quantize(index_quantum, rounding=ROUND_HALF_UP)
+    prev = Decimal(repr(float(prev_index))).quantize(index_quantum, rounding=ROUND_HALF_UP)
+    change = (curr - prev) / prev * 100
+    return float(change.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
 def venue_outcome(
@@ -80,10 +101,18 @@ def pricing_threshold(contract_type: str, direction: str | None, threshold: floa
     Half-up rounding to a grid with step ``u`` gives ``round(x) > t`` exactly when
     ``x >= t + u/2``, and ``round(x) < t`` exactly when ``x < t - u/2``, for a strike
     ``t`` on the grid. A continuous model therefore prices the venue's event at the
-    shifted threshold. A type without a published precision is returned unchanged.
+    shifted threshold. The cut-point is computed in ``Decimal`` so ``0.2 - 0.05`` is
+    0.15, not 0.15000000000000002. A type without a published precision is returned
+    unchanged.
+
+    One point is excluded: ``ROUND_HALF_UP`` rounds a tie AWAY from zero, so at a
+    NEGATIVE midpoint (``x = -0.05``) the two sides disagree on that single value. No
+    listed strike reaches it (the parser's strike pattern has no sign), and a
+    continuous model puts no mass on one point.
     """
     places = PUBLISHED_DECIMALS.get(contract_type.lower())
     if places is None:
         return threshold
-    half_unit = 0.5 * 10.0 ** (-places)
-    return threshold - half_unit if direction == "below" else threshold + half_unit
+    half_unit = Decimal(1).scaleb(-places) / 2
+    strike = Decimal(repr(float(threshold)))
+    return float(strike - half_unit if direction == "below" else strike + half_unit)

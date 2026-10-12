@@ -5161,7 +5161,11 @@ def _make_economics_settler():
     from datetime import UTC, datetime
 
     from sibyl.domains.economics.parser import EconomicsContractParser
-    from sibyl.domains.economics.venue_terms import published_value, venue_outcome
+    from sibyl.domains.economics.venue_terms import (
+        published_cpi_change,
+        published_value,
+        venue_outcome,
+    )
     from sibyl.domains.shared.macro_provider import MacroDataProvider
 
     parser = EconomicsContractParser()
@@ -5547,7 +5551,9 @@ def _make_economics_settler():
                 prev = curr - change
                 if prev == 0:
                     continue
-                actual = (change / prev) * 100.0
+                # BLS's own arithmetic on three-decimal indexes, in Decimal: a float
+                # quotient can land a hair under a published tie (venue_terms).
+                actual = published_cpi_change(curr, prev)
 
             # Strict, on the published value: CPI single-decimal, payrolls whole
             # thousands (venue_terms).

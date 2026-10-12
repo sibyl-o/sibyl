@@ -7,18 +7,22 @@ does our rule give the verdict the venue gave, or would give, for this value?
 
 from __future__ import annotations
 
+import math
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from sibyl.domains.economics.model import EconomicsPredictionModel
 from sibyl.domains.economics.parser import EconomicsContractParser
+from sibyl.domains.economics.release_calendar import FOMC_MEETINGS
 from sibyl.domains.economics.venue_terms import (
     POINT_STRIKE_TYPES,
     pricing_threshold,
+    published_cpi_change,
     published_value,
     venue_outcome,
 )
@@ -72,8 +76,8 @@ def _parse(cid: str):
 def test_the_settled_gdp_market_gets_the_venue_verdict():
     record = VENUE_RECORDS["KXGDP-26JUL30-T1.5"]
     meta = _parse("KXGDP-26JUL30-T1.5")
-    # 1.50014 is what GDPC1 levels gave this repo; it recorded YES.
-    observed = 1.500143799414566
+    # What GDPC1 gave this repo (the realized_value on gmk's ledger rows); it recorded YES.
+    observed = 1.5001516732581655
     assert published_value(meta.contract_type, observed) == float(record["expiration_value"])
     verdict = venue_outcome(
         meta.contract_type, meta.extra["direction"], meta.extra["threshold"], observed
@@ -125,12 +129,16 @@ def test_each_series_settles_on_the_venue_rule(cid, actual, yes):
 @pytest.mark.parametrize("direction", ["above", "below"])
 def test_the_model_cut_point_prices_the_event_the_settler_scores(ctype, unit, strikes, direction):
     # The model prices P(x >= cut) (or x < cut); the settler scores the venue rule
-    # on the rounded value. They must be the same event at every x.
+    # on the rounded value. They must be the same event at every x, the cut itself and
+    # its neighbouring floats included.
     for strike in strikes:
         cut = pricing_threshold(ctype, direction, strike)
-        for i in range(-40, 41):
-            x = strike + i * unit / 20 + 1e-7
-            if abs(x - cut) < 1e-6:
+        xs = [strike + i * unit / 20 + 1e-7 for i in range(-40, 41)]
+        xs += [cut, math.nextafter(cut, -math.inf), math.nextafter(cut, math.inf)]
+        for x in xs:
+            if x == cut and cut < 0:
+                # ROUND_HALF_UP's tie at a negative midpoint: the one documented
+                # exception (pricing_threshold's docstring); no listed strike reaches it.
                 continue
             expected = x >= cut if direction == "above" else x < cut
             assert venue_outcome(ctype, direction, strike, x) is expected, (
@@ -143,7 +151,37 @@ def test_the_model_cut_point_prices_the_event_the_settler_scores(ctype, unit, st
 
 def test_a_type_without_a_published_precision_is_unchanged():
     assert pricing_threshold("rate_cuts", "above", 2.0) == 2.0
+    assert pricing_threshold("FED_DECISION", "above", 25.0) == 25.0
     assert published_value("fed_decision", 25.0) == 25.0
+
+
+def test_the_cut_point_carries_no_binary_artifact():
+    # 0.2 - 0.05 in floats is 0.15000000000000002; x = 0.15 publishes as 0.2 (NO on
+    # "below 0.2"), so the cut must be exactly 0.15.
+    assert pricing_threshold("cpi", "below", 0.2) == 0.15
+    assert pricing_threshold("cpi", "above", 0.2) == 0.25
+    assert pricing_threshold("gdp", "above", 1.5) == 1.55
+    assert pricing_threshold("payrolls", "above", 50.0) == 50.5
+
+
+def test_published_value_takes_numpy_scalars_and_passes_non_finite_through():
+    assert published_value("cpi", np.float64(0.25)) == 0.3
+    assert math.isinf(published_value("cpi", math.inf))
+    assert math.isnan(published_value("gdp", math.nan))
+
+
+@pytest.mark.parametrize(
+    ("curr", "prev", "published"),
+    [
+        # Exactly +0.25%: publishes 0.3. The float quotient is 0.24999999999999592.
+        (280.700, 280.000, 0.3),
+        (300.600, 300.000, 0.2),
+        (300.749, 300.000, 0.2),
+        (299.400, 300.000, -0.2),
+    ],
+)
+def test_the_cpi_change_is_computed_the_way_bls_publishes_it(curr, prev, published):
+    assert published_cpi_change(curr, prev) == published
 
 
 def _macro(n: int = 60) -> dict[str, pd.DataFrame]:
@@ -162,7 +200,15 @@ def _macro(n: int = 60) -> dict[str, pd.DataFrame]:
     }
 
 
-def test_the_model_prices_the_shifted_cut_point(monkeypatch):
+@pytest.mark.parametrize(
+    ("cid", "indicator", "cut"),
+    [
+        ("KXCPI-26SEP-T0.2", "CPI", 0.25),
+        ("KXGDP-26OCT30-T1.5", "GDP", 1.55),
+        ("KXPAYROLLS-26OCT-T50000", "PAYROLLS", 50.5),
+    ],
+)
+def test_the_model_prices_the_shifted_cut_point(monkeypatch, cid, indicator, cut):
     model = EconomicsPredictionModel()
     seen: list[tuple] = []
 
@@ -171,13 +217,8 @@ def test_the_model_prices_the_shifted_cut_point(monkeypatch):
         return 0.4
 
     monkeypatch.setattr(model, "_predict_distribution", capture)
-    model.predict(
-        "KXCPI-26SEP-T0.2",
-        _parse("KXCPI-26SEP-T0.2"),
-        macro=_macro(),
-        as_of=datetime(2026, 10, 1, tzinfo=UTC),
-    )
-    assert seen == [("CPI", pytest.approx(0.25), "above")]
+    model.predict(cid, _parse(cid), macro=_macro(), as_of=datetime(2026, 10, 1, tzinfo=UTC))
+    assert seen == [(indicator, cut, "above")]
 
 
 def test_the_curated_list_carries_no_series_the_model_misprices():
@@ -191,3 +232,29 @@ def test_the_curated_list_carries_no_series_the_model_misprices():
         assert meta.contract_type not in POINT_STRIKE_TYPES, cid
         if meta.contract_type != "fed_decision":
             assert meta.extra.get("threshold") is not None, cid
+
+
+def test_each_listed_fed_decision_is_a_meeting_on_the_calendar():
+    # The 07-16 list rotted because hand-listed dates drifted; pin each FOMC ticker's
+    # month to an announcement day in release_calendar.FOMC_MEETINGS.
+    config = tomllib.loads((REPO / "configs" / "paper_economics.toml").read_text())
+    months = {
+        "JAN": 1,
+        "FEB": 2,
+        "MAR": 3,
+        "APR": 4,
+        "MAY": 5,
+        "JUN": 6,
+        "JUL": 7,
+        "AUG": 8,
+        "SEP": 9,
+        "OCT": 10,
+        "NOV": 11,
+        "DEC": 12,
+    }
+    fed = [c for c in config["trader"]["contract_ids"] if c.startswith("KXFEDDECISION-")]
+    assert fed
+    for cid in fed:
+        event = cid.split("-")[1]
+        year, month = 2000 + int(event[:2]), months[event[2:]]
+        assert any(d.month == month for d in FOMC_MEETINGS[year]), cid

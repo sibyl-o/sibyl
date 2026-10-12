@@ -1466,7 +1466,8 @@ class TestEconomicsSettlerGDP:
     def test_gdp_on_the_strike_settles_no_like_the_venue(self, monkeypatch):
         # The venue record: KXGDP-26JUL30-T1.5 finalized "no", expiration_value
         # "1.5" ("more than 1.5" on the one-decimal BEA value). This repo used to
-        # settle it YES because the unrounded 1.50014 >= 1.5.
+        # settle it YES because the unrounded value (1.50015 on gmk's ledger; this
+        # fixture gives 1.50014) is >= 1.5.
         self._pin_today(monkeypatch, 2026, 8, 5)
         macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23487.269)])
         settle = self._patched_settler(monkeypatch, macro)
@@ -1502,12 +1503,19 @@ class TestEconomicsSettlerGDP:
         ]
 
     def test_cpi_rounds_half_up_across_the_strike(self, monkeypatch):
-        # +0.25% publishes as 0.3 (> 0.2, YES); +0.2499% publishes as 0.2 (NO).
+        # +0.25% publishes as 0.3 (> 0.2, YES); +0.2497% publishes as 0.2 (NO).
         self._pin_today(monkeypatch, 2026, 9, 20)
         up = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, 300.75))
         assert up({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", True, 0.3)]
-        down = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, 300.7497))
+        down = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, 300.749))
         assert down({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", False, 0.2)]
+
+    def test_cpi_exact_tie_publishes_up_like_bls(self, monkeypatch):
+        # 280.000 -> 280.700 is exactly +0.25%, which BLS publishes as 0.3 (YES on
+        # T0.2). The float quotient is 0.24999999999999592, which would publish 0.2.
+        self._pin_today(monkeypatch, 2026, 9, 20)
+        settle = self._patched_settler(monkeypatch, self._macro_with_cpi(280.0, 280.7))
+        assert settle({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", True, 0.3)]
 
     def test_payrolls_on_the_strike_settles_no(self, monkeypatch):
         # "above 150000": a print of exactly 150k is NO.
