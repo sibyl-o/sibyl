@@ -32,6 +32,7 @@ from typing import Any
 from sibyl.domains.base import ContractMetadata, PredictionModel
 from sibyl.domains.economics.bayesian_expert import ImplausibleForecastError
 from sibyl.domains.economics.features import EconomicsFeatureExtractor
+from sibyl.domains.economics.venue_terms import pricing_threshold
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
 
@@ -334,6 +335,11 @@ class EconomicsPredictionModel(PredictionModel):
         indicator = metadata.extra.get("indicator", "")
         threshold = metadata.extra.get("threshold")
         direction = metadata.extra.get("direction")
+        if threshold is not None:
+            # The venue settles on the PUBLISHED (rounded) value, strictly: "more than
+            # 0.2% (single-decimal)" is the unrounded value at or above 0.25. Every
+            # pricing path below takes this cut-point (venue_terms).
+            threshold = pricing_threshold(indicator, direction, threshold)
 
         # Cache features for settlement-time Bayes updates
         self.cache_features(contract_id, features)
@@ -496,6 +502,11 @@ class EconomicsPredictionModel(PredictionModel):
         threshold: float | None,
     ) -> float:
         """Predict probability of N or more rate cuts.
+
+        This prices a TAIL. The venue lists KXRATECUTCOUNT-*-T{N} as "Exactly N cuts"
+        (strike_type ``between``, floor = cap = N; venue_terms), so this prices a
+        different event from the one that settles. The series stays off the curated
+        contract list until this prices a point mass (a test pins that).
 
         Uses yield curve inversion, fed funds rate momentum, and VIX
         as signals for likely Fed easing.

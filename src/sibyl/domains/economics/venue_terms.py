@@ -1,0 +1,89 @@
+"""What the venue settles an economics contract ON: its terms, not our proxy for them.
+
+Read from Kalshi's own market records on 2026-10-12 (public ``trade-api/v2``):
+
+* ``KXCPI-26SEP-T0.2``: strike_type ``greater``, floor_strike 0.2. "If the Consumer
+  Price Index (CPI) increases by more than 0.2% (single-decimal) …"; "the Expiration
+  Value is the single-decimal value published at the Source Agency".
+* ``KXGDP-26OCT30-T2.0``: ``greater``, 2. "If real GDP (as measured by the BEA's
+  seasonally adjusted and annualized Advance Estimate) increases by more than 2.0 …";
+  "the Expiration Value is the one-decimal value published by the BEA".
+* ``KXPAYROLLS-26OCT-T50000``: ``greater``, 50000. "… is above 50000 as reported by the
+  Bureau of Labor Statistics Monthly Employment Situation Report for the month …".
+* ``KXRATECUTCOUNT-26DEC31-T2``: ``between``, floor_strike = cap_strike = 2, "Exactly 2
+  cuts". Every ``-T{N}`` of the series is a point, not a tail.
+
+So a ``-T`` strike is STRICT and is tested on the PUBLISHED (rounded) value. Before
+2026-10-12 the settler compared the unrounded value with ``>=``, and the venue disagreed:
+``KXGDP-26JUL30-T1.5`` finalized ``no`` with expiration_value ``1.5``, while this repo
+recorded YES (1.50015 >= 1.5).
+
+What this module cannot fix, stated so nobody reads it as fixed:
+
+* Vintage. The venue settles on the FIRST print (the advance GDP estimate; that month's
+  Employment Situation report). The settler reads whatever FRED vintage is in the
+  parquet, so a settle that runs after a revision scores the revised number.
+* Agency arithmetic. The published CPI change is computed from indexes rounded to three
+  decimals, which is what FRED's CPIAUCSL carries; BEA computes GDP growth from
+  unrounded chained dollars, while GDPC1 is rounded. A computed value within a hair of a
+  rounding edge can still round differently from the agency's. The venue's
+  expiration_value is the only exact oracle.
+"""
+
+from __future__ import annotations
+
+from decimal import ROUND_HALF_UP, Decimal
+
+# Decimal places of the value the source agency publishes and the venue settles on, in
+# the unit the parser gives the threshold: CPI and GDP in percent, payrolls in thousands
+# of jobs (the parser divides the raw strike by 1000; PAYEMS is in thousands).
+PUBLISHED_DECIMALS: dict[str, int] = {"cpi": 1, "gdp": 1, "payrolls": 0}
+
+# Contract types whose ``-T{N}`` strike is the point N ("Exactly N"), not a tail.
+POINT_STRIKE_TYPES: frozenset[str] = frozenset({"rate_cuts"})
+
+
+def published_value(contract_type: str, value: float) -> float:
+    """``value`` rounded half-up to the precision the agency publishes.
+
+    A type without a published precision is returned unchanged. ``contract_type`` is
+    matched case-insensitively, so the model's ``indicator`` (``"CPI"``) works too.
+    """
+    places = PUBLISHED_DECIMALS.get(contract_type.lower())
+    if places is None:
+        return value
+    quantum = Decimal(1).scaleb(-places)
+    return float(Decimal(repr(value)).quantize(quantum, rounding=ROUND_HALF_UP))
+
+
+def venue_outcome(
+    contract_type: str, direction: str | None, threshold: float, actual: float
+) -> bool:
+    """Whether the venue settles the contract YES, given the observed ``actual``.
+
+    A point strike is YES only at exactly N. Otherwise the published value must be
+    strictly above the strike (``greater``), or strictly below it for a ``below``
+    contract (``less``).
+    """
+    key = contract_type.lower()
+    if key in POINT_STRIKE_TYPES:
+        return actual == threshold
+    published = published_value(key, actual)
+    if direction == "below":
+        return published < threshold
+    return published > threshold
+
+
+def pricing_threshold(contract_type: str, direction: str | None, threshold: float) -> float:
+    """The cut-point on the UNROUNDED value that matches the venue's test.
+
+    Half-up rounding to a grid with step ``u`` gives ``round(x) > t`` exactly when
+    ``x >= t + u/2``, and ``round(x) < t`` exactly when ``x < t - u/2``, for a strike
+    ``t`` on the grid. A continuous model therefore prices the venue's event at the
+    shifted threshold. A type without a published precision is returned unchanged.
+    """
+    places = PUBLISHED_DECIMALS.get(contract_type.lower())
+    if places is None:
+        return threshold
+    half_unit = 0.5 * 10.0 ** (-places)
+    return threshold - half_unit if direction == "below" else threshold + half_unit
