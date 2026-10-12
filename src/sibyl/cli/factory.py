@@ -5519,14 +5519,16 @@ def _make_economics_settler():
                 if _pd.isna(gdp_curr_raw) or _pd.isna(gdp_prev_raw):
                     continue
                 gdp_curr, gdp_prev = float(gdp_curr_raw), float(gdp_prev_raw)
-                if gdp_prev <= 0:
+                # A non-finite LEVEL decides nothing: an inf prior quarter gives a
+                # finite -100.0 growth, and inf/inf gives NaN.
+                if not (math.isfinite(gdp_curr) and math.isfinite(gdp_prev)) or gdp_prev <= 0:
                     continue
                 # Headline BEA convention: annualized quarter-over-quarter %.
                 # The venue settles on the one-decimal published value, strictly
                 # (venue_terms): KXGDP-26JUL30-T1.5 printed 1.5 and settled NO.
                 actual = published_value(ctype, ((gdp_curr / gdp_prev) ** 4 - 1.0) * 100.0)
                 if not math.isfinite(actual):
-                    continue  # an inf level gives NaN growth, which would settle NO
+                    continue  # e.g. an overflowing ratio: never settle on it
                 outcome_yes = venue_outcome(ctype, direction, threshold, actual)
                 settlements.append((cid, outcome_yes, actual))
                 continue
@@ -5554,8 +5556,8 @@ def _make_economics_settler():
                 prev = curr - change
                 if prev == 0:
                     continue
-                # BLS's own arithmetic on three-decimal indexes, in Decimal: a float
-                # quotient can land a hair under a published tie (venue_terms).
+                # On CPIAUCSL's three-decimal indexes, in Decimal: a float quotient
+                # can land a hair under a published tie (venue_terms).
                 actual = published_cpi_change(curr, prev)
 
             # Strict, on the published value: CPI single-decimal, payrolls whole
