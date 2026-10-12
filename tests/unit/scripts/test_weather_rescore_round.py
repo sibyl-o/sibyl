@@ -44,6 +44,7 @@ from ..research.test_weather_g2_rest_cell import (
     ROUND1_AT,
     _db,
     _family,
+    _matrix,
     _round1,
 )
 
@@ -79,7 +80,11 @@ def fixed() -> dict[str, Any]:
     return json.loads((FIX / "round1_g2a_matrix_20261005.json").read_text())["matrix"]
 
 
-@pytest.fixture
+#: The #2498 scorer, captured before ``g2a_scorer`` patches it.
+_SCORER_2498 = wf._incumbent_brier
+
+
+@pytest.fixture(autouse=True)
 def g2a_scorer(monkeypatch: pytest.MonkeyPatch) -> None:
     """The scorer this runbook runs on (2026-10-11): the G2a rule, b_base = the raw
     incumbent's event Brier. #2498 (ADR-026 amendment 2026-10-08) scores the incumbent
@@ -237,6 +242,7 @@ def _guards(state: Path, *, dry: bool) -> list[str]:
         f"[rescore] guard later rounds: ok (none after {ROUND1_AT}; 14 round stamps examined)",
         "[rescore] guard unit: ok (sibyl-tournament-round@weather.service LoadState=loaded "
         f"ActiveState=inactive SubState=dead ExecMainStartTimestamp={STARTED})",
+        "[rescore] guard scorer: ok (scores the raw incumbent (G2a))",
         f"[rescore] guard approved change: ok ({NY}: 6 cells, 12 θ)",
         "[rescore] guard family evidence: ok (K=12, 12 digests)",
         "[rescore] guard baseline_refusal: ok (None)",
@@ -648,16 +654,41 @@ def test_dry_run_drives_the_real_scorer_and_writes_nothing(tmp_path, capsys, g2a
     _assert_guards_before_any_write(run, dry=True)
 
 
-def test_after_2498_this_runbook_refuses_round_1(tmp_path, capsys):
-    # The deploy-order constraint, pinned. On the #2498 scorer (no g2a_scorer here) the
-    # incumbent is scored through the identity: NY 09-30's b_base moves 2.364e-5, far past
-    # APPROVED_TOL, and ten other clipped events move too. So this runbook's G2a approved
-    # change no longer matches, and its dry run FAILs, writing nothing.
-    run = _main(tmp_path, capsys, "--dry-run", db=_db(_round1()["events"]))
-    assert run.rc == 1
-    assert f"{NY}: not the approved change (b_base " in run.err
-    assert "changed, and not an approved change" in run.err
-    assert _files(tmp_path) == [STATE]
+REFUSED_2498 = (
+    "REFUSED: the running scorer scores the incumbent through the identity θ (#2498), or "
+    "not as the raw incumbent, but APPROVED_CHANGES pins the raw-incumbent (G2a) change: "
+    "re-score under --rule identity-baseline"
+)
+
+
+@pytest.mark.parametrize("dry", [True, False], ids=["dry-run", "real-run"])
+def test_after_2498_this_runbook_refuses_round_1_before_any_write(
+    tmp_path, capsys, monkeypatch, fixed, dry
+):
+    # The deploy-order constraint, pinned (#2498 review P2). On the #2498 scorer the
+    # incumbent is scored through the identity, which this runbook's G2a approved change
+    # can never match. Refused at the guard, before the backup and the child, in a real
+    # run too, not only by the matrix check after them.
+    monkeypatch.setattr(wf, "_incumbent_brier", _SCORER_2498)
+    before = _before()
+    argv = ["--dry-run"] if dry else []
+    run = _main(
+        tmp_path, capsys, *argv, before=before, after=_rerun(before, fixed),
+        db=_db(_round1()["events"]),
+    )  # fmt: skip
+    assert run.rc == 2 and run.calls == []
+    assert REFUSED_2498 in run.err
+    assert _files(tmp_path) == ([STATE] if dry else sorted([STATE, LOCK]))  # no backup
+
+
+def test_after_2498_the_matrix_check_still_fails_the_g2a_change(monkeypatch):
+    # Behind the probe, the matrix check fails too: NY 09-30's b_base moves 2.364e-5
+    # under #2498, far past APPROVED_TOL, and ten other clipped events move as well.
+    monkeypatch.setattr(wf, "_incumbent_brier", _SCORER_2498)
+    new = json.loads(json.dumps(_matrix(_db(_round1()["events"]))))
+    failed, _changed = rr.pin_to_persisted(new, PERSISTED, APPROVED)
+    assert any(f.startswith(f"{NY}: not the approved change (b_base ") for f in failed)
+    assert sum(1 for f in failed if "changed, and not an approved change" in f) == 10
 
 
 def test_dry_run_with_no_matrix_fails(tmp_path, capsys):
@@ -1124,6 +1155,8 @@ from unit.scripts import test_weather_rescore_round as T
 from sibyl.research.tournament import WeatherTournament
 
 state, go, after = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(Path(sys.argv[3]).read_text())
+# The scorer this runbook runs on (G2a), as the autouse g2a_scorer fixture sets it in-process.
+T.wf._incumbent_brier = lambda rows: T.wf._brier([(r.p_yes, r.label) for r in rows])
 
 def runner(cmd):
     deadline = time.monotonic() + 20

@@ -1,21 +1,53 @@
 #!/usr/bin/env python3
 """Re-score ONE recorded weather v3 round at its own as_of, scores only (ADR-026 amendment
-2026-10-07: round 1 is re-scored under the G2 rest cell).
+2026-10-07: round 1 is re-scored under the G2 rest cell; amendment 2026-10-08, D1 = R:
+rounds 1 and 2 are re-scored under the identity-scored incumbent, #2498).
 
-    python scripts/weather_rescore_round.py --as-of 2026-10-05T06:44:27.793532+00:00 --dry-run
-    python scripts/weather_rescore_round.py --as-of 2026-10-05T06:44:27.793532+00:00
+The session (the full procedure, with every precondition and expected line, is the ops
+lane's PROCEDURE_sun_mon.md; R1 = 2026-10-05T06:44:27.793532+00:00, R2 = the 2026-10-12
+round's round_at as stored). Each step is a dry run first, then the real run:
+
+    # Sun 2026-10-11, the deployed pre-#2498 code, the DEFAULT mode (G2a constants):
+    python scripts/weather_rescore_round.py --as-of <R1> --dry-run      # then without it
+    # Archive the backup it made, verified, never deleted (the next step refuses until then):
+    install -d -m 700 ~/rescore-backups && mv -n data/research/<state>.pre-rescore-*.json \
+        ~/rescore-backups/ && sha256sum ~/rescore-backups/*.json  # equal to the printed sha
+    # After the 2026-10-12 round, with #2498 and this runbook deployed, under the rule:
+    python scripts/weather_rescore_round.py --as-of <R1> --through <R2> \
+        --rule identity-baseline --expect-crit 1.9493 --crit-tol 0.001 --dry-run
+    # ... the real run, then archive its backup as above, then round 2 (its crit is the
+    # dry run's, passed back with --expect-crit):
+    python scripts/weather_rescore_round.py --as-of <R2> --through <R2> \
+        --rule identity-baseline --dry-run
+
+If Sunday's re-score has not printed OK before Mon ~06:30Z: STOP and escalate to the
+operator. Do not improvise a re-score: after the 2026-10-12 round the default mode refuses
+R1 (a later round ran); the rule cannot re-score R1 from its pre-G2a matrix (NY 09-30's
+cell count would move, which the rule's pin forbids); and round 2 then refuses too
+(oldest first).
+Round 2 is re-scored as a re-run reads it (venue as_of None): a capture fetched after
+R2's as_of can move its events, and then the bitwise pin refuses R2 (fail-closed). R2's
+dry run decides.
 
 It REFUSES (exit 2), before writing anything, unless all of these hold:
 - the round exists: the state holds its family matrix under --as-of;
-- no later round ran: no matrix key and no round record is newer than --as-of;
+- no later round ran: no matrix key and no round record is newer than ``--through``
+  (default: --as-of);
 - the weekly round's unit (``sibyl-tournament-round@weather``, USER scope) is visible to
   this user's manager and idle (ActiveState inactive or failed, SubState dead or failed);
-- the round has an approved change (``APPROVED_CHANGES``);
+- the running scorer is the one the approved change assumes: the raw incumbent (G2a)
+  for ``APPROVED_CHANGES``' constants, the identity-scored one under the rule (a probe);
+- the round has an approved change: ``APPROVED_CHANGES``' constants, or, under
+  ``--rule identity-baseline`` (#2498), a RULE read from the persisted matrix alone. The
+  rule also needs the running scorer to score the incumbent through the identity θ (a
+  probe), the persisted matrix to hold the identity's row, and every OLDER round to be
+  under the rule already (oldest first);
 - no other re-score holds the lock beside the state file (real runs only);
 - the family evidence is read from the production registry: K and the digest count are
   ``--expect-digests``, and unreadable evidence is refused, never read as ``k or 0``;
 - the round would not refuse (its own baseline check, ``baseline_refusal``);
-- no pre-rescore backup exists (a backup is never overwritten).
+- no pre-rescore backup exists beside the state (a backup is never overwritten or
+  deleted: the refusal names the archive step above).
 
 ``--dry-run`` is a full rehearsal that writes nothing. It runs every guard above, computes
 the matrix the re-run WOULD record, applies the matrix checks below to it, and exits 1 on
@@ -32,7 +64,9 @@ drain, no prune, no promotion, and nothing archived. Then it verifies:
 - the matrix: its digests are the registered family's (``--expect-digests`` of them), its
   max-stat crit is within ``--crit-tol`` of ``--expect-crit``, and it equals the PERSISTED
   round exactly (the same events, and every b_base, cell count and θ row) except the
-  APPROVED change, which must equal its reviewed values (``APPROVED_CHANGES``);
+  APPROVED change, which must equal its reviewed values (``APPROVED_CHANGES``). Under
+  the rule: every θ row and cell count exactly the persisted ones, and every event's
+  b_base exactly the persisted IDENTITY row there;
 - every θ of the matrix: its LAST record at --as-of is scored and G2 judges it by
   maxstat (``round_lower_bound``), never the Bonferroni fallback;
 - the baseline has a scored record at --as-of;
@@ -58,6 +92,7 @@ import importlib.util
 import json
 import math
 import os
+import struct
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
@@ -99,6 +134,12 @@ APPROVED_CHANGES: dict[str, dict[str, dict[str, Any]]] = {
         },
     },
 }
+#: The rule-pinned approved change of the 2026-10-08 amendment (#2498, D1 = R): every θ
+#: row and cell count unchanged, and each event's b_base := the persisted identity row.
+RULE_IDENTITY_BASELINE = "identity-baseline"
+#: A fixed event on which the clip binds (its first cell is below EPS): the identity-scored
+#: incumbent differs there from the raw one, so the probe can tell the two scorers apart.
+_PROBE_EVENT = ((0.00002, 0.01, False), (0.7, 0.69, True), (0.29998, 0.30, False))
 #: The unit is idle only in these states (a oneshot at rest is inactive/dead).
 IDLE_ACTIVE = ("inactive", "failed")
 IDLE_SUB = ("dead", "failed")
@@ -190,18 +231,23 @@ def family_evidence(tournament: Any, expect: int) -> tuple[int, frozenset[str]]:
     return k, digests
 
 
-def guard_later_rounds(tournament: Any, key: str) -> None:
-    """Refuse when any matrix or round record is newer than the round re-scored."""
+def guard_later_rounds(tournament: Any, key: str, through: str | None = None) -> None:
+    """Refuse when any matrix or round record is newer than ``through``, the newest round
+    this re-score session covers (default: the round re-scored itself)."""
     from sibyl.research.tournament import _utc_round_at
 
+    through = through or key
     stamps = [
         *tournament.state.family_matrices,
         *(r.get("round_at") for r in tournament.state.rounds),
     ]
-    later = sorted({at for s in stamps if (at := _utc_round_at(s)) is not None and at > key})
-    if later:
+    later = sorted({at for s in stamps if (at := _utc_round_at(s)) is not None and at > through})
+    if later and through == key:
         raise Refused(f"a later round already ran ({later[-1]}): {key} is not re-scored now")
-    guard_ok("later rounds", f"none after {key}; {len(stamps)} round stamps examined")
+    if later:
+        raise Refused(f"a round after --through {through} already ran ({later[-1]})")
+    session = "" if through == key else f" (--through; re-scoring {key})"
+    guard_ok("later rounds", f"none after {through}{session}; {len(stamps)} round stamps examined")
 
 
 class UnitState(NamedTuple):
@@ -322,6 +368,187 @@ def approved_change(key: str) -> dict[str, dict[str, Any]]:
     return approved
 
 
+def identity_digest() -> str:
+    """The family's identity θ (1, 0), by its digest."""
+    from sibyl.research import weather_predictor as wp
+
+    return str(wp.predictor_digest(wp.canonical_predictor(1.0, 0.0)))
+
+
+def _finite(x: Any) -> bool:
+    return isinstance(x, int | float) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _bits(x: float) -> bytes:
+    """A float's bit pattern: equality here tells 0.0 from -0.0 (``==`` does not)."""
+    return struct.pack("<d", float(x))
+
+
+def _probe() -> tuple[bool, Any, float, float]:
+    """Whether the running scorer has an incumbent helper, what it returns on a fixed event
+    where the clip binds (``_PROBE_EVENT``), and the identity θ's and the raw incumbent's
+    Brier there. Pre-#2498 code has no ``_incumbent_brier``: that code scores the raw
+    incumbent. A helper that is present is called, whatever it returns."""
+    from sibyl.research import weather_fitness as wf
+    from sibyl.research import weather_predictor as wp
+
+    at = datetime(2026, 10, 1, tzinfo=UTC)
+    rows = [
+        wf.FitnessRow(f"probe-{i}", "WX:DAILY_HIGH:2026-10-01:PROBE", at, p, m, label)
+        for i, (p, m, label) in enumerate(_PROBE_EVENT)
+    ]
+    cells = [wp.Cell(r.p_yes, r.mid_yes, r.is_rest) for r in rows]
+    q = wp.predict_event(wp.canonical_predictor(1.0, 0.0), cells)
+    want = wf._brier([(x, r.label) for x, r in zip(q, rows, strict=True)])
+    raw = wf._brier([(r.p_yes, r.label) for r in rows])
+    if not hasattr(wf, "_incumbent_brier"):
+        return False, None, want, raw
+    helper = wf._incumbent_brier
+    return True, (helper(rows) if callable(helper) else helper), want, raw
+
+
+def probe_identity_scorer() -> None:
+    """Refuse the rule on a scorer that does not score the incumbent through the identity
+    θ: on a fixed event where the clip binds, the scorer must have the helper, and it must
+    return a finite float bitwise equal to the identity's Brier (and not the raw one)."""
+    present, got, want, raw = _probe()
+    if not present:
+        raise Refused("the running scorer has no identity-scored incumbent (pre-#2498 code)")
+    if not _finite(got) or _bits(got) != _bits(want) or _bits(got) == _bits(raw):
+        raise Refused(
+            "the running scorer does not score the incumbent through the identity θ "
+            f"(probe: {got!r}; identity {want!r}; raw {raw!r})"
+        )
+    guard_ok("scorer", "scores the incumbent through the identity θ (#2498)")
+
+
+def probe_raw_scorer() -> None:
+    """The default mode's inverse (#2498 review P2): ``APPROVED_CHANGES`` pins round 1's
+    G2a change, which a scorer that scores the incumbent through the identity can never
+    reproduce. Its matrix check would only fail AFTER the backup and the child, so the
+    scorer is checked here, before any write: pre-#2498 code (no helper) passes; a helper
+    that is present must return a finite float bitwise equal to the raw incumbent's."""
+    present, got, want, raw = _probe()
+    if present and (not _finite(got) or _bits(got) != _bits(raw) or _bits(got) == _bits(want)):
+        raise Refused(
+            "the running scorer scores the incumbent through the identity θ (#2498), or not "
+            "as the raw incumbent, but APPROVED_CHANGES pins the raw-incumbent (G2a) change: "
+            f"re-score under --rule {RULE_IDENTITY_BASELINE} (probe: {got!r}; identity "
+            f"{want!r}; raw {raw!r})"
+        )
+    guard_ok("scorer", "scores the raw incumbent (G2a)")
+
+
+def _rule_problem(matrix: Any, identity: str) -> str | None:
+    """Why a persisted round is NOT under the rule yet, or None: it must have a matrix
+    that parses, holding the identity's row, and every event's b_base must be finite and
+    bitwise equal to the identity row there."""
+    from sibyl.research import weather_paired_gate as pg
+
+    if not isinstance(matrix, dict) or pg.parse_matrix(matrix) is None:
+        return "no valid matrix"
+    row = (matrix.get("b_ch") or {}).get(identity)
+    if row is None:
+        return "no identity row"
+    events = matrix["events"]
+    if len(row) != len(events):
+        return "the identity row does not cover the events"
+    for e, b in zip(events, row, strict=True):
+        if not (_finite(e[1]) and _finite(b)) or _bits(e[1]) != _bits(b):
+            return f"b_base is not the identity row at {e[0]}"
+    return None
+
+
+def approved_rule(tournament: Any, key: str) -> str:
+    """The rule-pinned approved change (``RULE_IDENTITY_BASELINE``), or Refused: the
+    running scorer must implement it, the persisted matrix must hold the identity's row
+    to pin to, and every OLDER round, read from the records AND the matrices, must be
+    under the rule already (oldest first). The approval is printed last, once all hold."""
+    from sibyl.research.tournament import _utc_round_at
+
+    probe_identity_scorer()
+    identity = identity_digest()
+    if identity not in tournament.state.family_matrices[key]["b_ch"]:
+        raise Refused(f"the persisted matrix at {key} has no identity row ({identity[:12]})")
+    matrices = {
+        at: m for raw, m in tournament.state.family_matrices.items()
+        if (at := _utc_round_at(raw)) is not None
+    }  # fmt: skip
+    stamps = [
+        *tournament.state.family_matrices,
+        *(r.get("round_at") for r in tournament.state.rounds),
+    ]
+    older = sorted({at for s in stamps if (at := _utc_round_at(s)) is not None and at < key})
+    for at in older:
+        if (why := _rule_problem(matrices.get(at), identity)) is not None:
+            raise Refused(f"re-score oldest first: {at} is not under the rule yet ({why})")
+    guard_ok(
+        "oldest first",
+        f"{len(older)} older round(s), all under the rule" if older else "no older round",
+    )
+    guard_ok(
+        "approved change",
+        f"rule {RULE_IDENTITY_BASELINE}: b_base := the persisted identity row; every θ row "
+        "and cell count unchanged",
+    )
+    return RULE_IDENTITY_BASELINE
+
+
+def pin_to_rule(new: dict[str, Any], persisted: dict[str, Any]) -> tuple[list[str], list[str]]:
+    """How the re-scored matrix departs from the RULE (#2498), and the events whose
+    b_base changed: the same events and digests, every θ row and cell count EXACTLY the
+    persisted ones, and every event's b_base EXACTLY the persisted identity row there.
+    Read from the persisted matrix alone: nothing is recomputed, so it is not circular."""
+    old_events = {e[0]: i for i, e in enumerate(persisted["events"])}
+    new_events = {e[0]: i for i, e in enumerate(new["events"])}
+    if set(old_events) != set(new_events):
+        added, dropped = (
+            sorted(set(new_events) - set(old_events)),
+            sorted(set(old_events) - set(new_events)),
+        )
+        return [f"the event set changed: added {added}, dropped {dropped}"], []
+    if set(new["b_ch"]) != set(persisted["b_ch"]):
+        return ["the matrix's digests are not the persisted round's"], []
+    identity = identity_digest()
+    ident = persisted["b_ch"].get(identity)
+    if ident is None:
+        return [f"the persisted matrix has no identity row ({identity[:12]})"], []
+    failed, changed = [], []
+    for key, i in sorted(old_events.items()):
+        j = new_events[key]
+        _k, b_old, n_old = persisted["events"][i]
+        _k, b_new, n_new = new["events"][j]
+        moved = sorted(
+            d[:12]
+            for d in persisted["b_ch"]
+            if not _finite(new["b_ch"][d][j])
+            or _bits(new["b_ch"][d][j]) != _bits(persisted["b_ch"][d][i])
+        )
+        off = []
+        if n_new != n_old:
+            off.append(f"cells {n_old} -> {n_new}")
+        if moved:
+            off.append(f"θ moved: {', '.join(moved)}")
+        if not _finite(b_new) or _bits(b_new) != _bits(ident[i]):
+            off.append(f"b_base {b_new!r}, the persisted identity row {ident[i]!r}")
+        if off:
+            failed.append(f"{key}: not the rule's change ({'; '.join(off)})")
+        if not _finite(b_new) or _bits(b_new) != _bits(b_old):
+            changed.append(key)
+    return failed, changed
+
+
+def archive_step(backup: Path) -> str:
+    """The documented step that moves a finished re-score's backup out of the checkout,
+    verified and never deleted. The next re-score refuses while a backup sits beside the
+    state, so a session archives each backup before its next step."""
+    dest = Path.home() / "rescore-backups"
+    return (
+        f"install -d -m 700 {dest} && mv -n {backup} {dest}/ && sha256sum "
+        f"{dest}/{backup.name} (it must equal the sha256 the run printed)"
+    )
+
+
 def _close(a: float, b: float) -> bool:
     return math.isclose(a, b, rel_tol=0.0, abs_tol=APPROVED_TOL)
 
@@ -385,7 +612,7 @@ def matrix_checks(
     key: str,
     digests: frozenset[str],
     persisted: dict[str, Any],
-    approved: dict[str, dict[str, Any]],
+    approved: dict[str, dict[str, Any]] | str,
     args: argparse.Namespace,
 ) -> tuple[list[str], float]:
     crit, n = matrix_crit(matrix, key)
@@ -396,7 +623,10 @@ def matrix_checks(
         failed.append("the matrix's digests are not the registered family's")
     if not abs(crit - args.expect_crit) <= args.crit_tol:
         failed.append(f"crit {crit:.4f}, expected {args.expect_crit} ± {args.crit_tol}")
-    pinned, changed = pin_to_persisted(matrix, persisted, approved)
+    if isinstance(approved, str):
+        pinned, changed = pin_to_rule(matrix, persisted)
+    else:
+        pinned, changed = pin_to_persisted(matrix, persisted, approved)
     failed += pinned
     moved = ", ".join(changed) or "none"
     print(f"[rescore] the approved change moved {len(changed)} event(s): {moved}")
@@ -506,6 +736,17 @@ def main(
     p.add_argument("--expect-crit", type=float, default=2.0)
     p.add_argument("--crit-tol", type=float, default=0.1)
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument(
+        "--rule",
+        choices=[RULE_IDENTITY_BASELINE],
+        help="Pin the re-score by a RULE read from the persisted matrix (ADR-026 amendment "
+        "2026-10-08, #2498) instead of APPROVED_CHANGES' constants.",
+    )
+    p.add_argument(
+        "--through",
+        help="The newest round this re-score session covers (default: --as-of). A round "
+        "newer than it refuses; under --rule, rounds are re-scored oldest first.",
+    )
     args = p.parse_args(argv)
 
     from sibyl.research.tournament import _utc_round_at
@@ -513,6 +754,21 @@ def main(
     key = _utc_round_at(args.as_of)
     if key is None:
         print(f"REFUSED: --as-of {args.as_of!r} is not an ISO-8601 instant", file=sys.stderr)
+        return 2
+    if args.through is not None and not args.rule:
+        print(
+            f"REFUSED: --through needs --rule {RULE_IDENTITY_BASELINE} (the constants' "
+            "re-score covers one round)",
+            file=sys.stderr,
+        )
+        return 2
+    args.through_key = key if args.through is None else _utc_round_at(args.through)
+    if args.through_key is None or args.through_key < key:
+        print(
+            f"REFUSED: --through {args.through!r} is not an ISO-8601 instant at or after "
+            f"--as-of {key}",
+            file=sys.stderr,
+        )
         return 2
     try:
         if tournament is None:
@@ -544,22 +800,42 @@ def _rescore(
     now: Callable[[], datetime],
     db: Any,
 ) -> int:
+    from sibyl.research.tournament import _utc_round_at
+
     # Read under the lock: the state the tournament loaded at construction may predate it.
     tournament.state = type(tournament.state).load(state_path)
     recorded = sorted(tournament.state.family_matrices)
     if key not in recorded:
         raise Refused(f"no recorded round at {key} in {state_path} (recorded: {recorded})")
     guard_ok("round", f"a matrix recorded at {key}")
-    guard_later_rounds(tournament, key)
+    if args.through is not None:
+        stamps = {
+            at
+            for s in (
+                *tournament.state.family_matrices,
+                *(r.get("round_at") for r in tournament.state.rounds),
+            )
+            if (at := _utc_round_at(s)) is not None
+        }
+        if args.through_key not in stamps:
+            raise Refused(f"--through {args.through_key} is not a recorded round_at")
+    guard_later_rounds(tournament, key, args.through_key)
     unit_before = guard_unit(unit_state)
-    approved = approved_change(key)
+    if args.rule:
+        approved: dict[str, dict[str, Any]] | str = approved_rule(tournament, key)
+    else:
+        probe_raw_scorer()
+        approved = approved_change(key)
     k, digests = family_evidence(tournament, args.expect_digests)
     if (refusal := baseline_refused(tournament)) is not None:
         raise Refused(f"the round would refuse: {refusal}")
     guard_ok("baseline_refusal", "None")
     pattern = f"{state_path.stem}.pre-rescore-*"
     if existing := sorted(state_path.parent.glob(pattern)):
-        raise Refused(f"a pre-rescore backup already exists: {existing[0]}")
+        raise Refused(
+            f"a pre-rescore backup already exists: {existing[0]}. A backup is never "
+            f"overwritten or deleted: archive it first, verified: {archive_step(existing[0])}"
+        )
     guard_ok("backup", f"no {pattern} in {state_path.parent}")
     persisted = copy.deepcopy(tournament.state.family_matrices[key])
     crit_before, n_before = matrix_crit(persisted, key)
