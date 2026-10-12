@@ -176,12 +176,19 @@ def test_published_value_takes_numpy_scalars_and_passes_non_finite_through():
         # Exactly +0.25%: publishes 0.3. The float quotient is 0.24999999999999592.
         (280.700, 280.000, 0.3),
         (300.600, 300.000, 0.2),
+        # Three-decimal indexes only: CPIAUCSL carries three, and a fourth digit
+        # would be re-quantized away (300.7497 -> 300.750 -> +0.25%, 0.3).
         (300.749, 300.000, 0.2),
         (299.400, 300.000, -0.2),
     ],
 )
 def test_the_cpi_change_is_computed_the_way_bls_publishes_it(curr, prev, published):
     assert published_cpi_change(curr, prev) == published
+
+
+def test_a_degenerate_cpi_input_is_never_a_verdict():
+    assert math.isnan(published_cpi_change(math.nan, 280.0))
+    assert math.isnan(published_cpi_change(280.0, 0.0004))
 
 
 def _macro(n: int = 60) -> dict[str, pd.DataFrame]:
@@ -257,4 +264,4 @@ def test_each_listed_fed_decision_is_a_meeting_on_the_calendar():
     for cid in fed:
         event = cid.split("-")[1]
         year, month = 2000 + int(event[:2]), months[event[2:]]
-        assert any(d.month == month for d in FOMC_MEETINGS[year]), cid
+        assert any(d.month == month for d in FOMC_MEETINGS.get(year, ())), cid

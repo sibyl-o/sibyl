@@ -1492,6 +1492,13 @@ class TestEconomicsSettlerGDP:
             )
         }
 
+    def test_a_non_finite_cpi_print_never_settles(self, monkeypatch):
+        # A NaN compares False under every strict test, which would settle NO on no
+        # data; the settler must skip it instead.
+        self._pin_today(monkeypatch, 2026, 9, 20)
+        settle = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, float("nan")))
+        assert settle({"KXCPI-26AUG-T0.2", "KXCPI-26AUG-T0.3"}) == []
+
     def test_cpi_on_the_strike_settles_no(self, monkeypatch):
         # 300.0 -> 300.6 is +0.2% MoM: "more than 0.2% (single-decimal)" is NO,
         # while T0.1 is YES. The old `>=` settled T0.2 YES.

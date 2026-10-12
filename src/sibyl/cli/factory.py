@@ -5155,6 +5155,7 @@ def _make_economics_settler():
     is what the economics ladder-CRPS scorer (E3 Phase B) scores against —
     the generic consumer reads it positionally and tolerates 2-tuples.
     """
+    import math
     import re as _re
 
     _FED_RE = _re.compile(r"^KXFEDDECISION-(\d{2})([A-Z]{3})-([HCI])(\d+)$", _re.IGNORECASE)
@@ -5558,6 +5559,8 @@ def _make_economics_settler():
             # Strict, on the published value: CPI single-decimal, payrolls whole
             # thousands (venue_terms).
             actual = published_value(ctype, float(actual))
+            if not math.isfinite(actual):
+                continue  # a NaN compares False: it would settle NO on no data
             outcome_yes = venue_outcome(ctype, direction, threshold, actual)
             settlements.append((cid, outcome_yes, actual))
 

@@ -61,18 +61,27 @@ def published_value(contract_type: str, value: float) -> float:
 
 
 def published_cpi_change(curr_index: float, prev_index: float) -> float:
-    """The month-over-month CPI change as BLS publishes it, in percent.
+    """The month-over-month CPI change in percent, rounded half-up to one decimal.
 
-    BLS computes the change from indexes rounded to three decimals (which is what
-    CPIAUCSL carries) and publishes it to one decimal. Doing that arithmetic in binary
-    floating point can land a hair under a tie: 280.000 -> 280.700 is exactly +0.25%,
-    which publishes as 0.3, but the float quotient is 0.24999999999999592 and would
-    publish as 0.2. So the indexes are re-quantized to three decimals and divided in
-    ``Decimal``.
+    The settler's only input is FRED's CPIAUCSL, which carries three-decimal indexes,
+    and it rebuilds the prior index as ``curr - change`` in floats (279.99999999999994
+    for 280.000). Re-quantizing to three decimals recovers the exact indexes and is the
+    identity on any genuine CPIAUCSL value; dividing in ``Decimal`` then keeps an exact
+    tie a tie: 280.000 -> 280.700 is +0.25% and publishes as 0.3, where the float
+    quotient 0.24999999999999592 would publish 0.2. Whether BLS divides these
+    three-decimal indexes or its unrounded internal ones is not verified here (a 2006
+    BLS notice was cited for the former in review); the venue's expiration_value is
+    the only exact oracle. A non-finite input, or a prior index that quantizes to zero,
+    returns NaN; the settler skips a non-finite value rather than settle on it (a NaN
+    compares False, which would read as a NO verdict).
     """
+    if not (math.isfinite(curr_index) and math.isfinite(prev_index)):
+        return math.nan
     index_quantum = Decimal("0.001")
     curr = Decimal(repr(float(curr_index))).quantize(index_quantum, rounding=ROUND_HALF_UP)
     prev = Decimal(repr(float(prev_index))).quantize(index_quantum, rounding=ROUND_HALF_UP)
+    if prev == 0:
+        return math.nan
     change = (curr - prev) / prev * 100
     return float(change.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
