@@ -159,6 +159,21 @@ class TestSelection:
         trader._settle_signal_forecasts()
         assert batches == []
 
+    def test_economics_captures(self, monkeypatch):
+        # Economics settled on FRED, and KXGDP-26JUL30-T1.5 went YES here where the venue
+        # finalized NO (#2533): its sweep now asks the venue too, before its settler.
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        econ = "KXCPI-26SEP-T0.2"
+        trader = _weather_trader([_row(econ)], events)
+        trader._process_ledger_domain = lambda: "economics"  # type: ignore[method-assign]
+        trader._forecast_settle_domains = lambda: {"economics"}  # type: ignore[method-assign]
+        trader._settle_signal_forecasts()
+        assert batches == [(econ,)]
+        kinds = [e[0] for e in events]
+        assert kinds.index("capture") < kinds.index("settler")
+
     def test_the_kill_switch_stops_the_capture(self, monkeypatch):
         events: list = []
         batches: list = []
@@ -370,6 +385,21 @@ class TestBackfill:
         monkeypatch.setattr(store_mod, "review_due_for_reask", lambda *a, **kw: [])
         # No outstanding review unless a test says otherwise (round 2 H3's timing read).
         monkeypatch.setattr(store_mod, "outstanding_review_timing", lambda *a, **kw: {})
+
+    def test_a_domain_with_nothing_open_still_backfills(self, monkeypatch):
+        # Every economics forecast settled (a curated list that rotted, #2533): the sweep
+        # has no open rows, but settled contracts still lack the venue's verdict. The
+        # backfill must still run, or the instrument stops (#2538 panel).
+        events: list = []
+        batches: list = []
+        _patch_capture(monkeypatch, events, captured_batches=batches)
+        self._patch_backfill(monkeypatch, ["KXGDP-26OCT30-T1.5"])
+        trader = _weather_trader([], events)
+        trader._process_ledger_domain = lambda: "economics"  # type: ignore[method-assign]
+        trader._forecast_settle_domains = lambda: {"economics"}  # type: ignore[method-assign]
+        trader._settle_signal_forecasts()
+        assert batches == [("KXGDP-26OCT30-T1.5",)]
+        assert "settler" not in [e[0] for e in events]
 
     def test_a_settled_contract_with_no_verdict_is_re_asked(self, monkeypatch):
         # The permanent hole: a row that settles BEFORE the venue finalises (before
