@@ -1288,8 +1288,9 @@ class TestEconomicsSettlerRateCuts:
         """KXRATECUTCOUNT-26DEC31-T2 with two 25bp cuts at FOMC meetings → YES.
 
         FOMC 2026 has 8 meetings; we plant rate cuts at the Mar 18 and Sep 16
-        meetings (each 25bp) and a hold at every other meeting. With T2 and
-        direction=above, the contract resolves YES (cut_count >= 2).
+        meetings (each 25bp) and a hold at every other meeting. The venue lists
+        T2 as "Exactly 2 cuts", so it resolves YES; T1 and T3 resolve NO
+        (asserted at the end).
         """
         import datetime as _dt
         from datetime import UTC, datetime
@@ -1344,8 +1345,16 @@ class TestEconomicsSettlerRateCuts:
 
         # 3rd element = the realized scalar (cut count) for ladder-CRPS scoring.
         assert result == [("KXRATECUTCOUNT-26DEC31-T2", True, 2.0)], (
-            f"Expected YES (2 cuts >= T2) + realized count 2.0, got {result}"
+            f"Expected YES (exactly 2 cuts on T2) + realized count 2.0, got {result}"
         )
+
+        # The venue's KXRATECUTCOUNT-26DEC31-T{N} is strike_type `between` with
+        # floor = cap = N ("Exactly N cuts"). Two cuts settle T1 NO; the old
+        # `cut_count >= threshold` settled it YES.
+        assert sorted(settle({"KXRATECUTCOUNT-26DEC31-T1", "KXRATECUTCOUNT-26DEC31-T3"})) == [
+            ("KXRATECUTCOUNT-26DEC31-T1", False, 2.0),
+            ("KXRATECUTCOUNT-26DEC31-T3", False, 2.0),
+        ]
 
     def test_rate_cuts_skipped_before_horizon(self, monkeypatch):
         """A KXRATECUTCOUNT contract whose horizon is in the future is not settled."""
@@ -1450,7 +1459,101 @@ class TestEconomicsSettlerGDP:
         assert len(result) == 1
         cid, outcome, realized = result[0]
         assert (cid, outcome) == ("KXGDP-26Q2-T1.5", True)
-        assert realized == pytest.approx(2.015, abs=0.01)  # the annualized print
+        # The one-decimal value BEA publishes (2.015 rounded), which is what the
+        # venue settles on (venue_terms).
+        assert realized == 2.0
+
+    def test_gdp_on_the_strike_settles_no_like_the_venue(self, monkeypatch):
+        # The venue record: KXGDP-26JUL30-T1.5 finalized "no", expiration_value
+        # "1.5" ("more than 1.5" on the one-decimal BEA value). This repo used to
+        # settle it YES because the unrounded value (1.50015 on gmk's ledger; this
+        # fixture gives 1.50014) is >= 1.5.
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23487.269)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26JUL30-T1.5"}) == [("KXGDP-26JUL30-T1.5", False, 1.5)]
+
+    def test_gdp_rounds_half_up_across_the_strike(self, monkeypatch):
+        # 1.5502 publishes as 1.6 (> 1.5, YES); 1.5499 publishes as 1.5 (NO).
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        up = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23490.164)])
+        assert self._patched_settler(monkeypatch, up)({"KXGDP-26JUL30-T1.5"}) == [
+            ("KXGDP-26JUL30-T1.5", True, 1.6)
+        ]
+        down = self._macro_with_gdp([("2026-01-01", 23400.0), ("2026-04-01", 23490.147)])
+        assert self._patched_settler(monkeypatch, down)({"KXGDP-26JUL30-T1.5"}) == [
+            ("KXGDP-26JUL30-T1.5", False, 1.5)
+        ]
+
+    def _macro_with_cpi(self, prev: float, curr: float) -> dict:
+        return {
+            "CPIAUCSL": pd.DataFrame(
+                {"timestamp": pd.to_datetime(["2026-07-01", "2026-08-01"]), "value": [prev, curr]}
+            )
+        }
+
+    @pytest.mark.parametrize(
+        ("prev", "curr"),
+        [
+            (float("inf"), float("inf")),  # NaN growth (panel round 3)
+            (float("inf"), 25000.0),  # a finite -100.0 growth (panel round 4)
+            (25000.0, float("inf")),  # inf growth
+            (25000.0, 0.0),  # a fabricated -100.0 (panel round 5)
+            (25000.0, -25000.0),  # the 4th power erases the sign: 0.0 (panel round 5)
+        ],
+    )
+    def test_an_invalid_gdp_level_never_settles(self, monkeypatch, prev, curr):
+        # GDP settles in its own branch, so it needs its own guard, on the LEVELS.
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2026-01-01", prev), ("2026-04-01", curr)])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26JUL30-T1.5"}) == []
+
+    def test_a_non_finite_cpi_print_never_settles(self, monkeypatch):
+        # A NaN compares False under every strict test, which would settle NO on no
+        # data; the settler must skip it instead.
+        self._pin_today(monkeypatch, 2026, 9, 20)
+        settle = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, float("nan")))
+        assert settle({"KXCPI-26AUG-T0.2", "KXCPI-26AUG-T0.3"}) == []
+
+    def test_cpi_on_the_strike_settles_no(self, monkeypatch):
+        # 300.0 -> 300.6 is +0.2% MoM: "more than 0.2% (single-decimal)" is NO,
+        # while T0.1 is YES. The old `>=` settled T0.2 YES.
+        self._pin_today(monkeypatch, 2026, 9, 20)
+        settle = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, 300.6))
+        assert sorted(settle({"KXCPI-26AUG-T0.1", "KXCPI-26AUG-T0.2"})) == [
+            ("KXCPI-26AUG-T0.1", True, 0.2),
+            ("KXCPI-26AUG-T0.2", False, 0.2),
+        ]
+
+    def test_cpi_rounds_half_up_across_the_strike(self, monkeypatch):
+        # +0.25% publishes as 0.3 (> 0.2, YES); +0.2497% publishes as 0.2 (NO).
+        self._pin_today(monkeypatch, 2026, 9, 20)
+        up = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, 300.75))
+        assert up({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", True, 0.3)]
+        down = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, 300.749))
+        assert down({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", False, 0.2)]
+
+    def test_cpi_exact_tie_publishes_up_like_bls(self, monkeypatch):
+        # 280.000 -> 280.700 is exactly +0.25%, which BLS publishes as 0.3 (YES on
+        # T0.2). The float quotient is 0.24999999999999592, which would publish 0.2.
+        self._pin_today(monkeypatch, 2026, 9, 20)
+        settle = self._patched_settler(monkeypatch, self._macro_with_cpi(280.0, 280.7))
+        assert settle({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", True, 0.3)]
+
+    def test_payrolls_on_the_strike_settles_no(self, monkeypatch):
+        # "above 150000": a print of exactly 150k is NO.
+        self._pin_today(monkeypatch, 2026, 7, 10)
+        macro = {
+            "PAYEMS": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-05-01", "2026-06-01"]),
+                    "value": [160000.0, 160150.0],
+                }
+            )
+        }
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXPAYROLLS-26JUN-T150000"}) == [("KXPAYROLLS-26JUN-T150000", False, 150.0)]
 
     def test_gdp_below_threshold_settles_no(self, monkeypatch):
         self._pin_today(monkeypatch, 2026, 8, 5)

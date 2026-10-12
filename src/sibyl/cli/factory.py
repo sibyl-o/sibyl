@@ -5149,17 +5149,24 @@ def _make_economics_settler():
     (contract_id, favorable_outcome, realized_value) — the 3rd element is the
     TRUE observed scalar the outcome was decided from (Fed: delta in bps;
     rate_cuts: cut count; gdp: annualized QoQ growth %; cpi: MoM %; payrolls:
-    jobs added in thousands), mirroring the weather settler (ADR-021
+    jobs added in thousands; gdp/cpi/payrolls rounded to the precision the agency
+    publishes, which is the value the venue settles on), mirroring the weather settler (ADR-021
     #52-weather). It lands on alpha_event_ledger.realized_value at settle and
     is what the economics ladder-CRPS scorer (E3 Phase B) scores against —
     the generic consumer reads it positionally and tolerates 2-tuples.
     """
+    import math
     import re as _re
 
     _FED_RE = _re.compile(r"^KXFEDDECISION-(\d{2})([A-Z]{3})-([HCI])(\d+)$", _re.IGNORECASE)
     from datetime import UTC, datetime
 
     from sibyl.domains.economics.parser import EconomicsContractParser
+    from sibyl.domains.economics.venue_terms import (
+        published_cpi_change,
+        published_value,
+        venue_outcome,
+    )
     from sibyl.domains.shared.macro_provider import MacroDataProvider
 
     parser = EconomicsContractParser()
@@ -5451,9 +5458,9 @@ def _make_economics_settler():
                 if blocked is not None:
                     continue
 
-                outcome_yes = (
-                    (cut_count >= threshold) if direction == "above" else (cut_count <= threshold)
-                )
+                # The venue lists every -T{N} as "Exactly N cuts" (strike_type
+                # `between`, floor = cap = N), never "N or more" (venue_terms).
+                outcome_yes = venue_outcome(ctype, direction, threshold, float(cut_count))
                 settlements.append((cid, outcome_yes, float(cut_count)))
                 continue
 
@@ -5512,14 +5519,21 @@ def _make_economics_settler():
                 if _pd.isna(gdp_curr_raw) or _pd.isna(gdp_prev_raw):
                     continue
                 gdp_curr, gdp_prev = float(gdp_curr_raw), float(gdp_prev_raw)
-                if gdp_prev <= 0:
+                # An invalid LEVEL decides nothing. GDPC1 is finite and positive; an inf
+                # prior quarter gives a finite -100.0 growth, inf/inf gives NaN, and a
+                # zero or negative current level gives -100.0 or a sign-erased 0.0.
+                if not (math.isfinite(gdp_curr) and math.isfinite(gdp_prev)):
+                    continue
+                if gdp_prev <= 0 or gdp_curr <= 0:
                     continue
                 # Headline BEA convention: annualized quarter-over-quarter %.
-                actual = ((gdp_curr / gdp_prev) ** 4 - 1.0) * 100.0
-                outcome_yes = (
-                    (actual >= threshold) if direction == "above" else (actual <= threshold)
-                )
-                settlements.append((cid, outcome_yes, float(actual)))
+                # The venue settles on the one-decimal published value, strictly
+                # (venue_terms): KXGDP-26JUL30-T1.5 printed 1.5 and settled NO.
+                actual = published_value(ctype, ((gdp_curr / gdp_prev) ** 4 - 1.0) * 100.0)
+                if not math.isfinite(actual):
+                    continue  # an inf ratio or a x100 overflow: never settle on it
+                outcome_yes = venue_outcome(ctype, direction, threshold, actual)
+                settlements.append((cid, outcome_yes, actual))
                 continue
 
             series_id = "PAYEMS" if ctype == "payrolls" else "CPIAUCSL"
@@ -5545,10 +5559,17 @@ def _make_economics_settler():
                 prev = curr - change
                 if prev == 0:
                     continue
-                actual = (change / prev) * 100.0
+                # On CPIAUCSL's three-decimal indexes, in Decimal: a float quotient
+                # can land a hair under a published tie (venue_terms).
+                actual = published_cpi_change(curr, prev)
 
-            outcome_yes = (actual >= threshold) if direction == "above" else (actual <= threshold)
-            settlements.append((cid, outcome_yes, float(actual)))
+            # Strict, on the published value: CPI single-decimal, payrolls whole
+            # thousands (venue_terms).
+            actual = published_value(ctype, float(actual))
+            if not math.isfinite(actual):
+                continue  # a NaN compares False: it would settle NO on no data
+            outcome_yes = venue_outcome(ctype, direction, threshold, actual)
+            settlements.append((cid, outcome_yes, actual))
 
         return _finish()
 

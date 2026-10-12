@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from sibyl.domains.economics.venue_terms import pricing_threshold
 from sibyl.learning.settlement_bus import SettlementEvent
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,11 @@ class BayesianUpdateSubscriber:
         indicator = metadata.extra.get("indicator", "")
         threshold = metadata.extra.get("threshold")
         direction = metadata.extra.get("direction")
+        if threshold is not None:
+            # The settled outcome is the venue's event (strict, on the published
+            # value), which the model priced at this cut-point: the likelihood must be
+            # taken at the same one (venue_terms).
+            threshold = pricing_threshold(indicator, direction, threshold)
 
         # Retrieve cached features from prediction time
         features = self._model.get_cached_features(event.contract_id)
