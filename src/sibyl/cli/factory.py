@@ -5519,16 +5519,19 @@ def _make_economics_settler():
                 if _pd.isna(gdp_curr_raw) or _pd.isna(gdp_prev_raw):
                     continue
                 gdp_curr, gdp_prev = float(gdp_curr_raw), float(gdp_prev_raw)
-                # A non-finite LEVEL decides nothing: an inf prior quarter gives a
-                # finite -100.0 growth, and inf/inf gives NaN.
-                if not (math.isfinite(gdp_curr) and math.isfinite(gdp_prev)) or gdp_prev <= 0:
+                # An invalid LEVEL decides nothing. GDPC1 is finite and positive; an inf
+                # prior quarter gives a finite -100.0 growth, inf/inf gives NaN, and a
+                # zero or negative current level gives -100.0 or a sign-erased 0.0.
+                if not (math.isfinite(gdp_curr) and math.isfinite(gdp_prev)):
+                    continue
+                if gdp_prev <= 0 or gdp_curr <= 0:
                     continue
                 # Headline BEA convention: annualized quarter-over-quarter %.
                 # The venue settles on the one-decimal published value, strictly
                 # (venue_terms): KXGDP-26JUL30-T1.5 printed 1.5 and settled NO.
                 actual = published_value(ctype, ((gdp_curr / gdp_prev) ** 4 - 1.0) * 100.0)
                 if not math.isfinite(actual):
-                    continue  # e.g. an overflowing ratio: never settle on it
+                    continue  # an inf ratio or a x100 overflow: never settle on it
                 outcome_yes = venue_outcome(ctype, direction, threshold, actual)
                 settlements.append((cid, outcome_yes, actual))
                 continue

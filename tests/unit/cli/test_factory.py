@@ -1498,9 +1498,11 @@ class TestEconomicsSettlerGDP:
             (float("inf"), float("inf")),  # NaN growth (panel round 3)
             (float("inf"), 25000.0),  # a finite -100.0 growth (panel round 4)
             (25000.0, float("inf")),  # inf growth
+            (25000.0, 0.0),  # a fabricated -100.0 (panel round 5)
+            (25000.0, -25000.0),  # the 4th power erases the sign: 0.0 (panel round 5)
         ],
     )
-    def test_a_non_finite_gdp_level_never_settles(self, monkeypatch, prev, curr):
+    def test_an_invalid_gdp_level_never_settles(self, monkeypatch, prev, curr):
         # GDP settles in its own branch, so it needs its own guard, on the LEVELS.
         self._pin_today(monkeypatch, 2026, 8, 5)
         macro = self._macro_with_gdp([("2026-01-01", prev), ("2026-04-01", curr)])
