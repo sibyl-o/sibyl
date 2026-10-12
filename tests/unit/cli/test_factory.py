@@ -1492,6 +1492,14 @@ class TestEconomicsSettlerGDP:
             )
         }
 
+    def test_a_non_finite_gdp_level_never_settles(self, monkeypatch):
+        # inf / inf is NaN growth; GDP settles in its own branch, so it needs its own
+        # guard (panel round 3).
+        self._pin_today(monkeypatch, 2026, 8, 5)
+        macro = self._macro_with_gdp([("2026-01-01", float("inf")), ("2026-04-01", float("inf"))])
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXGDP-26JUL30-T1.5"}) == []
+
     def test_a_non_finite_cpi_print_never_settles(self, monkeypatch):
         # A NaN compares False under every strict test, which would settle NO on no
         # data; the settler must skip it instead.

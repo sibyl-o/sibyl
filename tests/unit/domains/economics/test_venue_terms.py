@@ -182,7 +182,7 @@ def test_published_value_takes_numpy_scalars_and_passes_non_finite_through():
         (299.400, 300.000, -0.2),
     ],
 )
-def test_the_cpi_change_is_computed_the_way_bls_publishes_it(curr, prev, published):
+def test_the_cpi_change_rounds_three_decimal_indexes_half_up(curr, prev, published):
     assert published_cpi_change(curr, prev) == published
 
 

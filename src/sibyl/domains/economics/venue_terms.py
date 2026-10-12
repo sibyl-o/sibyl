@@ -23,11 +23,11 @@ What this module cannot fix, stated so nobody reads it as fixed:
 * Vintage. The venue settles on the FIRST print (the advance GDP estimate; that month's
   Employment Situation report). The settler reads whatever FRED vintage is in the
   parquet, so a settle that runs after a revision scores the revised number.
-* Agency arithmetic. The published CPI change is computed from indexes rounded to three
-  decimals, which is what FRED's CPIAUCSL carries; BEA computes GDP growth from
-  unrounded chained dollars, while GDPC1 is rounded. A computed value within a hair of a
-  rounding edge can still round differently from the agency's. The venue's
-  expiration_value is the only exact oracle.
+* Agency arithmetic. The CPI change is computed here from FRED's three-decimal
+  CPIAUCSL indexes; whether BLS divides those or unrounded internal indexes is not
+  verified. BEA computes GDP growth from unrounded chained dollars, while GDPC1 is
+  rounded. A computed value within a hair of a rounding edge can still round
+  differently from the agency's. The venue's expiration_value is the only exact oracle.
 """
 
 from __future__ import annotations

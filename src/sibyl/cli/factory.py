@@ -5525,6 +5525,8 @@ def _make_economics_settler():
                 # The venue settles on the one-decimal published value, strictly
                 # (venue_terms): KXGDP-26JUL30-T1.5 printed 1.5 and settled NO.
                 actual = published_value(ctype, ((gdp_curr / gdp_prev) ** 4 - 1.0) * 100.0)
+                if not math.isfinite(actual):
+                    continue  # an inf level gives NaN growth, which would settle NO
                 outcome_yes = venue_outcome(ctype, direction, threshold, actual)
                 settlements.append((cid, outcome_yes, actual))
                 continue
