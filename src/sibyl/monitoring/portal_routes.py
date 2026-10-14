@@ -1453,8 +1453,17 @@ _CICD_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=30.0)
 _CICD_RUN_CACHE: _TTLCache[int, dict[str, Any]] = _TTLCache(ttl_seconds=60.0)
 # PR-fleet caches. PR list changes slower than runs (operator opens a
 # new PR every ~hour at peak); 60s TTL is fine. Per-PR drill cached 60s.
-_PRS_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=60.0)
+# The list is single-flight (DB-16 PRS, prs-01): a plain TTL cache let every
+# concurrent cold request shell out to gh on its own (a dogpile); now they share
+# ONE fetch. The constant key is safe: the payload is role-invariant at the
+# ANALYST floor and takes no query params (the SingleFlightTTL contract).
+_PRS_CACHE = _SingleFlightTTL(ttl_seconds=60.0)
 _PR_DETAIL_CACHE: _TTLCache[int, dict[str, Any]] = _TTLCache(ttl_seconds=60.0)
+# main's required status checks (branch protection). They change only when CI is
+# reshaped, so a 30 min TTL. Only a successful read is cached: a failure is retried
+# on the next cold fetch of the list. Single-flight through its one caller,
+# ``_load_prs_payload``, which runs inside ``_PRS_CACHE``'s flight.
+_REQUIRED_CHECKS_CACHE: _TTLCache[str, dict[str, Any]] = _TTLCache(ttl_seconds=1800.0)
 
 # Workflows that fire as side effects of CI events rather than operator
 # intent. Excluded from the FAILS headline; UI-side toggle hides them
@@ -1599,6 +1608,7 @@ def _reset_cicd_cache() -> None:
     _CICD_RUN_CACHE.clear()
     _PRS_CACHE.clear()
     _PR_DETAIL_CACHE.clear()
+    _REQUIRED_CHECKS_CACHE.clear()
 
 
 # CI/CD redesign 2026-05-20: small numeric helpers used to build the
@@ -2524,23 +2534,234 @@ async def _sample_job_queue_waits(run_ids: list[int]) -> dict[str, Any] | None:
     }
 
 
-async def _read_prs_payload() -> dict[str, Any]:
-    """Bundle open-PR fleet data for the new /prs page.
+_PRS_GH_REPO = "sibyl-o/sibyl"
+# A check state that counts as passing, for the rollup and for a required check alike.
+_PASSING_CHECK_STATES = frozenset({"SUCCESS", "NEUTRAL", "SKIPPED"})
+# Every other state GitHub reports (CheckConclusionState, CheckStatusState, StatusState)
+# is failing or in flight, so none falls through to "mixed". ACTION_REQUIRED, STALE and
+# STARTUP_FAILURE block a merge like FAILURE does.
+_FAILING_CHECK_STATES = frozenset(
+    {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STALE", "STARTUP_FAILURE"}
+)
+_PENDING_CHECK_STATES = frozenset(
+    {"PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED"}
+)
+# mergeStateStatus values GitHub merges. BEHIND merges too unless the base requires an
+# up-to-date branch (``strict``); BLOCKED, DIRTY, DRAFT and UNKNOWN never do.
+_MERGEABLE_STATES = frozenset({"clean", "unstable", "has_hooks"})
+# The head commit of each LISTED PR, one ``prN:pullRequest(number:N)`` alias apiece.
+# ``gh pr list --json commits`` cannot serve this: it asks for 100 commits x 100
+# authors per PR, and GitHub refuses that at --limit 100 ("1,000,000 possible nodes
+# ... exceeds the maximum limit of 500,000", 2026-10-09). Nor can an unordered
+# ``pullRequests(states:OPEN, first:100)``: it returns the OLDEST 100 while ``gh pr
+# list --limit 100`` returns the newest 100 (both read live 10-09). ``commits(last: 1)``
+# is the head commit (17 of 17 oids matched headRefOid that day).
+_PR_HEAD_DATE_NODE = (
+    "pr{n}:pullRequest(number:{n}){{number commits(last:1){{nodes{{commit{{committedDate}}}}}}}}"
+)
 
-    Single ``gh pr list --json …`` call fetches everything the table
-    needs: number, title, draft, head/base, author, status checks
-    rollup, review decision, mergeable state, +/- counts. Stacked-PR
-    detection runs server-side as a pass over the result.
 
-    Cached 60s — PR state changes slower than CI runs, so a longer TTL
-    is appropriate. Single gh call ~600ms; total page-load impact is
-    one cached fetch for the next 60s of operator activity.
-    """
-    cached = _PRS_CACHE.get("v1")
-    if cached is not None:
-        return cached
+class _GhReadError(Exception):
+    """A gh read failed. ``reason`` is the operator-facing text we built: a label plus
+    gh's first stderr line (at most 160 chars), the shape the /prs payload has always
+    reported — never an arbitrary exception's ``str()``."""
 
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def _prs_gh_json(argv: list[str], label: str, *, timeout: float = 10.0) -> Any:
+    """Run ``gh <argv>`` and return its stdout parsed as JSON; raise ``_GhReadError``."""
     import asyncio as _asyncio
+
+    try:
+        proc = await _asyncio.create_subprocess_exec(
+            "gh",
+            *argv,
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        raise _GhReadError("gh CLI not installed") from None
+    try:
+        out_b, err_b = await _asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise _GhReadError(f"{label}: timeout") from None
+    if proc.returncode != 0:
+        raw = err_b.decode("utf-8", errors="replace").strip()
+        first = raw.split("\n", 1)[0][:160]
+        raise _GhReadError(f"{label}: rc={proc.returncode}: {first}")
+    try:
+        return json.loads(out_b.decode("utf-8"))
+    except json.JSONDecodeError as exc:
+        raise _GhReadError(f"{label}: bad JSON ({exc})") from None
+
+
+async def _load_required_checks() -> dict[str, Any]:
+    """main's required status checks from branch protection: ``{contexts, strict}``.
+
+    The body carries both ``contexts`` (names) and ``checks`` (``{context, app_id}``);
+    the set is their union, sorted, matched by name only (app_id is not compared).
+    ``strict`` (a branch must be up to date to merge) is None unless a boolean."""
+    label = "gh api required_status_checks"
+    data = await _prs_gh_json(
+        ["api", f"repos/{_PRS_GH_REPO}/branches/main/protection/required_status_checks"],
+        label,
+    )
+    if not isinstance(data, dict):
+        raise _GhReadError(f"{label}: unexpected shape")
+    checks, contexts = data.get("checks"), data.get("contexts")
+    if not isinstance(checks, list) and not isinstance(contexts, list):
+        raise _GhReadError(f"{label}: no checks or contexts")
+    names = {c.get("context") for c in (checks or []) if isinstance(c, dict)}
+    if isinstance(contexts, list):
+        names.update(contexts)
+    strict = data.get("strict")
+    return {
+        "contexts": sorted(n for n in names if isinstance(n, str) and n),
+        "strict": strict if isinstance(strict, bool) else None,
+    }
+
+
+async def _read_required_checks() -> dict[str, Any]:
+    """``{known, contexts, strict, error}`` for main's required checks. Never raises: a
+    set that cannot be read is reported unknown, so no PR is shown green against a guess.
+
+    Call it only from ``_load_prs_payload`` (whose flight makes it single-flight)."""
+    read = _REQUIRED_CHECKS_CACHE.get("main")
+    if read is not None:
+        return {"known": True, **read, "error": None}
+    try:
+        read = await _load_required_checks()
+    except _GhReadError as exc:
+        return {"known": False, "contexts": [], "strict": None, "error": exc.reason}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "known": False,
+            "contexts": [],
+            "strict": None,
+            "error": f"gh api required_status_checks: {type(exc).__name__}",
+        }
+    _REQUIRED_CHECKS_CACHE.set("main", read)
+    return {"known": True, **read, "error": None}
+
+
+async def _read_pr_head_dates(numbers: list[int]) -> dict[int, str]:
+    """PR number -> its head commit's ``committedDate`` (raw ISO string), for exactly
+    ``numbers`` (the listed PRs). A PR GitHub answers without a date is left out."""
+    if not numbers:
+        return {}  # nothing listed, nothing to ask (an empty selection is a GraphQL error)
+    label = "gh api graphql (head commits)"
+    owner, name = _PRS_GH_REPO.split("/")
+    nodes = " ".join(_PR_HEAD_DATE_NODE.format(n=int(n)) for n in numbers)
+    query = (
+        "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){" + nodes + "}}"
+    )
+    data = await _prs_gh_json(
+        [
+            "api",
+            "graphql",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+            "-f",
+            f"query={query}",
+        ],
+        label,
+    )
+    try:
+        repo = data["data"]["repository"]
+    except (KeyError, TypeError):
+        raise _GhReadError(f"{label}: unexpected shape") from None
+    if not isinstance(repo, dict):
+        raise _GhReadError(f"{label}: unexpected shape")
+    out: dict[int, str] = {}
+    for node in repo.values():
+        try:
+            number = int(node["number"])
+            date = node["commits"]["nodes"][-1]["commit"]["committedDate"]
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if isinstance(date, str):
+            out[number] = date
+    return out
+
+
+def _required_check_passed(states: list[str] | None) -> bool:
+    """A required check is met only when present and every run of it passed."""
+    return bool(states) and all(v in _PASSING_CHECK_STATES for v in states or [])
+
+
+def _pr_ci_status(ci_rollup: str, unmet: list[str] | None) -> str:
+    """The CI state the page shows. It is the rollup, except that a green rollup is only
+    green when the required set is known (``unverified`` otherwise) and every required
+    check is present and passing (``incomplete`` otherwise): prs-02, where 7 PRs read ✓
+    while 3 required checks had never run on them."""
+    if ci_rollup != "success":
+        return ci_rollup
+    if unmet is None:
+        return "unverified"
+    if unmet:
+        return "incomplete"
+    return "success"
+
+
+def _prs_fleet_verdict(s: dict[str, Any]) -> str:
+    """The /prs hero verdict, computed here so the page renders it and never re-derives it.
+
+    Only a NON-DRAFT conflict or a NON-DRAFT red CI blocks the pipeline. A draft is not
+    ready by definition (prs-V01: 4 of the 6 "conflicting" PRs were drafts). A merge
+    state BLOCKED by branch protection, or UNKNOWN, is shown on the page, never a BREACH.
+    """
+    if s["open_count"] == 0:
+        return "QUEUE EMPTY"
+    if s["ci_red_ready"] > 0 or s["mergeable_blocked"] > 0:
+        return "BREACH"
+    return "FLEET CLEAR"
+
+
+async def _read_prs_payload() -> dict[str, Any]:
+    """Bundle open-PR fleet data for the /prs page (single-flight, 60 s TTL).
+
+    Concurrent cold requests share ONE fetch (``_PRS_CACHE`` is a ``SingleFlightTTL``);
+    the payload is shared and must not be mutated by a caller.
+    """
+    return await _PRS_CACHE.get_or_load("v1", _load_prs_payload)
+
+
+async def _load_prs_payload() -> dict[str, Any]:
+    """One uncached fetch of the PR fleet: three gh reads.
+
+    * ``gh pr list --json …``: number, title, draft, head/base, author, status-check
+      rollup, review decision, mergeable and merge state, +/- counts. Stacked-PR
+      detection runs server-side as a pass over the result.
+    * main's required status checks (``_read_required_checks``, cached 30 min), read
+      alongside the list.
+    * then the head-commit date of exactly the listed PRs (``_read_pr_head_dates``).
+
+    The fleet model (DB-16 PRS):
+
+    * **mergeable** (``mergeable_now``) follows GitHub's mergeStateStatus on a
+      non-draft: CLEAN, UNSTABLE and HAS_HOOKS, and BEHIND when the base does not
+      require an up-to-date branch. Never gh's ``mergeable``, which only means
+      conflict-free and is MERGEABLE on a PR that branch protection BLOCKS (10-09: 11
+      "mergeable" of 17, 4 CLEAN). Drafts are never mergeable, blocked or conflicting.
+    * **CI green** (``ci_status``) needs every required check present and passing.
+      Only main is protected (10-09), so a PR into any other base has none.
+    * **stale** means the newer of the head commit's committedDate and the PR's
+      createdAt is over 3 days old. ``updatedAt`` is never used: a label, comment or
+      bot touch moves it (prs-03). A PR with no head date has unknown staleness (None).
+    * the hero **verdict** is ``_prs_fleet_verdict``.
+
+    A failed ``gh pr list`` returns the empty payload with verdict ``FETCH ERROR``,
+    cached for the TTL like any other result.
+    """
+    import asyncio as _asyncio
+    import time as _time
 
     payload: dict[str, Any] = {
         "prs": [],
@@ -2549,11 +2770,21 @@ async def _read_prs_payload() -> dict[str, Any]:
             "ci_green": 0,
             "ci_red": 0,
             "ci_pending": 0,
+            "ci_incomplete": 0,
+            "ci_unverified": 0,
+            "ci_red_ready": 0,
             "mergeable_clean": 0,
+            "mergeable_now": 0,
             "mergeable_blocked": 0,
+            "blocked_by_protection": 0,
+            "merge_state_unknown": 0,
             "stale_count": 0,
+            "stale_unknown": 0,
             "drafts_count": 0,
+            "verdict": "FETCH ERROR",
         },
+        "required_checks": {"known": False, "contexts": [], "strict": None, "error": None},
+        "head_dates_known": False,
         "errors": [],
     }
 
@@ -2563,57 +2794,64 @@ async def _read_prs_payload() -> dict[str, Any]:
         "statusCheckRollup,reviewDecision,mergeable,mergeStateStatus,"
         "url"
     )
-    try:
-        proc = await _asyncio.create_subprocess_exec(
-            "gh",
-            "pr",
-            "list",
-            "--repo",
-            "sibyl-o/sibyl",
-            "--state",
-            "open",
-            "--limit",
-            "100",
-            "--json",
-            fields,
-            stdout=_asyncio.subprocess.PIPE,
-            stderr=_asyncio.subprocess.PIPE,
+    listed, required = await _asyncio.gather(
+        _prs_gh_json(
+            [
+                "pr",
+                "list",
+                "--repo",
+                _PRS_GH_REPO,
+                "--state",
+                "open",
+                "--limit",
+                "100",
+                "--json",
+                fields,
+            ],
+            "gh pr list",
+        ),
+        _read_required_checks(),
+        return_exceptions=True,
+    )
+
+    if isinstance(required, BaseException):  # _read_required_checks catches; belt and braces
+        required = {
+            "known": False,
+            "contexts": [],
+            "strict": None,
+            "error": f"gh api required_status_checks: {type(required).__name__}",
+        }
+    payload["required_checks"] = required
+    if required["error"]:
+        payload["errors"].append(required["error"])
+
+    if isinstance(listed, BaseException):
+        payload["errors"].append(
+            listed.reason
+            if isinstance(listed, _GhReadError)
+            else f"gh pr list: {type(listed).__name__}"
         )
-        try:
-            out_b, err_b = await _asyncio.wait_for(proc.communicate(), timeout=10.0)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-            payload["errors"].append("gh pr list: timeout")
-            _PRS_CACHE.set("v1", payload)
-            return payload
-
-        if proc.returncode != 0:
-            raw = err_b.decode("utf-8", errors="replace").strip()
-            first = raw.split("\n", 1)[0][:160]
-            payload["errors"].append(f"gh pr list: rc={proc.returncode}: {first}")
-            _PRS_CACHE.set("v1", payload)
-            return payload
-
-        try:
-            raw_prs = json.loads(out_b.decode("utf-8"))
-        except json.JSONDecodeError as exc:
-            payload["errors"].append(f"gh pr list: bad JSON ({exc})")
-            _PRS_CACHE.set("v1", payload)
-            return payload
-    except FileNotFoundError:
-        payload["errors"].append("gh CLI not installed")
-        _PRS_CACHE.set("v1", payload)
         return payload
+    if not isinstance(listed, list):
+        payload["errors"].append("gh pr list: unexpected shape")
+        return payload
+    raw_prs: list[Any] = listed  # gh's JSON rows
+    required_contexts: list[str] | None = required["contexts"] if required["known"] else None
+
+    # Head dates for exactly the listed PRs, so the two reads can never cover different
+    # PR sets (asked after the list, by number; never a page of its own).
+    head_dates: dict[int, str] | None = None
+    try:
+        numbers = sorted({n for r in raw_prs if isinstance(n := r.get("number"), int)})
+        head_dates = await _read_pr_head_dates(numbers)
+    except _GhReadError as exc:
+        payload["errors"].append(exc.reason)
     except Exception as exc:  # noqa: BLE001
-        payload["errors"].append(f"gh pr list: {type(exc).__name__}")
-        _PRS_CACHE.set("v1", payload)
-        return payload
+        payload["errors"].append(f"gh api graphql (head commits): {type(exc).__name__}")
+    payload["head_dates_known"] = head_dates is not None
 
     # Process each PR: compute CI rollup, review counts, parent_pr (stacked
     # detection — see below), and the structured row the frontend uses.
-    import time as _time
-
     now_epoch = _time.time()
     stale_cutoff = now_epoch - 3 * 86400  # 3 days
 
@@ -2629,42 +2867,79 @@ async def _read_prs_payload() -> dict[str, Any]:
     prs_out: list[dict[str, Any]] = []
     for r in raw_prs:
         # CI rollup: derive a single conclusion from the statusCheckRollup
-        # array. Values per gh API: SUCCESS, FAILURE, PENDING, CANCELLED,
-        # NEUTRAL, SKIPPED, ACTION_REQUIRED, EXPECTED, ERROR.
+        # array (the state sets above cover every value GitHub reports).
         checks = r.get("statusCheckRollup") or []
         check_count = len(checks)
         check_conclusions: list[str] = []
+        states_by_name: dict[str, list[str]] = {}
         for c in checks:
-            # Two shapes: CheckRun has `conclusion`; StatusContext has `state`.
-            v = c.get("conclusion") or c.get("state") or ""
+            # Two shapes: CheckRun has `conclusion` (empty while it runs, when its
+            # `status` says QUEUED/IN_PROGRESS); StatusContext has `state`.
+            v = (c.get("conclusion") or c.get("state") or c.get("status") or "").upper()
             if v:
-                check_conclusions.append(v.upper())
+                check_conclusions.append(v)
+            check_name = c.get("name") or c.get("context")
+            if check_name:
+                states_by_name.setdefault(check_name, []).append(v)
 
         if not check_conclusions:
             ci_rollup = "none"
-        elif any(v in ("FAILURE", "ERROR", "CANCELLED", "TIMED_OUT") for v in check_conclusions):
+        elif any(v in _FAILING_CHECK_STATES for v in check_conclusions):
             ci_rollup = "failure"
-        elif any(v in ("PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED") for v in check_conclusions):
+        elif any(v in _PENDING_CHECK_STATES for v in check_conclusions):
             ci_rollup = "pending"
-        elif all(v in ("SUCCESS", "NEUTRAL", "SKIPPED") for v in check_conclusions):
+        elif all(v in _PASSING_CHECK_STATES for v in check_conclusions):
             ci_rollup = "success"
         else:
             ci_rollup = "mixed"
 
-        # Mergeable rollup. Per gh, mergeStateStatus values: CLEAN, DIRTY,
-        # BLOCKED, BEHIND, UNSTABLE, HAS_HOOKS, UNKNOWN.
+        # Protection is per branch and main is the only protected one (10-09: the
+        # protected-branch list was main alone, 0 rulesets). A PR into any other base
+        # has no required checks and no up-to-date rule; main's apply to main only.
+        base_ref = r.get("baseRefName")
+        on_main = base_ref == "main"
+        unmet: list[str] | None = []
+        if on_main:
+            unmet = None
+            if required_contexts is not None:
+                unmet = [
+                    n
+                    for n in required_contexts
+                    if not _required_check_passed(states_by_name.get(n))
+                ]
+        ci_status = _pr_ci_status(ci_rollup, unmet)
+
+        # Per gh, mergeStateStatus is CLEAN, DIRTY, BLOCKED, BEHIND, UNSTABLE, HAS_HOOKS,
+        # DRAFT or UNKNOWN. BEHIND merges only when the base's ``strict`` is known False.
         merge_state = (r.get("mergeStateStatus") or "UNKNOWN").lower()
+        strict = required["strict"] if on_main else False
+        mergeable_now = not r.get("isDraft") and (
+            merge_state in _MERGEABLE_STATES or (merge_state == "behind" and strict is False)
+        )
 
         # Stacked-PR detection (v1, explicit-base only): if this PR's base
         # ref is the head ref of ANOTHER open PR, they're stacked.
-        base_ref = r.get("baseRefName")
         parent_pr_number: int | None = None
         if base_ref and base_ref != "main" and base_ref in head_to_number:
             parent_pr_number = head_to_number[base_ref]
 
         updated_at = r.get("updatedAt") or r.get("createdAt")
-        updated_epoch = _parse_iso(updated_at) or now_epoch
-        is_stale = updated_epoch < stale_cutoff
+        created_at = r.get("createdAt")
+        head_committed_at: str | None = None
+        last_activity_at: str | None = None
+        is_stale: bool | None = None
+        if head_dates is not None:
+            head_committed_at = head_dates.get(r.get("number"))
+            # Last activity is the newer of the head commit and the PR's opening, never
+            # updatedAt (see the docstring). With no head date it is unknown: createdAt
+            # alone never makes a PR stale.
+            head_epoch = _parse_iso(head_committed_at)
+            if head_epoch is not None:
+                dated = [(head_epoch, head_committed_at)]
+                if (created_epoch := _parse_iso(created_at)) is not None:
+                    dated.append((created_epoch, created_at))
+                activity_epoch, last_activity_at = max(dated)
+                is_stale = activity_epoch < stale_cutoff
 
         prs_out.append(
             {
@@ -2675,15 +2950,20 @@ async def _read_prs_payload() -> dict[str, Any]:
                 "baseRefName": base_ref,
                 "headSha": r.get("headRefOid"),
                 "author": (r.get("author") or {}).get("login"),
-                "createdAt": r.get("createdAt"),
+                "createdAt": created_at,
                 "updatedAt": updated_at,
+                "head_committed_at": head_committed_at,
+                "last_activity_at": last_activity_at,
                 "additions": r.get("additions") or 0,
                 "deletions": r.get("deletions") or 0,
                 "ci_rollup": ci_rollup,
+                "ci_status": ci_status,
+                "required_checks_unmet": unmet,
                 "ci_check_count": check_count,
                 "reviewDecision": r.get("reviewDecision") or "REVIEW_REQUIRED",
                 "mergeable": r.get("mergeable") or "UNKNOWN",
                 "merge_state": merge_state,
+                "mergeable_now": mergeable_now,
                 "parent_pr_number": parent_pr_number,
                 "is_stale": is_stale,
                 "url": r.get("url"),
@@ -2704,23 +2984,25 @@ async def _read_prs_payload() -> dict[str, Any]:
     prs_out.sort(key=_sort_key)
     payload["prs"] = prs_out
 
-    # Summary stat-strip rollups.
+    # Summary stat-strip rollups. The merge counts are over non-drafts only.
+    ready = [p for p in prs_out if not p["isDraft"]]
     s = payload["summary"]
     s["open_count"] = len(prs_out)
-    s["ci_green"] = sum(1 for p in prs_out if p["ci_rollup"] == "success")
+    s["ci_green"] = sum(1 for p in prs_out if p["ci_status"] == "success")
     s["ci_red"] = sum(1 for p in prs_out if p["ci_rollup"] == "failure")
-    s["ci_pending"] = sum(1 for p in prs_out if p["ci_rollup"] == "pending")
-    # Use gh's `mergeable` tri-state (MERGEABLE/CONFLICTING/UNKNOWN) rather
-    # than `mergeStateStatus` (CLEAN/DIRTY/…/UNKNOWN) for the strip hero.
-    # mergeStateStatus stays UNKNOWN until GitHub forces a recompute (push/
-    # visit), so it reliably read "0 clean" even for a ready PR.  The simpler
-    # `mergeable` boolean resolves much more readily from gh pr list.
-    s["mergeable_clean"] = sum(1 for p in prs_out if p["mergeable"] == "MERGEABLE")
-    s["mergeable_blocked"] = sum(1 for p in prs_out if p["mergeable"] == "CONFLICTING")
-    s["stale_count"] = sum(1 for p in prs_out if p["is_stale"])
+    s["ci_pending"] = sum(1 for p in prs_out if p["ci_status"] == "pending")
+    s["ci_incomplete"] = sum(1 for p in prs_out if p["ci_status"] == "incomplete")
+    s["ci_unverified"] = sum(1 for p in prs_out if p["ci_status"] == "unverified")
+    s["ci_red_ready"] = sum(1 for p in ready if p["ci_rollup"] == "failure")
+    s["mergeable_clean"] = sum(1 for p in ready if p["merge_state"] == "clean")
+    s["mergeable_now"] = sum(1 for p in prs_out if p["mergeable_now"])  # non-draft by rule
+    s["mergeable_blocked"] = sum(1 for p in ready if p["mergeable"] == "CONFLICTING")
+    s["blocked_by_protection"] = sum(1 for p in ready if p["merge_state"] == "blocked")
+    s["merge_state_unknown"] = sum(1 for p in ready if p["merge_state"] == "unknown")
+    s["stale_count"] = sum(1 for p in prs_out if p["is_stale"]) if head_dates is not None else None
+    s["stale_unknown"] = sum(1 for p in prs_out if p["is_stale"] is None)
     s["drafts_count"] = sum(1 for p in prs_out if p["isDraft"])
-
-    _PRS_CACHE.set("v1", payload)
+    s["verdict"] = _prs_fleet_verdict(s)
     return payload
 
 

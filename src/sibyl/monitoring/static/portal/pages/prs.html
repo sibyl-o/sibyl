@@ -20,6 +20,16 @@
   - Second lazy fetch: modal GET /api/portal/prs/{n}
   - innerHTML: headerLines + bodyExcerpt are grandfathered in baseline; all
     DenseTable render callbacks use inline ${App.escapeHtml(...)} (never grow)
+
+  Fleet model (DB-16 PRS) — the server owns every rule; this page renders it:
+  - hero verdict = summary.verdict (drafts never raise BREACH); "mergeable" =
+    summary.mergeable_now = a non-draft GitHub would merge (CLEAN, UNSTABLE,
+    HAS_HOOKS, or BEHIND when the base does not require an up-to-date branch)
+  - CI glyph = r.ci_status: green only when every REQUIRED check passed;
+    "incomplete" / "unverified" (required set unreadable) are never a ✓
+  - Activity = r.last_activity_at (head commit or PR opening), never updatedAt
+  - hero, tiles and table all paint a loading state before the first fetch
+  Static checks: tests/unit/monitoring/test_portal_prs_fleet.py (no JS in CI).
 -->
 
 <style>
@@ -51,6 +61,7 @@
   .prs-ci-bar .seg-ok { background: var(--live); }
   .prs-ci-bar .seg-fail { background: var(--breach); }
   .prs-ci-bar .seg-pend { background: var(--accrue); }
+  .prs-ci-bar .seg-warn { background: var(--warn-c); }
   .prs-ci-bar .seg-none { background: #1a2030; flex: 1; }
 
   /* stacked PR row indicator */
@@ -110,14 +121,18 @@
     pending: { ch: "●", cls: "warn",  label: "CI in flight" },
     mixed:   { ch: "◐", cls: "warn",  label: "CI mixed" },
     none:    { ch: "·", cls: "muted", label: "no CI yet" },
+    // A green rollup that is not merge-green (DB-16 PRS, prs-02): never a ✓.
+    incomplete: { ch: "◌", cls: "warn", label: "required checks missing" },
+    unverified: { ch: "?", cls: "warn", label: "required checks unknown" },
   };
 
-  // Mergeable state badge color — clean is green, blocked/dirty/behind
-  // is red, unstable/has_hooks/unknown is amber.
+  // Mergeable state badge color — clean is green, blocked/dirty is red,
+  // behind/unstable/has_hooks is amber (GitHub merges them; behind unless the
+  // base requires an up-to-date branch), unknown is muted.
   const MERGE_CLS = {
     clean: "pos",
-    blocked: "neg", dirty: "neg", behind: "neg",
-    unstable: "warn", has_hooks: "warn", unknown: "muted",
+    blocked: "neg", dirty: "neg",
+    behind: "warn", unstable: "warn", has_hooks: "warn", unknown: "muted",
   };
 
   const REFRESH_MS = 60_000; // PR state moves slower than CI runs
@@ -134,13 +149,17 @@
     }
     bootHero(payload, fetchErr);
     bootStrip(payload);
-    bootTiles(payload);
-    bootTable(payload);
+    bootTiles(payload, fetchErr);
+    bootTable(payload, fetchErr);
   }
 
   App.pages.prs = async function (root) {
-    // Paint the hero synchronously — explicit READING state before data arrives
+    // Paint every panel synchronously — explicit loading state before data
+    // arrives (prs-01: only the hero had one, so a cold gh call left empty
+    // tiles and an empty table).
     bootHero(null);
+    bootTiles(null);
+    bootTable(null);
     await loadAndRender();
     bootModal();
 
@@ -163,17 +182,20 @@
   };
 
   // ── Verdict hero ─────────────────────────────────────────────────────
-  // Answers: "Is the PR fleet clear to merge — how many open PRs are green +
-  // mergeable, and is anything red or conflicting blocking the pipeline?"
+  // Answers: "Is the PR fleet clear to merge?" The verdict is the server's
+  // summary.verdict (DB-16 PRS); this page renders it and never re-derives it,
+  // so a draft can never raise BREACH here (prs-V01).
   // Verdict tiers (color law §2.1):
-  //   READING (mute)    — synchronous paint while data is in-flight
-  //   FLEET CLEAR (cyan) — no ci_red, no mergeable_blocked, open ≥ 1
-  //   BREACH (red)      — ci_red > 0 or mergeable_blocked > 0
+  //   READING (mute)     — synchronous paint while data is in-flight
+  //   FETCH ERROR (warn) — network failure, or the server's gh pr list failed
   //   QUEUE EMPTY (mute) — open_count === 0, nothing to merge
+  //   BREACH (red)       — a NON-DRAFT PR is red on CI or conflicting
+  //   FLEET CLEAR (cyan) — otherwise; "ready" counts summary.mergeable_now
   function bootHero(p, fetchErr) {
     const mount = document.getElementById("prs-hero");
     if (!mount) return;
 
+    const s = (p && p.summary) || null;
     let state, sub, accentVar, pillCls;
 
     if (fetchErr) {
@@ -184,44 +206,43 @@
       sub = "could not reach /api/portal/prs — will retry";
       accentVar = "var(--warn-c)";
       pillCls = "warn";
-    } else if (!p || !p.summary) {
+    } else if (!s) {
       // Synchronous loading state — paints before data arrives
       state = "READING…";
       sub = "fetching PR fleet state";
       accentVar = "var(--muted)";
       pillCls = "mute";
+    } else if (s.verdict === "FETCH ERROR") {
+      state = "FETCH ERROR";
+      sub = "gh pr list failed — check GitHub token";
+      accentVar = "var(--warn-c)";
+      pillCls = "warn";
+    } else if (s.verdict === "QUEUE EMPTY") {
+      state = "QUEUE EMPTY";
+      sub = "no open PRs — pipeline clear";
+      accentVar = "var(--muted)";
+      pillCls = "mute";
+    } else if (s.verdict === "BREACH") {
+      state = "BREACH";
+      const bits = [];
+      if (s.ci_red_ready > 0) bits.push(s.ci_red_ready + " CI red");
+      if (s.mergeable_blocked > 0) bits.push(s.mergeable_blocked + " conflicting");
+      sub = bits.join(" · ") + " — pipeline blocked (drafts excluded)";
+      accentVar = "var(--breach)";
+      pillCls = "fail";
+    } else if (s.verdict === "FLEET CLEAR") {
+      state = "FLEET CLEAR";
+      const readyCount = s.mergeable_now || 0;
+      sub = readyCount > 0
+        ? readyCount + " PR" + (readyCount === 1 ? "" : "s") + " ready to merge · no CI red (drafts excluded)"
+        : "no conflicts · none mergeable yet";
+      accentVar = "var(--live)";
+      pillCls = "ok";
     } else {
-      const s = p.summary;
-      const errors = (p && p.errors) || [];
-      const ghFailed = errors.some(e => /^gh pr list:/.test(e));
-
-      if (ghFailed) {
-        state = "FETCH ERROR";
-        sub = "gh pr list failed — check GitHub token";
-        accentVar = "var(--warn-c)";
-        pillCls = "warn";
-      } else if (s.open_count === 0) {
-        state = "QUEUE EMPTY";
-        sub = "no open PRs — pipeline clear";
-        accentVar = "var(--muted)";
-        pillCls = "mute";
-      } else if (s.ci_red > 0 || s.mergeable_blocked > 0) {
-        const bits = [];
-        if (s.ci_red > 0) bits.push(s.ci_red + " CI red");
-        if (s.mergeable_blocked > 0) bits.push(s.mergeable_blocked + " conflicting");
-        state = "BREACH";
-        sub = bits.join(" · ") + " — pipeline blocked";
-        accentVar = "var(--breach)";
-        pillCls = "fail";
-      } else {
-        state = "FLEET CLEAR";
-        const readyCount = s.mergeable_clean || 0;
-        sub = readyCount > 0
-          ? readyCount + " PR" + (readyCount === 1 ? "" : "s") + " ready to merge · no CI red"
-          : "no conflicts · CI pending or in flight";
-        accentVar = "var(--live)";
-        pillCls = "ok";
-      }
+      state = "UNKNOWN";
+      sub = "unrecognised verdict from /api/portal/prs";
+      accentVar = "var(--warn-c)";
+      pillCls = "warn";
     }
 
     // Left column: verdict state + sub-line + supporting pills
@@ -235,8 +256,7 @@
 
     // Supporting pills below the verdict line
     const pills = el("div", { cls: "ph-pills" });
-    if (p && p.summary) {
-      const s = p.summary;
+    if (s) {
       const ci_pending = s.ci_pending || 0;
       if (ci_pending > 0) {
         pills.appendChild(el("span", {
@@ -245,12 +265,28 @@
           title: "checks still in flight",
         }));
       }
+      const blocked = s.blocked_by_protection || 0;
+      if (blocked > 0) {
+        pills.appendChild(el("span", {
+          cls: "pu-pill warn",
+          text: blocked + " blocked",
+          title: "mergeStateStatus BLOCKED by branch protection (a required check or review is missing) — not mergeable",
+        }));
+      }
+      const unknownMerge = s.merge_state_unknown || 0;
+      if (unknownMerge > 0) {
+        pills.appendChild(el("span", {
+          cls: "pu-pill mute",
+          text: unknownMerge + " merge state unknown",
+          title: "GitHub has not computed mergeStateStatus yet — not counted mergeable",
+        }));
+      }
       const stale = s.stale_count || 0;
       if (stale > 0) {
         pills.appendChild(el("span", {
           cls: "pu-pill warn",
           text: stale + " stale >3d",
-          title: "PRs with no activity in over 3 days",
+          title: "no head commit and no PR opened in over 3 days (updatedAt is ignored)",
         }));
       }
       const drafts = s.drafts_count || 0;
@@ -258,29 +294,27 @@
         pills.appendChild(el("span", {
           cls: "pu-pill mute",
           text: drafts + " draft",
-          title: "draft PRs — not yet ready for merge",
+          title: "draft PRs — not yet ready for merge; never counted mergeable or blocked",
         }));
       }
     }
     left.appendChild(pills);
 
-    // Right column: mergeable big-number
+    // Right column: mergeable big-number (what GitHub would merge, non-draft)
     let bigText = "—", lblText = "mergeable";
-    if (p && p.summary) {
-      const s = p.summary;
-      const errors = (p && p.errors) || [];
-      const ghFailed = errors.some(e => /^gh pr list:/.test(e));
-      if (ghFailed) {
+    if (s) {
+      if (s.verdict === "FETCH ERROR") {
         bigText = "?"; lblText = "fetch failed";
       } else {
-        bigText = (s.mergeable_clean || 0) + " / " + (s.open_count || 0);
+        bigText = (s.mergeable_now || 0) + " / " + (s.open_count || 0);
         lblText = "mergeable · open";
       }
     }
     const right = el("div", { cls: "pu-hero-right", style: "align-items:flex-start" }, [
       el("div", { cls: "ph-count" }, [
         el("div", { cls: "big", text: bigText }),
-        el("div", { cls: "lbl", text: lblText }),
+        el("div", { cls: "lbl", text: lblText,
+          title: "mergeable = a non-draft PR GitHub would merge: mergeStateStatus CLEAN, UNSTABLE, HAS_HOOKS, or BEHIND when no up-to-date branch is required (not gh's conflict-free `mergeable`)" }),
       ]),
     ]);
 
@@ -300,20 +334,34 @@
   }
 
   // ── Supporting stat tiles ─────────────────────────────────────────────
-  function bootTiles(p) {
+  function bootTiles(p, fetchErr) {
     const mount = document.getElementById("prs-tiles");
     if (!mount) return;
 
-    const s = (p && p.summary) || {
-      open_count: 0, ci_green: 0, ci_red: 0, ci_pending: 0,
-      mergeable_clean: 0, mergeable_blocked: 0,
-      stale_count: 0, drafts_count: 0,
-    };
-    const errors = (p && p.errors) || [];
-    const ghFailed = errors.some(e => /^gh pr list:/.test(e));
+    if (!p && !fetchErr) {
+      // Loading placeholder (prs-01): before this the tiles painted zeros
+      // ("0 · fresh") for the whole cold gh call.
+      mount.replaceChildren(...["CI Status", "Stale", "Drafts"].map(nm =>
+        el("div", { cls: "prs-tile", attrs: { "aria-busy": "true" } }, [
+          el("div", { cls: "th" }, [
+            el("span", { cls: "nm", text: nm }),
+            el("span", { cls: "pu-pill mute", text: "loading" }),
+          ]),
+          el("div", { cls: "skeleton", style: "height:22px;width:55%" }),
+          el("div", { cls: "sub", text: "fetching PR fleet state" }),
+        ])));
+      return;
+    }
 
-    // CI STATUS tile — segmented bar (green | red | pending | none)
-    const ciTotal = s.ci_green + s.ci_red + s.ci_pending;
+    // A network failure (no payload) or the server's gh failure: no data.
+    const ghFailed = !(p && p.summary) || p.summary.verdict === "FETCH ERROR";
+    const s = (p && p.summary) || {};
+    const required = (p && p.required_checks) || {};
+
+    // CI STATUS tile — segmented bar (green | red | pending | not merge-green)
+    const ciTotal = (s.ci_green || 0) + (s.ci_red || 0) + (s.ci_pending || 0)
+      + (s.ci_incomplete || 0) + (s.ci_unverified || 0);
+    const notMergeGreen = (s.ci_incomplete || 0) + (s.ci_unverified || 0);
     let ciPill;
     if (ghFailed) {
       ciPill = el("span", { cls: "pu-pill warn", text: "no data" });
@@ -321,6 +369,11 @@
       ciPill = el("span", { cls: "pu-pill mute", text: "no CI yet" });
     } else if (s.ci_red > 0) {
       ciPill = el("span", { cls: "pu-pill fail", text: s.ci_red + " red" });
+    } else if (s.ci_unverified > 0) {
+      ciPill = el("span", { cls: "pu-pill warn", text: "required checks unknown",
+        title: required.error || "branch protection could not be read" });
+    } else if (s.ci_incomplete > 0) {
+      ciPill = el("span", { cls: "pu-pill warn", text: s.ci_incomplete + " missing required" });
     } else if (s.ci_pending > 0) {
       ciPill = el("span", { cls: "pu-pill accruing", text: s.ci_pending + " pending" });
     } else {
@@ -328,18 +381,23 @@
     }
 
     const ciBar = el("div", { cls: "prs-ci-bar" });
-    if (ciTotal > 0) {
+    if (!ghFailed && ciTotal > 0) {
       const gPct = Math.round((s.ci_green / ciTotal) * 100);
       const rPct = Math.round((s.ci_red   / ciTotal) * 100);
       const pPct = Math.round((s.ci_pending / ciTotal) * 100);
+      const wPct = Math.round((notMergeGreen / ciTotal) * 100);
       if (gPct > 0) ciBar.appendChild(el("span", { cls: "seg-ok", style: "width:" + gPct + "%" }));
       if (rPct > 0) ciBar.appendChild(el("span", { cls: "seg-fail", style: "width:" + rPct + "%" }));
       if (pPct > 0) ciBar.appendChild(el("span", { cls: "seg-pend", style: "width:" + pPct + "%" }));
+      if (wPct > 0) ciBar.appendChild(el("span", { cls: "seg-warn", style: "width:" + wPct + "%" }));
     } else {
       ciBar.appendChild(el("span", { cls: "seg-none" }));
     }
 
     const ciValText = ghFailed ? "?" : ciTotal === 0 ? "—" : s.ci_green + "/" + ciTotal;
+    const ciSub = ghFailed ? "fetch failed"
+      : required.known ? "green = every required check passed"
+      : "required checks unknown — none shown green";
     const ciTile = el("div", { cls: "prs-tile" }, [
       el("div", { cls: "th" }, [
         el("span", { cls: "nm", text: "CI Status" }),
@@ -347,14 +405,18 @@
       ]),
       el("div", { cls: "big", text: ciValText }),
       ciBar,
-      el("div", { cls: "sub", text: ghFailed ? "fetch failed" : "green / total checks" }),
+      el("div", { cls: "sub", text: ciSub }),
     ]);
 
-    // STALE tile
-    const staleVal = ghFailed ? "?" : s.stale_count.toString();
+    // STALE tile — last activity = head commit or PR opening, never updatedAt
+    const staleUnknown = !ghFailed && s.stale_count == null;
+    // Fresh only when no PR is stale AND none has an unknown head date.
+    const staleNone = s.stale_count === 0 && !(s.stale_unknown > 0);
+    const staleVal = ghFailed || staleUnknown ? "?" : String(s.stale_count);
     const stalePill = el("span", {
-      cls: "pu-pill " + (ghFailed ? "warn" : s.stale_count === 0 ? "mute" : "warn"),
-      text: ghFailed ? "no data" : s.stale_count === 0 ? "fresh" : "stale",
+      cls: "pu-pill " + (ghFailed || staleUnknown ? "warn" : staleNone ? "mute" : "warn"),
+      text: ghFailed ? "no data" : staleUnknown ? "unknown"
+        : staleNone ? "fresh" : s.stale_count > 0 ? "stale" : "unknown",
     });
     const staleTile = el("div", { cls: "prs-tile" }, [
       el("div", { cls: "th" }, [
@@ -362,11 +424,14 @@
         stalePill,
       ]),
       el("div", { cls: "big", text: staleVal }),
-      el("div", { cls: "sub", text: ghFailed ? "no data" : "no activity >3d" }),
+      el("div", { cls: "sub", text: ghFailed ? "no data"
+        : staleUnknown ? "head-commit dates unavailable"
+        : "no commit or PR opened >3d"
+          + (s.stale_unknown > 0 ? " · " + s.stale_unknown + " unknown" : "") }),
     ]);
 
     // DRAFTS tile
-    const draftsVal = ghFailed ? "?" : s.drafts_count.toString();
+    const draftsVal = ghFailed ? "?" : String(s.drafts_count || 0);
     const draftsTile = el("div", { cls: "prs-tile" }, [
       el("div", { cls: "th" }, [
         el("span", { cls: "nm", text: "Drafts" }),
@@ -380,16 +445,31 @@
   }
 
   // ── Recent PRs table ─────────────────────────────────────────────────
-  function bootTable(p) {
+  function bootTable(p, fetchErr) {
     const root = document.getElementById("prs-mount");
     const summary = document.getElementById("prs-summary");
+    if (!p && !fetchErr) {
+      // Loading placeholder (prs-01): the table sat empty for the cold gh call.
+      root.replaceChildren(el("div", {
+        style: "padding:12px;display:flex;flex-direction:column;gap:8px",
+        attrs: { "aria-busy": "true" },
+      }, [
+        el("div", { cls: "muted", text: "Loading open PRs…" }),
+        el("div", { cls: "skeleton" }),
+        el("div", { cls: "skeleton" }),
+        el("div", { cls: "skeleton" }),
+      ]));
+      if (summary) summary.textContent = "loading…";
+      return;
+    }
     const allPrs = (p && p.prs) || [];
     if (!allPrs.length) {
       const errors = (p && p.errors) || [];
+      const failed = fetchErr || !!(p && p.summary && p.summary.verdict === "FETCH ERROR");
       // Empty/error state — DOM-built safe wrapper, inline escapeHtml for errors suffix
       root.replaceChildren();
       const msg = el("div", { cls: "muted", style: "padding:12px" });
-      msg.textContent = "No open PRs.";
+      msg.textContent = failed ? "Could not load the PR list — will retry." : "No open PRs.";
       if (errors.length) {
         const errSpan = el("span", { cls: "warn" });
         errSpan.innerHTML = "<br>errors: " + App.escapeHtml(errors.join("; "));
@@ -417,10 +497,12 @@
         {
           key: "_ci_glyph", label: "",
           render: r => {
-            const g = CI_GLYPH[r.ci_rollup] || CI_GLYPH.none;
-            return `<span class="cicd-glyph ${g.cls}" title="${App.escapeHtml(g.label)}">${g.ch}</span>`;
+            const g = CI_GLYPH[r.ci_status] || CI_GLYPH.none;
+            const unmet = r.required_checks_unmet || [];
+            const tip = unmet.length ? g.label + " — required not passed: " + unmet.join(", ") : g.label;
+            return `<span class="cicd-glyph ${g.cls}" title="${App.escapeHtml(tip)}">${g.ch}</span>`;
           },
-          sortKey: r => r.ci_rollup,
+          sortKey: r => r.ci_status,
         },
         {
           key: "_draft", label: "",
@@ -451,27 +533,28 @@
         {
           key: "merge_state", label: "Mergeable",
           render: r => {
-            // Prefer gh's `mergeable` tri-state (resolves readily) over
-            // mergeStateStatus (UNKNOWN until GitHub forces recompute).
-            // Show mergeStateStatus as tooltip detail when available.
+            // The label is mergeStateStatus (clean/blocked/behind/…), the field
+            // the hero's "mergeable" count reads (DB-16 PRS): only "clean" is
+            // mergeable. gh's `mergeable` is conflict-free only, so it names
+            // conflicts and nothing else (it is MERGEABLE on a BLOCKED PR).
             const mg = (r.mergeable || "UNKNOWN").toUpperCase();
+            const ms = r.merge_state || "unknown";
             let label, cls;
-            if (mg === "MERGEABLE") {
-              // If mergeStateStatus has more detail (clean/has_hooks/unstable)
-              // prefer it; otherwise just show "mergeable".
-              const ms = r.merge_state;
-              label = (ms && ms !== "unknown") ? ms : "mergeable";
-              cls = MERGE_CLS[ms] || "pos";
-            } else if (mg === "CONFLICTING") {
+            if (mg === "CONFLICTING") {
               label = "conflicting";
               cls = "neg";
             } else {
-              // UNKNOWN — show mergeStateStatus if it's more informative
-              const ms = r.merge_state;
-              label = (ms && ms !== "unknown") ? ms : "unknown";
+              label = ms;
               cls = MERGE_CLS[ms] || "muted";
             }
-            const tooltip = r.merge_state ? r.merge_state : r.mergeable;
+            let tooltip = (mg === "MERGEABLE" && ms === "unknown")
+              ? "conflict-free; GitHub has not computed the merge state yet"
+              : ms;
+            if (r.isDraft) {
+              // A draft blocks nothing: never painted as a red block (prs-V01).
+              cls = "muted";
+              tooltip = "draft · " + tooltip;
+            }
             return `<span class="${cls}" title="${App.escapeHtml(tooltip)}">${App.escapeHtml(label)}</span>`;
           },
           sortKey: r => r.merge_state,
@@ -490,9 +573,11 @@
           render: r => `<span class="muted">${App.escapeHtml(r.author || "—")}</span>`,
         },
         {
-          key: "updatedAt", label: "Updated",
-          render: r => `<span class="${r.is_stale ? 'warn' : 'muted'}" title="${App.escapeHtml(r.updatedAt || "")}">${App.escapeHtml(relTime(r.updatedAt))}</span>`,
-          sortKey: r => r.updatedAt || "",
+          // Last activity = the newer of the head commit and the PR's opening.
+          // Not updatedAt: a label/comment/bot touch moves it (prs-03).
+          key: "last_activity_at", label: "Activity",
+          render: r => `<span class="${r.is_stale ? 'warn' : 'muted'}" title="${App.escapeHtml(activityTitle(r))}">${App.escapeHtml(relTime(r.last_activity_at))}</span>`,
+          sortKey: r => r.last_activity_at || "",
         },
         {
           key: "_diff", label: "Δ",
@@ -656,6 +741,11 @@
   }
 
   // ── Utilities ───────────────────────────────────────────────────────
+  function activityTitle(r) {
+    return "head commit " + (r.head_committed_at || "unknown")
+      + " · opened " + (r.createdAt || "?")
+      + " · updatedAt " + (r.updatedAt || "?") + " (ignored: metadata touches move it)";
+  }
   function relTime(iso) {
     if (!iso) return "—";
     const d = new Date(iso);

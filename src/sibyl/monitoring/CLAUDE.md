@@ -112,6 +112,33 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
     2026-10-09). Once `gh run rerun` is spawned, every outcome (success, timeout,
     cancellation, a transport failure, a gh error) keeps the hold, measured from the
     spawn; only a refusal before the spawn or a spawn that failed to start releases it.
+- **The /prs fleet model is server-side (DB-16 PRS, 2026-10-09).** `_load_prs_payload`
+  reads `gh pr list` and main's required checks at once
+  (`.../branches/main/protection/required_status_checks`, `_REQUIRED_CHECKS_CACHE`,
+  30 min; a failed read is never cached), then a GraphQL `commits(last:1)` head-commit
+  query naming exactly the listed PRs (`prN:pullRequest(number:N)`: an unordered
+  `pullRequests(first:100)` returns the OLDEST 100, `gh pr list` the newest; and
+  `gh pr list --json commits` exceeds GitHub's 500k-node cap at `--limit 100`).
+  **Mergeable** (`mergeable_now`) follows mergeStateStatus on a non-draft: CLEAN,
+  UNSTABLE, HAS_HOOKS, and BEHIND when the base's `strict` is false. Never gh's
+  conflict-free `mergeable` (10-09: 11 "mergeable", 4 CLEAN, 7 BLOCKED by missing
+  required checks). Drafts are never mergeable, blocked or conflicting.
+  `summary.verdict` is BREACH only for a NON-DRAFT conflict or red CI (ACTION_REQUIRED,
+  STALE and STARTUP_FAILURE are red), and `prs.html` renders it without re-deriving it.
+  A PR's `ci_status` is green only when every required check is present and passing
+  (`incomplete` otherwise; `unverified` when the required set can't be read, so it is
+  never a false ✓). Main's checks apply to PRs into main only (10-09: main was the only
+  protected branch, 0 rulesets). **Stale** = the newer of the head commit's
+  committedDate and `createdAt` is >3 d old; never `updatedAt`, because a bulk label
+  touch moves it; no head date means unknown, never stale. `_PRS_CACHE` is a
+  `SingleFlightTTL` (60 s), so concurrent cold requests share ONE fetch. Pinned by
+  `tests/unit/monitoring/test_portal_prs_fleet.py`, including static checks over
+  `prs.html`.
+- **`SingleFlightTTL` runs each load as its own task** (`cache_helpers.py`, DB-16 PRS
+  fold). Every requester awaits it through `asyncio.shield`, so one cancelled request
+  (a client disconnect), the starter included, never cancels the shared fetch; a load
+  whose requesters all left still caches. A failed load's exception is marked
+  retrieved (no "never retrieved" log).
 
 ## Incident management (`incident_*.py`, 15 modules)
 

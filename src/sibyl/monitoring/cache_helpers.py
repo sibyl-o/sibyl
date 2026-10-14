@@ -33,6 +33,12 @@ Single-threaded-asyncio is assumed (matching ``sibyl.cache.TTLCache``): the
 miss-check and flight-insert run atomically up to the first ``await``, so no
 lock is needed.  Exceptions are propagated to every waiter and never cached
 (each miss retries).
+
+The load runs as its own task, and every requester (the one that started it
+included) awaits it through ``asyncio.shield``: cancelling one requester, e.g.
+on a client disconnect, cancels only that requester, never the fetch the others
+wait on. A load whose requesters all left still finishes and caches its result;
+a failed one is marked retrieved, so asyncio logs nothing (DB-16 PRS fold).
 """
 
 from __future__ import annotations
@@ -54,7 +60,7 @@ class SingleFlightTTL:
 
     def __init__(self, ttl_seconds: float) -> None:
         self._cache: TTLCache[str, Any] = TTLCache(ttl_seconds=ttl_seconds)
-        self._flights: dict[str, asyncio.Future[Any]] = {}
+        self._flights: dict[str, asyncio.Task[Any]] = {}
 
     async def get_or_load(self, key: str, loader: Callable[[], Awaitable[T]]) -> T:
         """Return the cached payload for ``key`` or run ``loader`` exactly once.
@@ -73,30 +79,19 @@ class SingleFlightTTL:
         # under the single-threaded event loop this section is atomic: the first
         # miss wins the flight, every concurrent miss coalesces onto it.
         flight = self._flights.get(key)
-        if flight is not None:
-            return cast(T, await flight)
+        if flight is None:
+            flight = asyncio.get_running_loop().create_task(self._load(key, loader))
+            flight.add_done_callback(_retrieve_exception)
+            self._flights[key] = flight
+        # Shielded: cancelling this requester must not cancel the shared load.
+        return cast(T, await asyncio.shield(flight))
 
-        loop = asyncio.get_running_loop()
-        flight = loop.create_future()
-        self._flights[key] = flight
+    async def _load(self, key: str, loader: Callable[[], Awaitable[T]]) -> T:
+        """The flight's own task: cache a result (never an error), then retire the flight."""
         try:
             result = await loader()
             self._cache.set(key, (result,))
-            if not flight.done():
-                flight.set_result(result)
             return result
-        except asyncio.CancelledError:
-            # The owning request was cancelled (client disconnect / timeout).
-            # Cancel the flight rather than orphan it — waiters awaiting it must
-            # not hang forever. A cancelled future re-raises CancelledError to
-            # every waiter (and never triggers a "never retrieved" warning).
-            if not flight.done():
-                flight.cancel()
-            raise
-        except Exception as exc:  # noqa: BLE001 — propagate to all waiters, cache nothing
-            if not flight.done():
-                flight.set_exception(exc)
-            raise
         finally:
             self._flights.pop(key, None)
 
@@ -107,3 +102,11 @@ class SingleFlightTTL:
         cannot bleed into the next.
         """
         self._cache.clear()
+
+
+def _retrieve_exception(flight: asyncio.Task[Any]) -> None:
+    """Mark a failed flight's exception retrieved. Its requesters re-raise it through
+    their shields, but if every one was cancelled first, nobody awaits it and asyncio
+    would log "Task exception was never retrieved" when it is collected."""
+    if not flight.cancelled():
+        flight.exception()

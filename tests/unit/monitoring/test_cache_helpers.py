@@ -3,11 +3,14 @@
 Pins the properties the 2026-07-11 perf work relies on and the adversarial
 review flagged: TTL memoisation, single-flight coalescing of concurrent misses,
 exceptions propagate to every waiter and are NEVER cached, and ``clear()``.
+Since the DB-16 PRS fold: cancelling one requester (the owner included) never cancels
+the shared fetch, and a failed fetch nobody is left to see logs nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
+import gc
 
 import pytest
 
@@ -111,34 +114,121 @@ async def test_none_value_is_cached_not_recomputed():
     assert calls == 1, "stored None must not be mistaken for a miss and recomputed"
 
 
-@pytest.mark.asyncio
-async def test_owner_cancellation_does_not_hang_waiters():
-    """If the flight owner's task is cancelled mid-load, a coalesced waiter must
-    be released (with CancelledError) — never left hanging on a dead future."""
-    started = asyncio.Event()
-    release = asyncio.Event()
+def _parked_loader(result: object = None, *, fail: bool = False):
+    """A loader that parks until ``release`` is set, then returns or raises."""
+    started, release = asyncio.Event(), asyncio.Event()
     calls = 0
 
-    async def slow():
+    async def loader():
         nonlocal calls
         calls += 1
         started.set()
-        await release.wait()  # owner is cancelled while parked here
-        return {"v": 1}
+        await release.wait()
+        if fail:
+            raise RuntimeError("load failed")
+        return result
 
+    return loader, started, release, lambda: calls
+
+
+@pytest.mark.asyncio
+async def test_owner_cancellation_does_not_cancel_the_shared_flight():
+    """DB-16 PRS fold: the request that started the flight being cancelled (a client
+    disconnect) cancels only that request. The fetch runs on, the waiter gets its
+    result, and the result is cached. (Before: the owner's cancel cancelled the flight
+    and every waiter got CancelledError.)"""
+    loader, started, release, calls = _parked_loader({"v": 1})
     sf = SingleFlightTTL(ttl_seconds=60.0)
-    owner = asyncio.create_task(sf.get_or_load("k", slow))
+    owner = asyncio.create_task(sf.get_or_load("k", loader))
     await started.wait()
-    waiter = asyncio.create_task(sf.get_or_load("k", slow))
-    await asyncio.sleep(0.01)  # let the waiter coalesce onto the in-flight future
+    waiter = asyncio.create_task(sf.get_or_load("k", loader))
+    await asyncio.sleep(0.01)  # let the waiter coalesce onto the in-flight fetch
     owner.cancel()
-
-    # The waiter must resolve promptly (TimeoutError here would prove a hang).
-    with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(waiter, timeout=1.0)
     with pytest.raises(asyncio.CancelledError):
         await owner
-    assert calls == 1, "single-flight: only the owner ran the loader"
+    release.set()
+
+    assert await asyncio.wait_for(waiter, timeout=1.0) == {"v": 1}
+    assert await sf.get_or_load("k", loader) == {"v": 1}
+    assert calls() == 1, "one fetch, and its result was cached despite the owner's cancel"
+
+
+@pytest.mark.asyncio
+async def test_one_waiter_cancelled_leaves_the_owner_and_the_others_unaffected():
+    loader, started, release, calls = _parked_loader({"v": 2})
+    sf = SingleFlightTTL(ttl_seconds=60.0)
+    owner = asyncio.create_task(sf.get_or_load("k", loader))
+    await started.wait()
+    gone, stays = (asyncio.create_task(sf.get_or_load("k", loader)) for _ in range(2))
+    await asyncio.sleep(0.01)
+    gone.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await gone
+    release.set()
+
+    assert await asyncio.wait_for(owner, timeout=1.0) == {"v": 2}
+    assert await asyncio.wait_for(stays, timeout=1.0) == {"v": 2}
+    assert calls() == 1
+
+
+def _never_retrieved(loop: asyncio.AbstractEventLoop) -> list[dict]:
+    """Capture the loop's "exception was never retrieved" reports (asyncio sends them
+    to the loop's exception handler when an unretrieved future is collected)."""
+    seen: list[dict] = []
+    loop.set_exception_handler(lambda _loop, ctx: seen.append(ctx))
+    return seen
+
+
+async def _collect() -> None:
+    for _ in range(3):
+        await asyncio.sleep(0)  # let done-callbacks run
+    gc.collect()
+
+
+@pytest.mark.asyncio
+async def test_a_lone_failed_flight_logs_no_never_retrieved_error():
+    """One caller, a failing loader: the caller gets the error and asyncio logs nothing.
+    (Before: the flight future held the exception with no one awaiting it, so every such
+    failure logged "Future exception was never retrieved".)"""
+    loop = asyncio.get_running_loop()
+    seen = _never_retrieved(loop)
+    try:
+
+        async def boom():
+            raise RuntimeError("load failed")
+
+        sf = SingleFlightTTL(ttl_seconds=60.0)
+        with pytest.raises(RuntimeError, match="load failed"):
+            await sf.get_or_load("k", boom)
+        await _collect()
+        assert [c.get("message") for c in seen] == []
+    finally:
+        loop.set_exception_handler(None)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_flight_whose_requesters_all_left_logs_nothing_and_caches_nothing():
+    loop = asyncio.get_running_loop()
+    seen = _never_retrieved(loop)
+    try:
+        loader, started, release, calls = _parked_loader(fail=True)
+        sf = SingleFlightTTL(ttl_seconds=60.0)
+        owner = asyncio.create_task(sf.get_or_load("k", loader))
+        await started.wait()
+        owner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        release.set()  # the fetch now fails with no requester left to see it
+        await _collect()
+        assert [c.get("message") for c in seen] == []
+
+        async def ok():
+            return {"ok": True}
+
+        assert await sf.get_or_load("k", ok) == {"ok": True}, "the error was not cached"
+        assert calls() == 1
+    finally:
+        loop.set_exception_handler(None)
 
 
 @pytest.mark.asyncio
