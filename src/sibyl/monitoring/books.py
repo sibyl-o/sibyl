@@ -121,11 +121,14 @@ CONFIG_UNREADABLE = "config unreadable"
 #: drawdown limit the dashboard cannot read: unassessed, never "no limit".
 UNASSESSED_PREFIX = "unassessed: "
 #: The copy trader's checkpointed ``kill_switch_active`` is the executor's DAILY-LOSS
-#: cutout (``copy_trade_executor._check_kill_switch``: set at ``max_daily_loss_cents``,
-#: cleared at the UTC day roll). It is not the RiskManager latch, which copy_cli keeps
-#: in-process only and never checkpoints. Shown with this label wherever a book's halt
-#: is shown; never an envelope breach and never a kill-switch latch on its own.
-DAILY_LOSS_CUTOUT_LABEL = "halted: daily-loss cutout (resets at UTC day roll)"
+#: cutout (``copy_trade_executor``: set at ``max_daily_loss_cents``). It does NOT reset
+#: at the UTC day roll: ``_filter_signal`` returns on the flag before
+#: ``_check_kill_switch`` can reach its day-roll reset, and ``_load_pnl_state`` restores
+#: it after a restart, so it stays until reset by hand (K1+K2 fold-2). It is not the
+#: RiskManager latch, which copy_cli keeps in-process only. It stops the book trading,
+#: so it counts as a halt, labelled as this cutout; never an envelope breach and never
+#: a kill-switch latch on its own.
+DAILY_LOSS_CUTOUT_LABEL = "halted: daily-loss cutout (stays until manually reset)"
 
 #: The directory the gmk-only configs live in (``/etc/sibyl/*.toml``): the dashboard
 #: reads each book's limits there; tests point it elsewhere.
@@ -701,7 +704,7 @@ def kill_switch_status(book: Book, latch: bool | None, cutout: bool | None = Non
 def daily_loss_cutout(raw: Any) -> bool | None:
     """The copy trader's daily-loss cutout (its top-level ``kill_switch_active``, which
     only the copy writers persist); None when the state carries none. It halts the
-    book until the UTC day roll (:data:`DAILY_LOSS_CUTOUT_LABEL`)."""
+    book until it is reset by hand (:data:`DAILY_LOSS_CUTOUT_LABEL`)."""
     if not isinstance(raw, dict) or "kill_switch_active" not in raw:
         return None
     return bool(raw["kill_switch_active"])
@@ -901,6 +904,17 @@ def dd_limit(book: Book, project_root: Path) -> tuple[float | None, str]:
         RiskConfig().max_drawdown_pct,
         f"RiskConfig default ({config} declares no [risk] max_drawdown_pct)",
     )
+
+
+def book_for_config(config: Any) -> Book | None:
+    """The live book whose trader runs ``config`` (an audit row's ``book_config``: the
+    ``--config`` its ExecStart names), or None."""
+    if not isinstance(config, str) or not config:
+        return None
+    for book in BOOKS:
+        if config in {book.trader_config, book.config} - {None}:
+            return book
+    return None
 
 
 def book_for_strategy(strategy: str) -> Book | None:

@@ -192,8 +192,7 @@
     const { nav, dayPnl, wkPnl, moPnl, armed, halted, stale } = _verdict;
     // B1 fold-3: books whose latch is unknown, or that have no kill switch, are
     // named beside the armed count, never folded into it.
-    const unreadable = [(_verdict.cutout || 0) ? _verdict.cutout + " cut out (daily-loss, resets at UTC day roll)" : null,
-      (_verdict.unknown || 0) ? _verdict.unknown + " unknown" : null,
+    const unreadable = [(_verdict.unknown || 0) ? _verdict.unknown + " unknown" : null,
       (_verdict.noKs || 0) ? _verdict.noKs + " no kill switch" : null].filter(Boolean).join(" · ");
     const armedTxt = (armed || 0) + " books armed" + (unreadable ? " · " + unreadable : "");
     let state, sub, cls;
@@ -203,8 +202,16 @@
       state = "READING…"; sub = "gathering paper-book state"; cls = "mute";
     } else if ((halted || 0) > 0) {
       state = "BREACH";
-      sub = halted + " book" + (halted === 1 ? "" : "s") + " halted — kill-switch active";
+      sub = halted + " book" + (halted === 1 ? "" : "s") + " halted — kill-switch active"
+        + ((_verdict.cutout || 0) ? " · " + _verdict.cutout + " cut out" : "");
       cls = "fail";
+    } else if ((_verdict.cutout || 0) > 0) {
+      // K1+K2 fold-2: a daily-loss cutout stops the book trading, so it is a halt
+      // ("no halts" would be false), but never a BREACH by itself.
+      state = "HALTED (CUTOUT)";
+      sub = _verdict.cutout + " book" + (_verdict.cutout === 1 ? "" : "s")
+        + " halted by a daily-loss cutout (stays until manually reset) · " + armedTxt;
+      cls = "warn";
     } else if ((stale || 0) > 0) {
       state = "DEGRADED";
       sub = stale + " book" + (stale === 1 ? "" : "s") + " stale writer — LiveTrader may be down";
@@ -233,6 +240,7 @@
     const pills = el("div", { cls: "pt-pills" });
     if (armed !== null)  pills.appendChild(el("span", { cls: "pu-pill ok",   text: (armed  || 0) + " armed",  title: "kill-switch armed, LiveTrader running" }));
     if (halted !== null) pills.appendChild(el("span", { cls: "pu-pill " + ((halted || 0) > 0 ? "fail" : "mute"), text: (halted || 0) + " halted", title: "kill-switch tripped / halted books" }));
+    if ((_verdict.cutout || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: _verdict.cutout + " cut out", title: "halted by a daily-loss cutout (stays until manually reset)" }));
     if (unreadable) pills.appendChild(el("span", { cls: "pu-pill mute", text: unreadable, title: "no readable kill-switch latch in the book's file" }));
     if (stale !== null && (stale || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: (stale || 0) + " stale", title: "books with writer last-seen > 15 min" }));
 

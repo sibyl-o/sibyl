@@ -278,7 +278,12 @@
       const bits = [];
       if (halts) bits.push(halts + " halt" + (halts === 1 ? "" : "s"));
       if (tripped) bits.push(tripped + " gate" + (tripped === 1 ? "" : "s") + " tripped");
+      if (_verdict.cutouts) bits.push(_verdict.cutouts + " cut out");
       state = "BREACH"; sub = bits.join(" · ") + " — trading is NOT clean"; cls = "fail"; dotCls = "fail";
+    } else if ((_verdict.cutouts || 0) > 0) {
+      state = "HALTED (CUTOUT)";
+      sub = _verdict.cutouts + " book" + (_verdict.cutouts === 1 ? "" : "s") + " halted by a daily-loss cutout (stays until manually reset)";
+      cls = "warn"; dotCls = "warn";
     } else if ((services || 0) > 0) {
       state = "DEGRADED"; sub = services + " service" + (services === 1 ? "" : "s") + " down — book unhalted, infra needs eyes";
       cls = "warn"; dotCls = "warn";
@@ -498,8 +503,11 @@
       const services = failed.filter(u => !BATCH.test(u.unit || ""));
       const batch = failed.filter(u => BATCH.test(u.unit || ""));
 
-      // feed the hero verdict: active halts + down services.
-      _verdict.halts = incidents.length;
+      // feed the hero verdict: active halts + down services. The copy trader's
+      // daily-loss cutout is a halt, counted apart: it is never a BREACH by itself
+      // (K1+K2 fold-2).
+      _verdict.cutouts = incidents.filter(h => h.halt_type === "cutout").length;
+      _verdict.halts = incidents.length - _verdict.cutouts;
       _verdict.services = services.length;
       renderHero();
 
@@ -630,7 +638,7 @@
         let age_s = null;
         if (lastTs) { const t = new Date(lastTs).getTime(); if (!isNaN(t)) age_s = Math.max(0, Math.floor((now - t) / 1000)); }
         const ks = !!(r.kill_switch_active || (r.kill_switch && r.kill_switch.triggered));
-        // The copy trader's daily-loss cutout halts the book until the UTC day roll; it
+        // The copy trader's daily-loss cutout halts the book until reset by hand; it
         // is not a kill-switch latch, so it is amber with its label, never HALT red.
         const cutout = !ks && r.daily_loss_cutout ? (r.halt_label || "halted: daily-loss cutout") : null;
         return { label, age_s, ks, cutout, equity_cents: r.equity_cents, pos: r.open_positions, trades: r.trade_count };
@@ -966,7 +974,9 @@
         // announce the gate tile as a named group (e.g. "KillSwitch group").
         const meta = (l.trips_recent || 0) + " historical · " +
           (l.last_trip_ts ? App.fmtAge((Date.now() - new Date(l.last_trip_ts).getTime()) / 1000) + " ago" : "never") +
-          (l.latched && Array.isArray(l.tripped_sources) && l.tripped_sources.length ? " · " + l.tripped_sources.join(", ") : "");
+          (l.latched && Array.isArray(l.tripped_sources) && l.tripped_sources.length ? " · " + l.tripped_sources.join(", ") : "") +
+          // A trip no book stamp names is shown with its time, never as a latch.
+          (l.unattributed_trip_ts ? " · unattributed trip, as of " + App.fmtAge((Date.now() - new Date(l.unattributed_trip_ts).getTime()) / 1000) + " ago" : "");
         return el("div", { cls: "lv-gate" + (l.latched ? " breach" : ""),
           attrs: { role: "group", "aria-label": String(l.name || "") } }, [
           el("div", { cls: "nm" }, [

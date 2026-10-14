@@ -64,6 +64,10 @@ class AuditTrail:
         self._fd = open(  # noqa: SIM115
             self._log_path, "ab"
         )
+        # The ``--config`` of the trader that owns this process (K1+K2 fold-2): every
+        # book writes the one audit file, and a strategy CLASS ("directional") is
+        # shared by several books, so each row names its book's config.
+        self._book_config: str | None = None
         _logger.info("AuditTrail initialized: %s", self._log_path)
 
     # ------------------------------------------------------------------
@@ -89,6 +93,11 @@ class AuditTrail:
                 _instance.close()
                 _instance = None
 
+    def set_book(self, book_config: str | None) -> None:
+        """Stamp every later row with the owning trader's ``--config`` (``book_config``),
+        the key the dashboard maps to a book (``books.book_for_config``)."""
+        self._book_config = book_config
+
     # ------------------------------------------------------------------
     # Core writer
     # ------------------------------------------------------------------
@@ -106,6 +115,8 @@ class AuditTrail:
             "contract_id": contract_id,
         }
         entry.update(fields)
+        if self._book_config is not None:
+            entry["book_config"] = self._book_config
 
         line = _dumps(entry) + b"\n"
 

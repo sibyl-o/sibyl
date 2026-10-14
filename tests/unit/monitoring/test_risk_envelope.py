@@ -317,7 +317,9 @@ class TestGates:
 
     def test_a_kill_switch_rejection_is_the_latch(self, root: Path, monkeypatch):
         ts = (NOW - timedelta(minutes=1)).isoformat()
-        _seed_risk_checks(root, [{"timestamp": ts, "layer": "kill_switch", "approved": False}])
+        row = {"timestamp": ts, "layer": "kill_switch", "approved": False,
+               "book_config": "/etc/sibyl/paper_nhl.toml"}  # fmt: skip
+        _seed_risk_checks(root, [row])
         g = _gates(root, monkeypatch)
         ks = {x["name"]: x for x in g["layers"]}["KillSwitch"]
         assert ks["latching"] is True and ks["latched"] is True and ks["filtering"] is False
@@ -364,74 +366,97 @@ class TestGates:
         assert g["rejection_window_s"] is None and g["rejection_window_complete"] is False
 
 
-class TestLatchPerSource:
-    """MUST 5: every book writes ONE audit file; one book's all_passed row must not
-    clear another book's kill-switch latch."""
+class TestLatchPerBook:
+    """MUST 5 (K1+K2 R2): every book writes ONE audit file, and a row's strategy is a
+    CLASS: NHL, NFL, weather and economics all write "directional". A latch is keyed by
+    the BOOK its writer stamped (book_config), so one book's all_passed never clears
+    another book's KillSwitch trip."""
 
-    def _ks(self, t: datetime, **src: str) -> dict:
-        return {"timestamp": t.isoformat(), "layer": "kill_switch", "approved": False, **src}
+    NHL = "/etc/sibyl/paper_nhl.toml"
+    WX = "/etc/sibyl/paper_weather_ensemble.toml"
 
-    def _pass(self, t: datetime, **src: str) -> dict:
-        return {"timestamp": t.isoformat(), "layer": "all_passed", "approved": True, **src}
+    def _ks(self, t: datetime, **extra: str) -> dict:
+        return {"timestamp": t.isoformat(), "layer": "kill_switch", "approved": False,
+                "strategy": "directional", **extra}  # fmt: skip
 
-    def test_another_books_pass_never_clears_a_latch(self, root: Path, monkeypatch):
+    def _pass(self, t: datetime, **extra: str) -> dict:
+        return {"timestamp": t.isoformat(), "layer": "all_passed", "approved": True,
+                "strategy": "directional", **extra}  # fmt: skip
+
+    def test_two_books_one_class_never_clear_each_other(self, root: Path, monkeypatch):
         old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
-        _seed_risk_checks(root, [self._ks(old, strategy="a"), self._pass(new, strategy="b")])
+        _seed_risk_checks(
+            root, [self._ks(old, book_config=self.NHL), self._pass(new, book_config=self.WX)]
+        )
         ks = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["KillSwitch"]
-        assert ks["latched"] is True and ks["tripped_sources"] == ["a"]
+        assert ks["latched"] is True and ks["tripped_sources"] == ["nhl"]
 
     def test_the_same_books_pass_clears_its_latch(self, root: Path, monkeypatch):
         old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
-        _seed_risk_checks(root, [self._ks(old, strategy="a"), self._pass(new, strategy="a")])
+        _seed_risk_checks(
+            root, [self._ks(old, book_config=self.NHL), self._pass(new, book_config=self.NHL)]
+        )
         ks = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["KillSwitch"]
         assert ks["latched"] is False and ks["tripped_sources"] == []
 
-    def test_an_unattributed_trip_is_cleared_by_no_named_pass(self, root: Path, monkeypatch):
-        """The LiveTrader's trip rows name no strategy and no domain."""
+    def test_the_strategy_class_never_attributes_a_row(self, root: Path, monkeypatch):
+        """The R2 repro: a trip then a newer pass, both strategy='directional' with no
+        book stamp. Keyed by the class, the pass cleared it; now the trip is no book's
+        latch at all, and is shown with its time."""
         old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
-        _seed_risk_checks(root, [self._ks(old), self._pass(new, strategy="a"), self._pass(new)])
+        _seed_risk_checks(root, [self._ks(old), self._pass(new)])
         g = _gates(root, monkeypatch)
         ks = {x["name"]: x for x in g["layers"]}["KillSwitch"]
-        assert ks["latched"] is True and ks["tripped_sources"] == ["unattributed"]
-        assert g["n_latched"] == 1
+        assert ks["latched"] is False and g["n_latched"] == 0
+        assert ks["unattributed_trip_ts"] == old.isoformat()
 
-    def test_a_trip_is_keyed_by_domain_when_it_names_no_strategy(self, root: Path, monkeypatch):
-        old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
-        _seed_risk_checks(
-            root, [self._ks(old, domain="weather"), self._pass(new, domain="weather")]
-        )
+    def test_an_unattributed_trip_is_never_a_latch(self, root: Path, monkeypatch):
+        """The LiveTrader's own trip rows carried no domain; until its writer stamps the
+        book they are an "unattributed trip, as of T", never any book's latch."""
+        t = NOW - timedelta(minutes=3)
+        _seed_risk_checks(root, [{"timestamp": t.isoformat(), "layer": "KillSwitch",
+                                  "approved": False, "domain": None}])  # fmt: skip
         ks = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["KillSwitch"]
-        assert ks["latched"] is False
+        assert ks["latched"] is False and ks["unattributed_trip_ts"] == t.isoformat()
+        assert ks["trips_recent"] == 1  # still counted as history
 
-    def test_a_filtering_layer_is_also_per_source(self, root: Path, monkeypatch):
+    def test_a_filtering_layer_is_keyed_by_book_too(self, root: Path, monkeypatch):
         old, new = NOW - timedelta(minutes=5), NOW - timedelta(minutes=1)
         rows = [
-            {
-                "timestamp": old.isoformat(),
-                "layer": "liquidity",
-                "approved": False,
-                "strategy": "a",
-            },
-            self._pass(new, strategy="b"),
-        ]
+            {"timestamp": old.isoformat(), "layer": "liquidity", "approved": False,
+             "strategy": "directional", "book_config": self.NHL},
+            self._pass(new, book_config=self.WX),
+        ]  # fmt: skip
         _seed_risk_checks(root, rows)
         liq = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["LiquidityGate"]
-        assert liq["filtering"] is True and liq["tripped_sources"] == ["a"]
-        # An unattributed pass still clears an unattributed per-signal rejection.
-        _seed_risk_checks(
-            root,
-            [
-                {"timestamp": old.isoformat(), "layer": "liquidity", "approved": False},
-                self._pass(new),
-            ],
-        )
-        liq = {x["name"]: x for x in _gates(root, monkeypatch)["layers"]}["LiquidityGate"]
-        assert liq["filtering"] is False
+        assert liq["filtering"] is True and liq["tripped_sources"] == ["nhl"]
 
+    def test_the_writer_stamps_its_book(self, tmp_path: Path):
+        """The stamp is written by the trader's own AuditTrail (set_book), and
+        create_live_trader wires it with its --config, so every row of a trader's
+        process names its book."""
+        from sibyl.monitoring.audit_trail import AuditTrail
 
-# ---------------------------------------------------------------------------
-# K2: the aggregate is an as-of join per venue; staleness is per book
-# ---------------------------------------------------------------------------
+        trail = AuditTrail(log_path=tmp_path / "a.jsonl")
+        trail.log_kill_switch(reason="drawdown", equity_cents=1, trigger_value=0.2)
+        trail.set_book(self.NHL)
+        trail.log_kill_switch(reason="drawdown", equity_cents=1, trigger_value=0.2)
+        trail.close()
+        rows = [json.loads(x) for x in (tmp_path / "a.jsonl").read_text().splitlines()]
+        assert [r.get("book_config") for r in rows] == [None, None, self.NHL, self.NHL]
+        factory = (REPO / "src" / "sibyl" / "cli" / "factory.py").read_text()
+        assert "_kill_switch_audit.set_book(config_path)" in factory
+        assert "trader._audit.set_book(config_path)" in factory
+
+    def test_book_for_config_maps_each_traders_config(self):
+        for_config = books_mod.book_for_config
+        assert for_config(self.NHL).key == "nhl"
+        assert for_config("/etc/sibyl/paper-equities-alpaca.toml").key == "equities"
+        assert for_config("configs/paper_economics.toml").key == "economics"
+        assert for_config("/etc/sibyl/unknown.toml") is None
+        assert for_config(None) is None and for_config("") is None
+        configs = [b.trader_config or b.config for b in BOOKS if (b.trader_config or b.config)]
+        assert len(configs) == len(set(configs))  # one book per config
 
 
 class TestAggregate:
@@ -764,7 +789,8 @@ class TestEdges:
 
     def test_the_copy_traders_cutout_is_never_a_breach(self, root: Path):
         """MUST 4 (Grok): kill_switch_active is the executor's daily-loss cutout,
-        reset at the UTC day roll; never the RiskManager latch, never a breach."""
+        which stays until reset by hand (fold-2); never the RiskManager latch, never a
+        breach."""
         from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
 
         _state(root, "copy_trader", {"initial_equity_cents": 500_000, "kill_switch_active": True})
@@ -777,7 +803,7 @@ class TestEdges:
         assert s["summary"]["cutouts"] == [
             {"strategy": "copy_trader", "label": DAILY_LOSS_CUTOUT_LABEL}
         ]
-        assert DAILY_LOSS_CUTOUT_LABEL == "halted: daily-loss cutout (resets at UTC day roll)"
+        assert DAILY_LOSS_CUTOUT_LABEL == "halted: daily-loss cutout (stays until manually reset)"
 
     def test_a_plotted_copy_trader_carries_its_cutout_never_a_breach(self, root: Path):
         start = NOW - timedelta(minutes=10)
@@ -960,7 +986,8 @@ class TestAssessed:
         # VRP has no state and no limit (a script): it does not block "ok".
         assert s["summary"]["envelope_status"] == "ok"
         assert s["summary"]["no_limit"] == [] and s["summary"]["unassessed"] == []
-        assert (s["summary"]["n_assessed"], s["summary"]["n_books"]) == (1, 2)
+        # M counts only books with a risk engine: VRP (a script) is not in it (fold-2).
+        assert (s["summary"]["n_assessed"], s["summary"]["n_books"]) == (1, 1)
         # Add a RiskManager book with no data: no longer "ok".
         monkeypatch.setattr(
             books_mod,
@@ -1005,7 +1032,14 @@ class TestAssessed:
 # Fold: the pages render the verdicts (static checks over page source)
 # ---------------------------------------------------------------------------
 
-_LITERAL_CMP = re.compile(r"([\w.\[\]()\"]+)\s*(>=|<=|>|<)\s*(-?\d+(?:\.\d+)?)\b")
+_NUM = r"-?(?:\d+(?:\.\d+)?|\.\d+)"
+#: A comparison with a numeric literal on the right, or (fold-2 SHOULD) on the left;
+#: leading-dot decimals (``.10``) included. A named constant (``const X = 10`` then
+#: ``v > X``) is NOT caught: a declared gap (a literal scan cannot follow a binding).
+_LITERAL_CMP = re.compile(r"([\w.\[\]()\"]+)\s*(>=|<=|>|<)\s*(" + _NUM + r")(?![\w.])")
+_REVERSED_CMP = re.compile(
+    r"(?<![\w.\]\)])(" + _NUM + r")\s*(>=|<=|>|<)\s*([A-Za-z_(][\w.\[\]()]*)"
+)
 #: Every non-zero numeric comparison risk.html may hold: none is a drawdown threshold.
 _RISK_PAGE_LITERALS = sorted(
     ["concPct > 20", "concPct > 20", "(pts.length < 2", "agg[v.key].length >= 2", "v > 1"]
@@ -1013,7 +1047,9 @@ _RISK_PAGE_LITERALS = sorted(
 
 
 def _literal_comparisons(text: str) -> list[str]:
-    return sorted(m.group(0) for m in _LITERAL_CMP.finditer(text) if float(m.group(3)) != 0)
+    fwd = [m.group(0) for m in _LITERAL_CMP.finditer(text) if float(m.group(3)) != 0]
+    rev = [m.group(0) for m in _REVERSED_CMP.finditer(text) if float(m.group(1)) != 0]
+    return sorted(fwd + rev)
 
 
 class TestFoldPages:
@@ -1028,6 +1064,12 @@ class TestFoldPages:
         """CONTROL: the scan flags the ladder it replaced."""
         old = 'const cls = v > 10 ? "neg" : v > 5 ? "warn" : "muted";'
         assert _literal_comparisons(old) == ["v > 10", "v > 5"]
+        # fold-2: reversed operands and leading-dot decimals are seen too.
+        assert _literal_comparisons("if (10 < v || .05 <= dd || v > .1) x();") == [
+            ".05 <= dd",
+            "10 < v",
+            "v > .1",
+        ]
 
     def test_the_detail_cell_is_the_window_worst_coloured_by_envelope(self):
         text = (PAGES / "risk.html").read_text()
@@ -1091,3 +1133,88 @@ class TestDeclaredLatch:
         assert rows["equities"]["kill_switch_triggered"] is None
         # CONTROL: a book whose state carries its latch reports it (the same block).
         assert rows["economics"]["kill_switch_triggered"] is False
+
+
+class TestCutoutTruth:
+    """MUST 4 (K1+K2 R2): the copy trader's cutout, told from its writer's behaviour,
+    and counted as the halt it is."""
+
+    def test_the_cutout_stays_until_reset_by_hand(self, tmp_path: Path):
+        """Through the WRITER's own code path: _filter_signal returns on the flag before
+        _check_kill_switch can reach its day-roll reset, and _load_pnl_state restores the
+        flag after a restart. So "resets at UTC day roll" was false."""
+        from sibyl.execution.copy_trade_executor import CopyExecutorConfig, CopyTradeExecutor
+        from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
+
+        cfg = CopyExecutorConfig(max_daily_loss_cents=500, ipc_dir=str(tmp_path))
+        ex = CopyTradeExecutor(config=cfg)
+        ex._daily_pnl_reset_day = datetime.now(UTC).strftime("%Y-%m-%d")
+        ex._daily_pnl_cents = -600
+        assert ex._filter_signal(None) == "kill_switch"  # type: ignore[arg-type]
+        assert ex._kill_switch_active is True
+        ex._daily_pnl_reset_day = "2000-01-01"  # a UTC day roll has passed
+        assert ex._filter_signal(None) == "kill_switch"  # type: ignore[arg-type]
+        assert ex._kill_switch_active is True  # never reset by the roll
+        restarted = CopyTradeExecutor(config=cfg)  # _load_pnl_state on construction
+        assert restarted._kill_switch_active is True
+        assert DAILY_LOSS_CUTOUT_LABEL == "halted: daily-loss cutout (stays until manually reset)"
+
+    def test_the_cutout_is_listed_as_a_halt(self, monkeypatch):
+        """/api/portal/halts/active listed ('Copy trader', 'auto') before K1+K2 and dropped
+        it after: it is back, as a cutout."""
+        from sibyl.monitoring import decision_support
+        from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
+
+        monkeypatch.setattr(decision_support, "_fetch_latest_trips_from_pg", lambda d: {})
+        monkeypatch.setattr(decision_support, "_halt_dir", lambda: Path("/nonexistent-halts"))
+        states = [
+            {"label": "Copy trader", "domain": "copy", "kill_switch_active": False,
+             "daily_loss_cutout": True, "state_age_s": 30},
+            {"label": "NHL", "domain": "nhl", "kill_switch_active": False,
+             "daily_loss_cutout": None},
+        ]  # fmt: skip
+        halts = decision_support.list_active_halts(paper_states=states)
+        rows = [h.to_dict() for h in halts]
+        assert [(r["strategy"], r["halt_type"], r["reason"]) for r in rows] == [
+            ("Copy trader", "cutout", DAILY_LOSS_CUTOUT_LABEL)
+        ]
+
+    def test_every_halt_surface_counts_the_cutout(self):
+        """Live hero, Paper Trading hero, Settings card: counted as a halt, labelled as
+        the cutout, never a BREACH by itself."""
+        live = (PAGES / "live.html").read_text()
+        assert '_verdict.cutouts = incidents.filter(h => h.halt_type === "cutout").length;' in live
+        assert "_verdict.halts = incidents.length - _verdict.cutouts;" in live
+        assert 'state = "HALTED (CUTOUT)";' in live
+        paper = (PAGES / "paper-trading.html").read_text()
+        assert 'state = "HALTED (CUTOUT)";' in paper
+        assert '" cut out (daily-loss' not in paper  # no longer an "unreadable" book
+        settings = (PAGES / "settings.html").read_text()
+        assert "value: `${halted + cutout} / ${total}`," in settings
+        for page in (
+            "live.html",
+            "paper-trading.html",
+            "settings.html",
+            "strategies.html",
+            "risk.html",
+        ):
+            assert "UTC day roll" not in (PAGES / page).read_text(), page
+
+    def test_paper_status_never_shows_a_cutout_armed(self):
+        from sibyl.cli.paper_cli import _summarize
+        from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
+
+        rows = [{"kill_switch_status": DAILY_LOSS_CUTOUT_LABEL}, {"kill_switch_status": "ARMED"}]
+        summ = _summarize(rows)
+        assert (summ["n_books_armed"], summ["n_cut_out"], summ["n_halted"]) == (1, 1, 0)
+        text = (REPO / "src" / "sibyl" / "cli" / "paper_cli.py").read_text()
+        assert (
+            'else f"[yellow]{status}[/yellow]"\n            if status.startswith("halted:")' in text
+        )
+
+    def test_the_limit_states_its_basis(self, root: Path):
+        _ensemble(root)
+        row = {e["strategy"]: e for e in _series(root)["strategies"]}["weather_ensemble"]
+        assert row["limit_basis"] == "per its --config only (the load_config cascade is not read)"
+        absent = {a["strategy"]: a for a in _series(root)["absent"]}
+        assert absent["nfl"]["limit_basis"] is None  # unassessed: no limit, no basis

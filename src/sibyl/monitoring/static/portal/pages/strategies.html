@@ -119,10 +119,10 @@
       dotCls  = "fail";
       accentVar = "var(--breach)";
     } else if (cutout > 0) {
-      // A daily-loss cutout halts trading until the UTC day roll; it is not a
+      // A daily-loss cutout halts trading until reset by hand; it is not a
       // kill-switch latch, so it is amber, never the HALTED verdict (K1 fold).
       state   = "CUT OUT";
-      sub     = cutout + " halted by a daily-loss cutout (resets at UTC day roll)";
+      sub     = cutout + " halted by a daily-loss cutout (stays until manually reset)";
       dotCls  = "warn";
       accentVar = "var(--warn-c)";
     } else if (other > 0) {

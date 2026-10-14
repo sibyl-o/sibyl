@@ -264,7 +264,7 @@
             : assessedTxt),
         status: envStatus,
       });
-      // The copy trader's daily-loss cutout: a halt until the UTC day roll, never a
+      // The copy trader's daily-loss cutout: a halt until reset by hand, never a
       // breach and never its kill switch (K1 fold).
       const cutouts = s.summary.cutouts || [];
       if (cutouts.length) {
@@ -623,7 +623,7 @@
       ddNum.title = "now " + dd.toFixed(2) + "% " + (st.dd_basis_label || "") + " · window worst " + (st.window_max_dd_pct || 0).toFixed(2) +
         "% · limit " + (st.limit_dd_pct != null ? st.limit_dd_pct + "%" : "none") + " (" + (st.limit_source || "") + ")" +
         (st.kill_switch_triggered ? " · KILL SWITCH LATCHED" : "") +
-        (st.daily_loss_cutout ? " · daily-loss cutout (resets at UTC day roll)" : "");
+        (st.daily_loss_cutout ? " · daily-loss cutout (stays until manually reset)" : "");
 
       mount.appendChild(el("div", { cls: "risk-dd-row" }, [
         el("div", {}, [el("strong", { text: st.strategy })]),

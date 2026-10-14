@@ -2278,6 +2278,11 @@ def _compute_risk_series(
             "cadence": book.cadence,
             "limit_dd_pct": round(limit * 100.0, 2) if limit is not None else None,
             "limit_source": limit_source,
+            # The limit's basis (fold-2 SHOULD): the book's --config file only; the
+            # trader's load_config cascade (B1's DQ resolver) is not read for it.
+            "limit_basis": "per its --config only (the load_config cascade is not read)"
+            if limit is not None
+            else None,
         }
 
         def _absent(
@@ -2463,7 +2468,9 @@ def _compute_risk_series(
             "breaching": breaching,
             "warning": warning,
             # "N of M assessed" (K1 fold): M is every live book.
-            "n_books": len(verdicts),
+            # M counts the books a limit can assess: the script books (no risk engine)
+            # can never be assessed, so they are listed in no_limit, not in M (fold-2).
+            "n_books": sum(1 for k in verdicts if risk_engine.get(k, True)),
             "n_assessed": n_assessed,
             "unassessed": unassessed,
             "no_limit": sorted(k for k, v in verdicts.items() if v == "no-limit"),
@@ -4372,15 +4379,20 @@ def _read_risk_gates(project_root: Path, *, now: datetime | None = None) -> dict
     rejections_in_tail: dict[str, int] = {n: 0 for n in layers}
     last_trip: dict[str, str] = {}
     last_count: dict[str, int] = {n: 0 for n in layers}
-    # Per SOURCE (K1 fold): the row's strategy, else its domain, "" when it names
-    # neither (the LiveTrader's own trip rows carry no strategy and no domain). Every
-    # book writes the one audit file, so a layer's state is each source's newest
-    # decisive row: one book's all_passed never clears another book's latch, and a
-    # pass that names no source clears no latch at all.
+    # Per BOOK (K1+K2 fold-2): every book writes the one audit file, and a row's
+    # strategy is a CLASS ("directional" is NHL, NFL, weather and economics), so the
+    # key is the book its writer stamped (``book_config``, books.book_for_config). A
+    # layer's state is each book's newest decisive row: one book's all_passed never
+    # clears another book's latch. A latching-layer row with no book stamp (written
+    # before the writer stamped it) is NEVER a book's latch: it is reported as an
+    # unattributed trip with its time. Per-signal layers keep it as one more source.
     tripped_by: dict[str, set[str]] = {n: set() for n in layers}
     decided_by: dict[str, set[str]] = {n: set() for n in layers}
     decided: set[str] = set()
+    unattributed: dict[str, str] = {}
     oldest: datetime | None = None
+    from sibyl.monitoring.books import book_for_config
+
     try:
         tail = read_audit_trail(
             project_root,
@@ -4395,7 +4407,8 @@ def _read_risk_gates(project_root: Path, *, now: datetime | None = None) -> dict
         for evt in tail:
             raw = str(evt.get("layer") or "")
             approved = bool(evt.get("approved"))
-            src = str(evt.get("strategy") or evt.get("domain") or "")
+            stamped = book_for_config(evt.get("book_config"))
+            src = stamped.key if stamped is not None else ""
             ts = evt.get("timestamp") or ""
             try:
                 t: datetime | None = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
@@ -4419,7 +4432,10 @@ def _read_risk_gates(project_root: Path, *, now: datetime | None = None) -> dict
             panel = alias.get(raw)
             if panel is None:
                 continue
-            if src not in decided_by[panel]:
+            if panel in latching and not src:
+                if not approved and ts and (panel not in unattributed or ts > unattributed[panel]):
+                    unattributed[panel] = ts
+            elif src not in decided_by[panel]:
                 decided_by[panel].add(src)
                 decided.add(panel)
                 if not approved:
@@ -4469,6 +4485,8 @@ def _read_risk_gates(project_root: Path, *, now: datetime | None = None) -> dict
             # Whose newest decisive row is a rejection ("unattributed": the row
             # names no strategy or domain).
             "tripped_sources": sorted(x or "unattributed" for x in tripped_by[layer]),
+            # A trip no book stamp names: shown "as of" its time, never a latch.
+            "unattributed_trip_ts": unattributed.get(layer),
             "rejections_in_tail": rejections_in_tail.get(layer, 0),
             "last_trip_ts": last_trip.get(layer),
             "trips_recent": last_count.get(layer, 0),

@@ -1397,8 +1397,8 @@ class TestFold:
 
     def test_a_tripped_copy_trader_reads_halted(self, client: Any, gmk_root: Path, reader: Any):
         """MUST 3: copy_cli persists a TOP-LEVEL kill_switch_active. K1+K2 fold: that is
-        the executor's daily-loss cutout (copy_trade_executor._check_kill_switch, reset
-        at the UTC day roll), so the book reads HALTED with that label, and it is
+        the executor's daily-loss cutout (copy_trade_executor; it stays until reset by
+        hand, fold-2), so the book reads HALTED with that label, and it is
         never its kill-switch latch."""
         from sibyl.monitoring import llm_tools
         from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL

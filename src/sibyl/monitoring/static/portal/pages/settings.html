@@ -193,15 +193,17 @@
     if (!strip) return;
     W.StatCard.render(strip.querySelector("[data-stat=settings-halts]"), {
       title: "HALTED / TOTAL",
-      value: `${halted} / ${total}`,
+      // K1+K2 fold-2: a daily-loss cutout stops the book trading, so it is counted
+      // as halted, and labelled as that cutout (never the kill-switch latch).
+      value: `${halted + cutout} / ${total}`,
       delta: halted > 0
-        ? `${halted} need attention`
+        ? `${halted} need attention` + (cutout > 0 ? ` · ${cutout} cut out` : "")
         : cutout > 0
-          ? `${cutout} halted by a daily-loss cutout`
+          ? `${cutout} halted by a daily-loss cutout (stays until manually reset)`
           : other > 0
           ? `${other} with no readable kill switch`
           : "all strategies armed",
-      valueClass: halted > 0 ? "warn" : "pos",
+      valueClass: halted + cutout > 0 ? "warn" : "pos",
     });
   }
 

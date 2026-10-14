@@ -3815,6 +3815,8 @@ def create_live_trader(
         from sibyl.monitoring.audit_trail import AuditTrail
 
         _kill_switch_audit = AuditTrail.get_instance()
+        # One trader per process: stamp its rows with its book (K1+K2 fold-2).
+        _kill_switch_audit.set_book(config_path)
     except Exception:  # pragma: no cover — defensive
         _kill_switch_audit = None
 
@@ -4197,6 +4199,7 @@ def create_live_trader(
         from sibyl.monitoring.audit_trail import AuditTrail
 
         trader._audit = AuditTrail.get_instance()
+        trader._audit.set_book(config_path)
         logger.info("AuditTrail wired onto LiveTrader (audit TODO #16)")
     except Exception:  # pragma: no cover — defensive
         logger.warning("AuditTrail wire failed; audit JSONL writes will skip", exc_info=True)
