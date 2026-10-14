@@ -1541,6 +1541,34 @@ class TestEconomicsSettlerGDP:
         settle = self._patched_settler(monkeypatch, self._macro_with_cpi(280.0, 280.7))
         assert settle({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", True, 0.3)]
 
+    def test_cpi_reads_its_own_month_once_the_next_has_landed(self, monkeypatch):
+        # A settle that waits for the venue can run after the NEXT month's row exists.
+        # KXCPI-26AUG is August's change (+0.3%), never September's (+1.0%) (#2540 panel).
+        self._pin_today(monkeypatch, 2026, 10, 20)
+        macro = {
+            "CPIAUCSL": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-07-01", "2026-08-01", "2026-09-01"]),
+                    "value": [300.0, 300.9, 303.909],
+                }
+            )
+        }
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", True, 0.3)]
+
+    def test_payrolls_read_their_own_month_once_the_next_has_landed(self, monkeypatch):
+        self._pin_today(monkeypatch, 2026, 8, 10)
+        macro = {
+            "PAYEMS": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-05-01", "2026-06-01", "2026-07-01"]),
+                    "value": [160000.0, 160150.0, 160500.0],
+                }
+            )
+        }
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXPAYROLLS-26JUN-T100000"}) == [("KXPAYROLLS-26JUN-T100000", True, 150.0)]
+
     def test_payrolls_on_the_strike_settles_no(self, monkeypatch):
         # "above 150000": a print of exactly 150k is NO.
         self._pin_today(monkeypatch, 2026, 7, 10)

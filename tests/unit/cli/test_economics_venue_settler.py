@@ -162,3 +162,62 @@ def test_nothing_to_settle_reads_nothing(monkeypatch, empty):
     settle, seen = _settler(monkeypatch, _verdicts())
     out = settle(empty)
     assert list(out) == [] and seen == []
+
+
+def test_a_failed_lookup_never_reads_fred(monkeypatch):
+    calls: list = []
+
+    def _fred_reader():
+        def _read(ids):
+            calls.append(ids)
+            return SettlementBatch()
+
+        return _read
+
+    monkeypatch.setattr(factory_mod, "_make_economics_fred_reader", _fred_reader)
+    settle = factory_mod._make_economics_settler(
+        now_fn=lambda: NOW, verdicts_fn=lambda t: _verdicts(lookup_failed=True)
+    )
+    assert settle({CPI}).pending == frozenset({CPI})
+    assert calls == []
+
+
+@pytest.mark.parametrize("kind", ["contradictory", "unreadable"])
+def test_an_unusable_venue_answer_is_named_once_and_held(monkeypatch, caplog, kind):
+    settle, _ = _settler(monkeypatch, _verdicts(**{kind: frozenset({CPI})}))
+    with caplog.at_level(logging.WARNING, logger="sibyl.cli.factory"):
+        first = settle({CPI})
+        settle({CPI})
+    assert first.pending == frozenset({CPI}) and list(first) == []
+    said = [r.getMessage() for r in caplog.records if kind in r.getMessage()]
+    assert len(said) == 1 and CPI in said[0]
+
+
+def test_the_economics_book_is_wired_to_the_venue_settler_not_the_reader(monkeypatch):
+    # The ONE line that keeps economics off FRED: the paper wiring must build the venue
+    # settler (#2540 panel). Driven through the production wiring function.
+    from unittest.mock import MagicMock
+
+    from sibyl.config.schema import SibylConfig
+
+    venue = object()
+    monkeypatch.setattr(factory_mod, "_make_economics_settler", lambda *a, **k: venue)
+
+    def _reader_must_not_be_wired(*a, **k):
+        raise AssertionError("the FRED reader was wired as the settler")
+
+    monkeypatch.setattr(factory_mod, "_make_economics_fred_reader", _reader_must_not_be_wired)
+    trader = MagicMock()
+    trader._contract_settler = None
+    trader._config.contract_refresh_interval_seconds = 0.0
+    factory_mod._wire_optional_modules(
+        trader,
+        SibylConfig(),
+        MagicMock(),
+        "directional",
+        ["economics"],
+        MagicMock(),
+        *[None] * 4,
+        True,
+    )
+    assert trader._contract_settler is venue

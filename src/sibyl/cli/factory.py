@@ -5543,20 +5543,33 @@ def _make_economics_fred_reader():
             if not _series_has_data_for_month(macro, series_id, year, month):
                 pending.add(cid)  # parquet stale — wait for daily ingest to refresh
                 continue
+            # Read AS OF THE LAST DAY OF THE DATA MONTH, never the release date: FRED
+            # stamps a monthly observation at its month's start, so a read as of the
+            # release (mid-next-month) returns the NEXT month's row once it exists, and
+            # a settle that waits for the venue's verdict can run after it does (#2540
+            # panel: KXCPI-26SEP read 1.0% from October's row instead of September's
+            # 0.3%). The guard above proves the data month's row is there.
+            import calendar as _calendar
+
+            data_month_end = date(year, month, _calendar.monthrange(year, month)[1])
 
             if ctype == "payrolls":
                 # Strike is in thousands of jobs ADDED (MoM change), per
                 # Kalshi convention. PAYEMS is total nonfarm payrolls in
                 # thousands; change over 1 observation == jobs added.
-                change_k = MacroDataProvider.change_value(macro, "PAYEMS", release_date, lookback=1)
+                change_k = MacroDataProvider.change_value(
+                    macro, "PAYEMS", data_month_end, lookback=1
+                )
                 if change_k is None:
                     continue
                 actual = change_k
 
             else:  # cpi
                 # MoM% = (curr - prev) / prev * 100
-                curr = MacroDataProvider.latest_value(macro, "CPIAUCSL", release_date)
-                change = MacroDataProvider.change_value(macro, "CPIAUCSL", release_date, lookback=1)
+                curr = MacroDataProvider.latest_value(macro, "CPIAUCSL", data_month_end)
+                change = MacroDataProvider.change_value(
+                    macro, "CPIAUCSL", data_month_end, lookback=1
+                )
                 if curr is None or change is None:
                     continue
                 prev = curr - change
@@ -5635,19 +5648,12 @@ def _make_economics_settler(
 
     # Once per contract per settler: a contract waits for weeks on an hourly sweep.
     _disagreement_logged: set[str] = set()
+    _unusable_logged: set[str] = set()
 
     def _settle(position_ids: set[str]) -> SettlementBatch:
         ids = sorted({str(c) for c in position_ids})
         if not ids:
             return SettlementBatch()
-        try:
-            ours = fred(set(ids))
-        except Exception:
-            # Our reading is only the realized scalar and the cross-check; a failure
-            # must not block a verdict the venue has given.
-            logger.warning("economics_settler: the FRED reader raised", exc_info=True)
-            ours = SettlementBatch()
-        ours_by_cid = {str(item[0]): item for item in ours}
         swept_at = _now()
         verdicts = _read_verdicts(ids)
         if verdicts.lookup_failed:
@@ -5657,6 +5663,14 @@ def _make_economics_settler(
                 len(ids),
             )
             return SettlementBatch(pending=ids)
+        try:
+            ours = fred(set(ids))
+        except Exception:
+            # Our reading is only the realized scalar and the cross-check; a failure
+            # must not block a verdict the venue has given.
+            logger.warning("economics_settler: the FRED reader raised", exc_info=True)
+            ours = SettlementBatch()
+        ours_by_cid = {str(item[0]): item for item in ours}
 
         settlements: list[tuple[str, bool, float | None, str]] = []
         pending: set[str] = set()
@@ -5685,6 +5699,18 @@ def _make_economics_settler(
             if cid in verdicts.fractional:
                 fractional[cid] = verdicts.fractional[cid]
                 continue
+            if (
+                cid in verdicts.contradictory or cid in verdicts.unreadable
+            ) and cid not in _unusable_logged:
+                # The venue answered, but not in a way anything may settle on: say so
+                # once, rather than wait silently for the bound (#2540 panel).
+                _unusable_logged.add(cid)
+                logger.warning(
+                    "economics_settler: %s — the venue's captures are %s; held until the "
+                    "bound, never settled on a guess",
+                    cid,
+                    "contradictory" if cid in verdicts.contradictory else "unreadable",
+                )
             meta = parser.parse(cid)
             day = resolution_date(meta.contract_type, meta.extra) if meta is not None else None
             if day is None:
