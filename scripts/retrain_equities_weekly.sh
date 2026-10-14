@@ -74,12 +74,17 @@ PY_BIN="$REPO/.venv/bin/python"
   # process v7 used). Without these flags, the trainer defaults to
   # a 21d binary classifier whose metadata.json lacks rank_ic and
   # the Phase-2 promotion check trivially rejects with new_ic=0.0.
+  # --val-years 3 (#2531): at --horizon 252 the default validation window cannot
+  # be purged (the trainer refuses, which failed this unit on 2026-10-10), and 4
+  # leaves no training set on gmk's data (it starts 2020-07-27; measured 10-12).
+  # 3 is the one value that trains: equities_v7_vy3, Rank IC 0.0556, IR 0.94.
   "$SIBYL_BIN" train equities \
       --output "$NEW_MODEL_DIR" \
       --val-season 2026 \
       --ranker lambdarank \
       --horizon 252 \
-      --boruta 2>&1 | tee -a "$LOG"
+      --boruta \
+      --val-years 3 2>&1 | tee -a "$LOG"
 
   if [ ! -f "$NEW_MODEL_DIR/metadata.json" ]; then
     echo "[retrain] FAIL: no metadata.json produced" | tee -a "$LOG"
