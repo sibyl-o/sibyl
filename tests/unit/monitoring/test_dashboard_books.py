@@ -2078,7 +2078,9 @@ class TestFold3:
 class TestFold4:
     """B1 R4 (review_b1r4/ADJUDICATION_R4.md)."""
 
-    def test_paper_cli_carries_the_four_state_status(self, reader: Any):
+    def test_paper_cli_carries_the_four_state_status(
+        self, reader: Any, monkeypatch: pytest.MonkeyPatch
+    ):
         """MUST 2: `sibyl paper status` collapsed unknown to armed."""
         from sibyl.cli.paper_cli import _state_to_row, _summarize
 
@@ -2093,8 +2095,31 @@ class TestFold4:
         assert summ["n_books_armed"] == statuses.count("ARMED") < len(rows) - summ["n_halted"]
         assert summ["n_books_unknown"] == statuses.count("unknown") >= 1
         assert summ["n_books_no_kill_switch"] == statuses.count("no kill switch") >= 2
-        text = (REPO / "src" / "sibyl" / "cli" / "paper_cli.py").read_text()
-        assert 'else "[green]armed[/green]"\n            if status == "ARMED"' in text
+        # Fold-5 SHOULD: the RENDERED table, not a source substring.
+        from rich.console import Console
+
+        from sibyl.cli import paper_cli
+
+        def row(book: str, status: str) -> dict[str, Any]:
+            return {"book": book, "domain": "x", "model_id": "m", "nav_cents": 0,
+                    "day_pnl_cents": 0, "wk_pnl_cents": 0, "mo_pnl_cents": 0,
+                    "n_positions": 0, "sharpe": None, "max_drawdown_pct": None,
+                    "kill_switch_status": status}  # fmt: skip
+
+        recorder = Console(record=True, width=240, color_system=None)
+        monkeypatch.setattr(paper_cli, "console", recorder)
+        paper_cli._render_table(
+            [row("book-a", "ARMED"), row("book-u", "unknown"), row("book-n", "no kill switch"),
+             row("book-h", "HALTED")]
+        )  # fmt: skip
+        lines = {ln.split()[1]: ln for ln in recorder.export_text().splitlines() if "book-" in ln}
+        assert "armed" in lines["book-a"]
+        for book, word in (
+            ("book-u", "unknown"),
+            ("book-n", "no kill switch"),
+            ("book-h", "HALTED"),
+        ):
+            assert word in lines[book] and "armed" not in lines[book].replace(word, ""), book
 
     def test_an_execstart_continuation_is_not_a_directive(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2115,3 +2140,49 @@ class TestFold4:
         )
         book = Book("x", "x", "X", "data/x.json", "sibyl-x", "/etc/sibyl/x.toml")
         assert dq_halt_mode(book, tmp_path) == "logged only"
+
+
+class TestFold5:
+    """B1 fold-4 delta panel (review_b1_fold4/ADJUDICATION.md): two unit forms systemd 257
+    parses that _directives read wrongly (tau verified both with systemd-analyze on gmk)."""
+
+    def _unit(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tail: str) -> Any:
+        from sibyl.monitoring.books import Book
+
+        etc = _dq_root(tmp_path, monkeypatch, link_deploy=False)
+        units = tmp_path / "deploy" / "systemd-user"
+        units.mkdir(parents=True, exist_ok=True)
+        (etc / "x.toml").write_text("[risk]\n")
+        (etc / "on.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        (units / "sibyl-x.service").write_text(
+            "[Service]\nWorkingDirectory=/home/sibyl/sibyl\nEnvironmentFile=/etc/sibyl/env\n" + tail
+        )
+        return Book("x", "x", "X", "data/x.json", "sibyl-x", "/etc/sibyl/x.toml")
+
+    def test_a_spaced_key_resolves_like_the_canonical_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """systemd accepts `Environment =X=…` without a warning; _directives dropped it
+        and resolved (None, None): a concrete wrong value."""
+        from sibyl.monitoring.books import dq_halt_detail
+
+        canonical = self._unit(
+            tmp_path, monkeypatch, "Environment=SIBYL_CONFIG=/etc/sibyl/on.toml\n"
+        )
+        want = dq_halt_detail(canonical, tmp_path)
+        assert want[0] == "enforced"  # CONTROL: the canonical form resolves
+        units = tmp_path / "deploy" / "systemd-user"
+        (units / "sibyl-x.service").write_text(
+            "[Service]\nWorkingDirectory=/home/sibyl/sibyl\nEnvironmentFile=/etc/sibyl/env\n"
+            "Environment =SIBYL_CONFIG=/etc/sibyl/on.toml\n"
+        )
+        assert dq_halt_detail(canonical, tmp_path) == want
+
+    def test_a_continuation_at_eof_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """systemd parses a trailing `X=… \\` at EOF; it was silently dropped."""
+        from sibyl.monitoring.books import UNIT_SYNTAX, dq_halt_detail
+
+        book = self._unit(tmp_path, monkeypatch, "Environment=SIBYL_CONFIG=/etc/sibyl/on.toml \\")
+        assert dq_halt_detail(book, tmp_path) == ("unknown", UNIT_SYNTAX)

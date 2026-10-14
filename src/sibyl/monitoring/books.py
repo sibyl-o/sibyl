@@ -410,11 +410,15 @@ def _directives(paths: list[Path]) -> dict[str, list[str]]:
                 continue
             line, pending = pending + raw, ""
             key, sep, value = line.strip().partition("=")
+            key = key.strip()  # systemd accepts `Environment =X=…` (verified on 257)
             if sep and key in _UNIT_KEYS:
                 out.setdefault(key, []).append(value.strip())
                 if continued:
                     out.setdefault("\\", []).append(key)
             continued = False
+        if continued:
+            # systemd parses a continuation still open at EOF; refused, never dropped.
+            out.setdefault("\\", []).append("<eof>")
     return out
 
 
