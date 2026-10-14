@@ -128,11 +128,14 @@ class FakeStore:
         self.quarantine: list[tuple[str, str, int]] = []  # (batch_id, reason, rows)
         self.writes = 0
         self.fail_rebaseline_once = False
+        #: The ``venue_determination.domain`` of every verdict lookup, in order.
+        self.verdict_domains: list[str] = []
 
     def load_events(self, domain: str) -> list[LedgerEvent]:
         return list(self.logs.get(domain, []))
 
-    def venue_verdicts(self, tickers) -> VenueVerdicts:
+    def venue_verdicts(self, tickers, *, domain: str) -> VenueVerdicts:
+        self.verdict_domains.append(domain)
         decided = {t: v for t, v in {**self.determined, **self.final}.items() if t in set(tickers)}
         return VenueVerdicts(
             decided=decided,
@@ -179,6 +182,12 @@ class World:
     host: FakeHost
     store: FakeStore
     checkpoint_override: str | None = None
+    bankroll: int = BANKROLL
+    max_daily_loss_pct: float = 0.10
+    max_drawdown_pct: float = 0.15
+    #: Prepended to every run: an economics world names its book, as production must
+    #: (select_books: no --book means the 2358 weather books only).
+    book_args: tuple[str, ...] = ()
 
     def ckpt(self, book) -> Path:
         return self.root / book.checkpoint
@@ -186,16 +195,16 @@ class World:
     def run(self, *args: str) -> tuple[int, str]:
         out: list[str] = []
         rc = R.run(
-            ["--bankroll", str(BANKROLL), *args],
+            ["--bankroll", str(self.bankroll), *self.book_args, *args],
             repo_root=self.root,
             host=self.host,
             store=self.store,
             config_reader=lambda path: R.RiskSettings(
                 checkpoint_path=self.checkpoint_override
                 or next(b.checkpoint for b in self.books if b.config == path),
-                bankroll_cents=BANKROLL,
-                max_daily_loss_pct=0.10,
-                max_drawdown_pct=0.15,
+                bankroll_cents=self.bankroll,
+                max_daily_loss_pct=self.max_daily_loss_pct,
+                max_drawdown_pct=self.max_drawdown_pct,
             ),
             books=self.books,
             now=NOW,
@@ -230,9 +239,11 @@ def _ensemble_book(tmp: Path):
     return R.Book(
         name="ens",
         ledger_domain="weather_ensemble",
+        venue_domain="weather",
         unit="sibyl-paper-weather-ensemble.service",
         config=str(tmp / "ens.toml"),
         checkpoint="data/paper_weather_ensemble_state.json",
+        action=R.RESTATE_2358,
     )
 
 
@@ -240,9 +251,11 @@ def _gap_book(tmp: Path):
     return R.Book(
         name="pw",
         ledger_domain="weather",
+        venue_domain="weather",
         unit="sibyl-paper-weather.service",
         config=str(tmp / "pw.toml"),
         checkpoint="data/paper_state_weather_v2.json",
+        action=R.RESTATE_2358,
         rebaseline_ledger=True,
         rebaseline_note="see #2376 and the 0701 backup",
     )
@@ -1516,8 +1529,8 @@ def test_verify_reports_an_unreadable_book_as_a_fail_line(tmp_path, monkeypatch)
     w.host.state = "active"
     real = w.store.venue_verdicts
 
-    def lookup_failed(tickers):
-        return replace(real(tickers), lookup_failed=True)
+    def lookup_failed(tickers, *, domain):
+        return replace(real(tickers, domain=domain), lookup_failed=True)
 
     monkeypatch.setattr(w.store, "venue_verdicts", lookup_failed)
     rc, text = w.run("--verify")
@@ -1634,3 +1647,416 @@ def test_the_store_decodes_ledger_rows_with_the_one_shared_parser():
     got = R.PgStore(_Db()).load_events("weather")
     assert got == pl._decode_events([row, later])
     assert [e.idempotency_key for e in got] == ["k1", "k0"]  # the DB's order, kept
+
+
+# ── the economics book (operator decision 2026-10-12, "Proper: capture econ verdicts") ──
+#
+# The weather books first: whatever the economics book adds, the two weather books must do
+# exactly what they did. GOLDEN is the base tree's own output (origin/main 1d2d6969d), for
+# the ensemble fixture and the paper-weather gap fixture: the dry-run text, the plan file,
+# the apply text, every ledger row, the written checkpoint, the quarantine batch, the
+# re-plan of the completed action and --verify. Only what a run cannot repeat is masked: the
+# tmp directory, the checkpoint's sha256 (the checkpoint carries the tracker's start_time)
+# and that start_time.
+
+GOLDEN = Path(__file__).resolve().parent / "fixtures" / "restate_weather_books_golden.json"
+
+
+def _weather_snapshot(root: Path) -> dict[str, Any]:
+    import re
+
+    def norm(text: str) -> str:
+        text = text.replace(str(root), "<tmp>")
+        text = re.sub(r"sha256 [0-9a-f]{16}", "sha256 <sha>", text)
+        return re.sub(r'"[0-9a-f]{64}"', '"<sha>"', text)
+
+    snap: dict[str, Any] = {}
+    for name, kw in (("ens", {"peak": 1_680_701}), ("gap", {"gap_book": True, "peak": 1_680_701})):
+        d = root / name
+        d.mkdir()
+        w = world(d, **kw)
+        (book,) = w.books
+        rc, text = w.run("--plan-out", str(d / "plan.json"))
+        snap[f"{name}.dry"] = [rc, norm(text)]
+        snap[f"{name}.plan"] = json.loads(norm((d / "plan.json").read_text()))
+        rc, text = w.run("--apply", "--plan", str(d / "plan.json"))
+        snap[f"{name}.apply"] = [rc, norm(text)]
+        snap[f"{name}.ledger"] = [
+            [e.domain, e.event_type, e.contract_id, e.side, e.quantity, e.price_cents,
+             e.realized_pnl_cents, e.idempotency_key]
+            for e in w.store.logs[book.ledger_domain]
+        ]  # fmt: skip
+        ck = json.loads(w.ckpt(book).read_text())
+        ck.pop("start_time")
+        ck.pop("pnl_history", None)
+        snap[f"{name}.checkpoint"] = ck
+        snap[f"{name}.quarantine"] = [list(q) for q in w.store.quarantine]
+        rc, text = w.run()
+        snap[f"{name}.replan"] = [rc, norm(text)]
+        w.host.state = "active"
+        rc, text = w.run("--verify")
+        snap[f"{name}.verify"] = [rc, norm(text)]
+        snap[f"{name}.started"] = list(w.host.started)
+    return snap
+
+
+def test_the_weather_books_are_byte_for_byte_unchanged(tmp_path) -> None:
+    assert _weather_snapshot(tmp_path) == json.loads(GOLDEN.read_text())
+
+
+def test_the_weather_book_declarations_are_unchanged() -> None:
+    """The real BOOKS rows for weather, field by field: the 2358 action, its deposit to the
+    bankroll, and the weather captures."""
+    pw, ens = (
+        next(b for b in R.BOOKS if b.name == n) for n in ("paper-weather", "paper-weather-ensemble")
+    )
+    assert R.RESTATE_2358 == R.Action("restate-2358", deposit_to_bankroll=True)
+    assert (pw.ledger_domain, pw.venue_domain, pw.unit, pw.config, pw.checkpoint, pw.action) == (
+        "weather", "weather", "sibyl-paper-weather.service", "/etc/sibyl/paper_weather.toml",
+        "data/paper_state_weather_v2.json", R.RESTATE_2358,
+    )  # fmt: skip
+    assert pw.rebaseline_ledger and "#2376" in pw.rebaseline_note
+    assert (ens.ledger_domain, ens.venue_domain, ens.unit, ens.config, ens.checkpoint) == (
+        "weather_ensemble", "weather", "sibyl-paper-weather-ensemble.service",
+        "/etc/sibyl/paper_weather_ensemble.toml", "data/paper_weather_ensemble_state.json",
+    )  # fmt: skip
+    assert ens.action == R.RESTATE_2358 and not ens.rebaseline_ledger
+
+
+ECON = next((b for b in R.BOOKS if b.name == "paper-economics"), None)
+ECON_BANKROLL = 1_000_000
+G15, G20, G25 = "KXGDP-26JUL30-T1.5", "KXGDP-26JUL30-T2.0", "KXGDP-26JUL30-T2.5"
+#: The venue finalized all three NO (expiration_value 1.5; gmk venue_determination, read
+#: 2026-10-14 11:39Z). "More than 1.5" on a print of exactly 1.5 is NO.
+ECON_FINAL = {G15: False, G20: False, G25: False}
+
+
+def econ_history() -> list[LedgerEvent]:
+    """The economics ledger's own July GDP rows, read on gmk 2026-10-14 (domain economics,
+    account paper): the boot seed's realized row, then NO 29@54 on T2.5, NO 39@34 on T2.0,
+    NO 50@11 on T1.5. T1.5 was settled YES (-550c); T2.0 and T2.5 NO (+2,574c, +1,334c)."""
+    d = "economics"
+    seed = LedgerEvent(
+        domain=d,
+        event_type="adjustment",
+        contract_id="__seed_realized__",
+        side="",
+        quantity=0,
+        price_cents=0,
+        occurred_at=T0,
+        idempotency_key="seed-realized|economics",
+        realized_pnl_cents=-3_170,
+    )
+    return [
+        seed,
+        fill(d, G25, "no", 54, 29, "fill|G25"),
+        fill(d, G20, "no", 34, 39, "fill|G20"),
+        fill(d, G15, "no", 11, 50, "fill|G15"),
+        settle(d, G15, True, -550, "settlement|G15"),
+        settle(d, G20, False, 2_574, "settlement|G20"),
+        settle(d, G25, False, 1_334, "settlement|G25"),
+    ]
+
+
+def econ_world(tmp_path: Path, *, final: dict[str, bool] | None = None) -> World:
+    """The REAL economics BOOKS row, its checkpoint the fold of its ledger, on its own
+    config's risk numbers (configs/paper_economics.toml: 1,000,000, 5% daily, 8% drawdown)."""
+    assert ECON is not None, "BOOKS declares no paper-economics book"
+    log = econ_history()
+    tracker = fold_to_tracker(log, ECON_BANKROLL)
+    tracker.new_trading_day()
+    _write_checkpoint(tmp_path / ECON.checkpoint, tracker)
+    return World(
+        tmp_path,
+        (ECON,),
+        FakeHost((ECON,)),
+        FakeStore({"economics": log}, ECON_FINAL if final is None else final),
+        bankroll=ECON_BANKROLL,
+        max_daily_loss_pct=0.05,
+        max_drawdown_pct=0.08,
+        book_args=("--book", "paper-economics"),
+    )
+
+
+def _econ_key() -> str:
+    assert ECON is not None
+    return f"economics:bankroll_reseed:{ECON.action.key}"
+
+
+def test_the_economics_book_is_declared_as_its_unit_and_its_config_run_it(
+    tmp_path, monkeypatch
+) -> None:
+    """Read from the repo's own bytes, not from this test's say-so: the unit file's
+    ExecStart passes the declared --config, and that config (resolved against the checkout,
+    as the unit's WorkingDirectory does, from ANY working directory) writes the declared
+    checkpoint and holds the bankroll the action's identity is built on."""
+    assert ECON is not None, "BOOKS declares no paper-economics book"
+    assert (ECON.ledger_domain, ECON.venue_domain, ECON.unit, ECON.checkpoint) == (
+        "economics", "economics", "sibyl-paper-economics.service",
+        "data/paper_economics_state.json",
+    )  # fmt: skip
+    assert ECON.action.deposit_to_bankroll is False
+    assert ECON.action.key != R.RESEED_ACTION, "not the weather ruling's action"
+    assert not ECON.rebaseline_ledger, "P1 is paper-weather's ruling only"
+    unit = (SCRIPT.parents[1] / "deploy" / "systemd-user" / ECON.unit).read_text()
+    (exec_start,) = [ln for ln in unit.splitlines() if ln.startswith("ExecStart=")]
+    assert R._config_arg(exec_start) == ECON.config
+    assert "WorkingDirectory=/home/sibyl/sibyl" in unit.splitlines()
+    monkeypatch.chdir(tmp_path)
+    risk = R.read_config(ECON.config)
+    assert (risk.checkpoint_path, risk.bankroll_cents) == (ECON.checkpoint, ECON_BANKROLL)
+    assert (risk.max_daily_loss_pct, risk.max_drawdown_pct) == (0.05, 0.08)
+
+
+def test_each_book_asks_the_venue_for_its_own_domain(tmp_path) -> None:
+    """The module-level VENUE_DOMAIN = "weather" asked the economics book's contracts under
+    weather, where no economics capture lives: every settle NO_VERDICT, nothing restated."""
+    (tmp_path / "e").mkdir()
+    (tmp_path / "w").mkdir()
+    e, w = econ_world(tmp_path / "e"), world(tmp_path / "w")
+    assert e.run()[0] == 0 and w.run()[0] == 0
+    assert e.store.verdict_domains == ["economics"]
+    assert w.store.verdict_domains == ["weather"]
+
+
+def test_the_pg_store_reads_the_captures_of_the_domain_it_is_asked_for() -> None:
+    class _VerdictDb:
+        def __init__(self) -> None:
+            self.params: list[Any] = []
+
+        def fetch_all_dicts(self, sql: str, params: Any) -> list[dict]:
+            self.params.append(params)
+            return []
+
+    db = _VerdictDb()
+    R.PgStore(db).venue_verdicts([G15], domain="economics")
+    assert db.params == [("economics", [G15])]
+
+
+def test_the_economics_dry_run_restates_one_settle_and_books_no_deposit(tmp_path) -> None:
+    """The real shape: NO 50 @ 11c settled YES (-550c), the venue finalized NO (+4,450c):
+    one DISAGREE, +5,000c; the re-seed is the 0c marker; nothing is written."""
+    w = econ_world(tmp_path)
+    before = sha(w.ckpt(ECON))
+    rc, text = w.run()
+    assert rc == 0, text
+    assert sha(w.ckpt(ECON)) == before and w.store.writes == 0 and w.host.started == []
+    assert "settles: agree 2  disagree 1" in text, text
+    assert "restatement: 1 settle(s), sum 5000c (1 pending, 0 already in the ledger)" in text
+    assert "equal, no re-baseline" in text
+    eq = ECON_BANKROLL - 3_170 - 550 + 2_574 + 1_334
+    assert f"equity: now {eq}c -> restated {eq + 5_000}c -> re-seed {_econ_key()} +0c -> " in text
+    assert f"after the action: NO DEPOSIT (action {ECON.action.key}" in text
+    assert "triggered False" in text
+    assert "equity = peak = day_start" not in text
+    assert "REFUSALS: none" in text
+
+
+def test_the_economics_apply_restates_both_stores_and_books_only_the_0c_marker(
+    tmp_path, monkeypatch
+) -> None:
+    import sibyl.learning.paper_ledger as pl
+
+    w = econ_world(tmp_path)
+    raw_before = json.loads(w.ckpt(ECON).read_text())
+    ck_before = PnLTracker.from_checkpoint(w.ckpt(ECON))
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    new = w.store.logs["economics"][len(econ_history()) :]
+    assert [
+        (e.event_type, e.contract_id, e.price_cents, e.realized_pnl_cents, e.idempotency_key)
+        for e in new
+    ] == [
+        ("adjustment", G15, 0, 5_000, "settlement|G15:venue_restatement"),
+        ("adjustment", "_BANKROLL_", 0, None, _econ_key()),
+    ]
+    ck = PnLTracker.from_checkpoint(w.ckpt(ECON))
+    raw = json.loads(w.ckpt(ECON).read_text())
+    assert ck._initial_equity_cents == ECON_BANKROLL  # noqa: SLF001  # no deposit
+    assert ck.realized_pnl_cents == ck_before.realized_pnl_cents + 5_000
+    assert ck._cash_cents == ck_before._cash_cents + 5_000  # noqa: SLF001
+    assert ck.total_equity_cents == ck_before.total_equity_cents + 5_000
+    assert ck.applied_adjustment_keys == {"settlement|G15:venue_restatement", _econ_key()}
+    # no new epoch: the risk sections and the tracker's own day are written back as read
+    assert raw["kill_switch"] == raw_before["kill_switch"]
+    assert raw["drawdown"] == raw_before["drawdown"]
+    assert raw["day_start_equity_cents"] == raw_before["day_start_equity_cents"]
+    # the boot's two in-flight checks both pass, and the healer finds nothing to heal
+    log = w.store.load_events("economics")
+    assert pl.checkpoint_in_flight(ck) == [] and pl.in_flight_keys(log, ck) == []
+    folded = fold_to_tracker(log, ck._initial_equity_cents)  # noqa: SLF001
+    assert (folded._cash_cents, folded.realized_pnl_cents) == (
+        ck._cash_cents,
+        ck.realized_pnl_cents,
+    )  # noqa: SLF001
+    assert _drive_healer(w, ECON, monkeypatch) == []
+    assert w.host.started == [ECON.unit]
+    # --verify passes once the unit runs; a re-plan is the completed action's no-op
+    w.host.state = "active"
+    rc, text = w.run("--verify")
+    assert rc == 0 and f"VERIFY {ECON.name}: PASS" in text, text
+    w.host.state = "inactive"
+    before, writes = sha(w.ckpt(ECON)), w.store.writes
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0 and f"COMPLETE {ECON.name}" in text, text
+    assert sha(w.ckpt(ECON)) == before and w.store.writes == writes
+    # every lookup (the plans, the apply's re-plans, --verify) asked the economics captures
+    assert len(w.store.verdict_domains) == 5, w.store.verdict_domains  # plan, apply x2, verify
+    assert set(w.store.verdict_domains) == {"economics"}
+
+
+def test_the_restated_equity_is_what_the_boot_reads_and_its_gates_stay_monotone(tmp_path) -> None:
+    """The boot's desync guard (factory._ledger_baseline_rebase_plan) on the written
+    checkpoint: the restatement RAISES equity by 5,000c against the carried kill-switch
+    snapshot, so whatever the guard decides can only tighten (never 'would_loosen')."""
+    from sibyl.cli.factory import _ledger_baseline_rebase_plan
+
+    w = econ_world(tmp_path)
+    assert w.run("--apply", "--plan", str(plan(w)))[0] == 0
+    ck = PnLTracker.from_checkpoint(w.ckpt(ECON))
+    aux = ck.auxiliary_state
+    assert ck.total_equity_cents - aux["kill_switch"]["current_equity_cents"] == 5_000
+    zero_tol = _ledger_baseline_rebase_plan(
+        paper=True,
+        ledger_equity_cents=ck.total_equity_cents,
+        kill_switch_snapshot=aux["kill_switch"],
+        drawdown_snapshot=aux["drawdown"],
+        tolerance_cents=0,
+    )
+    assert zero_tol is not None and zero_tol.apply and zero_tol.reason == "tightening_rebase"
+    assert zero_tol.peak_equity_cents == ck.total_equity_cents
+
+
+def test_a_killed_economics_apply_resumes_on_its_0c_row_and_never_tops_up(
+    tmp_path, monkeypatch
+) -> None:
+    """The 0c marker landed and the checkpoint never took it; then the book's mark moved.
+    A deposit action would top up to the bankroll; this one has no target: the row is
+    booked as it stands and nothing else is written."""
+    w = econ_world(tmp_path)
+    _kill_after_the_audit_row(w, monkeypatch)
+    _mark(w, ECON, 250)
+    restated = PnLTracker.from_checkpoint(w.ckpt(ECON)).total_equity_cents
+    rc, text = w.run()
+    assert rc == 0, text
+    assert "IN FLIGHT" in text and f"{_econ_key()} +0c (booked from the ledger)" in text, text
+    assert "topup" not in text
+    rc, text = w.run("--apply", "--plan", str(plan(w)))
+    assert rc == 0, text
+    assert _bankroll_rows(w, ECON) == [(_econ_key(), 0)]
+    ck = PnLTracker.from_checkpoint(w.ckpt(ECON))
+    assert ck.total_equity_cents == restated and ck._initial_equity_cents == ECON_BANKROLL  # noqa: SLF001
+
+
+def test_a_no_deposit_action_refuses_a_row_under_its_key_that_moves_money(tmp_path) -> None:
+    from sibyl.learning.account_reconciliation import bankroll_reseed_event
+
+    w = econ_world(tmp_path)
+    w.store.logs["economics"].append(
+        bankroll_reseed_event(domain="economics", key=_econ_key(), amount_cents=7, occurred_at=T0)
+    )
+    rc, text = w.run()
+    assert rc == 1, text
+    assert (
+        f"deposits nothing, but the ledger holds re-seed row(s) under its key that move money: [('{_econ_key()}', 7)]"
+        in text
+    )
+
+
+def test_the_economics_apply_refuses_an_equity_the_plan_did_not_project(
+    tmp_path, monkeypatch
+) -> None:
+    w = econ_world(tmp_path)
+    approved = plan(w)
+    projected = PnLTracker.from_checkpoint(w.ckpt(ECON)).total_equity_cents + 5_000
+    real = PnLTracker.record_bankroll_reseed
+
+    def one_cent_short(self: PnLTracker, amount_cents: int, *, key: str) -> bool:
+        return real(self, amount_cents - 1, key=key)
+
+    monkeypatch.setattr(PnLTracker, "record_bankroll_reseed", one_cent_short)
+    rc, text = w.run("--apply", "--plan", str(approved))
+    assert rc == 2 and f"equity after the re-seed is {projected - 1}, not {projected}" in text
+    assert f"DO NOT start {ECON.unit}" in text and w.host.started == []
+
+
+def test_the_economics_book_refuses_the_weather_bankroll(tmp_path) -> None:
+    """--bankroll is each book's config bankroll: naming the economics book with the
+    weather runbook's bankroll cannot plan it (without --book it is not reached at all:
+    test_an_economics_world_without_book_is_never_touched)."""
+    w = econ_world(tmp_path)
+    lines: list[str] = []
+    rc = R.run(
+        ["--bankroll", str(BANKROLL), "--book", "paper-economics"],
+        repo_root=w.root,
+        host=w.host,
+        store=w.store,
+        config_reader=lambda path: R.RiskSettings(ECON.checkpoint, ECON_BANKROLL, 0.05, 0.08),
+        books=w.books,
+        now=NOW,
+        new_batch_id=lambda: "b",
+        out=lines.append,
+    )
+    text = "\n".join(lines)
+    assert rc == 1, text
+    assert (
+        "--bankroll 100000 differs from configs/paper_economics.toml's bankroll_cents 1000000"
+        in text
+    )
+
+
+def test_the_script_finds_its_checkout_when_read_from_stdin(tmp_path, monkeypatch) -> None:
+    """``python - < script`` (a worktree's bytes on gmk) sets __file__ to '<stdin>'. The
+    checkout is then the working directory, never that directory's PARENT (which put the
+    checkpoint under /home/sibyl/data and refused the plan)."""
+    monkeypatch.chdir(tmp_path)
+    assert R._repo_root("<stdin>") == tmp_path.resolve()
+    assert R._repo_root(str(SCRIPT)) == SCRIPT.resolve().parents[1]
+
+
+def test_no_book_means_the_2358_weather_books_only() -> None:
+    """The documented weather runbook passes --bankroll 100000 and no --book; it must never
+    reach the economics book, whose identity is built on 1,000,000 (#2541 panel)."""
+    assert [b.name for b in R.select_books(R.BOOKS, None)] == [
+        "paper-weather",
+        "paper-weather-ensemble",
+    ]
+    assert [b.name for b in R.select_books(R.BOOKS, ["paper-economics"])] == ["paper-economics"]
+
+
+def test_an_economics_world_without_book_is_never_touched(tmp_path) -> None:
+    e = econ_world(tmp_path)
+    e.book_args = ()
+    assert e.run()[0] == 0
+    assert e.store.verdict_domains == []
+
+
+def test_a_no_deposit_restatement_that_lowers_equity_refuses(tmp_path) -> None:
+    # T2.0 was settled NO (+2,574c on NO 39 @ 34); a venue YES would take that back:
+    # the restatement lowers equity, and the kept kill switch would sit above it.
+    e = econ_world(tmp_path, final={G15: True, G20: True, G25: False})
+    rc, text = e.run()
+    assert rc != 0
+    assert "LOWERS equity" in text
+
+
+@pytest.mark.parametrize("section", ["kill_switch", "drawdown"])
+def test_a_checkpoint_without_the_kept_section_refuses(tmp_path, section) -> None:
+    e = econ_world(tmp_path)
+    assert ECON is not None
+    path = e.ckpt(ECON)
+    raw = json.loads(path.read_text())
+    raw.pop(section, None)
+    path.write_text(json.dumps(raw))
+    rc, text = e.run()
+    assert rc != 0
+    assert f"no {section} section" in text
+
+
+def test_verify_asks_each_weather_book_under_the_venue_domain(tmp_path) -> None:
+    # The ensemble book's ledger domain (weather_ensemble) differs from its venue domain
+    # (weather): --verify must ask the venue's (a ledger/venue swap in verify_book ships
+    # green otherwise, #2541 panel).
+    w = world(tmp_path)
+    w.run("--verify")
+    assert w.store.verdict_domains and set(w.store.verdict_domains) == {"weather"}
