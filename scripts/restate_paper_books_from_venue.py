@@ -581,6 +581,16 @@ def _config_arg(exec_start: str) -> str | None:
     return None
 
 
+def select_books(books: Sequence[Book], names: Sequence[str] | None) -> list[Book]:
+    """The books a run acts on. Named books when ``--book`` is given; otherwise only the
+    books under the 2358 ruling, so the documented weather runbook (``--bankroll 100000``
+    with no ``--book``) never reaches a book with another bankroll and another action
+    (#2541 panel: economics' identity is built on 1,000,000)."""
+    if names:
+        return [b for b in books if b.name in names]
+    return [b for b in books if b.action == RESTATE_2358]
+
+
 def plan_book(
     book: Book,
     *,
@@ -843,6 +853,26 @@ def plan_book(
         )
     if in_flight and refusals:
         refusals.append(_do_not_start(book.unit))
+
+    if not book.action.deposit_to_bankroll:
+        # A no-deposit action writes the kill switch and drawdown sections back AS READ
+        # (no new epoch). Two inputs that makes unsafe refuse here, not at apply (#2541
+        # panel): a missing section (there is nothing to write back, and a None would be
+        # written), and a restatement that LOWERS equity (the kept kill switch would then
+        # sit above the book's equity, which the boot's desync guard reads as loosening).
+        for section in ("kill_switch", "drawdown"):
+            if not isinstance(raw.get(section), dict):
+                refusals.append(
+                    f"{book.checkpoint} has no {section} section; a no-deposit action "
+                    "writes it back as read and cannot invent one"
+                )
+        if restated_equity < checkpoint.total_equity_cents:
+            refusals.append(
+                f"the restatement LOWERS equity ({checkpoint.total_equity_cents}c -> "
+                f"{restated_equity}c); a no-deposit action keeps the kill switch as read, "
+                "which would then sit above the equity: that needs an operator ruling on "
+                "the book's risk state, not this action"
+            )
 
     ks_snap = raw.get("kill_switch") or {}
     return BookPlan(
@@ -1354,7 +1384,11 @@ def run(
         ),
     )
     ap.add_argument(
-        "--book", action="append", choices=[b.name for b in books], help="default: every book"
+        "--book",
+        action="append",
+        choices=[b.name for b in books],
+        help="default: the books under the 2358 ruling (the two weather books); name any "
+        "other book, e.g. paper-economics, explicitly",
     )
     ap.add_argument("--plan-out", type=Path, help="dry run: write the plan file here")
     ap.add_argument("--apply", action="store_true", help="carry out --plan (units must be stopped)")
@@ -1370,7 +1404,7 @@ def run(
     if args.verify and (args.apply or args.plan_out or args.plan):
         ap.error("--verify is read-only; it takes none of --apply, --plan, --plan-out")
 
-    selected = [b for b in books if not args.book or b.name in args.book]
+    selected = select_books(books, args.book)
     if args.verify:
         failed = 0
         for b in selected:

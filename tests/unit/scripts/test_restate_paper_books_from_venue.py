@@ -185,6 +185,9 @@ class World:
     bankroll: int = BANKROLL
     max_daily_loss_pct: float = 0.10
     max_drawdown_pct: float = 0.15
+    #: Prepended to every run: an economics world names its book, as production must
+    #: (select_books: no --book means the 2358 weather books only).
+    book_args: tuple[str, ...] = ()
 
     def ckpt(self, book) -> Path:
         return self.root / book.checkpoint
@@ -192,7 +195,7 @@ class World:
     def run(self, *args: str) -> tuple[int, str]:
         out: list[str] = []
         rc = R.run(
-            ["--bankroll", str(self.bankroll), *args],
+            ["--bankroll", str(self.bankroll), *self.book_args, *args],
             repo_root=self.root,
             host=self.host,
             store=self.store,
@@ -1771,6 +1774,7 @@ def econ_world(tmp_path: Path, *, final: dict[str, bool] | None = None) -> World
         bankroll=ECON_BANKROLL,
         max_daily_loss_pct=0.05,
         max_drawdown_pct=0.08,
+        book_args=("--book", "paper-economics"),
     )
 
 
@@ -1977,11 +1981,13 @@ def test_the_economics_apply_refuses_an_equity_the_plan_did_not_project(
 
 
 def test_the_economics_book_refuses_the_weather_bankroll(tmp_path) -> None:
-    """--bankroll is each book's config bankroll; a weather-runbook run cannot plan it."""
+    """--bankroll is each book's config bankroll: naming the economics book with the
+    weather runbook's bankroll cannot plan it (without --book it is not reached at all:
+    test_an_economics_world_without_book_is_never_touched)."""
     w = econ_world(tmp_path)
     lines: list[str] = []
     rc = R.run(
-        ["--bankroll", str(BANKROLL)],
+        ["--bankroll", str(BANKROLL), "--book", "paper-economics"],
         repo_root=w.root,
         host=w.host,
         store=w.store,
@@ -2006,3 +2012,51 @@ def test_the_script_finds_its_checkout_when_read_from_stdin(tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     assert R._repo_root("<stdin>") == tmp_path.resolve()
     assert R._repo_root(str(SCRIPT)) == SCRIPT.resolve().parents[1]
+
+
+def test_no_book_means_the_2358_weather_books_only() -> None:
+    """The documented weather runbook passes --bankroll 100000 and no --book; it must never
+    reach the economics book, whose identity is built on 1,000,000 (#2541 panel)."""
+    assert [b.name for b in R.select_books(R.BOOKS, None)] == [
+        "paper-weather",
+        "paper-weather-ensemble",
+    ]
+    assert [b.name for b in R.select_books(R.BOOKS, ["paper-economics"])] == ["paper-economics"]
+
+
+def test_an_economics_world_without_book_is_never_touched(tmp_path) -> None:
+    e = econ_world(tmp_path)
+    e.book_args = ()
+    assert e.run()[0] == 0
+    assert e.store.verdict_domains == []
+
+
+def test_a_no_deposit_restatement_that_lowers_equity_refuses(tmp_path) -> None:
+    # T2.0 was settled NO (+2,574c on NO 39 @ 34); a venue YES would take that back:
+    # the restatement lowers equity, and the kept kill switch would sit above it.
+    e = econ_world(tmp_path, final={G15: True, G20: True, G25: False})
+    rc, text = e.run()
+    assert rc != 0
+    assert "LOWERS equity" in text
+
+
+@pytest.mark.parametrize("section", ["kill_switch", "drawdown"])
+def test_a_checkpoint_without_the_kept_section_refuses(tmp_path, section) -> None:
+    e = econ_world(tmp_path)
+    assert ECON is not None
+    path = e.ckpt(ECON)
+    raw = json.loads(path.read_text())
+    raw.pop(section, None)
+    path.write_text(json.dumps(raw))
+    rc, text = e.run()
+    assert rc != 0
+    assert f"no {section} section" in text
+
+
+def test_verify_asks_each_weather_book_under_the_venue_domain(tmp_path) -> None:
+    # The ensemble book's ledger domain (weather_ensemble) differs from its venue domain
+    # (weather): --verify must ask the venue's (a ledger/venue swap in verify_book ships
+    # green otherwise, #2541 panel).
+    w = world(tmp_path)
+    w.run("--verify")
+    assert w.store.verdict_domains and set(w.store.verdict_domains) == {"weather"}
