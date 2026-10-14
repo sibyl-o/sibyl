@@ -450,16 +450,23 @@ def _build(root: Path) -> Path:
     return root
 
 
+#: Every committed trader unit's WorkingDirectory: gmk's deploy checkout. A test over the
+#: committed units stands its tmp root in for it through the ``books._checkout_dir``
+#: seam (B1 fold-6: the path is never a literal in src/).
+GMK_CHECKOUT = "/home/sibyl/sibyl"
+
+
 def _dq_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, link_deploy: bool = True) -> Path:
-    """A project root whose /etc/sibyl stand-in holds the units' env file, with no user
-    config: the cascade dq_halt_mode resolves (books._trader_config_sources)."""
+    """A project root standing in for gmk's checkout, whose /etc/sibyl stand-in holds
+    the units' env file, with no user config: the cascade dq_halt_mode resolves
+    (books._trader_config_sources)."""
     from sibyl.config import loader
 
     etc = tmp_path / "etc"
     etc.mkdir()
     (etc / "env").write_text("FOO=1\n")
     monkeypatch.setattr(books_mod, "ETC_SIBYL", etc)
-    monkeypatch.setattr(books_mod, "DEPLOY_CHECKOUT", tmp_path)
+    monkeypatch.setattr(books_mod, "_checkout_dir", lambda _root: GMK_CHECKOUT)
     monkeypatch.setattr(loader, "_USER_CONFIG", tmp_path / "no_user_config.toml")
     if link_deploy:
         (tmp_path / "deploy").symlink_to(REPO / "deploy")
@@ -467,7 +474,9 @@ def _dq_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, link_deploy: bo
 
 
 @pytest.fixture()
-def gmk_root(tmp_path: Path) -> Path:
+def gmk_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    # The tree stands in for gmk's checkout, the one every committed unit names (fold-6).
+    monkeypatch.setattr(books_mod, "_checkout_dir", lambda _root: GMK_CHECKOUT)
     return _build(tmp_path)
 
 
@@ -1601,20 +1610,19 @@ class TestFold:
     def test_sibyl_toml_is_read_from_the_traders_working_directory(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """B1 R3 MUST 2c: ./sibyl.toml is the trader's (DEPLOY_CHECKOUT), not the
-        dashboard's project root."""
+        """B1 R3 MUST 2c, as fold-6 settles it: ./sibyl.toml is read from the trader's
+        WorkingDirectory, which must be the checkout this dashboard reads; a trader
+        running anywhere else is unknown, never this checkout's file read as its."""
         from sibyl.monitoring.books import dq_halt_mode
 
         etc = _dq_root(tmp_path, monkeypatch)
         (etc / "paper_nhl.toml").write_text("[risk]\n")
-        checkout = tmp_path / "checkout"
-        checkout.mkdir()
-        monkeypatch.setattr(books_mod, "DEPLOY_CHECKOUT", checkout)
         nhl = next(b for b in BOOKS if b.key == "nhl")
+        assert dq_halt_mode(nhl, tmp_path) == "logged only"
         (tmp_path / "sibyl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
-        assert dq_halt_mode(nhl, tmp_path) == "logged only"  # the project root's: not read
-        (checkout / "sibyl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
         assert dq_halt_mode(nhl, tmp_path) == "enforced"
+        monkeypatch.setattr(books_mod, "_checkout_dir", lambda _root: "/srv/elsewhere")
+        assert dq_halt_mode(nhl, tmp_path) == "unknown"
 
     @pytest.mark.parametrize(
         "system,project,explicit,override",
@@ -2186,3 +2194,64 @@ class TestFold5:
 
         book = self._unit(tmp_path, monkeypatch, "Environment=SIBYL_CONFIG=/etc/sibyl/on.toml \\")
         assert dq_halt_detail(book, tmp_path) == ("unknown", UNIT_SYNTAX)
+
+
+class TestFold6:
+    """B1 fold-6 (tau, 2026-10-14): no deploy path in src/ (check_hardcoded_paths). A
+    trader resolves only when its unit's WorkingDirectory is the checkout this dashboard
+    reads (``project_root``): its ``./sibyl.toml`` and relative paths are then that
+    checkout's files. Any other directory is unknown from here: on a host that is not
+    gmk, a resolved label was never real."""
+
+    def _setup(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cwd: str) -> Path:
+        from sibyl.config import loader
+
+        etc = tmp_path / "etc"
+        etc.mkdir()
+        (etc / "env").write_text("FOO=1\n")
+        monkeypatch.setattr(books_mod, "ETC_SIBYL", etc)
+        monkeypatch.setattr(loader, "_USER_CONFIG", tmp_path / "no_user_config.toml")
+        units = tmp_path / "deploy" / "systemd-user"
+        units.mkdir(parents=True)
+        (units / "sibyl-x.service").write_text(
+            f"[Service]\nWorkingDirectory={cwd}\nEnvironmentFile=/etc/sibyl/env\n"
+        )
+        return etc
+
+    def test_a_unit_running_in_another_checkout_is_unknown(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from sibyl.monitoring.books import Book, dq_halt_detail
+
+        etc = self._setup(tmp_path, monkeypatch, "/home/sibyl/sibyl")
+        (etc / "x.toml").write_text("[risk]\n")
+        book = Book("x", "x", "X", "data/x.json", "sibyl-x", "/etc/sibyl/x.toml")
+        assert dq_halt_detail(book, tmp_path) == (
+            "unknown",
+            "it runs outside the checkout this dashboard reads",
+        )
+
+    def test_a_unit_running_in_this_checkout_resolves_and_reads_its_files(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from sibyl.monitoring.books import DQ_BASIS, Book, dq_halt_detail
+
+        etc = self._setup(tmp_path, monkeypatch, str(tmp_path))
+        (etc / "x.toml").write_text("[risk]\n")
+        book = Book("x", "x", "X", "data/x.json", "sibyl-x", "/etc/sibyl/x.toml")
+        assert dq_halt_detail(book, tmp_path) == ("logged only", DQ_BASIS)  # CONTROL
+        # ./sibyl.toml is the trader's: this checkout's.
+        (tmp_path / "sibyl.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        assert dq_halt_detail(book, tmp_path) == ("enforced", DQ_BASIS)
+
+    def test_a_relative_config_resolves_under_this_checkout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from sibyl.monitoring.books import DQ_BASIS, Book, dq_halt_detail
+
+        self._setup(tmp_path, monkeypatch, str(tmp_path))
+        book = Book("x", "x", "X", "data/x.json", "sibyl-x", "configs/x.toml")
+        assert dq_halt_detail(book, tmp_path) == ("unknown", "config missing")
+        (tmp_path / "configs").mkdir()
+        (tmp_path / "configs" / "x.toml").write_text("[risk]\nenforce_data_quality_halt = true\n")
+        assert dq_halt_detail(book, tmp_path) == ("enforced", DQ_BASIS)

@@ -117,15 +117,8 @@ NO_STATE_FILE = "state file missing"
 #: The directory the gmk-only configs live in (``/etc/sibyl/*.toml``); tests point it
 #: elsewhere.
 ETC_SIBYL = Path("/etc/sibyl")
-#: The checkout every trader unit runs in (``WorkingDirectory``), as the units name
-#: it; a trader's ``./sibyl.toml`` is read there (:data:`DEPLOY_CHECKOUT`,
-#: :func:`dq_halt_detail`).
-DEPLOY_ROOT = "/home/sibyl/sibyl"
 #: :func:`dq_halt_mode` when a config source the trader merges cannot be read here.
 DQ_UNKNOWN = "unknown"
-#: Where the deploy checkout (:data:`DEPLOY_ROOT`, every trader's WorkingDirectory)
-#: is on THIS host: a trader's ``./sibyl.toml`` and its relative paths are read here.
-DEPLOY_CHECKOUT = Path(DEPLOY_ROOT)
 #: The basis every resolved DQ label states: only the checkout's committed unit is
 #: read (installed host drop-ins and the user manager's environment are not).
 DQ_BASIS = "per the committed unit"
@@ -488,13 +481,23 @@ def _sibyl_config_from_unit(d: dict[str, list[str]]) -> tuple[str | None, str | 
     return None, value
 
 
-def _on_checkout(path: str) -> Path:
+def _checkout_dir(project_root: Path) -> str:
+    """The ``WorkingDirectory`` a trader's unit must name for the trader to run in the
+    checkout this dashboard reads (``project_root``, B1 fold-6): its ``./sibyl.toml``
+    and relative paths are then this checkout's files. On gmk that is the deploy
+    checkout every trader unit names; on any other host no unit names it, so no label
+    resolves there. Tests over the committed units point this seam at their tmp root."""
+    return str(project_root)
+
+
+def _on_checkout(path: str, project_root: Path) -> Path:
     """A path the trader names, on this host: ``/etc/sibyl/...`` under
     :data:`ETC_SIBYL`, another absolute path as itself, a relative one under the
-    trader's WorkingDirectory (:data:`DEPLOY_CHECKOUT`)."""
+    trader's WorkingDirectory, which :func:`_trader_config_sources` has checked is this
+    checkout (``project_root``)."""
     if path.startswith("/etc/sibyl/"):
         return ETC_SIBYL / path.removeprefix("/etc/sibyl/")
-    return Path(path) if Path(path).is_absolute() else DEPLOY_CHECKOUT / path
+    return Path(path) if Path(path).is_absolute() else project_root / path
 
 
 def _trader_config_sources(book: Book, project_root: Path) -> tuple[list[Path] | None, str]:
@@ -502,7 +505,7 @@ def _trader_config_sources(book: Book, project_root: Path) -> tuple[list[Path] |
     (``loader.py``): ``/etc/sibyl/config.toml``, the user config, ``./sibyl.toml`` in
     its WorkingDirectory, its ``--config``, ``SIBYL_CONFIG``; or None with the reason
     one of them cannot be resolved from the checkout's committed unit: the unit is not
-    in ``deploy/``, its scopes disagree, it runs outside :data:`DEPLOY_ROOT` or as
+    in ``deploy/``, its scopes disagree, it runs outside this checkout or as
     another user, or its environment holds a construct this parser does not model.
     Installed drop-ins and the user manager's environment are NOT read (the basis is
     the committed unit, :data:`DQ_BASIS`; reading ``systemctl show`` is a follow-up).
@@ -529,15 +532,15 @@ def _trader_config_sources(book: Book, project_root: Path) -> tuple[list[Path] |
     if len(seen) != 1:
         return None, "its unit's scopes would merge different sources"
     ((cwd, sibyl_config),) = seen
-    if cwd != (DEPLOY_ROOT,):
-        return None, "it runs outside the deploy checkout"
+    if cwd != (_checkout_dir(project_root),):
+        return None, "it runs outside the checkout this dashboard reads"
     system = ETC_SIBYL / loader._SYSTEM_CONFIG.name
-    sources = [system, loader._USER_CONFIG, DEPLOY_CHECKOUT / loader._PROJECT_CONFIG.name]
+    sources = [system, loader._USER_CONFIG, project_root / loader._PROJECT_CONFIG.name]
     explicit = book.trader_config or book.config
     if explicit is not None:
-        sources.append(_on_checkout(explicit))
+        sources.append(_on_checkout(explicit, project_root))
     if sibyl_config:
-        sources.append(_on_checkout(sibyl_config))
+        sources.append(_on_checkout(sibyl_config, project_root))
     return sources, DQ_BASIS
 
 
@@ -563,7 +566,7 @@ def dq_halt_detail(book: Book, project_root: Path) -> tuple[str | None, str | No
     if sources is None:
         return DQ_UNKNOWN, note
     explicit = book.trader_config or book.config
-    explicit_path = _on_checkout(explicit) if explicit is not None else None
+    explicit_path = _on_checkout(explicit, project_root) if explicit is not None else None
     value: Any = False
     for path in sources:
         try:
