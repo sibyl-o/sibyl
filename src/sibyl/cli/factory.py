@@ -5175,6 +5175,29 @@ def _make_economics_fred_reader():
     parser = EconomicsContractParser()
     provider = MacroDataProvider()
 
+    def _month_pair(macro, series_id: str, year: int, month: int) -> tuple[float, float] | None:
+        """The data month's own observation and the month before it, or None.
+
+        Exact months, read by their stamps (FRED stamps a monthly row at the month's
+        start): a missing month, or a NaN in either, is None, never a neighbour.
+        """
+        from datetime import date
+
+        import pandas as _pd
+
+        df = (macro or {}).get(series_id)
+        if df is None or df.empty:
+            return None
+        prev_year, prev_month = (year, month - 1) if month > 1 else (year - 1, 12)
+        stamps = df["timestamp"].dt.date
+        rows = []
+        for y, m in ((year, month), (prev_year, prev_month)):
+            hit = df.loc[stamps == date(y, m, 1), "value"]
+            if len(hit) != 1 or _pd.isna(hit.iloc[0]):
+                return None
+            rows.append(float(hit.iloc[0]))
+        return rows[0], rows[1]
+
     def _series_has_data_for_month(macro, series_id: str, year: int, month: int) -> bool:
         """Confirm FRED parquet has a data point dated >= the data month start.
 
@@ -5543,36 +5566,26 @@ def _make_economics_fred_reader():
             if not _series_has_data_for_month(macro, series_id, year, month):
                 pending.add(cid)  # parquet stale — wait for daily ingest to refresh
                 continue
-            # Read AS OF THE LAST DAY OF THE DATA MONTH, never the release date: FRED
-            # stamps a monthly observation at its month's start, so a read as of the
-            # release (mid-next-month) returns the NEXT month's row once it exists, and
-            # a settle that waits for the venue's verdict can run after it does (#2540
-            # panel: KXCPI-26SEP read 1.0% from October's row instead of September's
-            # 0.3%). The guard above proves the data month's row is there.
-            import calendar as _calendar
-
-            data_month_end = date(year, month, _calendar.monthrange(year, month)[1])
+            # Read the DATA month's own row and the month before it, never "the latest
+            # as of the release date": FRED stamps a monthly observation at its month's
+            # start, so a read as of the release returns the NEXT month's row once it
+            # exists, and a settle that waits for the venue's verdict can run after it
+            # does (#2540 panel: KXCPI-26SEP read 1.0% from October's row). And a MISSING
+            # month (BLS skipped October 2025's CPI in the shutdown) must yield nothing,
+            # not the neighbour's change: the guard above only proves a LATER row exists.
+            pair = _month_pair(macro, series_id, year, month)
+            if pair is None:
+                continue
+            curr, prev = pair
 
             if ctype == "payrolls":
                 # Strike is in thousands of jobs ADDED (MoM change), per
                 # Kalshi convention. PAYEMS is total nonfarm payrolls in
                 # thousands; change over 1 observation == jobs added.
-                change_k = MacroDataProvider.change_value(
-                    macro, "PAYEMS", data_month_end, lookback=1
-                )
-                if change_k is None:
-                    continue
-                actual = change_k
+                actual = curr - prev
 
             else:  # cpi
                 # MoM% = (curr - prev) / prev * 100
-                curr = MacroDataProvider.latest_value(macro, "CPIAUCSL", data_month_end)
-                change = MacroDataProvider.change_value(
-                    macro, "CPIAUCSL", data_month_end, lookback=1
-                )
-                if curr is None or change is None:
-                    continue
-                prev = curr - change
                 if prev == 0:
                     continue
                 # On CPIAUCSL's three-decimal indexes, in Decimal: a float quotient

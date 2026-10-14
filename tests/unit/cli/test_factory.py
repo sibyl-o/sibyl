@@ -1569,6 +1569,46 @@ class TestEconomicsSettlerGDP:
         settle = self._patched_settler(monkeypatch, macro)
         assert settle({"KXPAYROLLS-26JUN-T100000"}) == [("KXPAYROLLS-26JUN-T100000", True, 150.0)]
 
+    @pytest.mark.parametrize(
+        ("series", "cid", "stamps", "values"),
+        [
+            # The data month itself is missing (BLS skipped Oct-2025 CPI in the shutdown):
+            # no realized value, never July's change passed off as August's.
+            (
+                "CPIAUCSL",
+                "KXCPI-26AUG-T0.2",
+                ["2026-06-01", "2026-07-01", "2026-09-01"],
+                [300.0, 303.0, 306.0],
+            ),
+            # The month BEFORE is missing: no change over two months.
+            (
+                "CPIAUCSL",
+                "KXCPI-26AUG-T0.2",
+                ["2026-06-01", "2026-08-01", "2026-09-01"],
+                [300.0, 303.0, 306.0],
+            ),
+            (
+                "PAYEMS",
+                "KXPAYROLLS-26JUN-T100000",
+                ["2026-04-01", "2026-05-01", "2026-07-01"],
+                [159000.0, 160000.0, 160500.0],
+            ),
+            (
+                "PAYEMS",
+                "KXPAYROLLS-26JUN-T100000",
+                ["2026-04-01", "2026-06-01", "2026-07-01"],
+                [159000.0, 160150.0, 160500.0],
+            ),
+        ],
+    )
+    def test_a_missing_month_yields_no_realized_value(
+        self, monkeypatch, series, cid, stamps, values
+    ):
+        self._pin_today(monkeypatch, 2026, 10, 20)
+        macro = {series: pd.DataFrame({"timestamp": pd.to_datetime(stamps), "value": values})}
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({cid}) == []
+
     def test_payrolls_on_the_strike_settles_no(self, monkeypatch):
         # "above 150000": a print of exactly 150k is NO.
         self._pin_today(monkeypatch, 2026, 7, 10)
