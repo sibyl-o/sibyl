@@ -27,6 +27,13 @@
 #     the metadata, both of which get updated when the basis changes.
 #   - Both sides must declare a matching `metrics.basis`, or the comparison is
 #     REFUSED. See sibyl.autopilot.equities_gate.decide.
+#   - The bar is rank IC AND rank-IC IR: the candidate's `metrics.rank_ic_ir`
+#     must ALSO reach 95% of `metrics.gate_bar_rank_ic_ir` (2026-10-12: a
+#     candidate at half the bar's IR printed PROMOTE on its IC alone).
+#   - The candidate's top-level `val_years` must EQUAL the bar's recorded
+#     geometry, `metrics.gate_bar_val_years`, or the comparison is REFUSED. While
+#     the bar records none, every candidate is refused with that reason, until
+#     the recipe is re-measured under this unit's --val-years and labelled.
 #   - If passes, register in models/registry.json as next version
 #     (e.g. equities_v9_yyyymmdd) with status=candidate. Per ADR-011 PG is
 #     the registry source of truth and `sibyl train` already registered the
@@ -77,7 +84,7 @@ PY_BIN="$REPO/.venv/bin/python"
   # --val-years 3 (#2531): at --horizon 252 the default validation window cannot
   # be purged (the trainer refuses, which failed this unit on 2026-10-10), and 4
   # leaves no training set on gmk's data (it starts 2020-07-27; measured 10-12).
-  # 3 is the one value that trains: equities_v7_vy3, Rank IC 0.0556, IR 0.94.
+  # 3 is the largest value that trains: equities_v7_vy3, Rank IC 0.0556, IR 0.94.
   "$SIBYL_BIN" train equities \
       --output "$NEW_MODEL_DIR" \
       --val-season 2026 \

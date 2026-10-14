@@ -18,8 +18,26 @@ from sibyl.autopilot.equities_gate import PROMOTE_RATIO, decide, main
 
 _BASIS = "shared_calendar_cross_section"
 
+#: The rank-IC IR every fixture records by default, on BOTH sides, so a test about
+#: the IC ratio sits at IR parity (ratio 1.0) and cannot be decided by the IR bar.
+#: It is the v7 recipe bar's IR, so a recipe-branch fixture built with it is the
+#: shipped bar. The IR bar's own tests set it explicitly.
+_IR = 1.88
 
-def _meta(ic: float, basis: str | None = _BASIS, *, provenance: bool = True) -> dict:
+#: The validation geometry every fixture records by default: the weekly unit's
+#: `--val-years 3` (#2539). The candidate records it top-level (`trainer.py` stamps
+#: `val_years` from its config); a recipe bar records it as `gate_bar_val_years`.
+_VAL_YEARS = 3
+
+
+def _meta(
+    ic: float,
+    basis: str | None = _BASIS,
+    *,
+    provenance: bool = True,
+    ir: object = _IR,
+    val_years: object = _VAL_YEARS,
+) -> dict:
     """Metadata in the shape `equities/trainer.py` actually writes.
 
     The artifact provenance fields are included BY DEFAULT because the trainer
@@ -29,16 +47,96 @@ def _meta(ic: float, basis: str | None = _BASIS, *, provenance: bool = True) -> 
     tests built on an impossible shape cannot tell you what the gate does to
     real books.
 
+    `metrics.rank_ic_ir` and top-level `val_years` are included by default for
+    the same reason: the trainer's cross-sectional evaluator writes `rank_ic_ir`
+    beside `rank_ic`, and `_save_artifacts` stamps `val_years` from its config.
+    The gate compares both (the IR bar and the validation geometry), so a
+    fixture without them would be refused for a reason unrelated to its test.
+
     `provenance=False` returns the un-stamped shape deliberately, for the tests
-    that assert what happens when provenance is missing.
+    that assert what happens when provenance is missing; `ir=None` and
+    `val_years=None` omit those fields for the same purpose.
     """
     m: dict = {"rank_ic": ic}
+    if ir is not None:
+        m["rank_ic_ir"] = ir
     if basis is not None:
         m["basis"] = basis
         if provenance:
             m["artifact_trained_on_basis"] = basis
             m["artifact_scored_on_basis"] = basis
-    return {"metrics": m}
+    meta: dict = {"metrics": m}
+    if val_years is not None:
+        meta["val_years"] = val_years
+    return meta
+
+
+def _recipe_bar(
+    *,
+    bar_ic: object = 0.0563,
+    bar_ir: object = _IR,
+    bar_val_years: object = _VAL_YEARS,
+    artifact_ic: float = 0.0474,
+    **extra: object,
+) -> dict:
+    """An incumbent on the RECIPE branch: the shipped v7 shape plus a geometry label.
+
+    `bar_ir=None` / `bar_val_years=None` omit that field. The artifact's own
+    provenance is v7's handicapped one, so this incumbent can only ever be
+    compared through its recipe bar. Top-level `val_years` is the deployed
+    ARTIFACT's (v7 was trained at 1), not the bar's, and it is set to 1 on
+    purpose: a gate that read it as the bar's geometry would refuse every
+    matching candidate below.
+    """
+    m: dict = {
+        "rank_ic": artifact_ic,
+        "rank_ic_ir": 1.3309,
+        "basis": _BASIS,
+        "gate_bar_rank_ic": bar_ic,
+        "gate_bar_basis": _BASIS,
+        "artifact_trained_on_basis": "per_ticker_phase",
+        "artifact_scored_on_basis": _BASIS,
+    }
+    if bar_ir is not None:
+        m["gate_bar_rank_ic_ir"] = bar_ir
+    if bar_val_years is not None:
+        m["gate_bar_val_years"] = bar_val_years
+    m.update(extra)
+    return {"metrics": m, "val_years": 1}
+
+
+def _shipped_v7(*, label_val_years: int | None = None) -> dict:
+    """The REAL incumbent metadata from the repo (byte-identical to gmk's, 2026-10-14).
+
+    It records NO `gate_bar_val_years`. `label_val_years` adds one to a COPY, for
+    the tests that ask what the gate does once the bar is re-measured and
+    labelled — an operator decision this change does not make.
+    """
+    repo = Path(__file__).resolve().parents[3]
+    prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
+    if label_val_years is not None:
+        prod["metrics"]["gate_bar_val_years"] = label_val_years
+    return prod
+
+
+#: The 2026-10-12 challenger `models/challengers/equities_v7_vy3/metadata.json` on
+#: gmk (the v7 recipe at `--val-years 3`), its gate-relevant fields verbatim. The
+#: old gate printed PROMOTE for it at ratio 98.70% with an IR half the bar's.
+_VY3 = {
+    "metrics": {
+        "rank_ic": 0.05557,
+        "rank_ic_std": 0.059414,
+        "rank_ic_ir": 0.9353,
+        "n_periods": 50,
+        "basis": _BASIS,
+        "artifact_trained_on_basis": _BASIS,
+        "artifact_scored_on_basis": _BASIS,
+    },
+    "val_years": 3,
+    "train_years": 2,
+    "target_horizon_days": 252,
+    "model_type": "lambdarank",
+}
 
 
 class _StubClassifier:
@@ -48,7 +146,7 @@ class _StubClassifier:
         Path(path).write_text("{}")
 
 
-def _write_trainer_metadata(tmp_path: Path) -> dict:
+def _write_trainer_metadata(tmp_path: Path, *, val_years: int = _VAL_YEARS) -> dict:
     """Run the trainer's REAL artifact writer and read back its `metadata.json`.
 
     The producer-side tests asserted on `inspect.getsource(trainer)` substrings,
@@ -57,11 +155,18 @@ def _write_trainer_metadata(tmp_path: Path) -> dict:
     an argument and does nothing but write files, and `__init__` loads no data.
     So the actual serialized output is one sub-second call away, and a substring
     search — which a mere COMMENT mentioning the key would satisfy — buys nothing.
+
+    `metrics` carries `rank_ic_ir` because that is what the cross-sectional
+    evaluator hands `_save_artifacts` (it computes `rank_ic`, `rank_ic_std` and
+    `rank_ic_ir` together); `val_years` goes into the CONFIG, which is where the
+    trainer stamps the top-level `val_years` from.
     """
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
 
     trainer = EquitiesModelTrainer(
-        config=EquitiesTrainerConfig(mode="cross_sectional", output_dir=str(tmp_path))
+        config=EquitiesTrainerConfig(
+            mode="cross_sectional", output_dir=str(tmp_path), val_years=val_years
+        )
     )
     trainer._save_artifacts(
         classifier=_StubClassifier(),
@@ -69,7 +174,7 @@ def _write_trainer_metadata(tmp_path: Path) -> dict:
         feature_importance={"f1": 1.0, "f2": 0.5},
         venn_abers=None,
         beta_cal=None,
-        metrics={"rank_ic": 0.0563},
+        metrics={"rank_ic": 0.0563, "rank_ic_ir": _IR},
         boruta_result=None,
         n_features_original=2,
         training_time=1.0,
@@ -234,21 +339,25 @@ class TestTheShippedIncumbent:
         assert m["invalidated_metrics_pre_2026_08_04"]["rank_ic"] == pytest.approx(0.139116)
 
     def test_a_candidate_on_the_same_basis_can_now_actually_clear_it(self):
-        """The point of the rebaseline: the gate is REACHABLE again.
+        """The point of the rebaseline: the gate is REACHABLE — once the bar is labelled.
 
-        A candidate at 0.0563 clears the shipped bar — which is itself 0.0563, so
-        this asserts reachability (ratio >= PROMOTE_RATIO), NOT that anything has
-        been shown to beat v7. An earlier version of this docstring said "0.0563
+        A candidate at the bar (IC 0.0563, IR 1.88) clears it, so this asserts
+        reachability (both ratios >= PROMOTE_RATIO), NOT that anything has been
+        shown to beat v7. An earlier version of this docstring said "0.0563
         against the rebaselined 0.0474", which stopped being true the moment the bar
         moved to `gate_bar_rank_ic`; see
         `TestGateOnRecipeReportArtifact.test_the_0563_run_no_longer_clears_its_own_bar`
         for the parity assertion that keeps the withdrawn claim from creeping back.
-        """
-        from pathlib import Path
 
-        repo = Path(__file__).resolve().parents[3]
-        prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
-        assert decide(_meta(0.0563), prod).promote
+        REACHABLE ONLY WITH A GEOMETRY LABEL. The shipped bar records no
+        `gate_bar_val_years`, so as shipped the gate refuses every candidate with
+        that reason (`TestValidationGeometry.test_the_SHIPPED_bar_records_no_geometry`).
+        The label here is hypothetical, on a copy; recording a real one means
+        re-measuring the recipe under the candidate's `--val-years`.
+        """
+        prod = _shipped_v7(label_val_years=_VAL_YEARS)
+        d = decide(_meta(0.0563, ir=1.88), prod)
+        assert d.promote, d.reason
 
 
 class TestGateOnRecipeReportArtifact:
@@ -267,13 +376,16 @@ class TestGateOnRecipeReportArtifact:
                 "basis": _BASIS,
                 "rank_ic": 0.0474,  # deployed artifact — REPORTING
                 "gate_bar_rank_ic": 0.0563,  # recipe rebaselined — THE BAR
+                "gate_bar_rank_ic_ir": _IR,  # the bar is IC AND IR
                 "gate_bar_basis": _BASIS,  # and the bar states its OWN basis
+                "gate_bar_val_years": _VAL_YEARS,  # and its own geometry
             }
         }
         # Beats the handicapped artifact but NOT the recipe -> must not promote.
         assert not decide(_meta(0.0500), prod).promote
         d = decide(_meta(0.0500), prod)
         assert d.prod_ic == pytest.approx(0.0563)
+        assert d.ratio is not None and d.ratio < PROMOTE_RATIO, "rejected on the IC ratio"
 
     def test_a_candidate_that_beats_the_RECIPE_promotes(self):
         prod = {
@@ -281,7 +393,9 @@ class TestGateOnRecipeReportArtifact:
                 "basis": _BASIS,
                 "rank_ic": 0.0474,
                 "gate_bar_rank_ic": 0.0563,
+                "gate_bar_rank_ic_ir": _IR,
                 "gate_bar_basis": _BASIS,
+                "gate_bar_val_years": _VAL_YEARS,
             }
         }
         assert decide(_meta(0.060), prod).promote
@@ -396,12 +510,13 @@ class TestGateOnRecipeReportArtifact:
 
     def test_the_0563_run_no_longer_clears_its_own_bar(self):
         """It IS the bar. Pinning this stops the withdrawn 'a candidate already beats
-        the incumbent' claim from creeping back: 0.0563 vs 0.0563 is parity."""
-        from pathlib import Path
+        the incumbent' claim from creeping back: 0.0563 vs 0.0563 is parity.
 
-        repo = Path(__file__).resolve().parents[3]
-        prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
-        assert decide(_meta(0.0563), prod).ratio == pytest.approx(1.0)
+        On a geometry-labelled COPY of the shipped bar: as shipped it records no
+        `gate_bar_val_years`, and the gate refuses before dividing."""
+        d = decide(_meta(0.0563, ir=1.88), _shipped_v7(label_val_years=_VAL_YEARS))
+        assert d.ratio == pytest.approx(1.0)
+        assert d.ir_ratio == pytest.approx(1.0)
 
 
 class TestTheProducerSide:
@@ -445,13 +560,18 @@ class TestTheProducerSide:
         in one place and not the other fails here rather than in production."""
         from sibyl.domains.equities.trainer import SAMPLING_BASIS
 
-        candidate = {"metrics": {"rank_ic": 0.070, "basis": SAMPLING_BASIS}}
+        candidate = {
+            "metrics": {"rank_ic": 0.070, "rank_ic_ir": 2.0, "basis": SAMPLING_BASIS},
+            "val_years": _VAL_YEARS,
+        }
         prod = {
             "metrics": {
                 "basis": SAMPLING_BASIS,
                 "rank_ic": 0.0474,
                 "gate_bar_rank_ic": 0.0563,
+                "gate_bar_rank_ic_ir": _IR,
                 "gate_bar_basis": SAMPLING_BASIS,
+                "gate_bar_val_years": _VAL_YEARS,
             }
         }
         d = decide(candidate, prod)
@@ -459,13 +579,18 @@ class TestTheProducerSide:
         assert d.prod_ic == pytest.approx(0.0563)
 
     def test_a_candidate_from_the_real_shipped_incumbent_is_comparable(self):
-        from pathlib import Path
-
+        """Comparable on a geometry-labelled COPY of the shipped bar — see
+        `TestValidationGeometry` for what the unlabelled original does."""
         from sibyl.domains.equities.trainer import SAMPLING_BASIS
 
-        repo = Path(__file__).resolve().parents[3]
-        prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
-        d = decide({"metrics": {"rank_ic": 0.070, "basis": SAMPLING_BASIS}}, prod)
+        prod = _shipped_v7(label_val_years=_VAL_YEARS)
+        d = decide(
+            {
+                "metrics": {"rank_ic": 0.070, "rank_ic_ir": 2.0, "basis": SAMPLING_BASIS},
+                "val_years": _VAL_YEARS,
+            },
+            prod,
+        )
         assert d.promote, d.reason
 
 
@@ -619,9 +744,13 @@ class TestAHandicappedArtifactIsNotABar:
         assert decide(_meta(window), clean).promote, "artifact bar admits it"
         with_recipe = _meta(0.0474)
         with_recipe["metrics"]["gate_bar_rank_ic"] = 0.0563
+        with_recipe["metrics"]["gate_bar_rank_ic_ir"] = _IR
         with_recipe["metrics"]["gate_bar_basis"] = _BASIS
+        with_recipe["metrics"]["gate_bar_val_years"] = _VAL_YEARS
         d = decide(_meta(window), with_recipe)
         assert not d.promote, "the RECIPE bar rejects the same candidate"
+        # ...on the IC ratio, not on a missing IR or geometry field.
+        assert d.ratio is not None and d.ratio < PROMOTE_RATIO
 
     def test_an_artifact_trained_and_scored_alike_is_not_handicapped(self):
         d = decide(
@@ -629,10 +758,12 @@ class TestAHandicappedArtifactIsNotABar:
             {
                 "metrics": {
                     "rank_ic": 0.0474,
+                    "rank_ic_ir": _IR,
                     "basis": _BASIS,
                     "artifact_trained_on_basis": _BASIS,
                     "artifact_scored_on_basis": _BASIS,
-                }
+                },
+                "val_years": _VAL_YEARS,
             },
         )
         assert d.promote
@@ -640,7 +771,13 @@ class TestAHandicappedArtifactIsNotABar:
 
     def test_a_present_recipe_bar_still_wins(self):
         """The handicap check must not disturb the normal path."""
-        prod = dict(self._HANDICAPPED, gate_bar_rank_ic=0.0563, gate_bar_basis=_BASIS)
+        prod = dict(
+            self._HANDICAPPED,
+            gate_bar_rank_ic=0.0563,
+            gate_bar_rank_ic_ir=_IR,
+            gate_bar_basis=_BASIS,
+            gate_bar_val_years=_VAL_YEARS,
+        )
         d = decide(_meta(0.060), {"metrics": prod})
         assert d.promote
         assert d.prod_ic == pytest.approx(0.0563), "gates on the RECIPE, not the artifact"
@@ -703,6 +840,9 @@ class TestTheHandicapCheckHasAProducer:
         d = decide(_meta(0.060), prod)
         assert d.promote, d.reason
         assert d.prod_ic == pytest.approx(0.0563)
+        # the artifact stands in for the recipe on ALL THREE: IC, IR and geometry
+        assert d.prod_ir == pytest.approx(_IR)
+        assert d.bar_val_years == _VAL_YEARS
 
     def test_a_freshly_stamped_model_is_provably_NOT_handicapped(self):
         """Positive evidence, not merely absent evidence.
@@ -716,10 +856,12 @@ class TestTheHandicapCheckHasAProducer:
         fresh = {
             "metrics": {
                 "rank_ic": 0.0474,
+                "rank_ic_ir": _IR,
                 "basis": SAMPLING_BASIS,
                 "artifact_trained_on_basis": SAMPLING_BASIS,
                 "artifact_scored_on_basis": SAMPLING_BASIS,
-            }
+            },
+            "val_years": _VAL_YEARS,
         }
         d = decide(_meta(0.060), fresh)
         assert d.promote
@@ -751,10 +893,12 @@ class TestTheFifthFailOpenShape:
         return {
             "metrics": {
                 "rank_ic": ic,
+                "rank_ic_ir": _IR,
                 "basis": basis,
                 "artifact_trained_on_basis": basis,
                 "artifact_scored_on_basis": basis,
-            }
+            },
+            "val_years": _VAL_YEARS,
         }
 
     @pytest.mark.parametrize(
@@ -845,10 +989,12 @@ class TestTheCandidateSideIsValidatedToo:
         return {
             "metrics": {
                 "rank_ic": 0.0474,
+                "rank_ic_ir": _IR,
                 "basis": _BASIS,
                 "artifact_trained_on_basis": _BASIS,
                 "artifact_scored_on_basis": _BASIS,
-            }
+            },
+            "val_years": _VAL_YEARS,
         }
 
     @pytest.mark.parametrize(
@@ -867,13 +1013,14 @@ class TestTheCandidateSideIsValidatedToo:
         assert "candidate rank_ic is not a measurement" in d.reason
 
     def test_a_valid_candidate_still_promotes(self) -> None:
-        assert decide({"metrics": {"rank_ic": 0.060, "basis": _BASIS}}, self._prod()).promote
+        assert decide(_meta(0.060, provenance=False), self._prod()).promote
 
     def test_a_negative_candidate_is_a_measurement_not_an_error(self) -> None:
         """-0.05 is a real (bad) reading; it must be compared, not refused."""
-        d = decide({"metrics": {"rank_ic": -0.05, "basis": _BASIS}}, self._prod())
+        d = decide(_meta(-0.05, provenance=False), self._prod())
         assert "not a measurement" not in d.reason
         assert not d.promote
+        assert d.ratio is not None and d.ratio < 0, "it was COMPARED, not refused"
 
 
 class TestBothOperandsShareOneValidator:
@@ -1092,15 +1239,22 @@ class TestTheExplicitBarPathValidatesLabelsToo:
 
         The point of the shape: internal consistency across every field the gate
         reads. A refusal here cannot come from a mismatch, because there is none.
+        That includes the IR and the geometry: both sides record them, and a
+        recipe bar here records its own (`gate_bar_rank_ic_ir`,
+        `gate_bar_val_years`) unless a test overrides them via ``extra``.
         """
         m: dict = {
             "rank_ic": ic,
+            "rank_ic_ir": _IR,
             "basis": basis,
             "artifact_trained_on_basis": basis,
             "artifact_scored_on_basis": basis,
         }
+        if "gate_bar_rank_ic" in extra:
+            m["gate_bar_rank_ic_ir"] = _IR
+            m["gate_bar_val_years"] = _VAL_YEARS
         m.update(extra)
-        return {"metrics": m}
+        return {"metrics": m, "val_years": _VAL_YEARS}
 
     @pytest.mark.parametrize(
         ("label", "expected"),
@@ -1222,14 +1376,16 @@ class TestTheExplicitBarPathValidatesLabelsToo:
         """The centralised check runs on the real production incumbent's labels.
 
         v7 is exactly the shape this task touches — an explicit `gate_bar_rank_ic`
-        — so its metadata is fed in unmodified rather than reconstructed.
+        — so its metadata is fed in rather than reconstructed. The ONE addition is
+        a hypothetical `gate_bar_val_years` on a copy: as shipped, the bar records
+        no geometry and every candidate is refused for that reason before any
+        label check could be observed to pass.
         """
-        from pathlib import Path
-
-        repo = Path(__file__).resolve().parents[3]
-        prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
+        prod = _shipped_v7(label_val_years=_VAL_YEARS)
         assert decide(_meta(0.060), prod).promote
-        assert decide(_meta(0.050), prod).promote is False, "still below the recipe bar"
+        below = decide(_meta(0.050), prod)
+        assert below.promote is False, "still below the recipe bar"
+        assert below.ratio is not None and below.ratio < PROMOTE_RATIO
 
 
 class TestARecordedZeroIsNotAnAbsentOne:
@@ -1249,11 +1405,13 @@ class TestARecordedZeroIsNotAnAbsentOne:
     def _book(metrics: dict) -> dict:
         return {
             "metrics": {
+                "rank_ic_ir": _IR,
                 "basis": _BASIS,
                 "artifact_trained_on_basis": _BASIS,
                 "artifact_scored_on_basis": _BASIS,
                 **metrics,
-            }
+            },
+            "val_years": _VAL_YEARS,
         }
 
     def test_a_recorded_zero_wins_over_a_stale_secondary_key(self) -> None:
@@ -1295,7 +1453,15 @@ class TestARecordedZeroIsNotAnAbsentOne:
         A model with no measurable skill promoted over a healthy incumbent
         because a field nobody had updated was more truthy than the one that was.
         """
-        prod = self._book({"rank_ic": 0.0474, "gate_bar_rank_ic": 0.0563, "gate_bar_basis": _BASIS})
+        prod = self._book(
+            {
+                "rank_ic": 0.0474,
+                "gate_bar_rank_ic": 0.0563,
+                "gate_bar_rank_ic_ir": _IR,
+                "gate_bar_basis": _BASIS,
+                "gate_bar_val_years": _VAL_YEARS,
+            }
+        )
         d = decide(self._book({"rank_ic": 0.0, "ic": 0.4}), prod)
         assert not d.promote
         assert d.new_ic == pytest.approx(0.0), "the stale `ic` was read instead"
@@ -1323,3 +1489,383 @@ class TestARecordedZeroIsNotAnAbsentOne:
         d = decide(self._book({"rank_ic": 0.060}), self._book({"rank_ic": None}))
         assert not d.promote
         assert "refusing to divide" in d.reason
+
+
+class TestTheIRBar:
+    """The bar is rank IC AND rank-IC IR — the written policy is "0.0563 / IR 1.88".
+
+    `decide()` compared only the IC. On 2026-10-12 the v7 recipe at `--val-years 3`
+    (`models/challengers/equities_v7_vy3`, IC 0.05557, IR 0.9353) printed
+    `PROMOTION_DECISION=PROMOTE` at IC ratio 98.70% with an IR ratio of 49.75%:
+    half the bar's consistency, promoted on the one number that cleared.
+    """
+
+    def test_the_vy3_challenger_is_REJECTED_on_IR(self) -> None:
+        """The incident's numbers, against the shipped bar with matching geometry.
+
+        The geometry label is hypothetical (on a copy) so the comparison reaches
+        the ratios; as shipped the bar records none, and that refusal comes first
+        (`TestValidationGeometry`). The IC ratio alone CLEARS — so the IR is the
+        whole of the refusal, and an `and` weakened to `or` promotes here.
+        """
+        d = decide(_VY3, _shipped_v7(label_val_years=3))
+        assert not d.promote
+        assert d.ratio == pytest.approx(0.05557 / 0.0563)
+        assert d.ratio >= PROMOTE_RATIO, "precondition: the IC ratio alone clears"
+        assert d.ir_ratio == pytest.approx(0.9353 / 1.88)
+        assert d.new_ir == pytest.approx(0.9353)
+        assert d.prod_ir == pytest.approx(1.88), "the IR bar is gate_bar_rank_ic_ir"
+        assert "rank_ic_ir" in d.reason
+        assert "rank_ic," not in d.reason, "the IC ratio cleared; only the IR is short"
+
+    def test_a_candidate_clearing_BOTH_ratios_with_matching_geometry_promotes(self) -> None:
+        d = decide(_meta(0.060, ir=2.0), _recipe_bar())
+        assert d.promote, d.reason
+        assert d.reason == ""
+        assert d.prod_ic == pytest.approx(0.0563)
+        assert d.prod_ir == pytest.approx(_IR)
+        assert d.ir_ratio == pytest.approx(2.0 / _IR)
+        assert d.new_val_years == d.bar_val_years == _VAL_YEARS
+
+    def test_IR_clears_but_IC_does_not_is_REJECTED(self) -> None:
+        """The mirror of the vy3 case: neither ratio may carry the other."""
+        d = decide(_meta(0.050, ir=3.0), _recipe_bar())
+        assert not d.promote
+        assert d.ir_ratio is not None and d.ir_ratio >= PROMOTE_RATIO
+        assert d.ratio is not None and d.ratio < PROMOTE_RATIO
+        assert "rank_ic" in d.reason and "rank_ic_ir" not in d.reason
+
+    def test_both_short_names_both(self) -> None:
+        d = decide(_meta(0.040, ir=1.0), _recipe_bar())
+        assert not d.promote
+        assert "rank_ic, rank_ic_ir" in d.reason
+
+    def test_a_RECIPE_bar_with_no_IR_is_REJECTED_naming_the_field(self) -> None:
+        """No IR recorded means the bar is half a bar; promoting on IC alone is the
+        defect. The shipped v7 shape with the field removed, and a minimal one."""
+        stripped = _shipped_v7(label_val_years=_VAL_YEARS)
+        del stripped["metrics"]["gate_bar_rank_ic_ir"]
+        for prod in (stripped, _recipe_bar(bar_ir=None)):
+            d = decide(_meta(0.070, ir=3.0), prod)
+            assert not d.promote
+            assert "metrics.gate_bar_rank_ic_ir is absent" in d.reason
+            assert d.ratio is None, "it must refuse BEFORE dividing"
+
+    def test_an_explicit_NULL_bar_IR_is_absence(self) -> None:
+        d = decide(_meta(0.070, ir=3.0), _recipe_bar(bar_ir=None, gate_bar_rank_ic_ir=None))
+        assert not d.promote
+        assert "metrics.gate_bar_rank_ic_ir is absent" in d.reason
+
+    def test_an_ARTIFACT_bar_with_no_IR_is_REJECTED_naming_ITS_field(self) -> None:
+        """On the fallback branch the artifact stands in for the recipe, on IR too."""
+        d = decide(_meta(0.070, ir=3.0), _meta(0.0474, ir=None))
+        assert not d.promote
+        assert "metrics.rank_ic_ir is absent" in d.reason
+        assert d.ratio is None
+
+    def test_the_ARTIFACT_IR_is_the_bar_on_the_fallback_branch(self) -> None:
+        d = decide(_meta(0.060, ir=1.0), _meta(0.0474, ir=2.0))
+        assert not d.promote
+        assert d.prod_ir == pytest.approx(2.0)
+        assert d.ir_ratio == pytest.approx(0.5)
+
+    @pytest.mark.parametrize(
+        "bad",
+        [float("nan"), float("inf"), float("-inf"), True, False, "1.88", [1.88]],
+    )
+    def test_an_invalid_BAR_IR_is_refused(self, bad: object) -> None:
+        d = decide(_meta(0.070, ir=3.0), _recipe_bar(bar_ir=bad))
+        assert not d.promote, f"gate_bar_rank_ic_ir={bad!r} was divided by"
+        assert "incumbent IR bar is not a measurement" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize(
+        ("bar_ir", "expected"),
+        [(0.0, "refusing to divide"), (0, "refusing to divide"), (-1.88, "NEGATIVE")],
+    )
+    def test_a_NON_POSITIVE_bar_IR_is_refused(self, bar_ir: float, expected: str) -> None:
+        """As for the IC bar: zero has nothing to divide by, and a negative bar
+        inverts `ir_ratio >= PROMOTE_RATIO` (-2.0 / -1.88 = 1.06 would promote)."""
+        d = decide(_meta(0.070, ir=-2.0), _recipe_bar(bar_ir=bar_ir))
+        assert not d.promote
+        assert expected in d.reason
+        assert "rank_ic_ir" in d.reason
+        assert d.ratio is None, "it must refuse BEFORE dividing"
+
+    def test_a_NEGATIVE_artifact_IR_bar_is_refused_on_the_fallback_branch(self) -> None:
+        d = decide(_meta(0.060, ir=-2.0), _meta(0.0474, ir=-1.0))
+        assert not d.promote
+        assert "NEGATIVE" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize(
+        "bad",
+        [float("nan"), float("inf"), True, False, "0.9353", {"ir": 0.9}],
+    )
+    def test_an_invalid_CANDIDATE_IR_is_refused(self, bad: object) -> None:
+        d = decide(_meta(0.070, ir=bad), _recipe_bar())
+        assert not d.promote
+        assert "candidate rank_ic_ir is not a measurement" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("how", ["missing", "null"])
+    def test_a_candidate_with_NO_IR_is_refused(self, how: str) -> None:
+        cand = _meta(0.070, ir=None)
+        if how == "null":
+            cand["metrics"]["rank_ic_ir"] = None
+        d = decide(cand, _recipe_bar())
+        assert not d.promote
+        assert "candidate metrics.rank_ic_ir is absent" in d.reason
+        assert d.ratio is None
+
+    def test_a_NEGATIVE_candidate_IR_is_a_measurement_not_an_error(self) -> None:
+        """A negative IR is a real (bad) reading — compared, and short of the bar."""
+        d = decide(_meta(0.070, ir=-0.5), _recipe_bar())
+        assert not d.promote
+        assert "not a measurement" not in d.reason
+        assert d.ir_ratio is not None and d.ir_ratio < 0
+
+    def test_an_IR_is_not_held_to_the_IC_range(self) -> None:
+        """An IR is a mean over a std, not a correlation: the bar itself is 1.88.
+
+        The IC ladder's [-1, 1] check must not be applied to it, on either side.
+        """
+        d = decide(_meta(0.070, ir=4.0), _recipe_bar(bar_ir=3.5))
+        assert d.promote, d.reason
+
+
+class TestBothBoundsArePinnedFromBothSides:
+    """`>=` at exactly PROMOTE_RATIO promotes; one ULP below rejects — per ratio.
+
+    `bar * PROMOTE_RATIO / bar` is exactly PROMOTE_RATIO for these bars (checked:
+    0.0563, 0.0474, 1.88, 2.0), and `math.nextafter` toward zero is the largest
+    float strictly below it. A `>=` mutated to `>` dies on the first case; a
+    threshold nudged down dies on the second.
+    """
+
+    @pytest.mark.parametrize("bar_ir", [1.88, 2.0])
+    def test_IR_exactly_at_the_ratio_promotes(self, bar_ir: float) -> None:
+        d = decide(_meta(0.0563, ir=bar_ir * PROMOTE_RATIO), _recipe_bar(bar_ir=bar_ir))
+        assert d.ir_ratio == PROMOTE_RATIO
+        assert d.promote, d.reason
+
+    @pytest.mark.parametrize("bar_ir", [1.88, 2.0])
+    def test_IR_one_ulp_below_the_ratio_rejects(self, bar_ir: float) -> None:
+        import math
+
+        new_ir = math.nextafter(bar_ir * PROMOTE_RATIO, 0.0)
+        d = decide(_meta(0.0563, ir=new_ir), _recipe_bar(bar_ir=bar_ir))
+        assert d.ir_ratio is not None and d.ir_ratio < PROMOTE_RATIO
+        assert not d.promote
+        assert "rank_ic_ir" in d.reason
+
+    def test_IC_exactly_at_the_ratio_promotes(self) -> None:
+        d = decide(_meta(0.0563 * PROMOTE_RATIO), _recipe_bar())
+        assert d.ratio == PROMOTE_RATIO
+        assert d.promote, d.reason
+
+    def test_IC_one_ulp_below_the_ratio_rejects(self) -> None:
+        import math
+
+        d = decide(_meta(math.nextafter(0.0563 * PROMOTE_RATIO, 0.0)), _recipe_bar())
+        assert d.ratio is not None and d.ratio < PROMOTE_RATIO
+        assert not d.promote
+
+    def test_the_fallback_branch_has_the_same_IR_bound(self) -> None:
+        import math
+
+        at = decide(_meta(0.0474, ir=1.88 * PROMOTE_RATIO), _meta(0.0474, ir=1.88))
+        below = decide(
+            _meta(0.0474, ir=math.nextafter(1.88 * PROMOTE_RATIO, 0.0)), _meta(0.0474, ir=1.88)
+        )
+        assert at.promote, at.reason
+        assert not below.promote
+
+
+class TestValidationGeometry:
+    """An IC/IR ratio is like-for-like only under the same validation window.
+
+    `--val-years` moves the training and validation windows, so the recipe bar
+    measured under one window is not the bar for a candidate trained under
+    another. The bar's geometry is `metrics.gate_bar_val_years`; the candidate's
+    is its top-level `val_years` (`trainer.py` stamps it from the config). The
+    incumbent's own top-level `val_years` is the deployed ARTIFACT's, never the
+    recipe bar's.
+    """
+
+    def test_the_SHIPPED_bar_records_no_geometry_so_vy3_is_REJECTED(self) -> None:
+        """What Saturday's weekly unit will print until the bar is re-measured."""
+        d = decide(_VY3, _shipped_v7())
+        assert not d.promote
+        assert "the bar records no validation geometry" in d.reason
+        assert "gate_bar_val_years" in d.reason
+        assert "--val-years (3)" in d.reason, "the remedy names the candidate's window"
+        assert d.ratio is None, "it must refuse BEFORE dividing"
+
+    def test_the_shipped_bar_genuinely_records_no_geometry(self) -> None:
+        """A tripwire on the repo file: when the bar IS re-measured and labelled,
+        this goes red and the test above has to be revisited deliberately."""
+        m = _shipped_v7()["metrics"]
+        assert "gate_bar_val_years" not in m
+        assert m["gate_bar_rank_ic_ir"] == pytest.approx(1.88)
+
+    def test_the_ARTIFACTS_val_years_is_not_read_as_the_bars(self) -> None:
+        """`_recipe_bar` records top-level `val_years: 1` (v7's artifact) and no
+        bar geometry. A candidate at val_years 1 must still be refused."""
+        d = decide(_meta(0.070, ir=3.0, val_years=1), _recipe_bar(bar_val_years=None))
+        assert not d.promote
+        assert "the bar records no validation geometry" in d.reason
+
+    def test_a_labelled_bar_is_read_from_gate_bar_val_years(self) -> None:
+        """...and the same artifact `val_years: 1` does not block a val_years-3 match."""
+        d = decide(_meta(0.070, ir=3.0, val_years=3), _recipe_bar(bar_val_years=3))
+        assert d.promote, d.reason
+        assert d.bar_val_years == 3
+
+    @pytest.mark.parametrize("how", ["missing", "null"])
+    def test_a_candidate_with_NO_geometry_is_refused(self, how: str) -> None:
+        cand = _meta(0.070, ir=3.0, val_years=None)
+        if how == "null":
+            cand["val_years"] = None
+        d = decide(cand, _recipe_bar())
+        assert not d.promote
+        assert "the candidate records no validation geometry" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("candidate_vy", [2, 4, 1])
+    def test_a_DIFFERENT_geometry_is_refused_naming_both(self, candidate_vy: int) -> None:
+        """Both directions around the bar's 3, and v7's artifact value 1."""
+        d = decide(_meta(0.070, ir=3.0, val_years=candidate_vy), _recipe_bar(bar_val_years=3))
+        assert not d.promote
+        assert "VALIDATION GEOMETRY MISMATCH" in d.reason
+        assert "gate_bar_val_years=3" in d.reason
+        assert f"candidate val_years={candidate_vy}" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("bad", [True, False, "3", 3.0, 0, -3, [3]])
+    def test_an_invalid_geometry_is_refused_on_EITHER_side(self, bad: object) -> None:
+        """A label has to be a positive whole number of years.
+
+        `True == 1` and `3.0 == 3` in Python, so an equality alone would accept a
+        boolean or a float as a match; `0`/negative are not windows.
+        """
+        as_bar = decide(_meta(0.070, ir=3.0), _recipe_bar(bar_val_years=bad))
+        as_candidate = decide(_meta(0.070, ir=3.0, val_years=bad), _recipe_bar())
+        for d in (as_bar, as_candidate):
+            assert not d.promote
+            assert "is not a validation geometry" in d.reason
+            assert d.ratio is None
+
+    def test_the_FALLBACK_bar_geometry_is_the_artifacts_own(self) -> None:
+        """When the artifact stands in for the recipe, it does so on geometry too:
+        the trainer stamped `val_years` for the run that measured its rank_ic."""
+        same = decide(_meta(0.060, val_years=1), _meta(0.0474, val_years=1))
+        assert same.promote, same.reason
+        assert same.bar_val_years == 1
+        other = decide(_meta(0.060, val_years=3), _meta(0.0474, val_years=1))
+        assert not other.promote
+        assert "VALIDATION GEOMETRY MISMATCH" in other.reason
+        assert "bar val_years=1" in other.reason
+
+    def test_a_FALLBACK_bar_with_no_geometry_is_refused(self) -> None:
+        d = decide(_meta(0.060), _meta(0.0474, val_years=None))
+        assert not d.promote
+        assert "the bar records no validation geometry" in d.reason
+
+    @pytest.mark.parametrize(
+        "stray",
+        [
+            {"gate_bar_rank_ic_ir": 1.88},
+            {"gate_bar_val_years": 3},
+            # #2542 round 1 (DeepSeek): a lone basis or source label PROMOTEd on the
+            # artifact (0.060/2.0 over 0.0474/1.88, ratio 126.58%).
+            {"gate_bar_basis": "per_ticker_phase"},
+            {"gate_bar_source": "v7 recipe retrained on shared_calendar_cross_section"},
+        ],
+    )
+    def test_a_HALF_RECORDED_recipe_bar_is_not_silently_ignored(self, stray: dict) -> None:
+        """Any recipe-bar field recorded while the bar's IC is absent.
+
+        The fallback would otherwise compare on the artifact and quietly drop the
+        recipe fields — a bar label nobody can tell was ignored. A stored null
+        stays absence, as everywhere else in the gate.
+        """
+        prod = _meta(0.0474)
+        prod["metrics"].update(stray)
+        d = decide(_meta(0.060, ir=2.0), prod)
+        assert not d.promote
+        assert "half-recorded" in d.reason
+        assert next(iter(stray)) in d.reason
+        assert d.ratio is None
+
+    def test_a_null_recipe_field_is_absence_and_the_fallback_still_promotes(self) -> None:
+        """CONTROL: the half-recorded refusal keys on a VALUE, not on a key's presence."""
+        prod = _meta(0.0474)
+        prod["metrics"].update(
+            {"gate_bar_basis": None, "gate_bar_source": None, "gate_bar_rank_ic_ir": None}
+        )
+        d = decide(_meta(0.060, ir=2.0), prod)
+        assert d.promote, d.reason
+
+
+class TestAnIntegerTooLargeForAFloatIsRefused:
+    """`float(10**400)` raises OverflowError (#2542 round 1). JSON parses a long
+    integer literal to an `int`, so `decide()` raised instead of refusing; the CLI
+    still printed REJECT through `main()`'s catch-all, a library caller did not."""
+
+    @pytest.mark.parametrize("field", ["rank_ic", "rank_ic_ir"])
+    def test_a_huge_candidate_reading_is_refused_not_raised(self, field: str) -> None:
+        new = _meta(0.060, ir=2.0)
+        new["metrics"][field] = 10**400
+        d = decide(new, _recipe_bar())
+        assert not d.promote
+        assert "not finite" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("field", ["gate_bar_rank_ic", "gate_bar_rank_ic_ir"])
+    def test_a_huge_recipe_bar_is_refused_not_raised(self, field: str) -> None:
+        prod = _recipe_bar()
+        prod["metrics"][field] = 10**400
+        d = decide(_meta(0.060, ir=2.0), prod)
+        assert not d.promote
+        assert "not finite" in d.reason
+        assert d.ratio is None
+
+
+class TestTheRenderedLineCarriesIRAndGeometry:
+    """The operator reads the head line; it must say what was compared, on both axes."""
+
+    def test_the_head_line_shows_IR_and_both_geometries(self) -> None:
+        out = decide(_VY3, _shipped_v7(label_val_years=3)).render()
+        head, last = out.split("\n")
+        assert last == "PROMOTION_DECISION=REJECT"
+        for token in (
+            "new_ic=0.0556",
+            "prod_ic=0.0563",
+            "ratio=98.70%",
+            "new_ir=0.9353",
+            "prod_ir=1.8800",
+            "ir_ratio=49.75%",
+            "new_val_years=3",
+            "bar_val_years=3",
+            f"basis={_BASIS}",
+        ):
+            assert token in head, f"{token!r} missing from {head!r}"
+        assert "rank_ic_ir" in head, "the line says WHICH ratio fell short"
+
+    def test_a_promote_still_renders_two_lines(self) -> None:
+        out = decide(_meta(0.060, ir=2.0), _recipe_bar()).render()
+        assert out.count("\n") == 1
+        assert out.endswith("PROMOTION_DECISION=PROMOTE")
+        assert "ir_ratio=" in out
+
+    def test_the_CLI_on_the_real_vy3_and_v7_files_REJECTS(self, tmp_path, capsys) -> None:
+        """The shim, on the incident's candidate and the shipped incumbent, as files."""
+        new = tmp_path / "vy3.json"
+        new.write_text(json.dumps(_VY3))
+        prod = tmp_path / "v7.json"
+        prod.write_text(json.dumps(_shipped_v7()))
+        assert main([str(new), str(prod)]) == 0
+        out = capsys.readouterr().out
+        assert out.rstrip().endswith("PROMOTION_DECISION=REJECT")
+        assert "the bar records no validation geometry" in out
