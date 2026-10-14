@@ -1516,6 +1516,23 @@ class TestEconomicsSettlerGDP:
         settle = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, float("nan")))
         assert settle({"KXCPI-26AUG-T0.2", "KXCPI-26AUG-T0.3"}) == []
 
+    def test_a_monthly_row_is_read_on_the_named_observation_basis(self, monkeypatch):
+        # Each row's observation day is read on ONE named basis (_observation_day,
+        # _FED_OBS_BASIS = INTERNAL_UTC; check_civil_day_basis), never the zone the
+        # frame happens to carry. Stamped 22:00 ET the evening before, these are the
+        # July and August rows (07-01 and 08-01 02:00Z); a bare `.dt.date` read them
+        # as June 30 and July 31 and settled nothing.
+        self._pin_today(monkeypatch, 2026, 9, 20)
+        stamps = pd.to_datetime(["2026-06-30 22:00", "2026-07-31 22:00"]).tz_localize(
+            "America/New_York"
+        )
+        macro = {"CPIAUCSL": pd.DataFrame({"timestamp": stamps, "value": [300.0, 300.6]})}
+        settle = self._patched_settler(monkeypatch, macro)
+        assert sorted(settle({"KXCPI-26AUG-T0.1", "KXCPI-26AUG-T0.2"})) == [
+            ("KXCPI-26AUG-T0.1", True, 0.2),
+            ("KXCPI-26AUG-T0.2", False, 0.2),
+        ]
+
     def test_cpi_on_the_strike_settles_no(self, monkeypatch):
         # 300.0 -> 300.6 is +0.2% MoM: "more than 0.2% (single-decimal)" is NO,
         # while T0.1 is YES. The old `>=` settled T0.2 YES.

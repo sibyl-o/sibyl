@@ -5189,7 +5189,9 @@ def _make_economics_fred_reader():
         if df is None or df.empty:
             return None
         prev_year, prev_month = (year, month - 1) if month > 1 else (year - 1, 12)
-        stamps = df["timestamp"].dt.date
+        # Each row's day on the one named observation basis (_observation_day), never
+        # the zone the frame carries; NaT has no day and matches nothing.
+        stamps = df["timestamp"].map(lambda t: None if _pd.isna(t) else _observation_day(t))
         rows = []
         for y, m in ((year, month), (prev_year, prev_month)):
             hit = df.loc[stamps == date(y, m, 1), "value"]
@@ -5213,7 +5215,8 @@ def _make_economics_fred_reader():
             return False
         target = date(year, month, 1)
         latest_ts = df["timestamp"].iloc[-1]
-        return cast(bool, latest_ts.date() >= target)
+        # The same named basis as _month_pair, so the guard and the read agree on a day.
+        return cast(bool, _observation_day(latest_ts) >= target)
 
     # Once-per-day-per-(meeting, status) log stamps for the Fed reads: 45 open
     # rows at a 60s poll would otherwise print 45 lines a minute while waiting
