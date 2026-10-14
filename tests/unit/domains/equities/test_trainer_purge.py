@@ -142,10 +142,10 @@ def _prod_panel(n_tickers: int = 40, n_days: int = 4 * 252):
     [
         # `sibyl train equities --preset v8` -> the v8 challenger gate path.
         pytest.param(EquitiesTrainerConfig.v8_alpha_preset(), id="v8_alpha_preset"),
-        # What sibyl-retrain-equities.service actually builds:
-        # scripts/retrain_equities_weekly.sh runs `sibyl train equities
-        # --ranker lambdarank --horizon 252 --boruta`, which lands in the
-        # else-branch of cli/training.py with the dataclass defaults.
+        # What sibyl-retrain-equities.service built BEFORE #2531's --val-years:
+        # `sibyl train equities --ranker lambdarank --horizon 252 --boruta`, the
+        # dataclass defaults (the weekly unit now adds --val-years 3; see
+        # test_the_weekly_unit_geometry_trains_on_gmks_data_span).
         pytest.param(
             EquitiesTrainerConfig(
                 mode="cross_sectional",
@@ -153,7 +153,7 @@ def _prod_panel(n_tickers: int = 40, n_days: int = 4 * 252):
                 target_horizon_days=252,
                 use_boruta=True,
             ),
-            id="weekly_retrain_unit",
+            id="weekly_retrain_unit_pre_val_years",
         ),
     ],
 )
@@ -193,6 +193,41 @@ def test_valcal_is_never_returned_label_overlapping_test(cfg):
         f"purge FAILED OPEN: returned val_cal with {n_overlap}/{len(cal_dates)} rows "
         f"whose label window reaches test_start={test_start.date()}"
     )
+
+
+def test_the_weekly_unit_geometry_trains_on_gmks_data_span():
+    """What sibyl-retrain-equities.service builds since --val-years 3: on a panel spanning
+    gmk's feature dates (2020-07-27 to 2025-10-06, measured 2026-10-12) the split TRAINS
+    (it does not refuse) and returns no val_cal row whose label window reaches the test
+    period. val_years=4 on the same span leaves no training set (the 2026-10-12 run)."""
+    cfg = EquitiesTrainerConfig(
+        mode="cross_sectional",
+        model_type="lambdarank",
+        target_horizon_days=252,
+        use_boruta=True,
+        val_years=3,
+    )
+    dates = pd.bdate_range("2020-07-27", "2025-10-06", tz="UTC")
+    feature_df, target = _prod_panel(n_days=len(dates))
+    feature_df.index = feature_df.index.set_levels(dates, level="date")
+    target.index = feature_df.index
+    t = _trainer(cfg)
+    _x_train, _x_val_es, x_val_cal, _x_test, *_ = t._walk_forward_split(feature_df, target)
+    assert len(_x_train) > 0
+    max_date = feature_df.index.get_level_values("date").max()
+    test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
+    cal_dates = x_val_cal.index.get_level_values("date")
+    assert int((cal_dates >= (test_start - _embargo(cfg))).sum()) == 0
+
+    four = EquitiesTrainerConfig(
+        mode="cross_sectional",
+        model_type="lambdarank",
+        target_horizon_days=252,
+        use_boruta=True,
+        val_years=4,
+    )
+    with pytest.raises(ValueError, match="Training set is empty"):
+        _trainer(four)._walk_forward_split(feature_df, target)
 
 
 def test_v7_geometry_refuses_rather_than_keeping_valcal_unpurged():

@@ -79,6 +79,8 @@ def _make_sibyl_stub(path: Path, *, write_metadata: bool, candidate: dict | None
     IC through the REAL shell wrapper rather than asserting on ``decide`` directly.
     """
     body = '#!/usr/bin/env bash\nout=""\n'
+    # Record the exact argv, one per line, beside the stub (read by the flags test).
+    body += 'printf "%s\\n" "$@" > "$(dirname "$0")/sibyl.argv"\n'
     body += (
         'while [ $# -gt 0 ]; do case "$1" in --output) out="$2"; shift 2;; *) shift;; esac; done\n'
     )
@@ -361,3 +363,17 @@ def test_a_stale_decision_from_an_earlier_run_cannot_be_reused(sandbox):
         f"per-day log instead of falling through to no-promote: {result.stdout}"
     )
     assert "[retrain] decision: PROMOTE" not in result.stdout
+
+
+def test_the_weekly_train_runs_with_three_validation_years(sandbox):
+    """The default validation window cannot be purged at --horizon 252 (the unit failed
+    2026-10-10), and four years leaves no training set on gmk's data; 3 trains."""
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)
+    assert result.returncode == 0, result.stdout + result.stderr
+    argv = (Path(str(sandbox["venv_bin"])) / "sibyl.argv").read_text().splitlines()
+    assert argv[:2] == ["train", "equities"]
+    assert argv[argv.index("--val-years") + 1] == "3"
+    for flag, value in (("--horizon", "252"), ("--ranker", "lambdarank")):
+        assert argv[argv.index(flag) + 1] == value
+    assert "--boruta" in argv
