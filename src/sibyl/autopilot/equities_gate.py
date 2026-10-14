@@ -132,7 +132,12 @@ def _invalid_number_reason(value: Any) -> str:
         return "a boolean is not a measurement"
     if not isinstance(value, (int, float)):
         return f"not a number ({type(value).__name__})"
-    if not math.isfinite(float(value)):
+    try:
+        # JSON parses a long integer literal to an `int`; `float(10**400)` raises.
+        finite = math.isfinite(float(value))
+    except OverflowError:
+        finite = False
+    if not finite:
         return "not finite"
     return ""
 
@@ -652,10 +657,12 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
                 ),
             )
         # A HALF-RECORDED RECIPE BAR is not a missing one. The bar is three
-        # fields (IC, IR, geometry); with the IC absent this branch would compare
-        # on the artifact and silently drop the recipe's IR or geometry — a label
-        # someone wrote, ignored without a trace.
-        stray = [k for k in ("gate_bar_rank_ic_ir", "gate_bar_val_years") if m.get(k) is not None]
+        # fields (IC, IR, geometry) plus its labels; with the IC absent this branch
+        # would compare on the artifact and silently drop every other `gate_bar_*`
+        # field — a label someone wrote, ignored without a trace. ANY of them (a
+        # lone `gate_bar_basis` included, #2542 round 1) refuses; a stored null
+        # stays absence.
+        stray = sorted(k for k, v in m.items() if k.startswith("gate_bar_") and v is not None)
         if stray:
             return GateDecision(
                 promote=False,

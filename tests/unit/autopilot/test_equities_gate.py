@@ -1774,10 +1774,17 @@ class TestValidationGeometry:
 
     @pytest.mark.parametrize(
         "stray",
-        [{"gate_bar_rank_ic_ir": 1.88}, {"gate_bar_val_years": 3}],
+        [
+            {"gate_bar_rank_ic_ir": 1.88},
+            {"gate_bar_val_years": 3},
+            # #2542 round 1 (DeepSeek): a lone basis or source label PROMOTEd on the
+            # artifact (0.060/2.0 over 0.0474/1.88, ratio 126.58%).
+            {"gate_bar_basis": "per_ticker_phase"},
+            {"gate_bar_source": "v7 recipe retrained on shared_calendar_cross_section"},
+        ],
     )
     def test_a_HALF_RECORDED_recipe_bar_is_not_silently_ignored(self, stray: dict) -> None:
-        """IR or geometry recorded for a recipe bar whose IC is absent.
+        """Any recipe-bar field recorded while the bar's IC is absent.
 
         The fallback would otherwise compare on the artifact and quietly drop the
         recipe fields — a bar label nobody can tell was ignored. A stored null
@@ -1785,9 +1792,43 @@ class TestValidationGeometry:
         """
         prod = _meta(0.0474)
         prod["metrics"].update(stray)
-        d = decide(_meta(0.060), prod)
+        d = decide(_meta(0.060, ir=2.0), prod)
         assert not d.promote
         assert "half-recorded" in d.reason
+        assert next(iter(stray)) in d.reason
+        assert d.ratio is None
+
+    def test_a_null_recipe_field_is_absence_and_the_fallback_still_promotes(self) -> None:
+        """CONTROL: the half-recorded refusal keys on a VALUE, not on a key's presence."""
+        prod = _meta(0.0474)
+        prod["metrics"].update(
+            {"gate_bar_basis": None, "gate_bar_source": None, "gate_bar_rank_ic_ir": None}
+        )
+        d = decide(_meta(0.060, ir=2.0), prod)
+        assert d.promote, d.reason
+
+
+class TestAnIntegerTooLargeForAFloatIsRefused:
+    """`float(10**400)` raises OverflowError (#2542 round 1). JSON parses a long
+    integer literal to an `int`, so `decide()` raised instead of refusing; the CLI
+    still printed REJECT through `main()`'s catch-all, a library caller did not."""
+
+    @pytest.mark.parametrize("field", ["rank_ic", "rank_ic_ir"])
+    def test_a_huge_candidate_reading_is_refused_not_raised(self, field: str) -> None:
+        new = _meta(0.060, ir=2.0)
+        new["metrics"][field] = 10**400
+        d = decide(new, _recipe_bar())
+        assert not d.promote
+        assert "not finite" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("field", ["gate_bar_rank_ic", "gate_bar_rank_ic_ir"])
+    def test_a_huge_recipe_bar_is_refused_not_raised(self, field: str) -> None:
+        prod = _recipe_bar()
+        prod["metrics"][field] = 10**400
+        d = decide(_meta(0.060, ir=2.0), prod)
+        assert not d.promote
+        assert "not finite" in d.reason
         assert d.ratio is None
 
 
