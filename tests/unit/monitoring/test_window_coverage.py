@@ -25,11 +25,21 @@ from typing import Any
 import pytest
 
 from sibyl.monitoring import pnl_history
-from sibyl.monitoring.books import BOOKS
+from sibyl.monitoring.books import BOOKS, CONTINUOUS, WEEKDAY_DAILY, writer_stopped
 
 REPO = Path(__file__).resolve().parents[3]
 DAY = 86_400.0
-NOW_S = datetime(2026, 10, 9, 22, 0, 0, tzinfo=UTC).timestamp()
+NOW_DT = datetime(2026, 10, 9, 22, 0, 0, tzinfo=UTC)  # a Friday
+NOW_S = NOW_DT.timestamp()
+
+
+def _stopped(last_s: float) -> bool:
+    """A continuous book's writer at NOW (books.writer_stopped: no sample for an hour)."""
+    return writer_stopped(CONTINUOUS, last_s, NOW_DT)
+
+
+def _never(_last_s: float) -> bool:
+    return False
 
 
 def _rows(n: int, span_s: float, *, end_s: float = NOW_S, start_eq: int = 100_000) -> list[dict]:
@@ -54,7 +64,9 @@ class TestCoverage:
     def test_the_capped_history_cannot_answer_a_month(self):
         """10,000 points over 6.9 d: mo = null, labelled '6.9 d of 30'."""
         hist = _rows(10_000, 6.9 * DAY)
-        value, cov = pnl_history.covered_window_pnl_cents(hist, 200_000, 30 * DAY, NOW_S)
+        value, cov = pnl_history.covered_window_pnl_cents(
+            hist, 200_000, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert value is None
         assert cov["covered"] is False and cov["truncated"] is True
         assert cov["label"] == "6.9 d of 30"
@@ -63,15 +75,19 @@ class TestCoverage:
 
     def test_nor_a_week(self):
         hist = _rows(10_000, 6.9 * DAY)
-        value, cov = pnl_history.covered_window_pnl_cents(hist, 200_000, 7 * DAY, NOW_S)
+        value, cov = pnl_history.covered_window_pnl_cents(
+            hist, 200_000, 7 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert value is None and cov["label"] == "6.9 d of 7"
 
     def test_thirty_days_of_hourly_points_are_unchanged(self):
         hist = _rows(30 * 24 + 2, (30 * 24 + 1) * 3_600.0)
         equity = hist[-1]["equity_cents"]
-        value, cov = pnl_history.covered_window_pnl_cents(hist, equity, 30 * DAY, NOW_S)
+        value, cov = pnl_history.covered_window_pnl_cents(
+            hist, equity, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert cov["covered"] is True and cov["truncated"] is False
-        assert cov["label"] == "30 d"
+        assert cov["label"] == "30 d" and cov["whole_window"] is True
         # 722 hourly samples: the first is an hour before the window, the second AT
         # its start (counted), so 721 are in it.
         assert cov["n_points"] == 721
@@ -80,27 +96,39 @@ class TestCoverage:
     def test_a_book_younger_than_the_window_is_covered_by_its_whole_life(self):
         hist = _rows(500, 5 * DAY)
         equity = hist[-1]["equity_cents"]
-        value, cov = pnl_history.covered_window_pnl_cents(hist, equity, 30 * DAY, NOW_S)
+        value, cov = pnl_history.covered_window_pnl_cents(
+            hist, equity, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert cov["covered"] is True and cov["truncated"] is False
         assert value == equity - hist[0]["equity_cents"]
-        assert cov["label"] == "5.0 d of 30"
+        assert cov["label"] == "5.0 d of 30" and cov["whole_window"] is False
 
     def test_the_bound_is_the_window_start_exactly(self):
         hist = _rows(10_000, 30 * DAY)  # capped, first sample AT the cutoff
-        _, cov = pnl_history.covered_window_pnl_cents(hist, 1, 30 * DAY, NOW_S)
+        _, cov = pnl_history.covered_window_pnl_cents(
+            hist, 1, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert cov["covered"] is True
         later = _rows(10_000, 30 * DAY - 1)  # one second short of it
-        _, cov = pnl_history.covered_window_pnl_cents(later, 1, 30 * DAY, NOW_S)
+        _, cov = pnl_history.covered_window_pnl_cents(
+            later, 1, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert cov["covered"] is False
 
     def test_truncation_is_the_cap_exactly(self):
-        _, cov = pnl_history.covered_window_pnl_cents(_rows(9_999, 6.9 * DAY), 1, 30 * DAY, NOW_S)
+        _, cov = pnl_history.covered_window_pnl_cents(
+            _rows(9_999, 6.9 * DAY), 1, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert cov["truncated"] is False and cov["covered"] is True
-        _, cov = pnl_history.covered_window_pnl_cents(_rows(10_000, 6.9 * DAY), 1, 30 * DAY, NOW_S)
+        _, cov = pnl_history.covered_window_pnl_cents(
+            _rows(10_000, 6.9 * DAY), 1, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert cov["truncated"] is True
 
     def test_no_samples_is_null_never_zero(self):
-        value, cov = pnl_history.covered_window_pnl_cents([], 500_000, 7 * DAY, NOW_S)
+        value, cov = pnl_history.covered_window_pnl_cents(
+            [], 500_000, 7 * DAY, NOW_S, writer_stopped=_stopped
+        )
         assert value is None and cov["n_points"] == 0 and cov["first_ts"] is None
 
     def test_the_cap_is_the_trackers_own(self):
@@ -112,11 +140,107 @@ class TestCoverage:
         assert pnl_history.PNL_HISTORY_CAP == 10_000
 
     def test_a_retained_history_metric_states_its_span(self):
-        cov = pnl_history.history_coverage(_rows(10_000, 6.9 * DAY), NOW_S)
+        cov = pnl_history.history_coverage(_rows(10_000, 6.9 * DAY))
         assert cov["label"] == "6.9 d, older samples dropped"
         assert cov["truncated"] is True and cov["n_points"] == 10_000
-        cov = pnl_history.history_coverage(_rows(100, 3 * DAY), NOW_S)
+        cov = pnl_history.history_coverage(_rows(100, 3 * DAY))
         assert cov["label"] == "3.0 d" and cov["truncated"] is False
+
+
+# ---------------------------------------------------------------------------
+# The right edge (R1 fold-1): a history whose data has ended covers no window
+# ---------------------------------------------------------------------------
+
+
+class TestRightEdge:
+    def test_a_stale_book_is_not_a_covered_zero(self):
+        """tau's repro (a): 300 samples over [now-40d, now-35d]. Both windows read
+        covered "7 d" / "30 d" with value 0 and n_points 0, a fake $0 the hero added."""
+        hist = _rows(300, 5 * DAY, end_s=NOW_S - 35 * DAY)
+        for window in (7 * DAY, 30 * DAY):
+            value, cov = pnl_history.covered_window_pnl_cents(
+                hist, hist[-1]["equity_cents"], window, NOW_S, writer_stopped=_stopped
+            )
+            assert value is None
+            assert cov["covered"] is False and cov["whole_window"] is False
+            assert cov["label"] == "data ends 35.0 d ago"
+            assert cov["n_points"] == 0 and cov["last_ts"] == hist[-1]["ts"]
+
+    def test_a_capped_dead_book_answers_no_month(self):
+        """tau's repro (b): 10,000 samples over 6.9 d ending 25 d ago. The month read
+        covered "30 d" with the P&L of 5 stale days (7246 in the panel's probe)."""
+        hist = _rows(10_000, 6.9 * DAY, end_s=NOW_S - 25 * DAY)
+        value, cov = pnl_history.covered_window_pnl_cents(
+            hist, hist[-1]["equity_cents"], 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
+        assert value is None
+        assert cov["covered"] is False and cov["label"] == "data ends 25.0 d ago"
+        # The data's own span, never measured to now.
+        assert cov["span_s"] == pytest.approx(6.9 * DAY, abs=1)
+
+    def test_no_sample_inside_the_window_is_uncovered_whatever_the_writer(self):
+        """The newest sample must lie inside the window even for a writer that has
+        not stopped (a cadence longer than the window)."""
+        hist = _rows(300, 5 * DAY, end_s=NOW_S - 8 * DAY)
+        _, cov = pnl_history.covered_window_pnl_cents(
+            hist, 1, 7 * DAY, NOW_S, writer_stopped=_never
+        )
+        assert cov["covered"] is False and cov["label"] == "data ends 8.0 d ago"
+        _, cov = pnl_history.covered_window_pnl_cents(
+            hist, 1, 30 * DAY, NOW_S, writer_stopped=_never
+        )
+        assert cov["covered"] is True and cov["label"] == "5.0 d of 30"
+        at_cutoff = _rows(300, 5 * DAY, end_s=NOW_S - 7 * DAY)
+        _, cov = pnl_history.covered_window_pnl_cents(
+            at_cutoff, 1, 7 * DAY, NOW_S, writer_stopped=_never
+        )
+        assert cov["covered"] is True and cov["n_points"] == 1
+
+    def test_a_continuous_book_stops_at_its_cadence_exactly(self):
+        hist = _rows(30 * 24 + 2, (30 * 24 + 1) * 3_600.0, end_s=NOW_S - 3_600)
+        _, cov = pnl_history.covered_window_pnl_cents(
+            hist, 1, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
+        assert cov["covered"] is True and cov["label"] == "30 d"
+        hist = _rows(30 * 24 + 2, (30 * 24 + 1) * 3_600.0, end_s=NOW_S - 3_601)
+        value, cov = pnl_history.covered_window_pnl_cents(
+            hist, 1, 30 * DAY, NOW_S, writer_stopped=_stopped
+        )
+        assert value is None and cov["covered"] is False
+        assert cov["label"] == "data ends 1.0 h ago"
+
+    def test_a_weekday_ledger_is_not_stopped_over_a_weekend(self):
+        """A once-a-session writer (the value ledgers) is judged by the NYSE calendar:
+        Friday's write still covers Monday morning, and is stopped by Tuesday."""
+        fri_write = datetime(2026, 10, 9, 13, 45, tzinfo=UTC).timestamp()
+        hist = _rows(200, 40 * DAY, end_s=fri_write)
+        for now_dt, covered in (
+            (datetime(2026, 10, 12, 12, 0, tzinfo=UTC), True),  # Mon, before the wake
+            (datetime(2026, 10, 13, 12, 0, tzinfo=UTC), False),  # Tue: Monday's missed
+        ):
+            _, cov = pnl_history.covered_window_pnl_cents(
+                hist,
+                1,
+                30 * DAY,
+                now_dt.timestamp(),
+                writer_stopped=lambda last, now_dt=now_dt: writer_stopped(
+                    WEEKDAY_DAILY, last, now_dt
+                ),
+            )
+            assert cov["covered"] is covered, now_dt
+
+    def test_a_retained_history_span_is_the_datas_own(self):
+        """Max DD / Sharpe: the span is first to last sample, and where the data ends
+        is said at each read."""
+        hist = _rows(10_000, 6.9 * DAY, end_s=NOW_S - 25 * DAY)
+        cov = pnl_history.history_coverage(hist)
+        assert cov["label"] == "6.9 d, older samples dropped"
+        later = pnl_history.relabel_history_coverage(cov, NOW_S, writer_stopped=_stopped)
+        assert later["stopped"] is True
+        assert later["label"] == "6.9 d, older samples dropped, data ends 25.0 d ago"
+        fresh = pnl_history.history_coverage(_rows(100, 3 * DAY))
+        fresh = pnl_history.relabel_history_coverage(fresh, NOW_S, writer_stopped=_stopped)
+        assert fresh["stopped"] is False and fresh["label"] == "3.0 d"
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +339,30 @@ class TestPaperTradingRows:
         assert summary["mo_uncovered"] == ["NHL"]
         assert summary["total_wk_pnl_cents"] is None
 
+    def test_a_dead_book_is_named_never_added_as_zero(self, client: Any, root: Path):
+        """Repro (a) through the route: a book whose data ended 35 d ago read
+        covered with Wk = Mo = 0 and entered both hero totals."""
+        _write(root, "nhl", _tracker(_rows(300, 5 * DAY, end_s=time.time() - 35 * DAY)))
+        _write(root, "economics", _tracker(_now_rows(30 * 24 + 2, (30 * 24 + 1) * 3_600.0)))
+        body = client.get("/api/portal/paper_trading").json()
+        nhl = {r["domain"]: r for r in body["rows"]}["nhl"]
+        assert nhl["wk_pnl_cents"] is None and nhl["mo_pnl_cents"] is None
+        assert nhl["mo_coverage"]["label"] == "data ends 35.0 d ago"
+        assert body["summary"]["total_wk_pnl_cents"] is None
+        assert body["summary"]["total_mo_pnl_cents"] is None
+        assert body["summary"]["wk_uncovered"] == ["NHL"]
+        assert body["summary"]["mo_uncovered"] == ["NHL"]
+        assert nhl["metrics_coverage"]["label"] == "5.0 d, data ends 35.0 d ago"
+
+    def test_a_capped_dead_book_has_no_month(self, client: Any, root: Path):
+        """Repro (b) through the route."""
+        _write(root, "nhl", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 25 * DAY)))
+        nhl = {r["domain"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}[
+            "nhl"
+        ]
+        assert nhl["mo_pnl_cents"] is None
+        assert nhl["mo_coverage"]["label"] == "data ends 25.0 d ago"
+
     def test_max_dd_and_sharpe_state_their_span(self, client: Any, root: Path):
         _write(root, "nhl", _tracker(_now_rows(10_000, 6.9 * DAY)))
         nhl = {r["domain"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}[
@@ -249,13 +397,47 @@ class TestLedgerMetrics:
         assert row["metrics_coverage"]["n_points"] == 100
         assert row["metrics_coverage"]["first_ts"] == ledger["nav_history"][0]["ts"]
 
+    def test_a_ledgers_week_and_month_run_on_its_whole_nav_series(self, client: Any, root: Path):
+        """Fold-1, item 3: Wk / Mo ran on the 64-point sparkline, so a ledger written ~5
+        times a day read "12.8 d of 30" with 40 d on file."""
+        from sibyl.monitoring.pnl_history import pnl_window_cents
+
+        # Last written 3 h ago: fresh for a once-a-session writer, stopped for an hourly one.
+        now = time.time() - 3 * 3_600
+        step = 40 * DAY / 199
+        ledger = {
+            "cash": 1_000.0,
+            "holdings": {},
+            "nav_history": [
+                {
+                    "date": "d",
+                    "ts": datetime.fromtimestamp(now - (199 - i) * step, UTC).isoformat(),
+                    "nav": 25_000.0 + i,
+                }
+                for i in range(200)
+            ],
+            "realized_cents": 0,
+            "model_dir": "models/equities_v7",
+        }
+        _write(root, "equities_30d", ledger)
+        row = {r["book"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}[
+            "Equities 30d"
+        ]
+        full = [{"ts": h["ts"], "equity_cents": int(h["nav"] * 100)} for h in ledger["nav_history"]]
+        assert row["mo_coverage"]["label"] == "30 d" and row["wk_coverage"]["label"] == "7 d"
+        assert row["mo_pnl_cents"] == pnl_window_cents(
+            full, full[-1]["equity_cents"], 30 * DAY, time.time()
+        )
+        assert row["metrics_coverage"]["stopped"] is False
+        assert len(row["sparkline"]) <= 64
+
 
 class TestRelabel:
-    def test_the_span_is_re_derived_at_each_read_not_frozen_at_the_parse(
+    def test_where_the_data_ends_is_re_derived_at_each_read_not_frozen_at_the_parse(
         self, root: Path, monkeypatch: pytest.MonkeyPatch
     ):
-        """Parsed state is cached per file mtime; a once-a-day writer's span must still
-        grow between its writes."""
+        """Parsed state is cached per file mtime; whether the book has stopped writing
+        must still be judged at each read (the span is the data's own, fold-1)."""
         from sibyl.monitoring import ops_dashboard
         from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
@@ -265,7 +447,8 @@ class TestRelabel:
         real = time.time
         monkeypatch.setattr(ops_dashboard.time, "time", lambda: real() + DAY)
         later = {s["book"]: s for s in reader.read_paper_states()}["nhl"]["metrics_coverage"]
-        assert first["label"] == "3.0 d" and later["label"] == "4.0 d"
+        assert first["label"] == "3.0 d" and first["stopped"] is False
+        assert later["label"] == "3.0 d, data ends 1.0 d ago" and later["stopped"] is True
 
 
 class TestRiskSeries:
@@ -293,6 +476,33 @@ class TestRiskSeries:
         row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}["nhl"]
         assert row["coverage"]["covered"] is True
         assert row["sortino_30d"] is not None
+
+    def test_a_short_covered_window_states_its_span(self, root: Path):
+        """Fold-1, item 2: a 29 d book's Sortino is a number over 29 d, and its coverage
+        says so (the page appends the label when the window is not whole)."""
+        from sibyl.monitoring.portal_routes import _compute_risk_series, _reset_risk_series_cache
+
+        hist = _now_rows(9_000, 29 * DAY)
+        for i in range(0, 9_000, 7):
+            hist[i]["equity_cents"] -= 3
+        _write(root, "nhl", _tracker(hist))
+        _reset_risk_series_cache()
+        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}["nhl"]
+        assert row["sortino_30d"] is not None
+        assert row["coverage"]["label"] == "29.0 d of 30"
+        assert row["coverage"]["whole_window"] is False
+
+    def test_a_dead_books_30d_sortino_is_null_and_says_where_its_data_ends(self, root: Path):
+        from sibyl.monitoring.portal_routes import _compute_risk_series, _reset_risk_series_cache
+
+        hist = _rows(10_000, 6.9 * DAY, end_s=time.time() - 25 * DAY)
+        for i in range(0, 10_000, 7):
+            hist[i]["equity_cents"] -= 3
+        _write(root, "nhl", _tracker(hist))
+        _reset_risk_series_cache()
+        row = {e["strategy"]: e for e in _compute_risk_series(root, days=30)["strategies"]}["nhl"]
+        assert row["sortino_30d"] is None
+        assert row["coverage"]["label"] == "data ends 25.0 d ago"
 
 
 # ---------------------------------------------------------------------------
@@ -325,3 +535,18 @@ class TestPages:
         assert "st.coverage" in text and "r.coverage" in text
         # Each tile states its window's real span.
         assert '      el("span", { cls: "muted", text: cov.label || "" }),' in text
+
+    def test_the_risk_table_states_a_short_window_beside_its_numbers(self):
+        text = (PAGES / "risk.html").read_text()
+        assert (
+            "    const shortSpan = r => (r.coverage && !r.coverage.whole_window && r.coverage.label)"
+            in text
+        )
+        assert text.count("+ shortSpan(r);") == 2  # Window worst and Sortino 30d
+
+    def test_the_paper_trading_hero_names_the_books_it_leaves_out(self):
+        text = (PAGES / "paper-trading.html").read_text()
+        assert '"wk — (not covered: " + _verdict.wkUncovered.join(", ") + ")"' in text
+        assert '"mo — (not covered: " + _verdict.moUncovered.join(", ") + ")"' in text
+        assert "wkUncovered: [], moUncovered: []," in text
+        assert "books' history <" not in text

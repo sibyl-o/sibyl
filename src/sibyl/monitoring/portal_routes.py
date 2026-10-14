@@ -42,7 +42,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -2009,6 +2009,8 @@ def _risk_series_entry_from_points(
     cutoff: datetime,
     mtime: float | None,
     now_epoch: float,
+    *,
+    writer_stopped: Callable[[float], bool],
 ) -> dict[str, Any] | None:
     """Window a ``[{ts, equity_cents}]`` series to ≥ ``cutoff`` and build one
     risk-page strategy entry (equity, drawdown, Sortino, downsampled points).
@@ -2028,8 +2030,11 @@ def _risk_series_entry_from_points(
     from sibyl.monitoring.pnl_history import window_coverage
 
     # R1: what the window actually covers. A tracker keeps 10,000 samples (~6.9 d),
-    # so a "30d" window over its history is usually only ~6.9 d of it.
-    coverage = window_coverage(points, now_epoch - cutoff.timestamp(), now_epoch)
+    # so a "30d" window over its history is usually only ~6.9 d of it; a book whose
+    # writer stopped covers none of it (fold-1: its data ends before now).
+    coverage = window_coverage(
+        points, now_epoch - cutoff.timestamp(), now_epoch, writer_stopped=writer_stopped
+    )
 
     equities = [float(p["equity_cents"]) for p in windowed]
     # Period returns for Sortino — equity_cents → fractional change vs the
@@ -2121,22 +2126,11 @@ def _envelope(
 
 
 def _weekday_writer_stale(mtime: float, now_dt: datetime) -> bool:
-    """A once-a-session writer (K2 fold, the NYSE calendar): stale once a whole NYSE
-    session day has passed with no write, i.e. a trading day lies strictly between
-    the last write's New York date and today's. A Monday holiday after a Friday
-    write is therefore not stale on Tuesday, where a flat 74 h read it stale."""
-    from sibyl.civil import Basis, civil_day
-    from sibyl.trading.festina.nyse_calendar import is_trading_day
+    """:func:`sibyl.monitoring.books.weekday_writer_stale` (moved there in R1 fold-1, so
+    the windowed metrics share the risk envelope's rule)."""
+    from sibyl.monitoring.books import weekday_writer_stale
 
-    day = civil_day(datetime.fromtimestamp(mtime, UTC), Basis.NYSE_SESSION) + timedelta(days=1)
-    today = civil_day(now_dt, Basis.NYSE_SESSION)
-    if (today - day).days > 10:  # any ten days hold a session
-        return True
-    while day < today:
-        if is_trading_day(day):
-            return True
-        day += timedelta(days=1)
-    return False
+    return weekday_writer_stale(mtime, now_dt)
 
 
 def _asof_aggregate(series: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -2250,6 +2244,7 @@ def _compute_risk_series(
         enumerate_books,
         kill_switch_basis,
         own_latch,
+        writer_stopped,
     )
 
     cache_key = (str(project_root.resolve()), days)
@@ -2338,27 +2333,20 @@ def _compute_risk_series(
             mtime = state_path.stat().st_mtime
         except OSError:
             mtime = None
-        if mtime is not None:
-            age = now_epoch - mtime
-            if book.cadence == WEEKDAY_DAILY:
-                if _weekday_writer_stale(mtime, now_dt):
-                    stale_books.append(
-                        {
-                            "strategy": book.key,
-                            "age_s": round(age, 1),
-                            "allowed_s": None,
-                            "rule": "an NYSE session day passed with no write",
-                        }
-                    )
-            elif age > STALE_AFTER_S[book.cadence]:
-                stale_books.append(
-                    {
-                        "strategy": book.key,
-                        "age_s": round(age, 1),
-                        "allowed_s": STALE_AFTER_S[book.cadence],
-                        "rule": "no write within its cadence",
-                    }
-                )
+        if mtime is not None and writer_stopped(book.cadence, mtime, now_dt):
+            weekday = book.cadence == WEEKDAY_DAILY
+            stale_books.append(
+                {
+                    "strategy": book.key,
+                    "age_s": round(now_epoch - mtime, 1),
+                    "allowed_s": None if weekday else STALE_AFTER_S[book.cadence],
+                    "rule": (
+                        "an NYSE session day passed with no write"
+                        if weekday
+                        else "no write within its cadence"
+                    ),
+                }
+            )
         triggered = own_latch(book, data_root, book_latch(book, raw))
         cutout = daily_loss_cutout(raw)
         if cutout:
@@ -2370,7 +2358,13 @@ def _compute_risk_series(
         )
         ks_dd = max(0.0, (basis[0] - basis[1]) / basis[0]) if basis else None
         points = _book_series_points(book, raw)
-        entry = _risk_series_entry_from_points(book.key, points, cutoff, mtime, now_epoch)
+
+        def _stopped(last: float, cadence: str = book.cadence) -> bool:
+            return writer_stopped(cadence, last, now_dt)
+
+        entry = _risk_series_entry_from_points(
+            book.key, points, cutoff, mtime, now_epoch, writer_stopped=_stopped
+        )
         if entry is None:
             _absent(f"no samples in the {days}d window", triggered, ks_dd=ks_dd, cutout=cutout)
             continue
@@ -5701,18 +5695,32 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # collapsed all windows to the all-time figure).
             import time as _t
 
+            from sibyl.monitoring.books import CONTINUOUS, writer_stopped
             from sibyl.monitoring.pnl_history import covered_window_pnl_cents
             from sibyl.positions import nav as navmod
 
             now_s = _t.time()
+            now_dt = datetime.fromtimestamp(now_s, UTC)
+            cadence = s.get("cadence") or CONTINUOUS
+            # A value ledger's pnl_history is its 64-point sparkline; its windows run
+            # on the whole NAV series (R1 fold-1). A tracker's is its whole history.
+            window_history = s.get("full_series") or pnl_history
 
             def _pnl_window(
-                seconds: int, history: list[Any] = pnl_history
+                seconds: int, history: list[Any] = window_history, cadence: str = cadence
             ) -> tuple[int | None, dict[str, Any]]:
                 # R1: None when the retained history cannot cover the window (a
                 # PnLTracker keeps 10,000 samples, ~6.9 d), never the first sample's
-                # fallback that made Wk == Mo; the coverage says why.
-                return covered_window_pnl_cents(history, equity, seconds, now_s)
+                # fallback that made Wk == Mo, and None when the book's writer stopped
+                # (fold-1: a dead book's frozen equity is not a covered $0); the
+                # coverage says why.
+                return covered_window_pnl_cents(
+                    history,
+                    equity,
+                    seconds,
+                    now_s,
+                    writer_stopped=lambda last: writer_stopped(cadence, last, now_dt),
+                )
 
             # Day P&L uses the canonical NY-midnight-anchored computation (the
             # single SoT the Live page + portal.js also use), NOT a rolling-24h

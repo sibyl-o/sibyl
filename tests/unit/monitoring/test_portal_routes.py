@@ -3092,7 +3092,12 @@ class TestComputeDrawdown:
             {"ts": (now - timedelta(days=1)).isoformat(), "equity_cents": -39_000},
         ]
         entry = _risk_series_entry_from_points(
-            "futures_commodity", points, cutoff, None, now.timestamp()
+            "futures_commodity",
+            points,
+            cutoff,
+            None,
+            now.timestamp(),
+            writer_stopped=lambda _: False,
         )
         assert entry is not None
         assert entry["dd_pct"] == 100.0

@@ -21,6 +21,7 @@ helpers rather than re-parsing ``ts`` inline.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -129,56 +130,100 @@ def pnl_window_cents(
     return current_equity_cents - ref_equity
 
 
-def _first_sample(history: list[Any]) -> tuple[float, str] | None:
-    """The earliest parseable sample: (epoch, its ts exactly as the file wrote it)."""
-    best: tuple[float, str] | None = None
+def _sample_bounds(history: list[Any]) -> tuple[tuple[float, str], tuple[float, str]] | None:
+    """The earliest and the newest parseable samples, each as (epoch, its ts exactly
+    as the file wrote it); None when no row parses."""
+    first: tuple[float, str] | None = None
+    last: tuple[float, str] | None = None
     for row in history:
         t = row_ts_epoch(row)
         if t is None:
             continue
-        if best is None or t < best[0]:
-            raw = row.get("ts") if row.get("ts") is not None else row.get("timestamp")
-            shown = raw if isinstance(raw, str) else datetime.fromtimestamp(t, UTC).isoformat()
-            best = (t, shown)
-    return best
+        if first is not None and last is not None and first[0] <= t <= last[0]:
+            continue
+        raw = row.get("ts") if row.get("ts") is not None else row.get("timestamp")
+        shown = raw if isinstance(raw, str) else datetime.fromtimestamp(t, UTC).isoformat()
+        if first is None or t < first[0]:
+            first = (t, shown)
+        if last is None or t > last[0]:
+            last = (t, shown)
+    if first is None or last is None:
+        return None
+    return first, last
 
 
-def window_coverage(history: list[Any], window_seconds: float, now_s: float) -> dict[str, Any]:
+def _days(seconds: float) -> str:
+    return f"{seconds / _DAY_S:.1f} d"
+
+
+def _ago(seconds: float) -> str:
+    """How long ago the data ended: hours under a day (a continuous book stops at an
+    hour), days beyond."""
+    return f"{seconds / 3_600.0:.1f} h" if seconds < _DAY_S else _days(seconds)
+
+
+def window_coverage(
+    history: list[Any],
+    window_seconds: float,
+    now_s: float,
+    *,
+    writer_stopped: Callable[[float], bool],
+) -> dict[str, Any]:
     """What a trailing ``window_seconds`` window over ``history`` can honestly cover.
 
-    ``covered`` is False only when samples older than the first retained one were
-    DROPPED (the history is at :data:`PNL_HISTORY_CAP`) and that first one is newer
-    than the window's start. A book younger than the window is covered: its whole
-    life is inside it. ``label`` states the real span ("6.9 d of 30"), or the window
-    alone when the history reaches back over all of it.
+    Both edges are checked (R1 fold-1). The LEFT: samples older than the first retained
+    one were DROPPED (the history is at :data:`PNL_HISTORY_CAP`) and that first one is
+    newer than the window's start; a book younger than the window is covered, its whole
+    life is inside it. A history of exactly the cap reads as dropped: after the
+    tracker's first drop its length stays at the cap, and a never-dropped one is there
+    for one sample. The RIGHT: the newest sample must lie inside the window, and the
+    history's writer must not have stopped (``writer_stopped(newest_epoch)``, the book's
+    own cadence, :func:`sibyl.monitoring.books.writer_stopped`); a dead book's data
+    ends long before ``now``, and its window value would be P&L over stale days.
+
+    ``label`` states the real span: the window alone when the data covers all of it
+    ("30 d"), the data's own span when it starts inside the window ("6.9 d of 30"), or
+    where the data ends ("data ends 35.0 d ago"). ``whole_window`` is True only for
+    the first.
     """
     window_d = f"{window_seconds / _DAY_S:g}"
-    first = _first_sample(history)
-    if first is None:
+    bounds = _sample_bounds(history)
+    if bounds is None:
         return {
             "first_ts": None,
+            "last_ts": None,
             "n_points": 0,
             "truncated": False,
             "covered": False,
+            "whole_window": False,
             "span_s": None,
             "window_s": window_seconds,
             "label": f"no samples of {window_d} d",
         }
-    first_s, first_ts = first
+    (first_s, first_ts), (last_s, last_ts) = bounds
     cutoff = now_s - window_seconds
     truncated = len(history) >= PNL_HISTORY_CAP
     reaches_back = first_s <= cutoff
-    span = now_s - first_s
+    ends = last_s < cutoff or writer_stopped(last_s)
+    span = last_s - first_s
+    if ends:
+        label = f"data ends {_ago(now_s - last_s)} ago"
+    elif reaches_back:
+        label = f"{window_d} d"
+    else:
+        label = f"{_days(span)} of {window_d}"
     return {
         "first_ts": first_ts,
+        "last_ts": last_ts,
         "n_points": sum(
             1 for row in history if (t := row_ts_epoch(row)) is not None and t >= cutoff
         ),
         "truncated": truncated,
-        "covered": reaches_back or not truncated,
+        "covered": not ends and (reaches_back or not truncated),
+        "whole_window": not ends and reaches_back,
         "span_s": round(span, 1),
         "window_s": window_seconds,
-        "label": f"{window_d} d" if reaches_back else f"{span / _DAY_S:.1f} d of {window_d}",
+        "label": label,
     }
 
 
@@ -187,42 +232,66 @@ def covered_window_pnl_cents(
     current_equity_cents: int,
     window_seconds: float,
     now_s: float,
+    *,
+    writer_stopped: Callable[[float], bool],
 ) -> tuple[int | None, dict[str, Any]]:
     """:func:`pnl_window_cents` and its coverage; None when the window is uncovered
-    (never the fallback to the first retained sample, which made Wk == Mo)."""
-    coverage = window_coverage(history, window_seconds, now_s)
+    (never the fallback to the first retained sample, which made Wk == Mo, and never
+    a stopped book's frozen equity read as a covered 0)."""
+    coverage = window_coverage(history, window_seconds, now_s, writer_stopped=writer_stopped)
     if not coverage["covered"]:
         return None, coverage
     return pnl_window_cents(history, current_equity_cents, window_seconds, now_s), coverage
 
 
-def history_coverage(history: list[Any], now_s: float) -> dict[str, Any]:
-    """The span a metric over the WHOLE retained history (Max DD, Sharpe) covers."""
-    first = _first_sample(history)
+def history_coverage(history: list[Any]) -> dict[str, Any]:
+    """The span a metric over the WHOLE retained history (Max DD, Sharpe) covers: the
+    data's own, first sample to last. Whether the data has stopped depends on ``now``
+    and the book's cadence, so :func:`relabel_history_coverage` adds it at each read."""
+    bounds = _sample_bounds(history)
     n = sum(1 for row in history if row_ts_epoch(row) is not None)
     truncated = len(history) >= PNL_HISTORY_CAP
-    if first is None:
+    if bounds is None:
         return {
             "first_ts": None,
             "first_s": None,
+            "last_ts": None,
+            "last_s": None,
             "n_points": 0,
             "truncated": False,
             "span_s": None,
             "label": "no samples",
         }
-    cov = {"first_ts": first[1], "first_s": first[0], "n_points": n, "truncated": truncated}
-    return relabel_history_coverage(cov, now_s)
+    (first_s, first_ts), (last_s, last_ts) = bounds
+    span = last_s - first_s
+    return {
+        "first_ts": first_ts,
+        "first_s": first_s,
+        "last_ts": last_ts,
+        "last_s": last_s,
+        "n_points": n,
+        "truncated": truncated,
+        "span_s": round(span, 1),
+        "label": _days(span) + (", older samples dropped" if truncated else ""),
+    }
 
 
-def relabel_history_coverage(coverage: dict[str, Any], now_s: float) -> dict[str, Any]:
-    """Recompute a :func:`history_coverage`'s span and label at ``now_s``. The dashboard
-    caches parsed state per file mtime, so a once-a-day ledger's span is re-derived
-    at each read, never frozen at its first parse."""
-    first_s = coverage.get("first_s")
-    if first_s is None:
+def relabel_history_coverage(
+    coverage: dict[str, Any],
+    now_s: float,
+    *,
+    writer_stopped: Callable[[float], bool],
+) -> dict[str, Any]:
+    """A :func:`history_coverage` with where its data ends, at ``now_s``. The dashboard
+    caches parsed state per file mtime, so whether a book has stopped writing is
+    re-derived at each read, never frozen at its first parse."""
+    last_s = coverage.get("last_s")
+    if last_s is None or coverage.get("span_s") is None:
         return dict(coverage)
-    span = now_s - float(first_s)
-    label = f"{span / _DAY_S:.1f} d" + (
+    label = _days(float(coverage["span_s"])) + (
         ", older samples dropped" if coverage.get("truncated") else ""
     )
-    return {**coverage, "span_s": round(span, 1), "label": label}
+    stopped = writer_stopped(float(last_s))
+    if stopped:
+        label += f", data ends {_ago(now_s - float(last_s))} ago"
+    return {**coverage, "stopped": stopped, "label": label}

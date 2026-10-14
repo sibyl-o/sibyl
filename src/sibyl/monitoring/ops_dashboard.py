@@ -47,6 +47,7 @@ from sibyl.monitoring.books import (
     own_latch,
     position_exposure_cents,
     position_is_open,
+    writer_stopped,
 )
 from sibyl.monitoring.pnl_history import history_coverage, relabel_history_coverage
 
@@ -392,11 +393,13 @@ class DashboardDataReader:
             parsed["venue"] = book.venue
             parsed["challenger"] = book.challenger
             parsed["halt_note"] = book.halt_note
+            # Its write cadence: the right edge of every windowed metric (R1 fold-1).
+            parsed["cadence"] = book.cadence
             if book.parser == TRACKER:
                 # The filename-derived version is meaningless for some (v8c's
                 # paper_state.json gives "state"); the book's key is its identity.
                 parsed["version"] = book.key
-            self._inject_state_extras(parsed, source)
+            self._inject_state_extras(parsed, source, book.cadence)
             # The book's declared latch (fold-2 MUST 5): a book that persists none
             # is unknown or "no kill switch", whatever its file's constant says; a
             # value ledger's lives in its LiveTrader's checkpoint (K1 fold).
@@ -429,16 +432,21 @@ class DashboardDataReader:
         return self._cached_read(path, self._parse_paper_state, cache_key=key), path
 
     @staticmethod
-    def _inject_state_extras(parsed: dict[str, Any], path: Path) -> None:
-        """Add state_age_s, normalize kill_switch_active, and re-derive the metrics'
-        coverage span at THIS read (the parse is cached per file mtime)."""
+    def _inject_state_extras(parsed: dict[str, Any], path: Path, cadence: str) -> None:
+        """Add state_age_s, normalize kill_switch_active, and re-derive whether the
+        metrics' data has stopped at THIS read, by the book's ``cadence`` (the parse
+        is cached per file mtime)."""
         try:
             parsed["state_age_s"] = round(time.time() - path.stat().st_mtime, 1)
         except OSError:
             parsed["state_age_s"] = None
         if isinstance(parsed.get("metrics_coverage"), dict):
+            now = time.time()
+            now_dt = datetime.fromtimestamp(now, UTC)
             parsed["metrics_coverage"] = relabel_history_coverage(
-                parsed["metrics_coverage"], time.time()
+                parsed["metrics_coverage"],
+                now,
+                writer_stopped=lambda last: writer_stopped(cadence, last, now_dt),
             )
         # Normalize kill switch — each writer's latch shape (books.kill_switch_triggered):
         # PnLTracker triggered, market maker active, OCaml killed. kill_switch_active
@@ -501,7 +509,7 @@ class DashboardDataReader:
         ]
         equity_series = [p["equity_cents"] for p in full_series]
         metrics = _compute_metrics(equity_series, initial)
-        metrics_coverage = history_coverage(full_series, time.time())
+        metrics_coverage = history_coverage(full_series)
         # MODEL column: the ledger carries model_dir ("models/equities_v7");
         # its basename is the model id every other surface keys on.
         model_dir = str(raw.get("model_dir") or "")
@@ -524,6 +532,10 @@ class DashboardDataReader:
             "open_positions": len(holdings),
             "positions": holdings,
             "pnl_history": pnl_history,
+            # Wk / Mo run on the whole NAV series (R1 fold-1): the 64-point pnl_history
+            # above is the sparkline, and on gmk's 252d ledger its last 64 rows span
+            # 13.6 d of a 94 d ledger (tau, 2026-10-14T15:07Z), so Mo read "14 d of 30".
+            "full_series": full_series,
             "start_time": None,
             # Book start = first entry of the UNTRUNCATED nav_history (this
             # parser sees the full series; pnl_history above keeps only the
@@ -588,7 +600,7 @@ class DashboardDataReader:
         # PnLTracker caps at 10,000 samples, so the span is stated (R1).
         equity_series = [h.get("equity_cents", 0) for h in pnl_history]
         metrics = _compute_metrics(equity_series, initial)
-        metrics_coverage = history_coverage(pnl_history, time.time())
+        metrics_coverage = history_coverage(pnl_history)
 
         result: dict[str, Any] = {
             "version": version,
@@ -728,7 +740,7 @@ class DashboardDataReader:
         pnl_history = pnl_state.get("pnl_history") or []
         equity_series = [h.get("equity_cents", 0) for h in pnl_history if isinstance(h, dict)]
         metrics = _compute_metrics(equity_series, 0)
-        metrics_coverage = history_coverage(pnl_history, time.time())
+        metrics_coverage = history_coverage(pnl_history)
 
         result: dict[str, Any] = {
             "version": "dx-edge",

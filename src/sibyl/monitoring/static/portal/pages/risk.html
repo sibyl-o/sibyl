@@ -657,6 +657,10 @@
         " · broker paper $" + ((byVenue.broker_paper || 0) / 100).toFixed(0) + ")" + " · best Sortino " +
         (s.summary.best_sortino_30d == null ? "—" : s.summary.best_sortino_30d.toFixed(2));
     }
+    // R1 fold-1: the window's real span beside any number whose history does not reach
+    // back over the whole window (Δ window states it always).
+    const shortSpan = r => (r.coverage && !r.coverage.whole_window && r.coverage.label)
+      ? ` <span class="muted">${App.escapeHtml(r.coverage.label)}</span>` : "";
     W.DenseTable.render(mount, {
       rows: s.strategies,
       pageSize: 20,
@@ -689,20 +693,21 @@
           render: r => {
             const v = r.dd_pct || 0;
             const cls = r.envelope === "breach" ? "neg" : r.envelope === "warn" ? "warn" : "muted";
-            return `<span class="${cls}" title="window worst; envelope ${App.escapeHtml(r.envelope || "")}">${App.escapeHtml(v.toFixed(2) + "%")}</span>`;
+            return `<span class="${cls}" title="window worst; envelope ${App.escapeHtml(r.envelope || "")}">${App.escapeHtml(v.toFixed(2) + "%")}</span>` + shortSpan(r);
           },
         },
         {
           key: "sortino_30d", label: "Sortino 30d",
           render: r => {
-            // R1: null when the history cannot cover 30 d; say the span it has.
+            // R1: null when the history cannot cover 30 d; say the span it has, and
+            // beside a number over less than the whole window too (fold-1).
             if (r.sortino_30d == null) {
-              const why = r.coverage && !r.coverage.covered ? " " + r.coverage.label : "";
+              const why = r.coverage && !r.coverage.whole_window ? " " + r.coverage.label : "";
               return `<span class="muted">—${App.escapeHtml(why)}</span>`;
             }
             const v = r.sortino_30d;
             const cls = v > 1 ? "pos" : v < 0 ? "neg" : "muted";
-            return `<span class="${cls}">${App.escapeHtml(v.toFixed(2))}</span>`;
+            return `<span class="${cls}">${App.escapeHtml(v.toFixed(2))}</span>` + shortSpan(r);
           },
         },
         {

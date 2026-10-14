@@ -59,6 +59,7 @@ import json
 import re
 import tomllib
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -158,10 +159,38 @@ KS_NONE = "no kill switch"
 CONTINUOUS = "continuous"  # every cycle: stale after an hour
 #: Once per NYSE session (the value ledgers' Mon..Fri 09:45 ET wake, the Alpaca
 #: snapshot's Mon..Fri 16:30 ET timer): stale once a whole session day has passed with
-#: no write, by the NYSE calendar (``portal_routes._weekday_writer_stale``), so a
+#: no write, by the NYSE calendar (:func:`weekday_writer_stale`), so a
 #: Monday holiday is not a missed write.
 WEEKDAY_DAILY = "weekday_daily"
 STALE_AFTER_S: dict[str, int] = {CONTINUOUS: 3_600}
+
+
+def weekday_writer_stale(mtime: float, now_dt: datetime) -> bool:
+    """A once-a-session writer (K2 fold, the NYSE calendar): stale once a whole NYSE
+    session day has passed with no write, i.e. a trading day lies strictly between
+    the last write's New York date and today's. A Monday holiday after a Friday
+    write is therefore not stale on Tuesday, where a flat 74 h read it stale."""
+    from sibyl.civil import Basis, civil_day
+    from sibyl.trading.festina.nyse_calendar import is_trading_day
+
+    day = civil_day(datetime.fromtimestamp(mtime, UTC), Basis.NYSE_SESSION) + timedelta(days=1)
+    today = civil_day(now_dt, Basis.NYSE_SESSION)
+    if (today - day).days > 10:  # any ten days hold a session
+        return True
+    while day < today:
+        if is_trading_day(day):
+            return True
+        day += timedelta(days=1)
+    return False
+
+
+def writer_stopped(cadence: str, last_write_s: float, now_dt: datetime) -> bool:
+    """Whether a writer of ``cadence`` has missed its cadence by ``now_dt``: the one
+    rule behind the risk envelope's ``stale_books`` (K2) and the right edge of every
+    windowed metric (R1 fold-1), so a book is never stale on one and fresh on the other."""
+    if cadence == WEEKDAY_DAILY:
+        return weekday_writer_stale(last_write_s, now_dt)
+    return now_dt.timestamp() - last_write_s > STALE_AFTER_S[cadence]
 
 
 @dataclass(frozen=True)

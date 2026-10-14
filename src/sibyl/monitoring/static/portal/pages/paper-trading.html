@@ -151,7 +151,7 @@
        DEGRADED — stale writers (>15 min) but no halt
        ALL LIVE — healthy
   ──────────────────────────────────────────── */
-  const _verdict = { nav: null, dayPnl: null, wkPnl: null, moPnl: null,
+  const _verdict = { nav: null, dayPnl: null, wkPnl: null, moPnl: null, wkUncovered: [], moUncovered: [],
                       armed: null, halted: null, unknown: null, noKs: null, stale: null, idleClosed: 0 };
 
   /* US-equities market-closed grace: the equities paper daemons idle to an
@@ -255,9 +255,11 @@
     }
     const capBits = [];
     if (wkPnl !== null)  capBits.push("wk " + App.fmtUSDDelta(wkPnl / 100));
-    else if (_verdict.wkUncovered) capBits.push("wk — (" + _verdict.wkUncovered + " books' history < 7 d)");
+    // R1 fold-1: name the books the total leaves out; a book's history may be short
+    // or its data may have ended, so say "not covered", never why for all of them.
+    else if (_verdict.wkUncovered.length) capBits.push("wk — (not covered: " + _verdict.wkUncovered.join(", ") + ")");
     if (moPnl !== null)  capBits.push("mo " + App.fmtUSDDelta(moPnl / 100));
-    else if (_verdict.moUncovered) capBits.push("mo — (" + _verdict.moUncovered + " books' history < 30 d)");
+    else if (_verdict.moUncovered.length) capBits.push("mo — (not covered: " + _verdict.moUncovered.join(", ") + ")");
     if (capBits.length) {
       money.appendChild(el("div", { cls: "cap", text: capBits.join(" · ") }));
     }
@@ -912,7 +914,8 @@
   }
   function spanCell(text, cov) {
     const node = el("span", { text, attrs: { title: cov && cov.label ? "over " + cov.label : "" } });
-    if (cov && cov.truncated) node.appendChild(el("span", { cls: "muted", text: " (" + cov.label + ")" }));
+    // Stated when older samples were dropped or the data has ended (R1 fold-1).
+    if (cov && (cov.truncated || cov.stopped)) node.appendChild(el("span", { cls: "muted", text: " (" + cov.label + ")" }));
     return node;
   }
 
@@ -922,8 +925,8 @@
   function patchWeekMonth(summ) {
     _verdict.wkPnl = summ.total_wk_pnl_cents ?? null;
     _verdict.moPnl = summ.total_mo_pnl_cents ?? null;
-    _verdict.wkUncovered = (summ.wk_uncovered || []).length;
-    _verdict.moUncovered = (summ.mo_uncovered || []).length;
+    _verdict.wkUncovered = summ.wk_uncovered || [];
+    _verdict.moUncovered = summ.mo_uncovered || [];
     renderHero();
   }
 
