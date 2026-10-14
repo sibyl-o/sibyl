@@ -981,13 +981,26 @@ def test_probed_constants_are_pinned_not_merely_subset_checked():
     }
 
 
-def test_codex_prompt_without_system_is_prompt_unchanged():
-    assert server._codex_prompt("", "just the question") == "just the question"
+def test_codex_prompt_without_system_is_notice_then_prompt():
+    out = server._codex_prompt("", "just the question")
+    assert out == f"{server._CODEX_INPUT_NOTICE}\n\njust the question"
 
 
 def test_codex_prompt_prepends_system_preamble():
     out = server._codex_prompt("be terse", "the question")
-    assert out == "<system>\nbe terse\n</system>\n\nthe question"
+    assert out == f"<system>\nbe terse\n\n{server._CODEX_INPUT_NOTICE}\n</system>\n\nthe question"
+
+
+def test_codex_prompt_says_the_payload_is_the_whole_input():
+    # 2026-10-14, the first two gpt-6-luna panels: the leg answered "I can't review PR #2558
+    # from this workspace: it is an empty scratch directory" and, on #2542, HOLD for the same
+    # reason. The scratch cwd is empty BY DESIGN (_codex_argv: read-only sandbox, --ephemeral,
+    # leg parity with the API legs); the model must be told so, every call, system or not.
+    for system in ("", "be terse"):
+        out = server._codex_prompt(system, "the payload")
+        assert "empty" in server._CODEX_INPUT_NOTICE and "complete" in server._CODEX_INPUT_NOTICE
+        assert server._CODEX_INPUT_NOTICE in out
+        assert out.endswith("the payload")
 
 
 def test_codex_argv_shape():
@@ -1104,7 +1117,10 @@ def test_codex_respond_success_reads_last_message_file(monkeypatch):
 def test_codex_respond_pipes_system_and_prompt_via_stdin(monkeypatch):
     proc, _calls = _install_codex(monkeypatch)
     _openai_call(system="be terse", prompt="the q")
-    assert proc.stdin_payload == b"<system>\nbe terse\n</system>\n\nthe q"
+    # The input notice reaches the WIRE, not just the helper (2026-10-14, gpt-6-luna).
+    assert proc.stdin_payload == (
+        f"<system>\nbe terse\n\n{server._CODEX_INPUT_NOTICE}\n</system>\n\nthe q".encode()
+    )
 
 
 def test_codex_respond_runs_in_isolated_scratch_cwd(monkeypatch):

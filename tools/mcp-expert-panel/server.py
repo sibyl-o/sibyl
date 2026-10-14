@@ -468,8 +468,8 @@ def _codex_effort_codomain_is_probed() -> bool:
     """Every value this leg can send is in the RECORDED probe result above.
 
     Bookkeeping, not a live probe: it checks the table's codomain and the unknown-string
-    fallback against `_CODEX_ACCEPTED_EFFORTS`, which the suite pins to the exact five values
-    the model's own 400 named. Re-running `codex exec` is an operator act; this only stops the
+    fallback against `_CODEX_ACCEPTED_EFFORTS`, which the suite pins to the exact values the
+    model's own 400 named. Re-running `codex exec` is an operator act; this only stops the
     two constants drifting apart. It says nothing about a caller-pinned model — see RESIDUAL.
     """
     return (
@@ -478,11 +478,25 @@ def _codex_effort_codomain_is_probed() -> bool:
     )
 
 
+#: Sent on every codex call. The leg runs in an EMPTY read-only scratch cwd by design
+#: (`_codex_argv`: leg parity with the API legs, which never have a workspace). gpt-6-astra
+#: reviewed the inline payload as given; gpt-6-luna's first two panels (2026-10-14) instead
+#: answered "I can't review ... from this workspace: it is an empty scratch directory" and
+#: once voted HOLD on that alone. Saying so is the parity: the API legs are told nothing
+#: because they cannot look.
+_CODEX_INPUT_NOTICE = (
+    "You are running in an empty, read-only scratch directory with no repository or files. "
+    "The text below is the complete material under review: do not look for a workspace, "
+    "and answer from that text alone."
+)
+
+
 def _codex_prompt(system: str, prompt: str) -> str:
-    """codex exec has no system-prompt channel — prepend as a delimited preamble."""
+    """codex exec has no system-prompt channel — prepend as a delimited preamble, with the
+    input notice (:data:`_CODEX_INPUT_NOTICE`) on every call."""
     if not system:
-        return prompt
-    return f"<system>\n{system}\n</system>\n\n{prompt}"
+        return f"{_CODEX_INPUT_NOTICE}\n\n{prompt}"
+    return f"<system>\n{system}\n\n{_CODEX_INPUT_NOTICE}\n</system>\n\n{prompt}"
 
 
 def _codex_argv(
