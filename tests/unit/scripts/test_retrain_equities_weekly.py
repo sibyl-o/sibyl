@@ -44,29 +44,62 @@ SCRIPT = REPO_ROOT / "scripts" / "retrain_equities_weekly.sh"
 # sections) stand as an unclearable bar for four months. A fixture without a basis
 # is now a REJECT, and `test_gate_refuses_when_the_basis_is_absent` pins that.
 _BASIS = "shared_calendar_cross_section"
-GOOD_METADATA = {"metrics": {"rank_ic": 0.15, "basis": _BASIS}, "n_features": 97}
+#: Every candidate records a rank-IC IR and its validation geometry, as `sibyl train`
+#: does (the evaluator writes `rank_ic_ir`; `_save_artifacts` stamps top-level
+#: `val_years` from `--val-years`): the gate compares both since 2026-10-14.
+GOOD_METADATA = {
+    "metrics": {"rank_ic": 0.15, "rank_ic_ir": 2.0, "basis": _BASIS},
+    "val_years": 3,
+    "n_features": 97,
+}
 #: SHIPPED SHAPE, deliberately. This fixture carried only `rank_ic` + `basis`, so the
 #: end-to-end run exercised the FALLBACK branch and the whole `gate_bar_rank_ic` path
 #: could have been deleted with this suite still green — four panel legs said so
 #: independently, and the integration test is the one that caught the two previous
-#: sightings of this anti-pattern. It now mirrors production: bar, bar-basis, and the
-#: artifact number that must NOT be gated on.
+#: sightings of this anti-pattern. It now mirrors production: bar, bar IR, bar-basis,
+#: and the artifact numbers (and the artifact's own top-level `val_years`) that must
+#: NOT be gated on — PLUS one field production does not record yet,
+#: `gate_bar_val_years`. Without it every candidate is REJECTed on geometry (that is
+#: `SHIPPED_V7_METADATA` below), so the PROMOTE paths this file pins need a labelled
+#: bar; the label is hypothetical until the recipe is re-measured under val_years 3.
 V7_METADATA = {
     "metrics": {
         "rank_ic": 0.0474,
+        "rank_ic_ir": 1.3309,
         "basis": _BASIS,
         "gate_bar_rank_ic": 0.0563,
+        "gate_bar_rank_ic_ir": 1.88,
         "gate_bar_basis": _BASIS,
+        "gate_bar_val_years": 3,
     },
+    "val_years": 1,
     "n_features": 97,
 }
+#: The incumbent EXACTLY as the repo (and gmk, 2026-10-14) ships it: no bar geometry.
+SHIPPED_V7_METADATA = json.loads((REPO_ROOT / "models/equities_v7/metadata.json").read_text())
 #: The pre-ADR-028 shape: a bare IC with no statement of how it was measured.
 UNLABELLED_V7_METADATA = {"metrics": {"rank_ic": 0.139}, "n_features": 97}
 #: Clears the ARTIFACT (0.0474) but not the RECIPE bar (0.0563). The whole point of
 #: the split, driven through the shell rather than asserted on `decide` directly.
 BEATS_ARTIFACT_NOT_RECIPE_METADATA = {
-    "metrics": {"rank_ic": 0.0500, "basis": _BASIS},
+    "metrics": {"rank_ic": 0.0500, "rank_ic_ir": 2.0, "basis": _BASIS},
+    "val_years": 3,
     "n_features": 97,
+}
+#: The 2026-10-12 challenger (`models/challengers/equities_v7_vy3` on gmk), its
+#: gate-relevant fields verbatim: the v7 recipe at `--val-years 3`. The IC-only gate
+#: printed PROMOTE for it at 98.70%; its IR is 0.9353 against the bar's 1.88.
+VY3_METADATA = {
+    "metrics": {
+        "rank_ic": 0.05557,
+        "rank_ic_std": 0.059414,
+        "rank_ic_ir": 0.9353,
+        "basis": _BASIS,
+        "artifact_trained_on_basis": _BASIS,
+        "artifact_scored_on_basis": _BASIS,
+    },
+    "val_years": 3,
+    "n_features": 60,
 }
 
 
@@ -377,3 +410,50 @@ def test_the_weekly_train_runs_with_three_validation_years(sandbox):
     for flag, value in (("--horizon", "252"), ("--ranker", "lambdarank")):
         assert argv[argv.index(flag) + 1] == value
     assert "--boruta" in argv
+
+
+def test_the_vy3_candidate_is_REJECTED_on_IR_END_TO_END(sandbox):
+    """The 2026-10-12 incident through the real script, against a labelled bar.
+
+    With the geometry matching (bar labelled val_years 3, candidate trained at 3),
+    the IC ratio alone clears (98.70%) and the IR ratio does not (49.75%). The
+    IC-only gate printed PROMOTE here; nothing may be registered.
+    """
+    _make_sibyl_stub(
+        Path(str(sandbox["venv_bin"])) / "sibyl", write_metadata=True, candidate=VY3_METADATA
+    )
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PROMOTION_DECISION=REJECT" in result.stdout
+    assert "PROMOTION_DECISION=PROMOTE" not in result.stdout
+    assert "ratio=98.70%" in result.stdout, "precondition: the IC ratio alone clears"
+    assert "ir_ratio=49.75%" in result.stdout
+    assert "below 95% of the bar on: rank_ic_ir" in result.stdout
+    assert "not promoting" in result.stdout
+    assert json.loads(_registry_path(sandbox).read_text()) == {}, "a REJECT was registered"
+
+
+def test_against_the_SHIPPED_bar_the_vy3_candidate_is_REJECTED_on_geometry(sandbox):
+    """What sibyl-retrain-equities.service does on Saturday after this change.
+
+    The incumbent is the repo's own `models/equities_v7/metadata.json`, unmodified:
+    it records no `gate_bar_val_years`, so the comparison is refused before any
+    ratio is formed — and the reason names the remedy.
+    """
+    (Path(str(sandbox["repo"])) / "models" / "equities_v7" / "metadata.json").write_text(
+        json.dumps(SHIPPED_V7_METADATA)
+    )
+    _make_sibyl_stub(
+        Path(str(sandbox["venv_bin"])) / "sibyl", write_metadata=True, candidate=VY3_METADATA
+    )
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PROMOTION_DECISION=REJECT" in result.stdout
+    assert "the bar records no validation geometry" in result.stdout
+    assert "record gate_bar_val_years" in result.stdout
+    assert "[retrain] decision: REJECT" in result.stdout
+    assert json.loads(_registry_path(sandbox).read_text()) == {}, "a REJECT was registered"

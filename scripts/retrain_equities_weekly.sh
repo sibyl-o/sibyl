@@ -27,6 +27,13 @@
 #     the metadata, both of which get updated when the basis changes.
 #   - Both sides must declare a matching `metrics.basis`, or the comparison is
 #     REFUSED. See sibyl.autopilot.equities_gate.decide.
+#   - The bar is rank IC AND rank-IC IR: the candidate's `metrics.rank_ic_ir`
+#     must ALSO reach 95% of `metrics.gate_bar_rank_ic_ir` (2026-10-12: a
+#     candidate at half the bar's IR printed PROMOTE on its IC alone).
+#   - The candidate's top-level `val_years` must EQUAL the bar's recorded
+#     geometry, `metrics.gate_bar_val_years`, or the comparison is REFUSED. While
+#     the bar records none, every candidate is refused with that reason, until
+#     the recipe is re-measured under this unit's --val-years and labelled.
 #   - If passes, register in models/registry.json as next version
 #     (e.g. equities_v9_yyyymmdd) with status=candidate. Per ADR-011 PG is
 #     the registry source of truth and `sibyl train` already registered the

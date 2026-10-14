@@ -15,6 +15,20 @@ that week's trainer produced. No candidate could clear it, so the gate never fir
 so nobody looked at the bar. That is the ADR-024 / ADR-025 fictional-bar anti-pattern
 in its third sighting (ADR-028), and the cure is structural: make the comparison
 REFUSE when the two sides are not the same measurement.
+
+THE BAR IS IC *AND* IR, UNDER ONE GEOMETRY (2026-10-14). The written policy
+(CLAUDE.md, "Equities model policy") compares a challenger against the gate bar's
+rank IC AND its IR, but `decide()` compared only the rank IC. On 2026-10-12 the v7
+recipe retrained at `--val-years 3` (`models/challengers/equities_v7_vy3`: IC
+0.05557, IR 0.9353) printed `PROMOTION_DECISION=PROMOTE` at an IC ratio of 98.70% —
+with an IR ratio of 49.75%, half the bar's consistency, promoted on the one number
+that cleared. So a PROMOTE
+now requires BOTH ratios to reach `PROMOTE_RATIO`, the IR bar is validated like the
+IC bar, and the comparison is refused unless the candidate's validation window
+(top-level `val_years`) equals the one the bar was measured under
+(`metrics.gate_bar_val_years`). The bar recorded no geometry when this landed, so
+until it is re-measured under the candidate's `--val-years` and labelled, the
+weekly retrain REJECTs with that reason rather than mislabelling a candidate.
 """
 
 from __future__ import annotations
@@ -23,13 +37,20 @@ import math
 from dataclasses import dataclass
 from typing import Any
 
-#: A candidate must reach this fraction of the incumbent's IC to promote.
+#: A candidate must reach this fraction of the bar's rank IC AND, separately, of
+#: the bar's rank-IC IR to promote. Neither ratio can carry the other.
 PROMOTE_RATIO = 0.95
 
 
 @dataclass(frozen=True)
 class GateDecision:
-    """The outcome, plus WHY — the reason is the point, not the boolean."""
+    """The outcome, plus WHY — the reason is the point, not the boolean.
+
+    ``prod_ic`` / ``prod_ir`` are the BAR the candidate was divided by (the recipe
+    bar, or the artifact standing in for it), not necessarily the deployed
+    artifact's own numbers. ``ratio`` is the IC ratio, ``ir_ratio`` the IR one; a
+    decision that refused before dividing carries neither.
+    """
 
     promote: bool
     reason: str
@@ -37,15 +58,30 @@ class GateDecision:
     prod_ic: float | None = None
     ratio: float | None = None
     basis: str | None = None
+    new_ir: float | None = None
+    prod_ir: float | None = None
+    ir_ratio: float | None = None
+    new_val_years: int | None = None
+    bar_val_years: int | None = None
 
     def render(self) -> str:
-        """The two lines the shell wrapper greps for."""
+        """The two lines the shell wrapper greps for.
+
+        Line 1 is the reason, or — once both ratios exist — what was compared on
+        each axis and under which geometry, with the reason (which ratio fell
+        short) appended. Line 2 is always the ``PROMOTION_DECISION=`` line.
+        """
         head = self.reason
         if self.ratio is not None:
             head = (
                 f"new_ic={self.new_ic:.4f}  prod_ic={self.prod_ic:.4f}  "
-                f"ratio={self.ratio:.2%}  basis={self.basis}"
+                f"ratio={self.ratio:.2%}  "
+                f"new_ir={self.new_ir:.4f}  prod_ir={self.prod_ir:.4f}  "
+                f"ir_ratio={self.ir_ratio:.2%}  basis={self.basis}  "
+                f"new_val_years={self.new_val_years}  bar_val_years={self.bar_val_years}"
             )
+            if self.reason:
+                head = f"{head}  — {self.reason}"
         return f"{head}\nPROMOTION_DECISION={'PROMOTE' if self.promote else 'REJECT'}"
 
 
@@ -71,16 +107,62 @@ def _invalid_ic_reason(value: Any) -> str:
     while the same values on the other side were refused. Two ladders drift
     apart — that drift IS the defect — so there is deliberately only one, and
     `decide()` routes both numbers through it before either is divided.
+
+    The type/finiteness half is `_invalid_number_reason`, shared with the IR
+    ladder; only the [-1, 1] range is IC-specific.
+    """
+    bad = _invalid_number_reason(value)
+    if bad:
+        return bad
+    v = float(value)
+    if v > 1 or v < -1:
+        return f"outside [-1, 1] ({v}) — not a rank correlation"
+    return ""
+
+
+def _invalid_number_reason(value: Any) -> str:
+    """Why ``value`` is not a finite real number, or "" — the shared rungs.
+
+    Both the IC and the IR ladders start here, so the two cannot drift on what
+    counts as a number at all: a boolean (an ``int`` subclass, so JSON ``false``
+    would counterfeit a zero), a non-number, and a non-finite value are refused
+    identically wherever they appear.
     """
     if isinstance(value, bool):
         return "a boolean is not a measurement"
     if not isinstance(value, (int, float)):
         return f"not a number ({type(value).__name__})"
-    v = float(value)
-    if not math.isfinite(v):
+    if not math.isfinite(float(value)):
         return "not finite"
-    if v > 1 or v < -1:
-        return f"outside [-1, 1] ({v}) — not a rank correlation"
+    return ""
+
+
+def _invalid_ir_reason(value: Any) -> str:
+    """Why ``value`` is not a usable rank-IC IR, or "".
+
+    The IC ladder minus its range check, through the same shared rungs. An IR is
+    a mean over a standard deviation, not a correlation, so it is NOT bounded by
+    1 — the v7 recipe bar's IR is above 1 — and applying the IC's [-1, 1] check
+    would refuse the bar itself. ``None`` is handled by the caller, which names
+    the absent FIELD rather than reporting a ``NoneType``.
+    """
+    return _invalid_number_reason(value)
+
+
+def _invalid_val_years_reason(value: Any) -> str:
+    """Why ``value`` is not a usable validation geometry (whole years), or "".
+
+    The geometry is compared by EQUALITY, and Python's equality is generous:
+    ``True == 1`` and ``3.0 == 3``. So the label has to be a positive ``int`` —
+    a boolean, a float, a string or a non-positive count is refused before it is
+    compared, the same validity-before-equality rule the basis labels follow.
+    """
+    if isinstance(value, bool):
+        return "a boolean is not a number of years"
+    if not isinstance(value, int):
+        return f"not a whole number of years ({type(value).__name__})"
+    if value < 1:
+        return f"{value} years is not a validation window"
     return ""
 
 
@@ -403,7 +485,24 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
       complete (``"TBD"``, ``"legacy"``, a typo all match themselves);
     * an absent or zero incumbent IC — there is nothing to divide by, and the old
       code's ``or 0.139`` fallback silently restored the invalidated number at
-      exactly the moment the read failed.
+      exactly the moment the read failed;
+    * a bar with no IR — ``metrics.gate_bar_rank_ic_ir`` for a recipe bar, the
+      artifact's own ``metrics.rank_ic_ir`` when the artifact stands in for one —
+      or an IR bar that is not a finite number, is zero, or is negative; and a
+      candidate whose ``metrics.rank_ic_ir`` is absent or not a finite number.
+      The bar is IC AND IR; a bar without its IR promotes on the IC alone;
+    * a recipe bar recorded by halves — ``gate_bar_rank_ic_ir`` or
+      ``gate_bar_val_years`` with no ``gate_bar_rank_ic`` — rather than silently
+      comparing on the artifact and dropping the recipe's fields;
+    * a validation geometry that is absent on either side, is not a positive
+      whole number of years, or differs: the bar's is
+      ``metrics.gate_bar_val_years`` (on the fallback, the artifact's top-level
+      ``val_years``), the candidate's is its top-level ``val_years``. The
+      incumbent's own top-level ``val_years`` is the deployed artifact's and is
+      never read as a recipe bar's.
+
+    PROMOTE requires BOTH ``new_ic / bar_ic`` and ``new_ir / bar_ir`` to reach
+    ``PROMOTE_RATIO``; a decision that falls short names which.
 
     A refusal is a real answer. A ratio across two bases is a number that looks
     like one.
@@ -552,6 +651,20 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
                     f"{m.get('basis')!r} and record gate_bar_rank_ic (ADR-028)"
                 ),
             )
+        # A HALF-RECORDED RECIPE BAR is not a missing one. The bar is three
+        # fields (IC, IR, geometry); with the IC absent this branch would compare
+        # on the artifact and silently drop the recipe's IR or geometry — a label
+        # someone wrote, ignored without a trace.
+        stray = [k for k in ("gate_bar_rank_ic_ir", "gate_bar_val_years") if m.get(k) is not None]
+        if stray:
+            return GateDecision(
+                promote=False,
+                reason=(
+                    f"the recipe bar is half-recorded: {', '.join(stray)} present but "
+                    "gate_bar_rank_ic absent — record the whole bar (IC, IR, geometry) "
+                    "or none of it"
+                ),
+            )
     # ONE VALIDATOR, BOTH OPERANDS. The incumbent side carried its own inline
     # ladder and the candidate side carried none, which is how `inf` promoted
     # with ratio=inf on one side while the other refused it. Two ladders drift;
@@ -633,14 +746,145 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
             reason=f"candidate rank_ic is not a measurement: {bad_new} ({new_raw!r})",
         )
     new_ic = float(new_raw)
+
+    # THE IR BAR — the half of the bar this function did not read. The written
+    # policy compares a challenger against the bar's rank IC AND its IR; comparing
+    # the IC alone is how the v7 recipe at `--val-years 3` printed PROMOTE on
+    # 2026-10-12 at IC ratio 98.70% with an IR ratio of 49.75%.
+    #
+    # The IR bar comes from the SAME source as the IC bar, never a mix: the
+    # recipe's `gate_bar_rank_ic_ir` when a recipe bar is recorded, and the
+    # artifact's own `rank_ic_ir` when the (provenance-checked) artifact is
+    # standing in for the recipe. Likewise the bar's GEOMETRY: the recipe's
+    # `gate_bar_val_years`, or — on the fallback — the artifact's top-level
+    # `val_years`, which the trainer stamped for the run that measured it. The
+    # incumbent's top-level `val_years` is NEVER read as a recipe bar's: it
+    # describes the deployed artifact (v7: 1), not the run that minted the bar.
+    if gate_bar is None:
+        bar_ir_field, bar_ir_raw = "metrics.rank_ic_ir", m.get("rank_ic_ir")
+        bar_vy_field, bar_vy_raw = "val_years", prod_meta.get("val_years")
+    else:
+        bar_ir_field, bar_ir_raw = "metrics.gate_bar_rank_ic_ir", m.get("gate_bar_rank_ic_ir")
+        bar_vy_field, bar_vy_raw = "metrics.gate_bar_val_years", m.get("gate_bar_val_years")
+
+    # Same ladder as the IC bar: absent, not a number, zero, negative — each a
+    # refusal BEFORE dividing. `None` is absence, as for every other field here.
+    if bar_ir_raw is None:
+        return GateDecision(
+            promote=False,
+            reason=(
+                f"incumbent bar {bar_ir_field} is absent — the bar is rank IC AND "
+                "rank-IC IR, and a bar with no IR would promote on the IC alone; "
+                "record the IR the bar was measured at"
+            ),
+        )
+    bad_bar_ir = _invalid_ir_reason(bar_ir_raw)
+    if bad_bar_ir:
+        return GateDecision(
+            promote=False,
+            reason=(
+                f"incumbent IR bar is not a measurement: {bad_bar_ir} "
+                f"({bar_ir_field}={bar_ir_raw!r})"
+            ),
+        )
+    prod_ir = float(bar_ir_raw)
+    if prod_ir == 0:
+        return GateDecision(
+            promote=False,
+            reason=f"incumbent IR bar {bar_ir_field} is 0 — refusing to divide by a missing bar",
+        )
+    if prod_ir < 0:
+        return GateDecision(
+            promote=False,
+            reason=(
+                f"incumbent IR bar {bar_ir_field} is NEGATIVE ({prod_ir:.4f}) — a "
+                "ratio against it inverts the comparison and would promote a less "
+                "consistent model; the bar needs re-measuring, not a challenger"
+            ),
+        )
+
+    # The candidate's IR: a negative one is a real (bad) reading and is compared,
+    # exactly as a negative candidate IC is; only a non-measurement is refused.
+    new_ir_raw = _metrics(new_meta).get("rank_ic_ir")
+    if new_ir_raw is None:
+        return GateDecision(
+            promote=False,
+            reason=(
+                "candidate metrics.rank_ic_ir is absent — the bar is rank IC AND "
+                "rank-IC IR, so a candidate with no IR cannot be shown to clear it"
+            ),
+        )
+    bad_new_ir = _invalid_ir_reason(new_ir_raw)
+    if bad_new_ir:
+        return GateDecision(
+            promote=False,
+            reason=f"candidate rank_ic_ir is not a measurement: {bad_new_ir} ({new_ir_raw!r})",
+        )
+    new_ir = float(new_ir_raw)
+
+    # THE VALIDATION GEOMETRY. `--val-years` moves the training and validation
+    # windows, so an IC/IR measured under one window is not the bar for a model
+    # fit under another: the ratio is like-for-like only when they are EQUAL.
+    # Unrecorded is not equal — the bar carried no geometry when this landed, and
+    # treating its silence as agreement is the fictional-bar shape again. Validity
+    # before equality, as for the basis labels (`True == 1`, `3.0 == 3`).
+    new_vy_raw = new_meta.get("val_years")
+    if bar_vy_raw is None:
+        return GateDecision(
+            promote=False,
+            reason=(
+                f"the bar records no validation geometry ({bar_vy_field} is absent) "
+                f"— re-measure the recipe under the candidate's --val-years "
+                f"({new_vy_raw!r}) and record gate_bar_val_years"
+            ),
+        )
+    if new_vy_raw is None:
+        return GateDecision(
+            promote=False,
+            reason=(
+                "the candidate records no validation geometry (top-level val_years "
+                "is absent) — it cannot be shown to share the bar's window"
+            ),
+        )
+    for field, value in ((f"bar {bar_vy_field}", bar_vy_raw), ("candidate val_years", new_vy_raw)):
+        bad_vy = _invalid_val_years_reason(value)
+        if bad_vy:
+            return GateDecision(
+                promote=False,
+                reason=f"{field}={value!r} is not a validation geometry: {bad_vy}",
+            )
+    if bar_vy_raw != new_vy_raw:
+        return GateDecision(
+            promote=False,
+            reason=(
+                f"VALIDATION GEOMETRY MISMATCH bar {bar_vy_field}={bar_vy_raw} "
+                f"candidate val_years={new_vy_raw} — the ratios would compare models "
+                "fit and validated on different windows; re-measure the recipe under "
+                f"--val-years {new_vy_raw} and record gate_bar_val_years"
+            ),
+        )
+
+    # BOTH RATIOS, EACH ON ITS OWN. Neither can carry the other: the 2026-10-12
+    # candidate cleared on IC and was half the bar on IR.
     ratio = new_ic / prod_ic
+    ir_ratio = new_ir / prod_ir
+    ic_clears = ratio >= PROMOTE_RATIO
+    ir_clears = ir_ratio >= PROMOTE_RATIO
+    short = [
+        name for name, clears in (("rank_ic", ic_clears), ("rank_ic_ir", ir_clears)) if not clears
+    ]
     return GateDecision(
-        promote=ratio >= PROMOTE_RATIO,
-        reason="",
+        promote=ic_clears and ir_clears,
+        reason=f"below {PROMOTE_RATIO:.0%} of the bar on: {', '.join(short)}" if short else "",
         new_ic=new_ic,
         prod_ic=prod_ic,
         ratio=ratio,
         basis=new_basis,
+        new_ir=new_ir,
+        prod_ir=prod_ir,
+        ir_ratio=ir_ratio,
+        new_val_years=int(new_vy_raw),
+        bar_val_years=int(bar_vy_raw),
     )
 
 
