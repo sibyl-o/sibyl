@@ -191,8 +191,9 @@ def _rel(path: Path) -> str:
 def strategy_halt_reads(source: str) -> set[str | None] | None:
     """Keys passed to ``strategy_kill_switch``'s read API, or None if never read.
 
-    Catches every import alias and module alias; a non-literal key is None
-    unless it is a module-level string constant.
+    Catches every import alias and module alias; importing a read function
+    at all makes the file a reader, even before it is used. A non-literal key
+    is None unless it is a module-level string constant.
     """
     tree = ast.parse(source)
     consts: dict[str, str] = {}
@@ -225,7 +226,7 @@ def strategy_halt_reads(source: str) -> set[str | None] | None:
             return node.attr in _SKS_READ_API and ast.unparse(node.value) in mod_alias
         return False
 
-    if not any(_is_read_ref(n) for n in ast.walk(tree)):
+    if not fn_alias and not any(_is_read_ref(n) for n in ast.walk(tree)):
         return None
     keys: set[str | None] = set()
     for node in ast.walk(tree):
@@ -257,6 +258,11 @@ def test_scanner_control_catches_every_alias_and_skips_lookalikes() -> None:
         strategy_halt_reads(
             "from sibyl.monitoring.strategy_kill_switch import _halt_dir\ncb = _halt_dir\n"
         )
+        == set()
+    )
+    # An import alone already makes a reader (sweep mutant W1 survived without this).
+    assert (
+        strategy_halt_reads("from sibyl.monitoring.strategy_kill_switch import is_halted as _h\n")
         == set()
     )
     # Lookalikes: the data-quality halt's is_halted, and the writer.
