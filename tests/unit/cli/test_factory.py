@@ -1340,7 +1340,7 @@ class TestEconomicsSettlerRateCuts:
 
         monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
 
-        settle = factory_mod._make_economics_settler()
+        settle = factory_mod._make_economics_fred_reader()
         result = settle({"KXRATECUTCOUNT-26DEC31-T2"})
 
         # 3rd element = the realized scalar (cut count) for ladder-CRPS scoring.
@@ -1371,7 +1371,7 @@ class TestEconomicsSettlerRateCuts:
 
         monkeypatch.setattr(_dt, "datetime", FakeDateTime)
 
-        settle = factory_mod._make_economics_settler()
+        settle = factory_mod._make_economics_fred_reader()
         result = settle({"KXRATECUTCOUNT-26DEC31-T1"})
 
         assert result == [], f"Expected no settlement before horizon, got {result}"
@@ -1402,7 +1402,7 @@ class TestEconomicsSettlerRateCuts:
             "KXLCPIMAXYOY-27-P3",
         }
 
-        settle = factory_mod._make_economics_settler()
+        settle = factory_mod._make_economics_fred_reader()
         result = settle(deferred_contracts)
 
         # All three must skip — none should appear in settlements.
@@ -1448,7 +1448,7 @@ class TestEconomicsSettlerGDP:
         from sibyl.domains.shared.macro_provider import MacroDataProvider
 
         monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
-        return factory_mod._make_economics_settler()
+        return factory_mod._make_economics_fred_reader()
 
     def test_gdp_above_threshold_settles_yes(self, monkeypatch):
         # 23400 -> 23517 QoQ = +0.5%, annualized (1.005^4 - 1) ~= +2.02% >= 1.5

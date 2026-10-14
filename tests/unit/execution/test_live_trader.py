@@ -3729,7 +3729,7 @@ class TestWeatherForecastSettlement:
             }
 
         monkeypatch.setattr(MacroDataProvider, "load", _macro)
-        trader._contract_settler = factory._make_economics_settler()
+        trader._contract_settler = factory._make_economics_fred_reader()
 
         for _ in range(_FORECAST_DEAD_LETTER_MISSES + 2):
             trader._settle_signal_forecasts()
@@ -3794,7 +3794,7 @@ class TestWeatherForecastSettlement:
             }
 
         monkeypatch.setattr(MacroDataProvider, "load", _macro)
-        trader._contract_settler = factory._make_economics_settler()
+        trader._contract_settler = factory._make_economics_fred_reader()
 
         for _ in range(_FORECAST_DEAD_LETTER_MISSES + 3):
             trader._settle_signal_forecasts()
