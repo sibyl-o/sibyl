@@ -10,7 +10,7 @@ invoked for HARD problems). Two legs carry a PERMANENT low-effort ceiling (_EFFO
 operator decision 2026-08-06 after a 4-round scored adjudication) — they stay on the
 roster for convergence/dissent signal, priced accordingly:
     Gemini    gemini-3.1-pro-preview      thinkingLevel=high   (max for 3.x; also the default)
-    OpenAI    gpt-6-astra (codex CLI)     model_reasoning_effort=max  (SUBSCRIPTION, no API)
+    OpenAI    gpt-6-luna (codex CLI)      model_reasoning_effort=max  (SUBSCRIPTION, no API)
     Grok      grok-4.6                    reasoning_effort=high (the /chat/completions ceiling)
     DeepSeek  deepseek-v4-pro             CAPPED low  (fabrication risk under uncertainty)
     GLM       glm-5.3                     reasoning_effort=max + thinking enabled
@@ -128,8 +128,12 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 # read gpt-6-astra, but the per-call `-m` pin overrode it — the config is not the source of
 # truth for what this leg sends). Bumping these two also moves the effort table below:
 # see _CODEX_PROBED_MODEL.
-OPENAI_DEFAULT = "gpt-6-astra"
-OPENAI_CODE_DEFAULT = "gpt-6-astra"
+# gpt-6-astra -> gpt-6-luna 2026-10-14 (operator: "use gpt-6-luna for the panel"). The
+# ChatGPT account's codex catalog (`codex debug models`, fetched 2026-10-14T15:46:56Z) no
+# longer lists gpt-6-astra or gpt-6.1-sol — both answered 400 "not supported when using Codex
+# with a ChatGPT account" — and lists gpt-6-luna as its default.
+OPENAI_DEFAULT = "gpt-6-luna"
+OPENAI_CODE_DEFAULT = "gpt-6-luna"
 
 GROK_DEFAULT = "grok-4.6"  # flagship (frontier as of 2026-08-14; was grok-4.5)
 GROK_API_BASE = "https://api.x.ai/v1"
@@ -360,7 +364,18 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 # so it cannot be passed through raw: this table, not the caller, decides what reaches the
 # wire.
 #
-# PROBED 2026-09-15, codex-cli 0.154.0, one `codex exec -m gpt-6-astra -c
+# PROBED 2026-10-14T18:25Z, codex-cli 0.155.1, this leg's own argv (`_codex_argv`), one
+# `codex exec -m gpt-6-luna -c model_reasoning_effort=<v>` per value, prompt "Reply with the
+# single word: pong" (raw output kept outside the repo, in the session's untracked handoff
+# notes .claude/handoff/2026-10-14/panelluna/; the results are quoted here in full):
+#     max | xhigh | high | medium | low | none   -> rc=0, answered "pong"
+#     minimal -> 400 "Unsupported value: 'minimal' is not supported with the 'gpt-6-luna'
+#                model. Supported values are: 'none', 'low', 'medium', 'high', 'xhigh', and
+#                'max'."
+# gpt-6-luna ACCEPTS "none", which gpt-6-astra refused (below). "off" was not re-probed: it is
+# refused by the PARAMETER's enum, a layer above any one model.
+#
+# The previous model, PROBED 2026-09-15, codex-cli 0.154.0, one `codex exec -m gpt-6-astra -c
 # model_reasoning_effort=<v>` per value:
 #     max | xhigh | high | medium | low   -> rc=0, answered
 #     minimal -> 400 "Unsupported value: 'minimal' is not supported with the 'gpt-6-astra'
@@ -376,11 +391,13 @@ def _delta_text(chunk: dict) -> tuple[str, str | None]:
 # the MODEL's own narrower list. Allowed-for-the-parameter is therefore not the same as
 # supported-by-this-model, which is why the accepted set below is named for a model.
 #
-# So "low" passes through; "minimal" and "off" clamp to "low", the lowest effort the model
-# accepts. There is no off switch to reach for: "off" is not a parameter value and its one
-# plausible synonym, "none", is refused by this model (both measured above, not assumed) —
-# and this leg has no `_reasoning_on` gate, `-c model_reasoning_effort=` is ALWAYS sent, so
-# every panel value must resolve to something. Anything unrecognised clamps to "medium".
+# So "low" passes through; "minimal" and "off" clamp to "low". "off" is not a parameter value.
+# Its one plausible synonym, "none", was refused by gpt-6-astra and is ACCEPTED by gpt-6-luna
+# (both measured above), but "off" deliberately stays on "low": a review leg answering with no
+# reasoning at all is not a floor anyone asked for, and moving it is a separate decision from
+# a model bump. This leg has no `_reasoning_on` gate, `-c model_reasoning_effort=` is ALWAYS
+# sent, so every panel value must resolve to something. Anything unrecognised clamps to
+# "medium" — the panel's own vocabulary has no "none", so a caller's "none" is unrecognised.
 #
 # The rationale this block replaced read "sol-tier models reject low efforts". That is NOT
 # reproducible: `codex exec -m gpt-5.6-sol -c model_reasoning_effort=low` returned rc=0 and
@@ -416,12 +433,12 @@ _CODEX_EFFORT = {
     "off": "low",
 }
 # The accepted set is the MODEL'S OWN list, quoted from its 400 above ("Supported values
-# are: 'low', 'medium', 'high', 'xhigh', and 'max'"), beside the model it came from. The
-# suite pins both EXACTLY, not by subset: widening the licence is then a deliberate, visible
-# act, and a default bump to a tier nobody re-probed reddens
+# are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'"), beside the model it came from.
+# The suite pins both EXACTLY, not by subset: widening the licence is then a deliberate,
+# visible act, and a default bump to a tier nobody re-probed reddens
 # test_default_models_pass_reasoning_gates instead of 400-ing a live panel leg.
-_CODEX_PROBED_MODEL = "gpt-6-astra"
-_CODEX_ACCEPTED_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+_CODEX_PROBED_MODEL = "gpt-6-luna"
+_CODEX_ACCEPTED_EFFORTS = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
 
 
 def _codex_effort(effort: str | None) -> str:
@@ -1439,7 +1456,7 @@ async def ask_openai(
     max_tokens: int = DEFAULT_MAX_TOKENS,
     reasoning_effort: str = "max",
 ) -> str:
-    """Ask OpenAI (SUBSCRIPTION via codex CLI; default gpt-6-astra, model_reasoning_effort=max)."""
+    """Ask OpenAI (SUBSCRIPTION via codex CLI; default gpt-6-luna, model_reasoning_effort=max)."""
     return await _openai_respond(system, prompt, model, max_tokens, reasoning_effort)
 
 
@@ -1564,7 +1581,7 @@ async def panel_review(
 ) -> str:
     """
     Independent code reviews from external models. The OpenAI leg runs on the codex CLI
-    subscription (gpt-6-astra). One provider failing won't fail the panel.
+    subscription (gpt-6-luna). One provider failing won't fail the panel.
 
     Args:
         code: The code to review.
