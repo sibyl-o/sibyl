@@ -214,7 +214,13 @@ def test_the_weekly_unit_geometry_trains_on_gmks_data_span():
     t = _trainer(cfg)
     _x_train, _x_val_es, x_val_cal, _x_test, *_ = t._walk_forward_split(feature_df, target)
     assert len(_x_train) > 0
+    # Non-empty, or the no-overlap assertion below holds vacuously on zero rows.
+    assert len(x_val_cal) > 0
     max_date = feature_df.index.get_level_values("date").max()
+    # 30-day months ON PURPOSE: `_walk_forward_split` computes test_start as
+    # `max_date - pd.Timedelta(days=cfg.test_months * 30)`, so this is the trainer's
+    # own boundary. Calendar months (`DateOffset`) would sit ~5 days earlier than
+    # the split the trainer actually makes.
     test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
     cal_dates = x_val_cal.index.get_level_values("date")
     assert int((cal_dates >= (test_start - _embargo(cfg))).sum()) == 0

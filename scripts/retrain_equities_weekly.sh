@@ -84,7 +84,7 @@ PY_BIN="$REPO/.venv/bin/python"
   # --val-years 3 (#2531): at --horizon 252 the default validation window cannot
   # be purged (the trainer refuses, which failed this unit on 2026-10-10), and 4
   # leaves no training set on gmk's data (it starts 2020-07-27; measured 10-12).
-  # 3 is the one value that trains: equities_v7_vy3, Rank IC 0.0556, IR 0.94.
+  # 3 is the largest value that trains: equities_v7_vy3, Rank IC 0.0556, IR 0.94.
   "$SIBYL_BIN" train equities \
       --output "$NEW_MODEL_DIR" \
       --val-season 2026 \

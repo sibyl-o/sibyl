@@ -103,6 +103,23 @@ VY3_METADATA = {
 }
 
 
+#: Opens each recorded `sibyl` call in `sibyl.argv`. Not a string any argv carries.
+_ARGV_SEP = "---- sibyl call ----"
+
+
+def _sibyl_calls(sandbox: dict[str, object]) -> list[list[str]]:
+    """Every `sibyl` invocation the script made, in order, each as its argv list."""
+    lines = (Path(str(sandbox["venv_bin"])) / "sibyl.argv").read_text().splitlines()
+    calls: list[list[str]] = []
+    for line in lines:
+        if line == _ARGV_SEP:
+            calls.append([])
+        else:
+            assert calls, f"argv recorded before any separator: {lines!r}"
+            calls[-1].append(line)
+    return calls
+
+
 def _make_sibyl_stub(path: Path, *, write_metadata: bool, candidate: dict | None = None) -> None:
     """A fake ``sibyl`` that, on ``train equities --output DIR …``, writes
     ``DIR/metadata.json`` (or, when ``write_metadata`` is false, writes
@@ -112,8 +129,11 @@ def _make_sibyl_stub(path: Path, *, write_metadata: bool, candidate: dict | None
     IC through the REAL shell wrapper rather than asserting on ``decide`` directly.
     """
     body = '#!/usr/bin/env bash\nout=""\n'
-    # Record the exact argv, one per line, beside the stub (read by the flags test).
-    body += 'printf "%s\\n" "$@" > "$(dirname "$0")/sibyl.argv"\n'
+    # Record the exact argv of EVERY call, one arg per line, each call opened by a
+    # separator line, APPENDED beside the stub (read by `_sibyl_calls`). Appending,
+    # because `>` kept only the LAST call: a later `sibyl` invocation in the script
+    # would overwrite the train call's argv and the flags test would read the wrong one.
+    body += f'printf "%s\\n" "{_ARGV_SEP}" "$@" >> "$(dirname "$0")/sibyl.argv"\n'
     body += (
         'while [ $# -gt 0 ]; do case "$1" in --output) out="$2"; shift 2;; *) shift;; esac; done\n'
     )
@@ -404,8 +424,11 @@ def test_the_weekly_train_runs_with_three_validation_years(sandbox):
     _registry_path(sandbox).write_text("{}")
     result = _run(sandbox)
     assert result.returncode == 0, result.stdout + result.stderr
-    argv = (Path(str(sandbox["venv_bin"])) / "sibyl.argv").read_text().splitlines()
-    assert argv[:2] == ["train", "equities"]
+    # The TRAIN call's argv, picked out of every recorded call — not whichever
+    # `sibyl` invocation happened to run last.
+    train_calls = [c for c in _sibyl_calls(sandbox) if c[:2] == ["train", "equities"]]
+    assert len(train_calls) == 1, _sibyl_calls(sandbox)
+    argv = train_calls[0]
     assert argv[argv.index("--val-years") + 1] == "3"
     for flag, value in (("--horizon", "252"), ("--ranker", "lambdarank")):
         assert argv[argv.index(flag) + 1] == value
