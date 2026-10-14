@@ -1458,9 +1458,139 @@ _PR_DETAIL_CACHE: _TTLCache[int, dict[str, Any]] = _TTLCache(ttl_seconds=60.0)
 
 # Workflows that fire as side effects of CI events rather than operator
 # intent. Excluded from the FAILS headline; UI-side toggle hides them
-# from the recent-runs table by default. Maintained server-side so the
-# frontend filter stays in lock-step.
+# from the recent-runs table by default. Since C1 (#2514) a run is tagged a
+# dispatcher by its EVENT (``workflow_run``), not by this list: the list is the
+# roster, pinned by test to the workflow files whose only trigger is workflow_run.
 DISPATCHER_WORKFLOWS: frozenset[str] = frozenset(["CI Fail Dispatcher", "Notify red main"])
+
+# The main builds: the workflows whose result on main IS "is main green?". The repo
+# names them itself: .github/workflows/ci-fail-dispatch.yml triggers on
+# ``workflow_run: workflows: ["CI", "Test"]``, and branch protection's required
+# contexts span exactly these two. Pinned by test to that file's list, and to
+# notify-red-main.yml's (which adds only Secret Canary, a non-push tripwire).
+CI_MAIN_WORKFLOWS: frozenset[str] = frozenset(["CI", "Test"])
+
+_CICD_IN_FLIGHT: frozenset[str] = frozenset(
+    ["in_progress", "queued", "waiting", "requested", "pending"]
+)
+_CICD_PASS: frozenset[str] = frozenset(["success"])
+# Anything else (cancelled, superseded, skipped, neutral, ...) decides nothing.
+_CICD_FAIL: frozenset[str] = frozenset(["failure", "timed_out", "startup_failure"])
+
+
+def _classify_cicd_run(run: dict[str, Any]) -> dict[str, bool]:
+    """The ONE CI/CD run classifier (C1, #2514).
+
+    ``_read_cicd_payload`` stamps these tags on every run, and every /cicd panel
+    and the topbar dot read them; nothing re-derives "is this main CI?" itself.
+
+    - ``is_ci_main``: a ``push`` run of a main build (``CI_MAIN_WORKFLOWS``) on
+      ``main``. Only these decide ``ci_main``. A positive allowlist: a pull-request,
+      scheduled or manual (``workflow_dispatch``, which can run at an old ref) run,
+      or a row with no event, never decides "is main green?".
+    - ``is_dispatcher``: ``event == "workflow_run"``, an echo of another run (CI
+      Fail Dispatcher, Notify red main), never operator intent.
+    - ``scheduled``: ``event == "schedule"`` (runner-census, Release Gate Sync,
+      Nightly). Neither main CI nor a dispatcher.
+    - ``skipped``: ``conclusion == "skipped"``. No job ran: not activity, never ok.
+    """
+    event = run.get("event")
+    workflow = run.get("workflowName") or run.get("name") or ""
+    return {
+        "is_ci_main": (
+            workflow in CI_MAIN_WORKFLOWS and run.get("headBranch") == "main" and event == "push"
+        ),
+        "is_dispatcher": event == "workflow_run",
+        "scheduled": event == "schedule",
+        "skipped": run.get("conclusion") == "skipped",
+    }
+
+
+def _cicd_run_ref(run: dict[str, Any]) -> dict[str, Any]:
+    """The fields a verdict cites for one run."""
+    keys = ("workflowName", "number", "databaseId", "event", "headBranch", "headSha")
+    return {k: run.get(k) for k in (*keys, "status", "conclusion", "createdAt")}
+
+
+def _cicd_run_label(run: dict[str, Any]) -> str:
+    return f"{run.get('workflowName') or run.get('name')} #{run.get('number')}"
+
+
+def _compute_ci_main_verdict(
+    runs: list[dict[str, Any]], list_error: str | None = None
+) -> dict[str, Any]:
+    """ "Is main green?", computed ONCE on the server (C1, #2514).
+
+    The /cicd hero and the topbar dot both render this, so they cannot disagree.
+    For each main build (``CI_MAIN_WORKFLOWS``), over its ``is_ci_main`` runs newest
+    first by ``createdAt``: its newest DECISIVE run (success, or a failing
+    conclusion; a cancelled, superseded or skipped run decides nothing), and the
+    newest run in flight that is newer than that. Then, first match wins:
+
+    - ``unknown`` if ``gh run list`` failed;
+    - ``red`` if either workflow's newest decisive run failed (cites those runs);
+    - ``running`` if either has a run in flight newer than its newest decisive run;
+    - ``unknown`` if either has no decisive main run in the window, never green;
+    - ``green`` only when the newest decisive run of EACH succeeded (cites both).
+
+    Scheduled jobs, dispatchers, manual dispatches and pull-request or branch runs
+    never decide it. ``as_of`` is the newest createdAt of the evidence or, when a
+    workflow is missing, of the main build that IS present; none on a gh failure.
+    """
+    ordered = sorted(runs, key=lambda r: _parse_iso(r.get("createdAt")) or 0.0, reverse=True)
+    newest: dict[str, dict[str, Any] | None] = {}
+    flying: dict[str, dict[str, Any] | None] = {}
+    for wf in sorted(CI_MAIN_WORKFLOWS):
+        newest[wf] = flying[wf] = None
+        for r in ordered:
+            if (r.get("workflowName") or r.get("name")) != wf:
+                continue
+            if not _classify_cicd_run(r)["is_ci_main"]:
+                continue
+            if r.get("status") in _CICD_IN_FLIGHT:
+                if flying[wf] is None:
+                    flying[wf] = r
+            elif r.get("conclusion") in _CICD_PASS | _CICD_FAIL:
+                newest[wf] = r
+                break
+
+    failing = [r for r in newest.values() if r is not None and r.get("conclusion") in _CICD_FAIL]
+    in_flight = [r for r in flying.values() if r is not None]
+    missing = [wf for wf, r in newest.items() if r is None]
+    evidence: list[dict[str, Any]] = []
+    fresh: list[dict[str, Any]] = []  # an unknown verdict's freshness, never its evidence
+    if list_error:
+        state, reason = "unknown", f"CI health cannot be read: {list_error}"
+    elif failing:
+        state, evidence = "red", failing
+        reason = "; ".join(f"{r.get('conclusion')} · {_cicd_run_label(r)} on main" for r in failing)
+    elif in_flight:
+        state, evidence = "running", in_flight
+        reason = ", ".join(_cicd_run_label(r) for r in in_flight) + " in flight on main"
+    elif missing:
+        # Nothing failed or is in flight, so a main build that IS present passed: it
+        # decides nothing, but the reason names it and as_of keeps its freshness.
+        state, fresh = "unknown", [r for r in newest.values() if r is not None]
+        reason = "no completed main " + " or ".join(missing) + " run in the window"
+        reason += "".join(f" · {_cicd_run_label(r)} passed" for r in fresh)
+    else:
+        state, evidence = "green", [r for r in newest.values() if r is not None]
+        reason = " · ".join(_cicd_run_label(r) for r in evidence) + " passed on main"
+    stamps = [r.get("createdAt") for r in (evidence or fresh)]
+    return {
+        "state": state,
+        "reason": reason,
+        "evidence": [_cicd_run_ref(r) for r in evidence],
+        "as_of": max(stamps, key=lambda s: _parse_iso(s) or 0.0) if stamps else None,
+        "list_error": list_error,
+        "workflows": {
+            wf: {
+                "newest_completed": _cicd_run_ref(n) if (n := newest[wf]) is not None else None,
+                "in_flight": _cicd_run_ref(f) if (f := flying[wf]) is not None else None,
+            }
+            for wf in newest
+        },
+    }
 
 
 def _reset_cicd_cache() -> None:
@@ -1516,11 +1646,14 @@ def _parse_iso(s: str | None) -> float | None:
 def _compute_hourly_buckets(runs: list[dict[str, Any]], now_epoch: float) -> list[dict[str, int]]:
     """Bucket runs by hour-ago (0..23). Returns 24 entries oldest-last.
 
-    Each entry: ``{hour_ago, runs, success, fail, in_flight}``. Frontend
-    reverses for left-to-right oldest-first reading.
+    Each entry: ``{hour_ago, runs, success, fail, in_flight, skipped}``. Frontend
+    reverses for left-to-right oldest-first reading. A ``skipped`` run (C1, #2514:
+    mostly a dispatcher echo with nothing to do) ran no job, so it is counted on its
+    own and never as activity: it cannot paint a cell ok.
     """
     buckets = [
-        {"hour_ago": h, "runs": 0, "success": 0, "fail": 0, "in_flight": 0} for h in range(24)
+        {"hour_ago": h, "runs": 0, "success": 0, "fail": 0, "in_flight": 0, "skipped": 0}
+        for h in range(24)
     ]
     for r in runs:
         created = _parse_iso(r.get("createdAt"))
@@ -1531,12 +1664,18 @@ def _compute_hourly_buckets(runs: list[dict[str, Any]], now_epoch: float) -> lis
         if not (0 <= h < 24):
             continue
         b = buckets[h]
+        if _classify_cicd_run(r)["skipped"]:
+            b["skipped"] += 1
+            continue
         b["runs"] += 1
-        if r.get("status") in ("in_progress", "queued"):
+        # The verdict's own sets, so an hour agrees with ci_main on in flight and
+        # failed. ``cancelled`` still counts as fail here: a known follow-up (07-17).
+        concl = r.get("conclusion")
+        if r.get("status") in _CICD_IN_FLIGHT:
             b["in_flight"] += 1
-        elif r.get("conclusion") == "success":
+        elif concl == "success":
             b["success"] += 1
-        elif r.get("conclusion") in ("failure", "cancelled", "timed_out"):
+        elif concl in _CICD_FAIL or concl == "cancelled":
             b["fail"] += 1
     return buckets
 
@@ -1565,13 +1704,15 @@ def _downsample_equity(pnl_history: list[Any], max_points: int = 50) -> list[int
 def _compute_dispatcher_split(runs: list[dict[str, Any]], now_epoch: float) -> dict[str, int]:
     """Split 24h failure count into real-vs-dispatcher noise.
 
-    Treats workflows in ``DISPATCHER_WORKFLOWS`` as infrastructure noise
-    (`CI Fail Dispatcher`, `Notify red main`). The headline FAILS tile
+    Treats dispatcher runs (the classifier's ``is_dispatcher``: event
+    ``workflow_run``, i.e. `CI Fail Dispatcher`, `Notify red main`) as
+    infrastructure noise. The headline FAILS tile
     on /cicd shows only the ``real`` count; the subtitle surfaces
     ``dispatcher`` so operators can see (but not be mislead by) the
     feedback-loop volume.
 
-    Only ``failure``/``timed_out`` count as failures. ``cancelled`` is the
+    Only the verdict's failing conclusions (``_CICD_FAIL``: ``failure``,
+    ``timed_out``, ``startup_failure``) count as failures. ``cancelled`` is the
     autonomous-dev-loop's concurrency auto-cancel (a newer push superseded the
     run) — working-as-designed, not a failure — and is surfaced separately so it
     doesn't inflate the headline (the "65% failure" false-red).
@@ -1587,9 +1728,9 @@ def _compute_dispatcher_split(runs: list[dict[str, Any]], now_epoch: float) -> d
         if concl == "cancelled":
             cancelled += 1
             continue
-        if concl not in ("failure", "timed_out"):
+        if concl not in _CICD_FAIL:
             continue
-        if (r.get("workflowName") or r.get("name") or "") in DISPATCHER_WORKFLOWS:
+        if _classify_cicd_run(r)["is_dispatcher"]:
             dispatcher += 1
         else:
             real += 1
@@ -2113,6 +2254,8 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
         payload["errors"].append("gh CLI not installed")
     except Exception as exc:  # noqa: BLE001
         payload["errors"].append(f"gh run list: {type(exc).__name__}")
+    # Every error so far is the run list's own: without it, "is main green?" is unknown.
+    list_error: str | None = payload["errors"][-1] if payload["errors"] else None
 
     # 1b. Actor lookup — `gh run list --json` does NOT return the
     # triggering user (a known gap). Fetch from the REST endpoint and
@@ -2173,6 +2316,14 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
         else:
             r["durationMs"] = None
 
+    # 1d. C1 (#2514): the ONE classifier. Tag every run, then decide "is main
+    # green?" once. The hero, the topbar dot and every panel read these instead
+    # of choosing runs their own way (a scheduled job or a skipped dispatcher
+    # echo is not main CI).
+    for r in payload["recent_runs"]:
+        r.update(_classify_cicd_run(r))
+    payload["ci_main"] = _compute_ci_main_verdict(payload["recent_runs"], list_error)
+
     # 2. Runner pool — read the JSON written by ``runner_liveness.sh``
     # (sibyl-runner-liveness.timer @5min). Same source as
     # /api/portal/runners — folded here so the dashboard makes ONE
@@ -2225,10 +2376,9 @@ async def _read_cicd_payload(project_root: Path | None = None) -> dict[str, Any]
                     # concurrency auto-cancel (a newer push superseded the run) —
                     # working-as-designed, NOT a failure. Counting it as fail made
                     # the dashboard read ~65% (11/17) when the true failure rate
-                    # was a few percent. Surface cancellations separately.
-                    "fail_24h": sum(
-                        1 for r in last24 if r.get("conclusion") in ("failure", "timed_out")
-                    ),
+                    # was a few percent. Surface cancellations separately. The
+                    # failing set is the verdict's own (_CICD_FAIL, C1 #2514).
+                    "fail_24h": sum(1 for r in last24 if r.get("conclusion") in _CICD_FAIL),
                     "cancelled_24h": sum(1 for r in last24 if r.get("conclusion") == "cancelled"),
                 }
             )
