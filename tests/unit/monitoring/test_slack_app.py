@@ -91,15 +91,16 @@ class TestRenderStatus:
         assert "Day PnL" in labels
         assert "Gross exposure" in labels
         assert "*Open recs*\n1" in labels  # exactly one pending
-        assert "armed" in labels
+        # These rows carry no kill_switch_status (the real /api/trading rows are books,
+        # each with one), and /api/risk never carried a ``kill_switch`` field: never
+        # "armed" (it read "armed" here before, from a field no endpoint writes).
+        assert _kill_switch_lines(blocks)[0] == ":grey_question: unknown"
 
     def test_renders_with_tripped_kill_switch(self, slack_app_module):
         blocks = slack_app_module.render_status_blocks(
-            {"risk": {"kill_switch": {"triggered": True}}}
+            {"trading": [{"book": "nhl", "kill_switch_status": "HALTED"}]}
         )
-        section = next(b for b in blocks if b["type"] == "section")
-        labels = " ".join(f["text"] for f in section["fields"])
-        assert "TRIPPED" in labels
+        assert _kill_switch_lines(blocks)[0] == ":rotating_light: TRIPPED"
 
     def test_includes_open_live_ops_button(self, slack_app_module):
         blocks = slack_app_module.render_status_blocks({})
@@ -140,6 +141,314 @@ class TestRenderStatus:
         assert any(c.endswith("/api/trading") for c in calls)
         assert any(c.endswith("/api/risk") for c in calls)
         assert "status" in payload and "trading" in payload and "risk" in payload
+        assert "fetch_errors" not in payload  # CONTROL: nothing failed
+
+
+# ---------------------------------------------------------------------------
+# Kill switch field: B1's four-state per-book status, never "armed" by default
+# ---------------------------------------------------------------------------
+
+
+def _kill_switch_lines(blocks: list[dict]) -> list[str]:
+    """The Kill switch field's lines after its title: headline first."""
+    section = next(b for b in blocks if b["type"] == "section")
+    text = next(f["text"] for f in section["fields"] if f["text"].startswith("*Kill switch*\n"))
+    return text.split("\n")[1:]
+
+
+def _book(key: str, status: object = None, **extra: object) -> dict:
+    """One /api/trading row: the book key and its kill_switch_status (B1)."""
+    row: dict = {"book": key, "label": key.upper(), **extra}
+    if status is not None:
+        row["kill_switch_status"] = status
+    return row
+
+
+#: The copy trader's daily-loss cutout status (K1+K2, #2550, not in this base): built
+#: here; once K1+K2 lands it is books.DAILY_LOSS_CUTOUT_LABEL.
+CUTOUT = "halted: daily-loss cutout (stays until manually reset)"
+
+
+class TestKillSwitchStatus:
+    """``/sibyl status`` reads each book's kill_switch_status from /api/trading (B1's
+    HALTED / ARMED / unknown / "no kill switch"), by allow-list. Before, it read
+    ``/api/risk``'s ``kill_switch``, a field that endpoint has never carried, so every
+    payload, a halted book's included, read "armed"."""
+
+    def _lines(self, mod, payload: dict) -> list[str]:
+        return _kill_switch_lines(mod.render_status_blocks(payload))
+
+    def test_every_book_armed_reads_armed(self, slack_app_module):
+        """CONTROL: the exact ARMED status on every book still reads armed."""
+        lines = self._lines(
+            slack_app_module, {"trading": [_book("nhl", "ARMED"), _book("mlb", "ARMED")]}
+        )
+        assert lines[0] == ":white_check_mark: armed"
+
+    def test_every_book_armed_states_its_count(self, slack_app_module):
+        lines = self._lines(
+            slack_app_module, {"trading": [_book("nhl", "ARMED"), _book("mlb", "ARMED")]}
+        )
+        assert lines == [":white_check_mark: armed", "2 of 2 paper books armed"]
+
+    def test_a_halted_book_reads_tripped_and_is_named(self, slack_app_module):
+        """CONTROL: a HALTED book reads TRIPPED (the base could not see one at all)."""
+        lines = self._lines(
+            slack_app_module,
+            {"trading": [_book("nhl", "HALTED"), _book("mlb", "ARMED")]},
+        )
+        assert lines == [
+            ":rotating_light: TRIPPED",
+            "1 of 2 paper books armed · 1 HALTED",
+            "HALTED: nhl",
+        ]
+
+    def test_an_unknown_book_reads_unknown_and_is_named(self, slack_app_module):
+        lines = self._lines(
+            slack_app_module,
+            {"trading": [_book("nhl", "ARMED"), _book("equities_30d", "unknown")]},
+        )
+        assert lines == [
+            ":grey_question: unknown",
+            "1 of 2 paper books armed · 1 unknown",
+            "unknown: equities_30d",
+        ]
+
+    def test_books_with_no_kill_switch_read_no_kill_switch(self, slack_app_module):
+        lines = self._lines(
+            slack_app_module,
+            {"trading": [_book("mm_economics", "no kill switch"), _book("vrp", "no kill switch")]},
+        )
+        assert lines == [
+            ":heavy_minus_sign: no kill switch",
+            "0 of 2 paper books armed · 2 no kill switch",
+        ]
+
+    def test_one_book_with_no_kill_switch_is_not_all_armed(self, slack_app_module):
+        lines = self._lines(
+            slack_app_module, {"trading": [_book("nhl", "ARMED"), _book("vrp", "no kill switch")]}
+        )
+        assert lines == [
+            ":heavy_minus_sign: no kill switch",
+            "1 of 2 paper books armed · 1 no kill switch",
+        ]
+
+    def test_unknown_outranks_no_kill_switch(self, slack_app_module):
+        lines = self._lines(
+            slack_app_module,
+            {
+                "trading": [
+                    _book("nhl", "ARMED"),
+                    _book("vrp", "no kill switch"),
+                    _book("equities_30d", "unknown"),
+                ]
+            },
+        )
+        assert lines[0] == ":grey_question: unknown"
+        assert lines[1] == "1 of 3 paper books armed · 1 unknown · 1 no kill switch"
+
+    def test_a_daily_loss_cutout_is_halted_not_tripped_not_armed(self, slack_app_module):
+        lines = self._lines(
+            slack_app_module, {"trading": [_book("nhl", "ARMED"), _book("copy_trader", CUTOUT)]}
+        )
+        assert lines == [
+            ":octagonal_sign: halted",
+            "1 of 2 paper books armed · 1 halted",
+            "copy_trader: " + CUTOUT,
+        ]
+        assert not any("TRIPPED" in line for line in lines)
+
+    def test_another_halt_outranks_unknown(self, slack_app_module):
+        lines = self._lines(
+            slack_app_module,
+            {"trading": [_book("equities_30d", "unknown"), _book("copy_trader", CUTOUT)]},
+        )
+        assert lines[0] == ":octagonal_sign: halted"
+
+    def test_the_latch_outranks_another_halt(self, slack_app_module):
+        lines = self._lines(
+            slack_app_module,
+            {"trading": [_book("copy_trader", CUTOUT), _book("nhl", "HALTED")]},
+        )
+        assert lines == [
+            ":rotating_light: TRIPPED",
+            "0 of 2 paper books armed · 1 HALTED · 1 halted",
+            "HALTED: nhl",
+            "copy_trader: " + CUTOUT,
+        ]
+
+    @pytest.mark.parametrize("status", ["LATCHED", "armed", "ARMED ", "halted", "Halted: x"])
+    def test_an_unrecognised_status_is_never_armed(self, slack_app_module, status):
+        """Allow-list: ``armed`` only for the exact ARMED value; anything else, a future
+        status included, is unknown and shown verbatim."""
+        lines = self._lines(
+            slack_app_module, {"trading": [_book("nhl", "ARMED"), _book("copy_trader", status)]}
+        )
+        assert lines == [
+            ":grey_question: unknown",
+            "1 of 2 paper books armed · 1 unknown",
+            f'unknown: copy_trader (status "{status}" not recognised)',
+        ]
+
+    @pytest.mark.parametrize(
+        "extra", [{}, {"kill_switch_active": False}, {"kill_switch_status": ""}]
+    )
+    def test_a_row_without_a_status_is_never_armed(self, slack_app_module, extra):
+        lines = self._lines(slack_app_module, {"trading": [_book("nhl", **extra)]})
+        assert lines == [
+            ":grey_question: unknown",
+            "0 of 1 paper books armed · 1 unknown",
+            "unknown: nhl",
+        ]
+
+    def test_a_row_without_a_status_but_latched_reads_tripped(self, slack_app_module):
+        """paper_cli's and the Paper Trading page's fallback: a latched row is HALTED."""
+        lines = self._lines(slack_app_module, {"trading": [_book("nhl", kill_switch_active=True)]})
+        assert lines == [
+            ":rotating_light: TRIPPED",
+            "0 of 1 paper books armed · 1 HALTED",
+            "HALTED: nhl",
+        ]
+
+    @pytest.mark.parametrize("active", ["true", 1])
+    def test_a_latch_that_is_not_a_bool_is_unknown(self, slack_app_module, active):
+        """``kill_switch_active`` is a bool; anything else is unreadable, not a latch."""
+        lines = self._lines(
+            slack_app_module, {"trading": [_book("nhl", kill_switch_active=active)]}
+        )
+        assert lines[0] == ":grey_question: unknown"
+
+    @pytest.mark.parametrize("status", [True, 1, ["ARMED"]])
+    def test_a_status_that_is_not_a_string_is_never_armed(self, slack_app_module, status):
+        lines = self._lines(slack_app_module, {"trading": [_book("nhl", status)]})
+        assert lines == [
+            ":grey_question: unknown",
+            "0 of 1 paper books armed · 1 unknown",
+            "unknown: nhl",
+        ]
+
+    def test_a_book_is_named_by_its_label_when_it_has_no_key(self, slack_app_module):
+        row = {"label": "Econ MM", "kill_switch_status": "unknown"}
+        lines = self._lines(slack_app_module, {"trading": [row]})
+        assert lines[2] == "unknown: Econ MM"
+
+    def test_a_row_that_is_not_a_dict_is_unknown(self, slack_app_module):
+        lines = self._lines(slack_app_module, {"trading": ["garbage", _book("nhl", "ARMED")]})
+        assert lines == [
+            ":grey_question: unknown",
+            "1 of 2 paper books armed · 1 unknown",
+            "unknown: ? (unreadable row)",
+        ]
+
+    @pytest.mark.parametrize("trading", [None, {}, [], {"open_recs": 2}])
+    def test_no_book_list_reads_unknown_with_its_reason(self, slack_app_module, trading):
+        payload = {} if trading is None else {"trading": trading}
+        lines = self._lines(slack_app_module, payload)
+        assert lines == [
+            ":grey_question: unknown",
+            "no paper book reported a kill-switch status (no book list from /api/trading)",
+        ]
+
+    def test_a_failed_fetch_is_the_reason(self, slack_app_module):
+        payload = {
+            "trading": {},
+            "fetch_errors": {"trading": "/api/trading failed: HTTPStatusError"},
+        }
+        lines = self._lines(slack_app_module, payload)
+        assert lines == [
+            ":grey_question: unknown",
+            "no paper book reported a kill-switch status (/api/trading failed: HTTPStatusError)",
+        ]
+
+    def test_another_route_s_failure_is_not_the_reason(self, slack_app_module):
+        payload = {"trading": {}, "fetch_errors": {"risk": "/api/risk failed: HTTPStatusError"}}
+        lines = self._lines(slack_app_module, payload)
+        assert lines[1].endswith("(no book list from /api/trading)")
+
+    @pytest.mark.parametrize(
+        "kill", [{"triggered": False}, {"halted": False}, {}, False, 0, None, "armed"]
+    )
+    def test_the_risk_kill_switch_field_is_not_a_source(self, slack_app_module, kill):
+        """/api/risk has never carried ``kill_switch`` (it carries ``kill_switch_active``
+        and ``kill_switches``, halt files included, which no book reads: B1). Whatever
+        the field holds, it never makes the status armed."""
+        lines = self._lines(slack_app_module, {"risk": {"kill_switch": kill}})
+        assert lines[0] == ":grey_question: unknown"
+
+    @pytest.mark.asyncio()
+    async def test_a_failed_fetch_is_recorded_by_route(self, slack_app_module):
+        class FakeResp:
+            def json(self):
+                return {}
+
+            def raise_for_status(self):
+                return None
+
+        class FakeClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return None
+
+            async def get(self, url):
+                if url.endswith("/api/trading"):
+                    raise RuntimeError("an exception message is never shown")
+                return FakeResp()
+
+        fake_httpx = types.SimpleNamespace(AsyncClient=lambda timeout: FakeClient())
+        with patch.dict(sys.modules, {"httpx": fake_httpx}):
+            payload = await slack_app_module.fetch_status_payload()
+        assert payload["trading"] == {}
+        assert payload["fetch_errors"] == {"trading": "/api/trading failed: RuntimeError"}
+        lines = _kill_switch_lines(slack_app_module.render_status_blocks(payload))
+        assert lines[1] == (
+            "no paper book reported a kill-switch status (/api/trading failed: RuntimeError)"
+        )
+
+
+class TestStatusAgainstTheRealEndpoints:
+    """The contract: the dashboard's own /api/status, /api/trading and /api/risk, on B1's
+    gmk-shaped fixture (PG faked as B1's tests do), through render_status_blocks."""
+
+    def _payload(self, tmp_path, monkeypatch, *, latched_copy: bool = False) -> dict:
+        from .test_dashboard_books import _build, _copy_trader, _make_client
+
+        root = _build(tmp_path)
+        if latched_copy:
+            state = root / "data" / "paper_copy_trader_state.json"
+            state.write_text(json.dumps(_copy_trader(latched=True)))
+        client = _make_client(root, monkeypatch)
+        payload = {}
+        for key in ("status", "trading", "risk"):
+            resp = client.get(f"/api/{key}")
+            assert resp.status_code == 200, key
+            payload[key] = resp.json()
+        return payload
+
+    def test_the_real_payload_is_never_armed_by_default(self, tmp_path, monkeypatch):
+        from sibyl.monitoring.books import KS_ARMED, KS_NONE, KS_UNKNOWN
+        from sibyl.monitoring.slack_app import render_status_blocks
+
+        payload = self._payload(tmp_path, monkeypatch)
+        statuses = [r["kill_switch_status"] for r in payload["trading"]]
+        n_unknown, n_none = statuses.count(KS_UNKNOWN), statuses.count(KS_NONE)
+        assert n_unknown and n_none  # non-vacuous: the fixture has both
+        assert "kill_switch" not in payload["risk"]  # the field the old renderer read
+        lines = _kill_switch_lines(render_status_blocks(payload))
+        assert lines[0] == ":grey_question: unknown"
+        assert lines[1] == (
+            f"{statuses.count(KS_ARMED)} of {len(statuses)} paper books armed"
+            f" · {n_unknown} unknown · {n_none} no kill switch"
+        )
+
+    def test_a_latched_book_on_the_real_payload_reads_tripped(self, tmp_path, monkeypatch):
+        from sibyl.monitoring.slack_app import render_status_blocks
+
+        payload = self._payload(tmp_path, monkeypatch, latched_copy=True)
+        lines = _kill_switch_lines(render_status_blocks(payload))
+        assert lines[0] == ":rotating_light: TRIPPED"
+        assert "HALTED: copy_trader" in lines
 
 
 # ---------------------------------------------------------------------------
