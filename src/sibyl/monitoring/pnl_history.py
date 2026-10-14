@@ -21,6 +21,7 @@ helpers rather than re-parsing ``ts`` inline.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -32,6 +33,7 @@ __all__ = [
     "relabel_history_coverage",
     "pnl_window_cents",
     "row_ts_epoch",
+    "state_window_pnl_cents",
     "window_coverage",
 ]
 
@@ -42,6 +44,21 @@ __all__ = [
 PNL_HISTORY_CAP = 10_000
 
 _DAY_S = 86_400.0
+
+#: The epochs a datetime can show, a day inside its own range at each end (R1 fold-2).
+#: A numeric ts outside them is unparseable: an epoch-MILLISECOND ts (1760436000000
+#: reads as the year 57755), and NaN or an infinity, which fail both comparisons.
+_MIN_EPOCH_S = datetime(1, 1, 2, tzinfo=UTC).timestamp()
+_MAX_EPOCH_S = datetime(9999, 12, 30, tzinfo=UTC).timestamp()
+
+
+def _epoch(value: float) -> float | None:
+    """A numeric ts as epoch seconds, or None when no datetime can show it."""
+    try:
+        t = float(value)
+    except OverflowError:  # an int past float's range
+        return None
+    return t if _MIN_EPOCH_S <= t <= _MAX_EPOCH_S else None
 
 
 def row_ts_epoch(row: Any) -> float | None:
@@ -56,7 +73,9 @@ def row_ts_epoch(row: Any) -> float | None:
     * A ``timestamp`` alias key (used by some equities snapshots).
 
     Returns ``None`` when the row is not a dict or the timestamp cannot be
-    parsed, so callers can ``continue`` past it.
+    parsed, so callers can ``continue`` past it. A numeric ts no datetime can show
+    (epoch milliseconds, NaN, an infinity) is unparseable (R1 fold-2): one such row
+    once raised out of every reader of the book's state, the kill-switch list included.
     """
     if not isinstance(row, dict):
         return None
@@ -68,7 +87,7 @@ def row_ts_epoch(row: Any) -> float | None:
 
     # Numeric epoch — accept directly (covers legacy float rows).
     if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        return float(raw)
+        return _epoch(raw)
 
     if isinstance(raw, str):
         s = raw.strip()
@@ -76,9 +95,11 @@ def row_ts_epoch(row: Any) -> float | None:
             return None
         # A bare numeric string ("1717000000" / "1717000000.0").
         try:
-            return float(s)
+            t = float(s)
         except ValueError:
             pass
+        else:
+            return _epoch(t)
         # ISO-8601 — normalise the trailing Z that fromisoformat rejects
         # on older Pythons, and assume UTC when tz-naive.
         try:
@@ -132,28 +153,38 @@ def pnl_window_cents(
 
 def _sample_bounds(history: list[Any]) -> tuple[tuple[float, str], tuple[float, str]] | None:
     """The earliest and the newest parseable samples, each as (epoch, its ts exactly
-    as the file wrote it); None when no row parses."""
-    first: tuple[float, str] | None = None
-    last: tuple[float, str] | None = None
+    as the file wrote it); None when no row parses. Only the two chosen rows are
+    formatted, and :func:`row_ts_epoch` admits only epochs a datetime can show, so no
+    row raises here (R1 fold-2)."""
+    first: tuple[float, dict[str, Any]] | None = None
+    last: tuple[float, dict[str, Any]] | None = None
     for row in history:
         t = row_ts_epoch(row)
         if t is None:
             continue
-        if first is not None and last is not None and first[0] <= t <= last[0]:
-            continue
-        raw = row.get("ts") if row.get("ts") is not None else row.get("timestamp")
-        shown = raw if isinstance(raw, str) else datetime.fromtimestamp(t, UTC).isoformat()
         if first is None or t < first[0]:
-            first = (t, shown)
+            first = (t, row)
         if last is None or t > last[0]:
-            last = (t, shown)
+            last = (t, row)
     if first is None or last is None:
         return None
-    return first, last
+    return (first[0], _shown(*first)), (last[0], _shown(*last))
+
+
+def _shown(t: float, row: dict[str, Any]) -> str:
+    """A sample's ts exactly as the file wrote it, or a numeric one as a date."""
+    raw = row.get("ts") if row.get("ts") is not None else row.get("timestamp")
+    return raw if isinstance(raw, str) else datetime.fromtimestamp(t, UTC).isoformat()
 
 
 def _days(seconds: float) -> str:
     return f"{seconds / _DAY_S:.1f} d"
+
+
+def _days_short(seconds: float) -> str:
+    """A span SHORT of its window, floored to a tenth of a day (R1 fold-2): rounded,
+    6.97 d of a 7 d window read "7.0 d of 7" on a window it does not cover."""
+    return f"{math.floor(seconds / (_DAY_S / 10)) / 10:.1f} d"
 
 
 def _ago(seconds: float) -> str:
@@ -182,7 +213,8 @@ def window_coverage(
     ends long before ``now``, and its window value would be P&L over stale days.
 
     ``label`` states the real span: the window alone when the data covers all of it
-    ("30 d"), the data's own span when it starts inside the window ("6.9 d of 30"), or
+    ("30 d"), the data's own span, floored to a tenth, when it starts inside the window
+    ("6.9 d of 30"; fold-2: rounded, 6.97 d read "7.0 d of 7"), or
     where the data ends ("data ends 35.0 d ago"). ``whole_window`` is True only for
     the first.
     """
@@ -211,7 +243,7 @@ def window_coverage(
     elif reaches_back:
         label = f"{window_d} d"
     else:
-        label = f"{_days(span)} of {window_d}"
+        label = f"{_days_short(span)} of {window_d}"
     return {
         "first_ts": first_ts,
         "last_ts": last_ts,
@@ -242,6 +274,30 @@ def covered_window_pnl_cents(
     if not coverage["covered"]:
         return None, coverage
     return pnl_window_cents(history, current_equity_cents, window_seconds, now_s), coverage
+
+
+def state_window_pnl_cents(
+    state: dict[str, Any], window_seconds: float, now_s: float
+) -> tuple[int | None, dict[str, Any]]:
+    """A book's Wk / Mo from its parsed state (``DashboardDataReader.read_paper_states``):
+    :func:`covered_window_pnl_cents` over its WHOLE series (a value ledger's
+    ``full_series``, whose ``pnl_history`` is the 64-point sparkline; a tracker's
+    ``pnl_history``), its writer judged by the book's own ``cadence``
+    (:func:`sibyl.monitoring.books.writer_stopped`). The one rule for the portal's
+    paper_trading row and ``sibyl paper status`` (R1 fold-2: the CLI ran the uncovered
+    window on the sparkline, so a capped book read Wk == Mo)."""
+    from sibyl.monitoring.books import CONTINUOUS, writer_stopped
+
+    history = state.get("full_series") or state.get("pnl_history") or []
+    cadence = state.get("cadence") or CONTINUOUS
+    now_dt = datetime.fromtimestamp(now_s, UTC)
+    return covered_window_pnl_cents(
+        history,
+        int(state.get("equity_cents") or 0),
+        window_seconds,
+        now_s,
+        writer_stopped=lambda last: writer_stopped(cadence, last, now_dt),
+    )
 
 
 def history_coverage(history: list[Any]) -> dict[str, Any]:

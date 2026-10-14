@@ -17,6 +17,8 @@ Now every windowed metric carries ``coverage{first_ts, n_points, truncated, ...}
 from __future__ import annotations
 
 import json
+import math
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -550,3 +552,242 @@ class TestPages:
         assert '"mo — (not covered: " + _verdict.moUncovered.join(", ") + ")"' in text
         assert "wkUncovered: [], moUncovered: []," in text
         assert "books' history <" not in text
+
+
+# ---------------------------------------------------------------------------
+# Fold-2 MUST 1: a ts no datetime can show is unparseable, and never raises
+# ---------------------------------------------------------------------------
+
+#: The epochs a datetime can show, a day inside its own range at each end.
+LO = datetime(1, 1, 2, tzinfo=UTC).timestamp()
+HI = datetime(9999, 12, 30, tzinfo=UTC).timestamp()
+#: The workflow critic's row: an epoch-MILLISECOND ts, which reads as the year 57755.
+EPOCH_MS = 1_760_436_000_000
+
+BAD_VARIANTS = ("epoch_ms_last", "epoch_ms_mid", "nan_first", "inf_str_last", "huge_int_last")
+
+
+def _with_bad(hist: list[dict], variant: str) -> list[dict]:
+    """``hist`` with one row a datetime cannot show, where the workflow critic put it."""
+    last_s = pnl_history.row_ts_epoch(hist[-1])
+    mid_s = pnl_history.row_ts_epoch(hist[len(hist) // 2])
+    assert last_s is not None and mid_s is not None
+    at, row = {
+        "epoch_ms_last": (len(hist), {"ts": (last_s + 30) * 1000.0, "equity_cents": 1}),
+        "epoch_ms_mid": (len(hist) // 2, {"ts": mid_s * 1000.0, "equity_cents": 1}),
+        "nan_first": (0, {"ts": float("nan"), "equity_cents": 1}),
+        "inf_str_last": (len(hist), {"ts": "inf", "equity_cents": 1}),
+        "huge_int_last": (len(hist), {"ts": 10**400, "equity_cents": 1}),
+    }[variant]
+    out = list(hist)
+    out.insert(at, row)
+    return out
+
+
+class TestUnrepresentableTs:
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            EPOCH_MS,
+            float(EPOCH_MS),
+            str(EPOCH_MS),
+            float("nan"),
+            "nan",
+            float("inf"),
+            "-inf",
+            10**400,
+            math.nextafter(HI, math.inf),
+            math.nextafter(LO, -math.inf),
+        ],
+    )
+    def test_a_ts_no_datetime_can_show_is_unparseable(self, raw: Any):
+        assert pnl_history.row_ts_epoch({"ts": raw, "equity_cents": 1}) is None
+
+    def test_the_representable_range_is_pinned_at_both_ends(self):
+        """Each end parses AND formats: the oldest / newest sample is shown as a date."""
+        assert pnl_history.row_ts_epoch({"ts": HI}) == HI
+        assert pnl_history.row_ts_epoch({"ts": LO}) == LO
+        cov = pnl_history.history_coverage(
+            [{"ts": LO, "equity_cents": 1}, {"ts": HI, "equity_cents": 2}]
+        )
+        assert cov["first_ts"] == "0001-01-02T00:00:00+00:00"
+        assert cov["last_ts"] == "9999-12-30T00:00:00+00:00"
+        # The legacy numeric shape, epoch SECONDS, still parses.
+        assert pnl_history.row_ts_epoch({"ts": 1_760_436_000}) == 1_760_436_000.0
+
+    @pytest.mark.parametrize("variant", BAD_VARIANTS)
+    def test_one_bad_row_changes_no_coverage(self, variant: str):
+        """The fold-1 regression: _sample_bounds formatted every newer row, so one
+        epoch-ms ts raised "year 57755 is out of range" out of every reader."""
+        hist = _rows(300, 12 * DAY, end_s=NOW_S - 60)
+        bad = _with_bad(hist, variant)
+        for window in (7 * DAY, 30 * DAY):
+            assert pnl_history.window_coverage(
+                bad, window, NOW_S, writer_stopped=_stopped
+            ) == pnl_history.window_coverage(hist, window, NOW_S, writer_stopped=_stopped)
+        assert pnl_history.history_coverage(bad) == pnl_history.history_coverage(hist)
+        assert pnl_history.covered_window_pnl_cents(
+            bad, 5, 7 * DAY, NOW_S, writer_stopped=_stopped
+        ) == pnl_history.covered_window_pnl_cents(hist, 5, 7 * DAY, NOW_S, writer_stopped=_stopped)
+
+
+ROUTE_BAD_VARIANTS = ("epoch_ms_mid", "epoch_ms_last", "nan_first", "huge_int_last")
+
+
+class TestABadTsTakesNoReaderDown:
+    @pytest.mark.parametrize("variant", ROUTE_BAD_VARIANTS)
+    def test_a_halted_book_stays_listed_when_another_books_history_has_a_bad_ts(
+        self, client: Any, root: Path, variant: str
+    ):
+        """The workflow critic's drive_halt.py, through the route: one epoch-ms ts in
+        NHL's history made /api/portal/halts/active answer no halts while a kill
+        switch was TRIGGERED (the fold-1 regression, fail-open on a safety surface)."""
+        _write(root, "nhl", _tracker(_with_bad(_now_rows(300, 12 * DAY), variant)))
+        econ = _tracker(_now_rows(300, 12 * DAY))
+        econ["kill_switch"] = {"triggered": True, "reason": "test halt"}
+        _write(root, "economics", econ)
+        body = client.get("/api/portal/halts/active").json()
+        assert [(h["strategy"], h["halt_type"]) for h in body["halts"]] == [("Economics", "auto")]
+        assert body["count"] == 1
+
+    # The critic's three rows. Not a 401-digit int: /api/trading ships the last row's raw
+    # ts as last_pnl_ts, which orjson cannot encode (a serializer limit, not the parse).
+    @pytest.mark.parametrize("variant", ("epoch_ms_mid", "epoch_ms_last", "nan_first"))
+    def test_every_reader_of_the_states_keeps_both_books(
+        self, client: Any, root: Path, variant: str
+    ):
+        """drive_badts.py / drive_badts2.py: paper_trading answered rows=[], /api/trading
+        and /api/portal/risk/series 500'd, and /metrics dropped every heartbeat gauge."""
+        clean = _now_rows(300, 12 * DAY)
+        _write(root, "nhl", _tracker(_with_bad(clean, variant), equity=clean[-1]["equity_cents"]))
+        _write(root, "economics", _tracker(_now_rows(300, 12 * DAY)))
+        body = client.get("/api/portal/paper_trading").json()
+        assert "error" not in body
+        rows = {r["domain"]: r for r in body["rows"]}
+        assert sorted(rows) == ["economics", "nhl"]
+        # The bad row is unparseable: NHL's week reads as its clean history's.
+        assert rows["nhl"]["wk_coverage"]["label"] == "7 d"
+        assert isinstance(rows["nhl"]["wk_pnl_cents"], int)
+        trading = client.get("/api/trading")
+        assert trading.status_code == 200
+        assert sorted(s["domain"] for s in trading.json()) == ["economics", "nhl"]
+        series = client.get("/api/portal/risk/series?days=30")
+        assert series.status_code == 200
+        assert sorted(s["strategy"] for s in series.json()["strategies"]) == ["economics", "nhl"]
+        metrics = client.get("/metrics")
+        assert set(re.findall(r'heartbeat_age_seconds\{[^}]*book="([^"]+)"', metrics.text)) == {
+            "economics",
+            "nhl",
+        }
+
+
+# ---------------------------------------------------------------------------
+# Fold-2 MUST 2: a ledger's whole NAV series stays on the server
+# ---------------------------------------------------------------------------
+
+
+def _ledger(n: int, span_s: float, *, end_s: float) -> dict[str, Any]:
+    """A value ledger: ``n`` NAV points over ``span_s`` ending at ``end_s``."""
+    step = span_s / (n - 1)
+    return {
+        "cash": 1_000.0,
+        "holdings": {},
+        "nav_history": [
+            {
+                "date": "d",
+                "ts": datetime.fromtimestamp(end_s - (n - 1 - i) * step, UTC).isoformat(),
+                "nav": 25_000.0 + i,
+            }
+            for i in range(n)
+        ],
+        "realized_cents": 0,
+        "model_dir": "models/equities_v7",
+    }
+
+
+class TestFullSeriesStaysOnTheServer:
+    def test_no_client_payload_ships_a_ledgers_whole_nav_series(self, client: Any, root: Path):
+        """/api/trading and /api/portal/live shipped every value ledger's whole NAV
+        series (up to 512 rows); no client code reads it."""
+        from sibyl.monitoring.portal_routes import _reset_live_composite_cache
+
+        _write(root, "equities_30d", _ledger(200, 40 * DAY, end_s=time.time() - 3 * 3_600))
+        _reset_live_composite_cache()
+        trading = {s["book"]: s for s in client.get("/api/trading").json()}
+        assert "equities_30d" in trading
+        assert "full_series" not in trading["equities_30d"]
+        live = {s["book"]: s for s in client.get("/api/portal/live").json()["trading"]}
+        assert "equities_30d" in live
+        assert "full_series" not in live["equities_30d"]
+        for path in ("/api/trading", "/api/portal/live", "/api/portal/paper_trading"):
+            assert "full_series" not in client.get(path).text, path
+        # The server still reads it: the ledger's month runs on its whole series.
+        row = {r["book"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}[
+            "Equities 30d"
+        ]
+        assert row["mo_coverage"]["label"] == "30 d"
+
+
+# ---------------------------------------------------------------------------
+# Fold-2 MUST 3: `sibyl paper status` is the portal's row
+# ---------------------------------------------------------------------------
+
+
+class TestCliRowIsThePortalRow:
+    def test_the_cli_row_states_wk_and_mo_as_the_portal_does(self, client: Any, root: Path):
+        """`cli/paper_cli._state_to_row` says "Same shape as the /api/portal/paper_trading
+        row"; it ran the uncovered window on a ledger's 64-point sparkline, so a capped
+        live book read Wk == Mo == 9999 and a dead one Wk == Mo == 0."""
+        from sibyl.cli.paper_cli import _state_to_row
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _write(root, "nhl", _tracker(_rows(10_000, 6.9 * DAY, end_s=time.time() - 30)))
+        _write(root, "mlb", _tracker(_rows(500, 20 * DAY, end_s=time.time() - 35 * DAY)))
+        _write(root, "economics", _tracker(_now_rows(30 * 24 + 2, (30 * 24 + 1) * 3_600.0)))
+        _write(root, "equities_30d", _ledger(200, 40 * DAY, end_s=time.time() - 3 * 3_600))
+        portal = {r["book"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}
+        cli = {
+            r["book"]: r for r in map(_state_to_row, DashboardDataReader(root).read_paper_states())
+        }
+        assert sorted(cli) == sorted(portal)
+        values = ("wk_pnl_cents", "mo_pnl_cents")
+        assert {b: [r[k] for k in values] for b, r in cli.items()} == {
+            b: [r[k] for k in values] for b, r in portal.items()
+        }
+        for book, row in portal.items():
+            for key in ("wk", "mo"):
+                for field in ("label", "covered", "whole_window", "first_ts", "last_ts"):
+                    assert cli[book][f"{key}_coverage"][field] == row[f"{key}_coverage"][field], (
+                        book,
+                        key,
+                        field,
+                    )
+        assert portal["NHL"]["wk_coverage"]["label"] == "6.9 d of 7"
+        assert portal["MLB"]["mo_coverage"]["label"] == "data ends 35.0 d ago"
+        assert portal["Equities 30d"]["mo_coverage"]["label"] == "30 d"
+
+
+# ---------------------------------------------------------------------------
+# Fold-2 SHOULD 5: a span short of its window never reads as the whole of it
+# ---------------------------------------------------------------------------
+
+
+class TestShortSpanLabel:
+    def test_a_span_short_of_the_window_never_reads_as_the_whole_of_it(self):
+        """economics' Wk read covered=False labelled "7.0 d of 7" (6.97 d rounded up)."""
+        value, cov = pnl_history.covered_window_pnl_cents(
+            _rows(10_000, 6.97 * DAY), 1, 7 * DAY, NOW_S, writer_stopped=_stopped
+        )
+        assert value is None and cov["covered"] is False
+        assert cov["label"] == "6.9 d of 7"
+
+    def test_the_floor_is_at_the_tenth_exactly(self):
+        for span_s, label in ((6.9 * DAY, "6.9 d of 30"), (6.9 * DAY - 1, "6.8 d of 30")):
+            cov = pnl_history.window_coverage(
+                _rows(10_000, span_s), 30 * DAY, NOW_S, writer_stopped=_stopped
+            )
+            assert cov["label"] == label, span_s
+
+    def test_a_retained_history_span_has_no_window_and_is_rounded(self):
+        """Max DD / Sharpe state the data's own span; there is no window to fall short of."""
+        assert pnl_history.history_coverage(_rows(100, 6.97 * DAY))["label"] == "7.0 d"

@@ -187,7 +187,20 @@ def weekday_writer_stale(mtime: float, now_dt: datetime) -> bool:
 def writer_stopped(cadence: str, last_write_s: float, now_dt: datetime) -> bool:
     """Whether a writer of ``cadence`` has missed its cadence by ``now_dt``: the one
     rule behind the risk envelope's ``stale_books`` (K2) and the right edge of every
-    windowed metric (R1 fold-1), so a book is never stale on one and fresh on the other."""
+    windowed metric (R1 fold-1).
+
+    One rule, two clocks: K2 passes the state FILE's mtime, the windows pass the
+    history's LAST SAMPLE. They agree only while every write appends a sample (on gmk
+    they did for 17 of 17 books with samples, mtime minus last sample 0 s, vrp 0.2 s;
+    tau, 2026-10-14T15:43Z). Known splits:
+
+    * ``scripts/paper_vrp.py``'s failed-cycle path saves the state with no new sample,
+      so its mtime moves on while its last sample does not: K2 can read it fresh while
+      its windows say the data ended.
+    * ``paper-trading.html``'s hero has a third rule (``state_age_s`` over 900 s, or
+      7200 s for an equities book while the market is closed), which reads the value
+      ledgers stale while this rule reads them fresh.
+    """
     if cadence == WEEKDAY_DAILY:
         return weekday_writer_stale(last_write_s, now_dt)
     return now_dt.timestamp() - last_write_s > STALE_AFTER_S[cadence]

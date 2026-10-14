@@ -2340,12 +2340,14 @@ def _summarize_trading_pnl_history(
 ) -> list[dict[str, Any]]:
     """Return ``states`` with each book's bulk ``pnl_history`` replaced by the two
     scalars the ``/api/trading`` consumers need (``last_pnl_ts`` +
-    ``day_open_equity_cents``). Never mutates the input dicts (read_paper_states
-    is cached)."""
+    ``day_open_equity_cents``), and a value ledger's ``full_series`` (its whole NAV
+    series, read only by the server's Wk / Mo) dropped (R1 fold-2). Never mutates the
+    input dicts (read_paper_states is cached)."""
     if now is None:
         now = datetime.now(UTC)
     out: list[dict[str, Any]] = []
     for s in states:
+        s = {k: v for k, v in s.items() if k != "full_series"}
         hist = s.get("pnl_history")
         if not isinstance(hist, list):
             out.append(s)

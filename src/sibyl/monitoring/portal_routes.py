@@ -5695,32 +5695,21 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # collapsed all windows to the all-time figure).
             import time as _t
 
-            from sibyl.monitoring.books import CONTINUOUS, writer_stopped
-            from sibyl.monitoring.pnl_history import covered_window_pnl_cents
+            from sibyl.monitoring.pnl_history import state_window_pnl_cents
             from sibyl.positions import nav as navmod
 
             now_s = _t.time()
-            now_dt = datetime.fromtimestamp(now_s, UTC)
-            cadence = s.get("cadence") or CONTINUOUS
-            # A value ledger's pnl_history is its 64-point sparkline; its windows run
-            # on the whole NAV series (R1 fold-1). A tracker's is its whole history.
-            window_history = s.get("full_series") or pnl_history
 
             def _pnl_window(
-                seconds: int, history: list[Any] = window_history, cadence: str = cadence
+                seconds: int, state: dict[str, Any] = s
             ) -> tuple[int | None, dict[str, Any]]:
                 # R1: None when the retained history cannot cover the window (a
                 # PnLTracker keeps 10,000 samples, ~6.9 d), never the first sample's
                 # fallback that made Wk == Mo, and None when the book's writer stopped
                 # (fold-1: a dead book's frozen equity is not a covered $0); the
-                # coverage says why.
-                return covered_window_pnl_cents(
-                    history,
-                    equity,
-                    seconds,
-                    now_s,
-                    writer_stopped=lambda last: writer_stopped(cadence, last, now_dt),
-                )
+                # coverage says why. A value ledger's windows run on its whole NAV
+                # series. One rule with `sibyl paper status` (fold-2).
+                return state_window_pnl_cents(state, seconds, now_s)
 
             # Day P&L uses the canonical NY-midnight-anchored computation (the
             # single SoT the Live page + portal.js also use), NOT a rolling-24h

@@ -220,8 +220,10 @@ def fee_audit(
 
 
 def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
-    """Same shape as the /api/portal/paper_trading row, derived locally."""
-    from sibyl.monitoring.pnl_history import pnl_window_cents
+    """Same shape as the /api/portal/paper_trading row, derived locally. Wk / Mo are
+    the portal's own (``pnl_history.state_window_pnl_cents``): None, with the coverage
+    saying why, when the history cannot cover the window (R1 fold-2)."""
+    from sibyl.monitoring.pnl_history import pnl_window_cents, state_window_pnl_cents
 
     equity = int(state.get("equity_cents") or 0)
     initial = int(state.get("initial_equity_cents") or 0)
@@ -231,6 +233,8 @@ def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
     def _pnl_window(seconds: int) -> int:
         return pnl_window_cents(pnl_history, equity, seconds, now_s)
 
+    wk_pnl, wk_cov = state_window_pnl_cents(state, 7 * 24 * 3600, now_s)
+    mo_pnl, mo_cov = state_window_pnl_cents(state, 30 * 24 * 3600, now_s)
     return {
         "book": state.get("label") or state.get("version") or state.get("file"),
         "domain": state.get("domain") or "",
@@ -240,8 +244,10 @@ def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
         "realized_pnl_cents": int(state.get("realized_pnl_cents") or 0),
         "unrealized_pnl_cents": int(state.get("unrealized_pnl_cents") or 0),
         "day_pnl_cents": _pnl_window(24 * 3600),
-        "wk_pnl_cents": _pnl_window(7 * 24 * 3600),
-        "mo_pnl_cents": _pnl_window(30 * 24 * 3600),
+        "wk_pnl_cents": wk_pnl,
+        "mo_pnl_cents": mo_pnl,
+        "wk_coverage": wk_cov,
+        "mo_coverage": mo_cov,
         "n_positions": int(state.get("open_positions") or 0),
         "kill_switch_active": state.get("kill_switch_latch") is True,
         # The book's tri-state status (B1 fold-4): HALTED, ARMED, unknown or "no kill
@@ -299,6 +305,12 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
             color = "green" if c > 0 else "red"
             return f"[{color}]{sign}${c / 100:,.2f}[/{color}]"
 
+        def fmt_window(c: int | None, cov: dict[str, Any] | None) -> str:
+            # An uncovered window prints its coverage, never a number (R1 fold-2).
+            if c is None:
+                return f"[dim]— {(cov or {}).get('label', '')}[/dim]"
+            return fmt_pnl(c)
+
         status = r.get("kill_switch_status") or "unknown"
         status_text = (
             "[red]HALTED[/red]"
@@ -317,8 +329,8 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
             str(r["model_id"] or "-"),
             f"${r['nav_cents'] / 100:,.2f}",
             fmt_pnl(r["day_pnl_cents"]),
-            fmt_pnl(r["wk_pnl_cents"]),
-            fmt_pnl(r["mo_pnl_cents"]),
+            fmt_window(r["wk_pnl_cents"], r.get("wk_coverage")),
+            fmt_window(r["mo_pnl_cents"], r.get("mo_coverage")),
             str(r["n_positions"]),
             f"{sharpe:.2f}" if sharpe is not None else "—",
             f"{max_dd:.1f}" if max_dd is not None else "—",
