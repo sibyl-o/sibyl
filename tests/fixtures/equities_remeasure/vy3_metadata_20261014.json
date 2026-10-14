@@ -1,0 +1,28 @@
+{
+  "domain": "equities",
+  "mode": "cross_sectional",
+  "target": "cross_sectional_rank_252d",
+  "n_features": 60,
+  "target_horizon_days": 252,
+  "model_type": "lambdarank",
+  "train_years": 2,
+  "val_years": 3,
+  "test_months": 12,
+  "n_estimators": 500,
+  "use_boruta": true,
+  "metrics": {
+    "rank_ic": 0.05557,
+    "rank_ic_ir": 0.9353,
+    "n_periods": 50,
+    "basis": "shared_calendar_cross_section",
+    "artifact_trained_on_basis": "shared_calendar_cross_section",
+    "artifact_scored_on_basis": "shared_calendar_cross_section"
+  },
+  "trained_at": "2026-10-12T21:19:20.234485+00:00",
+  "random_state": 42,
+  "best_iteration": 1,
+  "use_early_stopping": true,
+  "lgbm_deterministic": false,
+  "injected_adopted_features": [],
+  "build_sha": null
+}

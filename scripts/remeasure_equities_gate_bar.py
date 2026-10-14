@@ -15,12 +15,17 @@ Pre-registration: declared 2026-10-14 ~19:50Z, before any run, in the operator h
               metrics.rank_ic_ir (the two may come from different seeds)
     failures  a FAILED draw (a train error, an empty train set) is reported, never
               re-rolled; more than 1 failure stops the run with no bar
+    PG input  the recipe injects no PG-adopted features (vy3 recorded
+              ``injected_adopted_features: []``): their VALUES are computed from PG at
+              train time, not frozen. A draw that injects any stops the run with no bar;
+              one that does not record the list is INVALID
 
 One subcommand per operator step:
 
     freeze  (S2) copy the live store to <dir>/store, write <dir>/store.sha256 in
             sha256sum format (``cd <dir>/store && sha256sum -c ../store.sha256``
-            checks it independently), make the copied files read-only
+            checks it independently), make the copied files, the manifest and
+            freeze.json read-only
     repeat  (S4) seed 42 twice; byte-compare the determinism artifacts;
             <out-root>/repeatability.json
     run     (S5) the 8 seeds; <out-root>/draws.jsonl, summary.json, the per-seed table
@@ -30,9 +35,12 @@ One subcommand per operator step:
 Each draw is a FRESH ``sibyl train equities`` process (the recipe flags plus --seed,
 --equities-data-dir, --data-end-date, --lgbm-deterministic, --no-register), so a crash
 is one FAILED draw rather than a dead driver, and no state crosses draws. Before every
-draw and after the last, the store is re-verified against the manifest and the code
-identity (git HEAD, any local change to src/ or the lock, library versions) must be the
-one recorded at the start; either moving stops the run with no bar.
+draw and after the last, the store is re-verified against the manifest, the manifest
+must be the one the run opened with (its sha256), and the code identity must be the one
+recorded at the start; any of them moving stops the run with no bar. The code identity is
+git HEAD, any local change under IDENTITY_PATHS (src/, configs/, the lock, the two
+drivers), the library versions, and VS-10's ENV_PINS (the price feed and the registry
+backend), which every draw's environment is pinned to.
 
 THE CWD SANDBOX. The trainer reads FRED macro from the CWD-relative ``data/equities``
 (``equity_feature_assembly``: ``MacroDataProvider(data_dir="data/equities")``), not from
@@ -40,19 +48,23 @@ THE CWD SANDBOX. The trainer reads FRED macro from the CWD-relative ``data/equit
 the CWD (``EquitiesModelTrainer._dump_training_panel``). Run from the repo root, a draw
 would read live macro and overwrite the live panel the DL retrain consumes. Each draw
 runs in ``<out-root>/_cwd``: every top-level entry of the repo and of ``data/`` is a
-symlink to the real one, except ``data/equities``, whose entries link into the frozen
-store, minus the file the trainer writes, which lands in the sandbox.
+symlink to the real one, except ``models`` (not linked, so a draw sees no live models/:
+the recipe needs none, and a CWD-relative read of one fails loudly) and
+``data/equities``, whose entries link into the frozen store, minus the file the trainer
+writes, which lands in the sandbox.
 
-NEVER: write under ``<repo>/models`` (an out-root there is refused, so neither
-``models/equities_v7/metadata.json`` nor the draw series is reachable; the trainer's live
-draw-series hook only fires under ``<repo>/models``), register a model, retry a draw, or
-train a seed outside the list. Setting the bar in metadata is a later, reviewed PR.
+NEVER: write under ``<repo>/models`` or the live ``<repo>/data/equities`` (an out-root
+under either is refused, so neither ``models/equities_v7/metadata.json`` nor the draw
+series nor the live store is reachable; the trainer's live draw-series hook only fires
+under ``<repo>/models``), register a model, retry a draw, or train a seed outside the
+list. Setting the bar in metadata is a later, reviewed PR.
 
 EXIT CODES
     0  freeze: copied and verified; repeat: byte-identical; run: a bar was computed
-    1  refused or broken: manifest mismatch, out-root exists or is under models/, no
-       passing repeatability record, the store or the code moved mid-run, an artifact
-       contradicts the flags it was trained with
+    1  refused or broken: manifest mismatch, out-root exists or is under models/ or the
+       live data/equities, no passing repeatability record, the store, its manifest or
+       the code moved mid-run, an artifact contradicts the flags it was trained with or
+       does not record its injected features
     2  repeat: not identical or a draw failed; run: finished without a bar
 """
 
@@ -102,14 +114,19 @@ STORE_NAME = "store"
 # Files the trainer writes relative to its CWD's data/equities: never linked into the
 # sandbox, so the write lands in the sandbox instead of the frozen store.
 TRAINER_CWD_WRITES: tuple[str, ...] = ("training_panel.parquet",)
-# The code a draw runs: the trainer's tree, the lock, and the two drivers.
+# The code a draw runs: the trainer's tree, the configs it can read, the lock, and the
+# two drivers. Deliberately not the whole repo (VS-10's environment_manifest scope): an
+# untracked file any session or daemon drops elsewhere would break an overnight run.
 IDENTITY_PATHS: tuple[str, ...] = (
     "src",
+    "configs",
     "pyproject.toml",
     "uv.lock",
     "scripts/remeasure_equities_gate_bar.py",
     "scripts/run_equities_paired_retrain.py",
 )
+# The top-level repo entries the sandbox does not link (build_sandbox).
+SANDBOX_UNLINKED: tuple[str, ...] = ("data", "models")
 LIBRARIES: tuple[str, ...] = (
     "lightgbm",
     "xgboost",
@@ -273,6 +290,7 @@ def freeze(src: Path, dest: Path) -> dict[str, Any]:
         )
     for p in store_files(store).values():
         p.chmod(0o444)
+    manifest.chmod(0o444)
     end = derive_data_end_date(store)
     record = {
         "prereg": PREREG,
@@ -285,6 +303,7 @@ def freeze(src: Path, dest: Path) -> dict[str, Any]:
         "frozen_at": _now(),
     }
     _write_json(dest / "freeze.json", record, exclusive=True)
+    (dest / "freeze.json").chmod(0o444)
     return record
 
 
@@ -307,7 +326,8 @@ def derive_data_end_date(store: Path) -> dict[str, Any]:
 
 
 def code_identity(repo_root: Path) -> dict[str, Any]:
-    """git HEAD, any local change to IDENTITY_PATHS (bytes included), library versions."""
+    """git HEAD, any local change to IDENTITY_PATHS (bytes included), library versions,
+    and VS-10's ENV_PINS (an unset pin is recorded as None)."""
 
     def git(*args: str) -> str:
         return subprocess.run(
@@ -349,12 +369,19 @@ def code_identity(repo_root: Path) -> dict[str, Any]:
         "python": platform.python_version(),
         "python_executable": sys.executable,
         "libraries": libs,
+        "env": {k: os.environ.get(k) for k in _paired().ENV_PINS},
     }
 
 
 def child_env(repo_root: Path, identity: dict[str, Any]) -> dict[str, str]:
-    """The draw imports THIS tree's src, and is exec-pinned to its sha when clean."""
+    """The draw imports THIS tree's src, is exec-pinned to its sha when clean, and gets
+    exactly the ENV_PINS the identity recorded (an unset pin is removed)."""
     env = dict(os.environ)
+    for key, value in identity["env"].items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     src = str(repo_root / "src")
     env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     if identity["dirty"]:
@@ -381,10 +408,11 @@ def subprocess_runner(argv: list[str], cwd: Path, env: dict[str, str], log_path:
 
 def build_sandbox(repo_root: Path, store: Path, dest: Path) -> Path:
     """A CWD that resolves every relative path the way ``repo_root`` does, except
-    ``data/equities``, which resolves into the frozen store (module docstring)."""
+    ``data/equities``, which resolves into the frozen store, and ``models``, which does
+    not resolve at all (module docstring)."""
     dest.mkdir()
     for entry in sorted(repo_root.iterdir()):
-        if entry.name != "data":
+        if entry.name not in SANDBOX_UNLINKED:
             (dest / entry.name).symlink_to(entry)
     data = dest / "data"
     data.mkdir()
@@ -407,6 +435,12 @@ def check_out_root(out_root: Path, repo_root: Path, store: Path) -> Path:
         raise Refusal(
             f"{root} is under {models}: research draws never go there (models/equities_v7 "
             "and the draw series' live hook both live under it)"
+        )
+    live = (repo_root / "data" / "equities").resolve()
+    if root == live or live in root.parents:
+        raise Refusal(
+            f"{root} is under the live data/equities {live}: the store the fleet trains on "
+            "never holds research draws"
         )
     frozen = store.resolve()
     if root == frozen or frozen in root.parents:
@@ -470,6 +504,11 @@ def read_draw(out_dir: Path, seed: int, build_sha: str | None) -> dict[str, Any]
         wrong.append(f"lgbm_deterministic={meta.get('lgbm_deterministic')!r}")
     if metrics.get("basis") != EXPECTED_BASIS:
         wrong.append(f"metrics.basis={metrics.get('basis')!r} (pre-registered {EXPECTED_BASIS})")
+    # Never read as a vacuous (): a draw that does not say what it injected from PG cannot
+    # show it injected nothing (summarize refuses a bar on any injected feature).
+    injected = meta.get("injected_adopted_features")
+    if not isinstance(injected, list) or not all(isinstance(n, str) for n in injected):
+        wrong.append(f"injected_adopted_features={injected!r} (not a list of names)")
     if wrong:
         return {"status": "INVALID", "reason": "; ".join(wrong)}
     ic, ir = _finite(metrics.get("rank_ic")), _finite(metrics.get("rank_ic_ir"))
@@ -487,7 +526,7 @@ def read_draw(out_dir: Path, seed: int, build_sha: str | None) -> dict[str, Any]
         "best_iteration": meta.get("best_iteration"),
         "n_features": meta.get("n_features"),
         "build_sha": meta.get("build_sha"),
-        "injected_adopted_features": meta.get("injected_adopted_features"),
+        "injected_adopted_features": injected,
     }
 
 
@@ -558,9 +597,16 @@ class Session:
 
     def check_unmoved(self) -> None:
         try:
-            verify_store(self.store, self.manifest)
+            manifest_sha = verify_store(self.store, self.manifest)
         except Refusal as exc:
             raise IntegrityError(f"the frozen store moved mid-run: {exc}") from exc
+        # A store rewritten together with its manifest still verifies against itself; the
+        # run is bound to the manifest it opened with.
+        if manifest_sha != self.manifest_sha256:
+            raise IntegrityError(
+                f"the frozen store moved mid-run: {self.manifest} is not the manifest the run "
+                f"opened with (sha256 {self.manifest_sha256} -> {manifest_sha})"
+            )
         now = code_identity(self.repo_root)
         if now != self.identity:
             raise IntegrityError(
@@ -634,19 +680,21 @@ def summarize(draws: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "bar": None,
         "no_bar_reason": None,
     }
-    adopted = {tuple(d.get("injected_adopted_features") or ()) for d in ok}
-    if n_failed > MAX_FAILED_DRAWS:
+    injecting = [d for d in ok if d["injected_adopted_features"]]
+    if injecting:
+        names = sorted({n for d in injecting for n in d["injected_adopted_features"]})
+        summary["no_bar_reason"] = (
+            f"{len(injecting)} of {len(draws)} draws injected PG-adopted features (seeds "
+            f"{[d['seed'] for d in injecting]}: {names}); the pre-registration requires "
+            "none, because their values are computed from PG at train time, not frozen"
+        )
+    elif n_failed > MAX_FAILED_DRAWS:
         summary["no_bar_reason"] = (
             f"{n_failed} of {len(draws)} draws failed (> {MAX_FAILED_DRAWS}): stop and "
             "report before setting any bar"
         )
     elif n_not_run or not ok:
         summary["no_bar_reason"] = f"{n_not_run} draws not run, {len(ok)} completed"
-    elif len(adopted) > 1:
-        summary["no_bar_reason"] = (
-            "the PG-injected adopted features differ across draws, so the draws did not "
-            "share their inputs"
-        )
     else:
         best_ic = max(ok, key=lambda d: d["rank_ic"])
         best_ir = max(ok, key=lambda d: d["rank_ic_ir"])
@@ -739,7 +787,9 @@ def check_repeatability(path: Path, s: Session) -> str:
     if rec.get("data_end_date") != s.data_end_date:
         problems.append(f"checked at data_end_date {rec.get('data_end_date')}")
     if rec.get("code_identity") != s.identity:
-        problems.append("checked on a different code identity (sha, local changes or libraries)")
+        problems.append(
+            "checked on a different code identity (sha, local changes, libraries or env pins)"
+        )
     if problems:
         raise Refusal(f"{path} does not license this run: {'; '.join(problems)}")
     return sha256_file(path)
@@ -757,8 +807,13 @@ def cmd_run(s: Session, repeatability: Path) -> int:
     draws: list[dict[str, Any]] = []
     for seed in PREREG_SEEDS:
         label = f"seed_{seed}"
+        injected = [d["label"] for d in draws if d.get("injected_adopted_features")]
         if s.failed > MAX_FAILED_DRAWS:
             draws.append(s.not_run(label, seed, f"stopped after {s.failed} failed draws"))
+            continue
+        if injected:
+            why = f"stopped: {injected[0]} injected PG-adopted features, so no bar is possible"
+            draws.append(s.not_run(label, seed, why))
             continue
         draws.append(s.draw(label, seed))
     s.check_unmoved()
