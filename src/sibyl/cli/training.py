@@ -863,6 +863,11 @@ def _train_equities(
     pretrain_only: bool = False,
     pretrain_window_days: int = 30,
     val_years: int | None = None,
+    seed: int | None = None,
+    data_dir: str | None = None,
+    data_end_date: str | None = None,
+    lgbm_deterministic: bool = False,
+    register: bool = True,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
@@ -964,6 +969,22 @@ def _train_equities(
         import dataclasses
 
         config = dataclasses.replace(config, val_years=val_years)
+    # Run pins for repeatable K-seed measurements (the gate-bar re-measure). Same
+    # placement as val_years, for the same reason. Each is applied only when given,
+    # so an invocation without them builds the config it always built.
+    run_pins: dict[str, Any] = {}
+    if seed is not None:
+        run_pins["random_state"] = seed
+    if data_dir is not None:
+        run_pins["data_dir"] = data_dir
+    if data_end_date is not None:
+        run_pins["data_end_date"] = data_end_date
+    if lgbm_deterministic:
+        run_pins["lgbm_deterministic"] = True
+    if run_pins:
+        import dataclasses
+
+        config = dataclasses.replace(config, **run_pins)
 
     console.print("[bold green]Sibyl Train[/] -- Equities domain")
     if preset:
@@ -979,6 +1000,17 @@ def _train_equities(
         console.print("  [bold yellow]v8 Alpha:[/] residualize + rank_norm + meta_features + PBO")
     console.print(f"  Universe:   [cyan]{config.universe_file or 'default'}[/]")
     console.print(f"  Features:   [cyan]{config.feature_allowlist_file or 'default'}[/]")
+    # Printed only when pinned, so a run without the pins logs what it always logged.
+    if seed is not None:
+        console.print(f"  Seed:       [cyan]{config.random_state}[/]")
+    if data_dir is not None:
+        console.print(f"  Data dir:   [cyan]{config.data_dir}[/]")
+    if data_end_date is not None:
+        console.print(f"  Data end:   [cyan]{config.data_end_date}[/]")
+    if lgbm_deterministic:
+        console.print(f"  LGBM deterministic: [cyan]{config.lgbm_deterministic}[/]")
+    if not register:
+        console.print("  Registry:   [cyan]skipped (--no-register)[/]")
     console.print()
     trainer = EquitiesModelTrainer(config=config)
 
@@ -1015,6 +1047,8 @@ def _train_equities(
     console.print(table)
     console.print(f"\n[green]Artifacts saved to {output_dir}[/]")
 
+    if not register:
+        return
     _auto_register_model(output_dir, "equities", metrics)
 
     # Multi-horizon shadow (#37): when --multi-horizon was set, walk
@@ -1173,6 +1207,11 @@ def train_impl(
     use_mev_features: bool = False,
     min_feature_importance: float = 0.005,
     horizons: str | None = None,
+    seed: int | None = None,
+    equities_data_dir: str | None = None,
+    data_end_date: str | None = None,
+    lgbm_deterministic: bool = False,
+    no_register: bool = False,
 ) -> None:
     """Implementation of the 'train' command."""
     # `--horizons 21,42,63` (equities multi-horizon sibling training, #37).
@@ -1355,6 +1394,11 @@ def train_impl(
             rank_normalize=rank_normalize,
             use_meta_features=use_meta_features,
             val_years=val_years,
+            seed=seed,
+            data_dir=equities_data_dir,
+            data_end_date=data_end_date,
+            lgbm_deterministic=lgbm_deterministic,
+            register=not no_register,
         )
         if bayesian and not pretrain_only:
             _train_bayesian("equities", output_dir=output, test_mode=bayesian_test)
