@@ -6,7 +6,12 @@ a ``PR`` chat-action with ``payload={pr_url, dispatch_id, ...}``. The
 operator taps ✅ Merge / ❌ Close in Telegram (→ confirm/deny). This
 consumer (run every 60s via ``sibyl chatops consume``) then:
 
-- **confirmed** → ``gh pr merge <n> --squash`` (GitHub auto-deletes remote)
+- **confirmed** → :func:`sibyl.monitoring.merge_gate.gated_merge` — the SAME gated
+  merge as the dashboard's merge button (PR-S): refused inside a merge quiet window
+  or without an allowlisted PANEL-VERDICT for the PR's current head, and otherwise
+  merged only through ``scripts/safe-merge.sh`` pinned to that head with an explicit
+  ``--repo``. A refusal spawns no merge; it is recorded as the action's error, and
+  the operator confirms again later (nothing retries a merge on its own).
 - **denied**    → ``gh pr close <n> --delete-branch``
 
 and marks the action consumed so a retry never double-acts.
@@ -17,19 +22,25 @@ safe-path + green PRs merge silently inside the worker (complement mode).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
 import subprocess
 from collections.abc import Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sibyl.chat_ops.actions import ChatAction, ChatActions
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from sibyl.monitoring.merge_gate import MergeResult
 
 logger = logging.getLogger(__name__)
 
 # A gh runner returns (returncode, stdout, stderr).
 GhRunner = Callable[[list[str]], "tuple[int, str, str]"]
+# A merger merges one PR number behind the gates and says what happened.
+Merger = Callable[[int], "MergeResult"]
 
 _PR_NUM_RE = re.compile(r"/pull/(\d+)")
 
@@ -43,6 +54,13 @@ def _default_gh_runner(args: list[str]) -> tuple[int, str, str]:
         check=False,
     )
     return proc.returncode, proc.stdout or "", proc.stderr or ""
+
+
+def _gated_merger(pr: int) -> MergeResult:
+    """The dashboard's own gated merge, run to completion from this sync consumer."""
+    from sibyl.monitoring.merge_gate import gated_merge
+
+    return asyncio.run(gated_merge(pr))
 
 
 def _pr_number(payload: dict[str, Any]) -> str | None:
@@ -80,15 +98,17 @@ def consume_pending_prs(
     *,
     chat_actions: ChatActions | None = None,
     gh_runner: GhRunner | None = None,
+    merger: Merger | None = None,
 ) -> dict[str, int]:
     """Process all consumable PR actions. Returns counts per outcome."""
     chat_actions = chat_actions or ChatActions()
     gh_runner = gh_runner or _default_gh_runner
+    merger = merger or _gated_merger
 
     counts = {"merged": 0, "closed": 0, "errors": 0}
     for action in chat_actions.consumable(kinds=["PR"]):
         try:
-            outcome = _process_pr(action, gh_runner)
+            outcome = _process_pr(action, gh_runner, merger)
             chat_actions.mark_consumed(action.action_id, outcome=outcome)
             if outcome.get("merged"):
                 counts["merged"] += 1
@@ -108,7 +128,7 @@ def consume_pending_prs(
     return counts
 
 
-def _process_pr(action: ChatAction, gh_runner: GhRunner) -> dict[str, Any]:
+def _process_pr(action: ChatAction, gh_runner: GhRunner, merger: Merger) -> dict[str, Any]:
     """Apply one consumable PR action via gh. Raises on a missing PR number."""
     payload = action.payload or {}
     pr = _pr_number(payload)
@@ -145,28 +165,22 @@ def _process_pr(action: ChatAction, gh_runner: GhRunner) -> dict[str, Any]:
             return {"merged": True, "already": True, "pr": pr}
         if state == "CLOSED":
             raise RuntimeError(f"cannot merge PR {pr}: it is already CLOSED")
-        # Update the PR branch onto its base before merging. A needs-human PR
-        # that waited while the loop merged others drifts BEHIND main; without
-        # this, `gh pr merge` fails the moment the branch is behind/conflicted.
-        # update-branch resolves a clean drift (no-op if already current); a
-        # genuine conflict it can't auto-resolve surfaces as a clear
-        # needs-manual-rebase error rather than a bare merge failure.
-        rc_u, out_u, err_u = gh_runner(["pr", "update-branch", pr])
-        if rc_u != 0 and "conflict" in f"{out_u}\n{err_u}".lower():
-            raise RuntimeError(
-                f"PR {pr} has conflicts update-branch can't auto-resolve — needs manual rebase"
-            )
-        # No --delete-branch (GitHub auto-deletes the remote on merge; avoids
-        # the local-branch-delete failure when run from a worktree).
-        rc, out, err = gh_runner(["pr", "merge", pr, "--squash"])
-        if rc != 0:
-            raise RuntimeError(f"gh pr merge {pr} failed (rc={rc}): {(err or out)[:200]}")
+        # The gated merge, never a bare `gh pr merge` (PR-S). No `gh pr update-branch`
+        # first: it pushes a new head, which no panel verdict names, so the gate would
+        # refuse it after mutating the PR. A PR behind main is refused by safe-merge
+        # or GitHub, and that refusal is the recorded error.
+        result = merger(int(pr))
+        if result.refused is not None:
+            raise RuntimeError(f"PR {pr} merge refused: {result.refused}")
+        if not result.merged:
+            raise RuntimeError(f"gated merge of PR {pr} failed: {result.message[:200]}")
         logger.warning(
-            "PR action %d CONFIRMED by %s → merged %s",
+            "PR action %d CONFIRMED by %s → merged %s at %s",
             action.action_id,
             action.resolved_by or "unknown",
             pr,
+            result.head[:7],
         )
-        return {"merged": True, "pr": pr, "resolved_by": action.resolved_by}
+        return {"merged": True, "pr": pr, "head": result.head, "resolved_by": action.resolved_by}
 
     raise RuntimeError(f"unexpected status {action.status!r} for PR action {action.action_id}")

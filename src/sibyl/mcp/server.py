@@ -107,7 +107,20 @@ async def _get(path: str, params: dict[str, Any] | None = None) -> Any:
 async def _post(path: str, body: dict[str, Any] | None = None) -> Any:
     async with _client() as c:
         r = await c.post(path, json=body or {})
-        r.raise_for_status()
+        try:
+            r.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            # A refusal's reason is the body's ``detail`` (a weather clear-killswitch
+            # 409 names the path to use instead); the bare status line would drop it.
+            try:
+                detail = r.json().get("detail")
+            except Exception:  # noqa: BLE001 - not JSON: keep httpx's own message
+                detail = None
+            if not detail:
+                raise
+            raise httpx.HTTPStatusError(
+                f"{exc}\ndetail: {detail}", request=exc.request, response=exc.response
+            ) from None
         return r.json()
 
 

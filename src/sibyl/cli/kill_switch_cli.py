@@ -7,6 +7,7 @@ from rich.console import Console
 from rich.table import Table
 
 from sibyl.monitoring.strategy_kill_switch import (
+    WeatherClearRefused,
     check_all,
     clear_halt,
     is_halted,
@@ -65,8 +66,13 @@ def clear_cmd(
     strategy: str = typer.Argument(..., help="Strategy name (e.g. put_write, funding_harvest)"),
     reason: str = typer.Option("operator_cleared", "--reason"),
 ) -> None:
-    """Clear a strategy's halt flag. Operator ack required."""
-    ok = clear_halt(strategy, reason=reason)
+    """Clear a strategy's halt flag. Operator ack required. A weather book is refused
+    (``clear_halt`` itself refuses it; the message names the path to use instead)."""
+    try:
+        ok = clear_halt(strategy, reason=reason)
+    except WeatherClearRefused as exc:
+        console.print(f"[red]{exc}[/]")
+        raise typer.Exit(1) from None
     if ok:
         console.print(f"[green]cleared halt for {strategy}[/]")
     else:

@@ -141,6 +141,70 @@ def _resolve_paper_state_path(strategy: str) -> Path | None:
     return None
 
 
+#: The weather books (``scripts/check_r3.py``'s ``BOOKS``, pinned to it by a test):
+#: (book, ledger domain, the checkpoint its config names). :func:`clear_halt` never
+#: clears a weather book's kill switch, whoever calls it (the dashboard and MCP, Slack
+#: ``/sibyl resume``, ``sibyl kill-switches clear``, the halt scrubber): a daily-limit
+#: trip resets through #2501's gated path, and any other weather trip or halt is an
+#: operator's decision, made by hand. There is no override.
+WEATHER_BOOKS: tuple[tuple[str, str, str], ...] = (
+    ("paper-weather", "weather", "paper_state_weather_v2.json"),
+    ("paper-weather-ensemble", "weather_ensemble", "paper_weather_ensemble_state.json"),
+)
+#: #2501's gated reset: it finds each book from the unit that runs it, rebases at the
+#: tracker's equity, and stops and starts a unit only if it was active. It resets only
+#: a ``drawdown`` / ``daily_loss`` trip after the book's day rolls; it keeps every other
+#: trip for an operator and never reads a ``data/kill_switches/*.halted`` file.
+WEATHER_RESET_PATH = "scripts/paper_killswitch_daily_reset.py (run it with --dry-run first)"
+
+
+def _identifier_forms(name: str) -> set[str]:
+    """``paper-weather-ensemble`` / ``paper_weather_ensemble_state.json`` -> its spellings."""
+    s = name.strip().lower().replace("-", "_").removesuffix(".json")
+    forms = {s, s.removeprefix("paper_")}
+    forms |= {f.removesuffix("_state") for f in forms}
+    forms |= {f.removeprefix("state_") for f in forms}
+    return {f for f in forms if f}
+
+
+def weather_book_for(strategy: str) -> str | None:
+    """The weather book a kill-switch identifier names, or None.
+
+    Matched on every spelling the dashboard sends (a book name, its ledger domain, the
+    ``paper_<x>`` key form, the checkpoint stem, in any case and with ``-`` or ``_``)
+    and, failing closed, on any identifier that says ``weather``. That second rule also
+    covers every checkpoint ``_resolve_paper_state_path`` could reach for a weather
+    book: it builds the file name from the identifier, so the identifier says it too.
+    """
+    asked = _identifier_forms(strategy)
+    for book, domain, checkpoint in WEATHER_BOOKS:
+        if asked & (
+            _identifier_forms(book) | _identifier_forms(domain) | _identifier_forms(checkpoint)
+        ):
+            return book
+    if any("weather" in form for form in asked):
+        return "a weather book"
+    return None
+
+
+class WeatherClearRefused(RuntimeError):
+    """:func:`clear_halt` refused a weather book; ``str(exc)`` says what to do instead."""
+
+
+def weather_clear_refusal(strategy: str) -> str | None:
+    """Why :func:`clear_halt` refuses ``strategy``'s kill switch, or None."""
+    book = weather_book_for(strategy)
+    if book is None:
+        return None
+    return (
+        f"refused: {strategy!r} is {book if book.startswith('a ') else 'the ' + book + ' book'}, "
+        "whose kill switch is never cleared by clear_halt (the dashboard, MCP, Slack and "
+        "the CLI all refuse). A daily drawdown / daily-loss trip resets through #2501's "
+        f"gated path, {WEATHER_RESET_PATH}; any other weather trip or halt file is an "
+        "operator's decision, made by hand."
+    )
+
+
 def is_halted(strategy: str) -> bool:
     return _halt_path(strategy).exists()
 
@@ -183,7 +247,15 @@ def clear_halt(strategy: str, reason: str = "operator_cleared") -> bool:
          button looked functional but didn't reset state.
 
     This function now clears BOTH. Returns True if anything was cleared.
+
+    Raises :class:`WeatherClearRefused` for a weather book (:data:`WEATHER_BOOKS`, or any
+    identifier that says "weather") before touching any file: this is the one choke
+    point every clear path goes through (PR-S).
     """
+    refusal = weather_clear_refusal(strategy)
+    if refusal is not None:
+        logger.warning("kill-switch clear refused: %s — %s", strategy, refusal)
+        raise WeatherClearRefused(refusal)
     cleared_anything = False
 
     # 1. Halt file (manual halts).

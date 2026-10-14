@@ -49,6 +49,50 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   dead `/api/architect/*` backend remains unused. Renaming a page slug means
   updating file-stem tooling too (the hourly `dashboard_visual_audit.py` globs
   page file stems).
+- **The three irreversible buttons are gated (PR-S, 2026-10-09; critic M5/M6).** Each
+  refusal is a 409 with the reason, and every gate fails CLOSED.
+  - `POST /api/portal/clear-killswitch` refuses the weather books
+    (`strategy_kill_switch.WEATHER_BOOKS`, pinned by test to `check_r3.BOOKS` and to the
+    configs' checkpoints) in any spelling, and any name containing "weather". The
+    refusal lives in `clear_halt` itself (raises `WeatherClearRefused`, no override), so
+    every clear path refuses: the dashboard (asks first, so it spends no rate limit),
+    MCP (through the dashboard), Slack `/sibyl resume`, `sibyl kill-switches clear`, and
+    the halt scrubber (`scripts/clear_stale_halts.py`, which skips the book). A daily
+    drawdown / daily-loss trip resets through #2501's
+    `scripts/paper_killswitch_daily_reset.py`, which keeps every other trip for an
+    operator and never reads a `.halted` file; the rest is an operator decision.
+  - **Quiet windows are checked at the spawn, with look-ahead** (round 1): on entry
+    AND again immediately before safe-merge / `gh run rerun` is spawned, refusing too
+    when `now + worst case` (merge 90 s `MERGE_WORST_CASE`, rerun 30 s
+    `_RERUN_WORST_CASE`) reaches a window, so no action straddles an opening.
+  - `POST /api/portal/prs/{n}/merge` refuses inside the quiet windows
+    (`merge_windows.py`: 12:30–17:00Z daily; Sun 20:00 – Mon 04:30 America/New_York,
+    wall clock), on a head that is not a full 40-hex sha (never `--match-head-commit ""`),
+    within `_MERGE_COOLDOWN_S` (30 s, 429) of the button's last attempt (a gate refusal
+    spends none), and without a `PANEL-VERDICT: MERGEABLE` for the current head, judged by
+    the merge predicate's own `panel_verdict_for_head`. **`SIBYL_PANEL_AUTHORS` must be
+    in `/etc/sibyl/env`** (the dashboard unit's `EnvironmentFile`, and the ChatOps
+    consumer's cron line sources it; the `.claude/settings.local.json` route in
+    `docs/CI_GATES.md` is for Claude sessions and reaches neither), then a
+    `sibyl-dashboard` restart; unset, every merge is refused. It then merges only
+    through `scripts/safe-merge.sh <n> -- --match-head-commit <head> --delete-branch
+    --repo sibyl-o/sibyl` (an explicit `--repo` keeps `gh pr merge` from deleting a local
+    branch in, or switching and pulling, the production checkout). All of it is
+    `gated_merge` in `merge_gate.py`, which the ChatOps-confirmed merge
+    (`dispatch/pr_merge_consumer.py`) also calls: a refusal there is the action's
+    recorded error, and it no longer runs `gh pr update-branch` (that pushes a head no
+    verdict names). The worker's safe-path automerge (`dispatch/automerge.py`) is a
+    separate, ungated path.
+  - `POST /api/portal/cicd/run/{id}/rerun-failed` refuses inside the quiet windows,
+    while any run is not yet completed (one `gh run list --status` query per busy state,
+    plus the newest 50 runs where any status but `completed` counts), and for
+    `_RERUN_HOLD_S` (120 s) after a re-run was attempted — one CI run at a time on the
+    shared runners. The hold (and the merge cooldown) is `action_hold.py`: a file under
+    `<data>/dashboard_holds/` read and claimed under an exclusive `fcntl` lock, so it
+    binds every process and worker (gmk's ExecStart has no `--workers` today, observed
+    2026-10-09). Once `gh run rerun` is spawned, every outcome (success, timeout,
+    cancellation, a transport failure, a gh error) keeps the hold, measured from the
+    spawn; only a refusal before the spawn or a spawn that failed to start releases it.
 
 ## Incident management (`incident_*.py`, 15 modules)
 
