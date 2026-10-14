@@ -864,17 +864,18 @@ def test_codex_effort_passes_through_supported_tiers():
 
 
 def test_codex_effort_passes_probed_low_through():
-    # Probed 2026-09-15, one `codex exec -m gpt-6-astra -c model_reasoning_effort=low`:
-    # rc=0. Clamping a value the model accepts is the #1431 shape — a leg running at an
-    # effort nobody asked for, with nothing printed anywhere.
+    # Probed 2026-10-14, one `codex exec -m gpt-6-luna -c model_reasoning_effort=low`:
+    # rc=0 (as gpt-6-astra did on 2026-09-15). Clamping a value the model accepts is the
+    # #1431 shape — a leg running at an effort nobody asked for, with nothing printed anywhere.
     assert server._codex_effort("low") == "low"
 
 
 def test_codex_effort_maps_sub_low_semantics_to_the_probed_floor():
-    # Both were PROBED on 2026-09-15 and rejected with a 400 — "minimal" by the model
-    # ("Unsupported value: 'minimal' is not supported with the 'gpt-6-astra' model"), "off"
-    # by the param schema — so neither can be passed through. They get the cheapest rung the
-    # model does accept, not the dearer "medium" they used to be raised to.
+    # Neither can be passed through. "minimal" is rejected with a 400 by the model (gpt-6-luna,
+    # probed 2026-10-14: "Unsupported value: 'minimal' is not supported with the 'gpt-6-luna'
+    # model"); "off" by the param schema (probed 2026-09-15). They get the cheapest rung the
+    # panel deliberately uses, "low" — not luna's newly accepted "none" (a review leg with no
+    # reasoning is a separate decision), and not the dearer "medium" they used to be raised to.
     assert server._codex_effort("minimal") == "low"
     assert server._codex_effort("off") == "low"
 
@@ -962,9 +963,13 @@ def test_probed_constants_are_pinned_not_merely_subset_checked():
     # A subset check can be satisfied by WIDENING the licence: adding an unprobed value to
     # _CODEX_ACCEPTED_EFFORTS, or a new key onto an already-probed value, reddens nothing
     # above. Both constants are policy, so both are pinned literally. The accepted set is the
-    # model's own list, verbatim from its 400: "Supported values are: 'low', 'medium',
-    # 'high', 'xhigh', and 'max'". Changing either is then a deliberate, visible act.
-    assert server._CODEX_ACCEPTED_EFFORTS == frozenset({"low", "medium", "high", "xhigh", "max"})
+    # model's own list, verbatim from gpt-6-luna's 400 (probed 2026-10-14): "Supported values
+    # are: 'none', 'low', 'medium', 'high', 'xhigh', and 'max'". Changing either is then a
+    # deliberate, visible act.
+    assert server._CODEX_PROBED_MODEL == "gpt-6-luna"
+    assert server._CODEX_ACCEPTED_EFFORTS == frozenset(
+        {"none", "low", "medium", "high", "xhigh", "max"}
+    )
     assert server._CODEX_EFFORT == {
         "max": "max",
         "xhigh": "xhigh",
@@ -976,22 +981,35 @@ def test_probed_constants_are_pinned_not_merely_subset_checked():
     }
 
 
-def test_codex_prompt_without_system_is_prompt_unchanged():
-    assert server._codex_prompt("", "just the question") == "just the question"
+def test_codex_prompt_without_system_is_notice_then_prompt():
+    out = server._codex_prompt("", "just the question")
+    assert out == f"{server._CODEX_INPUT_NOTICE}\n\njust the question"
 
 
 def test_codex_prompt_prepends_system_preamble():
     out = server._codex_prompt("be terse", "the question")
-    assert out == "<system>\nbe terse\n</system>\n\nthe question"
+    assert out == f"<system>\nbe terse\n\n{server._CODEX_INPUT_NOTICE}\n</system>\n\nthe question"
+
+
+def test_codex_prompt_says_the_payload_is_the_whole_input():
+    # 2026-10-14, the first two gpt-6-luna panels: the leg answered "I can't review PR #2558
+    # from this workspace: it is an empty scratch directory" and, on #2542, HOLD for the same
+    # reason. The scratch cwd is empty BY DESIGN (_codex_argv: read-only sandbox, --ephemeral,
+    # leg parity with the API legs); the model must be told so, every call, system or not.
+    for system in ("", "be terse"):
+        out = server._codex_prompt(system, "the payload")
+        assert "empty" in server._CODEX_INPUT_NOTICE and "complete" in server._CODEX_INPUT_NOTICE
+        assert server._CODEX_INPUT_NOTICE in out
+        assert out.endswith("the payload")
 
 
 def test_codex_argv_shape():
-    argv = server._codex_argv("/opt/homebrew/bin/codex", "gpt-6-astra", "max", "/tmp/s", "/tmp/o")
+    argv = server._codex_argv("/opt/homebrew/bin/codex", "gpt-6-luna", "max", "/tmp/s", "/tmp/o")
     assert argv == [
         "/opt/homebrew/bin/codex",
         "exec",
         "-m",
-        "gpt-6-astra",
+        "gpt-6-luna",
         "-s",
         "read-only",
         "--ephemeral",
@@ -1087,11 +1105,11 @@ def _openai_call(**overrides) -> str:
 
 
 def test_codex_respond_success_reads_last_message_file(monkeypatch):
-    _proc, calls = _install_codex(monkeypatch, answer="pong from astra\n")
-    assert _openai_call() == "pong from astra"
+    _proc, calls = _install_codex(monkeypatch, answer="pong from luna\n")
+    assert _openai_call() == "pong from luna"
     argv = calls["argv"]
     assert argv[0] == "/fake/bin/codex"
-    assert argv[argv.index("-m") + 1] == "gpt-6-astra"
+    assert argv[argv.index("-m") + 1] == "gpt-6-luna"
     assert "--ephemeral" in argv and "read-only" in argv and argv[-1] == "-"
     assert "model_reasoning_effort=max" in argv  # default effort
 
@@ -1099,7 +1117,10 @@ def test_codex_respond_success_reads_last_message_file(monkeypatch):
 def test_codex_respond_pipes_system_and_prompt_via_stdin(monkeypatch):
     proc, _calls = _install_codex(monkeypatch)
     _openai_call(system="be terse", prompt="the q")
-    assert proc.stdin_payload == b"<system>\nbe terse\n</system>\n\nthe q"
+    # The input notice reaches the WIRE, not just the helper (2026-10-14, gpt-6-luna).
+    assert proc.stdin_payload == (
+        f"<system>\nbe terse\n\n{server._CODEX_INPUT_NOTICE}\n</system>\n\nthe q".encode()
+    )
 
 
 def test_codex_respond_runs_in_isolated_scratch_cwd(monkeypatch):
@@ -1124,19 +1145,19 @@ def test_codex_respond_missing_binary_is_loud_error(monkeypatch):
 def test_codex_respond_nonzero_exit_reports_stderr_tail(monkeypatch):
     _install_codex(monkeypatch, returncode=1, stderr=b"error: not logged in\n", answer=None)
     out = _openai_call()
-    assert out == "[ERROR] OpenAI (gpt-6-astra) codex exit 1: error: not logged in"
+    assert out == "[ERROR] OpenAI (gpt-6-luna) codex exit 1: error: not logged in"
 
 
 def test_codex_respond_empty_output_on_success_is_error(monkeypatch):
     _install_codex(monkeypatch, answer=None)  # exit 0 but no last-message file
-    assert _openai_call() == "[ERROR] OpenAI (gpt-6-astra) empty response (exit 0)"
+    assert _openai_call() == "[ERROR] OpenAI (gpt-6-luna) empty response (exit 0)"
 
 
 def test_codex_respond_timeout_kills_and_reaps(monkeypatch):
     proc, calls = _install_codex(monkeypatch, delay=5.0)  # killpg raises -> .kill() fallback
     monkeypatch.setattr(server, "STREAM_TOTAL_TIMEOUT", 0.05)
     out = _openai_call()
-    assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-6-astra)")
+    assert "timed out" in out and out.startswith("[ERROR] OpenAI (gpt-6-luna)")
     assert calls["killpg"] == [(proc.pid, server.signal.SIGKILL)]
     assert proc.killed and proc.waited  # fallback fired, zombie reaped
 
@@ -1161,7 +1182,7 @@ def test_codex_respond_unexpected_error_reaps_process(monkeypatch):
     proc.communicate = boom
     out = _openai_call()
     assert out == (
-        "[ERROR] OpenAI (gpt-6-astra) codex request failed: RuntimeError: event loop hiccup"
+        "[ERROR] OpenAI (gpt-6-luna) codex request failed: RuntimeError: event loop hiccup"
     )
     assert proc.killed and proc.waited  # reaped on the unexpected-exception path too
 
@@ -1220,7 +1241,7 @@ def test_available_models_openai_present_iff_codex_on_path(monkeypatch):
 def test_openai_registry_row_is_keyless_subscription():
     env, _fn, default, cost = server._PROVIDERS["openai"]
     assert env is None
-    assert default == "gpt-6-astra"
+    assert default == "gpt-6-luna"
     assert cost == "subscription"
 
 
@@ -1229,7 +1250,7 @@ def test_status_payload_openai_has_no_key_fingerprint(monkeypatch):
     entry = server._status_payload()["providers"]["openai"]
     assert entry == {
         "cost": "subscription",
-        "default_model": "gpt-6-astra",
+        "default_model": "gpt-6-luna",
         "auth": "codex CLI (ChatGPT login)",
         "binary": "/fake/bin/codex",
     }

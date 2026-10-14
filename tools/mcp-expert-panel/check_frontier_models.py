@@ -26,7 +26,7 @@ _PROVIDERS = [
     # openai: intentionally absent — the leg runs on the codex CLI subscription, and this
     # auditor works by reading a provider's /models catalog (the documented reason for the
     # omission: docs/superpowers/specs/2026-08-04-panel-openai-codex-leg-design.md). What the
-    # leg actually sends is pinned PER CALL from server.py's OPENAI_DEFAULT (gpt-6-astra
+    # leg actually sends is pinned PER CALL from server.py's OPENAI_DEFAULT (gpt-6-luna
     # today); ~/.codex/config.toml is NOT authoritative for it, so refreshing this leg means
     # editing server.py, not the config.
     (
