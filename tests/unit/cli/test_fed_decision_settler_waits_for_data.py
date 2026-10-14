@@ -120,7 +120,7 @@ def build(monkeypatch):
     def _build(rows: list[tuple[str, float]]):
         store = _Store(rows)
         monkeypatch.setattr(MacroDataProvider, "load", lambda self: store.macro())
-        return factory._make_economics_settler(), store
+        return factory._make_economics_fred_reader(), store
 
     return _build
 
@@ -420,7 +420,7 @@ class TestTheObservationDayNamesItsBasis:
 
     def _settle(self, monkeypatch, macro: dict[str, pd.DataFrame], ids: set[str]):
         monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
-        return factory._make_economics_settler()(ids)
+        return factory._make_economics_fred_reader()(ids)
 
     # The 2026-07-29 meeting is effective 2026-07-30, and _FED_POST_MAX_GAP_DAYS is
     # 3 — so 2026-08-02 is the last day a post row may be dated and still resolve,
@@ -878,7 +878,7 @@ class TestCalendarGatesReportPending:
             }
         )
         monkeypatch.setattr(MacroDataProvider, "load", lambda self: {"CPIAUCSL": df})
-        settle = factory._make_economics_settler()
+        settle = factory._make_economics_fred_reader()
         cid = "KXCPI-26JUL-T0.3"
         result = settle({cid})
         assert result == [] and cid in result.pending

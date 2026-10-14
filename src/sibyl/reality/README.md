@@ -246,7 +246,7 @@ fills/positions record), not the market endpoint.
 * **Nothing runs this on a schedule yet.** No systemd unit, no CI job, no
   `sibyl doctor` column. Until one exists, every verdict above is a verdict that
   something must be asked for. That is ADR-031 §1.6 and it is not in this change.
-* **Economics is captured since 2026-10-12** (`_DETERMINATION_CAPTURE_DOMAINS` = weather + economics). Economics is in `_RESULT_RESOLVABLE_DOMAINS`, so its sweep reaches the capture; its settler still decides from FRED until it settles on the captured verdict (the follow-up). The backfill's 45-day window does not reach a contract settled before it (e.g. `KXGDP-26JUL30-T1.5`, settled 2026-07-31).
+* **Economics is captured since 2026-10-12** (`_DETERMINATION_CAPTURE_DOMAINS` = weather + economics). Economics is in `_RESULT_RESOLVABLE_DOMAINS`, so its sweep reaches the capture; since 2026-10-14 its settler settles on the captured verdict through `settleable` (`cli/factory._make_economics_settler`); FRED (`_make_economics_fred_reader`) is only the realized scalar and the agreement check. The backfill's 45-day window does not reach a contract settled before it (e.g. `KXGDP-26JUL30-T1.5`, settled 2026-07-31).
 * **No crypto determination is captured today, so no crypto scalar is stored today.**
   The column exists and the writer fills it, but the only caller of
   `LiveTrader._capture_venue_determinations` is `_sweep_forecast_domain`, which runs

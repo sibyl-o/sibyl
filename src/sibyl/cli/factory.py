@@ -5116,8 +5116,11 @@ def _read_fed_decision(macro: Any, meeting: Any) -> tuple[str, int | None, str]:
     )
 
 
-def _make_economics_settler():
-    """Settler for paper economics contracts.
+def _make_economics_fred_reader():
+    """OUR reading of an economics contract from FRED: the realized scalar, and the
+    agreement check against the venue. It does NOT decide the outcome any more; the venue
+    does (_make_economics_settler, 2026-10-14). Kept whole because its arithmetic is
+    the realized value the ledger records and the cross-check that names a disagreement.
 
     Handles four contract types via MacroDataProvider's FRED parquet:
       * KXCPI-{YY}{MON}-T{strike}     — MoM% threshold (CPIAUCSL)
@@ -5172,6 +5175,31 @@ def _make_economics_settler():
     parser = EconomicsContractParser()
     provider = MacroDataProvider()
 
+    def _month_pair(macro, series_id: str, year: int, month: int) -> tuple[float, float] | None:
+        """The data month's own observation and the month before it, or None.
+
+        Exact months, read by their stamps (FRED stamps a monthly row at the month's
+        start): a missing month, or a NaN in either, is None, never a neighbour.
+        """
+        from datetime import date
+
+        import pandas as _pd
+
+        df = (macro or {}).get(series_id)
+        if df is None or df.empty:
+            return None
+        prev_year, prev_month = (year, month - 1) if month > 1 else (year - 1, 12)
+        # Each row's day on the one named observation basis (_observation_day), never
+        # the zone the frame carries; NaT has no day and matches nothing.
+        stamps = df["timestamp"].map(lambda t: None if _pd.isna(t) else _observation_day(t))
+        rows = []
+        for y, m in ((year, month), (prev_year, prev_month)):
+            hit = df.loc[stamps == date(y, m, 1), "value"]
+            if len(hit) != 1 or _pd.isna(hit.iloc[0]):
+                return None
+            rows.append(float(hit.iloc[0]))
+        return rows[0], rows[1]
+
     def _series_has_data_for_month(macro, series_id: str, year: int, month: int) -> bool:
         """Confirm FRED parquet has a data point dated >= the data month start.
 
@@ -5187,7 +5215,8 @@ def _make_economics_settler():
             return False
         target = date(year, month, 1)
         latest_ts = df["timestamp"].iloc[-1]
-        return cast(bool, latest_ts.date() >= target)
+        # The same named basis as _month_pair, so the guard and the read agree on a day.
+        return cast(bool, _observation_day(latest_ts) >= target)
 
     # Once-per-day-per-(meeting, status) log stamps for the Fed reads: 45 open
     # rows at a 60s poll would otherwise print 45 lines a minute while waiting
@@ -5540,23 +5569,26 @@ def _make_economics_settler():
             if not _series_has_data_for_month(macro, series_id, year, month):
                 pending.add(cid)  # parquet stale — wait for daily ingest to refresh
                 continue
+            # Read the DATA month's own row and the month before it, never "the latest
+            # as of the release date": FRED stamps a monthly observation at its month's
+            # start, so a read as of the release returns the NEXT month's row once it
+            # exists, and a settle that waits for the venue's verdict can run after it
+            # does (#2540 panel: KXCPI-26SEP read 1.0% from October's row). And a MISSING
+            # month (BLS skipped October 2025's CPI in the shutdown) must yield nothing,
+            # not the neighbour's change: the guard above only proves a LATER row exists.
+            pair = _month_pair(macro, series_id, year, month)
+            if pair is None:
+                continue
+            curr, prev = pair
 
             if ctype == "payrolls":
                 # Strike is in thousands of jobs ADDED (MoM change), per
                 # Kalshi convention. PAYEMS is total nonfarm payrolls in
                 # thousands; change over 1 observation == jobs added.
-                change_k = MacroDataProvider.change_value(macro, "PAYEMS", release_date, lookback=1)
-                if change_k is None:
-                    continue
-                actual = change_k
+                actual = curr - prev
 
             else:  # cpi
                 # MoM% = (curr - prev) / prev * 100
-                curr = MacroDataProvider.latest_value(macro, "CPIAUCSL", release_date)
-                change = MacroDataProvider.change_value(macro, "CPIAUCSL", release_date, lookback=1)
-                if curr is None or change is None:
-                    continue
-                prev = curr - change
                 if prev == 0:
                     continue
                 # On CPIAUCSL's three-decimal indexes, in Decimal: a float quotient
@@ -5572,6 +5604,137 @@ def _make_economics_settler():
             settlements.append((cid, outcome_yes, actual))
 
         return _finish()
+
+    return _settle
+
+
+def _make_economics_settler(
+    db=None,
+    *,
+    now_fn: Callable[[], _dt.datetime] | None = None,
+    verdicts_fn: Callable[[list[str]], Any] | None = None,
+):
+    """Settler for paper economics contracts. THE OUTCOME IS THE VENUE'S, NOT OURS.
+
+    Each contract settles on Kalshi's own verdict, captured into venue_determination
+    by the economics sweep since #2538, under the one finality policy weather uses
+    (reality.determination_store.settleable: a finalized verdict at once, a
+    determined-only one after UNFINALIZED_MAX_WAIT, never one under review). FRED
+    no longer decides anything. Before this, the settler compared FRED's latest vintage
+    with our reading of the strike, and KXGDP-26JUL30-T1.5 settled YES here where the
+    venue finalized NO (expiration_value 1.5; #2533). Terms (#2533) fixed the rule; this
+    takes the verdict, which also settles on the venue's first print rather than a
+    revised vintage.
+
+    The FRED reader (_make_economics_fred_reader) still runs every sweep, for two
+    things only: the realized scalar the ledger records (the 3rd element; None when FRED
+    has not caught up), and the agreement check, a WARNING whenever our reading and the
+    venue's verdict disagree.
+
+    No verdict yet is PENDING, never guessed, until VENUE_SETTLEMENT_BOUND past the
+    end of the contract's resolution day (release_calendar.resolution_date: the day
+    by which its outcome is certainly known). Past that bound it is neither settled nor
+    pending, so the sweep's dead-letter accounting sees it; a contract with no
+    resolution day (unparseable, an unknown type) is unresolvable at once. A failed
+    verdict lookup holds EVERY id pending: the verdict was not read, so nothing was
+    learned. A venue "last fair price" settle goes to fractional, as for weather.
+
+    Returns a SettlementBatch of (contract_id, outcome, realized, settle_reason).
+    """
+    from datetime import UTC, datetime, timedelta
+
+    from sibyl.domains.economics.parser import EconomicsContractParser
+    from sibyl.domains.economics.release_calendar import resolution_date
+    from sibyl.reality.determination_store import (
+        past_venue_settlement_bound,
+        settleable,
+        venue_verdicts,
+    )
+
+    fred = _make_economics_fred_reader()
+    parser = EconomicsContractParser()
+
+    def _read_verdicts(tickers: list[str]) -> Any:
+        if verdicts_fn is not None:
+            return verdicts_fn(tickers)
+        return venue_verdicts(tickers, domain="economics", db=db)
+
+    def _now() -> _dt.datetime:
+        return now_fn() if now_fn is not None else datetime.now(UTC)
+
+    # Once per contract per settler: a contract waits for weeks on an hourly sweep.
+    _disagreement_logged: set[str] = set()
+    _unusable_logged: set[str] = set()
+
+    def _settle(position_ids: set[str]) -> SettlementBatch:
+        ids = sorted({str(c) for c in position_ids})
+        if not ids:
+            return SettlementBatch()
+        swept_at = _now()
+        verdicts = _read_verdicts(ids)
+        if verdicts.lookup_failed:
+            logger.warning(
+                "economics_settler: the venue verdict lookup failed; %d contract(s) held "
+                "pending (nothing was learned)",
+                len(ids),
+            )
+            return SettlementBatch(pending=ids)
+        try:
+            ours = fred(set(ids))
+        except Exception:
+            # Our reading is only the realized scalar and the cross-check; a failure
+            # must not block a verdict the venue has given.
+            logger.warning("economics_settler: the FRED reader raised", exc_info=True)
+            ours = SettlementBatch()
+        ours_by_cid = {str(item[0]): item for item in ours}
+
+        settlements: list[tuple[str, bool, float | None, str]] = []
+        pending: set[str] = set()
+        fractional: dict[str, int] = {}
+        for cid in ids:
+            decision = settleable(verdicts, cid, now=swept_at)
+            if decision is not None:
+                outcome, settle_reason = decision
+                mine = ours_by_cid.get(cid)
+                realized = None
+                if mine is not None and len(mine) > 2 and mine[2] is not None:
+                    realized = float(mine[2])
+                if mine is not None and bool(mine[1]) is not outcome:
+                    if cid not in _disagreement_logged:
+                        _disagreement_logged.add(cid)
+                        logger.warning(
+                            "economics_settler: %s — the venue settled %s; our FRED "
+                            "reading says %s (realized %s). The venue's verdict stands.",
+                            cid,
+                            "YES" if outcome else "NO",
+                            "YES" if mine[1] else "NO",
+                            realized,
+                        )
+                settlements.append((cid, outcome, realized, settle_reason))
+                continue
+            if cid in verdicts.fractional:
+                fractional[cid] = verdicts.fractional[cid]
+                continue
+            if (
+                cid in verdicts.contradictory or cid in verdicts.unreadable
+            ) and cid not in _unusable_logged:
+                # The venue answered, but not in a way anything may settle on: say so
+                # once, rather than wait silently for the bound (#2540 panel).
+                _unusable_logged.add(cid)
+                logger.warning(
+                    "economics_settler: %s — the venue's captures are %s; held until the "
+                    "bound, never settled on a guess",
+                    cid,
+                    "contradictory" if cid in verdicts.contradictory else "unreadable",
+                )
+            meta = parser.parse(cid)
+            day = resolution_date(meta.contract_type, meta.extra) if meta is not None else None
+            if day is None:
+                continue  # no day to wait to: unresolvable, not pending
+            day_end = datetime(day.year, day.month, day.day, tzinfo=UTC) + timedelta(days=1)
+            if past_venue_settlement_bound(day_end, swept_at) is False:
+                pending.add(cid)
+        return SettlementBatch(settlements, pending=pending, fractional=fractional)
 
     return _settle
 

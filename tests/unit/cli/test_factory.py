@@ -1340,7 +1340,7 @@ class TestEconomicsSettlerRateCuts:
 
         monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
 
-        settle = factory_mod._make_economics_settler()
+        settle = factory_mod._make_economics_fred_reader()
         result = settle({"KXRATECUTCOUNT-26DEC31-T2"})
 
         # 3rd element = the realized scalar (cut count) for ladder-CRPS scoring.
@@ -1371,7 +1371,7 @@ class TestEconomicsSettlerRateCuts:
 
         monkeypatch.setattr(_dt, "datetime", FakeDateTime)
 
-        settle = factory_mod._make_economics_settler()
+        settle = factory_mod._make_economics_fred_reader()
         result = settle({"KXRATECUTCOUNT-26DEC31-T1"})
 
         assert result == [], f"Expected no settlement before horizon, got {result}"
@@ -1402,7 +1402,7 @@ class TestEconomicsSettlerRateCuts:
             "KXLCPIMAXYOY-27-P3",
         }
 
-        settle = factory_mod._make_economics_settler()
+        settle = factory_mod._make_economics_fred_reader()
         result = settle(deferred_contracts)
 
         # All three must skip — none should appear in settlements.
@@ -1448,7 +1448,7 @@ class TestEconomicsSettlerGDP:
         from sibyl.domains.shared.macro_provider import MacroDataProvider
 
         monkeypatch.setattr(MacroDataProvider, "load", lambda self: macro)
-        return factory_mod._make_economics_settler()
+        return factory_mod._make_economics_fred_reader()
 
     def test_gdp_above_threshold_settles_yes(self, monkeypatch):
         # 23400 -> 23517 QoQ = +0.5%, annualized (1.005^4 - 1) ~= +2.02% >= 1.5
@@ -1516,6 +1516,23 @@ class TestEconomicsSettlerGDP:
         settle = self._patched_settler(monkeypatch, self._macro_with_cpi(300.0, float("nan")))
         assert settle({"KXCPI-26AUG-T0.2", "KXCPI-26AUG-T0.3"}) == []
 
+    def test_a_monthly_row_is_read_on_the_named_observation_basis(self, monkeypatch):
+        # Each row's observation day is read on ONE named basis (_observation_day,
+        # _FED_OBS_BASIS = INTERNAL_UTC; check_civil_day_basis), never the zone the
+        # frame happens to carry. Stamped 22:00 ET the evening before, these are the
+        # July and August rows (07-01 and 08-01 02:00Z); a bare `.dt.date` read them
+        # as June 30 and July 31 and settled nothing.
+        self._pin_today(monkeypatch, 2026, 9, 20)
+        stamps = pd.to_datetime(["2026-06-30 22:00", "2026-07-31 22:00"]).tz_localize(
+            "America/New_York"
+        )
+        macro = {"CPIAUCSL": pd.DataFrame({"timestamp": stamps, "value": [300.0, 300.6]})}
+        settle = self._patched_settler(monkeypatch, macro)
+        assert sorted(settle({"KXCPI-26AUG-T0.1", "KXCPI-26AUG-T0.2"})) == [
+            ("KXCPI-26AUG-T0.1", True, 0.2),
+            ("KXCPI-26AUG-T0.2", False, 0.2),
+        ]
+
     def test_cpi_on_the_strike_settles_no(self, monkeypatch):
         # 300.0 -> 300.6 is +0.2% MoM: "more than 0.2% (single-decimal)" is NO,
         # while T0.1 is YES. The old `>=` settled T0.2 YES.
@@ -1540,6 +1557,74 @@ class TestEconomicsSettlerGDP:
         self._pin_today(monkeypatch, 2026, 9, 20)
         settle = self._patched_settler(monkeypatch, self._macro_with_cpi(280.0, 280.7))
         assert settle({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", True, 0.3)]
+
+    def test_cpi_reads_its_own_month_once_the_next_has_landed(self, monkeypatch):
+        # A settle that waits for the venue can run after the NEXT month's row exists.
+        # KXCPI-26AUG is August's change (+0.3%), never September's (+1.0%) (#2540 panel).
+        self._pin_today(monkeypatch, 2026, 10, 20)
+        macro = {
+            "CPIAUCSL": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-07-01", "2026-08-01", "2026-09-01"]),
+                    "value": [300.0, 300.9, 303.909],
+                }
+            )
+        }
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXCPI-26AUG-T0.2"}) == [("KXCPI-26AUG-T0.2", True, 0.3)]
+
+    def test_payrolls_read_their_own_month_once_the_next_has_landed(self, monkeypatch):
+        self._pin_today(monkeypatch, 2026, 8, 10)
+        macro = {
+            "PAYEMS": pd.DataFrame(
+                {
+                    "timestamp": pd.to_datetime(["2026-05-01", "2026-06-01", "2026-07-01"]),
+                    "value": [160000.0, 160150.0, 160500.0],
+                }
+            )
+        }
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({"KXPAYROLLS-26JUN-T100000"}) == [("KXPAYROLLS-26JUN-T100000", True, 150.0)]
+
+    @pytest.mark.parametrize(
+        ("series", "cid", "stamps", "values"),
+        [
+            # The data month itself is missing (BLS skipped Oct-2025 CPI in the shutdown):
+            # no realized value, never July's change passed off as August's.
+            (
+                "CPIAUCSL",
+                "KXCPI-26AUG-T0.2",
+                ["2026-06-01", "2026-07-01", "2026-09-01"],
+                [300.0, 303.0, 306.0],
+            ),
+            # The month BEFORE is missing: no change over two months.
+            (
+                "CPIAUCSL",
+                "KXCPI-26AUG-T0.2",
+                ["2026-06-01", "2026-08-01", "2026-09-01"],
+                [300.0, 303.0, 306.0],
+            ),
+            (
+                "PAYEMS",
+                "KXPAYROLLS-26JUN-T100000",
+                ["2026-04-01", "2026-05-01", "2026-07-01"],
+                [159000.0, 160000.0, 160500.0],
+            ),
+            (
+                "PAYEMS",
+                "KXPAYROLLS-26JUN-T100000",
+                ["2026-04-01", "2026-06-01", "2026-07-01"],
+                [159000.0, 160150.0, 160500.0],
+            ),
+        ],
+    )
+    def test_a_missing_month_yields_no_realized_value(
+        self, monkeypatch, series, cid, stamps, values
+    ):
+        self._pin_today(monkeypatch, 2026, 10, 20)
+        macro = {series: pd.DataFrame({"timestamp": pd.to_datetime(stamps), "value": values})}
+        settle = self._patched_settler(monkeypatch, macro)
+        assert settle({cid}) == []
 
     def test_payrolls_on_the_strike_settles_no(self, monkeypatch):
         # "above 150000": a print of exactly 150k is NO.
