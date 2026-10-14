@@ -121,6 +121,7 @@ Direction: `T` = above, `B` = below. Fed decision actions: `H` = hold, `C` = cut
 | `features.py` | `EconomicsFeatureExtractor` -- 57 features across 12 groups |
 | `contract_generator.py` | `generate_paper_contracts()` -- upcoming macro event IDs |
 | `release_calendar.py` | `expected_release_date()` / `resolution_date()` -- when a contract's outcome is determined; one schedule for the settler and the live trader's past-date universe filter |
+| `venue_terms.py` | `published_value()` / `venue_outcome()` / `pricing_threshold()` / `published_cpi_change()` -- the venue's settlement TERMS (a `-T` strike is strict on the published value; `KXRATECUTCOUNT -T{N}` is exactly N), shared by the FRED reader's agreement check and the model's cut-point (#2533) |
 | `bayesian_expert.py` | `EconomicsBayesianExpert` -- regime-switching Stan model, online updating |
 | `bayesian_update_subscriber.py` | `BayesianUpdateSubscriber` -- SettlementBus subscriber for online regime learning |
 | `backtest.py` | `EconomicsBacktester` -- historical event replay with Brier/calibration/PnL scoring |
