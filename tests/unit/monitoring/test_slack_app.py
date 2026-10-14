@@ -200,6 +200,150 @@ class TestHaltResume:
 
 
 # ---------------------------------------------------------------------------
+# Honest halt answer (#2520 side finding): the halt file is written, but no
+# running trader reads it unless the key is one of four orchestrator keys.
+# The texts are pinned LITERALLY so a reworded or dropped note fails here.
+# The reader set itself is pinned by tests/unit/risk/test_halt_answers_honest.py.
+# ---------------------------------------------------------------------------
+
+_NO_READER_NOTE = (
+    "halt file written, but no running trader reads it: no effect on trading until PO6"
+)
+
+_READER_NOTES = {
+    "festina": (
+        "halt file written; only `sibyl festina execute` (it refuses live execution) "
+        "reads it. No book's trader reads it: no effect on any book until PO6"
+    ),
+    "basis_harvest": (
+        "halt file written; only the basis-harvest orchestrator (it skips its cycle) "
+        "reads it. No book's trader reads it: no effect on any book until PO6"
+    ),
+    "funding_harvest": (
+        "halt file written; only the funding-harvest orchestrator (it skips its cycle) "
+        "reads it. No book's trader reads it: no effect on any book until PO6"
+    ),
+    "put_write": (
+        "halt file written; only the put-write orchestrator (it skips its cycle) "
+        "reads it. No book's trader reads it: no effect on any book until PO6"
+    ),
+}
+
+
+def _capture_views(slack_app_module) -> dict:
+    """Register the REAL handlers on a fake bolt; return the view handlers."""
+    views: dict = {}
+
+    class FakeBolt:
+        def command(self, name):
+            return lambda fn: fn
+
+        def action(self, pattern):
+            return lambda fn: fn
+
+        def view(self, name):
+            def deco(fn):
+                views[name] = fn
+                return fn
+
+            return deco
+
+    slack_app_module._register_handlers(FakeBolt())
+    return views
+
+
+def _run_confirm_halt(slack_app_module, strategy: str, actor: str = "U0SLACK"):
+    import asyncio
+
+    handler = _capture_views(slack_app_module)["sibyl_confirm_halt"]
+    ack = AsyncMock()
+    client = AsyncMock()
+    body = {
+        "view": {"private_metadata": json.dumps({"strategy": strategy, "action": "halt"})},
+        "user": {"id": actor},
+    }
+    asyncio.run(handler(ack, body, client))
+    ack.assert_awaited_once()
+    return client
+
+
+class TestHaltAnswerIsHonest:
+    def test_result_says_no_running_trader_reads_the_file(self, slack_app_module):
+        result = slack_app_module.halt_strategy("momo_v3", actor="U0SLACK")
+        assert result["effect"] == "none"
+        assert result["note"] == _NO_READER_NOTE
+
+    def test_result_for_each_reader_key_names_its_only_reader(self, slack_app_module):
+        assert set(slack_app_module.STRATEGY_HALT_FILE_READERS) == set(_READER_NOTES)
+        for key, note in _READER_NOTES.items():
+            result = slack_app_module.halt_strategy(key, actor="U0SLACK")
+            assert result["effect"] == "orchestrator", key
+            assert result["note"] == note, key
+
+    def test_reader_key_match_is_exact(self, slack_app_module):
+        # gmk's filesystem is case-sensitive: ``Festina.halted`` is not the
+        # file ``is_halted("festina")`` reads, so it must not claim a reader.
+        result = slack_app_module.halt_strategy("Festina", actor="U0SLACK")
+        assert result["effect"] == "none"
+        assert result["note"] == _NO_READER_NOTE
+
+    def test_confirm_handler_posts_the_honest_text(
+        self, slack_app_module, isolated_data_dir, monkeypatch
+    ):
+        monkeypatch.setenv("SLACK_CHANNEL_OPS", "C0OPS")
+        client = _run_confirm_halt(slack_app_module, "momo_v3")
+        client.chat_postMessage.assert_awaited_once()
+        kwargs = client.chat_postMessage.await_args.kwargs
+        assert kwargs["channel"] == "C0OPS"
+        assert kwargs["text"] == (
+            ":warning: <@U0SLACK> /sibyl halt `momo_v3`: " + _NO_READER_NOTE + " "
+            "(reason: manual via slack actor=U0SLACK)"
+        )
+        assert "halted strategy" not in kwargs["text"]
+
+    def test_confirm_handler_posts_the_reader_note_for_a_reader_key(
+        self, slack_app_module, isolated_data_dir, monkeypatch
+    ):
+        monkeypatch.setenv("SLACK_CHANNEL_OPS", "C0OPS")
+        client = _run_confirm_halt(slack_app_module, "put_write")
+        kwargs = client.chat_postMessage.await_args.kwargs
+        assert kwargs["text"] == (
+            ":rotating_light: <@U0SLACK> /sibyl halt `put_write`: "
+            + _READER_NOTES["put_write"]
+            + " (reason: manual via slack actor=U0SLACK)"
+        )
+
+    def test_confirm_handler_still_writes_the_halt_file_and_audit(
+        self, slack_app_module, isolated_data_dir, monkeypatch
+    ):
+        # Control: the honest text must not change what the halt DOES.
+        monkeypatch.setenv("SLACK_CHANNEL_OPS", "C0OPS")
+        _run_confirm_halt(slack_app_module, "momo_v3")
+        halt_file = isolated_data_dir / "kill_switches" / "momo_v3.halted"
+        assert halt_file.exists()
+        assert json.loads(halt_file.read_text())["reason"] == "manual via slack actor=U0SLACK"
+        audit = (isolated_data_dir / "audit_trail.jsonl").read_text().splitlines()
+        entry = json.loads(audit[-1])
+        assert (entry["action"], entry["target"], entry["actor"]) == ("halt", "momo_v3", "U0SLACK")
+
+    def test_halt_modal_states_the_effect_before_confirm(self, slack_app_module):
+        view = slack_app_module.render_confirm_modal(
+            action="halt", strategy="momo_v3", callback_id="sibyl_confirm_halt"
+        )
+        assert f"*Effect:* {_NO_READER_NOTE}" in view["blocks"][0]["text"]["text"]
+        view = slack_app_module.render_confirm_modal(
+            action="halt", strategy="festina", callback_id="sibyl_confirm_halt"
+        )
+        assert f"*Effect:* {_READER_NOTES['festina']}" in view["blocks"][0]["text"]["text"]
+
+    def test_resume_modal_carries_no_halt_effect(self, slack_app_module):
+        view = slack_app_module.render_confirm_modal(
+            action="resume", strategy="momo_v3", callback_id="sibyl_confirm_resume"
+        )
+        assert "*Effect:*" not in view["blocks"][0]["text"]["text"]
+
+
+# ---------------------------------------------------------------------------
 # Recommendation resolve
 # ---------------------------------------------------------------------------
 

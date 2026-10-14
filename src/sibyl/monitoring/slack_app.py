@@ -9,8 +9,10 @@ Slash commands handled (see :func:`_register_handlers`):
 
 - ``/sibyl status`` — render NAV / day PnL / gross expo / open recs / kill
   switch summary by querying the dashboard API.
-- ``/sibyl halt <strategy>`` — open a confirmation modal; on submit, halt the
-  strategy via :mod:`sibyl.monitoring.strategy_kill_switch` and broadcast.
+- ``/sibyl halt <strategy>`` — open a confirmation modal; on submit, write the
+  strategy's halt file via :mod:`sibyl.monitoring.strategy_kill_switch` and
+  broadcast what it really does: no running trader reads that file unless the
+  key is one of :data:`STRATEGY_HALT_FILE_READERS` (no effect until PO6).
 - ``/sibyl resume <strategy>`` — same flow, clears the halt.
 - ``/sibyl approve <rec_id>`` / ``/sibyl reject <rec_id>`` — resolve a
   pending recommendation in :mod:`sibyl.monitoring.recommendations` and
@@ -71,6 +73,41 @@ REC_ACTION_RE = re.compile(r"^rec_(approve|reject)$")
 INCIDENT_ACTION_RE = re.compile(
     r"^incident_(ack|snooze_4h|snooze_24h|snooze_tomorrow|resolve|pin)$"
 )
+
+# ``/sibyl halt <key>`` writes ``data/kill_switches/<key>.halted``. These are
+# the ONLY keys whose halt file a process that trades reads (exact match: gmk's
+# filesystem is case-sensitive). No book's trader reads any of them: the
+# ``sibyl run`` books and the copy trader read only the per-domain data-quality
+# halt (via RiskManager), the OCaml DX traders read only the IPC halt.json
+# (ChatOps ``/halt``), and econ-MM / VRP / the Alpaca snapshot read no halt.
+# PO6 is the planned real wiring. Pinned by
+# ``tests/unit/risk/test_halt_answers_honest.py`` (AST tripwire over src/ and
+# scripts/): a new reader fails it, and these notes must be revisited.
+STRATEGY_HALT_FILE_READERS: dict[str, str] = {
+    "festina": "`sibyl festina execute` (it refuses live execution)",
+    "basis_harvest": "the basis-harvest orchestrator (it skips its cycle)",
+    "funding_harvest": "the funding-harvest orchestrator (it skips its cycle)",
+    "put_write": "the put-write orchestrator (it skips its cycle)",
+}
+HALT_NOTE_NO_READER = (
+    "halt file written, but no running trader reads it: no effect on trading until PO6"
+)
+
+
+def halt_effect(strategy: str) -> tuple[str, str]:
+    """``(effect, note)`` for a strategy halt file: what writing it really does.
+
+    ``effect`` is machine-readable: ``"none"`` (no process that trades reads
+    this key's file) or ``"orchestrator"`` (one orchestrator reads it; still
+    no book's trader does).
+    """
+    reader = STRATEGY_HALT_FILE_READERS.get(strategy)
+    if reader is None:
+        return "none", HALT_NOTE_NO_READER
+    return "orchestrator", (
+        f"halt file written; only {reader} reads it. "
+        "No book's trader reads it: no effect on any book until PO6"
+    )
 
 
 # Where the audit trail JSONL lives — same convention as recommendations.py.
@@ -391,8 +428,10 @@ def render_confirm_modal(
 
     Returns a Slack ``view`` dict suitable for ``client.views_open`` —
     private_metadata carries the strategy name through to the
-    ``view_submission`` handler.
+    ``view_submission`` handler. A halt modal states the halt's real effect
+    (:func:`halt_effect`) before the operator confirms.
     """
+    effect_line = f"*Effect:* {halt_effect(strategy)[1]}\n\n" if action == "halt" else ""
     return {
         "type": "modal",
         "callback_id": callback_id,
@@ -408,6 +447,7 @@ def render_confirm_modal(
                     "text": (
                         f"*Action:* `{action}`\n"
                         f"*Strategy:* `{strategy}`\n\n"
+                        f"{effect_line}"
                         "This will be broadcast to `#sibyl-ops` and recorded in "
                         "`data/audit_trail.jsonl`. Proceed?"
                     ),
@@ -477,18 +517,35 @@ def dashboard_url(slug: str) -> str:
 
 
 def halt_strategy(strategy: str, *, actor: str) -> dict[str, Any]:
-    """Trip the per-strategy kill switch + write audit. Returns a result dict."""
+    """Write the per-strategy halt file + audit. Returns a result dict.
+
+    ``halted`` is the halt FILE's state (``strategy_kill_switch.is_halted``),
+    not a trading effect: ``effect`` / ``note`` say what the file really does
+    (:func:`halt_effect`).
+    """
     from sibyl.monitoring import strategy_kill_switch as sks
 
     reason = f"manual via slack actor={actor}"
     sks.halt_file(strategy, reason)
     write_audit(actor=actor, action="halt", target=strategy, extra={"reason": reason})
+    effect, note = halt_effect(strategy)
     return {
         "ok": True,
         "strategy": strategy,
         "halted": True,
         "reason": reason,
+        "effect": effect,
+        "note": note,
     }
+
+
+def render_halt_post(result: dict[str, Any], *, actor: str) -> str:
+    """The ``#sibyl-ops`` broadcast for a confirmed ``/sibyl halt``: its real effect."""
+    emoji = ":warning:" if result.get("effect") == "none" else ":rotating_light:"
+    return (
+        f"{emoji} <@{actor}> /sibyl halt `{result.get('strategy')}`: "
+        f"{result.get('note')} (reason: {result.get('reason')})"
+    )
 
 
 def resume_strategy(strategy: str, *, actor: str) -> dict[str, Any]:
@@ -703,10 +760,7 @@ def _register_handlers(bolt: Any) -> None:
             try:
                 await client.chat_postMessage(
                     channel=channel,
-                    text=(
-                        f":rotating_light: <@{actor}> halted strategy "
-                        f"`{strategy}` (reason: {result.get('reason')})"
-                    ),
+                    text=render_halt_post(result, actor=actor),
                 )
             except Exception as exc:  # noqa: BLE001
                 logger.warning("ops channel post failed: %s", exc)

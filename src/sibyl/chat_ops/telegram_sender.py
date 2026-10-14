@@ -135,6 +135,7 @@ def render_action_body(action: ChatAction, theme: Theme) -> str:
         ▸ <KIND> #<id>
           requested at <ts> by <actor>
           expires <expires_at>
+          ── (HALT only: what CONFIRM does) ──
           ── (raw payload as bullets) ──
     """
     lines: list[str] = []
@@ -142,6 +143,14 @@ def render_action_body(action: ChatAction, theme: Theme) -> str:
     lines.append(theme.header(title))
     lines.append(theme.bullet(f"requested by {theme.code(action.requested_by)}"))
     lines.append(theme.bullet(f"expires at {action.expires_at.isoformat(timespec='seconds')}"))
+    if action.kind == "HALT":
+        # Say what CONFIRM does before the operator taps it: one GLOBAL IPC
+        # halt, whatever strategy the payload names (the payload never scopes it).
+        from sibyl.chat_ops.actions import HALT_EFFECT_NOTE
+
+        lines.append("")
+        lines.append(theme.subheader("Effect if confirmed"))
+        lines.append(theme.bullet(theme.escape_input(HALT_EFFECT_NOTE)))
     if action.payload:
         lines.append("")
         lines.append(theme.subheader("Payload"))

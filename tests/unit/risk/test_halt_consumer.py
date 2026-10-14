@@ -85,12 +85,18 @@ class TestConsumePendingHalts:
         ipc = MagicMock()
         counts = consume_pending_halts(chat_actions=ca, ipc_bridge=ipc)
         ipc.write_halt.assert_called_once()
+        from sibyl.chat_ops.actions import HALT_EFFECT, HALT_EFFECT_NOTE
+
         ca.mark_consumed.assert_called_once_with(
             7,
             outcome={
                 "halt_written": True,
                 "reason": "stop_loss",
                 "resolved_by": "telegram:5528870359",
+                # What the global halt.json really stops (literal pin:
+                # tests/unit/risk/test_halt_answers_honest.py).
+                "effect": HALT_EFFECT,
+                "note": HALT_EFFECT_NOTE,
             },
         )
         assert counts["halts_written"] == 1

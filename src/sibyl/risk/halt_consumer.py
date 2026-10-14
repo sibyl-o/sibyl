@@ -1,15 +1,17 @@
 """Halt consumer — polls confirmed HALT actions and writes halt.json sentinel.
 
-Runs from cron (every 60s). Independent of the trader process — uses the
-existing IPC bridge halt.json mechanism that LiveTrader / sibyl-dx
-already respect.
+Runs from cron (every 60s). Independent of the trader process — it writes
+the GLOBAL IPC sentinel ``/tmp/sibyl-dx/halt.json``, whatever strategy or
+domain the action's payload names. Only the OCaml sibyl-dx traders read
+that file; no Python trader does, so the ``sibyl run`` books (LiveTrader)
+and the copy trader are NOT stopped (``chat_ops.actions.HALT_EFFECT_NOTE``).
 
 Lifecycle:
     Operator chats /halt → ChatActions.request("HALT", ...) → pending row
     OpenClaw delivers Telegram message with CONFIRM/DENY
     User taps CONFIRM → ``sibyl chatops resolve <id> --confirm``
-    Cron fires this consumer → finds confirmed row → IPCBridge.write_halt
-    Trader's next poll sees halt.json → halts gracefully
+    Cron fires this consumer → finds confirmed row → DXBridge.write_halt
+    Each OCaml sibyl-dx trader's next cycle sees halt.json → trips its kill switch
     Consumer marks the action ``consumed`` so it doesn't fire twice.
 
 DENIED actions are also marked consumed (no halt action) — the routine
@@ -21,7 +23,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sibyl.chat_ops.actions import ChatAction, ChatActions
+from sibyl.chat_ops.actions import HALT_EFFECT, HALT_EFFECT_NOTE, ChatAction, ChatActions
 
 logger = logging.getLogger(__name__)
 
@@ -83,16 +85,19 @@ def _process_halt(action: ChatAction, ipc_bridge: Any) -> dict[str, Any]:
 
     if action.status == "confirmed":
         logger.warning(
-            "HALT action %d CONFIRMED by %s — writing halt.json: %s",
+            "HALT action %d CONFIRMED by %s (reason: %s) — writing the %s",
             action.action_id,
             action.resolved_by or "unknown",
             reason,
+            HALT_EFFECT_NOTE,
         )
         ipc_bridge.write_halt(reason + suffix)
         return {
             "halt_written": True,
             "reason": reason,
             "resolved_by": action.resolved_by,
+            "effect": HALT_EFFECT,
+            "note": HALT_EFFECT_NOTE,
         }
 
     raise RuntimeError(
