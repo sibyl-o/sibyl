@@ -277,7 +277,9 @@ class TestHaltAnswerIsHonest:
         assert set(slack_app_module.STRATEGY_HALT_FILE_READERS) == set(_READER_NOTES)
         for key, note in _READER_NOTES.items():
             result = slack_app_module.halt_strategy(key, actor="U0SLACK")
-            assert result["effect"] == "orchestrator", key
+            # "reader", not "orchestrator": festina's reader is a CLI
+            # (`sibyl festina execute`), not an orchestrator (#2545 round 1).
+            assert result["effect"] == "reader", key
             assert result["note"] == note, key
 
     def test_reader_key_match_is_exact(self, slack_app_module):

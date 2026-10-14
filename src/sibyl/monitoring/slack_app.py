@@ -98,13 +98,15 @@ def halt_effect(strategy: str) -> tuple[str, str]:
     """``(effect, note)`` for a strategy halt file: what writing it really does.
 
     ``effect`` is machine-readable: ``"none"`` (no process that trades reads
-    this key's file) or ``"orchestrator"`` (one orchestrator reads it; still
-    no book's trader does).
+    this key's file) or ``"reader"`` (exactly one reader in
+    :data:`STRATEGY_HALT_FILE_READERS` reads it: an orchestrator for the harvest and
+    put-write keys, the ``sibyl festina execute`` CLI for ``festina``; still no
+    book's trader does).
     """
     reader = STRATEGY_HALT_FILE_READERS.get(strategy)
     if reader is None:
         return "none", HALT_NOTE_NO_READER
-    return "orchestrator", (
+    return "reader", (
         f"halt file written; only {reader} reads it. "
         "No book's trader reads it: no effect on any book until PO6"
     )
