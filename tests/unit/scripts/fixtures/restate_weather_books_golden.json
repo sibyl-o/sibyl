@@ -1,0 +1,300 @@
+{
+ "ens.apply": [
+  0,
+  "== ens  (ledger weather_ensemble, unit sibyl-paper-weather-ensemble.service, checkpoint data/paper_weather_ensemble_state.json, sha256 <sha>)\nsettles: agree 1  disagree 1\nrestatement: 1 settle(s), sum -1000c (1 pending, 0 already in the ledger)\nfold - checkpoint BEFORE: dcash 0c dreal 0c open log-only 0 checkpoint-only 0\nfold - checkpoint AFTER the restatement: dcash 0c dreal 0c -> equal, no re-baseline\nequity: now 101100c -> restated 100100c -> re-seed weather_ensemble:bankroll_reseed:restate-2358 -100c -> 100000c\nkill switch NOW: equity 101100c, peak 1680701c, day_start 101100c; drawdown 93.98% (trips at 15.00%: YES), daily 0.00% (trips at -10.00%: no); next-day reset would rebase\nRESTATED ONLY (no re-seed): equity 100100c, peak 1680701c, day_start 101100c; drawdown 94.04% (trips at 15.00%: YES), daily -0.99% (trips at -10.00%: no); next-day reset would rebase\n  while tripped the per-contract loop breaks at its first statement (live_trader.py:2187-2188): no market data, model pricing, decision rows (_record_alpha_prediction) or new orders; the weather_baseline pass records nothing (empty ladder index, :6594-6606). Settlement, the forecast sweep and venue capture continue, and open positions are still marked from the paper book (:2282-2287), but the kill switch's own equity stays frozen (kill_switch.py:442-443). No automatic reset reaches this book (#2374).\nafter the action: equity = peak = day_start = 100000c; drawdown 0, daily 0: no trip\nstranded (checkpoint open on a FINAL verdict): none\nREFUSALS: none\nAPPLIED ens"
+ ],
+ "ens.checkpoint": {
+  "applied_adjustment_keys": [
+   "weather_ensemble:bankroll_reseed:restate-2358",
+   "weather_ensemble:s1:venue_restatement"
+  ],
+  "cash_cents": 99800,
+  "cumulative_fees_cents": 0,
+  "day_start_equity_cents": 100000,
+  "drawdown": {
+   "current_equity_cents": 100000,
+   "last_day_equity": 100000,
+   "max_drawdown_pct": 0.0,
+   "peak_equity_cents": 100000
+  },
+  "initial_equity_cents": 99900,
+  "kill_switch": {
+   "consecutive_errors": 0,
+   "current_day": "2026-09-27@KALSHI_ET",
+   "current_equity_cents": 100000,
+   "day_start_equity_cents": 100000,
+   "peak_equity_cents": 100000,
+   "trigger_reason": null,
+   "triggered": false
+  },
+  "positions": {
+   "KXHIGHNY-26SEP27-B78.5": {
+    "fills_fifo": [
+     [
+      50,
+      4
+     ]
+    ],
+    "mark_cents": null,
+    "quantity": 4,
+    "side": "yes"
+   }
+  },
+  "realized_pnl_cents": 100,
+  "tracked_orders": [],
+  "trade_count": 2,
+  "unrealized_pnl_cents": 0,
+  "winning_trades": 2
+ },
+ "ens.dry": [
+  0,
+  "== ens  (ledger weather_ensemble, unit sibyl-paper-weather-ensemble.service, checkpoint data/paper_weather_ensemble_state.json, sha256 <sha>)\nsettles: agree 1  disagree 1\nrestatement: 1 settle(s), sum -1000c (1 pending, 0 already in the ledger)\nfold - checkpoint BEFORE: dcash 0c dreal 0c open log-only 0 checkpoint-only 0\nfold - checkpoint AFTER the restatement: dcash 0c dreal 0c -> equal, no re-baseline\nequity: now 101100c -> restated 100100c -> re-seed weather_ensemble:bankroll_reseed:restate-2358 -100c -> 100000c\nkill switch NOW: equity 101100c, peak 1680701c, day_start 101100c; drawdown 93.98% (trips at 15.00%: YES), daily 0.00% (trips at -10.00%: no); next-day reset would rebase\nRESTATED ONLY (no re-seed): equity 100100c, peak 1680701c, day_start 101100c; drawdown 94.04% (trips at 15.00%: YES), daily -0.99% (trips at -10.00%: no); next-day reset would rebase\n  while tripped the per-contract loop breaks at its first statement (live_trader.py:2187-2188): no market data, model pricing, decision rows (_record_alpha_prediction) or new orders; the weather_baseline pass records nothing (empty ladder index, :6594-6606). Settlement, the forecast sweep and venue capture continue, and open positions are still marked from the paper book (:2282-2287), but the kill switch's own equity stays frozen (kill_switch.py:442-443). No automatic reset reaches this book (#2374).\nafter the action: equity = peak = day_start = 100000c; drawdown 0, daily 0: no trip\nstranded (checkpoint open on a FINAL verdict): none\nREFUSALS: none\nplan written: <tmp>/ens/plan.json"
+ ],
+ "ens.ledger": [
+  [
+   "weather_ensemble",
+   "fill",
+   "KXHIGHNY-26SEP25-B80.5",
+   "yes",
+   10,
+   30,
+   null,
+   "weather_ensemble:f1"
+  ],
+  [
+   "weather_ensemble",
+   "settlement",
+   "KXHIGHNY-26SEP25-B80.5",
+   "",
+   0,
+   100,
+   700,
+   "weather_ensemble:s1"
+  ],
+  [
+   "weather_ensemble",
+   "fill",
+   "KXHIGHNY-26SEP25-B82.5",
+   "no",
+   5,
+   20,
+   null,
+   "weather_ensemble:f2"
+  ],
+  [
+   "weather_ensemble",
+   "settlement",
+   "KXHIGHNY-26SEP25-B82.5",
+   "",
+   0,
+   0,
+   400,
+   "weather_ensemble:s2"
+  ],
+  [
+   "weather_ensemble",
+   "fill",
+   "KXHIGHNY-26SEP27-B78.5",
+   "yes",
+   4,
+   50,
+   null,
+   "weather_ensemble:f3"
+  ],
+  [
+   "weather_ensemble",
+   "adjustment",
+   "KXHIGHNY-26SEP25-B80.5",
+   "",
+   0,
+   0,
+   -1000,
+   "weather_ensemble:s1:venue_restatement"
+  ],
+  [
+   "weather_ensemble",
+   "adjustment",
+   "_BANKROLL_",
+   "",
+   0,
+   -100,
+   null,
+   "weather_ensemble:bankroll_reseed:restate-2358"
+  ]
+ ],
+ "ens.plan": {
+  "books": {
+   "ens": {
+    "bankroll_cents": 100000,
+    "batch_id": "",
+    "book": "ens",
+    "book_rows": [],
+    "checkpoint": "<tmp>/ens/data/paper_weather_ensemble_state.json",
+    "checkpoint_sha256": "<sha>",
+    "complete": false,
+    "deposit_key": "weather_ensemble:bankroll_reseed:restate-2358",
+    "in_flight": false,
+    "ledger_domain": "weather_ensemble",
+    "new_rows": [
+     [
+      "weather_ensemble:bankroll_reseed:restate-2358",
+      -100
+     ]
+    ],
+    "rebaseline_needed": false,
+    "restatements": [
+     [
+      "weather_ensemble:s1",
+      "KXHIGHNY-26SEP25-B80.5",
+      -1000
+     ]
+    ]
+   }
+  },
+  "version": 2
+ },
+ "ens.quarantine": [],
+ "ens.replan": [
+  0,
+  "== ens  (ledger weather_ensemble, unit sibyl-paper-weather-ensemble.service, checkpoint data/paper_weather_ensemble_state.json, sha256 <sha>)\nsettles: agree 1  disagree 1\nrestatement: 1 settle(s), sum -1000c (0 pending, 1 already in the ledger)\nfold - checkpoint BEFORE: dcash 0c dreal 0c open log-only 0 checkpoint-only 0\nfold - checkpoint AFTER the restatement: dcash 0c dreal 0c -> equal, no re-baseline\nequity: now 100000c -> restated 100000c -> re-seed weather_ensemble:bankroll_reseed:restate-2358 COMPLETE (booked), nothing to write -> 100000c\nkill switch NOW: equity 100000c, peak 100000c, day_start 100000c; drawdown 0.00% (trips at 15.00%: no), daily 0.00% (trips at -10.00%: no); next-day reset would rebase\nRESTATED ONLY (no re-seed): equity 100000c, peak 100000c, day_start 100000c; drawdown 0.00% (trips at 15.00%: no), daily 0.00% (trips at -10.00%: no); next-day reset would rebase\nafter the action: ACTION COMPLETE, nothing to write. --apply starts the unit only after checking fold == checkpoint and the identity\nstranded (checkpoint open on a FINAL verdict): none\nREFUSALS: none"
+ ],
+ "ens.started": [
+  "sibyl-paper-weather-ensemble.service"
+ ],
+ "ens.verify": [
+  0,
+  "VERIFY ens: PASS"
+ ],
+ "gap.apply": [
+  0,
+  "== pw  (ledger weather, unit sibyl-paper-weather.service, checkpoint data/paper_state_weather_v2.json, sha256 <sha>)\nsettles: agree 1  disagree 1\nrestatement: 1 settle(s), sum -1000c (1 pending, 0 already in the ledger)\nfold - checkpoint BEFORE: dcash 123c dreal 223c open log-only 1 checkpoint-only 0\nfold - checkpoint AFTER the restatement: dcash 123c dreal 223c -> RE-BASELINE the ledger (batch batch-fixed)\n  quarantine reason: restatement_rebaseline pw: fold-checkpoint dcash=123c dreal=223c; open in the log only: KXHIGHNY-26JUN05-B91.5 (cost 100c, no venue verdict); open in the checkpoint only: none; equal cash/realized shift (fold-checkpoint) 123c; 0 of 2 settles unreconciled. see #2376 and the 0701 backup\nequity: now 100877c -> restated 99877c -> re-seed weather:bankroll_reseed:restate-2358 +123c -> 100000c\nkill switch NOW: equity 100877c, peak 1680701c, day_start 100877c; drawdown 94.00% (trips at 15.00%: YES), daily 0.00% (trips at -10.00%: no); next-day reset would rebase\nRESTATED ONLY (no re-seed): equity 99877c, peak 1680701c, day_start 100877c; drawdown 94.06% (trips at 15.00%: YES), daily -0.99% (trips at -10.00%: no); next-day reset would rebase\n  while tripped the per-contract loop breaks at its first statement (live_trader.py:2187-2188): no market data, model pricing, decision rows (_record_alpha_prediction) or new orders; the weather_baseline pass records nothing (empty ladder index, :6594-6606). Settlement, the forecast sweep and venue capture continue, and open positions are still marked from the paper book (:2282-2287), but the kill switch's own equity stays frozen (kill_switch.py:442-443). No automatic reset reaches this book (#2374).\nafter the action: equity = peak = day_start = 100000c; drawdown 0, daily 0: no trip\nstranded (checkpoint open on a FINAL verdict): none\nREFUSALS: none\nAPPLIED pw"
+ ],
+ "gap.checkpoint": {
+  "applied_adjustment_keys": [
+   "weather:bankroll_reseed:restate-2358",
+   "weather:s1:venue_restatement"
+  ],
+  "cash_cents": 99800,
+  "cumulative_fees_cents": 0,
+  "day_start_equity_cents": 100000,
+  "drawdown": {
+   "current_equity_cents": 100000,
+   "last_day_equity": 100000,
+   "max_drawdown_pct": 0.0,
+   "peak_equity_cents": 100000
+  },
+  "initial_equity_cents": 100123,
+  "kill_switch": {
+   "consecutive_errors": 0,
+   "current_day": "2026-09-27@KALSHI_ET",
+   "current_equity_cents": 100000,
+   "day_start_equity_cents": 100000,
+   "peak_equity_cents": 100000,
+   "trigger_reason": null,
+   "triggered": false
+  },
+  "positions": {
+   "KXHIGHNY-26SEP27-B78.5": {
+    "fills_fifo": [
+     [
+      50,
+      4
+     ]
+    ],
+    "mark_cents": null,
+    "quantity": 4,
+    "side": "yes"
+   }
+  },
+  "realized_pnl_cents": -123,
+  "tracked_orders": [],
+  "trade_count": 3,
+  "unrealized_pnl_cents": 0,
+  "winning_trades": 2
+ },
+ "gap.dry": [
+  0,
+  "== pw  (ledger weather, unit sibyl-paper-weather.service, checkpoint data/paper_state_weather_v2.json, sha256 <sha>)\nsettles: agree 1  disagree 1\nrestatement: 1 settle(s), sum -1000c (1 pending, 0 already in the ledger)\nfold - checkpoint BEFORE: dcash 123c dreal 223c open log-only 1 checkpoint-only 0\nfold - checkpoint AFTER the restatement: dcash 123c dreal 223c -> RE-BASELINE the ledger (batch batch-fixed)\n  quarantine reason: restatement_rebaseline pw: fold-checkpoint dcash=123c dreal=223c; open in the log only: KXHIGHNY-26JUN05-B91.5 (cost 100c, no venue verdict); open in the checkpoint only: none; equal cash/realized shift (fold-checkpoint) 123c; 0 of 2 settles unreconciled. see #2376 and the 0701 backup\nequity: now 100877c -> restated 99877c -> re-seed weather:bankroll_reseed:restate-2358 +123c -> 100000c\nkill switch NOW: equity 100877c, peak 1680701c, day_start 100877c; drawdown 94.00% (trips at 15.00%: YES), daily 0.00% (trips at -10.00%: no); next-day reset would rebase\nRESTATED ONLY (no re-seed): equity 99877c, peak 1680701c, day_start 100877c; drawdown 94.06% (trips at 15.00%: YES), daily -0.99% (trips at -10.00%: no); next-day reset would rebase\n  while tripped the per-contract loop breaks at its first statement (live_trader.py:2187-2188): no market data, model pricing, decision rows (_record_alpha_prediction) or new orders; the weather_baseline pass records nothing (empty ladder index, :6594-6606). Settlement, the forecast sweep and venue capture continue, and open positions are still marked from the paper book (:2282-2287), but the kill switch's own equity stays frozen (kill_switch.py:442-443). No automatic reset reaches this book (#2374).\nafter the action: equity = peak = day_start = 100000c; drawdown 0, daily 0: no trip\nstranded (checkpoint open on a FINAL verdict): none\nREFUSALS: none\nplan written: <tmp>/gap/plan.json"
+ ],
+ "gap.ledger": [
+  [
+   "weather",
+   "fill",
+   "KXHIGHNY-26SEP27-B78.5",
+   "yes",
+   4,
+   50,
+   null,
+   "seed|KXHIGHNY-26SEP27-B78.5|0"
+  ],
+  [
+   "weather",
+   "adjustment",
+   "__seed_realized__",
+   "",
+   0,
+   0,
+   -123,
+   "seed-realized|weather"
+  ],
+  [
+   "weather",
+   "adjustment",
+   "_BANKROLL_",
+   "",
+   0,
+   123,
+   null,
+   "weather:bankroll_reseed:restate-2358"
+  ]
+ ],
+ "gap.plan": {
+  "books": {
+   "pw": {
+    "bankroll_cents": 100000,
+    "batch_id": "batch-fixed",
+    "book": "pw",
+    "book_rows": [],
+    "checkpoint": "<tmp>/gap/data/paper_state_weather_v2.json",
+    "checkpoint_sha256": "<sha>",
+    "complete": false,
+    "deposit_key": "weather:bankroll_reseed:restate-2358",
+    "in_flight": false,
+    "ledger_domain": "weather",
+    "new_rows": [
+     [
+      "weather:bankroll_reseed:restate-2358",
+      123
+     ]
+    ],
+    "rebaseline_needed": true,
+    "restatements": [
+     [
+      "weather:s1",
+      "KXHIGHNY-26SEP25-B80.5",
+      -1000
+     ]
+    ]
+   }
+  },
+  "version": 2
+ },
+ "gap.quarantine": [
+  [
+   "batch-fixed",
+   "restatement_rebaseline pw: fold-checkpoint dcash=123c dreal=223c; open in the log only: KXHIGHNY-26JUN05-B91.5 (cost 100c, no venue verdict); open in the checkpoint only: none; equal cash/realized shift (fold-checkpoint) 123c; 0 of 2 settles unreconciled. see #2376 and the 0701 backup",
+   7
+  ]
+ ],
+ "gap.replan": [
+  0,
+  "== pw  (ledger weather, unit sibyl-paper-weather.service, checkpoint data/paper_state_weather_v2.json, sha256 <sha>)\nsettles: \nrestatement: 0 settle(s), sum 0c (0 pending, 0 already in the ledger)\nfold - checkpoint BEFORE: dcash 0c dreal 0c open log-only 0 checkpoint-only 0\nfold - checkpoint AFTER the restatement: dcash 0c dreal 0c -> equal, no re-baseline\nequity: now 100000c -> restated 100000c -> re-seed weather:bankroll_reseed:restate-2358 COMPLETE (booked), nothing to write -> 100000c\nkill switch NOW: equity 100000c, peak 100000c, day_start 100000c; drawdown 0.00% (trips at 15.00%: no), daily 0.00% (trips at -10.00%: no); next-day reset would rebase\nRESTATED ONLY (no re-seed): equity 100000c, peak 100000c, day_start 100000c; drawdown 0.00% (trips at 15.00%: no), daily 0.00% (trips at -10.00%: no); next-day reset would rebase\nafter the action: ACTION COMPLETE, nothing to write. --apply starts the unit only after checking fold == checkpoint and the identity\nstranded (checkpoint open on a FINAL verdict): none\nREFUSALS: none"
+ ],
+ "gap.started": [
+  "sibyl-paper-weather.service"
+ ],
+ "gap.verify": [
+  0,
+  "VERIFY pw: PASS"
+ ]
+}

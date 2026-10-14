@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Restate the weather paper books on the venue's verdict and re-seed their bankroll (#2358).
+"""Restate a paper book on the venue's verdict, under the operator action declared for it (#2358).
 
 Before #2313 both weather paper books settled on the NWS reading instead of the venue's
 determination, so their booked P&L (and the kill switch's peak) describe a different event
@@ -12,6 +12,17 @@ than the one the venue settled. This is the operator action dro ruled on 2026-09
     realized; its ledger record is an ``adjustment`` on ``_BANKROLL_`` with no realized P&L;
   * P1 (paper-weather only): its ledger does not fold to its checkpoint (#2376), so after
     the restatement the ledger is re-baselined to the checkpoint in ONE quarantine batch.
+
+The paper-economics book settled on FRED, not on the venue. Its action is the operator
+decision of 2026-10-12 ("Proper: capture econ verdicts"; the captures since #2538), and it
+is the same protocol with NO deposit: there is no bankroll ruling for that book, so it ends
+exactly where the restatement leaves it. Its re-seed row is booked at 0c, only as the
+completion marker the boot reads (``paper_ledger.checkpoint_in_flight``), never topped up;
+its kill switch and drawdown sections are written back as they are (no new epoch), so the
+book's first equity update adopts the restated equity as it adopts any settle. Each book
+declares the action it is restated under (:class:`Action`); ``--bankroll`` is checked
+against each selected book's config, so economics (1,000,000) runs alone, ``--book
+paper-economics``.
 
 The apply order: ledger restatement -> checkpoint restatement -> [ledger re-baseline] ->
 bankroll re-seed (audit row, then the checkpoint) with the kill switch and drawdown monitor
@@ -30,11 +41,13 @@ re-checks their fingerprints; each checkpoint write is a compare-and-swap on the
 sha256. A refused or aborted apply is re-planned, never forced; every step is keyed, so a
 re-plan after a partial apply resumes where it stopped.
 
-The bankroll re-seed is keyed by the ACTION (``<book>:bankroll_reseed:restate-2358``), and it
-resumes. A deposit row the ledger holds but the checkpoint never booked is booked at the
-row's own amount; drift since then is closed by a counted top-up row (``...:topup-<n>``), and
-only while the action is incomplete. A COMPLETE action (the deposit booked, the identity
-holding) is a no-op: the apply writes nothing, checks what was written, and starts the unit.
+The bankroll re-seed is keyed by the ACTION (``<book>:bankroll_reseed:restate-2358``; for
+economics ``economics:bankroll_reseed:restate-econ-venue``), and it resumes. A deposit row
+the ledger holds but the checkpoint never booked is booked at the row's own amount; drift
+since then is closed by a counted top-up row (``...:topup-<n>``), and only while the action
+is incomplete (an action with no deposit has no target, so it never writes a top-up). A
+COMPLETE action (the deposit booked, the identity holding) is a no-op: the apply writes
+nothing, checks what was written, and starts the unit.
 A settle that disagrees only after completion is reported as outstanding, never restated
 here: the book has traded since, and a top-up then would erase real P&L.
 
@@ -49,6 +62,17 @@ Usage (on gmk; ``set -a; . /etc/sibyl/env; set +a`` first, for the DB):
   systemctl --user enable --now sibyl-paper-weather sibyl-paper-weather-ensemble
   systemctl --user start sibyl-halt-scrubber.timer
   scripts/restate_paper_books_from_venue.py --bankroll 100000 --verify
+
+The economics book, alone (its config's bankroll is 1,000,000; the action deposits nothing):
+  systemctl --user disable --now sibyl-paper-economics
+  systemctl --user stop sibyl-halt-scrubber.timer
+  scripts/restate_paper_books_from_venue.py --book paper-economics --bankroll 1000000 \\
+      --plan-out /tmp/restate_econ_plan.json
+  scripts/restate_paper_books_from_venue.py --book paper-economics --bankroll 1000000 \\
+      --apply --plan /tmp/restate_econ_plan.json
+  systemctl --user enable --now sibyl-paper-economics
+  systemctl --user start sibyl-halt-scrubber.timer
+  scripts/restate_paper_books_from_venue.py --book paper-economics --bankroll 1000000 --verify
 
 ``disable --now``, not ``stop``: a stopped but enabled unit starts again on a reboot. To
 resume one book alone, add ``--book <name>`` to both the dry run and the apply. A plan that
@@ -76,7 +100,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-_REPO = Path(__file__).resolve().parent.parent
+
+def _repo_root(script: str) -> Path:
+    """The checkout this script restates. Read from stdin (``python - < script``: a dry run
+    from a worktree's bytes on gmk) there is no script file, and ``__file__`` is ``<stdin>``;
+    the working directory is the checkout then, as it is the units' WorkingDirectory."""
+    here = Path(script).resolve()
+    return here.parent.parent if here.is_file() else Path.cwd()
+
+
+_REPO = _repo_root(__file__)
 sys.path.insert(0, str(_REPO / "src"))
 
 from sibyl.civil import Basis, civil_day  # noqa: E402
@@ -107,8 +140,6 @@ from sibyl.risk.kill_switch import _DOMAIN_BASIS, KillSwitch  # noqa: E402
 logger = logging.getLogger("restate_paper_books")
 
 ACCOUNT = "paper"
-#: ``venue_determination.domain`` for both books' markets.
-VENUE_DOMAIN = "weather"
 #: Unit states in which the book's process is not running.
 STOPPED_STATES = frozenset({"inactive", "failed"})
 #: Unit states in which the book's process is running, or about to (round 6).
@@ -121,14 +152,37 @@ RESEED_ACTION = "restate-2358"
 
 
 @dataclass(frozen=True)
+class Action:
+    """The operator action a book is restated under. Its ``key`` names the action in the
+    re-seed row's key (``<ledger domain>:bankroll_reseed:<key>``), never a date."""
+
+    key: str
+    #: True: re-seed the bankroll so the book ends at exactly ``--bankroll`` (the
+    #: 2026-09-26 ruling, A2). False: no deposit was decided, so the book ends where the
+    #: restatement leaves it; the re-seed row is booked at 0c as the completion marker
+    #: only, never topped up, and the kill switch and drawdown sections are not rebased.
+    deposit_to_bankroll: bool
+
+
+#: The weather books' action: dro's ruling of 2026-09-26 (#2358).
+RESTATE_2358 = Action(RESEED_ACTION, deposit_to_bankroll=True)
+#: The economics book's action: the operator decision of 2026-10-12 ("Proper: capture econ
+#: verdicts"). Its own key: it is not the weather ruling, and it deposits nothing.
+RESTATE_ECON = Action("restate-econ-venue", deposit_to_bankroll=False)
+
+
+@dataclass(frozen=True)
 class Book:
     """One paper book, DECLARED, never inferred from a file name (#2374, #2376)."""
 
     name: str
     ledger_domain: str
+    #: ``venue_determination.domain`` of this book's markets (the captures' own domain).
+    venue_domain: str
     unit: str
     config: str
     checkpoint: str
+    action: Action
     #: P1: re-baseline the ledger to the checkpoint when it does not fold to it.
     rebaseline_ledger: bool = False
     #: Recorded in the quarantine batch's reason (P1 condition 1).
@@ -139,9 +193,11 @@ BOOKS: tuple[Book, ...] = (
     Book(
         name="paper-weather",
         ledger_domain="weather",
+        venue_domain="weather",
         unit="sibyl-paper-weather.service",
         config="/etc/sibyl/paper_weather.toml",
         checkpoint="data/paper_state_weather_v2.json",
+        action=RESTATE_2358,
         rebaseline_ledger=True,
         rebaseline_note=(
             "#2358 ruling P1; the gap is recorded in #2376; the equal cash/realized shift "
@@ -152,9 +208,22 @@ BOOKS: tuple[Book, ...] = (
     Book(
         name="paper-weather-ensemble",
         ledger_domain="weather_ensemble",
+        venue_domain="weather",
         unit="sibyl-paper-weather-ensemble.service",
         config="/etc/sibyl/paper_weather_ensemble.toml",
         checkpoint="data/paper_weather_ensemble_state.json",
+        action=RESTATE_2358,
+    ),
+    Book(
+        name="paper-economics",
+        ledger_domain="economics",
+        venue_domain="economics",
+        unit="sibyl-paper-economics.service",
+        # RELATIVE, exactly as the unit's ExecStart passes it; the unit's WorkingDirectory
+        # is the checkout (deploy/systemd-user/sibyl-paper-economics.service).
+        config="configs/paper_economics.toml",
+        checkpoint="data/paper_economics_state.json",
+        action=RESTATE_ECON,
     ),
 )
 
@@ -199,7 +268,7 @@ class Host(Protocol):
 
 class Store(Protocol):
     def load_events(self, domain: str) -> list[LedgerEvent]: ...
-    def venue_verdicts(self, tickers: Sequence[str]) -> VenueVerdicts: ...
+    def venue_verdicts(self, tickers: Sequence[str], *, domain: str) -> VenueVerdicts: ...
     def append_restatements(
         self,
         domain: str,
@@ -224,10 +293,12 @@ ConfigReader = Callable[[str], RiskSettings]
 
 
 def read_config(path: str) -> RiskSettings:
-    """The book's config exactly as ``sibyl run --config`` loads it."""
+    """The book's config exactly as ``sibyl run --config`` loads it. A relative path is
+    the unit's, so it resolves against the checkout (the units' WorkingDirectory), never
+    against wherever this script happens to run."""
     from sibyl.config.loader import load_config
 
-    cfg = load_config(path)
+    cfg = load_config(path if Path(path).is_absolute() else _REPO / path)
     return RiskSettings(
         checkpoint_path=cfg.trader.checkpoint_path,
         bankroll_cents=int(cfg.risk.bankroll_cents),
@@ -237,7 +308,7 @@ def read_config(path: str) -> RiskSettings:
 
 
 class SystemdHost:
-    """User-scope systemd (the weather units are user units)."""
+    """User-scope systemd (every book's unit is a user unit, deploy/systemd-user/)."""
 
     def _run(self, *args: str) -> str:
         return subprocess.run(
@@ -293,8 +364,8 @@ class PgStore:
         # positional, so it reads paper_ledger's own _EVENTS_SQL, never a copy.
         return _decode_events(self._db.fetch_all(_EVENTS_SQL, (domain, ACCOUNT)))
 
-    def venue_verdicts(self, tickers: Sequence[str]) -> VenueVerdicts:
-        return venue_verdicts(tickers, domain=VENUE_DOMAIN, db=self._db)
+    def venue_verdicts(self, tickers: Sequence[str], *, domain: str) -> VenueVerdicts:
+        return venue_verdicts(tickers, domain=domain, db=self._db)
 
     def append_restatements(
         self,
@@ -447,6 +518,8 @@ class BookPlan:
     in_flight: bool = False
     #: Printed, never refusing: e.g. positions on a FINAL verdict while in flight.
     warnings: list[str] = field(default_factory=list)
+    #: The checkpoint's kill-switch section as read (a no-deposit action writes it back).
+    kill_switch: dict[str, Any] = field(default_factory=dict)
 
     def identity(self) -> dict[str, Any]:
         """What ``--apply`` compares whole against the approved plan."""
@@ -548,7 +621,7 @@ def plan_book(
     checkpoint = PnLTracker.from_checkpoint(path)
     events = store.load_events(book.ledger_domain)
     asked = sorted(set(traded_contracts(events)) | checkpoint.open_position_ids)
-    verdicts = store.venue_verdicts(asked)
+    verdicts = store.venue_verdicts(asked, domain=book.venue_domain)
     rec = reconcile_book(
         book.ledger_domain,
         events,
@@ -572,7 +645,7 @@ def plan_book(
 
     rebaseline_needed = not gap_after.zero
     # This action's rows. The key names the action, never a date (round 1, E2).
-    key = bankroll_reseed_key(book.ledger_domain, RESEED_ACTION)
+    key = bankroll_reseed_key(book.ledger_domain, book.action.key)
     restated_equity = restated.total_equity_cents
     applied = restated.applied_adjustment_keys
     ours = [rs for rs in rec.reseeds if _is_this_actions(rs.key, key)]
@@ -644,6 +717,15 @@ def plan_book(
         refusals.append(
             f"the ledger holds bankroll re-seed row(s) this action did not write: {foreign}"
         )
+    # An action that deposits nothing writes only its 0c marker. A row under its key that
+    # moves money is not this action's, whatever its key says: booked, it would pass the
+    # identity below as a deposit nobody decided.
+    moving = sorted((rs.key, rs.amount_cents) for rs in ours if rs.amount_cents)
+    if moving and not book.action.deposit_to_bankroll:
+        refusals.append(
+            f"this action deposits nothing, but the ledger holds re-seed row(s) under its key "
+            f"that move money: {moving}"
+        )
     lost = sorted(k for k in applied if _is_this_actions(k, key) and k not in ledger_keys)
     if lost:
         refusals.append(f"the checkpoint booked re-seed(s) the ledger does not hold: {lost}")
@@ -698,7 +780,12 @@ def plan_book(
                     f"venue verdict ({', '.join(on_final)}); the action is "
                     "in flight, so they do not refuse it. When the book runs after completion "
                     "they settle on the venue's verdict; the checkpoint's positions among them "
-                    f"move equity off the bankroll by {move:+d}c"
+                    + (
+                        "move equity off the bankroll"
+                        if book.action.deposit_to_bankroll
+                        else "move equity from the restated equity"
+                    )
+                    + f" by {move:+d}c"
                 )
             else:
                 if stranded:
@@ -731,7 +818,12 @@ def plan_book(
                 )
             book_rows = after
         after_booking = restated_equity + sum(a for _, a in book_rows)
-        remainder = bankroll_cents - after_booking
+        # The equity the action ends at: the bankroll (the 2358 ruling), or, for an action
+        # that deposits nothing, wherever the restatement leaves the book. Then the
+        # remainder is 0: the deposit row is the 0c completion marker, and no top-up is
+        # ever written (there is no target for drift to miss).
+        target = bankroll_cents if book.action.deposit_to_bankroll else after_booking
+        remainder = target - after_booking
         if key not in ledger_keys:
             new_rows = ((key, remainder),)
         elif remainder:
@@ -740,8 +832,8 @@ def plan_book(
         projected = after_booking + sum(a for _, a in new_rows)
         # the SAME check the apply makes before the rebase: no dry run says "none" for an
         # apply that will refuse
-        if projected != bankroll_cents:
-            refusals.append(f"the re-seed would leave equity {projected}, not {bankroll_cents}")
+        if projected != target:
+            refusals.append(f"the re-seed would leave equity {projected}, not {target}")
 
     # a fresh load: a save appends to the tracker's pnl_history
     dropped = keys_a_save_would_drop(PnLTracker.from_checkpoint(path), raw)
@@ -778,6 +870,7 @@ def plan_book(
         refusals=refusals,
         in_flight=in_flight,
         warnings=warnings,
+        kill_switch=dict(ks_snap),
     )
 
 
@@ -895,10 +988,20 @@ def report(p: BookPlan) -> str:
                 f"action did not restate ({', '.join(p.outstanding[:5])}); a new operator "
                 "action, not this one"
             )
-    else:
+    elif b.action.deposit_to_bankroll:
         lines.append(
             f"after the action: equity = peak = day_start = {p.projected_equity_cents}c; "
             "drawdown 0, daily 0: no trip"
+        )
+    else:
+        ks = p.kill_switch
+        lines.append(
+            f"after the action: NO DEPOSIT (action {b.action.key}: the re-seed row is the 0c "
+            f"completion marker); equity {p.projected_equity_cents}c. The kill switch "
+            f"(triggered {bool(ks.get('triggered'))}, reason {ks.get('trigger_reason')}, "
+            f"equity {ks.get('current_equity_cents')}c) and the drawdown monitor are written "
+            "back as they are; the book's first equity update adopts the restated equity, as "
+            "it would a settle: the RESTATED ONLY line above"
         )
     if p.in_flight:
         lines.append(
@@ -1089,24 +1192,37 @@ def _write_the_action(p: BookPlan, *, store: Store, now: datetime, wrote: list[b
         wrote[0] = True
         tracker.record_bankroll_reseed(amount, key=k)
     equity = tracker.total_equity_cents
-    if equity != p.risk.bankroll_cents:
-        raise Refused(
-            f"{b.name}: equity after the re-seed is {equity}, not {p.risk.bankroll_cents}"
+    # The 2358 ruling ends at the bankroll whatever the plan said; an action with no deposit
+    # ends at the equity the approved plan projected (its re-seed rows are all 0c).
+    target = p.risk.bankroll_cents if b.action.deposit_to_bankroll else p.projected_equity_cents
+    if equity != target:
+        raise Refused(f"{b.name}: equity after the re-seed is {equity}, not {target}")
+    ks_state: dict | None
+    dd_state: dict | None
+    if b.action.deposit_to_bankroll:
+        tracker.new_trading_day()
+        basis = _DOMAIN_BASIS["weather"]
+        ks = KillSwitch(initial_equity_cents=equity, basis=basis)
+        ks.rebase_for_paper_reset(
+            equity, basis_day=f"{civil_day(now, basis).isoformat()}@{basis.name}"
         )
-    tracker.new_trading_day()
-    basis = _DOMAIN_BASIS["weather"]
-    ks = KillSwitch(initial_equity_cents=equity, basis=basis)
-    ks.rebase_for_paper_reset(equity, basis_day=f"{civil_day(now, basis).isoformat()}@{basis.name}")
-    dm = DrawdownMonitor(initial_equity_cents=equity)
-    dm.restore_state(aux.get("drawdown") or {})
-    dm.record_equity(equity)
-    dm.reset()
+        dm = DrawdownMonitor(initial_equity_cents=equity)
+        dm.restore_state(aux.get("drawdown") or {})
+        dm.record_equity(equity)
+        dm.reset()
+        ks_state, dd_state = ks.snapshot_state(), dm.snapshot_state()
+    else:
+        # No deposit, so no new epoch: nothing was ruled about this book's peak, trip or
+        # day anchor, and a reset here would hand it a fresh budget (#2250). The sections
+        # go back as they are; the book's first update_equity adopts the restated equity
+        # as it adopts any settle, and the boot's desync guard may only tighten.
+        ks_state, dd_state = aux.get("kill_switch"), aux.get("drawdown")
     _cas_save(
         tracker,
         p.checkpoint_path,
         sha,
-        ks=ks.snapshot_state(),
-        dd=dm.snapshot_state(),
+        ks=ks_state,
+        dd=dd_state,
         tracked=aux.get("tracked_orders"),
     )
 
@@ -1145,7 +1261,7 @@ def post_action_problems(
             f"the checkpoint's initial equity {initial} is not the bankroll "
             f"{bankroll_cents} plus the ledger's re-seeds {reseeded}"
         )
-    key = bankroll_reseed_key(book.ledger_domain, RESEED_ACTION)
+    key = bankroll_reseed_key(book.ledger_domain, book.action.key)
     if key not in written.applied_adjustment_keys:
         problems.append(f"the checkpoint has not booked {key}")
     return problems
@@ -1183,7 +1299,7 @@ def verify_book(
     rec = reconcile_book(
         book.ledger_domain,
         events,
-        store.venue_verdicts(asked),
+        store.venue_verdicts(asked, domain=book.venue_domain),
         asked=asked,
         initial_equity_cents=PnLTracker.from_checkpoint(path)._initial_equity_cents,  # noqa: SLF001
     )
@@ -1229,7 +1345,13 @@ def run(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument(
-        "--bankroll", type=int, required=True, help="each book's equity after the action, in cents"
+        "--bankroll",
+        type=int,
+        required=True,
+        help=(
+            "each selected book's config bankroll_cents, which the action's identity is built "
+            "on; a book under the 2358 ruling ends at exactly this equity, in cents"
+        ),
     )
     ap.add_argument(
         "--book", action="append", choices=[b.name for b in books], help="default: every book"
