@@ -419,6 +419,26 @@ def basis_harvest_run_once(
         raise typer.Exit(2)
 
 
+def _iso_date_option(value: str | None) -> str | None:
+    """A strict YYYY-MM-DD calendar date, or None (the option was not given).
+
+    ``date.fromisoformat`` alone also accepts ``20250930``; the regex holds the
+    format to the one the re-measure driver derives and records.
+    """
+    if value is None:
+        return None
+    import re
+    from datetime import date
+
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            raise ValueError(value)
+        date.fromisoformat(value)
+    except ValueError:
+        raise typer.BadParameter(f"{value!r} is not a calendar date in YYYY-MM-DD form") from None
+    return value
+
+
 @app.command()
 def train(
     domain: str = typer.Argument(
@@ -462,6 +482,49 @@ def train(
             "the whole 1-year window (#2185), so 1 and 2 refuse with PurgeInfeasibleError. "
             "A recipe change; a challenger trained with it is judged by the gate, never "
             "promoted by this flag."
+        ),
+    ),
+    seed: int | None = typer.Option(
+        None,
+        "--seed",
+        min=0,
+        help=(
+            "Equities only: the seed for every stochastic fit (EquitiesTrainerConfig."
+            "random_state; default: the trainer's, 42). For K-seed measurements."
+        ),
+    ),
+    equities_data_dir: str | None = typer.Option(
+        None,
+        "--equities-data-dir",
+        help=(
+            "Equities only: the store the trainer reads (default: the trainer's, "
+            "data/equities). Point it at a frozen copy for a repeatable measurement. "
+            "(--data-dir is the crypto store.)"
+        ),
+    ),
+    data_end_date: str | None = typer.Option(
+        None,
+        "--data-end-date",
+        callback=_iso_date_option,
+        help=(
+            "Equities only, YYYY-MM-DD: clip the (ticker, date) panel to date <= this "
+            "before any split (default: none, all history)."
+        ),
+    ),
+    lgbm_deterministic: bool = typer.Option(
+        False,
+        "--lgbm-deterministic",
+        help=(
+            "Equities only: LightGBM deterministic=True (+force_row_wise), so a "
+            "same-seed rerun on the same data is not a fresh draw. Off by default."
+        ),
+    ),
+    no_register: bool = typer.Option(
+        False,
+        "--no-register",
+        help=(
+            "Equities only: do not register the trained model in the registry "
+            "(research draws, e.g. a K-seed re-measure). Default: register."
         ),
     ),
     output: str | None = typer.Option(None, help="Output directory for model artifacts"),
@@ -799,6 +862,11 @@ def train(
         quality_gate,
         val_window_days=val_window_days,
         val_years=val_years,
+        seed=seed,
+        equities_data_dir=equities_data_dir,
+        data_end_date=data_end_date,
+        lgbm_deterministic=lgbm_deterministic,
+        no_register=no_register,
         residualize_target=residualize_target,
         rank_normalize=rank_normalize,
         use_meta_features=use_meta_features,
