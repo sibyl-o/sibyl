@@ -44,12 +44,31 @@ SCRIPT = REPO_ROOT / "scripts" / "retrain_equities_weekly.sh"
 # sections) stand as an unclearable bar for four months. A fixture without a basis
 # is now a REJECT, and `test_gate_refuses_when_the_basis_is_absent` pins that.
 _BASIS = "shared_calendar_cross_section"
+#: The rest of the split-geometry fingerprint the gate compares beside `val_years`,
+#: in its check order: the weekly recipe's test window, training window, label
+#: horizon and sampling stride (stamped top-level by `_save_artifacts` from its
+#: config today), and the split algorithm, window mode and effective purge embargo
+#: (stamped by the sibling window-purge PR #2564, NOT at this base — so a candidate
+#: carrying them models the trainer after that PR lands).
+SPLIT_GEOMETRY = {
+    "test_months": 12,
+    "train_years": 2,
+    "target_horizon_days": 252,
+    "split_algorithm": "val_cal_purge_v1",
+    "sample_frequency_days": 5,
+    "expanding_window": False,
+    "purge_embargo_days_effective": 353,
+}
+#: The recipe bar's spelling of the same fingerprint.
+BAR_SPLIT_GEOMETRY = {f"gate_bar_{k}": v for k, v in SPLIT_GEOMETRY.items()}
 #: Every candidate records a rank-IC IR and its validation geometry, as `sibyl train`
 #: does (the evaluator writes `rank_ic_ir`; `_save_artifacts` stamps top-level
-#: `val_years` from `--val-years`): the gate compares both since 2026-10-14.
+#: `val_years` from `--val-years`): the gate compares both since 2026-10-14, and
+#: the full split-geometry fingerprint since 2026-10-15.
 GOOD_METADATA = {
     "metrics": {"rank_ic": 0.15, "rank_ic_ir": 2.0, "basis": _BASIS},
     "val_years": 3,
+    **SPLIT_GEOMETRY,
     "n_features": 97,
 }
 #: SHIPPED SHAPE, deliberately. This fixture carried only `rank_ic` + `basis`, so the
@@ -58,10 +77,11 @@ GOOD_METADATA = {
 #: independently, and the integration test is the one that caught the two previous
 #: sightings of this anti-pattern. It now mirrors production: bar, bar IR, bar-basis,
 #: and the artifact numbers (and the artifact's own top-level `val_years`) that must
-#: NOT be gated on — PLUS one field production does not record yet,
-#: `gate_bar_val_years`. Without it every candidate is REJECTed on geometry (that is
-#: `SHIPPED_V7_METADATA` below), so the PROMOTE paths this file pins need a labelled
-#: bar; the label is hypothetical until the recipe is re-measured under val_years 3.
+#: NOT be gated on — PLUS the fields production does not record yet,
+#: `gate_bar_val_years` and the `gate_bar_*` split fingerprint. Without them every
+#: candidate is REJECTed on geometry (that is `SHIPPED_V7_METADATA` below), so the
+#: PROMOTE paths this file pins need a labelled bar; the labels are hypothetical
+#: until the recipe is re-measured under this unit's geometry.
 V7_METADATA = {
     "metrics": {
         "rank_ic": 0.0474,
@@ -71,6 +91,7 @@ V7_METADATA = {
         "gate_bar_rank_ic_ir": 1.88,
         "gate_bar_basis": _BASIS,
         "gate_bar_val_years": 3,
+        **BAR_SPLIT_GEOMETRY,
     },
     "val_years": 1,
     "n_features": 97,
@@ -84,11 +105,16 @@ UNLABELLED_V7_METADATA = {"metrics": {"rank_ic": 0.139}, "n_features": 97}
 BEATS_ARTIFACT_NOT_RECIPE_METADATA = {
     "metrics": {"rank_ic": 0.0500, "rank_ic_ir": 2.0, "basis": _BASIS},
     "val_years": 3,
+    **SPLIT_GEOMETRY,
     "n_features": 97,
 }
 #: The 2026-10-12 challenger (`models/challengers/equities_v7_vy3` on gmk), its
 #: gate-relevant fields verbatim: the v7 recipe at `--val-years 3`. The IC-only gate
-#: printed PROMOTE for it at 98.70%; its IR is 0.9353 against the bar's 1.88.
+#: printed PROMOTE for it at 98.70%; its IR is 0.9353 against the bar's 1.88. Its
+#: geometry, re-read on gmk 2026-10-15T06:46:37Z: test_months 12, train_years 2,
+#: target_horizon_days 252, and NO `split_algorithm`; at 07:27:45Z:
+#: sample_frequency_days 5, and NO `expanding_window` or
+#: `purge_embargo_days_effective`.
 VY3_METADATA = {
     "metrics": {
         "rank_ic": 0.05557,
@@ -99,7 +125,18 @@ VY3_METADATA = {
         "artifact_scored_on_basis": _BASIS,
     },
     "val_years": 3,
+    "test_months": 12,
+    "train_years": 2,
+    "target_horizon_days": 252,
+    "sample_frequency_days": 5,
     "n_features": 60,
+}
+#: The same challenger as the trainer will stamp it once the window-purge PR lands.
+VY3_STAMPED_METADATA = {
+    **VY3_METADATA,
+    "split_algorithm": "val_cal_purge_v1",
+    "expanding_window": False,
+    "purge_embargo_days_effective": 353,
 }
 
 
@@ -597,12 +634,15 @@ def test_the_weekly_train_runs_with_three_validation_years(sandbox):
 def test_the_vy3_candidate_is_REJECTED_on_IR_END_TO_END(sandbox):
     """The 2026-10-12 incident through the real script, against a labelled bar.
 
-    With the geometry matching (bar labelled val_years 3, candidate trained at 3),
-    the IC ratio alone clears (98.70%) and the IR ratio does not (49.75%). The
-    IC-only gate printed PROMOTE here; nothing may be registered.
+    With the geometry matching (bar labelled val_years 3 and the split fingerprint,
+    candidate trained under the same, `split_algorithm` stamped as the window-purge
+    PR will), the IC ratio alone clears (98.70%) and the IR ratio does not
+    (49.75%). The IC-only gate printed PROMOTE here; nothing may be registered.
     """
     _make_sibyl_stub(
-        Path(str(sandbox["venv_bin"])) / "sibyl", write_metadata=True, candidate=VY3_METADATA
+        Path(str(sandbox["venv_bin"])) / "sibyl",
+        write_metadata=True,
+        candidate=VY3_STAMPED_METADATA,
     )
     _registry_path(sandbox).write_text("{}")
     result = _run(sandbox)
@@ -610,6 +650,7 @@ def test_the_vy3_candidate_is_REJECTED_on_IR_END_TO_END(sandbox):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PROMOTION_DECISION=REJECT" in result.stdout
     assert "PROMOTION_DECISION=PROMOTE" not in result.stdout
+    assert "split_algorithm=val_cal_purge_v1" in result.stdout, "the fingerprint matched"
     assert "ratio=98.70%" in result.stdout, "precondition: the IC ratio alone clears"
     assert "ir_ratio=49.75%" in result.stdout
     assert "below 95% of the bar on: rank_ic_ir" in result.stdout
@@ -638,4 +679,58 @@ def test_against_the_SHIPPED_bar_the_vy3_candidate_is_REJECTED_on_geometry(sandb
     assert "the bar records no validation geometry" in result.stdout
     assert "record gate_bar_val_years" in result.stdout
     assert "[retrain] decision: REJECT" in result.stdout
+    assert json.loads(_registry_path(sandbox).read_text()) == {}, "a REJECT was registered"
+
+
+def test_the_REAL_vy3_artifact_is_REJECTED_on_the_split_fingerprint_END_TO_END(sandbox):
+    """Against a fully labelled bar, the artifact as `sibyl train` writes it at this
+    base — no `split_algorithm` — is refused naming the field, through the shell.
+
+    Fail-closed until the window-purge PR stamps the field; nothing is registered.
+    """
+    _make_sibyl_stub(
+        Path(str(sandbox["venv_bin"])) / "sibyl", write_metadata=True, candidate=VY3_METADATA
+    )
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PROMOTION_DECISION=REJECT" in result.stdout
+    assert "the candidate records no split_algorithm" in result.stdout
+    assert "ratio=" not in result.stdout, "it must refuse BEFORE dividing"
+    assert "[retrain] decision: REJECT" in result.stdout
+    assert json.loads(_registry_path(sandbox).read_text()) == {}, "a REJECT was registered"
+
+
+@pytest.mark.parametrize(
+    ("field", "other"),
+    [
+        ("test_months", 6),
+        ("train_years", 3),
+        ("target_horizon_days", 126),
+        ("split_algorithm", "window_purge_v1"),
+        ("sample_frequency_days", 7),
+        ("expanding_window", True),
+        ("purge_embargo_days_effective", 370),
+    ],
+)
+def test_a_candidate_on_another_split_geometry_is_REJECTED_END_TO_END(sandbox, field, other):
+    """A candidate that clears both ratios by far (GOOD_METADATA: IC 0.15, IR 2.0)
+    but was fit under a different test window, training window, horizon, split,
+    sampling stride, window mode or embargo than the bar was measured under is
+    refused — the gate used to see only `val_years`, and before #2562's fold-1 not
+    the stride (the panel's wrong PROMOTE: stride 7 against a bar measured at 5),
+    the window mode or the embargo."""
+    _make_sibyl_stub(
+        Path(str(sandbox["venv_bin"])) / "sibyl",
+        write_metadata=True,
+        candidate={**GOOD_METADATA, field: other},
+    )
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "PROMOTION_DECISION=REJECT" in result.stdout
+    assert "SPLIT GEOMETRY MISMATCH" in result.stdout
+    assert f"candidate {field}={other!r}" in result.stdout
     assert json.loads(_registry_path(sandbox).read_text()) == {}, "a REJECT was registered"
