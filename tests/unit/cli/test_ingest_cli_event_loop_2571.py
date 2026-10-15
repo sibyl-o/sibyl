@@ -304,3 +304,197 @@ def test_qbr_weekly_cli_passes_a_db(
     assert ing.db is not None
     assert ing.db is fake_db.instances[0]
     assert fake_db.instances[0].closed
+
+
+# --------------------------------------------------------------------------
+# Fold: pins that kill the verifier's surviving mutants (M1-M4).
+# --------------------------------------------------------------------------
+
+
+class _Boom(Exception):
+    pass
+
+
+def test_run_then_close_closes_on_the_work_loop_when_work_raises() -> None:
+    """M1: an exception from work() must still run close() on the SAME loop, and re-raise."""
+    seen: dict[str, Any] = {}
+
+    async def work() -> int:
+        seen["work_loop"] = asyncio.get_running_loop()
+        raise _Boom("work failed")
+
+    async def close() -> None:
+        seen["close_loop"] = asyncio.get_running_loop()
+
+    with pytest.raises(_Boom, match="work failed"):
+        ingest_cli._run_then_close(work, close)
+
+    assert "close_loop" in seen, "close() did not run after work() raised"
+    assert seen["close_loop"] is seen["work_loop"]
+
+
+def test_run_then_close_returns_the_work_result() -> None:
+    """M2: the helper returns exactly what work() returned."""
+    sentinel = object()
+    closed: list[bool] = []
+
+    async def work() -> object:
+        return sentinel
+
+    async def close() -> None:
+        closed.append(True)
+
+    assert ingest_cli._run_then_close(work, close) is sentinel
+    assert closed == [True]
+
+
+_RESULT = 4242
+
+
+class _ArgRecorder:
+    """Records the exact arguments each ingester entry point receives."""
+
+    instances: list[_ArgRecorder] = []
+    raise_on_work = False
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        self.db = kwargs.get("db")
+        self.calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self.closed = False
+        _ArgRecorder.instances.append(self)
+
+    async def _record(self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> int:
+        self.calls.append((name, args, kwargs))
+        if _ArgRecorder.raise_on_work:
+            raise _Boom(f"{name} failed")
+        return _RESULT
+
+    async def ingest(self, *args: Any, **kwargs: Any) -> int:
+        return await self._record("ingest", args, kwargs)
+
+    async def backfill(self, *args: Any, **kwargs: Any) -> int:
+        return await self._record("backfill", args, kwargs)
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class _PrintRecorder:
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def print(self, *args: Any, **kwargs: Any) -> None:
+        self.lines.append(" ".join(str(a) for a in args))
+
+
+@pytest.fixture
+def recorder(monkeypatch: pytest.MonkeyPatch) -> _PrintRecorder:
+    _ArgRecorder.instances = []
+    _ArgRecorder.raise_on_work = False
+    printed = _PrintRecorder()
+    monkeypatch.setattr(ingest_cli, "console", printed)
+    return printed
+
+
+def _patch_odds_recorder(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sibyl.domains.nfl.ingestion import odds_ingest
+
+    monkeypatch.setenv("ODDS_API_KEY", "test-key")
+    monkeypatch.setattr(
+        odds_ingest.OddsConfig,
+        "from_env",
+        classmethod(lambda cls: cls(api_key="test-key")),
+    )
+    monkeypatch.setattr(odds_ingest, "OddsIngester", _ArgRecorder)
+
+
+@pytest.mark.parametrize(
+    ("source", "target", "overrides", "expected_call", "expected_line"),
+    [
+        (
+            "odds",
+            None,
+            {},
+            ("ingest", (), {"season": 2026, "week": 7}),
+            f"[green]Done.[/] {_RESULT} records processed.",
+        ),
+        (
+            "scores",
+            "sibyl.domains.nfl.ingestion.scores_ingest.ScoresIngester",
+            {},
+            ("ingest", (), {"season": 2026, "week": 7}),
+            f"[green]Done.[/] {_RESULT} records processed.",
+        ),
+        (
+            "qbr",
+            "sibyl.domains.nfl.ingestion.qbr_ingest.QBRIngester",
+            {},
+            ("ingest", (), {"season": 2026, "week": 7}),
+            f"[green]Done.[/] {_RESULT} records processed.",
+        ),
+        (
+            "qbr",
+            "sibyl.domains.nfl.ingestion.qbr_ingest.QBRIngester",
+            {"backfill": True, "start_season": 2019, "end_season": 2023},
+            ("backfill", (2019, 2023), {}),
+            f"[green]Done.[/] {_RESULT} QBR records backfilled.",
+        ),
+    ],
+    ids=["nfl-odds", "nfl-scores", "nfl-qbr", "nfl-qbr-backfill"],
+)
+def test_nfl_sites_forward_exact_arguments_and_print_the_work_result(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_db: type[_FakeNflDb],
+    recorder: _PrintRecorder,
+    source: str,
+    target: str | None,
+    overrides: dict[str, Any],
+    expected_call: tuple[str, tuple[Any, ...], dict[str, Any]],
+    expected_line: str,
+) -> None:
+    """M2/M3: each site forwards its arguments unchanged (season=2026 != week=7, so a
+    swap is visible) and the printed count is the work's own result."""
+    if target is None:
+        _patch_odds_recorder(monkeypatch)
+    else:
+        monkeypatch.setattr(target, _ArgRecorder)
+
+    _run_ingest("nfl", source, **overrides)
+
+    assert len(_ArgRecorder.instances) == 1
+    ing = _ArgRecorder.instances[0]
+    assert ing.calls == [expected_call]
+    assert ing.closed
+    assert expected_line in recorder.lines
+
+
+def test_equities_forwards_source_tickers_and_lookback_days(
+    monkeypatch: pytest.MonkeyPatch, recorder: _PrintRecorder
+) -> None:
+    """M4: lookback_days reaches EquityIngestion.ingest (a non-default 37, not 1100)."""
+    monkeypatch.setattr("sibyl.domains.equities.ingestion.EquityIngestion", _ArgRecorder)
+
+    _run_ingest("equities", "prices", tickers="aapl, msft", lookback_days=37)
+
+    assert len(_ArgRecorder.instances) == 1
+    ing = _ArgRecorder.instances[0]
+    assert ing.calls == [
+        ("ingest", ("prices",), {"tickers": ["AAPL", "MSFT"], "lookback_days": 37})
+    ]
+    assert ing.closed
+
+
+def test_odds_db_handle_closed_when_ingest_raises(
+    monkeypatch: pytest.MonkeyPatch, fake_db: type[_FakeNflDb], recorder: _PrintRecorder
+) -> None:
+    """The odds path closes both the ingester and the DB handle it opened when ingest raises."""
+    _patch_odds_recorder(monkeypatch)
+    _ArgRecorder.raise_on_work = True
+
+    with pytest.raises(_Boom, match="ingest failed"):
+        _run_ingest("nfl", "odds")
+
+    assert len(fake_db.instances) == 1
+    assert fake_db.instances[0].closed, "odds DB handle leaked when ingest raised"
+    assert _ArgRecorder.instances[0].closed
+    assert _ArgRecorder.instances[0].db is fake_db.instances[0]
