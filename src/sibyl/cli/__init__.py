@@ -525,9 +525,10 @@ def train(
         help=(
             "Equities only (refused for any other target): the window-level walk-forward "
             "purge (split_algorithm window_purge_v1). The whole validation window ends E "
-            "days before the test window, E = max(370, ceil(h*370/252)): the label window "
-            "measured at h=252, a conservative bound above it. A different split from the "
-            "default, not comparable to a bar measured without it. Off by default."
+            "= 370 days before the test window: the longest label window measured at "
+            "h=252, which bounds every --horizon <= 252. A --horizon above 252 is "
+            "unmeasured and refused. A different split from the default, not comparable "
+            "to a bar measured without it. Off by default."
         ),
     ),
     no_register: bool = typer.Option(
