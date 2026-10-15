@@ -269,6 +269,9 @@ def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "n_books_unknown": statuses.count("unknown"),
         "n_books_no_kill_switch": statuses.count("no kill switch"),
         "n_halted": statuses.count("HALTED"),
+        # The copy trader's daily-loss cutout: a halt, never armed and never the
+        # kill-switch latch (K1+K2 fold-2).
+        "n_cut_out": sum(1 for x in statuses if str(x).startswith("halted:")),
     }
 
 
@@ -302,6 +305,8 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
             if status == "HALTED"
             else "[green]armed[/green]"
             if status == "ARMED"
+            else f"[yellow]{status}[/yellow]"
+            if status.startswith("halted:")
             else f"[dim]{status}[/dim]"
         )
         sharpe = r.get("sharpe")
@@ -325,7 +330,8 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
     console.print(
         f"\n[bold]Total NAV:[/] ${summary['total_nav_cents'] / 100:,.2f}  "
         f"[bold]Day P&L:[/] ${summary['total_day_pnl_cents'] / 100:,.2f}  "
-        f"[bold]Armed/Halted:[/] {summary['n_books_armed']}/{summary['n_halted']}  "
+        f"[bold]Armed/Halted/Cut out:[/] {summary['n_books_armed']}/{summary['n_halted']}/"
+        f"{summary['n_cut_out']}  "
         f"[bold]Unknown/No kill switch:[/] {summary['n_books_unknown']}/"
         f"{summary['n_books_no_kill_switch']}"
     )

@@ -53,7 +53,7 @@ class HaltContext:
 
     strategy: str
     halted: bool
-    halt_type: str  # "manual" | "auto" | "unknown"
+    halt_type: str  # "manual" | "auto" | "cutout" | "unknown"
     reason: str  # one-line headline (e.g. "PositionLimits: 105% / 100%")
     layer: str | None  # which risk layer tripped, if known
     halted_at: str | None  # ISO timestamp
@@ -329,6 +329,25 @@ def list_active_halts(
     # Dedup against source-1 halt files by DISPLAY name (matches prior
     # behavior — halt-file strategy names align with labels); query PG by
     # canonical domain.
+    # The copy trader's daily-loss cutout stops the book trading, so it is a halt (K1+K2
+    # fold-2), listed as that cutout (halt_type "cutout"): never the RiskManager latch,
+    # never an envelope breach, and never joined to a PG kill-switch trip row.
+    from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
+
+    for ps in paper_states or []:
+        label = ps.get("label") or ps.get("domain") or "?"
+        if ps.get("daily_loss_cutout") and not ps.get("kill_switch_active") and label not in seen:
+            out.append(
+                _build_halt_context(
+                    strategy=label,
+                    reason=DAILY_LOSS_CUTOUT_LABEL,
+                    halted_at=None,
+                    age_s=int(ps["state_age_s"])
+                    if isinstance(ps.get("state_age_s"), (int, float))
+                    else None,
+                )
+            )
+            seen.add(label)
     unseen = [(dom, label) for dom, label, _ in tripped if label not in seen]
     pg_trips = _fetch_latest_trips_from_pg([dom for dom, _ in unseen])
 
@@ -407,7 +426,9 @@ def _build_halt_context(
     both numerics are available.
     """
     reason_lower = reason.lower()
-    if reason_lower.startswith("manual") or "via_portal" in reason_lower:
+    if reason_lower.startswith("halted: daily-loss cutout"):
+        halt_type = "cutout"  # the copy executor's own cutout, not a kill-switch trip
+    elif reason_lower.startswith("manual") or "via_portal" in reason_lower:
         halt_type = "manual"
     elif any(reason_lower.startswith(k) for k in _REASON_TO_LAYER if k != "manual"):
         halt_type = "auto"
@@ -426,6 +447,11 @@ def _build_halt_context(
         # Manual halts that didn't match a key; still helpful to suggest a
         # recovery path that mentions the audit trail.
         recovery = _RECOVERY_HINTS["manual"] if halt_type == "manual" else _DEFAULT_RECOVERY
+    if halt_type == "cutout":
+        recovery = [
+            "The copy executor's daily-loss cutout does not reset at the UTC day roll and "
+            "survives a restart: it stays until its persisted state is reset by hand.",
+        ]
 
     halted_by = None
     # Free-text manual reasons typically encode operator like "manual: alice".

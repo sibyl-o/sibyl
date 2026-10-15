@@ -161,9 +161,12 @@
               + (r.venue === "broker_paper" ? ` <span class="muted">broker paper</span>` : "")
               + (r.state ? ` <span class="muted">${App.escapeHtml(r.state)}</span>` : "") },
           { key: "halted", label: "Halted",
-            // B1 fold-2: the server's status; never ARMED for an unknown latch.
+            // B1 fold-2: the server's status; never ARMED for an unknown latch. K1 fold:
+            // the copy trader's daily-loss cutout is its own status label, a halt that
+            // is never its kill switch.
             render: r => { const st = r.kill_switch_status || (r.halted ? "HALTED" : "ARMED");
-              return `<span class="pill ${st === 'HALTED' ? 'halted' : st === 'ARMED' ? 'armed' : 'unknown'}">${App.escapeHtml(st)}</span>`; } },
+              const cls = st === "HALTED" || st.startsWith("halted:") ? "halted" : st === "ARMED" ? "armed" : "unknown";
+              return `<span class="pill ${cls}">${App.escapeHtml(st)}</span>`; } },
           { key: "actions", label: "",
             render: r => (r.halted
               ? `<button class="success" onclick="window.__sibylClearHalt('${App.escapeHtml(r.strategy)}')">clear</button>`
@@ -183,19 +186,24 @@
   function renderHaltCard(strategies) {
     const status = s => s.kill_switch_status || (s.halted ? "HALTED" : "ARMED");
     const halted = strategies.filter(s => status(s) === "HALTED").length;
-    const other = strategies.filter(s => status(s) !== "HALTED" && status(s) !== "ARMED").length;
+    const cutout = strategies.filter(s => status(s).startsWith("halted:")).length;
+    const other = strategies.filter(s => status(s) !== "HALTED" && status(s) !== "ARMED" && !status(s).startsWith("halted:")).length;
     const total = strategies.length;
     const strip = document.getElementById("settings-strip");
     if (!strip) return;
     W.StatCard.render(strip.querySelector("[data-stat=settings-halts]"), {
       title: "HALTED / TOTAL",
-      value: `${halted} / ${total}`,
+      // K1+K2 fold-2: a daily-loss cutout stops the book trading, so it is counted
+      // as halted, and labelled as that cutout (never the kill-switch latch).
+      value: `${halted + cutout} / ${total}`,
       delta: halted > 0
-        ? `${halted} need attention`
-        : other > 0
+        ? `${halted} need attention` + (cutout > 0 ? ` · ${cutout} cut out` : "")
+        : cutout > 0
+          ? `${cutout} halted by a daily-loss cutout (stays until manually reset)`
+          : other > 0
           ? `${other} with no readable kill switch`
           : "all strategies armed",
-      valueClass: halted > 0 ? "warn" : "pos",
+      valueClass: halted + cutout > 0 ? "warn" : "pos",
     });
   }
 

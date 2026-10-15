@@ -88,7 +88,7 @@
   // Synchronously paint a READING state before data arrives so the page is
   // never silently blank (recipe rule §4 / visual-audit contract).
   // Data calls renderHero() again with real values.
-  const _h = { armed: null, halted: null, other: null, pnl7d: null, total: null, fills: null };
+  const _h = { armed: null, halted: null, cutout: null, other: null, pnl7d: null, total: null, fills: null };
   // B1 fold-2: a book's kill-switch status is the server's (HALTED / ARMED / unknown /
   // "no kill switch"), never ARMED for a latch its file does not carry.
   const ksStatus = s => s.kill_switch_status || (s.halted ? "HALTED" : "ARMED");
@@ -97,7 +97,7 @@
     const mount = document.getElementById("strat-hero");
     if (!mount) return;
 
-    const armed = _h.armed, halted = _h.halted, other = _h.other || 0, pnl7d = _h.pnl7d;
+    const armed = _h.armed, halted = _h.halted, cutout = _h.cutout || 0, other = _h.other || 0, pnl7d = _h.pnl7d;
 
     // ── left: verdict ──
     let state, sub, dotCls, accentVar;
@@ -106,7 +106,7 @@
       sub     = "loading strategy state";
       dotCls  = "mute";
       accentVar = "var(--muted)";
-    } else if (armed === 0 && halted === 0 && other === 0) {
+    } else if (armed === 0 && halted === 0 && cutout === 0 && other === 0) {
       // Panel fix (PR #1281): zero strategies reporting is NOT "all armed" —
       // the strategy daemon is likely down. Degraded, not falsely healthy.
       state   = "NO STRATEGIES";
@@ -115,9 +115,16 @@
       accentVar = "var(--warn-c)";
     } else if (halted > 0) {
       state   = "HALTED";
-      sub     = halted + " of " + (armed + halted + other) + " strateg" + (halted === 1 ? "y" : "ies") + " halted — review required";
+      sub     = halted + " of " + (armed + halted + cutout + other) + " strateg" + (halted === 1 ? "y" : "ies") + " halted — review required";
       dotCls  = "fail";
       accentVar = "var(--breach)";
+    } else if (cutout > 0) {
+      // A daily-loss cutout halts trading until reset by hand; it is not a
+      // kill-switch latch, so it is amber, never the HALTED verdict (K1 fold).
+      state   = "CUT OUT";
+      sub     = cutout + " halted by a daily-loss cutout (stays until manually reset)";
+      dotCls  = "warn";
+      accentVar = "var(--warn-c)";
     } else if (other > 0) {
       // Not every book's latch is readable: never "ALL ARMED" (neutral ink), and
       // never "NONE LATCHED", which reads as "nothing is halted" (B1 fold-3).
@@ -204,7 +211,8 @@
     const total   = strategies.length;
     const halted  = strategies.filter(s => ksStatus(s) === "HALTED").length;
     const armed   = strategies.filter(s => ksStatus(s) === "ARMED").length;
-    const other   = total - halted - armed;
+    const cutout  = strategies.filter(s => ksStatus(s).startsWith("halted:")).length;
+    const other   = total - halted - armed - cutout;
     _h.unknown    = strategies.filter(s => ksStatus(s) === "unknown").length;
     _h.noKs       = strategies.filter(s => ksStatus(s) === "no kill switch").length;
     const fills   = strategies.reduce((acc, s) => acc + (s.n_filled || 0), 0);
@@ -222,6 +230,7 @@
     // feed the hero verdict cache and repaint
     _h.armed  = armed;
     _h.halted = halted;
+    _h.cutout = cutout;
     _h.other  = other;
     _h.pnl7d  = pnl7d;
     _h.total  = total;
@@ -257,7 +266,9 @@
           // audit asserts min_count 5 on both. Class names are NOT changed;
           // colors are overridden via page-private CSS above.
           key: "halted_str", label: "State",
-          render: s => `<span class="pill ${s.halted_str === 'HALTED' ? 'halted' : s.halted_str === 'ARMED' ? 'armed' : 'unknown'}">${App.escapeHtml(s.halted_str)}</span>`,
+          // K1 fold: the copy trader's daily-loss cutout is its own status label (a
+          // halt, never its kill switch), styled as a halt.
+          render: s => `<span class="pill ${s.halted_str === 'HALTED' || s.halted_str.startsWith('halted:') ? 'halted' : s.halted_str === 'ARMED' ? 'armed' : 'unknown'}">${App.escapeHtml(s.halted_str)}</span>`,
         },
         {
           key: "n_filled", label: "Fills", num: true,

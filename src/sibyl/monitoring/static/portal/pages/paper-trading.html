@@ -202,8 +202,16 @@
       state = "READING…"; sub = "gathering paper-book state"; cls = "mute";
     } else if ((halted || 0) > 0) {
       state = "BREACH";
-      sub = halted + " book" + (halted === 1 ? "" : "s") + " halted — kill-switch active";
+      sub = halted + " book" + (halted === 1 ? "" : "s") + " halted — kill-switch active"
+        + ((_verdict.cutout || 0) ? " · " + _verdict.cutout + " cut out" : "");
       cls = "fail";
+    } else if ((_verdict.cutout || 0) > 0) {
+      // K1+K2 fold-2: a daily-loss cutout stops the book trading, so it is a halt
+      // ("no halts" would be false), but never a BREACH by itself.
+      state = "HALTED (CUTOUT)";
+      sub = _verdict.cutout + " book" + (_verdict.cutout === 1 ? "" : "s")
+        + " halted by a daily-loss cutout (stays until manually reset) · " + armedTxt;
+      cls = "warn";
     } else if ((stale || 0) > 0) {
       state = "DEGRADED";
       sub = stale + " book" + (stale === 1 ? "" : "s") + " stale writer — LiveTrader may be down";
@@ -232,6 +240,7 @@
     const pills = el("div", { cls: "pt-pills" });
     if (armed !== null)  pills.appendChild(el("span", { cls: "pu-pill ok",   text: (armed  || 0) + " armed",  title: "kill-switch armed, LiveTrader running" }));
     if (halted !== null) pills.appendChild(el("span", { cls: "pu-pill " + ((halted || 0) > 0 ? "fail" : "mute"), text: (halted || 0) + " halted", title: "kill-switch tripped / halted books" }));
+    if ((_verdict.cutout || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: _verdict.cutout + " cut out", title: "halted by a daily-loss cutout (stays until manually reset)" }));
     if (unreadable) pills.appendChild(el("span", { cls: "pu-pill mute", text: unreadable, title: "no readable kill-switch latch in the book's file" }));
     if (stale !== null && (stale || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: (stale || 0) + " stale", title: "books with writer last-seen > 15 min" }));
 
@@ -409,6 +418,8 @@
     _verdict.armed  = displayed.filter(r => ptStatus(r) === "ARMED").length;
     _verdict.unknown = displayed.filter(r => ptStatus(r) === "unknown").length;
     _verdict.noKs   = displayed.filter(r => ptStatus(r) === "no kill switch").length;
+    // K1 fold: the copy trader's daily-loss cutout, a halt that is never its kill switch.
+    _verdict.cutout = displayed.filter(r => ptStatus(r).startsWith("halted:")).length;
     _verdict.halted = halted;
     _verdict.stale  = stale;
     _verdict.idleClosed = idleClosed;
@@ -480,6 +491,7 @@
             const st = ptStatus(r);
             if (st === "HALTED") return el("span", { cls: "pu-pill fail", text: "HALTED" });
             if (st === "ARMED") return el("span", { cls: "pu-pill ok", text: "armed" });
+            if (st.startsWith("halted:")) return el("span", { cls: "pu-pill warn", text: st });
             return el("span", { cls: "pu-pill mute", text: st });
           } },
         { key: "sparkline", label: "Equity",

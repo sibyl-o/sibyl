@@ -661,27 +661,34 @@ def list_active_strategies() -> list[dict[str, Any]]:
 
     # 1) The books (B1).
     from sibyl.monitoring.books import (
+        DAILY_LOSS_CUTOUT_LABEL,
         NO_CHECKPOINT,
         NO_STATE_FILE,
         PORTAL_FILE_NOTE,
         book_latch,
+        daily_loss_cutout,
         enumerate_books,
         kill_switch_status,
+        own_latch,
     )
 
     for book in enumerate_books():
         state = _book_state(book, data)
         # "armed" is the book's OWN kill switch, TRI-STATE like the Strategies page
         # (fold-2 MUST 5): None when the latch is unknown or the book has none
-        # (kill_switch_status says which). The portal halt file has no effect on any
-        # book (halt_note), so it is reported as present, never as a halt (B1 fold).
-        latch = book_latch(book, state)
+        # (kill_switch_status says which); a value ledger's is its LiveTrader's
+        # checkpoint. The copy trader's daily-loss cutout also halts it, and says so;
+        # its RiskManager latch is never checkpointed (K1 fold). The portal halt file
+        # has no effect on any book (halt_note): present, never a halt (B1 fold).
+        latch = own_latch(book, data, book_latch(book, state))
+        cutout = daily_loss_cutout(state)
         portal_file = is_halted(book.strategy) or is_halted(book.key)
         row: dict[str, Any] = {
             "name": book.key,
             "domain": book.domain,
-            "armed": None if latch is None else not latch,
-            "kill_switch_status": kill_switch_status(book, latch),
+            "armed": False if (latch or cutout) else (None if latch is None else True),
+            "kill_switch_status": kill_switch_status(book, latch, cutout),
+            "halt_label": DAILY_LOSS_CUTOUT_LABEL if cutout and not latch else None,
             "portal_halt_file": portal_file,
             "portal_halt_note": PORTAL_FILE_NOTE if portal_file else None,
             "venue": book.venue,
