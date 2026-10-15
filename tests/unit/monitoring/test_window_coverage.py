@@ -1722,3 +1722,31 @@ class TestThePaperTradingPageExecuted:
         assert books["NHL"]["nav_cents"].startswith("+$") and books["NHL"]["n_positions"] == "0"
         h30 = next(h for h in out["horizons"] if h["horizon_days"] == "30d")
         assert h30["equity_cents"] == "unreadable" and h30["open_positions"] == "—"
+
+
+class TestAReadableZeroIsZero:
+    def test_a_readable_book_at_zero_equity_counts_zero(self, monkeypatch: pytest.MonkeyPatch):
+        """m07 / m08: the readable path's casts are 0 for a 0, never a placeholder."""
+        from sibyl.cli.paper_cli import _state_to_row
+        from sibyl.positions import nav as navmod
+
+        monkeypatch.setattr(navmod, "_live_aggregates", lambda: (0, 0, 0, 0, {}, 0, 0))
+        state = {"label": "NHL", "equity_cents": 0, "pnl_history": []}
+        assert navmod.compute_snapshot([state]).paper_equity_cents == 0
+        assert _state_to_row(state)["nav_cents"] == 0
+
+    def test_an_unreadable_book_is_logged_by_its_error_class(
+        self, root: Path, caplog: pytest.LogCaptureFixture
+    ):
+        """m13: the operator's trace of an unreadable book is the reader's warning."""
+        import logging
+
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, "tracker_equity_str")
+        with caplog.at_level(logging.WARNING, logger="sibyl.monitoring.ops_dashboard"):
+            DashboardDataReader(root).read_paper_states()
+        assert any(
+            r.getMessage().startswith("read_paper_states: nhl state unreadable (TypeError)")
+            for r in caplog.records
+        )
