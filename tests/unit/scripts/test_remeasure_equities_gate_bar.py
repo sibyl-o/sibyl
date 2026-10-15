@@ -1042,3 +1042,90 @@ def test_the_table_prints_the_bars_geometry(env, capsys) -> None:
     out = capsys.readouterr().out
     for field, value in _recipe_geometry().items():
         assert f"{field}={value}" in out.splitlines()[-1]
+
+
+# ── a geometry the gate would refuse is refused at the draw, not recorded as a bar ──
+#: Per gate field, values EVERY draw could agree on that the gate's own validator
+#: refuses (#2570 review, finding A; the unhashable list is finding B). Each is one a
+#: draw could carry through JSON, and each would agree with itself across all draws.
+_INVALID_GEOMETRY: dict[str, tuple] = {
+    "test_months": (6.0, [12], 0, True),
+    "train_years": (True, 2.0, "2"),
+    "target_horizon_days": ("252", -252),
+    "split_algorithm": ("VAL_CAL_PURGE_V1", " val_cal_purge_v1", "none", ["val_cal_purge_v1"]),
+    "sample_frequency_days": (-5, 5.0),
+    "expanding_window": (0, 1, "false"),
+    "purge_embargo_days_effective": (0, 353.0, {"days": 353}),
+}
+
+
+def _invalid_geometry_cases() -> list:
+    return [
+        pytest.param(field, bad, id=f"{field}={bad!r}")
+        for field, values in _INVALID_GEOMETRY.items()
+        for bad in values
+    ]
+
+
+def test_the_invalid_geometry_cases_cover_every_gate_field_and_the_gate_refuses_each() -> None:
+    from sibyl.autopilot.equities_gate import invalid_split_geometry_reason
+
+    assert tuple(_INVALID_GEOMETRY) == _gate_fields()
+    for field, values in _INVALID_GEOMETRY.items():
+        assert invalid_split_geometry_reason(field, _recipe_geometry()[field]) is None, field
+        for bad in values:
+            assert invalid_split_geometry_reason(field, bad), (field, bad)
+
+
+def test_invalid_split_geometry_reason_refuses_a_field_the_gate_does_not_compare() -> None:
+    from sibyl.autopilot.equities_gate import invalid_split_geometry_reason
+
+    with pytest.raises(KeyError, match="val_years"):
+        invalid_split_geometry_reason("val_years", 3)
+
+
+@pytest.mark.parametrize(("field", "bad"), _invalid_geometry_cases())
+def test_draws_that_all_agree_on_an_invalid_geometry_value_set_no_bar(
+    env, capsys, field, bad
+) -> None:
+    assert _repeat(env) == m.EXIT_OK
+    runner = fake_runner(meta_overrides=lambda s: {field: bad})
+    assert _run(env, runner) == m.EXIT_REFUSED
+    assert runner.calls == [42]  # refused at the first draw, before any other compute
+    assert not (env.tmp / "s5" / "summary.json").exists()
+    err = capsys.readouterr().err
+    from sibyl.autopilot.equities_gate import invalid_split_geometry_reason
+
+    reason = invalid_split_geometry_reason(field, bad)
+    assert reason
+    assert f"{field}={bad!r} is not a split geometry the gate accepts: {reason}" in err
+    assert "GATE_BAR" not in err
+
+
+def _ok_record(seed: int, geo) -> dict:
+    d = {"seed": seed, "status": "OK", "rank_ic": 0.05, "rank_ic_ir": 1.0}
+    return {**d, "injected_adopted_features": [], "geometry": geo}
+
+
+@pytest.mark.parametrize(("field", "bad"), _invalid_geometry_cases())
+def test_summarize_refuses_records_that_all_agree_on_an_invalid_geometry_value(field, bad) -> None:
+    """Defence in depth (finding C): summarize() validates what reaches it, not only
+    what read_draw passed — and an unhashable value is a refusal, never a TypeError."""
+    geo = {**_recipe_geometry(), field: bad}
+    with pytest.raises(m.IntegrityError, match=f"the draws agree on {field}="):
+        m.summarize([_ok_record(1, geo), _ok_record(2, dict(geo))])
+
+
+def test_summarize_refuses_records_that_all_agree_on_window_purge() -> None:
+    on = _recipe_geometry(window_purge=True)
+    assert on["split_algorithm"] == "window_purge_v1"
+    with pytest.raises(m.IntegrityError, match="split_algorithm='window_purge_v1'"):
+        m.summarize([_ok_record(1, on), _ok_record(2, dict(on))])
+
+
+def test_summarize_still_sets_a_bar_from_records_that_agree_on_the_recipe() -> None:
+    """The must-SURVIVE control for the two refusals above."""
+    geo = _recipe_geometry()
+    bar = m.summarize([_ok_record(1, geo), _ok_record(2, dict(geo))])["bar"]
+    assert bar is not None
+    assert {k: bar[f"gate_bar_{k}"] for k in geo} == geo

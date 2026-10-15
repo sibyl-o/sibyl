@@ -503,6 +503,28 @@ def geometry_fields() -> tuple[str, ...]:
     return tuple(SPLIT_GEOMETRY_FIELDS)
 
 
+def geometry_defect(field: str, value: Any) -> str | None:
+    """Why a recorded (non-None) geometry value cannot be this recipe's bar, or None.
+
+    First the GATE'S OWN validator (`equities_gate.invalid_split_geometry_reason`, the
+    one `decide()` applies to a bar), never a copy: a value it refuses would be a bar
+    the gate rejects forever, so it is refused here, before anything is written (#2570
+    review, findings A and B — the validators also refuse an unhashable value before
+    any comparison sees it). Then the recipe: it runs OFF, so a gate-valid
+    `window_purge_v1` is a separate measurement, not this bar."""
+    from sibyl.autopilot.equities_gate import invalid_split_geometry_reason
+
+    reason = invalid_split_geometry_reason(field, value)
+    if reason:
+        return f"{field}={value!r} is not a split geometry the gate accepts: {reason}"
+    if field == "split_algorithm" and value != RECIPE_SPLIT_ALGORITHM:
+        return (
+            f"split_algorithm={value!r} (the recipe runs {RECIPE_SPLIT_ALGORITHM!r}; a "
+            "window-purge bar is a separate measurement)"
+        )
+    return None
+
+
 def read_draw(out_dir: Path, seed: int, build_sha: str | None) -> dict[str, Any]:
     """Status + measurements of a draw whose process exited 0."""
     meta_path = out_dir / "metadata.json"
@@ -536,13 +558,10 @@ def read_draw(out_dir: Path, seed: int, build_sha: str | None) -> dict[str, Any]
     # The split geometry, top-level as the trainer stamps it: every field the gate's
     # fingerprint compares must be recorded, or the bar cannot carry it (#2565).
     geometry = {f: meta.get(f) for f in geometry_fields()}
-    wrong += [f"{f} absent ({GEOMETRY_ABSENT})" for f, v in geometry.items() if v is None]
-    algorithm = geometry.get("split_algorithm")
-    if algorithm is not None and algorithm != RECIPE_SPLIT_ALGORITHM:
-        wrong.append(
-            f"split_algorithm={algorithm!r} (the recipe runs {RECIPE_SPLIT_ALGORITHM!r}; a "
-            "window-purge bar is a separate measurement)"
-        )
+    for f, v in geometry.items():
+        defect = f"{f} absent ({GEOMETRY_ABSENT})" if v is None else geometry_defect(f, v)
+        if defect:
+            wrong.append(defect)
     if wrong:
         return {"status": "INVALID", "reason": "; ".join(wrong)}
     ic, ir = _finite(metrics.get("rank_ic")), _finite(metrics.get("rank_ic_ir"))
@@ -706,7 +725,13 @@ def agreed_geometry(ok: Sequence[dict[str, Any]]) -> dict[str, Any]:
     A bar is ONE measurement under ONE geometry; the gate compares a candidate against
     it field by field (`equities_gate.decide`), so draws that disagree on a field have no
     geometry to record, and a field no draw recorded is not agreement. Compared by type
-    AND value, the gate's own rule (``True == 1``, ``12.0 == 12``)."""
+    AND value, the gate's own rule (``True == 1``, ``12.0 == 12``) — pairwise, never
+    hashed, so an unhashable value is a refusal, not a TypeError.
+
+    Then the agreed value itself (`geometry_defect`: the gate's validator, then the
+    recipe's split algorithm). `read_draw` already refuses such a draw on the `cmd_run`
+    path; this is the same check again over whatever records reach `summarize()`, so
+    agreement on a value the gate refuses — or on `window_purge_v1` — is never a bar."""
     fields = geometry_fields()
     for d in ok:
         if not isinstance(d.get("geometry"), dict):
@@ -717,14 +742,19 @@ def agreed_geometry(ok: Sequence[dict[str, Any]]) -> dict[str, Any]:
             if d["geometry"].get(field) is None:
                 raise IntegrityError(f"seed {d['seed']} records no {field} ({GEOMETRY_ABSENT})")
         values = [(d["seed"], d["geometry"][field]) for d in ok]
-        if len({(type(v), v) for _, v in values}) > 1:
+        if not values:
+            continue
+        first = values[0][1]
+        if any(type(v) is not type(first) or v != first for _, v in values):
             seen = ", ".join(f"seed {s}={v!r}" for s, v in values)
             raise IntegrityError(
                 f"the draws disagree on {field} ({seen}): a bar is one geometry, and the "
                 "gate compares a candidate against it field by field"
             )
-        if values:
-            agreed[field] = values[0][1]
+        defect = geometry_defect(field, first)
+        if defect:
+            raise IntegrityError(f"the draws agree on {defect}")
+        agreed[field] = first
     return agreed
 
 

@@ -313,6 +313,19 @@ _SPLIT_GEOMETRY: dict[str, Callable[[Any], str]] = {
 SPLIT_GEOMETRY_FIELDS: tuple[str, ...] = tuple(_SPLIT_GEOMETRY)
 
 
+def invalid_split_geometry_reason(field: str, value: Any) -> str | None:
+    """Why ``value`` is not a split geometry ``decide()`` accepts for ``field``, or None.
+
+    THE validator `decide()` applies to each side of every fingerprint field before it
+    compares them — the one source of truth, so a bar re-measure
+    (`scripts/remeasure_equities_gate_bar.py`) refuses exactly the values the gate
+    would refuse, rather than recording a bar the gate rejects forever. Absence is
+    the caller's to test (``is None``); a field outside `SPLIT_GEOMETRY_FIELDS` raises
+    ``KeyError`` rather than passing unchecked.
+    """
+    return _SPLIT_GEOMETRY[field](value) or None
+
+
 #: Labels that LOOK like a recorded basis and record nothing. Every provenance
 #: check below is an EQUALITY, so a sentinel that matches on both sides — or on
 #: all three fields — satisfies all of them while saying nothing about how either
@@ -1036,7 +1049,7 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
     # refusal, so each of those keeps its reason and its place. Absence is `is
     # None`, never falsiness: `expanding_window: false` is a recorded value.
     matched: list[tuple[str, int | bool | str]] = []
-    for field, invalid_reason in _SPLIT_GEOMETRY.items():
+    for field in SPLIT_GEOMETRY_FIELDS:
         if gate_bar is None:
             bar_field, bar_raw = field, prod_meta.get(field)
         else:
@@ -1060,7 +1073,7 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
                 ),
             )
         for side, value in ((f"bar {bar_field}", bar_raw), (f"candidate {field}", new_raw)):
-            bad = invalid_reason(value)
+            bad = invalid_split_geometry_reason(field, value)
             if bad:
                 return GateDecision(
                     promote=False,
