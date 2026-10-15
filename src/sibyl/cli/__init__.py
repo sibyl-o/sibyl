@@ -519,6 +519,17 @@ def train(
             "same-seed rerun on the same data is not a fresh draw. Off by default."
         ),
     ),
+    window_purge: bool = typer.Option(
+        False,
+        "--window-purge",
+        help=(
+            "Equities only: the window-level walk-forward purge (split_algorithm "
+            "window_purge_v1). The whole validation window ends E>=370 days before the "
+            "test window, so neither val_es nor val_cal has a test-overlapping label. "
+            "A different split from the default, not comparable to a bar measured "
+            "without it. Off by default."
+        ),
+    ),
     no_register: bool = typer.Option(
         False,
         "--no-register",
@@ -866,6 +877,7 @@ def train(
         equities_data_dir=equities_data_dir,
         data_end_date=data_end_date,
         lgbm_deterministic=lgbm_deterministic,
+        window_purge=window_purge,
         no_register=no_register,
         residualize_target=residualize_target,
         rank_normalize=rank_normalize,

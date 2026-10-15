@@ -867,6 +867,7 @@ def _train_equities(
     data_dir: str | None = None,
     data_end_date: str | None = None,
     lgbm_deterministic: bool = False,
+    window_purge: bool = False,
     register: bool = True,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
@@ -981,6 +982,8 @@ def _train_equities(
         run_pins["data_end_date"] = data_end_date
     if lgbm_deterministic:
         run_pins["lgbm_deterministic"] = True
+    if window_purge:
+        run_pins["window_purge"] = True
     if run_pins:
         import dataclasses
 
@@ -1009,6 +1012,10 @@ def _train_equities(
         console.print(f"  Data end:   [cyan]{config.data_end_date}[/]")
     if lgbm_deterministic:
         console.print(f"  LGBM deterministic: [cyan]{config.lgbm_deterministic}[/]")
+    if window_purge:
+        from sibyl.domains.equities.trainer import split_algorithm_for
+
+        console.print(f"  Split:      [cyan]{split_algorithm_for(config)}[/]")
     if not register:
         console.print("  Registry:   [cyan]skipped (--no-register)[/]")
     console.print()
@@ -1211,6 +1218,7 @@ def train_impl(
     equities_data_dir: str | None = None,
     data_end_date: str | None = None,
     lgbm_deterministic: bool = False,
+    window_purge: bool = False,
     no_register: bool = False,
 ) -> None:
     """Implementation of the 'train' command."""
@@ -1398,6 +1406,7 @@ def train_impl(
             data_dir=equities_data_dir,
             data_end_date=data_end_date,
             lgbm_deterministic=lgbm_deterministic,
+            window_purge=window_purge,
             register=not no_register,
         )
         if bayesian and not pretrain_only:

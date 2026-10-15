@@ -182,8 +182,22 @@ class EquitiesTrainerConfig:
     # Purge/embargo gap (calendar days) at walk-forward seams to prevent
     # overlapping-label leakage. None -> computed from the trading-day horizon
     # as ceil(target_horizon_days * 7 / 5). This is a correctness fix, not a
-    # tunable lever; override only for experiments.
+    # tunable lever; override only for experiments. Under `window_purge` it is
+    # floored at WINDOW_PURGE_MIN_EMBARGO_DAYS, and an explicit value below the
+    # floor is refused.
     purge_embargo_days: int | None = None
+    # Walk-forward split algorithm (#2143). OFF (default) is today's split,
+    # "val_cal_purge_v1": val = [test_start - val_years*365, test_start), only val_cal
+    # is purged against test, and the val_es -> test seam that early stopping reads is
+    # NOT purged (h=252, val_years=1 on gmk's 2026-10-12 panel: 13,553 of 13,553 val_es
+    # rows sit within 370 days of test_start). ON is "window_purge_v1": the WHOLE
+    # validation window ends E days before test_start and spans val_years*365 usable
+    # days, so neither val_es nor val_cal carries a test-overlapping label; train still
+    # ends E days before val_start, and train_years keeps its meaning (measured back
+    # from val_start). E is floored at WINDOW_PURGE_MIN_EMBARGO_DAYS. A different split:
+    # an artifact trained ON is not comparable to a bar measured OFF, so metadata
+    # stamps `split_algorithm`.
+    window_purge: bool = False
     # Down-weight overlapping-label redundancy (AFML Ch.4) in training: compose
     # per-ticker sample-uniqueness with the exponential-decay weights. Opt-in /
     # ships dark — validate via the tournament before defaulting on (roadmap:
@@ -337,6 +351,31 @@ class EquitiesTrainerConfig:
         }
         defaults.update(overrides)
         return cls(**defaults)  # type: ignore[arg-type]
+
+
+# The walk-forward split algorithm, stamped top-level into metadata.json as
+# `split_algorithm`. The gate's geometry fingerprint compares these exact strings, so
+# they are a contract: a change to either split's geometry gets a NEW name, never an
+# edit of an old one.
+SPLIT_ALGORITHM_VAL_CAL_PURGE = "val_cal_purge_v1"
+SPLIT_ALGORITHM_WINDOW_PURGE = "window_purge_v1"
+
+# The window purge's embargo floor, in calendar days. The (h*7+4)//5 formula counts
+# weekends only, so at h=252 it gives 353 while the true 252-trading-day label window
+# measures 365-370 calendar days (short in 2503/2503 start dates; see the
+# PurgeInfeasibleError text in `_walk_forward_split`). 370 is the measured maximum. At
+# shorter horizons the floor over-purges (the safe direction); at longer ones the
+# formula exceeds it and is used, and is again only a lower bound.
+WINDOW_PURGE_MIN_EMBARGO_DAYS = 370
+
+
+def split_algorithm_for(config: EquitiesTrainerConfig) -> str:
+    """The split ``_walk_forward_split`` runs for ``config``: the ONE selector.
+
+    The split branch, the embargo floor and the metadata stamp all read the flag
+    through this function, so the stamp cannot name a split that did not run.
+    """
+    return SPLIT_ALGORITHM_WINDOW_PURGE if config.window_purge else SPLIT_ALGORITHM_VAL_CAL_PURGE
 
 
 def _best_iteration_of(model: Any) -> int | None:
@@ -1019,6 +1058,8 @@ class EquitiesModelTrainer:
                     # `--val-years 3` run trained 252d siblings at the default 1 year, which
                     # refuses (PurgeInfeasibleError) and the except below swallows (#2531).
                     val_years=cfg.val_years,
+                    # The split algorithm carries for the same reason (#2143).
+                    window_purge=cfg.window_purge,
                     multi_horizon=False,  # prevent recursion
                 )
                 sibling_trainer = EquitiesModelTrainer(config=sibling_config)
@@ -1544,18 +1585,21 @@ class EquitiesModelTrainer:
 
         The val set is further split 60/40 into val_es (early stopping)
         and val_cal (calibration), matching the NHL/MLB pattern.
+
+        Two algorithms (``split_algorithm_for``; E is the purge embargo):
+        - ``val_cal_purge_v1`` (default): val = [test_start - val_years*365,
+          test_start); only val_cal is purged against test (#2185), val_es is not.
+        - ``window_purge_v1`` (``window_purge=True``): val = [test_start - E -
+          val_years*365, test_start - E), so val_es and val_cal are both clean of
+          test labels by construction, which ``_assert_window_purged`` proves.
+        Both end train E days before val_start.
         """
         cfg = self.config
+        algorithm = split_algorithm_for(cfg)
         dates = feature_df.index.get_level_values("date")
         max_date = dates.max()
 
         test_start = max_date - pd.Timedelta(days=cfg.test_months * 30)
-        val_start = test_start - pd.Timedelta(days=cfg.val_years * 365)
-
-        if cfg.expanding_window:
-            train_start = dates.min()  # expanding: use all available history
-        else:
-            train_start = val_start - pd.Timedelta(days=cfg.train_years * 365)
 
         # Purge/embargo: the target is a `target_horizon_days`-TRADING-day
         # forward return, so a train sample dated within ~horizon of val_start
@@ -1564,9 +1608,34 @@ class EquitiesModelTrainer:
         embargo_days = self._purge_embargo_calendar_days()
         embargo = pd.Timedelta(days=embargo_days)
 
+        if algorithm == SPLIT_ALGORITHM_WINDOW_PURGE:
+            # The val -> test seam is purged at the WINDOW: validation ends one embargo
+            # before test_start, and val_years counts the usable days before that.
+            val_end = test_start - embargo
+            val_start = val_end - pd.Timedelta(days=cfg.val_years * 365)
+        else:
+            val_end = test_start
+            val_start = test_start - pd.Timedelta(days=cfg.val_years * 365)
+
+        if cfg.expanding_window:
+            train_start = dates.min()  # expanding: use all available history
+        else:
+            train_start = val_start - pd.Timedelta(days=cfg.train_years * 365)
+
+        if algorithm == SPLIT_ALGORITHM_WINDOW_PURGE:
+            logger.info(
+                "Split %s: train < %s, val [%s, %s), test >= %s (embargo %dd)",
+                algorithm,
+                (val_start - embargo).isoformat(),
+                val_start.isoformat(),
+                val_end.isoformat(),
+                test_start.isoformat(),
+                embargo_days,
+            )
+
         # Masks (train tail purged by `embargo` before val_start)
         train_mask = (dates >= train_start) & (dates < val_start - embargo)
-        val_mask = (dates >= val_start) & (dates < test_start)
+        val_mask = (dates >= val_start) & (dates < val_end)
         test_mask = dates >= test_start
 
         X_train = feature_df.loc[train_mask]
@@ -1582,6 +1651,12 @@ class EquitiesModelTrainer:
                 f"Need data before {(val_start - embargo).date()} "
                 f"(val_start={val_start.date()}, embargo={embargo_days}d). "
                 f"Available dates: {dates.min().date()} to {max_date.date()}"
+            )
+        if len(X_val) == 0 and algorithm == SPLIT_ALGORITHM_WINDOW_PURGE:
+            raise ValueError(
+                f"Validation set is empty under {algorithm}. Need data in "
+                f"[{val_start.isoformat()}, {val_end.isoformat()}): the validation window "
+                f"ends {embargo_days} days before test_start={test_start.isoformat()}"
             )
         if len(X_val) == 0:
             raise ValueError(
@@ -1623,6 +1698,19 @@ class EquitiesModelTrainer:
                 len(X_val_cal),
             )
 
+        if algorithm == SPLIT_ALGORITHM_WINDOW_PURGE:
+            # Prove the window did the purging, on the PRE-purge val_cal: run after the
+            # val_cal filter below, a window that leaked into val_cal would be silently
+            # rescued by that filter and never seen.
+            self._assert_window_purged(
+                train_dates=X_train.index.get_level_values("date"),
+                val_es_dates=X_val_es.index.get_level_values("date"),
+                val_cal_dates=X_val_cal.index.get_level_values("date"),
+                val_start=val_start,
+                test_start=test_start,
+                embargo=embargo,
+            )
+
         # Purge val_cal tail: the calibration map (isotonic / beta / Venn-Abers)
         # must not be fit on labels whose forward-return window reaches into the
         # test period, or it learns from test-period outcomes and inflates test
@@ -1641,7 +1729,9 @@ class EquitiesModelTrainer:
         # tracked separately in #2143; it is NOT fixed here, and the older claim
         # that "early stopping is robust to it" was an unevidenced assertion
         # about the val_es->val_cal seam, not about the val_es->test seam that
-        # actually matters.
+        # actually matters. `window_purge=True` (window_purge_v1) is the #2143 fix:
+        # its validation window ends at this cutoff, so under it this filter keeps
+        # every row and the infeasible branch below cannot be reached.
         cal_dates = X_val_cal.index.get_level_values("date")
         cal_cutoff = test_start - embargo
         cal_keep = cal_dates < cal_cutoff
@@ -1651,6 +1741,8 @@ class EquitiesModelTrainer:
             f"(embargo={embargo_days}d), val_years={cfg.val_years}, "
             f"test_months={cfg.test_months}."
         )
+        if algorithm == SPLIT_ALGORITHM_WINDOW_PURGE:
+            geometry += f" split_algorithm={algorithm}."
         if n_cal == 0:
             # Reachable BEFORE the purge does anything: with few unique val
             # dates the 60/40 cut can leave val_cal empty (e.g. 2 unique dates
@@ -1748,6 +1840,41 @@ class EquitiesModelTrainer:
                 f"calibrate against the wrong labels."
             )
 
+    @staticmethod
+    def _assert_window_purged(
+        *,
+        train_dates: pd.Index,
+        val_es_dates: pd.Index,
+        val_cal_dates: pd.Index,
+        val_start: pd.Timestamp,
+        test_start: pd.Timestamp,
+        embargo: pd.Timedelta,
+    ) -> None:
+        """Post-condition of ``window_purge_v1``: prove both seams, or raise.
+
+        Checked against the window boundaries, independently of the masks that built
+        the split: no train row dated at/after ``val_start - embargo`` and no val_es or
+        val_cal row dated at/after ``test_start - embargo``. A row ON a cut is a leak:
+        its label window closes exactly on the next window's start. Runs on the
+        PRE-purge val_cal, so the val_cal filter cannot hide a window that leaked.
+        """
+        seams = (
+            ("train", train_dates, val_start - embargo, "val_start"),
+            ("val_es", val_es_dates, test_start - embargo, "test_start"),
+            ("val_cal", val_cal_dates, test_start - embargo, "test_start"),
+        )
+        for name, dates, cutoff, boundary in seams:
+            n_leaked = int((dates >= cutoff).sum())
+            if n_leaked:
+                raise PurgeInfeasibleError(
+                    f"window purge did NOT take effect on {name}: {n_leaked}/{len(dates)} "
+                    f"rows are dated at/after {pd.Timestamp(cutoff).isoformat()}, i.e. "
+                    f"within the {embargo.days}-day embargo of {boundary}, so their "
+                    f"forward-return label windows reach into the next window (latest "
+                    f"{pd.Timestamp(dates.max()).isoformat()}). A purge that cannot verify "
+                    f"its own effect must not report success."
+                )
+
     def _purge_embargo_calendar_days(self) -> int:
         """The label horizon as CALENDAR days — the one purge unit here.
 
@@ -1760,6 +1887,11 @@ class EquitiesModelTrainer:
 
         5 trading days ~= 7 calendar; ceil via integer arithmetic.
         ``purge_embargo_days`` overrides for experiments.
+
+        Under ``window_purge_v1`` the embargo is floored at
+        ``WINDOW_PURGE_MIN_EMBARGO_DAYS`` (the formula is short of the measured
+        h=252 label window), at every seam including the CPCV folds; an explicit
+        ``purge_embargo_days`` below the floor is refused, not silently raised.
         """
         cfg = self.config
         horizon_td = max(1, int(cfg.target_horizon_days))
@@ -1770,6 +1902,16 @@ class EquitiesModelTrainer:
         )
         if embargo_days < 0:
             raise ValueError(f"purge_embargo_days must be >= 0, got {embargo_days}")
+        if split_algorithm_for(cfg) == SPLIT_ALGORITHM_WINDOW_PURGE:
+            floor = WINDOW_PURGE_MIN_EMBARGO_DAYS
+            if cfg.purge_embargo_days is not None and cfg.purge_embargo_days < floor:
+                raise ValueError(
+                    f"window_purge requires purge_embargo_days >= {floor} (got "
+                    f"{cfg.purge_embargo_days}): {floor} calendar days is the measured "
+                    f"label window at h=252, and the window purge exists to clean it. "
+                    f"Leave purge_embargo_days unset to use max(formula, {floor})."
+                )
+            embargo_days = max(embargo_days, floor)
         return int(embargo_days)
 
     def _exponential_weights(
@@ -2484,6 +2626,12 @@ class EquitiesModelTrainer:
             "train_years": self.config.train_years,
             "val_years": self.config.val_years,
             "test_months": self.config.test_months,
+            # Which walk-forward split cut train/val/test (`split_algorithm_for`, the
+            # same selector the split branched on). val_years/test_months alone do not
+            # say: window_purge_v1 moves the validation window back by the embargo, so
+            # one val_years names two different geometries. The gate's fingerprint
+            # matches this string.
+            "split_algorithm": split_algorithm_for(self.config),
             "xgb_params": self.config.xgb_params,
             "n_estimators": self.config.n_estimators,
             "use_boruta": self.config.use_boruta,
