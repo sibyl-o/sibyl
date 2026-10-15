@@ -115,6 +115,10 @@ PORTAL_FILE_NOTE = "portal halt file present (no effect)"
 NO_CHECKPOINT = "no checkpoint configured"
 #: A declared book whose state file is absent.
 NO_STATE_FILE = "state file missing"
+#: A book whose state file exists but whose parse raised (R1 fold-3): its row says so,
+#: with the error's CLASS only (the message can quote the file's data), and every other
+#: book still reads.
+STATE_UNREADABLE = "state unreadable"
 #: :func:`dd_limit`'s source when the book's config exists but cannot be parsed: the
 #: book is UNASSESSED, never silently limitless.
 CONFIG_UNREADABLE = "config unreadable"

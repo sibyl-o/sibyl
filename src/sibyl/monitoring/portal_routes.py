@@ -5762,6 +5762,24 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 # cheap; flat books stay flat (a few distinct equity levels).
                 "sparkline": _downsample_equity(pnl_history),
             }
+            unreadable = s.get("state_unreadable")
+            row["state_unreadable"] = unreadable
+            if unreadable:
+                # R1 fold-3 MUST 2: a book whose state could not be read claims no
+                # number (absent from its state, never the 0 the casts above made);
+                # its latch and status are still its own.
+                for key in (
+                    "bankroll_cents",
+                    "nav_cents",
+                    "realized_pnl_cents",
+                    "cumulative_fees_cents",
+                    "gross_pnl_cents",
+                    "unrealized_pnl_cents",
+                    "day_pnl_cents",
+                    "n_positions",
+                    "trade_count",
+                ):
+                    row[key] = None
             rows.append(row)
             total_nav += equity
             total_day_pnl += day_pnl
@@ -5782,9 +5800,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         from sibyl.monitoring.books import KS_ARMED, KS_NONE, KS_UNKNOWN
 
         statuses = [r["kill_switch_status"] for r in rows]
+        # A NAV / day total over books whose state could not be read is no total
+        # (R1 fold-3 MUST 2): None, with the books named, as Wk / Mo do.
+        unreadable_books = [str(r["book"]) for r in rows if r["state_unreadable"]]
         summary = {
-            "total_nav_cents": total_nav,
-            "total_day_pnl_cents": total_day_pnl,
+            "total_nav_cents": None if unreadable_books else total_nav,
+            "total_day_pnl_cents": None if unreadable_books else total_day_pnl,
+            "unreadable": unreadable_books,
             "total_wk_pnl_cents": total_wk,
             "total_mo_pnl_cents": total_mo,
             "wk_uncovered": wk_uncovered,

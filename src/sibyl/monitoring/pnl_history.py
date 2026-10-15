@@ -27,12 +27,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 __all__ = [
+    "FUTURE_SKEW_S",
     "PNL_HISTORY_CAP",
     "covered_window_pnl_cents",
     "history_coverage",
     "relabel_history_coverage",
     "pnl_window_cents",
     "row_ts_epoch",
+    "row_ts_iso",
     "state_window_pnl_cents",
     "window_coverage",
 ]
@@ -50,6 +52,11 @@ _DAY_S = 86_400.0
 #: reads as the year 57755), and NaN or an infinity, which fail both comparisons.
 _MIN_EPOCH_S = datetime(1, 1, 2, tzinfo=UTC).timestamp()
 _MAX_EPOCH_S = datetime(9999, 12, 30, tzinfo=UTC).timestamp()
+
+#: How far past ``now`` a newest sample may lie and still be read as written now (R1
+#: fold-3, F5). Every writer stamps ``datetime.now(UTC)`` on the dashboard's own host;
+#: a sample later than this is dated ahead, and its window covers nothing.
+FUTURE_SKEW_S = 300.0
 
 
 def _epoch(value: float) -> float | None:
@@ -73,9 +80,10 @@ def row_ts_epoch(row: Any) -> float | None:
     * A ``timestamp`` alias key (used by some equities snapshots).
 
     Returns ``None`` when the row is not a dict or the timestamp cannot be
-    parsed, so callers can ``continue`` past it. A numeric ts no datetime can show
-    (epoch milliseconds, NaN, an infinity) is unparseable (R1 fold-2): one such row
-    once raised out of every reader of the book's state, the kill-switch list included.
+    parsed, so callers can ``continue`` past it. A ts no datetime can show is
+    unparseable, numeric (epoch milliseconds, NaN, an infinity; R1 fold-2) or ISO
+    ("9999-12-31T23:59:59+00:00"; fold-3): one such row once raised out of every
+    reader of the book's state, the kill-switch list included.
     """
     if not isinstance(row, dict):
         return None
@@ -108,9 +116,20 @@ def row_ts_epoch(row: Any) -> float | None:
             return None
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=UTC)
-        return dt.timestamp()
+        # Bounded as a numeric ts is (fold-3): a weekday book's newest sample at
+        # 9999-12-31 parsed here, and its NYSE civil day + 1 overflowed downstream.
+        return _epoch(dt.timestamp())
 
     return None
+
+
+def row_ts_iso(row: Any) -> str | None:
+    """A row's ts as :func:`row_ts_epoch` reads it, shown as a UTC ISO date; None when
+    it does not parse. What a client is sent (R1 fold-3): the raw value is never shipped
+    or re-parsed (``fromisoformat`` read an epoch-ms ts as the naive date 1792-01-01, a
+    tz-naive ISO is read in the browser's own zone, and a 401-digit int fails orjson)."""
+    t = row_ts_epoch(row)
+    return None if t is None else datetime.fromtimestamp(t, UTC).isoformat()
 
 
 def pnl_window_cents(
@@ -154,8 +173,9 @@ def pnl_window_cents(
 def _sample_bounds(history: list[Any]) -> tuple[tuple[float, str], tuple[float, str]] | None:
     """The earliest and the newest parseable samples, each as (epoch, its ts exactly
     as the file wrote it); None when no row parses. Only the two chosen rows are
-    formatted, and :func:`row_ts_epoch` admits only epochs a datetime can show, so no
-    row raises here (R1 fold-2)."""
+    formatted, and :func:`row_ts_epoch` admits only epochs a datetime can show, numeric
+    and ISO alike (fold-3; at fold-2 an ISO ts was unbounded), so no row raises here
+    (R1 fold-2), and the weekday writer rule can take the NYSE day of either."""
     first: tuple[float, dict[str, Any]] | None = None
     last: tuple[float, dict[str, Any]] | None = None
     for row in history:
@@ -216,7 +236,9 @@ def window_coverage(
     ("30 d"), the data's own span, floored to a tenth, when it starts inside the window
     ("6.9 d of 30"; fold-2: rounded, 6.97 d read "7.0 d of 7"), or
     where the data ends ("data ends 35.0 d ago"). ``whole_window`` is True only for
-    the first.
+    the first. A newest sample dated more than :data:`FUTURE_SKEW_S` past ``now``
+    covers nothing ("data dated 26746.1 d ahead", fold-3 F5): its span is no span,
+    and its writer can never read as stopped.
     """
     window_d = f"{window_seconds / _DAY_S:g}"
     bounds = _sample_bounds(history)
@@ -236,9 +258,12 @@ def window_coverage(
     cutoff = now_s - window_seconds
     truncated = len(history) >= PNL_HISTORY_CAP
     reaches_back = first_s <= cutoff
-    ends = last_s < cutoff or writer_stopped(last_s)
+    ahead = last_s > now_s + FUTURE_SKEW_S
+    ends = ahead or last_s < cutoff or writer_stopped(last_s)
     span = last_s - first_s
-    if ends:
+    if ahead:
+        label = f"data dated {_ago(last_s - now_s)} ahead"
+    elif ends:
         label = f"data ends {_ago(now_s - last_s)} ago"
     elif reaches_back:
         label = f"{window_d} d"

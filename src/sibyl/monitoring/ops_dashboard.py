@@ -37,7 +37,9 @@ from sibyl.monitoring.books import (
     PORTAL_FILE_NOTE,
     RETIRED_ATTRIBUTION,
     RETIRED_BOOKS,
+    STATE_UNREADABLE,
     TRACKER,
+    book_latch,
     daily_loss_cutout,
     dq_halt_detail,
     enumerate_books,
@@ -49,7 +51,12 @@ from sibyl.monitoring.books import (
     position_is_open,
     writer_stopped,
 )
-from sibyl.monitoring.pnl_history import history_coverage, relabel_history_coverage
+from sibyl.monitoring.pnl_history import (
+    history_coverage,
+    relabel_history_coverage,
+    row_ts_epoch,
+    row_ts_iso,
+)
 
 # Per-process CSP nonce (audit 2026-05-02 C1). Generated once at module
 # load and reused for the lifetime of the dashboard process. Inlined
@@ -297,6 +304,12 @@ def _freshness_state(
     return "fresh"
 
 
+def _shown_ts(row: dict[str, Any]) -> Any:
+    """A ledger row's ``ts`` as the writer wrote it when :func:`row_ts_epoch` reads it,
+    else None (R1 fold-3 MUST 3): an unparseable ts never reaches a client."""
+    return row.get("ts") if row_ts_epoch(row) is not None else None
+
+
 class DashboardDataReader:
     """Reads Sibyl JSON/JSONL data sources with mtime + TTL caching."""
 
@@ -369,49 +382,124 @@ class DashboardDataReader:
         ``venues`` defaults to the SIMULATED paper books, so the Alpaca paper
         account's snapshot (``BROKER_PAPER``) is never counted as paper NAV. Risk and
         Settings pass both venues.
+
+        One book's state never takes another's down (R1 fold-3): a book whose read
+        raises is its own row, marked unreadable (:meth:`_unreadable_book_state`). A
+        raise here emptied every reader, /api/portal/halts/active included, which then
+        answered no halts while kill switches were TRIGGERED.
         """
         results: list[dict[str, Any]] = []
         for book in enumerate_books(venues=venues):
-            path = book.path(self.project_root)
-            if path is None:
-                continue
-            # An equities horizon with no ledger yet still shows its residual
-            # snapshot (_parse_book's fallback); any other absent file is no row.
-            if not path.is_file() and book.fallback_file is None:
-                continue
-            parsed, source = self._parse_book(book, path)
-            if parsed is None:
-                continue
-            parsed["domain"] = book.domain
-            parsed["label"] = book.label
-            parsed["file"] = (
-                str(source.relative_to(self.project_root / "data"))
-                if source.is_relative_to(self.project_root / "data")
-                else source.name
-            )
-            parsed["book"] = book.key
-            parsed["venue"] = book.venue
-            parsed["challenger"] = book.challenger
-            parsed["halt_note"] = book.halt_note
-            # Its write cadence: the right edge of every windowed metric (R1 fold-1).
-            parsed["cadence"] = book.cadence
-            if book.parser == TRACKER:
-                # The filename-derived version is meaningless for some (v8c's
-                # paper_state.json gives "state"); the book's key is its identity.
-                parsed["version"] = book.key
-            self._inject_state_extras(parsed, source, book.cadence)
-            # The book's declared latch (fold-2 MUST 5): a book that persists none
-            # is unknown or "no kill switch", whatever its file's constant says; a
-            # value ledger's lives in its LiveTrader's checkpoint (K1 fold).
-            state_latch = parsed["kill_switch_latch"] if book.latch == LATCH_STATE else None
-            latch = own_latch(book, self.project_root / "data", state_latch)
-            parsed["kill_switch_latch"] = latch
-            parsed["kill_switch_active"] = latch is True
-            parsed["kill_switch_status"] = kill_switch_status(
-                book, latch, parsed.get("daily_loss_cutout")
-            )
-            results.append(parsed)
+            try:
+                state = self._read_book_state(book)
+            except Exception as exc:  # noqa: BLE001 — one book's data, never every book's
+                logger.warning(
+                    "read_paper_states: %s %s (%s): %s",
+                    book.key,
+                    STATE_UNREADABLE,
+                    type(exc).__name__,
+                    exc,
+                )
+                state = self._unreadable_book_state(book, exc)
+            if state is not None:
+                results.append(state)
         return results
+
+    def _unreadable_book_state(self, book: Any, exc: Exception) -> dict[str, Any]:
+        """The row of a book whose read raised (R1 fold-3): its identity, why it is
+        unreadable by the error's CLASS only (its message can quote the file's data),
+        and its own kill-switch latch where that reads on its own (the state file's
+        block, or a value ledger's LiveTrader checkpoint), else unknown.
+
+        It claims no number it could not read: no equity, P&L or count (absent, never a
+        0 or a None a total would add or trip on), an empty history and no samples.
+        """
+        path = book.path(self.project_root)
+        raw: Any = None
+        age_s: float | None = None
+        if path is not None:
+            try:
+                raw = json.loads(path.read_text())
+            except (OSError, ValueError):
+                raw = None
+            try:
+                age_s = round(time.time() - path.stat().st_mtime, 1)
+            except OSError:
+                age_s = None
+        latch = own_latch(book, self.project_root / "data", book_latch(book, raw))
+        flag = raw.get("kill_switch_active") if isinstance(raw, dict) else None
+        cutout = daily_loss_cutout({} if flag is None else {"kill_switch_active": flag})
+        data_dir = self.project_root / "data"
+        return {
+            "version": book.key,
+            "domain": book.domain,
+            "label": book.label,
+            "file": (
+                None
+                if path is None
+                else str(path.relative_to(data_dir))
+                if path.is_relative_to(data_dir)
+                else path.name
+            ),
+            "book": book.key,
+            "venue": book.venue,
+            "challenger": book.challenger,
+            "halt_note": book.halt_note,
+            "cadence": book.cadence,
+            "state_unreadable": f"{STATE_UNREADABLE} ({type(exc).__name__})",
+            "state_age_s": age_s,
+            "positions": {},
+            "pnl_history": [],
+            "kill_switch": {},
+            "metrics_coverage": history_coverage([]),
+            "kill_switch_latch": latch,
+            "kill_switch_active": latch is True,
+            "kill_switch_status": kill_switch_status(book, latch, cutout),
+            "daily_loss_cutout": cutout,
+            "halt_label": DAILY_LOSS_CUTOUT_LABEL if cutout else None,
+        }
+
+    def _read_book_state(self, book: Any) -> dict[str, Any] | None:
+        """One book's row of :meth:`read_paper_states`; None when it has no state."""
+        path = book.path(self.project_root)
+        if path is None:
+            return None
+        # An equities horizon with no ledger yet still shows its residual
+        # snapshot (_parse_book's fallback); any other absent file is no row.
+        if not path.is_file() and book.fallback_file is None:
+            return None
+        parsed, source = self._parse_book(book, path)
+        if parsed is None:
+            return None
+        parsed["domain"] = book.domain
+        parsed["label"] = book.label
+        parsed["file"] = (
+            str(source.relative_to(self.project_root / "data"))
+            if source.is_relative_to(self.project_root / "data")
+            else source.name
+        )
+        parsed["book"] = book.key
+        parsed["venue"] = book.venue
+        parsed["challenger"] = book.challenger
+        parsed["halt_note"] = book.halt_note
+        # Its write cadence: the right edge of every windowed metric (R1 fold-1).
+        parsed["cadence"] = book.cadence
+        if book.parser == TRACKER:
+            # The filename-derived version is meaningless for some (v8c's
+            # paper_state.json gives "state"); the book's key is its identity.
+            parsed["version"] = book.key
+        self._inject_state_extras(parsed, source, book.cadence)
+        # The book's declared latch (fold-2 MUST 5): a book that persists none
+        # is unknown or "no kill switch", whatever its file's constant says; a
+        # value ledger's lives in its LiveTrader's checkpoint (K1 fold).
+        state_latch = parsed["kill_switch_latch"] if book.latch == LATCH_STATE else None
+        latch = own_latch(book, self.project_root / "data", state_latch)
+        parsed["kill_switch_latch"] = latch
+        parsed["kill_switch_active"] = latch is True
+        parsed["kill_switch_status"] = kill_switch_status(
+            book, latch, parsed.get("daily_loss_cutout")
+        )
+        return parsed
 
     def _parse_book(self, book: Any, path: Path) -> tuple[dict[str, Any] | None, Path]:
         """One book's state, by its parser, and the file it came from."""
@@ -493,8 +581,11 @@ class DashboardDataReader:
         # nav series → equity sparkline (bounded). Carry each entry's ``ts``
         # through — the Live page derives book age from pnl_history[-1].ts
         # and counted every ts-less ledger row as STALE (audit 2026-06-09 F#12).
+        # A ts row_ts_epoch cannot read ships as None (R1 fold-3 MUST 3): a 401-digit
+        # int failed orjson and 500'd /api/portal/equities-horizons. A parseable one is
+        # shipped exactly as the writer wrote it.
         pnl_history = [
-            {"ts": h.get("ts"), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
+            {"ts": _shown_ts(h), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
             for h in nav_history[-64:]
             if h.get("nav") is not None
         ]
@@ -503,7 +594,7 @@ class DashboardDataReader:
         # silently dropped every dip older than 64 rebalances. Same helper the other
         # paper books use, so SHARPE / MAX DD render instead of "—".
         full_series = [
-            {"ts": h.get("ts"), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
+            {"ts": _shown_ts(h), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
             for h in nav_history
             if h.get("nav") is not None
         ]
@@ -544,7 +635,10 @@ class DashboardDataReader:
             # cohortLeverStatus — a horizon (max_holding_days) force-exit cap
             # cannot have fired before started_at + horizon, so younger
             # cohorts are convergent by construction (2026-07-17 RC-6).
-            "started_at": (nav_history[0] or {}).get("ts"),
+            # Epoch SECONDS (R1 fold-3 MUST 3): paper-trading.html reads it with
+            # Number.isFinite, so the writer's raw ISO string read as no start; None
+            # when the first row's ts does not parse.
+            "started_at": row_ts_epoch(nav_history[0]) if nav_history else None,
             "kill_switch": {},
             "sharpe": metrics["sharpe"],
             "sortino": metrics["sortino"],
@@ -2295,16 +2389,16 @@ _DAY_BOUNDARY_HOUR_UTC = 4  # 00:00 America/New_York ≈ 04:00 UTC (matches port
 _DAY_OPEN_STALENESS = timedelta(hours=36)
 
 
-def _parse_pnl_ts(sample: dict[str, Any]) -> datetime | None:
-    """Parse a pnl_history sample's timestamp. Most paper books use ``ts``; the
-    Equities trader uses ``timestamp`` — accept either (mirrors portal.js)."""
-    raw = sample.get("ts") or sample.get("timestamp")
-    if not raw:
-        return None
-    try:
-        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    except ValueError:
-        return None
+def _parse_pnl_ts(sample: Any) -> datetime | None:
+    """A pnl_history sample's timestamp as an AWARE UTC datetime, by
+    :func:`row_ts_epoch` (``ts`` or the Equities ``timestamp`` alias; numeric or ISO;
+    tz-naive read as UTC), or None when it does not parse.
+
+    R1 fold-3 MUST 3: ``fromisoformat`` read the digits of an epoch-ms ts as the
+    basic-format NAIVE date 1792-01-01T10:00, and a tz-naive ISO stayed naive, so the
+    day-open compared naive with aware and /api/trading 500'd."""
+    t = row_ts_epoch(sample)
+    return None if t is None else datetime.fromtimestamp(t, UTC)
 
 
 def _day_open_equity_cents(pnl_history: list[dict[str, Any]], now: datetime) -> int | None:
@@ -2352,7 +2446,9 @@ def _summarize_trading_pnl_history(
         if not isinstance(hist, list):
             out.append(s)
             continue
-        last_ts = (hist[-1].get("ts") or hist[-1].get("timestamp")) if hist else None
+        # Parsed once, shown as UTC ISO (R1 fold-3 MUST 3): the raw value is never
+        # shipped (a 401-digit int failed orjson; a naive ISO read in the browser's zone).
+        last_ts = row_ts_iso(hist[-1]) if hist else None
         s = {
             **s,
             "pnl_history": [],

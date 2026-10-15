@@ -633,6 +633,31 @@ class TestUnrepresentableTs:
 
 ROUTE_BAD_VARIANTS = ("epoch_ms_mid", "epoch_ms_last", "nan_first", "huge_int_last")
 
+#: Fold-3 MUST 3: fold-2's own route test read the wall clock. At time.time() ==
+#: 1792010072 (2026-10-14T20:34:32Z) its epoch_ms_last row's ts, 1792010101000.0, is a
+#: basic-format ISO date to datetime.fromisoformat (1792-01-01T10:00, naive), and
+#: /api/trading's day-open compared that with an aware datetime and raised. At NOW_S
+#: the same digits are no date. Both instants are pinned.
+CLOCKS = {"bad_ts_reads_as_1792": 1_792_010_072.0, "bad_ts_reads_as_nothing": NOW_S}
+
+
+@pytest.fixture(params=sorted(CLOCKS))
+def frozen_clock(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> float:
+    """``time.time()`` at one instant, and the risk series' clock with it (it reads
+    ``datetime.now`` unless ``now`` is injected; the tree carries no freezegun)."""
+    import functools
+
+    from sibyl.monitoring import portal_routes
+
+    t = CLOCKS[request.param]
+    monkeypatch.setattr(time, "time", lambda: t)
+    monkeypatch.setattr(
+        portal_routes,
+        "_compute_risk_series",
+        functools.partial(portal_routes._compute_risk_series, now=datetime.fromtimestamp(t, UTC)),
+    )
+    return t
+
 
 class TestABadTsTakesNoReaderDown:
     @pytest.mark.parametrize("variant", ROUTE_BAD_VARIANTS)
@@ -650,17 +675,22 @@ class TestABadTsTakesNoReaderDown:
         assert [(h["strategy"], h["halt_type"]) for h in body["halts"]] == [("Economics", "auto")]
         assert body["count"] == 1
 
-    # The critic's three rows. Not a 401-digit int: /api/trading ships the last row's raw
-    # ts as last_pnl_ts, which orjson cannot encode (a serializer limit, not the parse).
-    @pytest.mark.parametrize("variant", ("epoch_ms_mid", "epoch_ms_last", "nan_first"))
+    # The critic's three rows, and the 401-digit int: /api/trading shipped the last row's
+    # raw ts as last_pnl_ts, which orjson cannot encode (fold-3 MUST 3 ships it parsed).
+    @pytest.mark.parametrize(
+        "variant", ("epoch_ms_mid", "epoch_ms_last", "nan_first", "huge_int_last")
+    )
     def test_every_reader_of_the_states_keeps_both_books(
-        self, client: Any, root: Path, variant: str
+        self, frozen_clock: float, client: Any, root: Path, variant: str
     ):
         """drive_badts.py / drive_badts2.py: paper_trading answered rows=[], /api/trading
-        and /api/portal/risk/series 500'd, and /metrics dropped every heartbeat gauge."""
-        clean = _now_rows(300, 12 * DAY)
+        and /api/portal/risk/series 500'd, and /metrics dropped every heartbeat gauge.
+
+        At a pinned clock (fold-3 MUST 3): the rows are built from it, so whether a bad
+        ts reads as a date depends on the instant, never on when the suite runs."""
+        clean = _rows(300, 12 * DAY, end_s=frozen_clock - 1)
         _write(root, "nhl", _tracker(_with_bad(clean, variant), equity=clean[-1]["equity_cents"]))
-        _write(root, "economics", _tracker(_now_rows(300, 12 * DAY)))
+        _write(root, "economics", _tracker(_rows(300, 12 * DAY, end_s=frozen_clock - 1)))
         body = client.get("/api/portal/paper_trading").json()
         assert "error" not in body
         rows = {r["domain"]: r for r in body["rows"]}
@@ -791,3 +821,461 @@ class TestShortSpanLabel:
     def test_a_retained_history_span_has_no_window_and_is_rounded(self):
         """Max DD / Sharpe state the data's own span; there is no window to fall short of."""
         assert pnl_history.history_coverage(_rows(100, 6.97 * DAY))["label"] == "7.0 d"
+
+
+# ---------------------------------------------------------------------------
+# Fold-3 MUST 1: an ISO ts is bounded as a numeric one is
+# ---------------------------------------------------------------------------
+
+
+class TestIsoTsIsBounded:
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "9999-12-31T23:59:59+00:00",
+            "9999-12-31T23:59:59-12:00",
+            "9999-12-31T23:59:59",
+            "0001-01-01T00:00:00+00:00",
+            "0001-01-01T00:00:00+14:00",
+        ],
+    )
+    def test_an_iso_ts_no_datetime_can_show_is_unparseable(self, raw: str):
+        """A weekday book's newest sample at '9999-12-31T23:59:59+00:00' parsed, and its
+        NYSE civil day + 1 overflowed out of read_paper_states (every halt was lost)."""
+        assert pnl_history.row_ts_epoch({"ts": raw}) is None
+
+    def test_the_iso_range_is_the_numeric_range_at_both_ends(self):
+        assert pnl_history.row_ts_epoch({"ts": "9999-12-30T00:00:00+00:00"}) == HI
+        assert pnl_history.row_ts_epoch({"ts": "0001-01-02T00:00:00+00:00"}) == LO
+        assert pnl_history.row_ts_epoch({"ts": "9999-12-30T00:00:01+00:00"}) is None
+        assert pnl_history.row_ts_epoch({"ts": "0001-01-01T23:59:59+00:00"}) is None
+        # The weekday writer rule takes the NYSE day + 1 of either end without raising.
+        assert writer_stopped(WEEKDAY_DAILY, HI, NOW_DT) is False
+        assert writer_stopped(WEEKDAY_DAILY, LO, NOW_DT) is True
+
+    def test_a_weekday_writer_is_judged_at_the_newest_sample_a_date_can_show(self):
+        hist = _rows(60, 40 * DAY, end_s=NOW_S - 3_600)
+        bad = [*hist, {"ts": "9999-12-31T23:59:59+00:00", "equity_cents": 1}]
+        cov = pnl_history.history_coverage(bad)
+        assert cov == pnl_history.history_coverage(hist)
+        stopped = pnl_history.relabel_history_coverage(
+            cov, NOW_S, writer_stopped=lambda last: writer_stopped(WEEKDAY_DAILY, last, NOW_DT)
+        )
+        assert stopped["stopped"] is False
+
+
+# ---------------------------------------------------------------------------
+# Fold-3 MUST 2: one book's unreadable state takes no other book down
+# ---------------------------------------------------------------------------
+
+
+#: One malformed value in one book, as the fold-2 fuzz found them (fuzz/repro.py): each
+#: made read_paper_states raise, so /api/portal/halts/active answered no halts at all,
+#: kill switches and halt files alike. (book key, field, value, the parse's error class)
+UNREADABLE: dict[str, tuple[str, str | None, Any, str]] = {
+    "tracker_equity_none": ("nhl", "equity_cents", None, "TypeError"),
+    "tracker_equity_str": ("nhl", "equity_cents", "123", "TypeError"),
+    "tracker_equity_nan": ("nhl", "equity_cents", float("nan"), "ValueError"),
+    "ledger_nav_not_a_number": ("equities_30d", "nav", "abc", "ValueError"),
+    "ledger_row_not_a_dict": ("equities_30d", None, "x", "AttributeError"),
+}
+BOOK_KEYS = ["economics", "equities_30d", "nhl"]
+HALTED = ["Economics", "manual_test"]
+
+
+def _books_with(root: Path, variant: str | None, *, nhl_halted: bool = False) -> None:
+    """NHL (a tracker), Economics (a tracker, its kill switch TRIGGERED), Equities 30d (a
+    value ledger) and a manual halt file; ``variant`` puts one bad value in one book."""
+    now = time.time()
+    hist = _rows(300, 12 * DAY, end_s=now - 60)
+    ledger = _ledger(200, 40 * DAY, end_s=now - 3 * 3_600)
+    if variant is not None:
+        key, field, value, _cls = UNREADABLE[variant]
+        rows = hist if key == "nhl" else ledger["nav_history"]
+        mid = len(rows) // 2
+        rows[mid] = value if field is None else {**rows[mid], field: value}
+    nhl = _tracker(hist, equity=hist[-1]["equity_cents"])
+    nhl["kill_switch"] = {"triggered": nhl_halted}
+    _write(root, "nhl", nhl)
+    econ = _tracker(_rows(300, 12 * DAY, end_s=now - 60))
+    econ["kill_switch"] = {"triggered": True, "reason": "test halt"}
+    _write(root, "economics", econ)
+    _write(root, "equities_30d", ledger)
+    (root / "data" / "kill_switches" / "manual_test.halted").write_text(
+        json.dumps(
+            {
+                "strategy": "manual_test",
+                "halted_at": "2026-10-14T00:00:00+00:00",
+                "reason": "manual: test",
+            }
+        )
+    )
+
+
+def _halted(body: dict[str, Any]) -> list[str]:
+    return sorted(h["strategy"] for h in body["halts"])
+
+
+class TestOneUnreadableBookTakesNoOtherDown:
+    @pytest.mark.parametrize("variant", sorted(UNREADABLE))
+    def test_every_halt_stays_listed_and_every_route_answers(
+        self, client: Any, root: Path, variant: str
+    ):
+        """One book's parse raised out of read_paper_states, so halts/active answered
+        {"halts": [], "count": 0} (94 of 543 fuzz cases) and /api/status, /api/trading
+        500'd. The book is now a row marked unreadable; every other book is untouched."""
+        from sibyl.monitoring.portal_routes import _reset_live_composite_cache
+
+        key, _field, _value, cls = UNREADABLE[variant]
+        _books_with(root, variant)
+        _reset_live_composite_cache()
+        body = client.get("/api/portal/halts/active").json()
+        assert _halted(body) == HALTED
+        assert body["count"] == 2
+        for path in (
+            "/api/status",
+            "/api/trading",
+            "/api/portal/live",
+            "/api/portal/paper_trading",
+        ):
+            assert client.get(path).status_code == 200, path
+        live = client.get("/api/portal/live").json()
+        assert _halted(live["halts_active"]) == HALTED
+        assert sorted(s["book"] for s in live["trading"]) == BOOK_KEYS
+        trading = {s["book"]: s for s in client.get("/api/trading").json()}
+        assert sorted(trading) == BOOK_KEYS
+        # The reason CLASS, never the exception's text (it can carry the file's data).
+        assert trading[key]["state_unreadable"] == f"state unreadable ({cls})"
+        assert [b for b, s in trading.items() if s.get("state_unreadable")] == [key]
+        assert client.get("/api/status").json()["paper_versions"] == 3
+        paper = client.get("/api/portal/paper_trading").json()
+        rows = {r["domain"] + ":" + r["book"]: r for r in paper["rows"]}
+        assert len(rows) == 3
+        assert [r["book"] for r in rows.values() if r["state_unreadable"]] == [
+            next(b.label for b in BOOKS if b.key == key)
+        ]
+        assert paper["summary"]["unreadable"] == [next(b.label for b in BOOKS if b.key == key)]
+        for path in ("/api/trading", "/api/portal/paper_trading", "/api/portal/live"):
+            text = client.get(path).text
+            assert "could not convert" not in text and "unsupported operand" not in text, path
+
+    @pytest.mark.parametrize("variant", ["tracker_equity_none", "tracker_equity_nan"])
+    def test_an_unreadable_tracker_keeps_its_own_kill_switch(
+        self, client: Any, root: Path, variant: str
+    ):
+        """Its latch is in the file and is read without the history that failed."""
+        _books_with(root, variant, nhl_halted=True)
+        assert _halted(client.get("/api/portal/halts/active").json()) == [
+            "Economics",
+            "NHL",
+            "manual_test",
+        ]
+        nhl = {s["book"]: s for s in client.get("/api/trading").json()}["nhl"]
+        assert nhl["state_unreadable"]
+        assert nhl["kill_switch_status"] == "HALTED"
+
+    def test_an_unreadable_ledger_keeps_its_traders_kill_switch(self, client: Any, root: Path):
+        """A value ledger's latch is its LiveTrader's checkpoint, a file of its own."""
+        _books_with(root, "ledger_nav_not_a_number")
+        (root / "data" / "equities_value_30d_checkpoint.json").write_text(
+            json.dumps({"kill_switch": {"triggered": True}})
+        )
+        assert _halted(client.get("/api/portal/halts/active").json()) == [
+            "Economics",
+            "Equities 30d",
+            "manual_test",
+        ]
+        row = {s["book"]: s for s in client.get("/api/trading").json()}["equities_30d"]
+        assert row["state_unreadable"] == "state unreadable (ValueError)"
+        assert row["kill_switch_status"] == "HALTED"
+
+    def test_a_latch_that_cannot_be_read_is_unknown(self, client: Any, root: Path):
+        _books_with(root, "tracker_equity_none")
+        state = json.loads((root / "data" / "paper_nhl_state.json").read_text())
+        del state["kill_switch"]
+        (root / "data" / "paper_nhl_state.json").write_text(json.dumps(state))
+        nhl = {s["book"]: s for s in client.get("/api/trading").json()}["nhl"]
+        assert nhl["kill_switch_status"] == "unknown"
+        assert nhl["kill_switch_latch"] is None
+        row = {r["book"]: r for r in client.get("/api/portal/paper_trading").json()["rows"]}["NHL"]
+        assert row["kill_switch_status"] == "unknown"
+        assert row["state_unreadable"] == "state unreadable (TypeError)"
+
+    def test_an_unreadable_book_claims_no_number(self, root: Path):
+        """Unknown is absent, never a 0 a total would add: the row carries its identity,
+        its latch and why it is unreadable, and no P&L, equity or count."""
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, "tracker_equity_str")
+        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["nhl"]
+        for field in ("equity_cents", "total_pnl_cents", "trade_count", "open_positions"):
+            assert field not in nhl, field
+        assert nhl["pnl_history"] == []
+        assert nhl["domain"] == "nhl" and nhl["label"] == "NHL" and nhl["cadence"] == CONTINUOUS
+        assert nhl["metrics_coverage"]["label"] == "no samples"
+
+    def test_paper_trading_names_an_unreadable_book_and_never_adds_it(
+        self, client: Any, root: Path
+    ):
+        """The rollup's casts made an unreadable book's NAV / Day / counts a 0, and its
+        totals added that 0. Its row claims no number, and the NAV / Day totals are None
+        with the book named (the Wk / Mo rule); its kill-switch status is still its own."""
+        _books_with(root, "tracker_equity_none")
+        body = client.get("/api/portal/paper_trading").json()
+        rows = {r["book"]: r for r in body["rows"]}
+        nhl = rows["NHL"]
+        for key in (
+            "bankroll_cents",
+            "nav_cents",
+            "realized_pnl_cents",
+            "cumulative_fees_cents",
+            "gross_pnl_cents",
+            "unrealized_pnl_cents",
+            "day_pnl_cents",
+            "wk_pnl_cents",
+            "mo_pnl_cents",
+            "n_positions",
+            "trade_count",
+        ):
+            assert nhl[key] is None, key
+        assert nhl["kill_switch_status"] == "ARMED"
+        for book in ("Economics", "Equities 30d"):
+            assert rows[book]["state_unreadable"] is None
+            assert isinstance(rows[book]["nav_cents"], int) and rows[book]["nav_cents"] > 0
+        summary = body["summary"]
+        assert summary["unreadable"] == ["NHL"]
+        assert summary["total_nav_cents"] is None
+        assert summary["total_day_pnl_cents"] is None
+        assert summary["n_books"] == 3
+        assert summary["n_halted"] == 1
+
+    def test_paper_trading_totals_every_readable_book(self, client: Any, root: Path):
+        """The control: no book unreadable, so the totals are numbers over every row."""
+        _books_with(root, None)
+        body = client.get("/api/portal/paper_trading").json()
+        summary = body["summary"]
+        assert summary["unreadable"] == []
+        assert summary["total_nav_cents"] == sum(r["nav_cents"] for r in body["rows"])
+        assert summary["total_day_pnl_cents"] == sum(r["day_pnl_cents"] for r in body["rows"])
+        assert all(r["state_unreadable"] is None for r in body["rows"])
+
+    def test_an_unreadable_copy_trader_keeps_its_daily_loss_cutout(self, client: Any, root: Path):
+        """The copy trader's cutout is its state's top-level flag, read without the history
+        that failed: an unreadable book still says it is halted by its cutout."""
+        from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
+
+        _books_with(root, None)
+        hist = _rows(300, 12 * DAY, end_s=time.time() - 60)
+        hist[150] = {**hist[150], "equity_cents": None}
+        state = _tracker(hist, equity=hist[-1]["equity_cents"])
+        state["kill_switch_active"] = True
+        _write(root, "copy_trader", state)
+        row = {s["book"]: s for s in client.get("/api/trading").json()}["copy_trader"]
+        assert row["state_unreadable"] == "state unreadable (TypeError)"
+        assert row["daily_loss_cutout"] is True
+        assert row["kill_switch_status"] == DAILY_LOSS_CUTOUT_LABEL
+        assert row["halt_label"] == DAILY_LOSS_CUTOUT_LABEL
+
+    def test_a_readable_book_is_never_marked(self, root: Path):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None)
+        states = DashboardDataReader(root).read_paper_states()
+        assert sorted(s["book"] for s in states) == BOOK_KEYS
+        assert [s["book"] for s in states if "state_unreadable" in s] == []
+
+    @pytest.mark.parametrize(
+        ("at", "ts"),
+        [
+            ("last", "9999-12-31T23:59:59+00:00"),
+            ("last", "9999-12-31T23:59:59-12:00"),
+            ("only", "0001-01-01T00:00:00+05:00"),
+        ],
+    )
+    def test_a_ledger_dated_past_the_calendar_still_reads(
+        self, client: Any, root: Path, at: str, ts: str
+    ):
+        """F1: a WEEKDAY_DAILY ledger whose newest ts is past the datetime range raised
+        out of read_paper_states (fine at 9e39e3861). The row is unparseable, so the
+        book reads, its halts are listed and its routes answer (MUST 1, not MUST 2)."""
+        from sibyl.monitoring.portal_routes import _reset_live_composite_cache
+
+        _books_with(root, None)
+        ledger = _ledger(200, 40 * DAY, end_s=time.time() - 3 * 3_600)
+        extra = {"date": "d", "ts": ts, "nav": 30_000.0}
+        ledger["nav_history"] = [extra] if at == "only" else [*ledger["nav_history"], extra]
+        _write(root, "equities_30d", ledger)
+        _reset_live_composite_cache()
+        assert _halted(client.get("/api/portal/halts/active").json()) == HALTED
+        for path in ("/api/status", "/api/trading", "/api/portal/live", "/api/portal/risk/series"):
+            assert client.get(path).status_code == 200, path
+        row = {s["book"]: s for s in client.get("/api/trading").json()}["equities_30d"]
+        assert "state_unreadable" not in row
+        assert row["equity_cents"] == 3_000_000
+
+
+# ---------------------------------------------------------------------------
+# Fold-3 MUST 3: the scalars /api/trading ships are parsed once, by row_ts_epoch
+# ---------------------------------------------------------------------------
+
+
+class TestTradingScalarsAreParsedOnce:
+    @pytest.mark.parametrize(
+        ("last", "shown"),
+        [
+            ({"ts": "2026-10-09T21:59:00+00:00"}, "2026-10-09T21:59:00+00:00"),
+            ({"ts": "2026-10-09T21:59:00Z"}, "2026-10-09T21:59:00+00:00"),
+            ({"ts": "2026-10-09T17:59:00-04:00"}, "2026-10-09T21:59:00+00:00"),
+            # tz-naive: read as UTC (row_ts_epoch's rule), never by the browser's zone.
+            ({"ts": "2026-10-09T21:59:00"}, "2026-10-09T21:59:00+00:00"),
+            ({"ts": NOW_S - 60}, "2026-10-09T21:59:00+00:00"),
+            ({"timestamp": "2026-10-09T21:59:00+00:00"}, "2026-10-09T21:59:00+00:00"),
+            # Epoch milliseconds that fromisoformat reads as 1792-01-01T10:00 (R2).
+            ({"ts": 1_792_010_101_000.0}, None),
+            ({"ts": "1792010101000.0"}, None),
+            # orjson cannot encode it (F2/R3).
+            ({"ts": 10**400}, None),
+            ({"ts": "9999-12-31T23:59:59+00:00"}, None),
+            ("not a row", None),
+        ],
+    )
+    def test_last_pnl_ts_is_the_last_samples_epoch_as_utc_iso(self, last: Any, shown: Any):
+        from sibyl.monitoring.ops_dashboard import _summarize_trading_pnl_history
+
+        hist = [{"ts": "2026-10-09T03:00:00+00:00", "equity_cents": 100}, last]
+        (out,) = _summarize_trading_pnl_history([{"pnl_history": hist}], now=NOW_DT)
+        assert out["last_pnl_ts"] == shown
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"ts": 1_792_010_101_000.0, "equity_cents": 1},
+            {"ts": "1792010101000.0", "equity_cents": 1},
+            {"ts": "2026-10-09T21:00:00", "equity_cents": 150},
+            {"ts": 10**400, "equity_cents": 1},
+            "not a row",
+        ],
+    )
+    def test_day_open_never_compares_a_naive_date(self, bad: Any):
+        """R2 / R4: a sample fromisoformat reads as a NAIVE date (an epoch-ms ts, a
+        tz-naive ISO) made the day-open compare naive with aware, and /api/trading 500'd."""
+        from sibyl.monitoring.ops_dashboard import _day_open_equity_cents
+
+        hist = [{"ts": "2026-10-09T03:00:00+00:00", "equity_cents": 100}, bad]
+        assert _day_open_equity_cents(hist, NOW_DT) == 100
+
+    def test_a_naive_day_open_sample_is_read_as_utc(self):
+        from sibyl.monitoring.ops_dashboard import _day_open_equity_cents
+
+        hist = [{"ts": "2026-10-09T03:00:00", "equity_cents": 100}]
+        assert _day_open_equity_cents(hist, NOW_DT) == 100
+        # The 36 h staleness bound before NOW's 04:00 UTC day boundary still holds.
+        old = [{"ts": "2026-10-08T03:00:00", "equity_cents": 100}]
+        assert _day_open_equity_cents(old, NOW_DT) == 100
+        older = [{"ts": "2026-10-07T15:59:59", "equity_cents": 100}]
+        assert _day_open_equity_cents(older, NOW_DT) is None
+
+    @pytest.mark.parametrize(
+        ("first_ts", "started_at"),
+        [
+            # The writer's own shape (equities_value.py: datetime.now(UTC).isoformat()).
+            ("2026-07-08T13:45:00+00:00", 1_783_518_300.0),
+            ("2026-07-08T13:45:00Z", 1_783_518_300.0),
+            (1_783_518_300.0, 1_783_518_300.0),
+            (10**400, None),
+            ("9999-12-31T23:59:59+00:00", None),
+        ],
+    )
+    def test_a_ledgers_started_at_is_its_first_samples_epoch(
+        self, tmp_path: Path, first_ts: Any, started_at: Any
+    ):
+        """paper-trading.html reads started_at as epoch SECONDS (Number.isFinite); the raw
+        ISO string the writer stores read as no start, and a 401-digit int 500'd orjson."""
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        ledger = _ledger(5, 4 * DAY, end_s=NOW_S)
+        ledger["nav_history"][0]["ts"] = first_ts
+        path = tmp_path / "equities_value_30d_ledger.json"
+        path.write_text(json.dumps(ledger))
+        parsed = DashboardDataReader._parse_equities_value_ledger(path)
+        assert parsed is not None
+        assert parsed["started_at"] == started_at
+
+    @pytest.mark.parametrize("bad", [{"ts": 10**400}, {"ts": -(2**63) - 1}])
+    def test_a_huge_int_ts_takes_no_route_down(self, client: Any, root: Path, bad: dict):
+        """F2/R3: a 401-digit int as NHL's last ts, and as a ledger's first or last, made
+        /api/trading, /api/portal/live and /api/portal/equities-horizons 500 (orjson
+        cannot encode it): through last_pnl_ts, started_at, and the ledger's sparkline,
+        which carried each row's raw ts."""
+        from sibyl.monitoring.portal_routes import _reset_live_composite_cache
+
+        hist = _now_rows(300, 12 * DAY)
+        _write(root, "nhl", _tracker([*hist, {**bad, "equity_cents": hist[-1]["equity_cents"]}]))
+        ledger = _ledger(60, 40 * DAY, end_s=time.time() - 3 * 3_600)
+        navs = ledger["nav_history"]
+        navs[0] = {**navs[0], **bad}
+        navs.append({**navs[-1], **bad})
+        _write(root, "equities_30d", ledger)
+        _reset_live_composite_cache()
+        for path in ("/api/trading", "/api/portal/live", "/api/portal/equities-horizons"):
+            assert client.get(path).status_code == 200, path
+        trading = {s["book"]: s for s in client.get("/api/trading").json()}
+        assert trading["nhl"]["last_pnl_ts"] is None
+        assert trading["equities_30d"]["started_at"] is None
+        (horizon,) = client.get("/api/portal/equities-horizons").json()["horizons"]
+        assert horizon["started_at"] is None
+        # The unparseable rows keep their place and equity; their ts is None.
+        assert [p["ts"] for p in horizon["pnl_history"]][::60] == [None, None]
+        assert all(isinstance(p["ts"], str) for p in horizon["pnl_history"][1:-1])
+
+    def test_a_ledgers_parseable_ts_ships_as_the_writer_wrote_it(self, tmp_path: Path):
+        """Only an unparseable ts is replaced: a parseable one stays byte-identical."""
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        ledger = _ledger(5, 4 * DAY, end_s=NOW_S)
+        raw = [h["ts"] for h in ledger["nav_history"]]
+        path = tmp_path / "equities_value_30d_ledger.json"
+        path.write_text(json.dumps(ledger))
+        parsed = DashboardDataReader._parse_equities_value_ledger(path)
+        assert parsed is not None
+        assert [p["ts"] for p in parsed["pnl_history"]] == raw
+        assert [p["ts"] for p in parsed["full_series"]] == raw
+
+
+# ---------------------------------------------------------------------------
+# Fold-3 SHOULD 4: a sample dated ahead of now is labelled so
+# ---------------------------------------------------------------------------
+
+
+class TestFutureDatedSample:
+    def test_a_sample_dated_ahead_covers_nothing_and_says_so(self):
+        """F5: a last row at 2100-01-01 labelled the week "26748.1 d of 7"; and a writer
+        whose last sample is in the future can never read as stopped."""
+        hist = _rows(300, 12 * DAY, end_s=NOW_S - 60) + [{"ts": 4_102_444_800, "equity_cents": 1}]
+        for window in (7 * DAY, 30 * DAY):
+            value, cov = pnl_history.covered_window_pnl_cents(
+                hist, 5, window, NOW_S, writer_stopped=_stopped
+            )
+            assert value is None
+            assert cov["covered"] is False and cov["whole_window"] is False
+            assert cov["label"] == "data dated 26746.1 d ahead"
+
+    def test_the_skew_is_bounded_at_both_sides(self):
+        hist = _rows(300, 12 * DAY, end_s=NOW_S - 60)
+        skew = pnl_history.FUTURE_SKEW_S
+        # The approved value, pinned: 5 min of host clock skew, not a symbol.
+        assert skew == 300.0
+        at = pnl_history.window_coverage(
+            [*hist, {"ts": NOW_S + skew, "equity_cents": 1}],
+            30 * DAY,
+            NOW_S,
+            writer_stopped=_stopped,
+        )
+        assert at["covered"] is True and at["label"] == "12.0 d of 30"
+        past = pnl_history.window_coverage(
+            [*hist, {"ts": NOW_S + skew + 1, "equity_cents": 1}],
+            30 * DAY,
+            NOW_S,
+            writer_stopped=_stopped,
+        )
+        assert past["covered"] is False and past["label"] == "data dated 0.1 h ahead"

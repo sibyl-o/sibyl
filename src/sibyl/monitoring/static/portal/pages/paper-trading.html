@@ -460,9 +460,13 @@
         { key: "domain",    label: "Domain" },
         { key: "model_id",  label: "Model"  },
         { key: "nav_cents", label: "NAV",
-          render: r => el("span", { cls: "num", text: fmtCents(r.nav_cents) }) },
+          // R1 fold-3: a book whose state file could not be parsed says so; it has no NAV.
+          render: r => r.state_unreadable
+            ? el("span", { cls: "pu-pill fail", text: "unreadable", title: String(r.state_unreadable) })
+            : el("span", { cls: "num", text: fmtCents(r.nav_cents) }) },
         { key: "day_pnl_cents", label: "Day",
-          render: r => el("span", { cls: pnlCls(r.day_pnl_cents), text: App.fmtUSDDelta((r.day_pnl_cents || 0) / 100) }) },
+          // null (an unreadable book) renders "—", never $0.
+          render: r => el("span", { cls: pnlCls(r.day_pnl_cents), text: fmtCents(r.day_pnl_cents) }) },
         // R1: a window the book's retained history cannot cover renders "—" and says
         // its real span ("6.9 d of 30"); a covered one keeps its number, its span in
         // the tooltip. Never an uncovered window shown as a number.
