@@ -337,6 +337,29 @@ def test_a_failed_train_reaches_the_FAIL_branch_alerts_and_fails_the_unit(sandbo
     assert "PROMOTION_DECISION" not in result.stdout
 
 
+def test_an_unwritable_log_never_swallows_the_alert(sandbox):
+    """#2560 round 1 (DeepSeek): the FAIL branch's `echo | tee -a "$LOG"` runs under
+    `set -euo pipefail`. If the log cannot be appended to by then (disk full, a
+    permission change), `tee` still copies to stdout but exits 1, and `set -e` aborted
+    the branch BEFORE its Slack call: the one moment an alert matters most. The stub
+    trainer makes the log read-only and then fails, the way a filling disk would mid-run
+    (the outer `tee` already holds its descriptor, so only a fresh open fails)."""
+    stub = Path(str(sandbox["venv_bin"])) / "sibyl"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'chmod 444 "$SIBYL_RETRAIN_LOG_DIR"/*.log\n'
+        'echo "Training failed: disk full" >&2\n'
+        "exit 1\n"
+    )
+    stub.chmod(0o755)
+    result = _run(sandbox, slack=True)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    alerts = _alert_payloads(sandbox)
+    assert len(alerts) == 1, (alerts, result.stdout, result.stderr)
+    assert "sibyl train exited 1" in alerts[0]
+
+
 def test_a_train_that_fails_AFTER_writing_metadata_is_still_a_failure(sandbox):
     """A trainer that wrote metadata.json and THEN exited non-zero failed. Before the
     fix `set -e` killed the unit here (silently); falling through on the metadata

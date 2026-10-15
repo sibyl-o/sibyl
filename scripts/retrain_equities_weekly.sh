@@ -113,7 +113,9 @@ PY_BIN="$REPO/.venv/bin/python"
     FAIL_REASON="no metadata.json produced"
   fi
   if [ -n "$FAIL_REASON" ]; then
-    echo "[retrain] FAIL: $FAIL_REASON" | tee -a "$LOG"
+    # `|| true`: a log that cannot be appended to (disk full, a permission change)
+    # must never abort this branch before its alert (#2560 round 1).
+    echo "[retrain] FAIL: $FAIL_REASON" | tee -a "$LOG" || true
     # Slack alert
     if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
       curl -fsS -X POST -H 'Content-type: application/json' \
