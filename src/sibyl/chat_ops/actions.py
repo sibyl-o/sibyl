@@ -80,6 +80,22 @@ VALID_KINDS = frozenset(
 VALID_STATUSES = frozenset({"pending", "confirmed", "denied", "expired", "consumed"})
 TERMINAL_STATUSES = frozenset({"denied", "expired", "consumed"})
 
+# What a CONFIRMED ``HALT`` action really does, for every producer's text
+# (``sibyl risk halt``, the Telegram message, the consumer's outcome + log).
+# ``risk/halt_consumer.py`` writes ONE global IPC sentinel, whatever strategy
+# or domain the payload names. Only the OCaml sibyl-dx traders read it
+# (``ocaml/lib/trading/trader.ml`` polls it each cycle and trips its kill
+# switch); no Python code reads it, so the ``sibyl run`` books (LiveTrader)
+# and the copy trader keep trading. Kept here, not in the consumer, so the
+# Telegram poller need not import ``sibyl.risk``. The reader set is pinned by
+# ``tests/unit/risk/test_halt_answers_honest.py``.
+HALT_EFFECT = "dx_traders_only"
+HALT_EFFECT_NOTE = (
+    "GLOBAL IPC halt (/tmp/sibyl-dx/halt.json), whatever strategy is named: it stops "
+    "the OCaml sibyl-dx traders, which poll it each cycle. No Python trader reads it, "
+    "so it does not stop the `sibyl run` books or the copy trader"
+)
+
 # Cumulative-per-session bookkeeping for trade approvals lives in the
 # payload of confirmed TRADE rows; A4 reads them via session_id index.
 DEFAULT_EXPIRES_SECONDS = 300  # 5 min — overridden per-call

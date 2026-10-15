@@ -205,10 +205,12 @@ def risk_halt_impl(reason: str, expires_in_seconds: int) -> None:
 
     Writes a pending HALT action and prints its id. OpenClaw delivers
     a Telegram message with CONFIRM/DENY; on confirmation, the
-    halt-consumer (running every 60s via cron) writes halt.json and
-    the trader halts on its next poll.
+    halt-consumer (running every 60s via cron) writes the GLOBAL IPC
+    ``/tmp/sibyl-dx/halt.json``, and each OCaml sibyl-dx trader halts on
+    its next cycle. No Python trader reads that file: the ``sibyl run``
+    books and the copy trader keep trading (``HALT_EFFECT_NOTE``).
     """
-    from sibyl.chat_ops.actions import ChatActions
+    from sibyl.chat_ops.actions import HALT_EFFECT, HALT_EFFECT_NOTE, ChatActions
 
     if not reason or not reason.strip():
         console.print("[red]--reason is required (audit-trail input)[/]")
@@ -222,4 +224,17 @@ def risk_halt_impl(reason: str, expires_in_seconds: int) -> None:
         f"[bold red]HALT requested[/] (action {aid}). "
         f"Confirm via Telegram within {expires_in_seconds}s."
     )
-    print(json.dumps({"action_id": aid, "kind": "HALT", "reason": reason}))
+    console.print(
+        f"If confirmed: {HALT_EFFECT_NOTE}.", markup=False, highlight=False, soft_wrap=True
+    )
+    print(
+        json.dumps(
+            {
+                "action_id": aid,
+                "kind": "HALT",
+                "reason": reason,
+                "effect": HALT_EFFECT,
+                "note": HALT_EFFECT_NOTE,
+            }
+        )
+    )

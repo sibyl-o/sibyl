@@ -40,7 +40,7 @@ Each file has a single writer and one or more readers. `source: "sibyl"`
 |------|-----------------|---------|
 | `signals.json` | Python → OCaml | ML prediction signals (`SignalQueue`). |
 | `positions.json` | OCaml → Python | Current derivative positions (`PositionLedger`). |
-| `halt.json` | either → both | Halt sentinel — stops both systems. |
+| `halt.json` | either → OCaml | Halt sentinel — every OCaml sibyl-dx trader polls it each cycle and trips its kill switch. No Python trader reads it (`DXBridge.read_halt` has no caller; `sibyl status risk` and the ops dashboard only display it), so it does not stop the `sibyl run` books or the copy trader. ChatOps `/halt` writes it globally, whatever strategy is named. |
 | `heartbeat.json` | both (own field) | `sibyl_last_seen` / `dx_last_seen` liveness. |
 | `regime.json` | Python → OCaml | HMM regime state for the OCaml regime router. |
 | `vol_regime.json` | OCaml → Python | High-freq vol-regime state. |

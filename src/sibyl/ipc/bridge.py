@@ -6,7 +6,8 @@ tolerant reads (None on missing, raise on corrupt JSON).
 Protocol files in base_dir (default /tmp/sibyl-dx/):
   positions.json       — OCaml writes, Python reads
   signals.json         — Python writes, OCaml reads
-  halt.json            — either writes, both read
+  halt.json            — either writes; only the OCaml traders read it (no
+                         Python trader does: ``read_halt`` has no caller)
   heartbeat.json       — both write their own timestamp
   regime.json          — Python writes, OCaml reads
   vol_regime.json      — OCaml writes, Python reads
@@ -399,10 +400,15 @@ class DXBridge:
             return None
         return position_ledger_from_json(data)
 
-    # ── Halt (either writes, both read) ───────────────────
+    # ── Halt (either writes; only the OCaml traders read) ─
 
     def write_halt(self, reason: str) -> None:
-        """Write halt sentinel to stop both systems."""
+        """Write the halt sentinel. It stops the OCaml sibyl-dx traders only.
+
+        Each OCaml trader polls it every cycle and trips its kill switch; no
+        Python trader reads it (the ``sibyl run`` books and the copy trader
+        keep trading).
+        """
         halt = HaltState(
             halted=True,
             reason=reason,
