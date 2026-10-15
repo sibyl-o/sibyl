@@ -1222,6 +1222,15 @@ def train_impl(
     no_register: bool = False,
 ) -> None:
     """Implementation of the 'train' command."""
+    # `--window-purge` is a split of the equities trainer only (#2143). Any other
+    # target would accept it and silently ignore it, so it refuses before anything runs.
+    if window_purge and domain != "equities":
+        console.print(
+            f"[red]--window-purge is equities-only (the window_purge_v1 split exists only "
+            f"in the equities trainer); refusing to train {domain!r} with a flag it "
+            f"would ignore.[/]"
+        )
+        raise typer.Exit(1)
     # `--horizons 21,42,63` (equities multi-horizon sibling training, #37).
     # Parses to a sorted unique tuple of ints and flips `multi_horizon` on
     # so the equities branch takes the sibling-training path.

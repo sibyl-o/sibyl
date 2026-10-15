@@ -183,8 +183,8 @@ class EquitiesTrainerConfig:
     # overlapping-label leakage. None -> computed from the trading-day horizon
     # as ceil(target_horizon_days * 7 / 5). This is a correctness fix, not a
     # tunable lever; override only for experiments. Under `window_purge` it is
-    # floored at WINDOW_PURGE_MIN_EMBARGO_DAYS, and an explicit value below the
-    # floor is refused.
+    # floored at max(WINDOW_PURGE_MIN_EMBARGO_DAYS, ceil(h*370/252)), and an explicit
+    # value below that bound is refused.
     purge_embargo_days: int | None = None
     # Walk-forward split algorithm (#2143). OFF (default) is today's split,
     # "val_cal_purge_v1": val = [test_start - val_years*365, test_start), only val_cal
@@ -194,9 +194,10 @@ class EquitiesTrainerConfig:
     # validation window ends E days before test_start and spans val_years*365 usable
     # days, so neither val_es nor val_cal carries a test-overlapping label; train still
     # ends E days before val_start, and train_years keeps its meaning (measured back
-    # from val_start). E is floored at WINDOW_PURGE_MIN_EMBARGO_DAYS. A different split:
+    # from val_start). E = max(formula, 370, ceil(h*370/252)): measured at h=252, a
+    # conservative bound above it (WINDOW_PURGE_MIN_EMBARGO_DAYS). A different split:
     # an artifact trained ON is not comparable to a bar measured OFF, so metadata
-    # stamps `split_algorithm`.
+    # stamps `split_algorithm`, `expanding_window` and `purge_embargo_days_effective`.
     window_purge: bool = False
     # Down-weight overlapping-label redundancy (AFML Ch.4) in training: compose
     # per-ticker sample-uniqueness with the exponential-decay weights. Opt-in /
@@ -360,13 +361,17 @@ class EquitiesTrainerConfig:
 SPLIT_ALGORITHM_VAL_CAL_PURGE = "val_cal_purge_v1"
 SPLIT_ALGORITHM_WINDOW_PURGE = "window_purge_v1"
 
-# The window purge's embargo floor, in calendar days. The (h*7+4)//5 formula counts
-# weekends only, so at h=252 it gives 353 while the true 252-trading-day label window
-# measures 365-370 calendar days (short in 2503/2503 start dates; see the
-# PurgeInfeasibleError text in `_walk_forward_split`). 370 is the measured maximum. At
-# shorter horizons the floor over-purges (the safe direction); at longer ones the
-# formula exceeds it and is used, and is again only a lower bound.
+# The window purge's embargo floor, in calendar days, and the trading-day horizon it
+# was measured at. The (h*7+4)//5 formula counts weekends only, so at h=252 it gives
+# 353 while the true 252-trading-day label window measures 365-370 calendar days (short
+# in 2503/2503 start dates; see the PurgeInfeasibleError text in `_walk_forward_split`).
+# 370 is the measured maximum. Under window_purge_v1, E = max(formula, 370,
+# ceil(h*370/252)): at h <= 252 that is the floor, which over-purges shorter horizons
+# (the safe direction); above 252 the formula is short by the holidays it skips, so the
+# measurement is scaled by h. The scaled value is a CONSERVATIVE BOUND, not a
+# measurement: nothing above h=252 was measured (h=260 -> 382, h=504 -> 740).
 WINDOW_PURGE_MIN_EMBARGO_DAYS = 370
+WINDOW_PURGE_MEASURED_HORIZON_DAYS = 252
 
 
 def split_algorithm_for(config: EquitiesTrainerConfig) -> str:
@@ -1590,8 +1595,11 @@ class EquitiesModelTrainer:
         - ``val_cal_purge_v1`` (default): val = [test_start - val_years*365,
           test_start); only val_cal is purged against test (#2185), val_es is not.
         - ``window_purge_v1`` (``window_purge=True``): val = [test_start - E -
-          val_years*365, test_start - E), so val_es and val_cal are both clean of
-          test labels by construction, which ``_assert_window_purged`` proves.
+          val_years*365, test_start - E), so no val_es or val_cal row is dated
+          within E of test, which ``_assert_window_purged`` checks. E bounds the
+          label window as measured at h=252 and conservatively above it
+          (``WINDOW_PURGE_MIN_EMBARGO_DAYS``); the check is against E, so it is
+          only as strong as that bound.
         Both end train E days before val_start.
         """
         cfg = self.config
@@ -1699,9 +1707,9 @@ class EquitiesModelTrainer:
             )
 
         if algorithm == SPLIT_ALGORITHM_WINDOW_PURGE:
-            # Prove the window did the purging, on the PRE-purge val_cal: run after the
-            # val_cal filter below, a window that leaked into val_cal would be silently
-            # rescued by that filter and never seen.
+            # Check that the window did the purging, on the PRE-purge val_cal. If this
+            # ran after the val_cal filter below, a window that leaked into val_cal
+            # would be silently rescued by that filter and never seen.
             self._assert_window_purged(
                 train_dates=X_train.index.get_level_values("date"),
                 val_es_dates=X_val_es.index.get_level_values("date"),
@@ -1850,13 +1858,18 @@ class EquitiesModelTrainer:
         test_start: pd.Timestamp,
         embargo: pd.Timedelta,
     ) -> None:
-        """Post-condition of ``window_purge_v1``: prove both seams, or raise.
+        """Post-condition of ``window_purge_v1``: check both seams, or raise.
 
         Checked against the window boundaries, independently of the masks that built
         the split: no train row dated at/after ``val_start - embargo`` and no val_es or
         val_cal row dated at/after ``test_start - embargo``. A row ON a cut is a leak:
         its label window closes exactly on the next window's start. Runs on the
         PRE-purge val_cal, so the val_cal filter cannot hide a window that leaked.
+
+        It checks the rows against ``embargo``, not against each label's own window, so
+        it catches a split that did not apply E and cannot catch an E that is too
+        short. E is measured at h=252 and a conservative bound above it
+        (``_purge_embargo_calendar_days``).
         """
         seams = (
             ("train", train_dates, val_start - embargo, "val_start"),
@@ -1889,9 +1902,11 @@ class EquitiesModelTrainer:
         ``purge_embargo_days`` overrides for experiments.
 
         Under ``window_purge_v1`` the embargo is floored at
-        ``WINDOW_PURGE_MIN_EMBARGO_DAYS`` (the formula is short of the measured
-        h=252 label window), at every seam including the CPCV folds; an explicit
-        ``purge_embargo_days`` below the floor is refused, not silently raised.
+        max(``WINDOW_PURGE_MIN_EMBARGO_DAYS``, ceil(h*370/252)), at every seam
+        including the CPCV folds: 370 is the measured h=252 label window (the formula
+        is short of it), and above h=252 the measurement is scaled by h, a
+        conservative bound rather than a measurement. An explicit
+        ``purge_embargo_days`` below that floor is refused, not silently raised.
         """
         cfg = self.config
         horizon_td = max(1, int(cfg.target_horizon_days))
@@ -1903,13 +1918,18 @@ class EquitiesModelTrainer:
         if embargo_days < 0:
             raise ValueError(f"purge_embargo_days must be >= 0, got {embargo_days}")
         if split_algorithm_for(cfg) == SPLIT_ALGORITHM_WINDOW_PURGE:
-            floor = WINDOW_PURGE_MIN_EMBARGO_DAYS
+            measured = WINDOW_PURGE_MIN_EMBARGO_DAYS
+            at = WINDOW_PURGE_MEASURED_HORIZON_DAYS
+            # ceil(h * 370 / 252) via integer arithmetic.
+            floor = max(measured, (horizon_td * measured + at - 1) // at)
             if cfg.purge_embargo_days is not None and cfg.purge_embargo_days < floor:
                 raise ValueError(
                     f"window_purge requires purge_embargo_days >= {floor} (got "
-                    f"{cfg.purge_embargo_days}): {floor} calendar days is the measured "
-                    f"label window at h=252, and the window purge exists to clean it. "
-                    f"Leave purge_embargo_days unset to use max(formula, {floor})."
+                    f"{cfg.purge_embargo_days}) at target_horizon_days={horizon_td}: "
+                    f"{measured} calendar days is the measured label window at h={at}, "
+                    f"scaled by h above it (a conservative bound, not a measurement), "
+                    f"and the window purge exists to clean it. Leave purge_embargo_days "
+                    f"unset to use max(formula, {measured}, ceil(h*{measured}/{at}))."
                 )
             embargo_days = max(embargo_days, floor)
         return int(embargo_days)
@@ -2632,6 +2652,12 @@ class EquitiesModelTrainer:
             # one val_years names two different geometries. The gate's fingerprint
             # matches this string.
             "split_algorithm": split_algorithm_for(self.config),
+            # The rest of the split geometry, top-level for the same fingerprint, in
+            # BOTH modes: expanding mode makes train_years inert, and the embargo is
+            # what `_walk_forward_split` cut every seam with (the same function of the
+            # same config), so one val_years under another E is another split.
+            "expanding_window": bool(self.config.expanding_window),
+            "purge_embargo_days_effective": self._purge_embargo_calendar_days(),
             "xgb_params": self.config.xgb_params,
             "n_estimators": self.config.n_estimators,
             "use_boruta": self.config.use_boruta,

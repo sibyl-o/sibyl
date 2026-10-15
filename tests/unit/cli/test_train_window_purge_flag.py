@@ -59,6 +59,41 @@ def test_window_purge_reaches_the_trainer_config(monkeypatch, preset, argv, expe
     assert ("window_purge_v1" in output) is expected
 
 
+class _Reached(Exception):
+    pass
+
+
+@pytest.mark.parametrize(
+    "domain", ["crypto", "mlb", "nhl", "weather", "nfl", "economics", "bayesian"]
+)
+def test_window_purge_is_refused_outside_equities(monkeypatch, domain) -> None:
+    """Only the equities trainer has a window purge. Elsewhere the flag would be accepted
+    and silently ignored, so the command refuses before any trainer runs."""
+    import sibyl.cli.training as training
+    import sibyl.domains.nfl.db as nfl_db
+    from sibyl.cli import app
+
+    def reached(*_a, **_k):
+        raise _Reached(domain)
+
+    for name in (
+        "_train_crypto",
+        "_train_mlb",
+        "_train_nhl",
+        "_train_weather",
+        "_train_bayesian",
+        "_train_all_bayesian",
+        "_resolve_max_completed_season",
+    ):
+        monkeypatch.setattr(training, name, reached)
+    monkeypatch.setattr(nfl_db, "NFLDatabase", reached)
+
+    result = CliRunner().invoke(app, ["train", domain, "--window-purge"])
+    assert not isinstance(result.exception, _Reached), result.output
+    assert result.exit_code == 1, result.output
+    assert "--window-purge is equities-only" in result.output
+
+
 def test_the_flag_changes_only_its_own_field(monkeypatch, tmp_path) -> None:
     out = str(tmp_path / "wp")
     base, _ = _capture(monkeypatch, ["train", "equities", "--output", out, *WEEKLY_FLAGS])

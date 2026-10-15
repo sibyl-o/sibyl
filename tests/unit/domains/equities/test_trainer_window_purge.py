@@ -18,6 +18,7 @@ today's split byte-identical.
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 
@@ -232,6 +233,77 @@ def test_on_expanding_window_only_grows_train(replica) -> None:
     assert grown[0] == 26041 > fixed[0]
 
 
+def test_on_expanding_window_still_satisfies_the_window_postcondition(replica, monkeypatch) -> None:
+    """Expanding mode moves train_start back to the first date. The REAL post-condition
+    must still run on the expanding split and pass, and both seams are measured on what
+    came back, against boundaries derived from the spec, not from the trainer."""
+    real = EquitiesModelTrainer._assert_window_purged
+    calls: list[dict] = []
+
+    def spy(**kw):
+        calls.append(kw)
+        real(**kw)
+
+    monkeypatch.setattr(EquitiesModelTrainer, "_assert_window_purged", staticmethod(spy))
+    x_train, x_val_es, x_val_cal, x_test, *_ = _split(
+        replica, val_years=1, window_purge=True, expanding_window=True
+    )
+    assert len(calls) == 1
+    assert len(calls[0]["train_dates"]) == len(x_train) == 26041
+
+    dates = _d(replica[0])
+    e = pd.Timedelta(days=370)
+    test_start = dates.max() - pd.Timedelta(days=360)
+    val_start = test_start - e - pd.Timedelta(days=365)
+    assert _d(x_train).min() == dates.min()  # expanding: all history
+    assert int((_d(x_train) >= val_start - e).sum()) == 0
+    for frame in (x_val_es, x_val_cal):
+        assert int((_d(frame) >= test_start - e).sum()) == 0
+        assert _d(frame).min() >= val_start
+    assert _d(x_test).min() >= test_start
+
+
+# --------------------------------------------------------------------------- #
+#  Long horizons: the embargo scales the measured 370@252, it is not the floor #
+# --------------------------------------------------------------------------- #
+
+
+def _weekly_frame(first: str, last: pd.Timestamp) -> tuple[pd.DataFrame, pd.Series]:
+    return _frame(pd.date_range(pd.Timestamp(first, tz="UTC"), last, freq="7D"))
+
+
+@pytest.mark.parametrize("horizon", [260, 504])
+def test_on_long_horizon_validation_ends_the_scaled_bound_before_test(horizon) -> None:
+    """Above h=252 the weekends-only formula misses the holidays and the 370 floor is
+    the h=252 measurement, so neither bounds the label window. The bound is the
+    h=252 measurement scaled, ceil(h*370/252) (382 at h=260, 740 at h=504): no
+    validation row may be dated within it of test_start, and no train row within it
+    of val_start."""
+    bound = pd.Timedelta(days=math.ceil(horizon * 370 / 252))
+    max_date = pd.Timestamp("2025-10-06 04:00", tz="UTC")
+    feature_df, target = _weekly_frame("2014-01-06 04:00", max_date)
+    cfg = EquitiesTrainerConfig(
+        **{**_RECIPE, "target_horizon_days": horizon},
+        val_years=1,
+        test_months=1,
+        # 3, not 2: at h=504 a 730-day train window sits wholly inside the 740-day
+        # train->val embargo and the split refuses (empty train set).
+        train_years=3,
+        window_purge=True,
+    )
+    x_train, x_val_es, x_val_cal, x_test, *_ = _trainer(cfg)._walk_forward_split(feature_df, target)
+    test_start = max_date - pd.Timedelta(days=30)
+    val_start = test_start - bound - pd.Timedelta(days=365)
+    for name, frame in (("val_es", x_val_es), ("val_cal", x_val_cal)):
+        d = _d(frame)
+        assert len(d) > 0, name
+        n_leak = int((d >= test_start - bound).sum())
+        assert n_leak == 0, f"{name}: {n_leak}/{len(d)} rows within {bound.days}d of test_start"
+    assert int((_d(x_train) >= val_start - bound).sum()) == 0
+    assert len(x_train) > 0
+    assert _d(x_test).min() >= test_start
+
+
 def test_on_runs_the_window_postcondition_with_the_real_boundaries(replica, monkeypatch) -> None:
     """Wiring: the post-condition is ON the window path and is handed the PRE-purge
     val_cal, so a window that failed to purge cannot be rescued by the val_cal filter."""
@@ -405,7 +477,8 @@ def test_the_floor_is_the_measured_h252_label_window() -> None:
         pytest.param({"target_horizon_days": 252}, 353, id="off_h252_formula"),
         pytest.param({"target_horizon_days": 252, "window_purge": True}, 370, id="on_floor"),
         pytest.param({"target_horizon_days": 21, "window_purge": True}, 370, id="on_short_h"),
-        pytest.param({"target_horizon_days": 504, "window_purge": True}, 706, id="on_formula_wins"),
+        # Not the formula's 706: that counts weekends only and is short of the label.
+        pytest.param({"target_horizon_days": 504, "window_purge": True}, 740, id="on_scaled_h504"),
         pytest.param(
             {"target_horizon_days": 252, "window_purge": True, "purge_embargo_days": 370},
             370,
@@ -425,6 +498,29 @@ def test_effective_embargo(overrides, expected) -> None:
     assert _trainer(EquitiesTrainerConfig(**overrides))._purge_embargo_calendar_days() == expected
 
 
+# h -> (OFF, ON) effective embargo in calendar days. OFF is today's formula
+# (h*7+4)//5, unchanged. ON is max(formula, 370, ceil(h*370/252)): the h=252
+# measurement (370) is the floor, and above h=252 it is scaled by h, a conservative
+# bound rather than a measurement. The formula never wins (7/5 < 370/252).
+EMBARGO_TABLE: dict[int, tuple[int, int]] = {
+    21: (30, 370),
+    63: (89, 370),
+    126: (177, 370),
+    252: (353, 370),
+    260: (364, 382),
+    504: (706, 740),
+}
+
+
+@pytest.mark.parametrize("window_purge", [False, True], ids=["off", "on"])
+@pytest.mark.parametrize("horizon", sorted(EMBARGO_TABLE))
+def test_effective_embargo_table(horizon, window_purge) -> None:
+    cfg = EquitiesTrainerConfig(target_horizon_days=horizon, window_purge=window_purge)
+    got = _trainer(cfg)._purge_embargo_calendar_days()
+    assert got == EMBARGO_TABLE[horizon][int(window_purge)]
+    assert type(got) is int
+
+
 @pytest.mark.parametrize("explicit", [0, 353, 369])
 def test_on_an_explicit_embargo_below_the_floor_is_refused(explicit) -> None:
     cfg = EquitiesTrainerConfig(
@@ -432,6 +528,30 @@ def test_on_an_explicit_embargo_below_the_floor_is_refused(explicit) -> None:
     )
     with pytest.raises(ValueError, match=r"window_purge requires purge_embargo_days >= 370"):
         _trainer(cfg)._purge_embargo_calendar_days()
+
+
+@pytest.mark.parametrize(
+    ("horizon", "explicit", "bound"),
+    [
+        pytest.param(260, 370, 382, id="h260_floor_value"),
+        pytest.param(264, 370, 388, id="h264_formula_equals_floor"),
+        pytest.param(504, 706, 740, id="h504_formula_value"),
+        pytest.param(504, 739, 740, id="h504_one_short"),
+    ],
+)
+def test_on_an_explicit_embargo_below_the_scaled_bound_is_refused(horizon, explicit, bound):
+    """Above h=252 the bound scales with h, and so does the refusal: an explicit 370 at
+    h=264 (where the formula also gives 370) is short of a 264-day label window."""
+    cfg = EquitiesTrainerConfig(
+        target_horizon_days=horizon, window_purge=True, purge_embargo_days=explicit
+    )
+    with pytest.raises(ValueError, match=rf"window_purge requires purge_embargo_days >= {bound} "):
+        _trainer(cfg)._purge_embargo_calendar_days()
+
+
+def test_on_an_explicit_embargo_at_the_scaled_bound_is_used() -> None:
+    cfg = EquitiesTrainerConfig(target_horizon_days=504, window_purge=True, purge_embargo_days=740)
+    assert _trainer(cfg)._purge_embargo_calendar_days() == 740
 
 
 # --------------------------------------------------------------------------- #
@@ -514,6 +634,87 @@ def test_metadata_stamps_split_algorithm_top_level(tmp_path, window_purge, expec
     meta = json.loads((tmp_path / "arm" / "metadata.json").read_text())
     assert meta["split_algorithm"] == expected
     assert "split_algorithm" not in meta["metrics"]
+
+
+def _save_metadata(trainer: EquitiesModelTrainer) -> dict:
+    trainer._save_artifacts(
+        classifier=_StubBooster(),
+        feature_names=["a"],
+        feature_importance={"a": 1.0},
+        venn_abers=None,
+        beta_cal=None,
+        metrics={"rank_ic": 0.05, "n_periods": 3},
+        boruta_result=None,
+        n_features_original=1,
+        training_time=1.0,
+    )
+    return json.loads((trainer.output_dir / "metadata.json").read_text())
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        # OFF at h=252: today's formula value, 353.
+        pytest.param({}, ("val_cal_purge_v1", False, 353), id="off"),
+        pytest.param({"window_purge": True}, ("window_purge_v1", False, 370), id="on"),
+        pytest.param({"expanding_window": True}, ("val_cal_purge_v1", True, 353), id="off_exp"),
+        pytest.param(
+            {"window_purge": True, "expanding_window": True},
+            ("window_purge_v1", True, 370),
+            id="on_exp",
+        ),
+        pytest.param(
+            {"window_purge": True, "target_horizon_days": 504},
+            ("window_purge_v1", False, 740),
+            id="on_h504",
+        ),
+        pytest.param({"purge_embargo_days": 100}, ("val_cal_purge_v1", False, 100), id="off_e100"),
+    ],
+)
+def test_metadata_stamps_the_split_geometry_top_level(tmp_path, overrides, expected) -> None:
+    """The gate's geometry fingerprint (#2562) reads `split_algorithm`, `expanding_window`
+    and `purge_embargo_days_effective` top-level, in BOTH modes: one val_years names a
+    different split under expanding mode or another embargo."""
+    cfg = EquitiesTrainerConfig(output_dir=str(tmp_path / "arm"), **{**_RECIPE, **overrides})
+    meta = _save_metadata(EquitiesModelTrainer(cfg))
+    got = (meta["split_algorithm"], meta["expanding_window"], meta["purge_embargo_days_effective"])
+    assert got == expected
+    assert type(meta["expanding_window"]) is bool
+    assert type(meta["purge_embargo_days_effective"]) is int
+    for key in ("expanding_window", "purge_embargo_days_effective"):
+        assert key not in meta["metrics"], key
+
+
+@pytest.mark.parametrize(
+    ("overrides", "embargo"),
+    [
+        pytest.param({"val_years": 3}, 353, id="off_vy3"),
+        pytest.param({"val_years": 1, "window_purge": True}, 370, id="on_vy1"),
+        pytest.param(
+            {"val_years": 1, "window_purge": True, "expanding_window": True}, 370, id="on_vy1_exp"
+        ),
+    ],
+)
+def test_the_stamped_embargo_is_the_one_the_split_used(
+    replica, tmp_path, monkeypatch, overrides, embargo
+) -> None:
+    """Every embargo the split computed equals the stamp, on one trainer, in both modes."""
+    real = EquitiesModelTrainer._purge_embargo_calendar_days
+    seen: list[int] = []
+
+    def spy(self) -> int:
+        value = real(self)
+        seen.append(value)
+        return value
+
+    monkeypatch.setattr(EquitiesModelTrainer, "_purge_embargo_calendar_days", spy)
+    cfg = EquitiesTrainerConfig(output_dir=str(tmp_path / "arm"), **{**_RECIPE, **overrides})
+    trainer = EquitiesModelTrainer(cfg)
+    trainer._walk_forward_split(*replica)
+    assert seen and set(seen) == {embargo}, seen
+    meta = _save_metadata(trainer)
+    assert meta["purge_embargo_days_effective"] == embargo
+    assert meta["expanding_window"] is cfg.expanding_window
 
 
 def test_the_split_branch_the_floor_and_the_stamp_read_one_selector() -> None:
