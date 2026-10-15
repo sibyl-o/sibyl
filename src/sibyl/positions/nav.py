@@ -68,10 +68,19 @@ class NavSnapshot:
     n_paper_books: int
     n_live_positions: int
     breakdown: dict[str, Any] = field(default_factory=dict)
+    #: Paper books whose state could not be read (R1 fold-4 F2): the totals above
+    #: leave them out, so the snapshot is PARTIAL and is never recorded.
+    unreadable_books: list[str] = field(default_factory=list)
+
+    @property
+    def partial(self) -> bool:
+        """Whether any paper book is missing from the totals (unreadable)."""
+        return bool(self.unreadable_books)
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["ts"] = self.ts.isoformat() if self.ts else None
+        d["partial"] = self.partial
         return d
 
 
@@ -228,11 +237,16 @@ def compute_snapshot(
     paper_equity = 0
     realized = 0
     paper_by_book: dict[str, int] = {}
+    unreadable: list[str] = []
     for s in paper_states:
+        label = str(s.get("label") or s.get("version") or s.get("domain") or "?")
+        if s.get("state_unreadable"):
+            # R1 fold-4 F2: an unreadable book has no equity; it is named, never a 0.
+            unreadable.append(label)
+            continue
         eq = int(s.get("equity_cents") or 0)
         paper_equity += eq
         realized += int(s.get("realized_pnl_cents") or 0)
-        label = str(s.get("label") or s.get("version") or s.get("domain") or "?")
         paper_by_book[label] = paper_by_book.get(label, 0) + eq
 
     (
@@ -261,6 +275,7 @@ def compute_snapshot(
         n_paper_books=len(paper_states),
         n_live_positions=n_live,
         breakdown=breakdown,
+        unreadable_books=unreadable,
     )
 
 
@@ -336,7 +351,18 @@ def reconstruct_curve(
 
 
 def record_snapshot(snapshot: NavSnapshot) -> bool:
-    """Append a NAV snapshot to ``portfolio_nav_history``. Fail-soft → bool."""
+    """Append a NAV snapshot to ``portfolio_nav_history``. Fail-soft → bool.
+
+    A PARTIAL snapshot (a paper book unreadable, R1 fold-4 F2) is never recorded:
+    its total is short by that book's equity, and ``day_open_nav_cents`` would read
+    the persisted shortfall as the day's loss. False, nothing written.
+    """
+    if snapshot.unreadable_books:
+        logger.warning(
+            "nav: partial snapshot not recorded (unreadable: %s)",
+            ", ".join(snapshot.unreadable_books),
+        )
+        return False
     try:
         import json
 

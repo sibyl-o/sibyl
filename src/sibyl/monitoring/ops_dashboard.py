@@ -400,10 +400,47 @@ class DashboardDataReader:
                     type(exc).__name__,
                     exc,
                 )
-                state = self._unreadable_book_state(book, exc)
+                try:
+                    state = self._unreadable_book_state(book, exc)
+                except Exception as again:  # noqa: BLE001 — still the book's own row (fold-4 F3)
+                    logger.warning(
+                        "read_paper_states: %s latch re-read failed (%s)",
+                        book.key,
+                        type(again).__name__,
+                    )
+                    state = self._unknown_book_row(book, exc)
             if state is not None:
                 results.append(state)
         return results
+
+    def _unknown_book_row(self, book: Any, exc: BaseException) -> dict[str, Any]:
+        """The least a book whose read raised can say (R1 fold-4 F3), touching no file:
+        its identity, why by the error's CLASS only, and a latch it could not read. It is
+        :meth:`_unreadable_book_state`'s base, and the row itself when that re-read
+        raises too: one book's data never takes another's row down."""
+        cutout = daily_loss_cutout({})
+        return {
+            "version": book.key,
+            "domain": book.domain,
+            "label": book.label,
+            "file": None,
+            "book": book.key,
+            "venue": book.venue,
+            "challenger": book.challenger,
+            "halt_note": book.halt_note,
+            "cadence": book.cadence,
+            "state_unreadable": f"{STATE_UNREADABLE} ({type(exc).__name__})",
+            "state_age_s": None,
+            "positions": {},
+            "pnl_history": [],
+            "kill_switch": {},
+            "metrics_coverage": history_coverage([]),
+            "kill_switch_latch": None,
+            "kill_switch_active": False,
+            "kill_switch_status": kill_switch_status(book, None, cutout),
+            "daily_loss_cutout": cutout,
+            "halt_label": None,
+        }
 
     def _unreadable_book_state(self, book: Any, exc: Exception) -> dict[str, Any]:
         """The row of a book whose read raised (R1 fold-3): its identity, why it is
@@ -420,7 +457,7 @@ class DashboardDataReader:
         if path is not None:
             try:
                 raw = json.loads(path.read_text())
-            except (OSError, ValueError):
+            except Exception:  # noqa: BLE001 — the latch is read only where it reads (fold-4 F3)
                 raw = None
             try:
                 age_s = round(time.time() - path.stat().st_mtime, 1)
@@ -430,34 +467,25 @@ class DashboardDataReader:
         flag = raw.get("kill_switch_active") if isinstance(raw, dict) else None
         cutout = daily_loss_cutout({} if flag is None else {"kill_switch_active": flag})
         data_dir = self.project_root / "data"
-        return {
-            "version": book.key,
-            "domain": book.domain,
-            "label": book.label,
-            "file": (
-                None
-                if path is None
-                else str(path.relative_to(data_dir))
-                if path.is_relative_to(data_dir)
-                else path.name
-            ),
-            "book": book.key,
-            "venue": book.venue,
-            "challenger": book.challenger,
-            "halt_note": book.halt_note,
-            "cadence": book.cadence,
-            "state_unreadable": f"{STATE_UNREADABLE} ({type(exc).__name__})",
-            "state_age_s": age_s,
-            "positions": {},
-            "pnl_history": [],
-            "kill_switch": {},
-            "metrics_coverage": history_coverage([]),
-            "kill_switch_latch": latch,
-            "kill_switch_active": latch is True,
-            "kill_switch_status": kill_switch_status(book, latch, cutout),
-            "daily_loss_cutout": cutout,
-            "halt_label": DAILY_LOSS_CUTOUT_LABEL if cutout else None,
-        }
+        row = self._unknown_book_row(book, exc)
+        row.update(
+            {
+                "file": (
+                    None
+                    if path is None
+                    else str(path.relative_to(data_dir))
+                    if path.is_relative_to(data_dir)
+                    else path.name
+                ),
+                "state_age_s": age_s,
+                "kill_switch_latch": latch,
+                "kill_switch_active": latch is True,
+                "kill_switch_status": kill_switch_status(book, latch, cutout),
+                "daily_loss_cutout": cutout,
+                "halt_label": DAILY_LOSS_CUTOUT_LABEL if cutout else None,
+            }
+        )
+        return row
 
     def _read_book_state(self, book: Any) -> dict[str, Any] | None:
         """One book's row of :meth:`read_paper_states`; None when it has no state."""
@@ -721,7 +749,8 @@ class DashboardDataReader:
             "pnl_history": pnl_history,
             "start_time": raw.get("start_time"),
             "kill_switch": raw.get("kill_switch", {}),
-            # The copy trader persists its latch top-level (copy_cli.py).
+            # The copy trader's top-level flag is its daily-loss cutout, never its
+            # kill-switch latch (copy_cli.py; K1+K2, books.daily_loss_cutout).
             "kill_switch_flag": raw.get("kill_switch_active"),
             "sharpe": metrics["sharpe"],
             "sortino": metrics["sortino"],
@@ -1523,6 +1552,9 @@ class DashboardDataReader:
                     deprecated.add(ver)
 
         active = [s for s in states if s["version"] not in deprecated]
+        # An unreadable book has no P&L, trade or position count (R1 fold-4 F2): the
+        # totals are over the readable books and the payload names the rest.
+        unreadable = [str(s.get("book")) for s in active if s.get("state_unreadable")]
         total_pnl = sum(s.get("total_pnl_cents", 0) for s in active)
         total_trades = sum(s.get("trade_count", 0) for s in active)
         total_positions = sum(s.get("open_positions", 0) for s in active)
@@ -1552,6 +1584,7 @@ class DashboardDataReader:
             "active_positions": total_positions,
             "halts": halts,
             "paper_versions": len(states),
+            "unreadable_books": unreadable,
             "models_total": len(models),
             "models_production": len(production_models),
             "ipc_active": ipc.get("active_files", 0),
@@ -2235,6 +2268,8 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
     # ── NAV / day-P&L ────────────────────────────────────────────────────
     nav_cents: int = 0
     day_pnl_cents: int = 0
+    # A paper book unreadable leaves the total short of it (R1 fold-4 F2): said.
+    nav_partial = False
     try:
         # curve=False is the cheapest key; matches what the client requests
         # in the topbar fast-path (refreshTopbar uses curve=false).
@@ -2242,6 +2277,7 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
         if cached_nav is not None:
             nav_cents = int(cached_nav.get("total_nav_cents") or 0)
             day_pnl_cents = int(cached_nav.get("day_pnl_cents") or 0)
+            nav_partial = bool(cached_nav.get("partial"))
         else:
             # Cache miss — compute via nav module (same path as the HTTP
             # endpoint minus the curve reconstruction).
@@ -2253,8 +2289,9 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
                 states = []
             snap = navmod.compute_snapshot(states)
             nav_cents = int(snap.total_nav_cents or 0)
+            nav_partial = snap.partial
             day_open = navmod.day_open_nav_cents()
-            if day_open is not None:
+            if day_open is not None and not snap.partial:
                 day_pnl_cents = nav_cents - int(day_open)
             else:
                 day_pnl_cents = int(snap.paper_day_pnl_cents or 0)
@@ -2294,6 +2331,7 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
     return {
         "total_nav_cents": nav_cents,
         "day_pnl_cents": day_pnl_cents,
+        "nav_partial": nav_partial,
         "halt_count": halt_count,
         "worklist_sig": worklist_sig,
     }

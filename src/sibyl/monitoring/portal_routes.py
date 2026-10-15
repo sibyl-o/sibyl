@@ -4281,7 +4281,10 @@ def _read_portfolio_nav(reader: Any, *, window_h: int = 168, curve: bool = True)
     out["n_paper_books_challenger"] = len(challengers)
 
     day_open = navmod.day_open_nav_cents()
-    if day_open is not None:
+    # A partial total (a paper book unreadable, R1 fold-4 F2) less a whole day-open
+    # NAV would read the missing book's equity as the day's loss: the readable
+    # books' own day P&L instead, and the payload says it is partial.
+    if day_open is not None and not snap.partial:
         out["day_pnl_cents"] = snap.total_nav_cents - day_open
         out["day_pnl_source"] = "total"
     else:
@@ -7306,26 +7309,37 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # equity_cents (= persisted, else the same recompute), so this is the
             # single source.
             equity = int(s.get("equity_cents") or 0)
-            traders.append(
-                {
-                    "label": s.get("label") or s.get("version"),
-                    "domain": s.get("domain"),
-                    "version": s.get("version"),
-                    "model_status": s.get("model_status", "unknown"),
-                    "equity_cents": equity,
-                    "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
-                    "cumulative_fees_cents": int(s.get("cumulative_fees_cents") or 0),
-                    "gross_pnl_cents": int(s.get("realized_pnl_cents") or 0)
-                    + int(s.get("cumulative_fees_cents") or 0),
-                    "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
-                    "open_positions": int(s.get("open_positions") or 0),
-                    "kill_switch_active": bool(s.get("kill_switch_active")),
-                    # audit L2: last_activity_at was always null (no writer sets
-                    # it). Surface state_age_s (writer freshness, populated by the
-                    # reader) instead — a meaningful liveness signal.
-                    "state_age_s": s.get("state_age_s"),
-                }
-            )
+            trader = {
+                "label": s.get("label") or s.get("version"),
+                "domain": s.get("domain"),
+                "version": s.get("version"),
+                "model_status": s.get("model_status", "unknown"),
+                "equity_cents": equity,
+                "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
+                "cumulative_fees_cents": int(s.get("cumulative_fees_cents") or 0),
+                "gross_pnl_cents": int(s.get("realized_pnl_cents") or 0)
+                + int(s.get("cumulative_fees_cents") or 0),
+                "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
+                "open_positions": int(s.get("open_positions") or 0),
+                "kill_switch_active": bool(s.get("kill_switch_active")),
+                # audit L2: last_activity_at was always null (no writer sets
+                # it). Surface state_age_s (writer freshness, populated by the
+                # reader) instead — a meaningful liveness signal.
+                "state_age_s": s.get("state_age_s"),
+                "state_unreadable": s.get("state_unreadable"),
+            }
+            if trader["state_unreadable"]:
+                # R1 fold-4 F2: an unreadable book claims no number, never the casts' 0.
+                for key in (
+                    "equity_cents",
+                    "realized_pnl_cents",
+                    "cumulative_fees_cents",
+                    "gross_pnl_cents",
+                    "unrealized_pnl_cents",
+                    "open_positions",
+                ):
+                    trader[key] = None
+            traders.append(trader)
         # Stable sort by label for deterministic UI ordering.
         traders.sort(key=lambda t: (t.get("domain") or "", t.get("label") or ""))
         return {"traders": traders, "count": len(traders)}
@@ -8557,11 +8571,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             history = s.get("pnl_history") or []
             # Compact: keep at most last 252 points (1 trading year)
             history_compact = history[-252:] if len(history) > 252 else history
+            unreadable = s.get("state_unreadable")
             horizons.append(
                 {
                     "horizon_days": horizon,
-                    "equity_cents": int(s.get("equity_cents") or 0),
-                    "open_positions": int(s.get("open_positions") or 0),
+                    # R1 fold-4 F2: an unreadable ledger has no equity or count, never 0.
+                    "equity_cents": None if unreadable else int(s.get("equity_cents") or 0),
+                    "open_positions": None if unreadable else int(s.get("open_positions") or 0),
+                    "state_unreadable": unreadable,
                     "pnl_history": history_compact,
                     # Book start (epoch seconds, ledger-backed rows only) —
                     # cohortLeverStatus derives "convergent until" from it

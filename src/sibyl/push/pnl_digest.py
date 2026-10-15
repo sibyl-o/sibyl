@@ -29,12 +29,20 @@ def _project_root() -> Path:
 def build_message(states: list[dict]) -> tuple[str, str] | None:
     """Return (title, body) for the digest, or None if there's nothing to report."""
     books = [s for s in states if isinstance(s.get("equity_cents"), int)]
-    if not books:
+    # A book whose state could not be read is named, never silently left out of the
+    # NAV it is short of (R1 fold-4 F2).
+    unreadable = [
+        str(s.get("label") or s.get("book") or "book") for s in states if s.get("state_unreadable")
+    ]
+    if not books and not unreadable:
         return None
     total_nav = sum(int(s.get("equity_cents", 0)) for s in books)
     total_pnl = sum(int(s.get("total_pnl_cents", 0)) for s in books)
     title = f"📊 Sibyl P&L: {_fmt_cents(total_pnl)}"
     lines = [f"NAV ${total_nav / 100:,.2f} across {len(books)} books"]
+    if unreadable:
+        lines[0] += f" (partial: {len(unreadable)} unreadable)"
+        lines.append("unreadable: " + ", ".join(unreadable))
     for s in sorted(books, key=lambda b: int(b.get("total_pnl_cents", 0))):
         label = s.get("label") or s.get("domain") or "book"
         lines.append(f"{label}: {_fmt_cents(int(s.get('total_pnl_cents', 0)))}")

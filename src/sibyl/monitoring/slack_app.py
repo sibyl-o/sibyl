@@ -181,8 +181,8 @@ def write_audit(
 
 
 #: A status that names a halt other than the kill-switch latch: the copy trader's
-#: daily-loss cutout, "halted: daily-loss cutout (stays until manually reset)" (K1+K2,
-#: #2550: ``books.DAILY_LOSS_CUTOUT_LABEL`` once it lands). Shown with its own text, as
+#: daily-loss cutout, ``books.DAILY_LOSS_CUTOUT_LABEL`` ("halted: daily-loss cutout
+#: (stays until manually reset)", K1+K2 #2550). Shown with its own text, as
 #: halted: never armed, and never the latch's TRIPPED.
 _OTHER_HALT_PREFIX = "halted:"
 _OTHER_HALT = "halted"

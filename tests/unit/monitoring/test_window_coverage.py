@@ -878,6 +878,8 @@ UNREADABLE: dict[str, tuple[str, str | None, Any, str]] = {
     "tracker_equity_nan": ("nhl", "equity_cents", float("nan"), "ValueError"),
     "ledger_nav_not_a_number": ("equities_30d", "nav", "abc", "ValueError"),
     "ledger_row_not_a_dict": ("equities_30d", None, "x", "AttributeError"),
+    # Fold-4 F3 (m01): an error class outside TypeError / ValueError / AttributeError.
+    "ledger_nav_overflow": ("equities_30d", "nav", 1e308, "OverflowError"),
 }
 BOOK_KEYS = ["economics", "equities_30d", "nhl"]
 HALTED = ["Economics", "manual_test"]
@@ -1279,3 +1281,444 @@ class TestFutureDatedSample:
             writer_stopped=_stopped,
         )
         assert past["covered"] is False and past["label"] == "data dated 0.1 h ahead"
+
+
+# ---------------------------------------------------------------------------
+# Fold-4 F3: the unreadable row is itself isolated
+# ---------------------------------------------------------------------------
+
+#: Past the recursion limit: the parse raises RecursionError, and the latch re-read
+#: raised it again, out of read_paper_states (P3 / P3b: halts/active answered none).
+DEEP_NEST = '{"a":' * 200_000 + "1" + "}" * 200_000
+
+
+class TestTheUnreadableRowIsIsolated:
+    def test_a_state_nested_past_the_recursion_limit_is_its_own_row(self, client: Any, root: Path):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None)
+        (root / "data" / "paper_nhl_state.json").write_text(DEEP_NEST)
+        states = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}
+        assert sorted(states) == BOOK_KEYS
+        nhl = states["nhl"]
+        assert nhl["state_unreadable"] == "state unreadable (RecursionError)"
+        # The latch re-read reads what it can (the file's age), never raises again.
+        assert isinstance(nhl["state_age_s"], float) and 0 <= nhl["state_age_s"] < 600
+        assert nhl["file"] == "paper_nhl_state.json"
+        assert nhl["kill_switch_status"] == "unknown"
+        assert _halted(client.get("/api/portal/halts/active").json()) == HALTED
+
+    def test_an_unreadable_books_age_is_its_files(self, root: Path):
+        """m03: the row's state_age_s is the file's own age, never dropped to None."""
+        import os
+
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, "tracker_equity_str")
+        path = root / "data" / "paper_nhl_state.json"
+        then = time.time() - 4_000
+        os.utime(path, (then, then))
+        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["nhl"]
+        assert nhl["state_unreadable"] == "state unreadable (TypeError)"
+        assert 3_990 <= nhl["state_age_s"] <= 4_100
+
+    def test_a_raising_latch_re_read_still_yields_the_books_row(
+        self, client: Any, root: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """The fallback itself raised: the book is still a row (unknown latch, no
+        number), and every other book and halt is untouched."""
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        def _boom(*_a: Any, **_k: Any) -> Any:
+            raise RuntimeError("the re-read raised")
+
+        monkeypatch.setattr(DashboardDataReader, "_unreadable_book_state", _boom)
+        _books_with(root, "tracker_equity_str", nhl_halted=True)
+        states = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}
+        assert sorted(states) == BOOK_KEYS
+        nhl = states["nhl"]
+        assert nhl["state_unreadable"] == "state unreadable (TypeError)"
+        assert nhl["kill_switch_latch"] is None and nhl["kill_switch_status"] == "unknown"
+        assert nhl["state_age_s"] is None and nhl["pnl_history"] == []
+        for field in ("equity_cents", "total_pnl_cents", "trade_count", "open_positions"):
+            assert field not in nhl, field
+        assert states["economics"]["kill_switch_status"] == "HALTED"
+        assert _halted(client.get("/api/portal/halts/active").json()) == HALTED
+
+    def test_an_unreadable_ocaml_checkpoint_keeps_its_own_kill_switch(self, root: Path):
+        """m05: the OCaml engine's latch (kill_switch_state.killed) is read on the
+        unreadable path as on the readable one."""
+        from sibyl.monitoring.books import BROKER_PAPER, PAPER
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None)
+        (root / "data" / "dx_paper_alpaca_checkpoint.json").write_text(
+            json.dumps(
+                {"kill_switch_state": {"killed": True}, "total_equity_cents": 100, "positions": 5}
+            )
+        )
+        states = DashboardDataReader(root).read_paper_states(venues=(PAPER, BROKER_PAPER))
+        dx = {s["book"]: s for s in states}["dx"]
+        assert dx["state_unreadable"] == "state unreadable (TypeError)"
+        assert dx["kill_switch_latch"] is True
+        assert dx["kill_switch_status"] == "HALTED"
+
+
+# ---------------------------------------------------------------------------
+# Fold-4 F2: an unreadable book is never a 0, nor silently dropped, anywhere
+# ---------------------------------------------------------------------------
+
+NUMBERS = (
+    "bankroll_cents",
+    "nav_cents",
+    "realized_pnl_cents",
+    "unrealized_pnl_cents",
+    "day_pnl_cents",
+    "n_positions",
+    "trade_count",
+)
+
+
+class TestNoConsumerCountsAnUnreadableBookAsZero:
+    @pytest.mark.parametrize("variant", [None, "tracker_equity_str", "ledger_nav_not_a_number"])
+    def test_the_cli_row_and_summary_are_the_routes(
+        self, client: Any, root: Path, variant: str | None
+    ):
+        """P1: `sibyl paper status` printed an unreadable NHL as nav 0 and added it to a
+        numeric total, where the route reads None and names the book."""
+        from sibyl.cli.paper_cli import _state_to_row, _summarize
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, variant)
+        body = client.get("/api/portal/paper_trading").json()
+        portal = {r["book"]: r for r in body["rows"]}
+        cli_rows = [_state_to_row(s) for s in DashboardDataReader(root).read_paper_states()]
+        cli = {r["book"]: r for r in cli_rows}
+        assert sorted(cli) == sorted(portal)
+        fields = (*NUMBERS, "state_unreadable", "kill_switch_status", "kill_switch_active")
+        fields = tuple(f for f in fields if f != "day_pnl_cents")  # the CLI's day is rolling
+        for book, row in portal.items():
+            for field in fields:
+                assert cli[book][field] == row[field], (book, field)
+            assert (cli[book]["day_pnl_cents"] is None) == (row["day_pnl_cents"] is None), book
+        summary = _summarize(cli_rows)
+        assert summary["unreadable"] == body["summary"]["unreadable"]
+        assert summary["total_nav_cents"] == body["summary"]["total_nav_cents"]
+        if variant is None:
+            assert summary["unreadable"] == [] and isinstance(summary["total_nav_cents"], int)
+        else:
+            assert len(summary["unreadable"]) == 1
+            assert summary["total_nav_cents"] is None and summary["total_day_pnl_cents"] is None
+
+    def test_the_cli_table_says_unreadable_never_zero(self, root: Path, monkeypatch):
+        import io
+
+        from rich.console import Console
+        from typer.testing import CliRunner
+
+        from sibyl.cli import paper_cli
+
+        _books_with(root, "tracker_equity_str")
+        monkeypatch.chdir(root)
+        buf = io.StringIO()
+        monkeypatch.setattr(paper_cli, "console", Console(file=buf, width=400, color_system=None))
+        result = CliRunner().invoke(paper_cli.paper_app, ["status"])
+        assert result.exit_code == 0, result.output
+        text = buf.getvalue()
+        nhl = next(line for line in text.splitlines() if "│ NHL" in line)
+        assert "unreadable" in nhl and "$0.00" not in nhl
+        assert "Total NAV: — (unreadable: NHL)" in text
+
+    def test_a_partial_nav_is_marked_and_never_recorded(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """P2: the unified NAV counted the unreadable book as 0 and positions_reconcile
+        PERSISTED that understated total; day_open_nav_cents then read it as a loss."""
+        import sibyl.db
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+        from sibyl.positions import nav as navmod
+
+        monkeypatch.setattr(navmod, "_live_aggregates", lambda: (0, 0, 0, 0, {}, 0, 0))
+        inserts = _record_inserts(monkeypatch, sibyl.db)
+        _books_with(root, None)
+        whole = navmod.compute_snapshot(DashboardDataReader(root).read_paper_states())
+        assert whole.unreadable_books == [] and whole.partial is False
+        assert navmod.record_snapshot(whole) is True and len(inserts) == 1  # the control
+        _books_with(root, "tracker_equity_str")
+        part = navmod.compute_snapshot(DashboardDataReader(root).read_paper_states())
+        assert part.unreadable_books == ["NHL"] and part.partial is True
+        assert part.to_dict()["partial"] is True
+        assert "NHL" not in part.breakdown["paper"]
+        assert part.paper_equity_cents < whole.paper_equity_cents
+        assert navmod.record_snapshot(part) is False
+        assert len(inserts) == 1
+
+    def test_the_reconcile_cron_never_persists_a_partial_nav(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ):
+        import importlib.util
+        import sys
+
+        import sibyl.db
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+        from sibyl.positions import nav as navmod
+
+        spec = importlib.util.spec_from_file_location(
+            "positions_reconcile_f4", REPO / "scripts" / "positions_reconcile.py"
+        )
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["positions_reconcile_f4"] = mod
+        spec.loader.exec_module(mod)
+        monkeypatch.setattr(navmod, "_live_aggregates", lambda: (0, 0, 0, 0, {}, 0, 0))
+        inserts = _record_inserts(monkeypatch, sibyl.db)
+        real = DashboardDataReader.read_paper_states
+        monkeypatch.setattr(
+            DashboardDataReader,
+            "read_paper_states",
+            lambda self, **k: real(DashboardDataReader(root)),
+        )
+        _books_with(root, None)
+        assert mod._record_nav_snapshot() is True and len(inserts) == 1  # the control
+        _books_with(root, "tracker_equity_str")
+        assert mod._record_nav_snapshot() is False
+        assert len(inserts) == 1
+        assert "[nav] snapshot skipped: partial (unreadable: NHL)" in capsys.readouterr().out
+
+    def test_a_partial_total_is_never_a_days_loss(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """A partial total less a whole day-open NAV read the missing book's equity as
+        the day's P&L, on /api/portal/portfolio/nav and the topbar push alike."""
+        from sibyl.monitoring import portal_routes
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader, _compute_topbar_snapshot
+        from sibyl.positions import nav as navmod
+
+        monkeypatch.setattr(navmod, "_live_aggregates", lambda: (0, 0, 0, 0, {}, 0, 0))
+        _books_with(root, None)
+        reader = DashboardDataReader(root)
+        whole = navmod.compute_snapshot(reader.read_paper_states()).total_nav_cents
+        monkeypatch.setattr(navmod, "day_open_nav_cents", lambda **_k: whole)
+        portal_routes._reset_nav_cache()
+        ok = portal_routes._read_portfolio_nav(reader, curve=False)
+        assert ok["day_pnl_source"] == "total" and ok["day_pnl_cents"] == 0  # the control
+        assert ok["partial"] is False
+        _books_with(root, "tracker_equity_str")
+        reader = DashboardDataReader(root)
+        portal_routes._reset_nav_cache()
+        part = portal_routes._read_portfolio_nav(reader, curve=False)
+        assert part["partial"] is True and part["unreadable_books"] == ["NHL"]
+        assert part["day_pnl_source"] == "paper"
+        assert part["day_pnl_cents"] == part["paper_day_pnl_cents"]
+        portal_routes._reset_nav_cache()
+        top = _compute_topbar_snapshot(reader)
+        assert top is not None and top["nav_partial"] is True
+        assert top["day_pnl_cents"] == part["paper_day_pnl_cents"]
+
+    def test_the_horizons_and_book_summary_carry_unknown_never_zero(self, client: Any, root: Path):
+        """P5: an unreadable Equities 30d read equity_cents 0 with no marker on both."""
+        _books_with(root, "ledger_nav_not_a_number")
+        horizons = client.get("/api/portal/equities-horizons").json()["horizons"]
+        h30 = next(h for h in horizons if h["horizon_days"] == 30)
+        assert h30["equity_cents"] is None and h30["open_positions"] is None
+        assert h30["state_unreadable"] == "state unreadable (ValueError)"
+        traders = {
+            t["label"]: t for t in client.get("/api/portal/paper-book/summary").json()["traders"]
+        }
+        eq = traders["Equities 30d"]
+        assert eq["state_unreadable"] == "state unreadable (ValueError)"
+        for key in ("equity_cents", "realized_pnl_cents", "unrealized_pnl_cents", "open_positions"):
+            assert eq[key] is None, key
+        assert traders["NHL"]["state_unreadable"] is None
+        assert (
+            isinstance(traders["NHL"]["equity_cents"], int) and traders["NHL"]["equity_cents"] > 0
+        )
+
+    def test_a_readable_horizon_keeps_its_numbers(self, client: Any, root: Path):
+        _books_with(root, None)
+        horizons = client.get("/api/portal/equities-horizons").json()["horizons"]
+        h30 = next(h for h in horizons if h["horizon_days"] == 30)
+        assert h30["state_unreadable"] is None
+        assert h30["equity_cents"] == 2_519_900 and h30["open_positions"] == 0
+
+    def test_status_and_the_digest_name_the_unreadable_book(self, client: Any, root: Path):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+        from sibyl.push.pnl_digest import build_message
+
+        _books_with(root, "tracker_equity_str")
+        assert client.get("/api/status").json()["unreadable_books"] == ["nhl"]
+        msg = build_message(DashboardDataReader(root).read_paper_states())
+        assert msg is not None
+        _title, body = msg
+        assert "across 2 books (partial: 1 unreadable)" in body
+        assert "unreadable: NHL" in body.splitlines()
+        _books_with(root, None)
+        assert client.get("/api/status").json()["unreadable_books"] == []
+
+
+def _record_inserts(monkeypatch: pytest.MonkeyPatch, db_module: Any) -> list[tuple[Any, ...]]:
+    """Stand in for PG under ``record_snapshot``: every INSERT it would run."""
+    from contextlib import contextmanager
+
+    inserts: list[tuple[Any, ...]] = []
+
+    class _Cur:
+        def execute(self, _sql: str, params: tuple[Any, ...]) -> None:
+            inserts.append(params)
+
+        def __enter__(self) -> _Cur:
+            return self
+
+        def __exit__(self, *_a: Any) -> None:
+            return None
+
+    class _Conn:
+        def cursor(self) -> _Cur:
+            return _Cur()
+
+    class _Db:
+        @contextmanager
+        def transaction(self) -> Any:
+            yield _Conn()
+
+    monkeypatch.setattr(db_module, "get_db", lambda: _Db())
+    return inserts
+
+
+# ---------------------------------------------------------------------------
+# Fold-4 F1: the paper-trading page, EXECUTED (node) on the route's own payload
+# ---------------------------------------------------------------------------
+
+#: The page's inline script under a stand-in DOM: every fetch but paper_trading and
+#: equities-horizons fails (its panel says so), and the result is the hero's text and
+#: each table's rendered cells.
+_PAGE_HARNESS = r"""
+const fs = require("fs");
+const html = fs.readFileSync(process.argv[1], "utf8");
+const payloads = JSON.parse(fs.readFileSync(0, "utf8"));
+const start = html.indexOf("<script>\n(function () {");
+const script = html.slice(start + "<script>".length, html.indexOf("</script>", start));
+const mounts = {};
+function node(tag, o, ch) {
+  o = o || {};
+  const n = { tag, cls: o.cls || "", text: o.text == null ? "" : String(o.text),
+    title: o.title || (o.attrs && o.attrs.title) || "", ch: [], dataset: {},
+    appendChild(c) { this.ch.push(c); return c; }, replaceChildren(...c) { this.ch = c; },
+    addEventListener() {} };
+  (ch || []).forEach(c => n.ch.push(c));
+  return n;
+}
+const txt = n => n == null ? "" : (n.text || "") + (n.ch || []).map(txt).join("");
+global.document = { getElementById: id => (mounts[id] = mounts[id] || node("div")),
+  createTextNode: t => ({ text: String(t), ch: [] }) };
+const App = { fmtUSD: x => "$" + x.toFixed(2),
+  fmtUSDDelta: x => (x < 0 ? "-" : "+") + "$" + Math.abs(x).toFixed(2),
+  renderEmpty(n, m) { n.empty = m; }, renderLoading() {}, renderError(n, m) { n.error = m; },
+  fetchJSON: url => url in payloads ? Promise.resolve(payloads[url]) : Promise.reject(new Error("no fixture")) };
+global.window = { SibylPortal: App, SibylWidgets: { dom: { el: node },
+  DenseTable: { render(root, spec) { root.table = spec; } } } };
+global.setInterval = () => 0;
+eval(script);
+function hero() {
+  const h = mounts["pt-hero"];
+  const [left, money] = h.ch;
+  return { state: left.ch[0].ch[1].text, sub: left.ch[1].text,
+    pills: left.ch[2].ch.map(txt), nav: txt(money.ch[0]), navTitle: money.ch[0].title };
+}
+function cells(mountId, keys) {
+  const t = mounts[mountId] && mounts[mountId].table;
+  if (!t) return null;
+  return t.rows.map(r => Object.fromEntries(keys.map(k => {
+    const col = t.columns.find(c => c.key === k);
+    return [k, col.render ? txt(col.render(r)) : (r[k] == null ? "" : String(r[k]))];
+  })));
+}
+(async () => {
+  const out = {};
+  App.pages["paper-trading"]();
+  out.before = hero();
+  for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r, 0));
+  out.after = hero();
+  out.books = cells("paper-trading-books-mount", ["book", "nav_cents", "day_pnl_cents", "n_positions", "trade_count"]);
+  out.horizons = cells("paper-trading-horizons-mount", ["horizon_days", "equity_cents", "open_positions"]);
+  console.log(JSON.stringify(out));
+})();
+"""
+
+_NODE = __import__("shutil").which("node")
+
+
+def _run_page(payloads: dict[str, Any]) -> dict[str, Any]:
+    import subprocess
+
+    proc = subprocess.run(  # noqa: S603 — fixed argv, no shell, our own script
+        [
+            str(_NODE),
+            "-e",
+            _PAGE_HARNESS,
+            str(PAGES / "paper-trading.html"),
+        ],
+        input=json.dumps(payloads),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"node failed:\n{proc.stderr}"
+    out: dict[str, Any] = json.loads(proc.stdout)
+    return out
+
+
+@pytest.mark.skipif(_NODE is None, reason="node not available — executed page tests skipped")
+class TestThePaperTradingPageExecuted:
+    def _payloads(self, client: Any) -> dict[str, Any]:
+        return {
+            "/api/portal/paper_trading": client.get("/api/portal/paper_trading").json(),
+            "/api/portal/equities-horizons": client.get("/api/portal/equities-horizons").json(),
+        }
+
+    def test_a_halt_is_a_breach_while_another_book_is_unreadable(self, client: Any, root: Path):
+        """F1 / P4: Economics TRIGGERED and Equities 30d unreadable nulled the total, and
+        the hero sat at READING… with the breach hidden."""
+        _books_with(root, "ledger_nav_not_a_number")
+        out = _run_page(self._payloads(client))
+        assert out["before"]["state"] == "READING…"
+        hero = out["after"]
+        assert hero["state"] == "BREACH"
+        assert "1 unreadable" in hero["pills"] and "1 halted" in hero["pills"]
+        assert hero["nav"] == "—"
+        assert hero["navTitle"] == "1 book unreadable (Equities 30d) — total unknown"
+
+    def test_an_unreadable_book_alone_is_degraded_never_reading(self, client: Any, root: Path):
+        _books_with(root, "ledger_nav_not_a_number")
+        econ = json.loads((root / "data" / "paper_economics_state.json").read_text())
+        econ["kill_switch"] = {"triggered": False}
+        (root / "data" / "paper_economics_state.json").write_text(json.dumps(econ))
+        (root / "data" / "kill_switches" / "manual_test.halted").unlink()
+        hero = _run_page(self._payloads(client))["after"]
+        assert hero["state"] == "DEGRADED"
+        assert hero["sub"].startswith("1 book unreadable (Equities 30d) — total unknown")
+        assert "1 unreadable" in hero["pills"]
+        assert hero["nav"] == "—"
+
+    def test_every_book_readable_reads_its_total(self, client: Any, root: Path):
+        """The control: the same page, no book unreadable, states a number."""
+        _books_with(root, None)
+        hero = _run_page(self._payloads(client))["after"]
+        assert hero["state"] == "BREACH"
+        assert not any("unreadable" in p for p in hero["pills"])
+        assert hero["nav"].startswith("$") and hero["navTitle"] == ""
+
+    def test_the_tables_render_an_unreadable_book_as_unknown_never_zero(
+        self, client: Any, root: Path
+    ):
+        """m11 / m12: the NAV cell's pill and the Day / Pos / Trades / horizon cells."""
+        _books_with(root, "ledger_nav_not_a_number")
+        out = _run_page(self._payloads(client))
+        books = {r["book"]: r for r in out["books"]}
+        eq = books["Equities 30d"]
+        assert eq["nav_cents"] == "unreadable"
+        assert eq["day_pnl_cents"] == "—"
+        assert eq["n_positions"] == "—" and eq["trade_count"] == "—"
+        assert books["NHL"]["nav_cents"].startswith("+$") and books["NHL"]["n_positions"] == "0"
+        h30 = next(h for h in out["horizons"] if h["horizon_days"] == "30d")
+        assert h30["equity_cents"] == "unreadable" and h30["open_positions"] == "—"
