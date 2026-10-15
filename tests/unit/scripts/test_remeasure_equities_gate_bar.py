@@ -1129,3 +1129,45 @@ def test_summarize_still_sets_a_bar_from_records_that_agree_on_the_recipe() -> N
     bar = m.summarize([_ok_record(1, geo), _ok_record(2, dict(geo))])["bar"]
     assert bar is not None
     assert {k: bar[f"gate_bar_{k}"] for k in geo} == geo
+
+
+_TWO_FAILED_REASON = "2 of 8 draws failed (> 1): stop and report before setting any bar"
+
+
+def test_summarize_with_zero_completed_draws_reports_the_failures_not_an_index_error() -> None:
+    """The first two draws failing leaves NO OK record: `agreed_geometry` must agree on
+    nothing (never index ``values[0]``), and the bar is withheld for the failures."""
+    failed = [{"seed": s, "status": "FAILED", "reason": "train error"} for s in (42, 1)]
+    not_run = [{"seed": s, "status": "NOT_RUN", "reason": "stopped"} for s in range(2, 8)]
+    summary = m.summarize([*failed, *not_run])
+    assert summary["bar"] is None
+    assert summary["no_bar_reason"] == _TWO_FAILED_REASON
+    assert (summary["n_ok"], summary["n_failed"], summary["n_not_run"]) == (0, 2, 6)
+    assert m.agreed_geometry([]) == {}
+
+
+def test_the_first_two_draws_failing_stops_the_run_with_no_bar(env, capsys) -> None:
+    """End to end: the zero-completed-draws summary is EXIT_NO_RESULT, never a crash."""
+    assert _repeat(env) == m.EXIT_OK
+    first_two = set(m.PREREG_SEEDS[:2])
+    runner = fake_runner(fail=first_two)
+    assert _run(env, runner) == m.EXIT_NO_RESULT
+    assert runner.calls == list(m.PREREG_SEEDS[:2])
+    summary = _summary(env)
+    assert summary["bar"] is None
+    assert summary["no_bar_reason"] == _TWO_FAILED_REASON
+    assert [d["status"] for d in summary["draws"]] == ["FAILED"] * 2 + ["NOT_RUN"] * 6
+    out = capsys.readouterr().out
+    assert f"NO BAR: {_TWO_FAILED_REASON}" in out
+    assert "GATE_BAR" not in out
+
+
+def test_summarize_validates_the_geometry_of_a_single_completed_draw() -> None:
+    """One OK record is still a geometry to agree on: the empty-records guard skips only
+    ZERO records, so a lone draw's geometry is recorded and its defects refused."""
+    geo = _recipe_geometry()
+    bar = m.summarize([_ok_record(1, geo)])["bar"]
+    assert bar is not None
+    assert {k: bar[f"gate_bar_{k}"] for k in geo} == geo
+    with pytest.raises(m.IntegrityError, match="split_algorithm='window_purge_v1'"):
+        m.summarize([_ok_record(1, _recipe_geometry(window_purge=True))])
