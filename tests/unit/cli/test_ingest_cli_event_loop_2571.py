@@ -101,18 +101,32 @@ class _FakeNflDb:
     instances: list[_FakeNflDb] = []
 
     def __init__(self, config: Any = None) -> None:
+        self.config = config
         self.executed: list[tuple[str, Any]] = []
         self.closed = False
         _FakeNflDb.instances.append(self)
 
     def execute(self, query: str, params: Any = None) -> None:
+        assert not self.closed, "execute() on a DB handle the CLI already closed"
         self.executed.append((query, params))
 
     def fetch_one(self, query: str, params: Any = None) -> tuple[str] | None:
+        assert not self.closed, "fetch_one() on a DB handle the CLI already closed"
         return ("2026_07_BUF_KC",)
 
     def close(self) -> None:
+        _EVENTS.append("db.close")
         self.closed = True
+
+
+# One ordered log shared by the fake DB and the recording ingester, so a test can
+# assert that the DB handle closes AFTER the work and after the ingester's close().
+_EVENTS: list[str] = []
+
+# What the patched ``NFLDatabaseConfig.from_env`` returns: the CLI must hand THIS
+# object to ``NFLDatabase`` (a bare ``NFLDatabase()`` falls back to default config,
+# localhost / password "", which cannot reach gmk's docker PG).
+_DB_CONFIG_SENTINEL = object()
 
 
 @pytest.fixture
@@ -120,8 +134,11 @@ def fake_db(monkeypatch: pytest.MonkeyPatch) -> type[_FakeNflDb]:
     import sibyl.domains.nfl.db as nfl_db
 
     _FakeNflDb.instances = []
+    _EVENTS.clear()
     monkeypatch.setattr(nfl_db, "NFLDatabase", _FakeNflDb)
-    monkeypatch.setattr(nfl_db.NFLDatabaseConfig, "from_env", classmethod(lambda cls: None))
+    monkeypatch.setattr(
+        nfl_db.NFLDatabaseConfig, "from_env", classmethod(lambda cls: _DB_CONFIG_SENTINEL)
+    )
     return _FakeNflDb
 
 
@@ -355,7 +372,7 @@ class _ArgRecorder:
     """Records the exact arguments each ingester entry point receives."""
 
     instances: list[_ArgRecorder] = []
-    raise_on_work = False
+    work_error: BaseException | None = None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         self.db = kwargs.get("db")
@@ -365,8 +382,9 @@ class _ArgRecorder:
 
     async def _record(self, name: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> int:
         self.calls.append((name, args, kwargs))
-        if _ArgRecorder.raise_on_work:
-            raise _Boom(f"{name} failed")
+        _EVENTS.append("work")
+        if _ArgRecorder.work_error is not None:
+            raise _ArgRecorder.work_error
         return _RESULT
 
     async def ingest(self, *args: Any, **kwargs: Any) -> int:
@@ -376,6 +394,7 @@ class _ArgRecorder:
         return await self._record("backfill", args, kwargs)
 
     async def close(self) -> None:
+        _EVENTS.append("ingester.close")
         self.closed = True
 
 
@@ -390,7 +409,7 @@ class _PrintRecorder:
 @pytest.fixture
 def recorder(monkeypatch: pytest.MonkeyPatch) -> _PrintRecorder:
     _ArgRecorder.instances = []
-    _ArgRecorder.raise_on_work = False
+    _ArgRecorder.work_error = None
     printed = _PrintRecorder()
     monkeypatch.setattr(ingest_cli, "console", printed)
     return printed
@@ -489,7 +508,7 @@ def test_odds_db_handle_closed_when_ingest_raises(
 ) -> None:
     """The odds path closes both the ingester and the DB handle it opened when ingest raises."""
     _patch_odds_recorder(monkeypatch)
-    _ArgRecorder.raise_on_work = True
+    _ArgRecorder.work_error = _Boom("ingest failed")
 
     with pytest.raises(_Boom, match="ingest failed"):
         _run_ingest("nfl", "odds")
@@ -498,3 +517,155 @@ def test_odds_db_handle_closed_when_ingest_raises(
     assert fake_db.instances[0].closed, "odds DB handle leaked when ingest raised"
     assert _ArgRecorder.instances[0].closed
     assert _ArgRecorder.instances[0].db is fake_db.instances[0]
+
+
+# --------------------------------------------------------------------------
+# Fold 2: pins for the first panel's surviving mutants (C1, C2, C3).
+# --------------------------------------------------------------------------
+
+_DB_SITES = [
+    pytest.param("odds", None, {}, id="nfl-odds"),
+    pytest.param("qbr", "sibyl.domains.nfl.ingestion.qbr_ingest.QBRIngester", {}, id="nfl-qbr"),
+    pytest.param(
+        "qbr",
+        "sibyl.domains.nfl.ingestion.qbr_ingest.QBRIngester",
+        {"backfill": True, "start_season": 2019, "end_season": 2023},
+        id="nfl-qbr-backfill",
+    ),
+]
+
+
+def _patch_db_site(monkeypatch: pytest.MonkeyPatch, target: str | None) -> None:
+    if target is None:
+        _patch_odds_recorder(monkeypatch)
+    else:
+        monkeypatch.setattr(target, _ArgRecorder)
+
+
+@pytest.mark.parametrize(("source", "target", "overrides"), _DB_SITES)
+def test_db_sites_build_nfl_database_from_env_config(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_db: type[_FakeNflDb],
+    recorder: _PrintRecorder,
+    source: str,
+    target: str | None,
+    overrides: dict[str, Any],
+) -> None:
+    """C1: the handle is built from ``NFLDatabaseConfig.from_env()``, not a default
+    ``NFLDatabase()`` (which would aim at localhost with an empty password)."""
+    _patch_db_site(monkeypatch, target)
+
+    _run_ingest("nfl", source, **overrides)
+
+    assert len(fake_db.instances) == 1
+    assert fake_db.instances[0].config is _DB_CONFIG_SENTINEL
+    assert _ArgRecorder.instances[0].db is fake_db.instances[0]
+
+
+@pytest.mark.parametrize(
+    "work_error",
+    [
+        pytest.param(None, id="success"),
+        pytest.param(_Boom("work failed"), id="Exception"),
+        pytest.param(KeyboardInterrupt(), id="KeyboardInterrupt"),
+        pytest.param(SystemExit(3), id="SystemExit"),
+    ],
+)
+@pytest.mark.parametrize(("source", "target", "overrides"), _DB_SITES)
+def test_db_sites_close_the_db_after_the_work_on_every_path(
+    monkeypatch: pytest.MonkeyPatch,
+    fake_db: type[_FakeNflDb],
+    recorder: _PrintRecorder,
+    source: str,
+    target: str | None,
+    overrides: dict[str, Any],
+    work_error: BaseException | None,
+) -> None:
+    """C2/C3: the DB handle closes exactly once, AFTER the work and after the
+    ingester's close(), on success and when the work raises (including the
+    BaseExceptions a Ctrl-C or ``sys.exit`` produce); the work's error propagates."""
+    _patch_db_site(monkeypatch, target)
+    _ArgRecorder.work_error = work_error
+
+    if work_error is None:
+        _run_ingest("nfl", source, **overrides)
+    else:
+        with pytest.raises(type(work_error)) as exc_info:
+            _run_ingest("nfl", source, **overrides)
+        assert exc_info.value is work_error
+
+    assert _EVENTS == ["work", "ingester.close", "db.close"]
+    assert fake_db.instances[0].closed
+    assert _ArgRecorder.instances[0].closed
+
+
+@pytest.mark.parametrize(
+    "work_error",
+    [
+        pytest.param(KeyboardInterrupt(), id="KeyboardInterrupt"),
+        pytest.param(SystemExit(3), id="SystemExit"),
+        pytest.param(asyncio.CancelledError(), id="CancelledError"),
+    ],
+)
+def test_run_then_close_closes_on_base_exceptions(work_error: BaseException) -> None:
+    """C3 (Grok's mutant): an ``except Exception`` cleanup skips close() on Ctrl-C,
+    ``sys.exit`` and cancellation. close() must run to completion, across a real
+    suspension, on the work loop, and the BaseException must propagate unchanged."""
+    log: list[str] = []
+    loops: dict[str, asyncio.AbstractEventLoop] = {}
+
+    async def work() -> int:
+        loops["work"] = asyncio.get_running_loop()
+        log.append("work")
+        raise work_error
+
+    async def close() -> None:
+        loops["close"] = asyncio.get_running_loop()
+        log.append("close_start")
+        await asyncio.sleep(0)
+        log.append("close_done")
+
+    with pytest.raises(type(work_error)) as exc_info:
+        ingest_cli._run_then_close(work, close)
+
+    assert exc_info.value is work_error
+    assert log == ["work", "close_start", "close_done"]
+    assert loops["close"] is loops["work"]
+
+
+class _CloseError(Exception):
+    pass
+
+
+def test_run_then_close_does_not_suppress_a_close_error_after_success() -> None:
+    """C3 (MUT-D): a close() failure after successful work is raised, not swallowed
+    into a normal return of the work's result."""
+
+    async def work() -> int:
+        return _RESULT
+
+    async def close() -> None:
+        raise _CloseError("close failed")
+
+    with pytest.raises(_CloseError, match="close failed"):
+        ingest_cli._run_then_close(work, close)
+
+
+def test_run_then_close_when_work_and_close_both_raise() -> None:
+    """C3: both errors reach the traceback. Python's try/finally semantics (the
+    same shape origin/main had with ``finally: asyncio.run(x.close())``): the
+    close() error is raised and the work's error is kept as its ``__context__``
+    ("During handling of the above exception..."), so neither is lost and the
+    exit is non-zero. A ``suppress`` around close() would hide the close error."""
+    work_err = _Boom("work failed")
+
+    async def work() -> int:
+        raise work_err
+
+    async def close() -> None:
+        raise _CloseError("close failed")
+
+    with pytest.raises(_CloseError, match="close failed") as exc_info:
+        ingest_cli._run_then_close(work, close)
+
+    assert exc_info.value.__context__ is work_err
