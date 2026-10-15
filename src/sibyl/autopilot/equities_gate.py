@@ -39,6 +39,15 @@ under a different geometry. The bar now also records `gate_bar_test_months`,
 `gate_bar_split_algorithm`, and each must EQUAL the candidate's top-level field.
 These checks run after every earlier refusal, so the shipped bar still REJECTs with
 the `val_years` reason first.
+
+The fingerprint's review (#2562 round 1) found three more blind spots, closed in
+the same place and AFTER the four above: `sample_frequency_days` (the sampling
+stride sets the IR's per-period basis — a candidate sampled every 7th day against a
+bar sampled daily, everything else equal, printed PROMOTE), `expanding_window` (a
+bool, exactly; it makes `train_years` inert) and `purge_embargo_days_effective` (the
+calendar-day embargo the split actually used). And `split_algorithm` is now an
+ALLOWLIST, `SPLIT_ALGORITHMS`: a label nothing produces no longer satisfies the
+equality just by matching itself.
 """
 
 from __future__ import annotations
@@ -64,9 +73,9 @@ class GateDecision:
     decision that refused before dividing carries neither.
 
     ``split_geometry`` is the rest of the fingerprint the two sides were compared
-    under, as ``(field, value)`` pairs in check order. It is ONE value per field
-    because a decision that carries it has already required the bar's and the
-    candidate's to be equal; a refusal carries ``None``.
+    under, as ``(field, value)`` pairs in check order (``SPLIT_GEOMETRY_FIELDS``).
+    It is ONE value per field because a decision that carries it has already
+    required the bar's and the candidate's to be equal; a refusal carries ``None``.
     """
 
     promote: bool
@@ -80,7 +89,7 @@ class GateDecision:
     ir_ratio: float | None = None
     new_val_years: int | None = None
     bar_val_years: int | None = None
-    split_geometry: tuple[tuple[str, int | str], ...] | None = None
+    split_geometry: tuple[tuple[str, int | bool | str], ...] | None = None
 
     def render(self) -> str:
         """The two lines the shell wrapper greps for.
@@ -189,10 +198,11 @@ def _invalid_whole_count_reason(value: Any, *, unit: str, window: str) -> str:
     """Why ``value`` is not a positive whole number of ``unit``, or "".
 
     THE ONE LADDER for every integer part of the split geometry — `val_years`
-    and the fingerprint's `test_months`, `train_years` and `target_horizon_days`
-    — so they cannot drift on what counts as a count. A boolean is an ``int``
-    subclass (``True == 1``), a float equals its integer (``12.0 == 12``), and
-    either would pass the EQUALITY that follows; both are refused here first.
+    and the fingerprint's `test_months`, `train_years`, `target_horizon_days`,
+    `sample_frequency_days` and `purge_embargo_days_effective` — so they cannot
+    drift on what counts as a count. A boolean is an ``int`` subclass
+    (``True == 1``), a float equals its integer (``12.0 == 12``), and either
+    would pass the EQUALITY that follows; both are refused here first.
     """
     if isinstance(value, bool):
         return f"a boolean is not a number of {unit}"
@@ -203,19 +213,29 @@ def _invalid_whole_count_reason(value: Any, *, unit: str, window: str) -> str:
     return ""
 
 
+#: The split algorithms a `split_algorithm` label may name — EXACTLY these
+#: spellings, the two `trainer.py` defines (`SPLIT_ALGORITHM_VAL_CAL_PURGE`,
+#: `SPLIT_ALGORITHM_WINDOW_PURGE`, added by the window-purge change #2564). A
+#: literal here, not an import: this module binds to the trainer lazily, and at
+#: the base this landed on the trainer defines neither name. The pin is a test
+#: (`test_the_allowlist_is_pinned_to_the_trainers_SPLIT_ALGORITHM_constants`),
+#: which goes red if the trainer gains, loses or renames an algorithm.
+SPLIT_ALGORITHMS: frozenset[str] = frozenset({"val_cal_purge_v1", "window_purge_v1"})
+
+
 def _invalid_split_algorithm_reason(value: Any) -> str:
     """Why ``value`` is not a usable split-algorithm label, or "".
 
     The label is compared by EQUALITY, so — as for the basis labels — it has to
     be text with content: a non-string, a blank, or a placeholder that matches
-    itself on both sides is refused before it is compared. The comparison
-    itself is EXACT (no case-folding or stripping): two spellings are two
-    records, and treating them as one is a guess about what either side meant.
+    itself on both sides is refused before it is compared, each with a reason
+    naming the defect.
 
-    No allowlist, unlike `basis`: the producer constant lives in the trainer
-    (the window-purge change stamps it), and this module binds to the trainer
-    only lazily; equality with a bar recorded at a reviewed re-measure is the
-    check.
+    Then the ALLOWLIST, which is what actually fails closed (the denylist above
+    it is a diagnostic, exactly as for `basis`): the label must BE one of
+    `SPLIT_ALGORITHMS`, spelled exactly — no case-folding or stripping. A case
+    variant, a padded label, a future version or a plausible invention all match
+    themselves and would satisfy the equality while naming no split that ran.
     """
     if not isinstance(value, str):
         return (
@@ -230,20 +250,49 @@ def _invalid_split_algorithm_reason(value: Any) -> str:
             "a placeholder, not a split algorithm — a sentinel that matches on both "
             "sides satisfies the equality while recording nothing"
         )
+    if value not in SPLIT_ALGORITHMS:
+        return (
+            f"not a known split algorithm (exactly one of {sorted(SPLIT_ALGORITHMS)}) — "
+            "an unlisted label matches itself while naming no split the trainer runs"
+        )
+    return ""
+
+
+def _invalid_window_mode_reason(value: Any) -> str:
+    """Why ``value`` is not a usable ``expanding_window`` flag, or "".
+
+    A bool EXACTLY, the type of the trainer's config field. ``0 == False``,
+    ``1 == True`` and ``1.0 == True``, so an integer or a float would pass the
+    EQUALITY that follows; a string (``"false"``) is not a flag at all. ``False``
+    is a value — the fixed window, the common case — never an absence: the
+    caller tests absence with ``is None``.
+    """
+    if not isinstance(value, bool):
+        return f"not a boolean ({type(value).__name__}) — the window mode is True or False, exactly"
     return ""
 
 
 #: The split-geometry fingerprint beyond `val_years`, in the order `decide()` checks
-#: it, each with its validator. The candidate records each as a top-level field
-#: (`trainer.py` stamps `test_months`, `train_years` and `target_horizon_days` from
-#: its config; `split_algorithm` comes with the window-purge change). A recipe bar
-#: records `metrics.gate_bar_<field>`; on the artifact fallback, the artifact's own
-#: top-level `<field>` stands in, exactly as its `val_years` does.
+#: it, each with its validator. The candidate records each as a top-level field;
+#: a recipe bar records `metrics.gate_bar_<field>`; on the artifact fallback, the
+#: artifact's own top-level `<field>` stands in, exactly as its `val_years` does.
 #:
-#: NOT in it, because no producer stamps them yet: the purge embargo
-#: (`purge_embargo_days` overrides the horizon-derived default) and
-#: `expanding_window` (which makes `train_years` inert). Adding either here before
-#: the trainer writes it would refuse every candidate forever.
+#: Producers. `trainer.py` stamps `test_months`, `train_years`,
+#: `target_horizon_days` and `sample_frequency_days` from its config today. The
+#: window-purge change (#2564) stamps `split_algorithm`, `expanding_window` and
+#: `purge_embargo_days_effective` (the calendar-day embargo the split USED: the
+#: horizon formula, an explicit `purge_embargo_days` override, or — under
+#: `window_purge_v1` — at least its 370-day floor). Until it lands, every candidate
+#: is refused naming the first of those it lacks: fail-closed, deliberately, and
+#: moot while the shipped bar records no geometry at all (it is refused at
+#: `gate_bar_val_years` first).
+#:
+#: The fold-1 fields (#2562 round 1) are APPENDED after the original four, so
+#: every refusal that existed before keeps its reason and its place.
+#: `purge_embargo_days_effective` must be POSITIVE: the trainer accepts
+#: `purge_embargo_days=0` ("no embargo at any seam"), and the gate refuses that
+#: stamp, because a split that leaks the label window is never a like-for-like
+#: candidate.
 _SPLIT_GEOMETRY: dict[str, Callable[[Any], str]] = {
     "test_months": partial(_invalid_whole_count_reason, unit="months", window="test window"),
     "train_years": partial(_invalid_whole_count_reason, unit="years", window="training window"),
@@ -251,6 +300,13 @@ _SPLIT_GEOMETRY: dict[str, Callable[[Any], str]] = {
         _invalid_whole_count_reason, unit="trading days", window="label horizon"
     ),
     "split_algorithm": _invalid_split_algorithm_reason,
+    "sample_frequency_days": partial(
+        _invalid_whole_count_reason, unit="trading days", window="sampling stride"
+    ),
+    "expanding_window": _invalid_window_mode_reason,
+    "purge_embargo_days_effective": partial(
+        _invalid_whole_count_reason, unit="calendar days", window="purge embargo"
+    ),
 }
 #: The fingerprint's field names, in check order — what a bar re-measure must record
 #: as `gate_bar_<field>` beside `gate_bar_val_years`.
@@ -594,13 +650,15 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
       never read as a recipe bar's;
     * the rest of the split-geometry fingerprint (``SPLIT_GEOMETRY_FIELDS``:
       ``test_months``, ``train_years``, ``target_horizon_days``,
-      ``split_algorithm``), field by field in that order and AFTER every check
-      above: absent on either side (the bar first), invalid (the integers must be
-      positive whole numbers, the algorithm a non-blank, non-placeholder string),
-      or not EXACTLY equal. The bar's is ``metrics.gate_bar_<field>`` (on the
-      fallback, the artifact's top-level ``<field>``), the candidate's its
-      top-level ``<field>`` — and, as for ``val_years``, the incumbent's own
-      top-level fields are never read as a recipe bar's.
+      ``split_algorithm``, ``sample_frequency_days``, ``expanding_window``,
+      ``purge_embargo_days_effective``), field by field in that order and AFTER
+      every check above: absent on either side (the bar first), invalid (the
+      integers must be positive whole numbers, the algorithm exactly one of
+      ``SPLIT_ALGORITHMS``, the window mode a bool exactly), or not EXACTLY
+      equal. The bar's is ``metrics.gate_bar_<field>`` (on the fallback, the
+      artifact's top-level ``<field>``), the candidate's its top-level
+      ``<field>`` — and, as for ``val_years``, the incumbent's own top-level
+      fields are never read as a recipe bar's.
 
     PROMOTE requires BOTH ``new_ic / bar_ic`` and ``new_ir / bar_ir`` to reach
     ``PROMOTE_RATIO``; a decision that falls short names which.
@@ -969,13 +1027,15 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
 
     # THE REST OF THE SPLIT GEOMETRY. `val_years` was the only part of the split
     # this gate could see, so a candidate fit under another test window, training
-    # window, label horizon or split algorithm would have been divided by a bar
-    # measured under a different geometry (the 2026-10-14 review). Each field is
+    # window, label horizon, split algorithm, sampling stride, window mode or
+    # embargo would have been divided by a bar measured under a different geometry
+    # (the 2026-10-14 review; the last three, #2562 round 1). Each field is
     # compared like `val_years` — same source rule (recipe label, or the artifact's
     # own top-level field on the fallback), absence is not agreement, validity
     # before equality — and the block is APPENDED here, after every earlier
-    # refusal, so each of those keeps its reason and its place.
-    matched: list[tuple[str, int | str]] = []
+    # refusal, so each of those keeps its reason and its place. Absence is `is
+    # None`, never falsiness: `expanding_window: false` is a recorded value.
+    matched: list[tuple[str, int | bool | str]] = []
     for field, invalid_reason in _SPLIT_GEOMETRY.items():
         if gate_bar is None:
             bar_field, bar_raw = field, prod_meta.get(field)

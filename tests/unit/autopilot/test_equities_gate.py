@@ -30,25 +30,51 @@ _IR = 1.88
 _VAL_YEARS = 3
 
 #: The REST of the split-geometry fingerprint every fixture records by default: the
-#: v7 recipe's 12-month test window, 2-year training window and 252-trading-day
-#: label, plus the split algorithm. `trainer.py` stamps the first three top-level
-#: from its config (the 2026-10-12 vy3 challenger on gmk records 12 / 2 / 252,
-#: read 2026-10-15T06:46:37Z). It does NOT stamp `split_algorithm` at this base: the
-#: sibling window-purge PR adds it, naming the current split `val_cal_purge_v1`. A
-#: fixture carrying it models the trainer AFTER that PR; `_VY3` below is the real
-#: artifact and carries none.
+#: v7 recipe's 12-month test window, 2-year training window, 252-trading-day label
+#: and every-5th-trading-day sampling, plus the split algorithm, the window mode
+#: and the effective purge embargo. `trainer.py` stamps the four integers top-level
+#: from its config (the 2026-10-12 vy3 challenger on gmk records 12 / 2 / 252 / 5,
+#: read 2026-10-15T06:46:37Z and, for `sample_frequency_days`, 07:27:45Z). It does
+#: NOT stamp the other three at this base: the sibling window-purge PR (#2564) adds
+#: them — `split_algorithm` (the current split is `val_cal_purge_v1`),
+#: `expanding_window` (a bool) and `purge_embargo_days_effective` (the calendar-day
+#: embargo the split actually used: at h=252 with no override, (252*7+4)//5 = 353).
+#: A fixture carrying them models the trainer AFTER that PR; `_VY3` below is the
+#: real artifact and carries none of them.
 _TEST_MONTHS = 12
 _TRAIN_YEARS = 2
 _HORIZON = 252
+_SAMPLE_FREQUENCY = 5
 _SPLIT = "val_cal_purge_v1"
+_EXPANDING = False
+_EMBARGO = 353
+#: The integer fields `trainer.py` stamps TODAY.
 _INT_GEOMETRY: dict[str, int] = {
     "test_months": _TEST_MONTHS,
     "train_years": _TRAIN_YEARS,
     "target_horizon_days": _HORIZON,
+    "sample_frequency_days": _SAMPLE_FREQUENCY,
 }
 #: The candidate's (top-level) and the fallback artifact's spelling of the
 #: fingerprint, in the order `decide()` checks it.
-_SPLIT_GEOMETRY: dict[str, object] = {**_INT_GEOMETRY, "split_algorithm": _SPLIT}
+_SPLIT_GEOMETRY: dict[str, object] = {
+    "test_months": _TEST_MONTHS,
+    "train_years": _TRAIN_YEARS,
+    "target_horizon_days": _HORIZON,
+    "split_algorithm": _SPLIT,
+    "sample_frequency_days": _SAMPLE_FREQUENCY,
+    "expanding_window": _EXPANDING,
+    "purge_embargo_days_effective": _EMBARGO,
+}
+#: The fields the trainer does NOT stamp at this base (#2564 adds them), in check
+#: order. A test of the real trainer output set-defaults these, never overwrites.
+_PENDING_GEOMETRY: tuple[str, ...] = (
+    "split_algorithm",
+    "expanding_window",
+    "purge_embargo_days_effective",
+)
+#: The split algorithms the gate accepts — the two #2564 names, EXACTLY.
+_ALGORITHMS = frozenset({"val_cal_purge_v1", "window_purge_v1"})
 #: The recipe bar's spelling: `metrics.gate_bar_<field>`.
 _BAR_SPLIT_GEOMETRY: dict[str, object] = {f"gate_bar_{k}": v for k, v in _SPLIT_GEOMETRY.items()}
 
@@ -83,7 +109,7 @@ def _meta(
 
     The rest of the split-geometry fingerprint (`_SPLIT_GEOMETRY`) is stamped
     top-level too, for the same reason as `val_years`; `split_geometry=False`
-    omits all four, and a test about ONE field pops or rewrites it on the result.
+    omits all of it, and a test about ONE field pops or rewrites it on the result.
     """
     m: dict = {"rank_ic": ic}
     if ir is not None:
@@ -163,7 +189,9 @@ def _shipped_v7(*, label_val_years: int | None = None, label_split_geometry: boo
 #: gmk (the v7 recipe at `--val-years 3`), its gate-relevant fields verbatim. The
 #: old gate printed PROMOTE for it at ratio 98.70% with an IR half the bar's. Its
 #: geometry was re-read on gmk 2026-10-15T06:46:37Z: val_years 3, test_months 12,
-#: train_years 2, target_horizon_days 252, and NO `split_algorithm`.
+#: train_years 2, target_horizon_days 252, and NO `split_algorithm`; at 07:27:45Z:
+#: sample_frequency_days 5, and NO `expanding_window` or
+#: `purge_embargo_days_effective`.
 _VY3 = {
     "metrics": {
         "rank_ic": 0.05557,
@@ -178,12 +206,20 @@ _VY3 = {
     "test_months": 12,
     "train_years": 2,
     "target_horizon_days": 252,
+    "sample_frequency_days": 5,
     "model_type": "lambdarank",
 }
 #: The same challenger as the trainer will stamp it once the window-purge PR lands:
-#: plus `split_algorithm` for the split it was actually trained under. Used where a
-#: test needs the incident's NUMBERS to reach the ratios against a labelled bar.
-_VY3_STAMPED = {**_VY3, "split_algorithm": _SPLIT}
+#: plus `split_algorithm`, `expanding_window` and `purge_embargo_days_effective` for
+#: the split it was actually trained under (val_cal_purge, a fixed window, no
+#: embargo override at h=252). Used where a test needs the incident's NUMBERS to
+#: reach the ratios against a labelled bar.
+_VY3_STAMPED = {
+    **_VY3,
+    "split_algorithm": _SPLIT,
+    "expanding_window": _EXPANDING,
+    "purge_embargo_days_effective": _EMBARGO,
+}
 
 
 class _StubClassifier:
@@ -194,7 +230,11 @@ class _StubClassifier:
 
 
 def _write_trainer_metadata(
-    tmp_path: Path, *, val_years: int = _VAL_YEARS, target_horizon_days: int = _HORIZON
+    tmp_path: Path,
+    *,
+    val_years: int = _VAL_YEARS,
+    target_horizon_days: int = _HORIZON,
+    sample_frequency_days: int = _SAMPLE_FREQUENCY,
 ) -> dict:
     """Run the trainer's REAL artifact writer and read back its `metadata.json`.
 
@@ -210,7 +250,8 @@ def _write_trainer_metadata(
     `rank_ic_ir` together); `val_years` goes into the CONFIG, which is where the
     trainer stamps the top-level `val_years` from. So does `target_horizon_days`,
     set to the weekly recipe's 252 by default (the config's own default is 21),
-    so the artifact's fingerprint is the one `_meta` candidates carry.
+    so the artifact's fingerprint is the one `_meta` candidates carry; and
+    `sample_frequency_days`, at the config's (and v7's) default 5.
     """
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
 
@@ -220,6 +261,7 @@ def _write_trainer_metadata(
             output_dir=str(tmp_path),
             val_years=val_years,
             target_horizon_days=target_horizon_days,
+            sample_frequency_days=sample_frequency_days,
         )
     )
     trainer._save_artifacts(
@@ -901,16 +943,18 @@ class TestTheHandicapCheckHasAProducer:
         rebaseline), so it can only be a bar via the provenance fallback — which
         is the whole reason the trainer stamps the two fields.
 
-        `split_algorithm` is SET-DEFAULTED, not overwritten: at this base the
-        trainer stamps none (the sibling window-purge PR adds it), so the
-        default stands in for the stamp that PR will write. Once it lands, the
-        trainer's own value is used, and a default-config run that stamps
-        anything other than `_SPLIT` goes red here — a coordination tripwire.
+        `split_algorithm`, `expanding_window` and `purge_embargo_days_effective`
+        are SET-DEFAULTED, not overwritten: at this base the trainer stamps none
+        of them (the sibling window-purge PR #2564 adds them), so the defaults
+        stand in for the stamps that PR will write. Once it lands, the trainer's
+        own values are used, and a default-config run that stamps anything other
+        than `_SPLIT` / `False` / 353 goes red here — a coordination tripwire.
         What the gate does with the artifact as it is written TODAY is
         `TestTheFingerprintHasAProducer.test_a_trainer_artifact_without_split_algorithm_is_refused`.
         """
         prod = _write_trainer_metadata(tmp_path)
-        prod.setdefault("split_algorithm", _SPLIT)
+        for field in _PENDING_GEOMETRY:
+            prod.setdefault(field, _SPLIT_GEOMETRY[field])
         d = decide(_meta(0.060), prod)
         assert d.promote, d.reason
         assert d.prod_ic == pytest.approx(0.0563)
@@ -1965,9 +2009,13 @@ _DIFFERENT: dict[str, object] = {
     "train_years": 3,
     "target_horizon_days": 126,
     "split_algorithm": "window_purge_v1",
+    "sample_frequency_days": 1,
+    "expanding_window": True,
+    "purge_embargo_days_effective": 370,
 }
-#: Mismatches on BOTH sides of each integer default, and for the label a different
-#: algorithm plus a case variant and a padded one — the label is compared EXACTLY.
+#: Mismatches on BOTH sides of each integer default; for the label the OTHER
+#: allowlisted algorithm (the only valid label that differs); for the window mode
+#: the other boolean.
 _OTHER_VALUES: list[tuple[str, object]] = [
     ("test_months", 6),
     ("test_months", 13),
@@ -1976,19 +2024,51 @@ _OTHER_VALUES: list[tuple[str, object]] = [
     ("target_horizon_days", 126),
     ("target_horizon_days", 253),
     ("split_algorithm", "window_purge_v1"),
-    ("split_algorithm", "VAL_CAL_PURGE_V1"),
-    ("split_algorithm", " val_cal_purge_v1"),
+    ("sample_frequency_days", 4),
+    ("sample_frequency_days", 6),
+    ("sample_frequency_days", 1),
+    ("sample_frequency_days", 21),
+    ("expanding_window", True),
+    ("purge_embargo_days_effective", 352),
+    ("purge_embargo_days_effective", 354),
+    ("purge_embargo_days_effective", 370),
 ]
+#: The positive-whole-count fields: the four the trainer stamps today, plus the
+#: effective embargo #2564 stamps.
+_COUNT_FIELDS: tuple[str, ...] = (*_INT_GEOMETRY, "purge_embargo_days_effective")
 #: Values refused BEFORE any equality. `True == 1` and `12.0 == 12` in Python, so an
 #: equality alone would accept the default as a float; a numeric string is not a
-#: count; zero and negative are not windows; a placeholder label matches itself.
+#: count; zero and negative are not windows; a placeholder label matches itself; a
+#: label outside the allowlist — a case variant, a padded one, a future version, a
+#: plausible-looking invention — is not a split this gate knows; and the window mode
+#: is a bool EXACTLY, because `0 == False` and `1 == True`.
 _INVALID_VALUES: list[tuple[str, object]] = [
     *[
         (field, bad)
-        for field, value in _INT_GEOMETRY.items()
+        for field in _COUNT_FIELDS
+        for value in (_SPLIT_GEOMETRY[field],)
         for bad in (True, False, str(value), float(value), 0, -value, [value])
     ],
-    *[("split_algorithm", bad) for bad in (True, 1, "", "   ", "unknown", "N/A", "none", [_SPLIT])],
+    *[
+        ("split_algorithm", bad)
+        for bad in (
+            True,
+            1,
+            "",
+            "   ",
+            "unknown",
+            "N/A",
+            "none",
+            [_SPLIT],
+            "VAL_CAL_PURGE_V1",
+            " val_cal_purge_v1",
+            "val_cal_purge_v1 ",
+            "val_cal_purge_v2",
+            "window_purge",
+            "TBD",
+        )
+    ],
+    *[("expanding_window", bad) for bad in (0, 1, 0.0, 1.0, "false", "False", "true", "", [False])],
 ]
 
 
@@ -2211,10 +2291,122 @@ class TestTheSplitGeometryFingerprint:
             "train_years=2",
             "target_horizon_days=252",
             f"split_algorithm={_SPLIT}",
+            "sample_frequency_days=5",
+            "expanding_window=False",
+            "purge_embargo_days_effective=353",
             "new_val_years=3",
             "bar_val_years=3",
         ):
             assert token in head, f"{token!r} missing from {head!r}"
+
+
+class TestTheFold1Fingerprint:
+    """#2562 round 1: the fingerprint could not see the sampling stride, the window
+    mode or the embargo, and it accepted any split label that matched itself.
+
+    `sample_frequency_days` changes the IR's per-period basis (a weekly-sampled
+    candidate's IR is not on a daily-sampled bar's footing), and the trainer stamps
+    it today. `expanding_window` makes `train_years` inert, and the effective purge
+    embargo moves every seam; #2564 stamps both. The split label is now an
+    ALLOWLIST of the two names #2564 defines.
+    """
+
+    def test_the_panels_wrong_PROMOTE_a_stride_7_candidate_against_a_stride_1_bar(self) -> None:
+        """The concrete input: candidate `sample_frequency_days=7`, bar 1, every
+        other field matching, both ratios far above the bar. It PROMOTEd."""
+        cand = _meta(0.070, ir=3.0)
+        cand["sample_frequency_days"] = 7
+        d = decide(cand, _recipe_bar(gate_bar_sample_frequency_days=1))
+        assert not d.promote
+        assert d.reason.startswith(
+            "SPLIT GEOMETRY MISMATCH bar metrics.gate_bar_sample_frequency_days=1 "
+            "candidate sample_frequency_days=7"
+        ), d.reason
+        assert d.ratio is None, "it must refuse BEFORE dividing"
+
+    def test_the_same_stride_mismatch_on_the_FALLBACK_branch(self) -> None:
+        cand = _meta(0.070, ir=3.0)
+        cand["sample_frequency_days"] = 7
+        prod = _meta(0.0474)
+        prod["sample_frequency_days"] = 1
+        d = decide(cand, prod)
+        assert not d.promote
+        assert "SPLIT GEOMETRY MISMATCH bar sample_frequency_days=1" in d.reason
+        assert d.ratio is None
+
+    def test_CONTROL_the_same_candidate_at_the_bars_stride_promotes(self) -> None:
+        """Must-survive control: the stride check refuses on the MISMATCH, not on
+        the field's presence or on the candidate's numbers."""
+        cand = _meta(0.070, ir=3.0)
+        cand["sample_frequency_days"] = 7
+        d = decide(cand, _recipe_bar(gate_bar_sample_frequency_days=7))
+        assert d.promote, d.reason
+        assert ("sample_frequency_days", 7) in (d.split_geometry or ())
+
+    @pytest.mark.parametrize("algorithm", sorted(_ALGORITHMS))
+    def test_each_allowlisted_algorithm_is_compared(self, algorithm: str) -> None:
+        cand = _meta(0.070, ir=3.0)
+        cand["split_algorithm"] = algorithm
+        d = decide(cand, _recipe_bar(gate_bar_split_algorithm=algorithm))
+        assert d.promote, d.reason
+        assert ("split_algorithm", algorithm) in (d.split_geometry or ())
+
+    def test_the_public_allowlist_is_exactly_the_two_names(self) -> None:
+        from sibyl.autopilot.equities_gate import SPLIT_ALGORITHMS
+
+        assert SPLIT_ALGORITHMS == _ALGORITHMS
+
+    @pytest.mark.parametrize(
+        "label", ["window_purge_v2", "val_cal_purge", "Window_Purge_V1", "TBD"]
+    )
+    def test_an_unlisted_label_matching_on_BOTH_sides_is_REJECTED_naming_it(
+        self, label: str
+    ) -> None:
+        """Agreement is not validity: a label nothing produces, recorded on both
+        sides, used to satisfy the equality."""
+        cand = _meta(0.070, ir=3.0)
+        cand["split_algorithm"] = label
+        d = decide(cand, _recipe_bar(gate_bar_split_algorithm=label))
+        assert not d.promote
+        assert f"bar metrics.gate_bar_split_algorithm={label!r} is not a split geometry" in d.reason
+        assert "not a known split algorithm" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("bad", [0, 1])
+    def test_the_window_mode_is_a_bool_EXACTLY(self, bad: int) -> None:
+        """`0 == False` and `1 == True`, so an integer would pass the equality."""
+        cand = _meta(0.070, ir=3.0)
+        cand["expanding_window"] = bad
+        d = decide(cand, _recipe_bar(gate_bar_expanding_window=bool(bad)))
+        assert not d.promote
+        assert f"candidate expanding_window={bad!r} is not a split geometry" in d.reason
+        assert "not a boolean" in d.reason
+
+    def test_a_recorded_FALSE_window_mode_is_a_value_not_an_absence(self) -> None:
+        """`False` is the common case (fixed window) and must not read as missing."""
+        d = decide(_meta(0.070, ir=3.0), _recipe_bar(gate_bar_expanding_window=False))
+        assert d.promote, d.reason
+        assert ("expanding_window", False) in (d.split_geometry or ())
+
+    def test_an_explicit_NO_EMBARGO_run_is_refused_not_compared(self) -> None:
+        """The trainer accepts `purge_embargo_days=0` ("NO embargo at any seam"),
+        so 0 is a legal stamp; the gate refuses it anyway, on both sides, as not
+        a positive count. A split with no embargo leaks the label window into the
+        next segment, and is never a like-for-like promotion candidate."""
+        cand = _meta(0.070, ir=3.0)
+        cand["purge_embargo_days_effective"] = 0
+        d = decide(cand, _recipe_bar(gate_bar_purge_embargo_days_effective=0))
+        assert not d.promote
+        assert "is not a split geometry" in d.reason
+        assert d.ratio is None
+
+    def test_the_SHIPPED_v7_REJECTS_with_the_EXISTING_first_reason_after_fold_1(self) -> None:
+        """Order kept: the fold-1 fields come AFTER every pre-existing check, so the
+        weekly unit still prints the `val_years` reason first."""
+        d = decide(_VY3_STAMPED, _shipped_v7())
+        assert d.reason.startswith(
+            "the bar records no validation geometry (metrics.gate_bar_val_years is absent)"
+        )
 
 
 class TestTheShippedBarAndTheFingerprint:
@@ -2259,8 +2451,9 @@ class TestTheShippedBarAndTheFingerprint:
 
 class TestTheFingerprintHasAProducer:
     """The consumer is only alive if something WRITES the fields (the handicap
-    check's lesson). Three of the four are stamped by `trainer.py` today; the
-    fourth, `split_algorithm`, by the sibling window-purge PR."""
+    check's lesson). Four of the seven are stamped by `trainer.py` today; the
+    other three — `split_algorithm`, `expanding_window` and
+    `purge_embargo_days_effective` — by the sibling window-purge PR (#2564)."""
 
     def test_the_trainer_stamps_the_integer_fingerprint_top_level(self, tmp_path) -> None:
         meta = _write_trainer_metadata(tmp_path)
@@ -2273,6 +2466,58 @@ class TestTheFingerprintHasAProducer:
         assert (
             _write_trainer_metadata(tmp_path, target_horizon_days=126)["target_horizon_days"] == 126
         )
+
+    def test_the_sampling_stamp_follows_the_CONFIG(self, tmp_path) -> None:
+        assert (
+            _write_trainer_metadata(tmp_path, sample_frequency_days=21)["sample_frequency_days"]
+            == 21
+        )
+
+    def test_the_allowlist_is_pinned_to_the_trainers_SPLIT_ALGORITHM_constants(
+        self, tmp_path
+    ) -> None:
+        """The gate's allowlist is a literal (the trainer binds lazily, and at this
+        base defines no names to bind to); this pins it to the producer's
+        `SPLIT_ALGORITHM_*` constants once #2564 is on main. A third algorithm
+        added to the trainer goes red here until the gate lists it — a reviewed
+        decision, not a silent widening.
+
+        Skips while the trainer defines none — but the skip cannot outlive the
+        producer: once the trainer STAMPS `split_algorithm`, an absent constant set
+        is a failure, not a skip.
+        """
+        from sibyl.autopilot.equities_gate import SPLIT_ALGORITHMS
+
+        trainer = pytest.importorskip("sibyl.domains.equities.trainer")
+        produced = {
+            value
+            for name, value in vars(trainer).items()
+            if name.startswith("SPLIT_ALGORITHM_") and isinstance(value, str)
+        }
+        if not produced:
+            stamped = _write_trainer_metadata(tmp_path).get("split_algorithm")
+            assert stamped is None, (
+                f"the trainer stamps split_algorithm={stamped!r} but defines no "
+                "SPLIT_ALGORITHM_* constants for this pin to read"
+            )
+            pytest.skip("the trainer defines no SPLIT_ALGORITHM_* constants yet (#2564)")
+        assert produced == SPLIT_ALGORITHMS
+
+    @pytest.mark.parametrize("field", _PENDING_GEOMETRY)
+    def test_a_trainer_candidate_without_a_PENDING_field_is_refused_naming_it(
+        self, tmp_path, field: str
+    ) -> None:
+        """Fail-closed until #2564 stamps the field: the earlier pending fields are
+        set-defaulted (never overwritten), this one removed, so the test holds
+        both before and after that PR lands."""
+        cand = _write_trainer_metadata(tmp_path)
+        for earlier in _PENDING_GEOMETRY[: _PENDING_GEOMETRY.index(field)]:
+            cand.setdefault(earlier, _SPLIT_GEOMETRY[earlier])
+        cand.pop(field, None)
+        d = decide(cand, _recipe_bar())
+        assert not d.promote
+        assert f"the candidate records no {field} (top-level {field} is absent)" in d.reason
+        assert d.ratio is None
 
     def test_a_trainer_artifact_without_split_algorithm_is_refused_as_a_bar(self, tmp_path) -> None:
         prod = _write_trainer_metadata(tmp_path)

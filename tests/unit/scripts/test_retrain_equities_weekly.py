@@ -44,16 +44,20 @@ SCRIPT = REPO_ROOT / "scripts" / "retrain_equities_weekly.sh"
 # sections) stand as an unclearable bar for four months. A fixture without a basis
 # is now a REJECT, and `test_gate_refuses_when_the_basis_is_absent` pins that.
 _BASIS = "shared_calendar_cross_section"
-#: The rest of the split-geometry fingerprint the gate compares beside `val_years`:
-#: the weekly recipe's test window, training window and label horizon (stamped
-#: top-level by `_save_artifacts` from its config today), and the split algorithm
-#: (stamped by the sibling window-purge PR, NOT at this base — so a candidate
-#: carrying it models the trainer after that PR lands).
+#: The rest of the split-geometry fingerprint the gate compares beside `val_years`,
+#: in its check order: the weekly recipe's test window, training window, label
+#: horizon and sampling stride (stamped top-level by `_save_artifacts` from its
+#: config today), and the split algorithm, window mode and effective purge embargo
+#: (stamped by the sibling window-purge PR #2564, NOT at this base — so a candidate
+#: carrying them models the trainer after that PR lands).
 SPLIT_GEOMETRY = {
     "test_months": 12,
     "train_years": 2,
     "target_horizon_days": 252,
     "split_algorithm": "val_cal_purge_v1",
+    "sample_frequency_days": 5,
+    "expanding_window": False,
+    "purge_embargo_days_effective": 353,
 }
 #: The recipe bar's spelling of the same fingerprint.
 BAR_SPLIT_GEOMETRY = {f"gate_bar_{k}": v for k, v in SPLIT_GEOMETRY.items()}
@@ -108,7 +112,9 @@ BEATS_ARTIFACT_NOT_RECIPE_METADATA = {
 #: gate-relevant fields verbatim: the v7 recipe at `--val-years 3`. The IC-only gate
 #: printed PROMOTE for it at 98.70%; its IR is 0.9353 against the bar's 1.88. Its
 #: geometry, re-read on gmk 2026-10-15T06:46:37Z: test_months 12, train_years 2,
-#: target_horizon_days 252, and NO `split_algorithm`.
+#: target_horizon_days 252, and NO `split_algorithm`; at 07:27:45Z:
+#: sample_frequency_days 5, and NO `expanding_window` or
+#: `purge_embargo_days_effective`.
 VY3_METADATA = {
     "metrics": {
         "rank_ic": 0.05557,
@@ -122,10 +128,16 @@ VY3_METADATA = {
     "test_months": 12,
     "train_years": 2,
     "target_horizon_days": 252,
+    "sample_frequency_days": 5,
     "n_features": 60,
 }
 #: The same challenger as the trainer will stamp it once the window-purge PR lands.
-VY3_STAMPED_METADATA = {**VY3_METADATA, "split_algorithm": "val_cal_purge_v1"}
+VY3_STAMPED_METADATA = {
+    **VY3_METADATA,
+    "split_algorithm": "val_cal_purge_v1",
+    "expanding_window": False,
+    "purge_embargo_days_effective": 353,
+}
 
 
 #: Opens each recorded `sibyl` call in `sibyl.argv`. Not a string any argv carries.
@@ -533,12 +545,23 @@ def test_the_REAL_vy3_artifact_is_REJECTED_on_the_split_fingerprint_END_TO_END(s
 
 @pytest.mark.parametrize(
     ("field", "other"),
-    [("test_months", 6), ("train_years", 3), ("target_horizon_days", 126)],
+    [
+        ("test_months", 6),
+        ("train_years", 3),
+        ("target_horizon_days", 126),
+        ("split_algorithm", "window_purge_v1"),
+        ("sample_frequency_days", 7),
+        ("expanding_window", True),
+        ("purge_embargo_days_effective", 370),
+    ],
 )
 def test_a_candidate_on_another_split_geometry_is_REJECTED_END_TO_END(sandbox, field, other):
     """A candidate that clears both ratios by far (GOOD_METADATA: IC 0.15, IR 2.0)
-    but was fit under a different test window, training window or horizon than the
-    bar was measured under is refused — the gate used to see only `val_years`."""
+    but was fit under a different test window, training window, horizon, split,
+    sampling stride, window mode or embargo than the bar was measured under is
+    refused — the gate used to see only `val_years`, and before #2562's fold-1 not
+    the stride (the panel's wrong PROMOTE: stride 7 against a bar measured at 5),
+    the window mode or the embargo."""
     _make_sibyl_stub(
         Path(str(sandbox["venv_bin"])) / "sibyl",
         write_metadata=True,
@@ -550,5 +573,5 @@ def test_a_candidate_on_another_split_geometry_is_REJECTED_END_TO_END(sandbox, f
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PROMOTION_DECISION=REJECT" in result.stdout
     assert "SPLIT GEOMETRY MISMATCH" in result.stdout
-    assert f"candidate {field}={other}" in result.stdout
+    assert f"candidate {field}={other!r}" in result.stdout
     assert json.loads(_registry_path(sandbox).read_text()) == {}, "a REJECT was registered"

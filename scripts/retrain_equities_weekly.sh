@@ -35,9 +35,12 @@
 #     the bar records none, every candidate is refused with that reason, until
 #     the recipe is re-measured under this unit's --val-years and labelled.
 #   - So must the rest of the split-geometry fingerprint: the candidate's
-#     top-level `test_months`, `train_years`, `target_horizon_days` and
-#     `split_algorithm` must EQUAL the bar's `metrics.gate_bar_<field>`, or the
-#     comparison is REFUSED naming the field (see SPLIT_GEOMETRY_FIELDS).
+#     top-level `test_months`, `train_years`, `target_horizon_days`,
+#     `split_algorithm`, `sample_frequency_days`, `expanding_window` and
+#     `purge_embargo_days_effective` must EQUAL the bar's
+#     `metrics.gate_bar_<field>`, or the comparison is REFUSED naming the field
+#     (see SPLIT_GEOMETRY_FIELDS; `split_algorithm` must also be one of
+#     SPLIT_ALGORITHMS).
 #   - If passes, register in models/registry.json as next version
 #     (e.g. equities_v9_yyyymmdd) with status=candidate. Per ADR-011 PG is
 #     the registry source of truth and `sibyl train` already registered the
