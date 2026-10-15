@@ -8,7 +8,9 @@ deployment as the rest of Sibyl.
 Slash commands handled (see :func:`_register_handlers`):
 
 - ``/sibyl status`` — render NAV / day PnL / gross expo / open recs / kill
-  switch summary by querying the dashboard API.
+  switch summary by querying the dashboard API. The kill switch is each paper
+  book's own (B1's HALTED / ARMED / unknown / "no kill switch", from
+  ``/api/trading``): "armed" only when every book reports exactly ARMED.
 - ``/sibyl halt <strategy>`` — open a confirmation modal; on submit, write the
   strategy's halt file via :mod:`sibyl.monitoring.strategy_kill_switch` and
   broadcast what it really does: no running trader reads that file unless the
@@ -47,6 +49,8 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
+
+from sibyl.monitoring.books import KS_ARMED, KS_HALTED, KS_NONE, KS_UNKNOWN
 
 logger = logging.getLogger(__name__)
 
@@ -176,15 +180,89 @@ def write_audit(
 # ---------------------------------------------------------------------------
 
 
+#: A status that names a halt other than the kill-switch latch: the copy trader's
+#: daily-loss cutout, "halted: daily-loss cutout (stays until manually reset)" (K1+K2,
+#: #2550: ``books.DAILY_LOSS_CUTOUT_LABEL`` once it lands). Shown with its own text, as
+#: halted: never armed, and never the latch's TRIPPED.
+_OTHER_HALT_PREFIX = "halted:"
+_OTHER_HALT = "halted"
+
+#: The Kill switch headline is the least safe status any book reports, so it reads
+#: "armed" only when EVERY book's status is exactly :data:`books.KS_ARMED`.
+_KS_HEADLINES: tuple[tuple[str, str], ...] = (
+    (KS_HALTED, ":rotating_light: TRIPPED"),
+    (_OTHER_HALT, ":octagonal_sign: halted"),
+    (KS_UNKNOWN, ":grey_question: unknown"),
+    (KS_NONE, ":heavy_minus_sign: no kill switch"),
+    (KS_ARMED, ":white_check_mark: armed"),
+)
+
+
+def _book_kill_switch(row: Any) -> tuple[str, str, str]:
+    """One ``/api/trading`` book row as (name, class, detail), by allow-list.
+
+    The class is B1's status (:func:`books.kill_switch_status`), or ``halted`` for a
+    ``halted:`` status. A row without a status falls back as paper_cli and the Paper
+    Trading page do: HALTED when latched, else unknown. Anything unrecognised, a future
+    status included, is unknown and shown verbatim: never armed.
+    """
+    if not isinstance(row, dict):
+        return "?", KS_UNKNOWN, "unreadable row"
+    name = str(row.get("book") or row.get("label") or "?")
+    status = row.get("kill_switch_status")
+    if not isinstance(status, str) or not status:
+        status = KS_HALTED if row.get("kill_switch_active") is True else KS_UNKNOWN
+    if status in (KS_HALTED, KS_ARMED, KS_UNKNOWN, KS_NONE):
+        return name, status, ""
+    if status.startswith(_OTHER_HALT_PREFIX):
+        return name, _OTHER_HALT, status
+    return name, KS_UNKNOWN, f'status "{status}" not recognised'
+
+
+def _kill_switch_text(payload: dict[str, Any]) -> str:
+    """The Kill switch field: each paper book's own kill switch, from ``/api/trading``.
+
+    ``/api/risk`` is not the source: it has never carried the ``kill_switch`` field this
+    read before (so every status read "armed"), and its ``kill_switch_active`` and
+    ``kill_switches`` include portal halt files, which no book's trader reads (B1).
+    """
+    trading = payload.get("trading")
+    books = [_book_kill_switch(r) for r in trading] if isinstance(trading, list) else []
+    classes = [cls for _, cls, _ in books]
+    head = next((h for cls, h in _KS_HEADLINES if cls in classes), dict(_KS_HEADLINES)[KS_UNKNOWN])
+    lines = ["*Kill switch*", head]
+    if not books:
+        errors = payload.get("fetch_errors")
+        reason = errors.get("trading") if isinstance(errors, dict) else None
+        lines.append(
+            "no paper book reported a kill-switch status"
+            f" ({reason or 'no book list from /api/trading'})"
+        )
+        return "\n".join(lines)
+    counts = f"{classes.count(KS_ARMED)} of {len(books)} paper books armed"
+    for cls in (KS_HALTED, _OTHER_HALT, KS_UNKNOWN, KS_NONE):
+        if cls in classes:
+            counts += f" · {classes.count(cls)} {cls}"
+    lines.append(counts)
+    halted = [name for name, cls, _ in books if cls == KS_HALTED]
+    if halted:
+        lines.append(f"{KS_HALTED}: " + ", ".join(halted))
+    lines.extend(f"{name}: {detail}" for name, cls, detail in books if cls == _OTHER_HALT)
+    unknown = [f"{n} ({d})" if d else n for n, cls, d in books if cls == KS_UNKNOWN]
+    if unknown:
+        lines.append(f"{KS_UNKNOWN}: " + ", ".join(unknown))
+    return "\n".join(lines)
+
+
 def render_status_blocks(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Render ``/sibyl status`` Block Kit blocks from the dashboard payloads.
 
-    ``payload`` is a merged view: {"status": ..., "trading": ..., "risk": ...}.
-    Missing fields render as ``n/a`` rather than raising — operators get a
-    partial answer when one endpoint is down.
+    ``payload`` is a merged view: {"status": ..., "trading": ..., "risk": ...}, plus
+    ``fetch_errors`` naming any route that failed. Missing fields render as ``n/a``
+    rather than raising — operators get a partial answer when one endpoint is down; a
+    missing kill-switch status reads unknown, never armed.
     """
     status = payload.get("status") or {}
-    risk = payload.get("risk") or {}
     trading = payload.get("trading") or []
 
     nav = status.get("nav_usd") or status.get("nav") or "n/a"
@@ -193,15 +271,9 @@ def render_status_blocks(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
     open_recs = 0
     if isinstance(trading, list):
-        open_recs = sum(1 for r in trading if r.get("status") == "pending")
+        open_recs = sum(1 for r in trading if isinstance(r, dict) and r.get("status") == "pending")
     elif isinstance(trading, dict):
         open_recs = int(trading.get("open_recs", 0) or 0)
-
-    kill = risk.get("kill_switch") or {}
-    if isinstance(kill, dict):
-        kill_armed = kill.get("triggered") or kill.get("halted") or False
-    else:
-        kill_armed = bool(kill)
 
     grafana_link = f"{GRAFANA_BASE_URL}/d/sibyl-live"
 
@@ -217,13 +289,7 @@ def render_status_blocks(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 {"type": "mrkdwn", "text": f"*Day PnL*\n{day_pnl}"},
                 {"type": "mrkdwn", "text": f"*Gross exposure*\n{gross_expo}"},
                 {"type": "mrkdwn", "text": f"*Open recs*\n{open_recs}"},
-                {
-                    "type": "mrkdwn",
-                    "text": (
-                        "*Kill switch*\n"
-                        + (":rotating_light: TRIPPED" if kill_armed else ":white_check_mark: armed")
-                    ),
-                },
+                {"type": "mrkdwn", "text": _kill_switch_text(payload)},
             ],
         },
         {
@@ -468,7 +534,9 @@ async def fetch_status_payload() -> dict[str, Any]:
     """Pull /api/status, /api/trading, /api/risk into a single dict.
 
     Each request is independently best-effort. A failed sub-request maps
-    to an empty dict so :func:`render_status_blocks` can still render.
+    to an empty dict so :func:`render_status_blocks` can still render, and
+    ``fetch_errors`` names the route and the exception's class (never its
+    message), so the status can say why it is unknown.
     """
     try:
         import httpx
@@ -490,6 +558,7 @@ async def fetch_status_payload() -> dict[str, Any]:
             except Exception as exc:
                 logger.warning("dashboard %s fetch failed: %s", route, exc)
                 out[key] = {}
+                out.setdefault("fetch_errors", {})[key] = f"{route} failed: {type(exc).__name__}"
     return out
 
 
