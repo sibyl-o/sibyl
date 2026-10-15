@@ -9,12 +9,17 @@ What it must do, each driven through `main()` with a fake runner standing in for
   * never write under <repo>/models (models/equities_v7/metadata.json included);
   * refuse to run S5 without a passing S4 bound to the same store, date, code and env pins;
   * stop when the store or the code moves mid-run, or an artifact contradicts its flags;
-  * set no bar when any draw injected PG-adopted features (their values are not frozen).
+  * set no bar when any draw injected PG-adopted features (their values are not frozen);
+  * record every split-geometry field the promotion gate compares as gate_bar_<field>,
+    so the REAL `equities_gate.decide` accepts the bar against a candidate of the same
+    geometry and refuses one that differs in any field; refuse a draw that lacks a
+    field or records window_purge_v1, and draws that disagree on one (#2565).
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
 import hashlib
 import importlib.util
 import json
@@ -24,8 +29,10 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pandas as pd
 import pytest
@@ -123,6 +130,70 @@ def _arg(argv: list[str], flag: str) -> str:
     return argv[argv.index(flag) + 1]
 
 
+class _StubBooster:
+    """Enough of a model for the trainer's real `_save_artifacts` to serialize."""
+
+    def save_model(self, path: str) -> None:
+        Path(path).write_text("{}")
+
+
+def _writer_metadata(out: Path, *, extra_argv: tuple[str, ...] = (), seed: int = 42) -> dict:
+    """The REAL metadata.json a draw would write: the config the real CLI builds from a
+    draw's argv (training stubbed out), handed to the trainer's real artifact writer.
+
+    Not a hand-typed dict: the geometry keys, their values and their JSON types are the
+    ones `EquitiesModelTrainer._save_artifacts` writes for exactly this recipe."""
+    import sibyl.cli.training as training
+    import sibyl.domains.equities.trainer as tr
+    from sibyl.cli import app
+
+    seen: list = []
+
+    class _Capture:
+        def __init__(self, config) -> None:
+            seen.append(config)
+
+        def train(self, progress_cb=None) -> dict:
+            return {"rank_ic": 0.0}
+
+    real = tr.EquitiesModelTrainer
+    argv = [*m.draw_argv(seed, out, Path("/frozen/store"), END), *extra_argv]
+    with (
+        mock.patch.object(tr, "EquitiesModelTrainer", _Capture),
+        mock.patch.object(training, "_auto_register_model", lambda *a: None),
+    ):
+        res = CliRunner().invoke(app, argv)
+    assert res.exit_code == 0, res.output
+    (config,) = seen
+    real(config)._save_artifacts(
+        classifier=_StubBooster(),
+        feature_names=["a"],
+        feature_importance={"a": 1.0},
+        venn_abers=None,
+        beta_cal=None,
+        metrics={"rank_ic": 0.05, "rank_ic_ir": 1.0},
+        boruta_result=None,
+        n_features_original=1,
+        training_time=1.0,
+    )
+    return dict(json.loads((out / "metadata.json").read_text()))
+
+
+def _gate_fields() -> tuple[str, ...]:
+    from sibyl.autopilot.equities_gate import SPLIT_GEOMETRY_FIELDS
+
+    return SPLIT_GEOMETRY_FIELDS
+
+
+@functools.cache
+def _recipe_geometry(window_purge: bool = False) -> dict:
+    """The split-geometry fields the real writer stamps for the recipe (OFF, or ON)."""
+    with tempfile.TemporaryDirectory() as d:
+        extra = ("--window-purge",) if window_purge else ()
+        meta = _writer_metadata(Path(d) / "draw", extra_argv=extra)
+    return {f: meta[f] for f in _gate_fields()}
+
+
 def fake_runner(metrics=None, fail=(), on_call=None, meta_overrides=None, salt=False):
     calls: list[int] = []
 
@@ -145,6 +216,7 @@ def fake_runner(metrics=None, fail=(), on_call=None, meta_overrides=None, salt=F
             "best_iteration": 1,
             "n_features": 60,
             "injected_adopted_features": [],
+            **_recipe_geometry(),
             "metrics": {"rank_ic": ic, "rank_ic_ir": ir, "basis": "shared_calendar_cross_section"},
             **(meta_overrides(seed) if meta_overrides else {}),
         }
@@ -736,14 +808,28 @@ def test_the_vy3_fixture_is_the_captured_subset() -> None:
 
 
 def test_read_draw_reads_the_real_vy3_metadata(tmp_path) -> None:
-    """vy3 itself was trained without the determinism pin, so as a draw it is INVALID for
-    exactly that and nothing else (every other key read_draw reads matched); with only the
-    two run pins a draw sets, the same bytes read as OK with vy3's own numbers."""
+    """vy3 itself was trained without the determinism pin and before #2564 stamped
+    split_algorithm / expanding_window / purge_embargo_days_effective (and the fixture's
+    key-subset dropped sample_frequency_days), so as a draw it is INVALID for exactly
+    those and nothing else (every other key read_draw reads matched). With the two run
+    pins a draw sets and the four stamps the current writer adds for the recipe, the same
+    bytes read as OK with vy3's own numbers and geometry."""
+    geometry = _recipe_geometry()
+    missing = [f for f in _gate_fields() if f not in json.loads(_VY3.read_text())]
+    assert missing == [
+        "split_algorithm",
+        "sample_frequency_days",
+        "expanding_window",
+        "purge_embargo_days_effective",
+    ]
     assert m.read_draw(_vy3(tmp_path, "vy3"), 42, None) == {
         "status": "INVALID",
-        "reason": "lgbm_deterministic=False",
+        "reason": "; ".join(
+            ["lgbm_deterministic=False"] + [f"{f} absent ({m.GEOMETRY_ABSENT})" for f in missing]
+        ),
     }
-    pinned = _vy3(tmp_path, "pinned", lgbm_deterministic=True, build_sha=SHA)
+    stamps = {f: geometry[f] for f in missing}
+    pinned = _vy3(tmp_path, "pinned", lgbm_deterministic=True, build_sha=SHA, **stamps)
     got = m.read_draw(pinned, 42, SHA)
     assert got == {
         "status": "OK",
@@ -754,6 +840,7 @@ def test_read_draw_reads_the_real_vy3_metadata(tmp_path) -> None:
         "n_features": 60,
         "build_sha": SHA,
         "injected_adopted_features": [],
+        "geometry": geometry,  # vy3's own test_months/train_years/horizon are the writer's
     }
     assert m.read_draw(pinned, 1, SHA)["reason"] == "random_state=42 (asked 1)"
 
@@ -765,3 +852,193 @@ def test_the_real_vy3_metadata_without_its_injected_features_list_is_invalid(tmp
     got = m.read_draw(out, 42, SHA)
     assert got["status"] == "INVALID"
     assert "injected_adopted_features=None" in got["reason"]
+
+
+# ── the bar's split geometry, against the REAL gate (#2565) ───────────────────────────
+
+
+def _bar_as_recorded(bar: dict) -> dict:
+    """The incumbent metadata a later PR would record from this bar: every
+    `gate_bar_*` measurement or label the summary carries (the two `_seed` provenance
+    keys are not ones the gate reads, and the gate ignores them on a recipe bar)."""
+    labels = {k: v for k, v in bar.items() if k.startswith("gate_bar_")}
+    return {"metrics": {"basis": m.EXPECTED_BASIS, **labels}}
+
+
+def _candidate(tmp_path: Path, name: str, **geometry) -> dict:
+    """A candidate from the trainer's REAL writer for the recipe, clearing the bar on
+    both ratios, with ``geometry`` overriding the stamped split geometry."""
+    meta = _writer_metadata(tmp_path / name)
+    meta["metrics"].update({"rank_ic": 1.0, "rank_ic_ir": 100.0})
+    meta.update(geometry)
+    return meta
+
+
+def _summarized_bar(env) -> dict:
+    assert _repeat(env) == m.EXIT_OK
+    assert _run(env, fake_runner()) == m.EXIT_OK
+    return dict(_summary(env)["bar"])
+
+
+def test_the_bar_records_every_geometry_field_the_gate_reads(env) -> None:
+    bar = _summarized_bar(env)
+    geometry = _recipe_geometry()
+    for field in _gate_fields():
+        value = bar[f"gate_bar_{field}"]
+        assert value == geometry[field] and type(value) is type(geometry[field]), field
+    assert bar["gate_bar_split_algorithm"] == "val_cal_purge_v1"
+
+
+def test_a_summarized_bar_passes_the_real_gates_geometry_check(env, tmp_path) -> None:
+    from sibyl.autopilot.equities_gate import decide
+
+    prod = _bar_as_recorded(_summarized_bar(env))
+    d = decide(_candidate(tmp_path, "same"), prod)
+    assert d.promote is True, d.reason
+    assert d.split_geometry == tuple(_recipe_geometry().items())
+
+
+def _other_values(field: str, value):
+    """Each different value the gate must refuse: the other algorithm, the other
+    window mode, or a whole number one above and one below (a bound, both ways)."""
+    if isinstance(value, bool):
+        return [not value]
+    if isinstance(value, str):
+        from sibyl.autopilot.equities_gate import SPLIT_ALGORITHMS
+
+        return sorted(SPLIT_ALGORITHMS - {value})
+    return [value + 1, value - 1]
+
+
+def _mismatch_cases() -> list:
+    return [
+        pytest.param(field, other, id=f"{field}={other!r}")
+        for field, value in _recipe_geometry().items()
+        for other in _other_values(field, value)
+    ]
+
+
+@pytest.mark.parametrize(("field", "other"), _mismatch_cases())
+def test_a_summarized_bar_refuses_a_candidate_with_another_geometry(
+    env, tmp_path, field, other
+) -> None:
+    from sibyl.autopilot.equities_gate import decide
+
+    prod = _bar_as_recorded(_summarized_bar(env))
+    d = decide(_candidate(tmp_path, "other", **{field: other}), prod)
+    assert d.promote is False
+    assert f"SPLIT GEOMETRY MISMATCH bar metrics.gate_bar_{field}=" in d.reason
+    assert f"candidate {field}={other!r}" in d.reason
+
+
+def test_the_mismatch_cases_cover_every_gate_field_and_both_sides_of_each_bound() -> None:
+    cases = [tuple(p.values) for p in _mismatch_cases()]
+    assert {f for f, _ in cases} == set(_gate_fields())
+    ints = [f for f, v in _recipe_geometry().items() if type(v) is int]
+    assert len(ints) == 5
+    for f in ints:
+        v = _recipe_geometry()[f]
+        assert (f, v + 1) in cases and (f, v - 1) in cases and v - 1 >= 1
+
+
+@pytest.mark.parametrize("field", _gate_fields())
+def test_draws_that_disagree_on_a_geometry_field_set_no_bar(env, capsys, field) -> None:
+    value = _recipe_geometry()[field]
+    other = _other_values(field, value)[0]
+    assert _repeat(env) == m.EXIT_OK
+    runner = fake_runner(meta_overrides=lambda s: {field: other} if s == 3 else {})
+    assert _run(env, runner) == m.EXIT_REFUSED
+    assert not (env.tmp / "s5" / "summary.json").exists()
+    err = capsys.readouterr().err
+    if field == "split_algorithm":  # the only other algorithm is refused at its draw
+        assert runner.calls == [42, 1, 2, 3]
+        assert "split_algorithm='window_purge_v1' (the recipe runs" in err
+        return
+    assert f"the draws disagree on {field}" in err
+    assert f"seed 42={value!r}" in err and f"seed 3={other!r}" in err
+
+
+@pytest.mark.parametrize("field", _gate_fields())
+def test_summarize_refuses_draw_records_that_disagree_on_a_field(field) -> None:
+    geometry = _recipe_geometry()
+    other = {**geometry, field: _other_values(field, geometry[field])[0]}
+    draws = [
+        {"seed": s, "status": "OK", "rank_ic": 0.05, "rank_ic_ir": 1.0}
+        | {"injected_adopted_features": [], "geometry": geo}
+        for s, geo in ((1, geometry), (2, geometry), (3, other))
+    ]
+    with pytest.raises(m.IntegrityError, match=f"the draws disagree on {field} "):
+        m.summarize(draws)
+
+
+@pytest.mark.parametrize("field", _gate_fields())
+def test_a_draw_without_a_geometry_field_stops_the_run(env, capsys, field) -> None:
+    assert _repeat(env) == m.EXIT_OK
+    runner = fake_runner(meta_overrides=lambda s: {field: _DROP} if s == 1 else {})
+    assert _run(env, runner) == m.EXIT_REFUSED
+    assert runner.calls == [42, 1]
+    assert f"{field} absent ({m.GEOMETRY_ABSENT})" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("field", _gate_fields())
+def test_a_draw_whose_geometry_field_is_null_stops_the_run(env, capsys, field) -> None:
+    assert _repeat(env) == m.EXIT_OK
+    runner = fake_runner(meta_overrides=lambda s: {field: None} if s == 1 else {})
+    assert _run(env, runner) == m.EXIT_REFUSED
+    assert f"{field} absent ({m.GEOMETRY_ABSENT})" in capsys.readouterr().err
+
+
+def test_summarize_refuses_draw_records_that_disagree_or_lack_geometry() -> None:
+    """summarize() is the authority over whatever records reach it, not only read_draw's."""
+    geometry = _recipe_geometry()
+
+    def ok(seed: int, geo) -> dict:
+        d = {"seed": seed, "status": "OK", "rank_ic": 0.05, "rank_ic_ir": 1.0}
+        return {**d, "injected_adopted_features": [], "geometry": geo}
+
+    assert m.summarize([ok(1, geometry), ok(2, dict(geometry))])["bar"]
+    # 1 and True are equal in Python; a geometry that differs only in TYPE disagrees.
+    as_int = {**geometry, "expanding_window": int(geometry["expanding_window"])}
+    with pytest.raises(m.IntegrityError, match="disagree on expanding_window"):
+        m.summarize([ok(1, geometry), ok(2, as_int)])
+    with pytest.raises(m.IntegrityError, match="seed 2 records no geometry"):
+        m.summarize([ok(1, geometry), {**ok(2, None)}])
+    lacking = {k: v for k, v in geometry.items() if k != "test_months"}
+    with pytest.raises(m.IntegrityError, match="seed 2 records no test_months"):
+        m.summarize([ok(1, geometry), ok(2, lacking)])
+    # Agreement on an absence is not a geometry: every draw lacking it is refused too.
+    with pytest.raises(m.IntegrityError, match="seed 1 records no test_months"):
+        m.summarize([ok(1, lacking), ok(2, dict(lacking))])
+
+
+def test_a_window_purge_draw_is_refused(env, capsys) -> None:
+    """The gate's fingerprint tells an ON bar from an OFF one (split_algorithm
+    window_purge_v1, and its 370-day embargo floor), and the pre-registered recipe runs
+    OFF, so a draw that records ON contradicts its flags: refused, not measured."""
+    on = _recipe_geometry(window_purge=True)
+    off = _recipe_geometry()
+    assert (on["split_algorithm"], off["split_algorithm"]) == (
+        "window_purge_v1",
+        "val_cal_purge_v1",
+    )
+    assert m.RECIPE_SPLIT_ALGORITHM == off["split_algorithm"]
+    assert _repeat(env) == m.EXIT_OK
+    runner = fake_runner(meta_overrides=lambda s: on if s == 1 else {})
+    assert _run(env, runner) == m.EXIT_REFUSED
+    assert runner.calls == [42, 1]
+    assert "split_algorithm='window_purge_v1' (the recipe runs 'val_cal_purge_v1'" in (
+        capsys.readouterr().err
+    )
+
+
+def test_the_recipe_split_algorithm_is_the_trainers_off_constant() -> None:
+    from sibyl.domains.equities.trainer import SPLIT_ALGORITHM_VAL_CAL_PURGE
+
+    assert m.RECIPE_SPLIT_ALGORITHM == SPLIT_ALGORITHM_VAL_CAL_PURGE
+
+
+def test_the_table_prints_the_bars_geometry(env, capsys) -> None:
+    _summarized_bar(env)
+    out = capsys.readouterr().out
+    for field, value in _recipe_geometry().items():
+        assert f"{field}={value}" in out.splitlines()[-1]
