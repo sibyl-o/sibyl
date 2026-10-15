@@ -12,7 +12,13 @@ Pre-registration: declared 2026-10-14 ~19:50Z, before any run, in the operator h
               files carry a bar) and passed to every draw
     LightGBM  deterministic; seed 42 trained twice and byte-equal GATES the 8 seeds
     bar       max over the draws of metrics.rank_ic and, SEPARATELY, of
-              metrics.rank_ic_ir (the two may come from different seeds)
+              metrics.rank_ic_ir (the two may come from different seeds), recorded with
+              the split geometry the draws share: every field the promotion gate's
+              fingerprint compares (equities_gate.SPLIT_GEOMETRY_FIELDS) as
+              gate_bar_<field>, read from each draw's metadata.json (#2565). A draw that
+              lacks one, or draws that disagree on one, set no bar. The recipe runs
+              split_algorithm val_cal_purge_v1 (no --window-purge): a draw recording
+              window_purge_v1 is refused, and a window-purge bar is measured separately
     failures  a FAILED draw (a train error, an empty train set) is reported, never
               re-rolled; more than 1 failure stops the run with no bar
     PG input  the recipe injects no PG-adopted features (vy3 recorded
@@ -64,7 +70,8 @@ EXIT CODES
     1  refused or broken: manifest mismatch, out-root exists or is under models/ or the
        live data/equities, no passing repeatability record, the store, its manifest or
        the code moved mid-run, an artifact contradicts the flags it was trained with or
-       does not record its injected features
+       does not record its injected features or a split-geometry field, or the draws
+       disagree on a split-geometry field
     2  repeat: not identical or a draw failed; run: finished without a bar
 """
 
@@ -109,6 +116,14 @@ RECIPE_ARGV: tuple[str, ...] = (
 )
 RECIPE_VAL_YEARS = 3
 EXPECTED_BASIS = "shared_calendar_cross_section"
+# The walk-forward split the recipe runs: the trainer's OFF algorithm
+# (`SPLIT_ALGORITHM_VAL_CAL_PURGE`; a literal, pinned to it by a test). The gate's
+# split-geometry fingerprint tells a window_purge (#2564) bar from this one, and the
+# PREREG recipe passes no --window-purge, so a draw that records `window_purge_v1`
+# contradicts its flags. A window-purge bar is a separate, separately pre-registered
+# measurement, never mixed into this one.
+RECIPE_SPLIT_ALGORITHM = "val_cal_purge_v1"
+GEOMETRY_ABSENT = "the gate's split-geometry fingerprint compares it"
 MANIFEST_NAME = "store.sha256"
 STORE_NAME = "store"
 # Files the trainer writes relative to its CWD's data/equities: never linked into the
@@ -479,6 +494,37 @@ def _finite(value: Any) -> float | None:
     return float(value) if math.isfinite(value) else None
 
 
+def geometry_fields() -> tuple[str, ...]:
+    """The split-geometry fields the promotion gate compares a bar on, from the gate itself
+    (`equities_gate.SPLIT_GEOMETRY_FIELDS`), so a field the gate adds is one the bar
+    records. Imported lazily: as a script, src/ is on sys.path only once main runs."""
+    from sibyl.autopilot.equities_gate import SPLIT_GEOMETRY_FIELDS
+
+    return tuple(SPLIT_GEOMETRY_FIELDS)
+
+
+def geometry_defect(field: str, value: Any) -> str | None:
+    """Why a recorded (non-None) geometry value cannot be this recipe's bar, or None.
+
+    First the GATE'S OWN validator (`equities_gate.invalid_split_geometry_reason`, the
+    one `decide()` applies to a bar), never a copy: a value it refuses would be a bar
+    the gate rejects forever, so it is refused here, before anything is written (#2570
+    review, findings A and B — the validators also refuse an unhashable value before
+    any comparison sees it). Then the recipe: it runs OFF, so a gate-valid
+    `window_purge_v1` is a separate measurement, not this bar."""
+    from sibyl.autopilot.equities_gate import invalid_split_geometry_reason
+
+    reason = invalid_split_geometry_reason(field, value)
+    if reason:
+        return f"{field}={value!r} is not a split geometry the gate accepts: {reason}"
+    if field == "split_algorithm" and value != RECIPE_SPLIT_ALGORITHM:
+        return (
+            f"split_algorithm={value!r} (the recipe runs {RECIPE_SPLIT_ALGORITHM!r}; a "
+            "window-purge bar is a separate measurement)"
+        )
+    return None
+
+
 def read_draw(out_dir: Path, seed: int, build_sha: str | None) -> dict[str, Any]:
     """Status + measurements of a draw whose process exited 0."""
     meta_path = out_dir / "metadata.json"
@@ -509,6 +555,13 @@ def read_draw(out_dir: Path, seed: int, build_sha: str | None) -> dict[str, Any]
     injected = meta.get("injected_adopted_features")
     if not isinstance(injected, list) or not all(isinstance(n, str) for n in injected):
         wrong.append(f"injected_adopted_features={injected!r} (not a list of names)")
+    # The split geometry, top-level as the trainer stamps it: every field the gate's
+    # fingerprint compares must be recorded, or the bar cannot carry it (#2565).
+    geometry = {f: meta.get(f) for f in geometry_fields()}
+    for f, v in geometry.items():
+        defect = f"{f} absent ({GEOMETRY_ABSENT})" if v is None else geometry_defect(f, v)
+        if defect:
+            wrong.append(defect)
     if wrong:
         return {"status": "INVALID", "reason": "; ".join(wrong)}
     ic, ir = _finite(metrics.get("rank_ic")), _finite(metrics.get("rank_ic_ir"))
@@ -527,6 +580,7 @@ def read_draw(out_dir: Path, seed: int, build_sha: str | None) -> dict[str, Any]
         "n_features": meta.get("n_features"),
         "build_sha": meta.get("build_sha"),
         "injected_adopted_features": injected,
+        "geometry": geometry,
     }
 
 
@@ -665,9 +719,51 @@ class Session:
 # ── the statistic ────────────────────────────────────────────────────────────────────
 
 
+def agreed_geometry(ok: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """The one split geometry every completed draw recorded, or refuse.
+
+    A bar is ONE measurement under ONE geometry; the gate compares a candidate against
+    it field by field (`equities_gate.decide`), so draws that disagree on a field have no
+    geometry to record, and a field no draw recorded is not agreement. Compared by type
+    AND value, the gate's own rule (``True == 1``, ``12.0 == 12``) — pairwise, never
+    hashed, so an unhashable value is a refusal, not a TypeError.
+
+    Then the agreed value itself (`geometry_defect`: the gate's validator, then the
+    recipe's split algorithm). `read_draw` already refuses such a draw on the `cmd_run`
+    path; this is the same check again over whatever records reach `summarize()`, so
+    agreement on a value the gate refuses — or on `window_purge_v1` — is never a bar."""
+    fields = geometry_fields()
+    for d in ok:
+        if not isinstance(d.get("geometry"), dict):
+            raise IntegrityError(f"seed {d['seed']} records no geometry")
+    agreed: dict[str, Any] = {}
+    for field in fields:
+        for d in ok:
+            if d["geometry"].get(field) is None:
+                raise IntegrityError(f"seed {d['seed']} records no {field} ({GEOMETRY_ABSENT})")
+        values = [(d["seed"], d["geometry"][field]) for d in ok]
+        if not values:
+            continue
+        first = values[0][1]
+        if any(type(v) is not type(first) or v != first for _, v in values):
+            seen = ", ".join(f"seed {s}={v!r}" for s, v in values)
+            raise IntegrityError(
+                f"the draws disagree on {field} ({seen}): a bar is one geometry, and the "
+                "gate compares a candidate against it field by field"
+            )
+        defect = geometry_defect(field, first)
+        if defect:
+            raise IntegrityError(f"the draws agree on {defect}")
+        agreed[field] = first
+    return agreed
+
+
 def summarize(draws: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """The pre-registered bar: max of rank_ic and, separately, max of rank_ic_ir."""
+    """The pre-registered bar: max of rank_ic and, separately, max of rank_ic_ir, with
+    the split geometry the draws agree on (`agreed_geometry`, which refuses otherwise)
+    as the ``gate_bar_<field>`` keys the promotion gate reads."""
     ok = [d for d in draws if d["status"] == "OK"]
+    geometry = agreed_geometry(ok)
     n_failed = sum(d["status"] == "FAILED" for d in draws)
     n_not_run = sum(d["status"] == "NOT_RUN" for d in draws)
     summary: dict[str, Any] = {
@@ -705,6 +801,7 @@ def summarize(draws: Sequence[dict[str, Any]]) -> dict[str, Any]:
             "gate_bar_rank_ic_ir_seed": best_ir["seed"],
             "gate_bar_val_years": RECIPE_VAL_YEARS,
             "gate_bar_basis": EXPECTED_BASIS,
+            **{f"gate_bar_{field}": value for field, value in geometry.items()},
             "statistic": "max over the completed draws, per metric separately",
             "n_draws": len(ok),
         }
@@ -734,6 +831,7 @@ def format_table(draws: Sequence[dict[str, Any]], summary: dict[str, Any]) -> st
             f"rank_ic_ir={bar['gate_bar_rank_ic_ir']:.4f} (seed {bar['gate_bar_rank_ic_ir_seed']}) "
             f"over {bar['n_draws']} of {summary['k_planned']} draws; val_years="
             f"{bar['gate_bar_val_years']} basis={bar['gate_bar_basis']}"
+            + "".join(f" {f}={bar[f'gate_bar_{f}']}" for f in geometry_fields())
         )
     else:
         rows.append(f"NO BAR: {summary['no_bar_reason']}")
