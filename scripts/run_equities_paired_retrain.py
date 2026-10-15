@@ -79,6 +79,7 @@ FROZEN_BASELINE_CONFIG: dict[str, Any] = {
     "target_horizon_days": 252,
     "sample_frequency_days": 5,
     "purge_embargo_days": None,
+    "window_purge": False,
     "use_sample_uniqueness": False,
     "target_winsor_pct": 0.01,
     "sector_neutral": True,
