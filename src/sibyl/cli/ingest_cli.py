@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
 import os
 import tempfile
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import TypeVar
 
 import typer
 from rich.console import Console
@@ -17,6 +20,30 @@ from sibyl.domains.nfl_props.box_score_ddl import (
 )
 
 console = Console()
+
+_T = TypeVar("_T")
+
+
+def _run_then_close(
+    work: Callable[[], Awaitable[_T]],
+    close: Callable[[], Awaitable[None]],
+) -> _T:
+    """Run ``work()`` and then ``close()`` inside ONE event loop (#2571).
+
+    Never ``asyncio.run(x.ingest())`` followed by ``asyncio.run(x.close())``:
+    an ``httpx.AsyncClient`` pools keep-alive connections bound to the loop
+    that opened them, so ``aclose()`` on a second loop reaches the first,
+    already-closed one and raises ``RuntimeError: Event loop is closed``
+    (124 of 124 ``sibyl-ingest-odds`` runs, 2026-10-10..15).
+    """
+
+    async def _run() -> _T:
+        try:
+            return await work()
+        finally:
+            await close()
+
+    return asyncio.run(_run())
 
 
 def _read_telemetry(path: str) -> dict | None:
@@ -54,7 +81,6 @@ def ingest_impl(
     include_statcast: bool,
 ) -> None:
     """Implementation of the 'ingest' command."""
-    import asyncio
     import subprocess
 
     if domain == "crypto":
@@ -172,29 +198,39 @@ def ingest_impl(
             if not config.api_key:
                 console.print("[red]ODDS_API_KEY environment variable is required[/]")
                 raise typer.Exit(1)
-            ingester = OddsIngester(config=config)
+            from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
+
+            # The same handle the odds backfill uses: without it ``ingest``
+            # parses the bulk response and ``_store_odds_rows`` writes nothing
+            # (no ``odds_history`` row captured after 2026-09-08, #2571).
+            odds_db = NFLDatabase(NFLDatabaseConfig.from_env())
             try:
-                count = asyncio.run(ingester.ingest(season=season, week=week))
+                ingester = OddsIngester(config=config, db=odds_db)
+                s, w = season, week
+                count = _run_then_close(lambda: ingester.ingest(season=s, week=w), ingester.close)
             finally:
-                asyncio.run(ingester.close())
+                odds_db.close()
 
         elif source == "scores":
             from sibyl.domains.nfl.ingestion.scores_ingest import ScoresIngester
 
             scores_ing = ScoresIngester()
-            try:
-                count = asyncio.run(scores_ing.ingest(season=season, week=week))
-            finally:
-                asyncio.run(scores_ing.close())
+            s, w = season, week
+            count = _run_then_close(lambda: scores_ing.ingest(season=s, week=w), scores_ing.close)
 
         elif source == "qbr":
+            from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
             from sibyl.domains.nfl.ingestion.qbr_ingest import QBRIngester
 
-            qbr_ing = QBRIngester()
+            # Same handle as ``_ingest_qbr_backfill``: without it ``ingest``
+            # counts rows and ``_upsert_qbr`` writes nothing.
+            qbr_db = NFLDatabase(NFLDatabaseConfig.from_env())
             try:
-                count = asyncio.run(qbr_ing.ingest(season=season, week=week))
+                qbr_ing = QBRIngester(db=qbr_db)
+                s, w = season, week
+                count = _run_then_close(lambda: qbr_ing.ingest(season=s, week=w), qbr_ing.close)
             finally:
-                asyncio.run(qbr_ing.close())
+                qbr_db.close()
 
         console.print(f"[green]Done.[/] {count} records processed.")
 
@@ -225,8 +261,6 @@ def _ingest_coaching_staff(start_season: int, end_season: int, console: Console)
 
 def _ingest_qbr_backfill(start_season: int, end_season: int, console: Console) -> None:
     """Backfill QBR via ESPN API across all seasons/weeks."""
-    import asyncio
-
     console.print(f"[bold green]Backfilling[/] QBR via ESPN API ({start_season}-{end_season})")
 
     from sibyl.domains.nfl.db import NFLDatabase, NFLDatabaseConfig
@@ -235,10 +269,9 @@ def _ingest_qbr_backfill(start_season: int, end_season: int, console: Console) -
     db = NFLDatabase(NFLDatabaseConfig.from_env())
     ingester = QBRIngester(db=db)
     try:
-        count = asyncio.run(ingester.backfill(start_season, end_season))
+        count = _run_then_close(lambda: ingester.backfill(start_season, end_season), ingester.close)
         console.print(f"[green]Done.[/] {count} QBR records backfilled.")
     finally:
-        asyncio.run(ingester.close())
         db.close()
 
 
@@ -554,8 +587,6 @@ def _ingest_equities(
     USPTO). All three are best-effort — a failure in one doesn't block
     the others. Counts of 0 are normal on quota-exhaustion days.
     """
-    import asyncio
-
     if source == "altdata":
         _ingest_equities_altdata(console)
         return
@@ -568,10 +599,10 @@ def _ingest_equities(
         console.print(f"  Tickers: {ticker_list}")
 
     ingestion = EquityIngestion()
-    try:
-        asyncio.run(ingestion.ingest(source, tickers=ticker_list, lookback_days=lookback_days))
-    finally:
-        asyncio.run(ingestion.close())
+    _run_then_close(
+        lambda: ingestion.ingest(source, tickers=ticker_list, lookback_days=lookback_days),
+        ingestion.close,
+    )
 
 
 def _ingest_equities_altdata(console: Console) -> None:
