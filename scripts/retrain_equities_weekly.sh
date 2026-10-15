@@ -46,7 +46,9 @@
 # candidate write, Slack summary) is best-effort and CANNOT fail the unit —
 # a green retrain must never be reported as a unit failure (the #938 incident
 # class: the dropped Phase-4 auto_commit failed exit-128 *after* a successful
-# train and ticketed the service-failure digest).
+# train and ticketed the service-failure digest). A failed train (the trainer
+# exits non-zero, or leaves no metadata.json) takes the FAIL branch: a
+# "[retrain] FAIL" line, a Slack alert, exit 1.
 
 set -euo pipefail
 
@@ -85,20 +87,39 @@ PY_BIN="$REPO/.venv/bin/python"
   # be purged (the trainer refuses, which failed this unit on 2026-10-10), and 4
   # leaves no training set on gmk's data (it starts 2020-07-27; measured 10-12).
   # 3 is the largest value that trains: equities_v7_vy3, Rank IC 0.0556, IR 0.94.
+  #
+  # TRAIN_RC is the TRAINER's exit status, read before `set -e` can act on it.
+  # Under `set -euo pipefail` a failed `sibyl train | tee` used to abort this
+  # block right here, BEFORE the FAIL/Slack branch below: 4 of 4 failed Saturdays
+  # (2026-09-19..10-10, PurgeInfeasibleError) logged no "[retrain] FAIL" line and
+  # sent no alert. The `||` exempts the pipeline from `set -e`; PIPESTATUS[0] is
+  # `sibyl`, not `tee`.
+  TRAIN_RC=0
   "$SIBYL_BIN" train equities \
       --output "$NEW_MODEL_DIR" \
       --val-season 2026 \
       --ranker lambdarank \
       --horizon 252 \
       --boruta \
-      --val-years 3 2>&1 | tee -a "$LOG"
+      --val-years 3 2>&1 | tee -a "$LOG" || TRAIN_RC=${PIPESTATUS[0]}
 
-  if [ ! -f "$NEW_MODEL_DIR/metadata.json" ]; then
-    echo "[retrain] FAIL: no metadata.json produced" | tee -a "$LOG"
+  # Training failed if the trainer said so OR left no model. A non-zero exit after
+  # a metadata.json was written is still a failure: that artifact is never
+  # compared or registered.
+  FAIL_REASON=""
+  if [ "$TRAIN_RC" -ne 0 ]; then
+    FAIL_REASON="sibyl train exited $TRAIN_RC"
+  elif [ ! -f "$NEW_MODEL_DIR/metadata.json" ]; then
+    FAIL_REASON="no metadata.json produced"
+  fi
+  if [ -n "$FAIL_REASON" ]; then
+    # `|| true`: a log that cannot be appended to (disk full, a permission change)
+    # must never abort this branch before its alert (#2560 round 1).
+    echo "[retrain] FAIL: $FAIL_REASON" | tee -a "$LOG" || true
     # Slack alert
     if [ -n "${SLACK_WEBHOOK_URL:-}" ]; then
       curl -fsS -X POST -H 'Content-type: application/json' \
-        --data "{\"text\":\"⚠️ Sibyl retrain FAILED $DATE — no metadata produced. See $LOG\"}" \
+        --data "{\"text\":\"⚠️ Sibyl retrain FAILED $DATE — $FAIL_REASON. See $LOG\"}" \
         "$SLACK_WEBHOOK_URL" > /dev/null 2>&1 || true
     fi
     exit 1

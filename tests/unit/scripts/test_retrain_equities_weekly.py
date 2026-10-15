@@ -120,13 +120,52 @@ def _sibyl_calls(sandbox: dict[str, object]) -> list[list[str]]:
     return calls
 
 
-def _make_sibyl_stub(path: Path, *, write_metadata: bool, candidate: dict | None = None) -> None:
+#: Opens each recorded `curl` call in `curl.argv` — the script's Slack channel. Calls
+#: are NUL-delimited because the Phase-5 summary's `--data` spans several lines.
+_CURL_SEP = "---- curl call ----"
+#: The webhook a test arms. `curl` is stubbed, so nothing is ever sent anywhere.
+_WEBHOOK = "https://hooks.example.invalid/retrain-equities-test"
+
+
+def _curl_calls(sandbox: dict[str, object]) -> list[list[str]]:
+    """Every `curl` invocation the script made, in order, each as its argv list."""
+    record = Path(str(sandbox["stub_bin"])) / "curl.argv"
+    if not record.exists():
+        return []
+    fields = record.read_text().split("\0")
+    assert fields[-1] == "", f"unterminated curl record: {fields!r}"
+    calls: list[list[str]] = []
+    for field in fields[:-1]:
+        if field == _CURL_SEP:
+            calls.append([])
+        else:
+            assert calls, f"curl argv recorded before any separator: {fields!r}"
+            calls[-1].append(field)
+    return calls
+
+
+def _alert_payloads(sandbox: dict[str, object]) -> list[str]:
+    """The `--data` of every curl call that went to the armed webhook."""
+    payloads = []
+    for call in _curl_calls(sandbox):
+        assert call[-1] == _WEBHOOK, f"a curl call did not target the webhook: {call!r}"
+        payloads.append(call[call.index("--data") + 1])
+    return payloads
+
+
+def _make_sibyl_stub(
+    path: Path, *, write_metadata: bool, candidate: dict | None = None, exit_code: int = 0
+) -> None:
     """A fake ``sibyl`` that, on ``train equities --output DIR …``, writes
     ``DIR/metadata.json`` (or, when ``write_metadata`` is false, writes
     nothing — simulating a trainer that exits 0 but produces no model).
 
     ``candidate`` overrides what that metadata says, so a test can drive a specific
     IC through the REAL shell wrapper rather than asserting on ``decide`` directly.
+
+    ``exit_code`` non-zero makes it fail the way the real CLI does: print
+    ``Training failed: …`` and ``raise typer.Exit(1)`` (cli/training.py). That is
+    what 4 of 4 Saturdays 2026-09-19..10-10 did, on PurgeInfeasibleError.
     """
     body = '#!/usr/bin/env bash\nout=""\n'
     # Record the exact argv of EVERY call, one arg per line, each call opened by a
@@ -141,6 +180,9 @@ def _make_sibyl_stub(path: Path, *, write_metadata: bool, candidate: dict | None
         meta = json.dumps(candidate if candidate is not None else GOOD_METADATA)
         body += 'mkdir -p "$out"\n'
         body += f"cat > \"$out/metadata.json\" <<'META'\n{meta}\nMETA\n"
+    if exit_code:
+        body += 'echo "Training failed: val_cal->test purge is INFEASIBLE under this split"\n'
+        body += f"exit {exit_code}\n"
     path.write_text(body)
     path.chmod(0o755)
 
@@ -170,15 +212,30 @@ def sandbox(tmp_path: Path) -> dict[str, object]:
     )
     shim.chmod(0o755)
 
+    # A recording `curl`, put on PATH only by `_run(..., slack=True)`. The script
+    # calls `curl` by bare name, so this is the channel its alerts actually use.
+    stub_bin = tmp_path / "stub_bin"
+    stub_bin.mkdir()
+    curl = stub_bin / "curl"
+    curl.write_text(
+        f'#!/usr/bin/env bash\nprintf \'%s\\0\' "{_CURL_SEP}" "$@" >> "$(dirname "$0")/curl.argv"\n'
+    )
+    curl.chmod(0o755)
+
     log_dir = tmp_path / "logs"
-    return {"repo": repo, "log_dir": log_dir, "venv_bin": venv_bin}
+    return {"repo": repo, "log_dir": log_dir, "venv_bin": venv_bin, "stub_bin": stub_bin}
 
 
-def _run(sandbox: dict[str, object]) -> subprocess.CompletedProcess[str]:
+def _run(sandbox: dict[str, object], *, slack: bool = False) -> subprocess.CompletedProcess[str]:
+    """Run the real script. ``slack`` arms SLACK_WEBHOOK_URL (as /etc/sibyl/env does
+    on gmk) with the recording `curl` first on PATH; otherwise Phase 5 stays quiet."""
     env = os.environ.copy()
     env["SIBYL_REPO_DIR"] = str(sandbox["repo"])
     env["SIBYL_RETRAIN_LOG_DIR"] = str(sandbox["log_dir"])
     env.pop("SLACK_WEBHOOK_URL", None)  # keep Phase 5 quiet
+    if slack:
+        env["SLACK_WEBHOOK_URL"] = _WEBHOOK
+        env["PATH"] = f"{sandbox['stub_bin']}{os.pathsep}{env['PATH']}"
     return subprocess.run(
         ["bash", str(SCRIPT)],
         env=env,
@@ -247,6 +304,108 @@ def test_no_metadata_produced_fails_the_unit(sandbox):
     result = _run(sandbox)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "no metadata.json produced" in result.stdout
+
+
+def _log_text(sandbox: dict[str, object]) -> str:
+    stamp = datetime.now(UTC).strftime("%Y%m%d")
+    return (Path(str(sandbox["log_dir"])) / f"retrain-equities-{stamp}.log").read_text()
+
+
+@pytest.mark.parametrize("train_rc", [1, 3])
+def test_a_failed_train_reaches_the_FAIL_branch_alerts_and_fails_the_unit(sandbox, train_rc):
+    """The 2026-09-19..10-10 incident. `sibyl train` exited 1 on PurgeInfeasibleError
+    four Saturdays running, and 0 of the 4 logs held a "[retrain] FAIL" line: under
+    `set -euo pipefail` the failed `sibyl train | tee` pipeline aborted the script
+    BEFORE the FAIL/Slack branch, so the unit failed and nobody was told.
+
+    The failure must reach that branch: a FAIL line naming the trainer's own exit
+    status (3 as well as 1, so the status is read, not assumed), exactly one alert on
+    the channel the script already uses, nothing past training, and exit 1.
+    """
+    _make_sibyl_stub(
+        Path(str(sandbox["venv_bin"])) / "sibyl", write_metadata=False, exit_code=train_rc
+    )
+    result = _run(sandbox, slack=True)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"[retrain] FAIL: sibyl train exited {train_rc}" in result.stdout, result.stdout
+    assert f"[retrain] FAIL: sibyl train exited {train_rc}" in _log_text(sandbox)
+    alerts = _alert_payloads(sandbox)
+    assert len(alerts) == 1, alerts
+    assert "Sibyl retrain FAILED" in alerts[0]
+    assert f"sibyl train exited {train_rc}" in alerts[0]
+    assert "PROMOTION_DECISION" not in result.stdout
+
+
+def test_an_unwritable_log_never_swallows_the_alert(sandbox):
+    """#2560 round 1 (DeepSeek): the FAIL branch's `echo | tee -a "$LOG"` runs under
+    `set -euo pipefail`. If the log cannot be appended to by then (disk full, a
+    permission change), `tee` still copies to stdout but exits 1, and `set -e` aborted
+    the branch BEFORE its Slack call: the one moment an alert matters most. The stub
+    trainer makes the log read-only and then fails, the way a filling disk would mid-run
+    (the outer `tee` already holds its descriptor, so only a fresh open fails)."""
+    stub = Path(str(sandbox["venv_bin"])) / "sibyl"
+    stub.write_text(
+        "#!/usr/bin/env bash\n"
+        'chmod 444 "$SIBYL_RETRAIN_LOG_DIR"/*.log\n'
+        'echo "Training failed: disk full" >&2\n'
+        "exit 1\n"
+    )
+    stub.chmod(0o755)
+    result = _run(sandbox, slack=True)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    alerts = _alert_payloads(sandbox)
+    assert len(alerts) == 1, (alerts, result.stdout, result.stderr)
+    assert "sibyl train exited 1" in alerts[0]
+
+
+def test_a_train_that_fails_AFTER_writing_metadata_is_still_a_failure(sandbox):
+    """A trainer that wrote metadata.json and THEN exited non-zero failed. Before the
+    fix `set -e` killed the unit here (silently); falling through on the metadata
+    check alone would instead compare and register a partial artifact. Neither: the
+    FAIL branch runs, alerts, and the candidate is never compared or registered.
+    This is also the case that tells the TRAINER's status from `tee`'s."""
+    _make_sibyl_stub(Path(str(sandbox["venv_bin"])) / "sibyl", write_metadata=True, exit_code=1)
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox, slack=True)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[retrain] FAIL: sibyl train exited 1" in result.stdout, result.stdout
+    alerts = _alert_payloads(sandbox)
+    assert len(alerts) == 1, alerts
+    assert "sibyl train exited 1" in alerts[0]
+    assert "PROMOTION_DECISION" not in result.stdout
+    assert json.loads(_registry_path(sandbox).read_text()) == {}, "a failed train was registered"
+
+
+def test_a_train_with_no_model_still_alerts(sandbox):
+    """The branch that WAS reachable (trainer exits 0, no metadata.json) keeps its
+    alert and its exit 1 — the fix routes a second cause into it, not around it."""
+    _make_sibyl_stub(Path(str(sandbox["venv_bin"])) / "sibyl", write_metadata=False)
+    result = _run(sandbox, slack=True)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "[retrain] FAIL: no metadata.json produced" in result.stdout
+    alerts = _alert_payloads(sandbox)
+    assert len(alerts) == 1, alerts
+    assert "Sibyl retrain FAILED" in alerts[0]
+    assert "no metadata" in alerts[0]
+
+
+def test_a_successful_train_sends_only_the_summary_never_a_FAIL_alert(sandbox):
+    """The success path is unchanged: exit 0, no FAIL line, and the webhook gets
+    exactly one post, the Phase-5 summary."""
+    _registry_path(sandbox).write_text("{}")
+    result = _run(sandbox, slack=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "[retrain] FAIL" not in result.stdout
+    assert "PROMOTION_DECISION=PROMOTE" in result.stdout
+    alerts = _alert_payloads(sandbox)
+    assert len(alerts) == 1, alerts
+    assert "Sibyl weekly equities retrain" in alerts[0]
+    assert "FAILED" not in alerts[0]
 
 
 def test_script_never_commits_or_pushes(sandbox):
