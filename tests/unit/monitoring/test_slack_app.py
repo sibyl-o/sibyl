@@ -411,13 +411,24 @@ class TestStatusAgainstTheRealEndpoints:
     """The contract: the dashboard's own /api/status, /api/trading and /api/risk, on B1's
     gmk-shaped fixture (PG faked as B1's tests do), through render_status_blocks."""
 
-    def _payload(self, tmp_path, monkeypatch, *, latched_copy: bool = False) -> dict:
+    def _payload(
+        self,
+        tmp_path,
+        monkeypatch,
+        *,
+        latched_ledger: bool = False,
+        copy_cut_out: bool = False,
+    ) -> dict:
         from .test_dashboard_books import _build, _copy_trader, _make_client
 
         root = _build(tmp_path)
-        if latched_copy:
+        if latched_ledger:
+            # K1+K2: a value ledger's latch lives in its LiveTrader's checkpoint.
+            checkpoint = root / "data" / "equities_value_30d_checkpoint.json"
+            checkpoint.write_text(json.dumps({"kill_switch": {"triggered": True}}))
+        if copy_cut_out:
             state = root / "data" / "paper_copy_trader_state.json"
-            state.write_text(json.dumps(_copy_trader(latched=True)))
+            state.write_text(json.dumps(_copy_trader(cut_out=True)))
         client = _make_client(root, monkeypatch)
         payload = {}
         for key in ("status", "trading", "risk"):
@@ -445,10 +456,24 @@ class TestStatusAgainstTheRealEndpoints:
     def test_a_latched_book_on_the_real_payload_reads_tripped(self, tmp_path, monkeypatch):
         from sibyl.monitoring.slack_app import render_status_blocks
 
-        payload = self._payload(tmp_path, monkeypatch, latched_copy=True)
+        payload = self._payload(tmp_path, monkeypatch, latched_ledger=True)
         lines = _kill_switch_lines(render_status_blocks(payload))
         assert lines[0] == ":rotating_light: TRIPPED"
-        assert "HALTED: copy_trader" in lines
+        assert "HALTED: equities_30d" in lines
+
+    def test_the_copy_cutout_on_the_real_payload_reads_halted_never_tripped(
+        self, tmp_path, monkeypatch
+    ):
+        """K1+K2: the copy trader's kill_switch_active is its executor's daily-loss
+        cutout, never a kill-switch latch: its own halted line, never TRIPPED."""
+        from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL
+        from sibyl.monitoring.slack_app import render_status_blocks
+
+        payload = self._payload(tmp_path, monkeypatch, copy_cut_out=True)
+        lines = _kill_switch_lines(render_status_blocks(payload))
+        assert lines[0] == ":octagonal_sign: halted"
+        assert f"copy_trader: {DAILY_LOSS_CUTOUT_LABEL}" in lines
+        assert not any(line.startswith("HALTED:") for line in lines)
 
 
 # ---------------------------------------------------------------------------
