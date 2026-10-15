@@ -102,3 +102,36 @@ def test_the_flag_changes_only_its_own_field(monkeypatch, tmp_path) -> None:
     )
     assert base["window_purge"] is False
     assert {k for k in base if base[k] != flagged[k]} == {"window_purge"}
+
+
+# --horizons above the window purge's measured 252 is refused before anything trains:
+# the trainer's sibling loop swallows a sibling's refusal into a warning (exit 0).
+
+
+@pytest.mark.parametrize("horizons", ["21,253", "63,504", "253"])
+def test_window_purge_refuses_horizons_above_252_before_training(monkeypatch, horizons) -> None:
+    import sibyl.domains.equities.trainer as tr
+    from sibyl.cli import app
+
+    def reached(*_a, **_k):
+        raise _Reached("trainer")
+
+    monkeypatch.setattr(tr, "EquitiesModelTrainer", reached)
+    result = CliRunner().invoke(
+        app, ["train", "equities", "--horizon", "252", "--window-purge", "--horizons", horizons]
+    )
+    assert not isinstance(result.exception, _Reached), result.output
+    assert result.exit_code == 1, result.output
+    assert "--window-purge refuses --horizons" in result.output
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["--window-purge", "--horizons", "21,252"], id="on_252"),
+        pytest.param(["--horizons", "21,504"], id="off_504"),
+    ],
+)
+def test_horizons_the_purge_can_handle_reach_the_trainer(monkeypatch, argv) -> None:
+    got, _ = _capture(monkeypatch, ["train", "equities", "--horizon", "252", *argv])
+    assert got["multi_horizon_set"] == tuple(int(h) for h in argv[-1].split(","))

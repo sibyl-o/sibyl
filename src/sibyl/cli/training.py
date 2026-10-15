@@ -1240,6 +1240,20 @@ def train_impl(
         if parsed:
             multi_horizon_set = tuple(parsed)
             multi_horizon = True
+    # Under --window-purge a sibling above the measured horizon would refuse only after
+    # the primary model trained, and the trainer's sibling loop swallows that refusal
+    # into a warning (exit 0). Refuse it here, before anything trains.
+    if window_purge and multi_horizon_set:
+        from sibyl.domains.equities.trainer import WINDOW_PURGE_MEASURED_HORIZON_DAYS
+
+        above = [h for h in multi_horizon_set if h > WINDOW_PURGE_MEASURED_HORIZON_DAYS]
+        if above:
+            console.print(
+                f"[red]--window-purge refuses --horizons {above}: the window purge is "
+                f"measured only up to h={WINDOW_PURGE_MEASURED_HORIZON_DAYS}, and a "
+                f"sibling above it would fail after the primary model trained.[/]"
+            )
+            raise typer.Exit(1)
     # --bayesian-test implies --bayesian
     if bayesian_test:
         bayesian = True

@@ -4,9 +4,13 @@ The default split (``val_cal_purge_v1``) purges only ``val_cal`` against test. T
 ``val_es -> test`` seam that early stopping reads is NOT purged: at h=252 and
 val_years=1, 13,553 of 13,553 val_es rows carry a label window that reaches into the
 test period (2026-10-14 geometry workflow). ``window_purge=True`` ends the WHOLE
-validation window E days before test_start (E >= 370, the measured h=252 label window),
-so neither val half overlaps test labels, and train still ends E days before val_start.
-Above h=252 the label window is unmeasured and the window purge refuses (fold-2).
+validation window E days before test_start (E >= 370, the longest 252-bar span on gmk's
+SPY calendar), and train still ends E days before val_start. E is the structural cut
+only: labels close 252 bars later on their OWN ticker, and a ticker with missing bars
+spans longer (all 455 tickers on gmk: max 371 days, MTD, 8 start dates). So each row's
+own label end is purged against both boundaries too (fold-3), and that is the
+post-condition. Above h=252 the window purge refuses (fold-2), and so does a
+multi-horizon sibling above 252 (fold-3).
 
 Every size below is measured on the REAL date distribution of gmk's 2026-10-12 training
 panel (``tests/fixtures/equities_split_replica``, provenance in its PROVENANCE.md): 262
@@ -76,10 +80,18 @@ def _trainer(cfg: EquitiesTrainerConfig) -> EquitiesModelTrainer:
     return t
 
 
+def _ends(feature_df: pd.DataFrame, days: int = 365) -> pd.Series:
+    """Each row's label end at ``date + days``: a full-calendar ticker whose 252-bar
+    label closes inside the 370-day embargo (365 < 370), so the per-row purge drops
+    nothing beyond E and every pinned size below is the E cut's."""
+    dates = feature_df.index.get_level_values("date")
+    return pd.Series(dates + pd.Timedelta(days=days), index=feature_df.index, name="label_end")
+
+
 def _split(replica, **overrides):
     feature_df, target = replica
     cfg = EquitiesTrainerConfig(**{**_RECIPE, **overrides})
-    return _trainer(cfg)._walk_forward_split(feature_df, target)
+    return _trainer(cfg)._walk_forward_split(feature_df, target, label_end=_ends(feature_df))
 
 
 def _sizes(out) -> tuple[int, int, int, int]:
@@ -307,6 +319,11 @@ def test_on_runs_the_window_postcondition_with_the_real_boundaries(replica, monk
     assert len(seen["train_dates"]) == 21278
     assert len(seen["val_es_dates"]) == 13552
     assert len(seen["val_cal_dates"]) == 8760
+    # The label ends it checks are the rows' own, one per row, in row order.
+    for seam in ("train", "val_es", "val_cal"):
+        ends, dates = seen[f"{seam}_label_end"], seen[f"{seam}_dates"]
+        assert len(ends) == len(dates), seam
+        assert (pd.DatetimeIndex(ends) == pd.DatetimeIndex(dates) + pd.Timedelta(days=365)).all()
 
 
 # --------------------------------------------------------------------------- #
@@ -347,7 +364,9 @@ def test_on_boundaries_are_exclusive_at_both_seams() -> None:
     feature_df = pd.DataFrame({"feat": np.arange(len(idx), dtype=float)}, index=idx)
     target = pd.Series(np.zeros(len(idx)), index=idx, name="fwd_return")
 
-    x_train, x_val_es, x_val_cal, x_test, *_ = _trainer(cfg)._walk_forward_split(feature_df, target)
+    x_train, x_val_es, x_val_cal, x_test, *_ = _trainer(cfg)._walk_forward_split(
+        feature_df, target, label_end=_ends(feature_df)
+    )
     train_d, test_d = set(_d(x_train)), set(_d(x_test))
     val_d = set(_d(x_val_es)) | set(_d(x_val_cal))
     assert train_end - one in train_d and train_end not in train_d
@@ -367,6 +386,11 @@ def _frame(stamps: pd.DatetimeIndex) -> tuple[pd.DataFrame, pd.Series]:
     idx = pd.MultiIndex.from_product([("AAA", "BBB"), stamps], names=["ticker", "date"])
     feature_df = pd.DataFrame({"feat": np.arange(len(idx), dtype=float)}, index=idx)
     return feature_df, pd.Series(np.zeros(len(idx)), index=idx, name="fwd_return")
+
+
+def _split_frame(cfg: EquitiesTrainerConfig, stamps: pd.DatetimeIndex):
+    feature_df, target = _frame(stamps)
+    return _trainer(cfg)._walk_forward_split(feature_df, target, label_end=_ends(feature_df))
 
 
 def _bounds(test_months: int = 1, val_years: int = 1):
@@ -392,7 +416,7 @@ def test_on_an_empty_validation_window_names_the_window() -> None:
     )
     cfg = EquitiesTrainerConfig(**_RECIPE, val_years=1, test_months=1, window_purge=True)
     with pytest.raises(ValueError) as exc:
-        _trainer(cfg)._walk_forward_split(*_frame(stamps))
+        _split_frame(cfg, stamps)
     msg = str(exc.value)
     assert "Validation set is empty under window_purge_v1" in msg
     assert f"[{val_start.isoformat()}, {val_end.isoformat()})" in msg
@@ -417,7 +441,7 @@ def test_on_an_empty_valcal_refusal_carries_the_split_and_off_does_not() -> None
     )
     on = EquitiesTrainerConfig(**_RECIPE, val_years=1, test_months=1, window_purge=True)
     with pytest.raises(PurgeInfeasibleError, match="EMPTY before") as exc:
-        _trainer(on)._walk_forward_split(*_frame(stamps))
+        _split_frame(on, stamps)
     assert str(exc.value).endswith(
         "Geometry: target_horizon_days=252 (embargo=370d), val_years=1, test_months=1. "
         "split_algorithm=window_purge_v1. Refusing to return an empty calibration set."
@@ -437,7 +461,7 @@ def test_on_an_empty_valcal_refusal_carries_the_split_and_off_does_not() -> None
     )
     off = EquitiesTrainerConfig(**_RECIPE, val_years=1, test_months=1)
     with pytest.raises(PurgeInfeasibleError, match="EMPTY before") as exc:
-        _trainer(off)._walk_forward_split(*_frame(off_stamps))
+        _split_frame(off, off_stamps)
     assert str(exc.value).endswith(
         "Geometry: target_horizon_days=252 (embargo=353d), val_years=1, test_months=1. "
         "Refusing to return an empty calibration set."
@@ -482,8 +506,9 @@ def test_effective_embargo(overrides, expected) -> None:
 # h -> effective embargo in calendar days. OFF is today's formula (h*7+4)//5,
 # unchanged at every h, including above 252.
 OFF_EMBARGO_TABLE: dict[int, int] = {21: 30, 63: 89, 126: 177, 252: 353, 260: 364, 504: 706}
-# ON is max(formula, 370) = 370 at every h <= 252: the longest label window measured at
-# h=252, and the longest window grows with h, so 370 bounds each of these.
+# ON with purge_embargo_days unset is max(formula, 370) = 370 at every h <= 252: the
+# longest 252-bar span on gmk's SPY calendar. It is the structural cut, not a bound on
+# every ticker's label (gmk's MTD spans 371 days); the per-row label-end purge is.
 ON_EMBARGO_TABLE: dict[int, int] = {1: 370, 21: 370, 63: 370, 126: 370, 251: 370, 252: 370}
 
 
@@ -534,11 +559,26 @@ _E = pd.Timedelta(days=370)
 _VS = _TS - _E - pd.Timedelta(days=365)  # val_start
 
 
-def _check(train=(), val_es=(), val_cal=()):
+_YEAR = pd.Timedelta(days=365)
+
+
+def _check(train=(), val_es=(), val_cal=(), *, train_end=None, val_es_end=None, val_cal_end=None):
+    """Label ends default to date + 365 days (inside E), so a date-only case is
+    decided by the date check; pass ``*_end`` to set label ends explicitly."""
+
+    def _idx(xs):
+        return pd.DatetimeIndex(list(xs), tz="UTC")
+
+    def _end(dates, ends):
+        return _idx(ends) if ends is not None else _idx(dates) + _YEAR
+
     EquitiesModelTrainer._assert_window_purged(
-        train_dates=pd.DatetimeIndex(list(train), tz="UTC"),
-        val_es_dates=pd.DatetimeIndex(list(val_es), tz="UTC"),
-        val_cal_dates=pd.DatetimeIndex(list(val_cal), tz="UTC"),
+        train_dates=_idx(train),
+        val_es_dates=_idx(val_es),
+        val_cal_dates=_idx(val_cal),
+        train_label_end=_end(train, train_end),
+        val_es_label_end=_end(val_es, val_es_end),
+        val_cal_label_end=_end(val_cal, val_cal_end),
         val_start=_VS,
         test_start=_TS,
         embargo=_E,
@@ -725,7 +765,7 @@ def test_the_stamped_embargo_is_the_one_the_split_used(
     monkeypatch.setattr(EquitiesModelTrainer, "_purge_embargo_calendar_days", spy)
     cfg = EquitiesTrainerConfig(output_dir=str(tmp_path / "arm"), **{**_RECIPE, **overrides})
     trainer = EquitiesModelTrainer(cfg)
-    trainer._walk_forward_split(*replica)
+    trainer._walk_forward_split(*replica, label_end=_ends(replica[0]))
     assert seen and set(seen) == {embargo}, seen
     meta = _save_metadata(trainer)
     assert meta["purge_embargo_days_effective"] == embargo
@@ -740,8 +780,9 @@ def test_the_split_branch_the_floor_and_the_stamp_read_one_selector() -> None:
     readers = sorted(re.findall(r"\b(\w+)\.window_purge\b", src))
     assert readers == ["cfg", "config"], readers  # sibling carry; the selector itself
     assert "window_purge=cfg.window_purge" in src
-    # def + floor + split branch + metadata stamp
-    assert src.count("split_algorithm_for(") == 4
+    # def + floor + split branch + metadata stamp + the ON-only label-end stamp + the
+    # up-front multi-horizon refusal
+    assert src.count("split_algorithm_for(") == 6
 
 
 # --------------------------------------------------------------------------- #
@@ -773,3 +814,442 @@ def test_multi_horizon_siblings_inherit_window_purge(monkeypatch, tmp_path) -> N
     monkeypatch.setattr(tr, "EquitiesModelTrainer", _Sibling)
     trainer._train_multi_horizon_siblings(store=None, universe=None, tickers=None)
     assert seen == [True, True], seen
+
+
+# --------------------------------------------------------------------------- #
+#  Fold-3: the per-row label-end purge                                         #
+# --------------------------------------------------------------------------- #
+#
+# Labels are built per ticker over the ticker's OWN rows (`closes.shift(-horizon)`), so
+# a row's label closes `horizon` bars later on THAT ticker. On gmk's live store (all 455
+# tickers, bars 2020-07..2026-10-14) the longest 252-bar span is 371 days, for MTD only
+# (8 start dates), against E = 370: an MTD row kept by the E cut can carry a label that
+# closes ON the next window's start. Only each row's own label end can see that.
+
+
+def _one_row_split(cfg, *, train_label_end_at=None, val_label_end_at=None):
+    """Synthetic ON geometry (tm=1, vy=1): one train row kept by E at val_start - E - 7d
+    and one val row kept by E at val_end - 7d, both on ticker MTD. Their label ends are
+    set explicitly; every other row's label end is date + 365d (clean)."""
+    max_date, test_start, val_end, val_start = _bounds()
+    seven = pd.Timedelta(days=7)
+    train_row, val_row = val_start - _E - seven, val_end - seven
+    stamps = (
+        pd.DatetimeIndex(
+            [
+                val_start - _E - pd.Timedelta(days=60),
+                train_row,
+                *pd.date_range(val_start, val_end - pd.Timedelta(days=1), freq="7D"),
+                val_row,
+                test_start,
+                max_date,
+            ]
+        )
+        .unique()
+        .sort_values()
+    )
+    idx = pd.MultiIndex.from_product([("AAA", "MTD"), stamps], names=["ticker", "date"])
+    feature_df = pd.DataFrame({"feat": np.arange(len(idx), dtype=float)}, index=idx)
+    target = pd.Series(np.zeros(len(idx)), index=idx, name="fwd_return")
+    ends = _ends(feature_df)
+    if train_label_end_at is not None:
+        ends.loc[("MTD", train_row)] = train_label_end_at
+    if val_label_end_at is not None:
+        ends.loc[("MTD", val_row)] = val_label_end_at
+    trainer = _trainer(cfg)
+    out = trainer._walk_forward_split(feature_df, target, label_end=ends)
+    return trainer, out, train_row, val_row, val_start, test_start
+
+
+def _has(frame: pd.DataFrame, ticker: str, when: pd.Timestamp) -> bool:
+    return (ticker, when) in set(frame.index)
+
+
+_ON1 = {"val_years": 1, "test_months": 1, "window_purge": True}
+
+
+@pytest.mark.parametrize(
+    ("offset", "kept"),
+    [
+        pytest.param(pd.Timedelta(0), False, id="label_closes_ON_the_boundary"),
+        pytest.param(pd.Timedelta(days=1), False, id="label_closes_after"),
+        pytest.param(-pd.Timedelta(nanoseconds=1), True, id="one_ns_before_is_kept"),
+    ],
+)
+def test_on_a_train_label_reaching_val_start_is_purged(offset, kept) -> None:
+    cfg = EquitiesTrainerConfig(**_RECIPE, **_ON1)
+    _bounds_val_start = _bounds()[3]
+    trainer, out, train_row, _v, val_start, _t = _one_row_split(
+        cfg, train_label_end_at=_bounds_val_start + offset
+    )
+    assert val_start == _bounds_val_start
+    x_train = out[0]
+    assert _has(x_train, "AAA", train_row)  # same date, clean label: kept by both cuts
+    assert _has(x_train, "MTD", train_row) is kept
+    assert trainer._window_purge_label_end_dropped == {"train": int(not kept), "val": 0}
+
+
+@pytest.mark.parametrize(
+    ("offset", "kept"),
+    [
+        pytest.param(pd.Timedelta(0), False, id="label_closes_ON_test_start"),
+        pytest.param(pd.Timedelta(days=1), False, id="label_closes_after"),
+        pytest.param(-pd.Timedelta(nanoseconds=1), True, id="one_ns_before_is_kept"),
+    ],
+)
+def test_on_a_val_label_reaching_test_start_is_purged(offset, kept) -> None:
+    cfg = EquitiesTrainerConfig(**_RECIPE, **_ON1)
+    test_start = _bounds()[1]
+    trainer, out, _tr, val_row, _vs, ts = _one_row_split(cfg, val_label_end_at=test_start + offset)
+    assert ts == test_start
+    _x_train, x_val_es, x_val_cal, *_ = out
+    in_val = _has(x_val_es, "MTD", val_row) or _has(x_val_cal, "MTD", val_row)
+    assert _has(x_val_cal, "AAA", val_row)  # the last val date sits in val_cal
+    assert in_val is kept
+    assert trainer._window_purge_label_end_dropped == {"train": 0, "val": int(not kept)}
+
+
+def test_the_label_end_boundaries_are_not_swapped() -> None:
+    """A train label closing between val_start and test_start is a train leak (it reads
+    validation prices), and a val label closing before test_start is clean."""
+    cfg = EquitiesTrainerConfig(**_RECIPE, **_ON1)
+    _md, test_start, _ve, val_start = _bounds()
+    between = val_start + pd.Timedelta(days=30)
+    assert between < test_start
+    trainer, out, train_row, val_row, *_ = _one_row_split(
+        cfg, train_label_end_at=between, val_label_end_at=between
+    )
+    assert not _has(out[0], "MTD", train_row)
+    assert _has(out[2], "MTD", val_row)
+    assert trainer._window_purge_label_end_dropped == {"train": 1, "val": 0}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"val_years": 3}, id="vy3"),
+        pytest.param({"val_years": 3, "expanding_window": True}, id="vy3_exp"),
+        pytest.param({"val_years": 3, "test_months": 6}, id="vy3_tm6"),
+        pytest.param({"val_years": 3, "purge_embargo_days": 370}, id="vy3_e370"),
+    ],
+)
+def test_off_rows_are_identical_with_any_label_end(replica, overrides) -> None:
+    """OFF on the replica: no label_end, a clean one and one that leaks EVERY row return
+    the same rows in the same order (the sizes are pinned by the OFF table above)."""
+    feature_df, target = replica
+    cfg = EquitiesTrainerConfig(**{**_RECIPE, **overrides})
+    base = _trainer(cfg)._walk_forward_split(feature_df, target)
+    for days in (365, 5000):
+        t = _trainer(cfg)
+        got = t._walk_forward_split(feature_df, target, label_end=_ends(feature_df, days))
+        for a, b in zip(base, got, strict=True):
+            assert a.index.equals(b.index)
+        assert not hasattr(t, "_window_purge_label_end_dropped")
+
+
+def test_on_replica_drops_nothing_beyond_e_when_labels_close_inside_e(replica) -> None:
+    """At date + 365 (a full-calendar ticker) the E cut already cleans every label, so
+    the per-row purge removes 0 rows and the pinned ON sizes are the E cut's."""
+    feature_df, target = replica
+    t = _trainer(EquitiesTrainerConfig(**_RECIPE, val_years=1, window_purge=True))
+    out = t._walk_forward_split(feature_df, target, label_end=_ends(feature_df))
+    assert _sizes(out) == WINDOW_SIZES[(12, 1)]
+    assert t._window_purge_label_end_dropped == {"train": 0, "val": 0}
+
+
+def test_on_replica_with_one_extra_day_of_span_drops_exactly_the_rows_that_reach() -> None:
+    """Every label at date + 371 days (gmk's MTD span): the rows on the last sampled date
+    before each E cut whose label then reaches the boundary are dropped, and only they."""
+    max_date, test_start, val_end, val_start = _bounds()
+    stamps = pd.date_range(val_start - _E - pd.Timedelta(days=400), max_date, freq="D")
+    feature_df, target = _frame(stamps)
+    cfg = EquitiesTrainerConfig(**_RECIPE, val_years=1, test_months=1, window_purge=True)
+    t = _trainer(cfg)
+    x_train, x_val_es, x_val_cal, *_ = t._walk_forward_split(
+        feature_df, target, label_end=_ends(feature_df, 371)
+    )
+    # Daily stamps. The E cut keeps date < boundary - 370d; the label reaches the
+    # boundary when date >= boundary - 371d. So exactly one kept date per seam leaks,
+    # boundary - 371d, on each of the 2 tickers.
+    assert t._window_purge_label_end_dropped == {"train": 2, "val": 2}
+    assert _d(x_train).max() == val_start - pd.Timedelta(days=372)
+    assert max(_d(x_val_es).max(), _d(x_val_cal).max()) == test_start - pd.Timedelta(days=372)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param("none", id="missing"),
+        pytest.param("nat", id="a_NaT_row"),
+        pytest.param("short", id="a_row_absent"),
+        pytest.param("dup", id="duplicate_key"),
+    ],
+)
+def test_on_refuses_without_a_label_end_for_every_row(replica, bad) -> None:
+    feature_df, target = replica
+    ends = _ends(feature_df)
+    if bad == "none":
+        ends = None
+    elif bad == "nat":
+        ends.iloc[5] = pd.NaT
+    elif bad == "short":
+        ends = ends.iloc[1:]
+    else:
+        ends = pd.concat([ends, ends.iloc[:1]])
+    cfg = EquitiesTrainerConfig(**_RECIPE, val_years=1, window_purge=True)
+    with pytest.raises(PurgeInfeasibleError, match="window_purge_v1"):
+        _trainer(cfg)._walk_forward_split(feature_df, target, label_end=ends)
+
+
+# The post-condition's label-end half: dates clean by E, label ends not.
+
+
+@pytest.mark.parametrize(
+    ("kw", "seam"),
+    [
+        pytest.param({"train": [_VS - _E - _YEAR], "train_end": [_VS]}, "train", id="train_on"),
+        pytest.param({"val_es": [_VS], "val_es_end": [_TS]}, "val_es", id="val_es_on_test_start"),
+        pytest.param(
+            {"val_cal": [_VS], "val_cal_end": [_TS + _YEAR]}, "val_cal", id="val_cal_after"
+        ),
+    ],
+)
+def test_postcondition_rejects_a_label_that_outruns_e(kw, seam) -> None:
+    with pytest.raises(
+        PurgeInfeasibleError,
+        match=rf"window purge did NOT take effect on {seam}: 1/1 rows carry a label",
+    ):
+        _check(**kw)
+
+
+def test_postcondition_accepts_label_ends_up_to_one_nanosecond() -> None:
+    ns = pd.Timedelta(nanoseconds=1)
+    _check(
+        train=[_VS - _E - _YEAR],
+        train_end=[_VS - ns],
+        val_es=[_VS],
+        val_es_end=[_TS - ns],
+        val_cal=[_VS],
+        val_cal_end=[_TS - ns],
+    )
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        pytest.param({"train": [_VS - _E - _YEAR], "train_end": [pd.NaT]}, id="nat"),
+        pytest.param({"val_es": [_VS, _VS], "val_es_end": [_VS]}, id="length"),
+    ],
+)
+def test_postcondition_fails_closed_on_an_unknown_label_end(kw) -> None:
+    with pytest.raises(PurgeInfeasibleError, match="window purge cannot verify"):
+        _check(**kw)
+
+
+def test_metadata_label_end_stamp_is_on_only(tmp_path, replica) -> None:
+    """ON stamps the per-row purge count (None before any split ran); OFF's metadata
+    keys are unchanged: the key is absent."""
+    on = EquitiesTrainerConfig(output_dir=str(tmp_path / "on"), **_RECIPE, window_purge=True)
+    assert _save_metadata(EquitiesModelTrainer(on))["window_purge_label_end_dropped"] is None
+
+    trainer = EquitiesModelTrainer(
+        EquitiesTrainerConfig(
+            output_dir=str(tmp_path / "on2"), **_RECIPE, val_years=1, window_purge=True
+        )
+    )
+    feature_df, target = replica
+    trainer._walk_forward_split(feature_df, target, label_end=_ends(feature_df, 371))
+    stamped = _save_metadata(trainer)["window_purge_label_end_dropped"]
+    assert stamped == trainer._window_purge_label_end_dropped
+    assert set(stamped) == {"train", "val"} and all(type(v) is int for v in stamped.values())
+
+    off_trainer = EquitiesModelTrainer(
+        EquitiesTrainerConfig(output_dir=str(tmp_path / "off"), **_RECIPE, val_years=3)
+    )
+    off_trainer._walk_forward_split(feature_df, target, label_end=_ends(feature_df, 5000))
+    assert "window_purge_label_end_dropped" not in _save_metadata(off_trainer)
+
+
+def test_the_label_end_count_is_not_split_geometry() -> None:
+    """The gate's fingerprint reads split geometry only; the count is not part of it."""
+    from sibyl.autopilot import equities_gate
+
+    assert "window_purge_label_end_dropped" not in equities_gate.SPLIT_GEOMETRY_FIELDS
+
+
+# --------------------------------------------------------------------------- #
+#  Fold-3: label_end is built per ticker and never becomes a feature           #
+# --------------------------------------------------------------------------- #
+
+
+class _Store:
+    def __init__(self, bars: dict[str, pd.DatetimeIndex]) -> None:
+        self._bars = bars
+
+    def load_prices(self, ticker: str) -> pd.DataFrame:
+        d = self._bars[ticker]
+        return pd.DataFrame({"date": d, "close": np.linspace(10.0, 20.0, len(d))})
+
+
+class _Universe:
+    sector_map: dict[str, str] = {}
+
+    def __init__(self, tickers: list[str]) -> None:
+        self._tickers = tickers
+
+    def get_tickers(self) -> list[str]:
+        return list(self._tickers)
+
+
+def _gappy_bars() -> dict[str, pd.DatetimeIndex]:
+    """FULL trades every weekday; MTD misses 30 weekdays in every 126, so every one of
+    its 252-bar labels spans a gap and closes ~40 calendar days later than FULL's."""
+    days = pd.bdate_range("2014-01-01", "2025-10-06")
+    keep = np.array([(i % 126) >= 30 for i in range(len(days))])
+    return {"FULL": days, "MTD": days[keep]}
+
+
+@pytest.fixture(scope="module")
+def gappy_panel():
+    import sibyl.domains.equities.equity_feature_assembly as efa
+    import sibyl.learning.feature_injection as fi
+
+    class _Injected:
+        injected: list[str] = []
+
+    mp = pytest.MonkeyPatch()
+    mp.setattr(efa, "build_shared_context", lambda store, config: {})
+    mp.setattr(efa, "build_peer_context", lambda store, tickers: {})
+    mp.setattr(efa, "load_ticker_frames", lambda store, ticker: {})
+    mp.setattr(efa, "flush_gkx_failure_summary", lambda: None)
+    mp.setattr(efa, "build_feature_row", lambda *a, **k: {"f1": 1.0, "f2": 2.0})
+    mp.setattr(fi, "inject_adopted_features", lambda df, domain: (df, _Injected()))
+    try:
+        bars = _gappy_bars()
+        cfg = EquitiesTrainerConfig(mode="binary", target_horizon_days=252)
+        trainer = EquitiesModelTrainer(cfg)
+        feature_df, target = trainer._build_feature_matrix(_Store(bars), _Universe(sorted(bars)))
+    finally:
+        mp.undo()
+    return bars, feature_df, target, trainer._label_end
+
+
+def test_label_end_is_the_bar_horizon_rows_ahead_on_the_rows_own_ticker(gappy_panel) -> None:
+    bars, feature_df, _target, label_end = gappy_panel
+    assert label_end.index.equals(feature_df.index)
+    assert label_end.notna().all()
+    for ticker in ("FULL", "MTD"):
+        own = pd.DatetimeIndex(bars[ticker]).tz_localize("UTC")
+        rows = label_end.xs(ticker, level="ticker")
+        pos = own.get_indexer(rows.index)
+        assert (pos >= 0).all()
+        assert (pd.DatetimeIndex(rows.to_numpy()) == own[pos + 252]).all(), ticker
+    spans = pd.DatetimeIndex(label_end.to_numpy()) - feature_df.index.get_level_values("date")
+    by = pd.Series(spans.days, index=feature_df.index).groupby(level="ticker").max()
+    assert by["FULL"] <= 370 < by["MTD"]
+
+
+def test_label_end_never_becomes_a_feature(gappy_panel) -> None:
+    from sibyl.domains.equities.trainer import NON_FEATURE_COLUMNS
+
+    _bars, feature_df, target, label_end = gappy_panel
+    assert {"label_end", "_label_end"} <= NON_FEATURE_COLUMNS
+    assert sorted(feature_df.columns) == sorted(
+        ["f1", "f2", *(f"sr_{b}" for b in EquitiesModelTrainer.SECTOR_RELATIVE_BASES)]
+    )
+    cfg = EquitiesTrainerConfig(mode="binary", target_horizon_days=252, val_years=3)
+    on = EquitiesTrainerConfig(**{**cfg.__dict__, "window_purge": True})
+    for c in (cfg, on):
+        out = _trainer(c)._walk_forward_split(feature_df, target, label_end=label_end)
+        for frame in out[:4]:
+            # The trainer's feature list is list(X_train.columns) (Step 5a).
+            assert not {"label_end", "_label_end"} & set(frame.columns)
+            assert list(frame.columns) == list(feature_df.columns)
+
+
+@pytest.mark.parametrize("val_years", [1, 3])
+def test_a_gappy_ticker_crossing_a_seam_off_kept_on_purged(gappy_panel, val_years) -> None:
+    """The fold-3 case end to end: MTD's labels outrun E. OFF keeps its crossing rows
+    exactly as before; ON drops them at both seams, and only MTD's."""
+    _bars, feature_df, target, label_end = gappy_panel
+    dates = feature_df.index.get_level_values("date")
+    test_start = dates.max() - pd.Timedelta(days=360)
+    val_start = test_start - _E - pd.Timedelta(days=365 * val_years)
+    ends = pd.DatetimeIndex(label_end.to_numpy())
+    tick = feature_df.index.get_level_values("ticker")
+
+    on_cfg = EquitiesTrainerConfig(
+        mode="binary", target_horizon_days=252, val_years=val_years, window_purge=True
+    )
+    t = _trainer(on_cfg)
+    x_train, x_val_es, x_val_cal, *_ = t._walk_forward_split(
+        feature_df, target, label_end=label_end
+    )
+    # Rows the E cut keeps whose own label reaches the next window.
+    cross_train = (dates < val_start - _E) & (dates >= val_start - pd.Timedelta(days=730))
+    cross_train &= ends >= val_start
+    cross_val = (dates >= val_start) & (dates < test_start - _E) & (ends >= test_start)
+    assert cross_train.sum() > 0 and cross_val.sum() > 0
+    assert set(tick[cross_train]) == {"MTD"} and set(tick[cross_val]) == {"MTD"}
+    assert t._window_purge_label_end_dropped == {
+        "train": int(cross_train.sum()),
+        "val": int(cross_val.sum()),
+    }
+    on_kept = set(x_train.index) | set(x_val_es.index) | set(x_val_cal.index)
+    leaked = set(feature_df.index[cross_train]) | set(feature_df.index[cross_val])
+    assert not on_kept & leaked
+
+    if val_years == 3:  # OFF refuses at vy1 (pinned above); vy3 is today's run
+        off_cfg = EquitiesTrainerConfig(mode="binary", target_horizon_days=252, val_years=3)
+        off = _trainer(off_cfg)._walk_forward_split(feature_df, target, label_end=label_end)
+        base = _trainer(off_cfg)._walk_forward_split(feature_df, target)
+        for a, b in zip(off, base, strict=True):
+            assert a.index.equals(b.index)
+        off_dates = _d(off[0])
+        off_ends = pd.DatetimeIndex(label_end.reindex(off[0].index).to_numpy())
+        off_val_start = dates.max() - pd.Timedelta(days=360) - pd.Timedelta(days=365 * 3)
+        # OFF still keeps MTD train rows whose label reads validation prices.
+        assert int((off_ends >= off_val_start).sum()) > 0
+        assert off_dates.max() < off_val_start
+
+
+# --------------------------------------------------------------------------- #
+#  Fold-3: a multi-horizon sibling above 252 is refused before any training    #
+# --------------------------------------------------------------------------- #
+
+
+class _ReachedStore(Exception):
+    pass
+
+
+def _train_until_the_store(monkeypatch, **overrides) -> None:
+    import sibyl.domains.equities.data.store as store_mod
+
+    def reached(*_a, **_k):
+        raise _ReachedStore
+
+    monkeypatch.setattr(store_mod, "EquityDataStore", reached)
+    cfg = EquitiesTrainerConfig(**{**_RECIPE, "multi_horizon": True, **overrides})
+    EquitiesModelTrainer(cfg).train()
+
+
+@pytest.mark.parametrize("siblings", [(21, 253), (63, 504), (253,)])
+def test_train_refuses_a_sibling_above_252_before_loading_data(monkeypatch, siblings) -> None:
+    with pytest.raises(ValueError, match=r"window_purge refuses multi_horizon_set horizons"):
+        _train_until_the_store(monkeypatch, window_purge=True, multi_horizon_set=siblings)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"window_purge": True, "multi_horizon_set": (21, 252)}, id="on_252"),
+        pytest.param({"window_purge": False, "multi_horizon_set": (21, 504)}, id="off_504"),
+        pytest.param(
+            {"window_purge": True, "multi_horizon": False, "multi_horizon_set": (504,)},
+            id="on_set_unused",
+        ),
+    ],
+)
+def test_train_accepts_siblings_it_can_purge(monkeypatch, overrides) -> None:
+    with pytest.raises(_ReachedStore):
+        _train_until_the_store(monkeypatch, **overrides)

@@ -183,9 +183,9 @@ class EquitiesTrainerConfig:
     # overlapping-label leakage. None -> computed from the trading-day horizon
     # as ceil(target_horizon_days * 7 / 5). This is a correctness fix, not a
     # tunable lever; override only for experiments. Under `window_purge` it is
-    # floored at WINDOW_PURGE_MIN_EMBARGO_DAYS (370), an explicit value below 370 is
-    # refused, and a target_horizon_days above WINDOW_PURGE_MEASURED_HORIZON_DAYS (252)
-    # is refused.
+    # floored at WINDOW_PURGE_MIN_EMBARGO_DAYS (370): an explicit value below 370 is
+    # refused, an explicit value >= 370 is used as given, and a target_horizon_days
+    # above WINDOW_PURGE_MEASURED_HORIZON_DAYS (252) is refused.
     purge_embargo_days: int | None = None
     # Walk-forward split algorithm (#2143). OFF (default) is today's split,
     # "val_cal_purge_v1": val = [test_start - val_years*365, test_start), only val_cal
@@ -193,13 +193,19 @@ class EquitiesTrainerConfig:
     # NOT purged (h=252, val_years=1 on gmk's 2026-10-12 panel: 13,553 of 13,553 val_es
     # rows sit within 370 days of test_start). ON is "window_purge_v1": the WHOLE
     # validation window ends E days before test_start and spans val_years*365 usable
-    # days, so neither val_es nor val_cal carries a test-overlapping label; train still
-    # ends E days before val_start, and train_years keeps its meaning (measured back
-    # from val_start). E = max(formula, 370) = 370 (WINDOW_PURGE_MIN_EMBARGO_DAYS),
-    # the longest 252-trading-day label window measured, so it covers every h <= 252;
-    # above h=252 the label window is unmeasured and the split refuses. A different split:
-    # an artifact trained ON is not comparable to a bar measured OFF, so metadata
-    # stamps `split_algorithm`, `expanding_window` and `purge_embargo_days_effective`.
+    # days; train still ends E days before val_start, and train_years keeps its meaning
+    # (measured back from val_start). E = max(purge_embargo_days if set else the
+    # formula, 370) (WINDOW_PURGE_MIN_EMBARGO_DAYS): unset gives 370 for h <= 252, an
+    # explicit value >= 370 is used as given. 370 is the longest 252-bar span on gmk's
+    # SPY calendar. It is the STRUCTURAL cut, not the guarantee: labels are built per
+    # ticker over that ticker's OWN bars, so a ticker with missing bars spans more
+    # calendar days (all 455 tickers on gmk, bars 2020-07..2026-10-14: max 371, MTD
+    # only, 8 start dates). The guarantee is the per-row label-end purge after the E cut
+    # (each row's label_end, the date of the bar its label closes on) plus its
+    # post-condition `_assert_window_purged`. Above h=252 the split refuses, and so does
+    # a multi-horizon sibling above 252. A different split: an artifact trained ON is not
+    # comparable to a bar measured OFF, so metadata stamps `split_algorithm`,
+    # `expanding_window` and `purge_embargo_days_effective`.
     window_purge: bool = False
     # Down-weight overlapping-label redundancy (AFML Ch.4) in training: compose
     # per-ticker sample-uniqueness with the exponential-decay weights. Opt-in /
@@ -365,16 +371,22 @@ SPLIT_ALGORITHM_WINDOW_PURGE = "window_purge_v1"
 
 # The window purge's embargo floor, in calendar days, and the trading-day horizon it
 # was measured at. The (h*7+4)//5 formula counts weekends only, so at h=252 it gives
-# 353 while the true 252-trading-day label window measures 365-370 calendar days (short
+# 353 while a 252-bar span on gmk's SPY calendar measures 365-370 calendar days (short
 # in 2503/2503 start dates; see the PurgeInfeasibleError text in `_walk_forward_split`).
-# 370 is the measured maximum. Under window_purge_v1, E = max(formula, 370) = 370 (the
-# formula gives 353 at h=252), and only for h <= 252: the longest h-trading-day label
-# window grows with h, so on the bars 370 was measured on (gmk's SPY, 2020-07-27..
-# 2026-10-14) every h <= 252 spans at most 370 days, which over-purges shorter horizons
-# (the safe direction). Above h=252 nothing bounds the label window, so the window
-# purge REFUSES: the same 2026-10-15 measurement put the span above ceil(h*370/252) at
-# 90 of h=1..759 (h=254: 374 > 373; h=260: 383 > 382), so 370 scaled by h is not a
-# bound. A purge by each row's own label-end date would support any h; not built.
+# 370 is the longest 252-bar span on gmk's SPY calendar (2020-07-27..2026-10-14). Under
+# window_purge_v1, E = max(purge_embargo_days if set else the formula, 370): unset gives
+# 370 for h <= 252 (the formula gives 353 at h=252), an explicit value >= 370 is used as
+# given. E is the STRUCTURAL cut and does not by itself bound every label: labels are
+# built per ticker over that ticker's OWN bars (`closes.shift(-horizon)` in
+# `_build_feature_matrix`), so a ticker with missing bars spans more calendar days than
+# the exchange calendar. Measured read-only on gmk's live price store (all 455 tickers,
+# bars 2020-07..2026-10-14): the longest 252-bar span is 371 days, for MTD only (8
+# start dates); every other ticker is <= 370. Any future data gap would exceed any fixed
+# E, so the guarantee is the per-row label-end purge (`_walk_forward_split` drops each
+# row whose own label_end reaches the next window) and its post-condition
+# (`_assert_window_purged`). Above h=252 the window purge still REFUSES: the SPY span
+# above ceil(h*370/252) was measured at 90 of h=1..759 (h=254: 374 > 373; h=260: 383 >
+# 382), so neither the structural cut nor its scaling is measured there.
 WINDOW_PURGE_MIN_EMBARGO_DAYS = 370
 WINDOW_PURGE_MEASURED_HORIZON_DAYS = 252
 
@@ -386,6 +398,47 @@ def split_algorithm_for(config: EquitiesTrainerConfig) -> str:
     through this function, so the stamp cannot name a split that did not run.
     """
     return SPLIT_ALGORITHM_WINDOW_PURGE if config.window_purge else SPLIT_ALGORITHM_VAL_CAL_PURGE
+
+
+# Columns of the assembled panel that are NEVER features: the row keys, the raw label,
+# and each row's label-end date (`label_end`, read only by the window purge). Every
+# feature column is selected as "not in this set" in `_build_feature_matrix`.
+NON_FEATURE_COLUMNS = frozenset(
+    {
+        "_ticker",
+        "_date",
+        "_fwd_return",
+        "_label_end",
+        "ticker",
+        "date",
+        "fwd_return",
+        "label_end",
+    }
+)
+
+
+def _refuse_unmeasured_sibling_horizons(config: EquitiesTrainerConfig) -> None:
+    """Under window_purge_v1, refuse a multi-horizon sibling above 252 before training.
+
+    Each sibling inherits the split and would refuse on its own, but only AFTER the
+    primary model trained, and ``_train_multi_horizon_siblings`` swallows a sibling's
+    exception into a warning, so the run would exit 0 without the sibling. Called at
+    the top of ``train()``, before any data is loaded.
+    """
+    if split_algorithm_for(config) != SPLIT_ALGORITHM_WINDOW_PURGE:
+        return
+    if not (config.multi_horizon and config.multi_horizon_set):
+        return
+    above = sorted(
+        h for h in config.multi_horizon_set if int(h) > WINDOW_PURGE_MEASURED_HORIZON_DAYS
+    )
+    if above:
+        raise ValueError(
+            f"window_purge refuses multi_horizon_set horizons {above}: the window purge "
+            f"is measured only up to h={WINDOW_PURGE_MEASURED_HORIZON_DAYS}, so each of "
+            f"these siblings would refuse after the primary model trained, and the sibling "
+            f"loop would swallow the refusal. Drop them, or train without window_purge."
+        )
 
 
 def _best_iteration_of(model: Any) -> int | None:
@@ -447,6 +500,8 @@ class EquitiesModelTrainer:
         Returns:
             Dictionary with evaluation metrics.
         """
+        _refuse_unmeasured_sibling_horizons(self.config)
+
         import xgboost as xgb
 
         start_time = time.time()
@@ -585,7 +640,9 @@ class EquitiesModelTrainer:
         # Step 3: Walk-forward split
         logger.info("Step 3/8: Walk-forward temporal split...")
         X_train, X_val_es, X_val_cal, X_test, y_train, y_val_es, y_val_cal, y_test = (
-            self._walk_forward_split(feature_df, target_series)
+            self._walk_forward_split(
+                feature_df, target_series, label_end=getattr(self, "_label_end", None)
+            )
         )
 
         logger.info(
@@ -1200,6 +1257,11 @@ class EquitiesModelTrainer:
             prices_sorted = prices.sort_values("date").reset_index(drop=True)
             closes = prices_sorted.set_index("date")["close"]
             fwd_return = closes.shift(-horizon) / closes - 1.0
+            # The date of the bar each label closes on: `horizon` rows ahead on THIS
+            # ticker's own bars, the same shift as the close above. A ticker with missing
+            # bars spans more calendar days than the exchange calendar, so the window
+            # purge reads this per row instead of trusting its fixed embargo.
+            label_end_of = pd.Series(closes.index, index=closes.index).shift(-horizon)
             fwd_return = fwd_return.dropna()
             if fwd_return.empty:
                 logger.warning(
@@ -1268,6 +1330,7 @@ class EquitiesModelTrainer:
                 features["_ticker"] = ticker
                 features["_date"] = dt
                 features["_fwd_return"] = float(fwd_return.loc[dt])
+                features["_label_end"] = label_end_of.loc[dt]
                 all_rows.append(features)
 
         # Same shape as the shrinkage report below. `build_feature_row` logs the
@@ -1306,6 +1369,9 @@ class EquitiesModelTrainer:
         df["date"] = pd.to_datetime(df["_date"], utc=True)
         df["ticker"] = df["_ticker"]
         df["fwd_return"] = df["_fwd_return"]
+        # NOT a feature (dropped with the internal columns below): read only by the
+        # window purge, through `self._label_end`.
+        df["label_end"] = pd.to_datetime(df["_label_end"], utc=True)
 
         # Residualize target: strip FF5+momentum factor exposure (v8 alpha lever)
         if self.config.residualize_target:
@@ -1486,8 +1552,7 @@ class EquitiesModelTrainer:
             )
 
         # Drop internal columns
-        internal_cols = ["_ticker", "_date", "_fwd_return", "ticker", "date", "fwd_return"]
-        feature_cols = [c for c in df.columns if c not in internal_cols]
+        feature_cols = [c for c in df.columns if c not in NON_FEATURE_COLUMNS]
         feature_df = df[feature_cols].copy()
 
         # Set multi-index (ticker, date) for temporal splitting
@@ -1496,6 +1561,12 @@ class EquitiesModelTrainer:
             names=["ticker", "date"],
         )
         target.index = feature_df.index
+        # Each row's label-end date, aligned to the feature rows but carried OUTSIDE the
+        # feature frame, so no model can ever be fit on it. `_walk_forward_split` reads it
+        # under window_purge_v1 only.
+        label_end = df["label_end"].copy()
+        label_end.index = feature_df.index
+        self._label_end = label_end
 
         logger.info(
             "Built feature matrix: %d samples, %d features, %d tickers, target mean=%.3f",
@@ -1576,6 +1647,8 @@ class EquitiesModelTrainer:
         self,
         feature_df: pd.DataFrame,
         target: pd.Series,
+        *,
+        label_end: pd.Series | None = None,
     ) -> tuple[
         pd.DataFrame,
         pd.DataFrame,
@@ -1601,11 +1674,17 @@ class EquitiesModelTrainer:
           test_start); only val_cal is purged against test (#2185), val_es is not.
         - ``window_purge_v1`` (``window_purge=True``): val = [test_start - E -
           val_years*365, test_start - E), so no val_es or val_cal row is dated
-          within E of test, which ``_assert_window_purged`` checks. E = 370
-          (``WINDOW_PURGE_MIN_EMBARGO_DAYS``), the longest label window measured at
-          h=252, which bounds every h <= 252; a longer h is refused when E is
-          computed, before anything is cut (``_purge_embargo_calendar_days``). The
-          check is against E, so it is only as strong as that measurement.
+          within E of test. E (370 unless ``purge_embargo_days`` > 370 is set) is the
+          STRUCTURAL cut: 370 is the longest 252-bar span on gmk's SPY calendar, but a
+          ticker with missing bars spans longer (all 455 tickers on gmk: max 371 days,
+          MTD, 8 start dates). So after the E cut, each row's own ``label_end`` (the
+          date of the bar its label closes on, from ``_build_feature_matrix``) is
+          read: a train row whose label_end >= val_start and a val row whose
+          label_end >= test_start are dropped too. ``_assert_window_purged`` checks
+          both the dates against E and the label ends against the boundaries; the
+          label-end check is the true post-condition. ``label_end`` is required ON
+          (refused if missing or misaligned) and ignored OFF. h above 252 is refused
+          when E is computed, before anything is cut.
         Both end train E days before val_start.
         """
         cfg = self.config
@@ -1651,6 +1730,29 @@ class EquitiesModelTrainer:
         train_mask = (dates >= train_start) & (dates < val_start - embargo)
         val_mask = (dates >= val_start) & (dates < val_end)
         test_mask = dates >= test_start
+
+        row_label_end: pd.Series | None = None
+        if algorithm == SPLIT_ALGORITHM_WINDOW_PURGE:
+            # Per-row label-end purge, AFTER the structural E cut. E is a calendar
+            # span; a label closes `horizon` bars later on its OWN ticker, and a ticker
+            # with missing bars spans more calendar days than E covers. A row whose
+            # label closes ON the next window's start is a leak (`_assert_window_purged`).
+            row_label_end = self._aligned_label_end(feature_df, label_end)
+            ends = pd.DatetimeIndex(row_label_end)
+            train_late = train_mask & np.asarray(ends >= val_start)
+            val_late = val_mask & np.asarray(ends >= test_start)
+            dropped = {"train": int(train_late.sum()), "val": int(val_late.sum())}
+            train_mask = train_mask & ~train_late
+            val_mask = val_mask & ~val_late
+            self._window_purge_label_end_dropped = dropped
+            logger.info(
+                "Split %s: per-row label-end purge dropped %d train and %d val rows "
+                "beyond the %dd embargo",
+                algorithm,
+                dropped["train"],
+                dropped["val"],
+                embargo_days,
+            )
 
         X_train = feature_df.loc[train_mask]
         y_train = target.loc[train_mask]
@@ -1716,10 +1818,14 @@ class EquitiesModelTrainer:
             # Check that the window did the purging, on the PRE-purge val_cal. If this
             # ran after the val_cal filter below, a window that leaked into val_cal
             # would be silently rescued by that filter and never seen.
+            assert row_label_end is not None
             self._assert_window_purged(
                 train_dates=X_train.index.get_level_values("date"),
                 val_es_dates=X_val_es.index.get_level_values("date"),
                 val_cal_dates=X_val_cal.index.get_level_values("date"),
+                train_label_end=pd.DatetimeIndex(row_label_end.reindex(X_train.index)),
+                val_es_label_end=pd.DatetimeIndex(row_label_end.reindex(X_val_es.index)),
+                val_cal_label_end=pd.DatetimeIndex(row_label_end.reindex(X_val_cal.index)),
                 val_start=val_start,
                 test_start=test_start,
                 embargo=embargo,
@@ -1855,11 +1961,42 @@ class EquitiesModelTrainer:
             )
 
     @staticmethod
+    def _aligned_label_end(feature_df: pd.DataFrame, label_end: pd.Series | None) -> pd.Series:
+        """Each feature row's label-end date, aligned to ``feature_df``, or raise.
+
+        The window purge cannot run without it: a row whose label end is unknown cannot
+        be shown to close before the next window, so a missing series, a non-unique
+        (ticker, date) key or a row with no label end fails closed.
+        """
+        if label_end is None:
+            raise PurgeInfeasibleError(
+                f"{SPLIT_ALGORITHM_WINDOW_PURGE} needs each row's label_end (the date of "
+                f"the bar its label closes on, from _build_feature_matrix) and none was "
+                f"given; without it the purge cannot see a label that outruns its embargo."
+            )
+        if not feature_df.index.is_unique or not label_end.index.is_unique:
+            raise PurgeInfeasibleError(
+                f"{SPLIT_ALGORITHM_WINDOW_PURGE} cannot align label_end: the (ticker, date) "
+                f"key is not unique."
+            )
+        aligned = label_end.reindex(feature_df.index)
+        n_missing = int(aligned.isna().sum())
+        if n_missing:
+            raise PurgeInfeasibleError(
+                f"{SPLIT_ALGORITHM_WINDOW_PURGE}: {n_missing}/{len(aligned)} rows have no "
+                f"label_end, so their labels cannot be shown to close before the next window."
+            )
+        return aligned
+
+    @staticmethod
     def _assert_window_purged(
         *,
         train_dates: pd.Index,
         val_es_dates: pd.Index,
         val_cal_dates: pd.Index,
+        train_label_end: pd.Index,
+        val_es_label_end: pd.Index,
+        val_cal_label_end: pd.Index,
         val_start: pd.Timestamp,
         test_start: pd.Timestamp,
         embargo: pd.Timedelta,
@@ -1867,21 +2004,30 @@ class EquitiesModelTrainer:
         """Post-condition of ``window_purge_v1``: check both seams, or raise.
 
         Checked against the window boundaries, independently of the masks that built
-        the split: no train row dated at/after ``val_start - embargo`` and no val_es or
-        val_cal row dated at/after ``test_start - embargo``. A row ON a cut is a leak:
-        its label window closes exactly on the next window's start. Runs on the
-        PRE-purge val_cal, so the val_cal filter cannot hide a window that leaked.
+        the split, two ways:
 
-        It checks the rows against ``embargo``, not against each label's own window, so
-        it catches a split that did not apply E and cannot catch an E that is too
-        short. E = 370 is the label window measured at h=252, which bounds h <= 252;
-        ``_purge_embargo_calendar_days`` refuses any longer h, so no unmeasured E
-        reaches this check.
+        - the structural cut: no train row dated at/after ``val_start - embargo`` and
+          no val_es or val_cal row dated at/after ``test_start - embargo``;
+        - each row's own label end (the TRUE post-condition): no train row whose
+          label_end is at/after ``val_start`` and no val_es or val_cal row whose
+          label_end is at/after ``test_start``. A missing label end (NaT) or a
+          label-end index that does not match its rows fails closed.
+
+        A row ON a cut is a leak: its label closes exactly on the next window's start.
+        Runs on the PRE-purge val_cal, so the val_cal filter cannot hide a window that
+        leaked. The label-end check does not depend on E being long enough: a ticker
+        with missing bars whose label outruns E (gmk's MTD spans 371 days over 252
+        bars, against E = 370) is caught here whatever E is.
         """
         seams = (
             ("train", train_dates, val_start - embargo, "val_start"),
             ("val_es", val_es_dates, test_start - embargo, "test_start"),
             ("val_cal", val_cal_dates, test_start - embargo, "test_start"),
+        )
+        label_seams = (
+            ("train", train_dates, train_label_end, val_start, "val_start"),
+            ("val_es", val_es_dates, val_es_label_end, test_start, "test_start"),
+            ("val_cal", val_cal_dates, val_cal_label_end, test_start, "test_start"),
         )
         for name, dates, cutoff, boundary in seams:
             n_leaked = int((dates >= cutoff).sum())
@@ -1893,6 +2039,24 @@ class EquitiesModelTrainer:
                     f"forward-return label windows reach into the next window (latest "
                     f"{pd.Timestamp(dates.max()).isoformat()}). A purge that cannot verify "
                     f"its own effect must not report success."
+                )
+        for name, dates, ends, boundary_at, boundary in label_seams:
+            ends = pd.DatetimeIndex(ends)
+            if len(ends) != len(dates) or bool(ends.isna().any()):
+                raise PurgeInfeasibleError(
+                    f"window purge cannot verify {name}: {len(ends)} label-end dates for "
+                    f"{len(dates)} rows, {int(ends.isna().sum())} missing. A row whose "
+                    f"label end is unknown cannot be shown to close before {boundary}."
+                )
+            n_late = int((ends >= boundary_at).sum())
+            if n_late:
+                raise PurgeInfeasibleError(
+                    f"window purge did NOT take effect on {name}: {n_late}/{len(ends)} "
+                    f"rows carry a label that closes at/after {boundary}="
+                    f"{pd.Timestamp(boundary_at).isoformat()} (latest label end "
+                    f"{pd.Timestamp(ends.max()).isoformat()}), so they read the next "
+                    f"window's prices. A purge that cannot verify its own effect must not "
+                    f"report success."
                 )
 
     def _purge_embargo_calendar_days(self) -> int:
@@ -1908,14 +2072,17 @@ class EquitiesModelTrainer:
         5 trading days ~= 7 calendar; ceil via integer arithmetic.
         ``purge_embargo_days`` overrides for experiments.
 
-        Under ``window_purge_v1`` the embargo is floored at
-        ``WINDOW_PURGE_MIN_EMBARGO_DAYS`` (370), at every seam including the CPCV
-        folds: 370 calendar days is the longest 252-trading-day label window measured
-        (the formula gives 353), and the longest window grows with h, so 370 bounds
-        every h <= 252. Above ``WINDOW_PURGE_MEASURED_HORIZON_DAYS`` (252) the label
-        window is unmeasured and this REFUSES: no E is returned for a horizon nothing
-        bounds (370 scaled by h was measured short at 90 of h=1..759). An explicit
-        ``purge_embargo_days`` below 370 is refused, not silently raised.
+        Under ``window_purge_v1``, E = max(purge_embargo_days if set else the formula,
+        ``WINDOW_PURGE_MIN_EMBARGO_DAYS``), at every seam including the CPCV folds:
+        unset gives 370 for h <= 252 (the formula gives 353 at h=252), an explicit
+        value >= 370 is used as given, and an explicit value below 370 is refused, not
+        silently raised. 370 is the longest 252-bar span on gmk's SPY calendar. It is
+        the structural cut, NOT a bound on every label: labels close ``horizon`` bars
+        later on their own ticker, and a ticker with missing bars spans longer (all 455
+        tickers on gmk, 2020-07..2026-10-14: max 371 days, MTD, 8 start dates). The
+        walk-forward split's guarantee is its per-row label-end purge; the CPCV folds
+        purge on E only. Above ``WINDOW_PURGE_MEASURED_HORIZON_DAYS`` (252) this
+        REFUSES (370 scaled by h was measured short on SPY at 90 of h=1..759).
         """
         cfg = self.config
         horizon_td = max(1, int(cfg.target_horizon_days))
@@ -1944,10 +2111,10 @@ class EquitiesModelTrainer:
                 raise ValueError(
                     f"window_purge requires purge_embargo_days >= {measured} (got "
                     f"{cfg.purge_embargo_days}) at target_horizon_days={horizon_td}: "
-                    f"{measured} calendar days is the longest {at}-trading-day label "
-                    f"window measured, which bounds every h <= {at}, and the window "
-                    f"purge exists to clean it. Leave purge_embargo_days unset to use "
-                    f"max(formula, {measured})."
+                    f"{measured} calendar days is the longest {at}-bar span on gmk's SPY "
+                    f"calendar, the window purge's structural cut. Leave "
+                    f"purge_embargo_days unset to use max(formula, {measured}), or set "
+                    f"it >= {measured} to use it as given."
                 )
             embargo_days = max(embargo_days, measured)
         return int(embargo_days)
@@ -2676,6 +2843,19 @@ class EquitiesModelTrainer:
             # same config), so one val_years under another E is another split.
             "expanding_window": bool(self.config.expanding_window),
             "purge_embargo_days_effective": self._purge_embargo_calendar_days(),
+            # ON only (OFF's keys are unchanged): the rows the per-row label-end purge
+            # removed BEYOND the E cut, {"train": n, "val": n}, or None when no split ran
+            # on this trainer. A count, not split geometry: the gate's fingerprint does
+            # not read it.
+            **(
+                {
+                    "window_purge_label_end_dropped": getattr(
+                        self, "_window_purge_label_end_dropped", None
+                    )
+                }
+                if split_algorithm_for(self.config) == SPLIT_ALGORITHM_WINDOW_PURGE
+                else {}
+            ),
             "xgb_params": self.config.xgb_params,
             "n_estimators": self.config.n_estimators,
             "use_boruta": self.config.use_boruta,
