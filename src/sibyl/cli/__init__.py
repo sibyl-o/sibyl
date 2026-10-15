@@ -526,8 +526,10 @@ def train(
             "Equities only (refused for any other target): the window-level walk-forward "
             "purge (split_algorithm window_purge_v1). The whole validation window ends E "
             "= 370 days before the test window (the longest 252-bar span on gmk's SPY "
-            "calendar), and every row whose own label closes at or after the next "
-            "window's start is dropped too (a ticker with missing bars spans longer). A "
+            "calendar). Every row whose effective label end (the latest label end on "
+            "its date, since targets are ranked per date across tickers) is at or "
+            "after the next window's start is dropped too (a ticker with missing bars "
+            "spans longer). CPCV/PBO folds still purge on E only. A "
             "--horizon or --horizons entry above 252 is refused. A different split from "
             "the default, not comparable to a bar measured without it. Off by default."
         ),

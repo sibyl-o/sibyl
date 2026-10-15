@@ -8,8 +8,11 @@ validation window E days before test_start (E >= 370, the longest 252-bar span o
 SPY calendar), and train still ends E days before val_start. E is the structural cut
 only: labels close 252 bars later on their OWN ticker, and a ticker with missing bars
 spans longer (all 455 tickers on gmk: max 371 days, MTD, 8 start dates). So each row's
-own label end is purged against both boundaries too (fold-3), and that is the
-post-condition. Above h=252 the window purge refuses (fold-2), and so does a
+label end is purged against both boundaries too (fold-3), and checked by the
+post-condition. Because every target is formed per date across the cross-section, the
+end the build hands the split ON is the EFFECTIVE one, the per-date max (fold-4); the
+split tests below feed it explicit ends. Above h=252 the window purge refuses (fold-2),
+and so does a
 multi-horizon sibling above 252 (fold-3).
 
 Every size below is measured on the REAL date distribution of gmk's 2026-10-12 training
@@ -781,8 +784,9 @@ def test_the_split_branch_the_floor_and_the_stamp_read_one_selector() -> None:
     assert readers == ["cfg", "config"], readers  # sibling carry; the selector itself
     assert "window_purge=cfg.window_purge" in src
     # def + floor + split branch + metadata stamp + the ON-only label-end stamp + the
-    # up-front multi-horizon refusal
-    assert src.count("split_algorithm_for(") == 6
+    # up-front multi-horizon refusal + the build's effective label end and its factor
+    # window (fold-4)
+    assert src.count("split_algorithm_for(") == 8
 
 
 # --------------------------------------------------------------------------- #
@@ -1253,3 +1257,358 @@ def test_train_refuses_a_sibling_above_252_before_loading_data(monkeypatch, sibl
 def test_train_accepts_siblings_it_can_purge(monkeypatch, overrides) -> None:
     with pytest.raises(_ReachedStore):
         _train_until_the_store(monkeypatch, **overrides)
+
+
+# --------------------------------------------------------------------------- #
+#  Fold-4: the purge reads the EFFECTIVE label end (per-date max)              #
+# --------------------------------------------------------------------------- #
+#
+# Every equities target is formed per DATE across the cross-section, on the full
+# panel, before the split (`build_regression_target`: per-date sector median, winsor
+# quantiles and percentile rank; binary: the per-date median). So a kept row's TARGET
+# reads its same-date peers' labels, and a peer whose label outruns E (gmk's MTD) leaks
+# into it through the transform even when the row's own label closes in time. Fold-3
+# purged on the own label end only: on the panel below, changing only MTD's closes
+# dated >= val_start moved 13 of 186 kept cross_sectional train targets.
+
+
+def _xs_bars() -> dict[str, pd.DatetimeIndex]:
+    """A, B and C trade every weekday; MTD misses 30 weekdays in every 126 (its 252-bar
+    labels outrun E). Tz-aware UTC bars, as the price store serves them."""
+    days = pd.bdate_range("2014-01-01", "2025-10-06", tz="UTC")
+    keep = np.array([(i % 126) >= 30 for i in range(len(days))])
+    return {"A": days, "B": days, "C": days, "MTD": days[keep]}
+
+
+_XS_BARS = _xs_bars()
+_rng = np.random.default_rng(0)
+# A distinct close per bar (a random walk), so a label read off the wrong bar is visible.
+_XS_PATHS = {t: 50 * np.exp(np.cumsum(_rng.normal(0, 0.02, len(d)))) for t, d in _XS_BARS.items()}
+
+
+class _PathStore:
+    """Random-walk closes; optionally ``bump_ticker``'s closes dated >= ``bump_from`` x10."""
+
+    def __init__(self, bars, paths, bump_ticker=None, bump_from=None) -> None:
+        self._bars, self._paths = bars, paths
+        self._bump_ticker, self._bump_from = bump_ticker, bump_from
+
+    def load_prices(self, ticker: str) -> pd.DataFrame:
+        d = self._bars[ticker]
+        c = self._paths[ticker].copy()
+        if ticker == self._bump_ticker and self._bump_from is not None:
+            c[np.asarray(d >= self._bump_from)] *= 10.0
+        return pd.DataFrame({"date": d, "close": c})
+
+
+def _stub_rows(mp: pytest.MonkeyPatch) -> None:
+    """Stub feature-row assembly and feature injection only, as `gappy_panel` does; the
+    label, label_end and target build run for real."""
+    import sibyl.domains.equities.equity_feature_assembly as efa
+    import sibyl.learning.feature_injection as fi
+
+    class _Injected:
+        injected: list[str] = []
+
+    mp.setattr(efa, "build_shared_context", lambda store, config: {})
+    mp.setattr(efa, "build_peer_context", lambda store, tickers: {})
+    mp.setattr(efa, "load_ticker_frames", lambda store, ticker: {})
+    mp.setattr(efa, "flush_gkx_failure_summary", lambda: None)
+    mp.setattr(efa, "build_feature_row", lambda *a, **k: {"f1": 1.0, "f2": 2.0})
+    mp.setattr(fi, "inject_adopted_features", lambda df, domain: (df, _Injected()))
+
+
+_XS_CACHE: dict = {}
+
+
+def _xs_build(mode: str, *, window_purge: bool = True, bump_from=None):
+    """(trainer, feature_df, target) through the REAL `_build_feature_matrix` (cached)."""
+    key = (mode, window_purge, None if bump_from is None else bump_from.isoformat())
+    if key not in _XS_CACHE:
+        mp = pytest.MonkeyPatch()
+        _stub_rows(mp)
+        try:
+            cfg = EquitiesTrainerConfig(
+                mode=mode, target_horizon_days=252, val_years=3, window_purge=window_purge
+            )
+            t = EquitiesModelTrainer(cfg)
+            store = _PathStore(_XS_BARS, _XS_PATHS, "MTD", bump_from)
+            f, y = t._build_feature_matrix(store, _Universe(sorted(_XS_BARS)))
+        finally:
+            mp.undo()
+        _XS_CACHE[key] = (t, f, y)
+    return _XS_CACHE[key]
+
+
+def _xs_bounds(trainer, feature_df):
+    dates = feature_df.index.get_level_values("date")
+    test_start = dates.max() - pd.Timedelta(days=trainer.config.test_months * 30)
+    e = pd.Timedelta(days=trainer._purge_embargo_calendar_days())
+    val_start = test_start - e - pd.Timedelta(days=365 * trainer.config.val_years)
+    return val_start, test_start
+
+
+def _xs_split(trainer, feature_df, target, label_end):
+    t = _trainer(trainer.config)
+    return t, t._walk_forward_split(feature_df, target, label_end=label_end)
+
+
+@pytest.mark.parametrize("seam", ["val_start", "test_start"])
+@pytest.mark.parametrize("mode", ["cross_sectional", "binary"])
+def test_on_no_kept_target_reads_a_purged_peers_prices(mode, seam) -> None:
+    """THE fold-4 pin, in the review probe's shape: under ON, change ONLY MTD's closes
+    dated >= the boundary, rebuild through the real target build, split again. No kept
+    train row's TARGET may change (and, at test_start, no kept val row's)."""
+    t0, f0, y0 = _xs_build(mode)
+    val_start, test_start = _xs_bounds(t0, f0)
+    boundary = val_start if seam == "val_start" else test_start
+    t1, f1, y1 = _xs_build(mode, bump_from=boundary)
+    assert f0.equals(f1)  # features never read a price; only labels move
+    # Not vacuous: the bump reaches the targets the purge must keep away from.
+    assert int((y0 != y1).sum()) > 0
+
+    s0, out0 = _xs_split(t0, f0, y0, t0._label_end)
+    s1, out1 = _xs_split(t1, f1, y1, t1._label_end)
+    assert s0._window_purge_label_end_dropped == s1._window_purge_label_end_dropped
+    checked = [("train", 0, 4)]
+    if seam == "test_start":
+        checked += [("val_es", 1, 5), ("val_cal", 2, 6)]
+    for name, xi, yi in checked:
+        assert out0[xi].index.equals(out1[xi].index), name
+        assert len(out0[yi]) > 0, name
+        moved = out0[yi].index[(out0[yi] - out1[yi]).abs().to_numpy() > 1e-12]
+        assert len(moved) == 0, (
+            f"{len(moved)} of {len(out0[yi])} kept {name} targets read MTD prices dated "
+            f">= {seam}, e.g. {list(moved[:3])}"
+        )
+
+
+@pytest.mark.parametrize("mode", ["cross_sectional", "binary"])
+def test_on_a_peer_dropped_before_the_split_still_counts(mode) -> None:
+    """The effective end is taken on the panel the target was built from, BEFORE any
+    row subset: drop MTD after the build (as the quality gate or data_end_date clip
+    would, through `train()`'s lockstep subset) and its label still purges its date."""
+    t0, f0, y0 = _xs_build(mode)
+    val_start, _ts = _xs_bounds(t0, f0)
+    t1, f1, y1 = _xs_build(mode, bump_from=val_start)
+    keep = f0.index.get_level_values("ticker") != "MTD"
+    outs = []
+    for built, f, y in ((t0, f0, y0), (t1, f1, y1)):
+        t = _trainer(built.config)  # never mutate the cached build
+        t._label_end = built._label_end.copy()  # the build's full-panel series
+        t._keep_label_end_rows(f.index[keep])
+        assert t._label_end.index.equals(f.index[keep])
+        outs.append(_xs_split(t, f[keep], y[keep], t._label_end)[1])
+    y_train0, y_train1 = outs[0][4], outs[1][4]
+    assert y_train0.index.equals(y_train1.index) and len(y_train0) > 0
+    assert not ((y_train0 - y_train1).abs() > 1e-12).any()
+
+
+def test_on_label_end_is_the_per_date_max_of_the_own_label_end() -> None:
+    """ON: `_label_end` is exactly the per-date max of OFF's own label end. OFF: the own
+    label end, and ON changes nothing else the build returns (rows, features, target)."""
+    for mode in ("cross_sectional", "binary"):
+        t_off, f_off, y_off = _xs_build(mode, window_purge=False)
+        t_on, f_on, y_on = _xs_build(mode)
+        assert f_on.equals(f_off) and y_on.equals(y_off)
+        own = t_off._label_end
+        assert own.index.equals(f_off.index)
+        expected = own.groupby(level="date").transform("max")
+        assert t_on._label_end.index.equals(f_on.index)
+        assert (t_on._label_end == expected).all()
+        # The two differ: MTD's longer labels lift its full-calendar peers' ends.
+        assert int((t_on._label_end != own).sum()) > 0
+        on_mtd = t_on._label_end.xs("MTD", level="ticker")
+        assert (on_mtd == own.xs("MTD", level="ticker")).all()
+
+
+def test_fwd_return_reads_the_close_on_the_label_end_bar() -> None:
+    """Ties label_end to the bar the target actually reads: per row, the forward return
+    handed to the target build is close[label_end] / close[date] - 1 on the row's OWN
+    ticker, on the gappy panel with a distinct close per bar."""
+    import sibyl.domains.equities.cross_sectional as xs
+
+    bars = _gappy_bars()
+    bars = {t: d.tz_localize("UTC") for t, d in bars.items()}
+    rng = np.random.default_rng(1)
+    paths = {t: 50 * np.exp(np.cumsum(rng.normal(0, 0.02, len(d)))) for t, d in bars.items()}
+    seen: list[pd.DataFrame] = []
+    real = xs.build_regression_target
+
+    def spy(returns, *a, **k):
+        seen.append(returns.copy())
+        return real(returns, *a, **k)
+
+    mp = pytest.MonkeyPatch()
+    _stub_rows(mp)
+    mp.setattr(xs, "build_regression_target", spy)
+    try:
+        t = EquitiesModelTrainer(
+            EquitiesTrainerConfig(mode="cross_sectional", target_horizon_days=252)
+        )
+        t._build_feature_matrix(_PathStore(bars, paths), _Universe(sorted(bars)))
+    finally:
+        mp.undo()
+    assert len(seen) == 1
+    got = seen[0]
+    ends = t._label_end  # OFF: each row's own label end
+    assert len(got) == len(ends)
+    keys = pd.MultiIndex.from_arrays([got["ticker"], got["date"]])
+    own_end = ends.reindex(keys).to_numpy()
+    for ticker in bars:
+        close = pd.Series(paths[ticker], index=bars[ticker])
+        m = (got["ticker"] == ticker).to_numpy()
+        want = (
+            close.reindex(pd.DatetimeIndex(own_end[m])).to_numpy()
+            / close.reindex(pd.DatetimeIndex(got["date"][m])).to_numpy()
+            - 1.0
+        )
+        np.testing.assert_allclose(got["fwd_return"].to_numpy()[m], want, rtol=1e-12)
+
+
+class _SplitReached(Exception):
+    pass
+
+
+def test_train_hands_the_split_the_trainers_label_end(monkeypatch) -> None:
+    """`train()` passes `_walk_forward_split` the trainer's own `_label_end` object, after
+    subsetting it in lockstep with the data_end_date clip and the quality gate."""
+    import sibyl.domains.equities.data.store as store_mod
+    import sibyl.domains.equities.data.universe as universe_mod
+
+    monkeypatch.setattr(store_mod, "EquityDataStore", lambda *a, **k: object())
+    monkeypatch.setattr(universe_mod, "EquityUniverse", lambda *a, **k: object())
+    dates = pd.date_range("2020-01-06", periods=40, freq="7D", tz="UTC")
+    idx = pd.MultiIndex.from_product([list("ABCDE"), dates], names=["ticker", "date"])
+    rng = np.random.default_rng(2)
+    feature_df = pd.DataFrame(
+        {"f1": rng.normal(size=len(idx)), "quality_composite": rng.normal(size=len(idx))},
+        index=idx,
+    )
+    target = pd.Series(rng.uniform(size=len(idx)), index=idx)
+    cfg = EquitiesTrainerConfig(
+        **_RECIPE,
+        window_purge=True,
+        min_samples=10,
+        quality_gate_pct=0.2,
+        data_end_date=str(dates[30].date()),
+    )
+    trainer = EquitiesModelTrainer(cfg)
+    built = pd.Series(idx.get_level_values("date") + pd.Timedelta(days=365), index=idx)
+
+    def build(*_a, **_k):
+        trainer._label_end = built
+        return feature_df, target
+
+    seen: dict = {}
+
+    def split(fdf, tgt, *, label_end=None):
+        seen.update(fdf=fdf, label_end=label_end)
+        raise _SplitReached
+
+    monkeypatch.setattr(trainer, "_build_feature_matrix", build)
+    monkeypatch.setattr(trainer, "_walk_forward_split", split)
+    with pytest.raises(_SplitReached):
+        trainer.train()
+    assert seen["label_end"] is not None
+    assert seen["label_end"] is trainer._label_end
+    assert seen["label_end"].index.equals(seen["fdf"].index)
+    assert len(seen["fdf"]) < len(feature_df)  # both subsets actually ran
+    assert (seen["label_end"] == built.reindex(seen["fdf"].index)).all()
+
+
+def test_on_refuses_a_label_end_with_stale_extra_keys(replica) -> None:
+    """A label_end carrying keys the feature rows do not have came from another panel
+    (or missed a subset): refused, not silently dropped by the reindex."""
+    feature_df, target = replica
+    ends = _ends(feature_df)
+    stale = pd.Series(
+        [ends.iloc[0]],
+        index=pd.MultiIndex.from_tuples(
+            [("STALE", feature_df.index[0][1])], names=["ticker", "date"]
+        ),
+    )
+    cfg = EquitiesTrainerConfig(**_RECIPE, val_years=1, window_purge=True)
+    with pytest.raises(PurgeInfeasibleError, match=r"1 label_end key\(s\) .*no feature row"):
+        _trainer(cfg)._walk_forward_split(feature_df, target, label_end=pd.concat([ends, stale]))
+
+
+def test_factor_window_end_matches_the_residualization_slice() -> None:
+    """`_factor_window_end` names the last session of exactly the slice
+    `residualize_with_betas` compounds, `factors.loc[dt_day:].iloc[1 : h + 1]`, on a
+    factor index that MISSES sessions (where it closes later than the exchange's)."""
+    from sibyl.civil import Basis, civil_day_index
+    from sibyl.domains.equities.trainer import _factor_window_end
+
+    sessions = pd.bdate_range("2019-01-01", "2021-12-31")
+    fidx = sessions[np.array([(i % 50) >= 5 for i in range(len(sessions))])]
+    h = 21
+    row_dates = pd.Series(
+        pd.DatetimeIndex(
+            [sessions[0], sessions[3], sessions[100], sessions[-30], sessions[-2], sessions[-1]]
+        )
+        .tz_localize("America/New_York")
+        .tz_convert("UTC")
+    )
+    got = _factor_window_end(row_dates, fidx, h)
+    civil = civil_day_index(pd.DatetimeIndex(fidx), Basis.NYSE_SESSION)
+    factors = pd.Series(np.arange(len(civil)), index=civil)
+    days = civil_day_index(pd.DatetimeIndex(row_dates), Basis.NYSE_SESSION)
+    for i, d in enumerate(days):
+        window = factors.loc[d:].iloc[1 : h + 1]
+        if window.empty:
+            assert pd.isna(got.iloc[i])
+        else:
+            assert got.iloc[i] == window.index[-1].tz_convert("UTC"), d
+    assert pd.isna(got.iloc[-1])  # the last session has no forward window
+    # On the gappy index the window closes later than h exchange sessions would.
+    third = sessions.get_loc(pd.Timestamp(row_dates.iloc[2]).tz_convert(None).normalize())
+    assert got.iloc[2] > sessions[third + h].tz_localize("America/New_York").tz_convert("UTC")
+
+
+def test_on_residualization_window_joins_the_effective_label_end(monkeypatch) -> None:
+    """ON with residualize_target: a factor frame missing sessions makes the factor
+    window close after every same-date label, and the effective end covers it."""
+    import sibyl.domains.equities.data.factor_fetcher as ff
+    from sibyl.domains.equities.trainer import _factor_window_end
+
+    bars = {t: _XS_BARS[t] for t in ("A", "B", "C")}
+    sessions = pd.bdate_range("2014-01-01", "2025-10-06")
+    gappy = sessions[np.array([(i % 126) >= 30 for i in range(len(sessions))])]
+    rng = np.random.default_rng(3)
+    factor_df = pd.DataFrame(
+        rng.normal(0, 0.01, (len(gappy), 4)), index=gappy, columns=["Mkt-RF", "SMB", "HML", "RF"]
+    )
+
+    class _Fetcher:
+        def __init__(self, *a, **k) -> None:
+            pass
+
+        def get_factors(self, **_k):
+            return factor_df
+
+    monkeypatch.setattr(ff, "FactorReturnFetcher", _Fetcher)
+    _stub_rows(monkeypatch)
+    out = {}
+    for wp in (False, True):
+        cfg = EquitiesTrainerConfig(
+            mode="cross_sectional",
+            target_horizon_days=252,
+            residualize_target=True,
+            window_purge=wp,
+            vol_adjust=False,
+        )
+        t = EquitiesModelTrainer(cfg)
+        f, y = t._build_feature_matrix(_PathStore(bars, _XS_PATHS), _Universe(sorted(bars)))
+        out[wp] = (t, f, y)
+    t_off, f_off, y_off = out[False]
+    t_on, f_on, y_on = out[True]
+    assert f_on.equals(f_off) and y_on.equals(y_off)  # ON moves only `_label_end`
+    dates = pd.Series(f_on.index.get_level_values("date"), index=f_on.index)
+    fend = _factor_window_end(dates, factor_df.index, 252)
+    own_max = t_off._label_end.groupby(level="date").transform("max")
+    assert (fend > own_max).any()  # the gappy factor window outruns every label
+    eff = t_on._label_end
+    assert ((eff >= fend) | fend.isna()).all()
+    assert (eff >= own_max).all()
+    assert (eff == fend.where(fend > own_max, own_max).groupby(level="date").transform("max")).all()
