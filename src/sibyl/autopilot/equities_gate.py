@@ -29,12 +29,24 @@ IC bar, and the comparison is refused unless the candidate's validation window
 (`metrics.gate_bar_val_years`). The bar recorded no geometry when this landed, so
 until it is re-measured under the candidate's `--val-years` and labelled, the
 weekly retrain REJECTs with that reason rather than mislabelling a candidate.
+
+THE GEOMETRY IS A FINGERPRINT, NOT ONE FIELD (2026-10-15). `val_years` was the only
+part of the split this gate could see; a review found it "cannot see test_months,
+train_years, purge/embargo or horizon", so a candidate trained with another test
+window, training window or label horizon would have been divided by a bar measured
+under a different geometry. The bar now also records `gate_bar_test_months`,
+`gate_bar_train_years`, `gate_bar_target_horizon_days` and
+`gate_bar_split_algorithm`, and each must EQUAL the candidate's top-level field.
+These checks run after every earlier refusal, so the shipped bar still REJECTs with
+the `val_years` reason first.
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 #: A candidate must reach this fraction of the bar's rank IC AND, separately, of
@@ -50,6 +62,11 @@ class GateDecision:
     bar, or the artifact standing in for it), not necessarily the deployed
     artifact's own numbers. ``ratio`` is the IC ratio, ``ir_ratio`` the IR one; a
     decision that refused before dividing carries neither.
+
+    ``split_geometry`` is the rest of the fingerprint the two sides were compared
+    under, as ``(field, value)`` pairs in check order. It is ONE value per field
+    because a decision that carries it has already required the bar's and the
+    candidate's to be equal; a refusal carries ``None``.
     """
 
     promote: bool
@@ -63,6 +80,7 @@ class GateDecision:
     ir_ratio: float | None = None
     new_val_years: int | None = None
     bar_val_years: int | None = None
+    split_geometry: tuple[tuple[str, int | str], ...] | None = None
 
     def render(self) -> str:
         """The two lines the shell wrapper greps for.
@@ -80,6 +98,8 @@ class GateDecision:
                 f"ir_ratio={self.ir_ratio:.2%}  basis={self.basis}  "
                 f"new_val_years={self.new_val_years}  bar_val_years={self.bar_val_years}"
             )
+            for field, value in self.split_geometry or ():
+                head = f"{head}  {field}={value}"
             if self.reason:
                 head = f"{head}  — {self.reason}"
         return f"{head}\nPROMOTION_DECISION={'PROMOTE' if self.promote else 'REJECT'}"
@@ -162,19 +182,86 @@ def _invalid_val_years_reason(value: Any) -> str:
     a boolean, a float, a string or a non-positive count is refused before it is
     compared, the same validity-before-equality rule the basis labels follow.
     """
+    return _invalid_whole_count_reason(value, unit="years", window="validation window")
+
+
+def _invalid_whole_count_reason(value: Any, *, unit: str, window: str) -> str:
+    """Why ``value`` is not a positive whole number of ``unit``, or "".
+
+    THE ONE LADDER for every integer part of the split geometry — `val_years`
+    and the fingerprint's `test_months`, `train_years` and `target_horizon_days`
+    — so they cannot drift on what counts as a count. A boolean is an ``int``
+    subclass (``True == 1``), a float equals its integer (``12.0 == 12``), and
+    either would pass the EQUALITY that follows; both are refused here first.
+    """
     if isinstance(value, bool):
-        return "a boolean is not a number of years"
+        return f"a boolean is not a number of {unit}"
     if not isinstance(value, int):
-        return f"not a whole number of years ({type(value).__name__})"
+        return f"not a whole number of {unit} ({type(value).__name__})"
     if value < 1:
-        return f"{value} years is not a validation window"
+        return f"{value} {unit} is not a {window}"
     return ""
+
+
+def _invalid_split_algorithm_reason(value: Any) -> str:
+    """Why ``value`` is not a usable split-algorithm label, or "".
+
+    The label is compared by EQUALITY, so — as for the basis labels — it has to
+    be text with content: a non-string, a blank, or a placeholder that matches
+    itself on both sides is refused before it is compared. The comparison
+    itself is EXACT (no case-folding or stripping): two spellings are two
+    records, and treating them as one is a guess about what either side meant.
+
+    No allowlist, unlike `basis`: the producer constant lives in the trainer
+    (the window-purge change stamps it), and this module binds to the trainer
+    only lazily; equality with a bar recorded at a reviewed re-measure is the
+    check.
+    """
+    if not isinstance(value, str):
+        return (
+            f"not a string ({type(value).__name__}) — a split label has to be text a "
+            "program can compare"
+        )
+    label = value.strip()
+    if not label:
+        return "blank — a blank label records nothing"
+    if label.casefold() in _SENTINEL_BASES:
+        return (
+            "a placeholder, not a split algorithm — a sentinel that matches on both "
+            "sides satisfies the equality while recording nothing"
+        )
+    return ""
+
+
+#: The split-geometry fingerprint beyond `val_years`, in the order `decide()` checks
+#: it, each with its validator. The candidate records each as a top-level field
+#: (`trainer.py` stamps `test_months`, `train_years` and `target_horizon_days` from
+#: its config; `split_algorithm` comes with the window-purge change). A recipe bar
+#: records `metrics.gate_bar_<field>`; on the artifact fallback, the artifact's own
+#: top-level `<field>` stands in, exactly as its `val_years` does.
+#:
+#: NOT in it, because no producer stamps them yet: the purge embargo
+#: (`purge_embargo_days` overrides the horizon-derived default) and
+#: `expanding_window` (which makes `train_years` inert). Adding either here before
+#: the trainer writes it would refuse every candidate forever.
+_SPLIT_GEOMETRY: dict[str, Callable[[Any], str]] = {
+    "test_months": partial(_invalid_whole_count_reason, unit="months", window="test window"),
+    "train_years": partial(_invalid_whole_count_reason, unit="years", window="training window"),
+    "target_horizon_days": partial(
+        _invalid_whole_count_reason, unit="trading days", window="label horizon"
+    ),
+    "split_algorithm": _invalid_split_algorithm_reason,
+}
+#: The fingerprint's field names, in check order — what a bar re-measure must record
+#: as `gate_bar_<field>` beside `gate_bar_val_years`.
+SPLIT_GEOMETRY_FIELDS: tuple[str, ...] = tuple(_SPLIT_GEOMETRY)
 
 
 #: Labels that LOOK like a recorded basis and record nothing. Every provenance
 #: check below is an EQUALITY, so a sentinel that matches on both sides — or on
 #: all three fields — satisfies all of them while saying nothing about how either
-#: number was measured. Compared case-folded and stripped.
+#: number was measured. Compared case-folded and stripped. The split-algorithm
+#: label (`_invalid_split_algorithm_reason`) is refused on the same list.
 #:
 #: This denylist is a DIAGNOSTIC, not the safety net. It cannot be exhaustive (no
 #: denylist can be), and the thing that actually fails closed is the ALLOWLIST —
@@ -504,7 +591,16 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
       ``metrics.gate_bar_val_years`` (on the fallback, the artifact's top-level
       ``val_years``), the candidate's is its top-level ``val_years``. The
       incumbent's own top-level ``val_years`` is the deployed artifact's and is
-      never read as a recipe bar's.
+      never read as a recipe bar's;
+    * the rest of the split-geometry fingerprint (``SPLIT_GEOMETRY_FIELDS``:
+      ``test_months``, ``train_years``, ``target_horizon_days``,
+      ``split_algorithm``), field by field in that order and AFTER every check
+      above: absent on either side (the bar first), invalid (the integers must be
+      positive whole numbers, the algorithm a non-blank, non-placeholder string),
+      or not EXACTLY equal. The bar's is ``metrics.gate_bar_<field>`` (on the
+      fallback, the artifact's top-level ``<field>``), the candidate's its
+      top-level ``<field>`` — and, as for ``val_years``, the incumbent's own
+      top-level fields are never read as a recipe bar's.
 
     PROMOTE requires BOTH ``new_ic / bar_ic`` and ``new_ir / bar_ir`` to reach
     ``PROMOTE_RATIO``; a decision that falls short names which.
@@ -871,6 +967,57 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
             ),
         )
 
+    # THE REST OF THE SPLIT GEOMETRY. `val_years` was the only part of the split
+    # this gate could see, so a candidate fit under another test window, training
+    # window, label horizon or split algorithm would have been divided by a bar
+    # measured under a different geometry (the 2026-10-14 review). Each field is
+    # compared like `val_years` — same source rule (recipe label, or the artifact's
+    # own top-level field on the fallback), absence is not agreement, validity
+    # before equality — and the block is APPENDED here, after every earlier
+    # refusal, so each of those keeps its reason and its place.
+    matched: list[tuple[str, int | str]] = []
+    for field, invalid_reason in _SPLIT_GEOMETRY.items():
+        if gate_bar is None:
+            bar_field, bar_raw = field, prod_meta.get(field)
+        else:
+            bar_field, bar_raw = f"metrics.gate_bar_{field}", m.get(f"gate_bar_{field}")
+        new_raw = new_meta.get(field)
+        if bar_raw is None:
+            return GateDecision(
+                promote=False,
+                reason=(
+                    f"the bar records no {field} ({bar_field} is absent) — re-measure "
+                    f"the recipe under the candidate's {field} ({new_raw!r}) and record "
+                    f"gate_bar_{field}"
+                ),
+            )
+        if new_raw is None:
+            return GateDecision(
+                promote=False,
+                reason=(
+                    f"the candidate records no {field} (top-level {field} is absent) — "
+                    "it cannot be shown to share the bar's split geometry"
+                ),
+            )
+        for side, value in ((f"bar {bar_field}", bar_raw), (f"candidate {field}", new_raw)):
+            bad = invalid_reason(value)
+            if bad:
+                return GateDecision(
+                    promote=False,
+                    reason=f"{side}={value!r} is not a split geometry: {bad}",
+                )
+        if bar_raw != new_raw:
+            return GateDecision(
+                promote=False,
+                reason=(
+                    f"SPLIT GEOMETRY MISMATCH bar {bar_field}={bar_raw!r} candidate "
+                    f"{field}={new_raw!r} — the ratios would compare models fit and "
+                    f"scored under different splits; re-measure the recipe under the "
+                    f"candidate's {field} and record gate_bar_{field}"
+                ),
+            )
+        matched.append((field, bar_raw))
+
     # BOTH RATIOS, EACH ON ITS OWN. Neither can carry the other: the 2026-10-12
     # candidate cleared on IC and was half the bar on IR.
     ratio = new_ic / prod_ic
@@ -892,6 +1039,7 @@ def decide(new_meta: dict[str, Any], prod_meta: dict[str, Any]) -> GateDecision:
         ir_ratio=ir_ratio,
         new_val_years=int(new_vy_raw),
         bar_val_years=int(bar_vy_raw),
+        split_geometry=tuple(matched),
     )
 
 

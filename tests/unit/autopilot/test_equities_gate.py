@@ -29,6 +29,29 @@ _IR = 1.88
 #: `val_years` from its config); a recipe bar records it as `gate_bar_val_years`.
 _VAL_YEARS = 3
 
+#: The REST of the split-geometry fingerprint every fixture records by default: the
+#: v7 recipe's 12-month test window, 2-year training window and 252-trading-day
+#: label, plus the split algorithm. `trainer.py` stamps the first three top-level
+#: from its config (the 2026-10-12 vy3 challenger on gmk records 12 / 2 / 252,
+#: read 2026-10-15T06:46:37Z). It does NOT stamp `split_algorithm` at this base: the
+#: sibling window-purge PR adds it, naming the current split `val_cal_purge_v1`. A
+#: fixture carrying it models the trainer AFTER that PR; `_VY3` below is the real
+#: artifact and carries none.
+_TEST_MONTHS = 12
+_TRAIN_YEARS = 2
+_HORIZON = 252
+_SPLIT = "val_cal_purge_v1"
+_INT_GEOMETRY: dict[str, int] = {
+    "test_months": _TEST_MONTHS,
+    "train_years": _TRAIN_YEARS,
+    "target_horizon_days": _HORIZON,
+}
+#: The candidate's (top-level) and the fallback artifact's spelling of the
+#: fingerprint, in the order `decide()` checks it.
+_SPLIT_GEOMETRY: dict[str, object] = {**_INT_GEOMETRY, "split_algorithm": _SPLIT}
+#: The recipe bar's spelling: `metrics.gate_bar_<field>`.
+_BAR_SPLIT_GEOMETRY: dict[str, object] = {f"gate_bar_{k}": v for k, v in _SPLIT_GEOMETRY.items()}
+
 
 def _meta(
     ic: float,
@@ -37,6 +60,7 @@ def _meta(
     provenance: bool = True,
     ir: object = _IR,
     val_years: object = _VAL_YEARS,
+    split_geometry: bool = True,
 ) -> dict:
     """Metadata in the shape `equities/trainer.py` actually writes.
 
@@ -56,6 +80,10 @@ def _meta(
     `provenance=False` returns the un-stamped shape deliberately, for the tests
     that assert what happens when provenance is missing; `ir=None` and
     `val_years=None` omit those fields for the same purpose.
+
+    The rest of the split-geometry fingerprint (`_SPLIT_GEOMETRY`) is stamped
+    top-level too, for the same reason as `val_years`; `split_geometry=False`
+    omits all four, and a test about ONE field pops or rewrites it on the result.
     """
     m: dict = {"rank_ic": ic}
     if ir is not None:
@@ -68,6 +96,8 @@ def _meta(
     meta: dict = {"metrics": m}
     if val_years is not None:
         meta["val_years"] = val_years
+    if split_geometry:
+        meta.update(_SPLIT_GEOMETRY)
     return meta
 
 
@@ -87,6 +117,12 @@ def _recipe_bar(
     ARTIFACT's (v7 was trained at 1), not the bar's, and it is set to 1 on
     purpose: a gate that read it as the bar's geometry would refuse every
     matching candidate below.
+
+    The bar's split-geometry fingerprint (`_BAR_SPLIT_GEOMETRY`) is recorded by
+    default; pass `gate_bar_<field>=...` through `extra` to change one (`None` is
+    absence, as for every gate field). The artifact records NO top-level
+    fingerprint here, so a gate that read the artifact's fields as the recipe
+    bar's would find none and refuse every matching candidate below.
     """
     m: dict = {
         "rank_ic": artifact_ic,
@@ -96,6 +132,7 @@ def _recipe_bar(
         "gate_bar_basis": _BASIS,
         "artifact_trained_on_basis": "per_ticker_phase",
         "artifact_scored_on_basis": _BASIS,
+        **_BAR_SPLIT_GEOMETRY,
     }
     if bar_ir is not None:
         m["gate_bar_rank_ic_ir"] = bar_ir
@@ -105,23 +142,28 @@ def _recipe_bar(
     return {"metrics": m, "val_years": 1}
 
 
-def _shipped_v7(*, label_val_years: int | None = None) -> dict:
+def _shipped_v7(*, label_val_years: int | None = None, label_split_geometry: bool = False) -> dict:
     """The REAL incumbent metadata from the repo (byte-identical to gmk's, 2026-10-14).
 
-    It records NO `gate_bar_val_years`. `label_val_years` adds one to a COPY, for
-    the tests that ask what the gate does once the bar is re-measured and
-    labelled — an operator decision this change does not make.
+    It records NO `gate_bar_val_years` and none of the split-geometry fingerprint.
+    `label_val_years` / `label_split_geometry` add them to a COPY, for the tests
+    that ask what the gate does once the bar is re-measured and labelled — an
+    operator decision this change does not make.
     """
     repo = Path(__file__).resolve().parents[3]
     prod = json.loads((repo / "models/equities_v7/metadata.json").read_text())
     if label_val_years is not None:
         prod["metrics"]["gate_bar_val_years"] = label_val_years
+    if label_split_geometry:
+        prod["metrics"].update(_BAR_SPLIT_GEOMETRY)
     return prod
 
 
 #: The 2026-10-12 challenger `models/challengers/equities_v7_vy3/metadata.json` on
 #: gmk (the v7 recipe at `--val-years 3`), its gate-relevant fields verbatim. The
-#: old gate printed PROMOTE for it at ratio 98.70% with an IR half the bar's.
+#: old gate printed PROMOTE for it at ratio 98.70% with an IR half the bar's. Its
+#: geometry was re-read on gmk 2026-10-15T06:46:37Z: val_years 3, test_months 12,
+#: train_years 2, target_horizon_days 252, and NO `split_algorithm`.
 _VY3 = {
     "metrics": {
         "rank_ic": 0.05557,
@@ -133,10 +175,15 @@ _VY3 = {
         "artifact_scored_on_basis": _BASIS,
     },
     "val_years": 3,
+    "test_months": 12,
     "train_years": 2,
     "target_horizon_days": 252,
     "model_type": "lambdarank",
 }
+#: The same challenger as the trainer will stamp it once the window-purge PR lands:
+#: plus `split_algorithm` for the split it was actually trained under. Used where a
+#: test needs the incident's NUMBERS to reach the ratios against a labelled bar.
+_VY3_STAMPED = {**_VY3, "split_algorithm": _SPLIT}
 
 
 class _StubClassifier:
@@ -146,7 +193,9 @@ class _StubClassifier:
         Path(path).write_text("{}")
 
 
-def _write_trainer_metadata(tmp_path: Path, *, val_years: int = _VAL_YEARS) -> dict:
+def _write_trainer_metadata(
+    tmp_path: Path, *, val_years: int = _VAL_YEARS, target_horizon_days: int = _HORIZON
+) -> dict:
     """Run the trainer's REAL artifact writer and read back its `metadata.json`.
 
     The producer-side tests asserted on `inspect.getsource(trainer)` substrings,
@@ -159,13 +208,18 @@ def _write_trainer_metadata(tmp_path: Path, *, val_years: int = _VAL_YEARS) -> d
     `metrics` carries `rank_ic_ir` because that is what the cross-sectional
     evaluator hands `_save_artifacts` (it computes `rank_ic`, `rank_ic_std` and
     `rank_ic_ir` together); `val_years` goes into the CONFIG, which is where the
-    trainer stamps the top-level `val_years` from.
+    trainer stamps the top-level `val_years` from. So does `target_horizon_days`,
+    set to the weekly recipe's 252 by default (the config's own default is 21),
+    so the artifact's fingerprint is the one `_meta` candidates carry.
     """
     from sibyl.domains.equities.trainer import EquitiesModelTrainer, EquitiesTrainerConfig
 
     trainer = EquitiesModelTrainer(
         config=EquitiesTrainerConfig(
-            mode="cross_sectional", output_dir=str(tmp_path), val_years=val_years
+            mode="cross_sectional",
+            output_dir=str(tmp_path),
+            val_years=val_years,
+            target_horizon_days=target_horizon_days,
         )
     )
     trainer._save_artifacts(
@@ -349,13 +403,13 @@ class TestTheShippedIncumbent:
         `TestGateOnRecipeReportArtifact.test_the_0563_run_no_longer_clears_its_own_bar`
         for the parity assertion that keeps the withdrawn claim from creeping back.
 
-        REACHABLE ONLY WITH A GEOMETRY LABEL. The shipped bar records no
-        `gate_bar_val_years`, so as shipped the gate refuses every candidate with
-        that reason (`TestValidationGeometry.test_the_SHIPPED_bar_records_no_geometry`).
-        The label here is hypothetical, on a copy; recording a real one means
-        re-measuring the recipe under the candidate's `--val-years`.
+        REACHABLE ONLY WITH GEOMETRY LABELS. The shipped bar records no
+        `gate_bar_val_years` and no split fingerprint, so as shipped the gate
+        refuses every candidate (`TestValidationGeometry.test_the_SHIPPED_bar_records_no_geometry`).
+        The labels here are hypothetical, on a copy; recording real ones means
+        re-measuring the recipe under the candidate's geometry.
         """
-        prod = _shipped_v7(label_val_years=_VAL_YEARS)
+        prod = _shipped_v7(label_val_years=_VAL_YEARS, label_split_geometry=True)
         d = decide(_meta(0.0563, ir=1.88), prod)
         assert d.promote, d.reason
 
@@ -378,7 +432,8 @@ class TestGateOnRecipeReportArtifact:
                 "gate_bar_rank_ic": 0.0563,  # recipe rebaselined — THE BAR
                 "gate_bar_rank_ic_ir": _IR,  # the bar is IC AND IR
                 "gate_bar_basis": _BASIS,  # and the bar states its OWN basis
-                "gate_bar_val_years": _VAL_YEARS,  # and its own geometry
+                "gate_bar_val_years": _VAL_YEARS,
+                **_BAR_SPLIT_GEOMETRY,  # and its own geometry
             }
         }
         # Beats the handicapped artifact but NOT the recipe -> must not promote.
@@ -396,6 +451,7 @@ class TestGateOnRecipeReportArtifact:
                 "gate_bar_rank_ic_ir": _IR,
                 "gate_bar_basis": _BASIS,
                 "gate_bar_val_years": _VAL_YEARS,
+                **_BAR_SPLIT_GEOMETRY,
             }
         }
         assert decide(_meta(0.060), prod).promote
@@ -514,7 +570,10 @@ class TestGateOnRecipeReportArtifact:
 
         On a geometry-labelled COPY of the shipped bar: as shipped it records no
         `gate_bar_val_years`, and the gate refuses before dividing."""
-        d = decide(_meta(0.0563, ir=1.88), _shipped_v7(label_val_years=_VAL_YEARS))
+        d = decide(
+            _meta(0.0563, ir=1.88),
+            _shipped_v7(label_val_years=_VAL_YEARS, label_split_geometry=True),
+        )
         assert d.ratio == pytest.approx(1.0)
         assert d.ir_ratio == pytest.approx(1.0)
 
@@ -563,6 +622,7 @@ class TestTheProducerSide:
         candidate = {
             "metrics": {"rank_ic": 0.070, "rank_ic_ir": 2.0, "basis": SAMPLING_BASIS},
             "val_years": _VAL_YEARS,
+            **_SPLIT_GEOMETRY,
         }
         prod = {
             "metrics": {
@@ -572,6 +632,7 @@ class TestTheProducerSide:
                 "gate_bar_rank_ic_ir": _IR,
                 "gate_bar_basis": SAMPLING_BASIS,
                 "gate_bar_val_years": _VAL_YEARS,
+                **_BAR_SPLIT_GEOMETRY,
             }
         }
         d = decide(candidate, prod)
@@ -583,11 +644,12 @@ class TestTheProducerSide:
         `TestValidationGeometry` for what the unlabelled original does."""
         from sibyl.domains.equities.trainer import SAMPLING_BASIS
 
-        prod = _shipped_v7(label_val_years=_VAL_YEARS)
+        prod = _shipped_v7(label_val_years=_VAL_YEARS, label_split_geometry=True)
         d = decide(
             {
                 "metrics": {"rank_ic": 0.070, "rank_ic_ir": 2.0, "basis": SAMPLING_BASIS},
                 "val_years": _VAL_YEARS,
+                **_SPLIT_GEOMETRY,
             },
             prod,
         )
@@ -747,6 +809,7 @@ class TestAHandicappedArtifactIsNotABar:
         with_recipe["metrics"]["gate_bar_rank_ic_ir"] = _IR
         with_recipe["metrics"]["gate_bar_basis"] = _BASIS
         with_recipe["metrics"]["gate_bar_val_years"] = _VAL_YEARS
+        with_recipe["metrics"].update(_BAR_SPLIT_GEOMETRY)
         d = decide(_meta(window), with_recipe)
         assert not d.promote, "the RECIPE bar rejects the same candidate"
         # ...on the IC ratio, not on a missing IR or geometry field.
@@ -764,6 +827,7 @@ class TestAHandicappedArtifactIsNotABar:
                     "artifact_scored_on_basis": _BASIS,
                 },
                 "val_years": _VAL_YEARS,
+                **_SPLIT_GEOMETRY,
             },
         )
         assert d.promote
@@ -777,6 +841,7 @@ class TestAHandicappedArtifactIsNotABar:
             gate_bar_rank_ic_ir=_IR,
             gate_bar_basis=_BASIS,
             gate_bar_val_years=_VAL_YEARS,
+            **_BAR_SPLIT_GEOMETRY,
         )
         d = decide(_meta(0.060), {"metrics": prod})
         assert d.promote
@@ -835,14 +900,24 @@ class TestTheHandicapCheckHasAProducer:
         A freshly fit book has no `gate_bar_rank_ic` (that is hand-recorded at a
         rebaseline), so it can only be a bar via the provenance fallback — which
         is the whole reason the trainer stamps the two fields.
+
+        `split_algorithm` is SET-DEFAULTED, not overwritten: at this base the
+        trainer stamps none (the sibling window-purge PR adds it), so the
+        default stands in for the stamp that PR will write. Once it lands, the
+        trainer's own value is used, and a default-config run that stamps
+        anything other than `_SPLIT` goes red here — a coordination tripwire.
+        What the gate does with the artifact as it is written TODAY is
+        `TestTheFingerprintHasAProducer.test_a_trainer_artifact_without_split_algorithm_is_refused`.
         """
         prod = _write_trainer_metadata(tmp_path)
+        prod.setdefault("split_algorithm", _SPLIT)
         d = decide(_meta(0.060), prod)
         assert d.promote, d.reason
         assert d.prod_ic == pytest.approx(0.0563)
-        # the artifact stands in for the recipe on ALL THREE: IC, IR and geometry
+        # the artifact stands in for the recipe on ALL OF IT: IC, IR and geometry
         assert d.prod_ir == pytest.approx(_IR)
         assert d.bar_val_years == _VAL_YEARS
+        assert d.split_geometry == tuple(_SPLIT_GEOMETRY.items())
 
     def test_a_freshly_stamped_model_is_provably_NOT_handicapped(self):
         """Positive evidence, not merely absent evidence.
@@ -862,6 +937,7 @@ class TestTheHandicapCheckHasAProducer:
                 "artifact_scored_on_basis": SAMPLING_BASIS,
             },
             "val_years": _VAL_YEARS,
+            **_SPLIT_GEOMETRY,
         }
         d = decide(_meta(0.060), fresh)
         assert d.promote
@@ -899,6 +975,7 @@ class TestTheFifthFailOpenShape:
                 "artifact_scored_on_basis": basis,
             },
             "val_years": _VAL_YEARS,
+            **_SPLIT_GEOMETRY,
         }
 
     @pytest.mark.parametrize(
@@ -995,6 +1072,7 @@ class TestTheCandidateSideIsValidatedToo:
                 "artifact_scored_on_basis": _BASIS,
             },
             "val_years": _VAL_YEARS,
+            **_SPLIT_GEOMETRY,
         }
 
     @pytest.mark.parametrize(
@@ -1241,7 +1319,8 @@ class TestTheExplicitBarPathValidatesLabelsToo:
         reads. A refusal here cannot come from a mismatch, because there is none.
         That includes the IR and the geometry: both sides record them, and a
         recipe bar here records its own (`gate_bar_rank_ic_ir`,
-        `gate_bar_val_years`) unless a test overrides them via ``extra``.
+        `gate_bar_val_years`, the `gate_bar_*` split fingerprint) unless a test
+        overrides them via ``extra``.
         """
         m: dict = {
             "rank_ic": ic,
@@ -1253,8 +1332,9 @@ class TestTheExplicitBarPathValidatesLabelsToo:
         if "gate_bar_rank_ic" in extra:
             m["gate_bar_rank_ic_ir"] = _IR
             m["gate_bar_val_years"] = _VAL_YEARS
+            m.update(_BAR_SPLIT_GEOMETRY)
         m.update(extra)
-        return {"metrics": m, "val_years": _VAL_YEARS}
+        return {"metrics": m, "val_years": _VAL_YEARS, **_SPLIT_GEOMETRY}
 
     @pytest.mark.parametrize(
         ("label", "expected"),
@@ -1376,12 +1456,13 @@ class TestTheExplicitBarPathValidatesLabelsToo:
         """The centralised check runs on the real production incumbent's labels.
 
         v7 is exactly the shape this task touches — an explicit `gate_bar_rank_ic`
-        — so its metadata is fed in rather than reconstructed. The ONE addition is
-        a hypothetical `gate_bar_val_years` on a copy: as shipped, the bar records
-        no geometry and every candidate is refused for that reason before any
-        label check could be observed to pass.
+        — so its metadata is fed in rather than reconstructed. The ONLY additions
+        are hypothetical geometry labels (`gate_bar_val_years` and the split
+        fingerprint) on a copy: as shipped, the bar records no geometry and every
+        candidate is refused for that reason before any label check could be
+        observed to pass.
         """
-        prod = _shipped_v7(label_val_years=_VAL_YEARS)
+        prod = _shipped_v7(label_val_years=_VAL_YEARS, label_split_geometry=True)
         assert decide(_meta(0.060), prod).promote
         below = decide(_meta(0.050), prod)
         assert below.promote is False, "still below the recipe bar"
@@ -1412,6 +1493,7 @@ class TestARecordedZeroIsNotAnAbsentOne:
                 **metrics,
             },
             "val_years": _VAL_YEARS,
+            **_SPLIT_GEOMETRY,
         }
 
     def test_a_recorded_zero_wins_over_a_stale_secondary_key(self) -> None:
@@ -1460,6 +1542,7 @@ class TestARecordedZeroIsNotAnAbsentOne:
                 "gate_bar_rank_ic_ir": _IR,
                 "gate_bar_basis": _BASIS,
                 "gate_bar_val_years": _VAL_YEARS,
+                **_BAR_SPLIT_GEOMETRY,
             }
         )
         d = decide(self._book({"rank_ic": 0.0, "ic": 0.4}), prod)
@@ -1503,12 +1586,14 @@ class TestTheIRBar:
     def test_the_vy3_challenger_is_REJECTED_on_IR(self) -> None:
         """The incident's numbers, against the shipped bar with matching geometry.
 
-        The geometry label is hypothetical (on a copy) so the comparison reaches
+        The geometry labels are hypothetical (on a copy) so the comparison reaches
         the ratios; as shipped the bar records none, and that refusal comes first
-        (`TestValidationGeometry`). The IC ratio alone CLEARS — so the IR is the
-        whole of the refusal, and an `and` weakened to `or` promotes here.
+        (`TestValidationGeometry`). The candidate is `_VY3_STAMPED` — the real
+        artifact records no `split_algorithm` and would be refused for that
+        (`TestTheShippedBarAndTheFingerprint`). The IC ratio alone CLEARS — so the
+        IR is the whole of the refusal, and an `and` weakened to `or` promotes here.
         """
-        d = decide(_VY3, _shipped_v7(label_val_years=3))
+        d = decide(_VY3_STAMPED, _shipped_v7(label_val_years=3, label_split_geometry=True))
         assert not d.promote
         assert d.ratio == pytest.approx(0.05557 / 0.0563)
         assert d.ratio >= PROMOTE_RATIO, "precondition: the IC ratio alone clears"
@@ -1543,7 +1628,7 @@ class TestTheIRBar:
     def test_a_RECIPE_bar_with_no_IR_is_REJECTED_naming_the_field(self) -> None:
         """No IR recorded means the bar is half a bar; promoting on IC alone is the
         defect. The shipped v7 shape with the field removed, and a minimal one."""
-        stripped = _shipped_v7(label_val_years=_VAL_YEARS)
+        stripped = _shipped_v7(label_val_years=_VAL_YEARS, label_split_geometry=True)
         del stripped["metrics"]["gate_bar_rank_ic_ir"]
         for prod in (stripped, _recipe_bar(bar_ir=None)):
             d = decide(_meta(0.070, ir=3.0), prod)
@@ -1836,7 +1921,9 @@ class TestTheRenderedLineCarriesIRAndGeometry:
     """The operator reads the head line; it must say what was compared, on both axes."""
 
     def test_the_head_line_shows_IR_and_both_geometries(self) -> None:
-        out = decide(_VY3, _shipped_v7(label_val_years=3)).render()
+        out = decide(
+            _VY3_STAMPED, _shipped_v7(label_val_years=3, label_split_geometry=True)
+        ).render()
         head, last = out.split("\n")
         assert last == "PROMOTION_DECISION=REJECT"
         for token in (
@@ -1869,3 +1956,334 @@ class TestTheRenderedLineCarriesIRAndGeometry:
         out = capsys.readouterr().out
         assert out.rstrip().endswith("PROMOTION_DECISION=REJECT")
         assert "the bar records no validation geometry" in out
+
+
+#: Each fingerprint field with a value that DIFFERS from the fixture default, used
+#: where one differing value per field is enough.
+_DIFFERENT: dict[str, object] = {
+    "test_months": 6,
+    "train_years": 3,
+    "target_horizon_days": 126,
+    "split_algorithm": "window_purge_v1",
+}
+#: Mismatches on BOTH sides of each integer default, and for the label a different
+#: algorithm plus a case variant and a padded one — the label is compared EXACTLY.
+_OTHER_VALUES: list[tuple[str, object]] = [
+    ("test_months", 6),
+    ("test_months", 13),
+    ("train_years", 1),
+    ("train_years", 3),
+    ("target_horizon_days", 126),
+    ("target_horizon_days", 253),
+    ("split_algorithm", "window_purge_v1"),
+    ("split_algorithm", "VAL_CAL_PURGE_V1"),
+    ("split_algorithm", " val_cal_purge_v1"),
+]
+#: Values refused BEFORE any equality. `True == 1` and `12.0 == 12` in Python, so an
+#: equality alone would accept the default as a float; a numeric string is not a
+#: count; zero and negative are not windows; a placeholder label matches itself.
+_INVALID_VALUES: list[tuple[str, object]] = [
+    *[
+        (field, bad)
+        for field, value in _INT_GEOMETRY.items()
+        for bad in (True, False, str(value), float(value), 0, -value, [value])
+    ],
+    *[("split_algorithm", bad) for bad in (True, 1, "", "   ", "unknown", "N/A", "none", [_SPLIT])],
+]
+
+
+class TestTheSplitGeometryFingerprint:
+    """`val_years` was the only geometry the gate could see (2026-10-14 review).
+
+    A candidate trained with a different test window, training window, label
+    horizon or split algorithm would have been divided by a bar measured under
+    another geometry: `equities_gate.py` contained no `test_months`,
+    `train_years`, purge or horizon at all. The bar now records a fingerprint
+    (`metrics.gate_bar_<field>`; on the fallback, the artifact's own top-level
+    fields) and the candidate's top-level fields must match it EXACTLY — absent
+    on either side, invalid, or different is a REJECT naming the field, checked
+    AFTER every refusal that existed before.
+    """
+
+    def test_the_public_field_list_is_the_one_these_fixtures_model(self) -> None:
+        """`SPLIT_GEOMETRY_FIELDS` is what a bar re-measure must record. A field
+        added to (or reordered in) the gate without the fixtures following goes
+        red here rather than passing on fixtures that never carry it."""
+        from sibyl.autopilot.equities_gate import SPLIT_GEOMETRY_FIELDS
+
+        assert SPLIT_GEOMETRY_FIELDS == tuple(_SPLIT_GEOMETRY)
+
+    def test_all_matching_reaches_the_IC_and_IR_decision(self) -> None:
+        d = decide(_meta(0.060, ir=2.0), _recipe_bar())
+        assert d.promote, d.reason
+        assert d.ratio is not None and d.ir_ratio is not None
+        assert d.split_geometry == tuple(_SPLIT_GEOMETRY.items())
+
+    def test_all_matching_is_necessary_not_sufficient(self) -> None:
+        """CONTROL: a matching fingerprint hands the decision to the IC/IR rule."""
+        d = decide(_meta(0.060, ir=1.0), _recipe_bar())
+        assert not d.promote
+        assert d.reason == f"below {PROMOTE_RATIO:.0%} of the bar on: rank_ic_ir"
+        assert d.split_geometry == tuple(_SPLIT_GEOMETRY.items())
+
+    @pytest.mark.parametrize("how", ["missing", "null"])
+    @pytest.mark.parametrize("field", list(_SPLIT_GEOMETRY))
+    def test_a_RECIPE_bar_without_the_field_is_REJECTED_naming_it(
+        self, field: str, how: str
+    ) -> None:
+        prod = _recipe_bar()
+        if how == "missing":
+            del prod["metrics"][f"gate_bar_{field}"]
+        else:
+            prod["metrics"][f"gate_bar_{field}"] = None
+        d = decide(_meta(0.070, ir=3.0), prod)
+        assert not d.promote
+        assert f"the bar records no {field} (metrics.gate_bar_{field} is absent)" in d.reason
+        assert f"record gate_bar_{field}" in d.reason, "the remedy names the field"
+        assert d.ratio is None, "it must refuse BEFORE dividing"
+
+    @pytest.mark.parametrize("how", ["missing", "null"])
+    @pytest.mark.parametrize("field", list(_SPLIT_GEOMETRY))
+    def test_a_candidate_without_the_field_is_REJECTED_naming_it(
+        self, field: str, how: str
+    ) -> None:
+        cand = _meta(0.070, ir=3.0)
+        if how == "missing":
+            del cand[field]
+        else:
+            cand[field] = None
+        d = decide(cand, _recipe_bar())
+        assert not d.promote
+        assert f"the candidate records no {field} (top-level {field} is absent)" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("field", list(_SPLIT_GEOMETRY))
+    def test_the_candidates_fingerprint_is_read_TOP_LEVEL_not_from_metrics(
+        self, field: str
+    ) -> None:
+        """`trainer.py` stamps the geometry top-level, beside `val_years`; a value
+        under `metrics` is not where the producer writes it."""
+        cand = _meta(0.070, ir=3.0)
+        cand["metrics"][field] = cand.pop(field)
+        d = decide(cand, _recipe_bar())
+        assert not d.promote
+        assert f"the candidate records no {field}" in d.reason
+
+    @pytest.mark.parametrize(("field", "other"), _OTHER_VALUES)
+    def test_a_DIFFERENT_value_is_REJECTED_naming_both_sides(
+        self, field: str, other: object
+    ) -> None:
+        default = _SPLIT_GEOMETRY[field]
+        as_bar = decide(_meta(0.070, ir=3.0), _recipe_bar(**{f"gate_bar_{field}": other}))
+        cand = _meta(0.070, ir=3.0)
+        cand[field] = other
+        as_candidate = decide(cand, _recipe_bar())
+        for d, bar_value, new_value in ((as_bar, other, default), (as_candidate, default, other)):
+            assert not d.promote
+            assert "SPLIT GEOMETRY MISMATCH" in d.reason
+            assert f"bar metrics.gate_bar_{field}={bar_value!r}" in d.reason
+            assert f"candidate {field}={new_value!r}" in d.reason
+            assert d.ratio is None
+
+    @pytest.mark.parametrize(("field", "bad"), _INVALID_VALUES)
+    def test_an_invalid_value_is_REJECTED_on_EITHER_side(self, field: str, bad: object) -> None:
+        as_bar = decide(_meta(0.070, ir=3.0), _recipe_bar(**{f"gate_bar_{field}": bad}))
+        cand = _meta(0.070, ir=3.0)
+        cand[field] = bad
+        as_candidate = decide(cand, _recipe_bar())
+        for d, side in (
+            (as_bar, f"bar metrics.gate_bar_{field}"),
+            (as_candidate, f"candidate {field}"),
+        ):
+            assert not d.promote
+            assert f"{side}={bad!r} is not a split geometry" in d.reason
+            assert "MISMATCH" not in d.reason, "validity is checked BEFORE equality"
+            assert d.ratio is None
+
+    @pytest.mark.parametrize(("field", "bad"), _INVALID_VALUES)
+    def test_the_same_invalid_value_on_BOTH_sides_is_not_agreement(
+        self, field: str, bad: object
+    ) -> None:
+        """Equal is not valid: `"unknown" == "unknown"` and `12.0 == 12.0`."""
+        cand = _meta(0.070, ir=3.0)
+        cand[field] = bad
+        d = decide(cand, _recipe_bar(**{f"gate_bar_{field}": bad}))
+        assert not d.promote
+        assert "is not a split geometry" in d.reason
+        assert d.ratio is None
+
+    @pytest.mark.parametrize("field", list(_SPLIT_GEOMETRY))
+    def test_the_FALLBACK_bar_fingerprint_is_the_artifacts_own(self, field: str) -> None:
+        """When the artifact stands in for the recipe it does so on geometry too: the
+        trainer stamped these fields for the run that measured its rank_ic."""
+        assert decide(_meta(0.060), _meta(0.0474)).promote
+        prod = _meta(0.0474)
+        prod[field] = _DIFFERENT[field]
+        other = decide(_meta(0.060), prod)
+        assert not other.promote
+        assert "SPLIT GEOMETRY MISMATCH" in other.reason
+        assert f"bar {field}={_DIFFERENT[field]!r}" in other.reason
+        prod = _meta(0.0474)
+        del prod[field]
+        none = decide(_meta(0.060), prod)
+        assert not none.promote
+        assert f"the bar records no {field} ({field} is absent)" in none.reason
+
+    @pytest.mark.parametrize("field", list(_SPLIT_GEOMETRY))
+    def test_the_ARTIFACTS_fingerprint_is_not_read_as_the_recipe_bars(self, field: str) -> None:
+        """The incumbent's top-level fields describe the DEPLOYED artifact, never
+        the run that minted a recipe bar — the `val_years` rule, per field."""
+        prod = _recipe_bar()
+        del prod["metrics"][f"gate_bar_{field}"]
+        prod[field] = _SPLIT_GEOMETRY[field]  # the artifact matches the candidate...
+        d = decide(_meta(0.070, ir=3.0), prod)
+        assert not d.promote, "...and must not stand in for the bar's missing label"
+        assert f"the bar records no {field}" in d.reason
+        prod = _recipe_bar()
+        prod[field] = _DIFFERENT[field]  # the artifact differs, the bar matches
+        assert decide(_meta(0.070, ir=3.0), prod).promote
+
+    def test_the_EXISTING_refusals_keep_their_place_ahead_of_the_fingerprint(self) -> None:
+        """Appended, not interleaved: every pre-existing refusal still wins when its
+        own defect is present, even with every fingerprint field absent too."""
+        bare = _meta(0.070, ir=3.0, split_geometry=False)
+        assert (
+            "VALIDATION GEOMETRY MISMATCH"
+            in decide(_meta(0.070, ir=3.0, val_years=2, split_geometry=False), _recipe_bar()).reason
+        )
+        assert (
+            "the bar records no validation geometry"
+            in decide(bare, _recipe_bar(bar_val_years=None)).reason
+        )
+        assert (
+            "metrics.gate_bar_rank_ic_ir is absent" in decide(bare, _recipe_bar(bar_ir=None)).reason
+        )
+        assert (
+            "candidate metrics.rank_ic_ir is absent"
+            in decide(_meta(0.070, ir=None, split_geometry=False), _recipe_bar()).reason
+        )
+        assert (
+            "BASIS MISMATCH"
+            in decide(_meta(0.070, "per_ticker_phase", split_geometry=False), _recipe_bar()).reason
+        )
+        assert (
+            "the candidate records no validation geometry"
+            in decide(
+                _meta(0.070, ir=3.0, val_years=None, split_geometry=False), _recipe_bar()
+            ).reason
+        )
+
+    @pytest.mark.parametrize("first", range(len(_SPLIT_GEOMETRY)))
+    def test_the_fields_are_checked_in_a_FIXED_order(self, first: int) -> None:
+        fields = list(_SPLIT_GEOMETRY)
+        prod = _recipe_bar()
+        cand = _meta(0.070, ir=3.0)
+        for field in fields[first:]:
+            del prod["metrics"][f"gate_bar_{field}"]
+            del cand[field]
+        assert f"the bar records no {fields[first]} " in decide(_meta(0.070, ir=3.0), prod).reason
+        assert f"the candidate records no {fields[first]} " in decide(cand, _recipe_bar()).reason
+
+    def test_within_a_field_the_BAR_is_checked_first(self) -> None:
+        """Mirrors `val_years`: an unlabelled bar is the sharper diagnosis."""
+        prod = _recipe_bar()
+        del prod["metrics"]["gate_bar_test_months"]
+        cand = _meta(0.070, ir=3.0)
+        del cand["test_months"]
+        assert "the bar records no test_months" in decide(cand, prod).reason
+
+    @pytest.mark.parametrize("field", list(_SPLIT_GEOMETRY))
+    def test_a_lone_fingerprint_label_is_a_HALF_RECORDED_bar(self, field: str) -> None:
+        """A `gate_bar_<field>` with no `gate_bar_rank_ic` is a bar recorded by
+        halves, refused rather than silently compared on the artifact."""
+        prod = _meta(0.0474)
+        prod["metrics"][f"gate_bar_{field}"] = _SPLIT_GEOMETRY[field]
+        d = decide(_meta(0.060, ir=2.0), prod)
+        assert not d.promote
+        assert "half-recorded" in d.reason
+        assert f"gate_bar_{field}" in d.reason
+
+    def test_the_head_line_shows_the_matched_fingerprint(self) -> None:
+        head, last = decide(_meta(0.060, ir=2.0), _recipe_bar()).render().split("\n")
+        assert last == "PROMOTION_DECISION=PROMOTE"
+        for token in (
+            "test_months=12",
+            "train_years=2",
+            "target_horizon_days=252",
+            f"split_algorithm={_SPLIT}",
+            "new_val_years=3",
+            "bar_val_years=3",
+        ):
+            assert token in head, f"{token!r} missing from {head!r}"
+
+
+class TestTheShippedBarAndTheFingerprint:
+    """What the shipped incumbent and the real vy3 artifact do under the fingerprint."""
+
+    @pytest.mark.parametrize("which", ["vy3", "vy3_stamped", "fixture"])
+    def test_the_SHIPPED_v7_still_REJECTS_with_the_EXISTING_first_reason(self, which: str) -> None:
+        """The fingerprint is appended after the `val_years` check, so Saturday's
+        weekly unit prints the reason it printed before this change."""
+        cand = {"vy3": _VY3, "vy3_stamped": _VY3_STAMPED, "fixture": _meta(0.070, ir=3.0)}[which]
+        d = decide(cand, _shipped_v7())
+        assert not d.promote
+        assert d.reason.startswith(
+            "the bar records no validation geometry (metrics.gate_bar_val_years is absent)"
+        )
+        assert d.ratio is None
+
+    def test_the_shipped_bar_records_no_split_fingerprint(self) -> None:
+        """A tripwire on the repo file, beside the `val_years` one: when the bar is
+        re-measured and labelled this goes red, deliberately."""
+        m = _shipped_v7()["metrics"]
+        assert not set(_BAR_SPLIT_GEOMETRY) & set(m)
+
+    def test_labelling_val_years_ALONE_is_no_longer_enough(self) -> None:
+        """A re-measure that records only `gate_bar_val_years` is refused on the
+        first fingerprint field: the bar must say what test window it scored on."""
+        d = decide(_VY3_STAMPED, _shipped_v7(label_val_years=3))
+        assert not d.promote
+        assert d.reason.startswith(
+            "the bar records no test_months (metrics.gate_bar_test_months is absent)"
+        )
+
+    def test_the_REAL_vy3_artifact_is_REJECTED_for_recording_no_split_algorithm(self) -> None:
+        """Against a fully labelled bar, the artifact as the trainer writes it at
+        this base (no `split_algorithm`) is refused naming the field — fail-closed
+        until the window-purge PR stamps it."""
+        d = decide(_VY3, _shipped_v7(label_val_years=3, label_split_geometry=True))
+        assert not d.promote
+        assert "the candidate records no split_algorithm" in d.reason
+        assert d.ratio is None
+
+
+class TestTheFingerprintHasAProducer:
+    """The consumer is only alive if something WRITES the fields (the handicap
+    check's lesson). Three of the four are stamped by `trainer.py` today; the
+    fourth, `split_algorithm`, by the sibling window-purge PR."""
+
+    def test_the_trainer_stamps_the_integer_fingerprint_top_level(self, tmp_path) -> None:
+        meta = _write_trainer_metadata(tmp_path)
+        for field, expected in _INT_GEOMETRY.items():
+            assert type(meta[field]) is int, f"{field}={meta.get(field)!r}"
+            assert meta[field] == expected
+
+    def test_the_horizon_stamp_follows_the_CONFIG(self, tmp_path) -> None:
+        """Stamped from the config the run used, not from a constant."""
+        assert (
+            _write_trainer_metadata(tmp_path, target_horizon_days=126)["target_horizon_days"] == 126
+        )
+
+    def test_a_trainer_artifact_without_split_algorithm_is_refused_as_a_bar(self, tmp_path) -> None:
+        prod = _write_trainer_metadata(tmp_path)
+        prod.pop("split_algorithm", None)
+        d = decide(_meta(0.060), prod)
+        assert not d.promote
+        assert "the bar records no split_algorithm (split_algorithm is absent)" in d.reason
+
+    def test_a_trainer_candidate_without_split_algorithm_is_refused(self, tmp_path) -> None:
+        cand = _write_trainer_metadata(tmp_path)
+        cand.pop("split_algorithm", None)
+        d = decide(cand, _recipe_bar())
+        assert not d.promote
+        assert "the candidate records no split_algorithm" in d.reason
