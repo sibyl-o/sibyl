@@ -126,6 +126,40 @@ class TestFetchDaily:
         assert df.empty
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [403, 429, 503])
+    async def test_raise_on_error_reraises_an_http_status(
+        self, fetcher: EquityPriceFetcher, status: int
+    ) -> None:
+        """A bulk pull must tell 'failed' from 'no bars'; the default return cannot."""
+        import httpx
+
+        req = httpx.Request("GET", "https://alpaca.invalid/v2/stocks/AAPL/bars")
+        resp = httpx.Response(status, request=req)
+        fetcher._alpaca_client.get = AsyncMock(return_value=resp)
+
+        with pytest.raises(httpx.HTTPStatusError) as info:
+            await fetcher.fetch_daily(
+                "AAPL", date(2024, 1, 1), date(2024, 1, 2), raise_on_error=True
+            )
+        assert info.value.response.status_code == status
+        # The default is unchanged: every existing caller still gets the empty frame.
+        assert (await fetcher.fetch_daily("AAPL", date(2024, 1, 1), date(2024, 1, 2))).empty
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("exc_type", ["ConnectError", "ReadTimeout"])
+    async def test_raise_on_error_reraises_a_transport_failure(
+        self, fetcher: EquityPriceFetcher, exc_type: str
+    ) -> None:
+        import httpx
+
+        fetcher._alpaca_client.get = AsyncMock(side_effect=getattr(httpx, exc_type)("down"))
+        with pytest.raises(getattr(httpx, exc_type)):
+            await fetcher.fetch_daily(
+                "AAPL", date(2024, 1, 1), date(2024, 1, 2), raise_on_error=True
+            )
+        assert (await fetcher.fetch_daily("AAPL", date(2024, 1, 1), date(2024, 1, 2))).empty
+
+    @pytest.mark.asyncio
     async def test_ticker_uppercased(self, fetcher: EquityPriceFetcher) -> None:
         mock_response = MagicMock()
         mock_response.raise_for_status = MagicMock()

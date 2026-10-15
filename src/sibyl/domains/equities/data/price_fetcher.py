@@ -388,6 +388,8 @@ class EquityPriceFetcher:
         ticker: str,
         start: date,
         end: date,
+        *,
+        raise_on_error: bool = False,
     ) -> pd.DataFrame:
         """Fetch daily OHLCV bars for a ticker from Alpaca.
 
@@ -405,6 +407,12 @@ class EquityPriceFetcher:
             ticker: Stock ticker symbol (e.g. "AAPL").
             start: Start date (inclusive).
             end: End date (inclusive).
+            raise_on_error: Re-raise an HTTP status or connect/timeout failure
+                (after logging it) instead of returning the empty frame. The
+                default keeps every existing caller's behaviour, where a failed
+                fetch and a range with no bars both come back empty. A bulk pull
+                that must not record a failure as "no bars" passes True
+                (``scripts/pull_sip_history.py``).
 
         Returns:
             DataFrame with columns: date, open, high, low, close, volume, vwap.
@@ -468,9 +476,13 @@ class EquityPriceFetcher:
                     )
                 else:
                     logger.warning("Alpaca %s fetch failed for %s: %s", self.feed, ticker, exc)
+                if raise_on_error:
+                    raise
                 return empty
             except (httpx.ConnectError, httpx.TimeoutException) as exc:
                 logger.warning("Alpaca %s fetch failed for %s: %s", self.feed, ticker, exc)
+                if raise_on_error:
+                    raise
                 return empty
 
             bars = data.get("bars") or []
