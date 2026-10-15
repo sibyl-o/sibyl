@@ -8,20 +8,31 @@ Pinned:
   * the destination is never the live ``data/equities``, never under it (directly or
     through a symlinked parent), and never an existing directory, unless ``--resume``
     names a pull this tool started;
+  * no link INSIDE the destination (``store``, ``store/prices``, a price, lock or temp
+    file, a dest-level file) carries a write into the live store: refused before the
+    first fetch and again at the write site, with the live store's bytes unchanged;
   * the feed is SIP whatever ``SIBYL_EQUITY_PRICE_FEED`` says, both on the fetcher and
     on the wire, and a fetcher on another feed is refused;
   * the store is the layout the trainer reads (``EquityDataStore(<dest>/store)``);
-  * a resumed pull skips finished tickers, retries failed ones, and keeps the window
-    it started with;
-  * the finished pull writes a sha256sum manifest of exactly the price files and a
-    summary of ok/missing tickers with each ticker's date range.
+  * a resumed pull continues only the run that started the dest (tool id, run_id,
+    ticker list, and every store file accounted for), skips finished tickers, retries
+    failed and once-empty ones, and keeps the window it started with;
+  * a 429 waits at least its Retry-After, and repeated 429s stop the run; one pull at
+    a time holds the dest;
+  * the finished pull writes a sha256sum manifest of exactly the ok tickers' price
+    files and a summary of ok/missing tickers with each ticker's date range, late
+    starts and early ends.
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import importlib.util
 import json
+import os
+import re
+import shutil
 import stat
 import sys
 from datetime import date
@@ -78,30 +89,59 @@ def _frame(ticker: str, days: list[str]) -> pd.DataFrame:
 _DAYS = ["2016-01-04", "2016-01-05", "2016-01-06", "2016-01-07", "2016-01-08"]
 
 
-def _http_error(status: int, ticker: str = "X") -> httpx.HTTPStatusError:
+def _http_error(
+    status: int, ticker: str = "X", *, retry_after: str | None = None
+) -> httpx.HTTPStatusError:
     req = httpx.Request("GET", f"https://alpaca.invalid/v2/stocks/{ticker}/bars")
+    headers = {} if retry_after is None else {"Retry-After": retry_after}
     return httpx.HTTPStatusError(
-        f"HTTP {status}", request=req, response=httpx.Response(status, request=req)
+        f"HTTP {status}", request=req, response=httpx.Response(status, request=req, headers=headers)
     )
 
 
-class StubFetcher:
-    """``fetch_daily`` answers from a per-ticker script; a list is consumed in order."""
+class Clock:
+    """A monotonic clock the tests move: by each stubbed sleep, and by each fetch."""
 
-    def __init__(self, script: dict[str, Any] | None = None, *, feed: str = FEED_CONSOLIDATED):
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class StubFetcher:
+    """``fetch_daily`` answers from a per-ticker script; a list is consumed in order.
+
+    A callable in the script runs at fetch time (to change the dest mid-run) and its
+    return value is the answer."""
+
+    def __init__(
+        self,
+        script: dict[str, Any] | None = None,
+        *,
+        feed: str = FEED_CONSOLIDATED,
+        clock: Clock | None = None,
+        seconds_per_call: float = 0.0,
+    ):
         self.feed = feed
         self.volume_basis = "consolidated" if feed == FEED_CONSOLIDATED else "single_exchange_iex"
         self.script = dict(script or {})
         self.calls: list[tuple[str, date, date, bool]] = []
         self.closed = False
+        self.clock = clock
+        self.seconds_per_call = seconds_per_call
 
     async def fetch_daily(
         self, ticker: str, start: date, end: date, *, raise_on_error: bool = False
     ) -> pd.DataFrame:
         self.calls.append((ticker, start, end, raise_on_error))
+        if self.clock is not None:
+            self.clock.now += self.seconds_per_call
         outcome = self.script.get(ticker, "ok")
         if isinstance(outcome, list):
             outcome = outcome.pop(0) if len(outcome) > 1 else outcome[0]
+        if callable(outcome):
+            outcome = outcome()
         if isinstance(outcome, BaseException):
             raise outcome
         if isinstance(outcome, pd.DataFrame):
@@ -118,11 +158,14 @@ class StubFetcher:
 
 
 class Sleeps:
-    def __init__(self) -> None:
+    def __init__(self, clock: Clock | None = None) -> None:
         self.calls: list[float] = []
+        self.clock = clock
 
     async def __call__(self, seconds: float) -> None:
         self.calls.append(seconds)
+        if self.clock is not None:
+            self.clock.now += seconds
 
 
 @pytest.fixture
@@ -139,6 +182,7 @@ def _run(
     live: Path,
     sleeps: Sleeps | None = None,
     tickers: list[str] | None = None,
+    **kwargs: Any,
 ) -> int:
     rc: int = psh.main(
         argv,
@@ -146,12 +190,55 @@ def _run(
         sleep=sleeps or Sleeps(),
         live_stores=[live],
         tickers=tickers if tickers is not None else ["AAA", "BBB", "CCC"],
+        **kwargs,
     )
     return rc
 
 
 def _window(dest: Path) -> list[str]:
     return ["--dest", str(dest), "--start", START.isoformat(), "--end", END.isoformat()]
+
+
+def _resume(dest: Path) -> list[str]:
+    return ["--dest", str(dest), "--resume"]
+
+
+def _state(dest: Path) -> dict[str, Any]:
+    state: dict[str, Any] = json.loads((dest / "state.json").read_text())
+    return state
+
+
+def _entries(dest: Path) -> dict[str, Any]:
+    """The per-ticker entries of state.json."""
+    entries: dict[str, Any] = _state(dest)["tickers"]
+    return entries
+
+
+def _tree(root: Path) -> dict[str, tuple[Any, ...]]:
+    """Every entry under ``root``: a link's target, a file's sha256 and mode, or 'dir'."""
+    out: dict[str, tuple[Any, ...]] = {}
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if p.is_symlink():
+            out[rel] = ("link", os.readlink(p))
+        elif p.is_file():
+            out[rel] = ("file", _sha256(p), stat.S_IMODE(p.stat().st_mode))
+        else:
+            out[rel] = ("dir",)
+    return out
+
+
+def _log(caplog: pytest.LogCaptureFixture) -> str:
+    return "\n".join(r.getMessage() for r in caplog.records)
+
+
+def _interrupted(live: Path, tmp_path: Path) -> Path:
+    """A pull stopped with AAA and CCC ok and BBB failed; the live store also holds a
+    BBB file, so a write that escapes into it would change bytes the test checks."""
+    dest = tmp_path / "d"
+    assert _run(_window(dest), StubFetcher({"BBB": [_http_error(503, "BBB")]}), live) == 2
+    (live / "prices" / "BBB.parquet").write_bytes(b"live BBB bytes")
+    return dest
 
 
 # ── the destination ──────────────────────────────────────────────────────────────────
@@ -240,6 +327,34 @@ class TestDestinationRefusals:
     def test_the_default_live_stores_include_the_repo_store(self) -> None:
         defaults = psh.default_live_stores()
         assert (psh.PROJECT_ROOT / "data" / "equities").resolve() in defaults
+
+    def test_the_default_live_stores_include_the_cwd_store(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The trainer reads the CWD-relative data/equities, which need not be the repo's."""
+        monkeypatch.chdir(tmp_path)
+        assert (tmp_path / "data" / "equities").resolve() in psh.default_live_stores()
+
+    def test_a_dest_created_between_planning_and_mkdir_is_a_clean_refusal(
+        self, live: Path, tmp_path: Path
+    ) -> None:
+        dest = tmp_path / "d"
+        f = StubFetcher()
+
+        def factory() -> StubFetcher:
+            dest.mkdir()  # appears after plan_run checked it, before run() creates it
+            return f
+
+        rc = psh.main(
+            _window(dest),
+            fetcher_factory=factory,
+            sleep=Sleeps(),
+            live_stores=[live],
+            tickers=["A"],
+        )
+        assert rc == psh.EXIT_REFUSED
+        assert f.calls == []
+        assert list(dest.iterdir()) == []
 
     def test_a_fetcher_that_cannot_be_built_leaves_no_dest(
         self, live: Path, tmp_path: Path
@@ -330,10 +445,209 @@ class TestFeedPin:
         assert spec["env_feed_ignored"] == "iex"
 
     def test_every_fetch_asks_the_fetcher_to_raise(self, live: Path, tmp_path: Path) -> None:
-        """A swallowed error would read as 'no bars' and be finalized as missing."""
+        """A swallowed error would read as 'no bars' and be recorded as missing."""
         f = StubFetcher()
         assert _run(_window(tmp_path / "d"), f, live) == psh.EXIT_OK
         assert f.calls and all(c[3] is True for c in f.calls)
+
+
+# ── no link inside the dest reaches the live store (fold-1 MUST 1) ───────────────────
+
+
+class TestNoLinkInsideTheDestReachesTheLiveStore:
+    """``check_dest`` resolves only --dest. A link planted INSIDE it (dest/store,
+    dest/store/prices, a per-ticker file, a dest-level file) would carry the pull's
+    writes into the live IEX store, so every path the pull writes is checked before the
+    first fetch and again where it writes."""
+
+    @pytest.mark.parametrize("placement", ["store", "store/prices"])
+    def test_resume_refuses_a_store_directory_linked_into_the_live_store(
+        self, live: Path, tmp_path: Path, placement: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        dest = _interrupted(live, tmp_path)
+        link = dest / placement
+        shutil.move(str(link), str(tmp_path / "moved_out"))
+        link.symlink_to(live if placement == "store" else live / "prices")
+        before = _tree(live)
+        f = StubFetcher()
+        assert _run(_resume(dest), f, live) == psh.EXIT_REFUSED
+        assert f.calls == []
+        assert _tree(live) == before
+        assert f"{link} is a symlink" in _log(caplog)
+
+    @pytest.mark.parametrize("name", ["pull.log", "state.json.tmp"])
+    def test_resume_refuses_a_dest_file_linked_into_the_live_store(
+        self, live: Path, tmp_path: Path, name: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        dest = _interrupted(live, tmp_path)
+        (dest / name).unlink(missing_ok=True)
+        (dest / name).symlink_to(live / "prices" / "AAPL.parquet")
+        before = _tree(live)
+        f = StubFetcher()
+        assert _run(_resume(dest), f, live) == psh.EXIT_REFUSED
+        assert f.calls == []
+        assert _tree(live) == before
+        assert f"{dest / name} is a symlink" in _log(caplog)
+
+    def test_a_fresh_run_checks_every_path_before_the_first_fetch(
+        self,
+        live: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A link that appears after mkdir (planted here right after the lock is taken)
+        is refused before run.json, state.json or any fetch."""
+        dest = tmp_path / "d"
+        real_acquire = psh.acquire_lock
+
+        def acquire_then_plant(d: Path) -> int:
+            fd: int = real_acquire(d)
+            (d / "store").symlink_to(live)
+            return fd
+
+        monkeypatch.setattr(psh, "acquire_lock", acquire_then_plant)
+        before = _tree(live)
+        f = StubFetcher()
+        assert _run(_window(dest), f, live) == psh.EXIT_REFUSED
+        assert f.calls == []
+        assert _tree(live) == before
+        assert not (dest / "run.json").exists()
+        assert f"{dest / 'store'} is a symlink" in _log(caplog)
+
+    def test_resume_refuses_a_temp_file_hard_linked_to_a_live_file(
+        self, live: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        dest = _interrupted(live, tmp_path)
+        tmp = dest / "store" / "prices" / "BBB.parquet.tmp"
+        os.link(live / "prices" / "BBB.parquet", tmp)
+        before = _tree(live)
+        f = StubFetcher()
+        assert _run(_resume(dest), f, live) == psh.EXIT_REFUSED
+        assert f.calls == []
+        assert _tree(live) == before
+        assert f"{tmp} is a hard link" in _log(caplog)
+
+    @pytest.mark.parametrize(
+        "plant",
+        [
+            "tmp_symlink",
+            "lock_symlink",
+            "parquet_symlink",
+            "tmp_hard_link",
+            "prices_dir_symlink",
+            "dest_swapped_for_a_link_to_the_live_store",
+        ],
+    )
+    def test_a_link_planted_mid_run_is_refused_at_the_write_site(
+        self, live: Path, tmp_path: Path, plant: str, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """The pre-fetch check has passed; the link appears while BBB is being fetched."""
+        dest = tmp_path / "d"
+        live_bbb = live / "prices" / "BBB.parquet"
+        live_bbb.write_bytes(b"live BBB bytes")
+        prices = dest / "store" / "prices"
+        before: dict[str, tuple[Any, ...]] = {}
+
+        def plant_then_answer() -> pd.DataFrame:
+            if plant == "tmp_symlink":
+                (prices / "BBB.parquet.tmp").symlink_to(live_bbb)
+            elif plant == "lock_symlink":
+                (prices / "BBB.parquet.lock").symlink_to(live_bbb)
+            elif plant == "parquet_symlink":
+                (prices / "BBB.parquet").symlink_to(live_bbb)
+            elif plant == "tmp_hard_link":
+                os.link(live_bbb, prices / "BBB.parquet.tmp")
+            elif plant == "prices_dir_symlink":
+                shutil.move(str(prices), str(tmp_path / "moved_out"))
+                prices.symlink_to(live / "prices")
+            else:
+                shutil.move(str(dest), str(tmp_path / "moved_out"))
+                (live / "store" / "prices").mkdir(parents=True)
+                dest.symlink_to(live)
+            before.update(_tree(live))  # after the plant: only the pull's writes count
+            return _frame("BBB", _DAYS)
+
+        f = StubFetcher({"BBB": plant_then_answer})
+        assert _run(_window(dest), f, live) == psh.EXIT_REFUSED
+        assert f.tickers_called() == ["AAA", "BBB"]
+        assert _tree(live) == before
+        reason = {
+            "tmp_hard_link": "is a hard link",
+            "dest_swapped_for_a_link_to_the_live_store": "on or under the live store",
+        }.get(plant, "is a symlink")
+        assert re.search(rf"REFUSED: .*{reason}", _log(caplog))
+
+    def test_a_state_temp_link_planted_mid_run_is_refused_at_the_state_write(
+        self, live: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        dest = tmp_path / "d"
+        before: dict[str, tuple[Any, ...]] = {}
+
+        def plant_then_fail() -> Any:
+            (dest / "state.json.tmp").symlink_to(live / "prices" / "AAPL.parquet")
+            before.update(_tree(live))
+            return _http_error(422, "BBB")  # not retried: one attempt, then a state write
+
+        f = StubFetcher({"BBB": [plant_then_fail]})
+        assert _run(_window(dest), f, live) == psh.EXIT_REFUSED
+        assert _tree(live) == before
+        assert f"{dest / 'state.json.tmp'} is a symlink" in _log(caplog)
+
+    def test_a_leftover_state_temp_file_does_not_block_a_resume(
+        self, live: Path, tmp_path: Path
+    ) -> None:
+        """A crash inside the atomic state write leaves a regular state.json.tmp; the next
+        write removes it and creates its own (never writing through an existing name)."""
+        dest = _interrupted(live, tmp_path)
+        (dest / "state.json.tmp").write_text("half a write")
+        assert _run(_resume(dest), StubFetcher(), live) == psh.EXIT_OK
+        assert not (dest / "state.json.tmp").exists()
+
+    @pytest.mark.parametrize("name", ["store", "store/prices"])
+    def test_check_write_paths_names_a_linked_store_directory(
+        self, live: Path, tmp_path: Path, name: str
+    ) -> None:
+        dest = (tmp_path / "d").resolve()
+        (dest / "store").mkdir(parents=True)
+        if name == "store/prices":
+            (dest / "store" / "prices").symlink_to(live / "prices")
+        else:
+            (dest / "store").rmdir()
+            (dest / "store").symlink_to(live)
+        with pytest.raises(psh.Refusal, match="is a symlink"):
+            psh.check_write_paths(dest, ["AAA"], [live])
+
+    def test_check_write_paths_names_a_path_that_resolves_into_the_live_store(
+        self, live: Path, tmp_path: Path
+    ) -> None:
+        """A dest replaced by a link after check_dest: no component of dest/store is a
+        link itself, but it resolves under the live store."""
+        dest = tmp_path / "d"
+        dest.symlink_to(live)
+        with pytest.raises(psh.Refusal, match="on or under the live store"):
+            psh.check_write_paths(dest, ["AAA"], [live])
+
+    def test_check_write_paths_names_a_path_that_resolves_elsewhere(
+        self, live: Path, tmp_path: Path
+    ) -> None:
+        dest = tmp_path / "d"
+        (tmp_path / "elsewhere").mkdir()
+        dest.symlink_to(tmp_path / "elsewhere")
+        with pytest.raises(psh.Refusal, match="resolves to"):
+            psh.check_write_paths(dest, ["AAA"], [live])
+
+    def test_check_write_paths_passes_a_plain_dest_and_the_pulls_own_leftovers(
+        self, live: Path, tmp_path: Path
+    ) -> None:
+        """Must-survive: the pull's own lock and temp files are regular files."""
+        dest = (tmp_path / "d").resolve()
+        prices = dest / "store" / "prices"
+        prices.mkdir(parents=True)
+        for name in ("AAA.parquet", "AAA.parquet.lock", "AAA.parquet.tmp"):
+            (prices / name).write_bytes(b"ours")
+        (dest / "pull.log").write_text("log")
+        psh.check_write_paths(dest, ["AAA", "BBB"], [live])
 
 
 # ── the store the trainer reads ──────────────────────────────────────────────────────
@@ -366,9 +680,31 @@ class TestStoreLayout:
 
         dest = tmp_path / "d"
         f = StubFetcher()
+        before = datetime.now(UTC).date() - timedelta(days=1)
         assert _run(["--dest", str(dest)], f, live) == psh.EXIT_OK
-        yesterday = datetime.now(UTC).date() - timedelta(days=1)
-        assert {c[1:3] for c in f.calls} == {(date(2016, 1, 4), yesterday)}
+        after = datetime.now(UTC).date() - timedelta(days=1)
+        # Read on both sides of the run: a UTC midnight between them is not a failure.
+        assert {c[1:3] for c in f.calls} in ({(START, before)}, {(START, after)})
+
+    def test_the_default_end_is_the_utc_day_not_the_eastern_one(self) -> None:
+        """02:00 UTC on Oct 15 is still Oct 14 in New York: the declared basis is UTC."""
+        from datetime import UTC, datetime
+
+        now = datetime(2026, 10, 15, 2, 0, tzinfo=UTC)
+        assert psh._yesterday_utc(now) == date(2026, 10, 14)
+
+    def test_bar_days_are_nyse_session_days(self, live: Path, tmp_path: Path) -> None:
+        """A bar's day is its NYSE session (the stamp's America/New_York day), not the UTC
+        date: 03:00 UTC on Jan 5 is 22:00 on Jan 4 in New York."""
+        dest = tmp_path / "d"
+        frame = _frame("AAA", ["2016-01-06", "2016-01-07"])
+        frame.loc[0, "date"] = pd.Timestamp("2016-01-05T03:00:00Z")
+        f = StubFetcher({"AAA": frame})
+        assert _run(_window(dest), f, live, tickers=["AAA"]) == psh.EXIT_OK
+        assert _entries(dest)["AAA"]["first"] == "2016-01-04"
+        s = json.loads((dest / psh.SUMMARY_NAME).read_text())
+        assert s["tickers"]["AAA"]["first"] == "2016-01-04"
+        assert s["tickers"]["AAA"]["last"] == "2016-01-07"
 
 
 # ── pacing, retries, aborts ──────────────────────────────────────────────────────────
@@ -396,7 +732,7 @@ class TestPacingAndFailures:
         assert _run(_window(tmp_path / "d"), f, live) == psh.EXIT_OK
         assert f.tickers_called() == ["AAA", "AAA", "BBB", "CCC"]
 
-    @pytest.mark.parametrize("status", [429, 500, 503])
+    @pytest.mark.parametrize("status", [500, 503])
     def test_a_ticker_that_keeps_failing_leaves_the_pull_incomplete(
         self, live: Path, tmp_path: Path, status: int
     ) -> None:
@@ -404,7 +740,7 @@ class TestPacingAndFailures:
         f = StubFetcher({"BBB": [_http_error(status, "BBB")]})
         assert _run(_window(dest), f, live) == psh.EXIT_INCOMPLETE
         assert f.tickers_called().count("BBB") == psh.MAX_ATTEMPTS
-        state = json.loads((dest / "state.json").read_text())
+        state = _entries(dest)
         assert state["BBB"]["status"] == "failed"
         assert str(status) in state["BBB"]["error"]
         assert state["AAA"]["status"] == "ok" and state["CCC"]["status"] == "ok"
@@ -452,7 +788,129 @@ class TestPacingAndFailures:
         dest = tmp_path / "d"
         assert _run(_window(dest), f, live) == psh.EXIT_INCOMPLETE
         assert f.tickers_called() == ["AAA", "BBB", "CCC"]
-        assert json.loads((dest / "state.json").read_text())["AAA"]["status"] == "failed"
+        assert _entries(dest)["AAA"]["status"] == "failed"
+
+
+# ── the account-wide rate budget (fold-1 MUST 3) ─────────────────────────────────────
+
+
+class TestRateBudget:
+    """The 200/min budget is account-wide and shared with the live fleet: a 429 means the
+    fleet is being starved, so the pull backs off as told and stops on repeated 429s."""
+
+    def test_a_429_waits_at_least_its_retry_after(self, live: Path, tmp_path: Path) -> None:
+        sleeps = Sleeps()
+        f = StubFetcher({"BBB": [_http_error(429, "BBB", retry_after="120"), "ok"]})
+        assert _run(_window(tmp_path / "d"), f, live, sleeps) == psh.EXIT_OK
+        assert 120.0 in sleeps.calls
+        assert psh.BACKOFF_SECONDS[0] not in sleeps.calls
+
+    @pytest.mark.parametrize("value", ["1", "soon", ""])
+    def test_a_short_or_unreadable_retry_after_keeps_the_backoff(
+        self, live: Path, tmp_path: Path, value: str
+    ) -> None:
+        sleeps = Sleeps()
+        f = StubFetcher({"BBB": [_http_error(429, "BBB", retry_after=value), "ok"]})
+        assert _run(_window(tmp_path / "d"), f, live, sleeps) == psh.EXIT_OK
+        assert psh.BACKOFF_SECONDS[0] in sleeps.calls
+
+    def test_retry_after_reads_seconds_and_http_dates(self) -> None:
+        from datetime import UTC, datetime
+
+        now = datetime(2026, 10, 15, 12, 0, 0, tzinfo=UTC)
+        assert psh.retry_after_seconds("120", now) == 120.0
+        assert psh.retry_after_seconds("Thu, 15 Oct 2026 12:02:00 GMT", now) == 120.0
+        assert psh.retry_after_seconds("Thu, 15 Oct 2026 11:00:00 GMT", now) == 0.0
+        assert psh.retry_after_seconds(None, now) is None
+        assert psh.retry_after_seconds("-5", now) is None
+        assert psh.retry_after_seconds("soon", now) is None
+
+    def test_a_retry_after_beyond_the_cap_stops_the_run(
+        self, live: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        sleeps = Sleeps()
+        dest = tmp_path / "d"
+        f = StubFetcher({"BBB": [_http_error(429, "BBB", retry_after="86400"), "ok"]})
+        assert _run(_window(dest), f, live, sleeps) == psh.EXIT_INCOMPLETE
+        assert f.tickers_called() == ["AAA", "BBB"]
+        assert 86400.0 not in sleeps.calls
+        assert "BBB" not in _entries(dest)
+        assert "ABORTED" in _log(caplog)
+
+    def test_repeated_429s_stop_the_whole_run(
+        self, live: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Three 429s inside the window, each on a different ticker that a retry would
+        have saved: the run stops instead of competing with the fleet."""
+        dest = tmp_path / "d"
+        tickers = ["AAA", "BBB", "CCC", "DDD"]
+        f = StubFetcher({t: [_http_error(429, t), "ok"] for t in ("AAA", "BBB", "CCC")})
+        assert _run(_window(dest), f, live, tickers=tickers) == psh.EXIT_INCOMPLETE
+        assert f.tickers_called() == ["AAA", "AAA", "BBB", "BBB", "CCC"]
+        assert "DDD" not in f.tickers_called()
+        assert "ABORTED" in _log(caplog)
+        assert not (dest / psh.MANIFEST_NAME).exists()
+        assert psh.RATE_LIMIT_ABORT_COUNT == 3
+        # Resumable: the stopped ticker and the unreached one are fetched next time.
+        second = StubFetcher()
+        assert _run(_resume(dest), second, live) == psh.EXIT_OK
+        assert second.tickers_called() == ["CCC", "DDD"]
+
+    def test_429s_spread_beyond_the_window_do_not_stop_the_run(
+        self, live: Path, tmp_path: Path
+    ) -> None:
+        """Must-survive: the count is per window, not per run."""
+        clock = Clock()
+        sleeps = Sleeps(clock)
+        spacing = psh.RATE_LIMIT_WINDOW_SECONDS / 2 + 1
+        tickers = ["AAA", "BBB", "CCC", "DDD"]
+        f = StubFetcher(
+            {t: [_http_error(429, t), "ok"] for t in ("AAA", "BBB", "CCC", "DDD")},
+            clock=clock,
+            seconds_per_call=spacing,
+        )
+        rc = _run(_window(tmp_path / "d"), f, live, sleeps, tickers=tickers, clock=clock)
+        assert rc == psh.EXIT_OK
+        assert len(f.calls) == 8
+
+    def test_a_second_pull_on_a_held_dest_refuses_before_any_fetch(
+        self, live: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        dest = _interrupted(live, tmp_path)
+        fd = os.open(dest / "pull.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            f = StubFetcher()
+            assert _run(_resume(dest), f, live) == psh.EXIT_REFUSED
+            assert f.calls == []
+            assert "held by another pull" in _log(caplog)
+        finally:
+            os.close(fd)
+        # Released: the same resume now runs.
+        assert _run(_resume(dest), StubFetcher(), live) == psh.EXIT_OK
+
+    def test_the_lock_is_held_while_fetching(self, live: Path, tmp_path: Path) -> None:
+        dest = tmp_path / "d"
+        held: list[bool] = []
+
+        def probe() -> pd.DataFrame:
+            fd = os.open(dest / "pull.lock", os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held.append(False)
+            except BlockingIOError:
+                held.append(True)
+            finally:
+                os.close(fd)
+            return _frame("BBB", _DAYS)
+
+        assert _run(_window(dest), StubFetcher({"BBB": probe}), live) == psh.EXIT_OK
+        assert held == [True]
+
+    def test_the_help_names_the_launch_window(self) -> None:
+        doc = psh.__doc__ or ""
+        assert "LAUNCH WINDOW" in doc
+        assert "sibyl-ingest-equities.timer" in doc and "sibyl-ingest-etfs.timer" in doc
 
 
 # ── resume ───────────────────────────────────────────────────────────────────────────
@@ -469,8 +927,9 @@ class TestResume:
 
         second = StubFetcher()
         assert _run(["--dest", str(dest), "--resume"], second, live) == psh.EXIT_OK
-        # AAA ok and CCC answered with no bars: neither is fetched again.
-        assert second.tickers_called() == ["BBB"]
+        # AAA is ok and is not fetched again; BBB failed and CCC answered with no bars
+        # once, so both are asked again.
+        assert second.tickers_called() == ["BBB", "CCC"]
         assert (dest / "store" / "prices" / "AAA.parquet").read_bytes() == aaa_bytes
         assert (dest / psh.MANIFEST_NAME).is_file()
 
@@ -517,6 +976,157 @@ class TestResume:
         assert again.calls == []
 
 
+# ── resume continues only the run that started the dest (fold-1 MUST 2) ─────────────
+
+
+def _edit_json(path: Path, edit: Any) -> None:
+    payload = json.loads(path.read_text())
+    edit(payload)
+    path.write_text(json.dumps(payload))
+
+
+class TestResumeContinuesOnlyThisRun:
+    def test_run_json_carries_the_tool_id_and_a_run_id_that_state_json_echoes(
+        self, live: Path, tmp_path: Path
+    ) -> None:
+        dest = _interrupted(live, tmp_path)
+        spec = json.loads((dest / "run.json").read_text())
+        state = _state(dest)
+        assert spec["tool"] == "scripts/pull_sip_history.py"
+        assert re.fullmatch(r"[0-9a-f]{32}", spec["run_id"])
+        assert state["run_id"] == spec["run_id"]
+        assert state["tool"] == spec["tool"]
+
+    @pytest.mark.parametrize(
+        "case, edit, reason",
+        [
+            (
+                "another tool",
+                lambda s: s.update(tool="scripts/ingest_alpaca_prices.py"),
+                "not this tool",
+            ),
+            ("no run_id", lambda s: s.pop("run_id"), "no run_id"),
+            (
+                "an edited ticker list",
+                lambda s: s.update(tickers=[*s["tickers"], "ZZZ"], n_tickers=4),
+                "ticker list",
+            ),
+            ("a miscounted ticker list", lambda s: s.update(n_tickers=99), "n_tickers"),
+        ],
+    )
+    def test_resume_refuses_a_run_json_this_run_did_not_write(
+        self,
+        live: Path,
+        tmp_path: Path,
+        caplog: pytest.LogCaptureFixture,
+        case: str,
+        edit: Any,
+        reason: str,
+    ) -> None:
+        dest = _interrupted(live, tmp_path)
+        _edit_json(dest / "run.json", edit)
+        f = StubFetcher()
+        assert _run(_resume(dest), f, live) == psh.EXIT_REFUSED, case
+        assert f.calls == []
+        assert re.search(rf"REFUSED: .*{reason}", _log(caplog))
+
+    def _entries_of(self, state: dict[str, Any]) -> dict[str, Any]:
+        entries: dict[str, Any] = state["tickers"] if "tickers" in state else state
+        return entries
+
+    @pytest.mark.parametrize(
+        "case, reason",
+        [
+            ("another run's state", "run_id"),
+            ("another tool's state", "not written by this tool"),
+            ("a ticker outside the list", "not in run.json"),
+        ],
+    )
+    def test_resume_refuses_a_state_json_from_another_run(
+        self, live: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str, reason: str
+    ) -> None:
+        dest = _interrupted(live, tmp_path)
+
+        def edit(state: dict[str, Any]) -> None:
+            if case == "another run's state":
+                state["run_id"] = "0" * 32
+            elif case == "another tool's state":
+                state["tool"] = "scripts/ingest_alpaca_prices.py"
+            else:
+                self._entries_of(state)["QQQ"] = dict(self._entries_of(state)["AAA"])
+
+        _edit_json(dest / "state.json", edit)
+        f = StubFetcher()
+        assert _run(_resume(dest), f, live) == psh.EXIT_REFUSED
+        assert f.calls == []
+        assert re.search(rf"REFUSED: .*{reason}", _log(caplog))
+
+    @pytest.mark.parametrize("rel", ["prices/BBB.parquet", "prices/BBB.parquet.lock", "notes.txt"])
+    def test_resume_refuses_a_store_file_this_run_did_not_write(
+        self, live: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, rel: str
+    ) -> None:
+        """BBB failed, so this run never wrote a BBB file: one in the store came from
+        elsewhere, and an overwrite=True save would silently replace it."""
+        dest = _interrupted(live, tmp_path)
+        stray = dest / "store" / rel
+        stray.write_bytes(b"not from this run")
+        f = StubFetcher()
+        assert _run(_resume(dest), f, live) == psh.EXIT_REFUSED
+        assert f.calls == []
+        assert stray.read_bytes() == b"not from this run"
+        assert re.search(r"REFUSED: .*not a file this run wrote", _log(caplog))
+
+    def test_resume_checks_the_dest_again_under_the_lock(
+        self, live: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A file that appears after planning (here, while the fetcher is built) is caught
+        by the second check, taken under the lock before the first fetch."""
+        dest = _interrupted(live, tmp_path)
+        stray = dest / "store" / "prices" / "BBB.parquet"
+        f = StubFetcher()
+
+        def factory() -> StubFetcher:
+            stray.write_bytes(b"not from this run")
+            return f
+
+        rc = psh.main(
+            _resume(dest),
+            fetcher_factory=factory,
+            sleep=Sleeps(),
+            live_stores=[live],
+            tickers=None,
+        )
+        assert rc == psh.EXIT_REFUSED
+        assert f.calls == []
+        assert stray.read_bytes() == b"not from this run"
+        assert re.search(r"REFUSED: .*not a file this run wrote", _log(caplog))
+
+    def test_a_file_written_before_a_crash_is_resumed_over(
+        self, live: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Must-survive: a crash between the parquet write and the state update leaves a
+        file this run wrote but never marked ok; resume rewrites it."""
+        dest = tmp_path / "d"
+        real_save = EquityDataStore.save_prices
+
+        def save_then_crash(self: EquityDataStore, ticker: str, df: pd.DataFrame, **kw: Any) -> int:
+            rows: int = real_save(self, ticker, df, **kw)
+            if ticker == "BBB":
+                raise RuntimeError("crash after the write, before the state update")
+            return rows
+
+        with monkeypatch.context() as m:
+            m.setattr(EquityDataStore, "save_prices", save_then_crash)
+            with pytest.raises(RuntimeError, match="crash after the write"):
+                _run(_window(dest), StubFetcher(), live)
+        assert (dest / "store" / "prices" / "BBB.parquet").is_file()
+        assert "BBB" not in _entries(dest) or _entries(dest)["BBB"]["status"] != "ok"
+
+        second = StubFetcher()
+        assert _run(_resume(dest), second, live) == psh.EXIT_OK
+        assert second.tickers_called() == ["BBB", "CCC"]
+
+
 # ── manifest and summary ─────────────────────────────────────────────────────────────
 
 
@@ -529,7 +1139,8 @@ class TestManifestAndSummary:
         self, live: Path, tmp_path: Path
     ) -> None:
         dest = tmp_path / "d"
-        assert _run(_window(dest), StubFetcher({"CCC": "empty"}), live) == psh.EXIT_OK
+        assert _run(_window(dest), StubFetcher({"CCC": "empty"}), live) == psh.EXIT_INCOMPLETE
+        assert _run(_resume(dest), StubFetcher({"CCC": "empty"}), live) == psh.EXIT_OK
         lines = (dest / psh.MANIFEST_NAME).read_text().splitlines()
         prices = dest / "store" / "prices"
         expected = [
@@ -557,7 +1168,8 @@ class TestManifestAndSummary:
         dest = tmp_path / "d"
         late = _frame("BBB", ["2016-01-07", "2016-01-08"])
         f = StubFetcher({"BBB": late, "CCC": "empty"})
-        assert _run(_window(dest), f, live) == psh.EXIT_OK
+        assert _run(_window(dest), f, live) == psh.EXIT_INCOMPLETE
+        assert _run(_resume(dest), StubFetcher({"CCC": "empty"}), live) == psh.EXIT_OK
         s = json.loads((dest / psh.SUMMARY_NAME).read_text())
         assert s["n_tickers"] == 3
         assert s["n_ok"] == 2
@@ -572,7 +1184,15 @@ class TestManifestAndSummary:
             "last": "2016-01-08",
         }
         assert s["tickers"]["BBB"]["first"] == "2016-01-07"
-        assert s["tickers"]["CCC"] == {"status": "missing", "rows": 0, "first": None, "last": None}
+        ccc = s["tickers"]["CCC"]
+        assert {k: ccc[k] for k in ("status", "rows", "first", "last", "empty_answers")} == {
+            "status": "missing",
+            "rows": 0,
+            "first": None,
+            "last": None,
+            "empty_answers": 2,
+        }
+        assert "no bars" in ccc["reason"]
         assert s["first_bar_min"] == "2016-01-04" and s["last_bar_max"] == "2016-01-08"
         assert s["manifest_sha256"] == _sha256(dest / psh.MANIFEST_NAME)
         assert s["n_files"] == 2
@@ -590,6 +1210,77 @@ class TestManifestAndSummary:
         s = json.loads((dest / psh.SUMMARY_NAME).read_text())
         assert s["late_start"] == ["LATE"]
         assert s["n_late_start"] == 1
+
+    def test_early_enders_are_listed_past_seven_days(self, live: Path, tmp_path: Path) -> None:
+        """A ticker whose bars stop well before --end is flagged, mirroring late_start."""
+        dest = tmp_path / "d"
+        argv = ["--dest", str(dest), "--start", "2016-01-04", "--end", "2016-01-29"]
+        f = StubFetcher(
+            {
+                "FULL": _frame("FULL", ["2016-01-04", "2016-01-29"]),
+                "EDGE": _frame("EDGE", ["2016-01-04", "2016-01-22"]),  # end - 7: not early
+                "EARLY": _frame("EARLY", ["2016-01-04", "2016-01-21"]),  # end - 8: early
+            }
+        )
+        assert _run(argv, f, live, tickers=["FULL", "EDGE", "EARLY"]) == psh.EXIT_OK
+        s = json.loads((dest / psh.SUMMARY_NAME).read_text())
+        assert s["early_end"] == ["EARLY"]
+        assert s["n_early_end"] == 1
+        assert s["early_end_days"] == 7
+        assert s["late_start"] == []
+
+    def test_an_empty_answer_is_missing_with_a_reason_and_asked_again_on_resume(
+        self, live: Path, tmp_path: Path
+    ) -> None:
+        """A 200 with no bars cannot be told from a truncated answer, so one is not final:
+        it is recorded with its reason and asked again by --resume."""
+        dest = tmp_path / "d"
+        assert _run(_window(dest), StubFetcher({"CCC": "empty"}), live) == psh.EXIT_INCOMPLETE
+        ccc = _entries(dest)["CCC"]
+        assert ccc["status"] == "missing"
+        assert ccc["empty_answers"] == 1
+        assert "no bars" in ccc["reason"] and "2016-01-04..2016-01-08" in ccc["reason"]
+        assert not (dest / psh.MANIFEST_NAME).exists()
+
+        second = StubFetcher({"CCC": "empty"})
+        assert _run(_resume(dest), second, live) == psh.EXIT_OK
+        assert second.tickers_called() == ["CCC"]
+        assert json.loads((dest / psh.SUMMARY_NAME).read_text())["missing"] == ["CCC"]
+
+    def test_an_empty_answer_then_bars_on_resume_is_ok(self, live: Path, tmp_path: Path) -> None:
+        dest = tmp_path / "d"
+        assert _run(_window(dest), StubFetcher({"CCC": "empty"}), live) == psh.EXIT_INCOMPLETE
+        assert _run(_resume(dest), StubFetcher(), live) == psh.EXIT_OK
+        s = json.loads((dest / psh.SUMMARY_NAME).read_text())
+        assert s["missing"] == [] and s["n_ok"] == 3
+
+    def test_finalize_refuses_a_file_for_a_ticker_not_marked_ok(
+        self,
+        live: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """BBB's bars were written, then the run crashed; on resume BBB answers with no
+        bars twice. Its file is not an ok ticker's file, so nothing is frozen."""
+        dest = tmp_path / "d"
+        real_save = EquityDataStore.save_prices
+
+        def save_then_crash(self: EquityDataStore, ticker: str, df: pd.DataFrame, **kw: Any) -> int:
+            rows: int = real_save(self, ticker, df, **kw)
+            if ticker == "BBB":
+                raise RuntimeError("crash after the write")
+            return rows
+
+        with monkeypatch.context() as m:
+            m.setattr(EquityDataStore, "save_prices", save_then_crash)
+            with pytest.raises(RuntimeError):
+                _run(_window(dest), StubFetcher(), live)
+        assert _run(_resume(dest), StubFetcher({"BBB": "empty"}), live) == psh.EXIT_INCOMPLETE
+        rc = _run(_resume(dest), StubFetcher({"BBB": "empty"}), live)
+        assert rc == psh.EXIT_REFUSED
+        assert not (dest / psh.MANIFEST_NAME).exists()
+        assert re.search(r"REFUSED: .*not marked ok.*BBB", _log(caplog))
 
     def test_an_unexpected_file_in_the_store_blocks_the_manifest(
         self, live: Path, tmp_path: Path
@@ -613,8 +1304,10 @@ class TestManifestAndSummary:
 
     def test_a_pull_with_no_bars_at_all_is_not_finalized(self, live: Path, tmp_path: Path) -> None:
         dest = tmp_path / "d"
-        f = StubFetcher({"AAA": "empty", "BBB": "empty", "CCC": "empty"})
-        assert _run(_window(dest), f, live) == psh.EXIT_INCOMPLETE
+        script = {"AAA": "empty", "BBB": "empty", "CCC": "empty"}
+        assert _run(_window(dest), StubFetcher(script), live) == psh.EXIT_INCOMPLETE
+        # Every ticker now confirmed missing: still nothing to freeze.
+        assert _run(_resume(dest), StubFetcher(script), live) == psh.EXIT_INCOMPLETE
         assert not (dest / psh.MANIFEST_NAME).exists()
 
     def test_the_log_lands_under_the_dest(self, live: Path, tmp_path: Path) -> None:
