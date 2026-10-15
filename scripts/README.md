@@ -32,6 +32,7 @@ Utility and diagnostic scripts for development, debugging, and Polymarket wallet
 | `ingest_insider_edgar.py` | SEC EDGAR insider filing ingestion for equities features | `uv run python scripts/ingest_insider_edgar.py` |
 | `ingest_alpaca_prices.py` | Alpaca IEX price ingestion for equities (6yr history, free) | `uv run python scripts/ingest_alpaca_prices.py` |
 | `reingest_ticker_prices.py` | Targeted full-history OVERWRITE re-ingest to repair a price-cache scale seam + verify (runbook `price_cache_seam_repair.md`) | `uv run python scripts/reingest_ticker_prices.py --ticker CRWD` |
+| `pull_sip_history.py` | Experiment-only pull of SIP daily bars from 2016-01-04 (trainer universe + SPY + sector ETFs) into a NEW `<dest>/store` (never the live `data/equities`; feed pinned to SIP whatever `SIBYL_EQUITY_PRICE_FEED` says); paced 0.6 s/request, resumable, ends with `store.sha256` + `summary.json`. Prices only: the trainer's non-price sources are not copied | `python scripts/pull_sip_history.py --dest <new dir> [--resume]` |
 | `ingest_equities.py` | Equities data ingestion (Polygon/FMP/SEC) | `uv run python scripts/ingest_equities.py` |
 | `run_economics_backtest.py` | Economics backtest CLI (183 historical FOMC/CPI events) | `uv run python scripts/run_economics_backtest.py` |
 | `batch_vol_surface.py` | Batch SVI vol surface fitting | `uv run python scripts/batch_vol_surface.py` |
