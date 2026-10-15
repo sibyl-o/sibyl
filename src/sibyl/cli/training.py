@@ -867,6 +867,7 @@ def _train_equities(
     data_dir: str | None = None,
     data_end_date: str | None = None,
     lgbm_deterministic: bool = False,
+    window_purge: bool = False,
     register: bool = True,
 ) -> None:
     """Train equities XGBoost model for stock outperformance prediction."""
@@ -981,6 +982,8 @@ def _train_equities(
         run_pins["data_end_date"] = data_end_date
     if lgbm_deterministic:
         run_pins["lgbm_deterministic"] = True
+    if window_purge:
+        run_pins["window_purge"] = True
     if run_pins:
         import dataclasses
 
@@ -1009,6 +1012,10 @@ def _train_equities(
         console.print(f"  Data end:   [cyan]{config.data_end_date}[/]")
     if lgbm_deterministic:
         console.print(f"  LGBM deterministic: [cyan]{config.lgbm_deterministic}[/]")
+    if window_purge:
+        from sibyl.domains.equities.trainer import split_algorithm_for
+
+        console.print(f"  Split:      [cyan]{split_algorithm_for(config)}[/]")
     if not register:
         console.print("  Registry:   [cyan]skipped (--no-register)[/]")
     console.print()
@@ -1211,9 +1218,19 @@ def train_impl(
     equities_data_dir: str | None = None,
     data_end_date: str | None = None,
     lgbm_deterministic: bool = False,
+    window_purge: bool = False,
     no_register: bool = False,
 ) -> None:
     """Implementation of the 'train' command."""
+    # `--window-purge` is a split of the equities trainer only (#2143). Any other
+    # target would accept it and silently ignore it, so it refuses before anything runs.
+    if window_purge and domain != "equities":
+        console.print(
+            f"[red]--window-purge is equities-only (the window_purge_v1 split exists only "
+            f"in the equities trainer); refusing to train {domain!r} with a flag it "
+            f"would ignore.[/]"
+        )
+        raise typer.Exit(1)
     # `--horizons 21,42,63` (equities multi-horizon sibling training, #37).
     # Parses to a sorted unique tuple of ints and flips `multi_horizon` on
     # so the equities branch takes the sibling-training path.
@@ -1223,6 +1240,20 @@ def train_impl(
         if parsed:
             multi_horizon_set = tuple(parsed)
             multi_horizon = True
+    # Under --window-purge a sibling above the measured horizon would refuse only after
+    # the primary model trained, and the trainer's sibling loop swallows that refusal
+    # into a warning (exit 0). Refuse it here, before anything trains.
+    if window_purge and multi_horizon_set:
+        from sibyl.domains.equities.trainer import WINDOW_PURGE_MEASURED_HORIZON_DAYS
+
+        above = [h for h in multi_horizon_set if h > WINDOW_PURGE_MEASURED_HORIZON_DAYS]
+        if above:
+            console.print(
+                f"[red]--window-purge refuses --horizons {above}: the window purge is "
+                f"measured only up to h={WINDOW_PURGE_MEASURED_HORIZON_DAYS}, and a "
+                f"sibling above it would fail after the primary model trained.[/]"
+            )
+            raise typer.Exit(1)
     # --bayesian-test implies --bayesian
     if bayesian_test:
         bayesian = True
@@ -1398,6 +1429,7 @@ def train_impl(
             data_dir=equities_data_dir,
             data_end_date=data_end_date,
             lgbm_deterministic=lgbm_deterministic,
+            window_purge=window_purge,
             register=not no_register,
         )
         if bayesian and not pretrain_only:
