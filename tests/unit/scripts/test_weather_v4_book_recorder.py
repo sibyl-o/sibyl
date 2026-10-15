@@ -1777,7 +1777,7 @@ def test_event_text_is_made_encodable(tmp_path):
 # ═══ round-3 fold (tau, 2026-10-07): R3-1 the shutdown deadline, R3-2 an explicit null msg ═══
 
 _STALLED_WRITER = r"""
-import asyncio, importlib.util, sys, time
+import asyncio, importlib.util, os, sys, threading, time
 from pathlib import Path
 import httpx
 from cryptography.hazmat.primitives.asymmetric import ed25519
@@ -1797,8 +1797,11 @@ if sys.argv[3] == "broken-pipe":  # every flush raises, as a closed journal pipe
             raise BrokenPipeError("the reader is gone")
     sys.stdout = Broken(sys.stdout)
 
+written = threading.Event()
+
 def stalled(table, where, **kw):  # a writer that hangs mid-file, far past the deadline
     Path(where).write_bytes(b"PAR1-partial")
+    written.set()  # the temp file exists: only now may the test send the stop (#2568)
     time.sleep(120)
 
 br.pq.write_table = stalled
@@ -1826,6 +1829,10 @@ async def go():
     task = asyncio.create_task(rec.run(stop))
     while rec.inflight is None:
         await asyncio.sleep(0.01)
+    # rec.inflight is set before the writer thread runs; wait for the temp file itself (#2568)
+    if not await asyncio.to_thread(written.wait, 30):
+        print("SETUP: the stalled writer never wrote its temp file in 30 s", file=sys.stderr)
+        os._exit(97)
     root.mkdir(parents=True, exist_ok=True)
     (root / "stop_at").write_text(str(time.time()))
     print(f"STOP_AT {time.time()}")
@@ -1843,6 +1850,7 @@ def _run_stalled(tmp_path, mode):
         [sys.executable, "-c", _STALLED_WRITER, str(_PATH), str(root), mode],
         capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
     )  # fmt: skip
+    assert (root / "stop_at").exists(), (res.returncode, res.stdout[-2000:], res.stderr[-2000:])
     return res, time.time() - float((root / "stop_at").read_text()), root
 
 
