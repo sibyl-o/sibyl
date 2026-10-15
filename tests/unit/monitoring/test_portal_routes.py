@@ -2658,23 +2658,26 @@ class TestPaperTradingEndpoint:
             "equity_cents": 1_035_000,
             "trade_count": 12,
             "winning_trades": 8,
-            "positions": {"BTC-26DEC": {"qty": 5}},
+            # A PnLTracker position's real field is "quantity" (B1 fold: positions are
+            # counted in each writer's shape; "qty" was a legacy Alpaca key).
+            "positions": {"BTC-26DEC": {"quantity": 5}},
             "pnl_history": [
                 {"ts": 1700000000, "equity_cents": 1_000_000},
                 {"ts": 1700086400, "equity_cents": 1_035_000},
             ],
             "kill_switch": {"triggered": False},
         }
-        state_file = project_root / "data" / "paper_crypto_state.json"
+        # A live book's file (B1: crypto's book is retired, so no row reads it).
+        state_file = project_root / "data" / "paper_economics_state.json"
         state_file.parent.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps(state))
 
         r = client.get("/api/portal/paper_trading")
         assert r.status_code == 200, r.text
         payload = r.json()
-        crypto_rows = [row for row in payload["rows"] if row["domain"] == "crypto"]
-        assert len(crypto_rows) >= 1
-        row = crypto_rows[0]
+        econ_rows = [row for row in payload["rows"] if row["domain"] == "economics"]
+        assert len(econ_rows) >= 1
+        row = econ_rows[0]
         assert row["nav_cents"] == 1_035_000
         assert row["realized_pnl_cents"] == 25_000
         assert row["unrealized_pnl_cents"] == 10_000
@@ -3004,8 +3007,10 @@ class TestRiskSeriesEquitiesLedgers:
         _reset_risk_series_cache()
         body = client.get("/api/portal/risk/series").json()
         strategies = {s["strategy"]: s for s in body["strategies"]}
-        assert "equities_value_30d" in strategies
-        row = strategies["equities_value_30d"]
+        # B1: a series is named by its book's key (books.BOOKS), not its filename.
+        assert "equities_30d" in strategies
+        row = strategies["equities_30d"]
+        assert row["label"] == "Equities 30d"
         # nav $24,929.15 → 2_492_915 cents (dollars × 100), not the $852 of
         # prediction-market contracts the panel used to be limited to.
         assert row["equity_cents"] == 2_492_915
@@ -3016,8 +3021,9 @@ class TestRiskSeriesEquitiesLedgers:
     def test_bare_ledger_labelled_by_max_holding_days(self, client, project_root):
         from sibyl.monitoring.portal_routes import _reset_risk_series_cache
 
-        # The bare 252d book has no horizon token in its filename — its label
-        # is derived from max_holding_days so it isn't just "equities_value".
+        # The bare 252d book has no horizon token in its filename; the book table
+        # declares it as configs/paper_equities.toml's 252d book (B1), and the
+        # cross-check in test_dashboard_books pins that horizon to the config.
         self._write_value_ledger(
             project_root,
             "equities_value_ledger.json",
@@ -3027,8 +3033,9 @@ class TestRiskSeriesEquitiesLedgers:
         _reset_risk_series_cache()
         body = client.get("/api/portal/risk/series").json()
         strategies = {s["strategy"]: s for s in body["strategies"]}
-        assert "equities_value_252d" in strategies
-        assert strategies["equities_value_252d"]["equity_cents"] == 2_500_000
+        assert "equities_252d" in strategies
+        assert strategies["equities_252d"]["equity_cents"] == 2_500_000
+        assert strategies["equities_252d"]["label"] == "Equities 252d"
 
 
 class TestComputeDrawdown:

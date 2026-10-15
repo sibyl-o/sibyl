@@ -31,7 +31,7 @@
     <div id="pt-freshness-mount"></div>
   </div>
 
-  <!-- 2 · ALL PAPER BOOKS — dense table, Pulse-skinned; ghost-book filtered -->
+  <!-- 2 · ALL PAPER BOOKS — dense table, Pulse-skinned; the book table's books (B1) -->
   <div>
     <div class="pu-eyebrow">2 · All paper books <span class="note" id="pt-books-eyebrow">— writer liveness · kill-switch state</span></div>
     <div id="paper-trading-books-mount"></div>
@@ -152,7 +152,7 @@
        ALL LIVE — healthy
   ──────────────────────────────────────────── */
   const _verdict = { nav: null, dayPnl: null, wkPnl: null, moPnl: null,
-                      armed: null, halted: null, stale: null, idleClosed: 0 };
+                      armed: null, halted: null, unknown: null, noKs: null, stale: null, idleClosed: 0 };
 
   /* US-equities market-closed grace: the equities paper daemons idle to an
    * ~hourly heartbeat outside market hours (observed 50-55 min on a Sunday),
@@ -180,11 +180,21 @@
     return (row.domain === "equities" && usMarketClosed()) ? 7200 : 900;
   }
 
+  // B1 fold-3: the server's tri-state status; a row without one is never "armed".
+  function ptStatus(r) {
+    return r.kill_switch_status || (r.kill_switch_active ? "HALTED" : "unknown");
+  }
+
   function renderHero() {
     const mount = document.getElementById("pt-hero");
     if (!mount) return;
 
     const { nav, dayPnl, wkPnl, moPnl, armed, halted, stale } = _verdict;
+    // B1 fold-3: books whose latch is unknown, or that have no kill switch, are
+    // named beside the armed count, never folded into it.
+    const unreadable = [(_verdict.unknown || 0) ? _verdict.unknown + " unknown" : null,
+      (_verdict.noKs || 0) ? _verdict.noKs + " no kill switch" : null].filter(Boolean).join(" · ");
+    const armedTxt = (armed || 0) + " books armed" + (unreadable ? " · " + unreadable : "");
     let state, sub, cls;
 
     // READING state: paint synchronously before any data (no blank hero)
@@ -200,9 +210,9 @@
       cls = "warn";
     } else {
       state = "ALL LIVE";
-      sub = (armed || 0) + " books armed · no halts · all writers fresh";
+      sub = armedTxt + " · no halts · all writers fresh";
       if ((_verdict.idleClosed || 0) > 0) {
-        sub = (armed || 0) + " books armed · no halts · " + _verdict.idleClosed
+        sub = armedTxt + " · no halts · " + _verdict.idleClosed
           + " equities book" + (_verdict.idleClosed === 1 ? "" : "s")
           + " idle (market closed) · rest fresh";
       }
@@ -222,6 +232,7 @@
     const pills = el("div", { cls: "pt-pills" });
     if (armed !== null)  pills.appendChild(el("span", { cls: "pu-pill ok",   text: (armed  || 0) + " armed",  title: "kill-switch armed, LiveTrader running" }));
     if (halted !== null) pills.appendChild(el("span", { cls: "pu-pill " + ((halted || 0) > 0 ? "fail" : "mute"), text: (halted || 0) + " halted", title: "kill-switch tripped / halted books" }));
+    if (unreadable) pills.appendChild(el("span", { cls: "pu-pill mute", text: unreadable, title: "no readable kill-switch latch in the book's file" }));
     if (stale !== null && (stale || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: (stale || 0) + " stale", title: "books with writer last-seen > 15 min" }));
 
     const left = el("div", { cls: "pt-verdict" }, [verdictRow, subRow, pills]);
@@ -371,20 +382,16 @@
 
   /* ─────────────────────────────────────────
      2 · ALL PAPER BOOKS
-     Ghost-book fix (spec §6): filter rows
-     matching /settled[_-]?contracts?$/i from
-     the display list; backend sums untouched.
+     The rows are the book table's (B1,
+     sibyl.monitoring.books): a sidecar is never
+     a book server-side, so no client filter.
   ──────────────────────────────────────────── */
   function renderBooks(rows, summary) {
     const root = document.getElementById("paper-trading-books-mount");
     const eyebrow = document.getElementById("pt-books-eyebrow");
     if (!root) return;
 
-    // Drop settlement-mirror ghost books (e.g. weather_v2_settled_contracts).
-    // Same pattern as live.html line 590.
-    const ghostRe = /settled[_-]?contracts?$/i;
-    const displayed = rows.filter(r => !ghostRe.test(String(r.book || r.domain || "")));
-    const nGhost = rows.length - displayed.length;
+    const displayed = rows;
 
     // Update verdict hero with writer-liveness counts (market-closed-aware:
     // equities books idling within the closed-market grace are counted as
@@ -398,20 +405,21 @@
       if (r.state_age_s > (r.domain === "equities" && mktClosed ? 7200 : 900)) stale++;
       else if (r.domain === "equities" && mktClosed && r.state_age_s > 900) idleClosed++;
     }
-    _verdict.armed  = displayed.filter(r => !r.kill_switch_active).length;
+    // ARMED only by the server's status (B1 fold-3): never "not halted".
+    _verdict.armed  = displayed.filter(r => ptStatus(r) === "ARMED").length;
+    _verdict.unknown = displayed.filter(r => ptStatus(r) === "unknown").length;
+    _verdict.noKs   = displayed.filter(r => ptStatus(r) === "no kill switch").length;
     _verdict.halted = halted;
     _verdict.stale  = stale;
     _verdict.idleClosed = idleClosed;
     renderHero();
 
-    // Eyebrow caption — honest about ghost filtering
+    // Eyebrow caption
     if (eyebrow) {
       let cap = "— " + displayed.length + " books";
-      if (nGhost > 0) cap += " (" + rows.length + " total — " + nGhost + " settlement mirrors hidden)";
       // If summary totals come from the backend, caption them honestly
       if (summary && summary.total_nav_cents != null) {
         cap += " · backend NAV $" + (summary.total_nav_cents / 100).toLocaleString();
-        if (nGhost > 0) cap += " (includes hidden rows)";
       }
       eyebrow.textContent = cap;
     }
@@ -467,10 +475,13 @@
             const cls = r.state_age_s > 3600 ? "fail" : r.state_age_s > 900 ? "warn" : "ok";
             return el("span", { cls: "pu-pill " + cls, text: App.fmtAge ? App.fmtAge(r.state_age_s) : Math.round(r.state_age_s) + "s" });
           } },
-        { key: "kill_switch_active", label: "Status",
-          render: r => r.kill_switch_active
-            ? el("span", { cls: "pu-pill fail", text: "HALTED" })
-            : el("span", { cls: "pu-pill ok",   text: "armed" }) },
+        { key: "kill_switch_status", label: "Status",
+          render: r => {
+            const st = ptStatus(r);
+            if (st === "HALTED") return el("span", { cls: "pu-pill fail", text: "HALTED" });
+            if (st === "ARMED") return el("span", { cls: "pu-pill ok", text: "armed" });
+            return el("span", { cls: "pu-pill mute", text: st });
+          } },
         { key: "sparkline", label: "Equity",
           render: r => inlineSpark(r.sparkline) },
       ],
@@ -664,6 +675,14 @@
   /* ─────────────────────────────────────────
      5 · DX PAPER STRATEGIES
   ──────────────────────────────────────────── */
+  // B1 fold-2 MUST 6: the OCaml checkpoint carries no lifetime realized/unrealized.
+  // A null is "—", never +$0.00; its pnl_tracker SESSION figure is shown as such.
+  function dxPnl(value, session) {
+    if (value != null) return el("span", { cls: pnlCls(value), text: App.fmtUSDDelta(value / 100) });
+    if (session != null) return el("span", { cls: pnlCls(session), text: App.fmtUSDDelta(session / 100) + " (session)" });
+    return el("span", { cls: "muted", text: "—", title: "not in this checkpoint" });
+  }
+
   function renderDxStrategies(strategies) {
     const root = document.getElementById("paper-trading-dx-mount");
     if (!root) return;
@@ -677,12 +696,14 @@
       columns: [
         { key: "strategy",              label: "Strategy",    render: r => el("strong", { text: String(r.strategy || "") }) },
         { key: "nav_cents",             label: "NAV",         render: r => el("span", { text: fmtCents(r.nav_cents) }) },
-        { key: "realized_pnl_cents",    label: "Realized P&L", render: r => el("span", { cls: pnlCls(r.realized_pnl_cents), text: App.fmtUSDDelta((r.realized_pnl_cents || 0) / 100) }) },
-        { key: "unrealized_pnl_cents",  label: "Unrealized",  render: r => el("span", { cls: pnlCls(r.unrealized_pnl_cents), text: App.fmtUSDDelta((r.unrealized_pnl_cents || 0) / 100) }) },
+        { key: "realized_pnl_cents",    label: "Realized P&L", render: r => dxPnl(r.realized_pnl_cents, r.session_realized_pnl_cents) },
+        { key: "unrealized_pnl_cents",  label: "Unrealized",  render: r => dxPnl(r.unrealized_pnl_cents, r.session_unrealized_pnl_cents) },
         { key: "cumulative_fees_cents", label: "Fees",
-          render: r => el("span", { cls: "muted",
-            title: "exchange fees charged; gross " + App.fmtUSDDelta((r.gross_pnl_cents || 0) / 100),
-            text: fmtCents(r.cumulative_fees_cents || 0) }) },
+          render: r => r.cumulative_fees_cents == null
+            ? el("span", { cls: "muted", text: "—", title: "not in this checkpoint" })
+            : el("span", { cls: "muted",
+              title: "exchange fees charged" + (r.gross_pnl_cents == null ? "" : "; gross " + App.fmtUSDDelta(r.gross_pnl_cents / 100)),
+              text: fmtCents(r.cumulative_fees_cents) }) },
         { key: "n_positions", label: "Pos" },
         { key: "age_s",       label: "Age",
           render: r => {

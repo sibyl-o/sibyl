@@ -545,20 +545,6 @@ def audit_trail_window(
 # ---------------------------------------------------------------------------
 
 
-# Domain → paper-state filename. Mirrors metrics._PAPER_STATE_FILES so the
-# two views agree on which domains count.
-_PAPER_STATE_FILES: dict[str, str] = {
-    "economics": "paper_economics_state.json",
-    "crypto": "paper_crypto_state.json",
-    "nfl": "paper_nfl_state.json",
-    "nhl": "paper_nhl_state.json",
-    "mlb": "paper_mlb_state.json",
-    "equities": "paper_equities_state.json",
-    "weather": "paper_weather_fx_state.json",
-    "vrp": "paper_vrp_state.json",
-}
-
-
 def _data_root() -> Path:
     env = os.environ.get("SIBYL_DATA_DIR", "").strip()
     if env:
@@ -569,6 +555,29 @@ def _data_root() -> Path:
             return cur.parent / "data"
         cur = cur.parent
     return Path.cwd() / "data"
+
+
+def _book_state(book: Any, data: Path) -> dict[str, Any] | None:
+    """One book's state, read under the data root by the book's parser (B1)."""
+    from sibyl.monitoring.books import LEDGER, OCAML
+
+    if book.state_file is None:
+        return None
+    path = data / Path(book.state_file).relative_to("data")
+    if not path.is_file():
+        return None
+    if book.parser in (LEDGER, OCAML):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        if book.parser == LEDGER:
+            return DashboardDataReader._parse_equities_value_ledger(path)
+        return DashboardDataReader._parse_ocaml_checkpoint(path)
+    try:
+        state = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.debug("list_active_strategies: %s skip: %s", path, exc)
+        return None
+    return state if isinstance(state, dict) else None
 
 
 def _open_position_count(state: dict[str, Any]) -> int:
@@ -584,16 +593,24 @@ def _open_position_count(state: dict[str, Any]) -> int:
     positions = state.get("positions") or {}
     if not isinstance(positions, dict):
         return 0
-    return sum(1 for p in positions.values() if isinstance(p, dict) and p.get("quantity"))
+    # Each writer's shape (books.position_is_open): a PnLTracker {quantity}, the
+    # market maker's {net_yes}, the copy trader's {token: shares}, and the Alpaca
+    # snapshot's truncated fractional holding (quantity 0, market value kept).
+    from sibyl.monitoring.books import position_is_open
+
+    return sum(1 for p in positions.values() if position_is_open(p))
 
 
-def _day_pnl_usd(state: dict[str, Any]) -> float:
+def _day_pnl_usd(state: dict[str, Any]) -> float | None:
     """Estimate today's PnL in USD from the paper-state snapshot.
 
     Prefer ``day_start_equity_cents`` + current equity = realized + cash
     + unrealized. Falls back to ``realized_pnl_cents`` when the day
-    snapshot isn't present.
+    snapshot isn't present. None when the state carries no realized P&L (the
+    OCaml DX checkpoint): unknown, never a substituted 0 (B1 fold).
     """
+    if state.get("realized_pnl_cents") is None:
+        return None
     try:
         cash = int(state.get("cash_cents") or 0)
         realized = int(state.get("realized_pnl_cents") or 0)
@@ -613,8 +630,11 @@ def list_active_strategies() -> list[dict[str, Any]]:
 
     Aggregates two sources:
 
-    1. ``data/paper_<domain>_state.json`` — one row per domain with
-       day PnL and open-position count derived from the paper state.
+    1. Every live book of the book table (``books.enumerate_books``, B1: the
+       set the Strategies and Settings pages show), one row each, named by
+       the book key. A book without state (NFL: no checkpoint configured) is
+       listed with its ``state`` and no numbers, never silently absent;
+       retired books are not listed.
     2. ``data/tournament/leaderboard_latest.json`` — variant rollup
        from :func:`sibyl.monitoring.tournament_leaderboard.compute_leaderboard`.
        Variants share the kill-switch namespace with strategies, so
@@ -625,8 +645,9 @@ def list_active_strategies() -> list[dict[str, Any]]:
     -------
     list of dict
         ``[{"name": str, "domain": str, "armed": bool, "day_pnl_usd":
-        float, "open_positions": int}, ...]``. Empty list when no source
-        is readable — never raises.
+        float | None, "open_positions": int | None}, ...]``; a book row also
+        carries ``venue``, ``challenger``, ``halt_note`` and, without state,
+        ``state``. Never raises.
     """
     try:
         from sibyl.monitoring.strategy_kill_switch import is_halted
@@ -638,27 +659,51 @@ def list_active_strategies() -> list[dict[str, Any]]:
     data = _data_root()
     out: list[dict[str, Any]] = []
 
-    # 1) Paper-state files keyed by domain.
-    for domain, filename in _PAPER_STATE_FILES.items():
-        path = data / filename
-        if not path.is_file():
-            continue
-        try:
-            state = json.loads(path.read_text())
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.debug("list_active_strategies: %s skip: %s", path, exc)
-            continue
-        if not isinstance(state, dict):
-            continue
-        out.append(
-            {
-                "name": domain,
-                "domain": domain,
-                "armed": not is_halted(domain),
-                "day_pnl_usd": _day_pnl_usd(state),
-                "open_positions": _open_position_count(state),
-            }
-        )
+    # 1) The books (B1).
+    from sibyl.monitoring.books import (
+        NO_CHECKPOINT,
+        NO_STATE_FILE,
+        PORTAL_FILE_NOTE,
+        book_latch,
+        enumerate_books,
+        kill_switch_status,
+    )
+
+    for book in enumerate_books():
+        state = _book_state(book, data)
+        # "armed" is the book's OWN kill switch, TRI-STATE like the Strategies page
+        # (fold-2 MUST 5): None when the latch is unknown or the book has none
+        # (kill_switch_status says which). The portal halt file has no effect on any
+        # book (halt_note), so it is reported as present, never as a halt (B1 fold).
+        latch = book_latch(book, state)
+        portal_file = is_halted(book.strategy) or is_halted(book.key)
+        row: dict[str, Any] = {
+            "name": book.key,
+            "domain": book.domain,
+            "armed": None if latch is None else not latch,
+            "kill_switch_status": kill_switch_status(book, latch),
+            "portal_halt_file": portal_file,
+            "portal_halt_note": PORTAL_FILE_NOTE if portal_file else None,
+            "venue": book.venue,
+            "challenger": book.challenger,
+            "halt_note": book.halt_note,
+        }
+        if state is None:
+            row.update(
+                {
+                    "state": NO_CHECKPOINT if book.state_file is None else NO_STATE_FILE,
+                    "day_pnl_usd": None,
+                    "open_positions": None,
+                }
+            )
+        else:
+            row.update(
+                {
+                    "day_pnl_usd": _day_pnl_usd(state),
+                    "open_positions": _open_position_count(state),
+                }
+            )
+        out.append(row)
 
     # 2) Tournament leaderboard, if available.
     leaderboard = data / "tournament" / "leaderboard_latest.json"

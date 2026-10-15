@@ -895,8 +895,13 @@ components:
               strategy: { type: string }
               checkpoint: { type: string }
               nav_cents: { type: integer, nullable: true }
+              # null when the checkpoint carries none (the OCaml DX checkpoint):
+              # never a substituted 0 (B1 fold-2).
               realized_pnl_cents: { type: integer, nullable: true }
               unrealized_pnl_cents: { type: integer, nullable: true }
+              # The OCaml pnl_tracker_state's SESSION figures, under their own names.
+              session_realized_pnl_cents: { type: integer, nullable: true }
+              session_unrealized_pnl_cents: { type: integer, nullable: true }
               n_positions: { type: integer }
               age_s: { type: number }
         count: { type: integer }

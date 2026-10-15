@@ -35,6 +35,12 @@ def reader(project_root: Path, tmp_path: Path) -> DashboardDataReader:
     return DashboardDataReader(project_root, ipc_dir=ipc_dir, cache_ttl_s=0.1)
 
 
+# The default books the version-numbered calls write. These were invented crypto-era
+# ``paper_state_v<N>.json`` files; since B1 a book is a row of the book table
+# (sibyl.monitoring.books), so the fixture writes real book files instead.
+_VERSION_FILES = {11: "paper_mlb_state.json", 12: "paper_nhl_state.json"}
+
+
 def _write_paper_state(
     data_dir: Path,
     version: int,
@@ -60,7 +66,7 @@ def _write_paper_state(
         "pnl_history": pnl_history or [],
     }
     state.update(extra)
-    fname = filename or f"paper_state_v{version}.json"
+    fname = filename or _VERSION_FILES[version]
     path = data_dir / fname
     path.write_text(json.dumps(state))
     return path
@@ -100,8 +106,9 @@ class TestReadPaperStates:
 
         states = reader.read_paper_states()
         assert len(states) == 2
-        assert states[0]["version"] == "v11"
-        assert states[1]["version"] == "v12"
+        # The book table's display order; a tracker book's version is its key.
+        assert states[0]["version"] == "mlb"
+        assert states[1]["version"] == "nhl"
         assert states[0]["total_pnl_cents"] == 50_000
         assert states[0]["win_rate"] == 60.0
         assert states[1]["total_pnl_cents"] == -20_000
@@ -111,11 +118,11 @@ class TestReadPaperStates:
 
     def test_corrupt_json_skipped(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11, trade_count=5)
-        (project_root / "data" / "paper_state_v99.json").write_text("{bad json")
+        (project_root / "data" / "paper_nhl_state.json").write_text("{bad json")
 
         states = reader.read_paper_states()
         assert len(states) == 1
-        assert states[0]["version"] == "v11"
+        assert states[0]["version"] == "mlb"
 
     def test_pnl_percentage(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11, realized_pnl_cents=50_000)
@@ -1024,7 +1031,7 @@ class TestAPI:
         assert r.status_code == 200
         data = r.json()
         assert len(data) == 1
-        assert data[0]["version"] == "v11"
+        assert data[0]["version"] == "mlb"
 
     def test_models_empty(self, client):
         r = client.get("/api/models")
@@ -1236,8 +1243,12 @@ class TestUniversalDiscovery:
         assert vrp[0]["last_vix"] == 23.5
 
     def test_discovers_ocaml_checkpoint(self, reader: DashboardDataReader, project_root: Path):
-        dx_dir = project_root / "ocaml" / "data"
-        dx_dir.mkdir(parents=True)
+        # The DX book is the file sibyl-dx-paper's config writes
+        # (configs/paper_alpaca_delta_hedge.toml). The dashboard read
+        # ocaml/data/dx_edge_harvest_checkpoint.json, which does not exist on gmk
+        # (measured 2026-10-09), so DX never appeared (B1).
+        dx_dir = project_root / "data"
+        dx_dir.mkdir(parents=True, exist_ok=True)
         checkpoint = {
             "total_equity_cents": 1_010_000,
             "available_cents": 960_000,
@@ -1251,31 +1262,41 @@ class TestUniversalDiscovery:
             "cycle_count": 50,
             "total_orders": 15,
             "saved_at": "2026-03-01T12:00:00Z",
-            "kill_switch_state": {"triggered": False},
+            # The OCaml writers' real shapes (B1 fold): the kill switch says "killed",
+            # the tracker's snapshot carries session realized/unrealized and equity
+            # marks, NO initial equity and NO lifetime realized (pnl_tracker.ml).
+            "kill_switch_state": {"killed": False},
             "pnl_tracker_state": {
-                "initial_equity_cents": 1_000_000,
-                "realized_pnl_cents": 10_000,
-                "unrealized_pnl_cents": 0,
-                "winning_trades": 8,
-                "pnl_history": [],
+                "session_realized_cents": 10_000,
+                "session_unrealized_cents": 0,
+                "total_fills": 8,
+                "last_equity_cents": 1_010_000,
+                "peak_equity_cents": 1_010_000,
+                "trough_equity_cents": 1_000_000,
             },
             "greeks_snapshot": {"delta": 0.5, "gamma": 0.1},
         }
-        (dx_dir / "dx_edge_harvest_checkpoint.json").write_text(json.dumps(checkpoint))
+        (dx_dir / "dx_paper_alpaca_checkpoint.json").write_text(json.dumps(checkpoint))
 
-        states = reader.read_paper_states()
+        # DX is an Alpaca paper ACCOUNT (broker-paper): never in the simulated default.
+        assert not [s for s in reader.read_paper_states() if s["domain"] == "dx"]
+        states = reader.read_paper_states(venues=("paper", "broker_paper"))
         dx = [s for s in states if s["domain"] == "dx"]
         assert len(dx) == 1
-        assert dx[0]["label"] == "DX-Edge"
-        assert dx[0]["initial_equity_cents"] == 1_000_000
-        assert dx[0]["realized_pnl_cents"] == 10_000
+        assert dx[0]["label"] == "DX (paper-alpaca)"
+        # Nothing the checkpoint does not carry is derived (the old parser assumed a
+        # $1M initial and computed realized = equity - initial).
+        assert dx[0]["initial_equity_cents"] is None
+        assert dx[0]["realized_pnl_cents"] is None
+        assert dx[0]["session_realized_cents"] == 10_000
+        assert dx[0]["positions"]["ABC-123"]["multiplier"] == 1  # a binary contract
         assert dx[0]["open_positions"] == 1
         assert "ABC-123" in dx[0]["positions"]
         assert dx[0]["cycle_count"] == 50
         assert dx[0]["greeks_snapshot"]["delta"] == 0.5
 
     def test_mixed_discovery(self, reader: DashboardDataReader, project_root: Path):
-        # Crypto versioned
+        # MLB
         _write_paper_state(project_root / "data", 11, trade_count=100)
         # Economics domain
         _write_paper_state(
@@ -1294,7 +1315,7 @@ class TestUniversalDiscovery:
         states = reader.read_paper_states()
         assert len(states) == 3
         domains = {s["domain"] for s in states}
-        assert domains == {"crypto", "economics", "vrp"}
+        assert domains == {"mlb", "economics", "vrp"}
 
     def test_kill_switch_normalization_triggered(
         self, reader: DashboardDataReader, project_root: Path
@@ -1337,13 +1358,14 @@ class TestUniversalDiscovery:
         assert states[0]["state_age_s"] is not None
         assert states[0]["state_age_s"] >= 0
 
-    def test_domain_and_label_for_crypto_versions(
+    def test_domain_and_label_come_from_the_book_table(
         self, reader: DashboardDataReader, project_root: Path
     ):
         _write_paper_state(project_root / "data", 11)
         states = reader.read_paper_states()
-        assert states[0]["domain"] == "crypto"
-        assert states[0]["label"] == "v11"
+        assert states[0]["domain"] == "mlb"
+        assert states[0]["label"] == "MLB"
+        assert states[0]["book"] == "mlb"
 
     def test_weather_version_gets_weather_domain(
         self, reader: DashboardDataReader, project_root: Path
@@ -1367,7 +1389,7 @@ class TestUniversalDiscovery:
         )
         status = reader.read_status()
         assert "by_domain" in status
-        assert status["by_domain"]["crypto"]["pnl_cents"] == 5000
+        assert status["by_domain"]["mlb"]["pnl_cents"] == 5000
         assert status["by_domain"]["economics"]["pnl_cents"] == 2000
 
     def test_mm_economics_extras(self, reader: DashboardDataReader, project_root: Path):
@@ -1435,7 +1457,7 @@ class TestProcessHealth:
         result = reader.read_process_health()
         assert result["total"] >= 1
         # Recently written → alive
-        procs = [p for p in result["processes"] if p["label"] == "v11"]
+        procs = [p for p in result["processes"] if p["label"] == "MLB"]
         assert len(procs) == 1
         assert procs[0]["alive"] is True
 
@@ -1446,17 +1468,17 @@ class TestProcessHealth:
         # Clear cache so re-read picks up new mtime
         reader._cache.clear()
         result = reader.read_process_health()
-        procs = [p for p in result["processes"] if p["label"] == "v11"]
+        procs = [p for p in result["processes"] if p["label"] == "MLB"]
         assert len(procs) == 1
         assert procs[0]["alive"] is False
 
     def test_pid_file_found(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11)
         # Write a PID file — use PID 1 which always exists on Linux
-        pid_file = project_root / "data" / "paper_crypto_pid"
+        pid_file = project_root / "data" / "paper_mlb_pid"
         pid_file.write_text("1")
         result = reader.read_process_health()
-        procs = [p for p in result["processes"] if p["label"] == "v11"]
+        procs = [p for p in result["processes"] if p["label"] == "MLB"]
         assert procs[0]["pid"] == 1
         assert procs[0]["alive"] is True
 
@@ -1618,12 +1640,16 @@ class TestAPINew:
         assert len(econ) == 1
         assert econ[0]["model_status"] == "production"
 
-    def test_strategies_no_zombie_paper_equities_row(self, client, project_root: Path):
-        """Audit 2026-06-09 F#10: the retired orphan paper_equities_state.json
-        must NOT surface as a 'paper_equities' strategies row.
-
-        The old raw data_dir glob matched it even though read_paper_states
-        excludes it (retired 2026-06-04)."""
+    def test_the_alpaca_account_row_is_broker_paper_never_a_paper_book(
+        self, client, reader: DashboardDataReader, project_root: Path
+    ):
+        """paper_equities_state.json is the Alpaca paper ACCOUNT's snapshot
+        (scripts/paper_equities.py, written by the equities snapshot/rebalance
+        units: measured on gmk 2026-10-09), not the orphan the 2026-06-09 audit
+        (F#10) took it for. B1 (tau's decision B): it is a row of the Strategies
+        and Settings sets tagged ``broker_paper``, and never a simulated paper
+        book, so read_paper_states' default (paper NAV, the "N paper books" count)
+        never includes it."""
         _write_paper_state(
             project_root / "data",
             0,
@@ -1633,8 +1659,10 @@ class TestAPINew:
         )
         r = client.get("/api/strategies")
         assert r.status_code == 200
-        names = [s["strategy"] for s in r.json()["strategies"]]
-        assert "paper_equities" not in names
+        rows = {s["strategy"]: s for s in r.json()["strategies"]}
+        assert rows["paper_equities"]["venue"] == "broker_paper"
+        assert rows["paper_equities"]["label"] == "Equities (Alpaca paper account)"
+        assert not [s for s in reader.read_paper_states() if s["book"] == "equities"]
 
     def test_strategies_equities_rows_from_value_ledger(self, client, project_root: Path):
         """Audit 2026-06-09 F#10: a residual stub alongside a value ledger

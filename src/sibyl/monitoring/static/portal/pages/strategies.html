@@ -33,6 +33,20 @@
   .pill.halted { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
     border-radius: 3px; white-space: nowrap;
     color: var(--breach); background: rgba(229,83,75,.12); }
+  /* B1 fold-2: a latch the file does not carry, or a book with no kill switch. */
+  .pill.unknown { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
+    border-radius: 3px; white-space: nowrap;
+    color: var(--muted); background: rgba(140,150,165,.12); }
+  /* B1: a retired book is RETIRED, never ARMED; a book's tags and halt note. */
+  .pill.retired { font-family: var(--font-mono); font-size: 11px; padding: 2px 8px;
+    border-radius: 3px; white-space: nowrap;
+    color: var(--muted); background: rgba(140,150,165,.12); }
+  .strat-tag { font-family: var(--font-mono); font-size: 10.5px; color: var(--muted);
+    margin-left: 6px; }
+  .strat-halt-note { display: block; font-size: 10.5px; color: var(--warn-c);
+    margin-top: 2px; white-space: normal; max-width: 260px; }
+  #strategies-retired summary { cursor: pointer; color: var(--muted);
+    font-family: var(--font-mono); font-size: 12px; margin-top: 10px; }
 
   /* search */
   #strat-search { background: var(--surf); border: 1px solid var(--hair);
@@ -54,6 +68,11 @@
     <div class="widget" data-widget-id="strategies-table">
       <div class="widget-body">
         <div id="strategies-table"></div>
+        <!-- B1: retired books, collapsed; never counted, never ARMED. -->
+        <details id="strategies-retired" hidden>
+          <summary>Retired</summary>
+          <div id="strategies-retired-table"></div>
+        </details>
       </div>
     </div>
   </div>
@@ -69,13 +88,16 @@
   // Synchronously paint a READING state before data arrives so the page is
   // never silently blank (recipe rule §4 / visual-audit contract).
   // Data calls renderHero() again with real values.
-  const _h = { armed: null, halted: null, pnl7d: null, total: null, fills: null };
+  const _h = { armed: null, halted: null, other: null, pnl7d: null, total: null, fills: null };
+  // B1 fold-2: a book's kill-switch status is the server's (HALTED / ARMED / unknown /
+  // "no kill switch"), never ARMED for a latch its file does not carry.
+  const ksStatus = s => s.kill_switch_status || (s.halted ? "HALTED" : "ARMED");
 
   function renderHero() {
     const mount = document.getElementById("strat-hero");
     if (!mount) return;
 
-    const armed = _h.armed, halted = _h.halted, pnl7d = _h.pnl7d;
+    const armed = _h.armed, halted = _h.halted, other = _h.other || 0, pnl7d = _h.pnl7d;
 
     // ── left: verdict ──
     let state, sub, dotCls, accentVar;
@@ -84,7 +106,7 @@
       sub     = "loading strategy state";
       dotCls  = "mute";
       accentVar = "var(--muted)";
-    } else if (armed === 0 && halted === 0) {
+    } else if (armed === 0 && halted === 0 && other === 0) {
       // Panel fix (PR #1281): zero strategies reporting is NOT "all armed" —
       // the strategy daemon is likely down. Degraded, not falsely healthy.
       state   = "NO STRATEGIES";
@@ -93,9 +115,17 @@
       accentVar = "var(--warn-c)";
     } else if (halted > 0) {
       state   = "HALTED";
-      sub     = halted + " of " + (armed + halted) + " strateg" + (halted === 1 ? "y" : "ies") + " halted — review required";
+      sub     = halted + " of " + (armed + halted + other) + " strateg" + (halted === 1 ? "y" : "ies") + " halted — review required";
       dotCls  = "fail";
       accentVar = "var(--breach)";
+    } else if (other > 0) {
+      // Not every book's latch is readable: never "ALL ARMED" (neutral ink), and
+      // never "NONE LATCHED", which reads as "nothing is halted" (B1 fold-3).
+      state   = "NONE HALTED";
+      sub     = "none halted · " + (_h.unknown || 0) + " unknown · " + (_h.noKs || 0)
+        + " no kill switch · " + armed + " armed";
+      dotCls  = "mute";
+      accentVar = "var(--muted)";
     } else {
       state   = "ALL ARMED";
       sub     = (armed + halted) + " strateg" + ((armed + halted) === 1 ? "y" : "ies") + " · 0 halted";
@@ -172,8 +202,11 @@
   // ── strip + table render ──────────────────────────────────────────────────
   function renderPage(strategies) {
     const total   = strategies.length;
-    const halted  = strategies.filter(s => s.halted).length;
-    const armed   = total - halted;
+    const halted  = strategies.filter(s => ksStatus(s) === "HALTED").length;
+    const armed   = strategies.filter(s => ksStatus(s) === "ARMED").length;
+    const other   = total - halted - armed;
+    _h.unknown    = strategies.filter(s => ksStatus(s) === "unknown").length;
+    _h.noKs       = strategies.filter(s => ksStatus(s) === "no kill switch").length;
     const fills   = strategies.reduce((acc, s) => acc + (s.n_filled || 0), 0);
 
     // sumOrNullNonZero: treat all-zero window as untracked (paper books emit 0
@@ -189,6 +222,7 @@
     // feed the hero verdict cache and repaint
     _h.armed  = armed;
     _h.halted = halted;
+    _h.other  = other;
     _h.pnl7d  = pnl7d;
     _h.total  = total;
     _h.fills  = fills;
@@ -198,12 +232,21 @@
     const tbl = document.getElementById("strategies-table");
     if (!tbl) return;
 
-    const rows = strategies.map(s => ({ ...s, halted_str: s.halted ? "HALTED" : "ARMED" }));
+    const rows = strategies.map(s => ({ ...s, halted_str: ksStatus(s) }));
     W.DenseTable.render(tbl, {
       rows,
       pageSize: 50,
       columns: [
-        { key: "strategy", label: "Strategy" },
+        {
+          // B1: the book's own tags, from the book table: a challenger is never
+          // read as production, the Alpaca account is broker paper, and a book
+          // without state says why (NFL: no checkpoint configured).
+          key: "strategy", label: "Strategy",
+          render: s => App.escapeHtml(s.strategy)
+            + (s.challenger ? `<span class="strat-tag">challenger (paper)</span>` : "")
+            + (s.venue === "broker_paper" ? `<span class="strat-tag">broker paper</span>` : "")
+            + (s.state ? `<span class="strat-tag">${App.escapeHtml(s.state)}</span>` : ""),
+        },
         {
           key: "domain", label: "Domain",
           render: s => App.escapeHtml(s.domain || inferDomain(s.strategy)),
@@ -214,7 +257,7 @@
           // audit asserts min_count 5 on both. Class names are NOT changed;
           // colors are overridden via page-private CSS above.
           key: "halted_str", label: "State",
-          render: s => `<span class="pill ${s.halted ? 'halted' : 'armed'}">${App.escapeHtml(s.halted_str)}</span>`,
+          render: s => `<span class="pill ${s.halted_str === 'HALTED' ? 'halted' : s.halted_str === 'ARMED' ? 'armed' : 'unknown'}">${App.escapeHtml(s.halted_str)}</span>`,
         },
         {
           key: "n_filled", label: "Fills", num: true,
@@ -253,9 +296,16 @@
           // portal CSP (no unsafe-inline) also blocks inline handlers. Emit a
           // data-attribute button + a delegated listener (below) that reads the
           // strategy from dataset (never a code context) and calls the shared global.
-          render: s => s.halted
+          // B1: halt_note says what the button does for this book (its trader
+          // does not read the halt file until PO6); shown beside the button.
+          render: s => (s.halted
             ? `<button type="button" class="strat-act" data-clear="${App.escapeHtml(s.strategy)}">resume</button>`
-            : `<button type="button" class="strat-act" data-halt="${App.escapeHtml(s.strategy)}">halt</button>`,
+            : `<button type="button" class="strat-act" data-halt="${App.escapeHtml(s.strategy)}">halt</button>`)
+            + (s.halt_note ? `<span class="strat-halt-note">${App.escapeHtml(s.halt_note)}</span>` : "")
+            // B1 fold: HALTED is the book's own kill switch; a portal halt file is
+            // only "present (no effect)", and the data-quality halt says its mode.
+            + (s.portal_halt_note ? `<span class="strat-halt-note">${App.escapeHtml(s.portal_halt_note)}</span>` : "")
+            + (s.dq_halt ? `<span class="strat-tag">data-quality halt (${App.escapeHtml(s.dq_halt + (s.dq_halt_note ? ", " + s.dq_halt_note : ""))})</span>` : ""),
         },
       ],
     });
@@ -292,6 +342,26 @@
     }
   }
 
+  // ── retired group (B1) ───────────────────────────────────────────────────
+  // Listed, collapsed, never counted in the hero, never ARMED, no halt button.
+  function renderRetired(retired) {
+    const box = document.getElementById("strategies-retired");
+    const tbl = document.getElementById("strategies-retired-table");
+    if (!box || !tbl) return;
+    box.hidden = !retired.length;
+    if (!retired.length) return;
+    box.querySelector("summary").textContent = "Retired (" + retired.length + ")";
+    W.DenseTable.render(tbl, {
+      rows: retired,
+      pageSize: 50,
+      columns: [
+        { key: "strategy", label: "Strategy" },
+        { key: "label", label: "Book", render: s => App.escapeHtml(s.label || "—") },
+        { key: "state", label: "State", render: () => `<span class="pill retired">RETIRED</span>` },
+      ],
+    });
+  }
+
   // ── page entry-point ─────────────────────────────────────────────────────
   App.pages.strategies = async function (root) {
     // Paint READING synchronously — never silently blank.
@@ -302,6 +372,7 @@
       App.renderLoading(tbl, "loading strategies…");
       const data = await App.fetchJSON("/api/strategies");
       const strategies = data.strategies || [];
+      renderRetired(data.retired || []);
 
       if (!strategies.length) {
         App.renderEmpty(tbl, "no strategies reporting — the strategy daemon may be down.");
@@ -322,7 +393,9 @@
   window.__sibylHalt = window.__sibylHalt || async function (strategy) {
     const reason = window.prompt("Halt reason for " + strategy + ":", "manual_halt_via_portal");
     if (reason === null) return;
-    await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
+    const res = await W.ActionPanel.callApi("/api/portal/halt-strategy", { strategy, reason }, null);
+    // B1: the route says what the halt did; a "no effect" answer is shown, never dropped.
+    if (res && res.note) window.alert(res.note);
     App.navigate("strategies");
   };
   window.__sibylClearHalt = window.__sibylClearHalt || async function (strategy) {

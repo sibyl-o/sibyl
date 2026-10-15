@@ -110,14 +110,14 @@
     <div class="grid cols-12" style="margin-top:8px">
       <div class="span-7 widget" data-widget-id="risk-scenarios">
         <div class="widget-header">
-          <span class="title">Stress scenarios</span>
+          <span class="title">Stress scenarios <span class="muted">· simulated paper</span></span>
           <span class="muted" id="risk-scenarios-summary"></span>
         </div>
         <div class="widget-body" id="risk-scenarios-mount"></div>
       </div>
       <div class="span-5 widget" data-widget-id="risk-domain-exposure">
         <div class="widget-header">
-          <span class="title">Domain exposure</span>
+          <span class="title">Domain exposure <span class="muted">· simulated paper (broker paper below)</span></span>
           <span class="muted" id="risk-exposure-summary"></span>
         </div>
         <div class="widget-body" id="risk-exposure-mount"></div>
@@ -209,7 +209,18 @@
 
       // VaR: informational number — no limit available so neutral ink, never red
       const varVal = r.var_95_cents > 0 ? fmtCents(r.var_95_cents) : "—";
-      checks.push({ label: "VaR-95", value: varVal, note: "99 " + (r.var_99_cents > 0 ? fmtCents(r.var_99_cents) : "—"), status: "mute" });
+      checks.push({ label: "VaR-95", value: varVal, note: "99 " + (r.var_99_cents > 0 ? fmtCents(r.var_99_cents) : "—") + " · paper books", status: "mute" });
+      // B1 fold: the broker-paper accounts are their own report, never pooled into
+      // the paper VaR; a position the file cannot size is counted, never guessed.
+      const bp = r.by_venue && r.by_venue.broker_paper;
+      if (bp) {
+        checks.push({ label: "Broker-paper VaR-95", value: bp.var_95_cents > 0 ? fmtCents(bp.var_95_cents) : "—", note: "Alpaca paper accounts", status: "mute" });
+      }
+      if (Array.isArray(r.unknown_exposure) && r.unknown_exposure.length) {
+        // Informational: the copy trader's positions never carry a price, so a warn
+        // here would hold the hero amber forever.
+        checks.push({ label: "Unsized", value: r.unknown_exposure.length + " positions", note: "exposure unknown (no price or multiplier in the file)", status: "mute" });
+      }
 
       // Concentration: has a real threshold (20%)
       const concPct = r.concentration_pct != null ? r.concentration_pct : null;
@@ -354,17 +365,18 @@
     }
     const exp = r.domain_exposure || {};
     const entries = Object.entries(exp).sort((a, b) => b[1] - a[1]);
-    if (entries.length === 0) {
-      if (mount) App.renderEmpty(mount, "no exposure data");
-      return;
-    }
     const total = entries.reduce((s, [, v]) => s + (v || 0), 0);
     if (summary) {
       summary.textContent = entries.length + " domains · $" + (total / 100).toFixed(0) + " total";
     }
     if (!mount) return;
     mount.replaceChildren();
-    const max = entries[0][1] || 1;
+    // B1 fold-3: an empty simulated-paper section says so and falls through, so it
+    // never hides the broker-paper group below.
+    if (entries.length === 0) {
+      mount.appendChild(el("div", { cls: "muted", text: "simulated paper: no sized exposure" }));
+    }
+    const max = entries.length ? (entries[0][1] || 1) : 1;
     for (const [dom, cents] of entries) {
       const pct = total > 0 ? (cents / total * 100) : 0;
       const barW = Math.min(100, (cents / max) * 100).toFixed(1);
@@ -380,6 +392,18 @@
       pctEl.style.textAlign = "right";
 
       mount.appendChild(el("div", { cls: "risk-exp-row" }, [nameEl, track, valEl, pctEl]));
+    }
+    // B1 fold-2 MUST 8: the broker-paper accounts' exposure is its own report
+    // (by_venue.broker_paper), drawn as its own group, never pooled into the above.
+    const bpExp = (r.by_venue && r.by_venue.broker_paper && r.by_venue.broker_paper.domain_exposure) || {};
+    const bpEntries = Object.entries(bpExp).sort((a, b) => b[1] - a[1]);
+    mount.appendChild(el("div", { cls: "muted", style: "font-size:10.5px;margin-top:8px",
+      text: bpEntries.length ? "broker paper (Alpaca paper accounts)" : "broker paper: no sized exposure" }));
+    for (const [dom, cents] of bpEntries) {
+      mount.appendChild(el("div", { cls: "risk-exp-row" }, [
+        el("div", {}, [el("strong", { text: dom })]), el("div", {}),
+        el("div", { text: App.fmtUSD(cents / 100), style: "text-align:right" }), el("div", {}),
+      ]));
     }
   }
 
@@ -570,8 +594,14 @@
       return;
     }
     if (summary) {
-      summary.textContent = s.strategies.length + " strategies · total $" +
-        (s.summary.total_equity_cents / 100).toFixed(0) + " · best Sortino " +
+      // B1 fold-2 MUST 8: the pooled total spans both venues; say so, and split it.
+      const byVenue = s.summary.total_equity_cents_by_venue || {};
+      const chal = s.summary.total_equity_cents_challenger || 0;
+      summary.textContent = s.strategies.length + " strategies · all venues $" +
+        (s.summary.total_equity_cents / 100).toFixed(0) +
+        " (paper $" + ((byVenue.paper || 0) / 100).toFixed(0) +
+        (chal ? ", incl. challenger $" + (chal / 100).toFixed(0) : "") +
+        " · broker paper $" + ((byVenue.broker_paper || 0) / 100).toFixed(0) + ")" + " · best Sortino " +
         (s.summary.best_sortino_30d == null ? "—" : s.summary.best_sortino_30d.toFixed(2));
     }
     W.DenseTable.render(mount, {

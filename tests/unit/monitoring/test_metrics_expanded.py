@@ -45,6 +45,17 @@ def stub_reader():
     return reader
 
 
+@pytest.fixture()
+def book_reader(project_root: Path):
+    """The real dashboard reader: since B1 the per-book families read the book
+    table's states through it (one enumeration for every reader), so a test that
+    writes a book file needs the reader that finds it. The files are LIVE books'
+    (crypto's book is retired; NFL's config sets no checkpoint)."""
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    return DashboardDataReader(project_root, cache_ttl_s=0.0)
+
+
 def _render(reader, project_root: Path) -> str:
     body, _ = metrics_mod.render_metrics(reader, project_root)
     return body.decode("utf-8")
@@ -101,7 +112,7 @@ class TestFamiliesDeclared:
 
 
 class TestPnLFamily:
-    def test_drawdown_from_pnl_history(self, stub_reader, project_root: Path):
+    def test_drawdown_from_pnl_history(self, book_reader, project_root: Path):
         # peak = 110_000, current = 95_000 → drawdown = 15_000 cents = $150,
         # pct = 15_000/110_000 ≈ 0.1363636
         state = {
@@ -113,33 +124,33 @@ class TestPnLFamily:
                 {"ts": "2026-04-03", "equity_cents": 95_000},
             ],
         }
-        (project_root / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
-        body = _render(stub_reader, project_root)
+        (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
+        body = _render(book_reader, project_root)
         # drawdown_usd is exactly 150
-        assert 'sibyl_drawdown_usd{strategy="crypto"} 150' in body
-        line = _line_for(body, 'sibyl_drawdown_pct{strategy="crypto"}')
+        assert 'sibyl_drawdown_usd{strategy="economics"} 150' in body
+        line = _line_for(body, 'sibyl_drawdown_pct{strategy="economics"}')
         assert line is not None
         # parse trailing number; expect ~0.1363636
         val = float(line.rsplit(" ", 1)[-1])
         assert 0.13 < val < 0.14
 
-    def test_realized_pnl_counter_emitted_on_positive(self, stub_reader, project_root: Path):
+    def test_realized_pnl_counter_emitted_on_positive(self, book_reader, project_root: Path):
         state = {
             "realized_pnl_cents": 7_500,  # = $75
             "positions": {},
             "pnl_history": [],
         }
-        (project_root / "data" / "paper_nfl_state.json").write_text(json.dumps(state))
-        body = _render(stub_reader, project_root)
+        (project_root / "data" / "paper_nhl_state.json").write_text(json.dumps(state))
+        body = _render(book_reader, project_root)
         # Counter exposition uses the _total suffix in the sample line.
-        line = _line_for(body, 'sibyl_realized_pnl_usd_total{strategy="nfl"}')
+        line = _line_for(body, 'sibyl_realized_pnl_usd_total{strategy="nhl"}')
         assert line is not None
         assert "75" in line.split(" ")[-1]
 
-    def test_drawdown_zero_when_history_empty(self, stub_reader, project_root: Path):
+    def test_drawdown_zero_when_history_empty(self, book_reader, project_root: Path):
         state = {"positions": {}, "pnl_history": []}
         (project_root / "data" / "paper_mlb_state.json").write_text(json.dumps(state))
-        body = _render(stub_reader, project_root)
+        body = _render(book_reader, project_root)
         # Either the family is declared without a sample, or the sample is 0.
         line = _line_for(body, 'sibyl_drawdown_usd{strategy="mlb"}')
         if line is not None:
@@ -152,7 +163,7 @@ class TestPnLFamily:
 
 
 class TestOpenPositions:
-    def test_per_domain_counts_and_exposure(self, stub_reader, project_root: Path):
+    def test_per_domain_counts_and_exposure(self, book_reader, project_root: Path):
         state = {
             "positions": {
                 "CID-A": {"quantity": 100, "avg_price_cents": 50},
@@ -161,25 +172,25 @@ class TestOpenPositions:
             },
             "pnl_history": [],
         }
-        (project_root / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
-        body = _render(stub_reader, project_root)
-        assert 'sibyl_open_positions_count{domain="crypto"} 2' in body
+        (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
+        body = _render(book_reader, project_root)
+        assert 'sibyl_open_positions_count{book="economics",domain="economics"} 2' in body
         # 100*50 + 25*80 = 5000 + 2000 = 7000 cents → $70
-        line = _line_for(body, 'sibyl_gross_exposure_usd{domain="crypto"}')
+        line = _line_for(body, 'sibyl_gross_exposure_usd{book="economics",domain="economics"}')
         assert line is not None
         assert line.endswith(" 70.0") or line.endswith(" 70")
 
-    def test_missing_paper_state_omits_metric(self, stub_reader, project_root: Path):
-        body = _render(stub_reader, project_root)
+    def test_missing_paper_state_omits_metric(self, book_reader, project_root: Path):
+        body = _render(book_reader, project_root)
         # No paper state → no domain-labeled samples.
-        assert 'sibyl_open_positions_count{domain="crypto"}' not in body
+        assert 'sibyl_open_positions_count{book="economics",domain="economics"}' not in body
 
 
 class TestAccountNav:
     # NAV uses the canonical equity figure, NOT cash + unrealized + realized
     # (audit 2026-05-30 HIGH-1). equity_cents wins when present; otherwise
     # initial_equity_cents + realized + unrealized. Cash is irrelevant.
-    def test_nav_prefers_persisted_equity(self, stub_reader, project_root: Path):
+    def test_nav_prefers_persisted_equity(self, book_reader, project_root: Path):
         # equity_cents present → used directly; 101000 cents → $1010.00.
         # The cash form would have read 96000 → $960 (understated by the
         # 5000c cost basis of the open position): proves they diverge.
@@ -190,13 +201,13 @@ class TestAccountNav:
             "realized_pnl_cents": 0,
             "positions": {"AAPL": {"quantity": 1}},
         }
-        (project_root / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
-        body = _render(stub_reader, project_root)
-        line = _line_for(body, 'sibyl_account_nav_usd{domain="crypto"}')
+        (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
+        body = _render(book_reader, project_root)
+        line = _line_for(body, 'sibyl_account_nav_usd{book="economics",domain="economics"}')
         assert line is not None
         assert line.endswith(" 1010.0") or line.endswith(" 1010")
 
-    def test_nav_falls_back_to_initial_plus_pnl(self, stub_reader, project_root: Path):
+    def test_nav_falls_back_to_initial_plus_pnl(self, book_reader, project_root: Path):
         # equity_cents absent → initial + realized + unrealized.
         # 100000 + 1500 - 200 = 101300 cents → $1013.00 (cash ignored).
         state = {
@@ -206,23 +217,23 @@ class TestAccountNav:
             "realized_pnl_cents": -200,
             "positions": {},
         }
-        (project_root / "data" / "paper_crypto_state.json").write_text(json.dumps(state))
-        body = _render(stub_reader, project_root)
-        line = _line_for(body, 'sibyl_account_nav_usd{domain="crypto"}')
+        (project_root / "data" / "paper_economics_state.json").write_text(json.dumps(state))
+        body = _render(book_reader, project_root)
+        line = _line_for(body, 'sibyl_account_nav_usd{book="economics",domain="economics"}')
         assert line is not None
         assert line.endswith(" 1013.0") or line.endswith(" 1013")
 
-    def test_missing_state_omits(self, stub_reader, project_root: Path):
-        body = _render(stub_reader, project_root)
-        assert 'sibyl_account_nav_usd{domain="crypto"}' not in body
+    def test_missing_state_omits(self, book_reader, project_root: Path):
+        body = _render(book_reader, project_root)
+        assert 'sibyl_account_nav_usd{book="economics",domain="economics"}' not in body
 
-    def test_missing_fields_default_zero(self, stub_reader, project_root: Path):
+    def test_missing_fields_default_zero(self, book_reader, project_root: Path):
         # Only cash present, no equity/initial/pnl → NAV = $0 (cash excluded).
-        (project_root / "data" / "paper_nfl_state.json").write_text(
+        (project_root / "data" / "paper_nhl_state.json").write_text(
             json.dumps({"cash_cents": 20000})
         )
-        body = _render(stub_reader, project_root)
-        line = _line_for(body, 'sibyl_account_nav_usd{domain="nfl"}')
+        body = _render(book_reader, project_root)
+        line = _line_for(body, 'sibyl_account_nav_usd{book="nhl",domain="nhl"}')
         assert line is not None
         assert line.endswith(" 0.0") or line.endswith(" 0")
 

@@ -37,20 +37,33 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# Per-domain paper-state filename → domain key. Mirrors ops_dashboard.py's
-# _PAPER_STATE_REGISTRY but kept local to avoid an import cycle.
+# The books come from sibyl.monitoring.books (B1), through the dashboard reader's
+# read_paper_states: one enumeration for every reader. The per-book families carry
+# the book's real ``domain`` and its ``book`` key as separate labels (the strategy
+# families label ``strategy=<book key>``), so paper and broker-paper books, and a
+# challenger, are never summed into one series. (This
+# module kept its own per-domain file map until B1; it still pointed weather at the
+# retired paper_weather_fx_state.json.)
 # ---------------------------------------------------------------------------
 
-_PAPER_STATE_FILES: dict[str, str] = {
-    "economics": "paper_economics_state.json",
-    "crypto": "paper_crypto_state.json",
-    "nfl": "paper_nfl_state.json",
-    "nhl": "paper_nhl_state.json",
-    "mlb": "paper_mlb_state.json",
-    "equities": "paper_equities_state.json",
-    "weather": "paper_weather_fx_state.json",
-    "vrp": "paper_vrp_state.json",
-}
+
+def _read_book_states(reader: Any) -> list[dict[str, Any]]:
+    """Every live book with state, both venues, parsed into the paper-state shape."""
+    from sibyl.monitoring.books import BROKER_PAPER, PAPER
+
+    try:
+        states = reader.read_paper_states(venues=(PAPER, BROKER_PAPER))
+    except Exception as exc:
+        logger.warning("metrics: book states read failed: %s", exc)
+        return []
+    return [s for s in states if isinstance(s, dict) and s.get("book")]
+
+
+def _book_domains() -> list[str]:
+    """The live books' domains (the per-domain trade-log directories)."""
+    from sibyl.monitoring.books import enumerate_books
+
+    return sorted({b.domain for b in enumerate_books()})
 
 
 # Histogram buckets for fill latency (seconds). Matches plan spec.
@@ -102,7 +115,7 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         "heartbeat_age_seconds": Gauge(
             "sibyl_heartbeat_age_seconds",
             "Seconds since the named domain heartbeat was last written.",
-            labelnames=("domain",),
+            labelnames=("domain", "book"),
             registry=registry,
         ),
         "open_positions": Gauge(
@@ -138,13 +151,21 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         "open_positions_count": Gauge(
             "sibyl_open_positions_count",
             "Open position count per domain (positions dict size).",
-            labelnames=("domain",),
+            labelnames=("domain", "book"),
             registry=registry,
         ),
         "gross_exposure_usd": Gauge(
             "sibyl_gross_exposure_usd",
-            "Sum of |position notional| per domain in USD.",
-            labelnames=("domain",),
+            "Sum of |position notional| per book in USD. Absent for a book holding any"
+            " position its file cannot size (see sibyl_unsized_positions_count).",
+            labelnames=("domain", "book"),
+            registry=registry,
+        ),
+        "unsized_positions_count": Gauge(
+            "sibyl_unsized_positions_count",
+            "Open positions per book whose exposure its file cannot size (no price or"
+            " multiplier, or a market-maker cost basis the writer has corrupted).",
+            labelnames=("domain", "book"),
             registry=registry,
         ),
         # -- Execution quality ------------------------------------------------
@@ -208,7 +229,7 @@ def _build_registry() -> tuple[CollectorRegistry, dict[str, Any]]:
         "account_nav_usd": Gauge(
             "sibyl_account_nav_usd",
             "Account NAV USD per domain (equity_cents, else initial+realized+unrealized).",
-            labelnames=("domain",),
+            labelnames=("domain", "book"),
             registry=registry,
         ),
         # -- Ops --------------------------------------------------------------
@@ -248,14 +269,6 @@ def _safe_load_json(path: Path) -> Any | None:
     except (OSError, json.JSONDecodeError) as exc:
         logger.debug("metrics: json load failed (%s): %s", path, exc)
         return None
-
-
-def _read_paper_state(project_root: Path, domain: str) -> dict[str, Any] | None:
-    filename = _PAPER_STATE_FILES.get(domain)
-    if filename is None:
-        return None
-    raw = _safe_load_json(project_root / "data" / filename)
-    return raw if isinstance(raw, dict) else None
 
 
 def _drawdown_from_pnl_history(history: list[dict[str, Any]]) -> tuple[float, float]:
@@ -345,25 +358,24 @@ def _collect_llm_budget(metrics: dict[str, Any], project_root: Path) -> None:
             return
 
 
-def _collect_heartbeat_ages(metrics: dict[str, Any], project_root: Path) -> None:
-    """Heartbeat age in seconds per monitored domain."""
+def _collect_heartbeat_ages(
+    metrics: dict[str, Any], project_root: Path, states: list[dict[str, Any]]
+) -> None:
+    """Heartbeat age in seconds: the live trader's pulse, and each book's state file."""
     pulse_path = Path("/tmp/sibyl-heartbeat")
     try:
         if pulse_path.is_file():
             age = time.time() - pulse_path.stat().st_mtime
-            metrics["heartbeat_age_seconds"].labels(domain="live_trader").set(age)
+            metrics["heartbeat_age_seconds"].labels(domain="live_trader", book="").set(age)
     except OSError as exc:
         logger.warning("metrics: heartbeat pulse stat failed: %s", exc)
 
-    now = time.time()
-    for domain, filename in _PAPER_STATE_FILES.items():
-        try:
-            path = project_root / "data" / filename
-            if not path.is_file():
-                continue
-            metrics["heartbeat_age_seconds"].labels(domain=domain).set(now - path.stat().st_mtime)
-        except OSError as exc:
-            logger.warning("metrics: heartbeat stat failed for domain=%s: %s", domain, exc)
+    for state in states:
+        state_age = state.get("state_age_s")
+        if isinstance(state_age, int | float):
+            metrics["heartbeat_age_seconds"].labels(
+                domain=state.get("domain") or "unknown", book=state["book"]
+            ).set(state_age)
 
 
 def _collect_open_positions(metrics: dict[str, Any], reader: Any) -> None:
@@ -410,25 +422,20 @@ def _collect_reconciliation_drift(metrics: dict[str, Any], project_root: Path) -
 # ---- New collectors (Phase A expansion) -----------------------------------
 
 
-def _collect_pnl_family(metrics: dict[str, Any], project_root: Path) -> None:
-    """Realized PnL counter (per strategy) + drawdown gauges (per domain).
+def _collect_pnl_family(metrics: dict[str, Any], states: list[dict[str, Any]]) -> None:
+    """Realized PnL counter + drawdown gauges, per book.
 
-    Reads ``data/paper_<domain>_state.json``. ``total_pnl_cents`` is
-    historical naming; current schema exposes ``realized_pnl_cents`` —
-    we accept either. Drawdown is computed from the ``pnl_history`` array.
+    Reads each book's parsed state (``realized_pnl_cents``; the parsed shape's
+    ``total_pnl_cents`` adds unrealized, so it is not the realized figure). Drawdown
+    is computed from the ``pnl_history`` array (a value ledger's last 64 NAV points).
     """
-    for domain in _PAPER_STATE_FILES:
-        state = _read_paper_state(project_root, domain)
-        if state is None:
-            continue
+    for state in states:
+        domain = state["book"]
 
-        # Realized PnL counter — keyed by domain (treated as the strategy
-        # name for paper-trading rollups). Only emit a positive increment;
-        # Counter rejects negative deltas.
+        # Realized PnL counter — keyed by the book. Only emit a positive
+        # increment; Counter rejects negative deltas.
         try:
-            cents = state.get("total_pnl_cents")
-            if cents is None:
-                cents = state.get("realized_pnl_cents")
+            cents = state.get("realized_pnl_cents")
             if cents is not None:
                 usd = float(cents) / 100.0
                 if usd > 0:
@@ -447,54 +454,45 @@ def _collect_pnl_family(metrics: dict[str, Any], project_root: Path) -> None:
                 logger.debug("metrics: drawdown calc failed for %s: %s", domain, exc)
 
 
-def _collect_open_positions_per_domain(metrics: dict[str, Any], project_root: Path) -> None:
-    """Per-domain open position counts and gross USD exposure.
+def _collect_open_positions_per_domain(
+    metrics: dict[str, Any], states: list[dict[str, Any]]
+) -> None:
+    """Per-book open position counts and gross USD exposure, labelled with the book's
+    real ``domain`` and its ``book`` key (so the Grafana ``$domain`` selector keeps its
+    meaning). Each position is sized in its writer's shape
+    (``books.position_exposure_cents``). A book holding ANY position its file cannot
+    size (a copy trader's bare share count, an option with no multiplier, a market
+    maker that has sold) emits NO gross sample: absent means unknown, never a $0.00
+    beside a nonzero count (fold-2 MUST 2); its unsized count is its own gauge."""
+    from sibyl.monitoring.books import mm_never_sold, position_exposure_cents, position_is_open
 
-    Position notional comes from ``quantity * price_cents / 100`` if both
-    are present; otherwise we fall back to ``notional_cents`` if exported.
-    """
-    for domain in _PAPER_STATE_FILES:
-        state = _read_paper_state(project_root, domain)
-        if state is None:
-            continue
+    for state in states:
+        book = state["book"]
+        domain = state.get("domain") or "unknown"
         positions = state.get("positions")
         if not isinstance(positions, dict):
             continue
 
-        count = 0
-        gross_cents = 0.0
+        never_sold = mm_never_sold(state)
+        count = unsized = gross_cents = 0
         for pos in positions.values():
-            if not isinstance(pos, dict):
-                continue
-            qty = pos.get("quantity")
-            if not qty:
+            if not position_is_open(pos):
                 continue
             count += 1
-            # Best-effort notional. Different domains write different schemas;
-            # try the common ones.
-            notional = pos.get("notional_cents")
-            if notional is None:
-                price = (
-                    pos.get("avg_price_cents")
-                    or pos.get("entry_price_cents")
-                    or pos.get("price_cents")
-                )
-                if price is not None:
-                    try:
-                        notional = abs(float(qty)) * abs(float(price))
-                    except (TypeError, ValueError):
-                        notional = None
-            if notional is not None:
-                try:
-                    gross_cents += abs(float(notional))
-                except (TypeError, ValueError):
-                    pass
+            value = position_exposure_cents(pos, mm_never_sold=never_sold)
+            if value is None:
+                unsized += 1
+            else:
+                gross_cents += value
 
         try:
-            metrics["open_positions_count"].labels(domain=domain).set(count)
-            metrics["gross_exposure_usd"].labels(domain=domain).set(gross_cents / 100.0)
+            labels = {"domain": domain, "book": book}
+            metrics["open_positions_count"].labels(**labels).set(count)
+            metrics["unsized_positions_count"].labels(**labels).set(unsized)
+            if not unsized:
+                metrics["gross_exposure_usd"].labels(**labels).set(gross_cents / 100.0)
         except Exception as exc:
-            logger.debug("metrics: per-domain position set failed for %s: %s", domain, exc)
+            logger.debug("metrics: per-book position set failed for %s: %s", book, exc)
 
 
 def _collect_fill_latency(metrics: dict[str, Any], project_root: Path) -> None:
@@ -589,8 +587,8 @@ def _collect_calibration_ece(metrics: dict[str, Any], project_root: Path) -> Non
                 pass
 
 
-def _collect_strategy_sortino(metrics: dict[str, Any], project_root: Path) -> None:
-    """Sortino ratio per strategy from paper_*_state.json pnl_history.
+def _collect_strategy_sortino(metrics: dict[str, Any], states: list[dict[str, Any]]) -> None:
+    """Sortino ratio per book from its parsed pnl_history.
 
     Uses the shared ``return_stats.sortino_ratio`` so the Grafana panel and
     the dashboard P&L card agree (MEDIUM-2): un-annualized, matching the
@@ -599,10 +597,8 @@ def _collect_strategy_sortino(metrics: dict[str, Any], project_root: Path) -> No
     """
     from sibyl.monitoring.return_stats import returns_from_equity, sortino_ratio
 
-    for domain in _PAPER_STATE_FILES:
-        state = _read_paper_state(project_root, domain)
-        if state is None:
-            continue
+    for state in states:
+        domain = state["book"]
         history = state.get("pnl_history")
         if not isinstance(history, list) or len(history) < 3:
             continue
@@ -634,7 +630,7 @@ def _collect_strategy_slippage(metrics: dict[str, Any], project_root: Path) -> N
     data_root = project_root / "data"
     if not data_root.is_dir():
         return
-    for domain in _PAPER_STATE_FILES:
+    for domain in _book_domains():
         path = data_root / domain / "trades.jsonl"
         if not path.is_file():
             continue
@@ -706,8 +702,8 @@ def _collect_regime_state(metrics: dict[str, Any], project_root: Path) -> None:
             continue
 
 
-def _collect_account_nav(metrics: dict[str, Any], project_root: Path) -> None:
-    """Per-domain account NAV in USD from paper_<domain>_state.json.
+def _collect_account_nav(metrics: dict[str, Any], states: list[dict[str, Any]]) -> None:
+    """Per-book account NAV in USD (``domain=<book key>``) from its parsed state.
 
     NAV uses the canonical equity figure: the persisted ``equity_cents``
     when present, else ``initial_equity_cents + realized + unrealized``.
@@ -721,14 +717,14 @@ def _collect_account_nav(metrics: dict[str, Any], project_root: Path) -> None:
     NAV gauge disagreed with every other surface for any book holding open
     positions (audit 2026-05-30 HIGH-1). Aligned here.
     """
-    for domain in _PAPER_STATE_FILES:
-        state = _read_paper_state(project_root, domain)
-        if state is None:
-            continue
+    for state in states:
+        book = state["book"]
         try:
             equity = state.get("equity_cents")
             if equity is not None:
                 equity_cents = int(equity)
+            elif state.get("initial_equity_cents") is None:
+                continue  # neither equity nor a base in the file: unknown, never $0
             else:
                 initial = int(state.get("initial_equity_cents") or 0)
                 unreal = int(state.get("unrealized_pnl_cents") or 0)
@@ -738,7 +734,9 @@ def _collect_account_nav(metrics: dict[str, Any], project_root: Path) -> None:
             continue
         nav_usd = equity_cents / 100.0
         try:
-            metrics["account_nav_usd"].labels(domain=domain).set(nav_usd)
+            metrics["account_nav_usd"].labels(
+                domain=state.get("domain") or "unknown", book=book
+            ).set(nav_usd)
         except Exception:
             continue
 
@@ -921,23 +919,25 @@ def render_metrics(reader: Any, project_root: Path) -> tuple[bytes, str]:
     data source fails, the corresponding metrics are simply absent.
     """
     registry, metrics = _build_registry()
+    # The books, once per scrape (B1): every per-book family reads this list.
+    states = _read_book_states(reader)
 
     # -- existing collectors --------------------------------------------------
     _collect_strategy_metrics(metrics)
     _collect_llm_budget(metrics, project_root)
-    _collect_heartbeat_ages(metrics, project_root)
+    _collect_heartbeat_ages(metrics, project_root, states)
     _collect_open_positions(metrics, reader)
     _collect_reconciliation_drift(metrics, project_root)
 
     # -- Phase A expansion ----------------------------------------------------
-    _collect_pnl_family(metrics, project_root)
-    _collect_open_positions_per_domain(metrics, project_root)
+    _collect_pnl_family(metrics, states)
+    _collect_open_positions_per_domain(metrics, states)
     _collect_fill_latency(metrics, project_root)
     _collect_calibration_ece(metrics, project_root)
-    _collect_strategy_sortino(metrics, project_root)
+    _collect_strategy_sortino(metrics, states)
     _collect_strategy_slippage(metrics, project_root)
     _collect_regime_state(metrics, project_root)
-    _collect_account_nav(metrics, project_root)
+    _collect_account_nav(metrics, states)
     _collect_timer_status(metrics, project_root)
     _collect_recommendation_queue(metrics, project_root)
     _collect_audit_events(metrics, project_root)
