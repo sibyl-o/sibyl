@@ -15,6 +15,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import os
 import secrets
 import statistics
@@ -37,7 +38,9 @@ from sibyl.monitoring.books import (
     PORTAL_FILE_NOTE,
     RETIRED_ATTRIBUTION,
     RETIRED_BOOKS,
+    STATE_UNREADABLE,
     TRACKER,
+    book_latch,
     daily_loss_cutout,
     dq_halt_detail,
     enumerate_books,
@@ -47,6 +50,13 @@ from sibyl.monitoring.books import (
     own_latch,
     position_exposure_cents,
     position_is_open,
+    writer_stopped,
+)
+from sibyl.monitoring.pnl_history import (
+    history_coverage,
+    relabel_history_coverage,
+    row_ts_epoch,
+    row_ts_iso,
 )
 
 # Per-process CSP nonce (audit 2026-05-02 C1). Generated once at module
@@ -295,6 +305,37 @@ def _freshness_state(
     return "fresh"
 
 
+def _shown_ts(row: dict[str, Any]) -> Any:
+    """A ledger row's ``ts`` as the writer wrote it when :func:`row_ts_epoch` reads it,
+    else None (R1 fold-3 MUST 3): an unparseable ts never reaches a client."""
+    return row.get("ts") if row_ts_epoch(row) is not None else None
+
+
+class StateUndecodable(ValueError):
+    """A book's state file exists and does not decode (R1 fold-6): torn by a
+    half-written write, empty, unreadable, or not a JSON object. It is never "no
+    file": the book is its own unreadable row, and a total without it is partial."""
+
+
+def load_state_json(path: Path) -> dict[str, Any] | None:
+    """A state file's JSON object; None only when the file is gone (its writer's
+    rename raced the read). Every other failure raises: :class:`StateUndecodable`,
+    or the decoder's own error (a non-UTF-8 file's ``UnicodeDecodeError``)."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise StateUndecodable(f"{path.name}: unreadable ({type(exc).__name__})") from exc
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise StateUndecodable(f"{path.name}: does not decode") from exc
+    if not isinstance(raw, dict):
+        raise StateUndecodable(f"{path.name}: not a JSON object")
+    return raw
+
+
 class DashboardDataReader:
     """Reads Sibyl JSON/JSONL data sources with mtime + TTL caching."""
 
@@ -367,47 +408,152 @@ class DashboardDataReader:
         ``venues`` defaults to the SIMULATED paper books, so the Alpaca paper
         account's snapshot (``BROKER_PAPER``) is never counted as paper NAV. Risk and
         Settings pass both venues.
+
+        One book's state never takes another's down (R1 fold-3): a book whose read
+        raises is its own row, marked unreadable (:meth:`_unreadable_book_state`). A
+        raise here emptied every reader, /api/portal/halts/active included, which then
+        answered no halts while kill switches were TRIGGERED.
         """
         results: list[dict[str, Any]] = []
         for book in enumerate_books(venues=venues):
-            path = book.path(self.project_root)
-            if path is None:
-                continue
-            # An equities horizon with no ledger yet still shows its residual
-            # snapshot (_parse_book's fallback); any other absent file is no row.
-            if not path.is_file() and book.fallback_file is None:
-                continue
-            parsed, source = self._parse_book(book, path)
-            if parsed is None:
-                continue
-            parsed["domain"] = book.domain
-            parsed["label"] = book.label
-            parsed["file"] = (
-                str(source.relative_to(self.project_root / "data"))
-                if source.is_relative_to(self.project_root / "data")
-                else source.name
-            )
-            parsed["book"] = book.key
-            parsed["venue"] = book.venue
-            parsed["challenger"] = book.challenger
-            parsed["halt_note"] = book.halt_note
-            if book.parser == TRACKER:
-                # The filename-derived version is meaningless for some (v8c's
-                # paper_state.json gives "state"); the book's key is its identity.
-                parsed["version"] = book.key
-            self._inject_state_extras(parsed, source)
-            # The book's declared latch (fold-2 MUST 5): a book that persists none
-            # is unknown or "no kill switch", whatever its file's constant says; a
-            # value ledger's lives in its LiveTrader's checkpoint (K1 fold).
-            state_latch = parsed["kill_switch_latch"] if book.latch == LATCH_STATE else None
-            latch = own_latch(book, self.project_root / "data", state_latch)
-            parsed["kill_switch_latch"] = latch
-            parsed["kill_switch_active"] = latch is True
-            parsed["kill_switch_status"] = kill_switch_status(
-                book, latch, parsed.get("daily_loss_cutout")
-            )
-            results.append(parsed)
+            try:
+                state = self._read_book_state(book)
+            except Exception as exc:  # noqa: BLE001 — one book's data, never every book's
+                logger.warning(
+                    "read_paper_states: %s %s (%s): %s",
+                    book.key,
+                    STATE_UNREADABLE,
+                    type(exc).__name__,
+                    exc,
+                )
+                try:
+                    state = self._unreadable_book_state(book, exc)
+                except Exception as again:  # noqa: BLE001 — still the book's own row (fold-4 F3)
+                    logger.warning(
+                        "read_paper_states: %s latch re-read failed (%s)",
+                        book.key,
+                        type(again).__name__,
+                    )
+                    state = self._unknown_book_row(book, exc)
+            if state is not None:
+                results.append(state)
         return results
+
+    def _unknown_book_row(self, book: Any, exc: BaseException) -> dict[str, Any]:
+        """The least a book whose read raised can say (R1 fold-4 F3), touching no file:
+        its identity, why by the error's CLASS only, and a latch it could not read. It is
+        :meth:`_unreadable_book_state`'s base, and the row itself when that re-read
+        raises too: one book's data never takes another's row down."""
+        cutout = daily_loss_cutout({})
+        return {
+            "version": book.key,
+            "domain": book.domain,
+            "label": book.label,
+            "file": None,
+            "book": book.key,
+            "venue": book.venue,
+            "challenger": book.challenger,
+            "halt_note": book.halt_note,
+            "cadence": book.cadence,
+            "state_unreadable": f"{STATE_UNREADABLE} ({type(exc).__name__})",
+            "state_age_s": None,
+            "positions": {},
+            "pnl_history": [],
+            "kill_switch": {},
+            "metrics_coverage": history_coverage([]),
+            "kill_switch_latch": None,
+            "kill_switch_active": False,
+            "kill_switch_status": kill_switch_status(book, None, cutout),
+            "daily_loss_cutout": cutout,
+            "halt_label": None,
+        }
+
+    def _unreadable_book_state(self, book: Any, exc: Exception) -> dict[str, Any]:
+        """The row of a book whose read raised (R1 fold-3): its identity, why it is
+        unreadable by the error's CLASS only (its message can quote the file's data),
+        and its own kill-switch latch where that reads on its own (the state file's
+        block, or a value ledger's LiveTrader checkpoint), else unknown.
+
+        It claims no number it could not read: no equity, P&L or count (absent, never a
+        0 or a None a total would add or trip on), an empty history and no samples.
+        """
+        path = book.path(self.project_root)
+        raw: Any = None
+        age_s: float | None = None
+        if path is not None:
+            try:
+                raw = json.loads(path.read_text())
+            except Exception:  # noqa: BLE001 — the latch is read only where it reads (fold-4 F3)
+                raw = None
+            try:
+                age_s = round(time.time() - path.stat().st_mtime, 1)
+            except OSError:
+                age_s = None
+        latch = own_latch(book, self.project_root / "data", book_latch(book, raw))
+        flag = raw.get("kill_switch_active") if isinstance(raw, dict) else None
+        cutout = daily_loss_cutout({} if flag is None else {"kill_switch_active": flag})
+        data_dir = self.project_root / "data"
+        row = self._unknown_book_row(book, exc)
+        row.update(
+            {
+                "file": (
+                    None
+                    if path is None
+                    else str(path.relative_to(data_dir))
+                    if path.is_relative_to(data_dir)
+                    else path.name
+                ),
+                "state_age_s": age_s,
+                "kill_switch_latch": latch,
+                "kill_switch_active": latch is True,
+                "kill_switch_status": kill_switch_status(book, latch, cutout),
+                "daily_loss_cutout": cutout,
+                "halt_label": DAILY_LOSS_CUTOUT_LABEL if cutout else None,
+            }
+        )
+        return row
+
+    def _read_book_state(self, book: Any) -> dict[str, Any] | None:
+        """One book's row of :meth:`read_paper_states`; None when it has no state."""
+        path = book.path(self.project_root)
+        if path is None:
+            return None
+        # An equities horizon with no ledger yet still shows its residual
+        # snapshot (_parse_book's fallback); any other absent file is no row.
+        if not path.is_file() and book.fallback_file is None:
+            return None
+        parsed, source = self._parse_book(book, path)
+        if parsed is None:
+            return None
+        parsed["domain"] = book.domain
+        parsed["label"] = book.label
+        parsed["file"] = (
+            str(source.relative_to(self.project_root / "data"))
+            if source.is_relative_to(self.project_root / "data")
+            else source.name
+        )
+        parsed["book"] = book.key
+        parsed["venue"] = book.venue
+        parsed["challenger"] = book.challenger
+        parsed["halt_note"] = book.halt_note
+        # Its write cadence: the right edge of every windowed metric (R1 fold-1).
+        parsed["cadence"] = book.cadence
+        if book.parser == TRACKER:
+            # The filename-derived version is meaningless for some (v8c's
+            # paper_state.json gives "state"); the book's key is its identity.
+            parsed["version"] = book.key
+        self._inject_state_extras(parsed, source, book.cadence)
+        # The book's declared latch (fold-2 MUST 5): a book that persists none
+        # is unknown or "no kill switch", whatever its file's constant says; a
+        # value ledger's lives in its LiveTrader's checkpoint (K1 fold).
+        state_latch = parsed["kill_switch_latch"] if book.latch == LATCH_STATE else None
+        latch = own_latch(book, self.project_root / "data", state_latch)
+        parsed["kill_switch_latch"] = latch
+        parsed["kill_switch_active"] = latch is True
+        parsed["kill_switch_status"] = kill_switch_status(
+            book, latch, parsed.get("daily_loss_cutout")
+        )
+        return parsed
 
     def _parse_book(self, book: Any, path: Path) -> tuple[dict[str, Any] | None, Path]:
         """One book's state, by its parser, and the file it came from."""
@@ -428,12 +574,22 @@ class DashboardDataReader:
         return self._cached_read(path, self._parse_paper_state, cache_key=key), path
 
     @staticmethod
-    def _inject_state_extras(parsed: dict[str, Any], path: Path) -> None:
-        """Add state_age_s and normalize kill_switch_active."""
+    def _inject_state_extras(parsed: dict[str, Any], path: Path, cadence: str) -> None:
+        """Add state_age_s, normalize kill_switch_active, and re-derive whether the
+        metrics' data has stopped at THIS read, by the book's ``cadence`` (the parse
+        is cached per file mtime)."""
         try:
             parsed["state_age_s"] = round(time.time() - path.stat().st_mtime, 1)
         except OSError:
             parsed["state_age_s"] = None
+        if isinstance(parsed.get("metrics_coverage"), dict):
+            now = time.time()
+            now_dt = datetime.fromtimestamp(now, UTC)
+            parsed["metrics_coverage"] = relabel_history_coverage(
+                parsed["metrics_coverage"],
+                now,
+                writer_stopped=lambda last: writer_stopped(cadence, last, now_dt),
+            )
         # Normalize kill switch — each writer's latch shape (books.kill_switch_triggered):
         # PnLTracker triggered, market maker active, OCaml killed. kill_switch_active
         # is that LATCH only (None in kill_switch_latch: the state carries none). The
@@ -460,9 +616,9 @@ class DashboardDataReader:
         """
         if path is None or not path.is_file():
             return None
-        try:
-            raw = json.loads(path.read_text())
-        except (json.JSONDecodeError, OSError):
+        # A file that exists and does not decode raises (R1 fold-6): never "no file".
+        raw = load_state_json(path)
+        if raw is None:
             return None
         nav_history = raw.get("nav_history") or []
         last = nav_history[-1] if nav_history else {}
@@ -479,15 +635,26 @@ class DashboardDataReader:
         # nav series → equity sparkline (bounded). Carry each entry's ``ts``
         # through — the Live page derives book age from pnl_history[-1].ts
         # and counted every ts-less ledger row as STALE (audit 2026-06-09 F#12).
+        # A ts row_ts_epoch cannot read ships as None (R1 fold-3 MUST 3): a 401-digit
+        # int failed orjson and 500'd /api/portal/equities-horizons. A parseable one is
+        # shipped exactly as the writer wrote it.
         pnl_history = [
-            {"ts": h.get("ts"), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
+            {"ts": _shown_ts(h), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
             for h in nav_history[-64:]
             if h.get("nav") is not None
         ]
-        # Risk metrics over the nav-derived equity series — same helper the
-        # other paper books use, so SHARPE / MAX DD render instead of "—".
-        equity_series = [p["equity_cents"] for p in pnl_history]
+        # Risk metrics over the WHOLE nav-derived equity series (R1): the 64-point
+        # pnl_history above is the sparkline, and computing Max DD / Sharpe over it
+        # silently dropped every dip older than 64 rebalances. Same helper the other
+        # paper books use, so SHARPE / MAX DD render instead of "—".
+        full_series = [
+            {"ts": _shown_ts(h), "equity_cents": int(round(float(h.get("nav") or 0.0) * 100))}
+            for h in nav_history
+            if h.get("nav") is not None
+        ]
+        equity_series = [p["equity_cents"] for p in full_series]
         metrics = _compute_metrics(equity_series, initial)
+        metrics_coverage = history_coverage(full_series)
         # MODEL column: the ledger carries model_dir ("models/equities_v7");
         # its basename is the model id every other surface keys on.
         model_dir = str(raw.get("model_dir") or "")
@@ -510,6 +677,10 @@ class DashboardDataReader:
             "open_positions": len(holdings),
             "positions": holdings,
             "pnl_history": pnl_history,
+            # Wk / Mo run on the whole NAV series (R1 fold-1): the 64-point pnl_history
+            # above is the sparkline, and on gmk's 252d ledger its last 64 rows span
+            # 13.6 d of a 94 d ledger (tau, 2026-10-14T15:07Z), so Mo read "14 d of 30".
+            "full_series": full_series,
             "start_time": None,
             # Book start = first entry of the UNTRUNCATED nav_history (this
             # parser sees the full series; pnl_history above keeps only the
@@ -518,12 +689,17 @@ class DashboardDataReader:
             # cohortLeverStatus — a horizon (max_holding_days) force-exit cap
             # cannot have fired before started_at + horizon, so younger
             # cohorts are convergent by construction (2026-07-17 RC-6).
-            "started_at": (nav_history[0] or {}).get("ts"),
+            # Epoch SECONDS (R1 fold-3 MUST 3): paper-trading.html reads it with
+            # Number.isFinite, so the writer's raw ISO string read as no start; None
+            # when the first row's ts does not parse.
+            "started_at": row_ts_epoch(nav_history[0]) if nav_history else None,
             "kill_switch": {},
             "sharpe": metrics["sharpe"],
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
+            # What Max DD / Sharpe / Sortino / Calmar actually span (R1).
+            "metrics_coverage": metrics_coverage,
             # Holding horizon (252 for the primary book) — lets callers label
             # the bare data/equities_value_ledger.json without re-reading it.
             "max_holding_days": raw.get("max_holding_days"),
@@ -535,9 +711,9 @@ class DashboardDataReader:
     def _parse_paper_state(path: Path | None) -> dict[str, Any] | None:
         if path is None or not path.is_file():
             return None
-        try:
-            raw = json.loads(path.read_text())
-        except (json.JSONDecodeError, OSError):
+        # A file that exists and does not decode raises (R1 fold-6): never "no file".
+        raw = load_state_json(path)
+        if raw is None:
             return None
 
         # Extract version from filename: paper_state_v11.json → "v11"
@@ -568,9 +744,11 @@ class DashboardDataReader:
         win_denom = raw.get("closing_trades", trade_count)
         win_rate = (winning / win_denom * 100) if win_denom > 0 else 0.0
 
-        # Compute risk metrics from equity history
+        # Compute risk metrics from equity history: the RETAINED history, which a
+        # PnLTracker caps at 10,000 samples, so the span is stated (R1).
         equity_series = [h.get("equity_cents", 0) for h in pnl_history]
         metrics = _compute_metrics(equity_series, initial)
+        metrics_coverage = history_coverage(pnl_history)
 
         result: dict[str, Any] = {
             "version": version,
@@ -597,12 +775,15 @@ class DashboardDataReader:
             "pnl_history": pnl_history,
             "start_time": raw.get("start_time"),
             "kill_switch": raw.get("kill_switch", {}),
-            # The copy trader persists its latch top-level (copy_cli.py).
+            # The copy trader's top-level flag is its daily-loss cutout, never its
+            # kill-switch latch (copy_cli.py; K1+K2, books.daily_loss_cutout).
             "kill_switch_flag": raw.get("kill_switch_active"),
             "sharpe": metrics["sharpe"],
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
+            # What Max DD / Sharpe / Sortino / Calmar actually span (R1).
+            "metrics_coverage": metrics_coverage,
             "cumulative_fees_cents": int(raw.get("cumulative_fees_cents") or 0),
         }
 
@@ -636,9 +817,9 @@ class DashboardDataReader:
         """Parse OCaml sibyl-dx checkpoint → standard paper state format."""
         if path is None or not path.is_file():
             return None
-        try:
-            raw = json.loads(path.read_text())
-        except (json.JSONDecodeError, OSError):
+        # A file that exists and does not decode raises (R1 fold-6): never "no file".
+        raw = load_state_json(path)
+        if raw is None:
             return None
 
         # Detect the OCaml format by its own blocks (checkpoint.ml), not by one
@@ -708,6 +889,7 @@ class DashboardDataReader:
         pnl_history = pnl_state.get("pnl_history") or []
         equity_series = [h.get("equity_cents", 0) for h in pnl_history if isinstance(h, dict)]
         metrics = _compute_metrics(equity_series, 0)
+        metrics_coverage = history_coverage(pnl_history)
 
         result: dict[str, Any] = {
             "version": "dx-edge",
@@ -735,6 +917,8 @@ class DashboardDataReader:
             "sortino": metrics["sortino"],
             "calmar": metrics["calmar"],
             "max_drawdown_pct": metrics["max_drawdown_pct"],
+            # What Max DD / Sharpe / Sortino / Calmar actually span (R1).
+            "metrics_coverage": metrics_coverage,
         }
 
         # DX-edge has no fee tracking; default 0 for API shape parity.
@@ -1394,6 +1578,9 @@ class DashboardDataReader:
                     deprecated.add(ver)
 
         active = [s for s in states if s["version"] not in deprecated]
+        # An unreadable book has no P&L, trade or position count (R1 fold-4 F2): the
+        # totals are over the readable books and the payload names the rest.
+        unreadable = [str(s.get("book")) for s in active if s.get("state_unreadable")]
         total_pnl = sum(s.get("total_pnl_cents", 0) for s in active)
         total_trades = sum(s.get("trade_count", 0) for s in active)
         total_positions = sum(s.get("open_positions", 0) for s in active)
@@ -1423,6 +1610,7 @@ class DashboardDataReader:
             "active_positions": total_positions,
             "halts": halts,
             "paper_versions": len(states),
+            "unreadable_books": unreadable,
             "models_total": len(models),
             "models_production": len(production_models),
             "ipc_active": ipc.get("active_files", 0),
@@ -1807,7 +1995,14 @@ class DashboardDataReader:
 def _compute_metrics(
     equity_series: list[int | float], initial_equity: int | float
 ) -> dict[str, float | None]:
-    """Compute Sharpe, Sortino, Calmar from equity series (cents)."""
+    """Compute Sharpe, Sortino, Calmar from equity series (cents).
+
+    A non-finite sample raises ValueError here, so the book reads as unreadable
+    with the same class on every Python: ``statistics.stdev`` raises AttributeError
+    on NaN in 3.13.5 and ValueError in 3.13.12 (CI and the Mac differ).
+    """
+    if not all(math.isfinite(x) for x in equity_series):
+        raise ValueError("non-finite equity in history")
     if len(equity_series) < 2:
         return {
             "sharpe": None,
@@ -2106,6 +2301,8 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
     # ── NAV / day-P&L ────────────────────────────────────────────────────
     nav_cents: int = 0
     day_pnl_cents: int = 0
+    # A paper book unreadable leaves the total short of it (R1 fold-4 F2): said.
+    nav_partial = False
     try:
         # curve=False is the cheapest key; matches what the client requests
         # in the topbar fast-path (refreshTopbar uses curve=false).
@@ -2113,6 +2310,7 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
         if cached_nav is not None:
             nav_cents = int(cached_nav.get("total_nav_cents") or 0)
             day_pnl_cents = int(cached_nav.get("day_pnl_cents") or 0)
+            nav_partial = bool(cached_nav.get("partial"))
         else:
             # Cache miss — compute via nav module (same path as the HTTP
             # endpoint minus the curve reconstruction).
@@ -2120,17 +2318,22 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
 
             try:
                 states = reader.read_paper_states()
+                read_failed = False
             except Exception:  # noqa: BLE001
                 states = []
+                read_failed = True  # no paper book was read: never a whole total
             snap = navmod.compute_snapshot(states)
             nav_cents = int(snap.total_nav_cents or 0)
+            nav_partial = snap.partial or read_failed
             day_open = navmod.day_open_nav_cents()
-            if day_open is not None:
+            if day_open is not None and not nav_partial:
                 day_pnl_cents = nav_cents - int(day_open)
             else:
                 day_pnl_cents = int(snap.paper_day_pnl_cents or 0)
     except Exception:  # noqa: BLE001
-        pass  # keep zeros; still useful for halt_count / worklist_sig
+        # Keep zeros (halt_count / worklist_sig are still useful), but never claim
+        # them as a whole total (R1 fold-6, Kimi F1).
+        nav_partial = True
 
     # ── Halt count ───────────────────────────────────────────────────────
     halt_count: int = 0
@@ -2165,6 +2368,7 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
     return {
         "total_nav_cents": nav_cents,
         "day_pnl_cents": day_pnl_cents,
+        "nav_partial": nav_partial,
         "halt_count": halt_count,
         "worklist_sig": worklist_sig,
     }
@@ -2260,16 +2464,16 @@ _DAY_BOUNDARY_HOUR_UTC = 4  # 00:00 America/New_York ≈ 04:00 UTC (matches port
 _DAY_OPEN_STALENESS = timedelta(hours=36)
 
 
-def _parse_pnl_ts(sample: dict[str, Any]) -> datetime | None:
-    """Parse a pnl_history sample's timestamp. Most paper books use ``ts``; the
-    Equities trader uses ``timestamp`` — accept either (mirrors portal.js)."""
-    raw = sample.get("ts") or sample.get("timestamp")
-    if not raw:
-        return None
-    try:
-        return datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-    except ValueError:
-        return None
+def _parse_pnl_ts(sample: Any) -> datetime | None:
+    """A pnl_history sample's timestamp as an AWARE UTC datetime, by
+    :func:`row_ts_epoch` (``ts`` or the Equities ``timestamp`` alias; numeric or ISO;
+    tz-naive read as UTC), or None when it does not parse.
+
+    R1 fold-3 MUST 3: ``fromisoformat`` read the digits of an epoch-ms ts as the
+    basic-format NAIVE date 1792-01-01T10:00, and a tz-naive ISO stayed naive, so the
+    day-open compared naive with aware and /api/trading 500'd."""
+    t = row_ts_epoch(sample)
+    return None if t is None else datetime.fromtimestamp(t, UTC)
 
 
 def _day_open_equity_cents(pnl_history: list[dict[str, Any]], now: datetime) -> int | None:
@@ -2305,17 +2509,21 @@ def _summarize_trading_pnl_history(
 ) -> list[dict[str, Any]]:
     """Return ``states`` with each book's bulk ``pnl_history`` replaced by the two
     scalars the ``/api/trading`` consumers need (``last_pnl_ts`` +
-    ``day_open_equity_cents``). Never mutates the input dicts (read_paper_states
-    is cached)."""
+    ``day_open_equity_cents``), and a value ledger's ``full_series`` (its whole NAV
+    series, read only by the server's Wk / Mo) dropped (R1 fold-2). Never mutates the
+    input dicts (read_paper_states is cached)."""
     if now is None:
         now = datetime.now(UTC)
     out: list[dict[str, Any]] = []
     for s in states:
+        s = {k: v for k, v in s.items() if k != "full_series"}
         hist = s.get("pnl_history")
         if not isinstance(hist, list):
             out.append(s)
             continue
-        last_ts = (hist[-1].get("ts") or hist[-1].get("timestamp")) if hist else None
+        # Parsed once, shown as UTC ISO (R1 fold-3 MUST 3): the raw value is never
+        # shipped (a 401-digit int failed orjson; a naive ISO read in the browser's zone).
+        last_ts = row_ts_iso(hist[-1]) if hist else None
         s = {
             **s,
             "pnl_history": [],
@@ -3497,6 +3705,24 @@ def create_app(project_root: Path | None = None) -> Any:
         positions: dict[str, list[dict[str, Any]]] = {PAPER: [], BROKER_PAPER: []}
         curves: dict[str, list[list[int | float]]] = {PAPER: [], BROKER_PAPER: []}
         unknown: list[dict[str, Any]] = []
+        # A book whose state could not be read adds nothing to VaR: named, never a
+        # silent omission (R1 fold-6). The boundary is per book, of any error class
+        # (fold-6 panel C1): one file that decodes to something this loop cannot use
+        # (a nested document, a NaN or Infinity nav or mark, a nav_history that is not
+        # a list) is that book left out, never a 500 for the whole report. Each book's
+        # positions, unknowns and curve are built locally and added only once the
+        # whole book has converted, so a book is in VaR whole or not at all.
+        excluded: list[str] = []
+
+        def _leave_out(key: str, exc: BaseException) -> None:
+            logger.warning(
+                "api_risk_report: %s left out of VaR, %s (%s): %s",
+                key,
+                STATE_UNREADABLE,
+                type(exc).__name__,
+                exc,
+            )
+            excluded.append(key)
 
         for s in states:
             if s.get("version") in deprecated:
@@ -3508,25 +3734,36 @@ def create_app(project_root: Path | None = None) -> Any:
             # if also taken from here.
             if s.get("book") in ledger_books:
                 continue
-            raw_positions = s.get("positions") or {}
-            if not isinstance(raw_positions, dict):
-                raw_positions = {}
-            # The econ market maker's file can size a position only while it has
-            # never sold (books.mm_never_sold; fold-2 MUST 1).
-            never_sold = mm_never_sold(s)
-            for cid, pos in raw_positions.items():
-                value = position_exposure_cents(pos, mm_never_sold=never_sold)
-                if value is None:
-                    # Unknown is never a 0: it is listed, never sized or dropped.
-                    unknown.append({"book": s.get("book"), "position": str(cid)})
-                elif value > 0:
-                    positions[venue].append({"value_cents": value, "domain": domain})
-            # Collect this strategy's own equity curve (kept separate).
-            strat_equity: list[int | float] = [
-                int(h["equity_cents"])
-                for h in s.get("pnl_history", [])
-                if isinstance(h, dict) and h.get("equity_cents") is not None
-            ]
+            if s.get("state_unreadable"):
+                excluded.append(str(s.get("book")))
+                continue
+            try:
+                raw_positions = s.get("positions") or {}
+                if not isinstance(raw_positions, dict):
+                    raw_positions = {}
+                # The econ market maker's file can size a position only while it has
+                # never sold (books.mm_never_sold; fold-2 MUST 1).
+                never_sold = mm_never_sold(s)
+                book_positions: list[dict[str, Any]] = []
+                book_unknown: list[dict[str, Any]] = []
+                for cid, pos in raw_positions.items():
+                    value = position_exposure_cents(pos, mm_never_sold=never_sold)
+                    if value is None:
+                        # Unknown is never a 0: it is listed, never sized or dropped.
+                        book_unknown.append({"book": s.get("book"), "position": str(cid)})
+                    elif value > 0:
+                        book_positions.append({"value_cents": value, "domain": domain})
+                # Collect this strategy's own equity curve (kept separate).
+                strat_equity: list[int | float] = [
+                    int(h["equity_cents"])
+                    for h in s.get("pnl_history", [])
+                    if isinstance(h, dict) and h.get("equity_cents") is not None
+                ]
+            except Exception as exc:  # noqa: BLE001 — one book's state, never the report
+                _leave_out(str(s.get("book")), exc)
+                continue
+            positions[venue].extend(book_positions)
+            unknown.extend(book_unknown)
             if strat_equity:
                 curves[venue].append(strat_equity)
 
@@ -3544,31 +3781,40 @@ def create_app(project_root: Path | None = None) -> Any:
             ledger_path = ledger_book.path(reader.project_root)
             if ledger_path is None:
                 continue
+            if not ledger_path.is_file():
+                continue  # no ledger yet: no book to leave out
             try:
-                raw = json.loads(ledger_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
+                # The strict reader's decoder: a file that is not a JSON object raises
+                # StateUndecodable, a non-UTF-8 one its UnicodeDecodeError.
+                raw = load_state_json(ledger_path)
+                if raw is None:
+                    raise StateUndecodable(f"{ledger_path.name}: gone after is_file")
+                # (a) One VaR position per holding: shares × mark (else entry_price,
+                #     the ledger's cost basis). Cents — never floats-for-money.
+                ledger_positions: list[dict[str, Any]] = []
+                ledger_unknown: list[dict[str, Any]] = []
+                holdings = raw.get("holdings") or {}
+                if isinstance(holdings, dict):
+                    for ticker, lot in holdings.items():
+                        value = position_exposure_cents(lot)
+                        if value is None:
+                            ledger_unknown.append(
+                                {"book": ledger_book.key, "position": str(ticker)}
+                            )
+                        elif value > 0:
+                            ledger_positions.append({"value_cents": value, "domain": "equities"})
+                # (b) nav_history → one pooled equity series (cents) for VaR. nav is
+                #     in dollars; ×100 → cents. One ledger == one strategy curve.
+                nav_series: list[int | float] = [
+                    round(float(h["nav"]) * 100)
+                    for h in (raw.get("nav_history") or [])
+                    if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
+                ]
+            except Exception as exc:  # noqa: BLE001 — one ledger, never the report
+                _leave_out(ledger_book.key, exc)
                 continue
-            if not isinstance(raw, dict):
-                continue
-            # (a) One VaR position per holding: shares × mark (else entry_price, the
-            #     ledger's cost basis). Cents — never floats-for-money.
-            holdings = raw.get("holdings") or {}
-            if isinstance(holdings, dict):
-                for ticker, lot in holdings.items():
-                    value = position_exposure_cents(lot)
-                    if value is None:
-                        unknown.append({"book": ledger_book.key, "position": str(ticker)})
-                    elif value > 0:
-                        positions[ledger_book.venue].append(
-                            {"value_cents": value, "domain": "equities"}
-                        )
-            # (b) nav_history → one pooled equity series (cents) for VaR. nav is
-            #     in dollars; ×100 → cents. One ledger == one strategy curve.
-            nav_series: list[int | float] = [
-                round(float(h["nav"]) * 100)
-                for h in (raw.get("nav_history") or [])
-                if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
-            ]
+            positions[ledger_book.venue].extend(ledger_positions)
+            unknown.extend(ledger_unknown)
             if len(nav_series) > 1:
                 curves[ledger_book.venue].append(nav_series)
 
@@ -3583,6 +3829,7 @@ def create_app(project_root: Path | None = None) -> Any:
         out["scope"] = "paper (simulated books)"
         out["by_venue"] = {BROKER_PAPER: {**_report(BROKER_PAPER), "scope": "broker paper"}}
         out["unknown_exposure"] = unknown
+        out["excluded_from_var"] = excluded
         return out
 
     # -- Database health endpoint ---------------------------------------------
@@ -3746,9 +3993,12 @@ def create_app(project_root: Path | None = None) -> Any:
             states = reader.read_paper_states()
             for s in states:
                 if s.get("domain") == "equities":
-                    result["equity_cents"] = s.get("equity_cents", 0)
-                    result["pnl_pct"] = s.get("total_pnl_pct", 0)
-                    result["positions"] = s.get("open_positions", 0)
+                    # An unreadable ledger claims no number (R1 fold-6): None, never 0.
+                    unreadable = s.get("state_unreadable")
+                    result["state_unreadable"] = unreadable
+                    result["equity_cents"] = None if unreadable else s.get("equity_cents", 0)
+                    result["pnl_pct"] = None if unreadable else s.get("total_pnl_pct", 0)
+                    result["positions"] = None if unreadable else s.get("open_positions", 0)
                     # Build equity curve — handle both "timestamp" and "ts" keys,
                     # dedup to last entry per day (LightweightCharts needs unique dates)
                     by_day: dict[str, float] = {}

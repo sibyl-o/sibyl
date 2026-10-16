@@ -410,6 +410,11 @@ def _record_nav_snapshot() -> bool:
                 f"live_cash={snap.live_cash_cents / 100:.2f} "
                 f"live_value={snap.live_value_cents / 100:.2f})"
             )
+        elif snap.partial:
+            # record_snapshot refuses a partial NAV (R1 fold-4 F2): say which book.
+            print(
+                f"[nav] snapshot skipped: partial (unreadable: {', '.join(snap.unreadable_books)})"
+            )
         return ok
     except Exception as exc:  # noqa: BLE001 — never break reconcile
         print(f"[nav] snapshot skipped: {exc}")

@@ -521,10 +521,14 @@
     const ddEl = el("span", { text: ddV.toFixed(2) + "%" });
     ddEl.style.color = ddColor;
     ddEl.title = st.dd_basis_label || "";
+    // R1: the window's real span from the server (st.coverage): a 30d Sortino over
+    // ~6.9 d of retained samples is null, and every tile says what it covers.
+    const cov = st.coverage || {};
     const sortino = st.sortino_30d == null ? "—" : st.sortino_30d.toFixed(2);
     tile.appendChild(el("div", { cls: "tile-foot" }, [
       el("span", {}, [document.createTextNode("dd "), ddEl]),
-      el("span", { text: "sortino " + sortino }),
+      el("span", { text: "sortino " + sortino, attrs: { title: "over " + (cov.label || "?") } }),
+      el("span", { cls: "muted", text: cov.label || "" }),
     ]));
 
     return tile;
@@ -653,6 +657,10 @@
         " · broker paper $" + ((byVenue.broker_paper || 0) / 100).toFixed(0) + ")" + " · best Sortino " +
         (s.summary.best_sortino_30d == null ? "—" : s.summary.best_sortino_30d.toFixed(2));
     }
+    // R1 fold-1: the window's real span beside any number whose history does not reach
+    // back over the whole window (Δ window states it always).
+    const shortSpan = r => (r.coverage && !r.coverage.whole_window && r.coverage.label)
+      ? ` <span class="muted">${App.escapeHtml(r.coverage.label)}</span>` : "";
     W.DenseTable.render(mount, {
       rows: s.strategies,
       pageSize: 20,
@@ -668,11 +676,13 @@
         {
           key: "delta_cents", label: "Δ window",
           render: r => {
+            // R1: the window's real span (r.coverage.label), stated beside the number.
+            const span = r.coverage && r.coverage.label ? ` <span class="muted">${App.escapeHtml(r.coverage.label)}</span>` : "";
             const v = r.delta_cents || 0;
             // pnl-up/pnl-down for signed money digits (§2.1 color law)
             const cls = v > 0 ? "pos" : v < 0 ? "neg" : "muted";
             const sign = v > 0 ? "+" : "";
-            return `<span class="${cls}">${sign}${App.escapeHtml(App.fmtUSD(v / 100))}</span>`;
+            return `<span class="${cls}">${sign}${App.escapeHtml(App.fmtUSD(v / 100))}</span>` + span;
           },
         },
         {
@@ -683,16 +693,21 @@
           render: r => {
             const v = r.dd_pct || 0;
             const cls = r.envelope === "breach" ? "neg" : r.envelope === "warn" ? "warn" : "muted";
-            return `<span class="${cls}" title="window worst; envelope ${App.escapeHtml(r.envelope || "")}">${App.escapeHtml(v.toFixed(2) + "%")}</span>`;
+            return `<span class="${cls}" title="window worst; envelope ${App.escapeHtml(r.envelope || "")}">${App.escapeHtml(v.toFixed(2) + "%")}</span>` + shortSpan(r);
           },
         },
         {
           key: "sortino_30d", label: "Sortino 30d",
           render: r => {
-            if (r.sortino_30d == null) return `<span class="muted">—</span>`;
+            // R1: null when the history cannot cover 30 d; say the span it has, and
+            // beside a number over less than the whole window too (fold-1).
+            if (r.sortino_30d == null) {
+              const why = r.coverage && !r.coverage.whole_window ? " " + r.coverage.label : "";
+              return `<span class="muted">—${App.escapeHtml(why)}</span>`;
+            }
             const v = r.sortino_30d;
             const cls = v > 1 ? "pos" : v < 0 ? "neg" : "muted";
-            return `<span class="${cls}">${App.escapeHtml(v.toFixed(2))}</span>`;
+            return `<span class="${cls}">${App.escapeHtml(v.toFixed(2))}</span>` + shortSpan(r);
           },
         },
         {

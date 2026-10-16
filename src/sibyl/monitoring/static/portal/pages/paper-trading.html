@@ -151,8 +151,12 @@
        DEGRADED — stale writers (>15 min) but no halt
        ALL LIVE — healthy
   ──────────────────────────────────────────── */
-  const _verdict = { nav: null, dayPnl: null, wkPnl: null, moPnl: null,
-                      armed: null, halted: null, unknown: null, noKs: null, stale: null, idleClosed: 0 };
+  // loaded: the paper_trading summary has arrived. A null nav after that is a total
+  // the server could not state (a book unreadable: unreadableBooks), never "loading"
+  // (R1 fold-4 F1).
+  const _verdict = { nav: null, dayPnl: null, wkPnl: null, moPnl: null, wkUncovered: [], moUncovered: [],
+                      armed: null, halted: null, unknown: null, noKs: null, stale: null, idleClosed: 0,
+                      loaded: false, unreadableBooks: [] };
 
   /* US-equities market-closed grace: the equities paper daemons idle to an
    * ~hourly heartbeat outside market hours (observed 50-55 min on a Sunday),
@@ -195,12 +199,17 @@
     const unreadable = [(_verdict.unknown || 0) ? _verdict.unknown + " unknown" : null,
       (_verdict.noKs || 0) ? _verdict.noKs + " no kill switch" : null].filter(Boolean).join(" · ");
     const armedTxt = (armed || 0) + " books armed" + (unreadable ? " · " + unreadable : "");
+    const unreadableBooks = _verdict.unreadableBooks || [];
+    const unreadableTxt = unreadableBooks.length
+      ? unreadableBooks.length + " book" + (unreadableBooks.length === 1 ? "" : "s")
+        + " unreadable (" + unreadableBooks.join(", ") + ") — total unknown"
+      : "";
     let state, sub, cls;
 
-    // READING state: paint synchronously before any data (no blank hero)
-    if (nav === null) {
-      state = "READING…"; sub = "gathering paper-book state"; cls = "mute";
-    } else if ((halted || 0) > 0) {
+    // R1 fold-4 F1: a halt and a cutout are judged FIRST, whatever the totals say; a
+    // summary whose total is null because a book is unreadable is loaded, never
+    // READING. READING is only "nothing has arrived yet" (painted before any data).
+    if ((halted || 0) > 0) {
       state = "BREACH";
       sub = halted + " book" + (halted === 1 ? "" : "s") + " halted — kill-switch active"
         + ((_verdict.cutout || 0) ? " · " + _verdict.cutout + " cut out" : "");
@@ -212,9 +221,13 @@
       sub = _verdict.cutout + " book" + (_verdict.cutout === 1 ? "" : "s")
         + " halted by a daily-loss cutout (stays until manually reset) · " + armedTxt;
       cls = "warn";
-    } else if ((stale || 0) > 0) {
+    } else if (!_verdict.loaded) {
+      state = "READING…"; sub = "gathering paper-book state"; cls = "mute";
+    } else if (unreadableBooks.length > 0 || (stale || 0) > 0) {
       state = "DEGRADED";
-      sub = stale + " book" + (stale === 1 ? "" : "s") + " stale writer — LiveTrader may be down";
+      sub = [unreadableTxt,
+        (stale || 0) > 0 ? stale + " book" + (stale === 1 ? "" : "s") + " stale writer — LiveTrader may be down" : ""]
+        .filter(Boolean).join(" · ");
       cls = "warn";
     } else {
       state = "ALL LIVE";
@@ -242,20 +255,25 @@
     if (halted !== null) pills.appendChild(el("span", { cls: "pu-pill " + ((halted || 0) > 0 ? "fail" : "mute"), text: (halted || 0) + " halted", title: "kill-switch tripped / halted books" }));
     if ((_verdict.cutout || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: _verdict.cutout + " cut out", title: "halted by a daily-loss cutout (stays until manually reset)" }));
     if (unreadable) pills.appendChild(el("span", { cls: "pu-pill mute", text: unreadable, title: "no readable kill-switch latch in the book's file" }));
+    if (unreadableBooks.length) pills.appendChild(el("span", { cls: "pu-pill fail", text: unreadableBooks.length + " unreadable", title: "state could not be read: " + unreadableBooks.join(", ") }));
     if (stale !== null && (stale || 0) > 0) pills.appendChild(el("span", { cls: "pu-pill warn", text: (stale || 0) + " stale", title: "books with writer last-seen > 15 min" }));
 
     const left = el("div", { cls: "pt-verdict" }, [verdictRow, subRow, pills]);
 
     // Right: money digits
     const money = el("div", { cls: "pt-money" });
-    money.appendChild(el("div", { cls: "nav", text: nav == null ? "—" : App.fmtUSD ? App.fmtUSD(nav / 100) : "$" + (nav / 100).toLocaleString() }));
+    money.appendChild(el("div", { cls: "nav", title: nav == null && unreadableBooks.length ? unreadableTxt : "", text: nav == null ? "—" : App.fmtUSD ? App.fmtUSD(nav / 100) : "$" + (nav / 100).toLocaleString() }));
     if (dayPnl !== null) {
       money.appendChild(el("div", { cls: "pnl " + pnlCls(dayPnl),
         text: "day " + App.fmtUSDDelta(dayPnl / 100) }));
     }
     const capBits = [];
     if (wkPnl !== null)  capBits.push("wk " + App.fmtUSDDelta(wkPnl / 100));
+    // R1 fold-1: name the books the total leaves out; a book's history may be short
+    // or its data may have ended, so say "not covered", never why for all of them.
+    else if (_verdict.wkUncovered.length) capBits.push("wk — (not covered: " + _verdict.wkUncovered.join(", ") + ")");
     if (moPnl !== null)  capBits.push("mo " + App.fmtUSDDelta(moPnl / 100));
+    else if (_verdict.moUncovered.length) capBits.push("mo — (not covered: " + _verdict.moUncovered.join(", ") + ")");
     if (capBits.length) {
       money.appendChild(el("div", { cls: "cap", text: capBits.join(" · ") }));
     }
@@ -456,21 +474,32 @@
         { key: "domain",    label: "Domain" },
         { key: "model_id",  label: "Model"  },
         { key: "nav_cents", label: "NAV",
-          render: r => el("span", { cls: "num", text: fmtCents(r.nav_cents) }) },
+          // R1 fold-3: a book whose state file could not be parsed says so; it has no NAV.
+          render: r => r.state_unreadable
+            ? el("span", { cls: "pu-pill fail", text: "unreadable", title: String(r.state_unreadable) })
+            : el("span", { cls: "num", text: fmtCents(r.nav_cents) }) },
         { key: "day_pnl_cents", label: "Day",
-          render: r => el("span", { cls: pnlCls(r.day_pnl_cents), text: App.fmtUSDDelta((r.day_pnl_cents || 0) / 100) }) },
+          // null (an unreadable book) renders "—", never $0.
+          render: r => el("span", { cls: pnlCls(r.day_pnl_cents), text: fmtCents(r.day_pnl_cents) }) },
+        // R1: a window the book's retained history cannot cover renders "—" and says
+        // its real span ("6.9 d of 30"); a covered one keeps its number, its span in
+        // the tooltip. Never an uncovered window shown as a number.
         { key: "wk_pnl_cents", label: "Wk",
-          render: r => el("span", { cls: pnlCls(r.wk_pnl_cents), text: App.fmtUSDDelta((r.wk_pnl_cents || 0) / 100) }) },
+          render: r => windowCell(r.wk_pnl_cents, r.wk_coverage) },
         { key: "mo_pnl_cents", label: "Mo",
-          render: r => el("span", { cls: pnlCls(r.mo_pnl_cents), text: App.fmtUSDDelta((r.mo_pnl_cents || 0) / 100) }) },
-        { key: "n_positions",    label: "Pos"    },
-        { key: "trade_count",    label: "Trades" },
+          render: r => windowCell(r.mo_pnl_cents, r.mo_coverage) },
+        // null (an unreadable book) renders "—", never 0 or blank (fold-4).
+        { key: "n_positions",    label: "Pos",
+          render: r => el("span", { text: r.n_positions == null ? "—" : String(r.n_positions) }) },
+        { key: "trade_count",    label: "Trades",
+          render: r => el("span", { text: r.trade_count == null ? "—" : String(r.trade_count) }) },
         { key: "win_rate", label: "Win %",
           render: r => el("span", { text: r.win_rate == null ? "—" : r.win_rate + "%" }) },
+        // Sharpe / Max DD span the RETAINED history: state that span (R1).
         { key: "sharpe", label: "Sharpe",
-          render: r => el("span", { text: r.sharpe == null ? "—" : Number(r.sharpe).toFixed(2) }) },
+          render: r => spanCell(r.sharpe == null ? "—" : Number(r.sharpe).toFixed(2), r.metrics_coverage) },
         { key: "max_drawdown_pct", label: "Max DD",
-          render: r => el("span", { text: r.max_drawdown_pct == null ? "—" : Number(r.max_drawdown_pct).toFixed(1) + "%" }) },
+          render: r => spanCell(r.max_drawdown_pct == null ? "—" : Number(r.max_drawdown_pct).toFixed(1) + "%", r.metrics_coverage) },
         { key: "soak_verdict", label: "Soak",
           render: r => {
             if (!r.soak_verdict) return el("span", { cls: "muted", text: "—" });
@@ -666,7 +695,8 @@
          (see _parse_equities_value_ledger) — ms for Date math. */
       const startedAtMs = Number.isFinite(h.started_at) ? h.started_at * 1000 : NaN;
       return { horizon_days: h.horizon_days, equity_cents: h.equity_cents,
-               open_positions: h.open_positions, started_at_ms: startedAtMs,
+               open_positions: h.open_positions, state_unreadable: h.state_unreadable,
+               started_at_ms: startedAtMs,
                sparkline_values: series, n_points: series.length };
     });
     W.DenseTable.render(root, {
@@ -674,9 +704,14 @@
       search: false,
       columns: [
         { key: "horizon_days",    label: "Horizon",    render: r => el("strong", { text: r.horizon_days + "d" }) },
-        { key: "equity_cents",   label: "Equity",     render: r => el("span", { text: fmtCents(r.equity_cents) }) },
+        // R1 fold-4 F2: an unreadable ledger says so; its equity is unknown, never $0.
+        { key: "equity_cents",   label: "Equity",
+          render: r => r.state_unreadable
+            ? el("span", { cls: "pu-pill fail", text: "unreadable", title: String(r.state_unreadable) })
+            : el("span", { text: fmtCents(r.equity_cents) }) },
         { key: "lever",          label: "Cap lever",  render: r => leverCell(r) },
-        { key: "open_positions", label: "Open" },
+        { key: "open_positions", label: "Open",
+          render: r => el("span", { text: r.open_positions == null ? "—" : String(r.open_positions) }) },
         { key: "n_points",       label: "Samples" },
         { key: "sparkline_values", label: "Equity curve", render: r => inlineSpark(r.sparkline_values) },
       ],
@@ -895,13 +930,30 @@
   }
 
   /* ─────────────────────────────────────────
-     WEEK / MONTH P&L PATCH (from per-row data)
+     WINDOW CELLS (R1): the server's coverage, never a client guess
   ──────────────────────────────────────────── */
-  function patchWeekMonth(rows) {
-    let wk = 0, mo = 0;
-    for (const r of rows) { wk += r.wk_pnl_cents || 0; mo += r.mo_pnl_cents || 0; }
-    _verdict.wkPnl = wk;
-    _verdict.moPnl = mo;
+  function windowCell(cents, cov) {
+    const label = cov && cov.label ? cov.label : "";
+    if (cents == null) {
+      return el("span", { cls: "muted", text: "— " + label, attrs: { title: "history covers " + label + (cov && cov.truncated ? " (older samples dropped)" : "") } });
+    }
+    return el("span", { cls: pnlCls(cents), text: App.fmtUSDDelta(cents / 100), attrs: { title: "covers " + label } });
+  }
+  function spanCell(text, cov) {
+    const node = el("span", { text, attrs: { title: cov && cov.label ? "over " + cov.label : "" } });
+    // Stated when older samples were dropped or the data has ended (R1 fold-1).
+    if (cov && (cov.truncated || cov.stopped)) node.appendChild(el("span", { cls: "muted", text: " (" + cov.label + ")" }));
+    return node;
+  }
+
+  /* ─────────────────────────────────────────
+     WEEK / MONTH P&L (R1): the server's totals, null when any book is uncovered
+  ──────────────────────────────────────────── */
+  function patchWeekMonth(summ) {
+    _verdict.wkPnl = summ.total_wk_pnl_cents ?? null;
+    _verdict.moPnl = summ.total_mo_pnl_cents ?? null;
+    _verdict.wkUncovered = summ.wk_uncovered || [];
+    _verdict.moUncovered = summ.mo_uncovered || [];
     renderHero();
   }
 
@@ -916,11 +968,13 @@
         // Seed hero from summary (before renderBooks can compute per-row counts)
         _verdict.nav    = summ.total_nav_cents ?? null;
         _verdict.dayPnl = summ.total_day_pnl_cents ?? null;
+        _verdict.unreadableBooks = summ.unreadable || [];
+        _verdict.loaded = true;
         renderHero();
 
         const rawRows = d.rows || [];
         renderBooks(rawRows, summ);
-        patchWeekMonth(rawRows);
+        patchWeekMonth(summ);
       }).catch(err => failPanel(PANEL_MOUNTS.books, "paper_trading", err)),
 
       // /api/tournament: {leaderboard, halted, promoted} or bare list

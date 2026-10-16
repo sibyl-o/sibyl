@@ -42,7 +42,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -2009,6 +2009,8 @@ def _risk_series_entry_from_points(
     cutoff: datetime,
     mtime: float | None,
     now_epoch: float,
+    *,
+    writer_stopped: Callable[[float], bool],
 ) -> dict[str, Any] | None:
     """Window a ``[{ts, equity_cents}]`` series to ≥ ``cutoff`` and build one
     risk-page strategy entry (equity, drawdown, Sortino, downsampled points).
@@ -2025,6 +2027,14 @@ def _risk_series_entry_from_points(
     windowed = _window_points(points, cutoff)
     if not windowed:
         return None
+    from sibyl.monitoring.pnl_history import window_coverage
+
+    # R1: what the window actually covers. A tracker keeps 10,000 samples (~6.9 d),
+    # so a "30d" window over its history is usually only ~6.9 d of it; a book whose
+    # writer stopped covers none of it (fold-1: its data ends before now).
+    coverage = window_coverage(
+        points, now_epoch - cutoff.timestamp(), now_epoch, writer_stopped=writer_stopped
+    )
 
     equities = [float(p["equity_cents"]) for p in windowed]
     # Period returns for Sortino — equity_cents → fractional change vs the
@@ -2046,7 +2056,9 @@ def _risk_series_entry_from_points(
         "window_max_dd_pct": round(dd * 100.0, 2),
         "current_dd": current,
         "current_dd_pct": round(current * 100.0, 2),
-        "sortino_30d": round(sortino, 3) if sortino is not None else None,
+        # A ratio NAMED for the window is null when the history cannot cover it (R1).
+        "sortino_30d": (round(sortino, 3) if sortino is not None and coverage["covered"] else None),
+        "coverage": coverage,
         "n_points": len(windowed),
         # Age of this strategy's source file (s); lets the page grey out
         # individual stale books rather than trusting a global as_of.
@@ -2114,22 +2126,11 @@ def _envelope(
 
 
 def _weekday_writer_stale(mtime: float, now_dt: datetime) -> bool:
-    """A once-a-session writer (K2 fold, the NYSE calendar): stale once a whole NYSE
-    session day has passed with no write, i.e. a trading day lies strictly between
-    the last write's New York date and today's. A Monday holiday after a Friday
-    write is therefore not stale on Tuesday, where a flat 74 h read it stale."""
-    from sibyl.civil import Basis, civil_day
-    from sibyl.trading.festina.nyse_calendar import is_trading_day
+    """:func:`sibyl.monitoring.books.weekday_writer_stale` (moved there in R1 fold-1, so
+    the windowed metrics share the risk envelope's rule)."""
+    from sibyl.monitoring.books import weekday_writer_stale
 
-    day = civil_day(datetime.fromtimestamp(mtime, UTC), Basis.NYSE_SESSION) + timedelta(days=1)
-    today = civil_day(now_dt, Basis.NYSE_SESSION)
-    if (today - day).days > 10:  # any ten days hold a session
-        return True
-    while day < today:
-        if is_trading_day(day):
-            return True
-        day += timedelta(days=1)
-    return False
+    return weekday_writer_stale(mtime, now_dt)
 
 
 def _asof_aggregate(series: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -2243,6 +2244,7 @@ def _compute_risk_series(
         enumerate_books,
         kill_switch_basis,
         own_latch,
+        writer_stopped,
     )
 
     cache_key = (str(project_root.resolve()), days)
@@ -2331,27 +2333,20 @@ def _compute_risk_series(
             mtime = state_path.stat().st_mtime
         except OSError:
             mtime = None
-        if mtime is not None:
-            age = now_epoch - mtime
-            if book.cadence == WEEKDAY_DAILY:
-                if _weekday_writer_stale(mtime, now_dt):
-                    stale_books.append(
-                        {
-                            "strategy": book.key,
-                            "age_s": round(age, 1),
-                            "allowed_s": None,
-                            "rule": "an NYSE session day passed with no write",
-                        }
-                    )
-            elif age > STALE_AFTER_S[book.cadence]:
-                stale_books.append(
-                    {
-                        "strategy": book.key,
-                        "age_s": round(age, 1),
-                        "allowed_s": STALE_AFTER_S[book.cadence],
-                        "rule": "no write within its cadence",
-                    }
-                )
+        if mtime is not None and writer_stopped(book.cadence, mtime, now_dt):
+            weekday = book.cadence == WEEKDAY_DAILY
+            stale_books.append(
+                {
+                    "strategy": book.key,
+                    "age_s": round(now_epoch - mtime, 1),
+                    "allowed_s": None if weekday else STALE_AFTER_S[book.cadence],
+                    "rule": (
+                        "an NYSE session day passed with no write"
+                        if weekday
+                        else "no write within its cadence"
+                    ),
+                }
+            )
         triggered = own_latch(book, data_root, book_latch(book, raw))
         cutout = daily_loss_cutout(raw)
         if cutout:
@@ -2363,7 +2358,13 @@ def _compute_risk_series(
         )
         ks_dd = max(0.0, (basis[0] - basis[1]) / basis[0]) if basis else None
         points = _book_series_points(book, raw)
-        entry = _risk_series_entry_from_points(book.key, points, cutoff, mtime, now_epoch)
+
+        def _stopped(last: float, cadence: str = book.cadence) -> bool:
+            return writer_stopped(cadence, last, now_dt)
+
+        entry = _risk_series_entry_from_points(
+            book.key, points, cutoff, mtime, now_epoch, writer_stopped=_stopped
+        )
         if entry is None:
             _absent(f"no samples in the {days}d window", triggered, ks_dd=ks_dd, cutout=cutout)
             continue
@@ -4280,7 +4281,10 @@ def _read_portfolio_nav(reader: Any, *, window_h: int = 168, curve: bool = True)
     out["n_paper_books_challenger"] = len(challengers)
 
     day_open = navmod.day_open_nav_cents()
-    if day_open is not None:
+    # A partial total (a paper book unreadable, R1 fold-4 F2) less a whole day-open
+    # NAV would read the missing book's equity as the day's loss: the readable
+    # books' own day P&L instead, and the payload says it is partial.
+    if day_open is not None and not snap.partial:
         out["day_pnl_cents"] = snap.total_nav_cents - day_open
         out["day_pnl_source"] = "total"
     else:
@@ -5694,13 +5698,21 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # collapsed all windows to the all-time figure).
             import time as _t
 
-            from sibyl.monitoring.pnl_history import pnl_window_cents
+            from sibyl.monitoring.pnl_history import state_window_pnl_cents
             from sibyl.positions import nav as navmod
 
             now_s = _t.time()
 
-            def _pnl_window(seconds: int, history: list[Any] = pnl_history) -> int:
-                return pnl_window_cents(history, equity, seconds, now_s)
+            def _pnl_window(
+                seconds: int, state: dict[str, Any] = s
+            ) -> tuple[int | None, dict[str, Any]]:
+                # R1: None when the retained history cannot cover the window (a
+                # PnLTracker keeps 10,000 samples, ~6.9 d), never the first sample's
+                # fallback that made Wk == Mo, and None when the book's writer stopped
+                # (fold-1: a dead book's frozen equity is not a covered $0); the
+                # coverage says why. A value ledger's windows run on its whole NAV
+                # series. One rule with `sibyl paper status` (fold-2).
+                return state_window_pnl_cents(state, seconds, now_s)
 
             # Day P&L uses the canonical NY-midnight-anchored computation (the
             # single SoT the Live page + portal.js also use), NOT a rolling-24h
@@ -5709,8 +5721,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # paper_day_pnl_cents([s]) sums to paper_day_pnl_cents(states), so
             # rows and the summary total stay internally consistent too.
             day_pnl = navmod.paper_day_pnl_cents([s])
-            wk_pnl = _pnl_window(7 * 24 * 3600)
-            mo_pnl = _pnl_window(30 * 24 * 3600)
+            wk_pnl, wk_cov = _pnl_window(7 * 24 * 3600)
+            mo_pnl, mo_cov = _pnl_window(30 * 24 * 3600)
 
             domain = s.get("domain") or ""
             row = {
@@ -5727,6 +5739,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "day_pnl_cents": day_pnl,
                 "wk_pnl_cents": wk_pnl,
                 "mo_pnl_cents": mo_pnl,
+                "wk_coverage": wk_cov,
+                "mo_coverage": mo_cov,
+                # What Sharpe / Max DD span: the retained history, stated (R1).
+                "metrics_coverage": s.get("metrics_coverage"),
                 "n_positions": int(s.get("open_positions") or 0),
                 # The book's tri-state status (B1 fold-3, MUST 5 end to end): HALTED,
                 # ARMED, unknown or "no kill switch", never "armed" by default.
@@ -5749,18 +5765,55 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 # cheap; flat books stay flat (a few distinct equity levels).
                 "sparkline": _downsample_equity(pnl_history),
             }
+            unreadable = s.get("state_unreadable")
+            row["state_unreadable"] = unreadable
+            if unreadable:
+                # R1 fold-3 MUST 2: a book whose state could not be read claims no
+                # number (absent from its state, never the 0 the casts above made);
+                # its latch and status are still its own.
+                for key in (
+                    "bankroll_cents",
+                    "nav_cents",
+                    "realized_pnl_cents",
+                    "cumulative_fees_cents",
+                    "gross_pnl_cents",
+                    "unrealized_pnl_cents",
+                    "day_pnl_cents",
+                    "n_positions",
+                    "trade_count",
+                ):
+                    row[key] = None
             rows.append(row)
             total_nav += equity
             total_day_pnl += day_pnl
             if row["kill_switch_active"]:
                 n_halted += 1
 
+        # Week / month totals (R1): a sum over books that all cover the window, or
+        # None with the books that do not; never an uncovered book added as zero.
+        def _total(key: str) -> tuple[int | None, list[str]]:
+            uncovered = [str(r["book"]) for r in rows if r[key] is None]
+            if uncovered:
+                return None, uncovered
+            return sum(int(r[key]) for r in rows), []
+
+        total_wk, wk_uncovered = _total("wk_pnl_cents")
+        total_mo, mo_uncovered = _total("mo_pnl_cents")
+
         from sibyl.monitoring.books import KS_ARMED, KS_NONE, KS_UNKNOWN
 
         statuses = [r["kill_switch_status"] for r in rows]
+        # A NAV / day total over books whose state could not be read is no total
+        # (R1 fold-3 MUST 2): None, with the books named, as Wk / Mo do.
+        unreadable_books = [str(r["book"]) for r in rows if r["state_unreadable"]]
         summary = {
-            "total_nav_cents": total_nav,
-            "total_day_pnl_cents": total_day_pnl,
+            "total_nav_cents": None if unreadable_books else total_nav,
+            "total_day_pnl_cents": None if unreadable_books else total_day_pnl,
+            "unreadable": unreadable_books,
+            "total_wk_pnl_cents": total_wk,
+            "total_mo_pnl_cents": total_mo,
+            "wk_uncovered": wk_uncovered,
+            "mo_uncovered": mo_uncovered,
             "n_books": len(rows),
             # ARMED only: a book whose latch is unknown, or that has no kill switch,
             # is never counted armed (B1 fold-3).
@@ -7256,26 +7309,37 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # equity_cents (= persisted, else the same recompute), so this is the
             # single source.
             equity = int(s.get("equity_cents") or 0)
-            traders.append(
-                {
-                    "label": s.get("label") or s.get("version"),
-                    "domain": s.get("domain"),
-                    "version": s.get("version"),
-                    "model_status": s.get("model_status", "unknown"),
-                    "equity_cents": equity,
-                    "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
-                    "cumulative_fees_cents": int(s.get("cumulative_fees_cents") or 0),
-                    "gross_pnl_cents": int(s.get("realized_pnl_cents") or 0)
-                    + int(s.get("cumulative_fees_cents") or 0),
-                    "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
-                    "open_positions": int(s.get("open_positions") or 0),
-                    "kill_switch_active": bool(s.get("kill_switch_active")),
-                    # audit L2: last_activity_at was always null (no writer sets
-                    # it). Surface state_age_s (writer freshness, populated by the
-                    # reader) instead — a meaningful liveness signal.
-                    "state_age_s": s.get("state_age_s"),
-                }
-            )
+            trader = {
+                "label": s.get("label") or s.get("version"),
+                "domain": s.get("domain"),
+                "version": s.get("version"),
+                "model_status": s.get("model_status", "unknown"),
+                "equity_cents": equity,
+                "realized_pnl_cents": int(s.get("realized_pnl_cents") or 0),
+                "cumulative_fees_cents": int(s.get("cumulative_fees_cents") or 0),
+                "gross_pnl_cents": int(s.get("realized_pnl_cents") or 0)
+                + int(s.get("cumulative_fees_cents") or 0),
+                "unrealized_pnl_cents": int(s.get("unrealized_pnl_cents") or 0),
+                "open_positions": int(s.get("open_positions") or 0),
+                "kill_switch_active": bool(s.get("kill_switch_active")),
+                # audit L2: last_activity_at was always null (no writer sets
+                # it). Surface state_age_s (writer freshness, populated by the
+                # reader) instead — a meaningful liveness signal.
+                "state_age_s": s.get("state_age_s"),
+                "state_unreadable": s.get("state_unreadable"),
+            }
+            if trader["state_unreadable"]:
+                # R1 fold-4 F2: an unreadable book claims no number, never the casts' 0.
+                for key in (
+                    "equity_cents",
+                    "realized_pnl_cents",
+                    "cumulative_fees_cents",
+                    "gross_pnl_cents",
+                    "unrealized_pnl_cents",
+                    "open_positions",
+                ):
+                    trader[key] = None
+            traders.append(trader)
         # Stable sort by label for deterministic UI ordering.
         traders.sort(key=lambda t: (t.get("domain") or "", t.get("label") or ""))
         return {"traders": traders, "count": len(traders)}
@@ -8507,11 +8571,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             history = s.get("pnl_history") or []
             # Compact: keep at most last 252 points (1 trading year)
             history_compact = history[-252:] if len(history) > 252 else history
+            unreadable = s.get("state_unreadable")
             horizons.append(
                 {
                     "horizon_days": horizon,
-                    "equity_cents": int(s.get("equity_cents") or 0),
-                    "open_positions": int(s.get("open_positions") or 0),
+                    # R1 fold-4 F2: an unreadable ledger has no equity or count, never 0.
+                    "equity_cents": None if unreadable else int(s.get("equity_cents") or 0),
+                    "open_positions": None if unreadable else int(s.get("open_positions") or 0),
+                    "state_unreadable": unreadable,
                     "pnl_history": history_compact,
                     # Book start (epoch seconds, ledger-backed rows only) —
                     # cohortLeverStatus derives "convergent until" from it

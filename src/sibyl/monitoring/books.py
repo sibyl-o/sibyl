@@ -59,6 +59,7 @@ import json
 import re
 import tomllib
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -114,6 +115,10 @@ PORTAL_FILE_NOTE = "portal halt file present (no effect)"
 NO_CHECKPOINT = "no checkpoint configured"
 #: A declared book whose state file is absent.
 NO_STATE_FILE = "state file missing"
+#: A book whose state file exists but whose parse raised (R1 fold-3): its row says so,
+#: with the error's CLASS only (the message can quote the file's data), and every other
+#: book still reads.
+STATE_UNREADABLE = "state unreadable"
 #: :func:`dd_limit`'s source when the book's config exists but cannot be parsed: the
 #: book is UNASSESSED, never silently limitless.
 CONFIG_UNREADABLE = "config unreadable"
@@ -158,10 +163,51 @@ KS_NONE = "no kill switch"
 CONTINUOUS = "continuous"  # every cycle: stale after an hour
 #: Once per NYSE session (the value ledgers' Mon..Fri 09:45 ET wake, the Alpaca
 #: snapshot's Mon..Fri 16:30 ET timer): stale once a whole session day has passed with
-#: no write, by the NYSE calendar (``portal_routes._weekday_writer_stale``), so a
+#: no write, by the NYSE calendar (:func:`weekday_writer_stale`), so a
 #: Monday holiday is not a missed write.
 WEEKDAY_DAILY = "weekday_daily"
 STALE_AFTER_S: dict[str, int] = {CONTINUOUS: 3_600}
+
+
+def weekday_writer_stale(mtime: float, now_dt: datetime) -> bool:
+    """A once-a-session writer (K2 fold, the NYSE calendar): stale once a whole NYSE
+    session day has passed with no write, i.e. a trading day lies strictly between
+    the last write's New York date and today's. A Monday holiday after a Friday
+    write is therefore not stale on Tuesday, where a flat 74 h read it stale."""
+    from sibyl.civil import Basis, civil_day
+    from sibyl.trading.festina.nyse_calendar import is_trading_day
+
+    day = civil_day(datetime.fromtimestamp(mtime, UTC), Basis.NYSE_SESSION) + timedelta(days=1)
+    today = civil_day(now_dt, Basis.NYSE_SESSION)
+    if (today - day).days > 10:  # any ten days hold a session
+        return True
+    while day < today:
+        if is_trading_day(day):
+            return True
+        day += timedelta(days=1)
+    return False
+
+
+def writer_stopped(cadence: str, last_write_s: float, now_dt: datetime) -> bool:
+    """Whether a writer of ``cadence`` has missed its cadence by ``now_dt``: the one
+    rule behind the risk envelope's ``stale_books`` (K2) and the right edge of every
+    windowed metric (R1 fold-1).
+
+    One rule, two clocks: K2 passes the state FILE's mtime, the windows pass the
+    history's LAST SAMPLE. They agree only while every write appends a sample (on gmk
+    they did for 17 of 17 books with samples, mtime minus last sample 0 s, vrp 0.2 s;
+    tau, 2026-10-14T15:43Z). Known splits:
+
+    * ``scripts/paper_vrp.py``'s failed-cycle path saves the state with no new sample,
+      so its mtime moves on while its last sample does not: K2 can read it fresh while
+      its windows say the data ended.
+    * ``paper-trading.html``'s hero has a third rule (``state_age_s`` over 900 s, or
+      7200 s for an equities book while the market is closed), which reads the value
+      ledgers stale while this rule reads them fresh.
+    """
+    if cadence == WEEKDAY_DAILY:
+        return weekday_writer_stale(last_write_s, now_dt)
+    return now_dt.timestamp() - last_write_s > STALE_AFTER_S[cadence]
 
 
 @dataclass(frozen=True)

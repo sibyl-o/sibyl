@@ -116,13 +116,19 @@ class TestReadPaperStates:
     def test_empty_data_dir(self, reader: DashboardDataReader):
         assert reader.read_paper_states() == []
 
-    def test_corrupt_json_skipped(self, reader: DashboardDataReader, project_root: Path):
+    def test_corrupt_json_is_its_own_unreadable_row(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """A file that exists and does not decode is never "no file" (R1 fold-6): it
+        was silently dropped, so a NAV recorded without it read as whole."""
         _write_paper_state(project_root / "data", 11, trade_count=5)
         (project_root / "data" / "paper_nhl_state.json").write_text("{bad json")
 
-        states = reader.read_paper_states()
-        assert len(states) == 1
-        assert states[0]["version"] == "mlb"
+        states = {s["book"]: s for s in reader.read_paper_states()}
+        assert sorted(states) == ["mlb", "nhl"]
+        assert "state_unreadable" not in states["mlb"]
+        assert states["nhl"]["state_unreadable"] == "state unreadable (StateUndecodable)"
+        assert "equity_cents" not in states["nhl"]
 
     def test_pnl_percentage(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11, realized_pnl_cents=50_000)
@@ -941,6 +947,24 @@ class TestMetrics:
         m = _compute_metrics(equity, 1000)
         assert m["sharpe"] is not None
         assert m["sharpe"] > 0
+
+    @pytest.mark.parametrize(
+        "equity",
+        [
+            [1000, float("nan"), 1020],
+            [1000, 1010, float("nan")],
+            [float("inf"), 1010, 1020],
+            [float("-inf"), 1010],
+            [float("nan")],
+        ],
+    )
+    def test_a_non_finite_sample_is_our_value_error_on_every_python(self, equity):
+        """stdlib stdev's error class on NaN differs by patch version (AttributeError
+        on CI's 3.13.5, ValueError on 3.13.12), and the unreadable row names the
+        class. Matching OUR message fails on either Python if the guard is removed.
+        Two of these cases never reached stdev, so they returned NaN metrics."""
+        with pytest.raises(ValueError, match="non-finite equity in history"):
+            _compute_metrics(equity, 1000)
 
     def test_sortino_no_downside(self):
         # All positive returns: Sortino is mathematically +inf, but

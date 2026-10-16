@@ -220,8 +220,10 @@ def fee_audit(
 
 
 def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
-    """Same shape as the /api/portal/paper_trading row, derived locally."""
-    from sibyl.monitoring.pnl_history import pnl_window_cents
+    """Same shape as the /api/portal/paper_trading row, derived locally. Wk / Mo are
+    the portal's own (``pnl_history.state_window_pnl_cents``): None, with the coverage
+    saying why, when the history cannot cover the window (R1 fold-2)."""
+    from sibyl.monitoring.pnl_history import pnl_window_cents, state_window_pnl_cents
 
     equity = int(state.get("equity_cents") or 0)
     initial = int(state.get("initial_equity_cents") or 0)
@@ -231,7 +233,9 @@ def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
     def _pnl_window(seconds: int) -> int:
         return pnl_window_cents(pnl_history, equity, seconds, now_s)
 
-    return {
+    wk_pnl, wk_cov = state_window_pnl_cents(state, 7 * 24 * 3600, now_s)
+    mo_pnl, mo_cov = state_window_pnl_cents(state, 30 * 24 * 3600, now_s)
+    row: dict[str, Any] = {
         "book": state.get("label") or state.get("version") or state.get("file"),
         "domain": state.get("domain") or "",
         "model_id": state.get("version") or "",
@@ -240,8 +244,10 @@ def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
         "realized_pnl_cents": int(state.get("realized_pnl_cents") or 0),
         "unrealized_pnl_cents": int(state.get("unrealized_pnl_cents") or 0),
         "day_pnl_cents": _pnl_window(24 * 3600),
-        "wk_pnl_cents": _pnl_window(7 * 24 * 3600),
-        "mo_pnl_cents": _pnl_window(30 * 24 * 3600),
+        "wk_pnl_cents": wk_pnl,
+        "mo_pnl_cents": mo_pnl,
+        "wk_coverage": wk_cov,
+        "mo_coverage": mo_cov,
         "n_positions": int(state.get("open_positions") or 0),
         "kill_switch_active": state.get("kill_switch_latch") is True,
         # The book's tri-state status (B1 fold-4): HALTED, ARMED, unknown or "no kill
@@ -253,16 +259,35 @@ def _state_to_row(state: dict[str, Any]) -> dict[str, Any]:
         "win_rate": state.get("win_rate"),
         "sharpe": state.get("sharpe"),
         "max_drawdown_pct": state.get("max_drawdown_pct"),
+        "state_unreadable": state.get("state_unreadable"),
     }
+    if row["state_unreadable"]:
+        # R1 fold-4 F2, the route's rule: a book whose state could not be read claims
+        # no number, never the casts' 0; its latch and status are still its own.
+        for key in (
+            "bankroll_cents",
+            "nav_cents",
+            "realized_pnl_cents",
+            "unrealized_pnl_cents",
+            "day_pnl_cents",
+            "n_positions",
+            "trade_count",
+        ):
+            row[key] = None
+    return row
 
 
 def _summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    # A NAV / day total over a book that could not be read is no total (R1 fold-4 F2,
+    # the route's rule): None, with the books named.
+    unreadable = [str(r.get("book")) for r in rows if r.get("state_unreadable")]
     total_nav = sum(int(r.get("nav_cents") or 0) for r in rows)
     total_day = sum(int(r.get("day_pnl_cents") or 0) for r in rows)
     statuses = [r.get("kill_switch_status") for r in rows]
     return {
-        "total_nav_cents": total_nav,
-        "total_day_pnl_cents": total_day,
+        "total_nav_cents": None if unreadable else total_nav,
+        "total_day_pnl_cents": None if unreadable else total_day,
+        "unreadable": unreadable,
         "n_books": len(rows),
         # ARMED only: an unknown latch or a book with no kill switch is never armed.
         "n_books_armed": statuses.count("ARMED"),
@@ -292,12 +317,18 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
 
     for r in rows:
 
-        def fmt_pnl(c: int) -> str:
-            if c == 0:
+        def fmt_pnl(c: int | None) -> str:
+            if c is None or c == 0:
                 return "—"
             sign = "+" if c > 0 else ""
             color = "green" if c > 0 else "red"
             return f"[{color}]{sign}${c / 100:,.2f}[/{color}]"
+
+        def fmt_window(c: int | None, cov: dict[str, Any] | None) -> str:
+            # An uncovered window prints its coverage, never a number (R1 fold-2).
+            if c is None:
+                return f"[dim]— {(cov or {}).get('label', '')}[/dim]"
+            return fmt_pnl(c)
 
         status = r.get("kill_switch_status") or "unknown"
         status_text = (
@@ -315,11 +346,13 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
             str(r["book"] or "-"),
             str(r["domain"] or "-"),
             str(r["model_id"] or "-"),
-            f"${r['nav_cents'] / 100:,.2f}",
+            "[red]unreadable[/red]"
+            if r.get("state_unreadable") or r["nav_cents"] is None
+            else f"${r['nav_cents'] / 100:,.2f}",
             fmt_pnl(r["day_pnl_cents"]),
-            fmt_pnl(r["wk_pnl_cents"]),
-            fmt_pnl(r["mo_pnl_cents"]),
-            str(r["n_positions"]),
+            fmt_window(r["wk_pnl_cents"], r.get("wk_coverage")),
+            fmt_window(r["mo_pnl_cents"], r.get("mo_coverage")),
+            "—" if r["n_positions"] is None else str(r["n_positions"]),
             f"{sharpe:.2f}" if sharpe is not None else "—",
             f"{max_dd:.1f}" if max_dd is not None else "—",
             status_text,
@@ -327,9 +360,15 @@ def _render_table(rows: list[dict[str, Any]]) -> None:
 
     summary = _summarize(rows)
     console.print(table)
+
+    def fmt_total(c: int | None) -> str:
+        if c is None:
+            return "— (unreadable: " + ", ".join(summary["unreadable"]) + ")"
+        return f"${c / 100:,.2f}"
+
     console.print(
-        f"\n[bold]Total NAV:[/] ${summary['total_nav_cents'] / 100:,.2f}  "
-        f"[bold]Day P&L:[/] ${summary['total_day_pnl_cents'] / 100:,.2f}  "
+        f"\n[bold]Total NAV:[/] {fmt_total(summary['total_nav_cents'])}  "
+        f"[bold]Day P&L:[/] {fmt_total(summary['total_day_pnl_cents'])}  "
         f"[bold]Armed/Halted/Cut out:[/] {summary['n_books_armed']}/{summary['n_halted']}/"
         f"{summary['n_cut_out']}  "
         f"[bold]Unknown/No kill switch:[/] {summary['n_books_unknown']}/"

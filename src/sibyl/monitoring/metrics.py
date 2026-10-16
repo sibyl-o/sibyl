@@ -431,6 +431,9 @@ def _collect_pnl_family(metrics: dict[str, Any], states: list[dict[str, Any]]) -
     """
     for state in states:
         domain = state["book"]
+        if state.get("state_unreadable"):
+            # Its history was not read: no sample, never a 0.0 drawdown (R1 fold-6).
+            continue
 
         # Realized PnL counter — keyed by the book. Only emit a positive
         # increment; Counter rejects negative deltas.
@@ -469,6 +472,9 @@ def _collect_open_positions_per_domain(
     for state in states:
         book = state["book"]
         domain = state.get("domain") or "unknown"
+        if state.get("state_unreadable"):
+            # Its positions were not read: no sample, never a 0 count (R1 fold-6).
+            continue
         positions = state.get("positions")
         if not isinstance(positions, dict):
             continue

@@ -1481,6 +1481,42 @@ class TestFold:
         assert rows["paper_equities_60d"]["halted"] is True
         assert rows["paper_equities_60d"]["kill_switch_status"] == "HALTED"
 
+    @pytest.mark.parametrize("ckpt", ["missing", "empty", "corrupt"])
+    def test_a_ledgers_unreadable_checkpoint_is_an_unknown_latch_never_armed(
+        self, client: Any, gmk_root: Path, ckpt: str
+    ):
+        """K1+K2 review M1 / M2 / M9: a priced ledger whose LiveTrader checkpoint is
+        missing, carries no latch, or is not JSON reads unknown on /api/trading and in
+        Slack's Kill switch field, never ARMED; and the ledger itself still reads."""
+        from sibyl.monitoring.slack_app import render_status_blocks
+
+        path = gmk_root / "data" / "equities_value_30d_checkpoint.json"
+        assert path.is_file()
+        if ckpt == "missing":
+            path.unlink()
+        elif ckpt == "empty":
+            path.write_text("{}")
+        else:
+            path.write_text("{not json")
+        rows = client.get("/api/trading").json()
+        row = next(r for r in rows if r["book"] == "equities_30d")
+        assert row["kill_switch_latch"] is None
+        assert row["kill_switch_status"] == "unknown"
+        assert not row.get("state_unreadable")
+        assert isinstance(row["equity_cents"], int)
+        field = render_status_blocks({"trading": rows, "status": {}, "risk": {}})[1]["fields"][4]
+        assert field["text"].startswith("*Kill switch*")
+        assert "equities_30d" in field["text"].split("unknown:")[-1]
+
+    def test_the_latch_outranks_a_cutout_in_the_status(self):
+        """K1+K2 review M5: a latched book that is also cut out is HALTED (its kill
+        switch), never only the cutout's label."""
+        from sibyl.monitoring.books import DAILY_LOSS_CUTOUT_LABEL, KS_HALTED, kill_switch_status
+
+        book = next(b for b in BOOKS if b.key == "nhl")
+        assert kill_switch_status(book, True, True) == KS_HALTED
+        assert kill_switch_status(book, False, True) == DAILY_LOSS_CUTOUT_LABEL  # the control
+
     def test_a_challenger_is_never_production(self, client: Any, gmk_root: Path):
         """MUST 4: v8c fell back to the domain's production status."""
         registry = {
