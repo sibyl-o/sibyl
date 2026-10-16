@@ -948,6 +948,24 @@ class TestMetrics:
         assert m["sharpe"] is not None
         assert m["sharpe"] > 0
 
+    @pytest.mark.parametrize(
+        "equity",
+        [
+            [1000, float("nan"), 1020],
+            [1000, 1010, float("nan")],
+            [float("inf"), 1010, 1020],
+            [float("-inf"), 1010],
+            [float("nan")],
+        ],
+    )
+    def test_a_non_finite_sample_is_our_value_error_on_every_python(self, equity):
+        """stdlib stdev's error class on NaN differs by patch version (AttributeError
+        on CI's 3.13.5, ValueError on 3.13.12), and the unreadable row names the
+        class. Matching OUR message fails on either Python if the guard is removed.
+        Two of these cases never reached stdev, so they returned NaN metrics."""
+        with pytest.raises(ValueError, match="non-finite equity in history"):
+            _compute_metrics(equity, 1000)
+
     def test_sortino_no_downside(self):
         # All positive returns: Sortino is mathematically +inf, but
         # serializing float('inf') as JSON produces invalid output that

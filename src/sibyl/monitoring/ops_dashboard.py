@@ -15,6 +15,7 @@ import asyncio
 import copy
 import json
 import logging
+import math
 import os
 import secrets
 import statistics
@@ -1994,7 +1995,14 @@ class DashboardDataReader:
 def _compute_metrics(
     equity_series: list[int | float], initial_equity: int | float
 ) -> dict[str, float | None]:
-    """Compute Sharpe, Sortino, Calmar from equity series (cents)."""
+    """Compute Sharpe, Sortino, Calmar from equity series (cents).
+
+    A non-finite sample raises ValueError here, so the book reads as unreadable
+    with the same class on every Python: ``statistics.stdev`` raises AttributeError
+    on NaN in 3.13.5 and ValueError in 3.13.12 (CI and the Mac differ).
+    """
+    if not all(math.isfinite(x) for x in equity_series):
+        raise ValueError("non-finite equity in history")
     if len(equity_series) < 2:
         return {
             "sharpe": None,
