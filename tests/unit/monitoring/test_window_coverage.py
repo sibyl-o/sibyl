@@ -1427,6 +1427,13 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         text = buf.getvalue()
         nhl = next(line for line in text.splitlines() if "│ NHL" in line)
         assert "unreadable" in nhl and "$0.00" not in nhl
+        # The Pos cell of an unreadable book is a dash: never "None", never a 0 (fold-5 P3).
+        header = next(
+            line for line in text.splitlines() if "Pos" in [c.strip() for c in line.split("┃")]
+        )
+        cols = [c.strip() for c in header.split("┃")]
+        pos = [c.strip() for c in nhl.split("│")][cols.index("Pos")]
+        assert pos == "—", pos
         assert "Total NAV: — (unreadable: NHL)" in text
 
     def test_a_partial_nav_is_marked_and_never_recorded(
@@ -1554,6 +1561,66 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         assert "unreadable: NHL" in body.splitlines()
         _books_with(root, None)
         assert client.get("/api/status").json()["unreadable_books"] == []
+
+    def test_a_partial_digest_says_so_in_its_title(self):
+        """Fold-5: the push title is all a lock screen shows; a total short of a book
+        is marked there too, and a whole digest carries no marker (the control)."""
+        from sibyl.push.pnl_digest import build_message
+
+        ok = {"label": "Crypto", "equity_cents": 100_000, "total_pnl_cents": 250}
+        bad = {"label": "NHL", "state_unreadable": "state unreadable (TypeError)"}
+        whole = build_message([ok])
+        assert whole is not None and whole[0] == "📊 Sibyl P&L: +$2.50"
+        part = build_message([ok, bad])
+        assert part is not None
+        title, body = part
+        assert title == "📊 Sibyl P&L: +$2.50 (partial)"
+        assert body.splitlines()[0] == "NAV $1,000.00 across 1 books (partial: 1 unreadable)"
+
+    def test_an_all_unreadable_digest_is_unknown_never_zero(self):
+        """Fold-5 P1: every book unreadable printed "+$0.00" / "NAV $0.00". It is sent
+        (never silently dropped), and no figure in it is a number."""
+        from sibyl.push.pnl_digest import build_message
+
+        msg = build_message(
+            [
+                {"label": "NHL", "state_unreadable": "state unreadable (TypeError)"},
+                {"book": "mlb", "state_unreadable": "state unreadable (ValueError)"},
+            ]
+        )
+        assert msg is not None
+        title, body = msg
+        assert title == "📊 Sibyl P&L: unknown (2 unreadable)"
+        assert body.splitlines() == [
+            "NAV unknown: every book unreadable (2)",
+            "unreadable: NHL, mlb",
+        ]
+        assert "$" not in title and "$" not in body
+
+    def test_the_topbar_cache_hit_carries_partial(self):
+        """Fold-5 P2: the topbar push read nav_partial off the NAV cache on a hit, and
+        only the miss branch was pinned. Prime the cache, then read it back."""
+        from sibyl.monitoring import portal_routes
+        from sibyl.monitoring.ops_dashboard import _compute_topbar_snapshot
+
+        class _NoPaperReader:
+            def read_paper_states(self) -> list[Any]:
+                raise AssertionError("cache hit must not read the books")
+
+            def read_risk_state(self) -> dict[str, Any]:
+                return {"kill_switches": []}
+
+        for partial in (True, False):
+            portal_routes._reset_nav_cache()
+            portal_routes._NAV_CACHE.set(
+                (False, 168),
+                {"total_nav_cents": 123_456, "day_pnl_cents": -7, "partial": partial},
+            )
+            top = _compute_topbar_snapshot(_NoPaperReader())
+            assert top is not None
+            assert top["nav_partial"] is partial
+            assert top["total_nav_cents"] == 123_456 and top["day_pnl_cents"] == -7
+        portal_routes._reset_nav_cache()
 
 
 def _record_inserts(monkeypatch: pytest.MonkeyPatch, db_module: Any) -> list[tuple[Any, ...]]:

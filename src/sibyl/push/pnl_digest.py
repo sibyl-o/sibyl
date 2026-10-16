@@ -36,11 +36,20 @@ def build_message(states: list[dict]) -> tuple[str, str] | None:
     ]
     if not books and not unreadable:
         return None
+    if not books:
+        # Every book unreadable: there is no figure, so none is printed. A sum over
+        # nothing would read as a real "+$0.00" (R1 fold-5).
+        title = f"📊 Sibyl P&L: unknown ({len(unreadable)} unreadable)"
+        lines = [f"NAV unknown: every book unreadable ({len(unreadable)})"]
+        lines.append("unreadable: " + ", ".join(unreadable))
+        return title, "\n".join(lines)
     total_nav = sum(int(s.get("equity_cents", 0)) for s in books)
     total_pnl = sum(int(s.get("total_pnl_cents", 0)) for s in books)
     title = f"📊 Sibyl P&L: {_fmt_cents(total_pnl)}"
     lines = [f"NAV ${total_nav / 100:,.2f} across {len(books)} books"]
     if unreadable:
+        # The title is all a lock-screen push shows: a total short of a book says so.
+        title += " (partial)"
         lines[0] += f" (partial: {len(unreadable)} unreadable)"
         lines.append("unreadable: " + ", ".join(unreadable))
     for s in sorted(books, key=lambda b: int(b.get("total_pnl_cents", 0))):
