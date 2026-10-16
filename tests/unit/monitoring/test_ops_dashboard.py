@@ -116,13 +116,19 @@ class TestReadPaperStates:
     def test_empty_data_dir(self, reader: DashboardDataReader):
         assert reader.read_paper_states() == []
 
-    def test_corrupt_json_skipped(self, reader: DashboardDataReader, project_root: Path):
+    def test_corrupt_json_is_its_own_unreadable_row(
+        self, reader: DashboardDataReader, project_root: Path
+    ):
+        """A file that exists and does not decode is never "no file" (R1 fold-6): it
+        was silently dropped, so a NAV recorded without it read as whole."""
         _write_paper_state(project_root / "data", 11, trade_count=5)
         (project_root / "data" / "paper_nhl_state.json").write_text("{bad json")
 
-        states = reader.read_paper_states()
-        assert len(states) == 1
-        assert states[0]["version"] == "mlb"
+        states = {s["book"]: s for s in reader.read_paper_states()}
+        assert sorted(states) == ["mlb", "nhl"]
+        assert "state_unreadable" not in states["mlb"]
+        assert states["nhl"]["state_unreadable"] == "state unreadable (StateUndecodable)"
+        assert "equity_cents" not in states["nhl"]
 
     def test_pnl_percentage(self, reader: DashboardDataReader, project_root: Path):
         _write_paper_state(project_root / "data", 11, realized_pnl_cents=50_000)

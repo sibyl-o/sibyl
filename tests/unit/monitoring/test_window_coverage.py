@@ -1419,6 +1419,11 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         from sibyl.cli import paper_cli
 
         _books_with(root, "tracker_equity_str")
+        # A READABLE book at $0 with no position (fold-6): its cells are $0.00 and 0,
+        # never "unreadable" or a dash (the inverse failure).
+        econ = json.loads((root / "data" / "paper_economics_state.json").read_text())
+        econ["equity_cents"] = 0
+        (root / "data" / "paper_economics_state.json").write_text(json.dumps(econ))
         monkeypatch.chdir(root)
         buf = io.StringIO()
         monkeypatch.setattr(paper_cli, "console", Console(file=buf, width=400, color_system=None))
@@ -1434,6 +1439,10 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         cols = [c.strip() for c in header.split("┃")]
         pos = [c.strip() for c in nhl.split("│")][cols.index("Pos")]
         assert pos == "—", pos
+        econ_line = next(line for line in text.splitlines() if "│ Economics" in line)
+        econ_cells = [c.strip() for c in econ_line.split("│")]
+        assert econ_cells[cols.index("Pos")] == "0", econ_line
+        assert "$0.00" in econ_line and "unreadable" not in econ_line, econ_line
         assert "Total NAV: — (unreadable: NHL)" in text
 
     def test_a_partial_nav_is_marked_and_never_recorded(
@@ -1534,7 +1543,14 @@ class TestNoConsumerCountsAnUnreadableBookAsZero:
         }
         eq = traders["Equities 30d"]
         assert eq["state_unreadable"] == "state unreadable (ValueError)"
-        for key in ("equity_cents", "realized_pnl_cents", "unrealized_pnl_cents", "open_positions"):
+        for key in (
+            "equity_cents",
+            "realized_pnl_cents",
+            "cumulative_fees_cents",
+            "gross_pnl_cents",
+            "unrealized_pnl_cents",
+            "open_positions",
+        ):
             assert eq[key] is None, key
         assert traders["NHL"]["state_unreadable"] is None
         assert (
@@ -1817,3 +1833,287 @@ class TestAReadableZeroIsZero:
             r.getMessage().startswith("read_paper_states: nhl state unreadable (TypeError)")
             for r in caplog.records
         )
+
+
+# ---------------------------------------------------------------------------
+# Fold-6 (fold-5 panel finding 1): a state file that exists but does not decode
+# ---------------------------------------------------------------------------
+
+#: A file that exists and cannot be decoded, as a torn (half-written) write leaves it.
+#: Each was silently dropped (no row, no marker), so the recorded NAV was partial and a
+#: ledger book's own halt vanished. (book key, the file's bytes, the reader's error class)
+TORN: dict[str, tuple[str, str, str]] = {
+    "tracker_truncated": ("nhl", "half", "StateUndecodable"),
+    "ledger_truncated": ("equities_30d", "half", "StateUndecodable"),
+    "tracker_empty": ("nhl", "empty", "StateUndecodable"),
+    "tracker_not_utf8": ("nhl", "not_utf8", "UnicodeDecodeError"),
+    "tracker_not_a_dict": ("nhl", "list", "StateUndecodable"),
+    "ledger_not_a_dict": ("equities_30d", "list", "StateUndecodable"),
+}
+
+
+def _tear(root: Path, key: str, how: str) -> Path:
+    book = next(b for b in BOOKS if b.key == key)
+    path = book.path(root)
+    assert path is not None and path.is_file()
+    raw = path.read_bytes()
+    path.write_bytes(
+        {
+            "half": raw[: len(raw) // 2],
+            "empty": b"",
+            "not_utf8": b"\xff\xfe" + raw[2:],
+            "list": b"[1, 2]",
+        }[how]
+    )
+    return path
+
+
+class TestATornStateFileIsUnreadable:
+    @pytest.mark.parametrize("variant", sorted(TORN))
+    def test_a_torn_file_is_its_own_unreadable_row(self, client: Any, root: Path, variant: str):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        key, how, cls = TORN[variant]
+        _books_with(root, None)
+        _tear(root, key, how)
+        states = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}
+        assert sorted(states) == BOOK_KEYS
+        row = states[key]
+        assert row["state_unreadable"] == f"state unreadable ({cls})"
+        for field in ("equity_cents", "total_pnl_cents", "trade_count", "open_positions"):
+            assert field not in row, field
+        assert [b for b, s in states.items() if s.get("state_unreadable")] == [key]
+        label = next(b.label for b in BOOKS if b.key == key)
+        paper = client.get("/api/portal/paper_trading").json()
+        assert paper["summary"]["unreadable"] == [label]
+        assert paper["summary"]["total_nav_cents"] is None
+        assert _halted(client.get("/api/portal/halts/active").json()) == HALTED
+
+    def test_a_torn_tracker_keeps_no_latch_it_cannot_read(self, root: Path):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None, nhl_halted=True)
+        _tear(root, "nhl", "half")
+        nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["nhl"]
+        assert nhl["state_unreadable"] == "state unreadable (StateUndecodable)"
+        assert nhl["kill_switch_status"] == "unknown" and nhl["kill_switch_latch"] is None
+
+    def test_a_torn_ledger_keeps_its_traders_halt(self, client: Any, root: Path):
+        """The panel's probe: the ledger torn, its LiveTrader checkpoint TRIGGERED. The
+        book vanished from halts/active although its checkpoint was readable."""
+        _books_with(root, None)
+        (root / "data" / "equities_value_30d_checkpoint.json").write_text(
+            json.dumps({"kill_switch": {"triggered": True}})
+        )
+        _tear(root, "equities_30d", "half")
+        assert _halted(client.get("/api/portal/halts/active").json()) == [
+            "Economics",
+            "Equities 30d",
+            "manual_test",
+        ]
+        row = {s["book"]: s for s in client.get("/api/trading").json()}["equities_30d"]
+        assert row["state_unreadable"] == "state unreadable (StateUndecodable)"
+        assert row["kill_switch_status"] == "HALTED"
+
+    def test_a_torn_ledger_never_shows_its_residual_snapshot_as_healthy(self, root: Path):
+        """An unpriced ledger falls back to the residual snapshot; a torn one is not
+        unpriced, it is unreadable."""
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None)
+        _write_fallback = root / "data" / "paper_equities_30d_state.json"
+        _write_fallback.write_text(json.dumps(_tracker(_rows(10, DAY, end_s=time.time() - 60))))
+        _tear(root, "equities_30d", "half")
+        row = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["equities_30d"]
+        assert row["state_unreadable"] == "state unreadable (StateUndecodable)"
+        assert "equity_cents" not in row
+
+    def test_a_torn_residual_snapshot_is_unreadable(self, root: Path):
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None)
+        (root / "data" / "equities_value_30d_ledger.json").unlink()
+        fallback = root / "data" / "paper_equities_30d_state.json"
+        fallback.write_text(json.dumps(_tracker(_rows(10, DAY, end_s=time.time() - 60)))[:40])
+        row = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["equities_30d"]
+        assert row["state_unreadable"] == "state unreadable (StateUndecodable)"
+
+    def test_a_torn_ocaml_checkpoint_is_unreadable(self, root: Path):
+        from sibyl.monitoring.books import BROKER_PAPER, PAPER
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None)
+        path = root / "data" / "dx_paper_alpaca_checkpoint.json"
+        path.write_text(json.dumps({"kill_switch_state": {"killed": False}})[:20])
+        states = DashboardDataReader(root).read_paper_states(venues=(PAPER, BROKER_PAPER))
+        dx = {s["book"]: s for s in states}["dx"]
+        assert dx["state_unreadable"] == "state unreadable (StateUndecodable)"
+
+    @pytest.mark.parametrize("key", ["nhl", "equities_30d"])
+    def test_a_torn_file_makes_the_nav_partial_and_never_recorded(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, key: str
+    ):
+        """The probe recorded 2620199 of a 2720498 NAV as whole (record_snapshot True)."""
+        import sibyl.db
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+        from sibyl.positions import nav as navmod
+
+        monkeypatch.setattr(navmod, "_live_aggregates", lambda: (0, 0, 0, 0, {}, 0, 0))
+        inserts = _record_inserts(monkeypatch, sibyl.db)
+        _books_with(root, None)
+        whole = navmod.compute_snapshot(DashboardDataReader(root).read_paper_states())
+        assert whole.partial is False and navmod.record_snapshot(whole) is True  # the control
+        _tear(root, key, "half")
+        part = navmod.compute_snapshot(DashboardDataReader(root).read_paper_states())
+        label = next(b.label for b in BOOKS if b.key == key)
+        assert part.partial is True and part.unreadable_books == [label]
+        assert navmod.record_snapshot(part) is False
+        assert len(inserts) == 1
+
+    def test_a_file_that_cannot_be_opened_is_unreadable_never_absent(self, root: Path):
+        """A read that fails for any reason but the file being gone (here: no read
+        permission) is unreadable, never "no file"."""
+        import os
+
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader, load_state_json
+
+        if os.geteuid() == 0:
+            pytest.skip("root reads a mode-000 file")
+        _books_with(root, None)
+        path = root / "data" / "paper_nhl_state.json"
+        path.chmod(0)
+        try:
+            nhl = {s["book"]: s for s in DashboardDataReader(root).read_paper_states()}["nhl"]
+            assert nhl["state_unreadable"] == "state unreadable (StateUndecodable)"
+        finally:
+            path.chmod(0o644)
+        assert load_state_json(root / "data" / "gone.json") is None  # gone is gone
+
+    def test_a_decode_failure_is_never_cached(self, root: Path):
+        """The failure is not remembered as an absent file: the next good write reads."""
+        import os
+
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None)
+        path = root / "data" / "paper_nhl_state.json"
+        good = path.read_bytes()
+        reader = DashboardDataReader(root)
+        reader._cache_ttl_s = 0.0
+        _tear(root, "nhl", "half")
+        assert {s["book"]: s for s in reader.read_paper_states()}["nhl"]["state_unreadable"]
+        path.write_bytes(good)
+        later = time.time() + 5
+        os.utime(path, (later, later))
+        nhl = {s["book"]: s for s in reader.read_paper_states()}["nhl"]
+        assert "state_unreadable" not in nhl and isinstance(nhl["equity_cents"], int)
+
+    def test_the_llm_tool_says_unreadable_and_never_raises(self, client: Any, root: Path):
+        from sibyl.monitoring import llm_tools
+
+        _books_with(root, None)
+        _tear(root, "equities_30d", "half")
+        _tear(root, "nhl", "half")
+        rows = {r["name"]: r for r in llm_tools.list_active_strategies()}
+        for key in ("equities_30d", "nhl"):
+            assert rows[key]["state"] == "state unreadable", key
+            assert rows[key]["open_positions"] is None and rows[key]["day_pnl_usd"] is None
+        assert rows["economics"]["armed"] is False and "state" not in rows["economics"]
+
+
+# ---------------------------------------------------------------------------
+# Fold-6 (fold-5 panel finding 2): no other surface reads an unreadable book as 0
+# ---------------------------------------------------------------------------
+
+
+def _series(body: str, family: str, label: str, value: str) -> list[str]:
+    return [
+        line
+        for line in body.splitlines()
+        if line.startswith(family + "{") and f'{label}="{value}"' in line
+    ]
+
+
+class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
+    @pytest.mark.parametrize("variant", ["tracker_equity_str", "torn"])
+    def test_metrics_omit_an_unreadable_books_series(self, root: Path, variant: str):
+        """Absent means unknown (as on main, where the whole read raised): never a 0.0
+        drawdown, position count or exposure a dashboard charts as flat."""
+        from sibyl.monitoring import metrics as metrics_mod
+        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+        _books_with(root, None if variant == "torn" else variant)
+        if variant == "torn":
+            _tear(root, "nhl", "half")
+        body, _ = metrics_mod.render_metrics(DashboardDataReader(root), root)
+        text = body.decode()
+        for family, label in (
+            ("sibyl_drawdown_pct", "strategy"),
+            ("sibyl_drawdown_usd", "strategy"),
+            ("sibyl_open_positions_count", "book"),
+            ("sibyl_gross_exposure_usd", "book"),
+            ("sibyl_unsized_positions_count", "book"),
+        ):
+            assert _series(text, family, label, "nhl") == [], family
+            assert _series(text, family, label, "economics"), family  # the control
+
+    @pytest.mark.parametrize("variant", [None, "ledger_nav_not_a_number"])
+    def test_equities_performance_is_unknown_for_an_unreadable_ledger(
+        self, client: Any, root: Path, variant: str | None
+    ):
+        """The MCP tool sibyl_equities_performance read an unreadable ledger as
+        equity_cents 0, pnl_pct 0. (One read per client: the reader caches a parse.)"""
+        _books_with(root, variant)
+        if variant is None:
+            ok = client.get("/api/equities/performance").json()
+            assert ok["equity_cents"] == 2_519_900 and ok["state_unreadable"] is None
+            assert ok["positions"] == 0  # a readable 0 stays 0
+            return
+        bad = client.get("/api/equities/performance").json()
+        assert bad["state_unreadable"] == "state unreadable (ValueError)"
+        assert bad["equity_cents"] is None and bad["pnl_pct"] is None
+        assert bad["positions"] is None
+
+    @pytest.mark.parametrize(
+        ("variant", "excluded"),
+        [(None, []), ("tracker_equity_str", ["nhl"]), ("ledger_truncated", ["equities_30d"])],
+    )
+    def test_the_risk_report_names_a_book_left_out_of_var(
+        self, client: Any, root: Path, variant: str | None, excluded: list[str]
+    ):
+        _books_with(root, variant if variant in UNREADABLE else None)
+        if variant == "ledger_truncated":
+            _tear(root, "equities_30d", "half")
+        body = client.get("/api/risk-report").json()
+        assert body["excluded_from_var"] == excluded
+
+    def test_the_topbar_except_path_never_claims_a_whole_total(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Kimi F1: a raise published total 0 with nav_partial False."""
+        from sibyl.monitoring import portal_routes
+        from sibyl.monitoring.ops_dashboard import _compute_topbar_snapshot
+
+        class _Reader:
+            def read_paper_states(self) -> list[Any]:
+                raise RuntimeError("the reader raised")
+
+            def read_risk_state(self) -> dict[str, Any]:
+                return {"kill_switches": []}
+
+        def _boom(_key: Any) -> Any:
+            raise RuntimeError("the cache raised")
+
+        from sibyl.positions import nav as navmod
+
+        monkeypatch.setattr(navmod, "_live_aggregates", lambda: (0, 0, 0, 0, {}, 0, 0))
+        # A whole day-open NAV less a total of no book read is not the day's P&L.
+        monkeypatch.setattr(navmod, "day_open_nav_cents", lambda **_k: 500_000)
+        portal_routes._reset_nav_cache()
+        top = _compute_topbar_snapshot(_Reader())  # a cache miss whose read raises
+        assert top is not None and top["nav_partial"] is True
+        assert top["day_pnl_cents"] == 0, top["day_pnl_cents"]
+        monkeypatch.setattr(portal_routes._NAV_CACHE, "get", _boom)
+        top = _compute_topbar_snapshot(_Reader())
+        assert top is not None and top["nav_partial"] is True
+        portal_routes._reset_nav_cache()

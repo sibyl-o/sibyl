@@ -310,6 +310,31 @@ def _shown_ts(row: dict[str, Any]) -> Any:
     return row.get("ts") if row_ts_epoch(row) is not None else None
 
 
+class StateUndecodable(ValueError):
+    """A book's state file exists and does not decode (R1 fold-6): torn by a
+    half-written write, empty, unreadable, or not a JSON object. It is never "no
+    file": the book is its own unreadable row, and a total without it is partial."""
+
+
+def load_state_json(path: Path) -> dict[str, Any] | None:
+    """A state file's JSON object; None only when the file is gone (its writer's
+    rename raced the read). Every other failure raises: :class:`StateUndecodable`,
+    or the decoder's own error (a non-UTF-8 file's ``UnicodeDecodeError``)."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise StateUndecodable(f"{path.name}: unreadable ({type(exc).__name__})") from exc
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise StateUndecodable(f"{path.name}: does not decode") from exc
+    if not isinstance(raw, dict):
+        raise StateUndecodable(f"{path.name}: not a JSON object")
+    return raw
+
+
 class DashboardDataReader:
     """Reads Sibyl JSON/JSONL data sources with mtime + TTL caching."""
 
@@ -590,9 +615,9 @@ class DashboardDataReader:
         """
         if path is None or not path.is_file():
             return None
-        try:
-            raw = json.loads(path.read_text())
-        except (json.JSONDecodeError, OSError):
+        # A file that exists and does not decode raises (R1 fold-6): never "no file".
+        raw = load_state_json(path)
+        if raw is None:
             return None
         nav_history = raw.get("nav_history") or []
         last = nav_history[-1] if nav_history else {}
@@ -685,9 +710,9 @@ class DashboardDataReader:
     def _parse_paper_state(path: Path | None) -> dict[str, Any] | None:
         if path is None or not path.is_file():
             return None
-        try:
-            raw = json.loads(path.read_text())
-        except (json.JSONDecodeError, OSError):
+        # A file that exists and does not decode raises (R1 fold-6): never "no file".
+        raw = load_state_json(path)
+        if raw is None:
             return None
 
         # Extract version from filename: paper_state_v11.json → "v11"
@@ -791,9 +816,9 @@ class DashboardDataReader:
         """Parse OCaml sibyl-dx checkpoint → standard paper state format."""
         if path is None or not path.is_file():
             return None
-        try:
-            raw = json.loads(path.read_text())
-        except (json.JSONDecodeError, OSError):
+        # A file that exists and does not decode raises (R1 fold-6): never "no file".
+        raw = load_state_json(path)
+        if raw is None:
             return None
 
         # Detect the OCaml format by its own blocks (checkpoint.ml), not by one
@@ -2285,18 +2310,22 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
 
             try:
                 states = reader.read_paper_states()
+                read_failed = False
             except Exception:  # noqa: BLE001
                 states = []
+                read_failed = True  # no paper book was read: never a whole total
             snap = navmod.compute_snapshot(states)
             nav_cents = int(snap.total_nav_cents or 0)
-            nav_partial = snap.partial
+            nav_partial = snap.partial or read_failed
             day_open = navmod.day_open_nav_cents()
-            if day_open is not None and not snap.partial:
+            if day_open is not None and not nav_partial:
                 day_pnl_cents = nav_cents - int(day_open)
             else:
                 day_pnl_cents = int(snap.paper_day_pnl_cents or 0)
     except Exception:  # noqa: BLE001
-        pass  # keep zeros; still useful for halt_count / worklist_sig
+        # Keep zeros (halt_count / worklist_sig are still useful), but never claim
+        # them as a whole total (R1 fold-6, Kimi F1).
+        nav_partial = True
 
     # ── Halt count ───────────────────────────────────────────────────────
     halt_count: int = 0
@@ -3668,6 +3697,9 @@ def create_app(project_root: Path | None = None) -> Any:
         positions: dict[str, list[dict[str, Any]]] = {PAPER: [], BROKER_PAPER: []}
         curves: dict[str, list[list[int | float]]] = {PAPER: [], BROKER_PAPER: []}
         unknown: list[dict[str, Any]] = []
+        # A book whose state could not be read adds nothing to VaR: named, never a
+        # silent omission (R1 fold-6).
+        excluded: list[str] = []
 
         for s in states:
             if s.get("version") in deprecated:
@@ -3678,6 +3710,9 @@ def create_app(project_root: Path | None = None) -> Any:
             # below (audit 2026-06-09 F#20): their nav series would be pooled twice
             # if also taken from here.
             if s.get("book") in ledger_books:
+                continue
+            if s.get("state_unreadable"):
+                excluded.append(str(s.get("book")))
                 continue
             raw_positions = s.get("positions") or {}
             if not isinstance(raw_positions, dict):
@@ -3715,11 +3750,14 @@ def create_app(project_root: Path | None = None) -> Any:
             ledger_path = ledger_book.path(reader.project_root)
             if ledger_path is None:
                 continue
+            if not ledger_path.is_file():
+                continue  # no ledger yet: no book to leave out
             try:
                 raw = json.loads(ledger_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
+            except (OSError, ValueError):
+                raw = None
             if not isinstance(raw, dict):
+                excluded.append(ledger_book.key)
                 continue
             # (a) One VaR position per holding: shares × mark (else entry_price, the
             #     ledger's cost basis). Cents — never floats-for-money.
@@ -3754,6 +3792,7 @@ def create_app(project_root: Path | None = None) -> Any:
         out["scope"] = "paper (simulated books)"
         out["by_venue"] = {BROKER_PAPER: {**_report(BROKER_PAPER), "scope": "broker paper"}}
         out["unknown_exposure"] = unknown
+        out["excluded_from_var"] = excluded
         return out
 
     # -- Database health endpoint ---------------------------------------------
@@ -3917,9 +3956,12 @@ def create_app(project_root: Path | None = None) -> Any:
             states = reader.read_paper_states()
             for s in states:
                 if s.get("domain") == "equities":
-                    result["equity_cents"] = s.get("equity_cents", 0)
-                    result["pnl_pct"] = s.get("total_pnl_pct", 0)
-                    result["positions"] = s.get("open_positions", 0)
+                    # An unreadable ledger claims no number (R1 fold-6): None, never 0.
+                    unreadable = s.get("state_unreadable")
+                    result["state_unreadable"] = unreadable
+                    result["equity_cents"] = None if unreadable else s.get("equity_cents", 0)
+                    result["pnl_pct"] = None if unreadable else s.get("total_pnl_pct", 0)
+                    result["positions"] = None if unreadable else s.get("open_positions", 0)
                     # Build equity curve — handle both "timestamp" and "ts" keys,
                     # dedup to last entry per day (LightweightCharts needs unique dates)
                     by_day: dict[str, float] = {}

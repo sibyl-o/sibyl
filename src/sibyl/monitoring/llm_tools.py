@@ -566,18 +566,15 @@ def _book_state(book: Any, data: Path) -> dict[str, Any] | None:
     path = data / Path(book.state_file).relative_to("data")
     if not path.is_file():
         return None
-    if book.parser in (LEDGER, OCAML):
-        from sibyl.monitoring.ops_dashboard import DashboardDataReader
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader, load_state_json
 
-        if book.parser == LEDGER:
-            return DashboardDataReader._parse_equities_value_ledger(path)
+    # A file that exists and does not read raises (R1 fold-6): the caller's row says
+    # "state unreadable", never "state file missing".
+    if book.parser == LEDGER:
+        return DashboardDataReader._parse_equities_value_ledger(path)
+    if book.parser == OCAML:
         return DashboardDataReader._parse_ocaml_checkpoint(path)
-    try:
-        state = json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.debug("list_active_strategies: %s skip: %s", path, exc)
-        return None
-    return state if isinstance(state, dict) else None
+    return load_state_json(path)
 
 
 def _open_position_count(state: dict[str, Any]) -> int:
@@ -665,6 +662,7 @@ def list_active_strategies() -> list[dict[str, Any]]:
         NO_CHECKPOINT,
         NO_STATE_FILE,
         PORTAL_FILE_NOTE,
+        STATE_UNREADABLE,
         book_latch,
         daily_loss_cutout,
         enumerate_books,
@@ -673,7 +671,12 @@ def list_active_strategies() -> list[dict[str, Any]]:
     )
 
     for book in enumerate_books():
-        state = _book_state(book, data)
+        try:
+            state = _book_state(book, data)
+            unreadable = False
+        except Exception as exc:  # noqa: BLE001 — one book's file, never the tool
+            logger.debug("list_active_strategies: %s %s (%s)", book.key, STATE_UNREADABLE, exc)
+            state, unreadable = None, True
         # "armed" is the book's OWN kill switch, TRI-STATE like the Strategies page
         # (fold-2 MUST 5): None when the latch is unknown or the book has none
         # (kill_switch_status says which); a value ledger's is its LiveTrader's
@@ -698,7 +701,11 @@ def list_active_strategies() -> list[dict[str, Any]]:
         if state is None:
             row.update(
                 {
-                    "state": NO_CHECKPOINT if book.state_file is None else NO_STATE_FILE,
+                    "state": STATE_UNREADABLE
+                    if unreadable
+                    else NO_CHECKPOINT
+                    if book.state_file is None
+                    else NO_STATE_FILE,
                     "day_pnl_usd": None,
                     "open_positions": None,
                 }
