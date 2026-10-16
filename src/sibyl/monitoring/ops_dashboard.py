@@ -321,7 +321,7 @@ def load_state_json(path: Path) -> dict[str, Any] | None:
     rename raced the read). Every other failure raises: :class:`StateUndecodable`,
     or the decoder's own error (a non-UTF-8 file's ``UnicodeDecodeError``)."""
     try:
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
     except OSError as exc:

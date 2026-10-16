@@ -1916,6 +1916,17 @@ RISK_BAD_FILE: dict[str, tuple[str, Any]] = {
             "positions", {"AAA": 3, "ZZZ": {"market_value_cents": float("inf")}}
         ),
     ),
+    # Fold-7 panel X10: the tracker boundary is of any class, not only OverflowError.
+    "tracker_position_fills_not_a_list": (  # TypeError
+        "nhl",
+        lambda st: st.__setitem__("positions", {"ZZZ": {"quantity": 1, "fills_fifo": 7}}),
+    ),
+    "tracker_position_quantity_nan": (  # ValueError
+        "nhl",
+        lambda st: st.__setitem__(
+            "positions", {"ZZZ": {"quantity": float("nan"), "price_cents": 5}}
+        ),
+    ),
 }
 
 #: Fold-6 panel C2 (and the J3 / P4 survivors): a file whose failure is not a
@@ -2122,7 +2133,40 @@ class TestATornStateFileIsUnreadable:
         assert row["state"] == "state unreadable", row
         assert row["open_positions"] is None and row["day_pnl_usd"] is None
         assert row["armed"] is not True and row["kill_switch_status"] != "ARMED", row
+        # Fold-7 panel X1-X5: the failure row is the MUST-5 tri-state's UNKNOWN, exactly:
+        # never read as halted (armed False, HALTED) nor given a cutout label.
+        assert row["armed"] is None, row
+        assert row["kill_switch_status"] == "unknown", row
+        assert row["halt_label"] is None, row
         assert [k for k, r in rows.items() if r.get("state") == "state unreadable"] == [key]
+        assert rows["economics"]["armed"] is False and "state" not in rows["economics"]
+
+    def test_the_llm_row_boundary_is_of_any_class(
+        self, client: Any, root: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Fold-7 panel X11: a failure of a class other than RecursionError and
+        OverflowError in the row's own reads (here the cutout read) is that one book's
+        unknown, unreadable row, never a raise out of the tool."""
+        from sibyl.monitoring import books as books_mod
+        from sibyl.monitoring import llm_tools
+
+        real = books_mod.daily_loss_cutout
+
+        def _cutout(raw: Any) -> bool | None:
+            if isinstance(raw, dict) and raw.get("probe_raise"):
+                raise KeyError("the cutout read raised")
+            return real(raw)
+
+        monkeypatch.setattr(books_mod, "daily_loss_cutout", _cutout)
+        _books_with(root, None)
+        _edit(root, "nhl", lambda st: st.__setitem__("probe_raise", True))
+        rows = {r["name"]: r for r in llm_tools.list_active_strategies()}
+        row = rows["nhl"]
+        assert row["state"] == "state unreadable", row
+        assert row["armed"] is None and row["kill_switch_status"] == "unknown", row
+        assert row["halt_label"] is None, row
+        assert row["open_positions"] is None and row["day_pnl_usd"] is None
+        assert [k for k, r in rows.items() if r.get("state") == "state unreadable"] == ["nhl"]
         assert rows["economics"]["armed"] is False and "state" not in rows["economics"]
 
 
@@ -2194,19 +2238,192 @@ class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
 
     @pytest.mark.parametrize("variant", sorted(RISK_BAD_FILE))
     def test_one_bad_file_never_takes_down_the_risk_report(
-        self, client: Any, root: Path, variant: str
+        self, client: Any, root: Path, variant: str, caplog: pytest.LogCaptureFixture
     ):
         """Fold-6 panel C1: the ledger re-read caught only (OSError, ValueError) and its
         conversion was unguarded, so one file that decoded to something the loop could
         not use answered the whole report with a 500. That book is left out of VaR and
         named; the report still answers, and nothing of the book enters it (not even an
         unknown holding listed before the one that raised)."""
+        import logging
+
         key = _bad_file(root, variant)
-        resp = client.get("/api/risk-report")
+        with caplog.at_level(logging.WARNING, logger="sibyl.monitoring.ops_dashboard"):
+            resp = client.get("/api/risk-report")
         assert resp.status_code == 200, resp.text[:200]
         body = resp.json()
         assert body["excluded_from_var"] == [key]
         assert [u for u in body["unknown_exposure"] if u["book"] == key] == []
+        # Fold-7 panel F5: the exclusion is logged at WARNING, naming the book.
+        left_out = [
+            r
+            for r in caplog.records
+            if r.levelno == logging.WARNING and "left out of VaR" in r.getMessage()
+        ]
+        assert [r.getMessage().split()[1] for r in left_out] == [key], left_out
+
+    @pytest.mark.parametrize(
+        ("key", "field", "priced", "raising", "domain", "cents"),
+        [
+            (
+                "nhl",
+                "positions",
+                {"AAA": {"market_value_cents": 500}},
+                {"ZZZ": {"market_value_cents": float("inf")}},
+                "nhl",
+                500,
+            ),
+            (
+                "equities_30d",
+                "holdings",
+                {"AAA": {"shares": 10, "mark": 5}},
+                {"ZZZ": {"shares": 10, "mark": float("inf")}},
+                "equities",
+                5_000,
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("with_raise", [False, True], ids=["control", "raise"])
+    def test_a_priced_position_before_the_raise_adds_no_partial_exposure(
+        self,
+        client: Any,
+        root: Path,
+        key: str,
+        field: str,
+        priced: dict[str, Any],
+        raising: dict[str, Any],
+        domain: str,
+        cents: int,
+        with_raise: bool,
+    ):
+        """Fold-7 panel A2/A3: a book is in VaR whole or not at all. A PRICED position
+        listed before the one that raises adds no exposure of the excluded book; the
+        control (the same priced position alone) shows it would have counted. (One
+        read per client: the reader caches a parse, hence a case each.)"""
+        _books_with(root, None)
+        _edit(
+            root,
+            key,
+            lambda raw: raw.__setitem__(
+                field, {**priced, **raising} if with_raise else dict(priced)
+            ),
+        )
+        body = client.get("/api/risk-report").json()
+        if not with_raise:
+            assert body["excluded_from_var"] == []
+            assert body["domain_exposure"] == {domain: cents}
+            return
+        assert body["excluded_from_var"] == [key]
+        assert body["domain_exposure"] == {}, body["domain_exposure"]
+
+    def test_a_bad_book_that_is_not_the_last_leaves_every_later_book_in_var(
+        self, client: Any, root: Path
+    ):
+        """Fold-7 panel X6/X7: production has 20 books, 6 of them value ledgers; the
+        fixture's bad book was the last of its loop. Here a bad TRACKER (economics)
+        precedes a priced one (nhl), and a bad LEDGER (equities_30d) precedes a priced
+        one (equities_60d): each later book still enters VaR."""
+        _books_with(root, None)
+        _edit(
+            root,
+            "economics",
+            lambda st: st.__setitem__("positions", {"ZZZ": {"market_value_cents": float("inf")}}),
+        )
+        _edit(
+            root,
+            "nhl",
+            lambda st: st.__setitem__("positions", {"AAA": {"market_value_cents": 500}}),
+        )
+        _edit(
+            root,
+            "equities_30d",
+            lambda ledger: ledger.__setitem__(
+                "holdings", {"ZZZ": {"shares": 1, "mark": float("inf")}}
+            ),
+        )
+        later = _ledger(200, 40 * DAY, end_s=time.time() - 3 * 3_600)
+        later["holdings"] = {"BBB": {"shares": 10, "mark": 5}}
+        _write(root, "equities_60d", later)
+        body = client.get("/api/risk-report").json()
+        assert body["excluded_from_var"] == ["economics", "equities_30d"]
+        assert body["domain_exposure"] == {"nhl": 500, "equities": 5_000}
+
+    @pytest.mark.parametrize(
+        ("key", "field", "unpriced"),
+        [("nhl", "positions", {"AAA": 3}), ("equities_30d", "holdings", {"AAA": {"shares": 10}})],
+    )
+    def test_a_readable_books_unpriced_positions_are_listed(
+        self, client: Any, root: Path, key: str, field: str, unpriced: dict[str, Any]
+    ):
+        """Fold-7 panel X9: a readable book's unknown holdings are listed in
+        unknown_exposure (a tracker's and a value ledger's alike), never dropped."""
+        _books_with(root, None)
+        _edit(root, key, lambda raw: raw.__setitem__(field, unpriced))
+        body = client.get("/api/risk-report").json()
+        assert body["excluded_from_var"] == []
+        assert body["unknown_exposure"] == [{"book": key, "position": "AAA"}]
+
+    def test_a_ledger_gone_after_is_file_is_named_never_silently_dropped(
+        self,
+        client: Any,
+        root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ):
+        """Fold-7 panel A5/X14/X15: the writer's rename racing the read (the file existed
+        at is_file and is gone at the read) leaves the ledger out of VaR, named, as
+        StateUndecodable: never a silent omission, never an empty book in VaR."""
+        import logging
+
+        from sibyl.monitoring import ops_dashboard
+
+        real = ops_dashboard.load_state_json
+
+        def _gone(path: Path) -> dict[str, Any] | None:
+            return None if path.name == "equities_value_30d_ledger.json" else real(path)
+
+        _books_with(root, None)
+        _edit(
+            root,
+            "equities_30d",
+            lambda ledger: ledger.__setitem__("holdings", {"AAA": {"shares": 10, "mark": 5}}),
+        )
+        monkeypatch.setattr(ops_dashboard, "load_state_json", _gone)
+        with caplog.at_level(logging.WARNING, logger="sibyl.monitoring.ops_dashboard"):
+            body = client.get("/api/risk-report").json()
+        assert body["excluded_from_var"] == ["equities_30d"]
+        assert body["domain_exposure"] == {}
+        left_out = [r.getMessage() for r in caplog.records if "left out of VaR" in r.getMessage()]
+        assert len(left_out) == 1 and "(StateUndecodable)" in left_out[0], left_out
+        assert "gone after is_file" in left_out[0], left_out
+
+    def test_the_ledger_boundary_is_of_any_class(
+        self, client: Any, root: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        """Fold-7 panel X12: a failure of a class outside those the file variants raise
+        (here a KeyError from the holding's sizing) is that one ledger left out of VaR,
+        never a 500 for the whole report."""
+        from sibyl.monitoring import ops_dashboard
+
+        real = ops_dashboard.position_exposure_cents
+
+        def _size(pos: Any, **kw: Any) -> int | None:
+            if isinstance(pos, dict) and pos.get("probe_raise"):
+                raise KeyError("the sizing raised")
+            return real(pos, **kw)
+
+        monkeypatch.setattr(ops_dashboard, "position_exposure_cents", _size)
+        _books_with(root, None)
+        _edit(
+            root,
+            "equities_30d",
+            lambda ledger: ledger.__setitem__(
+                "holdings", {"ZZZ": {"shares": 1, "probe_raise": True}}
+            ),
+        )
+        resp = client.get("/api/risk-report")
+        assert resp.status_code == 200, resp.text[:200]
+        assert resp.json()["excluded_from_var"] == ["equities_30d"]
 
     def test_the_topbar_except_path_never_claims_a_whole_total(
         self, monkeypatch: pytest.MonkeyPatch
