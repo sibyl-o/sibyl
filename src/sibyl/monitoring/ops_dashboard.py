@@ -3698,8 +3698,23 @@ def create_app(project_root: Path | None = None) -> Any:
         curves: dict[str, list[list[int | float]]] = {PAPER: [], BROKER_PAPER: []}
         unknown: list[dict[str, Any]] = []
         # A book whose state could not be read adds nothing to VaR: named, never a
-        # silent omission (R1 fold-6).
+        # silent omission (R1 fold-6). The boundary is per book, of any error class
+        # (fold-6 panel C1): one file that decodes to something this loop cannot use
+        # (a nested document, a NaN or Infinity nav or mark, a nav_history that is not
+        # a list) is that book left out, never a 500 for the whole report. Each book's
+        # positions, unknowns and curve are built locally and added only once the
+        # whole book has converted, so a book is in VaR whole or not at all.
         excluded: list[str] = []
+
+        def _leave_out(key: str, exc: BaseException) -> None:
+            logger.warning(
+                "api_risk_report: %s left out of VaR, %s (%s): %s",
+                key,
+                STATE_UNREADABLE,
+                type(exc).__name__,
+                exc,
+            )
+            excluded.append(key)
 
         for s in states:
             if s.get("version") in deprecated:
@@ -3714,25 +3729,33 @@ def create_app(project_root: Path | None = None) -> Any:
             if s.get("state_unreadable"):
                 excluded.append(str(s.get("book")))
                 continue
-            raw_positions = s.get("positions") or {}
-            if not isinstance(raw_positions, dict):
-                raw_positions = {}
-            # The econ market maker's file can size a position only while it has
-            # never sold (books.mm_never_sold; fold-2 MUST 1).
-            never_sold = mm_never_sold(s)
-            for cid, pos in raw_positions.items():
-                value = position_exposure_cents(pos, mm_never_sold=never_sold)
-                if value is None:
-                    # Unknown is never a 0: it is listed, never sized or dropped.
-                    unknown.append({"book": s.get("book"), "position": str(cid)})
-                elif value > 0:
-                    positions[venue].append({"value_cents": value, "domain": domain})
-            # Collect this strategy's own equity curve (kept separate).
-            strat_equity: list[int | float] = [
-                int(h["equity_cents"])
-                for h in s.get("pnl_history", [])
-                if isinstance(h, dict) and h.get("equity_cents") is not None
-            ]
+            try:
+                raw_positions = s.get("positions") or {}
+                if not isinstance(raw_positions, dict):
+                    raw_positions = {}
+                # The econ market maker's file can size a position only while it has
+                # never sold (books.mm_never_sold; fold-2 MUST 1).
+                never_sold = mm_never_sold(s)
+                book_positions: list[dict[str, Any]] = []
+                book_unknown: list[dict[str, Any]] = []
+                for cid, pos in raw_positions.items():
+                    value = position_exposure_cents(pos, mm_never_sold=never_sold)
+                    if value is None:
+                        # Unknown is never a 0: it is listed, never sized or dropped.
+                        book_unknown.append({"book": s.get("book"), "position": str(cid)})
+                    elif value > 0:
+                        book_positions.append({"value_cents": value, "domain": domain})
+                # Collect this strategy's own equity curve (kept separate).
+                strat_equity: list[int | float] = [
+                    int(h["equity_cents"])
+                    for h in s.get("pnl_history", [])
+                    if isinstance(h, dict) and h.get("equity_cents") is not None
+                ]
+            except Exception as exc:  # noqa: BLE001 — one book's state, never the report
+                _leave_out(str(s.get("book")), exc)
+                continue
+            positions[venue].extend(book_positions)
+            unknown.extend(book_unknown)
             if strat_equity:
                 curves[venue].append(strat_equity)
 
@@ -3753,31 +3776,37 @@ def create_app(project_root: Path | None = None) -> Any:
             if not ledger_path.is_file():
                 continue  # no ledger yet: no book to leave out
             try:
-                raw = json.loads(ledger_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                raw = None
-            if not isinstance(raw, dict):
-                excluded.append(ledger_book.key)
+                # The strict reader's decoder: a file that is not a JSON object raises
+                # StateUndecodable, a non-UTF-8 one its UnicodeDecodeError.
+                raw = load_state_json(ledger_path)
+                if raw is None:
+                    raise StateUndecodable(f"{ledger_path.name}: gone after is_file")
+                # (a) One VaR position per holding: shares × mark (else entry_price,
+                #     the ledger's cost basis). Cents — never floats-for-money.
+                ledger_positions: list[dict[str, Any]] = []
+                ledger_unknown: list[dict[str, Any]] = []
+                holdings = raw.get("holdings") or {}
+                if isinstance(holdings, dict):
+                    for ticker, lot in holdings.items():
+                        value = position_exposure_cents(lot)
+                        if value is None:
+                            ledger_unknown.append(
+                                {"book": ledger_book.key, "position": str(ticker)}
+                            )
+                        elif value > 0:
+                            ledger_positions.append({"value_cents": value, "domain": "equities"})
+                # (b) nav_history → one pooled equity series (cents) for VaR. nav is
+                #     in dollars; ×100 → cents. One ledger == one strategy curve.
+                nav_series: list[int | float] = [
+                    round(float(h["nav"]) * 100)
+                    for h in (raw.get("nav_history") or [])
+                    if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
+                ]
+            except Exception as exc:  # noqa: BLE001 — one ledger, never the report
+                _leave_out(ledger_book.key, exc)
                 continue
-            # (a) One VaR position per holding: shares × mark (else entry_price, the
-            #     ledger's cost basis). Cents — never floats-for-money.
-            holdings = raw.get("holdings") or {}
-            if isinstance(holdings, dict):
-                for ticker, lot in holdings.items():
-                    value = position_exposure_cents(lot)
-                    if value is None:
-                        unknown.append({"book": ledger_book.key, "position": str(ticker)})
-                    elif value > 0:
-                        positions[ledger_book.venue].append(
-                            {"value_cents": value, "domain": "equities"}
-                        )
-            # (b) nav_history → one pooled equity series (cents) for VaR. nav is
-            #     in dollars; ×100 → cents. One ledger == one strategy curve.
-            nav_series: list[int | float] = [
-                round(float(h["nav"]) * 100)
-                for h in (raw.get("nav_history") or [])
-                if isinstance(h, dict) and isinstance(h.get("nav"), (int, float))
-            ]
+            positions[ledger_book.venue].extend(ledger_positions)
+            unknown.extend(ledger_unknown)
             if len(nav_series) > 1:
                 curves[ledger_book.venue].append(nav_series)
 

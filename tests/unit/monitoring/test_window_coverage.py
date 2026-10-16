@@ -1868,6 +1868,94 @@ def _tear(root: Path, key: str, how: str) -> Path:
     return path
 
 
+#: A JSON document nested deeper than the decoder recurses: ``json.loads`` raises
+#: RecursionError, a class outside ValueError (the fold-6 panel's probe).
+NESTED = b"[" * 200_000 + b"]" * 200_000
+
+
+def _edit(root: Path, key: str, change: Any) -> None:
+    path = next(b for b in BOOKS if b.key == key).path(root)
+    assert path is not None and path.is_file()
+    raw = json.loads(path.read_text())
+    change(raw)
+    path.write_text(json.dumps(raw))  # allow_nan: NaN / Infinity literals, as Python writes them
+
+
+def _nav(value: float) -> Any:
+    def change(ledger: dict[str, Any]) -> None:
+        rows = ledger["nav_history"]
+        rows[len(rows) // 2]["nav"] = value
+
+    return change
+
+
+#: Fold-6 panel C1: a value ledger (or a tracker) that decodes to something the risk
+#: report's own loop cannot use. Each answered /api/risk-report with a 500 at 5ce656e01.
+#: The holdings variants list an unpriced (unknown) holding BEFORE the one that raises.
+RISK_BAD_FILE: dict[str, tuple[str, Any]] = {
+    "ledger_not_a_dict": ("equities_30d", b"[1, 2]"),
+    "ledger_null": ("equities_30d", b"null"),
+    "ledger_not_utf8": ("equities_30d", "not_utf8"),
+    "ledger_nested": ("equities_30d", NESTED),
+    "ledger_nav_nan": ("equities_30d", _nav(float("nan"))),
+    "ledger_nav_inf": ("equities_30d", _nav(float("inf"))),
+    "ledger_nav_history_not_a_list": (
+        "equities_30d",
+        lambda ledger: ledger.__setitem__("nav_history", 7),
+    ),
+    "ledger_holding_marked_inf": (
+        "equities_30d",
+        lambda ledger: ledger.__setitem__(
+            "holdings",
+            {"AAA": {"shares": 10}, "ZZZ": {"shares": 10, "mark": float("inf")}},
+        ),
+    ),
+    "tracker_position_valued_inf": (
+        "nhl",
+        lambda st: st.__setitem__(
+            "positions", {"AAA": 3, "ZZZ": {"market_value_cents": float("inf")}}
+        ),
+    ),
+}
+
+#: Fold-6 panel C2 (and the J3 / P4 survivors): a file whose failure is not a
+#: StateUndecodable, a nested LiveTrader checkpoint beside a readable ledger, a torn
+#: OCaml checkpoint, and a non-finite number the row's arithmetic cannot convert.
+LLM_BAD_FILE: dict[str, tuple[str, Any]] = {
+    "tracker_not_utf8": ("nhl", "not_utf8"),
+    "tracker_nested": ("nhl", NESTED),
+    "tracker_realized_inf": (
+        "nhl",
+        lambda st: st.__setitem__("realized_pnl_cents", float("inf")),
+    ),
+    "ledger_checkpoint_nested": ("equities_30d", ("checkpoint", NESTED)),
+    "ocaml_torn": ("dx", ("dx", json.dumps({"kill_switch_state": {"killed": False}})[:20])),
+}
+
+
+def _bad_file(root: Path, variant: str) -> str:
+    """The books of :func:`_books_with`, one of them made bad by ``variant``; its key."""
+    key, how = {**RISK_BAD_FILE, **LLM_BAD_FILE}[variant]
+    _books_with(root, None)
+    if how == "not_utf8":
+        _tear(root, key, how)
+    elif isinstance(how, bytes):
+        path = next(b for b in BOOKS if b.key == key).path(root)
+        assert path is not None
+        path.write_bytes(how)
+    elif isinstance(how, tuple):
+        target, payload = how
+        name = {
+            "checkpoint": "equities_value_30d_checkpoint.json",
+            "dx": "dx_paper_alpaca_checkpoint.json",
+        }[target]
+        out = root / "data" / name
+        out.write_bytes(payload if isinstance(payload, bytes) else payload.encode())
+    else:
+        _edit(root, key, how)
+    return key
+
+
 class TestATornStateFileIsUnreadable:
     @pytest.mark.parametrize("variant", sorted(TORN))
     def test_a_torn_file_is_its_own_unreadable_row(self, client: Any, root: Path, variant: str):
@@ -2020,6 +2108,23 @@ class TestATornStateFileIsUnreadable:
             assert rows[key]["open_positions"] is None and rows[key]["day_pnl_usd"] is None
         assert rows["economics"]["armed"] is False and "state" not in rows["economics"]
 
+    @pytest.mark.parametrize("variant", sorted(LLM_BAD_FILE))
+    def test_the_llm_tool_never_raises_on_any_bad_file(self, client: Any, root: Path, variant: str):
+        """Fold-6 panel C2: the per-book guard covered only the state read; the latch
+        read (a value ledger's LiveTrader checkpoint) and the row's numbers sat outside
+        it, so a nested checkpoint raised out of the tool. A failure of any class (not
+        only StateUndecodable) is that one book's "state unreadable" row, never armed."""
+        from sibyl.monitoring import llm_tools
+
+        key = _bad_file(root, variant)
+        rows = {r["name"]: r for r in llm_tools.list_active_strategies()}
+        row = rows[key]
+        assert row["state"] == "state unreadable", row
+        assert row["open_positions"] is None and row["day_pnl_usd"] is None
+        assert row["armed"] is not True and row["kill_switch_status"] != "ARMED", row
+        assert [k for k, r in rows.items() if r.get("state") == "state unreadable"] == [key]
+        assert rows["economics"]["armed"] is False and "state" not in rows["economics"]
+
 
 # ---------------------------------------------------------------------------
 # Fold-6 (fold-5 panel finding 2): no other surface reads an unreadable book as 0
@@ -2086,6 +2191,22 @@ class TestNoOtherSurfaceReadsAnUnreadableBookAsZero:
             _tear(root, "equities_30d", "half")
         body = client.get("/api/risk-report").json()
         assert body["excluded_from_var"] == excluded
+
+    @pytest.mark.parametrize("variant", sorted(RISK_BAD_FILE))
+    def test_one_bad_file_never_takes_down_the_risk_report(
+        self, client: Any, root: Path, variant: str
+    ):
+        """Fold-6 panel C1: the ledger re-read caught only (OSError, ValueError) and its
+        conversion was unguarded, so one file that decoded to something the loop could
+        not use answered the whole report with a 500. That book is left out of VaR and
+        named; the report still answers, and nothing of the book enters it (not even an
+        unknown holding listed before the one that raised)."""
+        key = _bad_file(root, variant)
+        resp = client.get("/api/risk-report")
+        assert resp.status_code == 200, resp.text[:200]
+        body = resp.json()
+        assert body["excluded_from_var"] == [key]
+        assert [u for u in body["unknown_exposure"] if u["book"] == key] == []
 
     def test_the_topbar_except_path_never_claims_a_whole_total(
         self, monkeypatch: pytest.MonkeyPatch
