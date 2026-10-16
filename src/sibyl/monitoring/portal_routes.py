@@ -90,6 +90,9 @@ PAGES = {
     # money (paper/live split + $0 live-confirmed alpha), the flywheel-skill
     # scoreboard, and triaged ops in one screen. Additive; landing stays /live.
     "pulse": "pulse.html",
+    # RSI · weather v3 → v1.1.1: the G2 rounds, every family θ's streak and the round clock,
+    # read through the gate's own functions (portal_routes_rsi.py; nav `g n`).
+    "rsi": "rsi.html",
     "strategies": "strategies.html",
     "risk": "risk.html",
     "models": "models.html",
@@ -4934,6 +4937,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     from sibyl.monitoring.auth import Role, require_role
     from sibyl.monitoring.ops_dashboard import DashboardDataReader
     from sibyl.monitoring.portal_routes_memory import register_memory_routes
+    from sibyl.monitoring.portal_routes_rsi import register_rsi_routes
 
     router = APIRouter()
     # Reader for /api/portal/festina/details + /api/portal/worklist —
@@ -9502,6 +9506,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     # -- Memory-layer routes (lessons / playbooks / operator-model / trajectories) --
     # Extracted to portal_routes_memory.py to prove the sub-router-registration
     # pattern and shrink this 7k-line closure (D12, first slice).
+    # -- RSI page (weather v3 G2 rounds, θ streaks, round clock; read-only) --
+    register_rsi_routes(router, Role=Role, require_role=require_role, project_root=project_root)
+
     register_memory_routes(
         router,
         Role=Role,

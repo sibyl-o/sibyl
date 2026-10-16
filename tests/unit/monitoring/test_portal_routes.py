@@ -124,6 +124,8 @@ class TestShellAndPages:
             # the JSON /api/portal/paper-book/* endpoints remain but no
             # /pages/paper-book fragment ships.
             "paper-trading",
+            # RSI · weather v3 → v1.1.1 (PR-1).
+            "rsi",
         ],
     )
     def test_each_page_fragment_returns_200(self, client, page: str):

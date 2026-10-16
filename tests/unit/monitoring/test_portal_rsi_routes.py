@@ -1,0 +1,1396 @@
+"""RSI page (PR-1): ``GET /api/portal/rsi/weather`` reads the gate's own judgement.
+
+Every crit, bound and pass on the page is ``weather_paired_gate.paired_streak``'s ``judged``,
+never a statistic the route computes. The pins run on round 1's real matrices
+(``tests/fixtures/weather_g2``): the pre-fix matrix gmk persisted (crit 699.28), the G2a matrix
+(crit 1.997284) and the same matrix under #2498's identity-baseline rule (crit 1.949333, 9 of 12
+pass, 11 θ in the max). Each pin is checked three ways: the route's value, the gate's own
+``paired_streak``, and the re-score runbook's independent ``matrix_crit``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import dataclasses
+import hashlib
+import importlib.util
+import json
+import sys
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from sibyl.doctor.probes.units import CommandResult
+from sibyl.monitoring import portal_routes_rsi as rsi
+from sibyl.research import tournament as T
+from sibyl.research import weather_paired_gate as pg
+from sibyl.research import weather_predictor as wp
+
+REPO = Path(__file__).resolve().parents[3]
+FIX = REPO / "tests" / "fixtures" / "weather_g2"
+ROUND1_AT = "2026-10-05T06:44:27.793532+00:00"
+ROUND2_AT = "2026-10-12T06:49:40+00:00"
+REGISTERED = "2026-09-28T06:51:13.433403+00:00"
+BASE = "weather_v2_baseline"
+PRE_FIX = json.loads((FIX / "round1_persisted_matrix_20261005.json").read_text())["matrix"]
+G2A = json.loads((FIX / "round1_g2a_matrix_20261005.json").read_text())["matrix"]
+IDENTITY = wp.predictor_digest(wp.canonical_predictor(1.0, 0.0))
+#: The pins, from tests/fixtures/weather_g2/PROVENANCE.md and #2498's own test.
+PRE_FIX_CRIT = 699.2811873443421
+G2A_CRIT = 1.997284281371891
+IDENTITY_RULE_CRIT = 1.949333
+IDENTITY_RULE_PASS = [
+    "1cdc8ba5c14a",
+    "1e314a4d55f0",
+    "459dd56fdedc",
+    "506eda588ff6",
+    "58e1b99e8a07",
+    "74a3c473293a",
+    "9027e61fbd8b",
+    "9890e3719f61",
+    "e25364df4aa4",
+]
+
+
+def _load_script(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+RESCORE = _load_script("weather_rescore_round")
+PROBE = _load_script("check_v111_weather")
+
+
+def _identity_rule(matrix: dict[str, Any]) -> dict[str, Any]:
+    """#2498's rule on round 1: b_base := the identity θ's row; every θ row and cell unchanged."""
+    out = copy.deepcopy(matrix)
+    row = out["b_ch"][IDENTITY]
+    out["events"] = [[k, row[i], n] for i, (k, _b, n) in enumerate(out["events"])]
+    assert RESCORE._rule_problem(out, IDENTITY) is None  # the runbook's own rule check
+    return out
+
+
+IDENTITY_RULE = _identity_rule(G2A)
+IDENTITY_RULE_PASS_DIGESTS = sorted(
+    d for d in IDENTITY_RULE["b_ch"] if d[:12] in IDENTITY_RULE_PASS
+)
+
+
+def _family() -> dict[str, dict[str, Any]]:
+    return {
+        wp.predictor_digest(wp.canonical_predictor(a, b)): wp.canonical_predictor(a, b)
+        for a, b in wp.FAMILY_THETAS_V1
+    }
+
+
+def _name(digest: str) -> str:
+    return f"weather_blend_{digest[:12]}"
+
+
+def _state(rounds: dict[str, dict[str, Any]], *, matrices: bool = True) -> dict[str, Any]:
+    """gmk's state shape: 12 θ + the baseline, one record per θ per round, the matrices."""
+    family = _family()
+    digests = sorted(next(iter(rounds.values()))["b_ch"])
+    challengers: dict[str, Any] = {BASE: {"name": BASE, "parent_model_id": "weather_v2"}}
+    for d in digests:
+        challengers[_name(d)] = {
+            "name": _name(d),
+            "parent_model_id": "weather_v2",
+            "predictor": family.get(d),
+            "predictor_digest": d,
+            "registered_at": REGISTERED,
+        }
+    records = []
+    for at, m in rounds.items():
+        for d in digests:
+            rows = zip(m["events"], m["b_ch"][d], strict=True)
+            records.append(
+                {
+                    "challenger_name": _name(d),
+                    "round_at": at,
+                    "ic": 0.05,
+                    "n_observations": len(m["events"]),
+                    "n_tickers": 0,
+                    "predictor_digest": d,
+                    "paired": {"events": [[k, b, bc, n] for (k, b, n), bc in rows]},
+                }
+            )
+        records.append(
+            {
+                "challenger_name": BASE,
+                "round_at": at,
+                "ic": 0.8,
+                "n_observations": len(m["events"]),
+                "n_tickers": 0,
+            }
+        )
+    return {
+        "challengers": challengers,
+        "rounds": records,
+        "family_matrices": {at: copy.deepcopy(m) for at, m in rounds.items()} if matrices else {},
+    }
+
+
+class _Registry:
+    def __init__(
+        self, digests: list[str], *, broken: bool = False, statuses: dict[str, str] | None = None
+    ) -> None:
+        self.digests, self.broken = sorted(digests), broken
+        self.statuses = dict(statuses or {})
+        self.reads = 0
+
+    def list_all(self, domain: str | None = None) -> list[Any]:
+        self.reads += 1
+        if self.broken:
+            raise RuntimeError("the registry is unreachable")
+        return [
+            SimpleNamespace(
+                model_id=_name(d),
+                domain="weather",
+                version=1,
+                tags=[wp.FAMILY_TAG],
+                metrics={"config_hash": d},
+                status=self.statuses.get(d, "experimental"),
+            )
+            for d in self.digests
+        ]
+
+
+def _usec(ts: datetime) -> int:
+    return int(ts.timestamp() * 1_000_000)
+
+
+#: What ``systemctl --user show`` answers for a unit the manager does not have.
+_NOT_FOUND = {"LoadState": "not-found", "ActiveState": "inactive", "SubState": "dead"}
+#: The straddle service after a clean run (``SuccessExitStatus=0 42`` makes 0 and 42 success).
+_STRADDLE_CLEAN = {
+    "LoadState": "loaded",
+    "Result": "success",
+    "ExecMainStatus": "0",
+    "ExecMainStartTimestamp": "Sun 2026-10-11 19:50:00 EDT",
+}
+
+
+def _runner(
+    *,
+    next_fire: datetime,
+    service: str | None = "inactive",
+    units: dict[str, dict[str, str]] | None = None,
+) -> Any:
+    """``service`` None: the round service's state cannot be read (the clock is unknown)."""
+    answers = {rsi.STRADDLE_SERVICE: _STRADDLE_CLEAN, **(units or {})}
+    timer = [
+        {
+            "next": _usec(next_fire),
+            "left": 0,
+            "last": _usec(next_fire - timedelta(days=7)),
+            "passed": 0,
+            "unit": "sibyl-tournament-round@weather.timer",
+            "activates": "sibyl-tournament-round@weather.service",
+        }
+    ]
+    straddle = [
+        {
+            "next": _usec(next_fire - timedelta(hours=11)),
+            "left": 0,
+            "last": _usec(next_fire - timedelta(days=7)),
+            "passed": 0,
+            "unit": rsi.STRADDLE_TIMER,
+            "activates": rsi.STRADDLE_SERVICE,
+        }
+    ]
+
+    def run(argv: list[str], timeout: float) -> CommandResult:
+        if "list-timers" in argv:
+            return CommandResult(0, json.dumps(straddle if rsi.STRADDLE_TIMER in argv else timer))
+        prop = next((a for a in argv if a.startswith("--property=")), None)
+        if prop is not None:  # show_unit: one user unit, Key=Value lines
+            unit = answers.get(argv[3], _NOT_FOUND)
+            wanted = prop.removeprefix("--property=").split(",")
+            return CommandResult(0, "".join(f"{p}={unit[p]}\n" for p in wanted if p in unit))
+        if "ActiveState" in argv:
+            if service is None:
+                return CommandResult(1, "", "Failed to connect to bus")
+            return CommandResult(0, f"{service}\n")
+        return CommandResult(1, "", f"unexpected {argv}")
+
+    return run
+
+
+class _Cursor:
+    def __init__(self, conn: _Conn) -> None:
+        self.conn, self.db, self.sql = conn, conn.db, ""
+
+    def __enter__(self) -> _Cursor:
+        return self
+
+    def __exit__(self, *a: Any) -> None:
+        return None
+
+    def execute(self, sql: str, params: Any = None) -> None:
+        self.sql = " ".join(sql.split())
+        with self.db.lock:
+            self.db.log.append(self.sql)
+        self.conn.log.append(self.sql)
+        self.conn.params.append(params)
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return list(self.db.answer(self.sql))
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        rows = self.fetchall()
+        return rows[0] if rows else None
+
+
+class _Conn:
+    """One connection (one transaction): its own statement log, in order."""
+
+    def __init__(self, db: _Db) -> None:
+        self.db, self.autocommit = db, db.autocommit
+        self.log: list[str] = []
+        self.params: list[Any] = []
+
+    def __enter__(self) -> _Conn:
+        return self
+
+    def __exit__(self, *a: Any) -> None:
+        return None
+
+    def cursor(self) -> _Cursor:
+        return _Cursor(self)
+
+
+class _Db:
+    """A PG fake: every statement is logged, per connection too. The archive's newest-verdict
+    probe is answered from ``rows``; any other SELECT by the first scripted needle it
+    contains, else by ``rows`` (the family_run rows)."""
+
+    def __init__(
+        self,
+        rows: list[tuple[Any, ...]] | None = None,
+        scripted: list[tuple[str, list[tuple[Any, ...]]]] | None = None,
+        *,
+        autocommit: bool = False,
+    ) -> None:
+        self.rows, self.scripted = list(rows or []), list(scripted or [])
+        self.autocommit = autocommit
+        self.log: list[str] = []
+        self.connections: list[_Conn] = []
+        self.lock = threading.Lock()
+
+    def answer(self, sql: str) -> list[tuple[Any, ...]]:
+        if sql.startswith("SET "):
+            return []
+        if sql.startswith("SELECT max(verdict_id), count(*) FROM ("):
+            return [(max((r[0] for r in self.rows), default=None), len(self.rows))]
+        return next((rows for needle, rows in self.scripted if needle in sql), self.rows)
+
+    def get_connection(self) -> _Conn:
+        conn = _Conn(self)
+        with self.lock:
+            self.connections.append(conn)
+        return conn
+
+    def connection_running(self, prefix: str) -> _Conn:
+        """The one connection with a statement starting with ``prefix``."""
+        (conn,) = [c for c in self.connections if any(s.startswith(prefix) for s in c.log)]
+        return conn
+
+
+def _run_row(
+    verdict_id: int,
+    as_of: str,
+    judged_by_digest: dict[str, dict[str, Any] | None],
+    *,
+    reason_code: str = "no_promotion",
+    extra: dict[str, Any] | None = None,
+) -> tuple:
+    family = [
+        {
+            "name": _name(d),
+            "challenger": _name(d),
+            "digest": d,
+            "status": "experimental",
+            "on_leaderboard": True,
+            "decision": "no_mean_ic" if j is None else "streak_below_required",
+            "judged": j,
+            "n_scored_rounds": 1,
+            "registered_at": REGISTERED,
+            "deactivated_at": None,
+            "eligible_runs": 1,
+        }
+        for d, j in sorted(judged_by_digest.items())
+    ]
+    detail = {"as_of": as_of, "k": 12, "selected": None, "family": family, **(extra or {})}
+    assert PROBE._shape_problem(detail) is None  # the probe's own validator accepts it
+    return (
+        verdict_id,
+        reason_code,
+        "object",
+        detail,
+        {"bar_digest": PROBE.PINNED_BAR_DIGEST},
+        "2026-10-05 06:44:31+00",
+        f"weekly_run:weather:x:{as_of}:y",
+    )
+
+
+@pytest.fixture()
+def project_root(tmp_path: Path) -> Path:
+    for sub in ("data/research", "data/kill_switches", "models"):
+        (tmp_path / sub).mkdir(parents=True)
+    return tmp_path
+
+
+@pytest.fixture()
+def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The route's three seams: the clock runner, the registry and the archive PG."""
+    box: dict[str, Any] = {
+        "runner": _runner(next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC)),
+        "registry": _Registry(PRE_FIX["b_ch"]),
+        "db": None,
+    }
+    monkeypatch.setattr(rsi, "_clock_runner", lambda: box["runner"])
+    monkeypatch.setattr(rsi, "_registry", lambda root: box["registry"])
+    monkeypatch.setattr(rsi, "_archive_db", lambda: box["db"])
+    return box
+
+
+@pytest.fixture()
+def client(project_root: Path, seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
+    try:
+        from fastapi.testclient import TestClient
+    except ImportError:
+        pytest.skip("fastapi not installed")
+    monkeypatch.setenv("SIBYL_DASHBOARD_AUTH", "off")
+    monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+    from sibyl.monitoring.auth import reload_keys
+    from sibyl.monitoring.ops_dashboard import create_app
+    from sibyl.monitoring.portal_routes import reset_event_bus
+
+    reload_keys()
+    reset_event_bus()
+    # Every GET acquires afresh here; the single-flight TTL has its own test.
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    return TestClient(create_app(project_root))
+
+
+def _write(project_root: Path, state: dict[str, Any]) -> Path:
+    path = project_root / T.WEATHER_VENUE_STATE_PATH
+    path.write_text(json.dumps(state))
+    return path
+
+
+def _get(client: Any) -> dict[str, Any]:
+    res = client.get("/api/portal/rsi/weather")
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def _gate_judged(project_root: Path, registry: Any, digest: str, round_at: str) -> Any:
+    """The gate's own judgement of one θ at one round, read straight from paired_streak."""
+    t = T.WeatherTournament(state_path=project_root / T.WEATHER_VENUE_STATE_PATH)
+    t.trials_registry = registry
+    spec = T.paired_gate_spec(t.PROMOTION_BAR)
+    k, family = t._family_evidence()
+    matrices = {(T._utc_round_at(at) or at): m for at, m in t.state.family_matrices.items()}
+    inputs = [
+        pg.RoundInput(r.round_at, r.ic, r.paired, matrices.get(r.round_at))
+        for r in t.rounds_for(_name(digest))
+        if r.round_at <= round_at
+    ]
+    return pg.paired_streak(
+        inputs,
+        digest=digest,
+        k=k,
+        spec=spec,
+        family_tag=wp.FAMILY_TAG,
+        streak_required=t.PROMOTION_BAR.streak_required,
+        spaced=t._rounds_are_spaced,
+        family_digests=family,
+    )[3]
+
+
+# ---------------------------------------------------------------- registration
+
+
+def test_the_route_is_registered() -> None:
+    from sibyl.monitoring.portal_routes import PAGES, build_router
+
+    paths = {route.path for route in build_router(project_root=Path(".")).routes}
+    assert "/api/portal/rsi/weather" in paths
+    assert PAGES["rsi"] == "rsi.html"
+
+
+# ---------------------------------------------------------------- the three round-1 pins
+
+
+@pytest.mark.parametrize(
+    ("matrix", "crit", "n_pass", "n_live"),
+    [(PRE_FIX, PRE_FIX_CRIT, 0, 12), (G2A, G2A_CRIT, 7, 12)],
+    ids=["pre-fix", "g2a"],
+)
+def test_round_1_crit_is_the_gates_own(
+    client, project_root, seams, matrix, crit, n_pass, n_live
+) -> None:
+    """route == paired_streak's judged == the runbook's matrix_crit == the fixture's pin."""
+    _write(project_root, _state({ROUND1_AT: matrix}))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    (r,) = _get(client)["rounds"]
+    judged = _gate_judged(project_root, seams["registry"], IDENTITY, ROUND1_AT)
+    assert r["crit"] == pytest.approx(crit, abs=1e-9)
+    assert r["crit"] == judged.bound.crit == RESCORE.matrix_crit(matrix, ROUND1_AT)[0]
+    assert (r["n_events"], r["k"], r["method"], r["n_pass"], r["n_judged"], r["n_live"]) == (
+        30,
+        12,
+        "maxstat",
+        n_pass,
+        12,
+        n_live,
+    )
+    assert {t["current"]["coverage"][0] for t in r["thetas"]} == {12}
+    assert r["n_live"] == pg.maxstat_bounds(*_bounds_args(matrix))[2]
+    delta = pg.PAIRED_GATE_V1.delta
+    gaps, control = [], []
+    for t in r["thetas"]:
+        c = t["current"]
+        if c["lb"] is not None:
+            assert c["lb_minus_delta"] == pytest.approx(c["lb"] - delta, abs=1e-12)
+            (control if t["control"] else gaps).append(c["lb_minus_delta"])
+    # LIVE-2: the incumbent's identity copy is the control, never the "best" challenger.
+    assert [t["digest"] for t in r["thetas"] if t["control"]] == [IDENTITY]
+    assert len(set(gaps)) > 1 and r["best_lb_minus_delta"] == max(gaps)
+    if control and control[0] > max(gaps):  # the control would have been "best"
+        assert r["best_lb_minus_delta"] != control[0]
+
+
+#: DESIGN §3e.2's per-θ pin: the pure-market θ's LB on the pre-fix matrix (F10).
+PRE_FIX_MARKET_LB = -10.533415699798283
+
+
+def test_one_thetas_lb_is_pinned_exactly(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    (r,) = _get(client)["rounds"]
+    (market,) = [t for t in r["thetas"] if t["digest12"] == "1cdc8ba5c14a"]
+    assert market["current"]["lb"] == pytest.approx(PRE_FIX_MARKET_LB, abs=1e-12)
+    judged = _gate_judged(project_root, seams["registry"], market["digest"], ROUND1_AT)
+    assert market["current"]["lb"] == judged.bound.lb
+
+
+@pytest.mark.parametrize("matrix", [PRE_FIX, G2A, IDENTITY_RULE], ids=["pre-fix", "g2a", "rule"])
+def test_the_newest_round_equals_the_paired_verdict_snapshot(
+    client, project_root, seams, matrix
+) -> None:
+    """F10: per θ, the newest round's {lb, method, passed, crit} is the snapshot
+    ``_paired_verdict`` itself returns (the θ-now column's source)."""
+    _write(project_root, _state({ROUND1_AT: matrix}))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    (r,) = _get(client)["rounds"]
+    t = T.WeatherTournament(state_path=project_root / T.WEATHER_VENUE_STATE_PATH)
+    t.trials_registry = seams["registry"]
+    spec = T.paired_gate_spec(t.PROMOTION_BAR)
+    for row in r["thetas"]:
+        snap = t._paired_verdict(row["name"], spec).snapshot["judged"]
+        c = row["current"]
+        assert (c["lb"], c["method"], c["passed"], c["crit"]) == (
+            snap["lb"],
+            snap["method"],
+            snap["passed"],
+            snap["crit"],
+        ), row["digest12"]
+
+
+def _bounds_args(matrix: dict[str, Any]) -> tuple[Any, Any, Any]:
+    fm = pg._dated_matrix(pg.parse_matrix(matrix))
+    keys = [e[0] for e in fm.events]
+    spec = pg.PAIRED_GATE_V1
+    idx = pg.bootstrap_indices(
+        pg.bootstrap_seed(wp.FAMILY_TAG, ROUND1_AT, keys, spec), len(keys), spec.n_boot
+    )
+    return fm, idx, spec
+
+
+def test_round_1_under_the_identity_rule(client, project_root, seams) -> None:
+    """#2498's rule: crit 1.949333, 9 of 12 pass, the identity out of the max (11 live θ)."""
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    (r,) = _get(client)["rounds"]
+    other = next(d for d in IDENTITY_RULE["b_ch"] if d != IDENTITY)
+    assert r["crit"] == pytest.approx(IDENTITY_RULE_CRIT, abs=5e-6)
+    assert r["crit"] == _gate_judged(project_root, seams["registry"], other, ROUND1_AT).bound.crit
+    assert r["crit"] == RESCORE.matrix_crit(IDENTITY_RULE, ROUND1_AT)[0]
+    passing = sorted(t["digest12"] for t in r["thetas"] if t["current"]["passed"])
+    assert passing == IDENTITY_RULE_PASS
+    assert r["n_live"] == 11 == pg.maxstat_bounds(*_bounds_args(IDENTITY_RULE))[2]
+    ident = next(t for t in r["thetas"] if t["digest"] == IDENTITY)
+    assert ident["current"]["lb"] is None and "zero se" in ident["current"]["lb_reason"]
+
+
+@pytest.mark.parametrize(
+    ("matrix", "pin", "digest", "event"),
+    # The pre-fix crit is set by its artifact; a value of the identity θ moves it (measured: to
+    # 1437.997). G2a's crit moves on almost any value (θ 0, event 0: to 2.0047).
+    [(PRE_FIX, PRE_FIX_CRIT, IDENTITY, 3), (G2A, G2A_CRIT, sorted(G2A["b_ch"])[0], 0)],
+    ids=["pre-fix", "g2a"],
+)
+def test_a_perturbed_matrix_moves_the_crit(
+    client, project_root, seams, matrix, pin, digest, event
+) -> None:
+    """Must-fail control: one θ value changed (matrix and record alike) moves the crit off the
+    pin, so the pins above can fail."""
+    bumped = copy.deepcopy(matrix)
+    bumped["b_ch"][digest][event] = min(1.0, bumped["b_ch"][digest][event] + 0.05)
+    _write(project_root, _state({ROUND1_AT: bumped}))
+    seams["registry"] = _Registry(bumped["b_ch"])
+    (r,) = _get(client)["rounds"]
+    assert r["method"] == "maxstat"
+    assert abs(r["crit"] - pin) > 1e-3
+    assert r["crit"] == RESCORE.matrix_crit(bumped, ROUND1_AT)[0]
+
+
+# ---------------------------------------------------------------- what the gate falls back to
+
+
+def test_a_bonferroni_fallback_shows_no_crit(client, project_root, seams) -> None:
+    """No matrix for the round: the gate judges by Bonferroni, which has no crit."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}, matrices=False))
+    (r,) = _get(client)["rounds"]
+    assert r["method"] == "bonferroni" and r["has_matrix"] is False
+    assert r["crit"] is None and "Bonferroni" in r["crit_reason"]
+    assert {t["current"]["method"] for t in r["thetas"]} == {"bonferroni"}
+    assert all(t["current"]["crit"] is None for t in r["thetas"])
+
+
+def test_a_degenerate_round_reports_a_null_crit_with_its_reason(
+    client, project_root, seams
+) -> None:
+    """A θ whose gains are one value but for a single event gives bootstrap replicates with zero
+    se: the max-stat crit is +inf, which the route shows as null plus the reason, never a 500."""
+    keys = [f"WX:DAILY_HIGH:2026-10-0{1 + i % 7}:C{i}" for i in range(10)]
+    lumpy = [0.1] * 10
+    lumpy[0] = 0.3
+    other = [0.3 - 0.01 * (i % 3) for i in range(10)]
+    family = sorted(_family())[:2]
+    matrix = {"events": [[k, 0.3, 5] for k in keys], "b_ch": {family[0]: lumpy, family[1]: other}}
+    _write(project_root, _state({ROUND1_AT: matrix}))
+    seams["registry"] = _Registry(family)
+    (r,) = _get(client)["rounds"]
+    assert r["method"] == "maxstat"
+    assert r["crit"] is None and r["crit_reason"] == "non-finite (+inf)"
+    assert all(t["current"]["lb"] is None for t in r["thetas"])
+    assert {t["current"]["lb_reason"] for t in r["thetas"]} == {"non-finite (-inf)"}
+
+
+def test_a_round_whose_thetas_disagree_on_the_crit_shows_none() -> None:
+    """Every θ of a round is judged on one matrix, so they share one crit; if they ever do
+    not, the round shows no crit and names the disagreement rather than picking one."""
+    view = {"method": "maxstat", "detail": "bootstrap-t max-stat over 12 of 12 θ (K=12)"}
+    split = rsi._round_summary([view, view], [1.5, 2.5])
+    assert split["crit"] is None and split["crit_reason"].startswith("θ disagree on the crit")
+    agree = rsi._round_summary([view, view], [1.5, 1.5])  # control
+    assert (agree["crit"], agree["crit_reason"], agree["n_live"]) == (1.5, None, 12)
+
+
+def test_theta_now_is_the_paired_verdicts_snapshot_and_its_floor(
+    client, project_root, seams
+) -> None:
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    rows = _get(client)["thetas"]
+    t = T.WeatherTournament(state_path=project_root / T.WEATHER_VENUE_STATE_PATH)
+    t.trials_registry = seams["registry"]
+    spec = T.paired_gate_spec(t.PROMOTION_BAR)
+    floors = set()
+    for row in rows:
+        v = t._paired_verdict(row["name"], spec)
+        j = v.snapshot["judged"]
+        assert row["code"] == v.code
+        assert (row["judged"]["method"], row["judged"]["passed"], row["judged"]["lb"]) == (
+            j["method"],
+            j["passed"],
+            j["lb"],
+        )
+        floor_code = pg.evidence_floor(v.streak, spec)[1]
+        assert row["g4"]["code"] == floor_code
+        floors.add(floor_code)
+    assert floors - {None}, "no θ has a G4 floor code: this check could not fail"
+
+
+def test_the_registry_unreadable_is_k_unreadable_not_an_error_page(
+    client, project_root, seams
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"] = _Registry(PRE_FIX["b_ch"], broken=True)
+    d = _get(client)
+    assert d["provenance"]["k"] is None and d["provenance"]["registry_error"]
+    assert {t["code"] for t in d["thetas"]} == {"family_count_unreadable"}
+
+
+# ---------------------------------------------------------------- read-only, and honest absence
+
+
+def test_a_missing_state_is_an_error_never_an_empty_list(client, project_root) -> None:
+    d = _get(client)
+    for section in ("rounds", "thetas", "timeline"):
+        assert d[section] == {"error": "weather_v3_state: state file missing"}
+    assert d["provenance"]["state"] == {
+        "source": "weather_v3_state",
+        "path": str(T.WEATHER_VENUE_STATE_PATH),
+        "exists": False,
+    }
+
+
+def test_the_state_file_is_never_written(client, project_root) -> None:
+    path = _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    before = (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns)
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    first = _get(client)
+    second = _get(client)
+    assert (hashlib.sha256(path.read_bytes()).hexdigest(), path.stat().st_mtime_ns) == before
+    assert (
+        first["provenance"]["state"]["sha256"]
+        == before[0]
+        == second["provenance"]["state"]["sha256"]
+    )
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]  # no tmp/backup written
+
+
+# ---------------------------------------------------------------- the archived column
+
+
+def _judged_as_current(round_view: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """An archived ``judged`` per θ equal to the route's current column for the round."""
+    return {
+        t["digest"]: {
+            "round_at": ROUND1_AT,
+            "event_set_sha256": round_view["event_set_sha256"],
+            "n_events": 30,
+            "method": t["current"]["method"],
+            "coverage": t["current"]["coverage"],
+            "lb": t["current"]["lb"],
+            "crit": t["current"]["crit"],
+            "passed": t["current"]["passed"],
+            "code": t["current"]["code"],
+            "mean": t["current"]["mean"],
+        }
+        for t in round_view["thetas"]
+    }
+
+
+def test_the_archive_is_read_read_only_and_a_difference_is_flagged(
+    client, project_root, seams
+) -> None:
+    _write(project_root, _state({ROUND1_AT: G2A}))
+    seams["registry"] = _Registry(G2A["b_ch"])
+    first = _get(client)["rounds"][0]
+    judged = _judged_as_current(first)
+    moved = sorted(judged)[0]
+    judged[moved] = {**judged[moved], "lb": judged[moved]["lb"] - 0.5}
+    seams["db"] = _Db([_run_row(781, ROUND1_AT, judged)])
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    (r,) = _get(client)["rounds"]
+    states = {t["digest"]: t["archive_state"] for t in r["thetas"]}
+    assert states[moved] == "differs"
+    assert {s for d, s in states.items() if d != moved} == {"same"}
+    assert r["differs_from_state"] is True
+    assert r["archived"] == {
+        "verdict_id": 781,
+        "reason_code": "no_promotion",
+        "decided_at": "2026-10-05 06:44:31+00",
+        "state": "archived",
+    }
+    # Two transactions, each READ ONLY: the cheap key probe at acquisition, and the full
+    # archive read only on the recompute.
+    for needle in ("SELECT max(verdict_id), count(*) FROM (", "SELECT verdict_id"):
+        conn = seams["db"].connection_running(needle)
+        assert conn.log[:2] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 10000"]
+        assert conn.log[2].startswith(needle)
+        assert conn.params[2] == (PROBE.PINNED_BAR_DIGEST,)
+
+
+def _g2a_round(client: Any, project_root: Path, seams: dict[str, Any]) -> dict[str, Any]:
+    _write(project_root, _state({ROUND1_AT: G2A}))
+    seams["registry"] = _Registry(G2A["b_ch"])
+    return _get(client)["rounds"][0]
+
+
+@pytest.mark.parametrize("ascending", [False, True], ids=["sql-order", "reversed"])
+def test_the_newest_verdict_of_a_round_wins_in_any_row_order(
+    client, project_root, seams, ascending
+) -> None:
+    """Two writes of round 1: the newer (782) agrees with the current column, the older (781)
+    does not. 782 is shown, whichever order the driver returns the rows in."""
+    first = _g2a_round(client, project_root, seams)
+    same = _judged_as_current(first)
+    moved = sorted(same)[0]
+    older = {**same, moved: {**same[moved], "lb": same[moved]["lb"] - 0.5}}
+    rows = [_run_row(782, ROUND1_AT, same), _run_row(781, ROUND1_AT, older)]
+    seams["db"] = _Db(rows[::-1] if ascending else rows)
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    (r,) = _get(client)["rounds"]
+    assert r["archived"]["verdict_id"] == 782
+    assert {t["archive_state"] for t in r["thetas"]} == {"same"}
+
+
+@pytest.mark.parametrize(
+    ("reason_code", "extra"),
+    [("refused:no_baseline_round", None), ("no_promotion", {"refused": None})],
+    ids=["by-reason-code", "by-null-key"],
+)
+def test_a_refused_run_is_never_read_as_a_run(
+    client, project_root, seams, reason_code, extra
+) -> None:
+    """The probe's tombstone rule (``_refusal``): a ``refused:`` reason_code, or a ``refused``
+    key of any value, beside a PASS-shaped family is a refusal, checked before the shape."""
+    first = _g2a_round(client, project_root, seams)
+    row = _run_row(781, ROUND1_AT, _judged_as_current(first), reason_code=reason_code, extra=extra)
+    seams["db"] = _Db([row])
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    (r,) = _get(client)["rounds"]
+    assert r["archived"]["state"] == "refused"
+    assert r["archived"]["reason_code"] == reason_code  # a bounded identifier: shown
+    assert {t["archive_state"] for t in r["thetas"]} == {"refused"}
+
+
+def _bad_row(verdict_id: int, detail_type: str, detail: Any) -> tuple:
+    return (verdict_id, "no_promotion", detail_type, detail, {}, "2026-10-05 06:44:31+00", "k")
+
+
+@pytest.mark.parametrize(
+    ("bad", "code"),
+    [
+        (_bad_row(783, "string", "{}"), "detail_not_object"),
+        (
+            _bad_row(783, "object", {"as_of": "2026-10-05 06:44:27", "family": []}),
+            "as_of_not_canonical",
+        ),
+    ],
+    ids=["jsonb-string", "non-canonical-as-of"],
+)
+def test_an_unreadable_newest_write_is_listed_never_dropped(
+    client, project_root, seams, bad, code
+) -> None:
+    first = _g2a_round(client, project_root, seams)
+    seams["db"] = _Db([bad, _run_row(781, ROUND1_AT, _judged_as_current(first))])
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    d = _get(client)
+    assert d["provenance"]["archive_unattributed"] == [{"verdict_id": 783, "code": code}]
+    # The probe's own pick_run: a malformed row written after the chosen one is its corrupt row.
+    assert PROBE.pick_run(seams["db"].rows)["corrupt_row"]["verdict_id"] == 783
+    assert d["provenance"]["archive_newest_unreadable"] == {"verdict_id": 783, "code": code}
+    assert d["rounds"][0]["archived"]["verdict_id"] == 781  # history stays readable
+
+
+def test_an_unreadable_older_write_is_listed_but_not_newest(client, project_root, seams) -> None:
+    """Control: the same bad row written BEFORE the readable one is history, not the newest."""
+    first = _g2a_round(client, project_root, seams)
+    rows = [_run_row(781, ROUND1_AT, _judged_as_current(first)), _bad_row(779, "string", "{}")]
+    seams["db"] = _Db(rows)
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    p = _get(client)["provenance"]
+    assert [u["verdict_id"] for u in p["archive_unattributed"]] == [779]
+    assert PROBE.pick_run(rows)["corrupt_row"] is None
+    assert p["archive_newest_unreadable"] is None
+
+
+def test_a_new_archived_verdict_invalidates_the_cache(client, project_root, seams) -> None:
+    """No cache reset between the reads: the newest verdict id is part of the cache key."""
+    first = _g2a_round(client, project_root, seams)
+    judged = _judged_as_current(first)
+    seams["db"] = _Db([_run_row(780, ROUND1_AT, dict.fromkeys(judged))])
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    assert _get(client)["rounds"][0]["archived"]["verdict_id"] == 780
+    seams["db"] = _Db(
+        [_run_row(781, ROUND1_AT, judged), _run_row(780, ROUND1_AT, dict.fromkeys(judged))]
+    )
+    (r,) = _get(client)["rounds"]
+    assert r["archived"]["verdict_id"] == 781
+    assert {t["archive_state"] for t in r["thetas"]} == {"same"}
+
+
+def test_a_newer_verdict_at_the_same_row_count_invalidates_the_cache(
+    client, project_root, seams
+) -> None:
+    """The key carries the newest verdict id, not only the row count: one row replaced by a
+    newer one (same count) is still a new key."""
+    first = _g2a_round(client, project_root, seams)
+    judged = _judged_as_current(first)
+    seams["db"] = _Db([_run_row(780, ROUND1_AT, dict.fromkeys(judged))])
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    assert _get(client)["rounds"][0]["archived"]["verdict_id"] == 780
+    seams["db"] = _Db([_run_row(781, ROUND1_AT, judged)])
+    assert _get(client)["rounds"][0]["archived"]["verdict_id"] == 781
+
+
+def test_a_run_that_judged_nothing_reads_not_judged(client, project_root, seams) -> None:
+    """Row 780's shape: the run's members carry judged null (decision no_mean_ic)."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["db"] = _Db([_run_row(780, ROUND1_AT, dict.fromkeys(PRE_FIX["b_ch"]))])
+    (r,) = _get(client)["rounds"]
+    assert {t["archive_state"] for t in r["thetas"]} == {"not_judged"}
+    assert {t["archived"]["decision"] for t in r["thetas"]} == {"no_mean_ic"}
+    assert r["differs_from_state"] is True
+
+
+def test_pg_unreachable_keeps_the_current_column(client, project_root) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    (r,) = _get(client)["rounds"]
+    assert r["archived"]["state"] == "error" and "PG unreachable" in r["archived"]["error"]
+    assert r["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+
+
+# ---------------------------------------------------------------- the clock, the freeze, the ETA
+
+
+def test_the_numbers_freeze_while_the_round_runs(client, project_root, seams) -> None:
+    path = _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    first = _get(client)
+    assert first["frozen"] is False and first["clock"]["running"] is False
+    path.write_text(json.dumps(_state({ROUND1_AT: G2A})))  # the round rewrites the state mid-run
+    seams["registry"] = _Registry(G2A["b_ch"])
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 19, 6, 50, tzinfo=UTC), service="activating"
+    )
+    mid = _get(client)
+    assert mid["frozen"] is True and mid["clock"]["running"] is True
+    assert mid["rounds"][0]["crit"] == first["rounds"][0]["crit"]
+    seams["runner"] = _runner(next_fire=datetime(2026, 10, 19, 6, 50, tzinfo=UTC))
+    after = _get(client)
+    assert after["frozen"] is False
+    assert after["rounds"][0]["crit"] == pytest.approx(G2A_CRIT, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    ("service", "error"),
+    [
+        ("activating", "round running; no stable snapshot"),
+        (None, "round clock unknown; no stable snapshot"),
+    ],
+    ids=["running", "clock-unknown"],
+)
+def test_a_cold_start_while_frozen_computes_nothing(
+    client, project_root, seams, monkeypatch, service, error
+) -> None:
+    """F1: the freeze fails CLOSED. With the round running, or its clock unreadable, and no
+    stable snapshot yet, the route serves an error and never computes."""
+    calls: list[str] = []
+    monkeypatch.setattr(rsi, "compute_gate", lambda *a, **k: calls.append("compute"))
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC), service=service
+    )
+    d = _get(client)
+    assert d["frozen"] is True
+    assert d["rounds"] == d["thetas"] == {"error": error}
+    assert calls == []
+
+
+def test_the_frozen_page_is_the_snapshot_with_its_own_provenance_and_clock(
+    client, project_root, seams
+) -> None:
+    """F1: frozen numbers carry the provenance they were computed from, and the flip
+    projection uses the clock of that snapshot, not the running round's."""
+    path = _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    stable = _get(client)
+    path.write_text(json.dumps(_state({ROUND1_AT: PRE_FIX})))
+    seams["runner"] = _runner(next_fire=datetime(2026, 10, 19, 6, 50, tzinfo=UTC), service=None)
+    frozen = _get(client)
+    assert (
+        frozen["frozen"] is True and frozen["frozen_reason"] == "the round clock could not be read"
+    )
+    for key in ("state", "cache_key", "computed_at", "acquired_at"):
+        assert frozen["provenance"][key] == stable["provenance"][key], key
+    assert frozen["provenance"]["state"]["sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()
+    flips = {t["digest12"]: t["earliest_flip"]["at"] for t in frozen["thetas"]}
+    assert {flips[d] for d in IDENTITY_RULE_PASS} == {"2026-10-19T06:30:00+00:00"}  # the 10-12 draw
+
+
+def test_the_numbers_are_parsed_from_the_bytes_they_are_hashed_from(
+    client, project_root, seams, monkeypatch
+) -> None:
+    """F2: one read. The state on disk changes after acquisition read it; the numbers and the
+    sha256 shown are both the acquired bytes'."""
+    acquired = json.dumps(_state({ROUND1_AT: G2A})).encode()
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))  # what a second read would see
+    monkeypatch.setattr(rsi, "_read_state_bytes", lambda path: acquired)
+    seams["registry"] = _Registry(G2A["b_ch"])
+    d = _get(client)
+    assert d["rounds"][0]["crit"] == pytest.approx(G2A_CRIT, abs=1e-9)
+    assert d["provenance"]["state"]["sha256"] == hashlib.sha256(acquired).hexdigest()
+
+
+def test_one_acquisition_serves_repeated_and_concurrent_reads(
+    project_root, seams, monkeypatch
+) -> None:
+    """F3: the clock, state, registry and newest-verdict reads run once per TTL, however many
+    callers ask, sequentially or at the same time."""
+    calls: list[str] = []
+    real = rsi.acquire
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        calls.append("acquire")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rsi, "acquire", counting)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rsi._reset_rsi_cache()  # the real TTL
+
+    async def many() -> list[dict[str, Any]]:
+        first = await asyncio.gather(*(rsi.build_rsi_weather(project_root) for _ in range(4)))
+        again = await rsi.build_rsi_weather(project_root)
+        return [*first, again]
+
+    reads = asyncio.run(many())
+    assert calls == ["acquire"]
+    assert {r["provenance"]["cache_key"] for r in reads} == {reads[0]["provenance"]["cache_key"]}
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+
+
+def test_a_slow_gate_read_times_out_and_its_result_serves_the_next_read(
+    project_root, seams, monkeypatch
+) -> None:
+    """F4: the compute is bounded; the timed-out computation keeps running and is awaited by
+    the next read instead of being started twice."""
+    calls: list[str] = []
+    done = threading.Event()
+    real = rsi._gate_sections
+
+    def slow(*args: Any) -> Any:
+        calls.append("compute")
+        time.sleep(0.4)
+        try:
+            return real(*args)
+        finally:
+            done.set()
+
+    monkeypatch.setattr(rsi, "_gate_sections", slow)
+    monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+
+    async def twice() -> tuple[dict[str, Any], dict[str, Any]]:
+        first = await rsi.build_rsi_weather(project_root)
+        assert not done.is_set()  # it timed out while still running
+        while not done.is_set():
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0.05)  # let the worker's result reach its future
+        return first, await rsi.build_rsi_weather(project_root)
+
+    first, second = asyncio.run(twice())
+    assert first["rounds"] == {"error": "timeout: the gate read did not finish in 0 s"}
+    assert second["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+    assert calls == ["compute"]
+
+
+def test_a_registry_status_move_invalidates_the_cache(client, project_root, seams) -> None:
+    """F6: a flip moves a θ's status, not its digest."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    flipped = sorted(PRE_FIX["b_ch"])[0]
+    first = {t["digest"]: t["registry_status"] for t in _get(client)["thetas"]}
+    assert first[flipped] == "experimental"
+    seams["registry"] = _Registry(PRE_FIX["b_ch"], statuses={flipped: "shadow_production"})
+    after = {t["digest"]: t["registry_status"] for t in _get(client)["thetas"]}
+    assert after[flipped] == "shadow_production"
+    assert {s for d, s in after.items() if d != flipped} == {"experimental"}
+
+
+def test_the_gate_reads_the_registry_rows_the_key_hashed(client, project_root, seams) -> None:
+    """F2: one registry read per acquisition. K, the digests and the statuses come from the
+    rows the cache key hashed, never from a second read at compute time."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    d = _get(client)
+    assert seams["registry"].reads == 1
+    assert d["provenance"]["k"] == 12 and d["provenance"]["n_registry_rows"] == 12
+
+
+def test_a_digest_less_family_row_invalidates_the_cache(client, project_root, seams) -> None:
+    """F6: K counts a family row without a digest on its own; the key covers it."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert _get(client)["provenance"]["k"] == 12
+    registry = _Registry(PRE_FIX["b_ch"])
+    plain = registry.list_all
+    extra = SimpleNamespace(
+        model_id="weather_blend_nodigest",
+        domain="weather",
+        version=1,
+        tags=[wp.FAMILY_TAG],
+        metrics={},
+        status="experimental",
+    )
+    registry.list_all = lambda domain=None: [*plain(domain), extra]  # type: ignore[method-assign]
+    seams["registry"] = registry
+    assert _get(client)["provenance"]["k"] == 13
+
+
+def test_computed_at_changes_iff_the_gate_sections_were_recomputed(
+    client, project_root, seams
+) -> None:
+    """The page redraws the rounds table on a new ``computed_at``: a cached or frozen read
+    keeps it, a new state changes it (the end of a freeze then redraws)."""
+    path = _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    first = _get(client)["provenance"]["computed_at"]
+    assert _get(client)["provenance"]["computed_at"] == first  # cached
+    path.write_text(json.dumps(_state({ROUND1_AT: G2A})))
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 19, 6, 50, tzinfo=UTC), service="activating"
+    )
+    assert _get(client)["provenance"]["computed_at"] == first  # frozen
+    seams["runner"] = _runner(next_fire=datetime(2026, 10, 19, 6, 50, tzinfo=UTC))
+    assert _get(client)["provenance"]["computed_at"] != first  # recomputed
+
+
+def test_the_clock_reads_the_timer_draw(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    c = _get(client)["clock"]
+    assert c["source"] == "timer" and c["next_round_source"] == "timer draw"
+    assert c["next_round"] == "2026-10-12T06:49:40+00:00"
+    assert c["straddle"]["last_exit"] == 0 and c["straddle"]["last_exit_meaning"] == "clean"
+
+
+@pytest.mark.parametrize(
+    ("streak", "next_round", "start", "end"),
+    [
+        # Across the 2026-11-01 DST end: Mon 11-02 02:30-03:00 EST is 07:30-08:00Z.
+        (
+            0,
+            datetime(2026, 10, 19, 6, 50, tzinfo=UTC),
+            "2026-11-02T07:30:00+00:00",
+            "2026-11-02T08:00:00+00:00",
+        ),
+        # Still EDT: 02:30-03:00 local is 06:30-07:00Z.
+        (
+            1,
+            datetime(2026, 10, 12, 6, 49, tzinfo=UTC),
+            "2026-10-19T06:30:00+00:00",
+            "2026-10-19T07:00:00+00:00",
+        ),
+        (
+            0,
+            datetime(2026, 10, 12, 6, 49, tzinfo=UTC),
+            "2026-10-26T06:30:00+00:00",
+            "2026-10-26T07:00:00+00:00",
+        ),
+        # One round to go: the timer's own draw, no window.
+        (2, datetime(2026, 10, 19, 6, 50, tzinfo=UTC), "2026-10-19T06:50:00+00:00", None),
+    ],
+    ids=["round-2-failed-across-dst", "round-1-passed", "persisted-zero", "one-to-go"],
+)
+def test_earliest_flip_is_the_timers_window_in_new_york(
+    streak: int, next_round: datetime, start: str, end: str | None
+) -> None:
+    flip = rsi.earliest_flip(streak, 3, next_round)
+    assert (flip["status"], flip["at"], flip["window_end"]) == ("projection", start, end)
+    assert flip["rounds_needed"] == 3 - streak
+
+
+def test_earliest_flip_edges() -> None:
+    assert rsi.earliest_flip(3, 3, None)["status"] == "streak_complete"
+    assert rsi.earliest_flip(0, 3, None) == {
+        "at": None,
+        "window_end": None,
+        "status": "unknown",
+        "rounds_needed": 3,
+        "detail": "the next round's time is unknown",
+    }
+
+
+def _failing_round_2() -> dict[str, Any]:
+    """A round-2 matrix every θ fails: each θ is worse than the incumbent on every event."""
+    events, b_ch = [], {d: [] for d in IDENTITY_RULE["b_ch"]}
+    for i, (key, b, n) in enumerate(IDENTITY_RULE["events"]):
+        day = (datetime.fromisoformat(key.split(":")[2]) + timedelta(days=7)).date().isoformat()
+        events.append([f"WX:DAILY_HIGH:{day}:{key.split(':')[3]}", b, n])
+        for d in b_ch:
+            b_ch[d].append(min(1.0, b + 0.01 * (1 + i % 3)))
+    return {"events": events, "b_ch": b_ch}
+
+
+def test_round_2_failing_resets_every_streak_and_the_flip_moves_to_11_02(
+    client, project_root, seams
+) -> None:
+    """The identity rule passes 9 θ in round 1 (streak 1 → flip 10-19); a round 2 that fails
+    every θ resets every streak, so with the next round on 10-19 the earliest flip is the
+    11-02 round (07:30-08:00Z, past the DST end). The control is never projected."""
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    before = {t["digest12"]: t for t in _get(client)["thetas"]}
+    assert sorted(d for d, t in before.items() if t["streak"] == 1) == IDENTITY_RULE_PASS
+    assert {before[d]["earliest_flip"]["at"] for d in IDENTITY_RULE_PASS} == {
+        "2026-10-19T06:30:00+00:00"
+    }
+
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE, ROUND2_AT: _failing_round_2()}))
+    seams["runner"] = _runner(next_fire=datetime(2026, 10, 19, 6, 51, tzinfo=UTC))
+    d = _get(client)
+    assert [r["round_at"] for r in d["rounds"]] == [ROUND1_AT, ROUND2_AT]
+    assert d["rounds"][1]["n_pass"] == 0
+    assert {t["streak"] for t in d["thetas"]} == {0}
+    flips = {t["digest"]: t["earliest_flip"] for t in d["thetas"]}
+    assert flips.pop(IDENTITY)["status"] == "not_eligible"
+    assert {(f["at"], f["window_end"]) for f in flips.values()} == {
+        ("2026-11-02T07:30:00+00:00", "2026-11-02T08:00:00+00:00")
+    }
+
+
+# ---------------------------------------------------------------- the timeline (F5)
+
+
+def _tombstone(verdict_id: int, as_of: str) -> tuple:
+    """The writer's own refusal tombstone (``WeatherTournament._write_refused_run``)."""
+    detail = {"as_of": as_of, "refused": "no_baseline_round", "detail": "no baseline round"}
+    return (
+        verdict_id,
+        "refused:no_baseline_round",
+        "object",
+        detail,
+        {"bar_digest": PROBE.PINNED_BAR_DIGEST},
+        "2026-10-12 06:50:02+00",
+        f"weekly_run:weather:x:{as_of}:y",
+    )
+
+
+def test_a_refusal_tombstone_is_a_round_in_the_timeline(client, project_root, seams) -> None:
+    """Round 1 scored in the state; round 2 exists only as the archive's refusal tombstone.
+    It is in the timeline as the latest ATTEMPTED round, round 1 stays the latest SCORED."""
+    first = _g2a_round(client, project_root, seams)
+    seams["db"] = _Db(
+        [_tombstone(782, ROUND2_AT), _run_row(781, ROUND1_AT, _judged_as_current(first))]
+    )
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    d = _get(client)
+    r1, r2 = d["rounds"]
+    assert (r1["round_at"], r1["in_state"], r1["archived"]["state"]) == (
+        ROUND1_AT,
+        True,
+        "archived",
+    )
+    assert (r2["round_at"], r2["in_state"], r2["n_judged"]) == (ROUND2_AT, False, 0)
+    assert r2["archived"] == {
+        "verdict_id": 782,
+        "reason_code": "refused:no_baseline_round",
+        "decided_at": "2026-10-12 06:50:02+00",
+        "state": "refused",
+        "refused": "no_baseline_round",
+    }
+    assert {t["current"]["state"] for t in r2["thetas"]} == {"no_record"}
+    assert d["timeline"] == {
+        "latest_attempted": ROUND2_AT,
+        "latest_scored": ROUND1_AT,
+        "newest_in_state": ROUND1_AT,
+        "newest_in_archive": ROUND2_AT,
+        "archive_newer_than_state": True,
+    }
+
+
+def test_the_timeline_without_an_archive_is_the_states(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert _get(client)["timeline"] == {
+        "latest_attempted": ROUND1_AT,
+        "latest_scored": ROUND1_AT,
+        "newest_in_state": ROUND1_AT,
+        "newest_in_archive": None,
+        "archive_newer_than_state": False,
+    }
+
+
+# ---------------------------------------------------------------- redaction (F9), PG guard
+
+
+def test_an_unreadable_state_leaks_no_path(client, project_root, seams, monkeypatch) -> None:
+    def denied(path: Path) -> bytes:
+        raise PermissionError(13, "Permission denied", str(path))
+
+    monkeypatch.setattr(rsi, "_read_state_bytes", denied)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    res = _get(client)
+    body = json.dumps(res)
+    assert str(project_root) not in body and "Permission denied" not in body
+    assert res["rounds"]["error"].startswith("weather_v3_state: state unreadable (internal error")
+
+
+def test_free_text_in_an_archive_row_never_reaches_the_page(client, project_root, seams) -> None:
+    """Refusal reasons, corrupt shapes and malformed as_of values are logged, not served."""
+    first = _g2a_round(client, project_root, seams)
+    secret = "PRIVATE-NOTE operator only"
+    corrupt = _run_row(781, ROUND1_AT, _judged_as_current(first))
+    corrupt[3]["family"][0]["name"] = 7  # a shape problem carrying the row's own text
+    corrupt[3]["family"][0]["judged"] = {"note": secret}
+    rows = [
+        _bad_row(784, "object", {"as_of": f"{secret} 2026", "family": []}),
+        (
+            783,
+            f"refused:{secret}",
+            "object",
+            {"as_of": ROUND2_AT, "refused": secret},
+            {},
+            None,
+            "k",
+        ),
+        corrupt,
+    ]
+    seams["db"] = _Db(rows)
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+    d = _get(client)
+    assert secret not in json.dumps(d)
+    r1, r2 = d["rounds"]
+    assert r1["archived"]["state"] == "corrupt" and r1["archived"]["code"] == "shape_problem"
+    assert r2["archived"]["state"] == "refused" and "refused" not in r2["archived"]
+    assert r2["archived"]["reason_code"] is None
+    assert d["provenance"]["archive_unattributed"] == [
+        {"verdict_id": 784, "code": "as_of_not_canonical"}
+    ]
+
+
+def test_an_autocommit_connection_is_refused(client, project_root, seams) -> None:
+    """SET TRANSACTION would cover only itself on an autocommit connection: refused, and the
+    current column still renders."""
+    seams["db"] = _Db([], autocommit=True)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    d = _get(client)
+    assert d["rounds"][0]["archived"]["state"] == "error"
+    assert d["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+    assert all(c.log == [] for c in seams["db"].connections)  # not one statement ran
+
+
+# ---------------------------------------------------------------- SHOULD items
+
+
+@pytest.mark.parametrize(
+    ("unit", "meaning"),
+    [
+        (_STRADDLE_CLEAN, "clean"),
+        ({**_STRADDLE_CLEAN, "ExecMainStatus": "42"}, "detected and paged"),
+        (
+            {**_STRADDLE_CLEAN, "Result": "exit-code", "ExecMainStatus": "1"},
+            "broken (Result=exit-code, exit 1)",
+        ),
+        # Killed at TimeoutStartSec: the status in the legend, the Result not success.
+        (
+            {**_STRADDLE_CLEAN, "Result": "timeout", "ExecMainStatus": "0"},
+            "broken (Result=timeout, exit 0)",
+        ),
+        ({**_STRADDLE_CLEAN, "ExecMainStartTimestamp": ""}, "never run"),
+        (_NOT_FOUND, "unread"),
+    ],
+    ids=["clean", "paged", "broken", "timeout-exit-0", "never-run", "not-found"],
+)
+def test_the_straddle_reads_result_and_start_not_the_status_alone(
+    client, project_root, seams, unit, meaning
+) -> None:
+    """LIVE-3: Result decides success (SuccessExitStatus=0 42); a unit that never started is
+    not "clean"."""
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC), units={rsi.STRADDLE_SERVICE: unit}
+    )
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert _get(client)["clock"]["straddle"]["last_exit_meaning"] == meaning
+
+
+def test_a_decided_g6_shows_the_note_not_r2_unmeasured(
+    client, project_root, seams, monkeypatch
+) -> None:
+    """FAITH-3: G2-G5 met leaves r2_unmeasured off-round (only the round reads R2)."""
+    real = T.WeatherTournament._paired_verdict
+
+    def g6(self: Any, name: str, spec: Any) -> Any:
+        v = real(self, name, spec)
+        return dataclasses.replace(v, code=pg.R2_UNMEASURED) if name.endswith("1cdc8ba5c14a") else v
+
+    monkeypatch.setattr(T.WeatherTournament, "_paired_verdict", g6)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    notes = {t["digest12"]: t["code_note"] for t in _get(client)["thetas"]}
+    assert notes.pop("1cdc8ba5c14a") == rsi._G6_NOTE
+    assert set(notes.values()) == {None}
+
+
+def test_a_flip_is_projected_only_for_a_theta_that_can_flip(client, project_root, seams) -> None:
+    """FAITH-7: the control, an inactive θ and a held shadow tier are labelled, not projected."""
+    state = _state({ROUND1_AT: IDENTITY_RULE})
+    inactive = _name(IDENTITY_RULE_PASS_DIGESTS[0])
+    state["challengers"][inactive]["active"] = False
+    _write(project_root, state)
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    flips = {t["name"]: t["earliest_flip"] for t in _get(client)["thetas"]}
+    assert flips[_name(IDENTITY)] == {
+        "at": None,
+        "status": "not_eligible",
+        "detail": "the incumbent's identity copy (control): it cannot beat itself",
+    }
+    assert flips[inactive]["detail"] == "inactive in the tournament"
+    holder = SimpleNamespace(
+        model_id="weather_v2_shadow",
+        domain="weather",
+        version=3,
+        tags=[],
+        metrics={},
+        status="shadow_production",
+    )
+    registry = _Registry(IDENTITY_RULE["b_ch"])
+    plain = registry.list_all
+    registry.list_all = lambda domain=None: [*plain(domain), holder]  # type: ignore[method-assign]
+    seams["registry"] = registry
+    held = {t["earliest_flip"]["detail"] for t in _get(client)["thetas"] if not t["control"]}
+    assert held == {
+        "inactive in the tournament",
+        "withheld: the weather shadow tier is held by weather_v2_shadow",
+    }
+
+
+def test_the_round_summary_names_zero_se_and_mixed_methods() -> None:
+    """FAITH-8 and T4, on the summary itself."""
+    zero = {"method": "maxstat", "detail": "", "lb_reason": rsi._ZERO_SE_REASON}
+    assert rsi._round_summary([zero, zero], [])["crit_reason"] == "no θ is live (zero se)"
+    live = {
+        "method": "maxstat",
+        "detail": "bootstrap-t max-stat over 12 of 12 θ",
+        "lb_reason": None,
+    }
+    bonf = {"method": "bonferroni", "detail": "", "lb_reason": None}
+    mixed = rsi._round_summary([live, bonf], [])
+    assert (mixed["method"], mixed["methods"]) == ("mixed", ["bonferroni", "maxstat"])
+    assert mixed["crit_reason"] == "the gate fell back to Bonferroni: no max-stat crit"
+
+
+def test_the_gates_detail_carries_the_live_theta_count_the_route_parses(
+    project_root, seams
+) -> None:
+    """n_live is parsed from the gate's own detail: pin that format on the gate itself."""
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+    judged = _gate_judged(
+        project_root, _Registry(IDENTITY_RULE["b_ch"]), IDENTITY_RULE_PASS_DIGESTS[0], ROUND1_AT
+    )
+    m = rsi._N_LIVE_RE.search(judged.bound.detail)
+    assert m is not None and (int(m.group(1)), int(m.group(2))) == (11, 12)
+
+
+# ---------------------------------------------------------------- provenance
+
+
+def test_provenance_names_the_bar_the_spec_and_k(client, project_root) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    p = _get(client)["provenance"]
+    assert p["bar"]["digest"] == T.WEATHER_PROMOTION_BAR.digest() == PROBE.PINNED_BAR_DIGEST
+    assert p["bar"]["pinned"] is True
+    assert p["bar"]["edge_claim"] == T.WEATHER_PROMOTION_BAR.edge_claim
+    assert p["spec"]["delta"] == pg.PAIRED_GATE_V1.delta and p["k"] == 12
+    assert p["state"]["path"] == str(T.WEATHER_VENUE_STATE_PATH)
+
+
+def test_market_only_thetas_are_marked(client, project_root) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    market = sorted(t["digest12"] for t in _get(client)["thetas"] if t["market_only"])
+    expected = sorted(
+        d[:12] for d, p in _family().items() if p["theta"]["a"] == 0 and d in PRE_FIX["b_ch"]
+    )
+    assert market == expected and "1cdc8ba5c14a" in market

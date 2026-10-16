@@ -41,7 +41,10 @@
                          // audit 2026-06-09: nav advertises these chords but they were never mapped
                          "f": "festina", "t": "sports", "h": "alpha-health", "p": "paper-soak",
                          // NAV-02: paper-trading and prs reassigned to free single-key chords
-                         "b": "paper-trading", "q": "prs" };
+                         "b": "paper-trading", "q": "prs",
+                         // "g g" can never fire (a second g re-arms the prefix): Promotion
+                         // moved to j; RSI (weather v3 → v1.1.1) takes n.
+                         "j": "promotion", "n": "rsi" };
   // Review fix 2026-07-17: max age for _navBreakdownCache before the WS
   // topbar handler treats it as too stale to merge. 5 min = 5 missed 60s
   // polls — past that, persistent poll failure means the cached breakdown
@@ -348,7 +351,7 @@
           s.text = orig.textContent;
           orig.parentNode.replaceChild(s, orig);
         });
-        const PULSE_MIGRATED = new Set(["pulse", "live", "tomorrow", "risk", "promotion", "festina", "paper-trading", "positions", "futures", "strategies", "recommendations", "cicd", "prs", "chatops", "sports", "markets"]);
+        const PULSE_MIGRATED = new Set(["pulse", "live", "tomorrow", "risk", "promotion", "festina", "paper-trading", "positions", "futures", "strategies", "recommendations", "cicd", "prs", "chatops", "sports", "markets", "rsi"]);
         if (!PULSE_MIGRATED.has(page)) {
           const t = document.querySelector("#page-root .page-title");
           if (t && !t.querySelector(".pre-pulse-chip")) {

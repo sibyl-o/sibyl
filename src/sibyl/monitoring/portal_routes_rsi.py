@@ -1,0 +1,1160 @@
+"""The RSI page's route: weather v3 G2 rounds, θ streaks and the round clock (read-only).
+
+``GET /api/portal/rsi/weather`` feeds ``pages/rsi.html``. Every gate number on it is the GATE'S
+OWN judgement, never recomputed here:
+
+- **Current state.** For each θ at each round, ``weather_paired_gate.paired_streak``'s ``judged``
+  (a ``RoundBound``: crit, method, lb, passed) over the θ's records up to that round, built
+  exactly as ``WeatherTournament._paired_verdict`` builds them. The newest round's value is the
+  one ``_paired_verdict`` puts in its snapshot. A round's crit and live-θ count are read off those
+  bounds: no bootstrap, max-stat or bound is computed in this module.
+- **Archived at round time.** The persisted PG ``family_run`` rows' ``judged.*``, read in a READ
+  ONLY transaction through ``scripts/check_v111_weather.py``'s own reader. PG is never rewritten
+  by a re-score, so the two columns can differ, and the page shows both. Rounds only the archive
+  holds (a refusal tombstone) are in the timeline too.
+- **A Bonferroni fallback** (the round's matrix fails ``_matrix_problem``) shows
+  ``method: bonferroni`` and NO crit, exactly as the gate records it.
+
+The route only reads. It never saves the tournament state (a test pins the state's sha256
+across a call), never registers, promotes or retires a θ, and opens PG read-only. Non-finite
+gate values (a degenerate round's crit is +inf) become ``null`` plus a named reason.
+
+Cost and consistency:
+
+- **Acquisition** (the clock, the state's bytes, the registry rows, a cheap newest-verdict
+  probe) runs once per ``ACQUIRE_TTL_S`` for every caller (single-flight).
+- **The freeze fails closed.** While the weekly round service runs, or when the clock cannot
+  be read, nothing is computed: the last stable snapshot is served with its own provenance,
+  or an error when there is none. The round writes the state several times per run.
+- **One set of inputs per number.** The state bytes are hashed and parsed once, the registry
+  rows the gate reads are the rows the cache key hashed, and the provenance served is the
+  provenance the numbers were computed from.
+- **Bounded compute.** The gate work runs in a worker thread with a timeout; a timed-out
+  computation keeps running and its result serves the next request.
+- **Errors are redacted.** Public payloads carry logical source ids and bounded codes; the
+  detail is logged server-side.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import importlib.util
+import logging
+import math
+import re
+import subprocess
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from sibyl.monitoring.cache_helpers import SingleFlightTTL
+from sibyl.monitoring.portal_routes import _safe_error
+
+logger = logging.getLogger(__name__)
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+#: The archive reader the v1.1.1 probe itself uses (M1-M3): loaded from the deployed checkout.
+_PROBE_PATH = _REPO_ROOT / "scripts" / "check_v111_weather.py"
+#: The state's logical id in public payloads (never a filesystem path outside the project).
+STATE_SOURCE = "weather_v3_state"
+CLOCK_TIMEOUT_S = 10.0
+_ARCHIVE_TIMEOUT_MS = 10_000
+#: Every caller within this window shares one acquisition (and so one refresh).
+ACQUIRE_TTL_S = 15.0
+#: A gate computation that takes longer is reported as a timeout (and keeps running).
+COMPUTE_TIMEOUT_S = 30.0
+STRADDLE_TIMER = "sibyl-weather-straddle.timer"
+STRADDLE_SERVICE = "sibyl-weather-straddle.service"
+#: The straddle unit's own exit legend (``SuccessExitStatus=0 42``).
+_STRADDLE_EXIT = {0: "clean", 42: "detected and paged"}
+_N_LIVE_RE = re.compile(r"max-stat over (\d+) of (\d+) θ")
+_ZERO_SE_REASON = "no bound: the gate excluded this θ (zero se)"
+_G6_NOTE = (
+    "not recomputed off-round: the round reads R2 at round time (the archived verdict holds it)"
+)
+#: A short code from an archive row is shown only when it is a bounded identifier.
+_SAFE_CODE_RE = re.compile(r"[a-z0-9_:.-]{1,64}")
+_FROZEN_RUNNING = "round running; no stable snapshot"
+_FROZEN_UNKNOWN = "round clock unknown; no stable snapshot"
+
+#: The gate composite, content-addressed: a new state, registry or archived run is a new key.
+_GATE_CACHE = SingleFlightTTL(ttl_seconds=3600.0)
+_ACQUIRE = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
+#: In-flight gate computations by cache key, with their event loop: a timed-out one is
+#: awaited again by the next request instead of being started twice.
+_COMPUTES: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]] = {}
+_LAST_STABLE: dict[str, Any] | None = None
+_LAST_STABLE_LOCK = threading.Lock()
+_PROBE_MODULE: ModuleType | None = None
+_CODE_SHA: str | None = None
+
+
+def _reset_rsi_cache(*, acquire_ttl_s: float | None = None) -> None:
+    """Test helper — drop every RSI cache and the last stable snapshot (optionally with a
+    different acquisition TTL: a negative one makes every read acquire afresh)."""
+    global _LAST_STABLE, _ACQUIRE
+    _GATE_CACHE.clear()
+    _ACQUIRE = SingleFlightTTL(
+        ttl_seconds=ACQUIRE_TTL_S if acquire_ttl_s is None else acquire_ttl_s
+    )
+    _COMPUTES.clear()
+    with _LAST_STABLE_LOCK:
+        _LAST_STABLE = None
+
+
+# ---------------------------------------------------------------- seams (patched by tests)
+
+
+def _clock_runner() -> Callable[[list[str], float], Any]:
+    """The systemctl runner the round clock is read with (``doctor.probes.units``)."""
+    from sibyl.doctor.probes.units import _default_runner
+
+    return _default_runner
+
+
+def _registry(project_root: Path) -> Any:
+    """The model registry the gate's family count K is read from (PG on gmk)."""
+    from sibyl.models.registry import ModelRegistry
+
+    return ModelRegistry(path=project_root / "models" / "registry.json")
+
+
+def _archive_db() -> Any:
+    """The PG handle for the ``family_run`` archive, or None when PG is unreachable."""
+    from sibyl.monitoring import portal_routes
+
+    return portal_routes._try_pg()
+
+
+def _read_state_bytes(path: Path) -> bytes | None:
+    """The state file's bytes, read ONCE per acquisition (None when it does not exist)."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+# ---------------------------------------------------------------- small helpers
+
+
+def _iso(value: datetime | None) -> str | None:
+    return None if value is None else value.astimezone(UTC).isoformat()
+
+
+def _number(value: Any) -> tuple[float | None, str | None]:
+    """A gate float as (value, None), or (None, reason) when it is missing or non-finite."""
+    if value is None:
+        return None, None
+    v = float(value)
+    if math.isfinite(v):
+        return v, None
+    return None, f"non-finite ({'+inf' if v > 0 else '-inf' if v < 0 else 'nan'})"
+
+
+def _safe_code(value: Any) -> str | None:
+    """A code from an archive row, only when it is a bounded identifier (never free text)."""
+    return value if isinstance(value, str) and _SAFE_CODE_RE.fullmatch(value) else None
+
+
+def _probe() -> ModuleType:
+    """``scripts/check_v111_weather.py``, loaded once (it has no import-time side effects; its
+    ``gather()`` writes ``PGOPTIONS`` and is never called here)."""
+    global _PROBE_MODULE
+    if _PROBE_MODULE is None:
+        spec = importlib.util.spec_from_file_location("_rsi_check_v111_weather", _PROBE_PATH)
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"cannot load {_PROBE_PATH}")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _PROBE_MODULE = module
+    return _PROBE_MODULE
+
+
+def _code_sha() -> str | None:
+    """The dashboard checkout's HEAD (fixed for the process's lifetime: a deploy restarts it)."""
+    global _CODE_SHA
+    if _CODE_SHA is None:
+        try:
+            done = subprocess.run(
+                ["git", "-C", str(_REPO_ROOT), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            _CODE_SHA = done.stdout.strip() if done.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            _CODE_SHA = ""
+    return _CODE_SHA or None
+
+
+def state_path(project_root: Path) -> Path:
+    """The weather v3 state, anchored at the project root (never the cwd)."""
+    from sibyl.research.tournament import WEATHER_VENUE_STATE_PATH
+
+    return project_root / WEATHER_VENUE_STATE_PATH
+
+
+def _state_identity(path: Path, project_root: Path, raw: bytes | None) -> dict[str, Any]:
+    """The identity of the bytes the numbers are computed from: the logical source, the
+    path only when it is inside the project, and the sha256 of exactly those bytes."""
+    ident: dict[str, Any] = {
+        "source": STATE_SOURCE,
+        "path": str(path.relative_to(project_root)) if path.is_relative_to(project_root) else None,
+        "exists": raw is not None,
+    }
+    if raw is None:
+        return ident
+    ident.update(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
+    try:
+        ident["mtime"] = _iso(datetime.fromtimestamp(path.stat().st_mtime, tz=UTC))
+    except OSError:
+        ident["mtime"] = None
+    return ident
+
+
+class _StateBytes:
+    """The state's bytes as the source ``TournamentState.load`` reads (``exists`` and
+    ``read_text``): the gate parses exactly the bytes whose sha256 the page shows."""
+
+    def __init__(self, raw: bytes) -> None:
+        self._raw = raw
+
+    def exists(self) -> bool:
+        return True
+
+    def read_text(self) -> str:
+        return self._raw.decode("utf-8")
+
+
+class _FrozenRegistry:
+    """The weather registry rows read once at acquisition. ``list_all`` is all the gate's
+    ``_family_evidence`` reads, so K, the digests and the cache key all come from one read."""
+
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = list(rows)
+
+    def list_all(self, domain: str | None = None) -> list[Any]:
+        return [r for r in self._rows if domain is None or getattr(r, "domain", None) == domain]
+
+
+class _UnreadableRegistry:
+    """The registry could not be read at acquisition: the gate reports K unreadable."""
+
+    def list_all(self, domain: str | None = None) -> list[Any]:
+        raise RuntimeError("the registry was unreadable at acquisition")
+
+
+@contextmanager
+def _read_only(db: Any) -> Iterator[Any]:
+    """A cursor in ONE READ ONLY transaction with a statement timeout. On an autocommit
+    connection ``SET TRANSACTION`` would cover only itself, so one is refused."""
+    with db.get_connection() as conn:
+        if getattr(conn, "autocommit", False) is True:
+            raise RuntimeError("an autocommit connection cannot hold a READ ONLY transaction")
+        with conn.cursor() as cur:
+            cur.execute("SET TRANSACTION READ ONLY")
+            cur.execute(f"SET LOCAL statement_timeout = {_ARCHIVE_TIMEOUT_MS}")
+            yield cur
+
+
+# ---------------------------------------------------------------- units (read-only verb)
+
+
+def show_unit(
+    runner: Callable[[list[str], float], Any], unit: str, props: tuple[str, ...]
+) -> dict[str, Any]:
+    """One user-scope unit's properties through ``systemctl --user show`` (a read-only verb).
+
+    ``LoadState`` is always read: for a unit the manager does not have, ``show`` answers
+    inactive/dead exactly as for a stopped one, and only ``LoadState=not-found`` tells them
+    apart. A property ``show`` did not answer is listed in ``unread``, never defaulted."""
+    wanted = ("LoadState", *(p for p in props if p != "LoadState"))
+    res = runner(
+        ["systemctl", "--user", "show", unit, f"--property={','.join(wanted)}"], CLOCK_TIMEOUT_S
+    )
+    if getattr(res, "timed_out", False):
+        return {"error": f"systemctl show {unit} timed out"}
+    if res.returncode != 0:
+        return {"error": f"systemctl show {unit} exited {res.returncode}"}
+    out: dict[str, Any] = {}
+    for line in (res.stdout or "").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in wanted:
+            out[key] = value
+    unread = [p for p in wanted if p not in out]
+    if unread:
+        out["unread"] = unread
+    return out
+
+
+# ---------------------------------------------------------------- the projection
+
+
+def earliest_flip(streak: int, required: int, next_round: datetime | None) -> dict[str, Any]:
+    """The earliest round θ could complete its streak, IF it passes every round from
+    ``next_round`` on. A projection from the gate's streak and the clock, never a gate output.
+
+    The round timer is ``Mon 02:30 America/New_York`` plus a random delay: the next round is
+    the timer's own draw, and each later one is advanced in New York wall time and shown as its
+    window (02:30 to 03:00 local), so a round across a DST change keeps its local time. A failed
+    round resets the streak to 0.
+    """
+    from zoneinfo import ZoneInfo
+
+    from sibyl.doctor.probes import weather_straddle as ws
+
+    if streak >= required:
+        return {
+            "at": None,
+            "window_end": None,
+            "status": "streak_complete",
+            "rounds_needed": 0,
+            "detail": "the streak is complete: G4-G6 decide at the next round",
+        }
+    needed = required - streak
+    if next_round is None:
+        return {
+            "at": None,
+            "window_end": None,
+            "status": "unknown",
+            "rounds_needed": needed,
+            "detail": "the next round's time is unknown",
+        }
+    if needed == 1:
+        return {
+            "at": _iso(next_round),
+            "window_end": None,
+            "status": "projection",
+            "rounds_needed": 1,
+            "detail": "1 more passing round: the next one",
+        }
+    local = next_round.astimezone(ZoneInfo(ws.ROUND_TZ))
+    # Aware + timedelta is wall-clock arithmetic for a ZoneInfo zone: the offset is
+    # recomputed for the new local time, so 02:30 stays 02:30 across a DST change.
+    week = local + timedelta(days=ws.ROUND_WINDOW_DAYS * (needed - 1))
+    start = week.replace(
+        hour=ws.ROUND_LOCAL_TIME.hour, minute=ws.ROUND_LOCAL_TIME.minute, second=0, microsecond=0
+    )
+    return {
+        "at": _iso(start),
+        "window_end": _iso(start + ws.ROUND_RANDOMIZED_DELAY),
+        "status": "projection",
+        "rounds_needed": needed,
+        "detail": f"{needed} more passing rounds, from the round at {_iso(next_round)}",
+    }
+
+
+# ---------------------------------------------------------------- the round clock (§4)
+
+
+def read_clock(runner: Callable[[list[str], float], Any], now: datetime) -> dict[str, Any]:
+    """The weekly round's clock and service state, through the straddle probe's own readers."""
+    from sibyl.doctor.probes import weather_straddle as ws
+
+    clock = ws.read_round_clock(runner, CLOCK_TIMEOUT_S, now)
+    service = ws.read_round_service_state(runner, CLOCK_TIMEOUT_S)
+    next_round = clock.scheduled or clock.as_of_earliest
+    return {
+        "scheduled": _iso(clock.scheduled),
+        "as_of_earliest": _iso(clock.as_of_earliest),
+        "as_of_latest": _iso(clock.as_of_latest),
+        "previous_start": _iso(clock.previous_start),
+        "last_trigger": _iso(clock.last_trigger),
+        "source": clock.source,
+        "next_round": _iso(next_round),
+        "next_round_source": "timer draw" if clock.scheduled else "calendar",
+        "service_state": service,
+        "running": service in ws._RUNNING_STATES,
+        "straddle": _read_straddle(runner, ws),
+    }
+
+
+def clock_state(clock: dict[str, Any]) -> str:
+    """``stable`` (the round service's state was read, and it is not running), ``running``,
+    or ``unknown`` (the clock or the service state could not be read)."""
+    if not isinstance(clock, dict) or "error" in clock or clock.get("service_state") is None:
+        return "unknown"
+    return "running" if clock.get("running") is True else "stable"
+
+
+def _read_straddle(runner: Callable[[list[str], float], Any], ws: ModuleType) -> dict[str, Any]:
+    """The #2436 straddle tripwire's timer and its last run: ``Result`` (success covers the
+    unit's ``SuccessExitStatus=0 42``), ``ExecMainStatus`` with the unit's own legend, and when
+    that run started. A unit that never ran has no start time and is not "clean"."""
+    import json
+
+    out: dict[str, Any] = {"timer": STRADDLE_TIMER}
+    res = runner(
+        ["systemctl", "--user", "list-timers", "--all", "-o", "json", STRADDLE_TIMER],
+        CLOCK_TIMEOUT_S,
+    )
+    try:
+        entries = json.loads(res.stdout) if res.returncode == 0 else []
+    except ValueError:
+        entries = []
+    entry = next(
+        (e for e in entries if isinstance(e, dict) and e.get("unit") == STRADDLE_TIMER), None
+    )
+    out["next"] = _iso(ws._instant_usec(entry.get("next"))) if entry else None
+    out["last"] = _iso(ws._instant_usec(entry.get("last"))) if entry else None
+    props = show_unit(
+        runner, STRADDLE_SERVICE, ("Result", "ExecMainStatus", "ExecMainStartTimestamp")
+    )
+    raw = str(props.get("ExecMainStatus", ""))
+    status = int(raw) if raw.lstrip("-").isdigit() else None
+    out["result"] = props.get("Result")
+    out["last_exit"] = status
+    out["last_start"] = props.get("ExecMainStartTimestamp") or None
+    if "error" in props or status is None or out["result"] is None:
+        meaning = "unread"
+    elif not out["last_start"]:
+        meaning = "never run"
+    elif out["result"] == "success" and status in _STRADDLE_EXIT:
+        meaning = _STRADDLE_EXIT[status]
+    else:
+        meaning = f"broken (Result={out['result']}, exit {status})"
+    out["last_exit_meaning"] = meaning
+    return out
+
+
+# ---------------------------------------------------------------- the PG archive (read-only)
+
+
+def read_newest_verdict(db: Any) -> dict[str, Any]:
+    """The cheap cache-key probe: the newest ``family_run`` verdict id and the row count,
+    over exactly the rows the probe's own ``_ROWS_SQL`` selects (READ ONLY)."""
+    probe = _probe()
+    with _read_only(db) as cur:
+        cur.execute(
+            f"SELECT max(verdict_id), count(*) FROM ({probe._ROWS_SQL}) AS family_runs",
+            (probe.PINNED_BAR_DIGEST,),
+        )
+        row = cur.fetchone()
+    return {
+        "max_verdict_id": None if row is None else row[0],
+        "n_rows": None if row is None else row[1],
+    }
+
+
+def read_archive(db: Any) -> dict[str, Any]:
+    """The weekly ``family_run`` rows by round, newest verdict per ``as_of`` (READ ONLY).
+
+    Returns ``{"by_round": {round_at: run}, "max_verdict_id", "unattributed",
+    "newest_unreadable"}``. Each row is judged as the probe judges it: ``_as_object``, the
+    canonical-UTC ``as_of``, then a refusal (by reason_code OR a ``refused`` key, before any
+    shape check: ``_refusal``), then ``_shape_problem``. A run is ``archived`` (with its
+    members), ``refused`` or ``corrupt``. A row whose round cannot be read is listed in
+    ``unattributed`` with a bounded code, never dropped; ``newest_unreadable`` is the probe's
+    own ``pick_run`` corrupt row. Free text from a row (a reason, an ``as_of``) is logged here
+    and never returned.
+    """
+    from sibyl.research.tournament import _utc_round_at
+
+    probe = _probe()
+    with _read_only(db) as cur:
+        cur.execute(probe._ROWS_SQL, (probe.PINNED_BAR_DIGEST,))
+        # Newest verdict first, whatever order the driver returns (the SQL also orders so).
+        rows = sorted(cur.fetchall(), key=lambda row: row[0], reverse=True)
+    by_round: dict[str, dict[str, Any]] = {}
+    unattributed: list[dict[str, Any]] = []
+    for verdict_id, reason_code, detail_type, raw, _bar, decided_at, _key in rows:
+        detail, why = probe._as_object(detail_type, raw)
+        round_at = None
+        code = "detail_not_object"
+        if detail is not None:
+            as_of = detail.get("as_of")
+            if probe._canonical_utc(as_of) is None:
+                code, why = "as_of_not_canonical", f"as_of {as_of!r} is not canonical UTC"
+            else:
+                round_at = _utc_round_at(str(as_of))
+        if round_at is None:
+            logger.warning("rsi: family_run verdict %s unattributed: %s", verdict_id, why)
+            unattributed.append({"verdict_id": verdict_id, "code": code})
+            continue
+        if round_at in by_round:  # rows come newest verdict first
+            continue
+        run: dict[str, Any] = {
+            "verdict_id": verdict_id,
+            "reason_code": _safe_code(reason_code),
+            "decided_at": None if decided_at is None else str(decided_at),
+        }
+        refused = probe._refusal({"reason_code": reason_code}, detail)
+        problem = probe._shape_problem(detail)
+        if refused is not None:
+            logger.info("rsi: family_run verdict %s is a refusal: %s", verdict_id, refused)
+            run.update(state="refused", refused=_safe_code(detail.get("refused")))
+        elif problem is not None:
+            logger.warning("rsi: family_run verdict %s is corrupt: %s", verdict_id, problem)
+            run.update(state="corrupt", code="shape_problem")
+        else:
+            run["state"] = "archived"
+            run["members"] = {
+                m.get("digest"): m
+                for m in detail.get("family", [])
+                if isinstance(m, dict) and m.get("digest")
+            }
+        by_round[round_at] = run
+    corrupt = probe.pick_run(list(rows))["corrupt_row"]
+    codes = {u["verdict_id"]: u["code"] for u in unattributed}
+    return {
+        "by_round": by_round,
+        "max_verdict_id": max((r[0] for r in rows), default=None),
+        "unattributed": unattributed,
+        "newest_unreadable": None
+        if corrupt is None
+        else {
+            "verdict_id": corrupt["verdict_id"],
+            "code": codes.get(corrupt["verdict_id"], "unreadable"),
+        },
+    }
+
+
+def _archived_member(run: dict[str, Any] | None, digest: str, round_at: str) -> dict[str, Any]:
+    from sibyl.research.tournament import _utc_round_at
+
+    if run is None:
+        return {"state": "no_archive"}
+    if run["state"] != "archived":
+        return {"state": run["state"]}  # refused or corrupt
+    member = run["members"].get(digest)
+    if member is None:
+        return {"state": "not_in_run"}
+    judged = member.get("judged")
+    if not isinstance(judged, dict) or _utc_round_at(str(judged.get("round_at"))) != round_at:
+        return {"state": "not_judged", "decision": _safe_code(member.get("decision"))}
+    return {
+        "state": "judged",
+        "method": _safe_code(judged.get("method")),
+        "crit": _as_float(judged.get("crit")),
+        "lb": _as_float(judged.get("lb")),
+        "passed": judged.get("passed") is True,
+        "code": _safe_code(judged.get("code")),
+        "mean": _as_float(judged.get("mean")),
+    }
+
+
+def _as_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        f = float(value)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+# ---------------------------------------------------------------- the gate composite (§1, §2)
+
+
+class StateMissing(RuntimeError):
+    pass
+
+
+def _bound_view(bound: Any, delta: float) -> dict[str, Any]:
+    """One θ's G2 at one round, as the gate judged it (values only renamed, never computed)."""
+    crit, crit_why = _number(bound.crit)
+    lb, lb_why = _number(bound.lb)
+    mean, _ = _number(bound.mean)
+    return {
+        "passed": bool(bound.passed),
+        "code": bound.code,
+        "method": bound.method,
+        "n_events": bound.n_events,
+        "coverage": [bound.n_digests, bound.k],
+        "crit": crit,
+        "crit_reason": crit_why,
+        "lb": lb,
+        "lb_reason": lb_why
+        or (None if bound.lb is not None or bound.method == "none" else _ZERO_SE_REASON),
+        "lb_minus_delta": None if lb is None else lb - delta,
+        "mean": mean,
+        "detail": bound.detail,
+    }
+
+
+def _round_summary(views: list[dict[str, Any]], raw_crits: list[Any]) -> dict[str, Any]:
+    """A round's crit, method and live-θ count, read off its θ's bounds (the gate's own)."""
+    methods = sorted({v["method"] for v in views})
+    out: dict[str, Any] = {"methods": methods}
+    distinct = {repr(c) for c in raw_crits}
+    if not raw_crits:
+        if "bonferroni" in methods:
+            why = "the gate fell back to Bonferroni: no max-stat crit"
+        elif views and all(v["lb_reason"] == _ZERO_SE_REASON for v in views):
+            why = "no θ is live (zero se)"
+        else:
+            why = "no θ was judged by the max-stat at this round"
+        out.update(crit=None, crit_reason=why)
+    elif len(distinct) > 1:
+        out.update(crit=None, crit_reason=f"θ disagree on the crit: {sorted(distinct)}")
+    else:
+        crit, crit_why = _number(raw_crits[0])
+        out.update(crit=crit, crit_reason=crit_why)
+    lives = {m.group(1) for v in views if (m := _N_LIVE_RE.search(v["detail"] or ""))}
+    out["n_live"] = int(next(iter(lives))) if len(lives) == 1 else None
+    out["method"] = methods[0] if len(methods) == 1 else "mixed"
+    return out
+
+
+def _eligibility(
+    name: str,
+    s: dict[str, Any],
+    status: str | None,
+    control: bool,
+    shadow_holders: list[str],
+) -> str | None:
+    """Why θ cannot flip at the next rounds (None when it can): a flip is projected only for
+    an active, unpromoted θ while the weather shadow tier is free."""
+    if control:
+        return "the incumbent's identity copy (control): it cannot beat itself"
+    if s.get("active", True) is False:
+        return "inactive in the tournament"
+    if status in ("shadow_production", "paper_active", "production"):
+        return f"already promoted ({status})"
+    if status == "deprecated":
+        return "retired in the registry"
+    held = [h for h in shadow_holders if h != name]
+    if held:
+        return f"withheld: the weather shadow tier is held by {held[0]}"
+    return None
+
+
+def compute_gate(
+    project_root: Path,
+    raw: bytes | None,
+    registry: Any,
+    archive: dict[str, Any] | None,
+    archive_error: str | None,
+) -> dict[str, Any]:
+    """§1 rounds and §2 θ, from the gate's own read path over the given state bytes and
+    registry rows. Pure reads; runs in a worker thread."""
+    from sibyl.research import tournament as T
+    from sibyl.research import weather_paired_gate as pg
+    from sibyl.research import weather_predictor as wp
+
+    path = state_path(project_root)
+    if raw is None:
+        raise StateMissing("state file missing")
+    t = T.WeatherTournament(state_path=path)
+    # The bytes the provenance hashed, not a second read of the file.
+    t.state = T.TournamentState.load(_StateBytes(raw))  # type: ignore[arg-type]
+    t.trials_registry = registry
+    bar = t.PROMOTION_BAR
+    spec = T.paired_gate_spec(bar)
+    if spec is None:
+        raise RuntimeError(f"bar {bar.version} declares no paired gate")
+    k, family = t._family_evidence()
+    control_digest = wp.predictor_digest(wp.canonical_predictor(1.0, 0.0))
+    matrices = {(T._utc_round_at(at) or at): m for at, m in t.state.family_matrices.items()}
+    thetas = [(n, s) for n, s in sorted(t.state.challengers.items()) if not t._is_baseline(n, s)]
+    records = {n: t.rounds_for(n) for n, _ in thetas}
+    by_round = (archive or {}).get("by_round", {})
+
+    def canon(at: str) -> str:
+        return T._utc_round_at(at) or at
+
+    state_rounds = set(matrices) | {canon(r.round_at) for recs in records.values() for r in recs}
+    round_ats = sorted(state_rounds | set(by_round))
+
+    def theta_meta(name: str, s: dict[str, Any]) -> dict[str, Any]:
+        theta = ((s.get("predictor") or {}).get("theta")) or {}
+        a, b = theta.get("a"), theta.get("b")
+        digest = s.get("predictor_digest")
+        return {
+            "name": name,
+            "digest": digest,
+            "digest12": (digest or "")[:12],
+            "a": a,
+            "b": b,
+            "market_only": a == 0,
+            "control": digest == control_digest,
+        }
+
+    rounds: list[dict[str, Any]] = []
+    for at in round_ats:
+        raw_matrix = matrices.get(at)
+        fm = pg._dated_matrix(pg.parse_matrix(raw_matrix)) if raw_matrix is not None else None
+        keys = [e[0] for e in fm.events] if fm is not None else []
+        run = by_round.get(at)
+        per_theta, views, raw_crits, contest = [], [], [], []
+        for name, s in thetas:
+            digest = s.get("predictor_digest")
+            row = theta_meta(name, s)
+            mine = [r for r in records[name] if canon(r.round_at) <= at]
+            if not digest or not any(canon(r.round_at) == at for r in mine):
+                row.update(
+                    current={"state": "no_record"},
+                    archived=_archived_member(run, digest or "", at),
+                    archive_state="n/a",
+                )
+                per_theta.append(row)
+                continue
+            inputs = [
+                pg.RoundInput(r.round_at, r.ic, r.paired, matrices.get(canon(r.round_at)))
+                for r in mine
+            ]
+            _counted, stop, why, judged = pg.paired_streak(
+                inputs,
+                digest=digest,
+                k=k,
+                spec=spec,
+                family_tag=wp.FAMILY_TAG,
+                streak_required=bar.streak_required,
+                spaced=t._rounds_are_spaced,
+                family_digests=family,
+            )
+            if judged is None or canon(judged.round_at) != at:
+                row["current"] = {"state": "not_judged", "code": stop, "detail": why}
+            else:
+                view = _bound_view(judged.bound, spec.delta)
+                views.append(view)
+                if not row["control"]:
+                    contest.append(view)
+                if judged.bound.method == "maxstat" and judged.bound.crit is not None:
+                    raw_crits.append(judged.bound.crit)
+                row["current"] = {"state": "judged", **view}
+            archived = _archived_member(run, digest, at)
+            row["archived"] = archived
+            row["archive_state"] = _compare(row["current"], archived)
+            per_theta.append(row)
+        summary = _round_summary(views, raw_crits)
+        # The control (the incumbent's identity copy) is never the "best" challenger.
+        lbs = [v["lb_minus_delta"] for v in contest if v["lb_minus_delta"] is not None]
+        rounds.append(
+            {
+                "round_at": at,
+                "in_state": at in state_rounds,
+                "has_matrix": raw_matrix is not None,
+                "matrix_parses": fm is not None,
+                "n_events": len(keys) if fm is not None else None,
+                "event_set_sha256": pg.event_set_sha256(keys)[:16] if keys else None,
+                "k": k,
+                "n_judged": len(views),
+                "n_pass": sum(v["passed"] for v in views),
+                "best_lb_minus_delta": max(lbs) if lbs else None,
+                **summary,
+                "archived": _run_view(run, archive_error),
+                "differs_from_state": any(
+                    r["archive_state"] in ("differs", "not_judged") for r in per_theta
+                ),
+                "thetas": per_theta,
+            }
+        )
+
+    scored = [r["round_at"] for r in rounds if r["n_judged"]]
+    newest_state = max(state_rounds, default=None)
+    newest_archive = max(by_round, default=None)
+    timeline = {
+        "latest_attempted": round_ats[-1] if round_ats else None,
+        "latest_scored": scored[-1] if scored else None,
+        "newest_in_state": newest_state,
+        "newest_in_archive": newest_archive,
+        "archive_newer_than_state": newest_archive is not None
+        and (newest_state is None or newest_archive > newest_state),
+    }
+
+    rows = registry.list_all(domain="weather") if isinstance(registry, _FrozenRegistry) else []
+    shadow_holders = sorted(r.model_id for r in rows if r.status == "shadow_production")
+    statuses = _registry_statuses(registry, wp)
+    theta_now: list[dict[str, Any]] = []
+    for name, s in thetas:
+        row = theta_meta(name, s)
+        status = statuses.get(row["digest"]) if statuses is not None else None
+        row.update(
+            active=s.get("active", True),
+            deactivated_at=s.get("deactivated_at"),
+            registered_at=s.get("registered_at"),
+            registry_status=status,
+        )
+        v = t._paired_verdict(name, spec)
+        judged = v.snapshot.get("judged") if isinstance(v.snapshot, dict) else None
+        _kept, floor_code, floor_detail = pg.evidence_floor(v.streak, spec)
+        row.update(
+            code=v.code,
+            # G2-G5 met: G6 is R2 at round time, which only the round script reads.
+            code_note=_G6_NOTE if v.code == pg.R2_UNMEASURED else None,
+            detail=v.detail,
+            streak=len(v.streak),
+            streak_required=bar.streak_required,
+            streak_rounds=[sr.round_at for sr in v.streak],
+            judged=_snapshot_view(judged, spec.delta),
+            g4={"code": floor_code, "detail": floor_detail},
+            g6=_G6_NOTE,
+            ineligible=_eligibility(name, s, status, row["control"], shadow_holders),
+        )
+        theta_now.append(row)
+
+    return {
+        "rounds": rounds,
+        "thetas": theta_now,
+        "timeline": timeline,
+        "k": k,
+        "n_family_digests": None if family is None else len(family),
+        "control12": control_digest[:12],
+        "bar": {
+            "version": bar.version,
+            "digest": bar.digest(),
+            "edge_claim": bar.edge_claim,
+            "streak_required": bar.streak_required,
+        },
+        "spec": {
+            "version": spec.version,
+            "digest": spec.digest(),
+            "delta": spec.delta,
+            "min_events": spec.min_events,
+            "min_dates": spec.min_dates,
+        },
+    }
+
+
+def _snapshot_view(judged: dict[str, Any] | None, delta: float) -> dict[str, Any] | None:
+    if not isinstance(judged, dict):
+        return None
+    lb, lb_why = _number(judged.get("lb"))
+    crit, crit_why = _number(judged.get("crit"))
+    return {
+        "round_at": judged.get("round_at"),
+        "method": judged.get("method"),
+        "passed": judged.get("passed"),
+        "code": judged.get("code"),
+        "lb": lb,
+        "lb_reason": lb_why,
+        "lb_minus_delta": None if lb is None else lb - delta,
+        "crit": crit,
+        "crit_reason": crit_why,
+        "coverage": judged.get("coverage"),
+        "n_events": judged.get("n_events"),
+    }
+
+
+def _registry_statuses(registry: Any, wp: ModuleType) -> dict[str, str | None] | None:
+    try:
+        rows = wp._family_rows(registry)
+    except Exception:  # noqa: BLE001 — the gate reports K unreadable on its own path
+        logger.warning("rsi: registry family rows unreadable", exc_info=True)
+        return None
+    statuses: dict[str, str | None] = {}
+    for e in rows.values():
+        digest = (e.metrics or {}).get("config_hash")
+        if digest:
+            statuses[str(digest)] = getattr(e, "status", None)
+    return statuses
+
+
+def _same(a: Any, b: Any) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    return float(a) == float(b)
+
+
+def _compare(current: dict[str, Any], archived: dict[str, Any]) -> str:
+    """How the archived judgement compares with the current one (same / differs / not_judged),
+    or the archive's own state when it holds no judgement (refused, corrupt, not_in_run)."""
+    if archived.get("state") != "judged":
+        return str(archived.get("state", "n/a"))
+    if current.get("state") != "judged":
+        return "differs"
+    same = (
+        current["passed"] == archived["passed"]
+        and current["method"] == archived["method"]
+        and _same(current["lb"], archived["lb"])
+        and _same(current["crit"], archived["crit"])
+    )
+    return "same" if same else "differs"
+
+
+def _run_view(run: dict[str, Any] | None, error: str | None) -> dict[str, Any]:
+    if error is not None:
+        return {"state": "error", "error": error}
+    if run is None:
+        return {"state": "no_archive"}
+    out = {k: run[k] for k in ("verdict_id", "reason_code", "decided_at", "state") if k in run}
+    for k in ("refused", "code"):
+        if run.get(k) is not None:
+            out[k] = run[k]
+    return out
+
+
+# ---------------------------------------------------------------- acquisition (single-flight)
+
+
+def _registry_key(rows: list[Any] | None) -> str:
+    """Every gate-relevant registry identity: each weather row's id, version, status and
+    digest. K counts a family row without a digest on its own, and a flip moves a status."""
+    if rows is None:
+        return "registry-unreadable"
+    lines = sorted(
+        "|".join(
+            str(x)
+            for x in (
+                getattr(r, "model_id", None),
+                getattr(r, "version", None),
+                getattr(r, "status", None),
+                (getattr(r, "metrics", None) or {}).get("config_hash"),
+                ",".join(sorted(getattr(r, "tags", None) or [])),
+            )
+        )
+        for r in rows
+    )
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+
+def acquire(
+    project_root: Path, runner: Callable[[list[str], float], Any], now: datetime
+) -> dict[str, Any]:
+    """The cheap reads behind the cache key: the clock first; and, only when the round is
+    not running and the clock was read, the state's bytes, the weather registry rows and the
+    newest ``family_run`` verdict id. The full archive is parsed only on a recompute."""
+    try:
+        clock: dict[str, Any] = read_clock(runner, now)
+    except Exception as exc:  # noqa: BLE001 — an unread clock freezes the page
+        clock = {"error": _safe_error(exc)}
+    acq: dict[str, Any] = {"at": now.isoformat(), "clock": clock, "clock_state": clock_state(clock)}
+    if acq["clock_state"] != "stable":
+        return acq
+    path = state_path(project_root)
+    raw, ident = None, {"source": STATE_SOURCE}
+    try:
+        raw = _read_state_bytes(path)
+        ident = _state_identity(path, project_root, raw)
+    except OSError as exc:
+        ident = {"source": STATE_SOURCE, "error": _safe_error(exc)}
+    rows: list[Any] | None = None
+    registry_error = None
+    try:
+        rows = list(_registry(project_root).list_all(domain="weather"))
+    except Exception as exc:  # noqa: BLE001 — the gate reports K unreadable
+        registry_error = _safe_error(exc)
+    newest, archive_error = None, None
+    try:
+        db = _archive_db()
+        if db is None:
+            archive_error = "PG unreachable: the archived column is not shown"
+        else:
+            newest = read_newest_verdict(db)
+    except Exception as exc:  # noqa: BLE001 — the current column still renders
+        archive_error = _safe_error(exc)
+    acq.update(
+        raw=raw,
+        ident=ident,
+        rows=rows,
+        registry_error=registry_error,
+        newest=newest,
+        archive_error=archive_error,
+        key="|".join(
+            [
+                ident.get("sha256") or ("unreadable" if "error" in ident else "missing"),
+                _registry_key(rows),
+                str((newest or {}).get("max_verdict_id")),
+                str((newest or {}).get("n_rows")),
+                "pg" if newest is not None else "nopg",
+            ]
+        ),
+    )
+    return acq
+
+
+# ---------------------------------------------------------------- the gate sections
+
+
+def _error_sections(message: str, provenance: dict[str, Any] | None) -> dict[str, Any]:
+    err = {"error": message}
+    return {
+        "rounds": err,
+        "thetas": err,
+        "timeline": err,
+        "gate": None,
+        "clock": None,
+        "provenance": provenance or {},
+        "computed_at": None,
+    }
+
+
+def _gate_sections(project_root: Path, acq: dict[str, Any]) -> dict[str, Any]:
+    """§1 and §2 from one acquisition, with the provenance of exactly those inputs. Each
+    failure becomes ``{error}``, never an empty list."""
+    computed_at = datetime.now(UTC).isoformat()
+    archive, archive_error = None, acq["archive_error"]
+    if archive_error is None:
+        try:
+            db = _archive_db()
+            if db is None:
+                archive_error = "PG unreachable: the archived column is not shown"
+            else:
+                archive = read_archive(db)
+        except Exception as exc:  # noqa: BLE001 — the current column still renders
+            archive_error = _safe_error(exc)
+    rows = acq["rows"]
+    provenance = {
+        "state": acq["ident"],
+        "cache_key": acq["key"],
+        "acquired_at": acq["at"],
+        "computed_at": computed_at,
+        "n_registry_rows": None if rows is None else len(rows),
+        "registry_error": acq["registry_error"],
+        "archive_error": archive_error,
+        "archive_max_verdict_id": (archive or {}).get("max_verdict_id"),
+        "archive_unattributed": (archive or {}).get("unattributed"),
+        "archive_newest_unreadable": (archive or {}).get("newest_unreadable"),
+    }
+    registry = _UnreadableRegistry() if rows is None else _FrozenRegistry(rows)
+    if "error" in acq["ident"]:
+        return _error_sections(
+            f"{STATE_SOURCE}: state unreadable ({acq['ident']['error']})", provenance
+        )
+    try:
+        gate = compute_gate(project_root, acq["raw"], registry, archive, archive_error)
+    except StateMissing:
+        return _error_sections(f"{STATE_SOURCE}: state file missing", provenance)
+    except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
+        logger.exception("rsi: gate read failed")
+        return _error_sections(_safe_error(exc), provenance)
+    return {
+        "rounds": gate.pop("rounds"),
+        "thetas": gate.pop("thetas"),
+        "timeline": gate.pop("timeline"),
+        "gate": gate,
+        "clock": acq["clock"],
+        "provenance": provenance,
+        "computed_at": computed_at,
+    }
+
+
+class ComputeTimeout(Exception):
+    pass
+
+
+async def _bounded_compute(project_root: Path, acq: dict[str, Any]) -> dict[str, Any]:
+    """The gate work in a worker thread, awaited for at most ``COMPUTE_TIMEOUT_S``. A
+    computation that times out keeps running; the next request with the same key awaits that
+    same computation (in the same event loop) instead of starting a second."""
+    key = acq["key"]
+    loop = asyncio.get_running_loop()
+    entry = _COMPUTES.get(key)
+    task: asyncio.Future[Any]
+    if entry is None or entry[0] is not loop:
+        task = asyncio.ensure_future(asyncio.to_thread(_gate_sections, project_root, acq))
+        _COMPUTES[key] = (loop, task)
+    else:
+        task = entry[1]
+    for other in [
+        k for k, (lp, t) in _COMPUTES.items() if k != key and (t.done() or lp is not loop)
+    ]:
+        _COMPUTES.pop(other, None)
+    try:
+        result: dict[str, Any] = await asyncio.wait_for(
+            asyncio.shield(task), timeout=COMPUTE_TIMEOUT_S
+        )
+    except TimeoutError:
+        raise ComputeTimeout from None
+    except BaseException:
+        _COMPUTES.pop(key, None)
+        raise
+    _COMPUTES.pop(key, None)
+    return result
+
+
+# ---------------------------------------------------------------- the composite
+
+
+async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) -> dict[str, Any]:
+    """The ``/api/portal/rsi/weather`` composite (``{generated_at, provenance, clock, rounds,
+    thetas, timeline, frozen}``); each section is its own ``{error}`` on failure."""
+    global _LAST_STABLE
+    now = now or datetime.now(UTC)
+    runner = _clock_runner()
+    acq = await _ACQUIRE.get_or_load(
+        "acquire", lambda: asyncio.to_thread(acquire, project_root, runner, now)
+    )
+    out: dict[str, Any] = {"generated_at": now.isoformat(), "clock": acq["clock"], "frozen": False}
+    if acq["clock_state"] == "stable":
+        try:
+            sections = await _GATE_CACHE.get_or_load(
+                acq["key"], lambda: _bounded_compute(project_root, acq)
+            )
+        except ComputeTimeout:
+            sections = _error_sections(
+                f"timeout: the gate read did not finish in {COMPUTE_TIMEOUT_S:.0f} s",
+                {"state": acq["ident"], "cache_key": acq["key"], "acquired_at": acq["at"]},
+            )
+        else:
+            if isinstance(sections["rounds"], list):
+                with _LAST_STABLE_LOCK:
+                    _LAST_STABLE = sections
+        flip_clock = acq["clock"]
+    else:
+        # Fail closed: nothing is computed while the round runs or the clock is unknown.
+        with _LAST_STABLE_LOCK:
+            snapshot = _LAST_STABLE
+        running = acq["clock_state"] == "running"
+        out.update(
+            frozen=True,
+            frozen_reason="the weekly round is running"
+            if running
+            else "the round clock could not be read",
+        )
+        sections = snapshot or _error_sections(
+            _FROZEN_RUNNING if running else _FROZEN_UNKNOWN, None
+        )
+        flip_clock = sections.get("clock") or {}
+
+    gate = sections["gate"] or {}
+    next_round = None
+    if isinstance(flip_clock, dict) and flip_clock.get("next_round"):
+        next_round = datetime.fromisoformat(flip_clock["next_round"])
+    thetas = sections["thetas"]
+    if isinstance(thetas, list):
+        thetas = [
+            {
+                **row,
+                "earliest_flip": earliest_flip(row["streak"], row["streak_required"], next_round)
+                if row.get("ineligible") is None
+                else {"at": None, "status": "not_eligible", "detail": row["ineligible"]},
+            }
+            for row in thetas
+        ]
+    out["rounds"] = sections["rounds"]
+    out["thetas"] = thetas
+    out["timeline"] = sections["timeline"]
+    pinned = _pinned_bar_digest()
+    out["provenance"] = {
+        **sections["provenance"],
+        "bar": {
+            **gate.get("bar", {}),
+            "pinned_digest": pinned,
+            "pinned": gate.get("bar", {}).get("digest") == pinned if gate else None,
+        },
+        "spec": gate.get("spec"),
+        "k": gate.get("k"),
+        "n_family_digests": gate.get("n_family_digests"),
+        "control12": gate.get("control12"),
+        "code_sha": _code_sha(),
+        "served_at": now.isoformat(),
+    }
+    return out
+
+
+def _pinned_bar_digest() -> str | None:
+    try:
+        return str(_probe().PINNED_BAR_DIGEST)
+    except Exception:  # noqa: BLE001 — shown as unknown, never guessed
+        logger.warning("rsi: probe module unreadable", exc_info=True)
+        return None
+
+
+def register_rsi_routes(router: Any, *, Role: Any, require_role: Any, project_root: Path) -> None:
+    """Attach ``GET /api/portal/rsi/weather`` (ANALYST, read-only) to the portal router."""
+
+    @router.get("/api/portal/rsi/weather")
+    async def api_portal_rsi_weather(_role: Role = require_role(Role.ANALYST)) -> dict[str, Any]:
+        try:
+            return await build_rsi_weather(project_root)
+        except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
+            logger.exception("rsi weather composite failed")
+            return {"generated_at": datetime.now(UTC).isoformat(), "error": _safe_error(exc)}

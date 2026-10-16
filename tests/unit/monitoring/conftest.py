@@ -188,6 +188,9 @@ def _reset_portal_hot_caches():
         _pr._reset_measurement_health_cache()
         _pr._reset_crypto_flywheel_cache()
         _ds._reset_units_cache()
+        from sibyl.monitoring import portal_routes_rsi as _rsi
+
+        _rsi._reset_rsi_cache()
     except Exception:
         pass
     yield
@@ -201,6 +204,9 @@ def _reset_portal_hot_caches():
         _pr._reset_measurement_health_cache()
         _pr._reset_crypto_flywheel_cache()
         _ds._reset_units_cache()
+        from sibyl.monitoring import portal_routes_rsi as _rsi
+
+        _rsi._reset_rsi_cache()
     except Exception:
         pass
 

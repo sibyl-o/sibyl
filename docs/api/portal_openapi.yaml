@@ -4545,3 +4545,27 @@ paths:
           content:
             application/json:
               schema: { type: object, additionalProperties: true }
+
+  /api/portal/rsi/weather:
+    get:
+      tags: [portal]
+      summary: RSI page — weather v3 G2 rounds, θ streaks and the round clock (read-only)
+      description: |
+        Feeds `pages/rsi.html` (nav `g n`). Sections, each `{error}` on failure:
+        `provenance`, `clock`, `rounds[]`, `thetas[]`, plus `generated_at` and `frozen`.
+        Every gate number is the gate's own judgement, never recomputed here:
+        `weather_paired_gate.paired_streak`'s `judged` for each θ at each round (the
+        current state the streak reads), beside the persisted PG `family_run`
+        `judged.*` (archived at round time, read in a READ ONLY transaction through
+        `scripts/check_v111_weather.py`'s reader). A Bonferroni fallback shows
+        `method: bonferroni` and no crit. Non-finite values are `null` plus a
+        `*_reason`. Each θ's `earliest_flip` is a projection from the gate's streak
+        and the round clock, not a gate output. Read-only: never writes the
+        tournament state and never promotes; the gate numbers are frozen while the
+        weekly round service runs.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
