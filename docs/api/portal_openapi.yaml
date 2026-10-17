@@ -2162,8 +2162,8 @@ paths:
         unparseable or future anchor: unmeasured). C4 reads both venues' books (paper and
         broker_paper, B1), so the dx checkpoint (`data/dx_paper_alpaca_checkpoint.json`) is
         read. A known halt in any book is day 0; otherwise unreadable checkpoints (the whole
-        read, a book whose checkpoint could not be read, or a row that is not a book: one
-        without `kill_switch_active`) leave C4 unmeasured, `any_halt_active` null, and
+        read, a book whose checkpoint could not be read, or a row that is not a book: not a
+        dict carrying `kill_switch_active`) leave C4 unmeasured, `any_halt_active` null, and
         `c4.reason` names the unread books it has book rows for. "Measured" means PG-visible
         trips (`c4.streak_basis`): it cannot see an OCaml trip a clean shutdown cleared, a
         trip published while the PgEventBus was degraded, or a book with no checkpoint file.

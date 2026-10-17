@@ -6826,7 +6826,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           no row for it). C4 reads both venues' books (B1), so the broker-paper dx
           checkpoint (``data/dx_paper_alpaca_checkpoint.json``) is read. A known halt
           in any book is day 0; otherwise a book whose checkpoint could not be read, or
-          a row that is not a book (one without ``kill_switch_active``), leaves
+          a row that is not a book (not a dict carrying ``kill_switch_active``), leaves
           C4 unmeasured (``reason`` names the unread books it has book rows for).
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
@@ -6863,14 +6863,15 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         states_unread = False
         unread_books: list[str] = []
         try:
-            # read_paper_states() returns one dict per book with a state (a parsed
-            # checkpoint, or a ``state_unreadable`` row), and every one carries
-            # ``kill_switch_active``. A row without it is not a book (a falsy or keyless
-            # row read as a clean one), so the read fails closed.
+            # read_paper_states() returns a list with one dict per book with a state (a
+            # parsed checkpoint, or a ``state_unreadable`` row), and every one carries
+            # ``kill_switch_active``. Anything else (a non-list, a non-dict row, even a
+            # mapping carrying the field, or a dict without it) is not a book read: it
+            # fails the read closed rather than read as a clean book.
             # A halt is a halt on either venue: the broker-paper books (B1: the OCaml dx
             # checkpoint, the Alpaca snapshot) are read too, as Risk and Settings read them.
-            for st in reader.read_paper_states(venues=(PAPER, BROKER_PAPER)) or []:
-                if "kill_switch_active" not in st:  # a non-dict fails this or raises in it
+            for st in reader.read_paper_states(venues=(PAPER, BROKER_PAPER)):
+                if not isinstance(st, dict) or "kill_switch_active" not in st:
                     raise TypeError(f"not a book row: {type(st).__name__}")
                 if st.get("kill_switch_active") is True:
                     any_tripped = True

@@ -13,8 +13,10 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+from collections import ChainMap
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -583,14 +585,31 @@ def test_the_equities_snapshots_constant_block_never_trips_or_unreads_c4(
 # ── panel round 1 (fold 3) ──────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("row", [None, [], "", 0, "corrupt", {}, {"book": "weather_v2"}], ids=repr)
+@pytest.mark.parametrize(
+    "row",
+    [
+        None,
+        [],
+        "",
+        0,
+        "corrupt",
+        "a str naming kill_switch_active",
+        ["kill_switch_active"],
+        {},
+        {"book": "weather_v2"},
+        MappingProxyType({"kill_switch_active": False}),
+        ChainMap({"kill_switch_active": False}),
+    ],
+    ids=repr,
+)
 def test_a_row_that_is_not_a_book_is_unmeasured(
     client, project_root, monkeypatch, row: Any
 ) -> None:
-    """Every row the reader returns carries ``kill_switch_active`` (``_read_book_state``,
-    ``_unknown_book_row`` and ``_unreadable_book_state`` all set it). Anything else is not
-    a book (a falsy or keyless row read as a clean one): the whole read is unmeasured,
-    never ready, and names no book (it has no book row to name)."""
+    """Every row the reader returns is a dict carrying ``kill_switch_active``
+    (``_read_book_state``, ``_unknown_book_row`` and ``_unreadable_book_state`` all build
+    one). Anything else is not a book, even a mapping that carries the field (a falsy,
+    keyless or non-dict row read as a clean one): the whole read is unmeasured, never
+    ready, and names no book (it has no book row to name)."""
     from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
     monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **kw: [row])
@@ -598,6 +617,17 @@ def test_a_row_that_is_not_a_book_is_unmeasured(
     c4 = _clock(client)["c4"]
     assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (None, None, False)
     assert c4["reason"] == "not measured: the book checkpoints could not be read"
+
+
+def test_a_reader_that_returns_no_list_is_unmeasured(client, project_root, monkeypatch) -> None:
+    """A reader returning None (not raising) is not "zero books": it is a read C4 could
+    not trust, never a measured, clean streak over nothing."""
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **kw: None)
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (None, None, False)
 
 
 def test_every_reader_row_carries_the_field_c4_requires(project_root, monkeypatch) -> None:
