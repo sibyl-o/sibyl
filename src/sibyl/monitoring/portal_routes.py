@@ -3715,6 +3715,45 @@ def _kill_switch_history_from_pg() -> tuple[int | None, str | None]:
     return count, last_iso
 
 
+#: A C4 book row's verdict: a known halt, a book read clean, or a row C4 cannot trust.
+C4_HALTED, C4_CLEAN, C4_UNREAD = "halted", "clean", "unread"
+_MISSING = object()
+
+
+def _c4_book_row(st: Any) -> tuple[str, str]:
+    """One ``read_paper_states`` row as C4 reads it: ``(verdict, name)``.
+
+    An ALLOWLIST. Clean only when every field is exactly what the reader writes: a
+    ``dict`` (by type, not a mapping), ``book`` a non-empty str (the book's key), no
+    ``state_unreadable``, ``kill_switch_active`` the bool ``False`` and
+    ``kill_switch_latch`` present and exactly ``False`` (armed) or ``None`` (unknown, e.g.
+    LATCH_UNPERSISTED). A halt is a dict whose
+    ``kill_switch_active`` is the bool ``True`` (the reader writes ``latch is True``; a
+    halt read from an unreadable book's own latch is still a halt). Anything else
+    (another type, a missing key, a non-bool, ``"false"``, ``1``, NaN) is unread.
+    Values are compared by identity: ``1 in (True, False, None)`` is True.
+    """
+    if type(st) is not dict:
+        return C4_UNREAD, f"<{type(st).__name__} row>"
+    book = st.get("book")
+    if type(book) is str and book:
+        name, named = book, True
+    else:
+        name, named = "?", False
+    active = st.get("kill_switch_active", _MISSING)
+    if active is True:
+        return C4_HALTED, name
+    latch = st.get("kill_switch_latch", _MISSING)
+    if (
+        named
+        and active is False
+        and (latch is False or latch is None)
+        and not st.get("state_unreadable")
+    ):
+        return C4_CLEAN, name
+    return C4_UNREAD, name
+
+
 def _kill_switch_events_since(at: datetime) -> tuple[int, str | None] | None:
     """``(n, newest ISO)`` of the ``kill_switch`` events in PG ``sibyl_events`` at or after
     ``at``, read in ONE READ ONLY transaction; None when PG is unreachable or the read fails
@@ -6825,9 +6864,11 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           PgEventBus was degraded, and a book with no checkpoint file (the reader has
           no row for it). C4 reads both venues' books (B1), so the broker-paper dx
           checkpoint (``data/dx_paper_alpaca_checkpoint.json``) is read. A known halt
-          in any book is day 0; otherwise a book whose checkpoint could not be read, or
-          a row that is not a book (not a dict carrying ``kill_switch_active``), leaves
-          C4 unmeasured (``reason`` names the unread books it has book rows for).
+          in any book is day 0; otherwise a row C4 cannot read clean leaves C4
+          unmeasured, and ``reason`` names it. Clean is an allowlist
+          (``_c4_book_row``): a dict, ``book`` a non-empty str, no ``state_unreadable``,
+          ``kill_switch_active`` the bool False and ``kill_switch_latch`` exactly False
+          or None. A result that is not a list fails the whole read.
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
@@ -6864,20 +6905,22 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         unread_books: list[str] = []
         try:
             # read_paper_states() returns a list with one dict per book with a state (a
-            # parsed checkpoint, or a ``state_unreadable`` row), and every one carries
-            # ``kill_switch_active``. Anything else (a non-list, a non-dict row, even a
-            # mapping carrying the field, or a dict without it) is not a book read: it
-            # fails the read closed rather than read as a clean book.
+            # parsed checkpoint, or a ``state_unreadable`` row). Anything else is not a
+            # book read: a non-list fails the whole read, and every row is judged by the
+            # allowlist (_c4_book_row): only a row exactly as the reader writes it is
+            # clean; anything else is unread, by name.
             # A halt is a halt on either venue: the broker-paper books (B1: the OCaml dx
             # checkpoint, the Alpaca snapshot) are read too, as Risk and Settings read them.
-            for st in reader.read_paper_states(venues=(PAPER, BROKER_PAPER)):
-                if not isinstance(st, dict) or "kill_switch_active" not in st:
-                    raise TypeError(f"not a book row: {type(st).__name__}")
-                if st.get("kill_switch_active") is True:
+            rows = reader.read_paper_states(venues=(PAPER, BROKER_PAPER))
+            if type(rows) is not list:
+                raise TypeError(f"read_paper_states returned {type(rows).__name__}")
+            for st in rows:
+                verdict, name = _c4_book_row(st)
+                if verdict == C4_HALTED:
                     any_tripped = True
                     n_triggered += 1
-                elif st.get("state_unreadable"):
-                    unread_books.append(str(st.get("book") or st.get("label") or "?"))
+                elif verdict == C4_UNREAD:
+                    unread_books.append(name)
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("v1_release_clock paper_states read failed: %s", exc)
             states_unread, any_tripped = True, None

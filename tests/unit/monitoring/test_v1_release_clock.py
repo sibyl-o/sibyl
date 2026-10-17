@@ -585,49 +585,140 @@ def test_the_equities_snapshots_constant_block_never_trips_or_unreads_c4(
 # ── panel round 1 (fold 3) ──────────────────────────────────────────────────
 
 
+# ── the allowlist (fold 6): one table of hostile rows, the clean and halted controls ──
+# A row is clean only exactly as the reader writes one (_c4_book_row); every other shape
+# is unread, by name. The real rows' shapes are pinned through the real reader above
+# (test_every_reader_row_carries_the_field_c4_requires, the equities snapshot tests).
+
+_CLEAN: dict[str, Any] = {"book": "b1", "kill_switch_active": False, "kill_switch_latch": False}
+
+
+class _DictSubclass(dict):  # type: ignore[type-arg]
+    pass
+
+
+def _with(**changes: Any) -> dict[str, Any]:
+    row = dict(_CLEAN)
+    for key, value in changes.items():
+        if value is _DROP:
+            row.pop(key)
+        else:
+            row[key] = value
+    return row
+
+
+_DROP = object()
+
+_HOSTILE: list[tuple[str, Any, str]] = [
+    ("none", None, "<NoneType row>"),
+    ("empty-list", [], "<list row>"),
+    ("empty-str", "", "<str row>"),
+    ("zero", 0, "<int row>"),
+    ("str", "corrupt", "<str row>"),
+    ("str-naming-the-field", "a str naming kill_switch_active", "<str row>"),
+    ("list-of-the-field", ["kill_switch_active"], "<list row>"),
+    ("mappingproxy", MappingProxyType(dict(_CLEAN)), "<mappingproxy row>"),
+    ("chainmap", ChainMap(dict(_CLEAN)), "<ChainMap row>"),
+    ("dict-subclass", _DictSubclass(_CLEAN), "<_DictSubclass row>"),
+    ("empty-dict", {}, "?"),
+    ("book-only", {"book": "b1"}, "b1"),
+    ("active-missing", _with(kill_switch_active=_DROP), "b1"),
+    ("active-str-false", _with(kill_switch_active="false"), "b1"),
+    ("active-int-0", _with(kill_switch_active=0), "b1"),
+    ("active-int-1", _with(kill_switch_active=1), "b1"),
+    ("active-none", _with(kill_switch_active=None), "b1"),
+    ("active-nan", _with(kill_switch_active=float("nan")), "b1"),
+    ("latch-missing", _with(kill_switch_latch=_DROP), "b1"),
+    ("latch-str-false", _with(kill_switch_latch="false"), "b1"),
+    ("latch-int-0", _with(kill_switch_latch=0), "b1"),
+    ("latch-nan", _with(kill_switch_latch=float("nan")), "b1"),
+    ("latch-true-but-not-active", _with(kill_switch_latch=True), "b1"),
+    ("state-unreadable", _with(state_unreadable="state unreadable (OSError)"), "b1"),
+    ("book-not-a-str", _with(book=7), "?"),
+]
+
+
+def _rows(monkeypatch: pytest.MonkeyPatch, result: Any) -> None:
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **kw: result)
+
+
+@pytest.mark.parametrize(
+    ("row", "name"), [(r, n) for _, r, n in _HOSTILE], ids=[i for i, _, _ in _HOSTILE]
+)
+def test_a_row_not_read_clean_is_unread_by_name(
+    client, project_root, monkeypatch, row: Any, name: str
+) -> None:
+    """Beside a clean book and a clean anchor, any hostile row leaves C4 unmeasured, never
+    ready, and the reason names it."""
+    _rows(monkeypatch, [dict(_CLEAN, book="b0"), row])
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (None, None, False)
+    assert c4["reason"].endswith(f"book checkpoint(s) not read: {name}")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [dict(_CLEAN)],
+        [_with(kill_switch_latch=None)],
+        [dict(_CLEAN), _with(book="b2", kill_switch_latch=None)],
+        [dict(_CLEAN, positions={}, label="Book 1", venue="paper")],
+        [],
+    ],
+    ids=["armed", "unknown-latch", "both", "with-extra-fields", "no-books"],
+)
+def test_rows_read_clean_keep_the_streak_measured(
+    client, project_root, monkeypatch, rows: list[Any]
+) -> None:
+    """Must-survive: rows exactly as the reader writes them (armed, or an unknown latch
+    such as LATCH_UNPERSISTED) are clean; zero books is the documented blind spot."""
+    _rows(monkeypatch, rows)
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (False, True, True)
+
+
 @pytest.mark.parametrize(
     "row",
     [
-        None,
-        [],
-        "",
-        0,
-        "corrupt",
-        "a str naming kill_switch_active",
-        ["kill_switch_active"],
-        {},
-        {"book": "weather_v2"},
-        MappingProxyType({"kill_switch_active": False}),
-        ChainMap({"kill_switch_active": False}),
+        _with(kill_switch_active=True, kill_switch_latch=True),
+        _with(kill_switch_active=True, state_unreadable="state unreadable (OSError)"),
     ],
-    ids=repr,
+    ids=["halted", "halted-from-an-unreadable-books-own-latch"],
 )
-def test_a_row_that_is_not_a_book_is_unmeasured(
-    client, project_root, monkeypatch, row: Any
-) -> None:
-    """Every row the reader returns is a dict carrying ``kill_switch_active``
-    (``_read_book_state``, ``_unknown_book_row`` and ``_unreadable_book_state`` all build
-    one). Anything else is not a book, even a mapping that carries the field (a falsy,
-    keyless or non-dict row read as a clean one): the whole read is unmeasured, never
-    ready, and names no book (it has no book row to name)."""
-    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+def test_a_halted_row_is_day_zero(client, project_root, monkeypatch, row: Any) -> None:
+    """A dict whose ``kill_switch_active`` is the bool True is a halt, beside a hostile
+    row too: day 0, never ready (the hostile row is still named)."""
+    _rows(monkeypatch, [row, "corrupt"])
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["n_triggered"]) == (
+        True,
+        0,
+        False,
+        1,
+    )
+    assert c4["reason"].endswith("book checkpoint(s) not read: <str row>")
 
-    monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **kw: [row])
+
+@pytest.mark.parametrize(
+    "result",
+    [None, (dict(_CLEAN),), {"b1": dict(_CLEAN)}, iter([dict(_CLEAN)]), "rows"],
+    ids=["none", "tuple", "dict", "iterator", "str"],
+)
+def test_a_result_that_is_not_a_list_is_unmeasured(
+    client, project_root, monkeypatch, result: Any
+) -> None:
+    """``read_paper_states`` returns a list. Anything else (even an iterable of clean
+    rows) fails the whole read: unmeasured, and no book is named."""
+    _rows(monkeypatch, result)
     _clean_anchor(project_root, monkeypatch)
     c4 = _clock(client)["c4"]
     assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (None, None, False)
     assert c4["reason"] == "not measured: the book checkpoints could not be read"
-
-
-def test_a_reader_that_returns_no_list_is_unmeasured(client, project_root, monkeypatch) -> None:
-    """A reader returning None (not raising) is not "zero books": it is a read C4 could
-    not trust, never a measured, clean streak over nothing."""
-    from sibyl.monitoring.ops_dashboard import DashboardDataReader
-
-    monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **kw: None)
-    _clean_anchor(project_root, monkeypatch)
-    c4 = _clock(client)["c4"]
-    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (None, None, False)
 
 
 def test_every_reader_row_carries_the_field_c4_requires(project_root, monkeypatch) -> None:
