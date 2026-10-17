@@ -45,6 +45,7 @@ _SECTION_PREFIXES: list[tuple[str, str]] = [
     # Live page
     ("/api/portal/halts/", "live"),
     ("/api/portal/units/failed", "live"),
+    ("/api/portal/incidents/", "live"),  # INC: Live's system health (Tomorrow reads it too)
     ("/api/portal/risk-gates", "live"),
     ("/api/portal/handler-errors", "live"),
     # Festina (two distinct prefix families)

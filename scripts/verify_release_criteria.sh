@@ -622,10 +622,16 @@ check_c12() {
         record C12 SKIP "production-evidence checks skipped ($NO_REMOTE_WHY)"
         return
     fi
-    local halts shadow
-    halts=$(remote_portal_get /api/portal/halts/active | jq -r '.count' 2>/dev/null)
-    if [ -z "$halts" ] || [ "$halts" = "null" ]; then
+    local halts halts_body shadow
+    halts_body=$(remote_portal_get /api/portal/halts/active)
+    if [ -z "$halts_body" ]; then
         record C12 SKIP "$REMOTE_HOST halts/active unreachable ($REMOTE_VIA/curl/auth)"
+        return
+    fi
+    halts=$(printf '%s' "$halts_body" | jq -r '.count' 2>/dev/null)
+    if [ -z "$halts" ] || [ "$halts" = "null" ]; then
+        # The route answered but could not read the halts (INC: it fails closed, count null).
+        record C12 SKIP "$REMOTE_HOST halts unreadable (count null)"
         return
     fi
     # Count rendered table BODY rows (rich body border '│'; the header row uses

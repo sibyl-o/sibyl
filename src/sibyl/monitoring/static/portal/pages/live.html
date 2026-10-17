@@ -74,7 +74,7 @@
     </div>
   </div>
 
-  <!-- 3 · SYSTEM HEALTH (triaged: incidents → services → batch) -->
+  <!-- 3 · SYSTEM HEALTH (triaged: kill-switch halts → open incidents → services → batch) -->
   <div>
     <div class="pu-eyebrow">3 · System health
       <span class="note" id="live-health-summary">…</span>
@@ -160,9 +160,9 @@
   // Cross-section cache so the hero verdict can fuse halts + risk-gates + units
   // that arrive in different render calls. Read-only snapshot, never authoritative
   // for the individual sections — it only drives the top-of-page verdict pill.
-  const _verdict = { halts: null, tripped: null, filtering: 0, services: null, nav: null, dayPnl: null,
-    realized: null, spark: null, paperPct: null, paperCents: null, liveCents: null,
-    brokerPaperCents: null };
+  const _verdict = { halts: null, haltsError: null, tripped: null, filtering: 0, services: null,
+    incidents: null, nav: null, dayPnl: null, realized: null, spark: null, paperPct: null,
+    paperCents: null, liveCents: null, brokerPaperCents: null };
 
   App.pages.live = function (root) {
     // Paint the READING hero synchronously — no section is ever silently blank
@@ -210,7 +210,9 @@
   App.pages.live.teardown = function () {
     // Reset the verdict cache so a Live->X->Live re-entry starts in READING
     // instead of replaying the prior visit's fused verdict (panel note).
-    _verdict.halts = null; _verdict.tripped = null; _verdict.filtering = 0; _verdict.services = null;
+    _verdict.halts = null; _verdict.haltsError = null; _verdict.tripped = null;
+    _verdict.filtering = 0; _verdict.services = null; _verdict.incidents = null;
+    retireVisit();  // a read still in flight from this visit never paints the next one
     if (App.pages.live._healthTimer) { clearInterval(App.pages.live._healthTimer); App.pages.live._healthTimer = null; }
     if (App.pages.live._recsTimer) { clearInterval(App.pages.live._recsTimer); App.pages.live._recsTimer = null; }
     if (App.pages.live._ksHandler) { App.off("kill_switch_change", App.pages.live._ksHandler); App.pages.live._ksHandler = null; }
@@ -222,16 +224,23 @@
   // falls back to that section's own individual loadXxx(). On a TOTAL composite
   // failure, every loadXxx() runs (the pre-A1 behaviour).
   async function bootComposite() {
+    // The health generation this composite started under (INC): if a newer health read starts
+    // while it is in flight (a kill_switch_change, the clear-halt button, the 30 s poll), its
+    // health sections are older than that read and are dropped, never painted over it.
+    const healthGen = _healthGen;
+    const healthStands = () => _visit.alive && _healthGen === healthGen;
     let data;
     try {
       data = await App.fetchJSON("/api/portal/live");
     } catch (err) {
+      if (!_visit.alive) return;
       console.warn("live composite fetch failed, falling back to individual loads:", err);
-      loadStats(); loadTraders(); loadSystemHealth(); loadPortfolioGreeks();
+      loadStats(); loadTraders(); if (healthStands()) loadSystemHealth(); loadPortfolioGreeks();
       loadDxLive(); loadIPCFeeds(); loadBrokerStatus(); loadGates();
       loadHeartbeats(); loadRecs();
       return;
     }
+    if (!_visit.alive) return;  // a torn-down visit's composite paints nothing
     // Per-section dispatch with per-section fallback. A section is "bad" when
     // its key is absent or carries an {error} marker — then re-fetch just it.
     const bad = (sec) => !data[sec] || data[sec].error;
@@ -243,8 +252,10 @@
       renderStats({ trading: data.trading, risk: data.risk, recs: data.recommendations, navData: data.nav });
     }
     if (bad("trading")) loadTraders(); else renderTraders(data.trading);
-    if (bad("halts_active") || bad("units_failed")) loadSystemHealth();
-    else renderSystemHealth({ haltsResp: data.halts_active, unitsResp: data.units_failed });
+    // Each health read the composite answered stands; only a bad one is fetched again, so a
+    // real halt never gives way to a fallback body (INC).
+    const good = (sec) => (bad(sec) ? null : data[sec]);
+    if (healthStands()) loadSystemHealth({ halts: good("halts_active"), units: good("units_failed"), inc: good("incidents_open") });
     if (bad("portfolio_greeks")) loadPortfolioGreeks(); else renderPortfolioGreeks(data.portfolio_greeks);
     if (bad("dx_live")) loadDxLive(); else renderDxLive(data.dx_live);
     if (bad("ipc")) loadIPCFeeds(); else renderIPCFeeds(data.ipc);
@@ -256,40 +267,69 @@
 
   // ───────── hero verdict ─────────
   // Fuses the money hero (NAV + day P&L) with the trading-cleanliness signals
-  // (active halts, tripped risk gates, down services). One question:
-  // "is the book making money and trading cleanly right now?"
+  // (kill-switch halts, tripped risk gates, open incidents, down services). One
+  // question: "is the book making money and trading cleanly right now?"
   // Verdict tiers by severity:
   //   BREACH  (red)   — any active halt OR any tripped risk gate.
-  //   DEGRADED(orange)— no breach but a genuine service is down.
-  //   TRADING CLEAN(cyan) — nothing halted/tripped/down.
+  //   DEGRADED(orange)— no breach, but a genuine service is down, a critical
+  //                     incident is open, or the halts or incidents were unreadable.
+  //   READING (grey)  — no breach and nothing degraded yet, but the incidents read
+  //                     is still in flight (it never holds back BREACH or DEGRADED).
+  //   TRADING CLEAN(cyan) — nothing halted/tripped/down, and the incidents table
+  //                     was read and holds no open critical incident.
   // All three signals are honest: a green *pill* is never used (ADR-021 —
   // none of this NAV is live-confirmed alpha), so "clean" renders cyan.
+  //
+  // Pure: the fused signals in, the verdict out. Panel blocker (PR #1273
+  // review): READING is an || — with && a partial payload (health resolved,
+  // gates in flight) short-circuits past READING and can render TRADING CLEAN
+  // while a tripped gate is still loading. INC: v.incidents is null while its read is in
+  // flight; crit is null when the incidents were unreadable (or carried no count), and only
+  // crit === 0 is clean (an unread table never is).
+  function heroVerdict(v) {
+    if (v.halts == null || v.tripped == null) {
+      return { state: "READING…", sub: "gathering halts and risk gates", cls: "mute" };
+    }
+    const inc = v.incidents;
+    const crit = inc == null ? undefined : typeof inc.critical === "number" ? inc.critical : null;
+    const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+    if ((v.halts || 0) > 0 || (v.tripped || 0) > 0) {
+      const bits = [];
+      if (v.halts) bits.push(plural(v.halts, "halt"));
+      if (v.tripped) bits.push(plural(v.tripped, "gate") + " tripped");
+      if (v.cutouts) bits.push(v.cutouts + " cut out");
+      if (crit > 0) bits.push(plural(crit, "critical incident") + " open");
+      return { state: "BREACH", sub: bits.join(" · ") + " — trading is NOT clean", cls: "fail" };
+    }
+    // The copy trader's daily-loss cutout is a halt, never a BREACH by itself (K1+K2
+    // fold-2). What else needs eyes is still said beside it (incidents only once read).
+    if ((v.cutouts || 0) > 0) {
+      const bits = [plural(v.cutouts, "book") + " halted by a daily-loss cutout (stays until manually reset)"];
+      if (v.services) bits.push(plural(v.services, "service") + " down");
+      if (inc != null && crit === null) bits.push("incidents unreadable");
+      else if (inc != null && crit !== 0) bits.push(plural(crit, "critical incident") + " open");
+      return { state: "HALTED (CUTOUT)", sub: bits.join(" · "), cls: "warn" };
+    }
+    if ((v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError) {
+      const bits = [];
+      if (v.services) bits.push(plural(v.services, "service") + " down");
+      if (inc != null && crit === null) bits.push("incidents unreadable");
+      else if (inc != null && crit !== 0) bits.push(plural(crit, "critical incident") + " open");
+      if (v.haltsError) bits.push("halts unreadable");
+      // "book unhalted" only when the halts were read (0 of them).
+      const tail = v.haltsError ? " — needs eyes" : " — book unhalted, needs eyes";
+      return { state: "DEGRADED", sub: bits.join(" · ") + tail, cls: "warn" };
+    }
+    if (inc == null) {
+      return { state: "READING…", sub: "no halts · no latched gates · services up · incidents loading", cls: "mute" };
+    }
+    return { state: "TRADING CLEAN", sub: "no halts · no latched gates · no critical incidents · services up", cls: "ok" };
+  }
   function renderHero() {
     const mount = document.getElementById("live-hero");
     if (!mount) return;
-    const halts = _verdict.halts, tripped = _verdict.tripped, services = _verdict.services;
-    let state, sub, cls, dotCls;
-    // Panel blocker (PR #1273 review): must be || — with && a partial payload
-    // (health resolved, gates in flight) short-circuits past READING and can
-    // render TRADING CLEAN while a tripped gate is still loading.
-    if (halts == null || tripped == null) {
-      state = "READING…"; sub = "gathering halts + risk-gate state"; cls = "mute"; dotCls = "mute";
-    } else if ((halts || 0) > 0 || (tripped || 0) > 0) {
-      const bits = [];
-      if (halts) bits.push(halts + " halt" + (halts === 1 ? "" : "s"));
-      if (tripped) bits.push(tripped + " gate" + (tripped === 1 ? "" : "s") + " tripped");
-      if (_verdict.cutouts) bits.push(_verdict.cutouts + " cut out");
-      state = "BREACH"; sub = bits.join(" · ") + " — trading is NOT clean"; cls = "fail"; dotCls = "fail";
-    } else if ((_verdict.cutouts || 0) > 0) {
-      state = "HALTED (CUTOUT)";
-      sub = _verdict.cutouts + " book" + (_verdict.cutouts === 1 ? "" : "s") + " halted by a daily-loss cutout (stays until manually reset)";
-      cls = "warn"; dotCls = "warn";
-    } else if ((services || 0) > 0) {
-      state = "DEGRADED"; sub = services + " service" + (services === 1 ? "" : "s") + " down — book unhalted, infra needs eyes";
-      cls = "warn"; dotCls = "warn";
-    } else {
-      state = "TRADING CLEAN"; sub = "no halts · no latched gates · services up"; cls = "ok"; dotCls = "ok";
-    }
+    let { state, sub, cls } = heroVerdict(_verdict);
+    const dotCls = cls;
     // A gate FILTERING signals (per-signal rejections) is not a breach: say so beside
     // the verdict instead of flipping it (K1, live-10).
     if (_verdict.filtering) sub += " · " + _verdict.filtering + " gate" + (_verdict.filtering === 1 ? "" : "s") + " filtering";
@@ -377,9 +417,9 @@
         dayPnl = App.computeDayPnlCents(Array.isArray(trading) ? trading : []);
       }
       // Snapshot for the hero verdict — the MONEY half only. The trading-clean
-      // half (active halts, tripped gates, down services) is owned exclusively by
-      // renderSystemHealth (halts_active) and renderGates so the verdict pill
-      // always agrees with the incidents/gates sections shown below it; this path
+      // half (active halts, tripped gates, open incidents, down services) is owned
+      // exclusively by renderSystemHealth (halts_active, incidents_open) and renderGates
+      // so the verdict pill always agrees with the health/gates sections below it; this path
       // deliberately does NOT feed _verdict.halts (the /api/risk kill_switches
       // count and /api/portal/halts/active can legitimately disagree).
       _verdict.nav = nav; _verdict.dayPnl = dayPnl; _verdict.realized = realized;
@@ -473,18 +513,50 @@
       title: "ADR-021 scoreboard trust invariants — plumbing trust, not a trading breach. Open Soak (g p) for detail." }));
   }
 
-  // ───────── 3 · system health (triaged: incidents → services → batch) ─────────
+  // ───────── 3 · system health (triaged: halts → incidents → services → batch) ─────────
   function bootSystemHealth() { return loadSystemHealth(); }
-  async function loadSystemHealth() {
+  // Each poll is a generation: a late answer from an older poll never repaints over a newer
+  // one (INC). `have` carries the reads the composite already answered.
+  let _healthGen = 0;
+  // Each visit (one run of this script: the router runs it afresh on every visit) is a token.
+  // Teardown retires it, and a retired visit's late read never paints, even after bumping its
+  // own generation (INC).
+  const _visit = { alive: true };
+  function retireVisit() {
+    _visit.alive = false;
+    _healthGen++;
+  }
+  // A read that never answers is an error after `ms`, never an endless "loading" (INC). The
+  // timer is cleared once the race settles.
+  function timeboxed(read, ms, what) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(what + " timed out after " + ms / 1000 + " s")), ms);
+    });
+    return Promise.race([read, timeout]).finally(() => clearTimeout(timer));
+  }
+  async function loadSystemHealth(have = {}) {
+    const gen = ++_healthGen;
+    const current = () => _visit.alive && gen === _healthGen;
     const mount = document.getElementById("live-health-mount");
     if (mount && !mount.firstChild) App.renderLoading(mount, "loading health…");
+    // A failed read is an error, never an empty list: an unread source is never "clean".
+    const why = (e) => String((e && e.message) || e);
+    const read = (got, url, onError) => (got ? Promise.resolve(got) : App.fetchJSON(url).catch(onError));
+    const incRead = have.inc ? Promise.resolve(have.inc)
+      : timeboxed(App.fetchJSON("/api/portal/incidents/open"), 20000, "the incidents read").catch((e) => ({ error: why(e) }));
     const [haltsResp, unitsResp] = await Promise.all([
-      App.fetchJSON("/api/portal/halts/active").catch(() => ({ halts: [] })),
-      App.fetchJSON("/api/portal/units/failed").catch(() => ({ units: [] })),
+      read(have.halts, "/api/portal/halts/active", (e) => ({ halts: [], error: why(e) })),
+      read(have.units, "/api/portal/units/failed", () => ({ units: [] })),
     ]);
-    renderSystemHealth({ haltsResp, unitsResp });
+    if (!current()) return;
+    // The halts and the services render now; the incidents augment them when they land.
+    if (!have.inc) renderSystemHealth({ haltsResp, unitsResp, incResp: undefined });
+    const incResp = await incRead;
+    if (!current()) return;
+    renderSystemHealth({ haltsResp, unitsResp, incResp });
   }
-  function renderSystemHealth({ haltsResp, unitsResp }) {
+  function renderSystemHealth({ haltsResp, unitsResp, incResp }) {
     const mount = document.getElementById("live-health-mount");
     const summary = document.getElementById("live-health-summary");
     if (!mount) return;
@@ -492,44 +564,65 @@
     // Subsequent 30s refreshes overwrite in-place with real content.
     if (!mount.firstChild) App.renderLoading(mount, "loading health…");
     try {
-      const incidents = haltsResp.halts || [];
+      // Kill-switch halts are halts. Incidents are the incidents table's open rows
+      // (the system of record, /api/portal/incidents/open): an unread table, or one
+      // answered without a count, is an error, never zero. incResp undefined: loading.
+      const halts = haltsResp.halts || [];
+      const haltsErr = haltsResp.error || haltsResp.available === false
+        ? String(haltsResp.error || "halts unavailable") : null;
+      const incLoading = incResp === undefined;
+      const incErr = incLoading ? null
+        : !incResp || incResp.error ? String((incResp && incResp.error) || "no response")
+        : typeof incResp.n_open !== "number" ? "no count in the response" : null;
+      const incidents = incLoading || incErr ? [] : (incResp.incidents || []);
+      const sev = incLoading || incErr ? {} : (incResp.by_severity || {});
+      const nOpen = incLoading || incErr ? null : incResp.n_open;
       // Drop clean exits (exit-0 oneshots that hit a start-limit are not real
-      // failures). Split the rest: genuinely-down services vs scheduled/oneshot
-      // jobs AND check-gates. soak/freshness-alert/sanity/reset are gates that
-      // exit non-zero to SIGNAL a condition (book drift, stale data, not-ready) —
-      // not crashes — so they belong in batch, not red "service failures".
-      const BATCH = /train|backtest|sweep|digest|review|backup|ingest|rebuild|brief|sync|sanity|cohort|materialize|metrics|memory|oracle|probe|soak|freshness|alert|reset/i;
+      // failures). Split the rest by the unit's systemd Type= (INC): a Type=oneshot unit
+      // is a batch job; anything else, a long-running systemd-run transient included, is a
+      // service. A name says nothing (on gmk, 2026-10-09, the regex this replaces disagreed
+      // with Type= on 196 of 407 unit files: 190 oneshot jobs filed as services, 6 daemons
+      // hidden as batch). An unknown kind shows as a service.
       const failed = (unitsResp.units || []).filter(u => u.exit_code !== 0);
-      const services = failed.filter(u => !BATCH.test(u.unit || ""));
-      const batch = failed.filter(u => BATCH.test(u.unit || ""));
+      const services = failed.filter(u => u.kind !== "batch");
+      const batch = failed.filter(u => u.kind === "batch");
 
-      // feed the hero verdict: active halts + down services. The copy trader's
-      // daily-loss cutout is a halt, counted apart: it is never a BREACH by itself
+      // feed the hero verdict: halts, open critical incidents, down services. The copy
+      // trader's daily-loss cutout is a halt, counted apart: it is never a BREACH by itself
       // (K1+K2 fold-2).
-      _verdict.cutouts = incidents.filter(h => h.halt_type === "cutout").length;
-      _verdict.halts = incidents.length - _verdict.cutouts;
+      _verdict.cutouts = halts.filter(h => h.halt_type === "cutout").length;
+      _verdict.halts = halts.length - _verdict.cutouts;
+      _verdict.haltsError = haltsErr;
       _verdict.services = services.length;
+      _verdict.incidents = incLoading ? null
+        : incErr ? { error: incErr } : { critical: sev.critical, open: nOpen };
       renderHero();
 
       if (summary) {
+        const incText = incLoading ? "incidents loading…" : incErr ? "incidents unreadable"
+          : `${nOpen} open incident${nOpen === 1 ? "" : "s"} (${sev.critical || 0} critical)`;
         summary.textContent = "— " +
-          `${incidents.length} incident${incidents.length === 1 ? "" : "s"} · ` +
-          `${services.length} service · ${batch.length} batch`;
+          (haltsErr ? "halts unreadable" : `${halts.length} kill-switch halt${halts.length === 1 ? "" : "s"}`) +
+          ` · ${incText} · ${services.length} service · ${batch.length} batch`;
       }
 
-      if (incidents.length === 0 && services.length === 0 && batch.length === 0) {
+      if (!haltsErr && !incLoading && !incErr && halts.length === 0 && nOpen === 0 && services.length === 0 && batch.length === 0) {
         // Distinct "good empty" via App.renderEmpty (EMPTY-04):
         // operator can tell "nothing to do" from "load failed".
-        App.renderEmpty(mount, "✓ all clear — no active halts, no failed services, no batch errors.");
+        App.renderEmpty(mount, "✓ all clear — no kill-switch halts, no open incidents, no failed services, no batch errors.");
         return;
       }
 
       const blocks = [];
+      if (haltsErr) {
+        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--warn-c)", text: "KILL-SWITCH HALTS" }));
+        blocks.push(el("div", { cls: "lv-inc", text: "halts unreadable: " + haltsErr }));
+      }
 
-      // — Trading incidents (kill-switch halts) — red, prominent, actionable.
-      if (incidents.length) {
-        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--breach)", text: "TRADING INCIDENTS" }));
-        for (const h of incidents) {
+      // — Kill-switch halts — red, prominent, actionable.
+      if (halts.length) {
+        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--breach)", text: "KILL-SWITCH HALTS" }));
+        for (const h of halts) {
           const hdr = el("div", { cls: "hdr" }, [
             el("strong", { style: "color:var(--breach)", text: String(h.strategy || "?") }),
             el("span", { cls: "muted", style: "font-size:11px", text: String(h.layer || h.halt_type || "") }),
@@ -544,6 +637,31 @@
             inc.appendChild(el("ul", {}, h.recovery_checklist.map(s => el("li", { text: String(s) }))));
           }
           blocks.push(inc);
+        }
+      }
+
+      // — Open incidents (the incidents table) — critical first, read-only.
+      if (incLoading) {
+        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--muted)", text: "OPEN INCIDENTS · loading…" }));
+      } else if (incErr) {
+        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--warn-c)", text: "OPEN INCIDENTS" }));
+        blocks.push(el("div", { cls: "lv-inc", text: "incidents unreadable: " + incErr }));
+      } else if (incidents.length) {
+        const shown = nOpen > incidents.length ? ` · showing ${incidents.length} of ${nOpen}` : "";
+        blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--warn-c)",
+          text: `OPEN INCIDENTS · ${sev.critical || 0} critical${shown}` }));
+        for (const i of incidents) {
+          const crit = i.severity === "critical";
+          const seen = i.last_seen_at ? fmtAge((Date.now() - Date.parse(i.last_seen_at)) / 1000) + " ago" : "?";
+          blocks.push(el("div", { cls: "lv-inc" }, [
+            el("div", { cls: "hdr" }, [
+              el("strong", { style: crit ? "color:var(--breach)" : "color:var(--warn-c)", text: String(i.severity || "?") }),
+              el("span", { cls: "muted", style: "font-size:11px", text: String(i.event_type || "?") + (i.domain ? " · " + i.domain : "") }),
+              el("span", { style: "flex:1", text: String(i.message || "—") }),
+              el("span", { cls: "muted", style: "font-size:11px",
+                text: "#" + i.id + " · ×" + (i.occurrence_count == null ? "?" : i.occurrence_count) + (i.closing ? " · closing" : "") + (i.muted ? " · muted" : "") + " · " + seen }),
+            ]),
+          ]));
         }
       }
 
@@ -571,7 +689,7 @@
       if (batch.length) {
         const det = el("details", { cls: "lv-batch", style: "margin-top:6px" });
         det.appendChild(el("summary", { cls: "muted", style: "font-size:11px;cursor:pointer",
-          text: batch.length + " batch job" + (batch.length === 1 ? "" : "s") + " failed (nightly/oneshot)" }));
+          text: batch.length + " failed batch job" + (batch.length === 1 ? "" : "s") + " (Type=oneshot)" }));
         const body = el("div", { style: "margin-top:4px" });
         for (const u of batch) {
           const jctl = "journalctl " + (u.scope === "user" ? "--user " : "") + "-u " + u.unit + " --no-pager -n 50";

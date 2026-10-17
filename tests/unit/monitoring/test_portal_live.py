@@ -42,6 +42,17 @@ def client(project_root: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("SIBYL_AUTH_DISABLED", "1")
     monkeypatch.setenv("SIBYL_DATA_DIR", str(project_root / "data"))
     monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: None)
+    # The incidents section reads PG, which this fixture has none of: an empty table here
+    # (an unreachable PG is that section's own error, pinned in test_portal_incidents_route).
+    monkeypatch.setattr(
+        "sibyl.monitoring.portal_routes_incidents.read_open_incidents_section",
+        lambda: {
+            "incidents": [],
+            "n_open": 0,
+            "by_severity": {"critical": 0, "warning": 0, "info": 0, "other": 0},
+            "limit": 100,
+        },
+    )
 
     from sibyl.monitoring.auth import reload_keys
 
@@ -73,6 +84,7 @@ _SECTIONS = (
     "recommendations",
     "halts_active",
     "units_failed",
+    "incidents_open",
 )
 
 
@@ -106,7 +118,7 @@ def _assert_only_failed(
     actually POPULATED by its producer (not left at the pre-set ``None``
     sentinel), and did NOT inherit an ``error`` key from the failing section.
 
-    The composite pre-keys all 12 sections to ``None`` before running any
+    The composite pre-keys every section to ``None`` before running any
     producer, so a bare ``key in data`` is vacuously true even if a sibling
     also failed or never ran. Asserting ``is not None`` + ``"error" not in``
     is what actually proves the failure stayed contained to ``failed``.
@@ -270,7 +282,9 @@ class TestLiveCompositeSoftFail:
         assert r.status_code == 200
         data = r.json()
         assert data["halts_active"]["halts"] == []
-        assert data["halts_active"]["count"] == 0
+        # Fail closed (INC): no count, unavailable, never "0 halts".
+        assert data["halts_active"]["count"] is None
+        assert data["halts_active"]["available"] is False
         _assert_only_failed(data, "halts_active")
 
     def test_units_failed_failure_isolated(self, client, monkeypatch):
@@ -285,6 +299,21 @@ class TestLiveCompositeSoftFail:
         assert data["units_failed"]["units"] == []
         assert data["units_failed"]["count"] == 0
         _assert_only_failed(data, "units_failed")
+
+    def test_incidents_open_failure_isolated(self, client, monkeypatch):
+        def _boom(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("incidents exploded")
+
+        monkeypatch.setattr(
+            "sibyl.monitoring.portal_routes_incidents.read_open_incidents_section", _boom
+        )
+
+        r = client.get("/api/portal/live")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["incidents_open"]["error"].startswith("internal error")
+        assert "n_open" not in data["incidents_open"]  # an error, never zero incidents
+        _assert_only_failed(data, "incidents_open")
 
 
 # ─────────────────────────────────────────────────────────────────────

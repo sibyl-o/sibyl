@@ -1183,9 +1183,11 @@ class TestCutoutTruth:
         """Live hero, Paper Trading hero, Settings card: counted as a halt, labelled as
         the cutout, never a BREACH by itself."""
         live = (PAGES / "live.html").read_text()
-        assert '_verdict.cutouts = incidents.filter(h => h.halt_type === "cutout").length;' in live
-        assert "_verdict.halts = incidents.length - _verdict.cutouts;" in live
-        assert 'state = "HALTED (CUTOUT)";' in live
+        # The Live page names the halts list `halts` and returns its verdict from
+        # heroVerdict (INC, rebased onto this fold).
+        assert '_verdict.cutouts = halts.filter(h => h.halt_type === "cutout").length;' in live
+        assert "_verdict.halts = halts.length - _verdict.cutouts;" in live
+        assert 'return { state: "HALTED (CUTOUT)",' in live
         paper = (PAGES / "paper-trading.html").read_text()
         assert 'state = "HALTED (CUTOUT)";' in paper
         assert '" cut out (daily-loss' not in paper  # no longer an "unreadable" book

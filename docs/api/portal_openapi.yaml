@@ -1067,6 +1067,9 @@ components:
 
     HaltsActiveResponse:
       type: object
+      description: |
+        On a server-side read failure the route fails closed (INC): `available: false`,
+        an `error`, `count: null` and an empty `halts`, never `{halts: [], count: 0}`.
       properties:
         halts:
           type: array
@@ -1074,6 +1077,11 @@ components:
             $ref: '#/components/schemas/HaltContext'
         count:
           type: integer
+          nullable: true
+        available:
+          type: boolean
+        error:
+          type: string
 
     GrafanaEmbedsResponse:
       type: object
@@ -4557,7 +4565,34 @@ paths:
       description: |
         Lightweight wrapper around `systemctl --failed` output, both system
         and user scopes. Powers the Failed Units panel on the Live page
-        (R-P2-3, PR #97).
+        (R-P2-3, PR #97). Each unit carries its systemd `unit_type` (`Type=`),
+        `transient` (`Transient=`, shown only) and `kind`: `batch` for a
+        `Type=oneshot` unit, `service` for any other `Type=` (a long-running
+        systemd-run transient included), `null` when `Type=` was unread. Live
+        triages SERVICE FAILURES by `kind`, never by name.
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: true }
+
+  /api/portal/incidents/open:
+    get:
+      tags: [portal]
+      summary: Open incidents from the incidents table (read-only)
+      description: |
+        The incidents table is the system of record for what the pagers, probes
+        and doctor checks find wrong; Live and Tomorrow read it here (INC). Rows
+        in the store's active states (`incident_store._ACTIVE_STATES`), critical
+        first, at most `limit`, read in ONE READ ONLY transaction and served
+        through the RSI page's allowlist and redactor (no entity, signature or
+        payload; the message redacted). `n_open` and `by_severity`
+        (critical/warning/info/other) count the whole table, not the page. An
+        unreadable table is `{error}`, never zero incidents. A muted incident
+        (`muted_until` in the future) is counted and labelled `muted`. Kill-switch
+        halts are not incidents (`/api/portal/halts/active`). Shared by every
+        caller for 15 s (single-flight); a handled failure counts against Live.
       responses:
         '200':
           description: ok

@@ -5006,6 +5006,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
     from sibyl.monitoring.auth import Role, require_role
     from sibyl.monitoring.ops_dashboard import DashboardDataReader
+    from sibyl.monitoring.portal_routes_incidents import register_incident_routes
     from sibyl.monitoring.portal_routes_memory import register_memory_routes
     from sibyl.monitoring.portal_routes_rsi import register_rsi_routes
 
@@ -6832,8 +6833,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         try:
             return await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
-            logger.warning("halts/active read failed: %s", exc)
-            return {"halts": [], "count": 0}
+            # Fail CLOSED (INC): an unread halt set is an error, never "no halts" (the page
+            # would show TRADING CLEAN over a read it never made).
+            return {
+                "halts": [],
+                "count": None,
+                "available": False,
+                "error": _safe_error(exc, path="/api/portal/halts/active"),
+            }
 
     # -- v1.0 release soak clock (ADR-006 §C4 + §C5) ------------------------
 
@@ -9644,6 +9651,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     # pattern and shrink this 7k-line closure (D12, first slice).
     # -- RSI page (weather v3 G2 rounds, θ streaks, round clock; read-only) --
     register_rsi_routes(router, Role=Role, require_role=require_role, project_root=project_root)
+    # -- Open incidents (the incidents table, read-only; Live + Tomorrow) --
+    register_incident_routes(router, Role=Role, require_role=require_role)
 
     register_memory_routes(
         router,
@@ -9817,10 +9826,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             result["halts"] = await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001
             logger.warning("tomorrow: halts read failed: %s", exc)
+            # Fail CLOSED (INC), like the route and the Live composite.
             result["halts"] = {
                 "halts": [],
-                "count": 0,
-                "error": _safe_error(exc),
+                "count": None,
+                "available": False,
+                "error": _safe_error(exc, path="/api/portal/halts/active"),
             }
 
         # 6. Promotion queue — every candidate scored against the gate.
@@ -9924,6 +9935,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           * ``halts_active`` — active halts (``/api/portal/halts/active``).
           * ``units_failed`` — failed sibyl-* systemd units
             (``/api/portal/units/failed``).
+          * ``incidents_open`` — open incidents from the incidents table
+            (``/api/portal/incidents/open``).
 
         Every sub-section that fails sets an ``error`` key inside its own
         dict and is logged; the response never 500s. The client falls
@@ -9934,10 +9947,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         return await _LIVE_COMPOSITE.get_or_load("live", _build_live_payload)
 
     async def _build_live_payload() -> dict[str, Any]:
-        """Assemble the 12-section Live composite with a bounded-parallel fan-out.
+        """Assemble the 13-section Live composite with a bounded-parallel fan-out.
 
         Extracted from ``api_portal_live`` so it can be memoised + single-flighted
-        by ``_LIVE_COMPOSITE``.  The 12 sub-reads are INDEPENDENT and each keeps
+        by ``_LIVE_COMPOSITE``.  The 13 sub-reads are INDEPENDENT and each keeps
         its own try/except, so one failure degrades only that section — but they
         now run CONCURRENTLY under a ``Semaphore(4)`` (≤ the 5-connection PG pool,
         leaving one free), turning the latency from the *sum* of the reads into
@@ -9962,6 +9975,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             "recommendations": None,
             "halts_active": None,
             "units_failed": None,
+            "incidents_open": None,
         }
         sem = asyncio.Semaphore(4)
 
@@ -9997,6 +10011,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
             units = [u.to_dict() for u in list_failed_units()]
             return {"units": units, "count": len(units)}
+
+        def _load_incidents() -> Any:
+            # The standalone route's own read (one READ ONLY transaction, redacted);
+            # PG unreachable is an ``error`` section, so the page falls back to the route.
+            from sibyl.monitoring.portal_routes_incidents import read_open_incidents_section
+
+            return read_open_incidents_section()
 
         await asyncio.gather(
             _section("trading", _load_trading, lambda e: {"states": [], "error": _safe_error(e)}),
@@ -10036,12 +10057,26 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             _section(
                 "halts_active",
                 lambda: _collect_active_halts(reader),
-                lambda e: {"halts": [], "count": 0, "error": _safe_error(e)},
+                lambda e: {
+                    "halts": [],
+                    "count": None,
+                    "available": False,
+                    "error": _safe_error(e, path="/api/portal/halts/active"),
+                },
             ),
             _section(
                 "units_failed",
                 _load_units,
-                lambda e: {"units": [], "count": 0, "error": _safe_error(e)},
+                lambda e: {
+                    "units": [],
+                    "count": 0,
+                    "error": _safe_error(e, path="/api/portal/units/failed"),
+                },
+            ),
+            _section(
+                "incidents_open",
+                _load_incidents,
+                lambda e: {"error": _safe_error(e, path="/api/portal/incidents/open")},
             ),
         )
         return result

@@ -511,6 +511,19 @@ class FailedUnit:
     exit_code: int | None  # ExecMainStatus when result=exit-code
     failed_at: str | None  # ISO timestamp from ExecMainExitTimestamp
     age_s: int | None  # seconds since failed_at, None if unparseable
+    unit_type: str | None = None  # systemd Type= ("simple" | "oneshot" | ...), None if unread
+    transient: bool | None = None  # systemd Transient= (a systemd-run unit; shown, not a kind)
+
+    @property
+    def kind(self) -> str | None:
+        """``"batch"`` for a ``Type=oneshot`` unit, ``"service"`` for any other ``Type=``
+        (a long-running ``systemd-run`` transient included: transience says how a unit was
+        started, not that it is a job), None when ``Type=`` was unread (Live shows it as a
+        service). By the unit's own ``Type=``, never its name (INC; the measured misfiling of
+        Live's old name regex is in tests/unit/monitoring/test_failed_unit_kind.py)."""
+        if self.unit_type == "oneshot":
+            return "batch"
+        return "service" if self.unit_type else None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -521,6 +534,9 @@ class FailedUnit:
             "exit_code": self.exit_code,
             "failed_at": self.failed_at,
             "age_s": self.age_s,
+            "unit_type": self.unit_type,
+            "transient": self.transient,
+            "kind": self.kind,
         }
 
 
@@ -541,9 +557,9 @@ def _parse_systemd_ts(ts_str: str | None) -> datetime | None:
 
 
 def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
-    """Read three systemd properties for a failed unit. Returns ``{}`` on
-    any subprocess failure — caller treats as "context unavailable" and
-    omits the optional fields."""
+    """Read five systemd properties for a failed unit (why, when, and its ``Type=`` and
+    ``Transient=``, which classify it). Returns ``{}`` on any subprocess failure — caller
+    treats as "context unavailable" and omits the optional fields."""
     try:
         res = subprocess.run(
             [
@@ -557,6 +573,10 @@ def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
                 "ExecMainStatus",
                 "-p",
                 "ExecMainExitTimestamp",
+                "-p",
+                "Type",
+                "-p",
+                "Transient",
             ],
             capture_output=True,
             text=True,
@@ -668,6 +688,7 @@ def _list_failed_units_uncached() -> list[FailedUnit]:
             exit_code: int | None = None
             if ctx.get("ExecMainStatus") and ctx["ExecMainStatus"].lstrip("-").isdigit():
                 exit_code = int(ctx["ExecMainStatus"])
+            transient = {"yes": True, "no": False}.get(ctx.get("Transient", ""))
             failures.append(
                 FailedUnit(
                     unit=unit,
@@ -677,6 +698,8 @@ def _list_failed_units_uncached() -> list[FailedUnit]:
                     exit_code=exit_code,
                     failed_at=failed_at_dt.isoformat() if failed_at_dt else None,
                     age_s=age_s,
+                    unit_type=ctx.get("Type") or None,
+                    transient=transient,
                 )
             )
     return failures

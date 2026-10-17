@@ -1,5 +1,6 @@
 """TM1 (RSI PR-2): Tomorrow's §5 is the historical v1.0 note plus one RSI line, and each of
-the page's reads renders its own section as it resolves, failing alone (tomorrow-03).
+the page's reads renders its own section as it resolves, failing alone (tomorrow-03; INC added
+the open incidents, and the hero's own section over /tomorrow and the incidents).
 
 Round 1 (review fold): an RSI section ``{error}`` is never a stat, a round's pass count is
 shown only when the round is positively under #2498's rule, and no section waits on another's
@@ -22,7 +23,13 @@ import pytest
 REPO = Path(__file__).resolve().parents[3]
 PAGE = (REPO / "src/sibyl/monitoring/static/portal/pages/tomorrow.html").read_text()
 RELABEL = "v1.0 shipped 2026-06-15 · historical, C4/C5 not live-tracked"
-SOURCES = ["/api/portal/tomorrow", "/api/portal/calendar/24h", "/api/portal/rsi/weather"]
+#: The page's reads, in source order (INC added the open incidents).
+SOURCES = [
+    "/api/portal/tomorrow",
+    "/api/portal/calendar/24h",
+    "/api/portal/rsi/weather",
+    "/api/portal/incidents/open",
+]
 
 
 def _script(page: str) -> str:
@@ -72,27 +79,34 @@ _SECTION = (
     "function section(read, render, renderFailure) { return read.then(render, (err) =>"
     " renderFailure(why(err))).catch((err) => renderFailure(why(err))); }"
 )
-#: Each read, its section's renderer and its failure renderer, in order.
-_SECTIONS = [
-    'section(App.fetchJSON("/api/portal/tomorrow"), renderTomorrow, renderTomorrowError)',
-    'section(App.fetchJSON("/api/portal/calendar/24h"), renderCalendar, (msg) =>'
-    " renderCalendar({ _error: msg }))",
-    'section(App.fetchJSON("/api/portal/rsi/weather"), renderRsiLine, (msg) =>'
-    " renderRsiLine({ error: msg }))",
-]
 _RENDER_TOMORROW = (
     "function renderTomorrow(data) { state.lastPayload = data; renderBadge(data);"
-    " renderHero(data); renderDomains(data); renderFestina(data); renderPromotion(data);"
+    " renderDomains(data); renderFestina(data); renderPromotion(data);"
     " renderHalts(data); renderAutonomous(data); }"
 )
 
-
-#: loadAll, whole (comments aside): the shimmer, then the reads. An early ``return`` dies.
+#: loadAll, whole (comments aside). A generation per poll, every render wrapped in
+#: ``current`` (a newer poll owns the page); the shimmer; four reads started together, each
+#: its own ``section``; the hero rendered from /tomorrow as soon as it lands and again when
+#: the incidents land (INC). An early ``return`` or a dropped wrapper dies.
 _LOAD_ALL = (
-    'function loadAll() { ["tomorrow-domains-mount", "tomorrow-festina-mount",'
-    ' "tomorrow-promotion-mount", "tomorrow-halts-mount", "tomorrow-autonomous-mount"]'
-    ".forEach(id => { const el = document.getElementById(id); if (el && !el.firstChild)"
-    " App.renderLoading(el); });"
+    "function loadAll() { const gen = ++state.gen; const current = (fn) => (x) => { if"
+    ' (state.alive && gen === state.gen) fn(x); }; ["tomorrow-domains-mount",'
+    ' "tomorrow-festina-mount", "tomorrow-promotion-mount", "tomorrow-halts-mount",'
+    ' "tomorrow-incidents-mount", "tomorrow-autonomous-mount"].forEach(id => { const el ='
+    " document.getElementById(id); if (el && !el.firstChild) App.renderLoading(el); }); const"
+    " got = { data: undefined, inc: undefined }; const hero = () => { if (got.data ==="
+    " undefined) return; try { renderHero(got.data, got.inc); } catch (err) {"
+    " renderHeroError(why(err)); } }; const landed = (inc) => { got.inc = inc;"
+    " renderIncidents(inc); hero(); }; await Promise.allSettled(["
+    ' section(App.fetchJSON("/api/portal/tomorrow"), current((data) => { renderTomorrow(data);'
+    " got.data = data; hero(); }), current(renderTomorrowError)),"
+    ' section(App.fetchJSON("/api/portal/calendar/24h"), current(renderCalendar),'
+    " current((msg) => renderCalendar({ _error: msg }))),"
+    ' section(App.fetchJSON("/api/portal/rsi/weather"), current(renderRsiLine), current((msg)'
+    ' => renderRsiLine({ error: msg }))), section(timeboxed(App.fetchJSON("/api/portal/incidents/open"),'
+    ' 20000, "the incidents read"), current(landed), current((msg) => landed({ error: msg }))),'
+    " ]); }"
 )
 
 
@@ -103,14 +117,8 @@ def _section_problems(page: str) -> list[str]:
         problems.append("a section does not render on its own read and fail alone")
     if re.findall(r'App\.fetchJSON\("([^"]+)"', load) != SOURCES:
         problems.append("loadAll does not read exactly its sources")
-    wiring = "await Promise.allSettled([ " + ", ".join(_SECTIONS) + ", ]); }"
-    if not load.endswith(wiring):
-        problems.append("the reads are not started together, each wired to its own section")
-    if _code(page, "loadAll") != _LOAD_ALL + " " + wiring:
-        problems.append("loadAll is not the shimmer then the reads (an early return?)")
-    rest = load.replace(wiring, "")
-    if re.search(r"\brender(?!Loading)[A-Z]\w*\(", rest) or "await App.fetchJSON" in rest:
-        problems.append("loadAll renders (or reads) outside a section")
+    if _code(page, "loadAll") != _LOAD_ALL:
+        problems.append("loadAll is not its pinned body (sections, generations, the hero)")
     if _fn(page, "renderTomorrow") != _RENDER_TOMORROW:
         problems.append("the /tomorrow section does not render each of its parts")
     return problems
@@ -251,11 +259,7 @@ def test_section_5_is_one_rsi_line_and_a_link() -> None:
     ("check", "old", "new"),
     [
         (_release_problems, RELABEL, "ADR-006 §C4 + §C5 · soaking"),
-        (
-            _section_problems,
-            '      section(App.fetchJSON("/api/portal/tomorrow"), renderTomorrow, renderTomorrowError),\n',
-            '      App.fetchJSON("/api/portal/tomorrow").then(renderTomorrow),\n',
-        ),
+        (_section_problems, "current(renderTomorrowError)),", "current(() => {})),"),
         (
             _section_problems,
             ".catch((err) => renderFailure(why(err)));",
@@ -448,6 +452,8 @@ def test_the_other_shapes() -> None:
 
 def test_rewording_a_load_all_comment_is_not_a_regression() -> None:
     """A control: the loadAll pin is on code, not on comments."""
-    old = "    // Three independent reads, started together: no section waits on another's read.\n"
+    old = (
+        "    // Four independent reads, started together: no section waits on another's read. The\n"
+    )
     assert PAGE.count(old) == 1
     assert _section_problems(PAGE.replace(old, "    // Reads, together.\n")) == []
