@@ -673,3 +673,245 @@ def test_topbar_halt_cell_never_says_no_halts_for_an_unread_halt_set():
     assert failed[0] == "⚠ ?"
     assert clean == ["—", "No active halts"]  # must-survive
     assert one[0] == "⏹ 1" and "not read" not in one[1]
+
+
+# ── fold-1 S5: the poll's own call site, executed (refreshTopbar) ───────────
+
+
+def test_the_topbar_poll_runs_the_body_through_topbar_halt_args():
+    """The real refreshTopbar, its fetches stubbed per URL: the halts/active body reaches
+    the cell through topbarHaltArgs. Reverting the call site to the pre-#2582
+    ``renderTopbarHalt(haltsData.halts)`` paints an unread set "—"."""
+    node = _node()
+    js = (STATIC / "js/portal.js").read_text()
+    src = ",\n".join(
+        _block(js, h)
+        for h in (
+            "    async refreshTopbar() {",
+            "    topbarHaltArgs(haltsData) {",
+            "    renderTopbarHalt(halts, unread = null) {",
+        )
+    )
+    script = (
+        _DOM + "document.visibilityState = 'visible';"
+        "const obj = {\n" + src + ",\n"
+        " renderTopbarMoney() {}, renderTopbarItem() {}, computeDayPnlCents() { return 0; },"
+        " markLatency() {},"
+        " fetchJSON(url) { return url === '/api/portal/halts/active'"
+        "   ? (this.halts === undefined ? Promise.reject(new Error('down')) : Promise.resolve(this.halts))"
+        "   : Promise.resolve(url.startsWith('/api/portal/portfolio/nav')"
+        "     ? { total_nav_cents: 1, day_pnl_cents: 0 } : { items: [] }); } };"
+        "(async () => { const out = []; for (const h of JSON.parse(process.argv[1])) {"
+        " for (const k of Object.keys(mounts)) delete mounts[k];"
+        " obj.halts = h === 'REJECT' ? undefined : h; await obj.refreshTopbar();"
+        " out.push([mounts['topbar-halt'].textContent, mounts['topbar-halt-cell'].title]); }"
+        " console.log(JSON.stringify(out)); })();"
+    )
+    unread, unread_halt, legacy, rejected, clean, one = _run(
+        node, script, [_UNREAD, _UNREAD_WITH_HALT, _LEGACY_ERR, "REJECT", _CLEAN, _ONE]
+    )
+    assert unread[0] == "⚠ ?" and "vrp" in unread[1]
+    assert unread_halt[0] == "⏹ 1" and "vrp" in unread_halt[1]
+    assert legacy[0] == "⚠ ?" and rejected[0] == "⚠ ?"
+    assert clean == ["—", "No active halts"]  # must-survive
+    assert one[0] == "⏹ 1"
+
+
+# ── fold-1 F1: the topbar WS push carries halts/active's judgement ──────────
+
+
+@pytest.fixture()
+def push_snapshot(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """``_compute_topbar_snapshot`` over the REAL reader at ``root`` (NAV and worklist
+    caches stubbed; no portal halt files, no PG trips)."""
+    from unittest.mock import MagicMock
+
+    import sibyl.monitoring.portal_routes as pr
+    from sibyl.monitoring import decision_support as ds
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader, _compute_topbar_snapshot
+
+    monkeypatch.setattr(ds, "_fetch_latest_trips_from_pg", lambda d: {})
+    monkeypatch.setattr(ds, "_halt_dir", lambda: Path("/nonexistent-halts"))
+    nav = MagicMock()
+    nav.get.return_value = {"total_nav_cents": 0, "day_pnl_cents": 0}
+    wl = MagicMock()
+    wl.get.return_value = {"n_items": 0, "items": []}
+    monkeypatch.setattr(pr, "_NAV_CACHE", nav)
+    monkeypatch.setattr(pr, "_WORKLIST_CACHE", wl)
+
+    def run(root: Path) -> dict[str, Any]:
+        snap = _compute_topbar_snapshot(DashboardDataReader(root))
+        assert snap is not None
+        return dict(snap)
+
+    return run
+
+
+def test_the_topbar_push_never_counts_an_unread_halt_set_as_zero(
+    project_root, monkeypatch, push_snapshot
+):
+    """Every book's read raises: /halts/active says unavailable, and so must the push. The
+    pre-fold push (read_risk_state's PAPER rows, unjudged) counted it 0."""
+    _book(project_root, "data/paper_vrp_state.json", None)
+    _unreadable(monkeypatch)
+    snap = push_snapshot(project_root)
+    assert snap["halt_count"] is None
+    assert "vrp" in snap["halt_unread_books"] and snap["halts_known"] == 0
+
+
+def test_the_topbar_push_counts_a_killed_dx_checkpoint(project_root, push_snapshot):
+    """B1's dx book is broker-paper: invisible to read_risk_state's PAPER-only read."""
+    _dx_checkpoint(project_root, killed=True)
+    snap = push_snapshot(project_root)
+    assert (snap["halt_count"], snap["halts_known"], snap["halt_unread_books"]) == (1, 1, [])
+
+
+def test_the_topbar_push_counts_the_copy_trader_cutout(project_root, push_snapshot):
+    _copy_trader(project_root, cutout=True)
+    snap = push_snapshot(project_root)
+    assert (snap["halt_count"], snap["halts_known"]) == (1, 1)
+
+
+def test_the_topbar_push_keeps_a_measured_state(project_root, push_snapshot):
+    """Must-survive: NHL tripped beside readable latch-None books (the gmk shape) is 1, and
+    armed books are a measured 0 (the poll may paint that; the push never does)."""
+    _book(project_root, "data/paper_vrp_state.json", None)
+    _book(project_root, "data/paper_copy_trader_state.json", None)
+    _book(
+        project_root, "data/paper_state_weather_v2.json", _ks_block(peak=101_000, current=100_500)
+    )
+    assert push_snapshot(project_root)["halt_count"] == 0
+    _book(project_root, "data/paper_nhl_state.json", _ks_block(peak=120_000, current=101_000))
+    snap = push_snapshot(project_root)
+    assert (snap["halt_count"], snap["halts_known"], snap["halt_unread_books"]) == (1, 1, [])
+
+
+def _poll_then_push(polls_and_pushes: list[list[Any]]) -> list[list[str]]:
+    """Node: the poll's own topbarHaltArgs + renderTopbarHalt, then the real WS push halt
+    block (portal.js, from its "// Halt cell" comment to "// Worklist"), on one cell.
+    Returns [label, title] after the poll and after the push, per pair."""
+    node = _node()
+    js = (STATIC / "js/portal.js").read_text()
+    head, tail = "          // Halt cell", "\n          // Worklist"
+    assert js.count(head) == 1, head
+    a = js.index(head)
+    push = js[a : js.index(tail, a)].replace("this.", "obj.")
+    src = (
+        _block(js, "    topbarHaltArgs(haltsData) {")
+        + ",\n"
+        + _block(js, "    renderTopbarHalt(halts, unread = null) {")
+    )
+    script = (
+        _DOM + "const obj = {\n" + src + "\n};"
+        "const push = (evt) => {\n" + push + "\n};"
+        "const cell = () => [mounts['topbar-halt'].textContent, mounts['topbar-halt-cell'].title];"
+        "const out = JSON.parse(process.argv[1]).map(([poll, evt]) => {"
+        " for (const k of Object.keys(mounts)) delete mounts[k];"
+        " obj.renderTopbarHalt(...obj.topbarHaltArgs(poll)); const p = cell();"
+        " push(evt); return [p, cell()]; });"
+        "console.log(JSON.stringify(out));"
+    )
+    return _run(node, script, polls_and_pushes)
+
+
+def test_the_topbar_push_after_the_poll_never_paints_no_halts(
+    project_root, monkeypatch, push_snapshot
+):
+    """F1 (the panel's ws_replay.js, adopted): the poll paints "⚠ ?" for an unread set and
+    "⏹ 1" for a dx halt; the ~7 s push that follows painted "—" / "No active halts" over
+    both. Replayed with an older server's push (halt_count 0) and with the push this
+    server now computes from the same books."""
+    _dx_checkpoint(project_root, killed=True)
+    dx_push = push_snapshot(project_root)
+    other = project_root / "other_root"  # no dx file: every book unread, none known
+    _book(other, "data/paper_vrp_state.json", None)
+    _unreadable(monkeypatch)
+    unread_push = push_snapshot(other)
+    assert (unread_push["halt_count"], unread_push["halts_known"]) == (None, 0)
+    dx_poll = {"halts": [{"strategy": "DX", "halt_type": "auto"}], "count": 1, "available": True}
+    old_push = {"halt_count": 0, "worklist_sig": "h0"}
+    got = _poll_then_push(
+        [
+            [_UNREAD, old_push],
+            [_UNREAD, unread_push],
+            [dx_poll, old_push],
+            [dx_poll, dx_push],
+            [
+                _UNREAD_WITH_HALT,
+                {"halt_count": None, "halts_known": 1, "halt_unread_books": ["vrp"]},
+            ],
+            [_CLEAN, {"halt_count": 2}],
+            [_CLEAN, old_push],
+        ]
+    )
+    for poll, after in got[:4]:
+        assert after[0] == poll[0], (poll, after)  # "⚠ ?" stays "⚠ ?", "⏹ 1" stays "⏹ 1"
+        assert after[0] != "—" and "No active halts" not in after[1], after
+    assert got[0][1][0] == "⚠ ?" and got[2][1][0] == "⏹ 1"
+    assert "vrp" in got[1][1][1]  # the server's push names the unread books
+    assert got[4][1][0] == "⏹ 1" and "vrp" in got[4][1][1]  # a known halt beside unread
+    # must-survive: a push still paints a halt at once; a measured "—" stays "—"
+    assert got[5][1][0] == "⏹ 2"
+    assert got[6][1] == ["—", "No active halts"]
+
+
+# ── fold-1 S4: every halt the pre-#2582 rule listed is still listed ─────────
+
+
+def _copy_trader(root: Path, *, cutout: bool) -> None:
+    """copy_cli's state shape: its top-level ``kill_switch_active`` is the executor's
+    daily-loss cutout (books.daily_loss_cutout), never a RiskManager latch."""
+    body = {"initial_equity_cents": 100_000, "cash_cents": 100_000, "kill_switch_active": cutout}
+    path = root / "data" / "paper_copy_trader_state.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body))
+
+
+def test_the_copy_trader_cutout_is_a_halt_through_the_reader(client, project_root):
+    """The reader writes the cutout as daily_loss_cutout True beside kill_switch_active
+    False (latch None): C4 calls the row clean, and list_active_halts still lists it. A
+    rule that forwarded only latched rows would drop it and say {count 0, available}."""
+    _copy_trader(project_root, cutout=True)
+    from sibyl.monitoring.books import BROKER_PAPER, PAPER
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    rows = DashboardDataReader(project_root).read_paper_states(venues=(PAPER, BROKER_PAPER))
+    ct = next(r for r in rows if r["book"] == "copy_trader")
+    assert (ct["daily_loss_cutout"], ct["kill_switch_active"], ct["kill_switch_latch"]) == (
+        True,
+        False,
+        None,
+    )
+    body = _halts(client)
+    assert body["available"] is True and body["count"] == 1
+    assert [(h["strategy"], h["halt_type"]) for h in body["halts"]] == [("Copy trader", "cutout")]
+
+
+def test_an_armed_copy_trader_is_no_halt(client, project_root):
+    _copy_trader(project_root, cutout=False)
+    assert _halts(client) == {"halts": [], "count": 0, "available": True}
+
+
+def test_every_halt_the_pre_2582_rule_listed_is_still_listed(client, project_root):
+    """The old rule, verbatim: list_active_halts over read_paper_states() (PAPER default),
+    every row forwarded. On the reader's real row shapes (a latched book, the copy-trader
+    cutout, an armed book, a latch-None book, a killed dx checkpoint), the new listing is
+    the old one plus the broker-paper dx halt, and nothing else."""
+    from sibyl.monitoring.decision_support import list_active_halts
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    _book(project_root, "data/paper_nhl_state.json", _ks_block(peak=120_000, current=101_000))
+    _book(
+        project_root, "data/paper_state_weather_v2.json", _ks_block(peak=101_000, current=100_500)
+    )
+    _book(project_root, "data/paper_vrp_state.json", None)
+    _copy_trader(project_root, cutout=True)
+    _dx_checkpoint(project_root, killed=True)
+    old_rows = DashboardDataReader(project_root).read_paper_states()
+    old = {(h.strategy, h.halt_type) for h in list_active_halts(paper_states=old_rows)}
+    body = _halts(client)
+    new = {(h["strategy"], h["halt_type"]) for h in body["halts"]}
+    assert old == {("NHL", "auto"), ("Copy trader", "cutout")}
+    assert old <= new and len(new - old) == 1 and body["available"] is True
+    (extra,) = new - old
+    assert extra[1] == "auto"  # the dx checkpoint, the only broker-paper book here
