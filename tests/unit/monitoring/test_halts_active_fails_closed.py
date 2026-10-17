@@ -594,7 +594,9 @@ def test_live_fetch_failure_is_unread_never_no_halts():
     page = (STATIC / "pages/live.html").read_text()
     load = _block(page, "async function loadSystemHealth(")
     assert ".catch(() => ({ halts: [] }))" not in load
-    assert '"/api/portal/halts/active", (e) => ({ halts: [], error: why(e) })' in load
+    # the halts read's own onError carries the error (an unread set, never a bare [])
+    (line,) = [ln for ln in load.splitlines() if '"/api/portal/halts/active"' in ln]
+    assert line.rstrip().endswith("(e) => ({ halts: [], error: why(e) })),"), line
 
 
 def test_tomorrow_hero_never_says_unblocked_for_an_unread_halt_set():
