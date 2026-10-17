@@ -161,7 +161,7 @@
   // that arrive in different render calls. Read-only snapshot, never authoritative
   // for the individual sections — it only drives the top-of-page verdict pill.
   const _verdict = { halts: null, haltsError: null, tripped: null, filtering: 0, services: null,
-    incidents: null, nav: null, dayPnl: null, realized: null, spark: null, paperPct: null,
+    unitsError: null, incidents: null, nav: null, dayPnl: null, realized: null, spark: null, paperPct: null,
     paperCents: null, liveCents: null, brokerPaperCents: null };
 
   App.pages.live = function (root) {
@@ -211,7 +211,7 @@
     // Reset the verdict cache so a Live->X->Live re-entry starts in READING
     // instead of replaying the prior visit's fused verdict (panel note).
     _verdict.halts = null; _verdict.haltsError = null; _verdict.tripped = null;
-    _verdict.filtering = 0; _verdict.services = null; _verdict.incidents = null;
+    _verdict.filtering = 0; _verdict.services = null; _verdict.unitsError = null; _verdict.incidents = null;
     retireVisit();  // a read still in flight from this visit never paints the next one
     if (App.pages.live._healthTimer) { clearInterval(App.pages.live._healthTimer); App.pages.live._healthTimer = null; }
     if (App.pages.live._recsTimer) { clearInterval(App.pages.live._recsTimer); App.pages.live._recsTimer = null; }
@@ -306,13 +306,15 @@
     if ((v.cutouts || 0) > 0) {
       const bits = [plural(v.cutouts, "book") + " halted by a daily-loss cutout (stays until manually reset)"];
       if (v.services) bits.push(plural(v.services, "service") + " down");
+      if (v.unitsError) bits.push("failed units unreadable");
       if (inc != null && crit === null) bits.push("incidents unreadable");
       else if (inc != null && crit !== 0) bits.push(plural(crit, "critical incident") + " open");
       return { state: "HALTED (CUTOUT)", sub: bits.join(" · "), cls: "warn" };
     }
-    if ((v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError) {
+    if ((v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError || v.unitsError) {
       const bits = [];
       if (v.services) bits.push(plural(v.services, "service") + " down");
+      if (v.unitsError) bits.push("failed units unreadable");
       if (inc != null && crit === null) bits.push("incidents unreadable");
       else if (inc != null && crit !== 0) bits.push(plural(crit, "critical incident") + " open");
       if (v.haltsError) bits.push("halts unreadable");
@@ -542,12 +544,13 @@
     if (mount && !mount.firstChild) App.renderLoading(mount, "loading health…");
     // A failed read is an error, never an empty list: an unread source is never "clean".
     const why = (e) => String((e && e.message) || e);
-    const read = (got, url, onError) => (got ? Promise.resolve(got) : App.fetchJSON(url).catch(onError));
+    const read = (got, url, what, onError) => (got ? Promise.resolve(got)
+      : timeboxed(App.fetchJSON(url), 20000, what).catch(onError));
     const incRead = have.inc ? Promise.resolve(have.inc)
       : timeboxed(App.fetchJSON("/api/portal/incidents/open"), 20000, "the incidents read").catch((e) => ({ error: why(e) }));
     const [haltsResp, unitsResp] = await Promise.all([
-      read(have.halts, "/api/portal/halts/active", (e) => ({ halts: [], error: why(e) })),
-      read(have.units, "/api/portal/units/failed", () => ({ units: [] })),
+      read(have.halts, "/api/portal/halts/active", "the halts read", (e) => ({ halts: [], error: why(e) })),
+      read(have.units, "/api/portal/units/failed", "the failed-units read", (e) => ({ units: [], error: why(e) })),
     ]);
     if (!current()) return;
     // The halts and the services render now; the incidents augment them when they land.
@@ -583,6 +586,10 @@
       // service. A name says nothing (on gmk, 2026-10-09, the regex this replaces disagreed
       // with Type= on 196 of 407 unit files: 190 oneshot jobs filed as services, 6 daemons
       // hidden as batch). An unknown kind shows as a service.
+      // A failed-unit scan that could not run (or skipped a scope) is unread, never "no
+      // failures" (INC-2); the units it did list are still shown.
+      const unitsErr = unitsResp.error || unitsResp.available === false
+        ? String(unitsResp.error || "failed units unavailable") : null;
       const failed = (unitsResp.units || []).filter(u => u.exit_code !== 0);
       const services = failed.filter(u => u.kind !== "batch");
       const batch = failed.filter(u => u.kind === "batch");
@@ -594,6 +601,7 @@
       _verdict.halts = halts.length - _verdict.cutouts;
       _verdict.haltsError = haltsErr;
       _verdict.services = services.length;
+      _verdict.unitsError = unitsErr;
       _verdict.incidents = incLoading ? null
         : incErr ? { error: incErr } : { critical: sev.critical, open: nOpen };
       renderHero();
@@ -603,10 +611,11 @@
           : `${nOpen} open incident${nOpen === 1 ? "" : "s"} (${sev.critical || 0} critical)`;
         summary.textContent = "— " +
           (haltsErr ? "halts unreadable" : `${halts.length} kill-switch halt${halts.length === 1 ? "" : "s"}`) +
-          ` · ${incText} · ${services.length} service · ${batch.length} batch`;
+          ` · ${incText} · ${services.length} service · ${batch.length} batch` +
+          (unitsErr ? " (failed units partly unreadable)" : "");
       }
 
-      if (!haltsErr && !incLoading && !incErr && halts.length === 0 && nOpen === 0 && services.length === 0 && batch.length === 0) {
+      if (!haltsErr && !unitsErr && !incLoading && !incErr && halts.length === 0 && nOpen === 0 && services.length === 0 && batch.length === 0) {
         // Distinct "good empty" via App.renderEmpty (EMPTY-04):
         // operator can tell "nothing to do" from "load failed".
         App.renderEmpty(mount, "✓ all clear — no kill-switch halts, no open incidents, no failed services, no batch errors.");
@@ -665,9 +674,13 @@
         }
       }
 
-      // — Service failures — amber, shown (genuine sibyl services down).
-      if (services.length) {
+      // — Service failures — amber, shown (genuine sibyl services down). One label: an
+      // unread scan says so under it, above the services it did list.
+      if (unitsErr || services.length) {
         blocks.push(el("div", { cls: "lv-eyelabel", style: "color:var(--warn-c)", text: "SERVICE FAILURES" }));
+      }
+      if (unitsErr) blocks.push(el("div", { cls: "lv-svc", text: "failed units unreadable: " + unitsErr }));
+      if (services.length) {
         for (const u of services) {
           const exit = u.exit_code != null ? " · exit " + u.exit_code : "";
           // The dashboard can't stream journal from the browser — give the

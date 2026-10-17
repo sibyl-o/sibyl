@@ -163,7 +163,8 @@
       // This replaces per-tab 5s polling with one server-side compute cycle fanned
       // to all connected tabs. Latency: ≤7s for state changes, ≤60s for missed pushes.
       //
-      // HALT cell safety (GLANCE-01): the push carries a definite halt_count so
+      // HALT cell safety (GLANCE-01): the push carries halt_count (null when the
+      // server could not read the halts: the amber "?", INC) so
       // the halt cell stays responsive (~7s) for engine auto-trips even though the
       // reconciling backstop poll is now 60s. A missed push caught by the 60s
       // backstop retains the W2-T3 "⚠? on fetch failure" handling (never false

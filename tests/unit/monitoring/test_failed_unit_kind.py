@@ -65,7 +65,7 @@ def _fake_systemctl(list_user: str, list_system: str, show: dict[str, Any]) -> A
             ty, transient, status = props
             r.stdout = (
                 f"Type={ty}\nResult=exit-code\n"
-                "ExecMainExitTimestamp=Fri 2026-10-09 13:19:04 EDT\n"
+                "ExecMainExitTimestamp=@1791566344\n"  # 13:19:04 EDT, as --timestamp=unix prints it
                 f"ExecMainStatus={status}\nTransient={transient}\n"
             )
         return r

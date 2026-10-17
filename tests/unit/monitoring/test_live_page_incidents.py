@@ -57,18 +57,21 @@ def _code(page: str, name: str) -> str:
 #: and only a missing one is fetched; a failed read is an error; the halts and the services
 #: render first, the incidents augment them; a stale generation never renders.
 _LOAD_SYSTEM_HEALTH = (
-    "function loadSystemHealth(have = {}) { const gen = ++_healthGen; const current = () =>"
-    ' _visit.alive && gen === _healthGen; const mount = document.getElementById("live-health-mount"); if'
-    ' (mount && !mount.firstChild) App.renderLoading(mount, "loading health…"); const why ='
-    " (e) => String((e && e.message) || e); const read = (got, url, onError) => (got ?"
-    " Promise.resolve(got) : App.fetchJSON(url).catch(onError)); const incRead = have.inc ?"
-    f' Promise.resolve(have.inc) : timeboxed(App.fetchJSON("{ROUTE}"), 20000, "the incidents'
-    ' read").catch((e) => ({ error: why(e) })); const [haltsResp,'
-    ' unitsResp] = await Promise.all([ read(have.halts, "/api/portal/halts/active", (e) =>'
-    ' ({ halts: [], error: why(e) })), read(have.units, "/api/portal/units/failed", () =>'
-    " ({ units: [] })), ]); if (!current()) return; if (!have.inc) renderSystemHealth({"
-    " haltsResp, unitsResp, incResp: undefined }); const incResp = await incRead; if"
-    " (!current()) return; renderSystemHealth({ haltsResp, unitsResp, incResp }); }"
+    "function loadSystemHealth(have = {}) { const gen = ++_healthGen; const current = () => "
+    "_visit.alive && gen === _healthGen; const mount = "
+    'document.getElementById("live-health-mount"); if (mount && !mount.firstChild) '
+    'App.renderLoading(mount, "loading health…"); const why = (e) => String((e && '
+    "e.message) || e); const read = (got, url, what, onError) => (got ? "
+    "Promise.resolve(got) : timeboxed(App.fetchJSON(url), 20000, what).catch(onError)); "
+    "const incRead = have.inc ? Promise.resolve(have.inc) : "
+    'timeboxed(App.fetchJSON("/api/portal/incidents/open"), 20000, "the incidents '
+    'read").catch((e) => ({ error: why(e) })); const [haltsResp, unitsResp] = await '
+    'Promise.all([ read(have.halts, "/api/portal/halts/active", "the halts read", (e) => ({ '
+    'halts: [], error: why(e) })), read(have.units, "/api/portal/units/failed", "the '
+    'failed-units read", (e) => ({ units: [], error: why(e) })), ]); if (!current()) '
+    "return; if (!have.inc) renderSystemHealth({ haltsResp, unitsResp, incResp: undefined "
+    "}); const incResp = await incRead; if (!current()) return; renderSystemHealth({ "
+    "haltsResp, unitsResp, incResp }); }"
 )
 _COMPOSITE_HEALTH = (
     'if (healthStands()) loadSystemHealth({ halts: good("halts_active"), units:'
@@ -134,6 +137,10 @@ def _naming_problems(page: str) -> list[str]:
 def _triage_problems(page: str) -> list[str]:
     body = _raw(page, "renderSystemHealth")
     problems = []
+    if body.count('text: "SERVICE FAILURES"') != 1:
+        problems.append("SERVICE FAILURES is labelled more (or less) than once")
+    if "` · ${incText} · ${services.length} service · ${batch.length} batch` +" not in body:
+        problems.append("an unread scan drops the service and batch counts it did read")
     if re.search(r"BATCH\s*=\s*/", body) or ".test(u.unit" in body:
         problems.append("failed units are triaged by a name regex")
     if 'failed.filter(u => u.kind !== "batch")' not in body:
@@ -153,6 +160,10 @@ _FEED = [
     "_verdict.incidents = incLoading ? null"
     " : incErr ? { error: incErr } : { critical: sev.critical, open: nOpen };",
     "_verdict.haltsError = haltsErr;",
+    # INC-2: a failed-unit scan that could not run is unread, never "no failures".
+    "const unitsErr = unitsResp.error || unitsResp.available === false"
+    ' ? String(unitsResp.error || "failed units unavailable") : null;',
+    "_verdict.unitsError = unitsErr;",
 ]
 
 
@@ -185,7 +196,10 @@ EXPECTED_BRANCHES = [
     ("(v.halts || 0) > 0 || (v.tripped || 0) > 0", "BREACH"),
     # Main's K1+K2 cutout (fold-2): a halt, never a BREACH by itself (rebase onto #2551).
     ("(v.cutouts || 0) > 0", "HALTED (CUTOUT)"),
-    ("(v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError", "DEGRADED"),
+    (
+        "(v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError || v.unitsError",
+        "DEGRADED",
+    ),
     ("inc == null", "READING…"),
     (None, "TRADING CLEAN"),
 ]
@@ -242,6 +256,7 @@ def _cutout_problems(page: str) -> list[str]:
     problems = []
     for bit, why in (
         ('if (v.services) bits.push(plural(v.services, "service") + " down");', "a down service"),
+        ('if (v.unitsError) bits.push("failed units unreadable");', "an unread failed-unit scan"),
         (
             'if (inc != null && crit === null) bits.push("incidents unreadable");',
             "an unreadable incidents table",
@@ -334,6 +349,17 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
         (_naming_problems, '(i.muted ? " · muted" : "")', '""'),
         (
             _triage_problems,
+            "      if (unitsErr) blocks.push(",
+            '      if (unitsErr) blocks.push(el("div", { cls: "lv-eyelabel", text: "SERVICE FAILURES" }));\n'
+            "      if (unitsErr) blocks.push(",
+        ),
+        (
+            _triage_problems,
+            "` · ${incText} · ${services.length} service · ${batch.length} batch` +",
+            '` · ${incText} · ` + (unitsErr ? "failed units unreadable" : `${services.length} service`) +',
+        ),
+        (
+            _triage_problems,
             'failed.filter(u => u.kind === "batch")',
             "failed.filter(u => /soak|cohort/.test(u.unit))",
         ),
@@ -364,7 +390,14 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
             '    if (inc == null) {\n      return { state: "READING…"',
             '    if (false) {\n      return { state: "READING…"',
         ),
-        (_hero_problems, " || v.haltsError) {", ") {"),
+        (_hero_problems, " || v.haltsError || v.unitsError) {", " || v.haltsError) {"),
+        (_hero_problems, " || v.haltsError || v.unitsError) {", " || v.unitsError) {"),
+        (
+            _read_problems,
+            '"/api/portal/units/failed", "the failed-units read", (e) => ({ units: [], error: why(e) })),',
+            '"/api/portal/units/failed", "the failed-units read", () => ({ units: [] })),',
+        ),
+        (_verdict_feed_problems, " || unitsResp.available === false", ""),
         (
             _hero_problems,
             'typeof inc.critical === "number" ? inc.critical : null',
@@ -392,6 +425,8 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
         "halts-as-incidents",
         "no-incidents-block",
         "muted-unlabelled",
+        "service-failures-twice",
+        "unread-drops-counts",
         "name-regex",
         "unknown-kind-hidden",
         "unread-as-zero",
@@ -400,7 +435,10 @@ def test_a_cutout_still_says_what_else_needs_eyes() -> None:
         "no-teardown",
         "unread-is-clean",
         "clean-while-loading",
+        "unread-units-clean",
         "unread-halts-clean",
+        "units-failure-as-empty",
+        "unavailable-units-clean",
         "crit-defaults-zero",
         "unread-halts-unhalted",
     ],
@@ -428,7 +466,7 @@ def _node(script: str, arg: Any) -> Any:
 
 
 def _v(**kw: Any) -> dict[str, Any]:
-    return {"halts": 0, "tripped": 0, "services": 0, "haltsError": None, **kw}
+    return {"halts": 0, "tripped": 0, "services": 0, "haltsError": None, "unitsError": None, **kw}
 
 
 def test_the_verdict_executed() -> None:
@@ -448,6 +486,9 @@ def test_the_verdict_executed() -> None:
         _v(cutouts=1, services=2, incidents={"error": "PG unreachable"}),
         _v(cutouts=2, incidents=None),
         _v(cutouts=1, halts=1, incidents={"critical": 0, "open": 0}),
+        _v(incidents={"critical": 0, "open": 0}, unitsError="systemctl could not list"),
+        # A cutout never hides an unread failed-unit scan (rebase of INC-2 onto INC).
+        _v(cutouts=1, incidents={"critical": 0, "open": 0}, unitsError="systemctl could not list"),
     ]
     script = (
         _raw(PAGE, "heroVerdict")
@@ -469,6 +510,8 @@ def test_the_verdict_executed() -> None:
         ("HALTED (CUTOUT)", f"1 book {cutout} · 2 services down · incidents unreadable"),
         ("HALTED (CUTOUT)", f"2 books {cutout}"),
         ("BREACH", "1 halt · 1 cut out — trading is NOT clean"),
+        ("DEGRADED", "failed units unreadable — book unhalted, needs eyes"),
+        ("HALTED (CUTOUT)", f"1 book {cutout} · failed units unreadable"),
     ]
 
 

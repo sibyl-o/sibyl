@@ -540,31 +540,33 @@ class FailedUnit:
         }
 
 
-# systemd ExecMainExitTimestamp format: "Fri 2026-05-15 06:48:17 UTC"
-# Strip leading weekday + trailing tz to match strptime "%Y-%m-%d %H:%M:%S".
 def _parse_systemd_ts(ts_str: str | None) -> datetime | None:
-    if not ts_str or ts_str == "n/a":
+    """A systemd timestamp printed with ``--timestamp=unix`` (``"@1791547295"``) as an aware UTC
+    datetime, or None.
+
+    ``_systemctl_show`` asks for that printing, so no zone abbreviation is ever read (INC-2: the
+    default printing is the host's local time with an ambiguous abbreviation — gmk prints
+    ``"Fri 2026-10-09 08:01:35 EDT"`` for 12:01:35 UTC — and reading it as UTC put every
+    failed unit's age 4 h too old). Anything else, ``n/a`` and empty included, is None."""
+    if not ts_str or not ts_str.startswith("@"):
         return None
     try:
-        # "Fri 2026-05-15 06:48:17 UTC" → "2026-05-15 06:48:17"
-        parts = ts_str.split()
-        if len(parts) < 4:
-            return None
-        date_str = f"{parts[1]} {parts[2]}"
-        return datetime.strptime(date_str, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
-    except (ValueError, IndexError):
+        return datetime.fromtimestamp(int(ts_str[1:]), tz=UTC)
+    except (ValueError, OverflowError, OSError):
         return None
 
 
 def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
     """Read five systemd properties for a failed unit (why, when, and its ``Type=`` and
-    ``Transient=``, which classify it). Returns ``{}`` on any subprocess failure — caller
-    treats as "context unavailable" and omits the optional fields."""
+    ``Transient=``, which classify it), timestamps printed as ``@<epoch>``
+    (``--timestamp=unix``). Returns ``{}`` on any subprocess failure — caller treats as
+    "context unavailable" and omits the optional fields."""
     try:
         res = subprocess.run(
             [
                 "systemctl",
                 *scope_args,
+                "--timestamp=unix",
                 "show",
                 unit,
                 "-p",
@@ -599,12 +601,21 @@ def _systemctl_show(unit: str, scope_args: list[str]) -> dict[str, str]:
 # A 15 s TTL bounds that worst case so a cold ``/api/portal/live`` miss never
 # pays the subprocess ceiling. Singleton key — the scan has no parameters.
 #
-# TTLCache is not thread-safe, and ``list_failed_units`` is now reached from
+# TTLCache is not thread-safe, and ``scan_failed_units`` is now reached from
 # ``asyncio.to_thread`` worker threads (the /api/portal/live composite runs its
 # sub-reads in parallel, and the standalone /api/portal/units/failed route can
 # fire concurrently). The lock guards the cache mutations; the slow subprocess
 # scan runs OUTSIDE it so a cold miss never serialises other callers.
-_UNITS_CACHE: TTLCache[str, list[FailedUnit]] = TTLCache(ttl_seconds=15.0)
+@dataclass(frozen=True)
+class FailedUnitScan:
+    """One scan of the failed sibyl-* units, and the scopes it could NOT list (INC-2): a
+    scope whose ``systemctl list-units`` did not run is unread, never "no failures"."""
+
+    units: list[FailedUnit]
+    unread_scopes: tuple[str, ...]
+
+
+_UNITS_CACHE: TTLCache[str, FailedUnitScan] = TTLCache(ttl_seconds=15.0)
 _UNITS_LOCK = threading.Lock()
 
 
@@ -614,38 +625,44 @@ def _reset_units_cache() -> None:
         _UNITS_CACHE.clear()
 
 
-def list_failed_units() -> list[FailedUnit]:
-    """Return all sibyl-* systemd units currently in the failed state (15 s cached).
+def scan_failed_units() -> FailedUnitScan:
+    """The failed sibyl-* units and the scopes that could not be listed (15 s cached).
 
-    Thin memoising wrapper over :func:`_list_failed_units_uncached`; see there
-    for the scan semantics. The cache bounds the cold-miss cost of the two
-    ``systemctl`` subprocess calls (empty list is a valid cached value).
-    Thread-safe: the cache read/write are lock-guarded so concurrent
-    ``to_thread`` callers cannot corrupt the (non-thread-safe) TTLCache.
+    Thin memoising wrapper over :func:`_scan_failed_units_uncached`; see there for the scan
+    semantics. The cache bounds the cold-miss cost of the two ``systemctl`` subprocess calls.
+    Thread-safe: the cache read/write are lock-guarded so concurrent ``to_thread`` callers
+    cannot corrupt the (non-thread-safe) TTLCache.
     """
     with _UNITS_LOCK:
         hit = _UNITS_CACHE.get("all")
     if hit is not None:
         return hit
-    units = _list_failed_units_uncached()
+    scan = _scan_failed_units_uncached()
     with _UNITS_LOCK:
-        _UNITS_CACHE.set("all", units)
-    return units
+        _UNITS_CACHE.set("all", scan)
+    return scan
 
 
-def _list_failed_units_uncached() -> list[FailedUnit]:
-    """Return all sibyl-* systemd units currently in the failed state.
+def list_failed_units() -> list[FailedUnit]:
+    """The failed sibyl-* units that could be listed. A reader that must tell "none failed"
+    from "could not look" reads :func:`scan_failed_units` instead."""
+    return scan_failed_units().units
+
+
+def _scan_failed_units_uncached() -> FailedUnitScan:
+    """All sibyl-* systemd units currently in the failed state, and the unread scopes.
 
     Scans both ``--user`` and system scope; merges results. Filters to
     units with the ``sibyl-`` prefix to keep noise out of the dashboard
     (system-scope failures from unrelated services like ``etckeeper`` are
     visible via ``systemctl --failed`` directly).
 
-    Best-effort: returns an empty list if systemctl is unavailable
-    (off-host dev), times out, or the per-scope query exits non-zero.
-    Same pattern as :func:`sibyl.auditing.checks.systemd._parse_systemctl_list_timers`.
+    A scope whose ``list-units`` is unavailable (no systemctl, off-host dev), times out or
+    exits non-zero is recorded in ``unread_scopes`` (INC-2: it was skipped silently, so the
+    dashboard read "no failed services" over a scan that never ran).
     """
     failures: list[FailedUnit] = []
+    unread: list[str] = []
     for scope, scope_args in (("user", ["--user"]), ("system", [])):
         try:
             res = subprocess.run(
@@ -664,8 +681,10 @@ def _list_failed_units_uncached() -> list[FailedUnit]:
                 timeout=10,
             )
         except (subprocess.TimeoutExpired, FileNotFoundError):
+            unread.append(scope)
             continue
         if res.returncode != 0:
+            unread.append(scope)
             continue
         for line in res.stdout.splitlines():
             if not line.strip():
@@ -702,4 +721,4 @@ def _list_failed_units_uncached() -> list[FailedUnit]:
                     transient=transient,
                 )
             )
-    return failures
+    return FailedUnitScan(units=failures, unread_scopes=tuple(unread))

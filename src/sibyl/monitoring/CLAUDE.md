@@ -27,7 +27,9 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   "unblocked" only when it was read with 0 critical. Live triages failed units by `kind`
   (`FailedUnit`: systemd `Type=oneshot` is batch; anything else, a `systemd-run` transient
   daemon included, is a service), never by a name regex. `/api/portal/halts/active` fails
-  closed (`available: false`, an error, `count` null), never `{halts: [], count: 0}`.
+  closed (`available: false`, an error, `count` null), never `{halts: [], count: 0}`; so does
+  `/api/portal/units/failed` (`decision_support.scan_failed_units()` records the scopes it could
+  not list), and a failed unit's time is read in the zone systemd prints (INC-2).
   Live and Tomorrow render under a per-poll generation AND a per-visit token (the router runs
   a page script afresh on every visit; teardown retires the visit): a late read never repaints
   a newer one or the next visit. Live's composite keeps its health only if no newer health read

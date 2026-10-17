@@ -3754,6 +3754,27 @@ def _c4_book_row(st: Any) -> tuple[str, str]:
     return C4_UNREAD, name
 
 
+def _read_failed_units() -> dict[str, Any]:
+    """``/api/portal/units/failed``'s body, shared with the Live composite. Fails CLOSED
+    (INC-2): a scope whose failed units could not be listed makes the body ``available:
+    false`` with ``count`` null and an error naming the scope; the units that were listed are
+    still served. Only a scan of every scope is ``available: true``."""
+    from sibyl.monitoring import decision_support
+
+    scan = decision_support.scan_failed_units()
+    units = [u.to_dict() for u in scan.units]
+    if scan.unread_scopes:
+        scopes = " and ".join(scan.unread_scopes)
+        return {
+            "units": units,
+            "count": None,
+            "available": False,
+            "unread_scopes": list(scan.unread_scopes),
+            "error": f"systemctl could not list the failed units of the {scopes} scope",
+        }
+    return {"units": units, "count": len(units), "available": True}
+
+
 def _kill_switch_events_since(at: datetime) -> tuple[int, str | None] | None:
     """``(n, newest ISO)`` of the ``kill_switch`` events in PG ``sibyl_events`` at or after
     ``at``, read in ONE READ ONLY transaction; None when PG is unreachable or the read fails
@@ -7247,19 +7268,26 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         instead of forcing the operator to ``journalctl --user`` to find
         out a unit died. Powers the Failed-units widget on the Live page.
 
-        Returns ``{units: [...], count: N}`` where each unit has the
-        :class:`FailedUnit` shape (unit / scope / description / result /
-        exit_code / failed_at / age_s). Returns empty list when systemctl
-        is unavailable (off-host dev) or no sibyl-* unit is failed.
+        Returns ``{units: [...], count: N, available: true}`` where each unit has
+        the :class:`FailedUnit` shape (unit / scope / description / result /
+        exit_code / failed_at / age_s / unit_type / transient / kind). Fails CLOSED
+        (INC-2): a scope that could not be listed (no systemctl off-host, no user
+        bus, a timeout) answers ``available: false``, ``count`` null,
+        ``unread_scopes`` and an ``error``, with the units that were listed; a scan
+        that raised answers ``available: false``, ``count`` null and an ``error``,
+        with no units. Never "no failed units" over a scan that did not run.
         """
-        from sibyl.monitoring.decision_support import list_failed_units
-
         try:
-            units = [u.to_dict() for u in list_failed_units()]
+            # The scan runs systemctl subprocesses: off the event loop.
+            return await asyncio.to_thread(_read_failed_units)
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
-            logger.warning("units/failed read failed: %s", exc)
-            units = []
-        return {"units": units, "count": len(units)}
+            # Fail CLOSED (INC-2): a scan that raised is unavailable, never "no failures".
+            return {
+                "units": [],
+                "count": None,
+                "available": False,
+                "error": _safe_error(exc, path="/api/portal/units/failed"),
+            }
 
     # -- Alpha discovery observability (Wedge 2 of 2026-04-30 push) ---------
 
@@ -10004,13 +10032,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             return _read_ibkr_status()
 
         def _load_units() -> Any:
-            # list_active_halts-style offload; the systemctl scan is itself
-            # memoised (15s) in decision_support so a cold composite miss does
-            # not pay the subprocess-timeout ceiling.
-            from sibyl.monitoring.decision_support import list_failed_units
-
-            units = [u.to_dict() for u in list_failed_units()]
-            return {"units": units, "count": len(units)}
+            # The standalone route's own read (fails closed); the systemctl scan is itself
+            # memoised (15s) in decision_support so a cold composite miss does not pay the
+            # subprocess-timeout ceiling.
+            return _read_failed_units()
 
         def _load_incidents() -> Any:
             # The standalone route's own read (one READ ONLY transaction, redacted);
@@ -10069,7 +10094,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 _load_units,
                 lambda e: {
                     "units": [],
-                    "count": 0,
+                    "count": None,
+                    "available": False,
                     "error": _safe_error(e, path="/api/portal/units/failed"),
                 },
             ),

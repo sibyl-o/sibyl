@@ -551,15 +551,20 @@ class TestPortalDataEndpoints:
         assert data["total_1h"] == sum(int(s["errors_1h"]) for s in data["sections"])
 
     def test_units_failed_endpoint_returns_shape(self, client):
-        # Audit R-P2-3. The endpoint shells out to systemctl; on a CI
-        # runner with no sibyl-* services installed we expect an empty
-        # list, but the shape must always be ``{units: [], count: N}``.
+        # Audit R-P2-3. The endpoint shells out to systemctl. A host whose scan
+        # ran (every scope listed) answers ``{units, count: N, available: true}``;
+        # one where a scope could not be listed (no systemctl, no user bus on a CI
+        # runner) answers ``available: false``, ``count`` null and an error, never
+        # "no failed units" (INC-2).
         r = client.get("/api/portal/units/failed")
         assert r.status_code == 200
         data = r.json()
         assert "count" in data
         assert isinstance(data["units"], list)
-        assert data["count"] == len(data["units"])
+        if data["available"]:
+            assert data["count"] == len(data["units"])
+        else:
+            assert data["count"] is None and data["error"]
         # Each entry (if any) must have the FailedUnit shape.
         for u in data["units"]:
             assert "unit" in u
