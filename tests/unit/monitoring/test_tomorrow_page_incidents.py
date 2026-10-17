@@ -73,8 +73,10 @@ EXPECTED_CHAIN = [
     "festStale",
     None,
 ]
+#: #2582: a halts body without a numeric count is unread too (a stale server's shape).
 _HALTS_ERR = (
-    "const haltsErr = !data.halts || Boolean(data.halts.error) || data.halts.available === false;"
+    "const haltsErr = !data.halts || Boolean(data.halts.error) || data.halts.available === false"
+    ' || typeof data.halts.count !== "number";'
 )
 _SEV = (
     'const sev = inc && !inc.error && typeof inc.n_open === "number" ? (inc.by_severity || {})'

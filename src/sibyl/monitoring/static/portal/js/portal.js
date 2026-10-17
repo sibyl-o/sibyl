@@ -163,8 +163,8 @@
       // This replaces per-tab 5s polling with one server-side compute cycle fanned
       // to all connected tabs. Latency: ≤7s for state changes, ≤60s for missed pushes.
       //
-      // HALT cell safety (GLANCE-01): the push carries halt_count (null when the
-      // server could not read the halts: the amber "?", INC) so
+      // HALT cell safety (GLANCE-01): the push carries /halts/active's halt_count (null
+      // when the server could not read the halts: the amber "?", INC) so
       // the halt cell stays responsive (~7s) for engine auto-trips even though the
       // reconciling backstop poll is now 60s. A missed push caught by the 60s
       // backstop retains the W2-T3 "⚠? on fetch failure" handling (never false
@@ -199,19 +199,24 @@
             if (Number.isFinite(evt.day_pnl_cents)) merged.day_pnl_cents = evt.day_pnl_cents;
           }
           this.renderTopbarMoney(merged || evt);
-          // Halt cell — push carries halt_count: an integer (a definite read), or null
-          // when the server could not read the halts (INC: unknown, the amber "?", never
-          // the confirmed-empty "—"). Absent: leave the cell to the poll. (The push reads
-          // the risk state's kill_switches, a different source from /halts/active.)
-          // Synthesise a halts array so renderTopbarHalt's three-state logic
-          // ("null=unknown", "[]= confirmed 0", "[..]=active") applies cleanly.
-          const haltCount = typeof evt.halt_count === "number" ? evt.halt_count : null;
-          if (evt.halt_count === null) this.renderTopbarHalt(null);
-          if (haltCount !== null) {
-            // Build a minimal synthetic array of the right length; renderTopbarHalt
-            // only checks .length and sets the chip label — it doesn't read items.
-            const syntheticHalts = haltCount > 0 ? new Array(haltCount).fill({}) : [];
-            this.renderTopbarHalt(syntheticHalts);
+          // Halt cell (#2582 fold-1). The push carries /halts/active's own judgement:
+          // halt_count an integer only when every book's halt state was read, null when
+          // not (halts_known: the halts that were read; halt_unread_books: the books not
+          // read). It is mapped through the poll's own topbarHaltArgs, and a push NEVER
+          // paints the confirmed-empty "—": only the poll's measured answer may say "no
+          // halts" (a push from an older server counted 0 over an unread set). A halt or
+          // an unknown paints at once (an engine auto-trip shows in ~7 s). Absent: the
+          // cell is left to the poll.
+          if (evt.halt_count !== undefined) {
+            const n = Number.isInteger(evt.halt_count) && evt.halt_count >= 0 ? evt.halt_count : null;
+            const known = n !== null ? n : (Number.isInteger(evt.halts_known) && evt.halts_known > 0 ? evt.halts_known : 0);
+            // renderTopbarHalt only reads .length, never the items.
+            const [halts, unread] = this.topbarHaltArgs({
+              halts: new Array(known).fill({}),
+              available: n !== null,
+              unread_books: evt.halt_unread_books,
+            });
+            if (halts === null || halts.length > 0) this.renderTopbarHalt(halts, unread);
           }
           // Worklist — refetch only when the server-side sig changes.
           // This keeps the ALERT/NEXT cells responsive to worklist mutations
@@ -993,9 +998,9 @@
         // Red+solid chip when any halt is active; muted+icon-only at 0.
         // null = fetch failed or the route could not read the halts (unknown state, INC:
         // its error body is never "confirmed empty"); [] = confirmed empty; [..] = halted.
-        // Poll is the authoritative driver; WS event is an invalidation hint only.
-        const halts = (haltsData && !haltsData.error && Array.isArray(haltsData.halts)) ? haltsData.halts : null;
-        this.renderTopbarHalt(halts);
+        // Poll is the authoritative driver, and the only one that may paint "no halts":
+        // the WS push paints a halt or an unknown, never the empty cell (#2582 fold-1).
+        this.renderTopbarHalt(...this.topbarHaltArgs(haltsData));
       } catch (err) {
         // Fail soft — topbar shouldn't error-page the whole shell.
         // Defensively mark the halt cell unknown so a sync throw before the
@@ -1082,13 +1087,32 @@
      *   []  (length 0)→ muted "—"  — confirmed no active halts.
      *   [..] (count>0)→ red ".halted" chip "⏹ N" — halts are active.
      *
+     * unread: null when every book's halt state was read; else the books whose
+     * halt state is unknown (#2582, [] when unnamed) — the title says so.
+     * topbarHaltArgs(haltsData) maps the response to (halts, unread).
+     *
      * The cell always links to #risk (where halt details live). The link href
      * is static in index.html so it works even before the first poll resolves.
      */
-    renderTopbarHalt(halts) {
+    topbarHaltArgs(haltsData) {
+      // #2582: available false (or an error) is an unread halt set — none known is
+      // unknown (null), never the confirmed-empty "—"; known halts still show.
+      const unreadSet = !!haltsData && (haltsData.available === false || !!haltsData.error);
+      let halts = (haltsData && Array.isArray(haltsData.halts)) ? haltsData.halts : null;
+      if (unreadSet && halts && halts.length === 0) halts = null;
+      const unread = unreadSet
+        ? (Array.isArray(haltsData.unread_books) ? haltsData.unread_books.map(String) : [])
+        : null;
+      return [halts, unread];
+    },
+
+    renderTopbarHalt(halts, unread = null) {
       const cell = document.getElementById("topbar-halt-cell");
       const link = document.getElementById("topbar-halt");
       if (!cell || !link) return;
+      const unreadNote = unread
+        ? "halt state not read" + (unread.length ? " for " + unread.join(", ") : "")
+        : null;
 
       if (halts === null) {
         // Unknown: fetch failed — show amber warning, NOT the reassuring "—".
@@ -1097,7 +1121,7 @@
         const label = "⚠ ?";
         if (this.flashIfChanged) this.flashIfChanged(link, label);
         link.textContent = label;
-        cell.title = "Halt status unavailable — check connection";
+        cell.title = unreadNote ? "Halt status unavailable — " + unreadNote : "Halt status unavailable — check connection";
       } else {
         cell.classList.remove("warn");
         const count = halts.length;
@@ -1107,7 +1131,7 @@
           const label = `⏹ ${count}`;
           if (this.flashIfChanged) this.flashIfChanged(link, label);
           link.textContent = label;
-          cell.title = `${count} active halt${count === 1 ? "" : "s"} — click to review`;
+          cell.title = `${count} active halt${count === 1 ? "" : "s"} — click to review` + (unreadNote ? ` (${unreadNote})` : "");
         } else {
           const label = "—";
           if (this.flashIfChanged) this.flashIfChanged(link, label);

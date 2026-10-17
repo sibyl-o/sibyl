@@ -43,15 +43,42 @@ class _FakeReader:
     def __init__(
         self,
         *,
-        kill_switches: list[dict[str, Any]] | None = None,
+        rows: list[dict[str, Any]] | None = None,
     ) -> None:
-        self._ks = kill_switches or []
+        self._rows = rows or []
 
-    def read_paper_states(self) -> list[Any]:
-        return []
+    def read_paper_states(self, *, venues: tuple[str, ...] = ("paper",)) -> list[Any]:
+        # The halt count reads both venues (#2582 fold-1), the NAV miss path the default.
+        return list(self._rows)
 
-    def read_risk_state(self) -> dict[str, Any]:
-        return {"kill_switches": self._ks}
+
+def _book_row(key: str, *, tripped: bool) -> dict[str, Any]:
+    """A read_paper_states row in the reader's own field shape (books.BOOKS)."""
+    from sibyl.monitoring.books import BOOKS
+
+    book = next(b for b in BOOKS if b.key == key)
+    return {
+        "version": book.key,
+        "book": book.key,
+        "domain": book.domain,
+        "label": book.label,
+        "venue": book.venue,
+        "state_age_s": 12.0,
+        "kill_switch_latch": tripped,
+        "kill_switch_active": tripped,
+        "daily_loss_cutout": False,
+    }
+
+
+@pytest.fixture(autouse=True)
+def _no_halt_files_or_pg(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The halt count runs list_active_halts: no portal halt files, no PG trip rows."""
+    from pathlib import Path
+
+    from sibyl.monitoring import decision_support as ds
+
+    monkeypatch.setattr(ds, "_fetch_latest_trips_from_pg", lambda d: {})
+    monkeypatch.setattr(ds, "_halt_dir", lambda: Path("/nonexistent-halts"))
 
 
 async def _cancel(task: asyncio.Task) -> None:
@@ -105,10 +132,10 @@ class TestComputeTopbarSnapshot:
 
     def test_halt_count_from_kill_switches(self) -> None:
         reader = _FakeReader(
-            kill_switches=[
-                {"active": True, "label": "equities"},
-                {"active": False, "label": "crypto"},
-                {"active": True, "label": "nfl"},
+            rows=[
+                _book_row("nhl", tripped=True),
+                _book_row("mlb", tripped=False),
+                _book_row("weather_v2", tripped=True),
             ]
         )
         import sibyl.monitoring.portal_routes as pr
@@ -131,7 +158,7 @@ class TestComputeTopbarSnapshot:
         assert result["halt_count"] == 2
 
     def test_zero_halts_when_all_inactive(self) -> None:
-        reader = _FakeReader(kill_switches=[{"active": False, "label": "equities"}])
+        reader = _FakeReader(rows=[_book_row("mlb", tripped=False)])
         import sibyl.monitoring.portal_routes as pr
 
         orig_nav = pr._NAV_CACHE
@@ -443,14 +470,15 @@ class TestTopbarPushOffLoop:
 
 
 class _UnreadableRiskReader(_FakeReader):
-    def read_risk_state(self) -> dict[str, Any]:
-        raise OSError("risk state unreadable")
+    def read_paper_states(self, *, venues: tuple[str, ...] = ("paper",)) -> list[Any]:
+        raise OSError("book states unreadable")
 
 
 class TestUnreadHaltsArePushedUnknown:
-    """INC, round 2 (MUST 4): a risk state that could not be read pushes ``halt_count: None``
+    """INC, round 2 (MUST 4): a halt set that could not be read pushes ``halt_count: None``
     (the topbar's amber "?"), never 0, the confirmed-empty "—". The client side is pinned in
-    tests/unit/monitoring/test_live_page_incidents.py (the real portal.js, run in node)."""
+    tests/unit/monitoring/test_live_page_incidents.py (the real portal.js, run in node);
+    the push's halts/active judgement (#2582 fold-1) in test_halts_active_fails_closed.py."""
 
     def test_an_unread_risk_state_pushes_an_unknown_halt_count(self) -> None:
         import sibyl.monitoring.portal_routes as pr

@@ -3732,6 +3732,9 @@ def _c4_book_row(st: Any) -> tuple[str, str]:
     halt read from an unreadable book's own latch is still a halt). Anything else
     (another type, a missing key, a non-bool, ``"false"``, ``1``, NaN) is unread.
     Values are compared by identity: ``1 in (True, False, None)`` is True.
+
+    ``/api/portal/halts/active`` (:func:`_collect_active_halts`) judges its rows by this
+    same allowlist (#2582).
     """
     if type(st) is not dict:
         return C4_UNREAD, f"<{type(st).__name__} row>"
@@ -4817,8 +4820,37 @@ def _read_training_status(project_root: Path) -> dict[str, Any]:
     }
 
 
+def _halts_unavailable(
+    error: str,
+    *,
+    unread_books: list[str] | None = None,
+    halts: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """The ``/api/portal/halts/active`` payload when the halt set is not fully read (#2582).
+
+    ``count`` is None, never 0: a reader that cannot see every book's latch cannot say
+    "no halts". ``halts`` keeps the halts that WERE read (a known halt is still a halt)."""
+    return {
+        "halts": list(halts or []),
+        "count": None,
+        "available": False,
+        "unread_books": sorted(unread_books or []),
+        "error": error,
+    }
+
+
 def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
-    """Assemble the ``/api/portal/halts/active`` payload — ``{halts, count}``.
+    """Assemble the ``/api/portal/halts/active`` payload.
+
+    A fully measured state is ``{halts, count, available: True}``. Every book on both
+    venues is read (``PAPER`` and ``BROKER_PAPER``: B1's OCaml dx checkpoint is a
+    broker-paper book) and each row is judged by C4's allowlist (:func:`_c4_book_row`):
+    a halt (``kill_switch_active`` the bool True, whether or not the book is readable)
+    is listed; a readable row whose latch is False or None (a book whose writer persists
+    no latch, e.g. LATCH_UNPERSISTED) is no halt; anything else (an unreadable book whose
+    latch is not True, a row that is not a dict, a non-bool flag) leaves the halt set
+    unread, so the payload is :func:`_halts_unavailable` naming the books, never
+    ``count 0`` (#2582). A ``read_paper_states`` result that is not a list is unread too.
 
     Bundles the two blocking reads (``reader.read_paper_states()`` plus
     ``list_active_halts()``, which globs ``data/kill_switches/*.halted`` and
@@ -4828,11 +4860,33 @@ def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
     round-trip on the event loop. Output shape is byte-identical to the
     standalone route.
     """
+    from sibyl.monitoring.books import BROKER_PAPER, PAPER
     from sibyl.monitoring.decision_support import list_active_halts
 
-    paper_states = reader.read_paper_states()
-    halts = [c.to_dict() for c in list_active_halts(paper_states=paper_states)]
-    return {"halts": halts, "count": len(halts)}
+    rows = reader.read_paper_states(venues=(PAPER, BROKER_PAPER))
+    if type(rows) is not list:
+        halts = [c.to_dict() for c in list_active_halts(paper_states=[])]
+        return _halts_unavailable(
+            f"book states not read (read_paper_states returned {type(rows).__name__})",
+            halts=halts,
+        )
+    unread: list[str] = []
+    for st in rows:
+        verdict, name = _c4_book_row(st)
+        if verdict == C4_UNREAD:
+            unread.append(name)
+    # Only real dicts reach list_active_halts (it calls ``.get``); a non-dict row is
+    # already named unread above.
+    halts = [
+        c.to_dict() for c in list_active_halts(paper_states=[st for st in rows if type(st) is dict])
+    ]
+    if unread:
+        return _halts_unavailable(
+            f"halt state not read for book(s): {', '.join(sorted(unread))}",
+            unread_books=unread,
+            halts=halts,
+        )
+    return {"halts": halts, "count": len(halts), "available": True}
 
 
 def _read_dx_live() -> dict[str, Any]:
@@ -6843,8 +6897,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         Returns ``{halts: [...], count: N}`` where each halt has the
         full :class:`HaltContext` shape (strategy / halt_type /
         reason / layer / age_s / recovery_checklist / etc.). Reads
-        ``data/kill_switches/{strategy}.halted`` files; returns empty
-        list when none exist.
+        ``data/kill_switches/{strategy}.halted`` files and every book's state on
+        both venues. ``available`` is True only when every book's latch was read;
+        otherwise (#2582) ``available`` is False, ``count`` is None, ``unread_books``
+        and ``error`` name what was not read, and ``halts`` lists the halts that were.
         """
         # Shared assembly: ``_collect_active_halts`` bundles read_paper_states()
         # + list_active_halts() (the .halted file glob + PG trip lookup) into the
@@ -6854,14 +6910,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         try:
             return await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
-            # Fail CLOSED (INC): an unread halt set is an error, never "no halts" (the page
-            # would show TRADING CLEAN over a read it never made).
-            return {
-                "halts": [],
-                "count": None,
-                "available": False,
-                "error": _safe_error(exc, path="/api/portal/halts/active"),
-            }
+            # Fail CLOSED (INC, #2582): an unread halt set is an error, never "no halts" (the
+            # page would show TRADING CLEAN over a read it never made).
+            return _halts_unavailable(_safe_error(exc, path="/api/portal/halts/active"))
 
     # -- v1.0 release soak clock (ADR-006 §C4 + §C5) ------------------------
 
@@ -9854,13 +9905,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             result["halts"] = await asyncio.to_thread(_collect_active_halts, reader)
         except Exception as exc:  # noqa: BLE001
             logger.warning("tomorrow: halts read failed: %s", exc)
-            # Fail CLOSED (INC), like the route and the Live composite.
-            result["halts"] = {
-                "halts": [],
-                "count": None,
-                "available": False,
-                "error": _safe_error(exc, path="/api/portal/halts/active"),
-            }
+            # Fail CLOSED (INC, #2582), like the route and the Live composite.
+            result["halts"] = _halts_unavailable(_safe_error(exc, path="/api/portal/halts/active"))
 
         # 6. Promotion queue — every candidate scored against the gate.
         try:
@@ -10082,12 +10128,7 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             _section(
                 "halts_active",
                 lambda: _collect_active_halts(reader),
-                lambda e: {
-                    "halts": [],
-                    "count": None,
-                    "available": False,
-                    "error": _safe_error(e, path="/api/portal/halts/active"),
-                },
+                lambda e: _halts_unavailable(_safe_error(e, path="/api/portal/halts/active")),
             ),
             _section(
                 "units_failed",

@@ -677,16 +677,16 @@ def _topbar(cases: list[Any], kind: str) -> list[str]:
     """Drive the real topbar code: the poll's extraction line (``kind="poll"``, each case a
     /halts/active body) or the WS push's halt block (``kind="push"``, each case a push event),
     then the real ``renderTopbarHalt``; return the cell's label for each case."""
-    render = _js_slice("    renderTopbarHalt(halts) {", "\n\n    /* ─────── Latency annotation")
+    # topbarHaltArgs + renderTopbarHalt (#2582: the poll maps the body through the first).
+    render = _js_slice("    topbarHaltArgs(haltsData) {", "\n\n    /* ─────── Latency annotation")
     if kind == "poll":
         step = _js_slice(
-            "        const halts = (haltsData", "\n        this.renderTopbarHalt(halts);"
+            "        this.renderTopbarHalt(...this.topbarHaltArgs(haltsData));",
+            "\n      } catch (err) {",
         )
-        body = "(haltsData) => { " + step + " app.renderTopbarHalt(halts); }"
+        body = "(haltsData) => { " + step.replace("this.", "app.") + " }"
     else:
-        step = _js_slice(
-            "          const haltCount = typeof evt.halt_count", "\n          // Worklist"
-        )
+        step = _js_slice("          if (evt.halt_count !== undefined) {", "\n          // Worklist")
         body = "(evt) => { " + step.replace("this.", "app.") + " }"
     script = (
         "const cell = { title: '', classList: { add() {}, remove() {}, toggle() {} } };"
@@ -718,7 +718,8 @@ def test_the_topbar_poll_reads_a_halts_error_as_unknown() -> None:
 
 def test_the_topbar_push_reads_an_unknown_halt_count_as_unknown() -> None:
     """The WS push (round 2, MUST 4): ``halt_count: null`` (the server could not read the
-    halts) is the amber "?", never "—"; a number is a definite read; an absent field leaves
-    the cell to the poll."""
+    halts) is the amber "?", never "—"; a halt count paints at once; an absent field leaves
+    the cell to the poll, and so does a 0 (#2582 fold-1: only the poll's measured answer may
+    paint "no halts")."""
     got = _topbar([{"halt_count": None}, {"halt_count": 0}, {"halt_count": 3}, {}], "push")
-    assert got == ["⚠ ?", "—", "⏹ 3", "START"]
+    assert got == ["⚠ ?", "START", "⏹ 3", "START"]

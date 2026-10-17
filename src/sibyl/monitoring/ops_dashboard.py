@@ -2291,10 +2291,15 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
     Fields:
       total_nav_cents  — integer, whole-book NAV in cents.
       day_pnl_cents    — integer, day P&L in cents.
-      halt_count       — integer, number of active kill-switches; None when the risk state
-                         could not be read (INC: the topbar shows unknown, never "0").
-                         Read from the risk state's kill_switches, a different source
-                         from /api/portal/halts/active.
+      halt_count       — integer, the halt count of /api/portal/halts/active (the SAME
+                         read and judgement, :func:`portal_routes._collect_active_halts`:
+                         both venues, every row judged by C4, the copy trader's cutout
+                         included); None when that set was not fully read or the read
+                         raised (INC, #2582 fold-1: unknown, never "0").
+      halts_known      — integer, the halts that WERE read (a known halt beside an unread
+                         rest); 0 when the read raised.
+      halt_unread_books — list of book keys whose halt state was not read (empty when
+                         halt_count is an integer, or when the read raised).
       worklist_sig     — str, cheap content hash (count + top-item id/ts)
                          that lets the client detect worklist changes without
                          receiving the full payload.
@@ -2339,13 +2344,22 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
         nav_partial = True
 
     # ── Halt count ───────────────────────────────────────────────────────
-    halt_count: int | None = None  # unread until the risk state is read
+    # #2582 fold-1: the push carries /halts/active's own judgement, so it can never say 0
+    # where that read says unread (read_risk_state reads PAPER only and judges no row).
+    halt_count: int | None = None  # unread until the halt set is read
+    halts_known = 0
+    halt_unread_books: list[str] = []
     try:
-        risk = reader.read_risk_state()
-        ks = risk.get("kill_switches") or []
-        halt_count = sum(1 for k in ks if k.get("active"))
+        from sibyl.monitoring.portal_routes import _collect_active_halts
+
+        hs = _collect_active_halts(reader)
+        halts_known = len(hs["halts"])
+        if hs.get("available") is True and type(hs.get("count")) is int:
+            halt_count = hs["count"]
+        else:
+            halt_unread_books = [str(b) for b in hs.get("unread_books") or []]
     except Exception:  # noqa: BLE001
-        logger.debug("topbar push: risk state unread; halt_count unknown", exc_info=True)
+        logger.debug("topbar push: halt set unread; halt_count unknown", exc_info=True)
 
     # ── Worklist signature ────────────────────────────────────────────────
     # Build a cheap change-detector from the cached worklist when available,
@@ -2373,6 +2387,8 @@ def _compute_topbar_snapshot(reader: Any) -> dict[str, Any] | None:
         "day_pnl_cents": day_pnl_cents,
         "nav_partial": nav_partial,
         "halt_count": halt_count,
+        "halts_known": halts_known,
+        "halt_unread_books": halt_unread_books,
         "worklist_sig": worklist_sig,
     }
 
