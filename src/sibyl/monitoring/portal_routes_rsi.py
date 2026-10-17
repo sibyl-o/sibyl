@@ -40,10 +40,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import json
 import logging
 import math
 import re
 import subprocess
+import sys
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -60,6 +62,12 @@ logger = logging.getLogger(__name__)
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 #: The archive reader the v1.1.1 probe itself uses (M1-M3): loaded from the deployed checkout.
 _PROBE_PATH = _REPO_ROOT / "scripts" / "check_v111_weather.py"
+#: The #2498 re-score runbook: only its pure rule check, constants and identity digest are read.
+_RESCORE_PATH = _REPO_ROOT / "scripts" / "weather_rescore_round.py"
+_MISSING_LEG_RE = re.compile(r"\bmissing_leg_events=(\d+)\b")
+#: The weather books (R3's own table: name, ledger domain, the config each unit runs).
+_CHECK_R3_PATH = _REPO_ROOT / "scripts" / "check_r3.py"
+_TRIPS_LIMIT = 5
 #: The state's logical id in public payloads (never a filesystem path outside the project).
 STATE_SOURCE = "weather_v3_state"
 CLOCK_TIMEOUT_S = 10.0
@@ -85,26 +93,34 @@ _FROZEN_UNKNOWN = "round clock unknown; no stable snapshot"
 #: The gate composite, content-addressed: a new state, registry or archived run is a new key.
 _GATE_CACHE = SingleFlightTTL(ttl_seconds=3600.0)
 _ACQUIRE = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
+#: The operational sections (books, incidents, recorders, post-flip), each read once per
+#: ``ACQUIRE_TTL_S`` for every caller.
+_OPS = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
 #: In-flight gate computations by cache key, with their event loop: a timed-out one is
 #: awaited again by the next request instead of being started twice.
 _COMPUTES: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]] = {}
 _LAST_STABLE: dict[str, Any] | None = None
 _LAST_STABLE_LOCK = threading.Lock()
-_PROBE_MODULE: ModuleType | None = None
+_SCRIPTS: dict[str, ModuleType] = {}
+_SCRIPTS_LOCK = threading.Lock()
+#: One RSI PG transaction at a time, across the worker threads (``_read_only``).
+_PG_LOCK = threading.Lock()
 _CODE_SHA: str | None = None
 
 
 def _reset_rsi_cache(*, acquire_ttl_s: float | None = None) -> None:
     """Test helper — drop every RSI cache and the last stable snapshot (optionally with a
     different acquisition TTL: a negative one makes every read acquire afresh)."""
-    global _LAST_STABLE, _ACQUIRE
+    global _LAST_STABLE, _ACQUIRE, _OPS
+    ttl = ACQUIRE_TTL_S if acquire_ttl_s is None else acquire_ttl_s
     _GATE_CACHE.clear()
-    _ACQUIRE = SingleFlightTTL(
-        ttl_seconds=ACQUIRE_TTL_S if acquire_ttl_s is None else acquire_ttl_s
-    )
+    _ACQUIRE = SingleFlightTTL(ttl_seconds=ttl)
+    _OPS = SingleFlightTTL(ttl_seconds=ttl)
     _COMPUTES.clear()
     with _LAST_STABLE_LOCK:
         _LAST_STABLE = None
+    with _KS_CACHE_LOCK:
+        _KS_CACHE.clear()
 
 
 # ---------------------------------------------------------------- seams (patched by tests)
@@ -129,6 +145,21 @@ def _archive_db() -> Any:
     from sibyl.monitoring import portal_routes
 
     return portal_routes._try_pg()
+
+
+def _ops_db() -> Any:
+    """The PG handle for the operational reads (kill-switch trips, incidents, look-1), or
+    None when PG is unreachable. Every read through it is a READ ONLY transaction."""
+    from sibyl.monitoring import portal_routes
+
+    return portal_routes._try_pg()
+
+
+def _book_config(path: str) -> Any:
+    """A weather book's config, loaded as the unit's ``sibyl run --config <path>`` loads it."""
+    from sibyl.config.loader import load_config
+
+    return load_config(path)
 
 
 def _read_state_bytes(path: Path) -> bytes | None:
@@ -161,18 +192,49 @@ def _safe_code(value: Any) -> str | None:
     return value if isinstance(value, str) and _SAFE_CODE_RE.fullmatch(value) else None
 
 
+def _load_script(path: Path, name: str, *, register: bool = False) -> ModuleType:
+    """A repo script, loaded once from the deployed checkout under a private module name.
+
+    ``register`` puts the module in ``sys.modules`` first, which a script whose dataclasses
+    resolve their annotations through it needs (``check_r3``)."""
+    with _SCRIPTS_LOCK:
+        module = _SCRIPTS.get(name)
+        if module is None:
+            spec = importlib.util.spec_from_file_location(name, path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError(f"cannot load {path}")
+            module = importlib.util.module_from_spec(spec)
+            if register:
+                sys.modules[name] = module
+            try:
+                spec.loader.exec_module(module)
+            except BaseException:
+                if register:
+                    sys.modules.pop(name, None)
+                raise
+            _SCRIPTS[name] = module
+        return module
+
+
 def _probe() -> ModuleType:
-    """``scripts/check_v111_weather.py``, loaded once (it has no import-time side effects; its
-    ``gather()`` writes ``PGOPTIONS`` and is never called here)."""
-    global _PROBE_MODULE
-    if _PROBE_MODULE is None:
-        spec = importlib.util.spec_from_file_location("_rsi_check_v111_weather", _PROBE_PATH)
-        if spec is None or spec.loader is None:
-            raise RuntimeError(f"cannot load {_PROBE_PATH}")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        _PROBE_MODULE = module
-    return _PROBE_MODULE
+    """``scripts/check_v111_weather.py`` (no import-time side effects; its ``gather()`` writes
+    ``PGOPTIONS`` and is never called here)."""
+    return _load_script(_PROBE_PATH, "_rsi_check_v111_weather")
+
+
+def _rescore_script() -> ModuleType:
+    """``scripts/weather_rescore_round.py`` (stdlib-only at import). Only ``_rule_problem``,
+    ``_bits``, ``_finite``, ``identity_digest``, ``APPROVED_CHANGES`` and
+    ``RULE_IDENTITY_BASELINE`` are read: its lock, backup, unit, registry and child-process
+    paths are never called."""
+    return _load_script(_RESCORE_PATH, "_rsi_weather_rescore_round")
+
+
+def _check_r3() -> ModuleType:
+    """``scripts/check_r3.py``, for its ``BOOKS`` table only (the weather books, by config).
+    Its import puts the repo's ``src`` on ``sys.path`` (already importable here); its
+    ``check``/``run``/``main`` read PG without a read-only guard and are never called."""
+    return _load_script(_CHECK_R3_PATH, "_rsi_check_r3", register=True)
 
 
 def _code_sha() -> str | None:
@@ -253,8 +315,12 @@ class _UnreadableRegistry:
 @contextmanager
 def _read_only(db: Any) -> Iterator[Any]:
     """A cursor in ONE READ ONLY transaction with a statement timeout. On an autocommit
-    connection ``SET TRANSACTION`` would cover only itself, so one is refused."""
-    with db.get_connection() as conn:
+    connection ``SET TRANSACTION`` would cover only itself, so one is refused.
+
+    Thread safety: each call borrows its own connection (``SibylDatabase.get_connection`` is
+    a ``ThreadedConnectionPool``), and ``_PG_LOCK`` runs the route's transactions one at a
+    time across the worker threads, so no two sections ever use PG at once."""
+    with _PG_LOCK, db.get_connection() as conn:
         if getattr(conn, "autocommit", False) is True:
             raise RuntimeError("an autocommit connection cannot hold a READ ONLY transaction")
         with conn.cursor() as cur:
@@ -387,8 +453,6 @@ def _read_straddle(runner: Callable[[list[str], float], Any], ws: ModuleType) ->
     """The #2436 straddle tripwire's timer and its last run: ``Result`` (success covers the
     unit's ``SuccessExitStatus=0 42``), ``ExecMainStatus`` with the unit's own legend, and when
     that run started. A unit that never ran has no start time and is not "clean"."""
-    import json
-
     out: dict[str, Any] = {"timer": STRADDLE_TIMER}
     res = runner(
         ["systemctl", "--user", "list-timers", "--all", "-o", "json", STRADDLE_TIMER],
@@ -602,6 +666,100 @@ def _round_summary(views: list[dict[str, Any]], raw_crits: list[Any]) -> dict[st
     return out
 
 
+def _rescore_status(
+    t: Any,
+    at: str,
+    raw: Any,
+    parses: bool,
+    per_theta: list[dict[str, Any]],
+    utc_round_at: Callable[[Any], str | None],
+    older_under: bool,
+) -> dict[str, Any]:
+    """§3: is this round's persisted matrix under #2498's identity-baseline rule?
+
+    Inferred from the matrix by the runbook's own ``_rule_problem`` (each event's b_base
+    bitwise equal to the identity θ's row), never from where a backup sits (the runbook
+    archives backups away), and never "declared": no producer writes a rule log. Being under
+    the rule is not being re-scored: a round first recorded by post-#2498 code meets it as
+    recorded, so re-runs are shown separately, from the raw records at the round.
+
+    A round not under the rule is a re-score PENDING (its crit is the pre-rule one). It is
+    ``next_in_line`` when the runbook's own matrix-side checks would let it go now: the
+    identity row is in its matrix and every older state round is under the rule (oldest
+    first, ``approved_rule``). The runbook's scorer probe is not run here.
+    """
+    rs = _rescore_script()
+    identity = rs.identity_digest()
+    why = rs._rule_problem(raw, identity)
+    events = None
+    row = (raw.get("b_ch") or {}).get(identity) if parses and isinstance(raw, dict) else None
+    if row is not None:
+        pairs = list(zip(raw["events"], row, strict=True))
+        same = sum(
+            1
+            for e, b in pairs
+            if rs._finite(e[1]) and rs._finite(b) and rs._bits(e[1]) == rs._bits(b)
+        )
+        events = [same, len(pairs)]
+    baselines = {n for n, s in t.state.challengers.items() if t._is_baseline(n, s)}
+    counts: dict[str, int] = {}
+    baseline_notes: str | None = None
+    for rec in t.state.rounds:  # raw records: a re-run APPENDS (rounds_for keeps the last)
+        if utc_round_at(rec.get("round_at")) != at:
+            continue
+        name = str(rec.get("challenger_name"))
+        counts[name] = counts.get(name, 0) + 1
+        if name in baselines:
+            baseline_notes = str(rec.get("notes") or "")
+    rerun = any(n > 1 for n in counts.values())
+    token = _MISSING_LEG_RE.search(baseline_notes) if baseline_notes is not None else None
+    ident = next((r.get("current") or {} for r in per_theta if r.get("digest") == identity), {})
+    in_max = None
+    if ident.get("state") == "judged" and ident.get("method") == "maxstat":
+        in_max = ident.get("lb_reason") != _ZERO_SE_REASON
+    rule = rs.RULE_IDENTITY_BASELINE
+    under = why is None
+    if under:
+        status = f"re-run; under the {rule} rule" if rerun else f"under the {rule} rule as recorded"
+    else:
+        status = f"re-score pending: not under the {rule} rule" + (
+            " (re-run under another rule)" if rerun else ""
+        )
+    return {
+        "rule": rule,
+        "basis": "inferred from the matrix",
+        "under_rule": under,
+        "pending": not under,
+        "next_in_line": not under and row is not None and older_under,
+        # Why a pending round is not next, in the runbook's own order of checks.
+        "next_reason": None
+        if under
+        else "no_valid_matrix"
+        if not parses or not isinstance(raw, dict)
+        else "no_identity_row"
+        if row is None
+        else "older_pending"
+        if not older_under
+        else None,
+        "why_not": why,
+        "status": status,
+        "identity12": identity[:12],
+        "identity_events": events,
+        "identity_in_max": in_max,
+        "records_at_round": {
+            "challengers": len(counts),
+            "min": min(counts.values(), default=0),
+            "max": max(counts.values(), default=0),
+        },
+        "rerun": rerun,
+        "approved_constants": at in rs.APPROVED_CHANGES,
+        # Written only when the count is > 0: absence is "absent", never 0.
+        "baseline_missing_leg_events": (
+            None if baseline_notes is None else int(token.group(1)) if token else "absent"
+        ),
+    }
+
+
 def _eligibility(
     name: str,
     s: dict[str, Any],
@@ -677,6 +835,7 @@ def compute_gate(
         }
 
     rounds: list[dict[str, Any]] = []
+    older_under = True
     for at in round_ats:
         raw_matrix = matrices.get(at)
         fm = pg._dated_matrix(pg.parse_matrix(raw_matrix)) if raw_matrix is not None else None
@@ -726,6 +885,24 @@ def compute_gate(
         summary = _round_summary(views, raw_crits)
         # The control (the incumbent's identity copy) is never the "best" challenger.
         lbs = [v["lb_minus_delta"] for v in contest if v["lb_minus_delta"] is not None]
+        try:
+            rescore = _rescore_status(
+                t, at, raw_matrix, fm is not None, per_theta, T._utc_round_at, older_under
+            )
+        except Exception as exc:  # noqa: BLE001 — §3 fails alone; §1 and §2 still render
+            logger.warning("rsi: re-score status unreadable", exc_info=True)
+            # Fail CLOSED: compliance with the rule is not established, so the round's
+            # crit is still pre-rule as far as the page knows.
+            rescore = {
+                "error": _safe_error(exc),
+                "under_rule": None,
+                "pending": True,
+                "next_in_line": False,
+                "next_reason": "status_unavailable",
+                "status": "re-score pending / status unavailable",
+            }
+        if at in state_rounds:  # oldest first, over the rounds the state holds
+            older_under = older_under and rescore.get("under_rule") is True
         rounds.append(
             {
                 "round_at": at,
@@ -743,6 +920,7 @@ def compute_gate(
                 "differs_from_state": any(
                     r["archive_state"] in ("differs", "not_judged") for r in per_theta
                 ),
+                "rescore": rescore,
                 "thetas": per_theta,
             }
         )
@@ -1060,7 +1238,665 @@ async def _bounded_compute(project_root: Path, acq: dict[str, Any]) -> dict[str,
     return result
 
 
+# ---------------------------------------------------------------- §7 books and kill switch
+
+
+def kill_switch_config(risk: Any) -> Any:
+    """``KillSwitchConfig`` from a book's ``[risk]``, field for field as
+    ``cli/factory.create_risk_manager`` builds it (a test pins the two equal)."""
+    from sibyl.risk.kill_switch import KillSwitchConfig
+
+    return KillSwitchConfig(
+        max_daily_loss_pct=risk.max_daily_loss_pct,
+        max_drawdown_pct=risk.max_drawdown_pct,
+        max_consecutive_errors=risk.max_consecutive_errors,
+        rolling_realized_loss_enabled=risk.rolling_realized_loss_enabled,
+        rolling_realized_loss_window_days=risk.rolling_realized_loss_window_days,
+        max_rolling_realized_loss_pct=risk.max_rolling_realized_loss_pct,
+    )
+
+
+def restored_kill_switch(block: dict[str, Any], risk: Any) -> Any:
+    """The book's kill switch as its trader rebuilds it on boot: constructed as
+    ``RiskManager`` constructs it for ``--domain weather``, then ``restore_state`` of the
+    checkpoint's block. In memory only: no event bus, no audit trail, nothing persisted."""
+    from sibyl.risk.kill_switch import KillSwitch
+    from sibyl.risk.risk_manager import _resolve_day_basis
+
+    ks = KillSwitch(
+        initial_equity_cents=int(risk.bankroll_cents),
+        config=kill_switch_config(risk),
+        domain="weather",
+        basis=_resolve_day_basis(risk.day_basis),
+    )
+    ks.restore_state(block)
+    return ks
+
+
+def _kill_switch_view(raw: bytes, risk: Any) -> dict[str, Any]:
+    """Keyed on ``triggered`` (never ``tripped``, a key the checkpoint never carries). The
+    checkpoint's historic ``drawdown.max_drawdown_pct`` is not distance-to-trip and is not
+    shown; the drawdown beside the limit is the restored switch's own."""
+    ck = json.loads(raw)
+    block = ck.get("kill_switch") if isinstance(ck, dict) else None
+    if not isinstance(block, dict):
+        return {"error": "the checkpoint has no kill_switch block"}
+    ks = restored_kill_switch(block, risk)
+    status = ks.status()
+    drawdown, drawdown_why = _number(ks.drawdown_pct)
+    daily, daily_why = _number(ks.daily_pnl_pct)
+    return {
+        "triggered": bool(ks.is_triggered),
+        "reason": ks.last_trigger_reason,
+        "drawdown_pct": drawdown,
+        "drawdown_reason": drawdown_why,
+        "drawdown_limit": ks.effective_drawdown_limit,
+        "daily_pnl_pct": daily,
+        "daily_pnl_reason": daily_why,
+        "daily_loss_limit": ks.effective_daily_loss_limit,
+        "consecutive_errors": status.get("consecutive_errors"),
+        "max_consecutive_errors": ks.config.max_consecutive_errors,
+        "current_equity_cents": status.get("current_equity_cents"),
+        "peak_equity_cents": status.get("peak_equity_cents"),
+        "day_start_equity_cents": status.get("day_start_equity_cents"),
+    }
+
+
+#: Restored kill switches by (checkpoint bytes identity, hour, risk config): a triggered
+#: restore logs a WARNING, so it runs once per checkpoint write, not once per poll.
+_KS_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
+_KS_CACHE_LOCK = threading.Lock()
+
+
+def _read_book(
+    book: Any, project_root: Path, runner: Callable[[list[str], float], Any], now: datetime
+) -> dict[str, Any]:
+    unit = f"sibyl-{book.name}.service"
+    out: dict[str, Any] = {
+        "name": book.name,
+        "ledger_domain": book.ledger_domain,
+        "config": Path(book.config).name,  # a logical id: never an absolute path
+        "unit": unit,
+    }
+    try:
+        out["unit_state"] = show_unit(runner, unit, ("ActiveState", "SubState", "MainPID"))
+    except Exception as exc:  # noqa: BLE001 — the kill switch still renders
+        out["unit_state"] = {"error": _safe_error(exc)}
+    try:
+        cfg = _book_config(book.config)
+        rel = str(cfg.trader.checkpoint_path or "")
+        if not rel:
+            out["kill_switch"] = {"error": "the book's config names no checkpoint_path"}
+            return out
+        path = Path(rel) if Path(rel).is_absolute() else project_root / rel
+        out["checkpoint"] = Path(rel).name if Path(rel).is_absolute() else rel
+        if not path.is_file():
+            out["kill_switch"] = {"error": f"checkpoint missing ({book.name})"}
+            return out
+        st = path.stat()
+        out["checkpoint_mtime"] = _iso(datetime.fromtimestamp(st.st_mtime, tz=UTC))
+        out["checkpoint_age_s"] = round(max(0.0, now.timestamp() - st.st_mtime), 1)
+        risk = cfg.risk
+        key = (
+            str(path),
+            st.st_mtime_ns,
+            st.st_size,
+            int(now.timestamp() // 3600),  # restore_state reads the clock (day rollover)
+            repr(kill_switch_config(risk)),
+            risk.bankroll_cents,
+            risk.day_basis,
+        )
+        with _KS_CACHE_LOCK:  # one restore per write, even across concurrent readers
+            view = _KS_CACHE.get(key)
+            if view is None:
+                view = _kill_switch_view(path.read_bytes(), risk)
+                if len(_KS_CACHE) >= 32:
+                    _KS_CACHE.clear()
+                _KS_CACHE[key] = view
+        out["kill_switch"] = view
+    except Exception as exc:  # noqa: BLE001 — one book fails alone
+        logger.warning("rsi: book %s unreadable", book.name, exc_info=True)
+        out["kill_switch"] = {"error": _safe_error(exc)}
+    return out
+
+
+_TRIPS_SQL = (
+    "SELECT created_at, payload FROM sibyl_events WHERE channel = 'kill_switch' "
+    "AND event_type = 'trip' AND domain = %s ORDER BY created_at DESC, id DESC LIMIT %s"
+)
+_TRIPS_COUNT_SQL = (
+    "SELECT count(*) FROM sibyl_events WHERE channel = 'kill_switch' "
+    "AND event_type = 'trip' AND domain = %s"
+)
+
+
+def read_trips(db: Any) -> dict[str, Any]:
+    """The newest weather kill-switch trips, from PG ``sibyl_events`` (READ ONLY): the
+    checkpoint carries no trip time. Both weather books write ``domain='weather'`` and a trip
+    row names no book, so each trip is "weather (either book)"."""
+    with _read_only(db) as cur:
+        cur.execute(_TRIPS_SQL, ("weather", _TRIPS_LIMIT))
+        rows = list(cur.fetchall())
+        cur.execute(_TRIPS_COUNT_SQL, ("weather",))
+        total = cur.fetchone()
+    trips = []
+    for created_at, payload in rows:
+        p = json.loads(payload) if isinstance(payload, str) else payload
+        p = p if isinstance(p, dict) else {}
+        trips.append(
+            {
+                "at": _iso(created_at) if isinstance(created_at, datetime) else created_at,
+                "reason": p.get("reason"),
+                "value": _as_float(p.get("value")),
+                "threshold": _as_float(p.get("threshold")),
+            }
+        )
+    return {
+        "trips": trips,
+        "n_trips": None if total is None else int(total[0]),
+        "attribution": "weather (either book): a trip row names no book",
+    }
+
+
+def read_books_section(
+    project_root: Path, runner: Callable[[list[str], float], Any], now: datetime
+) -> dict[str, Any]:
+    """§7: each book in R3's own table (``check_r3.BOOKS``, never a ``paper_state_*`` glob,
+    which also matches sidecar files), its unit, checkpoint age and kill switch, and the trip
+    history. No halt or clear control: a weather book resets through #2501's gated path."""
+    out: dict[str, Any] = {
+        "source": "scripts/check_r3.py BOOKS",
+        "books": [_read_book(b, project_root, runner, now) for b in _check_r3().BOOKS],
+        "r3": "R3 settle health is read with the v1.1.1 scorecard (§5), not here",
+    }
+    try:
+        db = _ops_db()
+        out["last_trips"] = (
+            {"error": "PG unreachable: the trip history is not shown"}
+            if db is None
+            else read_trips(db)
+        )
+    except Exception as exc:  # noqa: BLE001 — the books still render
+        out["last_trips"] = {"error": _safe_error(exc)}
+    return out
+
+
+# ---------------------------------------------------------------- §7b incidents touching weather
+
+#: The paging probes whose incidents are weather's. The straddle tripwire pages with
+#: event_type 'system' and no domain, so its rows are found only by this tag.
+_INCIDENT_PROBES = ["weather_straddle", "venue_rules", "venue_rules_captured"]
+_INCIDENT_LIMIT = 50
+_INCIDENT_MATCH = (
+    "(domain = %(dom)s OR payload->'details'->>'probe' = ANY(%(probes)s)"
+    " OR event_type ILIKE %(pat_w)s OR event_type ILIKE %(pat_s)s"
+    " OR payload->>'message' ILIKE %(pat_w)s)"
+)
+_INCIDENT_COLUMNS = (
+    "id",
+    "event_type",
+    "domain",
+    "entity",
+    "severity",
+    "state",
+    "first_seen_at",
+    "last_seen_at",
+    "occurrence_count",
+    "closing",
+    "message",
+    "probe",
+    "matched_by",
+)
+
+
+def _incident_sql() -> tuple[str, str]:
+    from sibyl.monitoring.incident_store import _ACTIVE_STATES  # the store's own SQL fragment
+
+    rows = (
+        "SELECT id, event_type, domain, entity, severity, state, first_seen_at, last_seen_at,"
+        " occurrence_count, recovery_pending_since IS NOT NULL AS closing,"
+        " left(payload->>'message', 600) AS message, payload->'details'->>'probe' AS probe,"
+        " CASE WHEN domain = %(dom)s THEN 'domain'"
+        " WHEN payload->'details'->>'probe' = 'weather_straddle' THEN 'straddle'"
+        " WHEN payload->'details'->>'probe' = ANY(%(probes)s) THEN 'probe'"
+        " WHEN event_type ILIKE %(pat_w)s OR event_type ILIKE %(pat_s)s THEN 'event_type'"
+        " ELSE 'message_text' END AS matched_by"
+        f" FROM incidents WHERE state IN {_ACTIVE_STATES} AND {_INCIDENT_MATCH}"
+        " ORDER BY (severity = 'critical') DESC, last_seen_at DESC, id DESC LIMIT %(limit)s"
+    )
+    count = (
+        f"SELECT count(*) FILTER (WHERE {_INCIDENT_MATCH}), count(*)"
+        f" FROM incidents WHERE state IN {_ACTIVE_STATES}"
+    )
+    return rows, count
+
+
+def read_incidents(db: Any) -> dict[str, Any]:
+    """§7b: active incidents touching weather (READ ONLY), each labelled with what matched
+    it, plus the denominator. Matched by the domain column, a weather paging probe's tag, an
+    event_type naming weather or the straddle, or (fuzzy, labelled) the message text.
+    Kill-switch halts are not incidents and are not read here."""
+    rows_sql, count_sql = _incident_sql()
+    params = {
+        "dom": "weather",
+        "probes": _INCIDENT_PROBES,
+        "pat_w": "%weather%",
+        "pat_s": "%straddle%",
+        "limit": _INCIDENT_LIMIT,
+    }
+    with _read_only(db) as cur:
+        cur.execute(rows_sql, params)
+        rows = list(cur.fetchall())
+        cur.execute(count_sql, params)
+        counts = cur.fetchone()
+    items = [_incident_view(dict(zip(_INCIDENT_COLUMNS, row, strict=True))) for row in rows]
+    return {
+        "incidents": items,
+        "n_weather": None if counts is None else int(counts[0]),
+        "n_active": None if counts is None else int(counts[1]),
+        "limit": _INCIDENT_LIMIT,
+    }
+
+
+#: Credential words: a key may carry ``PREFIX_`` segments and a ``_suffix`` (KALSHI_API_KEY,
+#: SIBYL_SLACK_TOKEN, secret_key, tokens); only ``key=value`` / ``key: value`` is redacted.
+_CREDENTIAL = (
+    r"(?:private_?keys?|access_?keys?|api_?keys?|keys?|tokens?|secrets?|passwords?|passwd|pwd"
+    r"|credentials?|authorization|auth)"
+)
+_REDACTIONS = (
+    # Any scheme's URL (postgresql://user:pass@host, https://hooks...).
+    (re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+"), "<url>"),
+    # An Authorization scheme's value.
+    (re.compile(r"(?i)\b(?:bearer|basic)\s+\S+"), "<redacted>"),
+    # Known token shapes: GitHub, OpenAI-style keys, Slack.
+    (
+        re.compile(
+            r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,}"
+            r"|xox[abprs]-[\w-]+)"
+        ),
+        "<redacted>",
+    ),
+    (
+        # An optional closing quote before the separator: dict reprs and JSON
+        # ({'api_key': 'x'}, {"password": "x"}).
+        re.compile(rf"(?i)\b(?:[A-Za-z0-9]+_)*{_CREDENTIAL}[A-Za-z0-9_]*['\"]?\s*[=:]\s*\S+"),
+        "<redacted>",
+    ),
+    (re.compile(r"\bA(?:KIA|SIA)[A-Z0-9]{16}\b"), "<redacted>"),  # an AWS access key id
+    (re.compile(r"(?:~|\.{0,2})?/(?:[\w.@+-]+/)+[\w.@+-]*"), "<path>"),
+    # Opaque tokens: long hex, or long base64-like runs with a digit (unit names, which
+    # carry hyphens, are not matched).
+    (re.compile(r"\b[0-9a-fA-F]{32,}\b"), "<redacted>"),
+    (re.compile(r"\b(?=[A-Za-z0-9+/]*\d)[A-Za-z0-9+/]{32,}={0,2}"), "<redacted>"),
+)
+_MESSAGE_LIMIT = 300
+
+
+def _redact(text: Any) -> str | None:
+    """Free text from an incident, made safe to serve: URLs, credentials, filesystem paths
+    and long opaque tokens are replaced, and the rest is capped."""
+    if not isinstance(text, str):
+        return None
+    out: str = text
+    for pattern, mark in _REDACTIONS:
+        out = pattern.sub(mark, out)
+    return out if len(out) <= _MESSAGE_LIMIT else out[: _MESSAGE_LIMIT - 1] + "…"
+
+
+def _incident_view(item: dict[str, Any]) -> dict[str, Any]:
+    """An incident row through an allowlist: bounded codes as codes, the message redacted,
+    and no entity, signature or payload (account ids and URLs travel there)."""
+    return {
+        "id": item["id"],
+        "event_type": _safe_code(item["event_type"]),
+        "domain": _safe_code(item["domain"]),
+        "severity": _safe_code(item["severity"]),
+        "state": _safe_code(item["state"]),
+        "first_seen_at": _iso(item["first_seen_at"])
+        if isinstance(item["first_seen_at"], datetime)
+        else None,
+        "last_seen_at": _iso(item["last_seen_at"])
+        if isinstance(item["last_seen_at"], datetime)
+        else None,
+        "occurrence_count": item["occurrence_count"]
+        if isinstance(item["occurrence_count"], int)
+        else None,
+        "closing": item["closing"] is True,
+        "message": _redact(item["message"]),
+        "probe": _safe_code(item["probe"]),
+        "matched_by": _safe_code(item["matched_by"]),
+    }
+
+
+def read_incidents_section() -> dict[str, Any]:
+    db = _ops_db()
+    if db is None:
+        return {"error": "PG unreachable: incidents are not shown"}
+    return read_incidents(db)
+
+
+# ---------------------------------------------------------------- §8 recorders (v4, not v1.1.1)
+
+RECORDER_UNIT = "sibyl-v4-kalshi-book-recorder.service"
+CAPTURE_UNIT = "sibyl-v4-forward-capture.service"
+CAPTURE_TIMER = "sibyl-v4-forward-capture.timer"
+#: Each unit's own exit legend: the recorder's unit file ("2 = config (the key), 3 = a
+#: tripwire"; RestartPreventExitStatus=2 3) and docstring, and the capture script's docstring.
+_RECORDER_EXIT = {
+    0: "stopped by a signal; final write OK",
+    1: "crashed or the final write failed; restarts after 120 s",
+    2: "config error (the key); not restarted",
+    3: "tripwire: stopped until tau reads the journal",
+}
+_CAPTURE_EXIT = {
+    0: "done",
+    3: "stopped (non-200, a bad body, STOPPED, a tripwire or a non-IEM URL)",
+    4: "network error or run deadline",
+    5: "tripwire blind",
+    6: "another run holds the lock",
+    7: "skipped (NWS timeouts)",
+}
+#: The recorder's file name (``ParquetSink.write``): ``HHMMSS_<pid>_<n>.parquet``.
+_RECORDER_FILE_RE = re.compile(r"(\d{6})_(\d+)_(\d+)\.parquet")
+_STOPPED_STAMP_RE = re.compile(r"\d{8}T\d{6}Z")
+#: Display only, labelled as such: three missed 5-minute flushes.
+RECORDER_STALE = timedelta(minutes=15)
+_RECORDER_PROPS = (
+    "ActiveState",
+    "SubState",
+    "Result",
+    "NRestarts",
+    "ExecMainStatus",
+    "MainPID",
+    "ExecMainStartTimestamp",
+)
+
+
+def _exit_meaning(props: dict[str, Any], legend: dict[int, str]) -> str:
+    """The unit's last run in its own legend; never "clean" for a unit that never ran."""
+    if "error" in props:
+        return "unread"
+    if props.get("LoadState") not in (None, "loaded"):
+        return f"not loaded ({props.get('LoadState')})"
+    raw = str(props.get("ExecMainStatus", ""))
+    status = int(raw) if raw.lstrip("-").isdigit() else None
+    pid = props.get("MainPID")
+    if props.get("SubState") == "auto-restart":
+        last = "unread" if status is None else legend.get(status, f"unknown exit {status}")
+        return f"restarting after: {last}"
+    if props.get("ActiveState") in ("active", "activating", "reloading", "deactivating"):
+        # A run in progress: its ExecMainStatus is not an exit yet.
+        return "running" + (f" (pid {pid})" if pid and pid != "0" else "")
+    if status is None:
+        return "unread"
+    if not props.get("ExecMainStartTimestamp"):
+        return "never run"
+    return legend.get(status, f"unknown exit {status}")
+
+
+def _read_timer(
+    runner: Callable[[list[str], float], Any], ws: ModuleType, timer: str
+) -> dict[str, Any]:
+    res = runner(
+        ["systemctl", "--user", "list-timers", "--all", "-o", "json", timer], CLOCK_TIMEOUT_S
+    )
+    try:
+        entries = json.loads(res.stdout) if res.returncode == 0 else []
+    except ValueError:
+        entries = []
+    entry = next((e for e in entries if isinstance(e, dict) and e.get("unit") == timer), None)
+    return {
+        "timer": timer,
+        "next": _iso(ws._instant_usec(entry.get("next"))) if entry else None,
+        "last": _iso(ws._instant_usec(entry.get("last"))) if entry else None,
+    }
+
+
+def _recorder_files(project_root: Path, main_pid: str | None, now: datetime) -> dict[str, Any]:
+    """The recorder's newest file and today's count, from the file names it writes: the
+    folder is the writer's own ``civil_day(…, INTERNAL_UTC)`` of the batch, and the pid in a
+    name says which process wrote it. Never the journal."""
+    from sibyl.civil import Basis, civil_day
+
+    base = project_root / "data" / "v4_forward" / "kalshi_book"
+    if not base.is_dir():
+        return {"error": "the recorder's directory is missing"}
+    today = civil_day(now, Basis.INTERNAL_UTC).isoformat()
+    days = sorted(p.name for p in base.iterdir() if p.is_dir())
+
+    def files(day: str) -> list[Path]:
+        folder = base / day
+        if not folder.is_dir():
+            return []
+        return [p for p in folder.iterdir() if _RECORDER_FILE_RE.fullmatch(p.name)]
+
+    newest = max(
+        (f for d in days[-2:] for f in files(d)), key=lambda p: p.stat().st_mtime, default=None
+    )
+    todays = files(today)
+    pids = [m.group(2) for p in todays if (m := _RECORDER_FILE_RE.fullmatch(p.name))]
+    running = main_pid if main_pid and main_pid != "0" else None
+    age = None if newest is None else max(0.0, now.timestamp() - newest.stat().st_mtime)
+    return {
+        "today": today,
+        "files_today": len(todays),
+        "by_running_pid": None if running is None else [pids.count(running), len(todays)],
+        "newest_age_s": None if age is None else round(age, 1),
+        "stale_after_s": RECORDER_STALE.total_seconds(),
+        "stale": None if age is None else age > RECORDER_STALE.total_seconds(),
+    }
+
+
+_READ_CAP = 65_536
+
+
+def _read_capped(path: Path, *, tail: bool) -> tuple[bytes, bool]:
+    """At most ``_READ_CAP`` bytes of a file (its end, for an append-only log), and whether
+    it was cut."""
+    with path.open("rb") as fh:
+        size = fh.seek(0, 2)
+        fh.seek(max(0, size - _READ_CAP) if tail else 0)
+        return fh.read(_READ_CAP), size > _READ_CAP
+
+
+def _capture_files(project_root: Path) -> dict[str, Any]:
+    """The capture's latch and progress: ``STOPPED`` (append-only ``<stamp> <reason>`` lines:
+    only the count and the newest stamp are shown) and ``state.json``'s ``last_end``."""
+    base = project_root / "data" / "v4_forward" / "capture"
+    if not base.is_dir():
+        return {"error": "the capture directory is missing"}
+    out: dict[str, Any] = {"stopped": (base / "STOPPED").is_file()}
+    if out["stopped"]:
+        tail, truncated = _read_capped(base / "STOPPED", tail=True)
+        lines = [x for x in tail.decode("utf-8", "replace").splitlines() if x.strip()]
+        if truncated and lines:
+            lines = lines[1:]  # the first line of a tail may be cut
+        stamp = lines[-1].split(" ", 1)[0] if lines else ""
+        out["stopped_lines"] = len(lines) if not truncated else None
+        out["stopped_last_stamp"] = stamp if _STOPPED_STAMP_RE.fullmatch(stamp) else None
+    try:
+        head, truncated = _read_capped(base / "state.json", tail=False)
+        state = None if truncated else json.loads(head)
+    except (OSError, ValueError):
+        state = None
+    last_end = state.get("last_end") if isinstance(state, dict) else None
+    out["last_end"] = last_end if isinstance(last_end, str) and len(last_end) <= 40 else None
+    return out
+
+
+def read_recorders_section(
+    project_root: Path, runner: Callable[[list[str], float], Any], now: datetime
+) -> dict[str, Any]:
+    """§8: the v4 forward recorders, labelled as NOT on the v1.1.1 path: each unit's state
+    with its own exit legend, and what its files say. The journal is never parsed."""
+    from sibyl.doctor.probes import weather_straddle as ws
+
+    recorder = show_unit(runner, RECORDER_UNIT, _RECORDER_PROPS)
+    capture = show_unit(runner, CAPTURE_UNIT, _RECORDER_PROPS)
+    return {
+        "label": "v4, not on the v1.1.1 path",
+        "recorder": {
+            "unit": RECORDER_UNIT,
+            "state": recorder,
+            "last_exit_meaning": _exit_meaning(recorder, _RECORDER_EXIT),
+            "files": _recorder_files(project_root, recorder.get("MainPID"), now),
+        },
+        "capture": {
+            "unit": CAPTURE_UNIT,
+            "state": capture,
+            "last_exit_meaning": _exit_meaning(capture, _CAPTURE_EXIT),
+            "timer": _read_timer(runner, ws, CAPTURE_TIMER),
+            "files": _capture_files(project_root),
+        },
+    }
+
+
+# ---------------------------------------------------------------- §9 after the flip
+
+_FLIP_TIERS = ("shadow_production", "paper_active")
+#: The canary's Lane-P dwell after a θ enters paper_active (``single_look_canary``; a test
+#: pins the two equal, so this module never imports the canary).
+_GRADUATION_DWELL = timedelta(days=7)
+
+
+class _ReadOnlyDicts:
+    """``fetch_one_dict`` over ONE read-only cursor: all ``look1_decisions.read_first``
+    reads, so the look-1 store is read in a READ ONLY transaction."""
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+
+    def fetch_one_dict(self, sql: str, params: Any = None) -> dict[str, Any] | None:
+        self._cur.execute(sql, params)
+        row = self._cur.fetchone()
+        if row is None:
+            return None
+        return dict(zip([d[0] for d in self._cur.description], row, strict=True))
+
+
+def _layer0(entry: Any, registry: Any, path: Path, now: datetime) -> dict[str, Any]:
+    """θ's Layer-0 snapshot or its named hold, as the canary composes it: a shadow θ from
+    any round, a paper_active θ from its entry plus the dwell. A hold shows its code only
+    (its reason names the state's path)."""
+    from sibyl.autopilot.weather_layer0 import weather_layer0_snapshot
+
+    not_before = None
+    if entry.status == "paper_active":
+        entered = [
+            t
+            for t in registry.transitions(entry.model_id, int(entry.version))
+            if t.to_status == "paper_active"
+        ]
+        if not entered:
+            return {"kind": "hold", "code": "no_entry_record"}
+        not_before = datetime.fromisoformat(str(entered[-1].at)) + _GRADUATION_DWELL
+    if not path.is_file():
+        return {"kind": "hold", "code": "state_missing"}
+    got = weather_layer0_snapshot(entry, not_before=not_before, now=now, state_path=path)
+    d = got.to_dict()
+    if "code" in d:
+        return {"kind": "hold", "code": _safe_code(d.get("code"))}
+    shadow, _ = _number(d.get("shadow"))
+    prod, _ = _number(d.get("prod"))
+    return {
+        "kind": "snapshot",
+        "round_at": d.get("round_at"),
+        "digest12": str(d.get("predictor_digest") or "")[:12],
+        "n_events": d.get("n_events"),
+        "shadow": shadow,
+        "prod": prod,
+        "beats_parent": d.get("beats_parent") is True,
+    }
+
+
+def _look1(db: Any, entry: Any) -> dict[str, Any]:
+    """The FIRST durable look-1 decision for θ's trial key (the store, READ ONLY)."""
+    from sibyl.autopilot import look1_decisions as l1
+    from sibyl.research.weather_live_gate import WEATHER_LIVE_METRIC_KIND
+
+    if db is None:
+        return {"error": "PG unreachable: the look-1 store is not shown"}
+    key = l1.decision_key(WEATHER_LIVE_METRIC_KIND, entry.model_id, int(entry.version))
+    with _read_only(db) as cur:
+        rec = l1.read_first(_ReadOnlyDicts(cur), key)
+    if rec is l1.ABSENT:
+        return {"state": "absent"}
+    if rec is l1.UNREADABLE:
+        return {"state": "unreadable"}
+    return {
+        "state": "recorded",
+        "outcome": _safe_code(str(rec.outcome).lower()),
+        "reason_code": _safe_code(rec.reason_code),
+        "decided_at": None if rec.decided_at is None else str(rec.decided_at),
+        "window": [str(rec.window_start), str(rec.window_end)],
+        "event_set_sha256": _safe_code(rec.event_set_sha256),
+    }
+
+
+def read_postflip_section(project_root: Path, now: datetime) -> dict[str, Any]:
+    """§9: collapsed until a weather family θ is ``shadow_production`` or ``paper_active``
+    (a read fault is its own error, never "collapsed"). Each such θ: its Layer-0 snapshot
+    or hold and its look-1 record. The on-read live verdict is on the Promotion page, and
+    M4 is read with the v1.1.1 scorecard."""
+    from sibyl.research import weather_predictor as wp
+
+    registry = _registry(project_root)
+    family = wp._in_family(registry.list_all(domain="weather"))
+    holders = sorted(
+        (e for e in family.values() if getattr(e, "status", None) in _FLIP_TIERS),
+        key=lambda e: e.model_id,
+    )
+    if not holders:
+        return {
+            "state": "collapsed",
+            "reason": "no weather θ is shadow_production or paper_active today",
+            "n_family": len(family),
+        }
+    path = state_path(project_root)
+    db = _ops_db()
+    rows = []
+    for entry in holders:
+        digest = (entry.metrics or {}).get("config_hash")
+        row: dict[str, Any] = {
+            "model_id": entry.model_id,
+            "version": entry.version,
+            "tier": entry.status,
+            "digest12": (digest or "")[:12],
+        }
+        for key, read in (
+            ("layer0", lambda e=entry: _layer0(e, registry, path, now)),
+            ("look1", lambda e=entry: _look1(db, e)),
+        ):
+            try:
+                row[key] = read()
+            except Exception as exc:  # noqa: BLE001 — one part fails alone
+                logger.warning("rsi: post-flip %s unreadable", key, exc_info=True)
+                row[key] = {"error": _safe_error(exc)}
+        rows.append(row)
+    return {
+        "state": "open",
+        "holders": rows,
+        "live_verdict": "on the Promotion page (Layer-1 computed on read)",
+        "m4": "read with the v1.1.1 scorecard (§5)",
+    }
+
+
 # ---------------------------------------------------------------- the composite
+
+
+async def _thread_section(name: str, fn: Callable[..., Any], *args: Any) -> Any:
+    """One operational section in a worker thread, behind its own single-flight; its failure
+    is that section's ``{error}`` alone."""
+
+    async def load() -> Any:
+        try:
+            return await asyncio.to_thread(fn, *args)
+        except Exception as exc:  # noqa: BLE001 — never error-page the dashboard
+            logger.warning("rsi: %s unreadable", name, exc_info=True)
+            return {"error": _safe_error(exc)}
+
+    return await _OPS.get_or_load(name, load)
 
 
 async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) -> dict[str, Any]:
@@ -1121,6 +1957,12 @@ async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) 
         ]
     out["rounds"] = sections["rounds"]
     out["thetas"] = thetas
+    out["books"], out["incidents"], out["recorders"], out["postflip"] = await asyncio.gather(
+        _thread_section("books", read_books_section, project_root, runner, now),
+        _thread_section("incidents", read_incidents_section),
+        _thread_section("recorders", read_recorders_section, project_root, runner, now),
+        _thread_section("postflip", read_postflip_section, project_root, now),
+    )
     out["timeline"] = sections["timeline"]
     pinned = _pinned_bar_digest()
     out["provenance"] = {

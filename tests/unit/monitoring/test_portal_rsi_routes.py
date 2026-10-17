@@ -16,6 +16,9 @@ import dataclasses
 import hashlib
 import importlib.util
 import json
+import math
+import os
+import re
 import sys
 import threading
 import time
@@ -58,17 +61,40 @@ IDENTITY_RULE_PASS = [
 ]
 
 
-def _load_script(name: str) -> Any:
-    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+def _load_script(name: str, alias: str | None = None) -> Any:
+    alias = alias or name
+    spec = importlib.util.spec_from_file_location(alias, REPO / "scripts" / f"{name}.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
+    sys.modules[alias] = module
     spec.loader.exec_module(module)
     return module
 
 
 RESCORE = _load_script("weather_rescore_round")
 PROBE = _load_script("check_v111_weather")
+R3 = _load_script("check_r3", "_test_rsi_check_r3")
+#: Each weather book's checkpoint, as its repo config names it (configs/paper_weather*.toml).
+CHECKPOINTS = {
+    "paper-weather": "data/paper_state_weather_v2.json",
+    "paper-weather-ensemble": "data/paper_weather_ensemble_state.json",
+}
+
+
+def _book_cfg(checkpoint: str, **risk: Any) -> Any:
+    """A real ``SibylConfig`` with a weather book's [risk] and checkpoint (the repo configs:
+    bankroll 100_000, daily 0.10, drawdown 0.15, errors 10)."""
+    from sibyl.config.schema import SibylConfig
+
+    cfg = SibylConfig()
+    cfg.risk.bankroll_cents = 100_000
+    cfg.risk.max_daily_loss_pct = 0.10
+    cfg.risk.max_drawdown_pct = 0.15
+    cfg.risk.max_consecutive_errors = 10
+    for key, value in risk.items():
+        setattr(cfg.risk, key, value)
+    cfg.trader.checkpoint_path = checkpoint
+    return cfg
 
 
 def _identity_rule(matrix: dict[str, Any]) -> dict[str, Any]:
@@ -97,8 +123,15 @@ def _name(digest: str) -> str:
     return f"weather_blend_{digest[:12]}"
 
 
-def _state(rounds: dict[str, dict[str, Any]], *, matrices: bool = True) -> dict[str, Any]:
-    """gmk's state shape: 12 θ + the baseline, one record per θ per round, the matrices."""
+def _state(
+    rounds: dict[str, dict[str, Any]],
+    *,
+    matrices: bool = True,
+    copies: int = 1,
+    baseline_notes: str | None = None,
+) -> dict[str, Any]:
+    """gmk's state shape: 12 θ + the baseline, ``copies`` records per θ per round (a re-run
+    APPENDS), the matrices, and optionally the baseline record's notes."""
     family = _family()
     digests = sorted(next(iter(rounds.values()))["b_ch"])
     challengers: dict[str, Any] = {BASE: {"name": BASE, "parent_model_id": "weather_v2"}}
@@ -111,29 +144,40 @@ def _state(rounds: dict[str, dict[str, Any]], *, matrices: bool = True) -> dict[
             "registered_at": REGISTERED,
         }
     records = []
-    for at, m in rounds.items():
-        for d in digests:
-            rows = zip(m["events"], m["b_ch"][d], strict=True)
-            records.append(
-                {
-                    "challenger_name": _name(d),
-                    "round_at": at,
-                    "ic": 0.05,
-                    "n_observations": len(m["events"]),
-                    "n_tickers": 0,
-                    "predictor_digest": d,
-                    "paired": {"events": [[k, b, bc, n] for (k, b, n), bc in rows]},
-                }
-            )
-        records.append(
-            {
+    for _ in range(copies):
+        for at, m in rounds.items():
+            for d in digests:
+                if d not in m["b_ch"]:
+                    continue
+                paired = [
+                    [k, b, bc, n] for (k, b, n), bc in zip(m["events"], m["b_ch"][d], strict=True)
+                ]
+                # The writer's own record (weather_fitness.score_round_for_weather_challenger):
+                # ic = 1 - the event-mean Brier, and the paired baseline's event-mean Brier.
+                records.append(
+                    {
+                        "challenger_name": _name(d),
+                        "round_at": at,
+                        "ic": 1.0 - sum(e[2] for e in paired) / len(paired),
+                        "n_observations": len(m["events"]),
+                        "n_tickers": 0,
+                        "predictor_digest": d,
+                        "paired": {
+                            "baseline_brier": sum(e[1] for e in paired) / len(paired),
+                            "events": paired,
+                        },
+                    }
+                )
+            base = {
                 "challenger_name": BASE,
                 "round_at": at,
                 "ic": 0.8,
                 "n_observations": len(m["events"]),
                 "n_tickers": 0,
             }
-        )
+            if baseline_notes is not None:
+                base["notes"] = baseline_notes
+            records.append(base)
     return {
         "challengers": challengers,
         "rounds": records,
@@ -164,6 +208,11 @@ class _Registry:
             )
             for d in self.digests
         ]
+
+    def transitions(self, model_id: str, model_version: int) -> list[Any]:
+        return list(self.entered.get(model_id, []))
+
+    entered: dict[str, list[Any]] = {}  # noqa: RUF012 — a per-test override, set on the instance
 
 
 def _usec(ts: datetime) -> int:
@@ -353,15 +402,20 @@ def project_root(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def seams(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The route's three seams: the clock runner, the registry and the archive PG."""
+    """The route's seams: the systemctl runner, the registry, the archive PG, the ops PG
+    (trips, incidents, look-1) and each book's config (by the path its unit runs)."""
     box: dict[str, Any] = {
         "runner": _runner(next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC)),
         "registry": _Registry(PRE_FIX["b_ch"]),
         "db": None,
+        "ops_db": None,
+        "configs": {b.config: _book_cfg(CHECKPOINTS[b.name]) for b in R3.BOOKS},
     }
     monkeypatch.setattr(rsi, "_clock_runner", lambda: box["runner"])
     monkeypatch.setattr(rsi, "_registry", lambda root: box["registry"])
     monkeypatch.setattr(rsi, "_archive_db", lambda: box["db"])
+    monkeypatch.setattr(rsi, "_ops_db", lambda: box["ops_db"])
+    monkeypatch.setattr(rsi, "_book_config", lambda path: box["configs"][path])
     return box
 
 
@@ -1005,9 +1059,13 @@ def test_a_registry_status_move_invalidates_the_cache(client, project_root, seam
     assert {s for d, s in after.items() if d != flipped} == {"experimental"}
 
 
-def test_the_gate_reads_the_registry_rows_the_key_hashed(client, project_root, seams) -> None:
+def test_the_gate_reads_the_registry_rows_the_key_hashed(
+    client, project_root, seams, monkeypatch
+) -> None:
     """F2: one registry read per acquisition. K, the digests and the statuses come from the
-    rows the cache key hashed, never from a second read at compute time."""
+    rows the cache key hashed, never from a second read at compute time. (§9 reads the
+    registry in its own section; it is stubbed here so the count is the gate's alone.)"""
+    monkeypatch.setattr(rsi, "read_postflip_section", lambda *a: {"state": "stubbed"})
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
     d = _get(client)
     assert seams["registry"].reads == 1
@@ -1372,6 +1430,940 @@ def test_the_gates_detail_carries_the_live_theta_count_the_route_parses(
     )
     m = rsi._N_LIVE_RE.search(judged.bound.detail)
     assert m is not None and (int(m.group(1)), int(m.group(2))) == (11, 12)
+
+
+# ---------------------------------------------------------------- §3 re-score status
+
+
+def _without_identity(matrix: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(matrix)
+    del out["b_ch"][IDENTITY]
+    return out
+
+
+def _one_ulp(matrix: dict[str, Any], i: int) -> dict[str, Any]:
+    out = copy.deepcopy(matrix)
+    out["events"][i][1] = math.nextafter(out["events"][i][1], 1.0)
+    return out
+
+
+def _negative_zero(matrix: dict[str, Any], i: int) -> dict[str, Any]:
+    """b_base -0.0 against an identity cell of 0.0: equal as floats, different bits."""
+    out = copy.deepcopy(matrix)
+    out["b_ch"][IDENTITY][i] = 0.0
+    out["events"][i][1] = -0.0
+    return out
+
+
+@pytest.mark.parametrize(
+    ("matrix", "events"),
+    [
+        (IDENTITY_RULE, [30, 30]),
+        (PRE_FIX, [19, 30]),
+        (G2A, [19, 30]),
+        (_without_identity(IDENTITY_RULE), None),
+        (_one_ulp(IDENTITY_RULE, 4), [29, 30]),
+        (_negative_zero(IDENTITY_RULE, 7), [29, 30]),
+    ],
+    ids=["identity-rule", "pre-fix", "g2a", "no-identity-row", "one-ulp", "negative-zero"],
+)
+def test_the_rescore_rule_is_the_runbooks_own_check(
+    client, project_root, seams, matrix, events
+) -> None:
+    """§3 parity: the route's verdict is ``weather_rescore_round._rule_problem`` on the
+    persisted matrix, string for string, labelled as inferred from the matrix."""
+    _write(project_root, _state({ROUND1_AT: matrix}))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    (r,) = _get(client)["rounds"]
+    rs = r["rescore"]
+    expected = RESCORE._rule_problem(matrix, IDENTITY)
+    assert rs["why_not"] == expected and rs["under_rule"] is (expected is None)
+    assert (rs["rule"], rs["basis"]) == (RESCORE.RULE_IDENTITY_BASELINE, "inferred from the matrix")
+    assert rs["identity_events"] == events
+    assert rs["identity12"] == IDENTITY[:12]
+
+
+def test_a_round_without_a_matrix_is_not_under_the_rule(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}, matrices=False))
+    (r,) = _get(client)["rounds"]
+    assert r["rescore"]["why_not"] == RESCORE._rule_problem(None, IDENTITY) == "no valid matrix"
+    assert r["rescore"]["identity_events"] is None and r["rescore"]["identity_in_max"] is None
+
+
+@pytest.mark.parametrize(
+    ("matrix", "copies", "status", "rerun"),
+    [
+        (IDENTITY_RULE, 1, "under the identity-baseline rule as recorded", False),
+        (IDENTITY_RULE, 2, "re-run; under the identity-baseline rule", True),
+        (PRE_FIX, 1, "re-score pending: not under the identity-baseline rule", False),
+        (
+            PRE_FIX,
+            2,
+            "re-score pending: not under the identity-baseline rule (re-run under another rule)",
+            True,
+        ),
+    ],
+    ids=["rule-as-recorded", "rule-rerun", "pre-fix", "pre-fix-rerun"],
+)
+def test_the_rescore_status_reads_the_rule_and_the_raw_records(
+    client, project_root, seams, matrix, copies, status, rerun
+) -> None:
+    """Under the rule is not re-scored: re-runs come from the raw records at the round (a
+    re-run APPENDS), never from where a backup file sits."""
+    _write(project_root, _state({ROUND1_AT: matrix}, copies=copies))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    rs = _get(client)["rounds"][0]["rescore"]
+    assert (rs["status"], rs["rerun"]) == (status, rerun)
+    assert rs["records_at_round"] == {"challengers": 13, "min": copies, "max": copies}
+
+
+@pytest.mark.parametrize(
+    ("notes", "expected"),
+    [
+        ("window=[2026-09-28,2026-10-05) missing_leg_events=3 n=30", 3),
+        ("window=[2026-09-28,2026-10-05) n=30", "absent"),
+        (None, "absent"),
+    ],
+    ids=["token", "no-token", "no-notes"],
+)
+def test_the_baseline_missing_leg_token_is_absent_never_zero(
+    client, project_root, seams, notes, expected
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}, baseline_notes=notes))
+    assert _get(client)["rounds"][0]["rescore"]["baseline_missing_leg_events"] == expected
+
+
+@pytest.mark.parametrize(
+    ("matrix", "in_max"), [(IDENTITY_RULE, False), (PRE_FIX, True)], ids=["rule", "pre-fix"]
+)
+def test_the_identity_in_the_max_is_the_gates_zero_se_exclusion(
+    client, project_root, seams, matrix, in_max
+) -> None:
+    _write(project_root, _state({ROUND1_AT: matrix}))
+    seams["registry"] = _Registry(matrix["b_ch"])
+    (r,) = _get(client)["rounds"]
+    assert r["rescore"]["identity_in_max"] is in_max
+    assert r["n_live"] == (11 if not in_max else 12)
+
+
+def test_the_approved_constants_flag_reads_the_runbooks_table(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: IDENTITY_RULE, ROUND2_AT: _failing_round_2()}))
+    seams["registry"] = _Registry(IDENTITY_RULE["b_ch"])
+    flags = [r["rescore"]["approved_constants"] for r in _get(client)["rounds"]]
+    assert flags == [ROUND1_AT in RESCORE.APPROVED_CHANGES, ROUND2_AT in RESCORE.APPROVED_CHANGES]
+    assert flags == [True, False]
+
+
+@pytest.mark.parametrize(
+    ("round1", "pending", "next_in_line"),
+    [
+        # Round 1 under the rule: round 2 is the one pending, and next (oldest first).
+        (IDENTITY_RULE, [False, True], [False, True]),
+        # Round 1 still pre-fix: both pending, only round 1 is next.
+        (PRE_FIX, [True, True], [True, False]),
+    ],
+    ids=["round-1-done", "round-1-pending"],
+)
+def test_a_round_not_under_the_rule_is_a_pending_rescore_oldest_first(
+    client, project_root, seams, round1, pending, next_in_line
+) -> None:
+    """LIVE-1: the pre-rule crit is marked pending; the next one to re-score follows the
+    runbook's oldest-first rule (``approved_rule``) and needs the identity row."""
+    _write(project_root, _state({ROUND1_AT: round1, ROUND2_AT: _failing_round_2()}))
+    seams["registry"] = _Registry(round1["b_ch"])
+    rounds = _get(client)["rounds"]
+    assert [r["rescore"]["pending"] for r in rounds] == pending
+    assert [r["rescore"]["next_in_line"] for r in rounds] == next_in_line
+    assert all(r["rescore"]["pending"] is (not r["rescore"]["under_rule"]) for r in rounds)
+
+
+def test_a_pending_round_without_the_identity_row_is_not_next(client, project_root, seams) -> None:
+    """``approved_rule`` refuses a matrix with no identity row: it is never next in line, and
+    the server says why (the page renders this reason, never a guess)."""
+    _write(project_root, _state({ROUND1_AT: _without_identity(PRE_FIX)}))
+    (r,) = _get(client)["rounds"]
+    rs = r["rescore"]
+    assert (rs["pending"], rs["next_in_line"], rs["next_reason"]) == (
+        True,
+        False,
+        "no_identity_row",
+    )
+
+
+@pytest.mark.parametrize(
+    ("rounds", "reasons"),
+    [
+        ({ROUND1_AT: PRE_FIX, ROUND2_AT: _failing_round_2()}, [None, "older_pending"]),
+        ({ROUND1_AT: IDENTITY_RULE, ROUND2_AT: _failing_round_2()}, [None, None]),
+    ],
+    ids=["round-1-pending", "round-1-done"],
+)
+def test_the_next_reason_is_the_servers(client, project_root, seams, rounds, reasons) -> None:
+    _write(project_root, _state(rounds))
+    seams["registry"] = _Registry(next(iter(rounds.values()))["b_ch"])
+    assert [r["rescore"]["next_reason"] for r in _get(client)["rounds"]] == reasons
+
+
+def test_a_round_without_a_matrix_is_not_next_for_lack_of_one(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}, matrices=False))
+    assert _get(client)["rounds"][0]["rescore"]["next_reason"] == "no_valid_matrix"
+
+
+def test_a_rescore_failure_leaves_the_round_standing(
+    client, project_root, seams, monkeypatch
+) -> None:
+    """Fail CLOSED: with the status unreadable, rule compliance is not established, so the
+    round reads as a pending re-score (the page marks its crit)."""
+
+    def broken() -> Any:
+        raise RuntimeError("the runbook script is unreadable")
+
+    monkeypatch.setattr(rsi, "_rescore_script", broken)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    (r,) = _get(client)["rounds"]
+    assert r["rescore"]["error"].startswith("internal error")
+    assert (r["rescore"]["under_rule"], r["rescore"]["pending"]) == (None, True)
+    assert (r["rescore"]["next_in_line"], r["rescore"]["next_reason"]) == (
+        False,
+        "status_unavailable",
+    )
+    assert r["rescore"]["status"] == "re-score pending / status unavailable"
+    assert r["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+
+
+def test_the_route_loads_the_committed_runbook() -> None:
+    assert Path(rsi._rescore_script().__file__) == REPO / "scripts" / "weather_rescore_round.py"
+
+
+# ---------------------------------------------------------------- §7 books and kill switch
+
+
+def _ks_block(*, peak: int, current: int) -> dict[str, Any]:
+    """A checkpoint's kill_switch block, written by the writer's own code
+    (``KillSwitch.snapshot_state``) after two equity updates; no bus, no audit trail."""
+    from sibyl.risk.kill_switch import KillSwitch
+
+    ks = KillSwitch(100_000, rsi.kill_switch_config(_book_cfg("x").risk), domain="weather")
+    ks.update_equity(peak)
+    ks.update_equity(current)
+    return ks.snapshot_state()
+
+
+def _checkpoint(project_root: Path, book: str, block: dict[str, Any] | None) -> Path:
+    path = project_root / CHECKPOINTS[book]
+    body: dict[str, Any] = {"drawdown": {"max_drawdown_pct": 0.1429}}
+    if block is not None:
+        body["kill_switch"] = block
+    path.write_text(json.dumps(body))
+    return path
+
+
+def _books(d: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {b["name"]: b for b in d["books"]["books"]}
+
+
+def test_the_books_are_r3s_own_table(client, project_root, seams) -> None:
+    """Books come from ``check_r3.BOOKS`` (the configs the units run); each unit name is the
+    one the restate script declares for the same book."""
+    restate = _load_script("restate_paper_books_from_venue", "_test_rsi_restate")
+    declared = {b.name: b for b in restate.BOOKS}
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    books = _get(client)["books"]
+    assert [b["name"] for b in books["books"]] == [b.name for b in R3.BOOKS]
+    for row, book in zip(books["books"], R3.BOOKS, strict=True):
+        assert row["config"] == Path(book.config).name  # a logical id, never the path
+        assert book.config == declared[book.name].config
+        assert row["unit"] == declared[book.name].unit
+    assert books["source"] == "scripts/check_r3.py BOOKS"
+
+
+@pytest.mark.parametrize(
+    ("peak", "current", "triggered", "reason"),
+    [(120_000, 101_000, True, "drawdown"), (101_000, 100_500, False, None)],
+    ids=["tripped", "clean"],
+)
+def test_the_kill_switch_is_the_restored_switch_keyed_on_triggered(
+    client, project_root, seams, peak, current, triggered, reason
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    block = _ks_block(peak=peak, current=current)
+    assert block["triggered"] is triggered  # the writer's own verdict
+    _checkpoint(project_root, "paper-weather", block)
+    ks = _books(_get(client))["paper-weather"]["kill_switch"]
+    assert (ks["triggered"], ks["reason"]) == (triggered, reason)
+    assert ks["drawdown_pct"] == pytest.approx((peak - current) / peak, abs=1e-12)
+    assert (ks["drawdown_limit"], ks["daily_loss_limit"]) == (0.15, 0.10)
+    assert (ks["peak_equity_cents"], ks["current_equity_cents"]) == (peak, current)
+    assert "max_drawdown_pct" not in json.dumps(ks)  # the historic max is never shown
+
+
+def test_a_tripped_key_is_not_a_trip(client, project_root, seams) -> None:
+    """Must-fail control: the checkpoint's key is ``triggered``; a stray ``tripped`` (the
+    key a v1.0 reader looks for) does not make a book read as tripped."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    block = {**_ks_block(peak=101_000, current=100_500), "tripped": True}
+    _checkpoint(project_root, "paper-weather", block)
+    assert _books(_get(client))["paper-weather"]["kill_switch"]["triggered"] is False
+
+
+@pytest.mark.parametrize("day_basis", [None, "KALSHI_ET", "INTERNAL_UTC"])
+def test_the_kill_switch_is_built_as_the_factory_builds_it(day_basis) -> None:
+    from sibyl.cli.factory import create_risk_manager
+
+    cfg = _book_cfg(
+        "x",
+        max_daily_loss_pct=0.07,
+        max_consecutive_errors=4,
+        rolling_realized_loss_enabled=True,
+        rolling_realized_loss_window_days=3,
+        max_rolling_realized_loss_pct=0.05,
+        day_basis=day_basis,
+    )
+    factory_ks = create_risk_manager(cfg, domain="weather")[0].kill_switch
+    mine = rsi.restored_kill_switch(_ks_block(peak=101_000, current=100_500), cfg.risk)
+    assert rsi.kill_switch_config(cfg.risk) == factory_ks.config == mine.config
+    assert mine._basis == factory_ks._basis
+
+
+def test_a_missing_checkpoint_fails_its_book_alone(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    _checkpoint(project_root, "paper-weather", _ks_block(peak=101_000, current=100_500))
+    d = _get(client)
+    books = _books(d)
+    assert books["paper-weather"]["kill_switch"]["triggered"] is False
+    assert books["paper-weather-ensemble"]["kill_switch"]["error"].startswith("checkpoint missing")
+    assert d["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+
+
+def test_a_checkpoint_without_a_kill_switch_block_says_so(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    _checkpoint(project_root, "paper-weather", None)
+    ks = _books(_get(client))["paper-weather"]["kill_switch"]
+    assert ks == {"error": "the checkpoint has no kill_switch block"}
+
+
+def test_a_checkpoint_is_restored_once_per_write(client, project_root, seams, monkeypatch) -> None:
+    """A triggered restore logs a WARNING: it runs once per checkpoint write, not per poll."""
+    calls: list[str] = []
+    real = rsi.restored_kill_switch
+
+    def counting(block: dict[str, Any], risk: Any) -> Any:
+        calls.append("restore")
+        return real(block, risk)
+
+    monkeypatch.setattr(rsi, "restored_kill_switch", counting)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    path = _checkpoint(project_root, "paper-weather", _ks_block(peak=120_000, current=101_000))
+    _get(client)
+    _get(client)
+    assert len(calls) == 1
+    path.write_text(json.dumps({"kill_switch": _ks_block(peak=101_000, current=100_500)}))
+    assert _books(_get(client))["paper-weather"]["kill_switch"]["triggered"] is False
+    assert len(calls) == 2
+
+
+def test_each_book_reads_its_unit_with_load_state(client, project_root, seams) -> None:
+    """LoadState is read beside ActiveState: a unit the manager does not have answers
+    inactive/dead like a stopped one."""
+    seams["runner"] = _runner(
+        next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC),
+        units={
+            "sibyl-paper-weather.service": {
+                "LoadState": "loaded",
+                "ActiveState": "active",
+                "SubState": "running",
+                "MainPID": "4242",
+            }
+        },
+    )
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    books = _books(_get(client))
+    assert books["paper-weather"]["unit_state"] == {
+        "LoadState": "loaded",
+        "ActiveState": "active",
+        "SubState": "running",
+        "MainPID": "4242",
+    }
+    ensemble = books["paper-weather-ensemble"]["unit_state"]
+    assert ensemble["LoadState"] == "not-found" and ensemble["unread"] == ["MainPID"]
+
+
+def _trip_db(n_total: int) -> _Db:
+    payload = {
+        "reason": "drawdown",
+        "value": 0.1767,
+        "threshold": 0.15,
+        "equity_at_trigger_cents": 75_455,
+        "peak_equity_cents": 91_682,
+        "positions_open": 3,
+        "orders_open": 0,
+    }
+    at = datetime(2026, 10, 4, 11, 33, 14, tzinfo=UTC)
+    return _Db(scripted=[("count(*)", [(n_total,)]), ("FROM sibyl_events", [(at, payload)])])
+
+
+def test_the_trip_history_is_read_read_only_and_names_no_book(client, project_root, seams) -> None:
+    seams["ops_db"] = _trip_db(3)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    trips = _get(client)["books"]["last_trips"]
+    assert trips["n_trips"] == 3 and trips["attribution"].startswith("weather (either book)")
+    (trip,) = trips["trips"]
+    assert trip == {
+        "at": "2026-10-04T11:33:14+00:00",
+        "reason": "drawdown",
+        "value": 0.1767,
+        "threshold": 0.15,
+    }
+    conn = seams["ops_db"].connection_running("SELECT created_at, payload FROM sibyl_events")
+    assert conn.log[:2] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 10000"]
+    assert "channel = 'kill_switch'" in conn.log[2] and "event_type = 'trip'" in conn.log[2]
+    assert conn.params[2] == ("weather", rsi._TRIPS_LIMIT)
+
+
+def test_the_ops_sections_are_read_once_per_ttl_for_every_caller(
+    project_root, seams, monkeypatch
+) -> None:
+    """F3's cost rule for the operational sections: units, checkpoints and PG are read once
+    per TTL however many callers ask (the ANALYST key is held by MCP agents)."""
+    calls: list[str] = []
+    real = rsi.read_books_section
+
+    def counting(*args: Any) -> Any:
+        calls.append("books")
+        return real(*args)
+
+    monkeypatch.setattr(rsi, "read_books_section", counting)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rsi._reset_rsi_cache()  # the real TTL
+
+    async def many() -> None:
+        await asyncio.gather(*(rsi.build_rsi_weather(project_root) for _ in range(3)))
+        await rsi.build_rsi_weather(project_root)
+
+    asyncio.run(many())
+    assert calls == ["books"]
+    rsi._reset_rsi_cache(acquire_ttl_s=-1)
+
+
+def test_pg_unreachable_hides_only_the_trip_history(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    _checkpoint(project_root, "paper-weather", _ks_block(peak=101_000, current=100_500))
+    books = _get(client)["books"]
+    assert books["last_trips"] == {"error": "PG unreachable: the trip history is not shown"}
+    assert _books({"books": books})["paper-weather"]["kill_switch"]["triggered"] is False
+
+
+# ---------------------------------------------------------------- §7b incidents
+
+
+def _incident_row(i: int, event_type: str, matched_by: str, severity: str = "warning") -> tuple:
+    seen = datetime(2026, 10, 8, 23, 42, i, tzinfo=UTC)
+    return (
+        i,
+        event_type,
+        None,
+        None,
+        severity,
+        "open",
+        seen,
+        seen,
+        1,
+        False,
+        f"message {i}",
+        "weather_straddle" if matched_by == "straddle" else None,
+        matched_by,
+    )
+
+
+def test_incidents_are_read_read_only_with_their_match_and_denominator(
+    client, project_root, seams
+) -> None:
+    """The SQL's logic runs on real PG in tests/integration/test_portal_rsi_sql_pg.py; here,
+    the route's handling: read-only, labelled rows, X of N, the straddle probe tag."""
+    rows = [_incident_row(1, "system", "straddle", "critical"), _incident_row(2, "x", "domain")]
+    seams["ops_db"] = _Db(scripted=[("count(*) FILTER", [(2, 7)]), ("FROM incidents", rows)])
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    inc = _get(client)["incidents"]
+    assert (inc["n_weather"], inc["n_active"]) == (2, 7)
+    first = inc["incidents"][0]
+    assert (first["id"], first["event_type"], first["matched_by"], first["probe"]) == (
+        1,
+        "system",
+        "straddle",
+        "weather_straddle",
+    )
+    assert first["last_seen_at"] == "2026-10-08T23:42:01+00:00"
+    conn = seams["ops_db"].connection_running("SELECT id, event_type")
+    assert conn.log[:2] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 10000"]
+    assert "payload->'details'->>'probe' = ANY(%(probes)s)" in conn.log[2]
+    assert "weather_straddle" in conn.params[2]["probes"]
+
+
+def test_an_incidents_free_text_is_redacted_in_the_response(client, project_root, seams) -> None:
+    """Every field is allowlisted: the message is redacted (paths, URLs, credentials, opaque
+    tokens), and the entity, signature and payload are never served, displayed or not."""
+    sentinels = [
+        "/home/sibyl/sibyl/data/paper_state_weather_v2.json",
+        "https://hooks.slack.com/services/T000/B000/SENTINEL",
+        "api_key=SENTINEL-SECRET-1",
+        "xoxb-1111-2222-SENTINEL",
+        "c37751ce9cb79768fef3ac11aa89ec61264e070bcba3295d701b96c649c0f249",
+        "acct-SENTINEL-778899",
+    ]
+    message = (
+        f"weather book down: read {sentinels[0]} failed, see {sentinels[1]} with {sentinels[2]}"
+        f" {sentinels[3]} sha {sentinels[4]}"
+    )
+    row = list(_incident_row(1, "paper_daemon_down", "message_text", "critical"))
+    row[3] = sentinels[5]  # entity
+    row[10] = message
+    row[4] = "critical; DROP TABLE"  # not a bounded code: never echoed
+    seams["ops_db"] = _Db(
+        scripted=[("count(*) FILTER", [(1, 3)]), ("FROM incidents", [tuple(row)])]
+    )
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    res = _get(client)
+    body = json.dumps(res)
+    for s in sentinels:
+        assert s not in body, s
+    (inc,) = res["incidents"]["incidents"]
+    assert "entity" not in inc and inc["severity"] is None
+    assert inc["message"].startswith("weather book down: read <path> failed, see <url> with")
+    assert "<redacted>" in inc["message"]
+
+
+#: The delta reads' leaks (tau, 2a00baad7 and 2f2fa9b9e): each input, and its secret.
+_LEAKS = [
+    ("KALSHI_API_KEY=abcd1234 rejected", "abcd1234"),
+    ("SIBYL_SLACK_TOKEN=xyz987", "xyz987"),
+    ("Authorization: Bearer eyJhbGciOi.abc.def", "eyJhbGciOi"),
+    ("postgresql://sibyl:hunter2@127.0.0.1:5432/sibyl", "hunter2"),
+    ("ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8", "A1b2C3d4E5f6"),
+    ("tokens=abc123", "abc123"),
+    ("secret_key: abc123", "abc123"),
+    # The second delta read: a quote between the key and its separator (reprs, JSON).
+    ("bad config {'api_key': 'abc123xyz'}", "abc123xyz"),
+    ('{"password": "hunter2"}', "hunter2"),
+]
+
+
+@pytest.mark.parametrize(("text", "secret"), _LEAKS, ids=[s for _, s in _LEAKS])
+def test_a_credential_in_an_incident_message_never_reaches_the_response(
+    client, project_root, seams, text, secret
+) -> None:
+    row = list(_incident_row(1, "system", "probe"))
+    row[10] = f"weather probe failed: {text} (retrying)"
+    seams["ops_db"] = _Db(
+        scripted=[("count(*) FILTER", [(1, 1)]), ("FROM incidents", [tuple(row)])]
+    )
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    res = _get(client)
+    assert secret not in json.dumps(res)
+    (inc,) = res["incidents"]["incidents"]
+    assert inc["message"].startswith("weather probe failed: ")
+    assert "<redacted>" in inc["message"] or "<url>" in inc["message"]
+    assert inc["message"].endswith("(retrying)")
+    assert set(inc) == {
+        "id",
+        "event_type",
+        "domain",
+        "severity",
+        "state",
+        "first_seen_at",
+        "last_seen_at",
+        "occurrence_count",
+        "closing",
+        "message",
+        "probe",
+        "matched_by",
+    }
+
+
+def test_the_redactor_keeps_unit_names_and_tickers() -> None:
+    text = "Paper daemon(s) not active: sibyl-paper-weather-ensemble=failed KXHIGHNY-26OCT09-B75.5"
+    assert rsi._redact(text) == text
+    plain = "monkey=1 turkey: 2 the key round is next; task-1234 failed"
+    assert rsi._redact(plain) == plain  # a credential word inside a word is not a key
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("SLACK_TOKEN_V2=zzz999 rotated", "<redacted> rotated"),  # a _suffix after the word
+        ("ACCESS_KEYS: k1,k2 listed", "<redacted> listed"),  # a plural
+        ("ssh mongodb+srv://u:p@db/x failed", "ssh <url> failed"),  # a scheme with +
+        ("sk-abcdefgh12345678 revoked", "<redacted> revoked"),
+        ("github_pat_11ABCDEFG_xyz revoked", "<redacted> revoked"),
+        ("Basic dXNlcjpwYXNz= sent", "<redacted> sent"),
+        ("key AKIAIOSFODNN7EXAMPLE leaked", "key <redacted> leaked"),  # an AWS key id
+    ],
+    ids=["suffix", "plural", "scheme-plus", "sk", "github-pat", "basic", "aws"],
+)
+def test_each_redaction_arm(text: str, expected: str) -> None:
+    assert rsi._redact(text) == expected
+    assert rsi._redact("x" * 400).endswith("…") and len(rsi._redact("x" * 400) or "") == 300
+
+
+def test_pg_unreachable_hides_only_the_incidents(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    d = _get(client)
+    assert d["incidents"] == {"error": "PG unreachable: incidents are not shown"}
+    assert d["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+
+
+# ---------------------------------------------------------------- §8 recorders
+
+_RECORDER_TRIPPED = {
+    "LoadState": "loaded",
+    "ActiveState": "failed",
+    "SubState": "failed",
+    "Result": "exit-code",
+    "NRestarts": "0",
+    "ExecMainStatus": "3",
+    "MainPID": "0",
+    "ExecMainStartTimestamp": "Thu 2026-10-08 13:17:02 EDT",
+}
+_CAPTURE_SKIPPED = {**_RECORDER_TRIPPED, "ActiveState": "inactive", "ExecMainStatus": "7"}
+_RECORDER_RUNNING = {
+    **_RECORDER_TRIPPED,
+    "ActiveState": "active",
+    "SubState": "running",
+    "Result": "success",
+    "ExecMainStatus": "0",
+    "MainPID": "4242",
+}
+
+
+def _recorders(client: Any, seams: dict[str, Any], units: dict[str, dict[str, str]]) -> Any:
+    seams["runner"] = _runner(next_fire=datetime(2026, 10, 12, 6, 49, 40, tzinfo=UTC), units=units)
+    return _get(client)["recorders"]
+
+
+def test_the_recorders_are_v4_and_read_in_their_own_legends(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rec = _recorders(
+        client,
+        seams,
+        {rsi.RECORDER_UNIT: _RECORDER_TRIPPED, rsi.CAPTURE_UNIT: _CAPTURE_SKIPPED},
+    )
+    assert rec["label"] == "v4, not on the v1.1.1 path"
+    assert rec["recorder"]["last_exit_meaning"] == "tripwire: stopped until tau reads the journal"
+    assert rec["capture"]["last_exit_meaning"] == "skipped (NWS timeouts)"
+    assert rec["recorder"]["state"]["MainPID"] == "0"
+
+
+@pytest.mark.parametrize(
+    ("unit", "meaning"),
+    [
+        (_RECORDER_RUNNING, "running (pid 4242)"),
+        ({**_RECORDER_RUNNING, "ActiveState": "activating", "MainPID": "0"}, "running"),
+        (
+            {
+                **_RECORDER_TRIPPED,
+                "ActiveState": "activating",
+                "SubState": "auto-restart",
+                "ExecMainStatus": "1",
+            },
+            "restarting after: crashed or the final write failed; restarts after 120 s",
+        ),
+    ],
+    ids=["running", "starting", "auto-restart"],
+)
+def test_a_run_in_progress_is_running_not_an_exit(
+    client, project_root, seams, unit, meaning
+) -> None:
+    """The state and the pid are read before the legend: a live run's ExecMainStatus (0 while
+    it runs) is not an exit."""
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert (
+        _recorders(client, seams, {rsi.RECORDER_UNIT: unit})["recorder"]["last_exit_meaning"]
+        == meaning
+    )
+
+
+@pytest.mark.parametrize(
+    ("unit", "meaning"),
+    [
+        (None, "not loaded (not-found)"),
+        ({**_RECORDER_TRIPPED, "ExecMainStartTimestamp": ""}, "never run"),
+        ({**_RECORDER_TRIPPED, "ExecMainStatus": "9"}, "unknown exit 9"),
+    ],
+    ids=["not-found", "never-run", "unknown-exit"],
+)
+def test_a_recorder_that_is_absent_or_never_ran_is_not_clean(
+    client, project_root, seams, unit, meaning
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    units = {} if unit is None else {rsi.RECORDER_UNIT: unit}
+    assert _recorders(client, seams, units)["recorder"]["last_exit_meaning"] == meaning
+
+
+def test_the_legends_are_the_units_own(project_root) -> None:
+    """The recorder's unit keeps exits 2 and 3 down (RestartPreventExitStatus), the capture
+    script's docstring lists its exit codes: the route's legends are those, no more."""
+    unit = (REPO / "deploy/systemd-user/sibyl-v4-kalshi-book-recorder.service").read_text()
+    assert "RestartPreventExitStatus=2 3" in unit
+    assert "not restarted" in rsi._RECORDER_EXIT[2] and "tripwire" in rsi._RECORDER_EXIT[3]
+    script = (REPO / "scripts/weather_v4_capture.py").read_text()
+    listed = script[script.index("Exit codes:") : script.index('"""', script.index("Exit codes:"))]
+    assert {int(c) for c in re.findall(r"^- (\d+): ", listed, re.M)} == set(rsi._CAPTURE_EXIT)
+    assert re.search(r"^SKIP_EXIT = 7$", script, re.M) and "skipped" in rsi._CAPTURE_EXIT[7]
+
+
+def _recorder_file(folder: Path, name: str, age_s: float) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(b"PAR1")
+    stamp = time.time() - age_s
+    os.utime(path, (stamp, stamp))
+
+
+def test_the_recorders_files_say_who_wrote_today_and_how_fresh(client, project_root, seams) -> None:
+    """Today's folder is the writer's own civil_day(…, INTERNAL_UTC); a file's pid says
+    which process wrote it (X of N by the running MainPID)."""
+    from sibyl.civil import Basis, civil_day
+
+    today = civil_day(datetime.now(UTC), Basis.INTERNAL_UTC).isoformat()
+    folder = project_root / "data/v4_forward/kalshi_book" / today
+    _recorder_file(folder, "010203_4242_1.parquet", 600)
+    _recorder_file(folder, "010503_4242_2.parquet", 120)
+    _recorder_file(folder, "011003_999_3.parquet", 300)
+    _recorder_file(folder, ".011503_4242_4.parquet.tmp", 10)  # a temp file is not a file
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    files = _recorders(client, seams, {rsi.RECORDER_UNIT: _RECORDER_RUNNING})["recorder"]["files"]
+    assert (files["today"], files["files_today"], files["by_running_pid"]) == (today, 3, [2, 3])
+    assert 100 <= files["newest_age_s"] < 200 and files["stale"] is False
+    for p in folder.iterdir():
+        os.utime(p, (time.time() - 3600, time.time() - 3600))
+    stale = _recorders(client, seams, {rsi.RECORDER_UNIT: _RECORDER_RUNNING})["recorder"]["files"]
+    assert stale["stale"] is True and stale["stale_after_s"] == 900
+
+
+def test_the_capture_latch_shows_its_stamp_never_its_text(client, project_root, seams) -> None:
+    base = project_root / "data/v4_forward/capture"
+    base.mkdir(parents=True)
+    secret = "https://private.example/key=SECRET"
+    (base / "STOPPED").write_text(f"20261008T171702Z stopped: non-200 from {secret}\n")
+    (base / "state.json").write_text(json.dumps({"last_end": "2026-10-07", "win0": "2026-10-02"}))
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rec = _recorders(client, seams, {})
+    assert rec["capture"]["files"] == {
+        "stopped": True,
+        "stopped_lines": 1,
+        "stopped_last_stamp": "20261008T171702Z",
+        "last_end": "2026-10-07",
+    }
+    assert secret not in json.dumps(rec)
+
+
+def test_missing_recorder_folders_are_named_not_raised(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    rec = _recorders(client, seams, {})
+    assert rec["recorder"]["files"] == {"error": "the recorder's directory is missing"}
+    assert rec["capture"]["files"] == {"error": "the capture directory is missing"}
+
+
+def test_the_capture_files_are_read_within_a_byte_cap(client, project_root, seams) -> None:
+    """STOPPED is append-only: only its tail is read (the line count is then unknown, the
+    newest stamp is not); an oversized state.json is not parsed."""
+    base = project_root / "data/v4_forward/capture"
+    base.mkdir(parents=True)
+    lines = [f"20261008T17{i % 60:02d}02Z stopped: a reason {i}" for i in range(4000)]
+    lines.append("20261009T171702Z stopped: the newest")
+    (base / "STOPPED").write_text("\n".join(lines) + "\n")
+    (base / "state.json").write_text(json.dumps({"last_end": "2026-10-07", "pad": "x" * 70_000}))
+    assert (base / "STOPPED").stat().st_size > rsi._READ_CAP
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    files = _recorders(client, seams, {})["capture"]["files"]
+    assert files == {
+        "stopped": True,
+        "stopped_lines": None,
+        "stopped_last_stamp": "20261009T171702Z",
+        "last_end": None,
+    }
+
+
+# ---------------------------------------------------------------- PG thread safety
+
+
+class _OverlapProbeDb(_Db):
+    """A PG fake that measures how many transactions are open at once (each held briefly)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.active = self.peak = self.opened = 0
+        self.guard = threading.Lock()
+
+    def get_connection(self) -> Any:
+        conn = super().get_connection()
+        db = self
+
+        class Held:
+            def __enter__(self) -> Any:
+                with db.guard:
+                    db.active += 1
+                    db.opened += 1
+                    db.peak = max(db.peak, db.active)
+                time.sleep(0.05)
+                return conn
+
+            def __exit__(self, *a: Any) -> None:
+                with db.guard:
+                    db.active -= 1
+
+        return Held()
+
+
+def test_the_sections_never_use_pg_at_once(client, project_root, seams) -> None:
+    """The trips, incidents and look-1 sections run in worker threads at the same time: the
+    route's PG lock opens one transaction at a time (each on its own pooled connection)."""
+    db = _OverlapProbeDb()
+    seams["db"] = seams["ops_db"] = db
+    market = next(d for d in PRE_FIX["b_ch"] if d.startswith("1cdc8ba5c14a"))
+    seams["registry"] = _Registry(PRE_FIX["b_ch"], statuses={market: "shadow_production"})
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    d = _get(client)
+    assert d["postflip"]["holders"][0]["look1"] == {"state": "absent"}
+    assert db.opened >= 5 and db.peak == 1
+
+
+# ---------------------------------------------------------------- §9 after the flip
+
+#: A fixed clock 4 days after round 1 (inside Layer 0's 8-day freshness), and one 15 days after.
+FRESH = datetime(2026, 10, 9, 12, 0, tzinfo=UTC)
+STALE = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
+
+
+def _flipped(tier: str = "shadow_production") -> tuple[_Registry, str]:
+    market = next(d for d in PRE_FIX["b_ch"] if d.startswith("1cdc8ba5c14a"))
+    return _Registry(PRE_FIX["b_ch"], statuses={market: tier}), market
+
+
+def test_the_section_is_collapsed_while_no_theta_holds_a_flip_tier(
+    client, project_root, seams
+) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    assert _get(client)["postflip"] == {
+        "state": "collapsed",
+        "reason": "no weather θ is shadow_production or paper_active today",
+        "n_family": 12,
+    }
+
+
+def test_a_registry_fault_is_an_error_never_collapsed(client, project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"] = _Registry(PRE_FIX["b_ch"], broken=True)
+    post = _get(client)["postflip"]
+    assert set(post) == {"error"} and post["error"].startswith("internal error")
+
+
+def test_a_shadow_theta_shows_the_canarys_own_layer0_and_its_look1(project_root, seams) -> None:
+    """Layer 0 is ``weather_layer0_snapshot`` itself (a shadow θ: no entry bound), read on
+    the state at the project root; the look-1 store is read READ ONLY (no record: absent)."""
+    from sibyl.autopilot.weather_layer0 import weather_layer0_snapshot
+
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], market = _flipped()
+    seams["ops_db"] = _Db(scripted=[("FROM live_gate_decisions", [])])
+    post = rsi.read_postflip_section(project_root, FRESH)
+    (row,) = post["holders"]
+    entry = next(e for e in seams["registry"].list_all() if e.status == "shadow_production")
+    own = weather_layer0_snapshot(
+        entry, not_before=None, now=FRESH, state_path=project_root / T.WEATHER_VENUE_STATE_PATH
+    ).to_dict()
+    assert (row["tier"], row["digest12"]) == ("shadow_production", market[:12])
+    assert row["layer0"]["kind"] == "snapshot" and row["layer0"]["round_at"] == own["round_at"]
+    assert (row["layer0"]["shadow"], row["layer0"]["prod"]) == (own["shadow"], own["prod"])
+    assert row["look1"] == {"state": "absent"}
+    conn = seams["ops_db"].connection_running("SELECT")
+    assert conn.log[:2] == ["SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 10000"]
+    assert "FROM live_gate_decisions" in conn.log[2]
+
+
+def test_a_stale_layer0_is_its_hold_code_and_leaks_no_path(project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], _ = _flipped()
+    post = rsi.read_postflip_section(project_root, STALE)
+    assert post["holders"][0]["layer0"] == {"kind": "hold", "code": "layer0_stale"}
+    assert str(project_root) not in json.dumps(post)
+
+
+def test_a_paper_active_theta_without_its_entry_record_is_held(project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], _ = _flipped("paper_active")
+    row = rsi.read_postflip_section(project_root, FRESH)["holders"][0]
+    assert row["layer0"] == {"kind": "hold", "code": "no_entry_record"}
+
+
+def test_a_paper_active_theta_waits_the_canarys_dwell_after_its_entry(project_root, seams) -> None:
+    """Entered paper_active after round 1: no counted round at or after entry + 7 days."""
+    from sibyl.autopilot import single_look_canary as canary
+
+    assert rsi._GRADUATION_DWELL == canary.GRADUATION_DWELL
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    registry, market = _flipped("paper_active")
+    registry.entered = {
+        _name(market): [SimpleNamespace(to_status="paper_active", at="2026-10-06T07:00:00+00:00")]
+    }
+    seams["registry"] = registry
+    row = rsi.read_postflip_section(project_root, FRESH)["holders"][0]
+    assert row["layer0"] == {"kind": "hold", "code": "layer0_no_round_after_entry"}
+
+
+def test_a_recorded_look1_is_shown_in_bounded_fields(project_root, seams, monkeypatch) -> None:
+    from sibyl.autopilot import look1_decisions as l1
+
+    record = SimpleNamespace(
+        outcome="PASS",
+        reason_code="pass_superiority",
+        decided_at="2026-11-09 06:01:00+00",
+        window_start="2026-11-02",
+        window_end="2026-11-09",
+        event_set_sha256="ab" * 32,
+    )
+    monkeypatch.setattr(l1, "read_first", lambda db, key: record)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], _ = _flipped()
+    seams["ops_db"] = _Db()
+    look1 = rsi.read_postflip_section(project_root, FRESH)["holders"][0]["look1"]
+    assert look1 == {
+        "state": "recorded",
+        "outcome": "pass",
+        "reason_code": "pass_superiority",
+        "decided_at": "2026-11-09 06:01:00+00",
+        "window": ["2026-11-02", "2026-11-09"],
+        "event_set_sha256": "ab" * 32,
+    }
+
+
+def test_pg_unreachable_hides_only_the_look1(project_root, seams) -> None:
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+    seams["registry"], _ = _flipped()
+    row = rsi.read_postflip_section(project_root, FRESH)["holders"][0]
+    assert row["look1"] == {"error": "PG unreachable: the look-1 store is not shown"}
+    assert row["layer0"]["kind"] == "snapshot"
+
+
+def test_the_read_only_adapter_returns_one_row_by_its_columns() -> None:
+    class Cur:
+        description = [("decision_key",), ("outcome",)]
+
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+
+        def execute(self, sql: str, params: Any = None) -> None:
+            self.sql.append(sql)
+
+        def fetchone(self) -> tuple[str, str] | None:
+            return ("live_look1:x", "PASS") if len(self.sql) == 1 else None
+
+    cur = Cur()
+    adapter = rsi._ReadOnlyDicts(cur)
+    assert adapter.fetch_one_dict("SELECT 1", ("k",)) == {
+        "decision_key": "live_look1:x",
+        "outcome": "PASS",
+    }
+    assert adapter.fetch_one_dict("SELECT 2") is None
 
 
 # ---------------------------------------------------------------- provenance

@@ -19,6 +19,8 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   `judged`, the PG `family_run` archive): never recompute a crit, bound or streak in the route.
   The freeze fails closed (round running or clock unknown: serve the last stable snapshot, never
   compute); keep its own timer with the in-flight/generation/abort guards (`App.poll` does not exist).
+  No halt or clear control on the RSI page (a weather book resets through #2501's gated path);
+  every section reads read-only (PG via `_read_only`, never `check_r3.check`/`gather()` in-process).
 - **Boot-composite endpoints** (mirror `/api/portal/tomorrow`; #1062):
   `/api/portal/{live,festina,chatops/overview}` fan each page's per-page boot
   XHR (was 13-14 cold fetches) into ONE in-process response with per-section

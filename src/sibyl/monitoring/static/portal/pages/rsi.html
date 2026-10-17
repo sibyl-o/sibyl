@@ -22,8 +22,28 @@
     <div id="rsi-thetas"></div>
   </div>
   <div>
+    <div class="pu-eyebrow">3 · Re-score status <span class="note">— #2498's identity-baseline rule, inferred from each round's persisted matrix (no producer declares it)</span></div>
+    <div id="rsi-rescore"></div>
+  </div>
+  <div>
     <div class="pu-eyebrow">4 · Next round and clock <span class="note">— the round timer and the straddle tripwire</span></div>
     <div id="rsi-clock"></div>
+  </div>
+  <div>
+    <div class="pu-eyebrow">7 · Books and kill switch <span class="note">— R3's own book table; each switch as its trader restores it on boot</span></div>
+    <div id="rsi-books"></div>
+  </div>
+  <div>
+    <div class="pu-eyebrow">7b · Open incidents touching weather <span class="note">— the incidents table, each row labelled with what matched it</span></div>
+    <div id="rsi-incidents"></div>
+  </div>
+  <div>
+    <div class="pu-eyebrow">8 · Recorders <span class="note">— v4 forward capture: not on the v1.1.1 path</span></div>
+    <div id="rsi-recorders"></div>
+  </div>
+  <div>
+    <div class="pu-eyebrow">9 · After the flip <span class="note">— collapsed until a weather θ is shadow_production or paper_active</span></div>
+    <div id="rsi-postflip"></div>
   </div>
   <div>
     <div class="pu-eyebrow">10 · Provenance <span class="note">— what every number above was read from</span></div>
@@ -65,8 +85,16 @@
     return el("div", { cls: "rsi-x" }, [el("table", { cls: "dense" }, [thead, tbody])]);
   }
   function critText(r) {
-    if (typeof r.crit === "number") return r.crit.toFixed(6);
-    return "— (" + (r.crit_reason || "no crit") + ")";
+    if (typeof r.crit === "number") return r.crit.toFixed(6) + pendingText(r);
+    return "— (" + (r.crit_reason || "no crit") + ")" + pendingText(r);
+  }
+  // LIVE-1, fail CLOSED: a crit is shown bare only when the round is positively under
+  // #2498's rule; a pre-rule crit, or one whose status could not be read, is marked.
+  function pendingText(r) {
+    if (typeof r.crit !== "number") return "";
+    const s = r.rescore || {};
+    if (s.under_rule === true) return "";
+    return s.error || s.under_rule == null ? " (re-score pending / status unavailable)" : " (re-score pending)";
   }
   function archiveText(a) {
     if (!a) return "—";
@@ -180,6 +208,33 @@
     mount.replaceChildren(...kids);
   }
 
+  function renderRescore(d) {
+    const mount = document.getElementById("rsi-rescore");
+    if (!mount) return;
+    const rounds = d.rounds;
+    if (!Array.isArray(rounds)) { errorBox(mount, rounds); return; }
+    if (!rounds.length) { mount.replaceChildren(el("div", { cls: "rsi-muted", text: "No round recorded yet." })); return; }
+    const rows = rounds.map((r) => {
+      const s = r.rescore || {};
+      if (s.error) return [day(r.round_at), "unavailable: " + s.error, "", "", "", "", "", "", ""];
+      const rec = s.records_at_round || {};
+      const ev = Array.isArray(s.identity_events) ? s.identity_events[0] + " of " + s.identity_events[1] : "—";
+      return [
+        day(r.round_at), s.status + " (" + s.basis + ")", s.why_not || "—", ev,
+        s.identity_in_max == null ? "—" : (s.identity_in_max ? "yes" : "no (zero se)"),
+        rec.min === rec.max ? String(rec.max) : rec.min + "–" + rec.max,
+        s.approved_constants ? "yes" : "no", s.baseline_missing_leg_events == null ? "—" : String(s.baseline_missing_leg_events),
+        s.pending ? (s.next_in_line ? "yes: oldest first" : "no: " + (s.next_reason || "unknown")) : "—",
+      ];
+    });
+    mount.replaceChildren(
+      table(["round_at", "status", "why not under the rule", "identity events b_base = row", "identity in the max",
+        "records per θ", "G2a constants approved for this round", "missing_leg_events", "next to re-score"], rows),
+      el("div", { cls: "rsi-muted", text: "Under the rule is not re-scored: a round first recorded by post-#2498 code meets it as recorded, " +
+        "so re-runs are counted from the raw records. A re-score never rewrites the archived column, so §1 shows 'differs' after one." }),
+    );
+  }
+
   function renderThetas(d) {
     const mount = document.getElementById("rsi-thetas");
     if (!mount) return;
@@ -217,6 +272,109 @@
       ["straddle tripwire", "next " + day(s.next) + " · last " + day(s.last) + " · last run " + (s.last_exit_meaning || "?") +
         (s.last_start ? " (started " + s.last_start + ")" : "")],
     ]));
+  }
+
+  const pct = (v) => (typeof v === "number" ? (v * 100).toFixed(2) + "%" : "—");
+  const age = (s) => (typeof s === "number" ? (s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h") : "—");
+  function unitText(u) {
+    if (!u) return "—";
+    if (u.error) return "unread: " + u.error;
+    if (u.LoadState && u.LoadState !== "loaded") return "LoadState " + u.LoadState;
+    return (u.ActiveState || "?") + "/" + (u.SubState || "?") + (u.MainPID && u.MainPID !== "0" ? " · pid " + u.MainPID : "");
+  }
+
+  function renderBooks(d) {
+    const mount = document.getElementById("rsi-books");
+    if (!mount) return;
+    const sec = d.books;
+    if (!sec || sec.error || !Array.isArray(sec.books)) { errorBox(mount, sec); return; }
+    const rows = sec.books.map((b) => {
+      const ks = b.kill_switch || {};
+      if (ks.error) return [b.name, unitText(b.unit_state), age(b.checkpoint_age_s), pill("unread", "mute"), ks.error, "—", "—", "—"];
+      return [
+        b.name, unitText(b.unit_state), age(b.checkpoint_age_s),
+        ks.triggered ? pill("TRIGGERED", "fail") : pill("clear", "ok"), ks.reason || "—",
+        pct(ks.drawdown_pct) + " of " + pct(ks.drawdown_limit),
+        pct(ks.daily_pnl_pct) + " (limit −" + pct(ks.daily_loss_limit) + ")",
+        (ks.consecutive_errors == null ? "—" : ks.consecutive_errors) + " of " + ks.max_consecutive_errors,
+      ];
+    });
+    const kids = [table(["book", "unit", "checkpoint age", "kill switch", "reason", "drawdown vs limit",
+      "day P&L", "errors"], rows)];
+    const trips = sec.last_trips || {};
+    if (trips.error) {
+      kids.push(el("div", { cls: "rsi-muted", text: "Trip history: " + trips.error }));
+    } else {
+      kids.push(table(["last trips (" + (trips.n_trips == null ? "?" : trips.n_trips) + " in all)", "reason", "value", "threshold"],
+        (trips.trips || []).map((t) => [day(t.at), t.reason, num(t.value, 4), num(t.threshold, 4)])));
+      kids.push(el("div", { cls: "rsi-muted", text: trips.attribution || "" }));
+    }
+    kids.push(el("div", { cls: "rsi-muted", text: (sec.r3 || "") + ". No halt or clear control here: a weather book resets through #2501's gated path." }));
+    mount.replaceChildren(...kids);
+  }
+
+  function renderIncidents(d) {
+    const mount = document.getElementById("rsi-incidents");
+    if (!mount) return;
+    const sec = d.incidents;
+    if (!sec || sec.error || !Array.isArray(sec.incidents)) { errorBox(mount, sec); return; }
+    const head = el("div", { cls: "rsi-muted", text: sec.n_weather + " of " + sec.n_active + " active incidents touch weather" +
+      (sec.n_weather > sec.incidents.length ? " (newest " + sec.incidents.length + " shown)" : "") +
+      ". Matched by the domain column, a weather paging probe's tag (the straddle tripwire pages as 'system' with no domain), " +
+      "an event_type naming weather or the straddle, or the message text (fuzzy). Kill-switch halts are not incidents." });
+    if (!sec.incidents.length) { mount.replaceChildren(head); return; }
+    const rows = sec.incidents.map((i) => [
+      i.severity === "critical" ? pill("critical", "fail") : pill(i.severity, i.severity === "warning" ? "warn" : "mute"),
+      i.event_type, i.matched_by, i.message, day(i.first_seen_at), day(i.last_seen_at), i.occurrence_count,
+      i.state + (i.closing ? " · closing" : ""), i.id,
+    ]);
+    mount.replaceChildren(head, table(["severity", "event_type", "matched by", "message", "first seen", "last seen",
+      "count", "state", "id"], rows));
+  }
+
+  function renderRecorders(d) {
+    const mount = document.getElementById("rsi-recorders");
+    if (!mount) return;
+    const sec = d.recorders;
+    if (!sec || sec.error || !sec.recorder) { errorBox(mount, sec); return; }
+    const r = sec.recorder || {};
+    const c = sec.capture || {};
+    const rf = r.files || {};
+    const cf = c.files || {};
+    const tm = c.timer || {};
+    const rows = [
+      [r.unit, unitText(r.state), r.last_exit_meaning,
+        rf.error ? rf.error : "newest " + age(rf.newest_age_s) + (rf.stale ? " · STALE (over " + age(rf.stale_after_s) + ", display only)" : "") +
+          " · " + rf.files_today + " today (" + rf.today + ")" +
+          (rf.by_running_pid ? " · " + rf.by_running_pid[0] + " of " + rf.by_running_pid[1] + " by the running pid" : "")],
+      [c.unit, unitText(c.state), c.last_exit_meaning,
+        (cf.error ? cf.error : (cf.stopped ? "STOPPED latched (" + (cf.stopped_lines == null ? "—" : cf.stopped_lines) + " line(s), newest " + (cf.stopped_last_stamp || "?") + ")" : "not stopped") +
+          " · last_end " + (cf.last_end || "—")) + " · timer next " + day(tm.next) + ", last " + day(tm.last)],
+    ];
+    mount.replaceChildren(
+      el("div", { cls: "rsi-muted", text: sec.label || "" }),
+      table(["unit", "state", "last run", "files"], rows),
+    );
+  }
+
+  function renderPostflip(d) {
+    const mount = document.getElementById("rsi-postflip");
+    if (!mount) return;
+    const sec = d.postflip;
+    if (!sec || sec.error) { errorBox(mount, sec); return; }
+    if (sec.state === "collapsed") {
+      mount.replaceChildren(el("div", { cls: "rsi-muted", text: "Collapsed: " + sec.reason + " (" + sec.n_family + " family θ read)." }));
+      return;
+    }
+    const l0 = (x) => (!x ? "—" : x.error ? "unavailable: " + x.error : x.kind === "hold" ? "hold: " + x.code :
+      "round " + day(x.round_at) + " · shadow " + num(x.shadow, 4) + " vs prod " + num(x.prod, 4) + (x.beats_parent ? " · beats the parent" : ""));
+    const l1 = (x) => (!x ? "—" : x.error ? "unavailable: " + x.error : x.state !== "recorded" ? x.state :
+      x.outcome + " (" + (x.reason_code || "—") + ") at " + day(x.decided_at));
+    const rows = (sec.holders || []).map((h) => [h.model_id + " v" + h.version, h.tier, h.digest12, l0(h.layer0), l1(h.look1)]);
+    mount.replaceChildren(
+      table(["θ", "tier", "digest", "Layer 0", "look-1 (first record)"], rows),
+      el("div", { cls: "rsi-muted", text: "The live verdict is " + sec.live_verdict + "; M4 is " + sec.m4 + "." }),
+    );
   }
 
   function renderFooter(d) {
@@ -260,9 +418,17 @@
     run("banner", renderBanner);
     run("hero", renderHero);
     run("honesty", renderHonesty);
-    if (computed === null || computed !== lastComputed) { run("rounds", renderRounds); lastComputed = computed; }
+    if (computed === null || computed !== lastComputed) {
+      run("rounds", renderRounds);
+      run("rescore", renderRescore);
+      lastComputed = computed;
+    }
     run("thetas", renderThetas);
     run("clock", renderClock);
+    run("books", renderBooks);
+    run("incidents", renderIncidents);
+    run("recorders", renderRecorders);
+    run("postflip", renderPostflip);
     run("footer", renderFooter);
   }
 

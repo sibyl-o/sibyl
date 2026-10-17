@@ -4552,7 +4552,11 @@ paths:
       summary: RSI page — weather v3 G2 rounds, θ streaks and the round clock (read-only)
       description: |
         Feeds `pages/rsi.html` (nav `g n`). Sections, each `{error}` on failure:
-        `provenance`, `clock`, `rounds[]`, `thetas[]`, plus `generated_at` and `frozen`.
+        `provenance`, `clock`, `rounds[]` (each with its `rescore` status, inferred from
+        the matrix), `thetas[]`, `timeline`, `books` (R3's book table, each kill switch as
+        its trader restores it, the trip history), `incidents` (active, touching weather,
+        X of N), `recorders` (v4, not on the v1.1.1 path) and `postflip` (collapsed until a
+        weather θ holds a flip tier), plus `generated_at` and `frozen`.
         Every gate number is the gate's own judgement, never recomputed here:
         `weather_paired_gate.paired_streak`'s `judged` for each θ at each round (the
         current state the streak reads), beside the persisted PG `family_run`
