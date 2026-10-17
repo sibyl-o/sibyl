@@ -663,9 +663,9 @@ def _checker_repo_from_bytes(
 ) -> Path:
     """A fake deploy whose checker writes ``data`` (or ``data[<domain>]``) to stderr byte
     for byte, writes ``report`` (when given) to fd 3, sleeps ``sleep`` seconds and exits
-    ``rc`` (or ``rc[<domain>]``). It touches ``started-<domain>`` first, so a test can see
-    which domains the loop reached. The probe's own ``-c`` filter runs on the real
-    interpreter."""
+    ``rc`` (or ``rc[<domain>]``). It first writes its parent's pid to ``started-<domain>``
+    (atomically), so a test can see which domains the loop reached and find the probe's
+    shell. The probe's own ``-c`` filter runs on the real interpreter."""
     repo = tmp_path / "repo"
     python = repo / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
@@ -677,7 +677,8 @@ def _checker_repo_from_bytes(
     python.write_text(
         "#!/bin/sh\n"
         f'[ "$1" = "-c" ] && exec {shlex.quote(sys.executable)} "$@"\n'
-        f': > {t}/started-"$3"\n'  # argv: script --domain <d> ...
+        # argv: script --domain <d> ...
+        f'echo "$PPID" > {t}/.started-"$3" && mv {t}/.started-"$3" {t}/started-"$3"\n'
         f'f={t}/stderr-"$3".bin; [ -f "$f" ] || f={t}/stderr-_.bin\n'
         'cat "$f" >&2 2>/dev/null\n'
         + (f"printf '%s' {shlex.quote(report)} >&3\n" if report is not None else "")
@@ -766,9 +767,8 @@ def _r1_detail(tmp_path: Path, stderr: str | bytes, **checker) -> str:
     return detail[len(_R1_PREFIX) :]
 
 
-def _check_r1(tmp_path: Path, repo: Path, env: Path, domains: list[str]) -> dict:
-    """check_r1 itself, over ``domains``: {domain: (status, detail)}."""
-    snippet = (
+def _check_r1_snippet(repo: Path, env: Path, domains: list[str]) -> str:
+    return (
         f"REMOTE_ENV={shlex.quote(str(env))}; REMOTE_REPO={shlex.quote(str(repo))}\n"
         f"R_DOMAINS=({' '.join(domains)})\n"
         "check_r1\n"
@@ -776,14 +776,23 @@ def _check_r1(tmp_path: Path, repo: Path, env: Path, domains: list[str]) -> dict
         '    printf "%s\\t%s\\t%s\\n" "$d" "${!v}" "$(r_detail R1 "$d")"\n'
         "done"
     )
-    proc = _sourced(tmp_path, "--v11 --remote local", snippet, ssh_rc=0)
+
+
+def _check_r1_rows(stdout: str, stderr: str, domains: list[str]) -> dict:
     rows = {}
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         parts = line.split("\t")
         if len(parts) == 3 and parts[0] in domains:
             rows[parts[0]] = (parts[1], parts[2])
-    assert sorted(rows) == sorted(domains), (proc.stdout, proc.stderr)
+    assert sorted(rows) == sorted(domains), (stdout, stderr)
     return rows
+
+
+def _check_r1(tmp_path: Path, repo: Path, env: Path, domains: list[str]) -> dict:
+    """check_r1 itself, over ``domains``: {domain: (status, detail)}."""
+    snippet = _check_r1_snippet(repo, env, domains)
+    proc = _sourced(tmp_path, "--v11 --remote local", snippet, ssh_rc=0)
+    return _check_r1_rows(proc.stdout, proc.stderr, domains)
 
 
 def test_the_rc_in_the_detail_is_the_checkers_own(tmp_path):
@@ -827,7 +836,7 @@ def test_the_class_is_the_one_closing_the_last_traceback(tmp_path, stderr, suffi
 #: non-builtin class module-qualified, psycopg2.errors.* included) or ends in Error,
 #: Exception, Warning, Interrupt or Exit, or is StopIteration / StopAsyncIteration; it
 #: must also be 1-120 characters from [A-Za-z0-9_.] and be followed by ": " or end the line.
-_CLASS_RULE = [
+_CLASS_RULE: list[tuple[str | bytes, str | None]] = [
     ("psycopg2.errors.DiskFull: x", "psycopg2.errors.DiskFull"),
     ("__main__.Boom: x", "__main__.Boom"),
     ("ValueError: x", "ValueError"),
@@ -836,6 +845,9 @@ _CLASS_RULE = [
     ("KeyboardInterrupt", "KeyboardInterrupt"),
     ("GeneratorExit", "GeneratorExit"),
     ("StopIteration", "StopIteration"),
+    ("StopAsyncIteration", "StopAsyncIteration"),
+    ("1psycopg2.errors.DiskFull: x", None),  # the name must START the line (match, not search)
+    (b"hu\xffnter2.SECRET: x", None),  # a bad byte is REPLACED, never dropped to join a name
     ("psycopg2." + "A" * 106 + "Error: x", "psycopg2." + "A" * 106 + "Error"),  # 120 chars
     ("psycopg2." + "A" * 107 + "Error: x", None),  # 121 chars: over the cap
     ("hunter2SECRET: x", None),  # no dot and no exception suffix
@@ -849,14 +861,32 @@ _CLASS_RULE = [
 @pytest.mark.parametrize(("line", "cls"), _CLASS_RULE)
 def test_the_exception_name_rule(tmp_path, line, cls):
     want = _NO_CLASS if cls is None else f"rc=1 {cls} (stderr withheld)"
-    assert _r1_detail(tmp_path, _tb(line)) == want
+    data = _tb().encode() + line + b"\n" if isinstance(line, bytes) else _tb(line)
+    assert _r1_detail(tmp_path, data) == want
 
 
-def test_residual_an_exception_shaped_closing_line_is_named(tmp_path):
+def test_a_tab_indented_frame_is_still_inside_the_traceback(tmp_path):
+    tb = 'Traceback (most recent call last):\n\tFile "x.py", line 1\n' + DISKFULL + "\n"
+    assert _r1_detail(tmp_path, tb) == _DISKFULL_CLASS
+
+
+@pytest.mark.parametrize(
+    ("stderr", "cls"),
+    [
+        (_tb("hunter2.SECRET: x"), "hunter2.SECRET"),  # dotted
+        (_tb("hunter2SECRETError: x"), "hunter2SECRETError"),  # undotted, exception suffix
+        # a traceback printed INSIDE an ordinary exception's message closes the LAST one
+        (_tb("ValueError: see\nTraceback (most recent call last):\nhunter2.SECRET: x"),
+         "hunter2.SECRET"),
+    ],
+    ids=["dotted", "undotted-suffix", "traceback-in-a-message"],
+)  # fmt: skip
+def test_residual_an_exception_shaped_closing_line_is_named(tmp_path, stderr, cls):
     """The residual, decided and pinned: a closing traceback line that IS exception-shaped
-    is named, whatever it spells. Only our own checker writes this stderr, so this needs
-    the checker to raise an exception whose class name is the secret."""
-    assert _r1_detail(tmp_path, _tb("hunter2.SECRET: x")) == "rc=1 hunter2.SECRET (stderr withheld)"
+    is named, whatever it spells: dotted, undotted with an exception suffix, or one a
+    message embeds as its own traceback. Only our own checker writes this stderr, so it
+    needs the checker to raise or print an exception whose class name is the secret."""
+    assert _r1_detail(tmp_path, stderr) == f"rc=1 {cls} (stderr withheld)"
 
 
 #: Every credential shape fold 1's denylist pinned, as the checker might print it.
@@ -985,7 +1015,55 @@ def test_a_failed_mktemp_fails_every_domain_through_check_r1_never_skip(tmp_path
     env = _env_file(tmp_path, TMPDIR=str(tmp_path / "no-such-dir"))
     rows = _check_r1(tmp_path, repo, env, ["weather", "crypto"])
     for d in ("weather", "crypto"):
+        # the checker RAN (its stderr went to /dev/null), and still had no report
+        assert (tmp_path / f"started-{d}").exists(), d
         want = f"check_determination_agreement.py wrote no report for {d}: {_NO_CLASS}"
+        assert rows[d] == ("FAIL", want), rows
+
+
+#: A report that R1 passes: every kept key, full coverage, a fresh capture.
+_GOOD_REPORT = {"expected_rows": 5, "state_counts": {"agree": 5}, "capture_age_hours": 1.5,
+                "capture_age_unmeasurable": False}  # fmt: skip
+_R1_PASS = (
+    "PASS",
+    "5/5 settled rows (720h window, quarantined included) carry a usable venue determination"
+    " (threshold 100% of settled rows — ADR-026 R1, operator decision 2026-09-24);"
+    " newest usable capture 1.5h old (≤48h)",
+)
+
+
+def test_a_failed_mktemp_still_lets_a_good_report_pass(tmp_path):
+    """mktemp failing loses only the class name: the checker still runs, and its report
+    still decides the row."""
+    import json
+
+    repo = _checker_repo_from_bytes(tmp_path, b"", rc=0, report=json.dumps(_GOOD_REPORT))
+    env = _env_file(tmp_path, TMPDIR=str(tmp_path / "no-such-dir"))
+    assert _check_r1(tmp_path, repo, env, ["weather"]) == {"weather": _R1_PASS}
+    assert (tmp_path / "started-weather").exists()
+
+
+def test_control_a_good_report_passes_through_check_r1(tmp_path):
+    import json
+
+    repo = _checker_repo_from_bytes(tmp_path, b"", rc=0, report=json.dumps(_GOOD_REPORT))
+    assert _check_r1(tmp_path, repo, _env_file(tmp_path), ["weather"]) == {"weather": _R1_PASS}
+
+
+@pytest.mark.parametrize("missing", sorted(_GOOD_REPORT))
+def test_a_report_missing_a_kept_key_fails_through_check_r1(tmp_path, missing):
+    """The checker always writes all four kept keys; a report without one is not its report,
+    and is FAIL (never SKIP, and never a PASS on the keys that remain)."""
+    import json
+
+    report = {k: v for k, v in _GOOD_REPORT.items() if k != missing}
+    repo = _checker_repo_from_bytes(tmp_path, b"", rc=0, report=json.dumps(report))
+    rows = _check_r1(tmp_path, repo, _env_file(tmp_path), ["weather", "crypto"])
+    for d in ("weather", "crypto"):
+        want = (
+            f"check_determination_agreement.py wrote no report for {d}: "
+            f"a report without key(s) {missing} is no report"
+        )
         assert rows[d] == ("FAIL", want), rows
 
 
@@ -1021,22 +1099,91 @@ def test_each_domain_carries_only_its_own_stderr(tmp_path, crypto_stderr, crypto
     assert list(scratch.iterdir()) == [], list(scratch.iterdir())
 
 
-@pytest.mark.parametrize(("sig", "rc"), [("HUP", 129), ("INT", 130), ("TERM", 143)])
-def test_a_signalled_probe_removes_its_temp_file_and_stops_failing(tmp_path, sig, rc):
-    """A signal mid-domain: the probe finishes that checker, removes its stderr temp file,
-    and exits non-zero WITHOUT starting the next domain (whose R1 row then reads FAIL,
-    "probe returned no result", never PASS)."""
-    import signal
+_SIGNALS = [("HUP", 129), ("INT", 130), ("TERM", 143)]
+
+
+def _wait_for(path: Path, proc: subprocess.Popen) -> int:
+    """Wait for the stub's ``started-<domain>`` marker; return the pid it recorded."""
     import time
 
+    deadline = time.monotonic() + 20
+    while not path.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert path.exists(), proc.communicate(timeout=20)
+    return int(path.read_text())
+
+
+def _probe_shell(pid: int) -> int:
+    """The probe's own shell: the OUTERMOST ancestor of the stub (from ``pid``, its parent)
+    whose argv is ``bash -s -- r1-coverage ...``. A command-substitution subshell is a fork
+    with the same argv, so the outermost one is the shell that runs the loop and traps."""
+    found = None
+    while pid > 1:
+        ps = subprocess.run(["ps", "-o", "ppid=,command=", "-p", str(pid)],
+                            capture_output=True, text=True)  # fmt: skip
+        if not ps.stdout.strip():
+            break
+        ppid, _, command = ps.stdout.strip().partition(" ")
+        if re.match(r"^\S*bash -s -- r1-coverage ", command.strip()):
+            found = pid
+        pid = int(ppid)
+    assert found is not None, "no probe shell among the stub's ancestors"
+    return found
+
+
+@pytest.mark.parametrize(("sig", "rc"), _SIGNALS)
+@pytest.mark.parametrize("during", ["weather", "crypto"])
+def test_a_signalled_probe_fails_every_unreported_domain_through_check_r1(
+    tmp_path, sig, rc, during
+):
+    """A signal to the probe's shell mid-domain, through check_r1 itself: the domain in
+    flight and every domain not yet reported read FAIL naming the signal (never SKIP, never
+    PASS), a domain reported before the signal keeps its own row, the next domain never
+    starts, and the stderr temp file is removed."""
+    import json
+    import signal
+
+    repo = _checker_repo_from_bytes(tmp_path, b"", rc=0, report=json.dumps(_GOOD_REPORT), sleep=1)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    domains = ["weather", "crypto", "mlb"]
+    snippet = _check_r1_snippet(repo, _env_file(tmp_path, TMPDIR=str(scratch)), domains)
+    proc = subprocess.Popen(
+        ["bash", "-c", 'source "$0" --v11 --remote local\n' + snippet, str(_SCRIPT)],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, cwd=str(_REPO), env=_env(_bin(tmp_path, ssh_rc=0)),
+    )  # fmt: skip
+    shell = _probe_shell(_wait_for(tmp_path / f"started-{during}", proc))
+    os.kill(shell, getattr(signal, f"SIG{sig}"))
+    out, err = proc.communicate(timeout=60)
+    rows = _check_r1_rows(out, err, domains)
+    cut = domains.index(during)
+    for d in domains[:cut]:
+        assert rows[d] == _R1_PASS, rows
+    for d in domains[cut:]:
+        want = (
+            f"check_determination_agreement.py wrote no report for {d}: "
+            f"probe interrupted by signal {sig} (stderr withheld)"
+        )
+        assert rows[d] == ("FAIL", want), rows
+    assert not (tmp_path / f"started-{domains[cut + 1]}").exists(), "the loop ran on"
+    assert list(scratch.iterdir()) == [], list(scratch.iterdir())
+
+
+@pytest.mark.parametrize(("sig", "rc"), _SIGNALS)
+def test_a_signalled_probe_prints_its_fail_lines_and_exits_with_the_signals_code(tmp_path, sig, rc):
+    """The probe alone: after the checker in flight returns, the trap prints one fixed
+    FAIL line per unreported domain, removes the temp file, and exits 128+signal."""
+    import json
+    import signal
+
     repo = _checker_repo_from_bytes(tmp_path, (DISKFULL + "\n").encode(), sleep=1)
-    env_file = _env_file(tmp_path)
     probe = tmp_path / "probe.sh"
     probe.write_text(
         _sourced(
             tmp_path,
             "--v11 --remote local",
-            f"REMOTE_ENV={shlex.quote(str(env_file))}\nr1_probe_script",
+            f"REMOTE_ENV={shlex.quote(str(_env_file(tmp_path)))}\nr1_probe_script",
             ssh_rc=0,
         ).stdout
     )
@@ -1047,24 +1194,14 @@ def test_a_signalled_probe_removes_its_temp_file_and_stops_failing(tmp_path, sig
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, env={**os.environ, "TMPDIR": str(scratch)},
     )  # fmt: skip
-    started = tmp_path / "started-weather"
-    deadline = time.monotonic() + 20
-    while not started.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert started.exists(), proc.communicate(timeout=20)
+    _wait_for(tmp_path / "started-weather", proc)
     proc.send_signal(getattr(signal, f"SIG{sig}"))
     out, err = proc.communicate(timeout=30)
     assert proc.returncode == rc, (proc.returncode, out, err)
-    assert list(scratch.iterdir()) == [], list(scratch.iterdir())
+    why = f"probe interrupted by signal {sig} (stderr withheld)"
+    assert [json.loads(x) for x in out.splitlines()] == [
+        {"domain": "weather", "error": why},
+        {"domain": "crypto", "error": why},
+    ], (out, err)
     assert not (tmp_path / "started-crypto").exists(), "the loop ran on after the signal"
-    classified = _sourced(
-        tmp_path,
-        "--v11 --remote local",
-        # check_r1's own per-domain selection of the probe's output
-        f"line=$(printf '%s\\n' {shlex.quote(out)} | jq -c -R --arg d crypto"
-        " 'fromjson? | select(type == \"object\" and .domain == $d)' | tail -1)\n"
-        'r1_classify crypto "$line"\n'
-        'printf "%s\\n%s\\n" "$RSTAT_R1_crypto" "$(r_detail R1 crypto)"',
-        ssh_rc=0,
-    ).stdout.splitlines()[-2:]
-    assert classified[0] == "FAIL" and "returned no result" in classified[1], classified
+    assert list(scratch.iterdir()) == [], list(scratch.iterdir())

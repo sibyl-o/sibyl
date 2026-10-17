@@ -1139,6 +1139,25 @@ r1_probe_script() {
 shift
 repo=$1 hours=$2
 shift 2
+# A signal (HUP/INT/TERM) never leaves stdout empty: an empty probe is SKIP in check_r1,
+# and an interrupted gate input is FAIL. Bash runs the trap once the command in flight
+# returns; it prints one fixed line for the domain in flight and each one after it,
+# removes the temp file and exits 128+signal. If the signal lands after the filter has
+# printed the in-flight domain's row, that domain gets this FAIL line too; check_r1
+# takes each domain's LAST line, so FAIL wins. Domains are argv (check_r1's own list).
+domains=("$@") next=0 errf=
+r1_interrupted() {
+    [ -n "$errf" ] && rm -f "$errf"
+    while [ "$next" -lt "${#domains[@]}" ]; do
+        printf '{"domain": "%s", "error": "probe interrupted by signal %s (stderr withheld)"}\n' \
+            "${domains[$next]}" "$1"
+        next=$((next + 1))
+    done
+    exit "$2"
+}
+trap 'r1_interrupted HUP 129' HUP
+trap 'r1_interrupted INT 130' INT
+trap 'r1_interrupted TERM 143' TERM
 set -a; . "$env_file" 2>/dev/null; set +a; set +x
 cd "$repo" || exit 0
 # A checker that writes no report (missing, empty, or not a JSON object) FAILs naming
@@ -1153,15 +1172,17 @@ cd "$repo" || exit 0
 # of [A-Za-z0-9_.] AND contains a "." (Python module-qualifies every non-builtin class,
 # psycopg2.errors.* included) or ends in Error, Exception, Warning, Interrupt or Exit,
 # or is StopIteration / StopAsyncIteration; otherwise the detail is a fixed string.
-# Residual: a closing traceback line that IS exception-shaped is named whatever it
-# spells. This stderr is our own checker process's, so that needs the checker to raise
-# a class whose name is a secret.
+# Residual, wider than one shape: whatever closing traceback line IS exception-shaped is
+# named, whatever it spells: dotted (hunter2.SECRET), undotted with an exception suffix
+# (hunter2SECRETError), or the closing line of a traceback that an exception MESSAGE
+# embeds (the last traceback wins). The output alphabet stays [A-Za-z0-9_.], and this
+# stderr is our own checker process's, so it needs our checker to raise or print an
+# exception whose class name is a secret.
+# A report object (rc 0 or the verdict exit) must carry every kept key: the checker
+# always writes all four, and a missing one is FAIL, never a PASS on the rest.
 errf=$(mktemp "${TMPDIR:-/tmp}/r1probe.XXXXXX" 2>/dev/null) || errf=
 trap '[ -n "$errf" ] && rm -f "$errf"' EXIT
-trap '[ -n "$errf" ] && rm -f "$errf"; exit 129' HUP
-trap '[ -n "$errf" ] && rm -f "$errf"; exit 130' INT
-trap '[ -n "$errf" ] && rm -f "$errf"; exit 143' TERM
-for d in "$@"; do
+for d in "${domains[@]}"; do
     # max_parallel_workers_per_gather=0: belt and braces with the checker's own SET LOCAL
     # (a 2-worker hash join outgrew gmk's 64 MB /dev/shm; 0 and 1 measured passing).
     # The report is captured whole first, so the checker's own exit code is in hand.
@@ -1206,8 +1227,14 @@ if not isinstance(report, dict):
     print(json.dumps({"domain": domain, "error": why}))
     raise SystemExit(0)
 keep = ("expected_rows", "state_counts", "capture_age_hours", "capture_age_unmeasurable")
+missing = [k for k in keep if k not in report]
+if missing:
+    why = "a report without key(s) %s is no report" % ",".join(missing)
+    print(json.dumps({"domain": domain, "error": why}))
+    raise SystemExit(0)
 print(json.dumps(dict({k: report.get(k) for k in keep}, domain=domain)))
 ' "$d" "$errf" "$rc"
+    next=$((next + 1))
 done
 PROBE
 }
