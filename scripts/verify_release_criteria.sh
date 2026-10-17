@@ -1161,14 +1161,35 @@ try:
     report = json.load(sys.stdin)
 except ValueError as exc:
     why = "no JSON report (%s)" % exc
+    # A bounded read: the last 64 KiB at most, minus the line that read began inside
+    # (its key may lie before the read, and a keyless value cannot be recognised).
+    raw, start = b"", 0
     try:
-        with open(errf, errors="replace") as fh:
-            err = fh.read()
+        with open(errf, "rb") as fh:
+            start = max(0, fh.seek(0, 2) - 65536)
+            fh.seek(start)
+            raw = fh.read()
     except OSError:
-        err = ""
-    # Redact before cutting, so a credential is never half-kept.
-    err = re.sub(r"(?i)\b(password|passwd|pwd)\s*=\s*\S+", r"\1=***", err)
+        pass
+    if start:
+        raw = raw.partition(b"\n")[2]
+    err = raw.decode("utf-8", errors="replace")
+    # Redact the whole read BEFORE the 300-char cut, so the cut cannot strand a value
+    # without its key. A URL userinfo password goes; so does the value of any key that
+    # ENDS in password, passwd, pwd, secret, token, apikey or _key (any case: password,
+    # PGPASSWORD, SIBYL_DB_PASSWORD, client_secret, api_key, access_key, private_key,
+    # SIBYL_DASHBOARD_TOKEN, ..._KEY) followed by = or : with optional blanks. The value
+    # goes WHOLE: a quoted one through its closing quote (backslash escapes honoured) or
+    # the end of its line if unclosed; an unquoted one up to whitespace , ; & ) or a
+    # quote. A word that merely CONTAINS a key (passwordless, tokens=5) is left alone.
+    # (\x22 and \x27 are the quotes: this program sits in a single-quoted shell word.)
     err = re.sub(r"(://[^:/@\s]+):[^@\s]+@", r"\1:***@", err)
+    err = re.sub(
+        r"(?i)((?:password|passwd|pwd|secret|token|apikey|_key)[ \t]*[=:][ \t]*)"
+        r"(?:\x22(?:[^\x22\\\n]|\\.)*\x22?|\x27(?:[^\x27\\\n]|\\.)*\x27?|[^\s,;&)\x22\x27]+)",
+        r"\1***",
+        err,
+    )
     err = " | ".join(line.strip() for line in err.splitlines() if line.strip())
     if err:
         why += "; checker stderr: ..." + err[-300:]

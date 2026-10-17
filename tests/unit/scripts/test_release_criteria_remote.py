@@ -718,3 +718,188 @@ def test_the_r1_probe_runs_the_checker_serially(tmp_path):
         "PGOPTIONS='-c default_transaction_read_only=on -c max_parallel_workers_per_gather=0'"
         in probe
     ), probe
+
+
+# ── fold 1: the redaction drops a WHOLE credential, before any cut ────────────────────
+
+
+def _checker_repo_from_bytes(tmp_path: Path, data: bytes, *, sleep: int = 0) -> Path:
+    """Like ``_dying_checker_repo``, but the stderr is ``data`` byte for byte (cat from a
+    file: any length, any encoding), and the checker can ``sleep`` before it exits; it
+    touches ``started-<domain>`` first, so a test can see which domains the loop reached."""
+    repo = tmp_path / "repo"
+    python = repo / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    blob = tmp_path / "stderr.bin"
+    blob.write_bytes(data)
+    python.write_text(
+        "#!/bin/sh\n"
+        f'[ "$1" = "-c" ] && exec {shlex.quote(sys.executable)} "$@"\n'
+        f': > {shlex.quote(str(tmp_path))}/started-"$3"\n'  # argv: script --domain <d> ...
+        f"cat {shlex.quote(str(blob))} >&2\n"
+        f"sleep {sleep}\n"
+        "exit 1\n"
+    )
+    python.chmod(0o755)
+    return repo
+
+
+def _r1_detail(tmp_path: Path, stderr: str | bytes) -> str:
+    data = stderr if isinstance(stderr, bytes) else stderr.encode()
+    repo = _checker_repo_from_bytes(tmp_path, data)
+    proc = _r1_through_the_real_probe(tmp_path, repo, _env_file(tmp_path))
+    status, detail = proc.stdout.splitlines()[-2:]
+    assert status == "FAIL", (proc.stdout, proc.stderr)
+    assert detail.startswith(
+        "check_determination_agreement.py wrote no report for weather: no JSON report"
+    ), detail
+    return detail
+
+
+#: (stderr line, what the redacted line must read). Every credential's value is gone
+#: whole: "hunter2" and "SECRET" never survive, quoted or not, whatever the key's case.
+_LEAKS = [
+    ('password="hunter2 SECRET" user=sibyl', "password=*** user=sibyl"),
+    ("password='hunter2 SECRET' user=sibyl", "password=*** user=sibyl"),
+    ('password="hunter2 SECRET', "password=***"),  # unclosed: through the end of line
+    ("password='hunter2 SECRET", "password=***"),
+    ('dsn="password=hunter2-SECRET" user=sibyl', 'dsn="password=***" user=sibyl'),
+    ("dsn='password=hunter2-SECRET' user=sibyl", "dsn='password=***' user=sibyl"),
+    ('password="hunter2\\" SECRET" user=sibyl', "password=*** user=sibyl"),  # escaped quote
+    ("PGPASSWORD=hunter2-SECRET", "PGPASSWORD=***"),
+    ("SIBYL_DB_PASSWORD=hunter2-SECRET", "SIBYL_DB_PASSWORD=***"),
+    ("SIBYL_DASHBOARD_ANALYST_KEY=hunter2-SECRET", "SIBYL_DASHBOARD_ANALYST_KEY=***"),
+    ("SIBYL_DASHBOARD_TOKEN = hunter2-SECRET", "SIBYL_DASHBOARD_TOKEN = ***"),
+    ("client_secret: hunter2-SECRET", "client_secret: ***"),
+    ("password: hunter2-SECRET", "password: ***"),
+    ("Password=hunter2-SECRET", "Password=***"),
+    ("passwd=hunter2-SECRET pwd=hunter2-SECRET", "passwd=*** pwd=***"),
+    ("secret=hunter2-SECRET", "secret=***"),
+    ("api_key=hunter2-SECRET", "api_key=***"),
+    ("APIKEY=hunter2-SECRET", "APIKEY=***"),
+    ("access_key=hunter2-SECRET", "access_key=***"),
+    ("private_key=hunter2-SECRET", "private_key=***"),
+    ("token=hunter2-SECRET", "token=***"),
+    ("{password=hunter2-SECRET,user=sibyl}", "{password=***,user=sibyl}"),
+    ("f(token=hunter2-SECRET)", "f(token=***)"),
+    ("a?token=hunter2-SECRET&user=sibyl", "a?token=***&user=sibyl"),
+    ("password=hunter2-SECRET;user=sibyl", "password=***;user=sibyl"),
+    ("postgresql://u:hunter2-SECRET@h/db", "postgresql://u:***@h/db"),
+]
+
+
+@pytest.mark.parametrize(("line", "redacted"), _LEAKS, ids=[r for _, r in _LEAKS])
+def test_a_credential_in_the_checker_stderr_is_redacted_whole(tmp_path, line, redacted):
+    detail = _r1_detail(tmp_path, f"psycopg2.OperationalError: {line}\n")
+    assert "SECRET" not in detail and "hunter2" not in detail, detail
+    assert detail.endswith(f"OperationalError: {redacted}"), detail
+
+
+#: Ordinary text the redaction must leave alone, verbatim — the decision pinned here: a
+#: key is a credential NAME followed by = or :, never a word that merely contains one.
+_ORDINARY = [
+    DISKFULL,
+    "role sibyl is passwordless: peer auth",
+    "tokens=5 secrets_loaded=3 keys: 4",
+    "FATAL: password authentication failed for user sibyl",
+    "the unit sets PGPASSWORD=",  # a key with no value: nothing to redact
+]
+
+
+@pytest.mark.parametrize("line", _ORDINARY)
+def test_ordinary_checker_stderr_reaches_the_detail_verbatim(tmp_path, line):
+    assert _r1_detail(tmp_path, f"{line}\n").endswith(f"checker stderr: ...{line}")
+
+
+def test_an_unclosed_quote_ends_its_redaction_at_the_end_of_its_line(tmp_path):
+    detail = _r1_detail(tmp_path, f'password="hunter2 SECRET\nDSN="x" {DISKFULL}\n')
+    assert "SECRET" not in detail and "hunter2" not in detail, detail
+    assert detail.endswith(f'checker stderr: ...password=*** | DSN="x" {DISKFULL}'), detail
+
+
+def test_a_credential_class_name_followed_by_a_colon_is_redacted_conservatively(tmp_path):
+    """Decided and pinned: psycopg2's ``InvalidPassword:`` is a credential-named key
+    followed by ':', so the word after it goes. Over-redaction loses one word of a
+    diagnostic; under-redaction would leak a password."""
+    detail = _r1_detail(
+        tmp_path, "psycopg2.errors.InvalidPassword: password authentication failed\n"
+    )
+    assert detail.endswith("InvalidPassword: *** authentication failed"), detail
+
+
+def test_a_secret_straddling_the_300_char_cut_leaks_no_suffix(tmp_path):
+    """Redact first, cut second: a value whose key falls before the 300-char tail would
+    otherwise reach the detail as a bare suffix."""
+    head, filler = "HEAD " * 40, "y" * 280
+    detail = _r1_detail(tmp_path, f"{head}password=hunter2{'Z' * 60}TAILSECRET {filler}\n")
+    assert "TAILSECRET" not in detail and "ZZZ" not in detail, detail
+    # Exactly the last 300 chars of the REDACTED line: the cut is 300, and it comes after.
+    tail = f"{head}password=*** {filler}".strip()[-300:]
+    assert len(tail) == 300 and tail.startswith("D HEAD password=***"), tail
+    assert detail.endswith(f"checker stderr: ...{tail}"), detail
+
+
+def test_a_secret_straddling_the_bounded_read_leaks_no_suffix(tmp_path):
+    """The probe reads at most the last 64 KiB of stderr and drops the line that read
+    began inside, so a value whose key lies before the read never arrives keyless."""
+    line = f"password=hunter2{'Z' * 2000}TAILSECRET\n"
+    blank = "\n" * 65000  # blank lines vanish from the detail; the read starts in `line`
+    detail = _r1_detail(tmp_path, line + blank + DISKFULL + "\n")
+    assert "TAILSECRET" not in detail and "ZZZ" not in detail, detail
+    assert detail.endswith(f"checker stderr: ...{DISKFULL}"), detail
+
+
+def test_a_non_utf8_stderr_byte_still_yields_the_fail_detail(tmp_path):
+    """A stray byte is replaced, never raised: a decode error would kill the filter and
+    the domain would read only "probe returned no result"."""
+    detail = _r1_detail(tmp_path, b"psycopg2.errors.DiskFull: \xff\xfe could not resize\n")
+    assert "DiskFull: �� could not resize" in detail, detail
+
+
+@pytest.mark.parametrize(("sig", "rc"), [("HUP", 129), ("INT", 130), ("TERM", 143)])
+def test_a_signalled_probe_removes_its_temp_file_and_stops_failing(tmp_path, sig, rc):
+    """A signal mid-domain: the probe finishes that checker, removes its stderr temp file,
+    and exits non-zero WITHOUT starting the next domain (whose R1 row then reads FAIL,
+    "probe returned no result", never PASS)."""
+    import signal
+    import time
+
+    repo = _checker_repo_from_bytes(tmp_path, (DISKFULL + "\n").encode(), sleep=1)
+    env_file = _env_file(tmp_path)
+    probe = tmp_path / "probe.sh"
+    probe.write_text(
+        _sourced(
+            tmp_path,
+            "--v11 --remote local",
+            f"REMOTE_ENV={shlex.quote(str(env_file))}\nr1_probe_script",
+            ssh_rc=0,
+        ).stdout
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    proc = subprocess.Popen(
+        ["bash", str(probe), "r1-coverage", str(repo), "720", "weather", "crypto"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env={**os.environ, "TMPDIR": str(scratch)},
+    )  # fmt: skip
+    started = tmp_path / "started-weather"
+    deadline = time.monotonic() + 20
+    while not started.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert started.exists(), proc.communicate(timeout=20)
+    proc.send_signal(getattr(signal, f"SIG{sig}"))
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == rc, (proc.returncode, out, err)
+    assert list(scratch.iterdir()) == [], list(scratch.iterdir())
+    assert not (tmp_path / "started-crypto").exists(), "the loop ran on after the signal"
+    classified = _sourced(
+        tmp_path,
+        "--v11 --remote local",
+        # check_r1's own per-domain selection of the probe's output
+        f"line=$(printf '%s\\n' {shlex.quote(out)} | jq -c -R --arg d crypto"
+        " 'fromjson? | select(type == \"object\" and .domain == $d)' | tail -1)\n"
+        'r1_classify crypto "$line"\n'
+        'printf "%s\\n%s\\n" "$RSTAT_R1_crypto" "$(r_detail R1 crypto)"',
+        ssh_rc=0,
+    ).stdout.splitlines()[-2:]
+    assert classified[0] == "FAIL" and "returned no result" in classified[1], classified
