@@ -1141,8 +1141,21 @@ repo=$1 hours=$2
 shift 2
 set -a; . "$env_file" 2>/dev/null; set +a; set +x
 cd "$repo" || exit 0
-# The checker's stderr goes to a temp file, and a missing report carries its tail: on
-# 2026-10-16 it died on psycopg2.errors.DiskFull and R1 could only say "Expecting value".
+# A checker that writes no report (missing, empty, or not a JSON object) FAILs naming
+# ONLY its exit code and the class of the exception that closes the LAST traceback in
+# its stderr: on 2026-10-16 it died on psycopg2.errors.DiskFull and R1 could only say
+# "Expecting value". This is an ALLOWLIST by construction: no other stderr byte, and
+# never an exception MESSAGE, reaches the detail. The stderr goes to a temp file (each
+# domain truncates it, so a domain never reads another's), is read only for the class
+# (the last 64 KiB, minus the line that read began inside), and is removed on exit.
+# A class is the first unindented line after a "Traceback (most recent call last):"
+# line, up to ": " or the end of that line, and is accepted only if it is 1-120 chars
+# of [A-Za-z0-9_.] AND contains a "." (Python module-qualifies every non-builtin class,
+# psycopg2.errors.* included) or ends in Error, Exception, Warning, Interrupt or Exit,
+# or is StopIteration / StopAsyncIteration; otherwise the detail is a fixed string.
+# Residual: a closing traceback line that IS exception-shaped is named whatever it
+# spells. This stderr is our own checker process's, so that needs the checker to raise
+# a class whose name is a secret.
 errf=$(mktemp "${TMPDIR:-/tmp}/r1probe.XXXXXX" 2>/dev/null) || errf=
 trap '[ -n "$errf" ] && rm -f "$errf"' EXIT
 trap '[ -n "$errf" ] && rm -f "$errf"; exit 129' HUP
@@ -1151,53 +1164,50 @@ trap '[ -n "$errf" ] && rm -f "$errf"; exit 143' TERM
 for d in "$@"; do
     # max_parallel_workers_per_gather=0: belt and braces with the checker's own SET LOCAL
     # (a 2-worker hash join outgrew gmk's 64 MB /dev/shm; 0 and 1 measured passing).
-    PGOPTIONS='-c default_transaction_read_only=on -c max_parallel_workers_per_gather=0' .venv/bin/python \
+    # The report is captured whole first, so the checker's own exit code is in hand.
+    report=$(PGOPTIONS='-c default_transaction_read_only=on -c max_parallel_workers_per_gather=0' .venv/bin/python \
         scripts/check_determination_agreement.py --domain "$d" --since-hours "$hours" \
-        --json /dev/fd/3 3>&1 </dev/null >/dev/null 2>"${errf:-/dev/null}" \
-    | .venv/bin/python -c '
+        --json /dev/fd/3 3>&1 </dev/null >/dev/null 2>"${errf:-/dev/null}")
+    rc=$?
+    printf '%s' "$report" | .venv/bin/python -c '
 import json, re, sys
-domain, errf = sys.argv[1], sys.argv[2]
+domain, errf, rc = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     report = json.load(sys.stdin)
-except ValueError as exc:
-    why = "no JSON report (%s)" % exc
-    # A bounded read: the last 64 KiB at most, minus the line that read began inside
-    # (its key may lie before the read, and a keyless value cannot be recognised).
+except ValueError:
+    report = None
+if not isinstance(report, dict):
+    rc = rc if re.fullmatch(r"[0-9]{1,3}", rc) else "?"
     raw, start = b"", 0
     try:
         with open(errf, "rb") as fh:
             start = max(0, fh.seek(0, 2) - 65536)
             fh.seek(start)
-            raw = fh.read()
+            raw = fh.read(65536)
     except OSError:
         pass
     if start:
         raw = raw.partition(b"\n")[2]
-    err = raw.decode("utf-8", errors="replace")
-    # Redact the whole read BEFORE the 300-char cut, so the cut cannot strand a value
-    # without its key. A URL userinfo password goes; so does the value of any key that
-    # ENDS in password, passwd, pwd, secret, token, apikey or _key (any case: password,
-    # PGPASSWORD, SIBYL_DB_PASSWORD, client_secret, api_key, access_key, private_key,
-    # SIBYL_DASHBOARD_TOKEN, ..._KEY) followed by = or : with optional blanks. The value
-    # goes WHOLE: a quoted one through its closing quote (backslash escapes honoured) or
-    # the end of its line if unclosed; an unquoted one up to whitespace , ; & ) or a
-    # quote. A word that merely CONTAINS a key (passwordless, tokens=5) is left alone.
-    # (\x22 and \x27 are the quotes: this program sits in a single-quoted shell word.)
-    err = re.sub(r"(://[^:/@\s]+):[^@\s]+@", r"\1:***@", err)
-    err = re.sub(
-        r"(?i)((?:password|passwd|pwd|secret|token|apikey|_key)[ \t]*[=:][ \t]*)"
-        r"(?:\x22(?:[^\x22\\\n]|\\.)*\x22?|\x27(?:[^\x27\\\n]|\\.)*\x27?|[^\s,;&)\x22\x27]+)",
-        r"\1***",
-        err,
-    )
-    err = " | ".join(line.strip() for line in err.splitlines() if line.strip())
-    if err:
-        why += "; checker stderr: ..." + err[-300:]
+    cls, in_tb = None, False
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if line == "Traceback (most recent call last):":
+            cls, in_tb = None, True
+        elif in_tb and not line.startswith((" ", "\t")):
+            in_tb = False
+            m = re.match(r"([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?:: |$)", line)
+            name = m.group(1) if m else ""
+            ok = "." in name or name.endswith(("Error", "Exception", "Warning", "Interrupt", "Exit"))
+            ok = ok or name in ("StopIteration", "StopAsyncIteration")
+            cls = name if ok and re.fullmatch(r"[A-Za-z0-9_.]{1,120}", name) else None
+    if cls:
+        why = "rc=%s %s (stderr withheld)" % (rc, cls)
+    else:
+        why = "checker exited rc=%s with no report (stderr withheld)" % rc
     print(json.dumps({"domain": domain, "error": why}))
     raise SystemExit(0)
 keep = ("expected_rows", "state_counts", "capture_age_hours", "capture_age_unmeasurable")
 print(json.dumps(dict({k: report.get(k) for k in keep}, domain=domain)))
-' "$d" "$errf"
+' "$d" "$errf" "$rc"
 done
 PROBE
 }

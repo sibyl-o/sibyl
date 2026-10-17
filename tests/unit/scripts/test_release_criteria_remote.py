@@ -653,21 +653,49 @@ DISKFULL = (
 )
 
 
-def _dying_checker_repo(tmp_path: Path, stderr_text: str) -> Path:
-    """A fake deploy whose checker writes ``stderr_text`` to stderr and exits 1 with no
-    report on fd 3; the probe's own ``-c`` filter runs on the real interpreter."""
+def _checker_repo_from_bytes(
+    tmp_path: Path,
+    data: bytes | dict[str, bytes],
+    *,
+    sleep: int = 0,
+    rc: int | dict[str, int] = 1,
+    report: str | None = None,
+) -> Path:
+    """A fake deploy whose checker writes ``data`` (or ``data[<domain>]``) to stderr byte
+    for byte, writes ``report`` (when given) to fd 3, sleeps ``sleep`` seconds and exits
+    ``rc`` (or ``rc[<domain>]``). It touches ``started-<domain>`` first, so a test can see
+    which domains the loop reached. The probe's own ``-c`` filter runs on the real
+    interpreter."""
     repo = tmp_path / "repo"
     python = repo / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
+    for d, blob in (data if isinstance(data, dict) else {"_": data}).items():
+        (tmp_path / f"stderr-{d}.bin").write_bytes(blob)
+    for d, r in (rc if isinstance(rc, dict) else {}).items():
+        (tmp_path / f"rc-{d}").write_text(str(r))
+    t = shlex.quote(str(tmp_path))
     python.write_text(
         "#!/bin/sh\n"
         f'[ "$1" = "-c" ] && exec {shlex.quote(sys.executable)} "$@"\n'
-        'echo "Traceback (most recent call last):" >&2\n'
-        f"printf '%s\\n' {shlex.quote(stderr_text)} >&2\n"
-        "exit 1\n"
+        f': > {t}/started-"$3"\n'  # argv: script --domain <d> ...
+        f'f={t}/stderr-"$3".bin; [ -f "$f" ] || f={t}/stderr-_.bin\n'
+        'cat "$f" >&2 2>/dev/null\n'
+        + (f"printf '%s' {shlex.quote(report)} >&3\n" if report is not None else "")
+        + f"sleep {sleep}\n"
+        f'r=$(cat {t}/rc-"$3" 2>/dev/null) || r={rc if isinstance(rc, int) else 1}\n'
+        'exit "$r"\n'
     )
     python.chmod(0o755)
     return repo
+
+
+def _tb(*final: str) -> str:
+    """One Python traceback block whose unindented closing line(s) are ``final``."""
+    return (
+        "Traceback (most recent call last):\n"
+        '  File "scripts/check_determination_agreement.py", line 1, in <module>\n'
+        "    main()\n" + "".join(f"{line}\n" for line in final)
+    )
 
 
 def _r1_through_the_real_probe(tmp_path: Path, repo: Path, env: Path):
@@ -682,32 +710,23 @@ def _r1_through_the_real_probe(tmp_path: Path, repo: Path, env: Path):
     )
 
 
-def test_a_checker_that_dies_names_its_stderr_in_the_r1_fail(tmp_path):
-    repo = _dying_checker_repo(tmp_path, DISKFULL)
+_R1_PREFIX = "check_determination_agreement.py wrote no report for weather: "
+
+
+def test_a_checker_that_dies_names_only_its_exit_code_and_exception_class(tmp_path):
+    repo = _checker_repo_from_bytes(tmp_path, _tb(DISKFULL).encode())
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     env = _env_file(tmp_path, TMPDIR=str(scratch))
     proc = _r1_through_the_real_probe(tmp_path, repo, env)
     status, detail = proc.stdout.splitlines()[-2:]
     assert status == "FAIL", (proc.stdout, proc.stderr)
-    assert detail.startswith(
-        "check_determination_agreement.py wrote no report for weather: no JSON report"
-    ), detail
-    assert "DiskFull: could not resize shared memory segment" in detail, detail
+    assert detail == _R1_PREFIX + "rc=1 psycopg2.errors.DiskFull (stderr withheld)", detail
+    # The exception MESSAGE is never emitted: only the class is allowlisted.
+    for fragment in ("could not resize", "PostgreSQL.2649450936", "No space left"):
+        assert fragment not in proc.stdout + proc.stderr, fragment
     # The stderr capture is a temp file: it is gone once the probe returns.
     assert list(scratch.iterdir()) == [], list(scratch.iterdir())
-
-
-def test_the_r1_fail_detail_redacts_a_credential_the_checker_printed(tmp_path):
-    """The checker prints no DSN today, but its stderr is a traceback of whatever raised:
-    a password-shaped substring never reaches the scorecard."""
-    leak = 'psycopg2.OperationalError: connection to "host=db password=hunter2-SECRET user=sibyl" failed'
-    repo = _dying_checker_repo(tmp_path, leak + " postgresql://sibyl:pw-SECRET@db/sibyl")
-    env = _env_file(tmp_path)
-    proc = _r1_through_the_real_probe(tmp_path, repo, env)
-    status, detail = proc.stdout.splitlines()[-2:]
-    assert status == "FAIL" and "OperationalError" in detail, (proc.stdout, proc.stderr)
-    assert "SECRET" not in proc.stdout + proc.stderr, detail
 
 
 def test_the_r1_probe_runs_the_checker_serially(tmp_path):
@@ -720,140 +739,286 @@ def test_the_r1_probe_runs_the_checker_serially(tmp_path):
     ), probe
 
 
-# ── fold 1: the redaction drops a WHOLE credential, before any cut ────────────────────
+# ── fold 2: an ALLOWLIST by construction: the rc and one class name, nothing else ──────
+#
+# Fold 1 redacted credential shapes out of a stderr tail (a denylist), and every review
+# round found a shape it missed. Now the FAIL detail is built ONLY from the checker's exit
+# code and the class name that closes its LAST traceback, checked against a fixed charset
+# and an exception-name rule. No other stderr byte can reach it, whatever the stderr holds.
+
+#: Every possible detail suffix: the rc and one validated class name, or the fixed fallback.
+_SUFFIX = re.compile(
+    r"^(rc=[0-9]+ [A-Za-z0-9_.]{1,120}|checker exited rc=[0-9]+ with no report)"
+    r" \(stderr withheld\)$"
+)
+_NO_CLASS = "checker exited rc=1 with no report (stderr withheld)"
+_DISKFULL_CLASS = "rc=1 psycopg2.errors.DiskFull (stderr withheld)"
 
 
-def _checker_repo_from_bytes(tmp_path: Path, data: bytes, *, sleep: int = 0) -> Path:
-    """Like ``_dying_checker_repo``, but the stderr is ``data`` byte for byte (cat from a
-    file: any length, any encoding), and the checker can ``sleep`` before it exits; it
-    touches ``started-<domain>`` first, so a test can see which domains the loop reached."""
-    repo = tmp_path / "repo"
-    python = repo / ".venv" / "bin" / "python"
-    python.parent.mkdir(parents=True)
-    blob = tmp_path / "stderr.bin"
-    blob.write_bytes(data)
-    python.write_text(
-        "#!/bin/sh\n"
-        f'[ "$1" = "-c" ] && exec {shlex.quote(sys.executable)} "$@"\n'
-        f': > {shlex.quote(str(tmp_path))}/started-"$3"\n'  # argv: script --domain <d> ...
-        f"cat {shlex.quote(str(blob))} >&2\n"
-        f"sleep {sleep}\n"
-        "exit 1\n"
-    )
-    python.chmod(0o755)
-    return repo
-
-
-def _r1_detail(tmp_path: Path, stderr: str | bytes) -> str:
+def _r1_detail(tmp_path: Path, stderr: str | bytes, **checker) -> str:
+    """R1/weather's FAIL detail through the real probe, minus its fixed prefix."""
     data = stderr if isinstance(stderr, bytes) else stderr.encode()
-    repo = _checker_repo_from_bytes(tmp_path, data)
+    repo = _checker_repo_from_bytes(tmp_path, data, **checker)
     proc = _r1_through_the_real_probe(tmp_path, repo, _env_file(tmp_path))
     status, detail = proc.stdout.splitlines()[-2:]
     assert status == "FAIL", (proc.stdout, proc.stderr)
-    assert detail.startswith(
-        "check_determination_agreement.py wrote no report for weather: no JSON report"
-    ), detail
-    return detail
+    assert detail.startswith(_R1_PREFIX), detail
+    return detail[len(_R1_PREFIX) :]
 
 
-#: (stderr line, what the redacted line must read). Every credential's value is gone
-#: whole: "hunter2" and "SECRET" never survive, quoted or not, whatever the key's case.
-_LEAKS = [
-    ('password="hunter2 SECRET" user=sibyl', "password=*** user=sibyl"),
-    ("password='hunter2 SECRET' user=sibyl", "password=*** user=sibyl"),
-    ('password="hunter2 SECRET', "password=***"),  # unclosed: through the end of line
-    ("password='hunter2 SECRET", "password=***"),
-    ('dsn="password=hunter2-SECRET" user=sibyl', 'dsn="password=***" user=sibyl'),
-    ("dsn='password=hunter2-SECRET' user=sibyl", "dsn='password=***' user=sibyl"),
-    ('password="hunter2\\" SECRET" user=sibyl', "password=*** user=sibyl"),  # escaped quote
-    ("PGPASSWORD=hunter2-SECRET", "PGPASSWORD=***"),
-    ("SIBYL_DB_PASSWORD=hunter2-SECRET", "SIBYL_DB_PASSWORD=***"),
-    ("SIBYL_DASHBOARD_ANALYST_KEY=hunter2-SECRET", "SIBYL_DASHBOARD_ANALYST_KEY=***"),
-    ("SIBYL_DASHBOARD_TOKEN = hunter2-SECRET", "SIBYL_DASHBOARD_TOKEN = ***"),
-    ("client_secret: hunter2-SECRET", "client_secret: ***"),
-    ("password: hunter2-SECRET", "password: ***"),
-    ("Password=hunter2-SECRET", "Password=***"),
-    ("passwd=hunter2-SECRET pwd=hunter2-SECRET", "passwd=*** pwd=***"),
-    ("secret=hunter2-SECRET", "secret=***"),
-    ("api_key=hunter2-SECRET", "api_key=***"),
-    ("APIKEY=hunter2-SECRET", "APIKEY=***"),
-    ("access_key=hunter2-SECRET", "access_key=***"),
-    ("private_key=hunter2-SECRET", "private_key=***"),
-    ("token=hunter2-SECRET", "token=***"),
-    ("{password=hunter2-SECRET,user=sibyl}", "{password=***,user=sibyl}"),
-    ("f(token=hunter2-SECRET)", "f(token=***)"),
-    ("a?token=hunter2-SECRET&user=sibyl", "a?token=***&user=sibyl"),
-    ("password=hunter2-SECRET;user=sibyl", "password=***;user=sibyl"),
-    ("postgresql://u:hunter2-SECRET@h/db", "postgresql://u:***@h/db"),
-]
-
-
-@pytest.mark.parametrize(("line", "redacted"), _LEAKS, ids=[r for _, r in _LEAKS])
-def test_a_credential_in_the_checker_stderr_is_redacted_whole(tmp_path, line, redacted):
-    detail = _r1_detail(tmp_path, f"psycopg2.OperationalError: {line}\n")
-    assert "SECRET" not in detail and "hunter2" not in detail, detail
-    assert detail.endswith(f"OperationalError: {redacted}"), detail
-
-
-#: Ordinary text the redaction must leave alone, verbatim — the decision pinned here: a
-#: key is a credential NAME followed by = or :, never a word that merely contains one.
-_ORDINARY = [
-    DISKFULL,
-    "role sibyl is passwordless: peer auth",
-    "tokens=5 secrets_loaded=3 keys: 4",
-    "FATAL: password authentication failed for user sibyl",
-    "the unit sets PGPASSWORD=",  # a key with no value: nothing to redact
-]
-
-
-@pytest.mark.parametrize("line", _ORDINARY)
-def test_ordinary_checker_stderr_reaches_the_detail_verbatim(tmp_path, line):
-    assert _r1_detail(tmp_path, f"{line}\n").endswith(f"checker stderr: ...{line}")
-
-
-def test_an_unclosed_quote_ends_its_redaction_at_the_end_of_its_line(tmp_path):
-    detail = _r1_detail(tmp_path, f'password="hunter2 SECRET\nDSN="x" {DISKFULL}\n')
-    assert "SECRET" not in detail and "hunter2" not in detail, detail
-    assert detail.endswith(f'checker stderr: ...password=*** | DSN="x" {DISKFULL}'), detail
-
-
-def test_a_credential_class_name_followed_by_a_colon_is_redacted_conservatively(tmp_path):
-    """Decided and pinned: psycopg2's ``InvalidPassword:`` is a credential-named key
-    followed by ':', so the word after it goes. Over-redaction loses one word of a
-    diagnostic; under-redaction would leak a password."""
-    detail = _r1_detail(
-        tmp_path, "psycopg2.errors.InvalidPassword: password authentication failed\n"
+def _check_r1(tmp_path: Path, repo: Path, env: Path, domains: list[str]) -> dict:
+    """check_r1 itself, over ``domains``: {domain: (status, detail)}."""
+    snippet = (
+        f"REMOTE_ENV={shlex.quote(str(env))}; REMOTE_REPO={shlex.quote(str(repo))}\n"
+        f"R_DOMAINS=({' '.join(domains)})\n"
+        "check_r1\n"
+        'for d in "${R_DOMAINS[@]}"; do v=RSTAT_R1_$d\n'
+        '    printf "%s\\t%s\\t%s\\n" "$d" "${!v}" "$(r_detail R1 "$d")"\n'
+        "done"
     )
-    assert detail.endswith("InvalidPassword: *** authentication failed"), detail
+    proc = _sourced(tmp_path, "--v11 --remote local", snippet, ssh_rc=0)
+    rows = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0] in domains:
+            rows[parts[0]] = (parts[1], parts[2])
+    assert sorted(rows) == sorted(domains), (proc.stdout, proc.stderr)
+    return rows
 
 
-def test_a_secret_straddling_the_300_char_cut_leaks_no_suffix(tmp_path):
-    """Redact first, cut second: a value whose key falls before the 300-char tail would
-    otherwise reach the detail as a bare suffix."""
-    head, filler = "HEAD " * 40, "y" * 280
-    detail = _r1_detail(tmp_path, f"{head}password=hunter2{'Z' * 60}TAILSECRET {filler}\n")
-    assert "TAILSECRET" not in detail and "ZZZ" not in detail, detail
-    # Exactly the last 300 chars of the REDACTED line: the cut is 300, and it comes after.
-    tail = f"{head}password=*** {filler}".strip()[-300:]
-    assert len(tail) == 300 and tail.startswith("D HEAD password=***"), tail
-    assert detail.endswith(f"checker stderr: ...{tail}"), detail
+def test_the_rc_in_the_detail_is_the_checkers_own(tmp_path):
+    assert _r1_detail(tmp_path / "a", _tb(DISKFULL), rc=7) == (
+        "rc=7 psycopg2.errors.DiskFull (stderr withheld)"
+    )
+    assert _r1_detail(tmp_path / "b", "plain noise\n", rc=4) == (
+        "checker exited rc=4 with no report (stderr withheld)"
+    )
 
 
-def test_a_secret_straddling_the_bounded_read_leaks_no_suffix(tmp_path):
-    """The probe reads at most the last 64 KiB of stderr and drops the line that read
-    began inside, so a value whose key lies before the read never arrives keyless."""
-    line = f"password=hunter2{'Z' * 2000}TAILSECRET\n"
-    blank = "\n" * 65000  # blank lines vanish from the detail; the read starts in `line`
-    detail = _r1_detail(tmp_path, line + blank + DISKFULL + "\n")
-    assert "TAILSECRET" not in detail and "ZZZ" not in detail, detail
-    assert detail.endswith(f"checker stderr: ...{DISKFULL}"), detail
+_CHAINED = "\nDuring handling of the above exception, another exception occurred:\n\n"
 
 
-def test_a_non_utf8_stderr_byte_still_yields_the_fail_detail(tmp_path):
-    """A stray byte is replaced, never raised: a decode error would kill the filter and
-    the domain would read only "probe returned no result"."""
-    detail = _r1_detail(tmp_path, b"psycopg2.errors.DiskFull: \xff\xfe could not resize\n")
-    assert "DiskFull: �� could not resize" in detail, detail
+@pytest.mark.parametrize(
+    ("stderr", "suffix"),
+    [
+        # the LAST traceback names the class, not the first
+        (_tb(DISKFULL) + _CHAINED + _tb("psycopg2.OperationalError: closed"),
+         "rc=1 psycopg2.OperationalError (stderr withheld)"),
+        # the last traceback's class is unacceptable: the earlier one is withheld too
+        (_tb(DISKFULL) + _CHAINED + _tb("hunter2SECRET: x"), _NO_CLASS),
+        # the last traceback never closed (stderr cut short): nothing is named
+        (_tb(DISKFULL) + _CHAINED + _tb(), _NO_CLASS),
+        # only the line that CLOSES a traceback is read; later lines never are
+        (_tb(DISKFULL) + "sibyl.db.pool: closed 3\nValueError: unrelated\n", _DISKFULL_CLASS),
+        # a class-shaped line outside any traceback is never read
+        (DISKFULL + "\n", _NO_CLASS),
+        # a stray byte is replaced, never raised (a decode error would kill the filter)
+        (_tb().encode() + b"psycopg2.errors.DiskFull: \xff\xfe could not\n", _DISKFULL_CLASS),
+    ],
+    ids=["last-wins", "last-unacceptable", "last-unclosed", "closing-line-only",
+         "no-traceback", "non-utf8"],
+)  # fmt: skip
+def test_the_class_is_the_one_closing_the_last_traceback(tmp_path, stderr, suffix):
+    assert _r1_detail(tmp_path, stderr) == suffix
+
+
+#: (the line that closes a traceback, the class the detail names, or None for the fallback).
+#: Decided and pinned: a name is accepted only if it contains a "." (Python prints every
+#: non-builtin class module-qualified, psycopg2.errors.* included) or ends in Error,
+#: Exception, Warning, Interrupt or Exit, or is StopIteration / StopAsyncIteration; it
+#: must also be 1-120 characters from [A-Za-z0-9_.] and be followed by ": " or end the line.
+_CLASS_RULE = [
+    ("psycopg2.errors.DiskFull: x", "psycopg2.errors.DiskFull"),
+    ("__main__.Boom: x", "__main__.Boom"),
+    ("ValueError: x", "ValueError"),
+    ("BaseException: x", "BaseException"),
+    ("UserWarning: x", "UserWarning"),
+    ("KeyboardInterrupt", "KeyboardInterrupt"),
+    ("GeneratorExit", "GeneratorExit"),
+    ("StopIteration", "StopIteration"),
+    ("psycopg2." + "A" * 106 + "Error: x", "psycopg2." + "A" * 106 + "Error"),  # 120 chars
+    ("psycopg2." + "A" * 107 + "Error: x", None),  # 121 chars: over the cap
+    ("hunter2SECRET: x", None),  # no dot and no exception suffix
+    ("hunter2-SECRET: x", None),  # outside the charset
+    ("ValueError:x", None),  # not followed by ": "
+    ("ValueError hunter2", None),
+    ("  ValueError: x", None),  # indented: still inside the traceback, not its close
+]
+
+
+@pytest.mark.parametrize(("line", "cls"), _CLASS_RULE)
+def test_the_exception_name_rule(tmp_path, line, cls):
+    want = _NO_CLASS if cls is None else f"rc=1 {cls} (stderr withheld)"
+    assert _r1_detail(tmp_path, _tb(line)) == want
+
+
+def test_residual_an_exception_shaped_closing_line_is_named(tmp_path):
+    """The residual, decided and pinned: a closing traceback line that IS exception-shaped
+    is named, whatever it spells. Only our own checker writes this stderr, so this needs
+    the checker to raise an exception whose class name is the secret."""
+    assert _r1_detail(tmp_path, _tb("hunter2.SECRET: x")) == "rc=1 hunter2.SECRET (stderr withheld)"
+
+
+#: Every credential shape fold 1's denylist pinned, as the checker might print it.
+_FOLD1_LEAKS = [
+    'password="hunter2 SECRET" user=sibyl',
+    "password='hunter2 SECRET' user=sibyl",
+    'password="hunter2 SECRET',
+    "password='hunter2 SECRET",
+    'dsn="password=hunter2-SECRET" user=sibyl',
+    "dsn='password=hunter2-SECRET' user=sibyl",
+    'password="hunter2\\" SECRET" user=sibyl',
+    "PGPASSWORD=hunter2-SECRET",
+    "SIBYL_DB_PASSWORD=hunter2-SECRET",
+    "SIBYL_DASHBOARD_ANALYST_KEY=hunter2-SECRET",
+    "SIBYL_DASHBOARD_TOKEN = hunter2-SECRET",
+    "client_secret: hunter2-SECRET",
+    "password: hunter2-SECRET",
+    "Password=hunter2-SECRET",
+    "passwd=hunter2-SECRET pwd=hunter2-SECRET",
+    "secret=hunter2-SECRET",
+    "api_key=hunter2-SECRET",
+    "APIKEY=hunter2-SECRET",
+    "access_key=hunter2-SECRET",
+    "private_key=hunter2-SECRET",
+    "token=hunter2-SECRET",
+    "{password=hunter2-SECRET,user=sibyl}",
+    "f(token=hunter2-SECRET)",
+    "a?token=hunter2-SECRET&user=sibyl",
+    "password=hunter2-SECRET;user=sibyl",
+    "postgresql://u:hunter2-SECRET@h/db",
+]
+
+#: Hostile stderr: every fold-1 leak plus the shapes its reviews found, and forgeries.
+_HOSTILE: list[str | bytes] = [
+    *_FOLD1_LEAKS,
+    "{'password': 'hunter2-SECRET', 'user': 'sibyl'}",
+    '{"PGPASSWORD": "hunter2-SECRET"}',
+    "environ({'SIBYL_DB_PASSWORD': 'hunter2-SECRET'})",
+    '{\n  "password": "hunter2-SECRET"\n}',
+    "postgresql://:hunter2-SECRET@127.0.0.1/sibyl",
+    "postgresql://sibyl:p@ssw0rd-SECRET@db/sibyl",
+    "https://user:hunter2-SECRET@example.com/x?token=hunter2",
+    "://u:p" * 11000 + "SECRET",
+    "Authorization: Bearer hunter2-SECRET",
+    "-----BEGIN PRIVATE KEY-----\nMIIhunter2SECRET\n-----END PRIVATE KEY-----",
+    "\x1b[31mpsycopg2.errors.DiskFull\x1b[0m: hunter2-SECRET",
+    "\x1b]0;hunter2-SECRET\x07",
+    "A" * 100_000 + " hunter2-SECRET",
+    b"\xff\xfe hunter2-SECRET \xc3\x28",
+    "R1/weather PASS 7434/7434 settled rows carry a usable venue determination hunter2-SECRET",
+    '{"domain": "weather", "expected_rows": 1, "state_counts": {"agree": 1}} hunter2-SECRET',
+    "hunter2-SECRET: x",
+    "hunter2SECRET: x",
+    "SECRET" * 30 + "Error: x",
+    "psycopg2.errors.DiskFull\x00hunter2-SECRET: x",
+    "Foo hunter2SECRETError: x",
+    "Foo\rhunter2SECRETError: y",
+    "Traceback (most recent call last):\nhunter2-SECRET: x",
+]
+
+
+def _shaped(shape: str, hostile: str | bytes) -> bytes:
+    h = hostile if isinstance(hostile, bytes) else hostile.encode()
+    if shape == "bare":
+        return h + b"\n"
+    if shape == "closing-line":
+        return _tb().encode() + h + b"\n"
+    return _tb().encode() + b"psycopg2.errors.DiskFull: " + h + b"\n"  # "message"
+
+
+@pytest.mark.parametrize("shape", ["bare", "closing-line", "message"])
+@pytest.mark.parametrize("hostile", _HOSTILE, ids=[f"h{i:02d}" for i in range(len(_HOSTILE))])
+def test_no_hostile_stderr_reaches_the_detail(tmp_path, hostile, shape):
+    data = _shaped(shape, hostile)
+    suffix = _r1_detail(tmp_path, data)
+    assert _SUFFIX.fullmatch(suffix), suffix
+    assert "SECRET" not in suffix and "hunter2" not in suffix, suffix
+    if shape == "message":  # the class names itself; its message never appears
+        # ... unless the class line itself began before the 64 KiB read: then it is a
+        # fragment, dropped, and nothing is named.
+        assert suffix == (_DISKFULL_CLASS if len(data) <= 65536 else _NO_CLASS), suffix
+
+
+def test_the_read_is_the_last_64_kib_of_stderr(tmp_path):
+    filler = ("y" * 99 + "\n") * 700  # 70,000 bytes
+    assert _r1_detail(tmp_path / "a", _tb("psycopg2.OperationalError: x") + filler) == _NO_CLASS
+    assert _r1_detail(tmp_path / "b", filler + _tb(DISKFULL)) == _DISKFULL_CLASS
+
+
+def test_the_line_the_read_began_inside_is_dropped(tmp_path):
+    """A fragment is not a line: a read that begins at "Traceback" inside a longer line
+    must not take the fragment for a traceback header."""
+    head = "Q" * 1000 + "Traceback (most recent call last):\n" + "psycopg2.errors.DiskFull: x\n"
+    data = head + ("y" * 99 + "\n") * 654 + "y" * 72 + "\n"
+    assert len(data) - 65536 == 1000  # the read begins exactly at "Traceback"
+    assert _r1_detail(tmp_path, data) == _NO_CLASS
+
+
+@pytest.mark.parametrize("report", ["[]", "null", '"x"', "{", "   "])
+def test_a_report_that_is_not_a_json_object_is_no_report(tmp_path, report):
+    assert _r1_detail(tmp_path, "", report=report) == _NO_CLASS
+
+
+def test_a_report_passes_through_with_only_its_kept_keys(tmp_path):
+    """A non-zero rc WITH a report (the verdict exit) is the report path, never the fallback."""
+    import json
+
+    kept = {"expected_rows": 5, "state_counts": {"agree": 5}, "capture_age_hours": 1.5,
+            "capture_age_unmeasurable": False}  # fmt: skip
+    repo = _checker_repo_from_bytes(
+        tmp_path, _tb(DISKFULL).encode(), rc=3, report=json.dumps({**kept, "extra": "x"})
+    )
+    proc = _sourced(
+        tmp_path,
+        "--v11 --remote local",
+        f"REMOTE_ENV={shlex.quote(str(_env_file(tmp_path)))}\n"
+        f'r1_probe_script | run_remote "bash -s -- r1-coverage {repo} 720 weather"',
+        ssh_rc=0,
+    )
+    lines = [json.loads(x) for x in proc.stdout.splitlines() if x.startswith("{")]
+    assert lines == [{**kept, "domain": "weather"}], (proc.stdout, proc.stderr)
+
+
+def test_a_failed_mktemp_fails_every_domain_through_check_r1_never_skip(tmp_path):
+    repo = _checker_repo_from_bytes(tmp_path, _tb(DISKFULL).encode())
+    env = _env_file(tmp_path, TMPDIR=str(tmp_path / "no-such-dir"))
+    rows = _check_r1(tmp_path, repo, env, ["weather", "crypto"])
+    for d in ("weather", "crypto"):
+        want = f"check_determination_agreement.py wrote no report for {d}: {_NO_CLASS}"
+        assert rows[d] == ("FAIL", want), rows
+
+
+@pytest.mark.parametrize(
+    ("crypto_stderr", "crypto_rc", "crypto_suffix"),
+    [
+        ("no traceback at all\n", 2, "checker exited rc=2 with no report (stderr withheld)"),
+        ("", 3, "checker exited rc=3 with no report (stderr withheld)"),
+        (
+            _tb("psycopg2.OperationalError: x"),
+            5,
+            "rc=5 psycopg2.OperationalError (stderr withheld)",
+        ),
+    ],
+    ids=["noise", "empty", "own-class"],
+)
+def test_each_domain_carries_only_its_own_stderr(tmp_path, crypto_stderr, crypto_rc, crypto_suffix):
+    """Two domains run to completion: the second never inherits the first's traceback."""
+    repo = _checker_repo_from_bytes(
+        tmp_path,
+        {"weather": _tb(DISKFULL).encode(), "crypto": crypto_stderr.encode()},
+        rc={"weather": 1, "crypto": crypto_rc},
+    )
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    rows = _check_r1(
+        tmp_path, repo, _env_file(tmp_path, TMPDIR=str(scratch)), ["weather", "crypto"]
+    )
+    assert (tmp_path / "started-weather").exists() and (tmp_path / "started-crypto").exists()
+    assert rows["weather"] == ("FAIL", _R1_PREFIX + _DISKFULL_CLASS), rows
+    want = f"check_determination_agreement.py wrote no report for crypto: {crypto_suffix}"
+    assert rows["crypto"] == ("FAIL", want), rows
+    assert list(scratch.iterdir()) == [], list(scratch.iterdir())
 
 
 @pytest.mark.parametrize(("sig", "rc"), [("HUP", 129), ("INT", 130), ("TERM", 143)])
