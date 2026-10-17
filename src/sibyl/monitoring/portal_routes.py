@@ -6826,8 +6826,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           no row for it). C4 reads both venues' books (B1), so the broker-paper dx
           checkpoint (``data/dx_paper_alpaca_checkpoint.json``) is read. A known halt
           in any book is day 0; otherwise a book whose checkpoint could not be read, or
-          a row that is not a book, leaves C4 unmeasured (``reason`` names the books it
-          has rows for).
+          a row that is not a book (one without ``kill_switch_active``), leaves
+          C4 unmeasured (``reason`` names the unread books it has book rows for).
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
@@ -6864,12 +6864,14 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         unread_books: list[str] = []
         try:
             # read_paper_states() returns one dict per book with a state (a parsed
-            # checkpoint, or a ``state_unreadable`` row). Anything else is not a book:
-            # ``st.get`` raises on it, so the read fails closed (never ``st or {}``,
-            # which read a falsy row as a clean book).
+            # checkpoint, or a ``state_unreadable`` row), and every one carries
+            # ``kill_switch_active``. A row without it is not a book (a falsy or keyless
+            # row read as a clean one), so the read fails closed.
             # A halt is a halt on either venue: the broker-paper books (B1: the OCaml dx
             # checkpoint, the Alpaca snapshot) are read too, as Risk and Settings read them.
             for st in reader.read_paper_states(venues=(PAPER, BROKER_PAPER)) or []:
+                if "kill_switch_active" not in st:  # a non-dict fails this or raises in it
+                    raise TypeError(f"not a book row: {type(st).__name__}")
                 if st.get("kill_switch_active") is True:
                     any_tripped = True
                     n_triggered += 1

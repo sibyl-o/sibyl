@@ -583,18 +583,48 @@ def test_the_equities_snapshots_constant_block_never_trips_or_unreads_c4(
 # ── panel round 1 (fold 3) ──────────────────────────────────────────────────
 
 
-@pytest.mark.parametrize("row", [None, [], "", 0, "corrupt"], ids=repr)
+@pytest.mark.parametrize("row", [None, [], "", 0, "corrupt", {}, {"book": "weather_v2"}], ids=repr)
 def test_a_row_that_is_not_a_book_is_unmeasured(
     client, project_root, monkeypatch, row: Any
 ) -> None:
-    """The reader returns dict rows; anything else (falsy ones read as a clean book) is a
-    read C4 cannot trust: unmeasured, never ready."""
+    """Every row the reader returns carries ``kill_switch_active`` (``_read_book_state``,
+    ``_unknown_book_row`` and ``_unreadable_book_state`` all set it). Anything else is not
+    a book (a falsy or keyless row read as a clean one): the whole read is unmeasured,
+    never ready, and names no book (it has no book row to name)."""
     from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
     monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **kw: [row])
     _clean_anchor(project_root, monkeypatch)
     c4 = _clock(client)["c4"]
     assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (None, None, False)
+    assert c4["reason"] == "not measured: the book checkpoints could not be read"
+
+
+def test_every_reader_row_carries_the_field_c4_requires(project_root, monkeypatch) -> None:
+    """The producer side of that contract, through the real reader: a parsed book, an
+    unreadable book and an unknown book row (its latch re-read raising too) each carry
+    ``kill_switch_active``."""
+    from sibyl.monitoring import ops_dashboard as od
+    from sibyl.monitoring.books import BROKER_PAPER, PAPER
+
+    _book(project_root, "weather_v2", _ks_block(peak=101_000, current=100_500))
+    _state_file(project_root, _ENSEMBLE, _ks_block(peak=101_000, current=100_500))
+    _ocaml_checkpoint(project_root, killed=False)
+    _unreadable(monkeypatch, "weather_ensemble", "dx")
+    real = od.DashboardDataReader._unreadable_book_state
+
+    def unreadable(self: Any, book: Any, exc: Exception) -> Any:
+        if book.key == "dx":
+            raise OSError("latch re-read failed too")
+        return real(self, book, exc)
+
+    monkeypatch.setattr(od.DashboardDataReader, "_unreadable_book_state", unreadable)
+    rows = od.DashboardDataReader(project_root).read_paper_states(venues=(PAPER, BROKER_PAPER))
+    by_book = {r["book"]: r for r in rows}
+    assert {"weather_v2", "weather_ensemble", "dx"} <= set(by_book)
+    assert not by_book["weather_v2"].get("state_unreadable")
+    assert by_book["weather_ensemble"]["state_unreadable"] and by_book["dx"]["state_unreadable"]
+    assert all("kill_switch_active" in r for r in rows)
 
 
 def test_every_unreadable_book_is_named(client, project_root, monkeypatch) -> None:
