@@ -345,7 +345,7 @@ def test_r2_runs_the_committed_sql_byte_for_byte_and_read_only(tmp_path: Path) -
 def test_r1_probe_is_read_only_and_asks_for_every_domain(tmp_path: Path) -> None:
     _full(tmp_path)
     probe = (tmp_path / "r1.stdin").read_text()
-    assert "PGOPTIONS='-c default_transaction_read_only=on'" in probe
+    assert "PGOPTIONS='-c default_transaction_read_only=on " in probe
     assert "check_determination_agreement.py" in probe
     call = next(
         c for c in (tmp_path / "ssh_calls.log").read_text().splitlines() if "r1-coverage" in c

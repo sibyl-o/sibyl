@@ -1141,21 +1141,42 @@ repo=$1 hours=$2
 shift 2
 set -a; . "$env_file" 2>/dev/null; set +a; set +x
 cd "$repo" || exit 0
+# The checker's stderr goes to a temp file, and a missing report carries its tail: on
+# 2026-10-16 it died on psycopg2.errors.DiskFull and R1 could only say "Expecting value".
+errf=$(mktemp "${TMPDIR:-/tmp}/r1probe.XXXXXX" 2>/dev/null) || errf=
+trap '[ -n "$errf" ] && rm -f "$errf"' EXIT
+trap '[ -n "$errf" ] && rm -f "$errf"; exit 129' HUP
+trap '[ -n "$errf" ] && rm -f "$errf"; exit 130' INT
+trap '[ -n "$errf" ] && rm -f "$errf"; exit 143' TERM
 for d in "$@"; do
-    PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python \
+    # max_parallel_workers_per_gather=0: belt and braces with the checker's own SET LOCAL
+    # (a 2-worker hash join outgrew gmk's 64 MB /dev/shm; 0 and 1 measured passing).
+    PGOPTIONS='-c default_transaction_read_only=on -c max_parallel_workers_per_gather=0' .venv/bin/python \
         scripts/check_determination_agreement.py --domain "$d" --since-hours "$hours" \
-        --json /dev/fd/3 3>&1 </dev/null >/dev/null 2>&1 \
+        --json /dev/fd/3 3>&1 </dev/null >/dev/null 2>"${errf:-/dev/null}" \
     | .venv/bin/python -c '
-import json, sys
-domain = sys.argv[1]
+import json, re, sys
+domain, errf = sys.argv[1], sys.argv[2]
 try:
     report = json.load(sys.stdin)
 except ValueError as exc:
-    print(json.dumps({"domain": domain, "error": "no JSON report (%s)" % exc}))
+    why = "no JSON report (%s)" % exc
+    try:
+        with open(errf, errors="replace") as fh:
+            err = fh.read()
+    except OSError:
+        err = ""
+    # Redact before cutting, so a credential is never half-kept.
+    err = re.sub(r"(?i)\b(password|passwd|pwd)\s*=\s*\S+", r"\1=***", err)
+    err = re.sub(r"(://[^:/@\s]+):[^@\s]+@", r"\1:***@", err)
+    err = " | ".join(line.strip() for line in err.splitlines() if line.strip())
+    if err:
+        why += "; checker stderr: ..." + err[-300:]
+    print(json.dumps({"domain": domain, "error": why}))
     raise SystemExit(0)
 keep = ("expected_rows", "state_counts", "capture_age_hours", "capture_age_unmeasurable")
 print(json.dumps(dict({k: report.get(k) for k in keep}, domain=domain)))
-' "$d"
+' "$d" "$errf"
 done
 PROBE
 }

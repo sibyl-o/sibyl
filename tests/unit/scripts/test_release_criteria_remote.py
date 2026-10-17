@@ -20,6 +20,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -639,3 +640,81 @@ def test_the_portal_probe_asks_the_configured_portal(tmp_path):
     )
     assert f'"{CLOSED_PORT}/api/portal/halts/active"' in proc.stdout, proc.stdout
     assert "8271" not in proc.stdout, proc.stdout
+
+
+# ── #R1-shm: a checker that dies before writing its report must name its cause ─────────
+
+#: The 2026-10-16 gmk failure, verbatim in shape: the agreement check's R1 orphan query ran a
+#: 2-worker parallel hash join that outgrew the db container's 64 MB /dev/shm. The probe sent
+#: the checker's stderr to /dev/null, so R1 printed only "no JSON report (Expecting value…)".
+DISKFULL = (
+    "psycopg2.errors.DiskFull: could not resize shared memory segment "
+    '"/PostgreSQL.2649450936" to 16777216 bytes: No space left on device'
+)
+
+
+def _dying_checker_repo(tmp_path: Path, stderr_text: str) -> Path:
+    """A fake deploy whose checker writes ``stderr_text`` to stderr and exits 1 with no
+    report on fd 3; the probe's own ``-c`` filter runs on the real interpreter."""
+    repo = tmp_path / "repo"
+    python = repo / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(
+        "#!/bin/sh\n"
+        f'[ "$1" = "-c" ] && exec {shlex.quote(sys.executable)} "$@"\n'
+        'echo "Traceback (most recent call last):" >&2\n'
+        f"printf '%s\\n' {shlex.quote(stderr_text)} >&2\n"
+        "exit 1\n"
+    )
+    python.chmod(0o755)
+    return repo
+
+
+def _r1_through_the_real_probe(tmp_path: Path, repo: Path, env: Path):
+    return _sourced(
+        tmp_path,
+        "--v11 --remote local",
+        f"REMOTE_ENV={shlex.quote(str(env))}\n"
+        f'out=$(r1_probe_script | run_remote "bash -s -- r1-coverage {repo} 720 weather")\n'
+        'r1_classify weather "$out"\n'
+        'printf "%s\\n%s\\n" "$RSTAT_R1_weather" "$(r_detail R1 weather)"',
+        ssh_rc=0,
+    )
+
+
+def test_a_checker_that_dies_names_its_stderr_in_the_r1_fail(tmp_path):
+    repo = _dying_checker_repo(tmp_path, DISKFULL)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    env = _env_file(tmp_path, TMPDIR=str(scratch))
+    proc = _r1_through_the_real_probe(tmp_path, repo, env)
+    status, detail = proc.stdout.splitlines()[-2:]
+    assert status == "FAIL", (proc.stdout, proc.stderr)
+    assert detail.startswith(
+        "check_determination_agreement.py wrote no report for weather: no JSON report"
+    ), detail
+    assert "DiskFull: could not resize shared memory segment" in detail, detail
+    # The stderr capture is a temp file: it is gone once the probe returns.
+    assert list(scratch.iterdir()) == [], list(scratch.iterdir())
+
+
+def test_the_r1_fail_detail_redacts_a_credential_the_checker_printed(tmp_path):
+    """The checker prints no DSN today, but its stderr is a traceback of whatever raised:
+    a password-shaped substring never reaches the scorecard."""
+    leak = 'psycopg2.OperationalError: connection to "host=db password=hunter2-SECRET user=sibyl" failed'
+    repo = _dying_checker_repo(tmp_path, leak + " postgresql://sibyl:pw-SECRET@db/sibyl")
+    env = _env_file(tmp_path)
+    proc = _r1_through_the_real_probe(tmp_path, repo, env)
+    status, detail = proc.stdout.splitlines()[-2:]
+    assert status == "FAIL" and "OperationalError" in detail, (proc.stdout, proc.stderr)
+    assert "SECRET" not in proc.stdout + proc.stderr, detail
+
+
+def test_the_r1_probe_runs_the_checker_serially(tmp_path):
+    """Belt and braces with the checker's own SET LOCAL: the probe's session plans no
+    parallel workers (a 2-worker hash join outgrew gmk's 64 MB /dev/shm on 2026-10-16)."""
+    probe = _sourced(tmp_path, "--v11 --remote local", "r1_probe_script", ssh_rc=0).stdout
+    assert (
+        "PGOPTIONS='-c default_transaction_read_only=on -c max_parallel_workers_per_gather=0'"
+        in probe
+    ), probe
