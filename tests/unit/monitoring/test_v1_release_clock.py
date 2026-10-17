@@ -578,3 +578,88 @@ def test_the_equities_snapshots_constant_block_never_trips_or_unreads_c4(
         True,
         0,
     )
+
+
+# ── panel round 1 (fold 3) ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("row", [None, [], "", 0, "corrupt"], ids=repr)
+def test_a_row_that_is_not_a_book_is_unmeasured(
+    client, project_root, monkeypatch, row: Any
+) -> None:
+    """The reader returns dict rows; anything else (falsy ones read as a clean book) is a
+    read C4 cannot trust: unmeasured, never ready."""
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **kw: [row])
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (None, None, False)
+
+
+def test_every_unreadable_book_is_named(client, project_root, monkeypatch) -> None:
+    """Two unreadable books: the reason names both, sorted (not only the first)."""
+    _state_file(project_root, _ENSEMBLE, _ks_block(peak=101_000, current=100_500))
+    _book(project_root, "weather_v2", _ks_block(peak=101_000, current=100_500))
+    _unreadable(monkeypatch, "weather_ensemble", "weather_v2")
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert c4["reason"].endswith("book checkpoint(s) not read: weather_ensemble, weather_v2")
+
+
+def test_a_halted_unreadable_book_is_not_called_unread(client, project_root, monkeypatch) -> None:
+    """The ensemble's read raises but its own latch reads triggered: it is counted as the
+    halt it is, and never listed as a book C4 could not read."""
+    _state_file(project_root, _ENSEMBLE, _ks_block(peak=120_000, current=101_000))
+    _unreadable(monkeypatch, "weather_ensemble")
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert c4["reason"] == "1 book(s) halted now: the streak is at day 0"
+
+
+def test_the_reader_emits_the_equities_snapshot_row(project_root) -> None:
+    """Binds the must-survive control to the real book: the Alpaca snapshot's file is read
+    as the BROKER_PAPER ``equities`` book, its constant triggered block an unknown latch."""
+    from sibyl.monitoring.books import BROKER_PAPER, PAPER
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    _state_file(
+        project_root, "data/paper_equities_state.json", _ks_block(peak=120_000, current=101_000)
+    )
+    rows = DashboardDataReader(project_root).read_paper_states(venues=(PAPER, BROKER_PAPER))
+    (row,) = [r for r in rows if r.get("book") == "equities"]
+    assert (row["venue"], row["kill_switch_latch"], row["kill_switch_active"]) == (
+        BROKER_PAPER,
+        None,
+        False,
+    )
+    assert not row.get("state_unreadable")
+
+
+def test_an_unreadable_equities_snapshot_is_unmeasured_never_a_halt(
+    client, project_root, monkeypatch
+) -> None:
+    """The snapshot's read raises: its constant triggered block is still not a latch
+    (LATCH_UNPERSISTED), so it is no halt; it is a book C4 could not read: unmeasured."""
+    _state_file(
+        project_root, "data/paper_equities_state.json", _ks_block(peak=120_000, current=101_000)
+    )
+    _unreadable(monkeypatch, "equities")
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"], c4["n_triggered"]) == (
+        None,
+        None,
+        False,
+        0,
+    )
+    assert c4["reason"].endswith("book checkpoint(s) not read: equities")
+
+
+def test_measured_names_the_books_it_cannot_see(client, project_root, monkeypatch) -> None:
+    """A book whose checkpoint file is absent has no row, so "measured" cannot see it: the
+    reason says so beside the PG caveats (here no book has a file at all)."""
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["ready"], c4["streak_measured"]) == (True, True)
+    assert "a book with no checkpoint file" in c4["reason"]

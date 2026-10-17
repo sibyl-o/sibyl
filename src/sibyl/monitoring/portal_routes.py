@@ -6822,10 +6822,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           What "measured" cannot see (``streak_basis``: PG-visible trips): an OCaml trip
           that a clean shutdown clears (``graceful_shutdown`` writes no
           ``kill_switch_state``) and never reached PG, and a trip published while the
-          PgEventBus was degraded. C4 reads both venues' books (B1), so the broker-paper
-          dx checkpoint (``data/dx_paper_alpaca_checkpoint.json``) is read, and a book
-          whose checkpoint could not be read leaves C4 unmeasured unless its own latch
-          reads halted.
+          PgEventBus was degraded, and a book with no checkpoint file (the reader has
+          no row for it). C4 reads both venues' books (B1), so the broker-paper dx
+          checkpoint (``data/dx_paper_alpaca_checkpoint.json``) is read. A known halt
+          in any book is day 0; otherwise a book whose checkpoint could not be read, or
+          a row that is not a book, leaves C4 unmeasured (``reason`` names the books it
+          has rows for).
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
@@ -6861,16 +6863,17 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         states_unread = False
         unread_books: list[str] = []
         try:
-            # read_paper_states() returns list[dict[str, Any]]; each entry
-            # is a parsed paper_state_*.json with `domain` / `label`
-            # injected. We iterate by value, not key.
+            # read_paper_states() returns one dict per book with a state (a parsed
+            # checkpoint, or a ``state_unreadable`` row). Anything else is not a book:
+            # ``st.get`` raises on it, so the read fails closed (never ``st or {}``,
+            # which read a falsy row as a clean book).
             # A halt is a halt on either venue: the broker-paper books (B1: the OCaml dx
             # checkpoint, the Alpaca snapshot) are read too, as Risk and Settings read them.
             for st in reader.read_paper_states(venues=(PAPER, BROKER_PAPER)) or []:
-                if (st or {}).get("kill_switch_active") is True:
+                if st.get("kill_switch_active") is True:
                     any_tripped = True
                     n_triggered += 1
-                elif (st or {}).get("state_unreadable"):
+                elif st.get("state_unreadable"):
                     unread_books.append(str(st.get("book") or st.get("label") or "?"))
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("v1_release_clock paper_states read failed: %s", exc)
@@ -6954,8 +6957,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 c4_reason = (
                     "measured (PG-visible trips) from the operator's c4_reset_at anchor: no "
                     "kill_switch event in sibyl_events since it. Not seen: an OCaml trip a "
-                    "clean shutdown cleared, and a trip published while the event bus was "
-                    "degraded"
+                    "clean shutdown cleared, a trip published while the event bus was "
+                    "degraded, and a book with no checkpoint file"
                 )
 
         return {
