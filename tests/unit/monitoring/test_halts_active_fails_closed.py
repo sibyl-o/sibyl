@@ -559,7 +559,8 @@ def _live(cases: list[Any]) -> list[dict[str, str]]:
 
 
 def test_live_hero_never_says_clean_for_an_unread_halt_set():
-    unread, unread_halt, clean, one, failed, legacy, flag = _live(
+    cutout = {"halts": [{"strategy": "Copy trader", "halt_type": "cutout"}], "count": 1}
+    unread, unread_halt, clean, one, failed, legacy, flag, unread_cutout, cutout_only = _live(
         [
             _UNREAD,
             _UNREAD_WITH_HALT,
@@ -568,8 +569,15 @@ def test_live_hero_never_says_clean_for_an_unread_halt_set():
             {"halts": [], "available": False, "error": "x"},
             _LEGACY_ERR,
             _FLAG_ONLY,
+            {**_UNREAD, "halts": cutout["halts"]},
+            {**cutout, "available": True},
         ]
     )
+    # a cutout beside an unread rest still says the rest was not read
+    assert "HALTED (CUTOUT)" in unread_cutout["hero"]
+    assert "halts unreadable" in unread_cutout["hero"]
+    assert "HALTED (CUTOUT)" in cutout_only["hero"]  # must-survive
+    assert "unreadable" not in cutout_only["hero"]
     for got in (unread, failed, legacy, flag):
         assert "halts unreadable" in got["hero"] and "TRADING CLEAN" not in got["hero"], got
         assert "all clear" not in got["health"], got
@@ -842,8 +850,12 @@ def test_the_topbar_push_after_the_poll_never_paints_no_halts(
             ],
             [_CLEAN, {"halt_count": 2}],
             [_CLEAN, old_push],
+            # a malformed count is unknown, never a crash or a count
+            [_CLEAN, {"halt_count": 1.5}],
+            [_CLEAN, {"halt_count": -1}],
         ]
     )
+    assert got[7][1][0] == "⚠ ?" and got[8][1][0] == "⚠ ?"
     for poll, after in got[:4]:
         assert after[0] == poll[0], (poll, after)  # "⚠ ?" stays "⚠ ?", "⏹ 1" stays "⏹ 1"
         assert after[0] != "—" and "No active halts" not in after[1], after
