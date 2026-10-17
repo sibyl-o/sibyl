@@ -933,7 +933,11 @@ class TestOneUnreadableBookTakesNoOtherDown:
         _reset_live_composite_cache()
         body = client.get("/api/portal/halts/active").json()
         assert _halted(body) == HALTED
-        assert body["count"] == 2
+        # #2582: the unreadable book's own latch reads armed, not tripped, so its halt
+        # state is unknown: the known halts stay listed and the set is unread (count
+        # None), never the count 2 this pin used to assert as a full read.
+        assert body["count"] is None and body["available"] is False
+        assert body["unread_books"] == [key]
         for path in (
             "/api/status",
             "/api/trading",

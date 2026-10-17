@@ -994,8 +994,7 @@
         // null = fetch failed or the route could not read the halts (unknown state, INC:
         // its error body is never "confirmed empty"); [] = confirmed empty; [..] = halted.
         // Poll is the authoritative driver; WS event is an invalidation hint only.
-        const halts = (haltsData && !haltsData.error && Array.isArray(haltsData.halts)) ? haltsData.halts : null;
-        this.renderTopbarHalt(halts);
+        this.renderTopbarHalt(...this.topbarHaltArgs(haltsData));
       } catch (err) {
         // Fail soft — topbar shouldn't error-page the whole shell.
         // Defensively mark the halt cell unknown so a sync throw before the
@@ -1082,13 +1081,32 @@
      *   []  (length 0)→ muted "—"  — confirmed no active halts.
      *   [..] (count>0)→ red ".halted" chip "⏹ N" — halts are active.
      *
+     * unread: null when every book's halt state was read; else the books whose
+     * halt state is unknown (#2582, [] when unnamed) — the title says so.
+     * topbarHaltArgs(haltsData) maps the response to (halts, unread).
+     *
      * The cell always links to #risk (where halt details live). The link href
      * is static in index.html so it works even before the first poll resolves.
      */
-    renderTopbarHalt(halts) {
+    topbarHaltArgs(haltsData) {
+      // #2582: available false (or an error) is an unread halt set — none known is
+      // unknown (null), never the confirmed-empty "—"; known halts still show.
+      const unreadSet = !!haltsData && (haltsData.available === false || !!haltsData.error);
+      let halts = (haltsData && Array.isArray(haltsData.halts)) ? haltsData.halts : null;
+      if (unreadSet && halts && halts.length === 0) halts = null;
+      const unread = unreadSet
+        ? (Array.isArray(haltsData.unread_books) ? haltsData.unread_books.map(String) : [])
+        : null;
+      return [halts, unread];
+    },
+
+    renderTopbarHalt(halts, unread = null) {
       const cell = document.getElementById("topbar-halt-cell");
       const link = document.getElementById("topbar-halt");
       if (!cell || !link) return;
+      const unreadNote = unread
+        ? "halt state not read" + (unread.length ? " for " + unread.join(", ") : "")
+        : null;
 
       if (halts === null) {
         // Unknown: fetch failed — show amber warning, NOT the reassuring "—".
@@ -1097,7 +1115,7 @@
         const label = "⚠ ?";
         if (this.flashIfChanged) this.flashIfChanged(link, label);
         link.textContent = label;
-        cell.title = "Halt status unavailable — check connection";
+        cell.title = unreadNote ? "Halt status unavailable — " + unreadNote : "Halt status unavailable — check connection";
       } else {
         cell.classList.remove("warn");
         const count = halts.length;
@@ -1107,7 +1125,7 @@
           const label = `⏹ ${count}`;
           if (this.flashIfChanged) this.flashIfChanged(link, label);
           link.textContent = label;
-          cell.title = `${count} active halt${count === 1 ? "" : "s"} — click to review`;
+          cell.title = `${count} active halt${count === 1 ? "" : "s"} — click to review` + (unreadNote ? ` (${unreadNote})` : "");
         } else {
           const label = "—";
           if (this.flashIfChanged) this.flashIfChanged(link, label);

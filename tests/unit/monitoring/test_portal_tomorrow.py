@@ -175,7 +175,8 @@ class TestTomorrowComposerHappy:
             lambda **kwargs: [_FakeHalt()],
         )
         # read_paper_states is allowed to return empty.
-        monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self: [])
+        # It takes ``venues`` as the reader does (#2582 reads both venues).
+        monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **_kw: [])
 
         # 6. Promotion queue — stub ModelRegistry + AutopilotConfig.
         from sibyl.models.registry import ModelEntry

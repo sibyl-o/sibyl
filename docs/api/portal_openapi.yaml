@@ -1078,10 +1078,22 @@ components:
         count:
           type: integer
           nullable: true
+          description: The number of halts; null when `available` is false (never 0 for an unread halt set).
         available:
           type: boolean
+          description: |
+            True only when every book's halt latch on both venues (paper and broker_paper) was
+            read. False (#2582) when a book is unreadable and its own latch is not tripped, a
+            row is not a well-formed book row, the book read is not a list, or the read raised;
+            `halts` then lists only the halts that were read.
+        unread_books:
+          type: array
+          items:
+            type: string
+          description: Present when `available` is false; the books whose halt state was not read.
         error:
           type: string
+          description: Present when `available` is false; what was not read.
 
     GrafanaEmbedsResponse:
       type: object

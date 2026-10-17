@@ -299,6 +299,8 @@
       if (v.tripped) bits.push(plural(v.tripped, "gate") + " tripped");
       if (v.cutouts) bits.push(v.cutouts + " cut out");
       if (crit > 0) bits.push(plural(crit, "critical incident") + " open");
+      // #2582: a known halt never hides that the rest of the halt set was not read.
+      if (v.haltsError) bits.push("halts unreadable");
       return { state: "BREACH", sub: bits.join(" · ") + " — trading is NOT clean", cls: "fail" };
     }
     // The copy trader's daily-loss cutout is a halt, never a BREACH by itself (K1+K2
@@ -309,6 +311,7 @@
       if (v.unitsError) bits.push("failed units unreadable");
       if (inc != null && crit === null) bits.push("incidents unreadable");
       else if (inc != null && crit !== 0) bits.push(plural(crit, "critical incident") + " open");
+      if (v.haltsError) bits.push("halts unreadable");
       return { state: "HALTED (CUTOUT)", sub: bits.join(" · "), cls: "warn" };
     }
     if ((v.services || 0) > 0 || (inc != null && crit !== 0) || v.haltsError || v.unitsError) {

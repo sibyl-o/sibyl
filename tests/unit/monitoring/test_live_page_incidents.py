@@ -677,12 +677,14 @@ def _topbar(cases: list[Any], kind: str) -> list[str]:
     """Drive the real topbar code: the poll's extraction line (``kind="poll"``, each case a
     /halts/active body) or the WS push's halt block (``kind="push"``, each case a push event),
     then the real ``renderTopbarHalt``; return the cell's label for each case."""
-    render = _js_slice("    renderTopbarHalt(halts) {", "\n\n    /* ─────── Latency annotation")
+    # topbarHaltArgs + renderTopbarHalt (#2582: the poll maps the body through the first).
+    render = _js_slice("    topbarHaltArgs(haltsData) {", "\n\n    /* ─────── Latency annotation")
     if kind == "poll":
         step = _js_slice(
-            "        const halts = (haltsData", "\n        this.renderTopbarHalt(halts);"
+            "        this.renderTopbarHalt(...this.topbarHaltArgs(haltsData));",
+            "\n      } catch (err) {",
         )
-        body = "(haltsData) => { " + step + " app.renderTopbarHalt(halts); }"
+        body = "(haltsData) => { " + step.replace("this.", "app.") + " }"
     else:
         step = _js_slice(
             "          const haltCount = typeof evt.halt_count", "\n          // Worklist"

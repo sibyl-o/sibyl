@@ -290,7 +290,7 @@ class TestLiveCompositeSoftFail:
         assert r.status_code == 200
         data = r.json()
         assert data["halts_active"]["halts"] == []
-        # Fail closed (INC): no count, unavailable, never "0 halts".
+        # Fail closed (INC, #2582): no count, unavailable, never "0 halts".
         assert data["halts_active"]["count"] is None
         assert data["halts_active"]["available"] is False
         _assert_only_failed(data, "halts_active")

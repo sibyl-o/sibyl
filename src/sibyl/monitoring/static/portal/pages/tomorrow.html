@@ -315,9 +315,12 @@
     if (!verdictEl || !tilesEl) return;
 
     // ── kill-switch halts (primary signal: breach if >0); a missing or failed halts
-    //    read is unread, never "no halts" ──
-    const haltCount = (data.halts && data.halts.count) || 0;
-    const haltsErr = !data.halts || Boolean(data.halts.error) || data.halts.available === false;
+    //    read is unread, never "no halts". #2582: so is one without a numeric count, and
+    //    an unread set's known halts still count ──
+    const haltsErr = !data.halts || Boolean(data.halts.error) || data.halts.available === false
+      || typeof data.halts.count !== "number";
+    const haltCount = !haltsErr ? data.halts.count
+      : (data.halts && Array.isArray(data.halts.halts) ? data.halts.halts.length : 0);
 
     // ── open incidents (the incidents table). inc is undefined while its read is in
     //    flight; crit is null when the table was unreadable or answered without counts;
@@ -353,7 +356,8 @@
     if (haltCount > 0) {
       verdictText = haltCount + " halt" + (haltCount === 1 ? "" : "s") + " active";
       verdictColor = "var(--breach)";
-      subText = "trading is blocked — clear halts before the session opens";
+      subText = "trading is blocked — clear halts before the session opens"
+        + (haltsErr ? " (the halts of some books could not be read)" : "");
     } else if (haltsErr || (inc !== undefined && crit !== 0)) {
       // Not "unblocked": a halts or incidents read failed, or a critical incident is
       // open. An open incident does not itself halt a book, so this is not "blocked"

@@ -228,7 +228,12 @@
     const mount = document.getElementById("pu-ops");
     if (!mount) return;
     mount.replaceChildren();
-    const nHalts = halts && Array.isArray(halts.halts) ? halts.halts.length : null;
+    // #2582: available false (or an error) is an unread halt set: its known halts show
+    // with a "+?", and none known is "?" in amber, never a cyan 0. A failed fetch (null)
+    // is unread too.
+    const haltsUnread = !halts || halts.available === false || !!halts.error;
+    const nKnown = halts && Array.isArray(halts.halts) ? halts.halts.length : null;
+    const nHalts = haltsUnread && !nKnown ? null : nKnown;
     const nFailed = units && Array.isArray(units.units) ? units.units.filter(u => u && u.exit_code !== 0).length : null;
     // data-freshness rolls up its own counts; cells key on `state` (not `status`).
     const cells = (fresh && Array.isArray(fresh.sources)) ? fresh.sources : (Array.isArray(fresh) ? fresh : []);
@@ -236,7 +241,7 @@
     const nStale = (fresh && typeof fresh.stale_count === "number") ? fresh.stale_count : cells.filter(c => c && c.state === "stale").length;
     const nWarn = (fresh && typeof fresh.warn_count === "number") ? fresh.warn_count : cells.filter(c => c && c.state === "warn").length;
     const freshOk = Math.max(0, nFeeds - nStale - nWarn);
-    mount.appendChild(el("div", {}, [el("span", { cls: "n", style: "color:" + (nHalts ? "#E5534B" : "#3DD9C6"), text: nHalts == null ? "—" : nHalts }), el("span", { style: "color:#8b93a3", text: "halts" })]));
+    mount.appendChild(el("div", {}, [el("span", { cls: "n", style: "color:" + (nHalts ? "#E5534B" : haltsUnread ? "#E8A33D" : "#3DD9C6"), text: nHalts == null ? (haltsUnread ? "?" : "—") : nHalts + (haltsUnread ? "+?" : "") }), el("span", { style: "color:#8b93a3", text: haltsUnread ? "halts (unread)" : "halts" })]));
     mount.appendChild(el("div", {}, [el("span", { cls: "n", style: "color:" + (nFailed ? "#E8A33D" : "#3DD9C6"), text: nFailed == null ? "—" : nFailed }), el("span", { style: "color:#8b93a3", text: "failed units" })]));
     const mhStatus = mh && mh.status ? String(mh.status).toUpperCase() : "—";
     const mhCls = mhStatus === "FAIL" ? "fail" : mhStatus === "WARN" ? "warn" : mhStatus === "—" ? "mute" : "ok";
