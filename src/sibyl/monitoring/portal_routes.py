@@ -6852,10 +6852,13 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
 
         # C4: every book's folded kill_switch_active (the reader folds ``triggered``,
         # ``active`` and the OCaml checkpoint's ``killed``). Unread checkpoints are
-        # unmeasured, never clean.
+        # unmeasured, never clean: the whole read raising, or one book's row marked
+        # ``state_unreadable`` (R1: a book whose read raises is its own row, its latch
+        # read on its own) whose latch does not read halted.
         any_tripped: bool | None = False
         n_triggered = 0
         states_unread = False
+        unread_books: list[str] = []
         try:
             # read_paper_states() returns list[dict[str, Any]]; each entry
             # is a parsed paper_state_*.json with `domain` / `label`
@@ -6864,9 +6867,18 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 if (st or {}).get("kill_switch_active") is True:
                     any_tripped = True
                     n_triggered += 1
+                elif (st or {}).get("state_unreadable"):
+                    unread_books.append(str(st.get("book") or st.get("label") or "?"))
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("v1_release_clock paper_states read failed: %s", exc)
             states_unread, any_tripped = True, None
+        if unread_books and not any_tripped:
+            states_unread, any_tripped = True, None
+        unread_note = (
+            f"; book checkpoint(s) not read: {', '.join(sorted(unread_books))}"
+            if unread_books
+            else ""
+        )
 
         c4_days: int | None = None
         c4_ready: bool | None = None
@@ -6908,10 +6920,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             logger.warning("v1_release_clock sidecar read failed: %s", exc)
 
         if states_unread:
-            c4_reason = "not measured: the book checkpoints could not be read"
+            c4_reason = "not measured: the book checkpoints could not be read" + unread_note
         elif any_tripped:
             c4_days, c4_ready, c4_measured = 0, False, True
-            c4_reason = f"{n_triggered} book(s) halted now: the streak is at day 0"
+            c4_reason = f"{n_triggered} book(s) halted now: the streak is at day 0" + unread_note
         elif c4_anchor_bad is not None:
             c4_reason = "not measured: the c4_reset_at anchor is unparseable"
         elif c4_anchor is not None and c4_anchor > now:

@@ -384,3 +384,140 @@ def test_an_unparseable_anchor_says_so(client, project_root, monkeypatch) -> Non
     c4 = _clock(client)["c4"]
     assert (c4["days"], c4["ready"], c4["streak_measured"]) == (None, None, False)
     assert c4["reason"] == "not measured: the c4_reset_at anchor is unparseable"
+
+
+# ── a book whose state read raises (R1 fold-3/4) ────────────────────────────
+# Since R1, read_paper_states no longer raises when one book's read does: that book is its
+# own row (ops_dashboard ``_unreadable_book_state``) carrying ``state_unreadable``, its
+# latch where that reads on its own, else ``kill_switch_latch: None`` and
+# ``kill_switch_active: False``. The "unread checkpoints are unmeasured" rule above must
+# hold per book, through the reader's real per-book path (never a hand-made row).
+
+
+def _state_file(root: Path, rel: str, block: dict[str, Any] | None) -> None:
+    body: dict[str, Any] = {"initial_equity_cents": 100_000, "cash_cents": 100_000}
+    if block is not None:
+        body["kill_switch"] = block
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body))
+
+
+_ENSEMBLE = "data/paper_weather_ensemble_state.json"
+
+
+def _unreadable(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
+    """The reader's own per-book read raises for ``keys`` (every book when empty)."""
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    real = DashboardDataReader._read_book_state
+
+    def read(self: Any, book: Any) -> Any:
+        if not keys or book.key in keys:
+            raise OSError("checkpoint unreadable")
+        return real(self, book)
+
+    monkeypatch.setattr(DashboardDataReader, "_read_book_state", read)
+
+
+def _clean_anchor(project_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _anchor(project_root, 30)  # a clean 30-day anchor and PG answering 0 trips:
+    monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: _Pg(0))  # ready=True
+
+
+def test_every_book_unreadable_is_unmeasured_never_ready(client, project_root, monkeypatch) -> None:
+    """Every book's read raises: each is a ``state_unreadable`` row with an unknown latch,
+    not a clean book, so C4 is unmeasured (it read ready=True over 18 such rows)."""
+    _unreadable(monkeypatch)
+    _clean_anchor(project_root, monkeypatch)
+    clock = _clock(client)
+    c4 = clock["c4"]
+    assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["streak_measured"]) == (
+        None,
+        None,
+        None,
+        False,
+    )
+    assert "could not be read" in c4["reason"] and clock["all_ready"] is False
+
+
+def test_one_unreadable_book_among_armed_ones_is_unmeasured(
+    client, project_root, monkeypatch
+) -> None:
+    """The mixed case: weather_v2 reads, armed; the ensemble's read raises (its file carries
+    an armed block, so its own latch reads False, still not a measured state). Unmeasured,
+    never ready, and the reason names the book it could not read."""
+    _book(project_root, "weather_v2", _ks_block(peak=101_000, current=100_500))
+    _state_file(project_root, _ENSEMBLE, _ks_block(peak=101_000, current=100_500))
+    _unreadable(monkeypatch, "weather_ensemble")
+    _clean_anchor(project_root, monkeypatch)
+    clock = _clock(client)
+    c4 = clock["c4"]
+    assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["streak_measured"]) == (
+        None,
+        None,
+        None,
+        False,
+    )
+    assert "weather_ensemble" in c4["reason"] and clock["all_ready"] is False
+
+
+def test_an_unreadable_book_with_no_latch_file_is_unmeasured(
+    client, project_root, monkeypatch
+) -> None:
+    """The ensemble's read raises and it has no file (latch None): unmeasured too."""
+    _book(project_root, "weather_v2", _ks_block(peak=101_000, current=100_500))
+    _unreadable(monkeypatch, "weather_ensemble")
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["ready"], c4["streak_measured"]) == (None, False)
+
+
+def test_an_unreadable_book_whose_latch_reads_halted_resets_c4(
+    client, project_root, monkeypatch
+) -> None:
+    """The ensemble's read raises but its own latch reads triggered: that is a halt, and
+    the streak is at day 0 (the row's ``kill_switch_active`` is its latch)."""
+    _book(project_root, "weather_v2", _ks_block(peak=101_000, current=100_500))
+    _state_file(project_root, _ENSEMBLE, _ks_block(peak=120_000, current=101_000))
+    _unreadable(monkeypatch, "weather_ensemble")
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["n_triggered"]) == (
+        True,
+        0,
+        False,
+        1,
+    )
+
+
+def test_a_halted_book_beside_an_unreadable_one_is_day_zero(
+    client, project_root, monkeypatch
+) -> None:
+    """weather_v2 reads, TRIGGERED; the ensemble is unreadable (armed latch). A known halt
+    means the streak is 0 whatever else could not be read: day 0, never ready, and the
+    reason still names the unreadable book."""
+    _book(project_root, "weather_v2", _ks_block(peak=120_000, current=101_000))
+    _state_file(project_root, _ENSEMBLE, _ks_block(peak=101_000, current=100_500))
+    _unreadable(monkeypatch, "weather_ensemble")
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["n_triggered"]) == (
+        True,
+        0,
+        False,
+        1,
+    )
+    assert "weather_ensemble" in c4["reason"]
+
+
+def test_readable_armed_books_with_a_clean_anchor_stay_ready(
+    client, project_root, monkeypatch
+) -> None:
+    """Must-survive control: two readable armed books and the clean anchor are a measured,
+    ready streak (the fold must not make every C4 unmeasured)."""
+    _book(project_root, "weather_v2", _ks_block(peak=101_000, current=100_500))
+    _state_file(project_root, _ENSEMBLE, _ks_block(peak=101_000, current=100_500))
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (False, True, True)
