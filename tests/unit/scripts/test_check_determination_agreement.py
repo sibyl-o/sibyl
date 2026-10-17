@@ -1572,3 +1572,35 @@ class TestTheOrphanCaveatNamesAMarketUnderReview:
     def test_a_reviewed_binary_orphan_alone_raises_no_caveat(self, monkeypatch, tmp_path):
         total, caveats = self._reasons(monkeypatch, tmp_path, ["R"], self._reviewed("R", "yes"))
         assert (total, caveats) == (1, [])
+
+
+class TestTheOrphanQueryPlansSerially:
+    """2026-10-16 on gmk: ``venue_determination`` crossed 3072 pages (24 MB) and the planner
+    gave ``_VENUE_SETTLED_SQL`` a 2-worker Parallel Hash Left Join; leader + 2 workers at
+    work_mem 9614kB x hash_mem_multiplier 2 outgrew the db container's 64 MB /dev/shm
+    (``psycopg2.errors.DiskFull: could not resize shared memory segment``), so the check
+    wrote no report and R1/weather FAILed. ``max_parallel_workers_per_gather`` 1 or 0
+    passed, 2 failed.
+
+    Every ``SibylDatabase.fetch_all_dicts`` call borrows a pooled connection and returns it
+    with its transaction rolled back (``psycopg2.pool`` ``putconn``), so a SET issued as
+    its own call would be reverted, or land on another connection, before the query ran.
+    The SET therefore travels in the SAME execute as the query, ahead of it, and is
+    ``LOCAL``: it ends with that transaction and never leaks into the pool."""
+
+    @staticmethod
+    def _statements_of_the_orphan_query() -> list[str]:
+        mod = _mod()
+        db = _FakeDb()
+        mod._load(db, "weather", NOW - timedelta(hours=720))
+        (orphan_sql,) = [q for q, _ in db.queries if "LEFT JOIN alpha_event_ledger" in q]
+        return [" ".join(s.split()) for s in orphan_sql.split(";") if s.strip()]
+
+    def test_the_parallel_off_set_runs_in_the_same_execute_before_the_query(self):
+        statements = self._statements_of_the_orphan_query()
+        assert statements[0] == "SET LOCAL max_parallel_workers_per_gather = 0", statements
+        assert len(statements) == 2 and statements[1].startswith("SELECT DISTINCT"), statements
+
+    def test_the_query_after_the_set_takes_exactly_the_two_parameters(self):
+        (_, select) = self._statements_of_the_orphan_query()
+        assert select.count("%s") == 2 and "%s" not in self._statements_of_the_orphan_query()[0]

@@ -886,7 +886,19 @@ SELECT determination_id, requested_ticker, venue_ticker, venue_result, venue_sta
 
 # Informational only (never part of the verdict): venue-settled markets with no
 # settled ledger row in the window.
+#
+# Planned serially. On gmk, 2026-10-16 07:13Z, venue_determination crossed 3072 pages
+# (24 MB) and the planner gave this query a 2-worker Parallel Hash Left Join over
+# alpha_event_ledger; leader + 2 workers at work_mem 9614kB x hash_mem_multiplier 2
+# outgrew the db container's 64 MB /dev/shm (psycopg2.errors.DiskFull: could not resize
+# shared memory segment), the check wrote no report, and R1/weather FAILed. Measured
+# there: max_parallel_workers_per_gather 0 and 1 pass, 2 fails. The SET rides in the SAME
+# execute as the SELECT because every fetch_all_dicts call borrows a pooled connection
+# and putconn rolls its transaction back: a SET sent as its own call would be undone (or
+# land on another connection) before this query ran. LOCAL ends it with this transaction,
+# so nothing leaks into the pool. psycopg2 returns the last statement's rows.
 _VENUE_SETTLED_SQL = """
+SET LOCAL max_parallel_workers_per_gather = 0;
 SELECT DISTINCT d.requested_ticker
   FROM venue_determination d
   LEFT JOIN alpha_event_ledger l

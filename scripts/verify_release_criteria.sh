@@ -1159,23 +1159,102 @@ r1_probe_script() {
 shift
 repo=$1 hours=$2
 shift 2
+# A signal (HUP/INT/TERM) never leaves stdout empty: an empty probe is SKIP in check_r1,
+# and an interrupted gate input is FAIL. Bash runs the trap once the command in flight
+# returns; it prints one fixed line for the domain in flight and each one after it,
+# removes the temp file and exits 128+signal. If the signal lands after the filter has
+# printed the in-flight domain's row, that domain gets this FAIL line too; check_r1
+# takes each domain's LAST line, so FAIL wins. Domains are argv (check_r1's own list).
+domains=("$@") next=0 errf=
+r1_interrupted() {
+    [ -n "$errf" ] && rm -f "$errf"
+    while [ "$next" -lt "${#domains[@]}" ]; do
+        printf '{"domain": "%s", "error": "probe interrupted by signal %s (stderr withheld)"}\n' \
+            "${domains[$next]}" "$1"
+        next=$((next + 1))
+    done
+    exit "$2"
+}
+trap 'r1_interrupted HUP 129' HUP
+trap 'r1_interrupted INT 130' INT
+trap 'r1_interrupted TERM 143' TERM
 set -a; . "$env_file" 2>/dev/null; set +a; set +x
 cd "$repo" || exit 0
-for d in "$@"; do
-    PGOPTIONS='-c default_transaction_read_only=on' .venv/bin/python \
+# A checker that writes no report (missing, empty, or not a JSON object) FAILs naming
+# ONLY its exit code and the class of the exception that closes the LAST traceback in
+# its stderr: on 2026-10-16 it died on psycopg2.errors.DiskFull and R1 could only say
+# "Expecting value". This is an ALLOWLIST by construction: no other stderr byte, and
+# never an exception MESSAGE, reaches the detail. The stderr goes to a temp file (each
+# domain truncates it, so a domain never reads another's), is read only for the class
+# (the last 64 KiB, minus the line that read began inside), and is removed on exit.
+# A class is the first unindented line after a "Traceback (most recent call last):"
+# line, up to ": " or the end of that line, and is accepted only if it is 1-120 chars
+# of [A-Za-z0-9_.] AND contains a "." (Python module-qualifies every non-builtin class,
+# psycopg2.errors.* included) or ends in Error, Exception, Warning, Interrupt or Exit,
+# or is StopIteration / StopAsyncIteration; otherwise the detail is a fixed string.
+# Residual, wider than one shape: whatever closing traceback line IS exception-shaped is
+# named, whatever it spells: dotted (hunter2.SECRET), undotted with an exception suffix
+# (hunter2SECRETError), or the closing line of a traceback that an exception MESSAGE
+# embeds (the last traceback wins). The output alphabet stays [A-Za-z0-9_.], and this
+# stderr is our own checker process's, so it needs our checker to raise or print an
+# exception whose class name is a secret.
+# A report object (rc 0 or the verdict exit) must carry every kept key: the checker
+# always writes all four, and a missing one is FAIL, never a PASS on the rest.
+errf=$(mktemp "${TMPDIR:-/tmp}/r1probe.XXXXXX" 2>/dev/null) || errf=
+trap '[ -n "$errf" ] && rm -f "$errf"' EXIT
+for d in "${domains[@]}"; do
+    # max_parallel_workers_per_gather=0: belt and braces with the checker's own SET LOCAL
+    # (a 2-worker hash join outgrew gmk's 64 MB /dev/shm; 0 and 1 measured passing).
+    # The report is captured whole first, so the checker's own exit code is in hand.
+    report=$(PGOPTIONS='-c default_transaction_read_only=on -c max_parallel_workers_per_gather=0' .venv/bin/python \
         scripts/check_determination_agreement.py --domain "$d" --since-hours "$hours" \
-        --json /dev/fd/3 3>&1 </dev/null >/dev/null 2>&1 \
-    | .venv/bin/python -c '
-import json, sys
-domain = sys.argv[1]
+        --json /dev/fd/3 3>&1 </dev/null >/dev/null 2>"${errf:-/dev/null}")
+    rc=$?
+    printf '%s' "$report" | .venv/bin/python -c '
+import json, re, sys
+domain, errf, rc = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     report = json.load(sys.stdin)
-except ValueError as exc:
-    print(json.dumps({"domain": domain, "error": "no JSON report (%s)" % exc}))
+except ValueError:
+    report = None
+if not isinstance(report, dict):
+    rc = rc if re.fullmatch(r"[0-9]{1,3}", rc) else "?"
+    raw, start = b"", 0
+    try:
+        with open(errf, "rb") as fh:
+            start = max(0, fh.seek(0, 2) - 65536)
+            fh.seek(start)
+            raw = fh.read(65536)
+    except OSError:
+        pass
+    if start:
+        raw = raw.partition(b"\n")[2]
+    cls, in_tb = None, False
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if line == "Traceback (most recent call last):":
+            cls, in_tb = None, True
+        elif in_tb and not line.startswith((" ", "\t")):
+            in_tb = False
+            m = re.match(r"([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)(?:: |$)", line)
+            name = m.group(1) if m else ""
+            ok = "." in name or name.endswith(("Error", "Exception", "Warning", "Interrupt", "Exit"))
+            ok = ok or name in ("StopIteration", "StopAsyncIteration")
+            cls = name if ok and re.fullmatch(r"[A-Za-z0-9_.]{1,120}", name) else None
+    if cls:
+        why = "rc=%s %s (stderr withheld)" % (rc, cls)
+    else:
+        why = "checker exited rc=%s with no report (stderr withheld)" % rc
+    print(json.dumps({"domain": domain, "error": why}))
     raise SystemExit(0)
 keep = ("expected_rows", "state_counts", "capture_age_hours", "capture_age_unmeasurable")
+missing = [k for k in keep if k not in report]
+if missing:
+    why = "a report without key(s) %s is no report" % ",".join(missing)
+    print(json.dumps({"domain": domain, "error": why}))
+    raise SystemExit(0)
 print(json.dumps(dict({k: report.get(k) for k in keep}, domain=domain)))
-' "$d"
+' "$d" "$errf" "$rc"
+    next=$((next + 1))
 done
 PROBE
 }
