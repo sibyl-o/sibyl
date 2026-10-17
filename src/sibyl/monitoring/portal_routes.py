@@ -6822,11 +6822,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           What "measured" cannot see (``streak_basis``: PG-visible trips): an OCaml trip
           that a clean shutdown clears (``graceful_shutdown`` writes no
           ``kill_switch_state``) and never reached PG, and a trip published while the
-          PgEventBus was degraded. And the running dx-paper checkpoint
-          (``data/dx_paper_alpaca_checkpoint.json``) is not read by C4 until B1 (#2520 B1)
-          lands with C4 reading broker_paper books (today's reader reads
-          ``ocaml/data/dx_edge_harvest_checkpoint.json``, absent on gmk), so that book's
-          halts are invisible to C4.
+          PgEventBus was degraded. C4 reads both venues' books (B1), so the broker-paper
+          dx checkpoint (``data/dx_paper_alpaca_checkpoint.json``) is read, and a book
+          whose checkpoint could not be read leaves C4 unmeasured unless its own latch
+          reads halted.
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
@@ -6838,6 +6837,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         """
         import datetime as _dt
         import json as _json
+
+        from sibyl.monitoring.books import BROKER_PAPER, PAPER
 
         # v0.4.0 cut timestamp — the C5 window anchor. UTC. Update when
         # v1.0 ships and the next minor's clock starts.
@@ -6863,7 +6864,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # read_paper_states() returns list[dict[str, Any]]; each entry
             # is a parsed paper_state_*.json with `domain` / `label`
             # injected. We iterate by value, not key.
-            for st in reader.read_paper_states() or []:
+            # A halt is a halt on either venue: the broker-paper books (B1: the OCaml dx
+            # checkpoint, the Alpaca snapshot) are read too, as Risk and Settings read them.
+            for st in reader.read_paper_states(venues=(PAPER, BROKER_PAPER)) or []:
                 if (st or {}).get("kill_switch_active") is True:
                     any_tripped = True
                     n_triggered += 1
@@ -6951,9 +6954,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 c4_reason = (
                     "measured (PG-visible trips) from the operator's c4_reset_at anchor: no "
                     "kill_switch event in sibyl_events since it. Not seen: an OCaml trip a "
-                    "clean shutdown cleared, a trip published while the event bus was "
-                    "degraded, and the running dx-paper checkpoint, which is not read by C4 "
-                    "until B1 (#2520 B1) lands with C4 reading broker_paper books"
+                    "clean shutdown cleared, and a trip published while the event bus was "
+                    "degraded"
                 )
 
         return {

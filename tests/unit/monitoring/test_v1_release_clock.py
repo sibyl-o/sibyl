@@ -188,7 +188,8 @@ def test_the_sidecar_is_read_at_the_project_root_not_the_cwd(
 def _ocaml_checkpoint(root: Path, *, killed: bool) -> None:
     """The OCaml writer's checkpoint (ocaml/bin/main.ml), its keys and nesting as gmk's
     data/dx_paper_alpaca_checkpoint.json carried them (read-only, 2026-10-09T22:26Z), at the
-    path the reader reads (ops_dashboard: ocaml/data/dx_edge_harvest_checkpoint.json)."""
+    path the reader reads since B1: the ``dx`` book's own file (books.py), a BROKER_PAPER
+    book, so C4 reads it only when it reads both venues."""
     ks = {
         "killed": killed,
         "reason": "max_drawdown" if killed else None,
@@ -244,8 +245,8 @@ def _ocaml_checkpoint(root: Path, *, killed: bool) -> None:
         "total_equity_cents": 9_781_474,
         "total_orders": 3,
     }
-    path = root / "ocaml" / "data" / "dx_edge_harvest_checkpoint.json"
-    path.parent.mkdir(parents=True)
+    path = root / "data" / "dx_paper_alpaca_checkpoint.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(body))
 
 
@@ -307,8 +308,10 @@ def test_an_anchor_with_no_trip_since_it_is_measured(
     # What "measured" cannot see is said where the PASS is read (round 2, MUST 4).
     assert c4["streak_basis"] == "PG-visible trips"
     assert c4["reason"].startswith("measured (PG-visible trips) from the operator's c4_reset_at")
-    for caveat in ("clean shutdown", "event bus was degraded", "until B1 (#2520 B1) lands"):
+    for caveat in ("clean shutdown", "event bus was degraded"):
         assert caveat in c4["reason"], caveat
+    # B1 landed and C4 reads the broker-paper books: the dx checkpoint is no longer unseen.
+    assert "dx-paper" not in c4["reason"] and "until B1" not in c4["reason"]
     assert [q for q, _ in pg.log[:2]] == [
         "SET TRANSACTION READ ONLY",
         "SET LOCAL statement_timeout = 10000",
@@ -521,3 +524,57 @@ def test_readable_armed_books_with_a_clean_anchor_stay_ready(
     _clean_anchor(project_root, monkeypatch)
     c4 = _clock(client)["c4"]
     assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (False, True, True)
+
+
+# ── the broker-paper books (B1) ─────────────────────────────────────────────
+# Since B1 the OCaml dx book (data/dx_paper_alpaca_checkpoint.json) and the equities Alpaca
+# snapshot are BROKER_PAPER books, which read_paper_states() leaves out by default. A halt
+# is a halt on either venue, so C4 reads both.
+
+
+def test_a_halted_dx_book_resets_c4_beside_a_clean_anchor(
+    client, project_root, monkeypatch
+) -> None:
+    """dx is a BROKER_PAPER book: its killed checkpoint is still a halt at day 0."""
+    _ocaml_checkpoint(project_root, killed=True)
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["n_triggered"]) == (
+        True,
+        0,
+        False,
+        1,
+    )
+
+
+def test_an_unreadable_dx_checkpoint_is_unmeasured_never_ready(
+    client, project_root, monkeypatch
+) -> None:
+    """The dx book's read raises (its armed checkpoint is on disk): fold 1's rule holds for a
+    BROKER_PAPER row too: unmeasured, never ready, the reason names dx."""
+    _ocaml_checkpoint(project_root, killed=False)
+    _unreadable(monkeypatch, "dx")
+    _clean_anchor(project_root, monkeypatch)
+    clock = _clock(client)
+    c4 = clock["c4"]
+    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"]) == (None, None, False)
+    assert c4["reason"].endswith("book checkpoint(s) not read: dx") and clock["all_ready"] is False
+
+
+def test_the_equities_snapshots_constant_block_never_trips_or_unreads_c4(
+    client, project_root, monkeypatch
+) -> None:
+    """Must-survive: the Alpaca snapshot (BROKER_PAPER, LATCH_UNPERSISTED) carries a constant
+    kill_switch block, even a triggered-looking one; its latch is unknown by declaration, so
+    it neither halts C4 nor makes it unmeasured: the clean anchor stays ready."""
+    _state_file(
+        project_root, "data/paper_equities_state.json", _ks_block(peak=120_000, current=101_000)
+    )
+    _clean_anchor(project_root, monkeypatch)
+    c4 = _clock(client)["c4"]
+    assert (c4["any_halt_active"], c4["ready"], c4["streak_measured"], c4["n_triggered"]) == (
+        False,
+        True,
+        True,
+        0,
+    )

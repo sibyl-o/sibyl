@@ -2159,11 +2159,13 @@ paths:
         are null, `c4.streak_measured` false and `c4.reason` says why, unless an operator
         `c4_reset_at` (`<project_root>/data/v1_release_clock.json`) anchors it AND PG
         `sibyl_events` holds no `kill_switch` event since the anchor (PG unreadable, or an
-        unparseable or future anchor: unmeasured). Unreadable checkpoints: unmeasured,
-        `any_halt_active` null. "Measured" means PG-visible trips (`c4.streak_basis`): it cannot
-        see an OCaml trip a clean shutdown cleared, a trip published while the PgEventBus was
-        degraded, or the running dx-paper checkpoint (`data/dx_paper_alpaca_checkpoint.json`),
-        which is not read by C4 until B1 (#2520 B1) lands with C4 reading broker_paper books.
+        unparseable or future anchor: unmeasured). C4 reads both venues' books (paper and
+        broker_paper, B1), so the dx checkpoint (`data/dx_paper_alpaca_checkpoint.json`) is
+        read. Unreadable checkpoints (the whole read, or a book whose checkpoint could not be
+        read and whose own latch does not read halted): unmeasured, `any_halt_active` null,
+        and `c4.reason` names the books. "Measured" means PG-visible trips
+        (`c4.streak_basis`): it cannot see an OCaml trip a clean shutdown cleared or a trip
+        published while the PgEventBus was degraded.
         `historical: true` and `shipped: {tag, at}` mark the shipped release.
       responses:
         '200':
