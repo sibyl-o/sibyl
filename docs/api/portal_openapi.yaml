@@ -2151,7 +2151,26 @@ paths:
   /api/portal/v1_release_clock:
     get:
       tags: [risk]
-      summary: ADR-006 §C4 + §C5 days-remaining card (halt clean streak + 30d no-P0/P1 soak since v0.4.0)
+      summary: ADR-006 §C4 + §C5 v1.0 release clocks (HISTORICAL since v1.0.0, 2026-06-15)
+      description: |
+        Kept for `verify_release_criteria.sh check_c4`; no page reads it. C4 keys on each book's
+        folded `kill_switch_active` (`triggered`, `active` or the OCaml `killed`): a halted book
+        pins the streak to 0. A checkpoint carries no trip time, so otherwise `c4.days`/`c4.ready`
+        are null, `c4.streak_measured` false and `c4.reason` says why, unless an operator
+        `c4_reset_at` (`<project_root>/data/v1_release_clock.json`) anchors it AND PG
+        `sibyl_events` holds no `kill_switch` event since the anchor (PG unreadable, or an
+        unparseable or future anchor: unmeasured). C4 reads both venues' books (paper and
+        broker_paper, B1), so the dx checkpoint (`data/dx_paper_alpaca_checkpoint.json`) is
+        read. A known halt in any book is day 0; otherwise any row C4 cannot read clean
+        leaves C4 unmeasured, `any_halt_active` null, and `c4.reason` names it. Clean is an
+        allowlist: a dict, `book` a non-empty string, no `state_unreadable`,
+        `kill_switch_active` the bool false and `kill_switch_latch` exactly false or null;
+        anything else (another type, a missing key, a non-bool such as "false", 1 or NaN)
+        is unread. A result that is not a list
+        fails the whole read (no names). "Measured" means PG-visible
+        trips (`c4.streak_basis`): it cannot see an OCaml trip a clean shutdown cleared, a
+        trip published while the PgEventBus was degraded, or a book with no checkpoint file.
+        `historical: true` and `shipped: {tag, at}` mark the shipped release.
       responses:
         '200':
           description: ok

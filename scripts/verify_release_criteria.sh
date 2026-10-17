@@ -86,8 +86,11 @@
 #        '- [ ] **P1-B' boxes in TODOS.md.
 #   C4 — open P1-C issues counted via `gh issue list` (excludes PRs; the REST
 #        /issues endpoint returns PRs too) + the streak half reads
-#        /api/portal/v1_release_clock (c4.days/c4.ready), the endpoint built
-#        for this gate, not the runbook's defunct /opt/sibyl/state path.
+#        /api/portal/v1_release_clock (c4.streak_measured/days/any_halt_active,
+#        typed), the endpoint built for this gate, not the runbook's defunct
+#        /opt/sibyl/state path. Only a measured streak is graded, and "measured"
+#        means PG-visible trips (c4.streak_basis; the route's docstring lists
+#        what it cannot see).
 #   C5 — incident count uses the SEARCH API (`gh search issues`) with a
 #        `created:>=` qualifier and OR over the two severity labels via two
 #        calls. The REST /issues `labels=a,b` form is AND (no issue carries
@@ -370,7 +373,7 @@ check_c3() {
 
 # --- C4: halt re-trip pattern eliminated ------------------------------------
 check_c4() {
-    local p1c clock days ready active
+    local p1c clock days active measured reason
     p1c=$(count_open_label_issues P1-C)
     if [ "$p1c" = "?" ]; then
         record C4 SKIP "gh P1-C issue query failed (offline?)"
@@ -389,15 +392,26 @@ check_c4() {
         record C4 SKIP "issue half PASS (0 P1-C); $REMOTE_HOST v1_release_clock unreachable ($REMOTE_VIA/curl/auth)"
         return
     fi
-    days=$(printf '%s' "$clock" | jq -r '.c4.days' 2>/dev/null)
-    ready=$(printf '%s' "$clock" | jq -r '.c4.ready' 2>/dev/null)
-    active=$(printf '%s' "$clock" | jq -r '.c4.any_halt_active' 2>/dev/null)
-    if [ "$ready" = "true" ]; then
-        record C4 PASS "0 P1-C issues; halt clean streak ${days}/7 days, no active halt"
-    elif [ "$active" = "true" ]; then
+    # Typed reads: a JSON string "true" or "7" is not the boolean or the integer.
+    days=$(printf '%s' "$clock" | jq -r '.c4.days | if type == "number" and . == floor and . >= 0 then tostring else "null" end' 2>/dev/null)
+    active=$(printf '%s' "$clock" | jq -r '.c4.any_halt_active | if type == "boolean" then tostring else "null" end' 2>/dev/null)
+    measured=$(printf '%s' "$clock" | jq -r '.c4.streak_measured == true' 2>/dev/null)
+    reason=$(printf '%s' "$clock" | jq -r '.c4.reason // "no reason given"' 2>/dev/null)
+    # An active halt first. Then ONLY a measured streak is graded: the route measures it
+    # from an operator's c4_reset_at anchor with no kill_switch event in PG since (a book
+    # checkpoint carries no trip time). An unmeasured streak — or a body without
+    # streak_measured, e.g. the pre-TM1 route's free 7 of 7 — is a named SKIP, never a
+    # PASS (v1.0 shipped; the clock is historical).
+    if [ "$active" = "true" ]; then
         record C4 FAIL "0 P1-C issues but a halt is ACTIVE on $REMOTE_HOST (streak reset)"
-    elif [ -n "$days" ] && [ "$days" != "null" ]; then
-        record C4 FAIL "0 P1-C issues; halt clean streak ${days}/7 days — not yet 7"
+    elif [ "$active" = "false" ] && [ "$measured" = "true" ] && [[ "$days" =~ ^[0-9]+$ ]]; then
+        if [ "$days" -ge 7 ]; then
+            record C4 PASS "0 P1-C issues; halt clean streak ${days}/7 days (measured, PG-visible trips), no active halt"
+        else
+            record C4 FAIL "0 P1-C issues; halt clean streak ${days}/7 days (measured, PG-visible trips) — not yet 7"
+        fi
+    elif [ "$measured" != "true" ] && { [ "$active" = "false" ] || [ "$active" = "null" ]; }; then
+        record C4 SKIP "issue half PASS (0 P1-C); halt-streak half not measured: $reason"
     else
         record C4 SKIP "issue half PASS (0 P1-C); could not parse v1_release_clock response"
     fi

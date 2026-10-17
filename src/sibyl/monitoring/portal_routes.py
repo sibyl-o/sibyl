@@ -70,6 +70,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: v1.0 GA shipped: the ``v1.0.0`` tag's commit time (a test pins it to the tag). The
+#: v1.0 release clock is history since.
+V1_SHIPPED_TAG = "v1.0.0"
+V1_SHIPPED_AT = "2026-06-15T14:31:33+00:00"
+
 
 # ---------------------------------------------------------------------------
 # Static assets — one canonical location relative to this module
@@ -3710,6 +3715,71 @@ def _kill_switch_history_from_pg() -> tuple[int | None, str | None]:
     return count, last_iso
 
 
+#: A C4 book row's verdict: a known halt, a book read clean, or a row C4 cannot trust.
+C4_HALTED, C4_CLEAN, C4_UNREAD = "halted", "clean", "unread"
+_MISSING = object()
+
+
+def _c4_book_row(st: Any) -> tuple[str, str]:
+    """One ``read_paper_states`` row as C4 reads it: ``(verdict, name)``.
+
+    An ALLOWLIST. Clean only when every field is exactly what the reader writes: a
+    ``dict`` (by type, not a mapping), ``book`` a non-empty str (the book's key), no
+    ``state_unreadable``, ``kill_switch_active`` the bool ``False`` and
+    ``kill_switch_latch`` present and exactly ``False`` (armed) or ``None`` (unknown, e.g.
+    LATCH_UNPERSISTED). A halt is a dict whose
+    ``kill_switch_active`` is the bool ``True`` (the reader writes ``latch is True``; a
+    halt read from an unreadable book's own latch is still a halt). Anything else
+    (another type, a missing key, a non-bool, ``"false"``, ``1``, NaN) is unread.
+    Values are compared by identity: ``1 in (True, False, None)`` is True.
+    """
+    if type(st) is not dict:
+        return C4_UNREAD, f"<{type(st).__name__} row>"
+    book = st.get("book")
+    if type(book) is str and book:
+        name, named = book, True
+    else:
+        name, named = "?", False
+    active = st.get("kill_switch_active", _MISSING)
+    if active is True:
+        return C4_HALTED, name
+    latch = st.get("kill_switch_latch", _MISSING)
+    if (
+        named
+        and active is False
+        and (latch is False or latch is None)
+        and not st.get("state_unreadable")
+    ):
+        return C4_CLEAN, name
+    return C4_UNREAD, name
+
+
+def _kill_switch_events_since(at: datetime) -> tuple[int, str | None] | None:
+    """``(n, newest ISO)`` of the ``kill_switch`` events in PG ``sibyl_events`` at or after
+    ``at``, read in ONE READ ONLY transaction; None when PG is unreachable or the read fails
+    (the caller then cannot rule a trip out)."""
+    db = _try_pg()
+    if db is None:
+        return None
+    try:
+        from sibyl.monitoring.portal_routes_rsi import _read_only
+
+        with _read_only(db) as cur:
+            cur.execute(
+                "SELECT count(*), max(created_at) FROM sibyl_events "
+                "WHERE channel = 'kill_switch' AND created_at >= %s",
+                (at,),
+            )
+            row = cur.fetchone()
+    except Exception as exc:  # noqa: BLE001 — the streak is then unmeasured, never ready
+        logger.warning("v1_release_clock: PG kill_switch events read failed: %s", exc)
+        return None
+    if row is None:
+        return None
+    n, newest = row
+    return int(n), newest.isoformat() if hasattr(newest, "isoformat") else None
+
+
 def list_workspaces(project_root: Path) -> list[dict[str, Any]]:
     """Return all saved workspaces (most recently updated first)."""
     db = _try_pg()
@@ -6771,28 +6841,47 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
     async def api_portal_v1_release_clock(
         _role: Role = require_role(Role.ANALYST),
     ) -> dict[str, Any]:
-        """ADR-006 §C4 + §C5 days-remaining card.
+        """ADR-006 §C4 + §C5 days-remaining card: HISTORICAL since v1.0 shipped
+        (``V1_SHIPPED_TAG``). The route stays for ``verify_release_criteria.sh check_c4``.
 
         Two clocks, one card:
 
-        * **C4** — halt-re-trip clean streak. Resets to day 0 whenever
-          any paper-state's ``kill_switch.tripped`` is true or any
-          ``kill_switch.last_trip_at`` is newer than the current
-          streak start. Target: 7 consecutive clean days. While any
-          halt is active, ``c4_ready=false`` and ``c4_days=0``.
+        * **C4** — halt-re-trip clean streak. A book checkpoint carries a halt flag and NO
+          trip time; the flag is the reader's folded ``kill_switch_active`` (``triggered``,
+          ``active`` or the OCaml checkpoint's ``killed``). Any halted book pins the streak
+          to day 0 (``c4_ready=false``). Otherwise the streak is measured only from the
+          operator's sidecar ``c4_reset_at`` anchor, and only when PG ``sibyl_events``
+          holds NO ``kill_switch`` event since it (a trip that was later cleared leaves no
+          checkpoint trace). PG unreadable, a trip since the anchor, no anchor, an
+          unparseable or future anchor, or the checkpoints unreadable: ``days`` and
+          ``ready`` are null, ``streak_measured`` is false, and ``reason`` says which.
+          (The clock once read ``tripped`` and ``last_trip_at``, keys no checkpoint
+          carries, so no trip could ever reset it.)
+
+          What "measured" cannot see (``streak_basis``: PG-visible trips): an OCaml trip
+          that a clean shutdown clears (``graceful_shutdown`` writes no
+          ``kill_switch_state``) and never reached PG, and a trip published while the
+          PgEventBus was degraded, and a book with no checkpoint file (the reader has
+          no row for it). C4 reads both venues' books (B1), so the broker-paper dx
+          checkpoint (``data/dx_paper_alpaca_checkpoint.json``) is read. A known halt
+          in any book is day 0; otherwise a row C4 cannot read clean leaves C4
+          unmeasured, and ``reason`` names it. Clean is an allowlist
+          (``_c4_book_row``): a dict, ``book`` a non-empty str, no ``state_unreadable``,
+          ``kill_switch_active`` the bool False and ``kill_switch_latch`` exactly False
+          or None. A result that is not a list fails the whole read.
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
           when v1.0 ships and tag rotates). Target: 30 days.
 
-        Both gates are mechanical (ADR-006 §6); the widget on
-        ``index.html`` reads this endpoint at the 60s portal refresh
-        cadence. Returns NaN-free integers so the stat-card renders
-        cleanly even when paper_states are empty.
+        Both gates are mechanical (ADR-006 §6). No page reads this endpoint since
+        Tomorrow's v1.0 card was retired (TM1); ``check_c4`` reads ``c4``, and passes
+        only a measured streak.
         """
         import datetime as _dt
         import json as _json
-        from pathlib import Path as _Path
+
+        from sibyl.monitoring.books import BROKER_PAPER, PAPER
 
         # v0.4.0 cut timestamp — the C5 window anchor. UTC. Update when
         # v1.0 ships and the next minor's clock starts.
@@ -6805,43 +6894,53 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         c5_days = min(_C5_TARGET_DAYS, c5_days_elapsed)
         c5_ready = c5_days_elapsed >= _C5_TARGET_DAYS
 
-        # C4 streak: look at every paper_state's kill_switch block.
-        # If any is currently tripped → streak resets to 0. Otherwise
-        # take the max last_trip_at across all states and compute
-        # (now - that) / 86400; if no state has ever tripped, anchor
-        # to v0.4.0 (we don't have older audit-trail context). This
-        # is the same denominator the §1 runbook check uses.
-        c4_anchor = _V040_AT
-        any_tripped = False
+        # C4: every book's folded kill_switch_active (the reader folds ``triggered``,
+        # ``active`` and the OCaml checkpoint's ``killed``). Unread checkpoints are
+        # unmeasured, never clean: the whole read raising, or one book's row marked
+        # ``state_unreadable`` (R1: a book whose read raises is its own row, its latch
+        # read on its own) whose latch does not read halted.
+        any_tripped: bool | None = False
+        n_triggered = 0
+        states_unread = False
+        unread_books: list[str] = []
         try:
-            # read_paper_states() returns list[dict[str, Any]]; each entry
-            # is a parsed paper_state_*.json with `domain` / `label`
-            # injected. We iterate by value, not key.
-            paper_states = reader.read_paper_states() or []
-            for st in paper_states:
-                ks = (st or {}).get("kill_switch") or {}
-                if ks.get("tripped"):
+            # read_paper_states() returns a list with one dict per book with a state (a
+            # parsed checkpoint, or a ``state_unreadable`` row). Anything else is not a
+            # book read: a non-list fails the whole read, and every row is judged by the
+            # allowlist (_c4_book_row): only a row exactly as the reader writes it is
+            # clean; anything else is unread, by name.
+            # A halt is a halt on either venue: the broker-paper books (B1: the OCaml dx
+            # checkpoint, the Alpaca snapshot) are read too, as Risk and Settings read them.
+            rows = reader.read_paper_states(venues=(PAPER, BROKER_PAPER))
+            if type(rows) is not list:
+                raise TypeError(f"read_paper_states returned {type(rows).__name__}")
+            for st in rows:
+                verdict, name = _c4_book_row(st)
+                if verdict == C4_HALTED:
                     any_tripped = True
-                last_trip_iso = ks.get("last_trip_at") or ks.get("tripped_at")
-                if last_trip_iso:
-                    try:
-                        t = _dt.datetime.fromisoformat(str(last_trip_iso).replace("Z", "+00:00"))
-                        if t.tzinfo is None:
-                            t = t.replace(tzinfo=_dt.UTC)
-                        if t > c4_anchor:
-                            c4_anchor = t
-                    except (TypeError, ValueError):
-                        pass
+                    n_triggered += 1
+                elif verdict == C4_UNREAD:
+                    unread_books.append(name)
         except Exception as exc:  # noqa: BLE001 — endpoint must never crash dashboard
             logger.warning("v1_release_clock paper_states read failed: %s", exc)
+            states_unread, any_tripped = True, None
+        if unread_books and not any_tripped:
+            states_unread, any_tripped = True, None
+        unread_note = (
+            f"; book checkpoint(s) not read: {', '.join(sorted(unread_books))}"
+            if unread_books
+            else ""
+        )
 
-        if any_tripped:
-            c4_days = 0
-            c4_ready = False
-        else:
-            c4_elapsed = max(0, int((now - c4_anchor).total_seconds() // 86400))
-            c4_days = min(_C4_TARGET_DAYS, c4_elapsed)
-            c4_ready = c4_elapsed >= _C4_TARGET_DAYS
+        c4_days: int | None = None
+        c4_ready: bool | None = None
+        c4_measured = False
+        c4_reason = (
+            "not measured: a book checkpoint carries no trip time (the trips are in PG "
+            "sibyl_events) and no c4_reset_at anchor is set; the v1.0 clock is historical"
+        )
+        c4_anchor: _dt.datetime | None = None
+        c4_anchor_bad: str | None = None
 
         # Optional operator-maintained reset file. If `data/v1_release_clock.json`
         # exists with `c5_reset_at: "<iso>"`, that overrides _V040_AT for
@@ -6849,13 +6948,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
         # postmortem closes and they want to re-anchor without recutting
         # v0.4.0. Same shape for `c4_reset_at`. Missing file → silent no-op.
         try:
-            sidecar = _Path("data/v1_release_clock.json")
+            sidecar = project_root / "data" / "v1_release_clock.json"  # never the cwd
             if sidecar.is_file():
                 data = _json.loads(sidecar.read_text())
-                for key, name, target, override_days, override_ready in (
-                    ("c4_reset_at", "c4", _C4_TARGET_DAYS, "c4_days", "c4_ready"),
-                    ("c5_reset_at", "c5", _C5_TARGET_DAYS, "c5_days", "c5_ready"),
-                ):
+                for key, name in (("c4_reset_at", "c4"), ("c5_reset_at", "c5")):
                     iso = data.get(key)
                     if not iso:
                         continue
@@ -6863,19 +6959,53 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                         t = _dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
                         if t.tzinfo is None:
                             t = t.replace(tzinfo=_dt.UTC)
-                        elapsed = max(0, int((now - t).total_seconds() // 86400))
-                        if name == "c4" and any_tripped:
-                            continue  # tripped state already pins to 0
-                        if override_days == "c4_days":
-                            c4_days = min(target, elapsed)
-                            c4_ready = elapsed >= target
+                        if name == "c4":
+                            c4_anchor = t
                         else:
-                            c5_days = min(target, elapsed)
-                            c5_ready = elapsed >= target
+                            elapsed = max(0, int((now - t).total_seconds() // 86400))
+                            c5_days = min(_C5_TARGET_DAYS, elapsed)
+                            c5_ready = elapsed >= _C5_TARGET_DAYS
                     except (TypeError, ValueError):
-                        pass
+                        if name == "c4":
+                            c4_anchor_bad = "unparseable"
         except Exception as exc:  # noqa: BLE001
             logger.warning("v1_release_clock sidecar read failed: %s", exc)
+
+        if states_unread:
+            c4_reason = "not measured: the book checkpoints could not be read" + unread_note
+        elif any_tripped:
+            c4_days, c4_ready, c4_measured = 0, False, True
+            c4_reason = f"{n_triggered} book(s) halted now: the streak is at day 0" + unread_note
+        elif c4_anchor_bad is not None:
+            c4_reason = "not measured: the c4_reset_at anchor is unparseable"
+        elif c4_anchor is not None and c4_anchor > now:
+            c4_reason = (
+                f"not measured: the c4_reset_at anchor ({c4_anchor.isoformat()}) is in the future"
+            )
+        elif c4_anchor is not None:
+            # Off the event loop (a blocking PG read, under portal_routes_rsi._PG_LOCK).
+            events = await asyncio.to_thread(_kill_switch_events_since, c4_anchor)
+            if events is None:
+                c4_reason = (
+                    "not measured: PG sibyl_events is unreadable, so a trip since the "
+                    "c4_reset_at anchor cannot be ruled out"
+                )
+            elif events[0] > 0:
+                c4_reason = (
+                    f"not measured: {events[0]} kill_switch event(s) in sibyl_events since "
+                    f"the c4_reset_at anchor (the newest at {events[1]})"
+                )
+            else:
+                elapsed = max(0, int((now - c4_anchor).total_seconds() // 86400))
+                c4_days = min(_C4_TARGET_DAYS, elapsed)
+                c4_ready = elapsed >= _C4_TARGET_DAYS
+                c4_measured = True
+                c4_reason = (
+                    "measured (PG-visible trips) from the operator's c4_reset_at anchor: no "
+                    "kill_switch event in sibyl_events since it. Not seen: an OCaml trip a "
+                    "clean shutdown cleared, a trip published while the event bus was "
+                    "degraded, and a book with no checkpoint file"
+                )
 
         return {
             "c4": {
@@ -6883,6 +7013,10 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "target_days": _C4_TARGET_DAYS,
                 "ready": c4_ready,
                 "any_halt_active": any_tripped,
+                "n_triggered": n_triggered,
+                "streak_measured": c4_measured,
+                "streak_basis": "PG-visible trips",
+                "reason": c4_reason,
                 "label": "Halt clean streak",
                 "criterion": "ADR-006 §C4",
             },
@@ -6894,7 +7028,9 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 "label": "30d no-P0/P1 soak",
                 "criterion": "ADR-006 §C5",
             },
-            "all_ready": c4_ready and c5_ready,
+            "all_ready": c4_ready is True and c5_ready,
+            "historical": True,
+            "shipped": {"tag": V1_SHIPPED_TAG, "at": V1_SHIPPED_AT},
         }
 
     # -- Per-section handler error rates (audit R-P2-4) --------------------
