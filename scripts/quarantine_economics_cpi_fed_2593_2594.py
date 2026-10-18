@@ -32,12 +32,17 @@ PROCEDURE (on gmk, after the fail-closed deploy and the close):
      A re-pin must include every baseline row and must not move the cutoff earlier.
   3. --apply (with the same --pins, if any).
   4. REQUIRED, not optional: rerun --apply (expect "quarantined 0 row(s)"; a refusal here
-     means a row landed that the pins do not hold) and run verify_quar.sh.
-  Reversal: --restore (dry run), then --restore --apply.
+     means a row landed that the pins do not hold) and run the read-only
+     scripts/verify_quarantine_economics_cpi_fed_2593_2594.sh (from the Mac:
+     ``ssh gmk bash -s < scripts/verify_quarantine_economics_cpi_fed_2593_2594.sh``).
+  Reversal: --restore (dry run), then --restore --apply, then the verify script again.
 
 DRY RUN by default. ``--apply`` refuses (exit 1, nothing written) on any drift. A row
-already quarantined with THIS group's reason is skipped (idempotent). Any other quarantine
-state is reported and never written. ``--apply`` and ``--restore --apply`` re-plan inside
+already quarantined with THIS group's reason is skipped (idempotent). A row quarantined for
+any other reason is reported and never written. An UNquarantined row that carries a reason
+is a half-state this script neither writes nor skips, so it refuses the run. ``--restore``
+refuses any row carrying this script's reason that it could not have written (a backtest
+row, or one that is not quarantined). ``--apply`` and ``--restore --apply`` re-plan inside
 their write transaction, on the rows locked ``FOR UPDATE``, and refuse if that plan differs
 from the report just printed.
 
@@ -45,7 +50,9 @@ LATE COMMITS. ``created_at`` is ``now()``, the WRITER's transaction start, and n
 can see an uncommitted insert. So before its re-plan ``--apply`` takes ``SHARE`` on the
 table (it waits out every uncommitted write, up to the lock timeout, and holds new ones
 until it commits) and refuses while any other session's transaction began at or before
-the cutoff (such a transaction could still insert a row dated before the cutoff).
+the cutoff (such a transaction could still insert a row dated before the cutoff). Every
+run (dry or --apply) also refuses a pin cutoff less than MIN_CUTOFF_AGE before the
+server's ``now()``, the same bound ``--measure`` enforces.
 """
 
 from __future__ import annotations
@@ -93,7 +100,8 @@ SELECT prediction_id::text, contract_id, created_at, COALESCE(quarantined, FALSE
 """
 _LOCK_SQL = _CHECK_SQL.rstrip() + "\n ORDER BY prediction_id\n   FOR UPDATE\n"
 _RESTORE_CHECK_SQL = """
-SELECT prediction_id::text, contract_id, COALESCE(quarantined, FALSE), quarantine_reason
+SELECT prediction_id::text, contract_id, COALESCE(quarantined, FALSE), quarantine_reason,
+       COALESCE(is_backtest, FALSE)
   FROM alpha_event_ledger
  WHERE domain = %s AND quarantine_reason = ANY(%s)
 """
@@ -105,14 +113,15 @@ _LOCK_FAILURES = frozenset({"55P03", "40P01"})
 # the table and blocks new ones until this transaction ends.
 _TABLE_LOCK_SQL = "LOCK TABLE alpha_event_ledger IN SHARE MODE"
 # Any other session whose transaction began at or before the cutoff could still insert a
-# row with created_at <= cutoff. A session this role cannot see (state NULL) is not proven
-# idle, so it refuses too.
+# row with created_at <= cutoff. A session this role cannot see is not proven idle, so it
+# refuses too. To a role without pg_read_all_stats such a session reads backend_type, state
+# and xact_start all NULL (datname stays filled), so NULL backend_type is kept, not dropped.
 _OLD_XACT_SQL = """
 SELECT pid, xact_start, state
   FROM pg_stat_activity
  WHERE pid <> pg_backend_pid()
    AND datname = current_database()
-   AND backend_type = 'client backend'
+   AND (backend_type = 'client backend' OR backend_type IS NULL)
    AND (xact_start <= %s OR state IS NULL)
  ORDER BY pid
 """
@@ -126,13 +135,15 @@ UPDATE alpha_event_ledger
    AND created_at <= %s
    AND NOT COALESCE(quarantined, FALSE) AND quarantine_reason IS NULL
 """
-# Keyed on the ids AND this group's reason only. No open-state or pin re-check (the
-# forecast sweep settles quarantined open rows), so the reversal stays exact.
+# Keyed on the ids AND this group's reason, on rows this script could have written (quarantined,
+# not backtest). No open-state or pin re-check (the forecast sweep settles quarantined open
+# rows), so the reversal stays exact.
 _RESTORE_SQL = """
 UPDATE alpha_event_ledger
    SET quarantined = FALSE, quarantine_reason = NULL
  WHERE prediction_id::text = ANY(%s)
    AND domain = %s AND contract_id = %s AND quarantine_reason = %s
+   AND COALESCE(quarantined, FALSE) AND NOT COALESCE(is_backtest, FALSE)
 """
 
 
@@ -196,6 +207,16 @@ def load_pins(path: Path) -> Pins:
     return Pins(cutoff=cutoff, contracts=contracts)
 
 
+def cutoff_too_recent(cutoff: datetime, now: datetime) -> str | None:
+    """Why ``cutoff`` is closer than MIN_CUTOFF_AGE to the server's ``now()``, or None."""
+    if cutoff > now - MIN_CUTOFF_AGE:
+        return (
+            f"cutoff {cutoff.isoformat()} is not {MIN_CUTOFF_AGE} before the server's "
+            f"now() {now.isoformat()}"
+        )
+    return None
+
+
 def baseline_problems(pins: Pins, baseline: Pins) -> list[str]:
     """A re-pin may only ADD rows to the committed baseline, at a cutoff no earlier."""
     problems = []
@@ -247,7 +268,14 @@ def plan(rows: Sequence[Sequence[Any]], pins: Pins) -> dict[str, list[Any]]:
         out["other_reason"].extend(
             (str(r[0]), f"quarantined={bool(r[3])} reason={r[4]!r}")
             for r in found
-            if not (not r[3] and r[4] is None) and not (r[3] and r[4] == reason)
+            if r[3] and r[4] != reason
+        )
+        # Not quarantined, yet a reason is set: the UPDATE (which requires a NULL reason)
+        # would leave it clean while the run reported APPLIED. Refuse instead.
+        out["broken"].extend(
+            (cid, f"row {r[0]} is unquarantined but carries a reason: {r[4]!r}")
+            for r in found
+            if not r[3] and r[4] is not None
         )
     return out
 
@@ -295,6 +323,10 @@ def run(db: Any, *, apply: bool, pins: Pins, baseline: Pins) -> int:
         print(f"  BROKEN pins: {why}")
     if problems:
         print("REFUSED: the pins drop or predate the committed baseline; nothing written.")
+        return 1
+    too_recent = cutoff_too_recent(pins.cutoff, db.fetch_one("SELECT now()")[0])
+    if too_recent:
+        print(f"REFUSED: {too_recent}; nothing written.")
         return 1
     for cid, ids in sorted(pins.contracts.items()):
         added = len(ids - baseline.contracts.get(cid, frozenset()))
@@ -344,13 +376,20 @@ def run(db: Any, *, apply: bool, pins: Pins, baseline: Pins) -> int:
 
 
 def plan_restore(rows: Sequence[Sequence[Any]]) -> dict[str, list[Any]]:
-    """Group the rows carrying this script's reasons; a reason on the wrong series refuses."""
+    """Group the rows carrying this script's reasons. A row this script could not have
+    written refuses: a reason on the wrong series, a backtest row, or an unquarantined row."""
     out: dict[str, list[Any]] = {"restore": [], "broken": []}
     by_cid: dict[str, list[str]] = {}
     for r in sorted(rows, key=lambda r: str(r[0])):
         pid, cid = str(r[0]), str(r[1])
         if r[3] != reason_for(cid):
             out["broken"].append((cid, f"row {pid} carries the other group's reason"))
+            continue
+        if r[4]:
+            out["broken"].append((cid, f"row {pid} is a backtest row"))
+            continue
+        if not r[2]:
+            out["broken"].append((cid, f"row {pid} carries the reason unquarantined"))
             continue
         by_cid.setdefault(cid, []).append(pid)
     out["restore"] = [(cid, reason_for(cid), ids) for cid, ids in sorted(by_cid.items())]
@@ -393,11 +432,9 @@ def restore(db: Any, *, apply: bool) -> int:
 def measure(db: Any, *, cutoff: datetime, out: Path) -> int:
     """READ-ONLY: write a pin file of the in-scope rows created at or before ``cutoff``."""
     now = db.fetch_one("SELECT now()")[0]
-    if cutoff > now - MIN_CUTOFF_AGE:
-        print(
-            f"REFUSED: cutoff {cutoff.isoformat()} is not {MIN_CUTOFF_AGE} before the "
-            f"server's now() {now.isoformat()}; nothing written."
-        )
+    too_recent = cutoff_too_recent(cutoff, now)
+    if too_recent:
+        print(f"REFUSED: {too_recent}; nothing written.")
         return 1
     if out.exists():
         print(f"REFUSED: {out} exists; nothing written.")

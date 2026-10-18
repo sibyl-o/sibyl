@@ -263,3 +263,54 @@ def test_an_uncommitted_pre_cutoff_insert_refuses_the_apply(
     assert all(v == (False, None) for v in _state(db, ids["in"]).values())
     assert _state(db, [late]) == {late: (False, None)}
     assert M.main([]) == 1
+
+
+def test_a_session_a_non_superuser_cannot_see_still_refuses(db):
+    """A3 (E3): to a role without pg_read_all_stats, every other session's backend_type,
+    state and xact_start read NULL, so ``backend_type = 'client backend'`` dropped an open
+    pre-cutoff transaction before ``state IS NULL`` could refuse it."""
+    import psycopg2
+
+    role = f"itest_econ_2593_{uuid.uuid4().hex[:8]}"
+    password = uuid.uuid4().hex
+    with db.transaction() as admin:
+        with admin.cursor() as cur:
+            cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            if not cur.fetchone()[0]:
+                pytest.skip("needs a superuser to create the non-superuser role")
+            cur.execute(f"CREATE ROLE {role} LOGIN NOSUPERUSER PASSWORD %s", (password,))
+            params = admin.get_dsn_parameters()
+    try:
+        with db.transaction() as old:
+            with old.cursor() as cur:
+                cur.execute("SELECT pg_backend_pid(), now()")
+                old_pid, began = cur.fetchone()
+                cutoff = began + timedelta(milliseconds=1)
+                low = psycopg2.connect(
+                    host=params["host"],
+                    port=params["port"],
+                    dbname=params["dbname"],
+                    user=role,
+                    password=password,
+                )
+                try:
+                    with low.cursor() as lcur:
+                        lcur.execute(
+                            "SELECT pg_has_role(current_user, 'pg_read_all_stats', 'USAGE')"
+                        )
+                        assert lcur.fetchone()[0] is False
+                        lcur.execute(
+                            "SELECT backend_type, state, xact_start FROM pg_stat_activity "
+                            "WHERE pid = %s",
+                            (old_pid,),
+                        )
+                        assert lcur.fetchone() == (None, None, None)  # the E3 shape
+                        lcur.execute(M._OLD_XACT_SQL, (cutoff,))
+                        pids = [r[0] for r in lcur.fetchall()]
+                finally:
+                    low.close()
+        assert old_pid in pids  # was []: the guard never fired for this role
+    finally:
+        with db.transaction() as admin:
+            with admin.cursor() as cur:
+                cur.execute(f"DROP ROLE IF EXISTS {role}")

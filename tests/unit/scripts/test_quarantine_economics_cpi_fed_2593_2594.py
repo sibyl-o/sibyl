@@ -23,6 +23,7 @@ SCRIPT = (
 def _mod() -> Any:
     name = "quarantine_economics_cpi_fed_2593_2594"
     spec = importlib.util.spec_from_file_location(name, SCRIPT)
+    assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     try:
@@ -215,8 +216,34 @@ def test_ours_is_skipped_and_any_other_state_is_left_alone():
     )
     p = M.plan(rows, _pins(rows))
     assert p["already"] == ["a"]
-    assert [pid for pid, _w in p["other_reason"]] == ["b", "c", "d"]
+    assert [pid for pid, _w in p["other_reason"]] == ["b", "c"]
+    # A1 (adjudication r1): an UNquarantined row that carries a reason is a half-state no
+    # pass of this script can write or skip; it refuses instead of being reported.
+    assert p["broken"] == [(CPI, "row d is unquarantined but carries a reason: 'stale reason'")]
     assert p["quarantine"] == [(CPI, M.REASON_CPI, [f"{CPI}-0000", f"{CPI}-0001"])]
+
+
+@pytest.mark.parametrize("reason", ["stale reason", M.REASON_CPI, M.REASON_FED, ""])
+def test_an_unquarantined_row_with_any_reason_is_broken(reason):
+    rows = _clean() + [_row("d", CPI, quar=False, reason=reason)]
+    p = M.plan(rows, _pins(rows))
+    assert [c for c, _w in p["broken"]] == [CPI]
+    assert p["other_reason"] == []
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        (True, "another reason"),
+        (True, M.REASON_FED),
+        (True, None),
+    ],
+)
+def test_a_quarantined_row_in_another_state_stays_report_only(state):
+    # Must-survive control for A1: an already-quarantined row is never broken.
+    rows = _clean() + [_row("b", CPI, quar=state[0], reason=state[1])]
+    p = M.plan(rows, _pins(rows))
+    assert p["broken"] == [] and [pid for pid, _w in p["other_reason"]] == ["b"]
 
 
 # --- pin files --------------------------------------------------------------------------
@@ -322,8 +349,10 @@ class _Cursor:
 
 
 class _DB:
-    def __init__(self, rows, locked_rows=None):
+    def __init__(self, rows, locked_rows=None, now=CUTOFF + timedelta(hours=1)):
         self.rows = rows
+        self.now = now
+        self.reads = 0
         self.locked_rows = rows if locked_rows is None else locked_rows
         self.calls: list[str] = []
         self.updated: list[tuple[str, int]] = []
@@ -335,7 +364,12 @@ class _DB:
         self.params: list[Any] = []
 
     def fetch_all(self, _sql, _params):
+        self.reads += 1
         return self.rows
+
+    def fetch_one(self, sql, _params=None):
+        assert " ".join(sql.split()) == "SELECT now()", sql
+        return (self.now,)
 
     @contextmanager
     def transaction(self):
@@ -385,6 +419,46 @@ def test_pins_that_drop_a_baseline_row_refuse_before_reading_the_database():
     fewer = M.Pins(CUTOFF, {**base.contracts, CPI: frozenset(list(base.contracts[CPI])[:2])})
     assert _run(db, apply=True, pins=fewer, baseline=base) == 1
     assert db.updated == []
+
+
+def test_apply_refuses_an_unquarantined_row_that_carries_a_reason(capsys):
+    # A1 (E1): this printed "APPLIED: quarantined 7 row(s)." with rc 0 and left row d clean.
+    rows = _clean() + [_row("d", CPI, quar=False, reason="stale reason")]
+    db = _DB(rows)
+    assert _run(db, apply=True, pins=_pins(rows)) == 1
+    assert db.updated == [] and db.calls == []
+    out = capsys.readouterr().out
+    assert "REFUSED" in out and "APPLIED" not in out
+
+
+@pytest.mark.parametrize(
+    ("age", "rc"),
+    [
+        (timedelta(seconds=60), 0),  # exactly MIN_CUTOFF_AGE old: accepted
+        (timedelta(seconds=59, microseconds=999000), 1),
+        (timedelta(0), 1),
+        (-timedelta(hours=1), 1),  # a cutoff in the future
+    ],
+)
+@pytest.mark.parametrize("apply", [False, True])
+def test_run_refuses_a_cutoff_younger_than_min_cutoff_age(capsys, age, rc, apply):
+    # A4: a hand-built pin with a future or < 60s-old cutoff gave APPLIED.
+    db = _DB(_clean(), now=CUTOFF + age)
+    assert _run(db, apply=apply) == rc
+    if rc:
+        assert db.reads == 0 and db.calls == [] and db.updated == []
+        assert "is not 0:01:00 before the server's now()" in capsys.readouterr().out
+    else:
+        assert db.reads == 1
+        assert db.updated == ([("q", 3), ("q", 4)] if apply else [])
+
+
+def test_run_checks_the_age_of_the_re_pin_cutoff_not_the_baselines():
+    base = _pins(_clean())
+    later = M.Pins(CUTOFF + timedelta(hours=1), base.contracts)
+    db = _DB(_clean(), now=later.cutoff + timedelta(seconds=30))
+    assert M.run(db, apply=True, pins=later, baseline=base) == 1
+    assert db.reads == 0 and db.updated == []
 
 
 def test_apply_refuses_when_an_update_touches_fewer_rows_than_planned():
@@ -448,7 +522,8 @@ def test_the_write_time_sql_waits_out_writers_and_names_every_old_transaction():
         "FROM pg_stat_activity",
         "pid <> pg_backend_pid()",
         "datname = current_database()",
-        "backend_type = 'client backend'",
+        # A3 (E3): a role that cannot see a session reads its backend_type as NULL too.
+        "AND (backend_type = 'client backend' OR backend_type IS NULL)",
         "xact_start <= %s",
         "state IS NULL",  # a session this role may not see is not proven idle
     ):
@@ -457,15 +532,33 @@ def test_the_write_time_sql_waits_out_writers_and_names_every_old_transaction():
 
 def test_the_procedure_makes_the_rerun_and_verify_required_steps():
     doc = " ".join(M.__doc__.split())
-    assert "REQUIRED" in doc and "verify_quar.sh" in doc
+    assert "REQUIRED" in doc and "run the read-only scripts/" + VERIFY.name in doc
+    assert "verify_quar.sh" not in doc  # the uncommitted handoff name
     assert "the FOR UPDATE re-plan catches the rest" not in SCRIPT.read_text()
+
+
+VERIFY = SCRIPT.with_name("verify_quarantine_economics_cpi_fed_2593_2594.sh")
+
+
+def test_the_required_verify_script_is_in_the_repo_read_only_and_on_the_same_scope():
+    # A6 (E5): the docstring made verify_quar.sh REQUIRED while it lived only in a
+    # gitignored handoff directory.
+    text = VERIFY.read_text()
+    sql = text.upper()
+    for verb in ("UPDATE ", "INSERT ", "DELETE ", "TRUNCATE", "ALTER ", "DROP "):
+        assert verb not in sql, verb
+    assert f"contract_id ~ '{M.CPI_PATTERN}'" in text
+    assert f"contract_id ~ '{M.FED_PATTERN}'" in text
+    assert "NOT COALESCE(is_backtest,false)" in text
+    assert "LIKE 'economics #2593/#2594: %'" in text
 
 
 # --- restore ----------------------------------------------------------------------------
 
 
 def _ours():
-    return [(r[0], r[1], True, M.reason_for(r[1])) for r in _clean()]
+    # (prediction_id, contract_id, quarantined, reason, is_backtest)
+    return [(r[0], r[1], True, M.reason_for(r[1]), False) for r in _clean()]
 
 
 def test_restore_dry_run_writes_nothing():
@@ -481,10 +574,34 @@ def test_restore_reverses_every_row_by_reason_settled_or_not():
 
 
 def test_restore_refuses_a_reason_on_the_wrong_series():
-    rows = _ours() + [("x", CPI, True, M.REASON_FED)]
+    rows = _ours() + [("x", CPI, True, M.REASON_FED, False)]
     db = _DB(rows)
     assert M.restore(db, apply=True) == 1
     assert db.updated == []
+
+
+@pytest.mark.parametrize(
+    ("row", "why"),
+    [
+        (("bt", CPI, True, M.REASON_CPI, True), "row bt is a backtest row"),
+        (("half", CPI, False, M.REASON_CPI, False), "row half carries the reason unquarantined"),
+    ],
+)
+def test_restore_refuses_a_row_this_script_could_not_have_written(capsys, row, why):
+    # A2 (E2): restore counted and cleared a row that was never quarantined, and a backtest
+    # row carrying the reason (_QUARANTINE_SQL can write neither).
+    db = _DB(_ours() + [row])
+    assert M.plan_restore(_ours() + [row])["broken"] == [(CPI, why)]
+    assert M.restore(db, apply=True) == 1
+    assert db.updated == [] and db.calls == []
+    assert "REFUSED" in capsys.readouterr().out
+
+
+def test_the_restore_sql_reads_and_re_asserts_quarantined_and_not_backtest():
+    check = " ".join(M._RESTORE_CHECK_SQL.split())
+    assert "COALESCE(quarantined, FALSE), quarantine_reason, COALESCE(is_backtest, FALSE)" in check
+    sql = " ".join(M._RESTORE_SQL.split())
+    assert "AND COALESCE(quarantined, FALSE) AND NOT COALESCE(is_backtest, FALSE)" in sql
 
 
 def test_restore_refuses_when_the_locked_plan_differs():
@@ -517,13 +634,8 @@ def test_the_quarantine_sql_re_asserts_scope_cutoff_and_empty_state():
 # --- measure ----------------------------------------------------------------------------
 
 
-class _MeasureDB(_DB):
-    def __init__(self, rows, now):
-        super().__init__(rows)
-        self.now = now
-
-    def fetch_one(self, _sql):
-        return (self.now,)
+def _MeasureDB(rows, now):  # noqa: N802
+    return _DB(rows, now=now)
 
 
 def test_measure_writes_a_pin_file_that_loads_and_excludes_late_rows(tmp_path):
@@ -539,6 +651,28 @@ def test_measure_refuses_a_cutoff_too_close_to_now(tmp_path):
     db = _MeasureDB(_clean(), now=CUTOFF + timedelta(seconds=30))
     assert M.measure(db, cutoff=CUTOFF, out=tmp_path / "p.json") == 1
     assert not (tmp_path / "p.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("age", "rc"),
+    [
+        (timedelta(seconds=60), 0),  # A5: exactly MIN_CUTOFF_AGE old is accepted
+        (timedelta(seconds=59, microseconds=999000), 1),
+    ],
+)
+def test_measure_pins_the_cutoff_age_from_both_sides(tmp_path, age, rc):
+    out = tmp_path / "p.json"
+    db = _MeasureDB(_clean(), now=CUTOFF + age)
+    assert M.measure(db, cutoff=CUTOFF, out=out) == rc
+    assert out.exists() == (rc == 0)
+
+
+def test_measure_pins_a_row_created_exactly_at_the_cutoff(tmp_path):
+    # A5: measure's ``created_at <= cutoff`` from the equal side.
+    rows = _clean() + [_row("edge", FED, created=CUTOFF)]
+    out = tmp_path / "pins.json"
+    assert M.measure(_MeasureDB(rows, now=CUTOFF + timedelta(hours=1)), cutoff=CUTOFF, out=out) == 0
+    assert "edge" in M.load_pins(out).contracts[FED]
 
 
 def test_measure_never_overwrites(tmp_path):
