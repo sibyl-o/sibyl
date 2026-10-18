@@ -209,24 +209,44 @@ def section_fills(data_dir: Path, date: str, *, limit: int = 5) -> list[str]:
     return _bullet(out, "no fill reviews")
 
 
+# Post-flight outcomes the brief does not mention (#2592 panel row 1).
+_QUIET_POSTFLIGHT_OUTCOMES = frozenset({"ok", "not_run"})
+
+
+def _is_legacy_complete(summ: dict[str, Any], n_aborted: int) -> bool:
+    """A pre-#2578 run_summary (no ``status``) that provably reviewed every unit.
+
+    Nothing aborted and ``units_reviewed == units_total > 0``. A legacy row with
+    aborts, or missing either count, still shows as ``status=unknown``.
+    """
+    if "status" in summ or n_aborted:
+        return False
+    total, reviewed = summ.get("units_total"), summ.get("units_reviewed")
+    return isinstance(total, int) and total > 0 and reviewed == total
+
+
 def _log_review_coverage(rows: list[dict[str, Any]], *, label: str = "") -> list[str]:
     """One line per run_summary of a log review that was not complete (#2578).
 
     A partial review exits 0, so the unit is no longer red; this line is where
-    the not-reviewed count stays visible. ``label`` names the run when it is not
-    the brief's own date.
+    the not-reviewed count stays visible. ``label`` names the run (its date).
+    A ``postflight_outcome`` other than ok / not_run is shown; rows written
+    before that field existed fall back to ``postflight_reason``.
     """
     coverage: list[str] = []
     for summ in (r for r in rows if r.get("type") == "run_summary"):
         n_aborted = int(summ.get("units_aborted") or 0)
+        if _is_legacy_complete(summ, n_aborted):
+            continue
         status = summ.get("status") or "unknown"
         if n_aborted or status != "complete":
+            postflight = summ.get("postflight_outcome") or summ.get("postflight_reason")
+            loud_postflight = bool(postflight) and postflight not in _QUIET_POSTFLIGHT_OUTCOMES
             reasons_list = [str(x) for x in summ.get("aborted_reasons") or []]
             if not reasons_list and summ.get("failure_reason"):
                 reasons_list = [str(summ["failure_reason"])]
             reasons = ",".join(reasons_list) or "none"
-            postflight = summ.get("postflight_reason")
-            extra = f", postflight={postflight}" if postflight else ""
+            extra = f", postflight={postflight}" if loud_postflight else ""
             coverage.append(
                 f"**log review coverage{label}**: {n_aborted} of "
                 f"{summ.get('units_total', '?')} unit(s) not reviewed "
@@ -238,9 +258,15 @@ def _log_review_coverage(rows: list[dict[str, Any]], *, label: str = "") -> list
 def latest_log_review_coverage(data_dir: Path, now: datetime, dates: list[str]) -> list[str]:
     """Coverage of the run that wrote today's (UTC) report, when not in ``dates``.
 
-    The brief covers yesterday's UTC files, but the log review runs the same UTC
-    morning before the brief. Without this, a partial run (exit 0, unit green)
-    would first reach the brief ~27h after it ran.
+    The brief covers yesterday's UTC files, but the log review writes today's
+    UTC file the same morning. The brief does not race it: its unit is ordered
+    ``After=`` the log review (deploy/systemd/sibyl-operator-brief.service:3),
+    so a start queued while the review runs waits for the oneshot to finish.
+    On a full-budget night the brief therefore arrives later than its 12:00Z
+    timer, up to about 12:20Z under EDT and 13:20Z under EST (the soft budget;
+    the hard kill bounds it at about 12:50Z / 13:50Z). Without this, a
+    partial run (exit 0, unit green) would first reach the brief ~27h after it
+    ran.
     """
     from sibyl.civil import Basis, civil_day
 
@@ -257,7 +283,7 @@ def section_log_anomalies(data_dir: Path, date: str, *, limit: int = 5) -> list[
     rows = [r for r in all_rows if r.get("service") and r.get("service") != "__meta__"]
     # #2578: shown here, where a high anomaly score (which wins the headline)
     # cannot hide it.
-    coverage = _log_review_coverage(all_rows)
+    coverage = _log_review_coverage(all_rows, label=f" ({date})")
     if not rows:
         if coverage:
             return _bullet(coverage, "")
@@ -671,13 +697,9 @@ def build_brief_struct(
     anomalies = _multi_day(section_log_anomalies, data_dir, dates)
     latest_coverage = latest_log_review_coverage(data_dir, now, dates)
     if latest_coverage:
-        # Drop a lone "no anomalies" placeholder: the latest run is real content.
-        real = [
-            ln
-            for ln in anomalies
-            if not (ln.strip().startswith("- _") and ln.strip().endswith("_"))
-        ]
-        anomalies = _bullet(latest_coverage, "") + real
+        # Prepend, dropping nothing: an in-range day's "no overnight log review"
+        # placeholder is still true of that day (#2592 panel row 9).
+        anomalies = _bullet(latest_coverage, "") + anomalies
     sections.append(("Anomalies", anomalies))
     sections.append(("Top Debate Verdicts", _multi_day(section_debate_verdicts, data_dir, dates)))
 

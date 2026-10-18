@@ -864,6 +864,7 @@ class _TailDeathClient:
 
         self.calls = 0
         self.probes: list[str] = []
+        self.probe_kwargs: list[dict[str, Any]] = []
         self._verdicts = list(verdicts)
         outer = self
 
@@ -883,8 +884,9 @@ class _TailDeathClient:
 
         self.messages = _Proxy()
 
-    def check_available(self, *, model: str) -> Any:
+    def check_available(self, *, model: str, **kw: Any) -> Any:
         self.probes.append(model)
+        self.probe_kwargs.append(kw)
         verdict = self._verdicts.pop(0) if self._verdicts else None
         if isinstance(verdict, Exception):
             raise verdict
@@ -1011,16 +1013,284 @@ def test_main_partial_names_the_count_on_stderr(log_review_mod, tmp_path) -> Non
     assert "partial" in result.stderr
 
 
-def test_lookback_covers_the_longest_gap_between_runs() -> None:
-    # verify-deploy LOW-2: a timer in America/New_York fires 25h apart on the
-    # night DST ends; a 24h lookback leaves an hour of logs never reviewed.
-    import re
-
+def _timer_and_service() -> tuple[str, str]:
     deploy = Path(__file__).resolve().parents[3] / "deploy" / "systemd"
     timer = (deploy / "sibyl-overnight-log-review.timer").read_text(encoding="utf-8")
     service = (deploy / "sibyl-overnight-log-review.service").read_text(encoding="utf-8")
+    return timer, service
+
+
+def test_lookback_covers_the_longest_gap_between_runs() -> None:
+    # verify-deploy LOW-2: a timer in America/New_York fires 25h apart on the
+    # night DST ends; a 24h lookback leaves an hour of logs never reviewed.
+    # Panel round 1 row 8: RandomizedDelaySec adds up to its bound on top
+    # (gap = 25h + d2 - d1, each d in [0, RandomizedDelaySec]).
+    import re
+
+    timer, service = _timer_and_service()
     (calendar,) = re.findall(r"^OnCalendar=(.+)$", timer, flags=re.M)
+    delays = re.findall(r"^RandomizedDelaySec=(\d+)s?$", timer, flags=re.M)
+    assert len(delays) <= 1, delays
+    delay_s = int(delays[0]) if delays else 0
     m = re.search(r'--since "(\d+) hours ago"', service)
     assert m, "ExecStart must pass --since as 'N hours ago'"
-    needed = 24 if calendar.strip().endswith("UTC") else 25
-    assert int(m.group(1)) >= needed, (calendar, m.group(0))
+    base_h = 24 if calendar.strip().endswith("UTC") else 25
+    needed_s = base_h * 3600 + delay_s
+    assert int(m.group(1)) * 3600 >= needed_s, (calendar, delay_s, m.group(0))
+
+
+# ---------------------------------------------------------------------------
+# Fold of panel round 1 (ADJUDICATION.md). Each test below failed on e64ace854.
+# ---------------------------------------------------------------------------
+
+
+def test_script_since_default_matches_the_unit(log_review_mod) -> None:
+    # Row 7: the script default and its docs said 24h while the unit passed 25h.
+    import inspect
+    import re
+
+    _, service = _timer_and_service()
+    m = re.search(r'--since "([^"]+)"', service)
+    assert m
+    unit_since = m.group(1)
+    assert inspect.signature(log_review_mod.run_log_review).parameters["since"].default == (
+        unit_since
+    )
+    assert inspect.signature(log_review_mod.main).parameters["since"].default.default == (
+        unit_since
+    )
+    assert f'[--since "{unit_since}"]' in (log_review_mod.__doc__ or "")
+
+
+@pytest.fixture
+def sleeps(log_review_mod) -> list[float]:
+    """Records the post-flight retry waits instead of sleeping."""
+    calls: list[float] = []
+    with patch.object(log_review_mod, "_postflight_sleep", calls.append):
+        yield calls
+
+
+def _probe_timeout() -> Exception:
+    from sibyl.llm.local_client import ProbeTimeout
+
+    return ProbeTimeout("Ollama /api/tags probe timed out (ReadTimeout)")
+
+
+def test_postflight_two_timeouts_are_backend_unresponsive_and_fail(
+    log_review_mod, tmp_path, sleeps
+) -> None:
+    # Row 1: the probe runs after the serial batch, so a timeout on it means a
+    # hung server. One retry after a wait; two timeouts in a row fail the run.
+    client = _TailDeathClient(ok_first=16, verdicts=[None, _probe_timeout(), _probe_timeout()])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == 2, result.output
+    summary = _summary(tmp_path)
+    assert summary["postflight_reason"] == "backend_unresponsive"
+    assert summary["postflight_outcome"] == "backend_unresponsive"
+    assert summary["status"] == "failed"
+    assert len(client.probes) == 3  # pre-flight + post-flight + exactly one retry
+    assert sleeps == [log_review_mod.POSTFLIGHT_RETRY_WAIT_S]
+    assert log_review_mod.POSTFLIGHT_RETRY_WAIT_S == 30.0
+
+
+@pytest.mark.parametrize(
+    ("retry_verdict", "outcome", "expected_exit"),
+    [
+        (None, "ok", 0),
+        ("down", "backend_down", 2),
+        (RuntimeError("probe blew up"), "inconclusive:raised", 0),
+        ("legacy-string-verdict", "inconclusive:unstructured", 0),
+    ],
+)
+def test_postflight_one_timeout_then_the_retry_decides(
+    log_review_mod, tmp_path, sleeps, retry_verdict, outcome, expected_exit
+) -> None:
+    # Must-survive: a single timeout is not unresponsive; the retry's verdict
+    # is classified like a first answer would be.
+    from types import SimpleNamespace
+
+    if retry_verdict == "down":
+        retry_verdict = SimpleNamespace(reason="backend_down", message="refused")
+    client = _TailDeathClient(ok_first=16, verdicts=[None, _probe_timeout(), retry_verdict])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == expected_exit, result.output
+    summary = _summary(tmp_path)
+    assert summary["postflight_outcome"] == outcome
+    assert len(client.probes) == 3
+    assert sleeps == [30.0]
+
+
+@pytest.mark.parametrize(
+    ("verdict", "outcome", "reason"),
+    [
+        (None, "ok", None),
+        (RuntimeError("probe blew up"), "inconclusive:raised", None),
+        ("legacy-string-verdict", "inconclusive:unstructured", None),
+        ("down", "backend_down", "backend_down"),
+    ],
+)
+def test_postflight_outcome_is_recorded_without_a_retry(
+    log_review_mod, tmp_path, sleeps, verdict, outcome, reason
+) -> None:
+    # Row 1: every probe outcome is recorded; only a timeout retries.
+    from types import SimpleNamespace
+
+    if verdict == "down":
+        verdict = SimpleNamespace(reason="backend_down", message="refused")
+    client = _TailDeathClient(ok_first=16, verdicts=[None, verdict])
+    _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    summary = _summary(tmp_path)
+    assert summary["postflight_outcome"] == outcome
+    assert summary["postflight_reason"] == reason
+    assert len(client.probes) == 2
+    assert sleeps == []
+
+
+def test_postflight_asks_for_timeouts_but_the_preflight_does_not(
+    log_review_mod, tmp_path, sleeps
+) -> None:
+    # Row 1: the pre-flight (#1851) contract is unchanged: run_batch never asks
+    # the probe to raise on a timeout; only the post-flight does.
+    client = _TailDeathClient(ok_first=16, verdicts=[None, None])
+    _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert client.probe_kwargs == [{}, {"raise_on_timeout": True}]
+
+
+def test_clean_run_records_postflight_not_run(log_review_mod, tmp_path) -> None:
+    client = _TailDeathClient(ok_first=99, verdicts=[None])
+    _invoke_real_runner(log_review_mod, tmp_path, client, 6)
+    assert _summary(tmp_path)["postflight_outcome"] == "not_run"
+
+
+@pytest.mark.parametrize("journal", ["", "2026-10-18T05:00:01+00:00 gmk sshd[9]: login\n"])
+def test_zero_unit_run_records_postflight_not_run(log_review_mod, tmp_path, journal) -> None:
+    from typer.testing import CliRunner
+
+    with patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal):
+        CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path)])
+    assert _summary(tmp_path)["postflight_outcome"] == "not_run"
+
+
+class _ProbeOnlyClient:
+    """A client for the fake run_batch: only the post-flight probe is real."""
+
+    def __init__(self, verdicts: list[Any]) -> None:
+        self.probes = 0
+        self._verdicts = list(verdicts)
+
+    def check_available(self, *, model: str, **_kw: Any) -> Any:
+        self.probes += 1
+        return self._verdicts.pop(0) if self._verdicts else None
+
+
+def _invoke_fake_batch(log_review_mod, tmp_path: Path, outcomes: list[str], client: Any):
+    from typer.testing import CliRunner
+
+    journal = _journal_n(len(outcomes))
+    with (
+        patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal),
+        patch("sibyl.llm.batch_jobs.run_batch", _fake_run_batch(outcomes)),
+        patch("sibyl.llm.factory.get_llm_client", lambda *a, **kw: client),
+        patch.object(log_review_mod, "_post_webhook", lambda u, p: True),
+        patch.object(log_review_mod, "_postflight_sleep", lambda s: None),
+    ):
+        return CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path)])
+
+
+@pytest.mark.parametrize("kind", ["parse_error", "time_budget", "llm_error"])
+def test_postflight_probes_on_any_aborted_row(log_review_mod, tmp_path, kind) -> None:
+    # Row 2: a parse_error (or time_budget) tail never probed; the backend that
+    # died behind it passed.
+    from types import SimpleNamespace
+
+    client = _ProbeOnlyClient([SimpleNamespace(reason="backend_down", message="refused")])
+    result = _invoke_fake_batch(log_review_mod, tmp_path, _outcomes(ok=8, **{kind: 2}), client)
+    assert client.probes == 1
+    assert result.exit_code == 2, result.output
+    assert _summary(tmp_path)["postflight_reason"] == "backend_down"
+
+
+@pytest.mark.parametrize("down", ["backend_down", "model_missing"])
+def test_postflight_skipped_when_a_backend_reason_is_recorded(
+    log_review_mod, tmp_path, down
+) -> None:
+    # Must-survive: the run already fails on the recorded reason.
+    client = _ProbeOnlyClient([None])
+    result = _invoke_fake_batch(log_review_mod, tmp_path, _outcomes(ok=8, **{down: 2}), client)
+    assert client.probes == 0
+    assert result.exit_code == 2
+    assert _summary(tmp_path)["postflight_outcome"] == "not_run"
+
+
+def test_postflight_skipped_on_a_clean_run(log_review_mod, tmp_path) -> None:
+    client = _ProbeOnlyClient([None])
+    result = _invoke_fake_batch(log_review_mod, tmp_path, _outcomes(ok=10), client)
+    assert client.probes == 0
+    assert result.exit_code == 0
+
+
+@pytest.mark.parametrize("reason", ["aborted", "None", "backend_unresponsive", "rate_limited"])
+def test_unknown_abort_reason_fails_whatever_the_coverage(log_review_mod, reason) -> None:
+    # Row 3: the consumer is an allowlist. 9 of 10 reviewed, one unknown reason.
+    status = log_review_mod._coverage_status(
+        units_total=10, units_reviewed=9, aborted_reasons=[reason], coverage_floor=0.5
+    )
+    assert status == "failed"
+
+
+@pytest.mark.parametrize("reason", ["llm_error", "parse_error", "time_budget"])
+@pytest.mark.parametrize("reviewed", [5, 9])
+def test_each_benign_abort_reason_above_the_floor_is_partial(
+    log_review_mod, reason, reviewed
+) -> None:
+    # Must-survive for row 3: every allowlisted reason, at and above the floor.
+    status = log_review_mod._coverage_status(
+        units_total=10, units_reviewed=reviewed, aborted_reasons=[reason], coverage_floor=0.5
+    )
+    assert status == "partial"
+
+
+def test_benign_abort_reasons_are_exactly_the_runner_s_soft_reasons(log_review_mod) -> None:
+    assert log_review_mod.BENIGN_ABORT_REASONS == frozenset(
+        {"llm_error", "parse_error", "time_budget"}
+    )
+
+
+@pytest.mark.parametrize(
+    ("postflight", "expected"),
+    [
+        ("backend_unresponsive", "failed"),
+        ("backend_down", "failed"),
+        ("model_missing", "failed"),
+        (None, "partial"),
+    ],
+)
+def test_postflight_failing_reasons(log_review_mod, postflight, expected) -> None:
+    status = log_review_mod._coverage_status(
+        units_total=10,
+        units_reviewed=9,
+        aborted_reasons=["llm_error"],
+        coverage_floor=0.5,
+        postflight_reason=postflight,
+    )
+    assert status == expected
+
+
+@pytest.mark.parametrize(
+    ("journal", "reason"),
+    [
+        ("", "no_journal_output"),
+        ("2026-10-18T05:00:01+00:00 gmk sshd[9]: login\n", "no_sibyl_units"),
+    ],
+)
+def test_zero_unit_failure_names_its_reason_on_stderr(
+    log_review_mod, tmp_path, journal, reason
+) -> None:
+    # Row 11: "0 unit(s) not reviewed" said nothing about why.
+    from typer.testing import CliRunner
+
+    with patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal):
+        result = CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path)])
+    assert result.exit_code == 2
+    assert reason in result.stderr
+    assert "0 unit(s) not reviewed" not in result.stderr

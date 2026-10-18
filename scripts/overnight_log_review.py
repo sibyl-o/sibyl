@@ -2,8 +2,8 @@
 """Overnight log review — LLM-powered anomaly scan of yesterday's systemd logs.
 
 Runs at 04:45 America/New_York daily on the GMK box, after the 01:00-04:30
-batch window (#2578). Grabs the last 24h of logs from
-every ``sibyl-*`` unit via ``journalctl``, chunks them by service, and
+batch window (#2578). Grabs the last 26h of logs (``--since``; see the
+unit for why 26h) from every ``sibyl-*`` unit via ``journalctl``, chunks them by service, and
 feeds each chunk to the local CPU-only Ollama (llama3.1:8b) through ``run_batch``. Each
 chunk's output is a JSON object with an ``anomaly_score`` (0-100) and a
 short action recommendation. Results are written to
@@ -29,18 +29,25 @@ The report, with its ``run_summary`` row, is always written first:
   than half were reviewed"), and the backend was not declared down.
 * ``failed``: exit 2, with the same line at ERROR. This covers three cases.
   Zero units reviewed, which includes an empty journal or one with no sibyl-*
-  lines. Reviewed share below the floor. Or ``backend_down`` / ``model_missing``
-  in the abort reasons (pre-flight or circuit breaker), whatever the ratio.
-  When any unit ended ``llm_error`` the run re-probes the backend after the
-  batch (the same structured ``check_available`` verdict as the pre-flight):
-  a backend that died in the last few units, too late for the 5-in-a-row
-  breaker, fails as ``postflight_reason=backend_down``. A streak of
-  ``llm_error`` timeouts against a backend that still answers the probe (or
-  times out on it, which the pre-flight contract calls inconclusive) only
-  lowers the coverage.
+  lines. Reviewed share below the floor. Or any abort reason outside
+  ``BENIGN_ABORT_REASONS`` (``llm_error``, ``parse_error``, ``time_budget``),
+  whatever the ratio: ``backend_down`` / ``model_missing`` from the pre-flight
+  or circuit breaker, and any reason this script does not know.
+
+Post-flight probe. When any unit was not reviewed and no backend reason is
+recorded yet, the run re-probes the backend after the batch with the same
+structured ``check_available`` verdict as the pre-flight. A backend that died in
+the last few units, too late for the 5-in-a-row breaker, fails as
+``postflight_reason=backend_down``. Unlike the pre-flight (#1851), a probe
+timeout here is not inconclusive: the batch is over, so a timeout means a hung
+server. It is retried once after ``POSTFLIGHT_RETRY_WAIT_S``; two in a row fail
+as ``postflight_reason=backend_unresponsive``. Every run_summary records a
+``postflight_outcome``: ``not_run``, ``ok``, ``inconclusive:raised``,
+``inconclusive:unstructured``, or the failing reason. The operator brief shows
+any outcome other than ``ok`` / ``not_run``.
 
 Usage:
-    uv run python scripts/overnight_log_review.py [--since "24 hours ago"]
+    uv run python scripts/overnight_log_review.py [--since "26 hours ago"]
                                                   [--units "sibyl-*"]
                                                   [--output-dir data/llm_reports]
                                                   [--webhook-url URL]
@@ -57,7 +64,9 @@ import logging
 import os
 import subprocess
 import sys
+import time
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -71,10 +80,26 @@ logger = logging.getLogger("overnight_log_review")
 app = typer.Typer(add_completion=False, help="Overnight LLM-powered log anomaly review.")
 
 DEFAULT_COVERAGE_FLOOR = 0.5
+DEFAULT_SINCE = "26 hours ago"
 # Abort reasons that mean the LLM backend itself was unusable (run_batch's
-# pre-flight verdicts and its circuit breaker). Any of them fails the run
-# whatever the coverage: a backend_down night (10-15) still reviewed 40 of 71.
+# pre-flight verdicts and its circuit breaker). A backend_down night (10-15)
+# still reviewed 40 of 71; a recorded one also makes the post-flight redundant.
 BACKEND_DOWN_REASONS = frozenset({"backend_down", "model_missing"})
+# The only abort reasons a run may carry and still pass on coverage (#2592
+# panel row 3). A fail-closed consumer is an allowlist: backend_down,
+# model_missing and any reason this script does not know fail the run.
+BENIGN_ABORT_REASONS = frozenset({"llm_error", "parse_error", "time_budget"})
+# Post-flight verdicts that fail the run. backend_unresponsive (two probe
+# timeouts in a row) exists only here: the pre-flight contract (#1851) keeps a
+# timeout inconclusive, since a slow backend before the batch is not a dead one.
+POSTFLIGHT_FAILING_REASONS = BACKEND_DOWN_REASONS | {"backend_unresponsive"}
+# Wait before the one post-flight retry after a probe timeout.
+POSTFLIGHT_RETRY_WAIT_S = 30.0
+
+
+def _postflight_sleep(seconds: float) -> None:
+    """The post-flight retry wait (a module function so tests can replace it)."""
+    time.sleep(seconds)
 
 
 LOG_REVIEW_PROMPT = """You are a site-reliability engineer. Scan the systemd journal excerpt
@@ -285,9 +310,9 @@ def _coverage_status(
     """
     if units_reviewed <= 0:  # also covers units_total == 0 (reviewed <= total)
         return "failed"
-    if BACKEND_DOWN_REASONS.intersection(aborted_reasons):
+    if not BENIGN_ABORT_REASONS.issuperset(aborted_reasons):
         return "failed"
-    if postflight_reason in BACKEND_DOWN_REASONS:
+    if postflight_reason in POSTFLIGHT_FAILING_REASONS:
         return "failed"
     if units_reviewed == units_total:
         return "complete"
@@ -296,27 +321,62 @@ def _coverage_status(
     return "failed"
 
 
-def _postflight_reason(client: Any, model: str) -> str | None:
-    """Re-probe the backend after the batch; the conclusive reason or ``None``.
+def _probe_once(client: Any, model: str) -> tuple[str | None, str]:
+    """One post-flight probe: ``(failing reason or None, outcome)``.
 
-    Same structured contract as ``run_batch``'s pre-flight: only a result whose
-    ``reason`` is ``backend_down`` or ``model_missing`` is conclusive. A client
-    without ``check_available``, a probe that raises, or any other result is
-    inconclusive and returns ``None``.
+    Raises :class:`~sibyl.llm.local_client.ProbeTimeout` for the caller to
+    retry. Any other raise is ``inconclusive:raised``; a structured
+    ``backend_down`` / ``model_missing`` verdict is conclusive; ``None`` is
+    ``ok``; anything else is ``inconclusive:unstructured``.
     """
+    from sibyl.llm.local_client import ProbeTimeout
+
     check = getattr(client, "check_available", None)
     if not callable(check):
-        return None
+        logger.warning("post-flight: client has no check_available; inconclusive")
+        return None, "inconclusive:unstructured"
     try:
-        verdict = check(model=model)
+        verdict = check(model=model, raise_on_timeout=True)
+    except ProbeTimeout:
+        raise
     except Exception as exc:  # noqa: BLE001 - a raising probe must never crash the run
         logger.warning("post-flight probe raised (%s: %s); inconclusive", type(exc).__name__, exc)
-        return None
+        return None, "inconclusive:raised"
+    if verdict is None:
+        return None, "ok"
     reason = getattr(verdict, "reason", None)
     if reason in BACKEND_DOWN_REASONS:
         logger.error("post-flight: LLM backend %s after the batch", reason)
-        return str(reason)
-    return None
+        return str(reason), str(reason)
+    logger.warning("post-flight probe returned an unstructured result (%r); inconclusive", verdict)
+    return None, "inconclusive:unstructured"
+
+
+def _postflight(
+    client: Any,
+    model: str,
+    *,
+    retry_wait_s: float = POSTFLIGHT_RETRY_WAIT_S,
+    sleep: Callable[[float], None] | None = None,
+) -> tuple[str | None, str]:
+    """Re-probe the backend after the batch: ``(postflight_reason, outcome)``.
+
+    The batch is over when this runs, so a probe timeout means a hung server,
+    not a busy one: it is retried once after ``retry_wait_s``, and a second
+    timeout is ``backend_unresponsive``, which fails the run.
+    """
+    from sibyl.llm.local_client import ProbeTimeout
+
+    wait = sleep or _postflight_sleep
+    for attempt in (1, 2):
+        try:
+            return _probe_once(client, model)
+        except ProbeTimeout as exc:
+            logger.warning("post-flight probe %d of 2 timed out (%s)", attempt, exc)
+            if attempt == 1:
+                wait(retry_wait_s)
+    logger.error("post-flight: LLM backend unresponsive (two probe timeouts in a row)")
+    return "backend_unresponsive", "backend_unresponsive"
 
 
 def _empty_run_summary(date_tag: str, coverage_floor: float, reason: str) -> dict[str, Any]:
@@ -331,13 +391,14 @@ def _empty_run_summary(date_tag: str, coverage_floor: float, reason: str) -> dic
         "coverage_floor": coverage_floor,
         "failure_reason": reason,
         "postflight_reason": None,
+        "postflight_outcome": "not_run",
         "status": "failed",
     }
 
 
 def run_log_review(
     *,
-    since: str = "24 hours ago",
+    since: str = DEFAULT_SINCE,
     units: str = "sibyl-*",
     output_dir: Path = Path("data/llm_reports"),
     webhook_url: str | None = None,
@@ -348,6 +409,7 @@ def run_log_review(
     coverage_floor: float = DEFAULT_COVERAGE_FLOOR,
     client: Any | None = None,
     journalctl_impl: Any | None = None,
+    postflight_retry_wait_s: float = POSTFLIGHT_RETRY_WAIT_S,
 ) -> Path:
     """Main entry point; returns the path of the JSONL report.
 
@@ -357,7 +419,9 @@ def run_log_review(
     means no budget. ``coverage_floor`` sets the reviewed share at or above
     which a partial run is ``partial`` rather than ``failed``; the verdict is
     written to the run_summary row's ``status``, which the CLI turns into the
-    exit code. ``client`` and ``journalctl_impl`` are injected by tests.
+    exit code. ``postflight_retry_wait_s`` is the wait before the one retry of
+    a timed-out post-flight probe. ``client`` and ``journalctl_impl`` are
+    injected by tests.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     date_tag = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -434,10 +498,15 @@ def run_log_review(
     units_reviewed = len(results) - len(aborted_rows)
     aborted_reasons = sorted({str(r.get("aborted_reason")) for r in aborted_rows})
     # A backend that dies in the last <5 units never trips run_batch's breaker,
-    # so those units stay llm_error. Ask the backend itself (#2578 fold).
+    # so those units stay llm_error (or parse_error, or time_budget). Ask the
+    # backend itself whenever a unit was not reviewed and no backend reason is
+    # recorded yet (#2578 fold; #2592 panel row 2).
     postflight_reason: str | None = None
-    if "llm_error" in aborted_reasons and not BACKEND_DOWN_REASONS.intersection(aborted_reasons):
-        postflight_reason = _postflight_reason(client, model)
+    postflight_outcome = "not_run"
+    if aborted_rows and not BACKEND_DOWN_REASONS.intersection(aborted_reasons):
+        postflight_reason, postflight_outcome = _postflight(
+            client, model, retry_wait_s=postflight_retry_wait_s
+        )
     status = _coverage_status(
         units_total=len(results),
         units_reviewed=units_reviewed,
@@ -459,6 +528,7 @@ def run_log_review(
                     "aborted_reasons": aborted_reasons,
                     "coverage_floor": coverage_floor,
                     "postflight_reason": postflight_reason,
+                    "postflight_outcome": postflight_outcome,
                     "status": status,
                 },
                 sort_keys=True,
@@ -491,7 +561,9 @@ def run_log_review(
             len(aborted_rows),
             ",".join(aborted_reasons),
             status,
-            f" postflight={postflight_reason}" if postflight_reason else "",
+            f" postflight={postflight_outcome}"
+            if postflight_outcome not in ("ok", "not_run")
+            else "",
         )
     logger.info(
         "wrote %d service result(s) to %s; %d alert(s) >= %d",
@@ -520,6 +592,19 @@ def _count_aborted_rows(report_path: Path) -> int:
     return aborted
 
 
+def _failure_reason(report_path: Path) -> str | None:
+    """The run_summary's ``failure_reason`` (set by a zero-unit run), if any."""
+    for line in report_path.read_text(encoding="utf-8").splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict) and rec.get("type") == "run_summary":
+            reason = rec.get("failure_reason")
+            return str(reason) if reason else None
+    return None
+
+
 def _run_status(report_path: Path) -> str:
     """The ``status`` of the report's run_summary row; ``failed`` if absent.
 
@@ -541,7 +626,7 @@ def _run_status(report_path: Path) -> str:
 
 @app.command()
 def main(
-    since: str = typer.Option("24 hours ago", "--since", help="journalctl --since value"),
+    since: str = typer.Option(DEFAULT_SINCE, "--since", help="journalctl --since value"),
     units: str = typer.Option("sibyl-*", "--units", help="journalctl --unit glob"),
     output_dir: Path = typer.Option(
         Path("data/llm_reports"), "--output-dir", help="Where to write the JSONL report"
@@ -605,7 +690,13 @@ def main(
     status = _run_status(out)
     aborted = _count_aborted_rows(out)
     if status == "failed":
-        typer.echo(f"INCOMPLETE: {aborted} unit(s) not reviewed — run failed, exiting 2", err=True)
+        failure_reason = _failure_reason(out) if aborted == 0 else None
+        if failure_reason:
+            typer.echo(f"INCOMPLETE: {failure_reason} — run failed, exiting 2", err=True)
+        else:
+            typer.echo(
+                f"INCOMPLETE: {aborted} unit(s) not reviewed — run failed, exiting 2", err=True
+            )
         raise typer.Exit(code=2)
     if status == "partial":
         typer.echo(f"INCOMPLETE: {aborted} unit(s) not reviewed — partial, exiting 0", err=True)

@@ -767,3 +767,157 @@ def test_brief_latest_run_line_not_duplicated_when_in_range(brief_mod, tmp_path)
     )
     (anomalies,) = [lines for header, lines in brief.sections if header == "Anomalies"]
     assert len([line for line in anomalies if "3 of 10" in line]) == 1, anomalies
+
+
+# Fold of #2592 panel round 1 (ADJUDICATION.md). Each test below failed on
+# e64ace854 unless its comment says it pins behavior that was already right.
+
+
+def _summary_row(**over: Any) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "type": "run_summary",
+        "status": "partial",
+        "units_total": 20,
+        "units_reviewed": 16,
+        "units_aborted": 4,
+        "aborted_reasons": ["llm_error"],
+    }
+    row.update(over)
+    return {k: v for k, v in row.items() if v is not None}
+
+
+@pytest.mark.parametrize(
+    "outcome", ["backend_unresponsive", "inconclusive:raised", "inconclusive:unstructured"]
+)
+def test_log_anomalies_shows_any_postflight_outcome_but_ok(brief_mod, tmp_path, outcome) -> None:
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [_summary_row(postflight_outcome=outcome)],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any(f"postflight={outcome}" in line for line in lines), lines
+
+
+@pytest.mark.parametrize("outcome", ["ok", "not_run"])
+def test_log_anomalies_hides_a_quiet_postflight_outcome(brief_mod, tmp_path, outcome) -> None:
+    # Must-survive: the coverage line still shows, without a postflight note.
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [_summary_row(postflight_outcome=outcome)],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any("4 of 20" in line for line in lines), lines
+    assert not any("postflight=" in line for line in lines), lines
+
+
+def test_log_anomalies_legacy_complete_summary_is_not_flagged(brief_mod, tmp_path) -> None:
+    # Row 5: a pre-#2578 summary with no status, nothing aborted and every unit
+    # reviewed is a complete run, not "status=unknown".
+    date = "2026-10-12"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            {"service": "sibyl-a", "anomaly_score": 2, "summary": "fine"},
+            _summary_row(
+                status=None, units_total=72, units_reviewed=72, units_aborted=0, aborted_reasons=[]
+            ),
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert not any("not reviewed" in line for line in lines), lines
+
+
+@pytest.mark.parametrize(
+    ("total", "reviewed", "aborted"),
+    [(0, 0, 0), (72, 71, 0), (None, 72, 0), (72, None, 0), (72, 72, 3)],
+)
+def test_log_anomalies_legacy_summary_not_provably_complete_still_shows(
+    brief_mod, tmp_path, total, reviewed, aborted
+) -> None:
+    # Must-survive for row 5: only reviewed == total > 0 with 0 aborted counts.
+    date = "2026-10-12"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            _summary_row(
+                status=None,
+                units_total=total,
+                units_reviewed=reviewed,
+                units_aborted=aborted,
+                aborted_reasons=[],
+            ),
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any("status=unknown" in line for line in lines), lines
+
+
+def test_log_anomalies_coverage_line_is_bulleted_with_anomaly_rows(brief_mod, tmp_path) -> None:
+    # Row 6. Pins behavior that was already right on e64ace854: every line of
+    # the section, the coverage line included, is a bullet.
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [{"service": "sibyl-a", "anomaly_score": 90, "summary": "OOM"}, _summary_row()],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    (cov,) = [line for line in lines if "not reviewed" in line]
+    assert cov.startswith("- **log review coverage"), lines
+    assert all(line.startswith("- ") for line in lines), lines
+
+
+def test_log_anomalies_in_range_coverage_line_names_its_date(brief_mod, tmp_path) -> None:
+    # Row 10: with --coverage-days 3 the per-day lines were indistinguishable.
+    date = "2026-10-18"
+    _write_jsonl(tmp_path / "llm_reports" / f"log_review_{date}.jsonl", [_summary_row()])
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any("log review coverage (2026-10-18)" in line for line in lines), lines
+
+
+def test_brief_multi_day_coverage_lines_are_labeled(brief_mod, tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    for d in ("2026-10-16", "2026-10-17", "2026-10-18"):
+        _write_jsonl(tmp_path / "llm_reports" / f"log_review_{d}.jsonl", [_summary_row()])
+    brief = brief_mod.build_brief_struct(
+        date="2026-10-18",
+        data_dir=tmp_path,
+        now=datetime(2026, 10, 18, 23, 0, tzinfo=UTC),
+        coverage_days=3,
+    )
+    (anomalies,) = [lines for header, lines in brief.sections if header == "Anomalies"]
+    for d in ("2026-10-16", "2026-10-17", "2026-10-18"):
+        assert len([ln for ln in anomalies if f"({d})" in ln]) == 1, anomalies
+
+
+def test_brief_latest_run_keeps_the_in_range_placeholder(brief_mod, tmp_path) -> None:
+    # Row 9: the brief's own date had no review at all; the latest run's line is
+    # prepended and that day's "no overnight log review" placeholder is kept.
+    from datetime import UTC, datetime
+
+    _write_jsonl(tmp_path / "llm_reports" / "log_review_2026-10-19.jsonl", [_summary_row()])
+    brief = brief_mod.build_brief_struct(
+        date="2026-10-18",
+        data_dir=tmp_path,
+        now=datetime(2026, 10, 19, 12, 0, tzinfo=UTC),
+    )
+    (anomalies,) = [lines for header, lines in brief.sections if header == "Anomalies"]
+    assert "latest run, 2026-10-19" in anomalies[0], anomalies
+    assert any("no overnight log review" in line for line in anomalies), anomalies
+
+
+@pytest.mark.parametrize("status", ["failed", "partial", "bogus"])
+def test_log_anomalies_a_stated_status_is_never_overridden_by_the_legacy_rule(
+    brief_mod, tmp_path, status
+) -> None:
+    # Must-survive for row 5: the legacy rule applies only when status is absent.
+    # A row that says it is not complete shows, even if its counts look full.
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [_summary_row(status=status, units_total=10, units_reviewed=10, units_aborted=0)],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any(f"status={status}" in line for line in lines), lines

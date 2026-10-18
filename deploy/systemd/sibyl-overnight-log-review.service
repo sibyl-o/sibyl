@@ -1,5 +1,5 @@
 [Unit]
-Description=Sibyl overnight log review — LLM anomaly scan of sibyl-* units (last 24h)
+Description=Sibyl overnight log review — LLM anomaly scan of sibyl-* units (last 26h)
 After=network-online.target
 Wants=network-online.target
 
@@ -27,21 +27,30 @@ Environment=SIBYL_LLM_BACKEND=ollama
 # vs 14400 (4h) leaves ~30min. When the budget is hit the script stops and writes
 # what it has (units not reached are flagged "aborted", not dropped).
 # Exit contract (#2578): a partial scan with at least --coverage-floor (0.5) of
-# units reviewed exits 0 with an OVERNIGHT_REVIEW_INCOMPLETE WARNING; its
-# not-reviewed count stays in the run_summary row and the operator brief. Below
-# the floor, zero reviewed, or backend_down/model_missing exits 2, so the unit
-# shows failed and the unit-liveness incident pipeline pages. A night with any
-# llm_error unit re-probes Ollama after the batch: a backend that died in the
-# last few units (too late for the 5-in-a-row breaker) also exits 2. Deliberately no
-# SuccessExitStatus=2: exit 2 is also typer's usage error.
-# --since is 25h, not 24h: the timer is in America/New_York, so the run on the
-# night DST ends comes 25h after the previous one; 24h would leave an hour of
-# logs never reviewed. The extra hour on other nights is reviewed twice, and
+# units reviewed, and only llm_error/parse_error/time_budget aborts, exits 0
+# with an OVERNIGHT_REVIEW_INCOMPLETE WARNING; its not-reviewed count stays in
+# the run_summary row and the operator brief. Below the floor, zero reviewed,
+# or any other abort reason (backend_down, model_missing, an unknown one) exits
+# 2, so the unit shows failed and the unit-liveness incident pipeline pages. A
+# night with any unit not reviewed re-probes Ollama after the batch: a backend
+# that died in the last few units (too late for the 5-in-a-row breaker), or a
+# probe that times out twice 30s apart (backend_unresponsive), also exits 2.
+# Deliberately no SuccessExitStatus=2: exit 2 is also typer's usage error.
+# --since is 26h, not 24h: the timer is in America/New_York, so the run on the
+# night DST ends comes 25h after the previous one, plus up to the timer's
+# RandomizedDelaySec (300s) of jitter between the two runs; 24h (or 25h) would
+# leave logs never reviewed. The overlap on other nights is reviewed twice, and
 # each unit's chunk keeps only its newest --max-chars-per-service anyway.
-# From 04:45 ET the soft budget ends ~08:15 ET and the hard kill is ~08:45 ET,
-# both before rag-rebuild (09:00 America/New_York) swaps in the embedding model.
+# The timer starts at 04:45 ET plus up to 5 min of RandomizedDelaySec, so the
+# soft budget ends by ~08:20 ET and the hard kill is by ~08:50 ET, both before
+# rag-rebuild (09:00 America/New_York) swaps in the embedding model. The
+# post-flight probe (at most one 30s wait and two short /api/tags probes) runs
+# after the soft budget, inside the 30-min margin.
+# The operator brief (12:00 UTC timer) is ordered After= this unit
+# (sibyl-operator-brief.service:3): a start queued while this runs waits for it,
+# so on a full-budget night the brief arrives up to ~12:20Z (EDT) / ~13:20Z (EST).
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/overnight_log_review.py \
-    --since "25 hours ago" \
+    --since "26 hours ago" \
     --units "sibyl-*" \
     --output-dir /home/sibyl/sibyl/data/llm_reports \
     --alert-threshold 70 \
