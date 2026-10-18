@@ -150,7 +150,18 @@ def test_a_clean_book_leaves_the_streak_unmeasured(client, project_root) -> None
 
 
 def test_a_book_without_a_kill_switch_block_is_not_a_halt(client, project_root) -> None:
-    _book(project_root, "v18", None)
+    """A REGISTERED book (weather_v2) whose state carries no kill_switch block: its row is
+    emitted with latch None and is no halt. (#2589 LOW: this wrote paper_state_v18.json,
+    which matches no registered book, so it judged zero books.)"""
+    from sibyl.monitoring.books import BROKER_PAPER, PAPER
+    from sibyl.monitoring.ops_dashboard import DashboardDataReader
+
+    _book(project_root, "weather_v2", None)
+    rows = DashboardDataReader(project_root).read_paper_states(venues=(PAPER, BROKER_PAPER))
+    assert [(r["book"], r["kill_switch_latch"], r["kill_switch_active"]) for r in rows] == [
+        ("weather_v2", None, False)
+    ]
+    assert not rows[0].get("state_unreadable")
     assert _clock(client)["c4"]["any_halt_active"] is False
 
 
@@ -270,11 +281,19 @@ def test_an_ocaml_checkpoint_halt_resets_c4(client, project_root, killed: bool) 
     ) == want
 
 
-def test_unread_checkpoints_are_unmeasured_never_ready(client, project_root, monkeypatch) -> None:
+def test_unread_checkpoints_are_unmeasured_never_ready(
+    client, project_root, monkeypatch, caplog
+) -> None:
     """A ``read_paper_states`` exception is not "no halt": with a clean anchor and PG
-    answering 0 trips, C4 is still unmeasured (round 1, MUST 6)."""
+    answering 0 trips, C4 is still unmeasured (round 1, MUST 6).
 
-    def boom(self: Any) -> Any:
+    The stub takes the reader's real signature (#2589 LOW: ``boom(self)`` refused C4's
+    ``venues=``, so the test passed on that TypeError and never raised its OSError); it
+    must run, and the OSError is what C4 caught."""
+    calls: list[dict[str, Any]] = []
+
+    def boom(self: Any, **kw: Any) -> Any:
+        calls.append(kw)
         raise OSError("data/ unreadable")
 
     monkeypatch.setattr(
@@ -282,7 +301,8 @@ def test_unread_checkpoints_are_unmeasured_never_ready(client, project_root, mon
     )
     _anchor(project_root, 30)
     monkeypatch.setattr("sibyl.monitoring.portal_routes._try_pg", lambda: _Pg(0))
-    clock = _clock(client)
+    with caplog.at_level("WARNING", logger="sibyl.monitoring.portal_routes"):
+        clock = _clock(client)
     c4 = clock["c4"]
     assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["streak_measured"]) == (
         None,
@@ -291,6 +311,8 @@ def test_unread_checkpoints_are_unmeasured_never_ready(client, project_root, mon
         False,
     )
     assert "could not be read" in c4["reason"] and clock["all_ready"] is False
+    assert calls == [{"venues": ("paper", "broker_paper")}]
+    assert "v1_release_clock paper_states read failed: data/ unreadable" in caplog.text
 
 
 def test_an_anchor_with_no_trip_since_it_is_measured(

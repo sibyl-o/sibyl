@@ -1487,7 +1487,12 @@ class TestFold:
     ):
         """K1+K2 review M1 / M2 / M9: a priced ledger whose LiveTrader checkpoint is
         missing, carries no latch, or is not JSON reads unknown on /api/trading and in
-        Slack's Kill switch field, never ARMED; and the ledger itself still reads."""
+        Slack's Kill switch field, never ARMED.
+
+        #2589: a checkpoint that EXISTS but carries no latch or is not JSON is the book's
+        unreadable row, naming the checkpoint (a latch None with no state_unreadable read
+        clean to C4 and halts/active). Only an ABSENT checkpoint (#2583's case) still
+        reads the ledger with an unknown latch."""
         from sibyl.monitoring.slack_app import render_status_blocks
 
         path = gmk_root / "data" / "equities_value_30d_checkpoint.json"
@@ -1502,8 +1507,15 @@ class TestFold:
         row = next(r for r in rows if r["book"] == "equities_30d")
         assert row["kill_switch_latch"] is None
         assert row["kill_switch_status"] == "unknown"
-        assert not row.get("state_unreadable")
-        assert isinstance(row["equity_cents"], int)
+        if ckpt == "missing":
+            assert not row.get("state_unreadable")
+            assert isinstance(row["equity_cents"], int)
+        else:
+            why = "no kill-switch latch" if ckpt == "empty" else "JSONDecodeError"
+            assert row["state_unreadable"] == (
+                f"kill-switch checkpoint unreadable (equities_value_30d_checkpoint.json: {why})"
+            )
+            assert row["kill_switch_active"] is False
         field = render_status_blocks({"trading": rows, "status": {}, "risk": {}})[1]["fields"][4]
         assert field["text"].startswith("*Kill switch*")
         assert "equities_30d" in field["text"].split("unknown:")[-1]

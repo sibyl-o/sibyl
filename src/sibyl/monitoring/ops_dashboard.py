@@ -40,6 +40,7 @@ from sibyl.monitoring.books import (
     RETIRED_BOOKS,
     STATE_UNREADABLE,
     TRACKER,
+    LatchUnreadable,
     book_latch,
     daily_loss_cutout,
     dq_halt_detail,
@@ -455,7 +456,11 @@ class DashboardDataReader:
             "challenger": book.challenger,
             "halt_note": book.halt_note,
             "cadence": book.cadence,
-            "state_unreadable": f"{STATE_UNREADABLE} ({type(exc).__name__})",
+            # LatchUnreadable's message names its checkpoint and the error's class only
+            # (#2589); any other error is named by its class alone.
+            "state_unreadable": str(exc)
+            if isinstance(exc, LatchUnreadable)
+            else f"{STATE_UNREADABLE} ({type(exc).__name__})",
             "state_age_s": None,
             "positions": {},
             "pnl_history": [],
@@ -489,7 +494,10 @@ class DashboardDataReader:
                 age_s = round(time.time() - path.stat().st_mtime, 1)
             except OSError:
                 age_s = None
-        latch = own_latch(book, self.project_root / "data", book_latch(book, raw))
+        try:
+            latch = own_latch(book, self.project_root / "data", book_latch(book, raw))
+        except LatchUnreadable:
+            latch = None  # the row already says why (#2589): unknown, never armed
         flag = raw.get("kill_switch_active") if isinstance(raw, dict) else None
         cutout = daily_loss_cutout({} if flag is None else {"kill_switch_active": flag})
         data_dir = self.project_root / "data"
@@ -547,7 +555,15 @@ class DashboardDataReader:
         # is unknown or "no kill switch", whatever its file's constant says; a
         # value ledger's lives in its LiveTrader's checkpoint (K1 fold).
         state_latch = parsed["kill_switch_latch"] if book.latch == LATCH_STATE else None
-        latch = own_latch(book, self.project_root / "data", state_latch)
+        try:
+            latch = own_latch(book, self.project_root / "data", state_latch)
+        except LatchUnreadable as exc:
+            # #2589: a ledger whose own checkpoint exists but cannot be read is the
+            # book's unreadable row (state_unreadable names the checkpoint), never a
+            # latch None, which means "persists no latch" and reads clean to C4 and
+            # /api/portal/halts/active.
+            logger.warning("read_paper_states: %s %s", book.key, exc)
+            return self._unreadable_book_state(book, exc)
         parsed["kill_switch_latch"] = latch
         parsed["kill_switch_active"] = latch is True
         parsed["kill_switch_status"] = kill_switch_status(
@@ -3457,7 +3473,12 @@ def create_app(project_root: Path | None = None) -> Any:
                     if state is None:
                         # No state: only a value ledger's latch is still readable (its
                         # LiveTrader's checkpoint): "latched (no data)".
-                        latch = own_latch(book, reader.project_root / "data", None)
+                        try:
+                            latch = own_latch(book, reader.project_root / "data", None)
+                        except LatchUnreadable:
+                            # Unknown (#2589); one book's checkpoint never empties the
+                            # whole book table.
+                            latch = None
                         book_row.update(
                             {
                                 "state": NO_CHECKPOINT
