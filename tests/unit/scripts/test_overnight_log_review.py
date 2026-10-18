@@ -1153,7 +1153,68 @@ def test_postflight_asks_for_timeouts_but_the_preflight_does_not(
     # the probe to raise on a timeout; only the post-flight does.
     client = _TailDeathClient(ok_first=16, verdicts=[None, None])
     _invoke_real_runner(log_review_mod, tmp_path, client, 20)
-    assert client.probe_kwargs == [{}, {"raise_on_timeout": True}]
+    assert client.probe_kwargs == [{}, {"raise_on_timeout": True, "raise_on_inconclusive": True}]
+
+
+@pytest.mark.parametrize(
+    ("get_kwargs", "outcome"),
+    [
+        ({"status": 500}, "inconclusive:http_500"),
+        ({"status": 503}, "inconclusive:http_503"),
+        ({"status": 200, "body": "not json"}, "inconclusive:unparseable"),
+        ({"exc": "read_error"}, "inconclusive:transport_error"),
+        ({"exc": "protocol_error"}, "inconclusive:transport_error"),
+    ],
+)
+def test_postflight_records_what_the_real_client_swallowed(
+    log_review_mod, sleeps, get_kwargs, outcome
+) -> None:
+    # #2592 fold-1 verify F2: the real OllamaClient returned None (recorded as
+    # "ok", so the brief stayed quiet) for a 5xx, an unparseable body and a
+    # non-timeout transport error. Each is now its own inconclusive outcome:
+    # recorded, shown by the brief, not failing (the server is not proven down).
+    import httpx
+
+    from sibyl.llm.local_client import OllamaClient
+
+    def fake_get(self: Any, url: str, **_kw: Any) -> httpx.Response:
+        req = httpx.Request("GET", url)
+        if get_kwargs.get("exc") == "read_error":
+            raise httpx.ReadError("reset by peer", request=req)
+        if get_kwargs.get("exc") == "protocol_error":
+            raise httpx.RemoteProtocolError("bad framing", request=req)
+        return httpx.Response(get_kwargs["status"], text=get_kwargs.get("body", ""), request=req)
+
+    with patch.object(httpx.Client, "get", fake_get):
+        assert log_review_mod._postflight(OllamaClient(), "llama3.1:8b") == (None, outcome)
+    assert sleeps == []
+
+
+@pytest.mark.parametrize(
+    ("get_kwargs", "expected"),
+    [
+        ({"status": 200, "json": {"models": [{"name": "llama3.1:8b"}]}}, (None, "ok")),
+        ({"status": 200, "json": {"models": [{"name": "other:1b"}]}}, ("model_missing",) * 2),
+        ({"exc": "connect"}, ("backend_down",) * 2),
+    ],
+)
+def test_postflight_real_client_conclusive_answers_are_unchanged(
+    log_review_mod, sleeps, get_kwargs, expected
+) -> None:
+    # Must-survive controls for the test above.
+    import httpx
+
+    from sibyl.llm.local_client import OllamaClient
+
+    def fake_get(self: Any, url: str, **_kw: Any) -> httpx.Response:
+        req = httpx.Request("GET", url)
+        if get_kwargs.get("exc") == "connect":
+            raise httpx.ConnectError("refused", request=req)
+        return httpx.Response(get_kwargs["status"], json=get_kwargs["json"], request=req)
+
+    with patch.object(httpx.Client, "get", fake_get):
+        assert log_review_mod._postflight(OllamaClient(), "llama3.1:8b") == expected
+    assert sleeps == []
 
 
 def test_clean_run_records_postflight_not_run(log_review_mod, tmp_path) -> None:

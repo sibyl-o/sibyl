@@ -787,7 +787,15 @@ def _summary_row(**over: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "outcome", ["backend_unresponsive", "inconclusive:raised", "inconclusive:unstructured"]
+    "outcome",
+    [
+        "backend_unresponsive",
+        "inconclusive:raised",
+        "inconclusive:unstructured",
+        "inconclusive:http_500",
+        "inconclusive:transport_error",
+        "inconclusive:unparseable",
+    ],
 )
 def test_log_anomalies_shows_any_postflight_outcome_but_ok(brief_mod, tmp_path, outcome) -> None:
     date = "2026-10-18"

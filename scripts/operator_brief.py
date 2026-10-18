@@ -263,8 +263,10 @@ def latest_log_review_coverage(data_dir: Path, now: datetime, dates: list[str]) 
     ``After=`` the log review (deploy/systemd/sibyl-operator-brief.service:3),
     so a start queued while the review runs waits for the oneshot to finish.
     On a full-budget night the brief therefore arrives later than its 12:00Z
-    timer, up to about 12:20Z under EDT and 13:20Z under EST (the soft budget;
-    the hard kill bounds it at about 12:50Z / 13:50Z). Without this, a
+    timer: the soft budget ends about 12:20Z under EDT and 13:20Z under EST,
+    the call in flight then finishes (run_batch checks the budget only between
+    units; up to two 300s reads) and the post-flight runs, so up to about
+    12:35Z / 13:35Z; the hard kill bounds it at about 12:50Z / 13:50Z. Without this, a
     partial run (exit 0, unit green) would first reach the brief ~27h after it
     ran.
     """

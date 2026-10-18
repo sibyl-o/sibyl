@@ -36,15 +36,21 @@ The report, with its ``run_summary`` row, is always written first:
 
 Post-flight probe. When any unit was not reviewed and no backend reason is
 recorded yet, the run re-probes the backend after the batch with the same
-structured ``check_available`` verdict as the pre-flight. A backend that died in
-the last few units, too late for the 5-in-a-row breaker, fails as
-``postflight_reason=backend_down``. Unlike the pre-flight (#1851), a probe
-timeout here is not inconclusive: the batch is over, so a timeout means a hung
-server. It is retried once after ``POSTFLIGHT_RETRY_WAIT_S``; two in a row fail
-as ``postflight_reason=backend_unresponsive``. Every run_summary records a
-``postflight_outcome``: ``not_run``, ``ok``, ``inconclusive:raised``,
-``inconclusive:unstructured``, or the failing reason. The operator brief shows
-any outcome other than ``ok`` / ``not_run``.
+structured ``check_available`` verdict as the pre-flight. The probe is a
+``GET /api/tags``: it sees the Ollama HTTP server, not the model runner. A
+server that stopped accepting connections in the last few units, too late for
+the 5-in-a-row breaker, fails as ``postflight_reason=backend_down``. Unlike the
+pre-flight (#1851), a probe timeout here is not inconclusive: the batch is
+over, so a timeout means a hung server. It is retried once after
+``POSTFLIGHT_RETRY_WAIT_S``; two in a row fail as
+``postflight_reason=backend_unresponsive``. A server that still answers
+``/api/tags`` while its chat calls time out is NOT caught: those units stay
+``llm_error`` and the run passes on the coverage floor (#2592 fold-1 verify
+F1, a known limit). Every run_summary records a ``postflight_outcome``:
+``not_run``, ``ok``, ``inconclusive:raised``, ``inconclusive:unstructured``,
+``inconclusive:<kind>`` for an error the probe swallowed (``transport_error``,
+``http_<status>``, ``unparseable``), or the failing reason. The operator brief
+shows any outcome other than ``ok`` / ``not_run``.
 
 Usage:
     uv run python scripts/overnight_log_review.py [--since "26 hours ago"]
@@ -325,20 +331,25 @@ def _probe_once(client: Any, model: str) -> tuple[str | None, str]:
     """One post-flight probe: ``(failing reason or None, outcome)``.
 
     Raises :class:`~sibyl.llm.local_client.ProbeTimeout` for the caller to
-    retry. Any other raise is ``inconclusive:raised``; a structured
-    ``backend_down`` / ``model_missing`` verdict is conclusive; ``None`` is
-    ``ok``; anything else is ``inconclusive:unstructured``.
+    retry. A :class:`~sibyl.llm.local_client.ProbeInconclusive` (an error the
+    probe would otherwise swallow into ``None``) is ``inconclusive:<kind>``;
+    any other raise is ``inconclusive:raised``; a structured ``backend_down`` /
+    ``model_missing`` verdict is conclusive; ``None`` is ``ok``; anything else
+    is ``inconclusive:unstructured``.
     """
-    from sibyl.llm.local_client import ProbeTimeout
+    from sibyl.llm.local_client import ProbeInconclusive, ProbeTimeout
 
     check = getattr(client, "check_available", None)
     if not callable(check):
         logger.warning("post-flight: client has no check_available; inconclusive")
         return None, "inconclusive:unstructured"
     try:
-        verdict = check(model=model, raise_on_timeout=True)
+        verdict = check(model=model, raise_on_timeout=True, raise_on_inconclusive=True)
     except ProbeTimeout:
         raise
+    except ProbeInconclusive as exc:
+        logger.warning("post-flight probe inconclusive (%s): %s", exc.kind, exc)
+        return None, f"inconclusive:{exc.kind}"
     except Exception as exc:  # noqa: BLE001 - a raising probe must never crash the run
         logger.warning("post-flight probe raised (%s: %s); inconclusive", type(exc).__name__, exc)
         return None, "inconclusive:raised"
@@ -500,7 +511,9 @@ def run_log_review(
     # A backend that dies in the last <5 units never trips run_batch's breaker,
     # so those units stay llm_error (or parse_error, or time_budget). Ask the
     # backend itself whenever a unit was not reviewed and no backend reason is
-    # recorded yet (#2578 fold; #2592 panel row 2).
+    # recorded yet (#2578 fold; #2592 panel row 2). The probe is GET /api/tags:
+    # it catches a server that refuses or hangs, not a model runner that hangs
+    # while /api/tags still answers (a known limit, fold-1 verify F1).
     postflight_reason: str | None = None
     postflight_outcome = "not_run"
     if aborted_rows and not BACKEND_DOWN_REASONS.intersection(aborted_reasons):

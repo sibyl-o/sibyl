@@ -73,6 +73,21 @@ class ProbeTimeout(LLMBackendError):
     """
 
 
+class ProbeInconclusive(LLMBackendError):
+    """``check_available(raise_on_inconclusive=True)`` swallowed a non-timeout error.
+
+    The default contract returns ``None`` both for "the server answered and the
+    model is listed" and for every inconclusive path, so a caller cannot tell
+    them apart. The post-flight of ``scripts/overnight_log_review.py`` opts in
+    (#2592 fold-1 verify F2) so the run records which one it was. ``kind`` is
+    ``transport_error``, ``http_<status>`` or ``unparseable``.
+    """
+
+    def __init__(self, message: str, *, kind: str) -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
 class OllamaError(LLMBackendError):
     """Raised when the Ollama server is unreachable or returns an error.
 
@@ -272,7 +287,11 @@ class OllamaClient:
         return out
 
     def check_available(
-        self, model: str | None = None, *, raise_on_timeout: bool = False
+        self,
+        model: str | None = None,
+        *,
+        raise_on_timeout: bool = False,
+        raise_on_inconclusive: bool = False,
     ) -> PreflightFailure | None:
         """Check Ollama server reachability and optional model availability.
 
@@ -293,7 +312,9 @@ class OllamaClient:
         not by this pre-flight. Never raises — structurally: every fallible
         step runs inside a guard — except that ``raise_on_timeout=True`` turns
         a timeout into :class:`ProbeTimeout` (a post-batch caller's opt-in; the
-        default leaves the pre-flight contract unchanged).
+        default leaves the pre-flight contract unchanged), and
+        ``raise_on_inconclusive=True`` turns every other inconclusive path into
+        :class:`ProbeInconclusive`.
 
         Parameters
         ----------
@@ -305,6 +326,11 @@ class OllamaClient:
         raise_on_timeout:
             Raise :class:`ProbeTimeout` on a connect/read/write/pool timeout
             instead of returning ``None``. Every other path is unchanged.
+        raise_on_inconclusive:
+            Raise :class:`ProbeInconclusive` on a non-timeout transport error,
+            a non-200 status, or a body whose model list cannot be read,
+            instead of returning ``None``. A timeout is governed by
+            ``raise_on_timeout`` alone; conclusive verdicts are unchanged.
         """
         tags_url = f"{self._base_url}/api/tags"
         # Short read timeout: /api/tags returns a tiny JSON payload immediately.
@@ -336,6 +362,11 @@ class OllamaClient:
             return None
         except Exception as exc:  # noqa: BLE001 — pre-flight never raises, structurally
             # Any other transport/protocol weirdness: inconclusive, never raise.
+            if raise_on_inconclusive:
+                raise ProbeInconclusive(
+                    f"Ollama probe of {tags_url} failed ({type(exc).__name__}: {exc})",
+                    kind="transport_error",
+                ) from exc
             logger.warning(
                 "ollama pre-flight: error probing %s (%s: %s) — inconclusive, proceeding",
                 tags_url,
@@ -346,6 +377,11 @@ class OllamaClient:
 
         if resp.status_code != 200:
             # The server answered HTTP — it is alive, whatever the status says.
+            if raise_on_inconclusive:
+                raise ProbeInconclusive(
+                    f"Ollama probe of {tags_url} returned HTTP {resp.status_code}",
+                    kind=f"http_{resp.status_code}",
+                )
             logger.warning(
                 "ollama pre-flight: /api/tags returned HTTP %d — server alive, proceeding",
                 resp.status_code,
@@ -373,6 +409,12 @@ class OllamaClient:
         except Exception as exc:  # noqa: BLE001 — pre-flight never raises, structurally
             # Null/list/str bodies raise AttributeError on .get; non-dict model
             # entries likewise. Server is at least reachable — inconclusive.
+            if raise_on_inconclusive:
+                raise ProbeInconclusive(
+                    f"Ollama probe of {tags_url}: model list unreadable "
+                    f"({type(exc).__name__}: {exc})",
+                    kind="unparseable",
+                ) from exc
             logger.warning(
                 "ollama pre-flight: could not verify model list (%s: %s) — proceeding",
                 type(exc).__name__,
