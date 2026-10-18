@@ -207,7 +207,7 @@ def test_review_chunks_backend_error_marks_unreviewed_not_clean(log_review_mod) 
         assert "not reviewed" in row["summary"]
 
 
-def test_unparseable_output_is_not_reviewed_and_drives_exit2(log_review_mod) -> None:
+def test_unparseable_output_is_not_reviewed_and_counted_aborted(log_review_mod) -> None:
     # A truncated prompt makes the model answer in prose (19-22 of 71 units a night
     # under Ollama's 4k default context, 2026-10-10). That is not a review: it must
     # never count as reviewed-and-clean (score 0), and it must be counted as aborted.
@@ -227,13 +227,14 @@ def test_unparseable_output_is_not_reviewed_and_drives_exit2(log_review_mod) -> 
     assert not good.get("aborted")
 
 
-def test_run_log_review_backend_down_writes_aborted_and_drives_exit2(
+def test_run_log_review_every_call_fails_writes_aborted_and_status_failed(
     log_review_mod, tmp_path
 ) -> None:
-    # End-to-end: a total backend outage must produce an honest partial report
-    # (every service row flagged aborted, run_summary units_reviewed=0), must NOT
-    # fire the anomaly webhook off un-reviewed units, and must drive the CLI's
-    # exit-2 via _count_aborted_rows — never a silent green all-clear (OPS #2817).
+    # End-to-end: every LLM call failing (llm_error on both units; too few to trip
+    # the breaker) must produce an honest partial report (every service row
+    # flagged aborted, run_summary units_reviewed=0), must NOT fire the anomaly
+    # webhook off un-reviewed units, and must be a FAILED run (zero reviewed,
+    # #2578), never a silent green all-clear (OPS #2817).
     webhook_calls: list[dict] = []
     with patch.object(
         log_review_mod, "_post_webhook", lambda u, p: webhook_calls.append({"u": u, "p": p}) or True
@@ -260,7 +261,9 @@ def test_run_log_review_backend_down_writes_aborted_and_drives_exit2(
     assert summaries[0]["units_reviewed"] == 0
     assert summaries[0]["units_aborted"] == len(service_rows)
     assert summaries[0]["aborted_reasons"] == ["llm_error"]
-    # The exit-2 driver counts every backend-failed unit — the run is NOT green.
+    # Zero reviewed: the run is failed (exit 2), NOT green.
+    assert summaries[0]["status"] == "failed"
+    assert log_review_mod._run_status(out) == "failed"
     assert log_review_mod._count_aborted_rows(out) == len(service_rows)
 
 
@@ -313,6 +316,7 @@ def test_run_log_review_time_budget_writes_partial_and_no_false_alert(
     assert summaries[0]["units_aborted"] == len(service_rows)
     assert summaries[0]["units_reviewed"] == 0
     assert summaries[0]["aborted_reasons"] == ["time_budget"]
+    assert summaries[0]["status"] == "failed"
 
 
 def test_run_log_review_reviewed_anomaly_still_alerts(log_review_mod, tmp_path) -> None:
@@ -344,7 +348,7 @@ def test_run_log_review_reviewed_anomaly_still_alerts(log_review_mod, tmp_path) 
 
 
 def test_count_aborted_rows_counts_only_aborted_service_rows(log_review_mod, tmp_path) -> None:
-    # The CLI's exit-2 contract counts aborted SERVICE rows; the run_summary
+    # The CLI's not-reviewed count counts aborted SERVICE rows; the run_summary
     # row and reviewed rows never count, and junk lines are skipped.
     report = tmp_path / "log_review_2026-08-10.jsonl"
     report.write_text(
@@ -397,8 +401,8 @@ def test_run_log_review_first_unit_reviewed_rest_backend_down(log_review_mod, tm
     # in the batch then crashed. The reviewed unit must carry its real
     # anomaly_score; the remaining units must be flagged aborted
     # (anomaly_score=None, NOT a score-0 parse-error clean review that would
-    # hide a real anomaly behind an all-clear). The exit-2 driver must fire so
-    # the incident pipeline surfaces the incomplete scan.
+    # hide a real anomaly behind an all-clear). 1 of 3 reviewed is below the
+    # 0.5 floor, so the run is failed (exit 2) and the incident pipeline sees it.
     from sibyl.llm.local_client import OllamaError
 
     calls: list[int] = []
@@ -468,5 +472,372 @@ def test_run_log_review_first_unit_reviewed_rest_backend_down(log_review_mod, tm
     assert len(summaries) == 1
     assert summaries[0]["units_reviewed"] == 1
     assert summaries[0]["units_aborted"] == 2
-    # The exit-2 driver fires — an incomplete scan must not be a silent green.
+    # Below the floor: failed (exit 2), not a silent green.
+    assert summaries[0]["status"] == "failed"
+    assert log_review_mod._run_status(out) == "failed"
     assert log_review_mod._count_aborted_rows(out) == 2
+
+
+# ---------------------------------------------------------------------------
+# #2578: the exit-code contract, driven through the real CLI (``main()``).
+#
+# Operator decision ("Both"): partial coverage is a WARNING (exit 0) while the
+# reviewed share is at or above ``--coverage-floor`` (default 0.5); the run is
+# still a FAILURE (exit 2) when fewer than that share was reviewed, when zero
+# units were reviewed, or when the backend was down (``backend_down`` or
+# ``model_missing`` in the abort reasons) — whatever the ratio. Boundary: the
+# operator's wording is "fail when FEWER than half were reviewed", so exactly
+# at the floor PASSES (reviewed >= floor * total).
+# ---------------------------------------------------------------------------
+
+
+def _journal_n(n: int) -> str:
+    """A journal with ``n`` distinct sibyl-* units, named so sort order == index."""
+    return "".join(
+        f"2026-10-18T05:00:{i % 60:02d}+00:00 gmk sibyl-u{i:03d}[{100 + i}]: tick\n"
+        for i in range(n)
+    )
+
+
+def _outcomes(**counts: int) -> list[str]:
+    """Ordered outcome list, e.g. ``_outcomes(ok=55, llm_error=20, time_budget=2)``."""
+    out: list[str] = []
+    for kind, n in counts.items():
+        out.extend([kind] * n)
+    return out
+
+
+def _fake_run_batch(outcomes: list[str]):
+    """A ``run_batch`` stand-in returning the real ``BatchResult`` shapes.
+
+    Each shape mirrors what ``sibyl.llm.batch_jobs.llm_batch_runner.run_batch``
+    emits for that outcome (read from its source): a parsed reply; a failed call
+    (``raw=""``, an error, no ``aborted`` flag); unparseable prose; and the
+    runner's own aborts, which carry ``extra={"aborted": True, "aborted_reason":
+    <time_budget|backend_down|model_missing>}``.
+    """
+    from sibyl.llm.batch_jobs.llm_batch_runner import BatchResult
+
+    def _run_batch(*, items, **_kw):
+        items = list(items)
+        assert len(items) == len(outcomes), (len(items), len(outcomes))
+        results = []
+        for item, kind in zip(items, outcomes, strict=True):
+            svc = item["service"]
+            if kind == "ok":
+                results.append(
+                    BatchResult(
+                        item=item,
+                        raw="{}",
+                        parsed={
+                            "service": svc,
+                            "anomaly_score": 3,
+                            "summary": "fine",
+                            "action_recommended": "none",
+                        },
+                    )
+                )
+            elif kind == "llm_error":
+                results.append(
+                    BatchResult(
+                        item=item,
+                        raw="",
+                        error="llm_call: Ollama read timeout after 300.0s",
+                    )
+                )
+            elif kind == "parse_error":
+                results.append(BatchResult(item=item, raw="I could not read the whole log."))
+            elif kind in ("time_budget", "backend_down", "model_missing"):
+                results.append(
+                    BatchResult(
+                        item=item,
+                        raw="",
+                        error=f"aborted: {kind}",
+                        extra={"aborted": True, "aborted_reason": kind},
+                    )
+                )
+            else:  # pragma: no cover - test bug
+                raise AssertionError(kind)
+        return results
+
+    return _run_batch
+
+
+def _invoke_main(log_review_mod, tmp_path: Path, outcomes: list[str], *extra_args: str):
+    """Run the real CLI over a journal of ``len(outcomes)`` units."""
+    from typer.testing import CliRunner
+
+    journal = _journal_n(len(outcomes))
+    with (
+        patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal),
+        patch("sibyl.llm.batch_jobs.run_batch", _fake_run_batch(outcomes)),
+        patch.object(log_review_mod, "_post_webhook", lambda u, p: True),
+    ):
+        result = CliRunner().invoke(
+            log_review_mod.app, ["--output-dir", str(tmp_path), *extra_args]
+        )
+    return result
+
+
+def _summary(tmp_path: Path) -> dict[str, Any]:
+    (report,) = sorted(tmp_path.glob("log_review_*.jsonl"))
+    rows = [json.loads(line) for line in report.read_text().splitlines() if line]
+    summaries = [r for r in rows if r.get("type") == "run_summary"]
+    assert len(summaries) == 1, summaries
+    return summaries[0]
+
+
+def _incomplete_records(caplog) -> list[Any]:
+    return [r for r in caplog.records if "OVERNIGHT_REVIEW_INCOMPLETE" in r.getMessage()]
+
+
+def test_main_partial_above_floor_warns_and_exits_0(log_review_mod, tmp_path, caplog) -> None:
+    # (a) Last night's real shape (2026-10-18): 55 reviewed, 22 not, reasons
+    # llm_error + time_budget. A partial run above the floor is a WARNING.
+    caplog.set_level("INFO")
+    outcomes = _outcomes(ok=55, llm_error=20, time_budget=2)
+    result = _invoke_main(log_review_mod, tmp_path, outcomes)
+    assert result.exit_code == 0, result.output
+    recs = _incomplete_records(caplog)
+    assert len(recs) == 1
+    assert recs[0].levelname == "WARNING"
+    assert "reviewed=55" in recs[0].getMessage()
+    assert "aborted=22" in recs[0].getMessage()
+    summary = _summary(tmp_path)
+    assert summary["status"] == "partial"
+    assert summary["units_total"] == 77
+    assert summary["units_reviewed"] == 55
+    assert summary["units_aborted"] == 22
+    assert summary["aborted_reasons"] == ["llm_error", "time_budget"]
+    assert summary["coverage_floor"] == 0.5
+
+
+def test_main_coverage_below_floor_fails(log_review_mod, tmp_path, caplog) -> None:
+    # (b) 30 of 70 reviewed is below half: still a failure.
+    caplog.set_level("INFO")
+    result = _invoke_main(log_review_mod, tmp_path, _outcomes(ok=30, llm_error=40))
+    assert result.exit_code == 2, result.output
+    summary = _summary(tmp_path)
+    assert summary["status"] == "failed"
+    assert summary["units_aborted"] == 40
+    recs = _incomplete_records(caplog)
+    assert len(recs) == 1
+    assert recs[0].levelname == "ERROR"
+
+
+@pytest.mark.parametrize("down_reason", ["backend_down", "model_missing"])
+def test_main_backend_down_fails_regardless_of_coverage(
+    log_review_mod, tmp_path, down_reason
+) -> None:
+    # (c) 60 of 71 reviewed (85%) is well above the floor, but the backend was
+    # declared down: on 10-15 a backend_down night still reviewed 40 of 71 (56%),
+    # so a ratio-only floor would have passed it. It must fail.
+    outcomes = _outcomes(ok=60, llm_error=5, **{down_reason: 6})
+    result = _invoke_main(log_review_mod, tmp_path, outcomes)
+    assert result.exit_code == 2, result.output
+    summary = _summary(tmp_path)
+    assert summary["status"] == "failed"
+    assert down_reason in summary["aborted_reasons"]
+
+
+def test_main_real_circuit_breaker_trip_fails_despite_coverage(log_review_mod, tmp_path) -> None:
+    # (c, real runner) 14 of 20 units answer, then the backend dies: the REAL
+    # run_batch records 5 llm_error rows and trips its breaker (5 consecutive
+    # failures) into backend_down for the rest. 14/20 = 0.7 >= 0.5, yet exit 2.
+    from typer.testing import CliRunner
+
+    from sibyl.llm.local_client import OllamaError
+
+    calls: list[int] = []
+
+    class _Proxy:
+        def create(self, **_kw: Any) -> _FakeResponse:
+            calls.append(1)
+            if len(calls) <= 14:
+                return _FakeResponse(
+                    content=[
+                        _FakeTextBlock(
+                            text='{"anomaly_score": 1, "summary": "ok", "action_recommended": "none"}'
+                        )
+                    ]
+                )
+            raise OllamaError("Ollama connection refused at http://localhost:11434")
+
+    class _Client:
+        def __init__(self) -> None:
+            self.messages = _Proxy()
+
+    journal = _journal_n(20)
+    with (
+        patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal),
+        patch("sibyl.llm.factory.get_llm_client", lambda *a, **kw: _Client()),
+        patch.object(log_review_mod, "_post_webhook", lambda u, p: True),
+    ):
+        result = CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path)])
+    assert result.exit_code == 2, result.output
+    summary = _summary(tmp_path)
+    assert summary["units_reviewed"] == 14
+    assert summary["aborted_reasons"] == ["backend_down", "llm_error"]
+    assert summary["status"] == "failed"
+
+
+def test_main_real_preflight_backend_down_fails(log_review_mod, tmp_path) -> None:
+    # (c, real runner) The pre-flight check reports backend_down: every unit is
+    # aborted before any call.
+    from types import SimpleNamespace
+
+    from typer.testing import CliRunner
+
+    class _Client:
+        messages = None
+
+        def check_available(self, *, model: str) -> Any:
+            return SimpleNamespace(reason="backend_down", message="connection refused")
+
+    journal = _journal_n(3)
+    with (
+        patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal),
+        patch("sibyl.llm.factory.get_llm_client", lambda *a, **kw: _Client()),
+        patch.object(log_review_mod, "_post_webhook", lambda u, p: True),
+    ):
+        result = CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path)])
+    assert result.exit_code == 2, result.output
+    assert _summary(tmp_path)["aborted_reasons"] == ["backend_down"]
+
+
+def test_main_zero_reviewed_fails_even_with_floor_zero(log_review_mod, tmp_path) -> None:
+    # (d) Nothing reviewed is a failure — even with --coverage-floor 0, where the
+    # ratio test alone (0 >= 0 * total) would pass.
+    result = _invoke_main(
+        log_review_mod, tmp_path, _outcomes(time_budget=4), "--coverage-floor", "0"
+    )
+    assert result.exit_code == 2, result.output
+    summary = _summary(tmp_path)
+    assert summary["units_reviewed"] == 0
+    assert summary["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    "journal",
+    [
+        "",  # journalctl produced nothing (missing, timed out, or broken)
+        "2026-10-18T05:00:01+00:00 gmk sshd[9]: login\n",  # no sibyl-* lines
+    ],
+)
+def test_main_no_units_in_journal_fails(log_review_mod, tmp_path, journal) -> None:
+    # (d) A run that reviewed no unit because the journal had none is not a
+    # review: it used to write a __meta__ placeholder and exit 0 (green).
+    from typer.testing import CliRunner
+
+    with patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal):
+        result = CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path)])
+    assert result.exit_code == 2, result.output
+    summary = _summary(tmp_path)
+    assert summary["units_total"] == 0
+    assert summary["units_reviewed"] == 0
+    assert summary["status"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("reviewed", "expected_exit", "expected_status"),
+    [
+        (4, 2, "failed"),  # just below the floor
+        (5, 0, "partial"),  # exactly AT the floor: not "fewer than half" -> passes
+        (6, 0, "partial"),  # just above
+    ],
+)
+def test_main_floor_boundary_default(
+    log_review_mod, tmp_path, reviewed, expected_exit, expected_status
+) -> None:
+    # (e) Floor 0.5 over 10 units, pinned from both sides of the exact boundary.
+    outcomes = _outcomes(ok=reviewed, llm_error=10 - reviewed)
+    result = _invoke_main(log_review_mod, tmp_path, outcomes)
+    assert result.exit_code == expected_exit, result.output
+    assert _summary(tmp_path)["status"] == expected_status
+
+
+@pytest.mark.parametrize(
+    ("reviewed", "expected_exit"),
+    [(7, 2), (8, 0), (9, 0)],
+)
+def test_main_floor_boundary_custom_option(
+    log_review_mod, tmp_path, reviewed, expected_exit
+) -> None:
+    # (e) The CLI option is wired: --coverage-floor 0.8 over 10 units.
+    outcomes = _outcomes(ok=reviewed, time_budget=10 - reviewed)
+    result = _invoke_main(log_review_mod, tmp_path, outcomes, "--coverage-floor", "0.8")
+    assert result.exit_code == expected_exit, result.output
+    assert _summary(tmp_path)["coverage_floor"] == 0.8
+
+
+@pytest.mark.parametrize("bad", ["-0.1", "1.01"])
+def test_main_rejects_out_of_range_floor(log_review_mod, tmp_path, bad) -> None:
+    result = _invoke_main(log_review_mod, tmp_path, _outcomes(ok=2), "--coverage-floor", bad)
+    assert result.exit_code == 2
+    assert not list(tmp_path.glob("log_review_*.jsonl"))
+
+
+@pytest.mark.parametrize(
+    ("ok", "bad", "expected_exit"),
+    [(50, 27, 0), (30, 40, 2)],
+)
+def test_main_parse_errors_count_as_not_reviewed(
+    log_review_mod, tmp_path, ok, bad, expected_exit
+) -> None:
+    # (f) Unparseable replies stay not-reviewed (#2530): they reduce coverage
+    # exactly like a timeout does, and are counted as aborted.
+    result = _invoke_main(log_review_mod, tmp_path, _outcomes(ok=ok, parse_error=bad))
+    assert result.exit_code == expected_exit, result.output
+    summary = _summary(tmp_path)
+    assert summary["units_reviewed"] == ok
+    assert summary["units_aborted"] == bad
+    assert summary["aborted_reasons"] == ["parse_error"]
+
+
+def test_main_clean_run_exits_0_without_warning(log_review_mod, tmp_path, caplog) -> None:
+    # (g) Must-survive: a fully reviewed run is green and silent.
+    caplog.set_level("INFO")
+    result = _invoke_main(log_review_mod, tmp_path, _outcomes(ok=12))
+    assert result.exit_code == 0, result.output
+    assert _incomplete_records(caplog) == []
+    assert not [r for r in caplog.records if r.levelno >= 30]
+    summary = _summary(tmp_path)
+    assert summary["status"] == "complete"
+    assert summary["units_aborted"] == 0
+    assert summary["units_reviewed"] == 12
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        ([{"type": "run_summary", "status": "complete"}], "complete"),
+        ([{"type": "run_summary", "status": "partial"}], "partial"),
+        ([{"type": "run_summary", "status": "failed"}], "failed"),
+        ([{"service": "sibyl-a", "anomaly_score": 1}], "failed"),  # no summary row
+        ([{"type": "run_summary"}], "failed"),  # no status
+        ([{"type": "run_summary", "status": "bogus"}], "failed"),
+        (
+            [
+                {"type": "run_summary", "status": "complete"},
+                {"type": "run_summary", "status": "complete"},
+            ],
+            "failed",
+        ),
+    ],
+)
+def test_run_status_fails_closed(log_review_mod, tmp_path, lines, expected) -> None:
+    report = tmp_path / "log_review_2026-10-18.jsonl"
+    report.write_text("".join(json.dumps(r) + "\n" for r in lines) + "junk\n", encoding="utf-8")
+    assert log_review_mod._run_status(report) == expected
+
+
+@pytest.mark.parametrize(("reviewed", "expected_exit"), [(9, 2), (10, 0)])
+def test_main_floor_one_is_accepted_and_demands_full_coverage(
+    log_review_mod, tmp_path, reviewed, expected_exit
+) -> None:
+    # The top of the valid range: --coverage-floor 1 is accepted (not a usage
+    # error) and makes any not-reviewed unit a failure.
+    outcomes = _outcomes(ok=reviewed, time_budget=10 - reviewed)
+    result = _invoke_main(log_review_mod, tmp_path, outcomes, "--coverage-floor", "1")
+    assert result.exit_code == expected_exit, result.output
+    assert _summary(tmp_path)["coverage_floor"] == 1.0

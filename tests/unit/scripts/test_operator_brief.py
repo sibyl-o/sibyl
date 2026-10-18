@@ -558,3 +558,72 @@ class TestUtils:
     def test_read_jsonl_missing_returns_empty(self, brief_mod, tmp_path) -> None:
         rows = brief_mod._read_jsonl(tmp_path / "missing.jsonl")
         assert rows == []
+
+
+def test_log_anomalies_section_shows_coverage_even_with_high_scores(brief_mod, tmp_path) -> None:
+    # #2578: a partial overnight review now exits 0, so the unit no longer goes
+    # red. The not-reviewed count must stay visible in the brief, and a high
+    # anomaly score (which wins the headline) must not hide it.
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            {"service": "sibyl-a", "anomaly_score": 90, "summary": "OOM"},
+            {"service": "sibyl-b", "anomaly_score": None, "aborted": True},
+            {
+                "type": "run_summary",
+                "status": "partial",
+                "units_total": 77,
+                "units_reviewed": 55,
+                "units_aborted": 22,
+                "aborted_reasons": ["llm_error", "time_budget"],
+            },
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any(
+        "22 of 77" in line and "not reviewed" in line and "partial" in line for line in lines
+    ), lines
+    assert any("sibyl-a" in line for line in lines)
+
+
+def test_log_anomalies_section_clean_run_has_no_coverage_line(brief_mod, tmp_path) -> None:
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            {"service": "sibyl-a", "anomaly_score": 5, "summary": "fine"},
+            {
+                "type": "run_summary",
+                "status": "complete",
+                "units_total": 1,
+                "units_reviewed": 1,
+                "units_aborted": 0,
+                "aborted_reasons": [],
+            },
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert not any("not reviewed" in line for line in lines), lines
+
+
+def test_log_anomalies_section_shows_failed_zero_unit_run(brief_mod, tmp_path) -> None:
+    # A run that found no unit to review (no aborted rows at all) is failed and
+    # must still show, not fall back to the "no anomalies" placeholder.
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            {"service": "__meta__", "anomaly_score": 0, "summary": "no journalctl output"},
+            {
+                "type": "run_summary",
+                "status": "failed",
+                "units_total": 0,
+                "units_reviewed": 0,
+                "units_aborted": 0,
+                "aborted_reasons": [],
+            },
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any("status=failed" in line for line in lines), lines

@@ -211,9 +211,24 @@ def section_fills(data_dir: Path, date: str, *, limit: int = 5) -> list[str]:
 
 def section_log_anomalies(data_dir: Path, date: str, *, limit: int = 5) -> list[str]:
     path = data_dir / "llm_reports" / f"log_review_{date}.jsonl"
-    rows = _read_jsonl(path)
-    rows = [r for r in rows if r.get("service") and r.get("service") != "__meta__"]
+    all_rows = _read_jsonl(path)
+    rows = [r for r in all_rows if r.get("service") and r.get("service") != "__meta__"]
+    # #2578: a partial review exits 0, so the unit is no longer red. The
+    # not-reviewed count has to show here, where a high anomaly score (which
+    # wins the headline) cannot hide it.
+    coverage: list[str] = []
+    for summ in (r for r in all_rows if r.get("type") == "run_summary"):
+        n_aborted = int(summ.get("units_aborted") or 0)
+        status = summ.get("status") or "unknown"
+        if n_aborted or status != "complete":
+            reasons = ",".join(str(x) for x in summ.get("aborted_reasons") or []) or "none"
+            coverage.append(
+                f"**log review coverage**: {n_aborted} of {summ.get('units_total', '?')} "
+                f"unit(s) not reviewed (status={status}, reasons={reasons})"
+            )
     if not rows:
+        if coverage:
+            return _bullet(coverage, "")
         return _bullet([], "no overnight log review (or no anomalies)")
 
     def _key(r: dict[str, Any]) -> int:
@@ -223,7 +238,7 @@ def section_log_anomalies(data_dir: Path, date: str, *, limit: int = 5) -> list[
             return 0
 
     rows.sort(key=_key, reverse=True)
-    out: list[str] = []
+    out: list[str] = list(coverage)
     for row in rows[:limit]:
         service = row.get("service", "?")
         score = row.get("anomaly_score", 0)

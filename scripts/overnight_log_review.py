@@ -1,22 +1,38 @@
 #!/usr/bin/env python3
 """Overnight log review — LLM-powered anomaly scan of yesterday's systemd logs.
 
-Runs at 05:00 UTC daily on the GMK box. Grabs the last 24h of logs from
+Runs at 04:45 America/New_York daily on the GMK box, after the 01:00-04:30
+batch window (#2578). Grabs the last 24h of logs from
 every ``sibyl-*`` unit via ``journalctl``, chunks them by service, and
-feeds each chunk to the local Ollama 70B through ``run_batch``. Each
+feeds each chunk to the local CPU-only Ollama (llama3.1:8b) through ``run_batch``. Each
 chunk's output is a JSON object with an ``anomaly_score`` (0-100) and a
 short action recommendation. Results are written to
 ``data/llm_reports/log_review_{date}.jsonl`` and anything scoring >=70
 triggers a webhook alert.
 
-Tokens/s is irrelevant — this runs while the operator is asleep. The 70B
-can take 30-60s per service chunk.
+Tokens/s is irrelevant — this runs while the operator is asleep. A full
+20k-char chunk can take minutes on CPU.
 
 A wall-clock ``--time-budget-s`` caps the total scan so the oneshot always
 reaches the write step before its systemd ``TimeoutStartSec`` — without it a
 slow/large fleet grinds past the limit, gets SIGTERMed, and writes *nothing*
 (the JSONL is only flushed at the end). Units the budget didn't reach are
 written as ``aborted`` rather than dropped.
+
+Exit-code contract (#2578, operator decision "Both"; 2 = detected, 1 = broken).
+The report, with its ``run_summary`` row, is always written first:
+
+* ``complete`` (every unit reviewed): exit 0.
+* ``partial``: exit 0, with an ``OVERNIGHT_REVIEW_INCOMPLETE`` WARNING line.
+  Some units were not reviewed, but at least ``--coverage-floor`` of them were
+  (default 0.5; exactly at the floor passes, since the rule is "fail when FEWER
+  than half were reviewed"), and the backend was not declared down.
+* ``failed``: exit 2, with the same line at ERROR. This covers three cases.
+  Zero units reviewed, which includes an empty journal or one with no sibyl-*
+  lines. Reviewed share below the floor. Or ``backend_down`` / ``model_missing``
+  in the abort reasons (pre-flight or circuit breaker), whatever the ratio.
+  A streak of ``llm_error`` timeouts that never trips the breaker only lowers
+  the coverage.
 
 Usage:
     uv run python scripts/overnight_log_review.py [--since "24 hours ago"]
@@ -26,6 +42,7 @@ Usage:
                                                   [--alert-threshold 70]
                                                   [--max-chars-per-service 20000]
                                                   [--time-budget-s 12600]
+                                                  [--coverage-floor 0.5]
 """
 
 from __future__ import annotations
@@ -46,6 +63,12 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 logger = logging.getLogger("overnight_log_review")
 
 app = typer.Typer(add_completion=False, help="Overnight LLM-powered log anomaly review.")
+
+DEFAULT_COVERAGE_FLOOR = 0.5
+# Abort reasons that mean the LLM backend itself was unusable (run_batch's
+# pre-flight verdicts and its circuit breaker). Any of them fails the run
+# whatever the coverage: a backend_down night (10-15) still reviewed 40 of 71.
+BACKEND_DOWN_REASONS = frozenset({"backend_down", "model_missing"})
 
 
 LOG_REVIEW_PROMPT = """You are a site-reliability engineer. Scan the systemd journal excerpt
@@ -238,6 +261,44 @@ def _review_chunks(
     return aggregated
 
 
+def _coverage_status(
+    *,
+    units_total: int,
+    units_reviewed: int,
+    aborted_reasons: list[str],
+    coverage_floor: float,
+) -> str:
+    """Classify a run as ``complete`` / ``partial`` / ``failed`` (see module doc).
+
+    ``partial`` and ``complete`` exit 0; ``failed`` exits 2. The floor compares
+    ``units_reviewed >= coverage_floor * units_total``, so a run exactly at the
+    floor is ``partial``, not ``failed``.
+    """
+    if units_reviewed <= 0:  # also covers units_total == 0 (reviewed <= total)
+        return "failed"
+    if BACKEND_DOWN_REASONS.intersection(aborted_reasons):
+        return "failed"
+    if units_reviewed == units_total:
+        return "complete"
+    if units_reviewed >= coverage_floor * units_total:
+        return "partial"
+    return "failed"
+
+
+def _empty_run_summary(date_tag: str, coverage_floor: float) -> dict[str, Any]:
+    """The run_summary for a run that found no sibyl-* unit to review: failed."""
+    return {
+        "type": "run_summary",
+        "date": date_tag,
+        "units_total": 0,
+        "units_reviewed": 0,
+        "units_aborted": 0,
+        "aborted_reasons": [],
+        "coverage_floor": coverage_floor,
+        "status": "failed",
+    }
+
+
 def run_log_review(
     *,
     since: str = "24 hours ago",
@@ -248,6 +309,7 @@ def run_log_review(
     max_chars_per_service: int = 20_000,
     model: str = "claude-haiku-4-5-20251001",
     time_budget_s: float | None = None,
+    coverage_floor: float = DEFAULT_COVERAGE_FLOOR,
     client: Any | None = None,
     journalctl_impl: Any | None = None,
 ) -> Path:
@@ -256,7 +318,10 @@ def run_log_review(
     ``time_budget_s`` caps the total wall-clock spent scoring service chunks so
     the oneshot always reaches the write step before its systemd
     ``TimeoutStartSec`` (a SIGTERM there would produce zero output). ``None``
-    means no budget. ``client`` and ``journalctl_impl`` are injected by tests.
+    means no budget. ``coverage_floor`` sets the reviewed share at or above
+    which a partial run is ``partial`` rather than ``failed``; the verdict is
+    written to the run_summary row's ``status``, which the CLI turns into the
+    exit code. ``client`` and ``journalctl_impl`` are injected by tests.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     date_tag = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -265,7 +330,9 @@ def run_log_review(
     fetch = journalctl_impl or _run_journalctl
     raw = fetch(since, units)
     if not raw.strip():
-        # No data today — write placeholder file + exit cleanly.
+        # No data today: write the placeholder, plus a failed run_summary. Zero
+        # units reviewed is not a review (#2578); on gmk an empty journal means
+        # journalctl itself failed or timed out.
         with out_path.open("w", encoding="utf-8") as fh:
             fh.write(
                 json.dumps(
@@ -280,6 +347,10 @@ def run_log_review(
                 )
                 + "\n"
             )
+            fh.write(
+                json.dumps(_empty_run_summary(date_tag, coverage_floor), sort_keys=True) + "\n"
+            )
+        logger.error("OVERNIGHT_REVIEW_INCOMPLETE reviewed=0 aborted=0 reasons=no_journal_output")
         logger.info("no log data; wrote placeholder to %s", out_path)
         return out_path
 
@@ -298,6 +369,10 @@ def run_log_review(
                 )
                 + "\n"
             )
+            fh.write(
+                json.dumps(_empty_run_summary(date_tag, coverage_floor), sort_keys=True) + "\n"
+            )
+        logger.error("OVERNIGHT_REVIEW_INCOMPLETE reviewed=0 aborted=0 reasons=no_sibyl_units")
         return out_path
 
     results = _review_chunks(chunks, model=model, client=client, time_budget_s=time_budget_s)
@@ -306,6 +381,14 @@ def run_log_review(
     # scan must be observable at RUN level, not only per-row — a score-only
     # aggregator over the rows would read a mostly-aborted night as all-clear.
     aborted_rows = [r for r in results if r.get("aborted")]
+    units_reviewed = len(results) - len(aborted_rows)
+    aborted_reasons = sorted({str(r.get("aborted_reason")) for r in aborted_rows})
+    status = _coverage_status(
+        units_total=len(results),
+        units_reviewed=units_reviewed,
+        aborted_reasons=aborted_reasons,
+        coverage_floor=coverage_floor,
+    )
     with out_path.open("w", encoding="utf-8") as fh:
         for row in results:
             fh.write(json.dumps(row, sort_keys=True) + "\n")
@@ -315,9 +398,11 @@ def run_log_review(
                     "type": "run_summary",
                     "date": date_tag,
                     "units_total": len(results),
-                    "units_reviewed": len(results) - len(aborted_rows),
+                    "units_reviewed": units_reviewed,
                     "units_aborted": len(aborted_rows),
-                    "aborted_reasons": sorted({str(r.get("aborted_reason")) for r in aborted_rows}),
+                    "aborted_reasons": aborted_reasons,
+                    "coverage_floor": coverage_floor,
+                    "status": status,
                 },
                 sort_keys=True,
             )
@@ -339,14 +424,16 @@ def run_log_review(
         )
 
     if aborted_rows:
-        # Greppable one-liner for journald consumers; the CLI turns this state
-        # into exit 2 so systemd (and the incident pipeline) sees the unit as
-        # NOT-successful instead of a silent partial success.
-        logger.error(
-            "OVERNIGHT_REVIEW_INCOMPLETE reviewed=%d aborted=%d reasons=%s",
-            len(results) - len(aborted_rows),
+        # Greppable one-liner for journald consumers. A ``partial`` run logs it
+        # at WARNING and exits 0; a ``failed`` one logs it at ERROR and the CLI
+        # exits 2, so systemd (and the incident pipeline) sees the unit failed.
+        logger.log(
+            logging.WARNING if status == "partial" else logging.ERROR,
+            "OVERNIGHT_REVIEW_INCOMPLETE reviewed=%d aborted=%d reasons=%s status=%s",
+            units_reviewed,
             len(aborted_rows),
-            ",".join(sorted({str(r.get("aborted_reason")) for r in aborted_rows})),
+            ",".join(aborted_reasons),
+            status,
         )
     logger.info(
         "wrote %d service result(s) to %s; %d alert(s) >= %d",
@@ -361,8 +448,8 @@ def run_log_review(
 def _count_aborted_rows(report_path: Path) -> int:
     """Count service rows flagged ``aborted`` in a written report.
 
-    Drives the CLI's exit-2 (incomplete-scan) contract; the run_summary row
-    never carries ``aborted`` so it is never counted.
+    The not-reviewed count the CLI prints; the run_summary row never carries
+    ``aborted`` so it is never counted.
     """
     aborted = 0
     for line in report_path.read_text(encoding="utf-8").splitlines():
@@ -373,6 +460,25 @@ def _count_aborted_rows(report_path: Path) -> int:
         if isinstance(rec, dict) and rec.get("aborted"):
             aborted += 1
     return aborted
+
+
+def _run_status(report_path: Path) -> str:
+    """The ``status`` of the report's run_summary row; ``failed`` if absent.
+
+    Fail-closed: a report without exactly one readable run_summary carrying a
+    known status was not written by a run that finished its own accounting.
+    """
+    statuses: list[Any] = []
+    for line in report_path.read_text(encoding="utf-8").splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(rec, dict) and rec.get("type") == "run_summary":
+            statuses.append(rec.get("status"))
+    if len(statuses) == 1 and statuses[0] in ("complete", "partial"):
+        return str(statuses[0])
+    return "failed"
 
 
 @app.command()
@@ -405,10 +511,21 @@ def main(
             "0 (default) means no budget."
         ),
     ),
+    coverage_floor: float = typer.Option(
+        DEFAULT_COVERAGE_FLOOR,
+        "--coverage-floor",
+        help=(
+            "Reviewed share (0-1) at or above which a partial scan is a warning "
+            "(exit 0) rather than a failure (exit 2). Zero units reviewed, or a "
+            "backend_down/model_missing abort, fails whatever the share."
+        ),
+    ),
 ) -> None:
     """Review yesterday's sibyl-* logs with the local LLM and alert on anomalies."""
     if time_budget_s < 0:
         raise typer.BadParameter("--time-budget-s must be >= 0 (0 disables the budget)")
+    if not 0.0 <= coverage_floor <= 1.0:
+        raise typer.BadParameter("--coverage-floor must be between 0 and 1")
     out = run_log_review(
         since=since,
         units=units,
@@ -418,17 +535,22 @@ def main(
         max_chars_per_service=max_chars_per_service,
         model=model,
         time_budget_s=time_budget_s if time_budget_s > 0 else None,
+        coverage_floor=coverage_floor,
     )
     typer.echo(str(out))
-    # Exit-code contract (house convention: 2 = detected, 1 = broken): an
-    # incomplete scan exits 2 AFTER the partial report is written, so systemd
-    # records the oneshot as failed and the unit-liveness incident pipeline
-    # surfaces the under-provisioning — a partial scan must never be a silent
-    # success (panel review of #1776), while a SIGTERM'd scan writes nothing.
+    # Exit-code contract (#2578; house convention 2 = detected, 1 = broken; see
+    # the module docstring). The report is always written first. A ``partial``
+    # scan exits 0 and its not-reviewed count stays in the WARNING line, the
+    # run_summary row and the operator brief. A ``failed`` scan exits 2, so
+    # systemd records the oneshot as failed and the unit-liveness incident
+    # pipeline pages.
+    status = _run_status(out)
     aborted = _count_aborted_rows(out)
-    if aborted:
-        typer.echo(f"INCOMPLETE: {aborted} unit(s) not reviewed — exiting 2", err=True)
+    if status == "failed":
+        typer.echo(f"INCOMPLETE: {aborted} unit(s) not reviewed — run failed, exiting 2", err=True)
         raise typer.Exit(code=2)
+    if status == "partial":
+        typer.echo(f"INCOMPLETE: {aborted} unit(s) not reviewed — partial, exiting 0", err=True)
 
 
 if __name__ == "__main__":

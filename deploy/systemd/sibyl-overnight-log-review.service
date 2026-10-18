@@ -15,7 +15,7 @@ Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbi
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Runs daily at 05:00 UTC (see .timer). Grabs yesterday's journalctl
+# Runs daily at 04:45 America/New_York (see .timer). Grabs yesterday's journalctl
 # for every sibyl-* unit, chunks per service, feeds each chunk SERIALLY to
 # the local CPU-only Ollama (default model resolves to llama3.1:8b — there
 # is no 70B pulled), writes data/llm_reports/log_review_{date}.jsonl, and
@@ -24,17 +24,23 @@ Environment=SIBYL_LLM_BACKEND=ollama
 # --time-budget-s is a SOFT wall-clock cap the script enforces itself; it MUST
 # stay below the hard TimeoutStartSec below, with margin for one in-flight
 # Ollama read timeout (SIBYL_OLLAMA_READ_TIMEOUT, default 300s). 12600 (3.5h)
-# vs 14400 (4h) leaves ~30min. When the budget is hit the script stops, writes
-# what it has (units not reached are flagged "aborted", not dropped), and exits
-# 2 — the partial report survives, AND the unit shows failed so the incident
-# pipeline surfaces chronic under-provisioning (deliberately no
-# SuccessExitStatus=2: a partial scan must never be a silent green).
+# vs 14400 (4h) leaves ~30min. When the budget is hit the script stops and writes
+# what it has (units not reached are flagged "aborted", not dropped).
+# Exit contract (#2578): a partial scan with at least --coverage-floor (0.5) of
+# units reviewed exits 0 with an OVERNIGHT_REVIEW_INCOMPLETE WARNING; its
+# not-reviewed count stays in the run_summary row and the operator brief. Below
+# the floor, zero reviewed, or backend_down/model_missing exits 2, so the unit
+# shows failed and the unit-liveness incident pipeline pages. Deliberately no
+# SuccessExitStatus=2: exit 2 is also typer's usage error.
+# From 04:45 ET the soft budget ends ~08:15 ET and the hard kill is ~08:45 ET,
+# both before rag-rebuild (09:00 America/New_York) swaps in the embedding model.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/overnight_log_review.py \
     --since "24 hours ago" \
     --units "sibyl-*" \
     --output-dir /home/sibyl/sibyl/data/llm_reports \
     --alert-threshold 70 \
-    --time-budget-s 12600
+    --time-budget-s 12600 \
+    --coverage-floor 0.5
 # Was 3600s: the serial per-unit Ollama scan outgrew the 1h budget as the
 # sibyl-* fleet grew (broken nightly since 2026-05-20, producing ZERO output
 # because the jsonl is only written at the end). 14400 (4h) restores headroom.
