@@ -81,7 +81,7 @@ from sibyl.monitoring.pnl_tracker import PnLTracker
 from sibyl.monitoring.trade_logger import TradeLogger
 from sibyl.risk.drawdown_monitor import DrawdownMonitor
 from sibyl.risk.risk_manager import RiskCheckResult, RiskManager
-from sibyl.trading.signal import Signal
+from sibyl.trading.signal import Signal, is_refused_flatten
 from sibyl.trading.strategy import TradingStrategy
 
 logger = logging.getLogger(__name__)
@@ -2735,30 +2735,32 @@ class LiveTrader:
                     signal.metadata = {}
                 signal.metadata["trace_id"] = trace_id
                 signal.metadata.setdefault("source", "cycle_signal")
-                # Register for settlement pairing
-                self._signal_registry[signal.contract_id] = {
-                    "model_prob": signal.model_prob,
-                    "confidence": signal.confidence,
-                    "side": signal.side.value,
-                    "price_cents": signal.price_cents,
-                    "edge_cents": signal.edge_cents,
-                    "quantity": signal.quantity,
-                    "strategy": signal.strategy,
-                    "domain": getattr(signal, "domain", ""),
-                    "metadata": getattr(signal, "metadata", {}),
-                    "registered_at": datetime.now(UTC).isoformat(),
-                }
-                # Tournament rec publisher (cycle-signal path — TSMOM weekly
-                # futures rebalance, etc.). Same semantics as the tick path
-                # in _handle_market_data.
-                rec_id = self._publish_tournament_rec(signal)
-                if rec_id:
-                    signal.metadata["rec_request_id"] = rec_id
-                    self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
-                if self._config.tournament_model_id:
-                    self._signal_registry[signal.contract_id]["model_id"] = (
-                        self._config.tournament_model_id
-                    )
+                # Register for settlement pairing. Not a refused-contract flatten: it
+                # has no probability, and the entry it closes keeps its own entry.
+                if not is_refused_flatten(signal):
+                    self._signal_registry[signal.contract_id] = {
+                        "model_prob": signal.model_prob,
+                        "confidence": signal.confidence,
+                        "side": signal.side.value,
+                        "price_cents": signal.price_cents,
+                        "edge_cents": signal.edge_cents,
+                        "quantity": signal.quantity,
+                        "strategy": signal.strategy,
+                        "domain": getattr(signal, "domain", ""),
+                        "metadata": getattr(signal, "metadata", {}),
+                        "registered_at": datetime.now(UTC).isoformat(),
+                    }
+                    # Tournament rec publisher (cycle-signal path — TSMOM weekly
+                    # futures rebalance, etc.). Same semantics as the tick path
+                    # in _handle_market_data.
+                    rec_id = self._publish_tournament_rec(signal)
+                    if rec_id:
+                        signal.metadata["rec_request_id"] = rec_id
+                        self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
+                    if self._config.tournament_model_id:
+                        self._signal_registry[signal.contract_id]["model_id"] = (
+                            self._config.tournament_model_id
+                        )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
                 # end-of-cycle single-writer's job — suppress the mid-loop write so
@@ -3087,30 +3089,34 @@ class LiveTrader:
                 if not signal.metadata:
                     signal.metadata = {}
                 signal.metadata["trace_id"] = trace_id
-                # Register signal for settlement pairing
-                self._signal_registry[signal.contract_id] = {
-                    "model_prob": signal.model_prob,
-                    "confidence": signal.confidence,
-                    "side": signal.side.value,
-                    "price_cents": signal.price_cents,
-                    "edge_cents": signal.edge_cents,
-                    "quantity": signal.quantity,
-                    "strategy": signal.strategy,
-                    "domain": getattr(signal, "domain", ""),
-                    "metadata": getattr(signal, "metadata", {}),
-                    "registered_at": datetime.now(UTC).isoformat(),
-                }
-                # Tournament rec publisher (no-op unless tournament_variant set).
-                # Stash request_id + model_id in the registry so the fill
-                # callback and the settlement bridge can attribute later.
-                rec_id = self._publish_tournament_rec(signal)
-                if rec_id:
-                    signal.metadata["rec_request_id"] = rec_id
-                    self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
-                if self._config.tournament_model_id:
-                    self._signal_registry[signal.contract_id]["model_id"] = (
-                        self._config.tournament_model_id
-                    )
+                # Register signal for settlement pairing. Not a refused-contract
+                # flatten (#2593/#2594): it has no probability, and overwriting the
+                # entry here would hand the settlement of any remainder the exit's
+                # placeholder as its predicted_prob. The entry it closes stays.
+                if not is_refused_flatten(signal):
+                    self._signal_registry[signal.contract_id] = {
+                        "model_prob": signal.model_prob,
+                        "confidence": signal.confidence,
+                        "side": signal.side.value,
+                        "price_cents": signal.price_cents,
+                        "edge_cents": signal.edge_cents,
+                        "quantity": signal.quantity,
+                        "strategy": signal.strategy,
+                        "domain": getattr(signal, "domain", ""),
+                        "metadata": getattr(signal, "metadata", {}),
+                        "registered_at": datetime.now(UTC).isoformat(),
+                    }
+                    # Tournament rec publisher (no-op unless tournament_variant set).
+                    # Stash request_id + model_id in the registry so the fill
+                    # callback and the settlement bridge can attribute later.
+                    rec_id = self._publish_tournament_rec(signal)
+                    if rec_id:
+                        signal.metadata["rec_request_id"] = rec_id
+                        self._signal_registry[signal.contract_id]["rec_request_id"] = rec_id
+                    if self._config.tournament_model_id:
+                        self._signal_registry[signal.contract_id]["model_id"] = (
+                            self._config.tournament_model_id
+                        )
                 # ADR-021 P1-1: mint provenance + record the open alpha-event
                 # ledger row (NFL-only, fail-soft). ADR-023 P1b: crypto is the
                 # end-of-cycle single-writer's job — suppress the mid-loop write so
@@ -7323,6 +7329,11 @@ class LiveTrader:
         ``scalar_bracket_event_id`` (as ``event_ticker``), and the real
         decision→settle ``horizon_bucket`` the RPS scoreboard needs.
         """
+        if is_refused_flatten(signal):
+            # The exit of a contract the model refused (#2593/#2594) is not a
+            # prediction: a row would carry a probability nobody made. Checked here,
+            # not at the call sites, so no path (pre-gate or post-approval) writes one.
+            return None
         try:
             domain = getattr(signal, "domain", "") or ""
             if not domain:
