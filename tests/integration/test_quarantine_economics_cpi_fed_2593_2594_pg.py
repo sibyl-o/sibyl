@@ -1,0 +1,193 @@
+"""Real Postgres for the #2593/#2594 economics quarantine, driven through ``main()``.
+
+The scope predicate (``~`` on the KXCPI -T / KXFEDDECISION patterns, ``is_backtest``,
+``domain``), the cutoff, the idempotent rerun and the reason-keyed restore are SQL.
+A unit double can only confirm the shape it was taught, so they are checked here on
+seeded rows next to over-capture controls that must come through untouched.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import uuid
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.integration
+
+_SCRIPT = (
+    Path(__file__).resolve().parents[2] / "scripts" / "quarantine_economics_cpi_fed_2593_2594.py"
+)
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("_q_econ_2593_integ", _SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # the script's dataclass resolves its module by name
+    spec.loader.exec_module(mod)
+    return mod
+
+
+M = _load()
+
+_INSERT = (
+    "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, strategy, "
+    " contract_id, predicted_prob, predicted_at, is_backtest, created_at, settled_at, outcome, "
+    " quarantined, quarantine_reason, side_known) "
+    "VALUES (%s, %s, 1, %s, 'directional', %s, 0.5, %s, %s, %s, %s, %s, %s, %s, TRUE)"
+)
+
+# (contract_id, domain, is_backtest, settled, quarantined, reason): in scope, then controls.
+IN_SCOPE = [
+    ("KXCPI-26AUG-T0.2", "economics", False, True, False, None),
+    ("KXCPI-26AUG-T0.2", "economics", False, True, False, None),
+    ("KXCPI-26OCT-T0.1", "economics", False, False, False, None),
+    ("KXFEDDECISION-26JUL-H0", "economics", False, True, False, None),
+    ("KXFEDDECISION-26OCT-H0", "economics", False, False, False, None),
+    ("KXFEDDECISION-26DEC-H25", "economics", False, False, False, None),
+]
+CONTROLS = [
+    ("KXGDP-26JUL30-T1.5", "economics", False, True, False, None),
+    ("KXPAYROLLS-26JUL-T50000", "economics", False, True, False, None),
+    ("KXCPIYOY-26AUG-T2.9", "economics", False, True, False, None),
+    ("KXCPI-26AUG", "economics", False, True, False, None),
+    ("KXCPI-26AUG-T0.3", "economics", True, True, False, None),  # backtest
+    ("KXCPI-26AUG-T0.3", "crypto", False, True, False, None),  # other domain
+    ("KXFEDDECISION-26SEP-H0", "weather", False, True, False, None),  # other domain
+    ("KXGDP-26Q2-T1.5", "economics", False, True, True, "venue rule: another pass"),
+]
+# An in-scope row another pass already quarantined: reported, never written or restored.
+OTHER_PASS = ("KXFEDDECISION-26SEP-H25", "economics", False, True, True, "another pass")
+
+
+@pytest.fixture
+def db():
+    try:
+        from sibyl.db import SibylDatabase
+
+        inst = SibylDatabase.from_env()
+        inst.fetch_one("SELECT 1")
+    except Exception as exc:  # noqa: BLE001
+        pytest.skip(f"devdb unavailable: {exc}")
+    pre = inst.fetch_one(
+        "SELECT count(*) FROM alpha_event_ledger WHERE " + M._SCOPE, M._SCOPE_PARAMS
+    )
+    if pre[0]:
+        pytest.skip(f"{pre[0]} in-scope rows already exist; this test needs them absent")
+    return inst
+
+
+@pytest.fixture
+def seeded(db):
+    model_id = f"__itest_econ_2593_{uuid.uuid4().hex[:8]}"
+    db.execute(
+        "INSERT INTO model_registry (model_id, domain, version, path, status) "
+        "VALUES (%s, 'economics', 1, '/tmp/itest-econ-2593', 'candidate')",
+        (model_id,),
+    )
+    now = db.fetch_one("SELECT now()")[0]
+    created = now - timedelta(hours=1)
+    ids: dict[str, list] = {"in": [], "ctl": [], "other": []}
+    for i, (kind, spec) in enumerate(
+        [("in", s) for s in IN_SCOPE] + [("ctl", s) for s in CONTROLS] + [("other", OTHER_PASS)]
+    ):
+        cid, domain, bt, settled, quar, reason = spec
+        pid = str(uuid.uuid4())
+        db.execute(
+            _INSERT,
+            (
+                pid,
+                model_id,
+                domain,
+                cid,
+                created - timedelta(minutes=i),
+                bt,
+                created,
+                created if settled else None,
+                True if settled else None,
+                quar,
+                reason,
+            ),
+        )
+        ids[kind].append(pid)
+    try:
+        yield {"model_id": model_id, "ids": ids, "now": now}
+    finally:
+        db.execute("DELETE FROM alpha_event_ledger WHERE model_id = %s", (model_id,))
+        db.execute("DELETE FROM model_registry WHERE model_id = %s", (model_id,))
+
+
+def _state(db, ids):
+    rows = db.fetch_all(
+        "SELECT prediction_id::text, COALESCE(quarantined, FALSE), quarantine_reason "
+        "FROM alpha_event_ledger WHERE prediction_id::text = ANY(%s)",
+        (ids,),
+    )
+    return {r[0]: (r[1], r[2]) for r in rows}
+
+
+def test_measure_dry_run_apply_rerun_late_row_and_restore(db, seeded, tmp_path, monkeypatch):
+    ids, model_id = seeded["ids"], seeded["model_id"]
+    pins = tmp_path / "pins.json"
+    cutoff = (seeded["now"] - timedelta(minutes=10)).isoformat()
+    assert M.main(["--measure", "--cutoff", cutoff, "--out", str(pins)]) == 0
+    loaded = M.load_pins(pins)
+    assert sorted(i for v in loaded.contracts.values() for i in v) == sorted(
+        ids["in"] + ids["other"]
+    )
+    monkeypatch.setattr(M, "BASELINE_PATH", pins)
+
+    controls_before = _state(db, ids["ctl"])
+    other_before = _state(db, ids["other"])
+
+    assert M.main([]) == 0  # dry run
+    assert all(v == (False, None) for v in _state(db, ids["in"]).values())
+
+    assert M.main(["--apply"]) == 0
+    after = _state(db, ids["in"])
+    for pid, (cid, *_rest) in zip(ids["in"], IN_SCOPE, strict=True):
+        assert after[pid] == (True, M.reason_for(cid)), cid
+    assert _state(db, ids["ctl"]) == controls_before
+    assert _state(db, ids["other"]) == other_before
+
+    assert M.main(["--apply"]) == 0  # idempotent
+    assert _state(db, ids["in"]) == after
+
+    # A row written after the cutoff refuses until the operator re-pins.
+    late = str(uuid.uuid4())
+    db.execute(
+        _INSERT,
+        (
+            late,
+            model_id,
+            "economics",
+            "KXFEDDECISION-26OCT-H0",
+            seeded["now"],
+            False,
+            seeded["now"],
+            None,
+            None,
+            False,
+            None,
+        ),
+    )
+    assert M.main(["--apply"]) == 1
+    assert _state(db, [late]) == {late: (False, None)}
+    db.execute("DELETE FROM alpha_event_ledger WHERE prediction_id = %s", (late,))
+
+    # An open row settles while quarantined (the forecast sweep): restore is still exact.
+    db.execute(
+        "UPDATE alpha_event_ledger SET settled_at = now(), outcome = FALSE "
+        "WHERE prediction_id = %s",
+        (ids["in"][2],),
+    )
+    assert M.main(["--restore"]) == 0
+    assert _state(db, ids["in"]) == after
+    assert M.main(["--restore", "--apply"]) == 0
+    assert all(v == (False, None) for v in _state(db, ids["in"]).values())
+    assert _state(db, ids["ctl"]) == controls_before
+    assert _state(db, ids["other"]) == other_before
