@@ -627,6 +627,27 @@ _RESULT_RESOLVABLE_DOMAINS = frozenset({"weather", "mlb", "nfl", "nhl", "economi
 # the venue finalized NO (#2533). Economics is in `_RESULT_RESOLVABLE_DOMAINS`, so its
 # sweep reaches the capture (unlike crypto; see `sibyl/reality/README.md`).
 _DETERMINATION_CAPTURE_DOMAINS = frozenset({"weather", "economics"})
+# Domains whose CONFIGURED contracts are capture candidates too, not only their ledger
+# contracts (2026-10-18). A ledger row exists only when a signal is not SKIP, so a
+# contract the book models and always skips had no row and was never asked about: on gmk
+# KXCPI-26SEP-T0.1/0.2/0.3 had 0 ledger rows and 0 venue_determination rows after 20,661
+# SKIP evaluations. Economics only: its list is a curated 25 tickers (paper_economics.toml)
+# and its ledger arms asked 21 distinct tickers, ~18 asks an hour, over the 24h to
+# 2026-10-18 19:46Z, inside the budget. Weather's universe is AUTO-GENERATED (60
+# contracts per book on gmk, two books) and its ledger arms already asked 170 distinct
+# tickers, ~110 an hour, against the 25-per-sweep cap; adding its universe would take
+# budget from the backfill tail and change weather's capture. These captures never
+# create a ledger row or reach a settler, and they are not in the agreement check's
+# denominator (its `_LEDGER_SQL` reads settled ledger rows). They DO affect the check:
+# they refresh R1's capture freshness. `check_determination_agreement._FRESHNESS_SQL`
+# reads every capture in the domain with no ledger join, so a usable answer for a
+# configured-only market resets `capture_age_hours`, and with it R1's stale/PASS read.
+# That is intended: the venue's verdict on a market we model is a real reality contact,
+# and the capture path that produced it is alive. A restart does not re-ask a finalized
+# one early (`_seed_configured_clock`), so the reset tracks the venue's answers, not
+# deploys. They do not enter the check's informational `venue_settled_ledger_open`
+# orphan count: that query reads only tickers with a ledger row.
+_CONFIGURED_CAPTURE_DOMAINS = frozenset({"economics"})
 # Kill switch. Default ON: an instrument that ships disabled is the "not
 # instrumented" state ADR-031 exists to make visible. Set to "0" on a host that
 # must not make the outbound public GET.
@@ -1108,6 +1129,34 @@ class LiveTrader:
         # DISAGREE are evidence the agreement check reports rather than hides.
         self._determination_terminal: set[str] = set()
         self._determination_last_attempt: dict[str, float] = {}
+        # The CONFIGURED arm (`_CONFIGURED_CAPTURE_DOMAINS`). Every contract id configured
+        # at any point in this process, per domain, in first-seen order: the past-date
+        # filter drops a contract from `contract_ids` the day after its resolution date,
+        # which is when the venue's verdict exists. Maps each id to the domain it resolved
+        # to, once (`_resolve_ledger_domain`). A configured-only ticker the venue answers
+        # 404 `_FORECAST_DEAD_LETTER_MISSES` consecutive times is dead-lettered from this
+        # arm for the process lifetime; a restart retries it.
+        self._determination_configured: dict[str, str] = {}
+        self._determination_configured_404s: dict[str, int] = {}
+        self._determination_configured_dead: set[str] = set()
+        # The configured arm's DURABLE clock (verify F2, 2026-10-18): a configured id is
+        # "seen" once the store's finalized timing for it has been read in this process
+        # (``finalized_capture_timing``); a hit seeds the terminal set and, if this
+        # process has no attempt of its own, the last attempt from the stored last
+        # capture, so a restart resumes the #2396 weekly clock rather than re-asking
+        # every finalized ticker at once. An unread timing holds the unseen ids out.
+        self._determination_configured_seen: set[str] = set()
+        # Domains whose last capture pass that fetched was TROUBLED (verify budget S7): the
+        # wall-clock budget cut it, any fetch it consumed carried a ``fetch_error``, or the
+        # pass raised. And when the configured arm last had a ticker in a pass's batch.
+        # After a troubled pass the arm sits out until a pass completes clean, or until
+        # one recapture interval has passed since the arm last ran: a hung venue then
+        # blocks the sweep about once an hour (the ledger arms' cadence), not every sweep
+        # while the configured remainder drains two tickers at a time, and a venue that
+        # is only slow (every pass troubled) still gives the arm a pass an hour, not none.
+        # The ledger arms are never held.
+        self._determination_configured_troubled: set[str] = set()
+        self._determination_configured_in_at: dict[str, float] = {}
         # One log line the first time the kill switch suppresses a capture. A
         # silent producer and a working one look identical in the journal, and an
         # env var set in a unit override is an ordinary operator mistake.
@@ -5366,6 +5415,106 @@ class LiveTrader:
             self._determination_last_attempt[determination.requested_ticker] = now_s
             yield determination
 
+    def _configured_capture_candidates(self, domain: str, ledger_ids: set[str]) -> list[str]:
+        """The CONFIGURED arm: this domain's configured contracts no ledger arm offers.
+
+        Every id ever in ``contract_ids`` during this process that resolves to ``domain``
+        (``_resolve_ledger_domain``: the registry, then the static ticker table; an id it
+        cannot place is left out), in first-seen order, minus ``ledger_ids`` (a contract
+        a ledger arm already offers is asked THERE, at that arm's priority) and minus the
+        configured-arm dead letter. Empty outside ``_CONFIGURED_CAPTURE_DOMAINS``. Never
+        raises."""
+        if domain not in _CONFIGURED_CAPTURE_DOMAINS:
+            return []
+        try:
+            known = self._determination_configured
+            for raw in list(getattr(self._config, "contract_ids", None) or ()):
+                cid = str(raw) if raw else ""
+                if cid and cid not in known:
+                    known[cid] = self._resolve_ledger_domain(cid)
+            dead = self._determination_configured_dead
+            return [
+                cid
+                for cid, d in known.items()
+                if d == domain and cid not in ledger_ids and cid not in dead
+            ]
+        except Exception:
+            logger.debug(
+                "venue determination: configured lookup failed (domain=%s)", domain, exc_info=True
+            )
+            return []
+
+    def _seed_configured_clock(
+        self, configured: list[str], domain: str, now_s: float, wall_now: datetime
+    ) -> list[str]:
+        """Read the store's finalized timing for the configured ids not yet seen in this
+        process, once each (verify F2, 2026-10-18). A ticker the store holds FINALIZED
+        joins the terminal set, and, when this process has no attempt of its own, its
+        last attempt is seeded from the stored last capture: the #2396 weekly clock and
+        45-day window then hold it exactly as before the restart. The ledger arms keep
+        that clock in SQL (``_FINALIZED_DUE_FOR_REASK``); this arm has no SQL behind it.
+        An unread timing (None, or any error) holds the unseen ids out of this pass and
+        retries them next pass: unknown is never "not finalized". Returns the ids this
+        pass may consider."""
+        seen = self._determination_configured_seen
+        unseen = [cid for cid in configured if cid not in seen]
+        if not unseen:
+            return configured
+        held = set(unseen)
+        try:
+            from sibyl.reality.determination_store import finalized_capture_timing
+
+            timing = finalized_capture_timing(unseen, domain=domain)
+            if timing is None:
+                return [cid for cid in configured if cid not in held]
+            seeds: dict[str, float] = {}
+            for cid, (_first, last) in timing.items():
+                if cid in held:
+                    seeds[cid] = now_s - max(0.0, (wall_now - last).total_seconds())
+        except Exception:
+            logger.debug(
+                "venue determination: configured timing read failed (domain=%s)",
+                domain,
+                exc_info=True,
+            )
+            return [cid for cid in configured if cid not in held]
+        for cid in unseen:
+            seen.add(cid)
+            if cid in seeds:
+                self._determination_terminal.add(cid)
+                self._determination_last_attempt.setdefault(cid, seeds[cid])
+        return configured
+
+    def _dead_letter_configured_404s(
+        self, determinations: Iterable[Any], configured: set[str]
+    ) -> Iterable[Any]:
+        """Count the venue's 404s for CONFIGURED-ARM tickers as they are consumed.
+
+        A 404 from the live endpoint AND the archive (``fetch_determinations`` asks the
+        archive on a live 404) means the venue has no such market: a typo or a delisting.
+        ``_FORECAST_DEAD_LETTER_MISSES`` in a row dead-letters the ticker from the
+        configured arm, so it is not re-asked hourly forever. A clean answer resets the
+        count; a transient failure (429, 5xx, network) neither counts nor resets. A
+        ledger arm's tickers are never counted here: their cadence is unchanged."""
+        for determination in determinations:
+            cid = determination.requested_ticker
+            if cid in configured:
+                if getattr(determination, "http_status", None) == 404:
+                    misses = self._determination_configured_404s.get(cid, 0) + 1
+                    self._determination_configured_404s[cid] = misses
+                    if misses >= _FORECAST_DEAD_LETTER_MISSES:
+                        self._determination_configured_dead.add(cid)
+                        logger.info(
+                            "venue determination: configured ticker %s dead-lettered after "
+                            "%d consecutive venue 404s (no such market at the venue); a "
+                            "restart retries it",
+                            cid,
+                            misses,
+                        )
+                elif determination.fetch_error is None:
+                    self._determination_configured_404s.pop(cid, None)
+            yield determination
+
     def _determination_backfill_candidates(
         self, domain: str
     ) -> tuple[list[str], list[str], list[str]]:
@@ -5467,6 +5616,20 @@ class LiveTrader:
           it has no settled ledger row — and for the same reason it is not in the
           check's denominator either. See `src/sibyl/reality/README.md` for that
           limit, which is not closed here.
+        * in ``_CONFIGURED_CAPTURE_DOMAINS`` (economics) the pool also holds the book's
+          CONFIGURED contracts that no ledger arm offers (``_configured_capture_
+          candidates``): a contract the book models and always SKIPs has no ledger row,
+          so neither arm above ever reached it (KXCPI-26SEP on gmk, 2026-10-18). Same
+          cadence, terminal rule and budget as everything else, LAST in priority; a
+          configured-only ticker the venue 404s is dead-lettered from that arm
+          (``_dead_letter_configured_404s``). Nothing here writes the ledger or
+          settles, and the check's denominator is settled ledger rows; but these rows
+          DO refresh the check's domain-wide capture freshness, and so R1's verdict on
+          it, by intent (see ``_CONFIGURED_CAPTURE_DOMAINS``). A finalized one keeps
+          the store's clock across a restart (``_seed_configured_clock``), and after a
+          TROUBLED pass (the wall-clock budget cut it, a fetch errored, or it raised)
+          the arm sits out until a pass completes clean or an hour has passed since
+          the arm last ran.
         * a ticker the venue has already answered with a non-empty ``result`` AND a
           ``finalized`` status is TERMINAL: it leaves the hourly cadence, and is
           re-asked only once per ``_FINALIZED_REASK_S`` while within
@@ -5485,10 +5648,10 @@ class LiveTrader:
           ``_determination_backfill_candidates``).
         * at most ``_DETERMINATION_MAX_PER_SWEEP`` fetches per pass, the arms in order
           (open, then the uncaptured backfill, then the outstanding reviews, then the
-          re-asks; never one cross-arm sort), each least-recently-attempted first, then
-          its own stable order. A
-          ticker's attempt is stamped as its fetch is consumed, so whatever the
-          wall-clock budget cuts off stays eligible next sweep (#2447).
+          re-asks, then the configured arm; never one cross-arm sort), each
+          least-recently-attempted first, then its own stable order. A ticker's attempt
+          is stamped as its fetch is consumed, so whatever the wall-clock budget cuts
+          off stays eligible next sweep (#2447).
         """
         import os
 
@@ -5511,19 +5674,37 @@ class LiveTrader:
         uncaptured = [cid for cid in uncaptured if cid not in open_ids]
         review = [cid for cid in review if cid not in open_ids]
         reask = [cid for cid in reask if cid not in open_ids]
+        # The CONFIGURED arm (economics): contracts the book models that no ledger arm
+        # offers. Empty for every other domain.
+        configured = self._configured_capture_candidates(
+            domain, {*open_ids, *uncaptured, *review, *reask}
+        )
+        wall_now = _determination_wall_now()
+        if (
+            configured
+            and domain in self._determination_configured_troubled
+            and now_s - self._determination_configured_in_at.get(domain, float("-inf"))
+            < _DETERMINATION_RECAPTURE_S
+        ):
+            # The last pass was troubled (cut, a fetch error, or it raised) and the arm
+            # ran within the hour: it sits out (verify budget S7).
+            configured = []
+        if configured:
+            configured = self._seed_configured_clock(configured, domain, now_s, wall_now)
         # A TERMINAL ticker's window runs from its first finalized capture IN THE STORE
         # (#2396: one durable anchor, never an in-memory one a restart resets). An
         # unreadable anchor keeps it out this pass: the backfill's re-ask arm still
         # reaches it on the same clock.
         terminal = [
-            c for c in (*open_ids, *uncaptured, *reask) if c in self._determination_terminal
+            c
+            for c in (*open_ids, *uncaptured, *reask, *configured)
+            if c in self._determination_terminal
         ]
         anchors: dict[str, datetime] = {}
         if terminal:
             from sibyl.reality.determination_store import first_finalized_at
 
             anchors = first_finalized_at(terminal) or {}
-        wall_now = _determination_wall_now()
         # An OUTSTANDING outcome review keeps ITS OWN timing whichever arm offers the
         # ticker (#2394 round 2 H3): an open contract would otherwise fall to the hourly
         # ask with no episode bound, and the SQL arms are read at a different instant from
@@ -5535,7 +5716,9 @@ class LiveTrader:
         )
 
         reviews = (
-            outstanding_review_timing({*open_ids, *uncaptured, *review, *reask}, domain=domain)
+            outstanding_review_timing(
+                {*open_ids, *uncaptured, *review, *reask, *configured}, domain=domain
+            )
             or {}
         )
         reask_set = set(reask)
@@ -5600,20 +5783,37 @@ class LiveTrader:
             + _eligible(uncaptured)
             + _eligible(review, due=_review_arm_due)
             + _eligible(reask)
+            + _eligible(configured)
         )
         if not eligible:
             return
         batch = eligible[:_DETERMINATION_MAX_PER_SWEEP]
+        if configured and not set(configured).isdisjoint(batch):
+            self._determination_configured_in_at[domain] = now_s
+        # What this pass consumed, and how many of those carried a fetch error: the
+        # configured arm's hold reads them (a cut or an erroring pass is TROUBLED).
+        consumed = [0, 0]
+
+        def _counted(determinations: Iterable[Any]) -> Iterable[Any]:
+            for determination in determinations:
+                consumed[0] += 1
+                if getattr(determination, "fetch_error", None) is not None:
+                    consumed[1] += 1
+                yield determination
 
         try:
             from sibyl.reality.determination_store import DeterminationStore
             from sibyl.reality.kalshi_determination import fetch_determinations
 
             store = DeterminationStore()
+            fetched: Iterable[Any] = fetch_determinations(batch)
+            if configured:
+                fetched = self._dead_letter_configured_404s(fetched, set(configured))
             summary = store.record_many(
-                self._budgeted(self._stamped(fetch_determinations(batch), now_s)), domain=domain
+                _counted(self._budgeted(self._stamped(fetched, now_s))), domain=domain
             )
         except Exception:
+            self._determination_configured_troubled.add(domain)
             logger.warning(
                 "venue determination: capture pass failed (domain=%s, n=%d)",
                 domain,
@@ -5629,6 +5829,13 @@ class LiveTrader:
         # store already classified, per ticker, in `record_many`.
         for cid in summary.terminal_tickers:
             self._determination_terminal.add(cid)
+        # TROUBLED = the wall-clock budget left part of the batch unconsumed (a pass that
+        # consumed its whole batch is not cut, however long it took), or a consumed
+        # fetch carried an error (a timeout, a 429, a 5xx, a 404).
+        if consumed[0] < len(batch) or consumed[1] > 0:
+            self._determination_configured_troubled.add(domain)
+        else:
+            self._determination_configured_troubled.discard(domain)
 
         if summary.n_failed or summary.n_fetch_error or summary.n_unverifiable:
             logger.warning(

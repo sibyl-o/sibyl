@@ -72,15 +72,15 @@ def _settled(sdb: _SchemaDb, contract: str, settled_at: datetime, *, domain: str
 
 
 def _captured(sdb: _SchemaDb, contract: str, at: datetime, *, status: str = "finalized",
-              fetch_error: str | None = None) -> None:  # fmt: skip
+              fetch_error: str | None = None, domain: str = "weather") -> None:  # fmt: skip
     with sdb.transaction() as conn, conn.cursor() as cur:
         cur.execute(
             "INSERT INTO venue_determination (determination_id, venue_ticker, "
             "requested_ticker, domain, venue, venue_result, venue_status, fetched_at, "
             "http_status, fetch_error, attachment, source_url) VALUES "
-            "(%s, %s, %s, 'weather', 'kalshi', 'yes', %s, %s, 200, %s, 'confirmed', "
+            "(%s, %s, %s, %s, 'kalshi', 'yes', %s, %s, 200, %s, 'confirmed', "
             "'https://example.invalid')",
-            (str(uuid.uuid4()), contract, contract, status, at, fetch_error),
+            (str(uuid.uuid4()), contract, contract, domain, status, at, fetch_error),
         )
 
 
@@ -160,6 +160,27 @@ def test_the_anchor_read_is_the_first_usable_finalized_capture() -> None:
         _captured(sdb, "KXT-B", NOW - timedelta(days=3), status="determined")
         got = first_finalized_at(["KXT-A", "KXT-B", "KXT-NONE"], db=sdb)
         assert got == {"KXT-A": NOW - timedelta(days=20)}
+
+
+def test_the_configured_arm_clock_is_the_first_finalized_and_the_last_capture() -> None:
+    """``finalized_capture_timing`` (the live trader's configured arm, verify F2): the
+    first USABLE FINALIZED capture and the last capture of ANY kind, in the domain; a
+    ticker never finalized there is absent."""
+    from sibyl.reality.determination_store import finalized_capture_timing
+
+    with _schema() as sdb:
+        _captured(sdb, "KXT-A", NOW - timedelta(days=30), status="determined")
+        _captured(sdb, "KXT-A", NOW - timedelta(days=25), fetch_error="boom")  # unusable
+        _captured(sdb, "KXT-A", NOW - timedelta(days=20))  # first finalized
+        _captured(sdb, "KXT-A", NOW - timedelta(days=2), fetch_error="404")  # last capture
+        _captured(sdb, "KXT-B", NOW - timedelta(days=3), status="determined")  # never final
+        _captured(sdb, "KXT-C", NOW - timedelta(days=4), domain="economics")  # other domain
+        got = finalized_capture_timing(
+            ["KXT-A", "KXT-B", "KXT-C", "KXT-NONE"], domain="weather", db=sdb
+        )
+        assert got == {"KXT-A": (NOW - timedelta(days=20), NOW - timedelta(days=2))}
+        econ = finalized_capture_timing(["KXT-A", "KXT-C"], domain="economics", db=sdb)
+        assert econ == {"KXT-C": (NOW - timedelta(days=4), NOW - timedelta(days=4))}
 
 
 def test_a_newer_capture_of_any_kind_makes_it_not_due() -> None:
@@ -581,3 +602,47 @@ def test_each_arm_orders_on_its_own_domains_last_capture(arm: str) -> None:
         _cap(sdb, "KXT-OLD", NOW - timedelta(days=7, hours=12), "determined", "yes",
              domain="crypto")  # fmt: skip
         assert _arms(sdb)[arm] == ["KXT-OLD", "KXT-NEW"]
+
+
+def _opened(sdb: _SchemaDb, contract: str, *, domain: str = "economics",
+            backtest: bool = False) -> None:  # fmt: skip
+    """An OPEN (unsettled) ledger row: the settler still owes it a resolution."""
+    with sdb.transaction() as conn, conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+            "contract_id, predicted_prob, predicted_at, quarantined, is_backtest) VALUES "
+            "(%s, 'economics_bayesian_v3', 1, %s, %s, 0.5, %s, FALSE, %s)",
+            (str(uuid.uuid4()), domain, contract, NOW - timedelta(days=1), backtest),
+        )  # fmt: skip
+
+
+def _orphans(sdb: _SchemaDb, domain: str) -> set[str]:
+    from unit.scripts import test_check_determination_agreement as agreement_seam
+
+    sql = agreement_seam._mod()._VENUE_SETTLED_SQL
+    return {r["requested_ticker"] for r in sdb.fetch_all_dicts(sql, (domain, SINCE))}
+
+
+def test_the_orphan_count_reads_only_markets_our_ledger_holds() -> None:
+    """verify_semantics F3 (2026-10-18): the caveat says "our settler is not resolving
+    markets the venue has resolved". A market we never traded (the live trader's
+    configured arm asks those since 2026-10-18) has no ledger row, so there is nothing
+    for the settler to resolve: it is not an orphan. An OPEN row the venue settled is;
+    a SETTLED row is not; a backtest-only row is not (a backtest is not our book)."""
+    with _schema() as sdb:
+        for t in ("KXCPI-26SEP-T0.2", "KXCPI-26OCT-T0.2", "KXGDP-26JUL30-T1.5", "KXBT-ONLY"):
+            _captured(sdb, t, NOW - timedelta(days=1), domain="economics")
+        _opened(sdb, "KXCPI-26OCT-T0.2")  # open: the venue settled it, we have not
+        _settled(sdb, "KXGDP-26JUL30-T1.5", NOW - timedelta(days=2), domain="economics")
+        _opened(sdb, "KXBT-ONLY", backtest=True)
+        assert _orphans(sdb, "economics") == {"KXCPI-26OCT-T0.2"}
+
+
+def test_control_an_open_row_beside_a_settled_one_is_not_an_orphan() -> None:
+    """Must-survive control: the settled-row exclusion is unchanged (a contract with any
+    settled non-backtest row is resolved, whatever else it carries)."""
+    with _schema() as sdb:
+        _captured(sdb, "KXT-A", NOW - timedelta(days=1), domain="economics")
+        _opened(sdb, "KXT-A")
+        _settled(sdb, "KXT-A", NOW - timedelta(days=1), domain="economics")
+        assert _orphans(sdb, "economics") == set()

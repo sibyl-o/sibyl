@@ -587,6 +587,25 @@ class TestTheLedgerQueryIsThePopulation:
         sql = _mod()._VENUE_SETTLED_SQL.upper()
         assert "NOT COALESCE(L.IS_BACKTEST, FALSE)" in sql
 
+    def test_the_orphan_query_reads_only_tickers_with_a_ledger_row(self):
+        # verify_semantics F3 (2026-10-18): a never-traded market (the live trader's
+        # configured arm captures those) has nothing for our settler to resolve, so the
+        # caveat's "our settler is not resolving" would be false of it. The behaviour is
+        # pinned on real PG (tests/integration/test_finalized_reask_pg.py); this pins the
+        # clause, and that the backtest exclusion rides inside it.
+        sql = " ".join(_mod()._VENUE_SETTLED_SQL.upper().split())
+        assert (
+            "AND EXISTS (SELECT 1 FROM ALPHA_EVENT_LEDGER O WHERE O.CONTRACT_ID = "
+            "D.REQUESTED_TICKER AND NOT COALESCE(O.IS_BACKTEST, FALSE))"
+        ) in sql
+
+    def test_the_orphan_clause_touches_no_other_query(self):
+        # Must-survive control: F3 narrows the informational orphan count ONLY. The
+        # denominator (`_LEDGER_SQL`) and the freshness read stay as they were.
+        mod = _mod()
+        assert "EXISTS" not in mod._LEDGER_SQL.upper()
+        assert "ALPHA_EVENT_LEDGER" not in mod._FRESHNESS_SQL.upper()
+
 
 class TestLoadDoesNotNarrow:
     def test_every_ledger_row_survives_load_even_with_no_determination(self):

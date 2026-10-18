@@ -680,6 +680,52 @@ def first_finalized_at(
         return None
 
 
+# Each FINALIZED ticker's first usable finalized capture and its last capture of any
+# kind, in ``domain``: the durable clock of a ticker that no ledger arm's SQL offers
+# (the live trader's configured arm, 2026-10-18). Same anchor as ``_FIRST_FINALIZED_SQL``
+# and the same "last capture of any kind" as ``_FINALIZED_DUE_FOR_REASK``'s NOT EXISTS,
+# so a restart resumes the #2396 weekly clock instead of re-asking at once. A ticker
+# never finalized is absent (HAVING).
+_FINALIZED_CAPTURE_TIMING = f"""
+SELECT d.requested_ticker AS ticker,
+       min(d.fetched_at) FILTER (WHERE {_USABLE_SQL} AND {_FINALIZED_SQL})
+           AS first_finalized_at,
+       max(d.fetched_at) AS last_capture_at
+  FROM venue_determination d
+ WHERE d.requested_ticker = ANY(%s)
+   AND d.domain = %s
+ GROUP BY d.requested_ticker
+HAVING min(d.fetched_at) FILTER (WHERE {_USABLE_SQL} AND {_FINALIZED_SQL}) IS NOT NULL
+"""
+
+
+def finalized_capture_timing(
+    tickers: Iterable[str], *, domain: str, db: _DbLike | None = None
+) -> dict[str, tuple[datetime, datetime]] | None:
+    """``{ticker: (first usable finalized capture, last capture of any kind)}`` for the
+    tickers the store holds FINALIZED in ``domain`` (``_FINALIZED_CAPTURE_TIMING``). A
+    ticker with no finalized capture is absent. None when the read FAILS: unknown,
+    never "not finalized"."""
+    keys = sorted({str(t) for t in tickers if t})
+    if not keys:
+        return {}
+    try:
+        handle = db if db is not None else DeterminationStore()._db
+        if handle is None:
+            return None
+        rows = handle.fetch_all_dicts(_FINALIZED_CAPTURE_TIMING, (keys, domain))
+        return {
+            str(r["ticker"]): (r["first_finalized_at"], r["last_capture_at"])
+            for r in rows
+            if r.get("ticker")
+            and isinstance(r.get("first_finalized_at"), datetime)
+            and isinstance(r.get("last_capture_at"), datetime)
+        }
+    except Exception:  # noqa: BLE001 — a lookup must never break a settle
+        logger.warning("finalized_capture_timing: lookup failed", exc_info=True)
+        return None
+
+
 @dataclass(frozen=True)
 class VenueVerdicts:
     """What the venue has said about a set of tickers — and every way it failed to.

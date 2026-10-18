@@ -353,7 +353,8 @@ class AgreementReport:
     settlement_age_unmeasurable: bool = False
 
     # Informational, NOT part of the verdict: markets the venue has settled for
-    # which we hold no settled ledger row in this window. In-flight settlements
+    # which our ledger holds a (non-backtest) row but no settled one in this window;
+    # a market we never traded is not counted (``_VENUE_SETTLED_SQL``). In-flight settlements
     # land here legitimately (our sweep simply has not run yet), so failing on it
     # would fire constantly; it is reported because a persistently large value
     # means our settler is not resolving markets the venue has resolved.
@@ -885,7 +886,11 @@ SELECT determination_id, requested_ticker, venue_ticker, venue_result, venue_sta
 """
 
 # Informational only (never part of the verdict): venue-settled markets with no
-# settled ledger row in the window.
+# settled ledger row in the window, among the markets our ledger HOLDS (a non-backtest
+# row of any kind). A market we never traded has nothing for our settler to resolve, so
+# it is not one "our settler is not resolving" (the caveat's claim): since 2026-10-18 the
+# live trader's configured arm captures such markets for economics (verify_semantics F3).
+# This narrows the orphan count only; `_LEDGER_SQL` (the denominator) is untouched.
 #
 # Planned serially. On gmk, 2026-10-16 07:13Z, venue_determination crossed 3072 pages
 # (24 MB) and the planner gave this query a 2-worker Parallel Hash Left Join over
@@ -911,6 +916,9 @@ SELECT DISTINCT d.requested_ticker
    AND d.attachment = 'confirmed'
    AND d.venue_result IN ('yes', 'no', 'scalar')
    AND l.prediction_id IS NULL
+   AND EXISTS (SELECT 1 FROM alpha_event_ledger o
+                WHERE o.contract_id = d.requested_ticker
+                  AND NOT COALESCE(o.is_backtest, FALSE))
 """
 
 
