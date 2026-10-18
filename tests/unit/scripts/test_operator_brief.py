@@ -795,6 +795,10 @@ def _summary_row(**over: Any) -> dict[str, Any]:
         "inconclusive:http_500",
         "inconclusive:transport_error",
         "inconclusive:unparseable",
+        # Round 2 (R2-1): a pass that needed the retry is loud, as is a timeout.
+        "ok_after_retry:timeout",
+        "ok_after_retry:backend_down",
+        "timeout",
     ],
 )
 def test_log_anomalies_shows_any_postflight_outcome_but_ok(brief_mod, tmp_path, outcome) -> None:

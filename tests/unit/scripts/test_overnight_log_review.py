@@ -228,7 +228,7 @@ def test_unparseable_output_is_not_reviewed_and_counted_aborted(log_review_mod) 
 
 
 def test_run_log_review_every_call_fails_writes_aborted_and_status_failed(
-    log_review_mod, tmp_path
+    log_review_mod, tmp_path, sleeps
 ) -> None:
     # End-to-end: every LLM call failing (llm_error on both units; too few to trip
     # the breaker) must produce an honest partial report (every service row
@@ -286,7 +286,7 @@ def test_review_chunks_genuine_parse_failure_is_its_own_not_reviewed_reason(log_
 
 
 def test_run_log_review_time_budget_writes_partial_and_no_false_alert(
-    log_review_mod, tmp_path
+    log_review_mod, tmp_path, sleeps
 ) -> None:
     # A blown budget must still write a file (partial output beats a SIGTERM's
     # zero output) and must NOT fire the anomaly webhook off un-reviewed units.
@@ -396,7 +396,9 @@ def test_run_log_review_non_sibyl_lines_filtered(log_review_mod, tmp_path) -> No
     assert "sshd" not in services
 
 
-def test_run_log_review_first_unit_reviewed_rest_backend_down(log_review_mod, tmp_path) -> None:
+def test_run_log_review_first_unit_reviewed_rest_backend_down(
+    log_review_mod, tmp_path, sleeps
+) -> None:
     # Regression for OPS_TICKET #2876: Ollama was available for the first unit
     # in the batch then crashed. The reviewed unit must carry its real
     # anomaly_score; the remaining units must be flagged aborted
@@ -571,10 +573,12 @@ def _invoke_main(log_review_mod, tmp_path: Path, outcomes: list[str], *extra_arg
     with (
         patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal),
         patch("sibyl.llm.batch_jobs.run_batch", _fake_run_batch(outcomes)),
-        # run_log_review resolves the client itself (for its post-flight probe);
-        # a stub without check_available keeps the probe inconclusive here.
-        patch("sibyl.llm.factory.get_llm_client", lambda *a, **kw: object()),
+        # run_log_review resolves the client itself (for its post-flight probe).
+        # Only an ok probe passes (round 2, R2-1), so the stub answers ok: these
+        # tests are about coverage, not the post-flight.
+        patch("sibyl.llm.factory.get_llm_client", lambda *a, **kw: _ProbeOnlyClient([])),
         patch.object(log_review_mod, "_post_webhook", lambda u, p: True),
+        patch.object(log_review_mod, "_postflight_sleep", lambda s: None),
     ):
         result = CliRunner().invoke(
             log_review_mod.app, ["--output-dir", str(tmp_path), *extra_args]
@@ -905,14 +909,17 @@ def _invoke_real_runner(log_review_mod, tmp_path: Path, client: Any, n: int, *ar
         return CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path), *args])
 
 
-def test_main_backend_dead_in_last_units_fails_via_postflight(log_review_mod, tmp_path) -> None:
+def test_main_backend_dead_in_last_units_fails_via_postflight(
+    log_review_mod, tmp_path, sleeps
+) -> None:
     # verify LOW-2 / fail-open LOW-1: the backend dies with 4 units left, so the
     # 5-in-a-row breaker never trips and the rows stay llm_error (16/20 = 0.8).
-    # The post-flight probe sees the refused connection: the run must fail.
+    # The post-flight probe (and its one retry) sees the refused connection:
+    # the run must fail.
     from types import SimpleNamespace
 
     down = SimpleNamespace(reason="backend_down", message="connection refused")
-    client = _TailDeathClient(ok_first=16, verdicts=[None, down])
+    client = _TailDeathClient(ok_first=16, verdicts=[None, down, down])
     result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
     assert result.exit_code == 2, result.output
     summary = _summary(tmp_path)
@@ -920,16 +927,15 @@ def test_main_backend_dead_in_last_units_fails_via_postflight(log_review_mod, tm
     assert summary["aborted_reasons"] == ["llm_error"]
     assert summary["postflight_reason"] == "backend_down"
     assert summary["status"] == "failed"
-    assert len(client.probes) == 2
+    assert len(client.probes) == 3
 
 
 @pytest.mark.parametrize("verdict", ["model_missing"])
-def test_main_postflight_model_missing_fails(log_review_mod, tmp_path, verdict) -> None:
+def test_main_postflight_model_missing_fails(log_review_mod, tmp_path, sleeps, verdict) -> None:
     from types import SimpleNamespace
 
-    client = _TailDeathClient(
-        ok_first=16, verdicts=[None, SimpleNamespace(reason=verdict, message="gone")]
-    )
+    gone = SimpleNamespace(reason=verdict, message="gone")
+    client = _TailDeathClient(ok_first=16, verdicts=[None, gone, gone])
     result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
     assert result.exit_code == 2, result.output
     assert _summary(tmp_path)["postflight_reason"] == verdict
@@ -939,17 +945,20 @@ def test_main_postflight_model_missing_fails(log_review_mod, tmp_path, verdict) 
     "postflight",
     [None, RuntimeError("probe blew up"), "legacy-string-verdict"],
 )
-def test_main_inconclusive_postflight_stays_partial(log_review_mod, tmp_path, postflight) -> None:
-    # Must-survive control: an alive backend (or an inconclusive / raising probe)
-    # leaves a tail of llm_error timeouts partial, as on the real 10-16 and 10-18
-    # nights. The probe never crashes the run.
-    client = _TailDeathClient(ok_first=16, verdicts=[None, postflight])
+def test_main_inconclusive_postflight_stays_partial(
+    log_review_mod, tmp_path, sleeps, postflight
+) -> None:
+    # Must-survive control: an alive backend leaves a tail of llm_error timeouts
+    # partial, as on the real 10-16 and 10-18 nights. Since round 2 (R2-1) an
+    # inconclusive / raising first probe passes only because the retry is ok.
+    # The probe never crashes the run.
+    client = _TailDeathClient(ok_first=16, verdicts=[None, postflight, None])
     result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
     assert result.exit_code == 0, result.output
     summary = _summary(tmp_path)
     assert summary["status"] == "partial"
     assert summary["postflight_reason"] is None
-    assert len(client.probes) == 2
+    assert len(client.probes) == (2 if postflight is None else 3)
 
 
 def test_main_no_postflight_probe_without_llm_errors(log_review_mod, tmp_path) -> None:
@@ -1096,17 +1105,17 @@ def test_postflight_two_timeouts_are_backend_unresponsive_and_fail(
 @pytest.mark.parametrize(
     ("retry_verdict", "outcome", "expected_exit"),
     [
-        (None, "ok", 0),
+        (None, "ok_after_retry:timeout", 0),
         ("down", "backend_down", 2),
-        (RuntimeError("probe blew up"), "inconclusive:raised", 0),
-        ("legacy-string-verdict", "inconclusive:unstructured", 0),
+        (RuntimeError("probe blew up"), "inconclusive:raised", 2),
+        ("legacy-string-verdict", "inconclusive:unstructured", 2),
     ],
 )
 def test_postflight_one_timeout_then_the_retry_decides(
     log_review_mod, tmp_path, sleeps, retry_verdict, outcome, expected_exit
 ) -> None:
-    # Must-survive: a single timeout is not unresponsive; the retry's verdict
-    # is classified like a first answer would be.
+    # Must-survive: a single timeout is not unresponsive; the retry decides,
+    # and only an ok retry passes (round 2, R2-1).
     from types import SimpleNamespace
 
     if retry_verdict == "down":
@@ -1129,21 +1138,27 @@ def test_postflight_one_timeout_then_the_retry_decides(
         ("down", "backend_down", "backend_down"),
     ],
 )
-def test_postflight_outcome_is_recorded_without_a_retry(
+def test_postflight_outcome_is_recorded_and_only_ok_skips_the_retry(
     log_review_mod, tmp_path, sleeps, verdict, outcome, reason
 ) -> None:
-    # Row 1: every probe outcome is recorded; only a timeout retries.
+    # Row 1: every probe outcome is recorded. Round 2 (R2-1): only ok skips the
+    # retry; any other first outcome is retried, and an ok retry records it.
     from types import SimpleNamespace
 
     if verdict == "down":
         verdict = SimpleNamespace(reason="backend_down", message="refused")
-    client = _TailDeathClient(ok_first=16, verdicts=[None, verdict])
+    client = _TailDeathClient(ok_first=16, verdicts=[None, verdict, None])
     _invoke_real_runner(log_review_mod, tmp_path, client, 20)
     summary = _summary(tmp_path)
-    assert summary["postflight_outcome"] == outcome
-    assert summary["postflight_reason"] == reason
-    assert len(client.probes) == 2
-    assert sleeps == []
+    assert summary["postflight_reason"] is None
+    if outcome == "ok":
+        assert summary["postflight_outcome"] == "ok"
+        assert len(client.probes) == 2
+        assert sleeps == []
+    else:
+        assert summary["postflight_outcome"] == f"ok_after_retry:{outcome}"
+        assert len(client.probes) == 3
+        assert sleeps == [30.0]
 
 
 def test_postflight_asks_for_timeouts_but_the_preflight_does_not(
@@ -1171,8 +1186,8 @@ def test_postflight_records_what_the_real_client_swallowed(
 ) -> None:
     # #2592 fold-1 verify F2: the real OllamaClient returned None (recorded as
     # "ok", so the brief stayed quiet) for a 5xx, an unparseable body and a
-    # non-timeout transport error. Each is now its own inconclusive outcome:
-    # recorded, shown by the brief, not failing (the server is not proven down).
+    # non-timeout transport error. Each is now its own inconclusive outcome;
+    # since round 2 (R2-1) it is retried once and, repeated, fails the run.
     import httpx
 
     from sibyl.llm.local_client import OllamaClient
@@ -1186,8 +1201,8 @@ def test_postflight_records_what_the_real_client_swallowed(
         return httpx.Response(get_kwargs["status"], text=get_kwargs.get("body", ""), request=req)
 
     with patch.object(httpx.Client, "get", fake_get):
-        assert log_review_mod._postflight(OllamaClient(), "llama3.1:8b") == (None, outcome)
-    assert sleeps == []
+        assert log_review_mod._postflight(OllamaClient(), "llama3.1:8b") == (outcome, outcome)
+    assert sleeps == [30.0]
 
 
 @pytest.mark.parametrize(
@@ -1201,7 +1216,8 @@ def test_postflight_records_what_the_real_client_swallowed(
 def test_postflight_real_client_conclusive_answers_are_unchanged(
     log_review_mod, sleeps, get_kwargs, expected
 ) -> None:
-    # Must-survive controls for the test above.
+    # Must-survive controls for the test above: ok is unchanged and not retried;
+    # a conclusive failure is retried once (R2-1) and keeps its name.
     import httpx
 
     from sibyl.llm.local_client import OllamaClient
@@ -1214,7 +1230,7 @@ def test_postflight_real_client_conclusive_answers_are_unchanged(
 
     with patch.object(httpx.Client, "get", fake_get):
         assert log_review_mod._postflight(OllamaClient(), "llama3.1:8b") == expected
-    assert sleeps == []
+    assert sleeps == ([] if expected == (None, "ok") else [30.0])
 
 
 def test_clean_run_records_postflight_not_run(log_review_mod, tmp_path) -> None:
@@ -1264,9 +1280,10 @@ def test_postflight_probes_on_any_aborted_row(log_review_mod, tmp_path, kind) ->
     # died behind it passed.
     from types import SimpleNamespace
 
-    client = _ProbeOnlyClient([SimpleNamespace(reason="backend_down", message="refused")])
+    down = SimpleNamespace(reason="backend_down", message="refused")
+    client = _ProbeOnlyClient([down, down])
     result = _invoke_fake_batch(log_review_mod, tmp_path, _outcomes(ok=8, **{kind: 2}), client)
-    assert client.probes == 1
+    assert client.probes == 2
     assert result.exit_code == 2, result.output
     assert _summary(tmp_path)["postflight_reason"] == "backend_down"
 
@@ -1355,3 +1372,240 @@ def test_zero_unit_failure_names_its_reason_on_stderr(
     assert result.exit_code == 2
     assert reason in result.stderr
     assert "0 unit(s) not reviewed" not in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Fold of panel round 2 (ADJUDICATION.md, Round 2). The post-flight is an
+# allowlist: only "ok" passes, and any other first outcome gets ONE retry.
+# ---------------------------------------------------------------------------
+
+
+def _first_outcome(kind: str) -> tuple[Any, str]:
+    """A scripted probe answer and the per-probe outcome it must be recorded as."""
+    from types import SimpleNamespace
+
+    from sibyl.llm.local_client import ProbeInconclusive
+
+    return {
+        "backend_down": (SimpleNamespace(reason="backend_down", message="refused"), "backend_down"),
+        "model_missing": (SimpleNamespace(reason="model_missing", message="gone"), "model_missing"),
+        "timeout": (_probe_timeout(), "timeout"),
+        "raised": (RuntimeError("probe blew up"), "inconclusive:raised"),
+        "type_error": (
+            TypeError("check_available() got an unexpected keyword argument 'raise_on_timeout'"),
+            "inconclusive:raised",
+        ),
+        "http_500": (
+            ProbeInconclusive("Ollama /api/tags HTTP 500", kind="http_500"),
+            "inconclusive:http_500",
+        ),
+        "transport_error": (
+            ProbeInconclusive("reset by peer", kind="transport_error"),
+            "inconclusive:transport_error",
+        ),
+        "legacy_string": ("legacy-string-verdict", "inconclusive:unstructured"),
+        "unknown_reason": (
+            SimpleNamespace(reason="rate_limited", message="?"),
+            "inconclusive:unstructured",
+        ),
+    }[kind]
+
+
+_NON_OK_KINDS = [
+    "backend_down",
+    "model_missing",
+    "timeout",
+    "raised",
+    "type_error",
+    "http_500",
+    "transport_error",
+    "legacy_string",
+    "unknown_reason",
+]
+
+
+@pytest.mark.parametrize("kind", _NON_OK_KINDS)
+def test_postflight_twice_not_ok_fails_the_run(log_review_mod, tmp_path, sleeps, kind) -> None:
+    # R2-1: a non-ok first outcome is retried once; a second non-ok fails the
+    # run with the second outcome as its reason. Two timeouts keep their name.
+    first, outcome = _first_outcome(kind)
+    second, _ = _first_outcome(kind)
+    client = _TailDeathClient(ok_first=16, verdicts=[None, first, second])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == 2, result.output
+    summary = _summary(tmp_path)
+    expected = "backend_unresponsive" if kind == "timeout" else outcome
+    assert summary["postflight_reason"] == expected
+    assert summary["postflight_outcome"] == expected
+    assert summary["status"] == "failed"
+    # Worst case stays 2 probes + 1 wait (the 30-min margin in the unit).
+    assert len(client.probes) == 3
+    assert sleeps == [log_review_mod.POSTFLIGHT_RETRY_WAIT_S]
+
+
+@pytest.mark.parametrize("kind", _NON_OK_KINDS)
+def test_postflight_ok_on_the_retry_passes_and_is_loud(
+    log_review_mod, tmp_path, sleeps, caplog, kind
+) -> None:
+    # R2-1 must-survive: a non-ok first probe followed by ok does not fail the
+    # run, but the first outcome is recorded and shown on every channel.
+    caplog.set_level("INFO")
+    first, outcome = _first_outcome(kind)
+    client = _TailDeathClient(ok_first=16, verdicts=[None, first, None])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == 0, result.output
+    summary = _summary(tmp_path)
+    assert summary["postflight_reason"] is None
+    assert summary["postflight_outcome"] == f"ok_after_retry:{outcome}"
+    assert summary["status"] == "partial"
+    assert len(client.probes) == 3
+    assert sleeps == [30.0]
+    (rec,) = _incomplete_records(caplog)
+    assert rec.levelname == "WARNING"
+    assert f"postflight=ok_after_retry:{outcome}" in rec.getMessage()
+
+
+def test_postflight_mixed_outcomes_fail_on_the_second(log_review_mod, tmp_path, sleeps) -> None:
+    # A down server that hangs on the retry is not ok: the second outcome names it.
+    first, _ = _first_outcome("backend_down")
+    client = _TailDeathClient(ok_first=16, verdicts=[None, first, _probe_timeout()])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == 2, result.output
+    assert _summary(tmp_path)["postflight_reason"] == "timeout"
+
+
+def test_postflight_ok_first_try_passes_without_a_retry(log_review_mod, tmp_path, sleeps) -> None:
+    # Must-survive control: ok on the first probe passes, with no wait.
+    client = _TailDeathClient(ok_first=16, verdicts=[None, None])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == 0, result.output
+    summary = _summary(tmp_path)
+    assert summary["postflight_outcome"] == "ok"
+    assert summary["postflight_reason"] is None
+    assert len(client.probes) == 2
+    assert sleeps == []
+
+
+def test_postflight_retry_uses_the_same_kwargs_and_preflight_is_unchanged(
+    log_review_mod, tmp_path, sleeps
+) -> None:
+    # #1851 pin: run_batch's pre-flight is called with no kwargs; only the two
+    # post-flight probes ask the client to raise.
+    client = _TailDeathClient(ok_first=16, verdicts=[None, _probe_timeout(), None])
+    _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    kw = {"raise_on_timeout": True, "raise_on_inconclusive": True}
+    assert client.probe_kwargs == [{}, kw, kw]
+
+
+def test_postflight_client_without_check_available_fails(log_review_mod, tmp_path) -> None:
+    # R2-1: a client with no structured probe cannot prove the backend alive.
+    result = _invoke_fake_batch(
+        log_review_mod, tmp_path, _outcomes(ok=8, llm_error=2), SimpleNamespaceClient()
+    )
+    assert result.exit_code == 2, result.output
+    assert _summary(tmp_path)["postflight_reason"] == "inconclusive:unstructured"
+
+
+class SimpleNamespaceClient:
+    """A client with no ``check_available`` at all."""
+
+
+@pytest.mark.parametrize(
+    "postflight",
+    ["inconclusive:raised", "inconclusive:unstructured", "timeout", "anything-else", ""],
+)
+def test_coverage_status_fails_on_any_postflight_reason(log_review_mod, postflight) -> None:
+    status = log_review_mod._coverage_status(
+        units_total=10,
+        units_reviewed=9,
+        aborted_reasons=["llm_error"],
+        coverage_floor=0.5,
+        postflight_reason=postflight,
+    )
+    assert status == "failed"
+
+
+def _stderr_incomplete_lines(result: Any) -> list[str]:
+    # Only the CLI's own line: log records can also reach the captured stderr.
+    return [ln for ln in result.stderr.splitlines() if ln.startswith("INCOMPLETE:")]
+
+
+def test_failed_run_stderr_names_the_postflight_outcome(log_review_mod, tmp_path) -> None:
+    # R2-4: the failed-run stderr omitted the post-flight outcome.
+    from types import SimpleNamespace
+
+    down = SimpleNamespace(reason="backend_down", message="refused")
+    client = _ProbeOnlyClient([down, down])
+    result = _invoke_fake_batch(log_review_mod, tmp_path, _outcomes(ok=8, llm_error=2), client)
+    assert result.exit_code == 2
+    (line,) = _stderr_incomplete_lines(result)
+    assert "postflight=backend_down" in line
+
+
+def test_failed_run_stderr_is_quiet_on_an_ok_postflight(log_review_mod, tmp_path) -> None:
+    # Must-survive for R2-4: a below-floor failure with an ok probe says nothing
+    # about the post-flight.
+    client = _ProbeOnlyClient([None])
+    result = _invoke_fake_batch(log_review_mod, tmp_path, _outcomes(ok=2, llm_error=8), client)
+    assert result.exit_code == 2
+    assert _summary(tmp_path)["postflight_outcome"] == "ok"
+    (line,) = _stderr_incomplete_lines(result)
+    assert "postflight" not in line
+
+
+def test_brief_quiet_postflight_outcomes_match_the_script(log_review_mod) -> None:
+    # R2-5: the quiet set lives in both files; they must agree.
+    path = _SCRIPTS_DIR / "operator_brief.py"
+    spec = importlib.util.spec_from_file_location("operator_brief", path)
+    assert spec and spec.loader
+    brief = importlib.util.module_from_spec(spec)
+    sys.modules["operator_brief"] = brief
+    try:
+        spec.loader.exec_module(brief)
+        assert brief._QUIET_POSTFLIGHT_OUTCOMES == log_review_mod.POSTFLIGHT_QUIET_OUTCOMES
+    finally:
+        sys.modules.pop("operator_brief", None)
+    assert frozenset({"ok", "not_run"}) == log_review_mod.POSTFLIGHT_QUIET_OUTCOMES
+
+
+def _report_rows(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    rows = [json.loads(line) for line in path.read_text().splitlines() if line]
+    (summary,) = [r for r in rows if r.get("type") == "run_summary"]
+    return [r for r in rows if r.get("type") != "run_summary"], summary
+
+
+def _four_unit_journal() -> str:
+    return "".join(f"2026-10-18T05:00:0{i}+00:00 gmk sibyl-u{i}[1{i}]: line\n" for i in range(4))
+
+
+@pytest.mark.parametrize("path_kind", ["budget", "error", "parse"])
+def test_every_not_reviewed_unit_is_an_aborted_row(
+    log_review_mod, tmp_path, sleeps, path_kind
+) -> None:
+    # R2-2: units_reviewed < units_total exactly when an aborted row exists, so
+    # the aborted_rows trigger is the coverage trigger. Every unit the batch did
+    # not review (budget, LLM error, parse failure) must be written as a row.
+    kwargs: dict[str, Any] = {}
+    if path_kind == "budget":
+        client: Any = _TailDeathClient(ok_first=99, verdicts=[None, None])
+        kwargs["time_budget_s"] = 0.0
+    elif path_kind == "error":
+        client = _TailDeathClient(ok_first=2, verdicts=[None, None])
+    else:
+        client = _FakeClient({"sibyl-u1": "prose, not JSON", "sibyl-u3": "also prose"})
+    with patch.object(log_review_mod, "_post_webhook", lambda u, p: True):
+        out = log_review_mod.run_log_review(
+            output_dir=tmp_path,
+            journalctl_impl=lambda *a, **kw: _four_unit_journal(),
+            client=client,
+            **kwargs,
+        )
+    service_rows, summary = _report_rows(out)
+    aborted = [r for r in service_rows if r.get("aborted")]
+    assert summary["units_total"] == len(service_rows) == 4
+    assert aborted, "each path must leave at least one unit not reviewed"
+    assert summary["units_reviewed"] == summary["units_total"] - len(aborted)
+    assert summary["units_aborted"] == len(aborted)
+    for row in service_rows:
+        # A row is either a review (an int score) or an aborted row (None).
+        assert (row["anomaly_score"] is None) == bool(row.get("aborted")), row

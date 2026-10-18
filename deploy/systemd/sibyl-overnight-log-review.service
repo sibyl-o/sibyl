@@ -32,10 +32,13 @@ Environment=SIBYL_LLM_BACKEND=ollama
 # the run_summary row and the operator brief. Below the floor, zero reviewed,
 # or any other abort reason (backend_down, model_missing, an unknown one) exits
 # 2, so the unit shows failed and the unit-liveness incident pipeline pages. A
-# night with any unit not reviewed re-probes Ollama's /api/tags after the batch:
-# a server that refuses connections after dying in the last few units (too late
-# for the 5-in-a-row breaker), or a probe that times out twice 30s apart
-# (backend_unresponsive), also exits 2. A model runner that hangs while
+# night with any unit not reviewed re-probes Ollama's /api/tags after the batch.
+# Only an "ok" answer passes; any other outcome (a refused connection after the
+# server died in the last few units, too late for the 5-in-a-row breaker, a
+# missing model, a timeout, a swallowed or raised error) is retried once 30s
+# later. An ok retry passes, recorded as ok_after_retry:<first outcome> and shown
+# in the INCOMPLETE line and the brief; a second non-ok outcome exits 2 (two
+# timeouts are backend_unresponsive). A model runner that hangs while
 # /api/tags still answers is not caught (its units stay llm_error).
 # Deliberately no SuccessExitStatus=2: exit 2 is also typer's usage error.
 # --since is 26h, not 24h: the timer is in America/New_York, so the run on the

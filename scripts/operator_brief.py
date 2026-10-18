@@ -209,7 +209,9 @@ def section_fills(data_dir: Path, date: str, *, limit: int = 5) -> list[str]:
     return _bullet(out, "no fill reviews")
 
 
-# Post-flight outcomes the brief does not mention (#2592 panel row 1).
+# Post-flight outcomes the brief does not mention (#2592 panel row 1). Every
+# other outcome is shown, including ok_after_retry:<first> (round 2, R2-1).
+# Must equal overnight_log_review.POSTFLIGHT_QUIET_OUTCOMES (pinned by a test).
 _QUIET_POSTFLIGHT_OUTCOMES = frozenset({"ok", "not_run"})
 
 
