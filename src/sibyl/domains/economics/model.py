@@ -358,20 +358,29 @@ class EconomicsPredictionModel(PredictionModel):
            ``_VERIFIED_FED_DECISION_CODES`` (#2594).
         """
         indicator = metadata.extra.get("indicator", "")
-        if indicator == "FED_DECISION":
-            code = contract_id.strip().upper().rsplit("-", 1)[-1]
+        # Both gates key on EVERY identity the caller handed in: the contract_id, the
+        # metadata's raw_id and the parsed indicator. Keying on one alone failed open
+        # when the other disagreed (a KXFEDDECISION id with bare metadata priced at
+        # 0.5; KXCPI metadata under another contract_id priced at 0.98).
+        ids = [i for i in dict.fromkeys((contract_id, metadata.raw_id or "")) if i]
+        fed_ids = [i for i in ids if series_ticker(i) == "KXFEDDECISION"]
+        if indicator == "FED_DECISION" or fed_ids:
+            fed_id = fed_ids[0] if fed_ids else contract_id
+            code = fed_id.strip().upper().rsplit("-", 1)[-1]
             if code not in _VERIFIED_FED_DECISION_CODES:
                 return (
                     f"fed_decision_code_unverified code={code} "
                     "(#2594: H{N>0}/C{N} parse to the wrong event; H0 is meeting-blind)"
                 )
-        contract_unit = settlement_unit(contract_id)
-        if contract_unit is not None:
+        for gated_id in ids:
+            contract_unit = settlement_unit(gated_id)
+            if contract_unit is None:
+                continue
             path_units = self._pricing_path_units(indicator)
             mismatched = {path: u for path, u in path_units.items() if u != contract_unit}
             if mismatched:
                 return (
-                    f"unit_mismatch series={series_ticker(contract_id)} "
+                    f"unit_mismatch series={series_ticker(gated_id)} "
                     f"settles={contract_unit} paths={mismatched} (#2593)"
                 )
         return None

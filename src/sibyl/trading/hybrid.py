@@ -142,6 +142,10 @@ class HybridStrategy(TradingStrategy):
 
         # Prediction cache: cache_key -> CachedPrediction
         self._prediction_cache: dict[str, CachedPrediction] = {}
+        # contract -> when the model refused it. Held for prediction_cache_seconds,
+        # like a price, so a refused contract does not rebuild its prediction context
+        # (live FMP/FRED fetches) on every poll.
+        self._refused_at: dict[str, datetime] = {}
 
         # Context for models
         self._context: dict[str, Any] = {}
@@ -184,6 +188,7 @@ class HybridStrategy(TradingStrategy):
         """Set context for model predictions (e.g., season, week)."""
         if kwargs != self._context:
             self._prediction_cache.clear()
+            self._refused_at.clear()
             logger.info("Context changed to %s, cleared prediction cache", kwargs)
         self._context = kwargs
 
@@ -307,6 +312,12 @@ class HybridStrategy(TradingStrategy):
             age = (datetime.now(UTC) - cached.predicted_at).total_seconds()
             if age < self._config.prediction_cache_seconds:
                 return cached
+        refused_at = self._refused_at.get(cache_key)
+        if refused_at is not None:
+            age = (datetime.now(UTC) - refused_at).total_seconds()
+            if age < self._config.prediction_cache_seconds:
+                return None
+            del self._refused_at[cache_key]
 
         # Registry path
         if self._registry is not None:
@@ -400,6 +411,7 @@ class HybridStrategy(TradingStrategy):
                 return pred
             except PredictionRefusedError:
                 # No prediction exists for this contract; the model logged why once.
+                self._refused_at[cache_key] = datetime.now(UTC)
                 return None
             except Exception:
                 logger.exception("Prediction failed for %s", contract_id)

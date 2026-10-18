@@ -408,3 +408,132 @@ def test_the_backtester_takes_no_trade_on_a_refusal():
             description="refused",
         )
         assert bt._evaluate_event(ev, {}) is None
+
+
+# ── fold: the gate keys on every identity the caller hands in ────────────────────
+# Verify (fail-open) Latent 1: KXFEDDECISION with metadata.extra={} priced at 0.5,
+# because the code gate read only metadata. Latent 2: KXCPI metadata under a
+# different contract_id priced at 0.98, because the unit gate read only contract_id.
+
+
+def _bare_meta(raw_id: str) -> base_mod.ContractMetadata:
+    return base_mod.ContractMetadata(
+        domain="economics", contract_type="generic", raw_id=raw_id, extra={}
+    )
+
+
+@pytest.mark.parametrize(
+    "cid",
+    [
+        "KXFEDDECISION-26OCT-C25",
+        "KXFEDDECISION-26OCT-H25",
+        "KXFEDDECISION-26OCT-H0",
+        "kxfeddecision-26oct-h0 ",
+    ],
+)
+def test_a_fed_decision_ticker_is_refused_whatever_the_metadata_says(model, cid):
+    exc = _assert_no_prediction(lambda: model.predict_full(cid, _bare_meta(cid)))
+    assert "fed_decision_code_unverified" in exc.reason
+
+
+@pytest.mark.parametrize("cid", ["KXCPI-26OCT-T0.2", "KXFEDDECISION-26OCT-H25"])
+def test_the_metadata_raw_id_is_gated_even_under_another_contract_id(model, cid):
+    meta = _PARSER.parse(cid)
+    if cid.startswith("KXCPI"):
+        # Unit gate keyed on raw_id; strip the indicator-based Fed route out of the test.
+        _assert_no_prediction(lambda: model.predict_full("POLY-0xabc", meta))
+    else:
+        meta.extra.clear()
+        _assert_no_prediction(lambda: model.predict_full("POLY-0xabc", meta))
+
+
+def test_control_a_gdp_raw_id_under_another_contract_id_still_prices():
+    m = _expert_model()
+    out = m.predict_full("POLY-0xabc", _PARSER.parse("KXGDP-26OCT30-T2.0"))
+    assert 0.0 < out["probability"] < 1.0
+
+
+def test_control_fedcombo_with_bare_metadata_is_not_caught_by_the_fed_decision_gate():
+    m = EconomicsPredictionModel()
+    cid = "KXFEDCOMBO-26OCT-1-T0"
+    assert m._refusal_reason(cid, _bare_meta(cid)) is None
+
+
+# ── fold: a refusal is cached, so the context is not rebuilt on every poll ────────
+# Verify (collateral) F1: on the fix, 16 refused contracts x 30 polls built the full
+# prediction context (FMP HTTP + FRED load) 480 times; the base built it once per
+# prediction_cache_seconds because the (wrong) price was cached.
+
+
+def _counting_registry():
+    reg, plugin = _registry_with_economics()
+    calls: list[str] = []
+
+    def _ctx(metadata):
+        calls.append(metadata.raw_id)
+        return {}
+
+    plugin.get_prediction_context = _ctx  # type: ignore[method-assign]
+    return reg, calls
+
+
+def _directional(reg, ttl: int):
+    from sibyl.trading.directional import DirectionalConfig, DirectionalStrategy
+
+    return DirectionalStrategy(
+        config=DirectionalConfig(use_meta_labeling=False, prediction_cache_seconds=ttl),
+        registry=reg,
+    )
+
+
+def _hybrid(reg, ttl: int):
+    from sibyl.trading.hybrid import HybridConfig, HybridStrategy
+
+    return HybridStrategy(config=HybridConfig(prediction_cache_seconds=ttl), registry=reg)
+
+
+@pytest.mark.parametrize("make", [_directional, _hybrid])
+def test_a_refusal_builds_the_context_once_per_cache_window(make):
+    reg, calls = _counting_registry()
+    strat = make(reg, 1800)
+    for _ in range(30):
+        assert strat._get_prediction("KXCPI-26OCT-T0.2") is None
+        assert strat._get_prediction("KXFEDDECISION-26DEC-H25") is None
+    assert calls == ["KXCPI-26OCT-T0.2", "KXFEDDECISION-26DEC-H25"]
+
+
+@pytest.mark.parametrize("make", [_directional, _hybrid])
+def test_control_a_refusal_expires_with_the_cache_window(make):
+    reg, calls = _counting_registry()
+    strat = make(reg, 0)
+    for _ in range(3):
+        assert strat._get_prediction("KXCPI-26OCT-T0.2") is None
+    assert len(calls) == 3
+
+
+@pytest.mark.parametrize("make", [_directional, _hybrid])
+def test_a_context_change_clears_the_cached_refusal(make):
+    reg, calls = _counting_registry()
+    strat = make(reg, 1800)
+    assert strat._get_prediction("KXCPI-26OCT-T0.2") is None
+    strat.set_context(season=2026)
+    assert strat._get_prediction("KXCPI-26OCT-T0.2") is None
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("make", [_directional, _hybrid])
+def test_control_a_cached_refusal_does_not_block_a_priced_contract(make):
+    reg, calls = _counting_registry()
+    strat = make(reg, 1800)
+    assert strat._get_prediction("KXCPI-26OCT-T0.2") is None
+    pred = strat._get_prediction("KXGDP-26OCT30-T2.0")
+    assert pred is not None and 0.0 < pred.probability < 1.0
+
+
+@pytest.mark.parametrize("cid", ["KXCPI-26OCT-T0.2", "KXFEDDECISION-26OCT-H25"])
+def test_the_contract_id_is_gated_even_when_the_raw_id_is_another_venue(model, cid):
+    """The mirror of the raw_id case: the contract_id alone is enough to refuse."""
+    meta = _bare_meta("POLY-0xabc")
+    if cid.startswith("KXCPI"):
+        meta.extra.update(_PARSER.parse(cid).extra)
+    _assert_no_prediction(lambda: model.predict_full(cid, meta))
