@@ -277,6 +277,18 @@ def test_a_re_pin_may_only_add_rows_at_a_later_cutoff():
 # --- control flow -----------------------------------------------------------------------
 
 
+def _step(sql):
+    if "set_config" in sql:
+        return "timeout"
+    if sql.lstrip().startswith("LOCK TABLE"):
+        return "table_lock"
+    if "pg_stat_activity" in sql:
+        return "old_xacts"
+    if "FOR UPDATE" in sql:
+        return "row_lock"
+    return sql.split()[0].lower()
+
+
 class _Cursor:
     def __init__(self, db):
         self.db, self.rowcount, self._rows = db, 0, []
@@ -289,7 +301,14 @@ class _Cursor:
 
     def execute(self, sql, params):
         self.db.calls.append(sql.split()[0])
-        if "FOR UPDATE" in sql:
+        self.db.steps.append(_step(sql))
+        self.db.params.append(params)
+        if sql.lstrip().startswith("LOCK TABLE"):
+            if self.db.table_lock_error is not None:
+                raise self.db.table_lock_error
+        elif "pg_stat_activity" in sql:
+            self._rows = self.db.old_xacts
+        elif "FOR UPDATE" in sql:
             if self.db.lock_error is not None:
                 raise self.db.lock_error
             self._rows = self.db.locked_rows
@@ -310,6 +329,10 @@ class _DB:
         self.updated: list[tuple[str, int]] = []
         self.short_by = 0
         self.lock_error: Exception | None = None
+        self.table_lock_error: Exception | None = None
+        self.old_xacts: list[tuple[Any, ...]] = []
+        self.steps: list[str] = []
+        self.params: list[Any] = []
 
     def fetch_all(self, _sql, _params):
         return self.rows
@@ -387,6 +410,55 @@ def test_a_lock_timeout_is_a_refusal():
     with pytest.raises(RuntimeError, match="could not lock"):
         _run(db, apply=True)
     assert db.updated == []
+
+
+def test_apply_blocks_writers_and_checks_old_transactions_before_the_re_plan():
+    # F1 (verify 2026-10-18): created_at is the WRITER's transaction start and a FOR UPDATE
+    # cannot see an uncommitted insert, so the re-plan alone missed a row whose transaction
+    # began before the cutoff and committed after the apply.
+    db = _DB(_clean())
+    assert _run(db, apply=True) == 0
+    assert db.steps == ["timeout", "table_lock", "old_xacts", "row_lock", "update", "update"]
+    assert db.params[db.steps.index("old_xacts")] == (CUTOFF,)
+
+
+def test_an_open_transaction_from_before_the_cutoff_refuses_before_the_re_plan():
+    db = _DB(_clean())
+    db.old_xacts = [(4242, BEFORE, "idle in transaction")]
+    with pytest.raises(RuntimeError, match="began at or before the cutoff.*pid 4242"):
+        _run(db, apply=True)
+    assert db.updated == [] and "row_lock" not in db.steps
+
+
+def test_a_table_lock_timeout_is_a_refusal():
+    class _Locked(Exception):
+        pgcode = "55P03"
+
+    db = _DB(_clean())
+    db.table_lock_error = _Locked()
+    with pytest.raises(RuntimeError, match="could not lock"):
+        _run(db, apply=True)
+    assert db.updated == [] and "row_lock" not in db.steps
+
+
+def test_the_write_time_sql_waits_out_writers_and_names_every_old_transaction():
+    assert " ".join(M._TABLE_LOCK_SQL.split()) == "LOCK TABLE alpha_event_ledger IN SHARE MODE"
+    sql = " ".join(M._OLD_XACT_SQL.split())
+    for clause in (
+        "FROM pg_stat_activity",
+        "pid <> pg_backend_pid()",
+        "datname = current_database()",
+        "backend_type = 'client backend'",
+        "xact_start <= %s",
+        "state IS NULL",  # a session this role may not see is not proven idle
+    ):
+        assert clause in sql, clause
+
+
+def test_the_procedure_makes_the_rerun_and_verify_required_steps():
+    doc = " ".join(M.__doc__.split())
+    assert "REQUIRED" in doc and "verify_quar.sh" in doc
+    assert "the FOR UPDATE re-plan catches the rest" not in SCRIPT.read_text()
 
 
 # --- restore ----------------------------------------------------------------------------

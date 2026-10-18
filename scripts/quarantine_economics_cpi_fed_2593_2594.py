@@ -30,7 +30,9 @@ PROCEDURE (on gmk, after the fail-closed deploy and the close):
          --measure --cutoff <UTC instant after the deploy, >= 60s ago> --out <file>
      review the "added since the baseline" rows it lists, then dry-run with --pins <file>.
      A re-pin must include every baseline row and must not move the cutoff earlier.
-  3. --apply (with the same --pins, if any), then verify.
+  3. --apply (with the same --pins, if any).
+  4. REQUIRED, not optional: rerun --apply (expect "quarantined 0 row(s)"; a refusal here
+     means a row landed that the pins do not hold) and run verify_quar.sh.
   Reversal: --restore (dry run), then --restore --apply.
 
 DRY RUN by default. ``--apply`` refuses (exit 1, nothing written) on any drift. A row
@@ -38,6 +40,12 @@ already quarantined with THIS group's reason is skipped (idempotent). Any other 
 state is reported and never written. ``--apply`` and ``--restore --apply`` re-plan inside
 their write transaction, on the rows locked ``FOR UPDATE``, and refuse if that plan differs
 from the report just printed.
+
+LATE COMMITS. ``created_at`` is ``now()``, the WRITER's transaction start, and no row lock
+can see an uncommitted insert. So before its re-plan ``--apply`` takes ``SHARE`` on the
+table (it waits out every uncommitted write, up to the lock timeout, and holds new ones
+until it commits) and refuses while any other session's transaction began at or before
+the cutoff (such a transaction could still insert a row dated before the cutoff).
 """
 
 from __future__ import annotations
@@ -69,8 +77,8 @@ REASON_FED = (
 )
 REASONS = (REASON_CPI, REASON_FED)
 BASELINE_PATH = Path(__file__).with_name("quarantine_economics_cpi_fed_2593_2594.baseline.json")
-# A row whose INSERT transaction began before the cutoff can commit after it. A cutoff this
-# far in the past leaves that window closed; the FOR UPDATE re-plan catches the rest.
+# A row whose INSERT transaction began before the cutoff can commit after it. The age only
+# makes a refusal unlikely; --apply's table lock and old-transaction check close the window.
 MIN_CUTOFF_AGE = timedelta(seconds=60)
 
 _SCOPE = (
@@ -93,6 +101,21 @@ _RESTORE_LOCK_SQL = _RESTORE_CHECK_SQL.rstrip() + "\n ORDER BY prediction_id\n  
 LOCK_TIMEOUT = "5s"
 _LOCK_TIMEOUT_SQL = "SELECT set_config('lock_timeout', %s, true)"
 _LOCK_FAILURES = frozenset({"55P03", "40P01"})
+# --apply only. SHARE conflicts with ROW EXCLUSIVE: it waits for every uncommitted write to
+# the table and blocks new ones until this transaction ends.
+_TABLE_LOCK_SQL = "LOCK TABLE alpha_event_ledger IN SHARE MODE"
+# Any other session whose transaction began at or before the cutoff could still insert a
+# row with created_at <= cutoff. A session this role cannot see (state NULL) is not proven
+# idle, so it refuses too.
+_OLD_XACT_SQL = """
+SELECT pid, xact_start, state
+  FROM pg_stat_activity
+ WHERE pid <> pg_backend_pid()
+   AND datname = current_database()
+   AND backend_type = 'client backend'
+   AND (xact_start <= %s OR state IS NULL)
+ ORDER BY pid
+"""
 
 # The scope, the cutoff and an EMPTY quarantine state are re-asserted in the UPDATE itself.
 _QUARANTINE_SQL = """
@@ -229,8 +252,7 @@ def plan(rows: Sequence[Sequence[Any]], pins: Pins) -> dict[str, list[Any]]:
     return out
 
 
-def _lock(cur: Any, sql: str, params: tuple[Any, ...]) -> list[Any]:
-    cur.execute(_LOCK_TIMEOUT_SQL, (LOCK_TIMEOUT,))
+def _locked(cur: Any, sql: str, params: tuple[Any, ...] | None, what: str) -> None:
     try:
         cur.execute(sql, params)
     except Exception as exc:
@@ -238,9 +260,29 @@ def _lock(cur: Any, sql: str, params: tuple[Any, ...]) -> list[Any]:
         if code not in _LOCK_FAILURES:
             raise
         raise RuntimeError(
-            f"refused at write time: could not lock the rows within {LOCK_TIMEOUT} "
+            f"refused at write time: could not lock {what} within {LOCK_TIMEOUT} "
             f"(SQLSTATE {code}); nothing written, re-run the dry run"
         ) from exc
+
+
+def _lock(
+    cur: Any, sql: str, params: tuple[Any, ...], *, cutoff: datetime | None = None
+) -> list[Any]:
+    """Lock and return the rows. With ``cutoff`` (--apply), first wait out and hold off every
+    writer, and refuse while a transaction from at or before the cutoff is still open."""
+    cur.execute(_LOCK_TIMEOUT_SQL, (LOCK_TIMEOUT,))
+    if cutoff is not None:
+        _locked(cur, _TABLE_LOCK_SQL, None, "the table")
+        cur.execute(_OLD_XACT_SQL, (cutoff,))
+        old = list(cur.fetchall())
+        if old:
+            listed = ", ".join(f"pid {r[0]} (xact_start={r[1]}, state={r[2]})" for r in old)
+            raise RuntimeError(
+                f"refused at write time: {len(old)} open transaction(s) began at or before "
+                f"the cutoff and could still insert a row it covers: {listed}; nothing "
+                "written, re-run when they end"
+            )
+    _locked(cur, sql, params, "the rows")
     return list(cur.fetchall())
 
 
@@ -286,7 +328,7 @@ def run(db: Any, *, apply: bool, pins: Pins, baseline: Pins) -> int:
     written = 0
     with db.transaction() as conn:
         with conn.cursor() as cur:
-            locked = plan(_lock(cur, _LOCK_SQL, _SCOPE_PARAMS), pins)
+            locked = plan(_lock(cur, _LOCK_SQL, _SCOPE_PARAMS, cutoff=pins.cutoff), pins)
             if locked != p:
                 raise RuntimeError(
                     "refused at write time: the plan changed since the report; "
