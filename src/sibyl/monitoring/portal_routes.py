@@ -2246,6 +2246,7 @@ def _compute_risk_series(
         STALE_AFTER_S,
         UNASSESSED_PREFIX,
         WEEKDAY_DAILY,
+        LatchUnreadable,
         book_latch,
         daily_loss_cutout,
         dd_limit,
@@ -2254,6 +2255,16 @@ def _compute_risk_series(
         own_latch,
         writer_stopped,
     )
+
+    def _own_latch(book: Any, state_latch: bool | None) -> bool | None:
+        """``own_latch``, unknown (None) where a ledger's checkpoint exists but cannot be
+        read (#2589): the series claims no latch it could not read, and one book's
+        checkpoint never takes the series down. The halt readers (C4, halts/active)
+        read ``read_paper_states``, whose row for that book is unreadable."""
+        try:
+            return own_latch(book, data_root, state_latch)
+        except LatchUnreadable:
+            return None
 
     cache_key = (str(project_root.resolve()), days)
     cached = _RISK_SERIES_CACHE.get(cache_key)
@@ -2324,18 +2335,18 @@ def _compute_risk_series(
 
         state_path = book.path(project_root)
         if state_path is None:
-            _absent(NO_CHECKPOINT, own_latch(book, data_root, None))
+            _absent(NO_CHECKPOINT, _own_latch(book, None))
             continue
         try:
             raw = json.loads(state_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            _absent(NO_STATE_FILE, own_latch(book, data_root, None))
+            _absent(NO_STATE_FILE, _own_latch(book, None))
             continue
         except (OSError, json.JSONDecodeError):
-            _absent("state file unreadable", own_latch(book, data_root, None))
+            _absent("state file unreadable", _own_latch(book, None))
             continue
         if not isinstance(raw, dict):
-            _absent("state file unreadable", own_latch(book, data_root, None))
+            _absent("state file unreadable", _own_latch(book, None))
             continue
         try:
             mtime = state_path.stat().st_mtime
@@ -2355,7 +2366,7 @@ def _compute_risk_series(
                     ),
                 }
             )
-        triggered = own_latch(book, data_root, book_latch(book, raw))
+        triggered = _own_latch(book, book_latch(book, raw))
         cutout = daily_loss_cutout(raw)
         if cutout:
             cutouts.append({"strategy": book.key, "label": DAILY_LOSS_CUTOUT_LABEL})

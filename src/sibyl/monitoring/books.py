@@ -119,6 +119,9 @@ NO_STATE_FILE = "state file missing"
 #: with the error's CLASS only (the message can quote the file's data), and every other
 #: book still reads.
 STATE_UNREADABLE = "state unreadable"
+#: A value ledger whose own kill-switch checkpoint (``kill_switch_file``) exists but
+#: cannot be read as one (#2589): the row of :class:`LatchUnreadable`.
+KS_CHECKPOINT_UNREADABLE = "kill-switch checkpoint unreadable"
 #: :func:`dd_limit`'s source when the book's config exists but cannot be parsed: the
 #: book is UNASSESSED, never silently limitless.
 CONFIG_UNREADABLE = "config unreadable"
@@ -785,20 +788,59 @@ def kill_switch_basis(raw: Any) -> tuple[int, int] | None:
     return None
 
 
+class LatchUnreadable(Exception):
+    """A value ledger's kill-switch checkpoint EXISTS but could not be read as one (#2589):
+    an OS error other than its absence, bytes that do not decode, JSON that does not
+    parse, or a document that carries no kill-switch latch (the LiveTrader always writes
+    ``kill_switch``: ``save_checkpoint(kill_switch_state=...)``).
+
+    Never None, which means "this book persists no latch". Its message names the file
+    and the error's CLASS only, never the file's data: it becomes the book's
+    ``state_unreadable``."""
+
+    def __init__(self, path: Path, why: str) -> None:
+        self.path = path
+        self.why = why
+        super().__init__(f"{KS_CHECKPOINT_UNREADABLE} ({path.name}: {why})")
+
+
 def own_latch(book: Book, data_root: Path, state_latch: bool | None) -> bool | None:
     """The book's own kill-switch latch: ``state_latch`` (read from its state file),
     or, for a value ledger, its LiveTrader's checkpoint (``kill_switch_file``, under
-    ``data_root``). None when the book persists none."""
+    ``data_root``).
+
+    Three outcomes, kept apart (#2589):
+
+    * ``True`` / ``False``: the latch was read.
+    * ``None``: the book persists no latch here. It is not a value ledger and its state
+      carries none, or the ledger's config sets no checkpoint (``equities_252d``), or the
+      checkpoint file does not exist. An ABSENT file is not a read failure here: a
+      missing required checkpoint is #2583's named row, not this reader's.
+    * :class:`LatchUnreadable` (raised): the checkpoint exists and could not be read as
+      one. The caller decides what an unread latch is; ``_read_book_state`` makes it
+      the book's unreadable row, so every halt reader fails closed on it.
+    """
     if book.parser != LEDGER:
         return state_latch
     rel = book.kill_switch_file
     if rel is None or rel == book.state_file:
         return None
+    path = data_root / Path(rel).relative_to("data")
     try:
-        raw = json.loads((data_root / Path(rel).relative_to("data")).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
-    return kill_switch_triggered(raw)
+    except (OSError, ValueError) as exc:  # ValueError: UnicodeDecodeError
+        raise LatchUnreadable(path, type(exc).__name__) from exc
+    try:
+        raw = json.loads(text)
+    except (ValueError, RecursionError) as exc:  # nested past the decoder's depth
+        raise LatchUnreadable(path, type(exc).__name__) from exc
+    latch = kill_switch_triggered(raw)
+    if latch is None:
+        shape = "no kill-switch latch" if isinstance(raw, dict) else f"a JSON {type(raw).__name__}"
+        raise LatchUnreadable(path, shape)
+    return latch
 
 
 def _num(value: Any) -> float | None:
