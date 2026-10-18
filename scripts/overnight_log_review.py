@@ -31,8 +31,13 @@ The report, with its ``run_summary`` row, is always written first:
   Zero units reviewed, which includes an empty journal or one with no sibyl-*
   lines. Reviewed share below the floor. Or ``backend_down`` / ``model_missing``
   in the abort reasons (pre-flight or circuit breaker), whatever the ratio.
-  A streak of ``llm_error`` timeouts that never trips the breaker only lowers
-  the coverage.
+  When any unit ended ``llm_error`` the run re-probes the backend after the
+  batch (the same structured ``check_available`` verdict as the pre-flight):
+  a backend that died in the last few units, too late for the 5-in-a-row
+  breaker, fails as ``postflight_reason=backend_down``. A streak of
+  ``llm_error`` timeouts against a backend that still answers the probe (or
+  times out on it, which the pre-flight contract calls inconclusive) only
+  lowers the coverage.
 
 Usage:
     uv run python scripts/overnight_log_review.py [--since "24 hours ago"]
@@ -54,6 +59,7 @@ import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -267,25 +273,53 @@ def _coverage_status(
     units_reviewed: int,
     aborted_reasons: list[str],
     coverage_floor: float,
+    postflight_reason: str | None = None,
 ) -> str:
     """Classify a run as ``complete`` / ``partial`` / ``failed`` (see module doc).
 
     ``partial`` and ``complete`` exit 0; ``failed`` exits 2. The floor compares
-    ``units_reviewed >= coverage_floor * units_total``, so a run exactly at the
-    floor is ``partial``, not ``failed``.
+    ``units_reviewed >= coverage_floor * units_total`` in exact arithmetic (the
+    floor's decimal text as a fraction), so a run exactly at the floor is
+    ``partial``, not ``failed``, for any floor: 0.56 * 75 is 42.00000000000001
+    in binary floating point.
     """
     if units_reviewed <= 0:  # also covers units_total == 0 (reviewed <= total)
         return "failed"
     if BACKEND_DOWN_REASONS.intersection(aborted_reasons):
         return "failed"
+    if postflight_reason in BACKEND_DOWN_REASONS:
+        return "failed"
     if units_reviewed == units_total:
         return "complete"
-    if units_reviewed >= coverage_floor * units_total:
+    if units_reviewed >= Fraction(repr(coverage_floor)) * units_total:
         return "partial"
     return "failed"
 
 
-def _empty_run_summary(date_tag: str, coverage_floor: float) -> dict[str, Any]:
+def _postflight_reason(client: Any, model: str) -> str | None:
+    """Re-probe the backend after the batch; the conclusive reason or ``None``.
+
+    Same structured contract as ``run_batch``'s pre-flight: only a result whose
+    ``reason`` is ``backend_down`` or ``model_missing`` is conclusive. A client
+    without ``check_available``, a probe that raises, or any other result is
+    inconclusive and returns ``None``.
+    """
+    check = getattr(client, "check_available", None)
+    if not callable(check):
+        return None
+    try:
+        verdict = check(model=model)
+    except Exception as exc:  # noqa: BLE001 - a raising probe must never crash the run
+        logger.warning("post-flight probe raised (%s: %s); inconclusive", type(exc).__name__, exc)
+        return None
+    reason = getattr(verdict, "reason", None)
+    if reason in BACKEND_DOWN_REASONS:
+        logger.error("post-flight: LLM backend %s after the batch", reason)
+        return str(reason)
+    return None
+
+
+def _empty_run_summary(date_tag: str, coverage_floor: float, reason: str) -> dict[str, Any]:
     """The run_summary for a run that found no sibyl-* unit to review: failed."""
     return {
         "type": "run_summary",
@@ -295,6 +329,8 @@ def _empty_run_summary(date_tag: str, coverage_floor: float) -> dict[str, Any]:
         "units_aborted": 0,
         "aborted_reasons": [],
         "coverage_floor": coverage_floor,
+        "failure_reason": reason,
+        "postflight_reason": None,
         "status": "failed",
     }
 
@@ -348,7 +384,11 @@ def run_log_review(
                 + "\n"
             )
             fh.write(
-                json.dumps(_empty_run_summary(date_tag, coverage_floor), sort_keys=True) + "\n"
+                json.dumps(
+                    _empty_run_summary(date_tag, coverage_floor, "no_journal_output"),
+                    sort_keys=True,
+                )
+                + "\n"
             )
         logger.error("OVERNIGHT_REVIEW_INCOMPLETE reviewed=0 aborted=0 reasons=no_journal_output")
         logger.info("no log data; wrote placeholder to %s", out_path)
@@ -370,11 +410,21 @@ def run_log_review(
                 + "\n"
             )
             fh.write(
-                json.dumps(_empty_run_summary(date_tag, coverage_floor), sort_keys=True) + "\n"
+                json.dumps(
+                    _empty_run_summary(date_tag, coverage_floor, "no_sibyl_units"),
+                    sort_keys=True,
+                )
+                + "\n"
             )
         logger.error("OVERNIGHT_REVIEW_INCOMPLETE reviewed=0 aborted=0 reasons=no_sibyl_units")
         return out_path
 
+    if client is None:
+        # Resolved here, not inside run_batch, so the post-flight below probes
+        # the same client the batch used.
+        from sibyl.llm.factory import get_llm_client
+
+        client = get_llm_client()
     results = _review_chunks(chunks, model=model, client=client, time_budget_s=time_budget_s)
 
     # Run-level completeness signal (panel review of #1776, 5/7 legs): a partial
@@ -383,11 +433,17 @@ def run_log_review(
     aborted_rows = [r for r in results if r.get("aborted")]
     units_reviewed = len(results) - len(aborted_rows)
     aborted_reasons = sorted({str(r.get("aborted_reason")) for r in aborted_rows})
+    # A backend that dies in the last <5 units never trips run_batch's breaker,
+    # so those units stay llm_error. Ask the backend itself (#2578 fold).
+    postflight_reason: str | None = None
+    if "llm_error" in aborted_reasons and not BACKEND_DOWN_REASONS.intersection(aborted_reasons):
+        postflight_reason = _postflight_reason(client, model)
     status = _coverage_status(
         units_total=len(results),
         units_reviewed=units_reviewed,
         aborted_reasons=aborted_reasons,
         coverage_floor=coverage_floor,
+        postflight_reason=postflight_reason,
     )
     with out_path.open("w", encoding="utf-8") as fh:
         for row in results:
@@ -402,6 +458,7 @@ def run_log_review(
                     "units_aborted": len(aborted_rows),
                     "aborted_reasons": aborted_reasons,
                     "coverage_floor": coverage_floor,
+                    "postflight_reason": postflight_reason,
                     "status": status,
                 },
                 sort_keys=True,
@@ -429,11 +486,12 @@ def run_log_review(
         # exits 2, so systemd (and the incident pipeline) sees the unit failed.
         logger.log(
             logging.WARNING if status == "partial" else logging.ERROR,
-            "OVERNIGHT_REVIEW_INCOMPLETE reviewed=%d aborted=%d reasons=%s status=%s",
+            "OVERNIGHT_REVIEW_INCOMPLETE reviewed=%d aborted=%d reasons=%s status=%s%s",
             units_reviewed,
             len(aborted_rows),
             ",".join(aborted_reasons),
             status,
+            f" postflight={postflight_reason}" if postflight_reason else "",
         )
     logger.info(
         "wrote %d service result(s) to %s; %d alert(s) >= %d",

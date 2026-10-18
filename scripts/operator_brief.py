@@ -209,23 +209,55 @@ def section_fills(data_dir: Path, date: str, *, limit: int = 5) -> list[str]:
     return _bullet(out, "no fill reviews")
 
 
+def _log_review_coverage(rows: list[dict[str, Any]], *, label: str = "") -> list[str]:
+    """One line per run_summary of a log review that was not complete (#2578).
+
+    A partial review exits 0, so the unit is no longer red; this line is where
+    the not-reviewed count stays visible. ``label`` names the run when it is not
+    the brief's own date.
+    """
+    coverage: list[str] = []
+    for summ in (r for r in rows if r.get("type") == "run_summary"):
+        n_aborted = int(summ.get("units_aborted") or 0)
+        status = summ.get("status") or "unknown"
+        if n_aborted or status != "complete":
+            reasons_list = [str(x) for x in summ.get("aborted_reasons") or []]
+            if not reasons_list and summ.get("failure_reason"):
+                reasons_list = [str(summ["failure_reason"])]
+            reasons = ",".join(reasons_list) or "none"
+            postflight = summ.get("postflight_reason")
+            extra = f", postflight={postflight}" if postflight else ""
+            coverage.append(
+                f"**log review coverage{label}**: {n_aborted} of "
+                f"{summ.get('units_total', '?')} unit(s) not reviewed "
+                f"(status={status}, reasons={reasons}{extra})"
+            )
+    return coverage
+
+
+def latest_log_review_coverage(data_dir: Path, now: datetime, dates: list[str]) -> list[str]:
+    """Coverage of the run that wrote today's (UTC) report, when not in ``dates``.
+
+    The brief covers yesterday's UTC files, but the log review runs the same UTC
+    morning before the brief. Without this, a partial run (exit 0, unit green)
+    would first reach the brief ~27h after it ran.
+    """
+    from sibyl.civil import Basis, civil_day
+
+    latest = civil_day(now, Basis.INTERNAL_UTC).isoformat()
+    if latest in dates:
+        return []
+    rows = _read_jsonl(data_dir / "llm_reports" / f"log_review_{latest}.jsonl")
+    return _log_review_coverage(rows, label=f" (latest run, {latest})")
+
+
 def section_log_anomalies(data_dir: Path, date: str, *, limit: int = 5) -> list[str]:
     path = data_dir / "llm_reports" / f"log_review_{date}.jsonl"
     all_rows = _read_jsonl(path)
     rows = [r for r in all_rows if r.get("service") and r.get("service") != "__meta__"]
-    # #2578: a partial review exits 0, so the unit is no longer red. The
-    # not-reviewed count has to show here, where a high anomaly score (which
-    # wins the headline) cannot hide it.
-    coverage: list[str] = []
-    for summ in (r for r in all_rows if r.get("type") == "run_summary"):
-        n_aborted = int(summ.get("units_aborted") or 0)
-        status = summ.get("status") or "unknown"
-        if n_aborted or status != "complete":
-            reasons = ",".join(str(x) for x in summ.get("aborted_reasons") or []) or "none"
-            coverage.append(
-                f"**log review coverage**: {n_aborted} of {summ.get('units_total', '?')} "
-                f"unit(s) not reviewed (status={status}, reasons={reasons})"
-            )
+    # #2578: shown here, where a high anomaly score (which wins the headline)
+    # cannot hide it.
+    coverage = _log_review_coverage(all_rows)
     if not rows:
         if coverage:
             return _bullet(coverage, "")
@@ -636,7 +668,17 @@ def build_brief_struct(
     sections.append(("SEC Alerts", _multi_day(section_sec_alerts, data_dir, dates)))
     sections.append(("Notable Fills", _multi_day(section_fills, data_dir, dates)))
     sections.append(("Regime", section_regime(data_dir)))
-    sections.append(("Anomalies", _multi_day(section_log_anomalies, data_dir, dates)))
+    anomalies = _multi_day(section_log_anomalies, data_dir, dates)
+    latest_coverage = latest_log_review_coverage(data_dir, now, dates)
+    if latest_coverage:
+        # Drop a lone "no anomalies" placeholder: the latest run is real content.
+        real = [
+            ln
+            for ln in anomalies
+            if not (ln.strip().startswith("- _") and ln.strip().endswith("_"))
+        ]
+        anomalies = _bullet(latest_coverage, "") + real
+    sections.append(("Anomalies", anomalies))
     sections.append(("Top Debate Verdicts", _multi_day(section_debate_verdicts, data_dir, dates)))
 
     # Optional sections — only include when they have content.

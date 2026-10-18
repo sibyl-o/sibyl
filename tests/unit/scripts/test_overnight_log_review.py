@@ -571,6 +571,9 @@ def _invoke_main(log_review_mod, tmp_path: Path, outcomes: list[str], *extra_arg
     with (
         patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal),
         patch("sibyl.llm.batch_jobs.run_batch", _fake_run_batch(outcomes)),
+        # run_log_review resolves the client itself (for its post-flight probe);
+        # a stub without check_available keeps the probe inconclusive here.
+        patch("sibyl.llm.factory.get_llm_client", lambda *a, **kw: object()),
         patch.object(log_review_mod, "_post_webhook", lambda u, p: True),
     ):
         result = CliRunner().invoke(
@@ -841,3 +844,183 @@ def test_main_floor_one_is_accepted_and_demands_full_coverage(
     result = _invoke_main(log_review_mod, tmp_path, outcomes, "--coverage-floor", "1")
     assert result.exit_code == expected_exit, result.output
     assert _summary(tmp_path)["coverage_floor"] == 1.0
+
+
+# ---------------------------------------------------------------------------
+# Fold of the #2578 verify round (fold.md). Each test below failed on 21c8dac79.
+# ---------------------------------------------------------------------------
+
+
+class _TailDeathClient:
+    """Answers ``ok_first`` calls, then every call fails like a refused connection.
+
+    ``check_available`` is the pre/post-flight probe (``OllamaClient``'s
+    structured contract): ``verdicts`` is consumed one per probe, so the first
+    entry answers the pre-flight and the second the post-flight.
+    """
+
+    def __init__(self, ok_first: int, verdicts: list[Any]) -> None:
+        from sibyl.llm.local_client import OllamaError
+
+        self.calls = 0
+        self.probes: list[str] = []
+        self._verdicts = list(verdicts)
+        outer = self
+
+        class _Proxy:
+            def create(self, **_kw: Any) -> _FakeResponse:
+                outer.calls += 1
+                if outer.calls <= ok_first:
+                    return _FakeResponse(
+                        content=[
+                            _FakeTextBlock(
+                                text='{"anomaly_score": 1, "summary": "ok", '
+                                '"action_recommended": "none"}'
+                            )
+                        ]
+                    )
+                raise OllamaError("Ollama connection refused at http://localhost:11434")
+
+        self.messages = _Proxy()
+
+    def check_available(self, *, model: str) -> Any:
+        self.probes.append(model)
+        verdict = self._verdicts.pop(0) if self._verdicts else None
+        if isinstance(verdict, Exception):
+            raise verdict
+        return verdict
+
+
+def _invoke_real_runner(log_review_mod, tmp_path: Path, client: Any, n: int, *args: str):
+    from typer.testing import CliRunner
+
+    journal = _journal_n(n)
+    with (
+        patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal),
+        patch("sibyl.llm.factory.get_llm_client", lambda *a, **kw: client),
+        patch.object(log_review_mod, "_post_webhook", lambda u, p: True),
+    ):
+        return CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path), *args])
+
+
+def test_main_backend_dead_in_last_units_fails_via_postflight(log_review_mod, tmp_path) -> None:
+    # verify LOW-2 / fail-open LOW-1: the backend dies with 4 units left, so the
+    # 5-in-a-row breaker never trips and the rows stay llm_error (16/20 = 0.8).
+    # The post-flight probe sees the refused connection: the run must fail.
+    from types import SimpleNamespace
+
+    down = SimpleNamespace(reason="backend_down", message="connection refused")
+    client = _TailDeathClient(ok_first=16, verdicts=[None, down])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == 2, result.output
+    summary = _summary(tmp_path)
+    assert summary["units_reviewed"] == 16
+    assert summary["aborted_reasons"] == ["llm_error"]
+    assert summary["postflight_reason"] == "backend_down"
+    assert summary["status"] == "failed"
+    assert len(client.probes) == 2
+
+
+@pytest.mark.parametrize("verdict", ["model_missing"])
+def test_main_postflight_model_missing_fails(log_review_mod, tmp_path, verdict) -> None:
+    from types import SimpleNamespace
+
+    client = _TailDeathClient(
+        ok_first=16, verdicts=[None, SimpleNamespace(reason=verdict, message="gone")]
+    )
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == 2, result.output
+    assert _summary(tmp_path)["postflight_reason"] == verdict
+
+
+@pytest.mark.parametrize(
+    "postflight",
+    [None, RuntimeError("probe blew up"), "legacy-string-verdict"],
+)
+def test_main_inconclusive_postflight_stays_partial(log_review_mod, tmp_path, postflight) -> None:
+    # Must-survive control: an alive backend (or an inconclusive / raising probe)
+    # leaves a tail of llm_error timeouts partial, as on the real 10-16 and 10-18
+    # nights. The probe never crashes the run.
+    client = _TailDeathClient(ok_first=16, verdicts=[None, postflight])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 20)
+    assert result.exit_code == 0, result.output
+    summary = _summary(tmp_path)
+    assert summary["status"] == "partial"
+    assert summary["postflight_reason"] is None
+    assert len(client.probes) == 2
+
+
+def test_main_no_postflight_probe_without_llm_errors(log_review_mod, tmp_path) -> None:
+    # Only the pre-flight probes a clean run; the post-flight is for llm_error.
+    client = _TailDeathClient(ok_first=99, verdicts=[None])
+    result = _invoke_real_runner(log_review_mod, tmp_path, client, 6)
+    assert result.exit_code == 0, result.output
+    assert len(client.probes) == 1
+    assert _summary(tmp_path)["postflight_reason"] is None
+
+
+@pytest.mark.parametrize(
+    ("total", "reviewed", "floor", "expected_exit"),
+    [
+        (75, 42, "0.56", 0),  # exactly 56%: float 0.56 * 75 = 42.00000000000001
+        (75, 41, "0.56", 2),
+        (100, 29, "0.29", 0),  # 0.29 * 100 = 28.999999999999996 (must still pass at 29)
+        (100, 28, "0.29", 2),
+    ],
+)
+def test_main_floor_is_compared_exactly(
+    log_review_mod, tmp_path, total, reviewed, floor, expected_exit
+) -> None:
+    # verify-correctness LOW-1: "exactly at the floor passes" must hold for
+    # non-default floors too, not only where floor * total is exact in binary.
+    outcomes = _outcomes(ok=reviewed, time_budget=total - reviewed)
+    result = _invoke_main(log_review_mod, tmp_path, outcomes, "--coverage-floor", floor)
+    assert result.exit_code == expected_exit, result.output
+
+
+@pytest.mark.parametrize(
+    ("journal", "reason"),
+    [
+        ("", "no_journal_output"),
+        ("2026-10-18T05:00:01+00:00 gmk sshd[9]: login\n", "no_sibyl_units"),
+    ],
+)
+def test_no_units_run_logs_error_and_names_its_reason(
+    log_review_mod, tmp_path, caplog, journal, reason
+) -> None:
+    # verify-correctness LOW-3/LOW-4: the empty-run ERROR line was unpinned, and
+    # the summary carried no reason (the brief printed "reasons=none").
+    from typer.testing import CliRunner
+
+    caplog.set_level("INFO")
+    with patch.object(log_review_mod, "_run_journalctl", lambda since, units: journal):
+        result = CliRunner().invoke(log_review_mod.app, ["--output-dir", str(tmp_path)])
+    assert result.exit_code == 2, result.output
+    recs = _incomplete_records(caplog)
+    assert len(recs) == 1
+    assert recs[0].levelname == "ERROR"
+    assert f"reasons={reason}" in recs[0].getMessage()
+    assert _summary(tmp_path)["failure_reason"] == reason
+
+
+def test_main_partial_names_the_count_on_stderr(log_review_mod, tmp_path) -> None:
+    # verify-correctness LOW-3: the partial stderr line was unpinned.
+    result = _invoke_main(log_review_mod, tmp_path, _outcomes(ok=7, time_budget=3))
+    assert result.exit_code == 0
+    assert "INCOMPLETE: 3 unit(s) not reviewed" in result.stderr
+    assert "partial" in result.stderr
+
+
+def test_lookback_covers_the_longest_gap_between_runs() -> None:
+    # verify-deploy LOW-2: a timer in America/New_York fires 25h apart on the
+    # night DST ends; a 24h lookback leaves an hour of logs never reviewed.
+    import re
+
+    deploy = Path(__file__).resolve().parents[3] / "deploy" / "systemd"
+    timer = (deploy / "sibyl-overnight-log-review.timer").read_text(encoding="utf-8")
+    service = (deploy / "sibyl-overnight-log-review.service").read_text(encoding="utf-8")
+    (calendar,) = re.findall(r"^OnCalendar=(.+)$", timer, flags=re.M)
+    m = re.search(r'--since "(\d+) hours ago"', service)
+    assert m, "ExecStart must pass --since as 'N hours ago'"
+    needed = 24 if calendar.strip().endswith("UTC") else 25
+    assert int(m.group(1)) >= needed, (calendar, m.group(0))

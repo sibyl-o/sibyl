@@ -627,3 +627,143 @@ def test_log_anomalies_section_shows_failed_zero_unit_run(brief_mod, tmp_path) -
     )
     lines = brief_mod.section_log_anomalies(tmp_path, date)
     assert any("status=failed" in line for line in lines), lines
+
+
+# Fold of the #2578 verify round (fold.md). Each test below failed on 21c8dac79.
+
+
+def test_log_anomalies_coverage_line_names_the_reasons(brief_mod, tmp_path) -> None:
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            {
+                "type": "run_summary",
+                "status": "partial",
+                "units_total": 77,
+                "units_reviewed": 55,
+                "units_aborted": 22,
+                "aborted_reasons": ["llm_error", "time_budget"],
+            },
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any("reasons=llm_error,time_budget" in line for line in lines), lines
+
+
+def test_log_anomalies_legacy_summary_without_status_is_unknown(brief_mod, tmp_path) -> None:
+    # A report written before #2578 has no status; it must never read as complete.
+    date = "2026-10-12"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            {
+                "type": "run_summary",
+                "units_total": 72,
+                "units_reviewed": 53,
+                "units_aborted": 19,
+                "aborted_reasons": ["llm_error"],
+            },
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any("19 of 72" in line and "status=unknown" in line for line in lines), lines
+
+
+def test_log_anomalies_zero_unit_failure_names_its_reason(brief_mod, tmp_path) -> None:
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            {
+                "type": "run_summary",
+                "status": "failed",
+                "units_total": 0,
+                "units_reviewed": 0,
+                "units_aborted": 0,
+                "aborted_reasons": [],
+                "failure_reason": "no_journal_output",
+            },
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any("reasons=no_journal_output" in line for line in lines), lines
+
+
+def test_log_anomalies_postflight_reason_is_shown(brief_mod, tmp_path) -> None:
+    date = "2026-10-18"
+    _write_jsonl(
+        tmp_path / "llm_reports" / f"log_review_{date}.jsonl",
+        [
+            {
+                "type": "run_summary",
+                "status": "failed",
+                "units_total": 20,
+                "units_reviewed": 16,
+                "units_aborted": 4,
+                "aborted_reasons": ["llm_error"],
+                "postflight_reason": "backend_down",
+            },
+        ],
+    )
+    lines = brief_mod.section_log_anomalies(tmp_path, date)
+    assert any("postflight=backend_down" in line for line in lines), lines
+
+
+def test_brief_shows_the_latest_run_coverage_the_same_day(brief_mod, tmp_path) -> None:
+    # verify fail-open MED-2: the brief (12:00 UTC) covers YESTERDAY's UTC file,
+    # so this morning's partial run (exit 0, unit green) would first show ~27h
+    # later. The latest run's coverage must show in today's brief.
+    from datetime import UTC, datetime
+
+    _write_jsonl(
+        tmp_path / "llm_reports" / "log_review_2026-10-19.jsonl",
+        [
+            {"service": "sibyl-a", "anomaly_score": 3, "summary": "fine"},
+            {
+                "type": "run_summary",
+                "status": "partial",
+                "units_total": 77,
+                "units_reviewed": 55,
+                "units_aborted": 22,
+                "aborted_reasons": ["llm_error", "time_budget"],
+            },
+        ],
+    )
+    brief = brief_mod.build_brief_struct(
+        date="2026-10-18",
+        data_dir=tmp_path,
+        now=datetime(2026, 10, 19, 12, 0, tzinfo=UTC),
+    )
+    (anomalies,) = [lines for header, lines in brief.sections if header == "Anomalies"]
+    hits = [line for line in anomalies if "22 of 77" in line]
+    assert len(hits) == 1, anomalies
+    assert "2026-10-19" in hits[0]
+    # Must-survive: the per-date anomaly rows of the brief's own date are not
+    # replaced by the latest run's (sibyl-a lives only in the 10-19 file).
+    assert not any("sibyl-a" in line for line in anomalies), anomalies
+
+
+def test_brief_latest_run_line_not_duplicated_when_in_range(brief_mod, tmp_path) -> None:
+    from datetime import UTC, datetime
+
+    _write_jsonl(
+        tmp_path / "llm_reports" / "log_review_2026-10-18.jsonl",
+        [
+            {
+                "type": "run_summary",
+                "status": "partial",
+                "units_total": 10,
+                "units_reviewed": 7,
+                "units_aborted": 3,
+                "aborted_reasons": ["time_budget"],
+            },
+        ],
+    )
+    brief = brief_mod.build_brief_struct(
+        date="2026-10-18",
+        data_dir=tmp_path,
+        now=datetime(2026, 10, 18, 23, 0, tzinfo=UTC),
+    )
+    (anomalies,) = [lines for header, lines in brief.sections if header == "Anomalies"]
+    assert len([line for line in anomalies if "3 of 10" in line]) == 1, anomalies

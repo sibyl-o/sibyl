@@ -30,12 +30,18 @@ Environment=SIBYL_LLM_BACKEND=ollama
 # units reviewed exits 0 with an OVERNIGHT_REVIEW_INCOMPLETE WARNING; its
 # not-reviewed count stays in the run_summary row and the operator brief. Below
 # the floor, zero reviewed, or backend_down/model_missing exits 2, so the unit
-# shows failed and the unit-liveness incident pipeline pages. Deliberately no
+# shows failed and the unit-liveness incident pipeline pages. A night with any
+# llm_error unit re-probes Ollama after the batch: a backend that died in the
+# last few units (too late for the 5-in-a-row breaker) also exits 2. Deliberately no
 # SuccessExitStatus=2: exit 2 is also typer's usage error.
+# --since is 25h, not 24h: the timer is in America/New_York, so the run on the
+# night DST ends comes 25h after the previous one; 24h would leave an hour of
+# logs never reviewed. The extra hour on other nights is reviewed twice, and
+# each unit's chunk keeps only its newest --max-chars-per-service anyway.
 # From 04:45 ET the soft budget ends ~08:15 ET and the hard kill is ~08:45 ET,
 # both before rag-rebuild (09:00 America/New_York) swaps in the embedding model.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/overnight_log_review.py \
-    --since "24 hours ago" \
+    --since "25 hours ago" \
     --units "sibyl-*" \
     --output-dir /home/sibyl/sibyl/data/llm_reports \
     --alert-threshold 70 \
