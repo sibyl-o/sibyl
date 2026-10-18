@@ -530,10 +530,97 @@ def test_control_a_cached_refusal_does_not_block_a_priced_contract(make):
     assert pred is not None and 0.0 < pred.probability < 1.0
 
 
-@pytest.mark.parametrize("cid", ["KXCPI-26OCT-T0.2", "KXFEDDECISION-26OCT-H25"])
+@pytest.mark.parametrize(
+    "cid",
+    [
+        "KXCPI-26OCT-T0.2",
+        # Fold E: the series token is stripped before the unit lookup.
+        " KXCPI-26OCT-T0.2",
+        "KXFEDDECISION-26OCT-H25",
+    ],
+)
 def test_the_contract_id_is_gated_even_when_the_raw_id_is_another_venue(model, cid):
     """The mirror of the raw_id case: the contract_id alone is enough to refuse."""
     meta = _bare_meta("POLY-0xabc")
-    if cid.startswith("KXCPI"):
-        meta.extra.update(_PARSER.parse(cid).extra)
+    if cid.strip().startswith("KXCPI"):
+        meta.extra.update(_PARSER.parse(cid.strip()).extra)
     _assert_no_prediction(lambda: model.predict_full(cid, meta))
+
+
+# ── fold r1 ─────────────────────────────────────────────────────────────────────
+
+
+def test_the_fed_decision_indicator_alone_refuses_under_foreign_ids(model):
+    """Fold D: neither id is a KXFEDDECISION ticker; the parsed indicator still refuses."""
+    parsed = _PARSER.parse("KXFEDDECISION-26OCT-H25")
+    meta = base_mod.ContractMetadata(
+        domain="economics",
+        contract_type=parsed.contract_type,
+        raw_id="POLY-0xdef",
+        extra=dict(parsed.extra),
+    )
+    assert meta.extra["indicator"] == "FED_DECISION"
+    exc = _assert_no_prediction(lambda: model.predict_full("POLY-0xabc", meta))
+    assert "fed_decision_code_unverified" in exc.reason
+
+
+def test_control_fed_combo_extra_under_foreign_ids_is_not_caught_by_the_fed_gate():
+    parsed = _PARSER.parse("KXFEDCOMBO-26OCT-1-T0")
+    meta = base_mod.ContractMetadata(
+        domain="economics",
+        contract_type=parsed.contract_type,
+        raw_id="POLY-0xdef",
+        extra=dict(parsed.extra),
+    )
+    assert meta.extra["indicator"] == "FED_COMBO"
+    assert EconomicsPredictionModel()._refusal_reason("POLY-0xabc", meta) is None
+
+
+class _Clock:
+    """A settable ``datetime`` for the strategy modules (``datetime.now`` only)."""
+
+    now_value = datetime(2026, 10, 18, 12, 0, 0, tzinfo=UTC)
+
+    @classmethod
+    def install(cls, monkeypatch, module) -> type[datetime]:
+        clock = cls
+
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):  # type: ignore[override]
+                return clock.now_value
+
+        monkeypatch.setattr(module, "datetime", _Frozen)
+        return _Frozen
+
+
+@pytest.mark.parametrize("make", [_directional, _hybrid])
+def test_a_refusal_is_cached_until_exactly_the_window_and_not_at_it(make, monkeypatch):
+    """Fold C: cached at refused_at + N - 1us (0 builds), re-predicted at + N (1 build).
+
+    ``<`` matches the price cache's own comparator.
+    """
+    from datetime import timedelta
+
+    import sibyl.trading.directional as directional_mod
+    import sibyl.trading.hybrid as hybrid_mod
+
+    for mod in (directional_mod, hybrid_mod):
+        _Clock.install(monkeypatch, mod)
+    t0 = datetime(2026, 10, 18, 12, 0, 0, tzinfo=UTC)
+    ttl = 1800
+    reg, calls = _counting_registry()
+    strat = make(reg, ttl)
+    cid = "KXCPI-26OCT-T0.2"
+
+    monkeypatch.setattr(_Clock, "now_value", t0)
+    assert strat._get_prediction(cid) is None
+    assert len(calls) == 1
+
+    monkeypatch.setattr(_Clock, "now_value", t0 + timedelta(seconds=ttl, microseconds=-1))
+    assert strat._get_prediction(cid) is None
+    assert len(calls) == 1, "the refusal must still be cached one microsecond before N"
+
+    monkeypatch.setattr(_Clock, "now_value", t0 + timedelta(seconds=ttl))
+    assert strat._get_prediction(cid) is None
+    assert len(calls) == 2, "the refusal must expire at exactly N"

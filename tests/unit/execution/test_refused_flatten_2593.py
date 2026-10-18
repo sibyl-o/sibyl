@@ -523,6 +523,94 @@ def test_with_no_bid_anywhere_the_exit_falls_back_to_the_market_price():
     )
 
 
+# -- fold r1: every exit price is 1..99, and the 1..99 bounds are pinned from both sides
+
+
+def _book(bid: int | None, ask: int | None, *, bid_qty: int = 10, ask_qty: int = 10):
+    from sibyl.markets.base import OrderBook, OrderBookLevel
+
+    return OrderBook(
+        CPI_T01,
+        [OrderBookLevel(bid, bid_qty)] if bid is not None else [],
+        [OrderBookLevel(ask, ask_qty)] if ask is not None else [],
+    )
+
+
+def _md(bid: int, ask: int, last: int = 0):
+    from sibyl.markets.base import MarketData
+
+    return MarketData(
+        contract_id=CPI_T01,
+        last_price_cents=last,
+        yes_bid_cents=bid,
+        yes_ask_cents=ask,
+        volume_24h=0,
+        open_interest=0,
+    )
+
+
+def _book_signals(
+    strat: DirectionalStrategy, held: Position, book: Any, md: Any
+) -> list[tuple[Side, int, int]]:
+    async def go() -> list[Signal]:
+        return await strat.on_market_data(CPI_T01, md, book, positions=[held])
+
+    return [(s.side, s.quantity, s.price_cents) for s in asyncio.run(go())]
+
+
+@pytest.mark.parametrize(
+    "held, bid, ask, bid_qty, ask_qty",
+    [
+        # bid 0 / ask 1: no 1..99 bid anywhere, the microprice rounds to 0, and the
+        # fallback bought NO at 100 - 0 = 100.
+        (_yes(CPI_T01, 50, 80), 0, 1, 10, 10),
+        # bid 99 / ask 100, bid-heavy: no 1..99 ask anywhere, the microprice rounds to
+        # 100, and the fallback bought YES at 100.
+        (_no(CPI_T01, 50, 20), 99, 100, 1000, 1),
+    ],
+    ids=["yes-held-bid0-ask1", "no-held-bid99-ask100"],
+)
+def test_the_market_price_fallback_never_emits_an_exit_outside_1_to_99(
+    held, bid, ask, bid_qty, ask_qty
+):
+    """Fold A: a 100-cent take is not a price; emit nothing and retry next cycle."""
+    strat = _plain_strategy()
+    book = _book(bid, ask, bid_qty=bid_qty, ask_qty=ask_qty)
+    assert _book_signals(strat, held, book, _md(0, 0)) == []
+
+
+def test_control_the_fallback_still_exits_at_99_when_the_book_allows_it():
+    strat = _plain_strategy()
+    out = _book_signals(strat, _yes(CPI_T01, 50, 80), _book(1, 99), _md(0, 0))
+    assert out == [(Side.NO, 50, 99)]
+
+
+# The market data carries a valid 60/90 quote, so a book level outside 1..99 falls
+# through to it, and the expected price says which source won.
+@pytest.mark.parametrize(
+    "book_bid, expected",
+    [(0, 40), (1, 99), (50, 50), (99, 1), (100, 40)],
+    ids=["bid0-falls-through", "bid1-taken", "bid50-control", "bid99-taken", "bid100-falls"],
+)
+def test_the_yes_held_exit_takes_a_book_bid_only_inside_1_to_99(book_bid, expected):
+    """Fold B: buying NO pays 100 - bid; 1 and 99 are book prices, 0 and 100 are not."""
+    strat = _plain_strategy()
+    out = _book_signals(strat, _yes(CPI_T01, 50, 80), _book(book_bid, 99), _md(60, 90))
+    assert out == [(Side.NO, 50, expected)]
+
+
+@pytest.mark.parametrize(
+    "book_ask, expected",
+    [(0, 90), (1, 1), (50, 50), (99, 99), (100, 90)],
+    ids=["ask0-falls-through", "ask1-taken", "ask50-control", "ask99-taken", "ask100-falls"],
+)
+def test_the_no_held_exit_takes_a_book_ask_only_inside_1_to_99(book_ask, expected):
+    """Fold B: buying YES pays the ask; 1 and 99 are book prices, 0 and 100 are not."""
+    strat = _plain_strategy()
+    out = _book_signals(strat, _no(CPI_T01, 50, 20), _book(1, book_ask), _md(60, 90))
+    assert out == [(Side.YES, 50, expected)]
+
+
 def test_the_flatten_clears_a_pending_partial_exit_mark():
     strat = _plain_strategy()
     strat._partial_exits.add(CPI_T01)

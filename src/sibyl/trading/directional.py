@@ -1752,10 +1752,12 @@ class DirectionalStrategy(TradingStrategy):
             price = ask
         if price is None:
             market = self._get_market_price(market_data, orderbook)
-            if market is None:
-                logger.debug("%s: refused and held, but no price to exit at", contract_id)
+            # The fallback goes through the same 1..99 rule: a microprice that rounds
+            # to 0 or 100 would take at 100 cents. No signal; the exit retries next cycle.
+            price = None if market is None else _cents(100 - market if side == Side.NO else market)
+            if price is None:
+                logger.debug("%s: refused and held, but no 1..99 price to exit at", contract_id)
                 return None
-            price = 100 - market if side == Side.NO else market
 
         logger.warning(
             "REFUSED_FLATTEN contract=%s held=%s %d exit=%s %d @%d¢ (%s)",
