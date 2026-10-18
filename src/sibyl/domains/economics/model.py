@@ -29,10 +29,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sibyl.domains.base import ContractMetadata, PredictionModel
+from sibyl.domains.base import ContractMetadata, PredictionModel, PredictionRefusedError
 from sibyl.domains.economics.bayesian_expert import ImplausibleForecastError
+from sibyl.domains.economics.distribution_model import TARGET_UNIT as _DISTRIBUTION_TARGET_UNIT
 from sibyl.domains.economics.features import EconomicsFeatureExtractor
-from sibyl.domains.economics.venue_terms import pricing_threshold
+from sibyl.domains.economics.venue_terms import (
+    pricing_threshold,
+    series_ticker,
+    settlement_unit,
+)
 from sibyl.learning.calibration import BayesianCalibrationTracker
 
 
@@ -110,6 +115,33 @@ _RULE_BASED_INPUTS: dict[str, tuple[str, ...]] = {
     ),
     "CPI_MAX_YOY": ("prior_cpi_yoy", "cpinow_estimate", "breakeven_10y"),
 }
+
+# The quantity each rule-based estimator reasons about, in the vocabulary of
+# ``venue_terms.SERIES_SETTLEMENT_UNIT``. ``_predict_cpi`` thresholds a YoY nowcast,
+# ``prior_cpi_yoy`` and breakevens, so it is a YoY estimator whatever the strike.
+_RULE_BASED_TARGET_UNIT: dict[str, str] = {
+    "CPI": "cpi_yoy_pct",
+    "GDP": "gdp_qoq_saar_pct",
+    "PAYROLLS": "payrolls_mom_change_k",
+}
+
+# KXFEDDECISION outcome codes (``H0``, ``H25``, ``H26``, ``C25``, ``C26``) whose
+# pricing path has been verified to price the event the venue settles. EMPTY on
+# purpose (#2594 step 3):
+#
+# * ``H{N>0}`` and ``C{N}``: the parser maps every ``H`` to "hold" (the venue's H25 is
+#   "a Hike of 25bps") and sets ``basis_points = N*25`` (C25 -> 625), so the hike/cut
+#   paths price a different event.
+# * ``H0``: the hold branch does not read ``basis_points``, but it does not read the
+#   meeting either. ``_predict_fed_decision`` has no month input and the FedWatch blend
+#   reads the SOONEST meeting, so every meeting's H0 gets one price. On gmk
+#   (2026-10-18, 6h journal) 26OCT-H0 and 26DEC-H0 both read model_prob=0.5486 while
+#   the venue priced them at 86-87 and 22-26: two different events, one number.
+_VERIFIED_FED_DECISION_CODES: frozenset[str] = frozenset()
+
+# Contracts whose refusal has been logged in this process: one WARNING per contract
+# per process, not per cycle.
+_REFUSAL_LOGGED: set[str] = set()
 
 # Default base probability when we have no signal
 _BASE_PROB = 0.5
@@ -291,13 +323,82 @@ class EconomicsPredictionModel(PredictionModel):
             return None
         return features
 
+    def _pricing_path_units(self, indicator: str) -> dict[str, str | None]:
+        """The declared target unit of every path that can contribute to a price.
+
+        Mirrors ``predict_full``'s routing for a bracket indicator: the per-indicator
+        expert (when loaded and distributional), then the distribution model and the
+        rule-based estimator (its fallbacks), plus the global Bayesian expert, which
+        is blended into every price when it is fitted. A path that declares no unit
+        maps to None.
+        """
+        units: dict[str, str | None] = {}
+        expert = self._per_indicator_experts.get(indicator)
+        if expert is not None and expert.is_distributional:
+            units["per_indicator_expert"] = getattr(expert, "target_unit", None)
+        if self._distribution_model is not None:
+            units["distribution_model"] = _DISTRIBUTION_TARGET_UNIT.get(indicator)
+        units["rule_based"] = _RULE_BASED_TARGET_UNIT.get(indicator)
+        if self._bayesian_expert is not None and self._bayesian_expert.is_fitted:
+            units["global_bayesian_blend"] = getattr(self._bayesian_expert, "target_unit", None)
+        return units
+
+    def _refusal_reason(self, contract_id: str, metadata: ContractMetadata) -> str | None:
+        """Why this model must not price the contract, or None when it may.
+
+        Two gates, both fail closed:
+
+        1. Unit: when the contract's series declares the unit it settles on
+           (``venue_terms.SERIES_SETTLEMENT_UNIT``), every pricing path must declare
+           that same unit. One mismatched path refuses the contract, because any path
+           can end up supplying the price (the fallbacks run when the expert fails).
+           KXCPI settles on ``cpi_mom_pct`` and every CPI path is ``cpi_yoy_pct``
+           (#2593).
+        2. Outcome code: a KXFEDDECISION contract prices only when its code is in
+           ``_VERIFIED_FED_DECISION_CODES`` (#2594).
+        """
+        indicator = metadata.extra.get("indicator", "")
+        if indicator == "FED_DECISION":
+            code = contract_id.strip().upper().rsplit("-", 1)[-1]
+            if code not in _VERIFIED_FED_DECISION_CODES:
+                return (
+                    f"fed_decision_code_unverified code={code} "
+                    "(#2594: H{N>0}/C{N} parse to the wrong event; H0 is meeting-blind)"
+                )
+        contract_unit = settlement_unit(contract_id)
+        if contract_unit is not None:
+            path_units = self._pricing_path_units(indicator)
+            mismatched = {path: u for path, u in path_units.items() if u != contract_unit}
+            if mismatched:
+                return (
+                    f"unit_mismatch series={series_ticker(contract_id)} "
+                    f"settles={contract_unit} paths={mismatched} (#2593)"
+                )
+        return None
+
     def predict_full(
         self,
         contract_id: str,
         metadata: ContractMetadata,
         **context: Any,
     ) -> dict[str, Any]:
-        """Produce full prediction with confidence."""
+        """Produce full prediction with confidence.
+
+        Raises:
+            PredictionRefusedError: the contract has no correct pricing path
+                (``_refusal_reason``). No fallback runs and nothing is cached.
+        """
+        refusal = self._refusal_reason(contract_id, metadata)
+        if refusal is not None:
+            if contract_id not in _REFUSAL_LOGGED:
+                _REFUSAL_LOGGED.add(contract_id)
+                logger.warning(
+                    "ECON_PRICING_REFUSED contract=%s reason=%s — no prediction, no fallback",
+                    contract_id,
+                    refusal,
+                )
+            raise PredictionRefusedError(contract_id, refusal)
+
         macro = context.get("macro")
         as_of = context.get("as_of", datetime.now(UTC))
         prior_value = context.get("prior_value")

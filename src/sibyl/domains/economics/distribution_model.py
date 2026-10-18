@@ -53,6 +53,17 @@ _DEFAULT_SIGMA: dict[str, float] = {
     "RETAIL": 0.40,  # Retail sales MoM% — ~40bp typical miss
 }
 
+# The quantity each indicator's distribution is parameterized in (see the module
+# docstring and ``set_estimate_from_features``: CPI is centred on a YoY nowcast or
+# ``prior_cpi_yoy``). ``EconomicsPredictionModel`` refuses a contract whose series
+# settles on a different unit. Same vocabulary as
+# ``bayesian_expert.INDICATOR_TARGET_UNIT``.
+TARGET_UNIT: dict[str, str] = {
+    "CPI": "cpi_yoy_pct",
+    "GDP": "gdp_qoq_saar_pct",
+    "PAYROLLS": "payrolls_mom_change_k",
+}
+
 # Default location estimates when no nowcast/consensus is available.
 # These are conservative — roughly the long-run average.
 _DEFAULT_MU: dict[str, float] = {

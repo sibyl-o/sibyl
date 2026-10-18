@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.base import PredictionRefusedError
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.directional import CachedPrediction, DirectionalStrategy
 from sibyl.trading.market_maker import MarketMaker, MarketMakerConfig
@@ -397,6 +398,9 @@ class HybridStrategy(TradingStrategy):
                 )
                 self._prediction_cache[cache_key] = pred
                 return pred
+            except PredictionRefusedError:
+                # No prediction exists for this contract; the model logged why once.
+                return None
             except Exception:
                 logger.exception("Prediction failed for %s", contract_id)
                 return None

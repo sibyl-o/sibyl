@@ -61,10 +61,11 @@ class TestPredictBasic:
         assert 0.0 < prob < 1.0
 
     def test_predict_full_has_required_fields(self, model):
+        # GDP: a KXCPI contract gets no prediction (#2593), so it has no fields.
         macro = _make_macro()
-        meta = _make_meta("CPI")
+        meta = _make_meta("GDP")
         result = model.predict_full(
-            "KXCPI-26FEB",
+            "KXGDP-26Q1",
             meta,
             macro=macro,
             as_of=_AS_OF,
@@ -160,36 +161,25 @@ class TestRateCutPrediction:
 
 
 class TestCPIPrediction:
-    def test_cpi_returns_valid_probability(self, model):
-        macro = _make_macro()
-        meta = _make_meta("CPI")
-        prob = model.predict(
-            "KXCPI-26FEB",
-            meta,
-            macro=macro,
-            as_of=_AS_OF,
-        )
-        assert 0.02 <= prob <= 0.98
+    def test_a_venue_shaped_kxcpi_strike_gets_no_prediction(self, model):
+        """KXCPI settles on the MoM change; every CPI path is YoY (#2593)."""
+        from sibyl.domains.base import PredictionRefusedError
+        from sibyl.domains.economics.parser import EconomicsContractParser
+
+        cid = "KXCPI-26OCT-T0.2"
+        meta = EconomicsContractParser().parse(cid)
+        with pytest.raises(PredictionRefusedError, match="unit_mismatch"):
+            model.predict(cid, meta, macro=_make_macro(), as_of=_AS_OF)
 
     def test_cpi_direction_inverts(self, model):
-        """Below direction should invert probability."""
-        macro = _make_macro()
+        """The (YoY) rule estimator's below direction inverts its probability.
 
-        meta_above = _make_meta("CPI", direction="above")
-        meta_below = _make_meta("CPI", direction="below")
+        Called directly: no KXCPI contract reaches it any more (#2593), but it is
+        kept, and pinned, for a contract whose unit it does match."""
+        features = model._extractor.extract(_make_macro(), _AS_OF)
 
-        prob_above = model.predict(
-            "KXCPI-26FEB-T3",
-            meta_above,
-            macro=macro,
-            as_of=_AS_OF,
-        )
-        prob_below = model.predict(
-            "KXCPI-26FEB-B3",
-            meta_below,
-            macro=macro,
-            as_of=_AS_OF,
-        )
+        prob_above = model._predict_cpi(features, 3.0, "above")
+        prob_below = model._predict_cpi(features, 3.0, "below")
 
         # Above + below should sum to ~1 (before clamping)
         assert abs(prob_above + prob_below - 1.0) < 0.15
@@ -299,31 +289,36 @@ class TestConfidence:
 
 
 class TestFedDecisionPrediction:
-    def test_hold_returns_valid(self, model):
-        macro = _make_macro()
-        meta = _make_meta("FED_DECISION", action="hold", basis_points=0)
-        prob = model.predict("KXFEDDECISION-26MAR-H0", meta, macro=macro, as_of=_AS_OF)
-        assert 0.02 <= prob <= 0.98
+    """The public path refuses every KXFEDDECISION code (#2594). The heuristic
+    ``_predict_fed_decision`` is still FED_COMBO's input, so it is pinned directly."""
 
-    def test_cut_returns_valid(self, model):
-        macro = _make_macro()
-        meta = _make_meta("FED_DECISION", action="cut", basis_points=25)
-        prob = model.predict("KXFEDDECISION-26MAR-C1", meta, macro=macro, as_of=_AS_OF)
-        assert 0.02 <= prob <= 0.98
+    @pytest.mark.parametrize("cid", ["KXFEDDECISION-26DEC-H0", "KXFEDDECISION-26DEC-H25"])
+    def test_a_venue_shaped_fed_decision_gets_no_prediction(self, model, cid):
+        from sibyl.domains.base import PredictionRefusedError
+        from sibyl.domains.economics.parser import EconomicsContractParser
 
-    def test_hike_returns_valid(self, model):
-        macro = _make_macro()
-        meta = _make_meta("FED_DECISION", action="hike", basis_points=25)
-        prob = model.predict("KXFEDDECISION-26MAR-I1", meta, macro=macro, as_of=_AS_OF)
-        assert 0.02 <= prob <= 0.98
+        meta = EconomicsContractParser().parse(cid)
+        with pytest.raises(PredictionRefusedError, match="fed_decision_code_unverified"):
+            model.predict(cid, meta, macro=_make_macro(), as_of=_AS_OF)
+
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            {"action": "hold", "basis_points": 0},
+            {"action": "cut", "basis_points": 25},
+            {"action": "hike", "basis_points": 25},
+        ],
+    )
+    def test_the_heuristic_returns_a_probability(self, model, extra):
+        features = model._extractor.extract(_make_macro(), _AS_OF)
+        prob = model._predict_fed_decision(features, extra)
+        assert 0.0 < prob < 1.0
 
     def test_50bp_cut_less_likely_than_25bp(self, model):
         """50bp cut should be less likely than 25bp cut."""
-        macro = _make_macro()
-        meta_25 = _make_meta("FED_DECISION", action="cut", basis_points=25)
-        meta_50 = _make_meta("FED_DECISION", action="cut", basis_points=50)
-        prob_25 = model.predict("KXTEST-C1", meta_25, macro=macro, as_of=_AS_OF)
-        prob_50 = model.predict("KXTEST-C2", meta_50, macro=macro, as_of=_AS_OF)
+        features = model._extractor.extract(_make_macro(), _AS_OF)
+        prob_25 = model._predict_fed_decision(features, {"action": "cut", "basis_points": 25})
+        prob_50 = model._predict_fed_decision(features, {"action": "cut", "basis_points": 50})
         assert prob_25 > prob_50
 
 
@@ -337,9 +332,11 @@ class TestFedComboPrediction:
     def test_combo_leq_decision(self, model):
         """Joint probability (combo) should be ≤ marginal (decision only)."""
         macro = _make_macro()
-        meta_decision = _make_meta("FED_DECISION", action="hold", basis_points=0)
         meta_combo = _make_meta("FED_COMBO", rate_change=0, dissent_threshold=0)
-        prob_decision = model.predict("KXTEST-D", meta_decision, macro=macro, as_of=_AS_OF)
+        # The decision marginal straight from its estimator: a FED_DECISION contract
+        # gets no prediction through predict() any more (#2594).
+        features = model._extractor.extract(macro, _AS_OF)
+        prob_decision = model._predict_fed_decision(features, {"action": "hold", "basis_points": 0})
         prob_combo = model.predict("KXTEST-C", meta_combo, macro=macro, as_of=_AS_OF)
         assert prob_combo <= prob_decision + 0.01  # Small tolerance for clamp/blend
 
@@ -364,9 +361,10 @@ class TestCPIMaxYoYPrediction:
 class TestNoData:
     def test_no_macro_returns_base_prob(self, model):
         """Without macro data, should return ~0.5 base probability."""
-        meta = _make_meta("CPI")
+        # GDP: a KXCPI contract gets no prediction at all (#2593).
+        meta = _make_meta("GDP")
         result = model.predict_full(
-            "KXCPI-26FEB",
+            "KXGDP-26Q1",
             meta,
             as_of=_AS_OF,
         )

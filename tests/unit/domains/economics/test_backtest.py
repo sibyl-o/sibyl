@@ -24,7 +24,8 @@ def backtester(model: EconomicsPredictionModel) -> EconomicsBacktester:
 
 
 def _make_event(
-    ticker: str = "KXFEDDECISION-25MAR-H0",
+    # GDP, venue-shaped: KXFEDDECISION and KXCPI get no prediction (#2593, #2594).
+    ticker: str = "KXGDP-26OCT30-T2.0",
     outcome: int = 1,
     mid: int = 50,
     desc: str = "test",
@@ -53,10 +54,11 @@ class TestBacktesterRun:
 
     def test_accuracy_computed(self, backtester: EconomicsBacktester) -> None:
         events = [
-            _make_event("KXFEDDECISION-25MAR-H0", outcome=1),
-            _make_event("KXFEDDECISION-25JAN-H0", outcome=1),
+            _make_event("KXGDP-26OCT30-T2.0", outcome=1),
+            _make_event("KXGDP-26JUL30-T1.5", outcome=0),
         ]
         result = backtester.run(events)
+        assert result.n_events == 2
         assert 0.0 <= result.accuracy <= 1.0
 
     def test_brier_score_range(self, backtester: EconomicsBacktester) -> None:
@@ -71,12 +73,17 @@ class TestBacktesterRun:
 
     def test_by_indicator_breakdown(self, backtester: EconomicsBacktester) -> None:
         events = [
-            _make_event("KXFEDDECISION-25MAR-H0", outcome=1),
-            _make_event("KXCPI-25FEB-T3.5", outcome=0),
+            _make_event("KXGDP-26OCT30-T2.0", outcome=1),
+            _make_event("KXPAYROLLS-26OCT-T50000", outcome=0),
+            # Refused contracts take no trade, so they never reach the breakdown.
+            _make_event("KXFEDDECISION-26DEC-H25", outcome=1),
+            _make_event("KXCPI-26OCT-T0.2", outcome=0),
         ]
         result = backtester.run(events)
-        assert "FED_DECISION" in result.by_indicator
-        assert "CPI" in result.by_indicator
+        assert "GDP" in result.by_indicator
+        assert "PAYROLLS" in result.by_indicator
+        assert "FED_DECISION" not in result.by_indicator
+        assert "CPI" not in result.by_indicator
 
 
 class TestPnLSimulation:
@@ -137,9 +144,9 @@ class TestPnLSimulation:
 class TestCalibration:
     def test_calibration_bins_populated(self, backtester: EconomicsBacktester) -> None:
         events = [
-            _make_event("KXFEDDECISION-25MAR-H0", outcome=1),
-            _make_event("KXFEDDECISION-25JAN-H0", outcome=1),
-            _make_event("KXFEDDECISION-24SEP-C2", outcome=1),
+            _make_event("KXGDP-26OCT30-T1.0", outcome=1),
+            _make_event("KXGDP-26OCT30-T2.0", outcome=1),
+            _make_event("KXGDP-26OCT30-T3.0", outcome=0),
         ]
         result = backtester.run(events)
         assert len(result.calibration_bins) > 0
@@ -177,12 +184,16 @@ class TestGenerateFedEvents:
             assert event.outcome in (0, 1)
 
     def test_backtest_runs_on_generated(self, backtester: EconomicsBacktester) -> None:
-        """Full integration: generate events → run backtest → get results."""
-        events = EconomicsBacktester.generate_fed_events()
+        """Full integration: generate events → run backtest → get results.
+
+        GDP, because the generated FOMC events get no prediction (#2594): they
+        take no trade at all, which the last assertion pins."""
+        events = EconomicsBacktester.generate_gdp_events()
         result = backtester.run(events)
         assert result.n_events > 0
         assert 0.0 <= result.accuracy <= 1.0
         assert 0.0 <= result.brier_score <= 1.0
+        assert backtester.run(EconomicsBacktester.generate_fed_events()).n_events == 0
 
 
 class TestUnparseable:

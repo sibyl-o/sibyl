@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.base import PredictionRefusedError
 from sibyl.execution.trade_executor import CostModel
 from sibyl.learning.prob_convention import (
     ProbConvention,
@@ -1901,6 +1902,9 @@ class DirectionalStrategy(TradingStrategy):
                 )
                 return pred
 
+            except PredictionRefusedError:
+                # No prediction exists for this contract; the model logged why once.
+                return None
             except Exception:
                 logger.exception("Prediction failed for %s", contract_id)
                 return None

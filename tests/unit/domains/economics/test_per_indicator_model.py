@@ -472,35 +472,32 @@ class TestPerIndicatorModelLoading:
 class TestPerIndicatorRouting:
     """Test that predict_full routes to per-indicator expert correctly."""
 
-    def test_cpi_bracket_routes_to_per_indicator(self, model_dir: Path) -> None:
-        """CPI bracket contract should use the CPI-specific expert."""
-        from sibyl.domains.base import ContractMetadata
+    def test_a_kxcpi_bracket_is_refused_not_routed_to_the_yoy_expert(self, model_dir: Path) -> None:
+        """KXCPI settles on the MoM change; the CPI expert is fit on YoY (#2593).
+
+        Venue-shaped: KXCPI-26OCT-T0.2 is strike_type ``greater``, floor 0.2. It used
+        to route here and saturate at the clamp; now nothing prices it and the expert
+        is never asked."""
+        from sibyl.domains.base import ContractMetadata, PredictionRefusedError
         from sibyl.domains.economics.model import EconomicsPredictionModel
 
         model = EconomicsPredictionModel(model_dir=str(model_dir))
 
         metadata = ContractMetadata(
             domain="economics",
-            contract_type="binary",
-            raw_id="KXCPI-26MAR-T3.3",
-            extra={"indicator": "CPI", "threshold": 3.3, "direction": "above"},
+            contract_type="cpi",
+            raw_id="KXCPI-26OCT-T0.2",
+            extra={"indicator": "CPI", "threshold": 0.2, "direction": "above"},
         )
-
-        # Mock context to avoid needing full plugin infrastructure
-        context = {
-            "macro_data": {},
-            "nowcast_data": {},
-            "fedwatch_data": None,
-            "fed_llm_data": None,
-        }
-
-        with patch.object(
-            model._extractor, "extract", return_value={name: 0.0 for name in CPI_FEATURE_NAMES}
+        expert = model._per_indicator_experts["CPI"]
+        with (
+            patch.object(
+                model._extractor, "extract", return_value={name: 0.0 for name in CPI_FEATURE_NAMES}
+            ),
+            patch.object(expert, "predict_bracket", side_effect=AssertionError("asked")),
+            pytest.raises(PredictionRefusedError, match="unit_mismatch"),
         ):
-            result = model.predict_full("KXCPI-26MAR-T3.3", metadata, context=context)
-
-        assert result is not None
-        assert "per_indicator_bayesian_cpi" in result.get("model_type", "")
+            model.predict_full("KXCPI-26OCT-T0.2", metadata)
 
     def test_payrolls_bracket_routes_to_per_indicator(self, model_dir: Path) -> None:
         """PAYROLLS bracket contract should use the PAYROLLS-specific expert."""
@@ -594,18 +591,19 @@ class TestFeatureCacheIntegration:
     """Test that prediction features are cached for settlement-time use."""
 
     def test_features_cached_after_predict(self, model_dir: Path) -> None:
+        # GDP, venue-shaped: a KXCPI contract is refused before anything is cached (#2593).
         from sibyl.domains.base import ContractMetadata
         from sibyl.domains.economics.model import EconomicsPredictionModel
 
         model = EconomicsPredictionModel(model_dir=str(model_dir))
         metadata = ContractMetadata(
             domain="economics",
-            contract_type="binary",
-            raw_id="KXCPI-26MAR-T3.3",
-            extra={"indicator": "CPI", "threshold": 3.3, "direction": "above"},
+            contract_type="gdp",
+            raw_id="KXGDP-26OCT30-T2.0",
+            extra={"indicator": "GDP", "threshold": 2.0, "direction": "above"},
         )
 
-        test_features = {name: 1.5 for name in CPI_FEATURE_NAMES}
+        test_features = {name: 1.5 for name in GDP_FEATURE_NAMES}
         context = {
             "macro_data": {},
             "nowcast_data": {},
@@ -614,9 +612,9 @@ class TestFeatureCacheIntegration:
         }
 
         with patch.object(model._extractor, "extract", return_value=test_features):
-            model.predict_full("KXCPI-26MAR-T3.3", metadata, context=context)
+            model.predict_full("KXGDP-26OCT30-T2.0", metadata, context=context)
 
-        cached = model.get_cached_features("KXCPI-26MAR-T3.3")
+        cached = model.get_cached_features("KXGDP-26OCT30-T2.0")
         assert cached is not None
         assert cached == test_features
 
