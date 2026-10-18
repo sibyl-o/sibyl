@@ -15,11 +15,17 @@ Environment="PATH=/home/sibyl/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbi
 Type=oneshot
 EnvironmentFile=/etc/sibyl/env
 WorkingDirectory=/home/sibyl/sibyl
-# Fires daily at 12:00 UTC (see .timer) — well after the overnight LLM
-# pipeline (regime refresh 00:30, fill review 03:00, log review 05:00,
-# debate league 06:00, commit review 07:00, whale narrator 08:00, SEC
-# scout 04:00 ET) has had time to finalize. Aggregates 24h of output
-# from every LLM/monitoring job into one Discord/Matrix-friendly post.
+# Fires daily at 12:00 UTC (see .timer) — after the overnight LLM
+# pipeline (regime refresh 00:30, fill review 03:00, debate league 06:00,
+# commit review 07:00, whale narrator 08:00, SEC scout 04:00 ET) has had
+# time to finalize. The log review starts 04:45 America/New_York and can
+# run a 3.5h budget, past 12:00 UTC; After= above orders this unit behind
+# it, so a start queued while it runs waits for it to finish, and on a
+# full-budget night the brief arrives up to ~12:35Z (EDT) / ~13:35Z (EST): the
+# soft budget (~12:20Z / ~13:20Z), the call still in flight, the post-flight.
+# The review's hard kill bounds it at ~12:50Z / ~13:50Z.
+# Aggregates 24h of output from every LLM/monitoring job into one
+# Discord/Matrix-friendly post.
 # Typer collapses single-command apps into the root, so `… run` errors
 # with "Got unexpected extra argument (run)". Drop the subcommand name.
 ExecStart=/home/sibyl/sibyl/.venv/bin/python /home/sibyl/sibyl/scripts/operator_brief.py --push-webhook

@@ -424,6 +424,96 @@ class TestCheckAvailable:
             result = OllamaClient().check_available()
         assert result is None
 
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            httpx.ReadTimeout("read timed out"),
+            httpx.ConnectTimeout("timeout"),
+            httpx.PoolTimeout("pool exhausted"),
+        ],
+    )
+    def test_raise_on_timeout_raises_probe_timeout(self, exc):
+        # #2578 panel row 1: the post-flight probe runs after the batch, where a
+        # timeout means a hung server, so it opts in to seeing the timeout. The
+        # default (the pre-flight above) is unchanged.
+        from sibyl.llm.local_client import ProbeTimeout
+
+        fake = _FakeGetClient(exc=exc)
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            with pytest.raises(ProbeTimeout) as info:
+                OllamaClient().check_available(model="llama3.1:8b", raise_on_timeout=True)
+        assert isinstance(info.value, LLMBackendError)
+        assert info.value.__cause__ is exc
+
+    def test_raise_on_timeout_still_classifies_the_rest(self):
+        # Must-survive: opting in changes only the timeout branch.
+        fake = _FakeGetClient(exc=httpx.ConnectError("connection refused"))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            result = OllamaClient().check_available(raise_on_timeout=True)
+        assert isinstance(result, PreflightFailure)
+        assert result.reason == "backend_down"
+        fake = _FakeGetClient(response=_fake_response(500, text_body="boom"))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            assert OllamaClient().check_available(raise_on_timeout=True) is None
+
+    @pytest.mark.parametrize(
+        ("kwargs", "kind"),
+        [
+            ({"exc": httpx.ReadError("reset by peer")}, "transport_error"),
+            ({"exc": httpx.RemoteProtocolError("bad framing")}, "transport_error"),
+            ({"exc": httpx.WriteError("broken pipe")}, "transport_error"),
+            ({"response": _fake_response(500, text_body="boom")}, "http_500"),
+            ({"response": _fake_response(503, text_body="busy")}, "http_503"),
+            ({"response": _fake_response(200, text_body="not json")}, "unparseable"),
+            ({"response": _fake_response(200, json_body={"models": "x"})}, "unparseable"),
+        ],
+    )
+    def test_raise_on_inconclusive_names_what_was_swallowed(self, kwargs, kind):
+        # #2592 fold-1 verify F2: a post-flight caller must be able to tell
+        # "answered, model listed" from "swallowed an error"; both returned
+        # None. Opt-in only: without it the same input is still None.
+        from sibyl.llm.local_client import ProbeInconclusive
+
+        fake = _FakeGetClient(**kwargs)
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            with pytest.raises(ProbeInconclusive) as info:
+                OllamaClient().check_available(model="llama3.1:8b", raise_on_inconclusive=True)
+        assert info.value.kind == kind
+        assert isinstance(info.value, LLMBackendError)
+        fake = _FakeGetClient(**kwargs)
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):
+            assert OllamaClient().check_available(model="llama3.1:8b") is None
+
+    def test_raise_on_inconclusive_leaves_the_conclusive_answers_alone(self):
+        # Must-survive controls: ok, backend_down, model_missing and a timeout
+        # (ProbeTimeout or None, per raise_on_timeout) are unchanged.
+        from sibyl.llm.local_client import ProbeInconclusive, ProbeTimeout
+
+        listed = {"models": [{"name": "llama3.1:8b"}]}
+        ok = _FakeGetClient(response=_fake_response(200, listed))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=ok):
+            assert (
+                OllamaClient().check_available(model="llama3.1:8b", raise_on_inconclusive=True)
+                is None
+            )
+            assert OllamaClient().check_available(raise_on_inconclusive=True) is None
+        down = _FakeGetClient(exc=httpx.ConnectError("refused"))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=down):
+            result = OllamaClient().check_available(raise_on_inconclusive=True)
+        assert isinstance(result, PreflightFailure)
+        assert result.reason == "backend_down"
+        other = _FakeGetClient(response=_fake_response(200, {"models": [{"name": "other:1b"}]}))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=other):
+            result = OllamaClient().check_available(model="llama3.1:8b", raise_on_inconclusive=True)
+        assert isinstance(result, PreflightFailure)
+        assert result.reason == "model_missing"
+        hang = _FakeGetClient(exc=httpx.ReadTimeout("slow"))
+        with patch("sibyl.llm.local_client.httpx.Client", return_value=hang):
+            assert OllamaClient().check_available(raise_on_inconclusive=True) is None
+            with pytest.raises(ProbeTimeout) as info:
+                OllamaClient().check_available(raise_on_timeout=True, raise_on_inconclusive=True)
+        assert not isinstance(info.value, ProbeInconclusive)
+
     def test_pool_timeout_is_inconclusive_returns_none(self):
         fake = _FakeGetClient(exc=httpx.PoolTimeout("pool exhausted"))
         with patch("sibyl.llm.local_client.httpx.Client", return_value=fake):

@@ -1,10 +1,13 @@
 [Unit]
-Description=Sibyl overnight log review — daily 05:00 UTC
+Description=Sibyl overnight log review — daily 04:45 America/New_York
 
 [Timer]
-# 05:00 UTC daily. Runs on the GMK mini-PC against Ollama 70B; the
-# review can take minutes — tokens/s is not a constraint.
-OnCalendar=*-*-* 05:00:00 UTC
+# 04:45 America/New_York daily (#2578): after the 01:00-04:30 ET batch window
+# (the old 05:00 UTC start ran 01:00-04:40 EDT, on top of it). Local time keeps
+# the start at 04:45 across DST: 08:45 UTC under EDT, 09:45 UTC under EST.
+# gmk's systemd 257 supports a timezone in OnCalendar (rag-rebuild uses one).
+# Runs on the GMK mini-PC against the local CPU-only Ollama (llama3.1:8b).
+OnCalendar=*-*-* 04:45:00 America/New_York
 Persistent=true
 RandomizedDelaySec=300
 
