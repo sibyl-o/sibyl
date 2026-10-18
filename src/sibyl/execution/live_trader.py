@@ -684,6 +684,18 @@ def _determination_wall_now() -> datetime:
     return datetime.now(UTC)
 
 
+def _is_transient_fetch_failure(determination: Any) -> bool:
+    """A fetch the venue did not ANSWER: no HTTP status (a timeout, a network error, an
+    unbuilt client), a 429, or a 5xx; the same split ``kalshi_determination._fetch_one``
+    retries on. A 404, any other 4xx, or a malformed 200 body is the venue answering
+    (cap2 verify finding 1: on gmk every economics pass carries 404s), so it never marks
+    a capture pass troubled."""
+    if getattr(determination, "fetch_error", None) is None:
+        return False
+    status = getattr(determination, "http_status", None)
+    return status is None or status == 429 or (isinstance(status, int) and status >= 500)
+
+
 # Wall-clock budget for one capture pass. The fetch is SYNCHRONOUS inside the
 # settle sweep, and a venue that hangs costs 4 attempts x 10s per ticker: an
 # unbudgeted pass of 25 would stall weather settlement for ~16 minutes. "Never
@@ -1146,16 +1158,20 @@ class LiveTrader:
         # capture, so a restart resumes the #2396 weekly clock rather than re-asking
         # every finalized ticker at once. An unread timing holds the unseen ids out.
         self._determination_configured_seen: set[str] = set()
-        # Domains whose last capture pass that fetched was TROUBLED (verify budget S7): the
-        # wall-clock budget cut it, any fetch it consumed carried a ``fetch_error``, or the
-        # pass raised. And when the configured arm last had a ticker in a pass's batch.
-        # After a troubled pass the arm sits out until a pass completes clean, or until
-        # one recapture interval has passed since the arm last ran: a hung venue then
-        # blocks the sweep about once an hour (the ledger arms' cadence), not every sweep
-        # while the configured remainder drains two tickers at a time, and a venue that
-        # is only slow (every pass troubled) still gives the arm a pass an hour, not none.
-        # The ledger arms are never held.
+        # Domains whose last capture pass that fetched was SICK (verify budget S7): a fetch
+        # it consumed failed transiently (``_is_transient_fetch_failure``: a timeout, a
+        # network error, a 429, a 5xx), or the pass raised. Domains whose last such pass
+        # was CUT instead: the wall-clock budget stopped it while every consumed fetch was
+        # answered (a slow venue, cap2 verify finding 2). And when the configured arm last
+        # had a ticker in a pass's batch. After a sick pass the arm sits out until a pass
+        # completes clean, or until one recapture interval has passed since the arm last
+        # ran: a hung venue then blocks the sweep about once an hour (the ledger arms'
+        # cadence), not every sweep while the configured remainder drains two tickers at
+        # a time. After a cut pass the arm sits out only while ledger work is due, so a
+        # slow venue's remainder runs on the next idle sweep. The ledger arms are never
+        # held.
         self._determination_configured_troubled: set[str] = set()
+        self._determination_configured_cut: set[str] = set()
         self._determination_configured_in_at: dict[str, float] = {}
         # One log line the first time the kill switch suppresses a capture. A
         # silent producer and a working one look identical in the journal, and an
@@ -5626,10 +5642,12 @@ class LiveTrader:
           settles, and the check's denominator is settled ledger rows; but these rows
           DO refresh the check's domain-wide capture freshness, and so R1's verdict on
           it, by intent (see ``_CONFIGURED_CAPTURE_DOMAINS``). A finalized one keeps
-          the store's clock across a restart (``_seed_configured_clock``), and after a
-          TROUBLED pass (the wall-clock budget cut it, a fetch errored, or it raised)
-          the arm sits out until a pass completes clean or an hour has passed since
-          the arm last ran.
+          the store's clock across a restart (``_seed_configured_clock``). After a
+          SICK pass (a consumed fetch failed transiently, ``_is_transient_fetch_
+          failure``, or the pass raised; a 404 is an answer, not a failure) the arm sits
+          out until a pass completes clean or an hour has passed since the arm last
+          ran; after a pass the wall-clock budget CUT on an answering venue it sits out
+          only while ledger work is due, inside the same hour.
         * a ticker the venue has already answered with a non-empty ``result`` AND a
           ``finalized`` status is TERMINAL: it leaves the hourly cadence, and is
           re-asked only once per ``_FINALIZED_REASK_S`` while within
@@ -5680,15 +5698,17 @@ class LiveTrader:
             domain, {*open_ids, *uncaptured, *review, *reask}
         )
         wall_now = _determination_wall_now()
-        if (
-            configured
-            and domain in self._determination_configured_troubled
-            and now_s - self._determination_configured_in_at.get(domain, float("-inf"))
+        in_hold_window = (
+            now_s - self._determination_configured_in_at.get(domain, float("-inf"))
             < _DETERMINATION_RECAPTURE_S
-        ):
-            # The last pass was troubled (cut, a fetch error, or it raised) and the arm
+        )
+        if configured and domain in self._determination_configured_troubled and in_hold_window:
+            # The last pass was sick (a transient fetch failure, or it raised) and the arm
             # ran within the hour: it sits out (verify budget S7).
             configured = []
+        # The last pass was cut on an answering venue: the arm yields to ledger work only
+        # (applied once the ledger arms' eligibility is known, below).
+        cut_hold = in_hold_window and domain in self._determination_configured_cut
         if configured:
             configured = self._seed_configured_clock(configured, domain, now_s, wall_now)
         # A TERMINAL ticker's window runs from its first finalized capture IN THE STORE
@@ -5783,21 +5803,22 @@ class LiveTrader:
             + _eligible(uncaptured)
             + _eligible(review, due=_review_arm_due)
             + _eligible(reask)
-            + _eligible(configured)
         )
+        if not (cut_hold and eligible):
+            eligible += _eligible(configured)
         if not eligible:
             return
         batch = eligible[:_DETERMINATION_MAX_PER_SWEEP]
         if configured and not set(configured).isdisjoint(batch):
             self._determination_configured_in_at[domain] = now_s
-        # What this pass consumed, and how many of those carried a fetch error: the
-        # configured arm's hold reads them (a cut or an erroring pass is TROUBLED).
+        # What this pass consumed, and how many of those failed transiently: the
+        # configured arm's hold reads them (a cut pass is CUT, a transient failure SICK).
         consumed = [0, 0]
 
         def _counted(determinations: Iterable[Any]) -> Iterable[Any]:
             for determination in determinations:
                 consumed[0] += 1
-                if getattr(determination, "fetch_error", None) is not None:
+                if _is_transient_fetch_failure(determination):
                     consumed[1] += 1
                 yield determination
 
@@ -5814,6 +5835,7 @@ class LiveTrader:
             )
         except Exception:
             self._determination_configured_troubled.add(domain)
+            self._determination_configured_cut.discard(domain)
             logger.warning(
                 "venue determination: capture pass failed (domain=%s, n=%d)",
                 domain,
@@ -5829,13 +5851,20 @@ class LiveTrader:
         # store already classified, per ticker, in `record_many`.
         for cid in summary.terminal_tickers:
             self._determination_terminal.add(cid)
-        # TROUBLED = the wall-clock budget left part of the batch unconsumed (a pass that
-        # consumed its whole batch is not cut, however long it took), or a consumed
-        # fetch carried an error (a timeout, a 429, a 5xx, a 404).
-        if consumed[0] < len(batch) or consumed[1] > 0:
+        # SICK = a consumed fetch failed transiently (a timeout, a network error, a 429, a
+        # 5xx; never a 404 or another answer). CUT = otherwise, the wall-clock budget left
+        # part of the batch unconsumed (a pass that consumed its whole batch is not cut,
+        # however long it took). A clean pass clears both.
+        sick = consumed[1] > 0
+        cut = not sick and consumed[0] < len(batch)
+        if sick:
             self._determination_configured_troubled.add(domain)
         else:
             self._determination_configured_troubled.discard(domain)
+        if cut:
+            self._determination_configured_cut.add(domain)
+        else:
+            self._determination_configured_cut.discard(domain)
 
         if summary.n_failed or summary.n_fetch_error or summary.n_unverifiable:
             logger.warning(

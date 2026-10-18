@@ -16,6 +16,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 import sibyl.execution.live_trader as lt
 import sibyl.reality.determination_store as store_mod
 import sibyl.reality.kalshi_determination as fetch_mod
@@ -721,6 +723,202 @@ class TestAHungVenueDoesNotMultiplyTheStall:
         clock.now = start + lt._DETERMINATION_RECAPTURE_S
         trader._capture_venue_determinations("economics", {FOMC})
         assert len(batches) == 2 and SEP3 in batches[-1]
+
+
+class TestOnlyASickVenueHoldsTheArm:
+    """cap2 verify, finding 1: a 404 (or any other definitive refusal) is the venue
+    ANSWERING, not a hung venue. On gmk every economics pass carried 404s (25 of 25
+    capture lines in 24 h), so counting them as trouble engaged the hold permanently and
+    asked configured tickers past the count cap every 2 h instead of hourly. Only what
+    the fetcher itself treats as transient (no HTTP status: a timeout or a network error;
+    a 429; a 5xx) marks a pass troubled.
+
+    Finding 2: a pass the wall-clock budget cut while every consumed fetch answered
+    cleanly is a slow venue, not a sick one. Its hold yields only to ledger work: with no
+    ledger ticker due, the configured remainder runs next sweep instead of waiting out
+    the hour (no pass can come out clean while the hold keeps every pass from running)."""
+
+    @pytest.mark.parametrize(
+        ("http", "err", "held"),
+        [
+            (404, "HTTP 404", False),
+            (400, "HTTP 400", False),
+            (428, "HTTP 428", False),
+            (430, "HTTP 430", False),
+            (499, "HTTP 499", False),
+            (200, "undecodable body: JSONDecodeError", False),
+            (429, "HTTP 429", True),
+            (500, "HTTP 500", True),
+            (503, "HTTP 503", True),
+            (None, "timeout", True),
+        ],
+    )
+    def test_only_a_transient_fetch_error_holds_the_arm(self, monkeypatch, http, err, held):
+        events: list = []
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 2)
+        batches, clock = _world(
+            monkeypatch, answer=lambda t: ("", "", http, err) if t == FOMC else _ok(t)
+        )
+        trader = _trader("economics", [FOMC, SEP, SEP3], [_row(FOMC)], events)
+        trader._capture_venue_determinations("economics", {FOMC})
+        assert batches == [(FOMC, SEP)]  # count-capped, consumed in full: not cut
+        clock.now += 60
+        trader._capture_venue_determinations("economics", {FOMC, H25})
+        assert batches[-1] == ((H25,) if held else (H25, SEP3))
+
+    def test_a_ledger_ticker_that_always_404s_never_slows_the_arm(self, monkeypatch):
+        """The gmk shape over two hours: one open ledger ticker answers 404 on every
+        pass, and the configured arm overflows the count cap. The overflow is asked the
+        next sweep, every hour, never once per two hours."""
+        events: list = []
+        c3 = "KXCPI-26SEP-T0.4"
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 3)
+        batches, clock = _world(
+            monkeypatch, answer=lambda t: ("", "", 404, "HTTP 404") if t == FOMC else _ok(t)
+        )
+        trader = _trader("economics", [FOMC, SEP, SEP3, c3], [_row(FOMC)], events)
+        asked_at: dict[str, list[int]] = {}
+        for k in range(120):
+            n_before = len(batches)
+            trader._capture_venue_determinations("economics", {FOMC})
+            for b in batches[n_before:]:
+                for t in b:
+                    asked_at.setdefault(t, []).append(k)
+            clock.now += 60
+        assert asked_at[c3] == [1, 61]
+        assert asked_at[SEP] == [0, 60] and asked_at[SEP3] == [0, 60]
+
+    def test_a_cut_pass_on_an_answering_venue_releases_when_no_ledger_work_is_due(
+        self, monkeypatch
+    ):
+        """RED on f4b994bf5: the arm sat out the full hour after a clean cut pass,
+        because no ledger ticker was due, so no pass ran and none could come out clean."""
+        events: list = []
+        batches, clock = _world(monkeypatch)
+        TestAHungVenueDoesNotMultiplyTheStall._slow(monkeypatch, clock, 40.0)
+        trader = _trader("economics", [FOMC, SEP, SEP3], [_row(FOMC)], events)
+        trader._capture_venue_determinations("economics", {FOMC})
+        assert batches == [(FOMC, SEP, SEP3)]  # cut after FOMC + SEP (80 s >= 60 s)
+        clock.now += 60
+        trader._capture_venue_determinations("economics", {FOMC})
+        assert batches[-1] == (SEP3,)
+
+    def test_a_clean_cut_pass_after_a_sick_one_lowers_the_hold_to_the_cut_rule(self, monkeypatch):
+        """A sick pass holds the arm for the hour; a later pass that answered every fetch
+        but was cut, then the ledger remainder, and the arm runs once no ledger work is
+        due. (Whether the cut pass itself lowers the sick hold is not observable: inside
+        the hold every pass is ledger-only, and a cut leaves a ledger remainder whose
+        clean pass clears both holds; fold mutant C4 is a must-survive control.)"""
+        events: list = []
+        n1, n2, n3 = "KXCPI-26OCT-T0.3", "KXCPI-26OCT-T0.4", "KXCPI-26OCT-T0.5"
+        state = {"err": True, "cost": 0.0}
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 2)
+        batches, clock = _world(
+            monkeypatch,
+            answer=lambda t: ("", "", None, "timeout") if state["err"] else _ok(t),
+        )
+        inner = fetch_mod.fetch_determinations
+
+        def _fetch(tickers, **kw):
+            for det in inner(tickers, **kw):
+                clock.now += state["cost"]
+                yield det
+
+        monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
+        trader = _trader("economics", [FOMC, SEP, SEP3], [_row(FOMC)], events)
+        trader._capture_venue_determinations("economics", {FOMC})  # sick: FOMC, SEP
+        state.update(err=False, cost=40.0)
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 3)
+        clock.now += 60
+        trader._capture_venue_determinations("economics", {FOMC, n1, n2, n3})
+        assert batches[-1] == (n1, n2, n3)  # ledger-only, cut after n1 + n2, clean
+        state["cost"] = 0.0
+        clock.now += 60
+        trader._capture_venue_determinations("economics", {FOMC, n1, n2, n3})
+        assert batches[-1] == (n3,)  # ledger work due: the arm still yields
+        trader._capture_venue_determinations("economics", {FOMC, n1, n2, n3})
+        assert batches[-1] == (SEP3,)  # none due: the arm runs
+
+    def test_a_cut_hold_still_releases_one_recapture_interval_after_the_arm_ran(self, monkeypatch):
+        """An answering venue so slow that EVERY pass is cut while the ledger keeps
+        offering new tickers: the cut hold never sees an idle sweep, so the hour is what
+        lets the arm back in (both sides of the bound)."""
+        events: list = []
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 1000)
+        batches, clock = _world(monkeypatch)
+        TestAHungVenueDoesNotMultiplyTheStall._slow(monkeypatch, clock, 40.0)
+        trader = _trader("economics", [FOMC, SEP, SEP3], [_row(FOMC)], events)
+        start = clock.now
+        trader._capture_venue_determinations("economics", {FOMC})  # cut, arm in it
+        assert batches == [(FOMC, SEP, SEP3)]
+        opened: set[str] = {FOMC}
+        i = 0
+        while True:
+            clock.now += 60
+            for _ in range(3):  # 3 new each sweep, 2 consumed: every pass is cut
+                opened.add(f"KXCPI-26OCT-T9.{i:03d}")
+                i += 1
+            at = clock.now
+            trader._capture_venue_determinations("economics", set(opened))
+            if at - start < lt._DETERMINATION_RECAPTURE_S:
+                assert SEP3 not in batches[-1]
+            else:
+                assert SEP3 in batches[-1]
+                break
+
+    def test_a_clean_pass_clears_the_cut_hold(self, monkeypatch):
+        """After a cut pass and then a clean, uncut one, the arm rides along with ledger
+        work again inside the same hour (the cut hold is cleared, not left to the hour)."""
+        events: list = []
+        n = "KXCPI-26OCT-T0.3"
+        state = {"cost": 40.0}
+        batches, clock = _world(monkeypatch)
+        inner = fetch_mod.fetch_determinations
+
+        def _fetch(tickers, **kw):
+            for det in inner(tickers, **kw):
+                clock.now += state["cost"]
+                yield det
+
+        monkeypatch.setattr(fetch_mod, "fetch_determinations", _fetch)
+        trader = _trader("economics", [FOMC, SEP, SEP3], [_row(FOMC)], events)
+        trader._capture_venue_determinations("economics", {FOMC})  # cut
+        state["cost"] = 0.1
+        clock.now += 60
+        trader._capture_venue_determinations("economics", {FOMC, H25})  # clean, uncut
+        assert batches[-1] == (H25,)
+        clock.now += 60
+        trader._capture_venue_determinations("economics", {FOMC, H25, n})
+        assert batches[-1] == (n, SEP3)
+
+    def test_a_determination_with_no_fetch_error_is_never_a_transient_failure(self):
+        def det(http, err):
+            return fetch_mod.VenueDetermination(
+                requested_ticker=SEP,
+                venue_ticker=SEP,
+                venue_result="",
+                venue_status="active",
+                fetched_at=datetime.now(UTC),
+                source_url="u",
+                http_status=http,
+                fetch_error=err,
+            )
+
+        assert not lt._is_transient_fetch_failure(det(None, None))
+        assert not lt._is_transient_fetch_failure(det(503, None))
+        assert lt._is_transient_fetch_failure(det(None, "network error: ConnectError"))
+
+    def test_a_sick_pass_holds_even_with_no_ledger_work_due(self, monkeypatch):
+        """Must-survive control for the release: the same idle sweep after a pass whose
+        fetches TIMED OUT stays held (the hung-venue floor, verify budget S7)."""
+        events: list = []
+        monkeypatch.setattr(lt, "_DETERMINATION_MAX_PER_SWEEP", 2)
+        batches, clock = _world(monkeypatch, answer=lambda t: ("", "", None, "timeout"))
+        trader = _trader("economics", [FOMC, SEP, SEP3], [_row(FOMC)], events)
+        trader._capture_venue_determinations("economics", {FOMC})
+        clock.now += 60
+        trader._capture_venue_determinations("economics", {FOMC})
+        assert batches == [(FOMC, SEP)]
 
 
 class TestADiagnosticRecordOnly:
