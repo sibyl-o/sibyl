@@ -15,14 +15,19 @@ Every guard is a counted outcome, never a silent drop (``View.census``, ``View.p
 
 1. **Grain.** A ladder is ``(captured_at, series, game_key, player_key)``. An
    ``event_ticker`` is series × game and holds every player of that game.
-2. **Δ is the same read.** A ladder whose rungs span more than ``DELTA_LADDER_S`` is
-   excluded (``skew_gt_delta``). A series read more than ``DELTA_SERIES_S`` after the
-   batch's first read is excluded (``cross_series_skew``). The capture stamps
-   ``observed_at`` once per series response, so within-read skew is bounded by the fetch
-   time, not measured.
-3. **Anchor age is bounded.** The anchor is the latest hourly batch whose series reads
-   fall in ``(kickoff - 3h, kickoff - 2h]``, by ``observed_at``, never ``captured_at``. A
-   game with none is ``no_anchor``; it never falls back to an older batch.
+2. **Δ is the same read.** Every bound is tested on every rung, never on a group's first
+   read: a same-hour capture re-run lands in the same ``captured_at`` bucket with its own
+   ``observed_at``. A ladder with a rung more than ``DELTA_SERIES_S`` after the batch's
+   first in-window read is excluded (``cross_series_skew``), and so is a ladder whose rungs
+   span more than ``DELTA_LADDER_S`` (``skew_gt_delta``). So every quote a decision offers
+   is at most ``DELTA_SERIES_S`` older than its ``decision_ts`` minus 1 s. The capture
+   stamps ``observed_at`` once per series response, so within-read skew is bounded by the
+   fetch time, not measured.
+3. **Anchor age is bounded.** The anchor is the latest hourly batch with a read in
+   ``(kickoff - 3h, kickoff - 2h]``, by ``observed_at``, never ``captured_at``. A game
+   with none is ``no_anchor``; it never falls back to an older batch. A ladder of that
+   batch with any rung read outside the window is excluded
+   (``anchor_read_outside_window``).
 4. **Cut at kickoff.** Only quotes with ``observed_at < kickoff`` are exported
    (``post_kickoff_rows``). A rung with no later pre-kickoff quote is
    ``no_next_snapshot``.
@@ -33,6 +38,10 @@ Every guard is a counted outcome, never a silent drop (``View.census``, ``View.p
 7. **Cadence** is the binding limit, declared in ``KNOWN_BIASES``.
 8. **The cluster statistic** belongs to the harness. It computes T_g, m_g and the ratio
    per contract from its fills, so the view emits none of them.
+
+Ladder eligibility is deliberately minimal (a resolved player, an ``active`` rung): which
+rungs are liquid enough to trade is each rule's decision (H4 trades single cells), and a
+ladder rotated out before it settled shows up on the outcome side as ``no_result``.
 
 Only ``source = 'live'`` rows are read (``non_live_rows``): candlestick rows carry no live
 depth. The kickoff join is the step-0 scorer's, copied byte for byte and pinned by a test,
@@ -90,6 +99,7 @@ _TALLY_KEYS = (
     "no_anchor",
     "skew_gt_delta",
     "cross_series_skew",
+    "anchor_read_outside_window",
     "unresolved_player_ladders",
     "rung_not_active",
     "post_kickoff_rows",
@@ -231,37 +241,35 @@ def _game(
         return _count(v, per, "no_rows")
     pre = [r for r in rows if r["observed_at"] < kickoff]
     _count(v, per, "post_kickoff_rows", len(rows) - len(pre))
-    _completeness(per, pre, series, kickoff)
+    _completeness(per, rows, series, kickoff)
 
-    # one read per (batch, series): its first observed_at
-    reads: dict[tuple[datetime, str], datetime] = {}
-    for r in pre:
-        k = (r["captured_at"], str(r["series"]))
-        reads[k] = min(reads.get(k, r["observed_at"]), r["observed_at"])
+    # Every bound is tested per ROW, never on a group's first read: a same-hour capture
+    # re-run lands in the same captured_at bucket with its own observed_at.
     lo = kickoff - timedelta(hours=ANCHOR_MAX_AGE_HOURS)
     hi = kickoff - timedelta(hours=ANCHOR_HOURS)
-    candidates = {cap for (cap, _), t in reads.items() if lo < t <= hi}
+    candidates = {r["captured_at"] for r in pre if lo < r["observed_at"] <= hi}
     if not candidates:
         return _count(v, per, "no_anchor")
     batch = max(candidates)
-    anchor_reads = {s: t for (cap, s), t in reads.items() if cap == batch and lo < t <= hi}
-    first = min(anchor_reads.values())
-    kept_series = {
-        s for s, t in anchor_reads.items() if (t - first).total_seconds() <= DELTA_SERIES_S
-    }
-    _count(v, per, "cross_series_skew", len(anchor_reads) - len(kept_series))
+    in_batch = [r for r in pre if r["captured_at"] == batch]
+    first = min(r["observed_at"] for r in in_batch if lo < r["observed_at"] <= hi)
 
     ladders: dict[tuple[str, str], list[Row]] = defaultdict(list)
-    for r in pre:
-        if r["captured_at"] == batch and str(r["series"]) in kept_series:
-            ladders[(str(r["series"]), str(r["player_key"]))].append(r)
+    for r in in_batch:
+        ladders[(str(r["series"]), str(r["player_key"]))].append(r)
     rungs: dict[str, Row] = {}
     anchor_at: dict[str, datetime] = {}
     for (_, player), ladder in sorted(ladders.items()):
+        stamps = [r["observed_at"] for r in ladder]
         if any(r["gsis_id"] is None for r in ladder):
             _count(v, per, "unresolved_player_ladders")
             continue
-        stamps = [r["observed_at"] for r in ladder]
+        if not all(lo < t <= hi for t in stamps):
+            _count(v, per, "anchor_read_outside_window")
+            continue
+        if (max(stamps) - first).total_seconds() > DELTA_SERIES_S:
+            _count(v, per, "cross_series_skew")
+            continue
         if (max(stamps) - min(stamps)).total_seconds() > DELTA_LADDER_S:
             _count(v, per, "skew_gt_delta")
             continue
@@ -320,9 +328,11 @@ def _count(v: View, per: Row, key: str, n: int = 1) -> Row:
     return per
 
 
-def _completeness(per: Row, pre: list[Row], series: Sequence[str], kickoff: datetime) -> None:
+def _completeness(per: Row, rows: list[Row], series: Sequence[str], kickoff: datetime) -> None:
     """Hourly batches present vs the hour starts in [kickoff - lookback, kickoff), and the
-    present ones missing a configured series."""
+    present ones missing a configured series. This is CAPTURE completeness, so every row
+    counts by its captured_at, including a batch read just after kickoff (which the kickoff
+    cut keeps out of the export)."""
     start = kickoff - timedelta(hours=CENSUS_LOOKBACK_HOURS)
     hour = start.replace(minute=0, second=0, microsecond=0)
     if hour < start:
@@ -332,7 +342,7 @@ def _completeness(per: Row, pre: list[Row], series: Sequence[str], kickoff: date
         spanned.append(hour)
         hour += timedelta(hours=1)
     batches: dict[datetime, set[str]] = defaultdict(set)
-    for r in pre:
+    for r in rows:
         if start <= r["captured_at"] < kickoff:
             batches[r["captured_at"]].add(str(r["series"]))
     per["batches_spanned"] = len(spanned)

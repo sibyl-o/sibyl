@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sys
 from collections.abc import Sequence
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,9 +45,15 @@ NON_LIVE_SQL = (
     "WHERE game_key = ANY(%s) AND series = ANY(%s) AND source <> 'live' "
     "AND observed_at >= %s AND observed_at < %s"
 )
+#: Every game_key with live rows around the window's kickoffs. The per-game reads fetch only
+#: keys that join, so the ones that do not are counted from here (``no_kickoff_game_keys``).
+GAME_KEYS_SQL = (
+    "SELECT DISTINCT game_key FROM nfl_prop_ladder_snapshots "
+    "WHERE series = ANY(%s) AND source = 'live' AND observed_at >= %s AND observed_at < %s"
+)
 RESULTS_SQL = "SELECT ticker, result FROM nfl_prop_market_results WHERE ticker = ANY(%s)"
 #: Every statement this script sends (a test pins them all to SELECT).
-ALL_SQL = (GAMES_SQL, SNAPSHOTS_SQL, NON_LIVE_SQL, RESULTS_SQL, view._KICKOFF_SQL)
+ALL_SQL = (GAMES_SQL, SNAPSHOTS_SQL, NON_LIVE_SQL, GAME_KEYS_SQL, RESULTS_SQL, view._KICKOFF_SQL)
 
 
 def _ts(raw: str) -> datetime:
@@ -78,12 +85,14 @@ def build(
     window = timedelta(hours=view.CENSUS_LOOKBACK_HOURS)
     rows: list[dict[str, Any]] = []
     non_live = 0
+    kickoffs: list[datetime] = []
     for g in games:
         k = g["kickoff"]
         if k is None or g.get("game_type") != "REG":
             continue
         if (since is not None and k < since) or (until is not None and k >= until):
             continue
+        kickoffs.append(k)
         params = (
             sorted(keys_by_game.get(str(g["game_id"]), [])),
             list(series),
@@ -94,6 +103,10 @@ def build(
         non_live += int(db.fetch_all_dicts(NON_LIVE_SQL, params)[0]["n"])
     v = view.build_view(games, rows, kick, series=series, since=since, until=until)
     v.census["non_live_rows"] += non_live
+    if kickoffs:
+        span = (list(series), min(kickoffs) - window, max(kickoffs) + window)
+        keys = {str(r["game_key"]) for r in db.fetch_all_dicts(GAME_KEYS_SQL, span)}
+        v.census["no_kickoff_game_keys"] += len(keys - set(kick))
     return v
 
 
@@ -107,6 +120,13 @@ def main(argv: Sequence[str] | None = None, *, db: view.Db | None = None) -> int
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--with-outcomes", action="store_true", help="also read the venue results")
     args = ap.parse_args(argv)
+    if not args.with_outcomes and any(
+        (args.out_dir / name).exists() for name in ("outcomes.jsonl", "outcomes_census.json")
+    ):
+        # An outcome-blind run must not leave an earlier run's outcomes beside its fresh
+        # decisions. Refuse, and delete nothing.
+        print(f"refused: {args.out_dir} holds outcomes from an earlier run", file=sys.stderr)
+        return 2
     if db is None:
         from sibyl.db import SibylDatabase
 

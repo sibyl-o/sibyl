@@ -181,6 +181,99 @@ def test_the_anchor_reads_observed_at_not_captured_at():
     assert v.census["no_anchor"] == 1
 
 
+#: A 20:25Z kickoff (T-2h = 18:25Z), for the review's re-run and straddle cases.
+LATE = datetime(2026, 10, 25, 20, 25, tzinfo=UTC)
+LATE_GAME = _game("2026_07_NYJ_NE", kickoff=LATE, week=7)
+LATE_KEY = "2026-OCT25-NYJNE"
+
+
+def _at(h: int, m: int, s: int = 0) -> datetime:
+    return datetime(2026, 10, 25, h, m, s, tzinfo=UTC)
+
+
+def test_a_same_hour_rerun_cannot_move_the_decision_past_t_minus_2h():
+    """Review F1: a re-run inside the hour lands in the same captured_at bucket with its own
+    observed_at (capture's upsert never rewrites it). A ladder read at 18:37, after T-2h,
+    is excluded and counted; decision_ts stays at the 18:07 read, inside the window."""
+    snaps = _anchor_ladder(_at(18, 7), game_key=LATE_KEY) + [
+        _snap(_at(18, 37), strike=1.5, player="P2", game_key=LATE_KEY, captured=_at(18, 0))
+    ]
+    v = _build(snaps, [LATE_GAME])
+    (d,) = v.decisions
+    assert d["decision_ts"] == _at(18, 7, 1).isoformat()
+    assert {r["player_key"] for r in d["features"]["rungs"].values()} == {"SFBPURDY13"}
+    assert v.census["anchor_read_outside_window"] == 1
+
+
+def test_a_late_read_inside_the_window_is_still_one_read_or_excluded():
+    """The same re-run inside the window, 13 min after the batch's first read: not the same
+    read, so excluded and counted (cross_series_skew), and every kept quote stays fresh."""
+    snaps = _anchor_ladder(_at(18, 7), game_key=LATE_KEY) + [
+        _snap(_at(18, 20), strike=1.5, player="P2", game_key=LATE_KEY, captured=_at(18, 0))
+    ]
+    v = _build(snaps, [LATE_GAME])
+    (d,) = v.decisions
+    assert d["decision_ts"] == _at(18, 7, 1).isoformat()
+    assert v.census["cross_series_skew"] == 1
+
+
+def test_a_series_read_straddling_t_minus_2h_is_excluded_and_counted():
+    """Review F6: S1 read at 18:24:58 is inside, S2 at 18:25:03 is after T-2h."""
+    snaps = _anchor_ladder(_at(18, 24, 58), game_key=LATE_KEY) + _anchor_ladder(
+        _at(18, 25, 3), series="KXNFLRECYDS", player="NEWR11", game_key=LATE_KEY
+    )
+    v = _build(snaps, [LATE_GAME])
+    series = {r["series"] for r in v.decisions[0]["features"]["rungs"].values()}
+    assert series == {"KXNFLPASSYDS"}
+    assert v.census["anchor_read_outside_window"] == 1
+    assert v.per_game[0]["anchor_read_outside_window"] == 1
+
+
+def test_a_ladder_with_one_rung_read_after_t_minus_2h_is_counted_outside_the_window():
+    """One ladder straddles the bound: rung 1.5 read at 18:07, rung 2.5 re-read at 18:37.
+    The whole ladder is excluded, under the window reason (not the Δ one)."""
+    snaps = [
+        _snap(_at(18, 7), strike=1.5, game_key=LATE_KEY),
+        _snap(_at(18, 37), strike=2.5, game_key=LATE_KEY, captured=_at(18, 0)),
+        *_anchor_ladder(_at(18, 7), player="OTHER", game_key=LATE_KEY),
+    ]
+    v = _build(snaps, [LATE_GAME])
+    assert {r["player_key"] for r in v.decisions[0]["features"]["rungs"].values()} == {"OTHER"}
+    assert v.census["anchor_read_outside_window"] == 1
+    assert v.census["cross_series_skew"] == 0
+
+
+def test_the_batch_first_read_is_taken_inside_the_window():
+    """A 21:10Z kickoff puts T-3h (18:10) inside the 18:00 hour. That hour's :07 read is
+    outside the window; a re-run at 18:30 is inside. The Δ is measured from 18:30, so the
+    18:30 ladder is kept and the 18:07 one is excluded for the window."""
+    kick = datetime(2026, 10, 25, 21, 10, tzinfo=UTC)
+    game = _game("2026_07_NYJ_NE", kickoff=kick, week=7)
+    snaps = _anchor_ladder(_at(18, 7), game_key=LATE_KEY) + _anchor_ladder(
+        _at(18, 30), player="RERUN", game_key=LATE_KEY, captured=_at(18, 0)
+    )
+    v = _build(snaps, [game])
+    (d,) = v.decisions
+    assert {r["player_key"] for r in d["features"]["rungs"].values()} == {"RERUN"}
+    assert v.census["anchor_read_outside_window"] == 1
+    assert v.census["cross_series_skew"] == 0
+
+
+def test_completeness_counts_a_batch_read_just_after_kickoff_as_present():
+    """Review F3: a 20:05Z kickoff's 20:00 batch is read at 20:07, after kickoff. It was
+    captured, so it is present (it is not exported: the kickoff cut is a separate guard)."""
+    kick = datetime(2026, 10, 25, 20, 5, tzinfo=UTC)
+    game = _game("2026_07_NYJ_NE", kickoff=kick, week=7)
+    snaps = []
+    for h in range(15, 21):
+        snaps += _anchor_ladder(_at(h, 7), game_key=LATE_KEY)
+        snaps += _anchor_ladder(_at(h, 7), series="KXNFLRECYDS", player="NEWR11", game_key=LATE_KEY)
+    row = _build(snaps, [game]).per_game[0]
+    assert row["batches_spanned"] == 6  # 15..20 inside [14:05, 20:05)
+    assert row["batches_present"] == 6
+    assert row["batches_short_of_series"] == 0
+
+
 # --- guard 4: the export is cut at kickoff ----------------------------------------------
 
 

@@ -67,6 +67,8 @@ class _Db:
             return ROWS
         if query == mod.NON_LIVE_SQL:
             return [{"n": 3}]
+        if query == mod.GAME_KEYS_SQL:
+            return [{"game_key": "2026-OCT19-WASSF"}, {"game_key": "2026-OCT19-XXXYYY"}]
         if query == mod.RESULTS_SQL:
             return [{"ticker": t, "result": "yes"} for t in params[0]]
         raise AssertionError(f"unrouted query: {query}")
@@ -130,3 +132,24 @@ def test_a_game_outside_the_window_is_never_read(tmp_path):
     db = _Db()
     mod.main(["--since", "2026-10-21T00:00:00Z", "--out-dir", str(tmp_path)], db=db)
     assert all(q != mod.SNAPSHOTS_SQL for q, _ in db.calls)
+
+
+def test_a_game_key_that_does_not_join_is_counted_no_kickoff(tmp_path):
+    """Review F2: the per-game reads only fetch keys that join, so the unjoined ones are
+    counted from their own SELECT."""
+    db, census = _run(tmp_path)
+    (params,) = [p for q, p in db.calls if q == mod.GAME_KEYS_SQL]
+    assert census["census"]["no_kickoff_game_keys"] == 1
+    lo, hi = params[1], params[2]
+    assert lo <= KICK - timedelta(hours=6) and hi >= KICK + timedelta(hours=6)
+
+
+def test_a_stale_outcomes_file_refuses_an_outcome_blind_run(tmp_path):
+    """Review F5: an outcome-blind run must not leave an earlier run's outcomes beside its
+    fresh decisions. It refuses, and deletes nothing."""
+    (tmp_path / "outcomes.jsonl").write_text("{}\n")
+    db = _Db()
+    rc = mod.main(["--out-dir", str(tmp_path)], db=db)
+    assert rc == 2
+    assert (tmp_path / "outcomes.jsonl").read_text() == "{}\n"
+    assert db.calls == []
