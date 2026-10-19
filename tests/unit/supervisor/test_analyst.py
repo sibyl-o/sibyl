@@ -397,3 +397,69 @@ class TestDigestCliExit:
     )
     def test_anything_else_exits_0(self, monkeypatch, digest):
         assert self._run(monkeypatch, digest) == 0
+
+
+# ── llm_error is ours, never the model's (verify F-1, 2026-10-19) ──────────
+#
+# The success path keeps every key of the model's JSON reply. A reply that
+# carried its own "llm_error" used to reach digest_impl: a string crashed it
+# (AttributeError after the write) and an {"kind": "auth"} dict faked an auth
+# failure (exit 1 with used_llm=True).
+
+
+class TestLlmErrorIsNeverModelAuthored:
+    @pytest.mark.parametrize(
+        "text",
+        [
+            '{"diagnosis": [], "daily_summary": "ok", "llm_error": "none"}',
+            '{"diagnosis": [], "daily_summary": "ok",'
+            ' "llm_error": {"kind": "auth", "detail": "x"}}',
+        ],
+    )
+    def test_a_model_supplied_llm_error_is_dropped(self, tmp_path, text):
+        reply = MagicMock()
+        reply.content = [MagicMock(text=text)]
+        client = MagicMock()
+        client.messages.create.return_value = reply
+        analyst = _llm_analyst(tmp_path, client=client)
+        digest = analyst.generate_digest()
+        assert digest["used_llm"] is True
+        assert "llm_error" not in digest
+        on_disk = json.loads((tmp_path / "supervisor_digest.json").read_text())
+        assert "llm_error" not in on_disk
+        log_row = json.loads((tmp_path / "log.jsonl").read_text().splitlines()[-1])
+        assert "llm_error" not in log_row
+
+
+class TestDigestCliExitMalformedLlmError:
+    """digest_impl reads llm_error defensively: only OUR dict shape fails loud."""
+
+    _run = TestDigestCliExit._run
+
+    @pytest.mark.parametrize("llm_error", ["none", "auth", ["auth"], 1])
+    def test_a_non_dict_llm_error_exits_0_without_crashing(self, monkeypatch, llm_error):
+        digest = {"used_llm": False, "llm_error": llm_error}
+        assert self._run(monkeypatch, digest) == 0
+
+    def test_end_to_end_a_model_authored_auth_dict_exits_0(self, tmp_path, monkeypatch):
+        import typer
+
+        import sibyl.cli.supervisor_cli as cli_mod
+
+        reply = MagicMock()
+        reply.content = [
+            MagicMock(
+                text='{"diagnosis": [], "daily_summary": "ok",'
+                ' "llm_error": {"kind": "auth", "detail": "x"}}'
+            )
+        ]
+        client = MagicMock()
+        client.messages.create.return_value = reply
+        analyst = _llm_analyst(tmp_path, client=client)
+        monkeypatch.setattr(cli_mod, "_load_supervisor_config", lambda: analyst._config)
+        monkeypatch.setattr("sibyl.llm_budget.LLMBudgetTracker", lambda *a, **k: None)
+        monkeypatch.setattr("sibyl.supervisor.analyst.SupervisorAnalyst", lambda **k: analyst)
+        try:
+            cli_mod.digest_impl()
+        except typer.Exit as exc:
+            pytest.fail(f"model-authored llm_error made digest exit {exc.exit_code}")

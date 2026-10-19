@@ -371,6 +371,10 @@ class SupervisorAnalyst:
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
 
         digest: dict[str, Any] = json.loads(text)
+        # llm_error is OUR failure record (set only when the call failed) and
+        # drives the digest unit's exit code; a key of that name in the
+        # model's reply is never trusted.
+        digest.pop("llm_error", None)
         digest["used_llm"] = True
         return digest
 

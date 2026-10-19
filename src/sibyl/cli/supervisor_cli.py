@@ -363,8 +363,8 @@ def digest_impl() -> None:
     # oneshot unit goes `failed` so the failed-unit scanners (service-failure
     # digest, dashboard INC triage) surface it. A transient model error stays
     # exit 0 — the heuristic is the designed degradation for that.
-    llm_error = result.get("llm_error") or {}
-    if llm_error.get("kind") == "auth":
+    llm_error = result.get("llm_error")
+    if isinstance(llm_error, dict) and llm_error.get("kind") == "auth":
         detail = llm_error.get("detail", "")
         console.print(f"\n  [red]LLM auth failure — heuristic digest written: {detail}[/]")
         raise typer.Exit(1)
