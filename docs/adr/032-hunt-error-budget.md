@@ -122,7 +122,7 @@ A spec that passes validate, or a forward-only spec (one whose data has already 
 
 ### 6. A spec with no decidable n is refused at freeze
 
-Every spec carries a `detectable_effect` table. For its unit of independence it records the measured payoff SD, the committed α (§2) and 80% power, the n needed for its target, and the date that n will be reached at the measured accrual rate. **A spec whose table has no decidable n before its data or season ends is refused at freeze.** It spends no α, and it goes to the graveyard with reason `UNDECIDABLE_AT_FREEZE` and the table attached.
+Every spec carries a `detectable_effect` table. For its unit of independence it records the measured payoff SD, the candidate slot's level (§2; it becomes the committed α only if the spec is admitted) and 80% power, the n needed for its target, and the date that n will be reached at the measured accrual rate. **A spec whose table has no decidable n before its data or season ends is refused at freeze.** It spends no α, and it goes to the graveyard with reason `UNDECIDABLE_AT_FREEZE` and the table attached.
 
 The refusal is mechanical, and the freeze check is **the only door**. A table that only lists effects says nothing on its own, since a 10¢ effect is decidable on almost any row with live data. So the rule is made concrete as follows:
 
