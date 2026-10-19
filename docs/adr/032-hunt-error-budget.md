@@ -1,6 +1,6 @@
 # ADR-032: The hunt's error budget: one α per domain-window, charged before the read
 
-**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1 and 2 are marked as such (Notes on provenance).
+**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1–3 are marked as such (Notes on provenance).
 **Date:** 2026-10-19
 **Supersedes:** nothing. **Related:** ADR-021 (measurement-first), ADR-023 (falsification bar), ADR-026 (v1.1 readiness; the v1.2 amendment in #2600 defines the promotion bar this budget feeds), ADR-031 (assert against reality)
 
@@ -20,7 +20,7 @@ Two facts make this concrete:
 
 ### 1. What is guaranteed, and the two schedules that guarantee it
 
-**The claim.** In each domain-season, P(any false promotion) ≤ 0.05, family-wise and under arbitrary dependence. The guarantee is **per domain-season**: across domains the nominal bound is (number of active domains) × 0.05.
+**The claim.** In each domain-season, P(any false promotion) ≤ 0.05, family-wise and under arbitrary dependence, provided each charged test's true size is within its §9(c) check tolerance (§9(c) states this assumption). The guarantee is **per domain-season**: across domains the nominal bound is (number of active domains) × 0.05.
 
 **Forward schedule: the claim.** A promotion needs a passing forward look, and a forward look reads only data that did not exist at its charge. The *j*-th forward charge to commit in a (domain, season) is tested at
 
@@ -34,6 +34,7 @@ so β₁ = 0.0304, β₂ = 0.0076, β₃ = 0.0034, and Σ₁..₁₀ β_j = 0.04
 - A new season opens only by operator record, and only after the previous season's clock has passed.
 - For NFL, the season is the `games` season.
 - A forward charge whose `season` is not the domain's open season does not commit (fail-closed). A fresh season string therefore cannot restart j at β₁.
+- The operator may record a domain's season and clock without opening a window.
 
 **Validate schedule: selection.** Each domain's holdout window has a total false-pass budget **α_w = 0.05**. The *i*-th validate in that window is tested at
 
@@ -45,7 +46,7 @@ so α₁ = 0.0304, α₂ = 0.0076, α₃ = 0.0034, α₅ = 0.0012 and α₁₀ =
 
 **Domains and dates.**
 - **The domain set is closed.** It is exactly these eight `research_verdicts.domain` strings: `crypto`, `economics`, `equities`, `futures`, `mlb`, `nfl`, `nhl`, `weather`. The source is `VALID_DOMAINS` in `src/sibyl/cli/__init__.py:99` and `DOMAINS` in `src/sibyl/doctor/probes/state.py:66` at `fc9e0a1e8`; the two lists are identical.
-  - The column itself is unconstrained TEXT. The live table also holds `rstrat`, 117 R-strategy verdicts on gmk at 2026-10-19 17:1xZ, and that is **not** a hunt domain.
+  - The column itself is unconstrained TEXT. The live table also holds `rstrat`, 117 of 315 rows on gmk at 2026-10-19 17:32:44Z (`SELECT domain, count(*) FROM research_verdicts GROUP BY domain`), all R-strategy verdicts, and that is **not** a hunt domain.
   - The hunt writer refuses any other string. Adding a domain is an amendment to this ADR, so nobody can mint α by inventing a domain.
 - **Split dates per domain.** Each domain's TRAIN / holdout split is declared in the window's opening record (§3), not per spec. A pass in one domain spends nothing in another, and dates are never shared across domains' windows.
 
@@ -59,7 +60,7 @@ so α₁ = 0.0304, α₂ = 0.0076, α₃ = 0.0034, α₅ = 0.0012 and α₁₀ =
 - `hunt-charge:{domain}:{window}:{i}` for validates;
 - `hunt-fwd:{domain}:{season}:{j}` for forward looks.
 
-These rely on the existing `UNIQUE (idempotency_key)` constraint. A duplicate insert returns `None` from `insert_verdict_on`, meaning the slot is taken and the writer tries the next one. The test's α is read from the committed row, never from the writer's own count. The fingerprint-once rule and the 10-slot retirement are checked in the same transaction, which is SERIALIZABLE or holds an advisory lock: on (domain, window) for validates, and on (domain, season) for forward looks.
+These rely on the existing `UNIQUE (idempotency_key)` constraint. A duplicate insert returns `None` from `insert_verdict_on`, meaning the slot is taken and the writer returns to step 1 of the freeze order below with the next slot. The test's α is read from the committed row, never from the writer's own count. The fingerprint-once rule and the 10-slot retirement are checked in the same transaction, which is SERIALIZABLE or holds an advisory lock: on (domain, window) for validates, and on (domain, season) for forward looks.
 
 **The freeze order (normative).**
 1. Under the lock, take the candidate slot: the next *i*, or the next *j*.
@@ -88,8 +89,8 @@ A budget computed through either path would read "0 spent" on a database error a
 ### 3. Windows: opened by the operator, retired after 10 validates or the first PASS
 
 **Opening.** The operator opens each window and records:
-- its holdout date range, which is the TRAIN/holdout split (`bar.window = {start, end}` on every charge row);
-- the domain's season and season clock (§1). These are recorded once per domain-season: the first window of a season records them, and later windows reuse them.
+- its holdout date range, which is the TRAIN/holdout split (`bar.window = {start, end}` on every validate charge row);
+- the domain's season and season clock (§1). These are recorded once per domain-season: by the operator's season record (§1), or by the first window of the season if none exists yet. Later windows reuse them.
 
 A window's range must be disjoint from, and later than, every prior window in the domain. This is checked at charge time.
 
@@ -97,12 +98,12 @@ A window's range must be disjoint from, and later than, every prior window in th
 
 ### 4. Every non-PASS reveals one bit
 
-**One value.** Every non-PASS hunt result is written and shown as **one indistinguishable value**: the same `outcome` and the same `reason_code`. This covers a FAIL, an INSUFFICIENT, a crash and a forward shortfall alike.
+**One value.** Every non-PASS hunt result is written and shown as **one indistinguishable value**: `outcome = 'FAIL'` with the one fixed `reason_code = 'HUNT_NON_PASS'`. This covers a FAIL, an INSUFFICIENT, a crash and a forward shortfall alike. Choosing `FAIL` keeps the rows visible to `recent_failures`, which reads `outcome IN ('FAIL', 'ABANDONED')` (`verdicts.py:415`); it sees the one value and nothing else.
 - The cause is not stored on the row.
-- The cause is not shown to any hunt-facing reader (the proposer, the agents, the dashboard, `recent_failures`) before the window retires. A post-retirement audit recomputes it from the frozen spec.
+- The cause is not shown to any hunt-facing reader (the proposer, the agents, the dashboard, `recent_failures`) before the window retires (for a validate) or the domain-season's clock passes (for a forward look). A post-retirement audit recomputes it from the frozen spec.
 - No lower bound, effect estimate, n or per-cluster detail is stored on a non-PASS row, in any column. Runtime and B are not reported either. These details are revealed only on PASS.
 
-The cost is debugging. A crash looks like a FAIL until the window retires. The deliberate price is that an INSUFFICIENT, or a crash on an empty filter, can depend on the holdout rows, so a distinct code would be a second data-dependent bit.
+The cost is debugging. A crash looks like a FAIL until the window retires (for a validate) or the domain-season's clock passes (for a forward look). The deliberate price is that an INSUFFICIENT, or a crash on an empty filter, can depend on the holdout rows, so a distinct code would be a second data-dependent bit.
 
 **Where the bit flows.** It applies everywhere a result flows: the proposer, the agents, the operator's dashboard, and **the archive itself**. `recent_failures` (`verdicts.py:390-404`) hands `outcome`, `reason_code` and `stage` per failed fingerprint to the weekly synthesis, which proposes ideas, so that reader sees only the one value. Audit after retirement recomputes from the frozen spec.
 
@@ -117,7 +118,7 @@ A spec that passes validate, or a forward-only spec (one whose data has already 
 - a forward-only spec's **single** test is this look at β_j;
 - a failed forward look is final. There is one forward look per fingerprint per (domain, season), and the forward fingerprint excludes the window id. A re-registration with a changed fingerprint is a new, charged look;
 - if n has not accrued by the domain's season clock, the look records the single non-PASS value (§4). The β_j is spent and the look is never rerun;
-- a validate-PASS spec whose domain-season forward family has retired (§1) gets no forward look and no charge. It is recorded as `ABANDONED`, `reason_code = 'FORWARD_FAMILY_RETIRED'`.
+- any spec, validate-PASS or forward-only, whose domain-season forward family has retired (§1) gets no forward look and no charge. It is recorded as `ABANDONED`, `reason_code = 'FORWARD_FAMILY_RETIRED'`.
 
 ### 6. A spec with no decidable n is refused at freeze
 
@@ -132,9 +133,9 @@ The refusal is mechanical, and the freeze check is **the only door**. A table th
   - For a validate, n counts the unseen units inside the window's holdout range. Those rows exist at freeze and are unseen because of the firewall (§2).
   - For a forward look, n counts the units that accrue after its charge, up to the season clock.
   - Data already seen, by anyone, never counts toward a decidable n.
-- **The season clock is per domain and comes from a recorded source.** For NFL it is the latest scheduled kickoff in `games`. For any other domain it is the date the operator recorded at window open (§3).
+- **The season clock is per domain and comes from a recorded source.** For NFL it is the latest scheduled kickoff in `games`. For any other domain it is the clock in the domain's season record (§1).
 - **The cluster floor applies:** a claim needs at least 50 independent units, even when the normal-approximation n is smaller.
-- The spec is refused if n(target, committed α) exceeds the forward units available by the season clock.
+- The spec is refused if n(target, the candidate slot's level) exceeds the unseen units available to it: the window's holdout units for a validate, and the units that accrue by the season clock for a forward look.
 
 **Clopper–Pearson rules are perfect-rule admissions.**
 - A near-riskless rule is admitted at its 0-failure n only if its TRAIN wrong-direction count is 0.
@@ -216,7 +217,7 @@ Since the snapshot was taken, H1 has been killed on its own evidence: 0 of 50 la
 
 - **Most statistical cells will be refused at freeze this season.** That is the intended effect: the budget is spent only where a PASS is possible. The ideas still go to the graveyard, with their detectable-effect table as the reason.
 - **Slot order matters.** α₁ and β₁ are each 61% of their budget, and slots are first-come at freeze. Which specs are admissible therefore depends on the order in which they are frozen, and a second NFL forward look in a season runs at 0.0076, so it will usually be refused.
-- **Each domain-season gets at most 10 forward looks.** The forward family retires at its 10th charge, and the 0.0029 tail is forfeited. A validate-PASS spec that arrives after that is recorded as `FORWARD_FAMILY_RETIRED`, with no charge. In practice the cap never binds before α runs out: at β₁₁ ≈ 0.00025, no row in the power table is decidable.
+- **Each domain-season gets at most 10 forward looks.** The forward family retires at its 10th charge, and the 0.0029 tail is forfeited. A spec that arrives after that is recorded as `FORWARD_FAMILY_RETIRED`, with no charge. In practice the cap never binds before α runs out: at β₁₁ ≈ 0.00025, no row in the power table is decidable.
 - **The cheap path is structural.** Zero-α SQL kills (crossed rungs, partition sums) and perfect-rule Clopper–Pearson admissions are what this budget can afford, and the hunt should rank them first.
 - **A non-PASS teaches the proposer almost nothing,** by design. Ideas have to come from mechanism and data packets, not from holdout feedback.
 - **Windows are a scarce, dated resource,** opened by the operator. Running out of α is a real outcome recorded in the ledger, not something to work around.
@@ -241,6 +242,8 @@ Since the snapshot was taken, H1 has been killed on its own evidence: 0 of 50 la
   - the null hypothesis is stated;
   - forward finality is per (domain, season);
   - a PASS binds to its charge;
-  - the eight domain strings are listed.
+  - the eight domain strings are listed;
+  - and four wording corrections: the H3 pointer, the slot-2 ratio, the opening record naming the split, and the Monte Carlo caveat.
+- **Repairs from round 3** (`.claude/handoff/2026-10-19/adr032/ADJUDICATION_r3.md`), sentence-level, with no bound, schedule or charge rule changed: §6's refusal tests the units available to the charge type (holdout units for a validate, accrual by the season clock for a forward look); the §1 claim states its size-tolerance assumption; the cause blackout covers forward looks; the operator may record a season without a window; the single non-PASS value is named (`FAIL` / `HUNT_NON_PASS`); slot collision returns to the freeze order; `FORWARD_FAMILY_RETIRED` covers forward-only specs; `bar.window` is on validate charges only; the provenance list is completed; and the domain count is timestamped.
 - **The statistician repairs** ("FAIL reveals the pass bit only", boundary nulls instead of shuffles) come from the 2026-10-19 panel consultation recorded beside PLAN.md.
 - **Code citations** were checked at origin/main `fc9e0a1e8`.
