@@ -1053,6 +1053,9 @@ def test_a_slow_gate_read_times_out_and_its_result_serves_the_next_read(
 # Through the real route on one event loop (httpx's ASGI transport), so a computation that
 # outlives one request is seen by the next one, as in the dashboard process.
 
+#: Room for one real gate read on a loaded two-worker runner.
+_REAL_READ_S = 30.0
+
 
 @pytest.fixture()
 def app(project_root: Path, seams: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -1094,7 +1097,6 @@ class _GateReads:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.real = rsi._gate_sections
         self.calls = 0
-        self.finished = 0
         self.gates: dict[int, threading.Event] = {}
         self.raises: dict[int, BaseException] = {}
         self._lock = threading.Lock()
@@ -1110,24 +1112,27 @@ class _GateReads:
         with self._lock:
             self.calls += 1
             n = self.calls
-        try:
-            if n in self.gates:
-                self.gates[n].wait(60.0)
-            if n in self.raises:
-                raise self.raises[n]
-            return self.real(*args)
-        finally:
-            with self._lock:
-                self.finished += 1
+        if n in self.gates:
+            self.gates[n].wait(60.0)
+        if n in self.raises:
+            raise self.raises[n]
+        return self.real(*args)
 
-    async def until(self, pred: Callable[[], bool]) -> None:
-        """Wait for ``pred``, up to 30 s: a released call runs the real gate read, which takes
-        seconds on a loaded runner."""
-        for _ in range(3000):
-            if pred():
-                return
-            await asyncio.sleep(0.01)
-        raise AssertionError("condition never held")
+
+async def _until(pred: Callable[[], bool]) -> None:
+    """Wait for ``pred``, up to 30 s: a released call runs the real gate read, which takes
+    seconds on a loaded runner."""
+    for _ in range(3000):
+        if pred():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition never held")
+
+
+async def _settled() -> None:
+    """Every gate computation has finished and its future holds the outcome (a future leaves
+    ``_RUNNING`` in its own done-callback)."""
+    await _until(lambda: not rsi._RUNNING)
 
 
 _TIMEOUT_ERROR = {"error": "timeout: the gate read did not finish in 0 s"}
@@ -1135,23 +1140,53 @@ _TIMEOUT_ERROR = {"error": "timeout: the gate read did not finish in 0 s"}
 
 def test_a_hung_gate_read_does_not_hold_its_key(project_root, app, monkeypatch) -> None:
     """#2576 (2): a computation still running past its timeout no longer holds its key. The
-    next read starts a fresh one and is served by it; the hung one is never awaited again."""
+    next read starts another generation, and the one that finishes serves it."""
     reads = _GateReads(monkeypatch)
     hung = reads.hang(1)
     monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
 
+    async def go() -> tuple[dict[str, Any], dict[str, Any], int]:
+        first = await _aget(app)
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
+        second = await _aget(app)
+        records = len(rsi._COMPUTES)
+        hung.set()
+        await _settled()
+        return first, second, records
+
+    first, second, records = asyncio.run(go())
+    assert first["rounds"] == _TIMEOUT_ERROR
+    assert first["thetas"] == _TIMEOUT_ERROR
+    assert second["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+    assert records == 0  # served: the key's record is retired, the hung thread let go
+    assert reads.calls == 2
+
+
+def test_a_slow_gate_read_serves_the_read_it_finishes_in(project_root, app, monkeypatch) -> None:
+    """#2576: a computation that outlived one read and finishes while the next read waits
+    serves that read, even though the next read started another generation that is still
+    running. (Waiting only on the newest would time out every read of a key whose compute
+    takes longer than the timeout but less than the gap between reads.)"""
+    reads = _GateReads(monkeypatch)
+    slow = reads.hang(1)
+    newest = reads.hang(2)
+    monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+
     async def go() -> tuple[dict[str, Any], dict[str, Any]]:
         first = await _aget(app)
-        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 10.0)  # room for a real read
-        second = await _aget(app)
-        hung.set()
-        await reads.until(lambda: reads.finished == 2)
-        return first, second
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
+        second = asyncio.ensure_future(_aget(app))
+        await _until(lambda: reads.calls == 2)
+        slow.set()  # the first generation finishes during the second read's wait
+        served = await second
+        newest.set()
+        await _settled()
+        return first, served
 
     first, second = asyncio.run(go())
     assert first["rounds"] == _TIMEOUT_ERROR
-    assert first["thetas"] == _TIMEOUT_ERROR
     assert second["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
     assert reads.calls == 2
 
@@ -1159,38 +1194,86 @@ def test_a_hung_gate_read_does_not_hold_its_key(project_root, app, monkeypatch) 
 def test_hung_gate_reads_are_capped_and_never_served_as_clean(
     project_root, app, monkeypatch
 ) -> None:
-    """#2576: fresh computations are bounded. Once ``_MAX_OUTLIVING`` timed-out ones are still
-    running, a read of the same key waits on the newest again and a read of a new key starts
-    nothing: each reports unavailable, never rounds and never the last stable snapshot. When
-    the hung threads finish, the next read computes again."""
+    """#2576: gate threads are bounded. While ``_MAX_GATE_THREADS`` run, a read of the same
+    key waits on them again and a read of a key with none starts nothing: each reports
+    unavailable, never rounds. When the threads finish, the next read computes again."""
     reads = _GateReads(monkeypatch)
     hung = reads.hang(1, 2, 3, 4, 5, 6)
     monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
 
-    async def go() -> list[dict[str, Any]]:
+    async def go() -> tuple[list[dict[str, Any]], dict[str, Any], int, dict[str, Any]]:
         same = [await _aget(app) for _ in range(4)]
         _write(project_root, _state({ROUND1_AT: G2A}))
         other = await _aget(app)
         calls_while_capped = reads.calls
         hung.set()
-        await reads.until(lambda: reads.finished == reads.calls)
-        await asyncio.sleep(0.02)  # let the workers' results reach their futures
-        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 10.0)  # room for a real read
+        await _settled()
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
         after = await _aget(app)
-        return [*same, other, {"calls_while_capped": calls_while_capped}, after]
+        return same, other, calls_while_capped, after
 
-    *same, other, capped, after = asyncio.run(go())
+    same, other, calls_while_capped, after = asyncio.run(go())
+    assert calls_while_capped == 2 == rsi._MAX_GATE_THREADS
     for read in same:
         assert read["rounds"] == _TIMEOUT_ERROR
         assert read["frozen"] is False
-    assert other["rounds"] == {"error": "unavailable: 2 earlier gate reads are still running"}
+    assert other["rounds"] == {"error": "unavailable: 2 gate reads are already running"}
     assert other["thetas"] == other["rounds"]
     assert other["provenance"]["cache_key"] != same[0]["provenance"]["cache_key"]
-    assert rsi._LAST_STABLE is not None  # the recovered read, and only it
     assert after["rounds"][0]["crit"] == pytest.approx(G2A_CRIT, abs=1e-9)
     assert reads.calls == 3
-    assert capped["calls_while_capped"] == 2 == rsi._MAX_OUTLIVING
+
+
+def test_the_cap_counts_fresh_gate_threads_too(project_root, app, monkeypatch) -> None:
+    """A computation inside its first timeout is a running thread like any other: two keys
+    each starting one fill the cap, and a third key is refused."""
+    reads = _GateReads(monkeypatch)
+    hung = reads.hang(1, 2, 3)
+    monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
+
+    async def go() -> dict[str, Any]:
+        _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+        a = asyncio.ensure_future(_aget(app))
+        await _until(lambda: reads.calls == 1)
+        _write(project_root, _state({ROUND1_AT: G2A}))
+        b = asyncio.ensure_future(_aget(app))
+        await _until(lambda: reads.calls == 2)
+        _write(project_root, _state({ROUND1_AT: IDENTITY_RULE}))
+        third = await _aget(app)
+        hung.set()
+        await asyncio.gather(a, b)
+        await _settled()
+        return third
+
+    third = asyncio.run(go())
+    assert third["rounds"] == {"error": "unavailable: 2 gate reads are already running"}
+    assert reads.calls == 2
+
+
+def test_a_timed_out_read_is_never_the_last_stable_snapshot(project_root, app, monkeypatch) -> None:
+    """With a stable snapshot on record, a read whose new key times out reports the timeout
+    for that key: never the snapshot's rounds, and the snapshot stays the earlier one."""
+    reads = _GateReads(monkeypatch)
+    hung = reads.hang(2)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+
+    async def go() -> tuple[dict[str, Any], dict[str, Any]]:
+        good = await _aget(app)
+        _write(project_root, _state({ROUND1_AT: G2A}))
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
+        timed_out = await _aget(app)
+        hung.set()
+        await _settled()
+        return good, timed_out
+
+    good, timed_out = asyncio.run(go())
+    assert good["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+    assert timed_out["rounds"] == _TIMEOUT_ERROR
+    assert timed_out["thetas"] == _TIMEOUT_ERROR
+    assert timed_out["frozen"] is False
+    assert rsi._LAST_STABLE is not None
+    assert rsi._LAST_STABLE["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
 
 
 @pytest.mark.parametrize("finished_first", [True, False], ids=["finished", "still-hung"])
@@ -1207,19 +1290,18 @@ def test_a_disconnected_read_whose_compute_outlives_the_timeout(
 
     async def go() -> dict[str, Any]:
         request = asyncio.ensure_future(_aget(app))
-        await reads.until(lambda: reads.calls == 1)
+        await _until(lambda: reads.calls == 1)
         request.cancel()  # the client disconnects
         with pytest.raises(asyncio.CancelledError):
             await request
-        await asyncio.sleep(0.3)  # its timeout passes with nobody awaiting it
+        await _until(lambda: not rsi._GATE_CACHE._flights)  # its timeout passed, unawaited
         if finished_first:
             hung.set()
-            await reads.until(lambda: reads.finished == 1)
-            await asyncio.sleep(0.02)  # let the worker's result reach its future
-        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 10.0)  # room for a real read
+            await _settled()
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
         nxt = await _aget(app)
         hung.set()
-        await reads.until(lambda: reads.finished == reads.calls)
+        await _settled()
         return nxt
 
     nxt = asyncio.run(go())
@@ -1235,31 +1317,34 @@ def test_the_reset_drops_a_gate_load_still_in_flight(project_root, app, monkeypa
     new = reads.hang(2)
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
 
-    async def go() -> tuple[int, int]:
+    async def go() -> tuple[int, int, bool]:
         pending = asyncio.ensure_future(_aget(app))
-        await reads.until(lambda: reads.calls == 1)
-        rsi._OUTLIVING.add(asyncio.get_running_loop().create_future())
+        await _until(lambda: reads.calls == 1)
+        rsi._RUNNING.add(asyncio.get_running_loop().create_future())
         rsi._reset_rsi_cache(acquire_ttl_s=-1)
-        outliving = len(rsi._OUTLIVING)
+        running = len(rsi._RUNNING)
         fresh = asyncio.ensure_future(_aget(app))
-        await reads.until(lambda: reads.calls == 2)
+        await _until(lambda: reads.calls == 2)
         old.set()
-        await pending  # the pre-reset load finishes, after the reset
+        stale = await pending  # the pre-reset load finishes, after the reset
+        landed = rsi._GATE_CACHE._cache.get(stale["provenance"]["cache_key"]) is not None
         still_tracked = len(rsi._COMPUTES)
         new.set()
         await fresh
         await _aget(app)
-        return still_tracked, outliving
+        return running, still_tracked, landed
 
-    still_tracked, outliving = asyncio.run(go())
-    assert outliving == 0  # nothing a test left running counts against the next one
+    running, still_tracked, landed = asyncio.run(go())
+    assert running == 0  # nothing a test left running counts against the next one
+    assert landed is False  # the pre-reset load did not land in the rebuilt cache
     assert still_tracked == 1  # the post-reset computation was not retired by the old one
     assert reads.calls == 2  # the old load cached nothing; the fresh one served the last read
 
 
 def test_an_outliving_compute_that_fails_later_logs_nothing(project_root, app, monkeypatch) -> None:
-    """A timed-out computation nobody awaits again may fail later; its exception is
-    retrieved, so asyncio never logs "Task exception was never retrieved"."""
+    """A timed-out computation nobody awaits again may fail later and then be let go when
+    another key's read sweeps its record; its exception was retrieved, so asyncio never logs
+    "Task exception was never retrieved"."""
     import gc
 
     reads = _GateReads(monkeypatch)
@@ -1269,46 +1354,131 @@ def test_an_outliving_compute_that_fails_later_logs_nothing(project_root, app, m
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
     logged: list[dict[str, Any]] = []
 
-    async def go() -> None:
+    async def go() -> tuple[dict[str, Any], int]:
         asyncio.get_running_loop().set_exception_handler(lambda _loop, ctx: logged.append(ctx))
         await _aget(app)
-        await _aget(app)  # the second computation replaces the first
         hung.set()
-        await reads.until(lambda: reads.finished == 2)
-        await asyncio.sleep(0.02)  # let the worker's exception reach its future
+        await _settled()
+        _write(project_root, _state({ROUND1_AT: G2A}))
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
+        served = await _aget(app)  # sweeps the other key's finished, failed record
+        records = len(rsi._COMPUTES)
         gc.collect()
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0)
+        return served, records
 
-    asyncio.run(go())
+    served, records = asyncio.run(go())
+    assert served["rounds"][0]["crit"] == pytest.approx(G2A_CRIT, abs=1e-9)
+    assert records == 0
+    assert reads.calls == 2
     assert [c.get("message") for c in logged] == []
+
+
+def test_a_generation_that_failed_after_its_timeout_is_not_served(
+    project_root, app, monkeypatch
+) -> None:
+    """A generation that timed out and then failed is still on its key's record; the next
+    read of that key drops it and computes afresh rather than failing with it."""
+    reads = _GateReads(monkeypatch)
+    hung = reads.hang(1)
+    reads.raises[1] = RuntimeError("late failure")
+    monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+
+    async def go() -> dict[str, Any]:
+        await _aget(app)
+        hung.set()
+        await _settled()
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
+        return await _aget(app)
+
+    served = asyncio.run(go())
+    assert served["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
+    assert reads.calls == 2
+
+
+def test_a_read_keeps_one_deadline_when_a_generation_fails(project_root, app, monkeypatch) -> None:
+    """A read waits ``COMPUTE_TIMEOUT_S`` in all: a generation failing part-way through does
+    not restart the clock for the ones still running. (Margins: the right answer ends near
+    1.0 s, a restarted clock near 1.8 s.)"""
+    reads = _GateReads(monkeypatch)
+    older = reads.hang(1)
+    reads.raises[1] = RuntimeError("late failure")
+    newer = reads.hang(2)
+    monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+
+    async def go() -> tuple[dict[str, Any], float]:
+        await _aget(app)
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 1.0)
+        asyncio.get_running_loop().call_later(0.8, older.set)
+        started = time.monotonic()
+        read = await _aget(app)
+        elapsed = time.monotonic() - started
+        newer.set()
+        await _settled()
+        return read, elapsed
+
+    read, elapsed = asyncio.run(go())
+    assert read["rounds"] == {"error": "timeout: the gate read did not finish in 1 s"}
+    assert elapsed < 1.5
+    assert reads.calls == 2
+
+
+def test_another_keys_finished_record_is_swept(project_root, app, monkeypatch) -> None:
+    """A key's computation that timed out and then finished, unclaimed, is dropped by the
+    next read of any other key: records do not pile up as the state moves on."""
+    reads = _GateReads(monkeypatch)
+    hung = reads.hang(1)
+    monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 0.05)
+    _write(project_root, _state({ROUND1_AT: PRE_FIX}))
+
+    async def go() -> tuple[str, list[str]]:
+        first = await _aget(app)
+        hung.set()
+        await _settled()
+        _write(project_root, _state({ROUND1_AT: G2A}))
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
+        # the other key's gate read is held open so its own record is still on file
+        other_hung = reads.hang(2)
+        pending = asyncio.ensure_future(_aget(app))
+        await _until(lambda: reads.calls == 2)
+        keys = list(rsi._COMPUTES)
+        other_hung.set()
+        await pending
+        return first["provenance"]["cache_key"], keys
+
+    old_key, keys = asyncio.run(go())
+    assert old_key not in keys
+    assert len(keys) == 1
 
 
 def test_a_cancelled_gate_load_leaves_its_running_compute_counted(
     project_root, app, monkeypatch
 ) -> None:
     """The gate load itself is cancelled (the loop shutting down, say) while its worker runs:
-    the worker still counts against ``_MAX_OUTLIVING``, and the next read computes afresh
-    instead of waiting on it."""
+    the worker still counts against ``_MAX_GATE_THREADS``, and the next read starts another
+    generation instead of waiting only on it."""
     reads = _GateReads(monkeypatch)
     hung = reads.hang(1)
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
 
     async def go() -> tuple[int, dict[str, Any]]:
         pending = asyncio.ensure_future(_aget(app))
-        await reads.until(lambda: reads.calls == 1)
-        await asyncio.sleep(0.02)  # the load reaches its wait
+        await _until(lambda: reads.calls == 1)
+        await _until(lambda: bool(rsi._GATE_CACHE._flights))
         flights = list(rsi._GATE_CACHE._flights.values())
         assert len(flights) == 1
         flights[0].cancel()
         await asyncio.gather(pending, return_exceptions=True)
-        outliving = len(rsi._OUTLIVING)
+        running = len(rsi._RUNNING)
         nxt = await _aget(app)
         hung.set()
-        await reads.until(lambda: reads.finished == reads.calls)
-        return outliving, nxt
+        await _settled()
+        return running, nxt
 
-    outliving, nxt = asyncio.run(go())
-    assert outliving == 1
+    running, nxt = asyncio.run(go())
+    assert running == 1
     assert nxt["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
     assert reads.calls == 2
 
@@ -1326,12 +1496,11 @@ def test_a_computation_from_another_event_loop_is_never_reused(
     async def first_loop() -> dict[str, Any]:
         read = await _aget(app)
         hung.set()
-        await reads.until(lambda: reads.finished == 1)
-        await asyncio.sleep(0.02)  # let the worker's result reach its future
+        await _settled()
         return read
 
     async def second_loop() -> dict[str, Any]:
-        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", 10.0)  # room for a real read
+        monkeypatch.setattr(rsi, "COMPUTE_TIMEOUT_S", _REAL_READ_S)
         return await _aget(app)
 
     first = asyncio.run(first_loop())
@@ -1342,18 +1511,23 @@ def test_a_computation_from_another_event_loop_is_never_reused(
     assert reads.calls == 2
 
 
-def test_a_failed_gate_read_is_not_served_again(project_root, app, monkeypatch) -> None:
-    """A computation that raised is dropped, never re-read: the next read computes afresh."""
+def test_a_failed_gate_read_is_not_served_again(project_root, app, monkeypatch, caplog) -> None:
+    """A computation that raised fails its read with its own exception (the route logs it),
+    and is dropped, never re-read: the next read computes afresh."""
     reads = _GateReads(monkeypatch)
-    reads.raises[1] = RuntimeError("boom")
+    boom = RuntimeError("boom")
+    reads.raises[1] = boom
     _write(project_root, _state({ROUND1_AT: PRE_FIX}))
 
     async def go() -> tuple[dict[str, Any], dict[str, Any]]:
         return await _aget(app), await _aget(app)
 
-    first, second = asyncio.run(go())
+    with caplog.at_level("ERROR", logger=rsi.logger.name):
+        first, second = asyncio.run(go())
     assert "rounds" not in first
     assert first["error"]
+    logged = [r.exc_info[1] for r in caplog.records if r.exc_info]
+    assert logged == [boom]
     assert second["rounds"][0]["crit"] == pytest.approx(PRE_FIX_CRIT, abs=1e-9)
     assert reads.calls == 2
 
