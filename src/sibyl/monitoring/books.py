@@ -122,6 +122,12 @@ STATE_UNREADABLE = "state unreadable"
 #: A value ledger whose own kill-switch checkpoint (``kill_switch_file``) exists but
 #: cannot be read as one (#2589): the row of :class:`LatchUnreadable`.
 KS_CHECKPOINT_UNREADABLE = "kill-switch checkpoint unreadable"
+#: A book that requires a checkpoint (:attr:`Book.requires_checkpoint`) and has none on
+#: disk (#2583): the row of :class:`CheckpointMissing`.
+CHECKPOINT_ABSENT = "checkpoint file absent"
+#: A required book whose checkpoint exists and whose parser found no state in it (an
+#: unpriced value ledger with no residual snapshot): never silence (#2583).
+CHECKPOINT_NO_STATE = "checkpoint carries no state"
 #: :func:`dd_limit`'s source when the book's config exists but cannot be parsed: the
 #: book is UNASSESSED, never silently limitless.
 CONFIG_UNREADABLE = "config unreadable"
@@ -297,6 +303,14 @@ class Book:
         """Where the book's own kill switch is checkpointed."""
         rel = self.kill_switch_file or self.state_file
         return None if rel is None else project_root / rel
+
+    @property
+    def requires_checkpoint(self) -> bool:
+        """Whether the book must have its checkpoint on disk (#2583): it names a
+        ``state_file`` and its writer runs (it is not retired). ``nfl``'s config sets no
+        checkpoint, so it requires none. A book that requires one and has none is a named,
+        unread row in every halt reader (:func:`missing_checkpoint`), never silence."""
+        return self.state_file is not None and not self.retired
 
 
 def _ledger(horizon: str, unit: str, config: str, ledger: str, *, kill_switch: str | None) -> Book:
@@ -804,6 +818,43 @@ class LatchUnreadable(Exception):
         super().__init__(f"{KS_CHECKPOINT_UNREADABLE} ({path.name}: {why})")
 
 
+class CheckpointMissing(Exception):
+    """A book that requires a checkpoint has none to read (#2583): its state file is
+    absent (with, for a value ledger, its residual snapshot), a value ledger's own
+    kill-switch checkpoint is absent, or the checkpoint carries no state. Its message names
+    the files by their project-relative paths only; it becomes the book's
+    ``state_missing`` and ``state_unreadable``."""
+
+
+def missing_checkpoint(book: Book, project_root: Path) -> str | None:
+    """Why a book that requires a checkpoint has none on disk, or None (#2583).
+
+    Absent means no file at the path: a state file that is not a regular file is absent
+    (it was never one the reader could parse), while a value ledger's kill-switch
+    checkpoint that exists as anything is left to :func:`own_latch`, which reads it or
+    raises :class:`LatchUnreadable`. A book that does not require a checkpoint is never
+    missing one.
+    """
+    if not book.requires_checkpoint:
+        return None
+    state = project_root / book.state_file  # type: ignore[operator]  # required: not None
+    if not state.is_file():
+        if book.fallback_file is None:
+            return f"{CHECKPOINT_ABSENT} ({book.state_file})"
+        if not (project_root / book.fallback_file).is_file():
+            return f"{CHECKPOINT_ABSENT} ({book.state_file}; residual {book.fallback_file})"
+    rel = book.kill_switch_file
+    if rel is not None and rel != book.state_file and not (project_root / rel).exists():
+        return f"{CHECKPOINT_ABSENT} ({rel})"
+    return None
+
+
+def required_books(*, venues: tuple[str, ...] = (PAPER, BROKER_PAPER)) -> tuple[Book, ...]:
+    """The live books on ``venues`` that must have a checkpoint (#2583): every halt reader
+    reads each one, so a required book with no row is unread, never zero books."""
+    return tuple(b for b in enumerate_books(venues=venues) if b.requires_checkpoint)
+
+
 def own_latch(book: Book, data_root: Path, state_latch: bool | None) -> bool | None:
     """The book's own kill-switch latch: ``state_latch`` (read from its state file),
     or, for a value ledger, its LiveTrader's checkpoint (``kill_switch_file``, under
@@ -814,8 +865,10 @@ def own_latch(book: Book, data_root: Path, state_latch: bool | None) -> bool | N
     * ``True`` / ``False``: the latch was read.
     * ``None``: the book persists no latch here. It is not a value ledger and its state
       carries none, or the ledger's config sets no checkpoint (``equities_252d``), or the
-      checkpoint file does not exist. An ABSENT file is not a read failure here: a
-      missing required checkpoint is #2583's named row, not this reader's.
+      checkpoint file does not exist. An ABSENT file is not a read failure here: the
+      halt readers' reader (``_read_book_state``) makes a required book's absent
+      checkpoint its named ``state_missing`` row first (:func:`missing_checkpoint`,
+      #2583); the other callers read None as unknown.
     * :class:`LatchUnreadable` (raised): the checkpoint exists and could not be read as
       one. The caller decides what an unread latch is; ``_read_book_state`` makes it
       the book's unreadable row, so every halt reader fails closed on it.
