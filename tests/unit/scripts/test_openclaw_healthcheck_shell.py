@@ -139,6 +139,7 @@ class Host:
             doctor_rc=0,
             journal=_QUIET,
             journal_rc=0,
+            journal_err="",
             notify_rc=0,
             enter_mono="0",
         )
@@ -176,12 +177,16 @@ if [ "$1" = "+%s" ] && [ -s {d}/now ]; then cat {d}/now; echo; exit 0; fi
 exec /bin/date "$@"
 """,
         )
-        _write(self.bin / "timeout", '#!/usr/bin/env bash\nshift\nexec "$@"\n')
+        _write(
+            self.bin / "timeout",
+            f'#!/usr/bin/env bash\necho "timeout $*" >>{calls}\nshift\nexec "$@"\n',
+        )
         _write(
             self.bin / "journalctl",
             f"""#!/usr/bin/env bash
 echo "journalctl $*" >>{calls}
 cat {d}/journal
+cat {d}/journal_err >&2
 exit "$(cat {d}/journal_rc)"
 """,
         )
@@ -731,3 +736,130 @@ def test_a_journal_read_that_saw_no_gateway_lines_is_healthcheck_broken(
         assert "ok:" not in r.stdout
     assert host.subjects() == ["OpenClaw healthcheck broken"]
     assert "journal" in host.alerts()[0]
+
+
+# ── panel round 1 (2026-10-19): fold ───────────────────────────────────────
+
+
+def test_plugin_error_ids_cannot_break_markdown(host: Host) -> None:
+    """An id with _ * ` [ would make the parse_mode=Markdown send a 400, and
+    alert() arms the suppress file whether or not the send landed."""
+    host.set(doctor_out=_plugins_doctor(["sibyl_mcp", "a*b", "c`d", "[e"]), doctor_rc=1)
+    host.run_n(3)
+    body = host.alerts()[0]
+    assert "errors=4" in body
+    assert not set(body.splitlines()[1]) & set("_*`[")
+    assert "sibyl mcp" in body
+
+
+def test_a_journal_read_error_line_cannot_break_markdown(host: Host) -> None:
+    host.set(journal="", journal_err="Failed to open [journal_x]: `*`\n", journal_rc=1)
+    host.run_n(3)
+    body = host.alerts()[0].splitlines()[1]
+    assert "Failed to open" in body
+    assert not set(body) & set("_*`[")
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        "No journal files were opened due to insufficient permissions.\n",
+        "Warning: Journal file /var/log/journal/x/user-1000.journal corrupted, ignoring file.\n",
+    ],
+    ids=["no-permission-on-stderr", "corrupt-warning-on-stderr"],
+)
+def test_journal_stderr_is_not_a_gateway_line(host: Host, err: str) -> None:
+    """Only stdout carries gateway lines; a diagnostic on stderr with rc 0 and an
+    empty stdout is a read that saw nothing (gmk healthy read: 0 stderr lines)."""
+    host.set(journal="", journal_err=err)
+    rs = host.run_n(3)
+    for r in rs:
+        assert r.returncode == 6, r.stdout + r.stderr
+    assert host.subjects() == ["OpenClaw healthcheck broken"]
+    assert err.split()[0] in host.alerts()[0]
+
+
+def test_journal_stderr_beside_real_lines_is_still_read(host: Host) -> None:
+    host.set(journal=_journal(3), journal_err="Warning: something benign\n")
+    assert host.run().returncode == 7
+    assert host.subjects() == ["OpenClaw agent heartbeat failing"]
+
+
+def test_the_journal_read_is_time_limited(host: Host) -> None:
+    """The unit has TimeoutStartUSec=infinity (gmk 10-19): a hung journalctl would
+    hold the oneshot activating and the timer would never fire again."""
+    host.run()
+    lines = host.calls.read_text().splitlines()
+    assert any(ln.startswith("timeout ") and " journalctl " in f" {ln} " for ln in lines), lines
+
+
+def test_a_state_write_failure_is_not_a_journal_read_failure(host: Host) -> None:
+    """A delivered alert whose state cannot be written must not turn into exit 6
+    "cannot read the openclaw-gateway journal"."""
+    (host.state / "openclaw-healthcheck-heartbeat").mkdir()
+    host.set(journal=_journal(3), now=_T0)
+    r = host.run()
+    assert r.returncode == 7, r.stdout + r.stderr
+    assert "cannot write" in r.stdout
+    assert host.subjects() == ["OpenClaw agent heartbeat failing"]
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("OPENCLAW_HEARTBEAT_FAIL_MIN", "2x"),
+        ("OPENCLAW_HEARTBEAT_FAIL_MIN", "abc"),
+        ("OPENCLAW_HEARTBEAT_FAIL_MIN", "0"),
+        ("OPENCLAW_HEARTBEAT_COOLDOWN_SECS", "1h"),
+        ("OPENCLAW_MIN_PLUGINS", "three"),
+    ],
+)
+def test_a_bad_numeric_setting_is_healthcheck_broken(host: Host, name: str, value: str) -> None:
+    """`(( fails >= 2x ))` is a syntax error that makes the `if` false: failing
+    heartbeat reported ok. "abc" under set -u aborts with no alert at all."""
+    host.set(journal=_journal(3))
+    rs = [host.run({name: value}) for _ in range(3)]
+    for r in rs:
+        assert r.returncode == 6, r.stdout + r.stderr
+        assert "ok:" not in r.stdout
+    assert host.subjects() == ["OpenClaw healthcheck broken"]
+    # Sent with _ as spaces (Markdown-safe); the journal log keeps the raw name.
+    assert name.replace("_", " ") in host.alerts()[0]
+    assert f"{name}={value}" in rs[-1].stdout
+
+
+def test_a_future_heartbeat_timestamp_does_not_hold_the_cooldown(host: Host) -> None:
+    """A clock stepped back must not hold a state change until it catches up."""
+    (host.state / "openclaw-healthcheck-heartbeat").write_text(f"ok {_T0 + 10**6}\n")
+    host.set(journal=_journal(3), now=_T0)
+    host.run()
+    assert host.subjects() == ["OpenClaw agent heartbeat failing"]
+
+
+def test_plugin_alerts_wait_for_three_consecutive_failures(host: Host) -> None:
+    host.set(list_out=_plugins_list(1))
+    host.run_n(2)
+    assert host.alerts() == []
+    host.run()
+    assert host.subjects() == ["OpenClaw plugins degraded"]
+
+
+def test_an_exit_7_run_still_clears_the_plugin_failcount(host: Host) -> None:
+    host.set(list_out=_plugins_list(1))
+    host.run_n(2)
+    assert (host.state / "openclaw-healthcheck-failcount").exists()
+    host.set(list_out=_plugins_list(34), journal=_journal(3))
+    assert host.run().returncode == 7
+    assert not (host.state / "openclaw-healthcheck-failcount").exists()
+    assert not (host.state / "openclaw-healthcheck-suppressed").exists()
+
+
+def test_no_alert_body_carries_markdown_specials(host: Host) -> None:
+    """The not-found body names OPENCLAW_BIN and a */bin glob: one _ and one *,
+    both unpaired. Every body is made plain at the send; the log keeps it raw."""
+    host.openclaw_on_path = False
+    rs = host.run_n(3)
+    sent = host.alerts()[0].splitlines()[1]
+    assert "openclaw binary not found" in sent
+    assert not set(sent) & set("_*`[")
+    assert "OPENCLAW_BIN" in rs[-1].stdout

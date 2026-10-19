@@ -57,6 +57,17 @@ HEARTBEAT_WINDOW="${OPENCLAW_HEARTBEAT_WINDOW:-3h}"
 HEARTBEAT_FAIL_MIN="${OPENCLAW_HEARTBEAT_FAIL_MIN:-2}"
 HEARTBEAT_COOLDOWN_SECS="${OPENCLAW_HEARTBEAT_COOLDOWN_SECS:-3600}"
 HEARTBEAT_PATTERN="Embedded agent failed before reply"
+JOURNAL_TIMEOUT_SECS=30   # the unit has TimeoutStartUSec=infinity (gmk 10-19)
+
+# The notifier posts parse_mode=Markdown, where an unpaired _ * ` [ is a 400 —
+# and alert() arms the suppress file whether or not the send landed. Bodies
+# carry outside text (journal lines, plugin ids, journalctl errors) and names
+# like OPENCLAW_BIN, so send() turns those four into spaces in what it sends;
+# the journal log keeps the raw text.
+md_plain() {
+    local s="$1"
+    printf '%s' "${s//[_*\`\[]/ }"
+}
 
 in_grace_window() {
     # Skip alerts during the GRACE_AFTER_RESTART window after the
@@ -96,7 +107,7 @@ send() {
         return 1
     fi
     local rc=0
-    SIBYL_TELEGRAM_FAST=1 "$NOTIFY" "$subject" "$body" || rc=$?
+    SIBYL_TELEGRAM_FAST=1 "$NOTIFY" "$(md_plain "$subject")" "$(md_plain "$body")" || rc=$?
     (( rc == 0 )) || log "telegram_notify failed (rc=$rc)"
     return "$rc"
 }
@@ -164,28 +175,39 @@ run_openclaw() {
 HEARTBEAT_FAILING=0
 HEARTBEAT_READ_ERR=""
 check_heartbeat() {
-    local journal
-    if ! journal="$(journalctl --user -u openclaw-gateway.service \
-            --since "-$HEARTBEAT_WINDOW" --no-pager -o cat 2>&1)"; then
-        HEARTBEAT_READ_ERR="$(printf '%s\n' "$journal" | sed -n 1p)"
+    # Gateway lines come from stdout only; journalctl's own diagnostics go to
+    # stderr and are kept apart, so a warning can never count as a gateway line
+    # (a healthy read on gmk 10-19: 208 stdout lines, 0 stderr lines).
+    local journal err_file err="" rc=0
+    err_file="$(mktemp "${TMPDIR:-/tmp}/openclaw-hc-journal.XXXXXX" 2>/dev/null)" || err_file=/dev/null
+    journal="$(timeout "$JOURNAL_TIMEOUT_SECS" journalctl --user -u openclaw-gateway.service \
+        --since "-$HEARTBEAT_WINDOW" --no-pager -o cat 2>"$err_file")" || rc=$?
+    if [[ "$err_file" != /dev/null ]]; then
+        err="$(sed -n 1p "$err_file")"
+        rm -f "$err_file"
+    fi
+    if (( rc != 0 )); then
+        HEARTBEAT_READ_ERR="journalctl rc=$rc${err:+: $err}"
         return 1
     fi
     # An active gateway always logs inside the window (gmk 10-14..19: 5,274
     # lines, largest gap 168 s). rc 0 with no gateway line — empty, or only
-    # journalctl's own "No journal files were opened" / "-- No entries --" —
-    # is a read that saw nothing, never "0 failures".
+    # "No journal files were opened" / "-- No entries --" — is a read that saw
+    # nothing, never "0 failures".
     if ! printf '%s\n' "$journal" | grep -v -e '^[[:space:]]*$' \
             -e '^No journal files were' -e '^-- No entries --' >/dev/null; then
-        HEARTBEAT_READ_ERR="no gateway lines in the last $HEARTBEAT_WINDOW${journal:+: $(printf '%s\n' "$journal" | sed -n 1p)}"
+        local first
+        first="$(printf '%s\n' "$journal" | grep -v '^[[:space:]]*$' | sed -n 1p)"
+        first="${first:-$err}"
+        HEARTBEAT_READ_ERR="no gateway lines in the last $HEARTBEAT_WINDOW${first:+: $first}"
         return 1
     fi
     local fails last now state
     fails="$(printf '%s\n' "$journal" | grep -cF "$HEARTBEAT_PATTERN")"
     # 300 characters, not bytes (GNU cut -c counts bytes and split a UTF-8
-    # character on gmk); jq slices by codepoint. _ * ` [ become spaces: the
-    # notifier posts parse_mode=Markdown and an unpaired one is a 400.
+    # character on gmk); jq slices by codepoint.
     last="$(printf '%s\n' "$journal" | grep -F "$HEARTBEAT_PATTERN" | sed -n '$p' \
-        | jq -Rr '.[0:300] | gsub("[_*`\\[]"; " ")' 2>/dev/null)"
+        | jq -Rr '.[0:300]' 2>/dev/null)"
     now="$(date +%s)"
     if (( fails >= HEARTBEAT_FAIL_MIN )); then
         state="failing"
@@ -201,6 +223,9 @@ check_heartbeat() {
         read -r prev_state prev_ts <<<"$line"
         [[ "$prev_state" == "failing" ]] || prev_state="ok"
         [[ "$prev_ts" =~ ^[0-9]+$ ]] || prev_ts=0
+        # A stamp from the future (clock stepped back) would hold the cool-down
+        # until the clock caught up.
+        (( 10#$prev_ts > now )) && prev_ts=0
     fi
 
     if [[ "$state" == "$prev_state" ]]; then
@@ -222,10 +247,14 @@ check_heartbeat() {
         body="$fails failures in the last $HEARTBEAT_WINDOW (below $HEARTBEAT_FAIL_MIN)"
     fi
     if send "$subject" "$body"; then
-        printf '%s %s\n' "$state" "$now" > "$HEARTBEAT_STATE_FILE"
+        # A write failure is logged here, never returned: this function's rc
+        # means "the journal could not be read".
+        { printf '%s %s\n' "$state" "$now" > "$HEARTBEAT_STATE_FILE"; } 2>/dev/null \
+            || log "cannot write $HEARTBEAT_STATE_FILE; the alert may repeat next run"
     else
         log "heartbeat $prev_state -> $state not recorded; retrying next run"
     fi
+    return 0
 }
 
 # Prints the integer a jq filter yields from $1, or fails (rc 1) when it cannot.
@@ -235,6 +264,18 @@ json_count() {
     [[ "$out" =~ ^[0-9]+$ ]] || return 1
     printf '%s' "$out"
 }
+
+# --- 0) Settings must be numbers: `(( fails >= 2x ))` is a syntax error that
+# makes an `if` false (a failing heartbeat read as ok), and a bare word is an
+# unbound variable under set -u (the script dies with no alert). ---
+bad_settings=""
+[[ "$HEARTBEAT_FAIL_MIN" =~ ^[1-9][0-9]*$ ]] || bad_settings+=" OPENCLAW_HEARTBEAT_FAIL_MIN=$HEARTBEAT_FAIL_MIN"
+[[ "$HEARTBEAT_COOLDOWN_SECS" =~ ^(0|[1-9][0-9]*)$ ]] || bad_settings+=" OPENCLAW_HEARTBEAT_COOLDOWN_SECS=$HEARTBEAT_COOLDOWN_SECS"
+[[ "$MIN_PLUGINS" =~ ^(0|[1-9][0-9]*)$ ]] || bad_settings+=" OPENCLAW_MIN_PLUGINS=$MIN_PLUGINS"
+if [[ -n "$bad_settings" ]]; then
+    alert "OpenClaw healthcheck broken" "not a whole number (FAIL_MIN at least 1):$bad_settings"
+    exit 6
+fi
 
 # --- 1) systemd unit must be active ---
 if ! systemctl --user is-active --quiet openclaw-gateway.service; then
