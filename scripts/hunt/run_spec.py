@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Judge one ``hunt-spec-1`` trade spec (PLAN.md PR1): the thin CLI over
+:mod:`sibyl.research.hunt`.
+
+Every invocation runs the spec's refusals, controls (a) venue-identity and (b) oracle on
+the TRAIN slice, and the cached (c) size certificate and (d) target-power check. A FAIL
+prints the pass bit only.
+
+Inputs are files, never the venue (no Kalshi call is possible from here):
+
+* ``--spec`` / ``--card``: JSON. The card names ``window_id`` and ``holdout {start, end}``.
+* ``--rule``: ``path/to/file.py:function`` or ``package.module:function``, a pure
+  ``(decision_rows) -> [(ticker, side, size)]``.
+* ``--{train,holdout}-decisions``: JSONL ``{decision_id, decision_ts, cluster, tickers,
+  features?, features_as_of?}``.
+* ``--{train,holdout}-snapshots``: JSONL ``{ticker, observed_at, yes_bid, yes_ask,
+  yes_bid_size, yes_ask_size}`` (cents).
+* ``--{train,holdout}-outcomes``: JSONL ``{ticker, settled_side}`` (YES / NO).
+
+Without ``--validate`` it is a PREFLIGHT: the refusals, controls (a)/(b) and the (c)/(d)
+checks at a prospective slot (``--slot``, default 1), writing nothing. ``--validate``
+freezes the spec and CHARGES its slot (ADR-032: at freeze, through the strict writer, on
+the slot's idempotency key), then reads the holdout once at the committed alpha_i.
+``--open-season S --domain D --clock-end YYYY-MM-DD --opened-by WHO`` is the operator's
+season record (ADR-032 B2): a charge commits only in its domain's open season. Forward
+registration and looks are library calls (``hunt.freeze(kind="forward")``,
+``hunt.forward_look``) in PR1.
+
+``--validate`` writes verdict rows, so it refuses any database but the dev copies
+(``current_database()`` in :data:`DEV_DATABASES`; gmk's is ``sibyl``) until the operator
+approves a gmk run.
+
+Exit: 0 judged (PASS or FAIL), 2 refused.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib
+import importlib.util
+import json
+import sys
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from sibyl.research import hunt
+
+#: The only databases ``--validate`` may write to: the Mac dev copies (gmk's is ``sibyl``).
+DEV_DATABASES = frozenset({"sibyl_gmk", "sibyl_gmk_test"})
+DEFAULT_CACHE = Path("data/hunt/calibration_cache.json")
+
+
+def _ts(raw: Any) -> datetime:
+    t = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    if t.tzinfo is None:
+        raise ValueError(f"timestamp without a zone: {raw!r}")
+    return t
+
+
+def _jsonl(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def load_book(decisions: Path, snapshots: Path) -> hunt.Book:
+    ds = [
+        hunt.Decision(
+            str(r["decision_id"]),
+            _ts(r["decision_ts"]),
+            str(r["cluster"]),
+            tuple(str(t) for t in r["tickers"]),
+            dict(r.get("features") or {}),
+            _ts(r["features_as_of"]) if r.get("features_as_of") else None,
+        )
+        for r in _jsonl(decisions)
+    ]
+    ss = [
+        hunt.Snapshot(
+            str(r["ticker"]),
+            _ts(r["observed_at"]),
+            r.get("yes_bid"),
+            r.get("yes_ask"),
+            int(r.get("yes_bid_size") or 0),
+            int(r.get("yes_ask_size") or 0),
+        )
+        for r in _jsonl(snapshots)
+    ]
+    return hunt.Book.build(ds, ss)
+
+
+def load_outcomes(path: Path) -> dict[str, str]:
+    return {str(r["ticker"]): str(r["settled_side"]) for r in _jsonl(path)}
+
+
+def load_rule(ref: str) -> hunt.Rule:
+    target, _, name = ref.rpartition(":")
+    if not target or not name:
+        raise SystemExit(f"--rule must be <file.py|module>:<function>, got {ref!r}")
+    if target.endswith(".py"):
+        spec = importlib.util.spec_from_file_location(f"_hunt_rule_{Path(target).stem}", target)
+        if spec is None or spec.loader is None:
+            raise SystemExit(f"cannot load {target}")
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = mod
+        spec.loader.exec_module(mod)
+    else:
+        mod = importlib.import_module(target)
+    rule = getattr(mod, name)
+    if not callable(rule):
+        raise SystemExit(f"{ref} is not callable")
+    return rule  # type: ignore[no-any-return]
+
+
+def dev_db() -> Any:
+    """The dev database, refused unless it IS one (by its own ``current_database()``, never
+    by a host name: on gmk, localhost is production)."""
+    from sibyl.db import SibylDatabase
+
+    db = SibylDatabase()
+    row = db.fetch_one_dict("SELECT current_database() AS name")
+    name = str((row or {}).get("name") or "")
+    if name not in DEV_DATABASES:
+        raise SystemExit(
+            f"--validate refused: database {name!r} is not a dev copy {sorted(DEV_DATABASES)}"
+        )
+    return db
+
+
+def _plain(obj: Any) -> Any:
+    return [c.__dict__ for c in obj]
+
+
+def open_season_main(argv: list[str], *, db_factory: Callable[[], Any]) -> int:
+    """``--open-season``: the OPERATOR records a domain's season and its clock (ADR-032 B2).
+    One season per domain is open at a time; no charge commits outside the open one."""
+    p = argparse.ArgumentParser(prog="run_spec.py --open-season")
+    p.add_argument("--open-season", dest="season", required=True)
+    p.add_argument("--domain", required=True)
+    p.add_argument("--clock-end", required=True, help="ISO date: the season clock")
+    p.add_argument("--opened-by", required=True, help="the operator recording it")
+    args = p.parse_args(argv)
+    try:
+        s = hunt.open_season(
+            db_factory(), domain=args.domain, season=args.season, clock_end=args.clock_end,
+            opened_by=args.opened_by, today=datetime.now(UTC).date(),
+        )  # fmt: skip
+    except hunt.SpecRefused as exc:
+        print(json.dumps({"mode": "open_season", "refused": exc.reason}))
+        return 2
+    print(json.dumps({"mode": "open_season", "season": s.season, "clock_end": s.clock_end}))
+    return 0
+
+
+def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_db) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if "--open-season" in argv:
+        return open_season_main(argv, db_factory=db_factory)
+    p = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    p.add_argument("--spec", type=Path, required=True)
+    p.add_argument("--card", type=Path, required=True)
+    p.add_argument("--rule", required=True)
+    for part in ("train", "holdout"):
+        for what in ("decisions", "snapshots", "outcomes"):
+            p.add_argument(f"--{part}-{what}", type=Path, required=part == "train")
+    p.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
+    p.add_argument(
+        "--validate", action="store_true", help="freeze and CHARGE alpha_i, then read the holdout"
+    )
+    p.add_argument("--slot", type=int, default=1, help="preflight only: the prospective slot")
+    args = p.parse_args(argv)
+
+    spec: Mapping[str, Any] = json.loads(args.spec.read_text())
+    card: Mapping[str, Any] = json.loads(args.card.read_text())
+    rule = load_rule(args.rule)
+    train = load_book(args.train_decisions, args.train_snapshots)
+    train_outcomes = load_outcomes(args.train_outcomes)
+    cache = hunt.CalibrationCache(args.cache)
+    if not args.validate:
+        pre = hunt.preflight(
+            spec, card, rule, train=train, train_outcomes=train_outcomes, cache=cache,
+            slot=args.slot,
+        )  # fmt: skip
+        out = {
+            "mode": "preflight", "digest": pre.digest, "fingerprint": pre.fingerprint,
+            "slot": pre.slot, "alpha": pre.alpha, "n": pre.n, "controls": _plain(pre.controls),
+            "calibration": _plain(pre.calibration), "refused": pre.refused, "result": None,
+        }  # fmt: skip
+        print(json.dumps(out, indent=1, default=str))
+        return 2 if pre.refused else 0
+    if not (args.holdout_decisions and args.holdout_snapshots and args.holdout_outcomes):
+        raise SystemExit("--validate needs --holdout-decisions/-snapshots/-outcomes")
+    db = db_factory()
+    try:
+        receipt = hunt.freeze(
+            spec, card, rule, train=train, train_outcomes=train_outcomes, db=db, cache=cache
+        )
+    except hunt.SpecRefused as exc:
+        print(json.dumps({"mode": "validate", "refused": exc.reason, "result": None}, indent=1))
+        return 2
+    holdout = load_book(args.holdout_decisions, args.holdout_snapshots)
+    path: Path = args.holdout_outcomes
+    verdict = hunt.validate(
+        spec, card, rule, receipt, holdout=holdout,
+        # Read only when hunt.validate calls it: after the committed charge.
+        read_holdout_outcomes=lambda: load_outcomes(path), db=db,
+    )  # fmt: skip
+    out = {
+        "mode": "validate", "digest": receipt.digest, "fingerprint": receipt.fingerprint,
+        "slot": receipt.slot, "alpha": receipt.alpha, "n": receipt.n,
+        "controls": _plain(receipt.controls), "calibration": _plain(receipt.calibration),
+        "refused": None, "result": verdict.public(),
+    }  # fmt: skip
+    print(json.dumps(out, indent=1, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

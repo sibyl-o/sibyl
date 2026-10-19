@@ -37,6 +37,12 @@ logger = logging.getLogger(__name__)
 
 VALID_OUTCOMES = frozenset({"PASS", "FAIL", "INSUFFICIENT", "ABANDONED"})
 
+#: The one ``subject_kind`` the RSI hunt harness (:mod:`sibyl.research.hunt`) writes. Its
+#: rows are an alpha ledger and one-bit verdicts (ADR-032), so :func:`recent_failures`
+#: never returns them: a FAIL's stage or reason fed to the weekly synthesis would be a
+#: side channel around "the pass bit only" (ADR-032 A13), and a charge row is no failure.
+HUNT_SUBJECT_KIND = "hunt_spec"
+
 # ``decided_at`` is intentionally ABSENT from this statement: it is the database
 # DEFAULT now(). A writer able to supply it could choose which regime cell its
 # own verdict lands in, which is the decision-time shopping attack (spec §4.2.1 C).
@@ -404,6 +410,8 @@ _SELECT_FAILURES = """
         FROM research_verdicts
         WHERE decided_at >= now() - make_interval(days => %s)
           AND (%s::text IS NULL OR domain = %s::text)
+          -- ADR-032 A13: the hunt's ledger and one-bit verdicts are never fed back.
+          AND subject_kind <> %s
         -- verdict_id breaks the tie. `decided_at` defaults to now(), which is
         -- TRANSACTION-START time, so any batch writing several verdicts for one
         -- fingerprint in a single transaction produces exact ties — and Postgres
@@ -436,7 +444,9 @@ def recent_failures(
     synthesis would be worse than no reader.
     """
     try:
-        rows = db.fetch_all_dicts(_SELECT_FAILURES, (days, domain, domain, limit))
+        rows = db.fetch_all_dicts(
+            _SELECT_FAILURES, (days, domain, domain, HUNT_SUBJECT_KIND, limit)
+        )
     except Exception:  # noqa: BLE001 — the reader must never break a research cycle
         logger.warning("research_verdicts: failure read failed", exc_info=True)
         return [], {"rows": 0, "no_regime": 0, "distinct_subjects": 0}
