@@ -214,3 +214,29 @@ This corrects a measurement defect in the instrument. It changes none of the §2
 **before** any n=19/50/100 read: on gmk, `reports/nfl_props/` held only the two 2026-08-30
 reads when it was written (listed 2026-10-19T16:37Z). No regular-season paired read had been
 run there, so no read had yet been made with the defect.
+
+**2026-10-19 (how the first look is cut, decided BEFORE the first Kalshi paired read):** §2's
+checkpoints are "n = 19 / 50 / 100 game clusters", with looks "after weeks 3, 6". By
+2026-10-19 the season had passed week 6, and neither look had run; the scorer could only
+read every settled cluster at once. The operator chose, on 2026-10-19, verbatim:
+"First 19, then week 6 (Recommended)". So:
+
+- **The first look** (§4's primary STOP, "the FIRST Kalshi paired read (n = 19 game
+  clusters)") reads the **first 19 game clusters in kickoff order**:
+  `scripts/score_nfl_prop_history.py --first-n-clusters 19`.
+- **The week-6 look follows it as a separate read**: `--through-week 6`.
+
+How the cut works:
+- A game is a cluster when it has an eligible ladder in the primary T-2h read. Eligibility
+  needs a settled result to exist, never its value, so the cut reads no outcome.
+- Kickoff ties are broken by game_id.
+- The T-24h secondary read is cut to the same games.
+- A game inside the cut with no eligible ladder keeps its skip rows in the census. An
+  unplaceable (`no_kickoff`) row is kept and counted.
+- The cut is recorded in the payload (`cutoff`: the games, the last kickoff, and the rows
+  outside the cut).
+- The T-2h anchor is before kickoff, so no read inside the cut can see a later game.
+
+This decides which clusters a look reads, as §2 already numbers them. It changes no other
+§2-§4 mechanics. It is recorded before any paired read: on gmk, `reports/nfl_props/` held
+only the two 2026-08-30 reads (listed again 2026-10-19T18:09Z).
