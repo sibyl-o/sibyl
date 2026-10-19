@@ -153,3 +153,27 @@ def test_a_stale_outcomes_file_refuses_an_outcome_blind_run(tmp_path):
     assert rc == 2
     assert (tmp_path / "outcomes.jsonl").read_text() == "{}\n"
     assert db.calls == []
+
+
+def test_the_files_load_in_the_hunt_harness(tmp_path):
+    """The schema pin against e2's readers (scripts/hunt/run_spec.py, PR #2621). Skipped
+    until that script is in the tree, then it fails the moment either side renames a field."""
+    import pytest
+
+    run_spec = Path(__file__).resolve().parents[3] / "scripts" / "hunt" / "run_spec.py"
+    if not run_spec.exists():
+        pytest.skip("scripts/hunt/run_spec.py (the hunt harness, #2621) is not in this tree")
+    spec = importlib.util.spec_from_file_location("run_spec_pin", run_spec)
+    assert spec is not None and spec.loader is not None
+    rs = importlib.util.module_from_spec(spec)
+    sys.modules["run_spec_pin"] = rs
+    spec.loader.exec_module(rs)
+    _run(tmp_path, "--with-outcomes")
+    book = rs.load_book(tmp_path / "decisions.jsonl", tmp_path / "snapshots.jsonl")
+    outcomes = rs.load_outcomes(tmp_path / "outcomes.jsonl")
+    (decision,) = book.decisions
+    assert decision.cluster == "2026_06_WAS_SF"
+    assert set(decision.tickers) == set(outcomes)
+    assert all(
+        s.yes_ask_size == 9 and s.yes_bid_size == 7 for v in book.snapshots.values() for s in v
+    )
