@@ -37,9 +37,10 @@ _MONTH_MAP = {
     "DEC": 12,
 }
 
-# Kalshi team codes ≠ nflreadr codes for three clubs (verified 2026-08-29:
-# VALID_TEAMS has JAX/WAS/LA/LAR but NOT JAC/WSH). Accept Kalshi's codes here;
-# players.py maps to the DB form via team_for_db (Task 5 extends _TO_DB).
+# Kalshi PROP tickers spell Jacksonville JAC and the Rams LAR (not nflreadr's JAX/LA),
+# but Washington WAS, the nflreadr form (gmk 2026-10-19: 0 of 120 prop game_keys use WSH,
+# 7 use WAS). VALID_TEAMS already holds JAX/WAS/LA/LAR; JAC is added for Kalshi, and WSH
+# stays accepted defensively. players.py maps to the DB form via team_for_db.
 KALSHI_TEAM_CODES: frozenset[str] = VALID_TEAMS | frozenset({"JAC", "WSH"})
 
 _TICKER = re.compile(
