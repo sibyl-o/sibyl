@@ -224,19 +224,31 @@ read every settled cluster at once. The operator chose, on 2026-10-19, verbatim:
 - **The first look** (§4's primary STOP, "the FIRST Kalshi paired read (n = 19 game
   clusters)") reads the **first 19 game clusters in kickoff order**:
   `scripts/score_nfl_prop_history.py --first-n-clusters 19`.
-- **The week-6 look follows it as a separate read**: `--through-week 6`.
+- **The week-6 look follows it as a separate read**: `--through-week 6`. It reads every
+  cluster of weeks ≤ 6, with its n as recorded in `cutoff.n_clusters`. That is a calendar
+  cut, where §2 says "settled-game count controls, not the calendar".
+  - **OPEN, for the operator, to be ruled before the week-6 read runs:** does the week-6
+    read stand as §2's n = 50 checkpoint, or does n = 50 stay a separate
+    `--first-n-clusters 50` read?
+- The two options are mutually exclusive, and each takes a positive integer. Anything else
+  exits 2 before any read.
 
 How the cut works:
 - A game is a cluster when it has an eligible ladder in the primary T-2h read. Eligibility
   needs a settled result to exist, never its value, so the cut reads no outcome.
-- Kickoff ties are broken by game_id.
-- The T-24h secondary read is cut to the same games.
-- A game inside the cut with no eligible ladder keeps its skip rows in the census. An
-  unplaceable (`no_kickoff`) row is kept and counted.
-- The cut is recorded in the payload (`cutoff`: the games, the last kickoff, and the rows
-  outside the cut).
+- Clusters are taken in kickoff order; ties are broken by game_id.
+- The T-24h secondary read is cut to the primary read's clusters, plus its own census rows
+  inside the span.
+- A game inside the cut with no eligible ladder keeps its skip rows in the census; one past
+  the cut's last cluster is excluded and counted. An unplaceable (`no_kickoff`) row is kept
+  and counted.
+- The cut is recorded in the payload (`cutoff`): the games, the last kickoff, and the count
+  of rows outside the cut in each read.
+- The cut applies to the scored rows only. The runner's censuses (`snapshot_census`,
+  `anchor_census`, `crossed_rungs`, `scalar_void`) stay season-wide, and `cutoff` says so.
 - The T-2h anchor is before kickoff, so no read inside the cut can see a later game.
 
-This decides which clusters a look reads, as §2 already numbers them. It changes no other
-§2-§4 mechanics. It is recorded before any paired read: on gmk, `reports/nfl_props/` held
-only the two 2026-08-30 reads (listed again 2026-10-19T18:09Z).
+The first look's cut changes which clusters it reads and nothing else in §2-§4. The week-6
+look also changes how its checkpoint is reached (by calendar), which is the open question
+above. This entry is recorded before any paired read: on gmk, `reports/nfl_props/` held only
+the two 2026-08-30 reads (listed again 2026-10-19T18:09Z).

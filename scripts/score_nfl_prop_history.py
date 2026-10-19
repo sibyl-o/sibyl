@@ -795,6 +795,13 @@ def summarise(rows: list[Row], *, model: str = "empirical_player") -> Row:
     }
 
 
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be a positive integer, got {raw!r}")
+    return value
+
+
 def cut_to_clusters(
     primary: list[Row],
     secondary: list[Row],
@@ -812,7 +819,11 @@ def cut_to_clusters(
     kickoff are broken by game_id. The secondary (T-24h) read is cut to the primary read's
     games, so both anchors describe the same clusters. A game inside the cut with no
     eligible ladder keeps its skip and no_market rows, so the skip census covers the same
-    span; a row whose game cannot be placed (no_kickoff) is kept and counted unplaceable."""
+    span; a row whose game cannot be placed (no_kickoff) is kept and counted unplaceable.
+
+    The cut applies to the scored rows only: the runner's censuses (``snapshot_census``,
+    ``anchor_census``, ``crossed_rungs``, ``scalar_void``) stay season-wide, and the cutoff
+    record says so."""
     if first_n is None and through_week is None:
         return primary, secondary, None
     kickoff_of = {gid: ko for gid, ko in kick.values()}
@@ -856,8 +867,13 @@ def cut_to_clusters(
         "last_kickoff": None if edge is None else edge[0].isoformat(),
         "rows_outside_cutoff": len(primary) - len(kept),
         "unplaceable_rows": sum(1 for r in primary if game(r) is None),
+        "census_scope": (
+            "snapshot_census, anchor_census, crossed_rungs and scalar_void are season-wide, not cut"
+        ),
     }
-    return kept, [r for r in secondary if keep(r)], meta
+    kept2 = [r for r in secondary if keep(r)]
+    meta["secondary_rows_outside_cutoff"] = len(secondary) - len(kept2)
+    return kept, kept2, meta
 
 
 _SCALAR_SQL = """
@@ -1090,15 +1106,18 @@ def main() -> None:
     ap.add_argument("--label", default="preseason")
     ap.add_argument("--out", default=None)
     ap.add_argument("--market-source", choices=("kalshi", "sportsbook"), default="kalshi")
-    ap.add_argument(
+    # Two separate looks (prereg §5, 2026-10-19), never one: both together would be an
+    # unregistered third read, and a non-positive N would slice the read from the end.
+    cut = ap.add_mutually_exclusive_group()
+    cut.add_argument(
         "--first-n-clusters",
-        type=int,
+        type=_positive_int,
         default=None,
         help="read only the first N game clusters in kickoff order (prereg §5, 2026-10-19)",
     )
-    ap.add_argument(
+    cut.add_argument(
         "--through-week",
-        type=int,
+        type=_positive_int,
         default=None,
         help="read only the games of weeks <= W (prereg §5, 2026-10-19)",
     )

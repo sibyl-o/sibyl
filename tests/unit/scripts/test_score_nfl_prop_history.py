@@ -1346,7 +1346,7 @@ def test_fmt_ev_renders_none_as_unmeasured_and_floats_with_cents():
 _KICK0 = datetime(2026, 9, 13, 17, 0, tzinfo=UTC)
 
 
-def _cut_game(i: int, *, week: int | None = None, hours: float | None = None) -> tuple[str, str]:
+def _cut_game(i: int, *, week: int | None = None) -> tuple[str, str]:
     wk = week if week is not None else 1 + i // 16
     return f"2026_{wk:02d}_A{i:02d}_H{i:02d}", f"2026-K{i:02d}"
 
@@ -1523,3 +1523,85 @@ def test_main_without_a_cutoff_records_none(monkeypatch, tmp_path):
     with pytest.raises(SystemExit):
         mod.main()
     assert json.loads(out.read_text(), parse_constant=_no_constants)["cutoff"] is None
+
+
+def test_first_n_follows_kickoff_order_not_game_id_order():
+    """Real ids sort by week and team letters, not by kickoff: the lexically first game
+    here kicks off last, so the first 2 by kickoff are games 1 and 2."""
+    gid0 = _cut_game(0)[0]
+    kick = _cut_kick(3, **{gid0: 30})
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=2)
+    assert gid0 not in {r["game_id"] for r in kept}
+    assert meta["games"] == [_cut_game(1)[0], _cut_game(2)[0]]
+
+
+def test_a_census_only_game_after_the_edge_is_excluded_and_counted():
+    kick = _cut_kick(4)
+    (gk0, (g0, _)), (gk1, (g1, _)), (gk2, (g2, _)), (gk3, (g3, _)) = kick.items()
+    rows = [
+        _eligible(gk0, g0),
+        _eligible(gk1, g1),
+        {"game_key": gk2, "gsis_id": "x", "stat": "passing_yards", "skip": "no_box_score"},
+        _eligible(gk3, g3),
+    ]
+    kept, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=2)
+    assert mod.summarise(kept)["skips"] == {}
+    assert meta["rows_outside_cutoff"] == 2  # g2's skip row and g3's ladder
+
+
+def test_the_secondary_census_rows_follow_the_span():
+    kick = _cut_kick(3)
+    (gk0, (g0, _)), (gk1, (g1, _)), (gk2, (g2, _)) = kick.items()
+    primary = [_eligible(gk0, g0), _eligible(gk1, g1), _eligible(gk2, g2)]
+    skip = {"gsis_id": "x", "stat": "passing_yards", "skip": "no_anchor"}
+    secondary = [{**skip, "game_key": gk1}, {**skip, "game_key": gk2}]
+    _, kept2, meta = mod.cut_to_clusters(primary, secondary, kick, first_n=2)
+    assert [r["game_key"] for r in kept2] == [gk1]
+    assert meta["secondary_rows_outside_cutoff"] == 1
+
+
+def test_the_week_cut_keeps_a_census_only_game_at_the_end_of_its_last_week():
+    kick = _cut_kick(32)  # weeks 1 and 2, 16 games each
+    items = list(kick.items())
+    rows = [_eligible(gk, gid) for gk, (gid, _) in items[:31]]
+    last_gk = items[31][0]  # week 2's last game: census only, no later eligible game
+    rows.append(
+        {"game_key": last_gk, "gsis_id": "x", "stat": "passing_yards", "skip": "no_box_score"}
+    )
+    kept, _, _ = mod.cut_to_clusters(rows, [], kick, through_week=2)
+    assert mod.summarise(kept)["skips"] == {"no_box_score": 1}
+
+
+def test_the_payload_says_its_runner_censuses_are_season_wide():
+    kick = _cut_kick(2)
+    rows = [_eligible(gk, gid) for gk, (gid, _) in kick.items()]
+    _, _, meta = mod.cut_to_clusters(rows, [], kick, first_n=1)
+    assert meta["census_scope"] == (
+        "snapshot_census, anchor_census, crossed_rungs and scalar_void are season-wide, not cut"
+    )
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--first-n-clusters", "0"],
+        ["--first-n-clusters", "-1"],
+        ["--first-n-clusters", "x"],
+        ["--through-week", "0"],
+        ["--first-n-clusters", "19", "--through-week", "6"],
+    ],
+    ids=["n=0", "n=-1", "n=x", "week=0", "both"],
+)
+def test_an_invalid_cut_exits_2_before_reading(monkeypatch, tmp_path, extra):
+    calls = []
+    monkeypatch.setattr(
+        mod.SibylDatabase, "from_env", staticmethod(lambda *a, **k: calls.append(1))
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["score_nfl_prop_history.py", "--out", str(tmp_path / "x.json"), *extra]
+    )
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 2
+    assert calls == []
