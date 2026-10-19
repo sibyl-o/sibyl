@@ -196,3 +196,21 @@ are untouched by it.
 *(none — filling the §1 table at LOCK is the transition this document
 anticipates, not an amendment; amendments are changes to §2-§4 discovered
 after LOCK)*
+
+**2026-10-19 (instrument fix BEFORE the first Kalshi paired read, PR0 of the hunt plan):**
+the scorer's kickoff join (`scripts/score_nfl_prop_history.py::kickoff_index`) spelled
+Washington `WSH`, the odds writer's code (`teams.FULL_NAME_TO_CODE`). Kalshi's own tickers
+spell it `WAS` (e.g. `KXNFLPASSYDS-26OCT19WASSF-SFBPURDY13-175`; 0 of 120 distinct prop
+`game_key`s use `WSH`). So every Kalshi ladder of a Washington game was skipped as
+`no_kickoff`: **6 of 94** regular-season `game_key`s on gmk (2026-10-19, read-only SQL over
+`nfl_prop_ladder_snapshots` and `games`), all of them Washington games. A Washington game is
+now indexed under both spellings. Re-measured on the same rows: **94 of 94** regular-season
+Kalshi keys join, the sportsbook read's keys still join **142 of 142**, and **0** keys collide
+across games. Preseason stays **0 of 26** `game_key`s joinable, the structural gap §1 fill
+note 1 records (nflverse carries no preseason schedule); that is not changed here.
+
+This corrects a measurement defect in the instrument. It changes none of the §2-§4 mechanics
+(unit, cluster, anchors, eligibility, metric, bar, checkpoints, STOP rules). It is recorded
+**before** any n=19/50/100 read: on gmk, `reports/nfl_props/` held only the two 2026-08-30
+reads when it was written (listed 2026-10-19T16:37Z). No regular-season paired read had been
+run there, so no read had yet been made with the defect.
