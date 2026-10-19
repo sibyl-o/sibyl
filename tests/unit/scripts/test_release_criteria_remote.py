@@ -657,15 +657,20 @@ def _checker_repo_from_bytes(
     tmp_path: Path,
     data: bytes | dict[str, bytes],
     *,
-    sleep: int = 0,
     rc: int | dict[str, int] = 1,
     report: str | None = None,
+    hold: bool = False,
 ) -> Path:
     """A fake deploy whose checker writes ``data`` (or ``data[<domain>]``) to stderr byte
-    for byte, writes ``report`` (when given) to fd 3, sleeps ``sleep`` seconds and exits
-    ``rc`` (or ``rc[<domain>]``). It first writes its parent's pid to ``started-<domain>``
+    for byte, writes ``report`` (when given) to fd 3 and exits ``rc`` (or
+    ``rc[<domain>]``). It first writes its parent's pid to ``started-<domain>``
     (atomically), so a test can see which domains the loop reached and find the probe's
-    shell. The probe's own ``-c`` filter runs on the real interpreter."""
+    shell. The probe's own ``-c`` filter runs on the real interpreter.
+
+    With ``hold``, the checker first waits for ``release-<domain>``, so a test decides when
+    the domain in flight returns (#2617: the fixed ``sleep 1`` this replaced raced the test's
+    own latency under load). The 60 s cap is a hang guard only; a test always releases the
+    domains it expects to finish."""
     repo = tmp_path / "repo"
     python = repo / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
@@ -674,6 +679,10 @@ def _checker_repo_from_bytes(
     for d, r in (rc if isinstance(rc, dict) else {}).items():
         (tmp_path / f"rc-{d}").write_text(str(r))
     t = shlex.quote(str(tmp_path))
+    wait = (
+        f'i=0; while [ ! -e {t}/release-"$3" ] && [ $i -lt 1200 ]; '
+        "do sleep 0.05; i=$((i+1)); done\n"
+    )
     python.write_text(
         "#!/bin/sh\n"
         f'[ "$1" = "-c" ] && exec {shlex.quote(sys.executable)} "$@"\n'
@@ -682,8 +691,8 @@ def _checker_repo_from_bytes(
         f'f={t}/stderr-"$3".bin; [ -f "$f" ] || f={t}/stderr-_.bin\n'
         'cat "$f" >&2 2>/dev/null\n'
         + (f"printf '%s' {shlex.quote(report)} >&3\n" if report is not None else "")
-        + f"sleep {sleep}\n"
-        f'r=$(cat {t}/rc-"$3" 2>/dev/null) || r={rc if isinstance(rc, int) else 1}\n'
+        + (wait if hold else "")
+        + f'r=$(cat {t}/rc-"$3" 2>/dev/null) || r={rc if isinstance(rc, int) else 1}\n'
         'exit "$r"\n'
     )
     python.chmod(0o755)
@@ -1139,14 +1148,21 @@ def test_a_signalled_probe_fails_every_unreported_domain_through_check_r1(
     """A signal to the probe's shell mid-domain, through check_r1 itself: the domain in
     flight and every domain not yet reported read FAIL naming the signal (never SKIP, never
     PASS), a domain reported before the signal keeps its own row, the next domain never
-    starts, and the stderr temp file is removed."""
+    starts, and the stderr temp file is removed.
+
+    The window is event-gated, not timed (#2617): the earlier domains are released up front,
+    ``during`` only after the kill (bash runs the trap once that checker returns), and the
+    later domains never, so the signal lands in flight however long the ``ps`` walk takes."""
     import json
     import signal
 
-    repo = _checker_repo_from_bytes(tmp_path, b"", rc=0, report=json.dumps(_GOOD_REPORT), sleep=1)
+    repo = _checker_repo_from_bytes(tmp_path, b"", rc=0, report=json.dumps(_GOOD_REPORT), hold=True)
     scratch = tmp_path / "scratch"
     scratch.mkdir()
     domains = ["weather", "crypto", "mlb"]
+    cut = domains.index(during)
+    for d in domains[:cut]:
+        (tmp_path / f"release-{d}").touch()
     snippet = _check_r1_snippet(repo, _env_file(tmp_path, TMPDIR=str(scratch)), domains)
     proc = subprocess.Popen(
         ["bash", "-c", 'source "$0" --v11 --remote local\n' + snippet, str(_SCRIPT)],
@@ -1155,9 +1171,9 @@ def test_a_signalled_probe_fails_every_unreported_domain_through_check_r1(
     )  # fmt: skip
     shell = _probe_shell(_wait_for(tmp_path / f"started-{during}", proc))
     os.kill(shell, getattr(signal, f"SIG{sig}"))
+    (tmp_path / f"release-{during}").touch()
     out, err = proc.communicate(timeout=60)
     rows = _check_r1_rows(out, err, domains)
-    cut = domains.index(during)
     for d in domains[:cut]:
         assert rows[d] == _R1_PASS, rows
     for d in domains[cut:]:
@@ -1173,11 +1189,12 @@ def test_a_signalled_probe_fails_every_unreported_domain_through_check_r1(
 @pytest.mark.parametrize(("sig", "rc"), _SIGNALS)
 def test_a_signalled_probe_prints_its_fail_lines_and_exits_with_the_signals_code(tmp_path, sig, rc):
     """The probe alone: after the checker in flight returns, the trap prints one fixed
-    FAIL line per unreported domain, removes the temp file, and exits 128+signal."""
+    FAIL line per unreported domain, removes the temp file, and exits 128+signal. Weather
+    is released only after the signal and crypto never (#2617), so no timing is assumed."""
     import json
     import signal
 
-    repo = _checker_repo_from_bytes(tmp_path, (DISKFULL + "\n").encode(), sleep=1)
+    repo = _checker_repo_from_bytes(tmp_path, (DISKFULL + "\n").encode(), hold=True)
     probe = tmp_path / "probe.sh"
     probe.write_text(
         _sourced(
@@ -1196,6 +1213,7 @@ def test_a_signalled_probe_prints_its_fail_lines_and_exits_with_the_signals_code
     )  # fmt: skip
     _wait_for(tmp_path / "started-weather", proc)
     proc.send_signal(getattr(signal, f"SIG{sig}"))
+    (tmp_path / "release-weather").touch()
     out, err = proc.communicate(timeout=30)
     assert proc.returncode == rc, (proc.returncode, out, err)
     why = f"probe interrupted by signal {sig} (stderr withheld)"
