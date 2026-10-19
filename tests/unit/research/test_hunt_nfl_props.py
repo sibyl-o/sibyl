@@ -352,6 +352,28 @@ def test_only_regular_season_games_in_the_window_are_decided():
     assert [d["cluster"] for d in v.decisions] == [GAME_ID]
 
 
+def test_a_postseason_game_is_not_decided():
+    """2026's games table holds REG only today (272 of 272); nflverse adds WC/DIV/CON/SB
+    rows later, and the view is for the regular season the forward clock counts."""
+    v = _build(_anchor_ladder(), [_game() | {"game_type": "WC"}])
+    assert v.decisions == []
+    assert v.per_game == []
+
+
+@pytest.mark.parametrize(
+    ("since", "until", "decided"),
+    [
+        (KICK, None, True),  # since is inclusive
+        (KICK + timedelta(seconds=1), None, False),
+        (None, KICK + timedelta(seconds=1), True),
+        (None, KICK, False),  # until is exclusive
+    ],
+)
+def test_the_kickoff_window_is_closed_open(since, until, decided):
+    v = _build(_anchor_ladder(), since=since, until=until)
+    assert bool(v.decisions) is decided
+
+
 def test_the_washington_game_joins_through_the_pinned_kickoff_index():
     """PR0's spelling fix: the venue's WAS key joins (red if a copy maps WAS to WSH only)."""
     assert _kick(_game())[GAME_KEY] == (GAME_ID, KICK)
