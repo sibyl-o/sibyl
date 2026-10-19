@@ -4,8 +4,8 @@
 **Date:** 2026-10-19
 **Supersedes:** nothing. **Related:** ADR-021 (measurement-first), ADR-023 (falsification bar), ADR-026 (v1.1 readiness; the v1.2 amendment in #2600 defines the promotion bar this budget feeds), ADR-031 (assert against reality)
 
-> Operator decision, verbatim: "yes to error budget ADR"
-> (PLAN §10.3, relayed by the PM session on 2026-10-19; see Notes on provenance below.)
+> Operator decision, verbatim: "yes to NFL props ammendment, yes to error budget ADR"
+> (2026-10-19 11:42 EDT, in the PM session's transcript `38033ae2-1f0c-44a9-b2a9-790a205c7faf`; recorded in PLAN §12 as the answer to §10.3.)
 
 ## Context
 
@@ -128,5 +128,5 @@ Two facts from the same analysis shape this ADR:
 ## Notes on provenance
 
 - The rules restate PLAN §5 (statistical discipline) and §10.3 (the budget decision). The statistician repairs ("FAIL reveals the pass bit only", boundary nulls instead of shuffles) come from the 2026-10-19 panel consultation recorded beside PLAN.md.
-- The operator's acceptance quoted at the top was relayed by the PM session (tau) on 2026-10-19. The operator asked for this PR to be opened and reviewed by the PM.
+- The operator's acceptance is quoted at the top from the operator's message at 2026-10-19 11:42 EDT in the PM session (transcript `38033ae2-1f0c-44a9-b2a9-790a205c7faf`). The PM session recorded it verbatim in `.claude/handoff/2026-10-19/rsi_hunt/PLAN.md` §12 ("§10.3 Budget ADR: 'yes to error budget ADR'"). The same message accepted the NFL props amendment (§10.1), which ADR-032 does not cover. The operator also asked for this PR to be opened and reviewed by the PM, and the PM runs its panel.
 - Code citations were checked at origin/main `fc9e0a1e8`.
