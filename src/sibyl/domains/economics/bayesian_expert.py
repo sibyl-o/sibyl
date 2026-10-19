@@ -160,6 +160,24 @@ INDICATOR_MU_PLAUSIBLE_RANGE: dict[str, tuple[float, float]] = {
 }
 
 
+#: ``indicator -> target unit``: the quantity each per-indicator artifact was FIT on,
+#: read from the R trainer that produced it. ``EconomicsPredictionModel`` compares it
+#: with the unit the contract's series settles on (``venue_terms.SERIES_SETTLEMENT_UNIT``)
+#: and refuses to price on a mismatch. An artifact may declare its own ``target_unit``
+#: key, which wins; the v3 artifacts predate the key, so this table is their declaration.
+#:
+#: * CPI: ``train_economics_cpi.R:128-136`` computes ``y = (cpi_now / cpi_12m_ago - 1)
+#:   * 100``, i.e. YEAR-over-year percent. The KXCPI series settles MONTH-over-month.
+#: * GDP: QoQ seasonally-adjusted annual rate, percent (``train_economics_gdp.R``).
+#: * PAYROLLS: monthly change in nonfarm payrolls, thousands
+#:   (``train_economics_payrolls.R``).
+INDICATOR_TARGET_UNIT: dict[str, str] = {
+    "CPI": "cpi_yoy_pct",
+    "GDP": "gdp_qoq_saar_pct",
+    "PAYROLLS": "payrolls_mom_change_k",
+}
+
+
 def _clamp_prob(p: float, lo: float, hi: float, *, what: str) -> float:
     """Clamp a probability to [lo, hi], failing closed on NaN/inf.
 
@@ -222,6 +240,7 @@ class EconomicsBayesianExpert(BayesianExpert):
         regime_sigma_intercept_draws: list[np.ndarray] | None = None,
         is_distributional: bool = False,
         indicator: str = "",
+        target_unit: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -230,6 +249,10 @@ class EconomicsBayesianExpert(BayesianExpert):
         #: this expert's entry in :data:`INDICATOR_MU_PLAUSIBLE_RANGE` — without
         #: it the units of ``mu`` are unknown and no bound can be applied.
         self.indicator = (indicator or "").strip().upper()
+        #: The quantity this expert forecasts (see :data:`INDICATOR_TARGET_UNIT`).
+        #: None when neither the artifact nor the table declares one, which a
+        #: unit-declared series treats as a mismatch.
+        self.target_unit: str | None = target_unit or INDICATOR_TARGET_UNIT.get(self.indicator)
         self._regime_coef_draws = regime_coef_draws or []
         self._regime_intercept_draws = regime_intercept_draws or []
         self._transition_matrix = transition_matrix
@@ -646,6 +669,7 @@ class EconomicsBayesianExpert(BayesianExpert):
             # the bound — the exact "silently unbounded" failure the fallback in
             # ``load`` also guards.
             "indicator": self.indicator,
+            "target_unit": self.target_unit,
             "version": 2 if self._is_distributional else 1,
             "is_distributional": self._is_distributional,
             "n_draws": self._n_draws,
@@ -752,6 +776,7 @@ class EconomicsBayesianExpert(BayesianExpert):
             model_type=artifact.get("model_type", "stan_regime_switching"),
             domain="economics",
             indicator=indicator,
+            target_unit=artifact.get("target_unit"),
             n_draws=n_draws,
             feature_names=feature_names,
             regime_coef_draws=regime_coef_draws,

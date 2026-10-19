@@ -31,6 +31,23 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+class PredictionRefusedError(Exception):
+    """A model declines to price a contract it knows it cannot price correctly.
+
+    Raised from ``predict_full()`` (and so from ``predict()``) instead of returning a
+    probability. It means NO prediction exists for the contract, so a caller must
+    not substitute a default such as 0.5. That is why this is an exception and not a
+    ``should_trade=False`` dict: several callers read ``result.get("probability", 0.5)``
+    and ignore ``should_trade``, and a 0.5 is a price. The model logs the reason once
+    per contract, so a caller that catches this may stay quiet.
+    """
+
+    def __init__(self, contract_id: str, reason: str) -> None:
+        super().__init__(f"{contract_id}: {reason}")
+        self.contract_id = contract_id
+        self.reason = reason
+
+
 @dataclass
 class ContractMetadata:
     """Parsed metadata from a contract ID.

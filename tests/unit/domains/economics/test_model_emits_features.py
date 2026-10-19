@@ -60,7 +60,9 @@ def model():
 class TestFeaturesAreEmitted:
     @pytest.mark.parametrize(
         "indicator",
-        ["RATE_CUTS", "CPI", "GDP", "PAYROLLS", "FED_DECISION", "FED_COMBO", "CPI_MAX_YOY"],
+        # FED_DECISION gets no prediction at all (#2594), so it has no features to emit;
+        # the refusal is pinned in test_fail_closed_2593_2594.py.
+        ["RATE_CUTS", "CPI", "GDP", "PAYROLLS", "FED_COMBO", "CPI_MAX_YOY"],
     )
     def test_predict_full_emits_private_features_key(self, model, indicator):
         result = model.predict_full(
@@ -71,7 +73,8 @@ class TestFeaturesAreEmitted:
         assert result["_features"], "empty _features disables the gate check entirely"
 
     @pytest.mark.parametrize(
-        "indicator", ["RATE_CUTS", "CPI", "GDP", "PAYROLLS", "FED_DECISION", "CPI_MAX_YOY"]
+        "indicator",
+        ["RATE_CUTS", "CPI", "GDP", "PAYROLLS", "CPI_MAX_YOY"],  # FED_DECISION: #2594
     )
     def test_predict_full_emits_model_scoped_feature_names(self, model, indicator):
         result = model.predict_full(

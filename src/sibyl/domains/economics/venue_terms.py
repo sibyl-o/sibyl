@@ -43,6 +43,27 @@ PUBLISHED_DECIMALS: dict[str, int] = {"cpi": 1, "gdp": 1, "payrolls": 0}
 # Contract types whose ``-T{N}`` strike is the point N ("Exactly N"), not a tail.
 POINT_STRIKE_TYPES: frozenset[str] = frozenset({"rate_cuts"})
 
+# The quantity each SERIES settles on, as a target unit. A model must price a contract
+# only with paths that declare this same unit (``EconomicsPredictionModel`` refuses
+# otherwise). Only series whose settlement quantity was read from the venue's own terms
+# are listed; an unlisted series is not gated by unit.
+#
+# * ``KXCPI``: "increases by more than 0.2% (single-decimal) in October 2026", i.e. the
+#   month-over-month change in percent (stored ``venue_rules_primary`` for AUG and OCT
+#   T0.1/T0.2/T0.3; AUG finalized at expiration_value 0.4; ``configs/paper_economics.toml``
+#   labels the block "CPI MoM"; ``published_cpi_change`` computes this quantity).
+SERIES_SETTLEMENT_UNIT: dict[str, str] = {"KXCPI": "cpi_mom_pct"}
+
+
+def series_ticker(contract_id: str) -> str:
+    """The series part of a Kalshi ticker: ``KXCPI-26OCT-T0.2`` -> ``KXCPI``."""
+    return contract_id.strip().upper().split("-", 1)[0]
+
+
+def settlement_unit(contract_id: str) -> str | None:
+    """The unit the contract's series settles on, or None when it is not declared."""
+    return SERIES_SETTLEMENT_UNIT.get(series_ticker(contract_id))
+
 
 def published_value(contract_type: str, value: float) -> float:
     """``value`` rounded half-up to the precision the agency publishes.

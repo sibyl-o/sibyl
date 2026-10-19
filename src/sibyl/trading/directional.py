@@ -44,6 +44,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from sibyl.domains.base import PredictionRefusedError
 from sibyl.execution.trade_executor import CostModel
 from sibyl.learning.prob_convention import (
     ProbConvention,
@@ -53,7 +54,7 @@ from sibyl.learning.prob_convention import (
 )
 from sibyl.markets.base import MarketData, OrderBook, Position, Side
 from sibyl.trading.regime_tactics import RegimeExecutionTactics, RegimeTacticsConfig
-from sibyl.trading.signal import Signal
+from sibyl.trading.signal import REFUSED_FLATTEN_KEY, Signal
 from sibyl.trading.strategy import StrategyConfig, TradingStrategy
 
 if TYPE_CHECKING:
@@ -605,6 +606,10 @@ class DirectionalStrategy(TradingStrategy):
 
         # Prediction cache: cache_key → CachedPrediction (bounded by prediction_cache_max_entries)
         self._prediction_cache: dict[str, CachedPrediction] = {}
+        # contract -> when the model refused it. Held for prediction_cache_seconds,
+        # like a price, so a refused contract does not rebuild its prediction context
+        # (live FMP/FRED fetches) on every poll.
+        self._refused_at: dict[str, datetime] = {}
 
         # Context for models that need it (e.g. NFL week)
         self._context: dict[str, Any] = {}
@@ -766,6 +771,7 @@ class DirectionalStrategy(TradingStrategy):
         """
         if kwargs != self._context:
             self._prediction_cache.clear()
+            self._refused_at.clear()
             logger.info("Context changed to %s, cleared prediction cache", kwargs)
         self._context = kwargs
 
@@ -837,6 +843,15 @@ class DirectionalStrategy(TradingStrategy):
         # Get prediction via registry or legacy model
         prediction = self._get_prediction(contract_id)
         if prediction is None:
+            # A REFUSAL (not any other missing prediction) on a held contract closes
+            # it (#2593/#2594): the position was opened on a price for a different
+            # event, and with no prediction _check_exit below can never run.
+            # `_get_prediction` drops an expired refusal before it re-predicts, so an
+            # entry here is one this call just made or one still cached.
+            if contract_id in self._refused_at:
+                flatten = self._refused_flatten(contract_id, market_data, orderbook, positions)
+                if flatten is not None:
+                    return [flatten]
             return []
 
         # Skip signals on expired/zero/missing-confidence contracts
@@ -1686,6 +1701,87 @@ class DirectionalStrategy(TradingStrategy):
 
         return None
 
+    def _refused_flatten(
+        self,
+        contract_id: str,
+        market_data: MarketData,
+        orderbook: OrderBook | None,
+        positions: list[Position] | None,
+    ) -> Signal | None:
+        """The full exit of a held contract the model REFUSED to price (#2593/#2594).
+
+        One complement-side signal for the whole held quantity, tagged ``exit`` (so
+        PositionLimits' verified exit bypass and the executor's one-live-exit guard
+        treat it as a close) and ``refused_flatten``. Priced to TAKE: buying NO pays
+        ``100 - bid`` and buying YES pays the ask, the prices a paper fill crosses at,
+        so the close does not rest at a microprice the book never trades.
+
+        It carries no probability. ``model_prob=0.5`` and ``confidence=0.0`` are the
+        placeholders the Signal type requires; no forecast_prob or convention is
+        declared, and LiveTrader records none of it (no alpha_event_ledger row, no
+        signal-registry entry, no tournament rec; see ``is_refused_flatten``).
+
+        With no position, nothing. A remainder (a LiquidityGate scale-down or a
+        partial fill) is still held next cycle and gets its own exit then; while an
+        exit order is live the executor skips the duplicate.
+        """
+        if not self._config.enable_exits or not positions:
+            return None
+        held = next(
+            (p for p in positions if p.contract_id == contract_id and p.quantity > 0),
+            None,
+        )
+        if held is None or held.side not in (Side.YES, Side.NO):
+            return None
+
+        def _cents(value: int | None) -> int | None:
+            return value if value is not None and 1 <= value <= 99 else None
+
+        bid = _cents(orderbook.best_bid_cents if orderbook is not None else None)
+        ask = _cents(orderbook.best_ask_cents if orderbook is not None else None)
+        if bid is None:
+            bid = _cents(market_data.yes_bid_cents)
+        if ask is None:
+            ask = _cents(market_data.yes_ask_cents)
+
+        side = Side.NO if held.side == Side.YES else Side.YES
+        price: int | None
+        if side == Side.NO:
+            price = 100 - bid if bid is not None else None
+        else:
+            price = ask
+        if price is None:
+            market = self._get_market_price(market_data, orderbook)
+            # The fallback goes through the same 1..99 rule: a microprice that rounds
+            # to 0 or 100 would take at 100 cents. No signal; the exit retries next cycle.
+            price = None if market is None else _cents(100 - market if side == Side.NO else market)
+            if price is None:
+                logger.debug("%s: refused and held, but no 1..99 price to exit at", contract_id)
+                return None
+
+        logger.warning(
+            "REFUSED_FLATTEN contract=%s held=%s %d exit=%s %d @%d¢ (%s)",
+            contract_id,
+            held.side.value.upper(),
+            held.quantity,
+            side.value.upper(),
+            held.quantity,
+            price,
+            "#2593/#2594",
+        )
+        self._partial_exits.discard(contract_id)
+        return Signal(
+            contract_id=contract_id,
+            side=side,
+            quantity=held.quantity,
+            price_cents=price,
+            edge_cents=0,
+            model_prob=0.5,
+            confidence=0.0,
+            strategy=self.name,
+            metadata={"exit": True, REFUSED_FLATTEN_KEY: "#2593/#2594"},
+        )
+
     def _exit_signal(
         self,
         prediction: CachedPrediction,
@@ -1771,6 +1867,12 @@ class DirectionalStrategy(TradingStrategy):
             age = (datetime.now(UTC) - cached.predicted_at).total_seconds()
             if age < self._config.prediction_cache_seconds:
                 return cached
+        refused_at = self._refused_at.get(cache_key)
+        if refused_at is not None:
+            age = (datetime.now(UTC) - refused_at).total_seconds()
+            if age < self._config.prediction_cache_seconds:
+                return None
+            del self._refused_at[cache_key]
 
         # Try registry path first
         if self._registry is not None:
@@ -1901,6 +2003,10 @@ class DirectionalStrategy(TradingStrategy):
                 )
                 return pred
 
+            except PredictionRefusedError:
+                # No prediction exists for this contract; the model logged why once.
+                self._refused_at[cache_key] = datetime.now(UTC)
+                return None
             except Exception:
                 logger.exception("Prediction failed for %s", contract_id)
                 return None

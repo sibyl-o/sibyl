@@ -210,7 +210,9 @@ def _macro(n: int = 60) -> dict[str, pd.DataFrame]:
 @pytest.mark.parametrize(
     ("cid", "indicator", "cut"),
     [
-        ("KXCPI-26SEP-T0.2", "CPI", 0.25),
+        # KXCPI left this list with #2593: it settles on the MoM change and every CPI
+        # path is YoY, so the model refuses it before any cut-point is priced (the
+        # test below). pricing_threshold's CPI arithmetic is pinned on its own above.
         ("KXGDP-26OCT30-T1.5", "GDP", 1.55),
         ("KXPAYROLLS-26OCT-T50000", "PAYROLLS", 50.5),
     ],
@@ -226,6 +228,23 @@ def test_the_model_prices_the_shifted_cut_point(monkeypatch, cid, indicator, cut
     monkeypatch.setattr(model, "_predict_distribution", capture)
     model.predict(cid, _parse(cid), macro=_macro(), as_of=datetime(2026, 10, 1, tzinfo=UTC))
     assert seen == [(indicator, cut, "above")]
+
+
+def test_a_kxcpi_strike_never_reaches_a_pricing_path(monkeypatch):
+    from sibyl.domains.base import PredictionRefusedError
+
+    model = EconomicsPredictionModel()
+    seen: list[tuple] = []
+
+    def capture(indicator, features, threshold, direction):
+        seen.append((indicator, threshold, direction))
+        return 0.4
+
+    monkeypatch.setattr(model, "_predict_distribution", capture)
+    cid = "KXCPI-26SEP-T0.2"
+    with pytest.raises(PredictionRefusedError, match="settles=cpi_mom_pct"):
+        model.predict(cid, _parse(cid), macro=_macro(), as_of=datetime(2026, 10, 1, tzinfo=UTC))
+    assert seen == []
 
 
 def test_the_curated_list_carries_no_series_the_model_misprices():

@@ -72,8 +72,8 @@ def extractor() -> EconomicsFeatureExtractor:
 class TestEconomicsPipelineFlow:
     """End-to-end: parse → features → predict → verify schema."""
 
+    # KXCPI is not here: it gets no prediction (#2593, see test_kxcpi_gets_no_prediction).
     CONTRACT_IDS = [
-        "KXCPI-26FEB",
         "KXGDP-26Q1",
         "KXRATECUTCOUNT-26DEC31",
         "KXPAYROLLS-26FEB",
@@ -122,6 +122,23 @@ class TestEconomicsPipelineFlow:
         assert "indicator" in result
         assert isinstance(result["features"], dict)
         assert len(result["features"]) > 0
+
+    def test_kxcpi_gets_no_prediction(
+        self,
+        parser: EconomicsContractParser,
+        model: EconomicsPredictionModel,
+    ) -> None:
+        """KXCPI settles on the MoM change and every CPI path is YoY (#2593)."""
+        from sibyl.domains.base import PredictionRefusedError
+
+        contract_id = "KXCPI-26OCT-T0.2"
+        with pytest.raises(PredictionRefusedError):
+            model.predict_full(
+                contract_id,
+                parser.parse(contract_id),
+                macro=SAMPLE_MACRO,
+                as_of=datetime(2026, 10, 1, tzinfo=UTC),
+            )
 
 
 class TestEconomicsFeatureExtraction:
@@ -203,7 +220,7 @@ class TestEconomicsSettlementBusIntegration:
         model: EconomicsPredictionModel,
     ) -> None:
         """After predict(), features are cached for settlement-time updates."""
-        contract_id = "KXCPI-26FEB"
+        contract_id = "KXGDP-26OCT30-T2.0"  # KXCPI gets no prediction (#2593)
         metadata = parser.parse(contract_id)
 
         model.predict(

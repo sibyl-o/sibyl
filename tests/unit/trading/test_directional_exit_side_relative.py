@@ -335,7 +335,12 @@ async def test_a_no_exit_settles_through_the_real_publisher(tmp_path, monkeypatc
 def test_directional_builds_exit_signals_only_in_exit_signal():
     """Structural: the entry builds one Signal, _exit_signal builds the other, and every
     exit path calls _exit_signal. A fifth exit site constructing Signal() directly would
-    bypass the stamp and the side conversion."""
+    bypass the stamp and the side conversion.
+
+    The one named exception is ``_refused_flatten`` (#2593/#2594): the exit of a contract
+    the model REFUSED has no prediction, so there is nothing to stamp, and stamping one
+    is exactly what it must not do (test_refused_flatten_2593 pins that it declares no
+    forecast_prob and that LiveTrader records none)."""
     import ast
     from pathlib import Path
 
@@ -353,5 +358,5 @@ def test_directional_builds_exit_signals_only_in_exit_signal():
                 and getattr(node.func, "attr", None) == "_exit_signal"
             ):
                 exit_calls += 1
-    assert sorted(builders) == ["_exit_signal", "on_market_data"], builders
+    assert sorted(builders) == ["_exit_signal", "_refused_flatten", "on_market_data"], builders
     assert exit_calls == 4

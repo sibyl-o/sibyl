@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from sibyl.domains.base import PredictionRefusedError
 from sibyl.domains.economics.parser import EconomicsContractParser
 
 logger = logging.getLogger(__name__)
@@ -183,6 +184,10 @@ class EconomicsBacktester:
                 **context,
             )
             model_prob = prediction.get("probability", 0.5)
+        except PredictionRefusedError as e:
+            # The model has no correct price for this contract: no trade, not 0.5.
+            logger.debug("Prediction refused for %s: %s", event.contract_id, e.reason)
+            return None
         except Exception as e:
             logger.debug("Prediction failed for %s: %s", event.contract_id, e)
             model_prob = 0.5
