@@ -775,21 +775,21 @@ def run(
             # Transient skips (e.g. complete_failed) keep retrying.
             if outcome.skipped and not dry_run:
                 reason = outcome.skip_reason or "skipped"
-                # Capacity full: release THIS ticket back to the queue (no progress
-                # lost) and STOP the drain — nothing else can register until a slot
-                # frees (the weekly round runner's prune_underperformers). Use
-                # release(), NOT fail(retry=True): capacity is a not-our-fault stop,
-                # so it must not consume the retry budget. The #840 budget guard
-                # made fail(retry=True) dead-letter a ticket after _MAX_RETRIES, and
-                # this converter runs DAILY while slots only free WEEKLY — so the
-                # oldest convertible hypothesis was dead-lettered in ~3 days, before
-                # any slot freed (re-audit 2026-06-10). release() leaves retry_count
-                # untouched so the ticket waits indefinitely for a real slot.
+                # Capacity full (2026-10-19): mark THIS ticket's domain full for the
+                # rest of the drain, HOLD the ticket claimed (a release now would make
+                # it the oldest queued ticket again, re-claimed at once), refund the
+                # attempt to max_spawn (nothing was spawned), and CONTINUE with every
+                # other domain; the domain's later tickets are held without a
+                # registration attempt. Every hold is released in `finally` (a raise
+                # mid-drain included). Use release(), NOT fail(retry=True): capacity is
+                # a not-our-fault stop, so it must not consume the retry budget. The
+                # #840 budget guard made fail(retry=True) dead-letter a ticket after
+                # _MAX_RETRIES, and this converter runs DAILY while slots only free
+                # WEEKLY (the round runner's prune_underperformers) — so the oldest
+                # convertible hypothesis was dead-lettered in ~3 days, before any slot
+                # freed (re-audit 2026-06-10). release() leaves retry_count untouched so
+                # the ticket waits indefinitely for a real slot.
                 if reason.startswith("register_failed:max_active"):
-                    # Held to the end of the drain and released then (a release now
-                    # would make it the oldest queued ticket again, re-claimed next);
-                    # the drain goes on with every other domain, and the attempt is
-                    # refunded to max_spawn (nothing was spawned).
                     full_domains[domain] = full_domains.get(domain, 0) + 1
                     held_at_capacity.append(outcome.ticket_id)
                     outcomes.append(outcome)

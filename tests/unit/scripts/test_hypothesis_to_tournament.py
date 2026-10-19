@@ -1137,3 +1137,19 @@ def test_a_domain_that_fills_mid_drain_counts_only_its_skipped_tickets(monkeypat
     assert crypto_t.register_challenger.call_count == 2
     assert sorted(t for t, _ in q.released) == [2, 3]
     assert "crypto: 2 of 3 ticket(s) skipped, tournament at capacity" in caplog.text
+
+
+def test_mid_drain_exception_releases_capacity_holds():
+    """Adjudication r1 F6: a raise mid-drain still releases every capacity hold (the
+    release loop lives in ``finally``), and none is failed."""
+    t = _full_tournament()
+    q = _fake_queue()
+    q.claim_next.side_effect = [
+        _ticket(ticket_id=61, title="a", domain="crypto"),
+        _ticket(ticket_id=62, title="b", domain="crypto"),
+        RuntimeError("db hiccup"),
+    ]
+    with pytest.raises(RuntimeError):
+        mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
+    assert [tid for tid, _n in q.released] == [61, 62]
+    assert q.failed == []
