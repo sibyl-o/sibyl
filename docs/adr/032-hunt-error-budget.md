@@ -1,6 +1,6 @@
 # ADR-032: The hunt's error budget: one α per domain-window, charged before the read
 
-**Status:** Accepted (operator, 2026-10-19). Panel repairs from review round 1 are marked as such (Notes on provenance).
+**Status:** Accepted (operator, 2026-10-19). Panel repairs from review rounds 1 and 2 are marked as such (Notes on provenance).
 **Date:** 2026-10-19
 **Supersedes:** nothing. **Related:** ADR-021 (measurement-first), ADR-023 (falsification bar), ADR-026 (v1.1 readiness; the v1.2 amendment in #2600 defines the promotion bar this budget feeds), ADR-031 (assert against reality)
 
@@ -26,7 +26,14 @@ Two facts make this concrete:
 
   β_j = 0.05 · 6 / (π² j²)
 
-so β₁ = 0.0304, β₂ = 0.0076, β₃ = 0.0034, and Σ β_j ≤ 0.05. This alone carries the season guarantee, however many holdout windows are opened. It is valid under **arbitrary dependence** (online Bonferroni), because every spec reuses the same rows. *(Panel repair to PLAN §5; see Notes on provenance.)*
+so β₁ = 0.0304, β₂ = 0.0076, β₃ = 0.0034, and Σ₁..₁₀ β_j = 0.0471. **A domain-season's forward family retires after its 10th forward charge.** The tail of 0.0029 is forfeited, as for a window. This alone carries the season guarantee, however many holdout windows are opened. It is valid under **arbitrary dependence** (online Bonferroni), because every spec reuses the same rows. *(Panel repair to PLAN §5; see Notes on provenance.)*
+
+**Season identity.**
+- `season` is an **operator-recorded identifier** per domain, recorded together with that domain's season clock. It is never derived from a window id, and never equal to one.
+- At most one season per domain is open at a time.
+- A new season opens only by operator record, and only after the previous season's clock has passed.
+- For NFL, the season is the `games` season.
+- A forward charge whose `season` is not the domain's open season does not commit (fail-closed). A fresh season string therefore cannot restart j at β₁.
 
 **Validate schedule: selection.** Each domain's holdout window has a total false-pass budget **α_w = 0.05**. The *i*-th validate in that window is tested at
 
@@ -34,11 +41,13 @@ so β₁ = 0.0304, β₂ = 0.0076, β₃ = 0.0034, and Σ β_j ≤ 0.05. This al
 
 so α₁ = 0.0304, α₂ = 0.0076, α₃ = 0.0034, α₅ = 0.0012 and α₁₀ = 0.0003. A validate PASS is a **selection result, never a claim**: it decides which spec earns a forward look. The window's validates are family-wise bounded by Bonferroni (§9(c) states the arithmetic).
 
-**The live test.** It is a cluster bootstrap-t (not percentile) with B ≥ 10,000/α resamples at the charged level α. For a near-riskless rule (§6) it is instead a one-sided Clopper–Pearson bound on the wrong-direction rate. The cluster is the game (NFL) or series × target date (weather), and rows inside a cluster are summed. A weather event's cells are one exposure unit (`.claude/rules/kalshi-betting.md` rule 4). The payoff is `100·outcome − ask − kalshi_fee_cents(ask, size)/size − 1¢` at the spec's declared size, with the fill at the **next** snapshot's ask.
+**The live test.** It is a cluster bootstrap-t (not percentile) with B ≥ 10,000/α resamples at the charged level α. It is one-sided, with H₀: mean net payoff per cluster ≤ 0 in the spec's declared direction. For a near-riskless rule (§6) it is instead a one-sided Clopper–Pearson bound on the wrong-direction rate. The cluster is the game (NFL) or series × target date (weather), and rows inside a cluster are summed. A weather event's cells are one exposure unit (`.claude/rules/kalshi-betting.md` rule 4). The payoff is `100·outcome − ask − kalshi_fee_cents(ask, size)/size − 1¢` at the spec's declared size, with the fill at the **next** snapshot's ask.
 
 **Domains and dates.**
-- **The domain set is closed.** It is the eight project domains, as written in `research_verdicts.domain`. Adding a domain is an amendment to this ADR, so nobody can mint α by inventing a domain.
-- **Split dates per domain.** Each domain's TRAIN / holdout split is declared when the operator opens the window (§3), not per spec. A pass in one domain spends nothing in another, and dates are never shared across domains' windows.
+- **The domain set is closed.** It is exactly these eight `research_verdicts.domain` strings: `crypto`, `economics`, `equities`, `futures`, `mlb`, `nfl`, `nhl`, `weather`. The source is `VALID_DOMAINS` in `src/sibyl/cli/__init__.py:99` and `DOMAINS` in `src/sibyl/doctor/probes/state.py:66` at `fc9e0a1e8`; the two lists are identical.
+  - The column itself is unconstrained TEXT. The live table also holds `rstrat`, 117 R-strategy verdicts on gmk at 2026-10-19 17:1xZ, and that is **not** a hunt domain.
+  - The hunt writer refuses any other string. Adding a domain is an amendment to this ADR, so nobody can mint α by inventing a domain.
+- **Split dates per domain.** Each domain's TRAIN / holdout split is declared in the window's opening record (§3), not per spec. A pass in one domain spends nothing in another, and dates are never shared across domains' windows.
 
 **One validate per fingerprint.** The fingerprint is the canonical serialization (sorted-key JSON, formatting excluded) of every field that can change a trade: signal, side, size, fee model, filters, cluster key and window id. Any edit to one of those fields makes a new fingerprint, which is charged again. A formatting-only edit does not.
 
@@ -50,7 +59,16 @@ so α₁ = 0.0304, α₂ = 0.0076, α₃ = 0.0034, α₅ = 0.0012 and α₁₀ =
 - `hunt-charge:{domain}:{window}:{i}` for validates;
 - `hunt-fwd:{domain}:{season}:{j}` for forward looks.
 
-These rely on the existing `UNIQUE (idempotency_key)` constraint. A duplicate insert returns `None` from `insert_verdict_on`, meaning the slot is taken and the writer tries the next one. The test's α is read from the committed row, never from the writer's own count. The fingerprint-once rule and the 10-slot retirement are checked in the same transaction, which is SERIALIZABLE or holds an advisory lock on (domain, window).
+These rely on the existing `UNIQUE (idempotency_key)` constraint. A duplicate insert returns `None` from `insert_verdict_on`, meaning the slot is taken and the writer tries the next one. The test's α is read from the committed row, never from the writer's own count. The fingerprint-once rule and the 10-slot retirement are checked in the same transaction, which is SERIALIZABLE or holds an advisory lock: on (domain, window) for validates, and on (domain, season) for forward looks.
+
+**The freeze order (normative).**
+1. Under the lock, take the candidate slot: the next *i*, or the next *j*.
+2. Compute n and run §6 and §9(d) at that slot's level. A pre-computed result may be reused only if it was computed for that same level.
+3. If the spec is refused, no charge row is written and the slot is not consumed.
+4. If the spec is admitted, the charge commits in the same transaction.
+5. If the slot collides, go back to step 1 with the next slot.
+
+For any forward look, "freeze" means its registration, and the level is β_j. A spec that passed validate is **re-sized at β_j and re-checked against §6 at registration**. If it is undecidable at that level, it is refused and no charge is written.
 
 **Strict writes, fail-closed reads.** The existing `research_verdicts` paths are fail-soft by design:
 - `write_verdict` logs and returns `None` on a ledger error (`src/sibyl/research/verdicts.py` module docstring);
@@ -60,13 +78,18 @@ A budget computed through either path would read "0 spent" on a database error a
 - charges are written only through the strict `insert_verdict_on` (`verdicts.py:209`, "NOT fail-soft: any error raises");
 - the budget read is **fail-closed**: an unreadable ledger means no validate and no forward look, never "0 spent".
 
-**The holdout firewall.** The operator declares a window's holdout date range when opening it. Any read of rows in that range outside a charged validate is a violation. It retires the window as ABANDONED with `reason_code = 'HOLDOUT_EXPOSED'`, and the window's α is not refunded. Screens and the harness apply a TRAIN-only date predicate. Enforcing this with a database role, for humans and agents with psql access, is a deferred infrastructure follow-up.
+**The holdout firewall.**
+- The operator declares a window's holdout date range when opening it.
+- Any read of rows in that range outside a charged validate is a violation. It retires the window as ABANDONED with `reason_code = 'HOLDOUT_EXPOSED'`, and the window's α is not refunded.
+- At window open, the holdout range must be disjoint from every date already read by a committed charge. While a window is open, no forward look reads a row in its holdout range. This is checked at window open and again at charge time.
+- Screens and the harness apply a TRAIN-only date predicate.
+- Enforcing this with a database role, for humans and agents with psql access, is a deferred infrastructure follow-up.
 
 ### 3. Windows: opened by the operator, retired after 10 validates or the first PASS
 
 **Opening.** The operator opens each window and records:
-- its date range (`bar.window = {start, end}` on every charge row);
-- the domain's season clock, which is set once per domain-season at window open.
+- its holdout date range, which is the TRAIN/holdout split (`bar.window = {start, end}` on every charge row);
+- the domain's season and season clock (§1). These are recorded once per domain-season: the first window of a season records them, and later windows reuse them.
 
 A window's range must be disjoint from, and later than, every prior window in the domain. This is checked at charge time.
 
@@ -74,21 +97,27 @@ A window's range must be disjoint from, and later than, every prior window in th
 
 ### 4. Every non-PASS reveals one bit
 
-**One value.** Every non-PASS hunt outcome is reported as **one value with one `reason_code`**: FAIL, INSUFFICIENT, a crash, or a forward shortfall. No lower bound, effect estimate, n or per-cluster detail is stored on a non-PASS row, in any column. Runtime and B are not reported either. These details are revealed only on PASS.
+**One value.** Every non-PASS hunt result is written and shown as **one indistinguishable value**: the same `outcome` and the same `reason_code`. This covers a FAIL, an INSUFFICIENT, a crash and a forward shortfall alike.
+- The cause is not stored on the row.
+- The cause is not shown to any hunt-facing reader (the proposer, the agents, the dashboard, `recent_failures`) before the window retires. A post-retirement audit recomputes it from the frozen spec.
+- No lower bound, effect estimate, n or per-cluster detail is stored on a non-PASS row, in any column. Runtime and B are not reported either. These details are revealed only on PASS.
+
+The cost is debugging. A crash looks like a FAIL until the window retires. The deliberate price is that an INSUFFICIENT, or a crash on an empty filter, can depend on the holdout rows, so a distinct code would be a second data-dependent bit.
 
 **Where the bit flows.** It applies everywhere a result flows: the proposer, the agents, the operator's dashboard, and **the archive itself**. `recent_failures` (`verdicts.py:390-404`) hands `outcome`, `reason_code` and `stage` per failed fingerprint to the weekly synthesis, which proposes ideas, so that reader sees only the one value. Audit after retirement recomputes from the frozen spec.
 
-**Why one bit makes the union bound exact.** A window retires at its first PASS, so the only history in which the proposer chooses the *i*-th spec is the one in which all *i* − 1 earlier bits were FAIL. The *i*-th spec is therefore a function of the proposer's strategy, not of the holdout data. Adaptive re-specification cannot raise the error rate, *provided* nothing but the bit leaks. That proviso is why this section is normative.
+**Why one bit makes the union bound exact.** A window retires at its first PASS, so the only history in which the proposer chooses the *i*-th spec is the one in which all *i* − 1 earlier outcomes were the single non-PASS value. The *i*-th spec is therefore a function of the proposer's strategy, not of the holdout data. Adaptive re-specification cannot raise the error rate, *provided* nothing but the bit leaks. That proviso is why this section is normative.
 
 ### 5. The forward look: one fixed look at β_j
 
 A spec that passes validate, or a forward-only spec (one whose data has already been seen, so it skips validate), gets one fixed forward look:
 
-- it is charged β_j at registration (§2);
-- n is fixed **at freeze**, from the spec's `detectable_effect` table at the committed level, never from the in-sample effect, because a winner-selected effect is biased upward;
+- it is charged β_j at registration, which is its freeze (§2);
+- n is fixed **at freeze**, from the spec's `detectable_effect` table at the forward charge's β_j, never from the in-sample effect, because a winner-selected effect is biased upward. A spec that passed validate is re-sized at β_j and re-checked against §6, not carried over at its α_i;
 - a forward-only spec's **single** test is this look at β_j;
-- a failed forward look is final;
-- if n has not accrued by the domain's season clock, the look records INSUFFICIENT. That is the same one value as a FAIL (§4). The β_j is spent and the look is never rerun.
+- a failed forward look is final. There is one forward look per fingerprint per (domain, season), and the forward fingerprint excludes the window id. A re-registration with a changed fingerprint is a new, charged look;
+- if n has not accrued by the domain's season clock, the look records the single non-PASS value (§4). The β_j is spent and the look is never rerun;
+- a validate-PASS spec whose domain-season forward family has retired (§1) gets no forward look and no charge. It is recorded as `ABANDONED`, `reason_code = 'FORWARD_FAMILY_RETIRED'`.
 
 ### 6. A spec with no decidable n is refused at freeze
 
@@ -99,7 +128,10 @@ The refusal is mechanical, and the freeze check is **the only door**. A table th
 - **The spec declares a target effect, and the target is capped twice.**
   - *Plausibility:* target ≤ min(5¢ per contract, 0.5 × the TRAIN estimate). The estimate is computed on TRAIN only, and the target is never the winner-selected effect.
   - *Feasibility:* target ≤ the contract's maximum net margin, 100 − p − fee − 1 for a buy at p. A rule whose margin cannot carry the target (a 96–99¢ NO cannot carry 5¢) is a near-riskless rule and uses the Clopper–Pearson n instead.
-- **n is counted forward from freeze.** Only unseen units that accrue after the charge count. Data already seen, by anyone, never counts toward a decidable n.
+- **n counts only unseen units.**
+  - For a validate, n counts the unseen units inside the window's holdout range. Those rows exist at freeze and are unseen because of the firewall (§2).
+  - For a forward look, n counts the units that accrue after its charge, up to the season clock.
+  - Data already seen, by anyone, never counts toward a decidable n.
 - **The season clock is per domain and comes from a recorded source.** For NFL it is the latest scheduled kickoff in `games`. For any other domain it is the date the operator recorded at window open (§3).
 - **The cluster floor applies:** a claim needs at least 50 independent units, even when the normal-approximation n is smaller.
 - The spec is refused if n(target, committed α) exceeds the forward units available by the season clock.
@@ -124,13 +156,14 @@ Implementation note (the schema was checked at origin/main `fc9e0a1e8`):
 - `subject_kind` and `stage` are both `TEXT NOT NULL` with no CHECK (063 lines 53 and 61). The only later migration that mentions the table is 072, and only in prose. So `'hunt_spec'` and the charge stages need no migration.
 - There is one writer constant, `subject_kind = 'hunt_spec'`, and the ledger filters on that literal exactly. A test asserts that no other hunt-like `subject_kind` exists (`ILIKE '%hunt%'`).
 - `outcome` **is** constrained to `PASS | FAIL | INSUFFICIENT | ABANDONED`, and a charge has no outcome yet.
-  - **Default encoding:** the charge is its own row, with `stage IN ('validate_charge', 'forward_charge')`, `outcome = 'INSUFFICIENT'`, `reason_code = 'BUDGET_CHARGED_PRE_READ'`, and `bar` holding `{alpha, slot, window}`.
+  - **Default encoding:** the charge is its own row, with `stage IN ('validate_charge', 'forward_charge')`, `outcome = 'INSUFFICIENT'` and `reason_code = 'BUDGET_CHARGED_PRE_READ'`. Its `bar` holds `{alpha, slot, window}` on a validate charge and `{alpha, slot, season}` on a forward charge.
   - The result is a second row (`stage = 'validate'` or `'forward'`) whose `reason_detail.charge_verdict_id` points at the charge.
   - A migration that adds `'CHARGED'` to the CHECK is an implementation choice.
 - These invariants hold under either encoding:
   - the ledger counts rows by `stage IN ('validate_charge', 'forward_charge')`;
   - every other outcome count and reader excludes the charge stages. Today `recent_failures` / `_SELECT_FAILURES` (`verdicts.py:390`) read by outcome;
-  - a charge row is never retryable.
+  - a charge row is never retryable;
+  - **a PASS binds to its charge.** A result row promotes only if `reason_detail.charge_verdict_id` names a committed charge row of the same fingerprint, and the test used that row's `bar.alpha`. Otherwise the row is a protocol violation, never a promotion.
 
 ### 9. The machinery is calibrated before any result counts
 
@@ -142,20 +175,25 @@ No hunt result counts until these controls pass on the current code:
   - Null outcomes are *boundary nulls*: Bernoulli(p\*), with p\* set so the net EV is exactly 0, plus a shared game- or date-level latent factor. Shuffled verdicts and permuted signals are not used, because both manufacture or suppress fake edges in the tails.
   - At every level α that a window or forward family charges, the check runs **reps = max(2000, ⌈2000/α⌉)** boundary-null replications at the spec's declared n, using the live validator's own B.
   - It passes if the observed size is ≤ **α · (1 + 2/√2000)**, i.e. α plus two standard errors at that rep count.
-  - A result charged at α_i or β_j counts only after the check has passed at that level. It may be computed lazily.
+  - A result charged at α_i or β_j counts only after the check has passed at that level **and at the spec's declared n**, using the same test statistic, B, cluster key and payoff. The cache key is therefore (α, n, B, cluster definition, payoff), never α alone. A pass at one (α, n) does not certify another, unless PR1 argues why it does under the cheaper-check clause below. The check may be computed lazily.
   - The check at 0.05 is a smoke test, not a certificate. 0.05 is never a charged level, and bootstrap-t distortion grows in the tail, so a pass at α₁ does not certify α₃.
-  - The window is bounded family-wise by Bonferroni: Σ₁..₁₀ α_i · (1 + 2/√2000) = 0.0471 × 1.0447 = **0.0492 ≤ 0.05**. The forward family is bounded the same way.
+  - The window is bounded family-wise by Bonferroni: Σ₁..₁₀ α_i · (1 + 2/√2000) = 0.0471 × 1.0447 = **0.0492 ≤ 0.05**.
+  - The forward family, capped at 10 charges (§1), is bounded the same way: Σ₁..₁₀ β_j · (1 + 2/√2000) = **0.0492 ≤ 0.05**. Without the cap it would be 0.05 × 1.0447 = 0.0522.
+  - Both bounds treat a passing check's tolerance as the test's size. The check is a Monte Carlo acceptance rule, not a proof of the true size.
   - This ratifies the PR1 harness design, which **replaces** PLAN §5(c)'s replicated-window simulation. That simulation cannot certify 0.05 in either direction: with 200 window replications, a procedure whose true FWER is 0.05 fails it about 44% of the time.
   - A cheaper sufficient check for the tail levels is allowed if PR1 argues why it suffices: for example, null p-value uniformity on [0, α₁] at the declared n. At α₃ the plain rule is 592,177 reps, each containing a bootstrap.
-- **(d) Planted edge, the simulation twin of §6.** The spec's own capped target effect, planted at its declared n, is recovered in ≥ 80% of replications at the committed α. If it is not, the spec is refused at freeze. A separate machinery-wide planted check, at a calibration n that the harness chooses, may also run, and it blocks all results rather than one spec.
+- **(d) Planted edge, the simulation twin of §6.** The spec's own capped target effect, planted at its declared n, is recovered in ≥ 80% of replications at the candidate slot's level. If it is not, the spec is refused at freeze, with no charge written (§2).
+  - §9(d) uses the live test of §1: the same statistic, B, cluster key and payoff.
+  - For a **perfect-rule (Clopper–Pearson) admission**, §9(d) instead plants a 0-failure rule at the declared n and requires it to pass. Its power at p_alt is disclosed (§6), not gated. §9(d) therefore never refuses what §6 admits.
+  - A separate machinery-wide planted check, at a calibration n that the harness chooses, may also run. It blocks all results, not one spec.
 
 ## Power: what the budget can and cannot decide (snapshot, 2026-10-19)
 
 A power analysis was run on 2026-10-19 against gmk with read-only SELECTs and verified by an independent re-computation. The full tables, queries and scripts are in the handoff folder `.claude/handoff/2026-10-19/power/` (`POWER.md`), outside the repo.
 
-**This is a dated snapshot, not a rule.** The freeze check (§6), evaluated at freeze against `games` or the recorded clock, is the only door. The "about 10-21" in the H3 row, for example, is decided by that check, not by this table.
+**This is a dated snapshot, not a rule.** The freeze check (§6), evaluated at freeze against `games` or the recorded clock, is the only door. For example, the "knife-edge" verdict in the H3 ≥ 3-ladders row means admission only if the clock starts by about 10-21, and the freeze check decides it, not this table.
 
-Key results, at α₁ = β₁ = 0.0304 and 80% power, counting forward units only. A row's verdict holds as the first charge in its family. At the second slot (0.0076) the required n roughly doubles.
+Key results, at α₁ = β₁ = 0.0304 and 80% power, counting forward units only. A row's verdict holds as the first charge in its family. At the second slot (0.0076) the required n grows by about half: 125 → 180 for H4 one-cell, a ratio of ≈ 1.44. The normal-approximation ratio is (2.43 + 0.84)² / (1.875 + 0.84)² ≈ 1.45, and Clopper–Pearson gives ln 0.0076 / ln 0.0304 ≈ 1.40.
 
 | Row (PLAN §7) | Unit | Needed for its target | Available by season end | Under §6 |
 |---|---|---|---|---|
@@ -178,6 +216,7 @@ Since the snapshot was taken, H1 has been killed on its own evidence: 0 of 50 la
 
 - **Most statistical cells will be refused at freeze this season.** That is the intended effect: the budget is spent only where a PASS is possible. The ideas still go to the graveyard, with their detectable-effect table as the reason.
 - **Slot order matters.** α₁ and β₁ are each 61% of their budget, and slots are first-come at freeze. Which specs are admissible therefore depends on the order in which they are frozen, and a second NFL forward look in a season runs at 0.0076, so it will usually be refused.
+- **Each domain-season gets at most 10 forward looks.** The forward family retires at its 10th charge, and the 0.0029 tail is forfeited. A validate-PASS spec that arrives after that is recorded as `FORWARD_FAMILY_RETIRED`, with no charge. In practice the cap never binds before α runs out: at β₁₁ ≈ 0.00025, no row in the power table is decidable.
 - **The cheap path is structural.** Zero-α SQL kills (crossed rungs, partition sums) and perfect-rule Clopper–Pearson admissions are what this budget can afford, and the hunt should rank them first.
 - **A non-PASS teaches the proposer almost nothing,** by design. Ideas have to come from mechanism and data packets, not from holdout feedback.
 - **Windows are a scarce, dated resource,** opened by the operator. Running out of α is a real outcome recorded in the ledger, not something to work around.
@@ -190,5 +229,18 @@ Since the snapshot was taken, H1 has been killed on its own evidence: 0 of 50 la
   - **β_j replaces the forward rule.** PLAN §5 tested the forward look at 0.05 / survivors, which does not sum to a bounded family under any reading (e.g. 0.05·H_J cumulatively).
   - **The per-test size check (§9(c)) replaces the replicated-window simulation.** It matches the PR1 harness rules.
   - **The other repairs:** charge at freeze with atomic slots, strict writes and fail-closed reads, the holdout firewall, one value for every non-PASS, the closed domain set and operator-opened windows, the canonical fingerprint, K = charged specs, and the 0.5 × TRAIN shrinkage.
+- **Repairs from round 2** (`.claude/handoff/2026-10-19/adr032/ADJUDICATION_r2.md`) are also panel repairs, not operator decisions:
+  - the forward family is capped at 10 charges per (domain, season), because Σ_{j≥1} β_j × 1.0447 = 0.0522 > 0.05 uncapped;
+  - season identity is operator-recorded and fail-closed;
+  - every non-PASS collapses to one value;
+  - §9(d) twins the live test, and perfect-rule specs plant a 0-failure rule;
+  - the freeze order runs §6 and §9(d) before the charge, and re-sizes at β_j;
+  - the size-check key is (α, n, B, cluster, payoff);
+  - holdout ranges are disjoint from forward spans;
+  - n counts validate units separately from forward units;
+  - the null hypothesis is stated;
+  - forward finality is per (domain, season);
+  - a PASS binds to its charge;
+  - the eight domain strings are listed.
 - **The statistician repairs** ("FAIL reveals the pass bit only", boundary nulls instead of shuffles) come from the 2026-10-19 panel consultation recorded beside PLAN.md.
 - **Code citations** were checked at origin/main `fc9e0a1e8`.
