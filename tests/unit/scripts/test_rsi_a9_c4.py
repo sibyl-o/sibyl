@@ -1700,8 +1700,11 @@ def test_the_registered_catalog_sha_is_this_trees_catalog():
     """The pin is only a pin if it matches the file the A7 freeze record
     signed. The full digest lives in ``DRAFT-2026-08-21-instrument-lane-
     amendment-a7.md``; the A9 prereg cites its ``de1e0718…`` prefix."""
-    assert drv.A7_CATALOG_SHA256.startswith("de1e0718")
+    assert drv.A7_CATALOG_SHA256_FREEZE_RECORD.startswith("de1e0718")
     assert len(drv.A7_CATALOG_SHA256) == 64
+    # re-recorded 2026-10-19 (claude_cli.py auth fix): the live pin moved off
+    # the freeze record's value, and only by a deliberate edit to this pin
+    assert drv.A7_CATALOG_SHA256 != drv.A7_CATALOG_SHA256_FREEZE_RECORD
     assert drv.sha256_file(drv.repo_root() / drv.A7_CATALOG_REL) == drv.A7_CATALOG_SHA256
     assert drv.A7_CATALOG_REL not in {
         **drv.a7_driver().FROZEN_HASHES,

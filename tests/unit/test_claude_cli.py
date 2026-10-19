@@ -16,7 +16,7 @@ from datetime import datetime as _dt
 
 import pytest
 
-from sibyl.claude_cli import Anthropic, ClaudeCliClient
+from sibyl.claude_cli import Anthropic, ClaudeCliAuthError, ClaudeCliClient
 
 
 class _FakePopen:
@@ -106,7 +106,8 @@ class TestClaudeCliClient:
         )
 
         env = captured["env"]
-        # Only PATH, HOME, TERM reach the CLI subprocess.
+        # Trading secrets never reach the CLI subprocess (the exact allowlist
+        # is pinned in TestSubprocessEnvAllowlist below).
         assert "ALPACA_API_KEY" not in env
         assert "KALSHI_PRIVATE_KEY" not in env
         assert "SLACK_WEBHOOK_URL" not in env
@@ -705,3 +706,184 @@ class TestBareMode:
     def test_default_cwd_is_inherited_not_forced(self, monkeypatch):
         cap = self._capture(monkeypatch)
         assert cap["kw"].get("cwd") is None
+
+
+# ── subprocess env allowlist: the CLI's own credential passes, nothing else ──
+#
+# 2026-10-19 (digest 401): the allowlist was {PATH, HOME, TERM}, so the
+# CLAUDE_CODE_OAUTH_TOKEN in /etc/sibyl/env never reached the CLI and it fell
+# back to ~/.claude/.credentials.json, which expired 2026-09-13. Every
+# claude_cli caller on gmk (supervisor digest, verdict shepherd) 401'd. The
+# token is the CLI's own subscription credential; the API-key names stay OUT
+# (they would bill the per-call API), as does every other secret.
+
+_TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+_API_KEY_NAMES = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_API_KEY")
+
+
+def _captured_env(monkeypatch, *, bare: bool = False) -> dict[str, str]:
+    fake = _FakePopen(stdout='{"type":"result","result":"ok","usage":{}}')
+    captured: dict[str, dict[str, str]] = {}
+
+    def fake_popen(cmd, **kwargs):
+        captured["env"] = kwargs.get("env")
+        return fake
+
+    monkeypatch.setattr("subprocess.Popen", fake_popen)
+    ClaudeCliClient(bare=bare).messages.create(
+        model="x", max_tokens=10, messages=[{"role": "user", "content": "hi"}]
+    )
+    return captured["env"]
+
+
+class TestSubprocessEnvAllowlist:
+    def test_oauth_token_reaches_the_cli(self, monkeypatch):
+        monkeypatch.setenv(_TOKEN, "sk-ant-oat01-test-token")
+        env = _captured_env(monkeypatch)
+        assert env.get(_TOKEN) == "sk-ant-oat01-test-token"
+
+    def test_oauth_token_reaches_the_cli_in_bare_mode(self, monkeypatch):
+        monkeypatch.setenv(_TOKEN, "sk-ant-oat01-test-token")
+        env = _captured_env(monkeypatch, bare=True)
+        assert env.get(_TOKEN) == "sk-ant-oat01-test-token"
+        assert env.get("CLAUDE_CODE_DISABLE_AUTO_MEMORY") == "1"
+
+    def test_api_key_names_never_reach_the_cli(self, monkeypatch):
+        """Must-SURVIVE control: the token pass-through is not a widening."""
+        monkeypatch.setenv(_TOKEN, "tok")
+        for name in _API_KEY_NAMES:
+            monkeypatch.setenv(name, f"secret-{name}")
+        env = _captured_env(monkeypatch)
+        for name in _API_KEY_NAMES:
+            assert name not in env, name
+
+    def test_exact_key_set_with_token(self, monkeypatch):
+        """An exact set, not a membership check: any added name is a leak.
+        Neighbouring credential names the CLI also reads stay out."""
+        monkeypatch.setenv(_TOKEN, "tok")
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "3")
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/elsewhere")
+        monkeypatch.setenv("ALPACA_API_KEY", "secret-alpaca")
+        monkeypatch.setenv("KALSHI_PRIVATE_KEY", "secret-kalshi")
+        assert set(_captured_env(monkeypatch)) == {"PATH", "HOME", "TERM", _TOKEN}
+        assert set(_captured_env(monkeypatch, bare=True)) == {
+            "PATH",
+            "HOME",
+            "TERM",
+            _TOKEN,
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        }
+
+    def test_path_home_term_unchanged(self, monkeypatch):
+        monkeypatch.setenv("PATH", "/opt/x/bin:/usr/bin")
+        monkeypatch.setenv("HOME", "/home/someone")
+        monkeypatch.setenv("TERM", "xterm-256color")
+        for token in (None, "tok"):
+            if token is None:
+                monkeypatch.delenv(_TOKEN, raising=False)
+            else:
+                monkeypatch.setenv(_TOKEN, token)
+            env = _captured_env(monkeypatch)
+            assert env["PATH"] == "/opt/x/bin:/usr/bin"
+            assert env["HOME"] == "/home/someone"
+            assert env["TERM"] == "dumb"
+
+    def test_path_default_when_unset(self, monkeypatch):
+        monkeypatch.delenv("PATH", raising=False)
+        monkeypatch.delenv("HOME", raising=False)
+        env = _captured_env(monkeypatch)
+        assert env["PATH"] == "/usr/local/bin:/usr/bin:/bin"
+        assert env["HOME"] == ""
+
+    @pytest.mark.parametrize("value", [None, ""])
+    def test_missing_or_empty_token_adds_nothing(self, monkeypatch, value):
+        if value is None:
+            monkeypatch.delenv(_TOKEN, raising=False)
+        else:
+            monkeypatch.setenv(_TOKEN, value)
+        assert set(_captured_env(monkeypatch)) == {"PATH", "HOME", "TERM"}
+        assert set(_captured_env(monkeypatch, bare=True)) == {
+            "PATH",
+            "HOME",
+            "TERM",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+        }
+
+
+# ── auth failures are typed, so a silent-fallback caller can surface them ──
+
+_ENVELOPE_401 = (
+    '{"type":"result","subtype":"success","is_error":true,"api_error_status":401,'
+    '"result":"Failed to authenticate. API Error: 401 OAuth access token has expired",'
+    '"usage":{}}'
+)
+
+
+class TestAuthErrorTyping:
+    @pytest.mark.parametrize("rc", [1, 0])
+    def test_a_401_envelope_raises_the_auth_error(self, monkeypatch, rc):
+        fake = _FakePopen(returncode=rc, stdout=_ENVELOPE_401)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(ClaudeCliAuthError) as exc:
+            _create(ClaudeCliClient())
+        assert isinstance(exc.value, RuntimeError)  # existing catches still hold
+        if rc:
+            assert str(exc.value).startswith("claude CLI exited 1:")
+
+    def test_a_403_status_alone_is_auth(self, monkeypatch):
+        env = '{"type":"result","is_error":true,"api_error_status":403,"result":"nope"}'
+        fake = _FakePopen(returncode=1, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(ClaudeCliAuthError):
+            _create(ClaudeCliClient())
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "Not logged in. Please run /login",
+            "Failed to authenticate. API Error: 401",
+            "OAuth access token has expired",
+        ],
+    )
+    def test_a_stderr_only_auth_failure_is_auth(self, monkeypatch, stderr):
+        """No envelope to read a status from; the CLI's own wording decides —
+        and it wins over "api error", which is also an overload pattern."""
+        fake = _FakePopen(returncode=1, stdout="", stderr=stderr)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(ClaudeCliAuthError):
+            _create(ClaudeCliClient())
+
+    def test_policy_path_does_not_retry_a_stderr_only_auth_failure(self, monkeypatch):
+        stderr = "Failed to authenticate. API Error: 401 OAuth access token has expired"
+        client, popen, sleeps = _throttled_client(
+            monkeypatch, [("ok", 1, "", stderr), ("ok", 0, _OK_ENVELOPE, "")]
+        )
+        with pytest.raises(ClaudeCliAuthError):
+            _create(client)
+        assert popen.calls == 1
+        assert sleeps == []
+
+    @pytest.mark.parametrize(
+        "stdout",
+        [
+            '{"type":"result","is_error":true,"api_error_status":529,"result":"Overloaded"}',
+            '{"type":"result","is_error":true,"api_error_status":429,"result":"rate limited"}',
+            '{"type":"result","is_error":true,"api_error_status":500,"result":"boom"}',
+        ],
+    )
+    def test_a_transient_error_is_NOT_auth(self, monkeypatch, stdout):
+        """Must-survive control: a transient failure keeps the plain type."""
+        fake = _FakePopen(returncode=1, stdout=stdout)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(RuntimeError) as exc:
+            _create(ClaudeCliClient())
+        assert not isinstance(exc.value, ClaudeCliAuthError)
+
+    def test_policy_path_raises_the_auth_error_without_retrying(self, monkeypatch):
+        client, popen, sleeps = _throttled_client(
+            monkeypatch, [("ok", 1, _ENVELOPE_401, ""), ("ok", 0, _OK_ENVELOPE, "")]
+        )
+        with pytest.raises(ClaudeCliAuthError, match="hard error"):
+            _create(client)
+        assert popen.calls == 1
+        assert sleeps == []

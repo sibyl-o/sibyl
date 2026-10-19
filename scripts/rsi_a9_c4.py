@@ -389,7 +389,13 @@ A9_COMPUTING_MODULES: tuple[str, ...] = (
 #: (``docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md``;
 #: the same digest the prereg cites by its ``de1e0718…`` prefix in §2.5/§6.1.2).
 A7_CATALOG_REL = "scripts/rsi_a7_collect.py"
-A7_CATALOG_SHA256 = "de1e07189e3a0ab5734f4bf9f291b0596575427a69ba74ed320f6af32abb03df"
+#: The value the A7 freeze record registered (and the A9 prereg cites). Kept as
+#: history: the catalog was RE-RECORDED 2026-10-19 when its claude_cli.py entry
+#: was re-pinned for the CLI auth fix (see that entry's comment) — the only
+#: change to the catalog's bytes. A9 is not scheduled on gmk (its 2026-09-06
+#: attempt sealed a byte-identity refusal); a relaunch needs an amendment.
+A7_CATALOG_SHA256_FREEZE_RECORD = "de1e07189e3a0ab5734f4bf9f291b0596575427a69ba74ed320f6af32abb03df"
+A7_CATALOG_SHA256 = "d5c82aa0b08545a359f473c9034cb6498cb72e98e466efad6b9291b80849d8b5"
 
 #: §6.1, hoisted so nothing generates before the non-generating checks pass.
 #: Preconditions ``--record-identity-baseline`` does NOT run, and why.

@@ -243,3 +243,157 @@ class TestSupervisorAnalyst:
 
         state = SupervisorState.load(state_path)
         assert state.last_analysis != ""
+
+
+# ── a failed LLM call is visible, never a silent heuristic (2026-10-19) ────
+#
+# The gmk digest wrote a heuristic for 5+ weeks with the unit green: every
+# run 401'd inside the claude CLI, analyst caught it at WARNING, and the
+# json said only used_llm=false. An AUTH failure (will not self-heal) now
+# logs ERROR with a stable marker, records llm_error in the json, and makes
+# `sibyl supervisor digest` exit 1 after writing; a transient error still
+# writes the heuristic quietly and exits 0.
+
+_ENVELOPE_401 = (
+    '{"type":"result","subtype":"success","is_error":true,"api_error_status":401,'
+    '"result":"Failed to authenticate. API Error: 401 OAuth access token has expired",'
+    '"usage":{}}'
+)
+_MARKER = "SUPERVISOR_DIGEST_LLM_FAILED"
+
+
+class _Popen401:
+    def __init__(self, *a, **kw):
+        self.returncode = None
+        self.pid = 4242
+
+    def communicate(self, input=None, timeout=None):  # noqa: A002
+        self.returncode = 1
+        return _ENVELOPE_401, ""
+
+
+def _llm_analyst(tmp_path, client=None):
+    state_path = tmp_path / "state.json"
+    SupervisorState().save(state_path)
+    config = SupervisorConfig(state_path=str(state_path), log_path=str(tmp_path / "log.jsonl"))
+    analyst = SupervisorAnalyst(config=config, data_dir=str(tmp_path))
+    analyst._use_llm = True
+    if client is not None:
+        analyst._client = client
+    return analyst
+
+
+def _raising_client(exc):
+    client = MagicMock()
+    client.messages.create.side_effect = exc
+    return client
+
+
+class TestLlmFailureIsVisible:
+    def test_a_401_through_the_REAL_cli_transport_is_marked_and_recorded(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """Drives the production client (sibyl.claude_cli) end to end with the
+        gmk 401 envelope at the Popen boundary — not a hand-made exception."""
+        from sibyl.claude_cli import ClaudeCliClient
+
+        monkeypatch.setattr("subprocess.Popen", _Popen401)
+        analyst = _llm_analyst(tmp_path, client=ClaudeCliClient())
+        with caplog.at_level("WARNING", logger="sibyl.supervisor.analyst"):
+            digest = analyst.generate_digest()
+
+        errors = [r for r in caplog.records if r.levelname == "ERROR"]
+        assert len(errors) == 1
+        assert f"{_MARKER} kind=auth" in errors[0].getMessage()
+        on_disk = json.loads((tmp_path / "supervisor_digest.json").read_text())
+        assert on_disk["used_llm"] is False
+        assert on_disk["llm_error"]["kind"] == "auth"
+        assert "401" in on_disk["llm_error"]["detail"]
+        assert digest["llm_error"] == on_disk["llm_error"]
+        # the heuristic still rode out — the digest is not killed
+        assert "daily_summary" in on_disk
+        log_row = json.loads((tmp_path / "log.jsonl").read_text().splitlines()[-1])
+        assert log_row["used_llm"] is False
+        assert log_row["llm_error"] == "auth"
+
+    @pytest.mark.parametrize("status", [401, 403])
+    def test_an_api_mode_auth_status_is_auth(self, tmp_path, caplog, status):
+        class _ApiStatusError(Exception):
+            status_code = status
+
+        analyst = _llm_analyst(tmp_path, client=_raising_client(_ApiStatusError("denied")))
+        with caplog.at_level("WARNING", logger="sibyl.supervisor.analyst"):
+            digest = analyst.generate_digest()
+        assert digest["llm_error"]["kind"] == "auth"
+        assert any(r.levelname == "ERROR" and _MARKER in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            RuntimeError("claude CLI exited 1: Overloaded"),
+            RuntimeError("claude CLI timed out after 90s"),
+            ValueError("Expecting value: line 1 column 1"),  # unparseable reply
+        ],
+    )
+    def test_a_transient_failure_is_recorded_but_not_an_error(self, tmp_path, caplog, exc):
+        """Must-survive control: a model hiccup does not page or fail the unit."""
+        analyst = _llm_analyst(tmp_path, client=_raising_client(exc))
+        with caplog.at_level("WARNING", logger="sibyl.supervisor.analyst"):
+            digest = analyst.generate_digest()
+        assert not [r for r in caplog.records if r.levelname == "ERROR"]
+        assert digest["used_llm"] is False
+        assert digest["llm_error"]["kind"] == "error"
+        on_disk = json.loads((tmp_path / "supervisor_digest.json").read_text())
+        assert on_disk["llm_error"]["kind"] == "error"
+
+    def test_a_successful_call_has_no_llm_error(self, tmp_path):
+        reply = MagicMock()
+        reply.content = [MagicMock(text='{"diagnosis": [], "daily_summary": "ok"}')]
+        client = MagicMock()
+        client.messages.create.return_value = reply
+        analyst = _llm_analyst(tmp_path, client=client)
+        digest = analyst.generate_digest()
+        assert digest["used_llm"] is True
+        assert "llm_error" not in digest
+        log_row = json.loads((tmp_path / "log.jsonl").read_text().splitlines()[-1])
+        assert "llm_error" not in log_row
+
+    def test_the_heuristic_by_choice_has_no_llm_error(self, tmp_path):
+        analyst = _llm_analyst(tmp_path)
+        analyst._use_llm = False
+        assert "llm_error" not in analyst.generate_digest()
+
+
+class TestDigestCliExit:
+    """`sibyl supervisor digest` — the unit's exit code is the fail-loud."""
+
+    def _run(self, monkeypatch, digest):
+        import typer
+
+        import sibyl.cli.supervisor_cli as cli_mod
+
+        analyst = MagicMock()
+        analyst.generate_digest.return_value = digest
+        monkeypatch.setattr(cli_mod, "_load_supervisor_config", lambda: SupervisorConfig())
+        monkeypatch.setattr("sibyl.llm_budget.LLMBudgetTracker", lambda *a, **k: None)
+        monkeypatch.setattr("sibyl.supervisor.analyst.SupervisorAnalyst", lambda **k: analyst)
+        try:
+            cli_mod.digest_impl()
+        except typer.Exit as exc:
+            return exc.exit_code
+        return 0
+
+    def test_auth_failure_exits_1_after_writing(self, monkeypatch):
+        digest = {"used_llm": False, "llm_error": {"kind": "auth", "detail": "401"}}
+        assert self._run(monkeypatch, digest) == 1
+
+    @pytest.mark.parametrize(
+        "digest",
+        [
+            {"used_llm": False, "llm_error": {"kind": "error", "detail": "overloaded"}},
+            {"used_llm": True},
+            {"used_llm": False},
+        ],
+    )
+    def test_anything_else_exits_0(self, monkeypatch, digest):
+        assert self._run(monkeypatch, digest) == 0

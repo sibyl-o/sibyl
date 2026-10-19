@@ -127,7 +127,16 @@ INSTRUMENT_HASHES = {
     "src/sibyl/research/rsi_experiment/corpus.py": (
         "b8582f0c81fed0afd140e1e50df2e31b836daaf5c4bbe24d1277a0c500e5a39a"
     ),
-    "src/sibyl/claude_cli.py": "977af0f0a06ff6a30770e4e4897e799037796491576b8911101456a54304b91e",
+    # RE-RECORDED 2026-10-19 — a transport fix, not a lineage event. The A7
+    # freeze record signed 977af0f0a06ff6a30770e4e4897e799037796491576b8911101456a54304b91e;
+    # claude_cli.py now passes the CLI's own CLAUDE_CODE_OAUTH_TOKEN through its
+    # env allowlist (gmk's ~/.claude login expired 2026-09-13 → every call 401'd)
+    # and raises ClaudeCliAuthError for auth failures. The A7 lineage
+    # (rsi_run4_a7) is sealed TERMINAL and no A7/A9 collector is scheduled on
+    # gmk (both systemd scopes + journal, 2026-10-19T14:24Z). This is the
+    # deliberate re-freeze the CI ratchet asks for; a relaunch still drifts
+    # driver_sha256 and needs a recorded ruling (SUPERSESSION_RULING_REF).
+    "src/sibyl/claude_cli.py": "db8b9282c49cf92bf84d76b6f8b290b69e95fdb715dcdcf9eabc690cb9288e36",
 }
 
 #: identity fields the collected ROWS are a function of — drift refuses;
