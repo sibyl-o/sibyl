@@ -84,14 +84,21 @@ bump_failcount() {
     echo "$count"
 }
 
+# Returns 0 only when the notifier says it delivered. alert() ignores the rc
+# (unchanged); the heartbeat records its new state only on a delivery.
 send() {
     local subject="$1"
     local body="$2"
     log "ALERT: $subject"
     log "  body: $body"
-    if [[ -r "$NOTIFY" ]]; then
-        SIBYL_TELEGRAM_FAST=1 "$NOTIFY" "$subject" "$body" || log "telegram_notify failed"
+    if [[ ! -r "$NOTIFY" ]]; then
+        log "telegram_notify not readable: $NOTIFY"
+        return 1
     fi
+    local rc=0
+    SIBYL_TELEGRAM_FAST=1 "$NOTIFY" "$subject" "$body" || rc=$?
+    (( rc == 0 )) || log "telegram_notify failed (rc=$rc)"
+    return "$rc"
 }
 
 alert() {
@@ -119,7 +126,7 @@ alert() {
         fi
     fi
 
-    send "$subject" "$body"
+    send "$subject" "$body" || true
     touch "$SUPPRESS_FILE"
 }
 
@@ -135,10 +142,21 @@ resolve_openclaw() {
         printf '%s' "$found"
         return 0
     fi
+    # Highest node version, not the last by text (v9.11.2 sorts after v24.15.0).
     for cand in "$HOME"/.nvm/versions/node/*/bin/openclaw; do
-        [[ -x "$cand" ]] && found="$cand"   # the glob sorts; keep the last
-    done
-    printf '%s' "$found"
+        [[ -x "$cand" ]] && printf '%s\n' "$cand"
+    done | sort -V | sed -n '$p'
+}
+
+# Runs openclaw with its own directory first on PATH. The nvm binary's shebang
+# is `#!/usr/bin/env node`; from an ssh shell that finds /usr/bin/node v20.19.2,
+# which openclaw refuses (gmk 2026-10-19: rc=1 "Node.js >=22.22.3 <23,
+# >=24.15.0 <25, or >=25.9.0 is required"). Only an absolute directory is
+# prepended — an empty PATH element is the current directory.
+run_openclaw() {
+    local dir="${OPENCLAW%/*}"
+    [[ "$dir" == /* ]] || dir=""
+    timeout 60 env PATH="${dir:+$dir:}$PATH" "$OPENCLAW" "$@"
 }
 
 # Heartbeat state change, deduplicated. Sets HEARTBEAT_FAILING=1 when failing.
@@ -152,9 +170,22 @@ check_heartbeat() {
         HEARTBEAT_READ_ERR="$(printf '%s\n' "$journal" | sed -n 1p)"
         return 1
     fi
+    # An active gateway always logs inside the window (gmk 10-14..19: 5,274
+    # lines, largest gap 168 s). rc 0 with no gateway line — empty, or only
+    # journalctl's own "No journal files were opened" / "-- No entries --" —
+    # is a read that saw nothing, never "0 failures".
+    if ! printf '%s\n' "$journal" | grep -v -e '^[[:space:]]*$' \
+            -e '^No journal files were' -e '^-- No entries --' >/dev/null; then
+        HEARTBEAT_READ_ERR="no gateway lines in the last $HEARTBEAT_WINDOW${journal:+: $(printf '%s\n' "$journal" | sed -n 1p)}"
+        return 1
+    fi
     local fails last now state
     fails="$(printf '%s\n' "$journal" | grep -cF "$HEARTBEAT_PATTERN")"
-    last="$(printf '%s\n' "$journal" | grep -F "$HEARTBEAT_PATTERN" | sed -n '$p' | cut -c1-300)"
+    # 300 characters, not bytes (GNU cut -c counts bytes and split a UTF-8
+    # character on gmk); jq slices by codepoint. _ * ` [ become spaces: the
+    # notifier posts parse_mode=Markdown and an unpaired one is a 400.
+    last="$(printf '%s\n' "$journal" | grep -F "$HEARTBEAT_PATTERN" | sed -n '$p' \
+        | jq -Rr '.[0:300] | gsub("[_*`\\[]"; " ")' 2>/dev/null)"
     now="$(date +%s)"
     if (( fails >= HEARTBEAT_FAIL_MIN )); then
         state="failing"
@@ -180,14 +211,21 @@ check_heartbeat() {
         log "heartbeat $prev_state -> $state held by cool-down ($(( now - prev_ts ))s < ${HEARTBEAT_COOLDOWN_SECS}s)"
         return 0
     fi
+    # Record the new state only once it is delivered: a failed send leaves the
+    # old state, so the next run (2 min) sends again.
+    local subject body
     if [[ "$state" == "failing" ]]; then
-        send "OpenClaw agent heartbeat failing" \
-            "$fails failures in the last $HEARTBEAT_WINDOW (journalctl --user -u openclaw-gateway.service). Last: $last"
+        subject="OpenClaw agent heartbeat failing"
+        body="$fails failures in the last $HEARTBEAT_WINDOW (journalctl --user -u openclaw-gateway.service). Last: $last"
     else
-        send "OpenClaw agent heartbeat recovered" \
-            "$fails failures in the last $HEARTBEAT_WINDOW (below $HEARTBEAT_FAIL_MIN)"
+        subject="OpenClaw agent heartbeat recovered"
+        body="$fails failures in the last $HEARTBEAT_WINDOW (below $HEARTBEAT_FAIL_MIN)"
     fi
-    printf '%s %s\n' "$state" "$now" > "$HEARTBEAT_STATE_FILE"
+    if send "$subject" "$body"; then
+        printf '%s %s\n' "$state" "$now" > "$HEARTBEAT_STATE_FILE"
+    else
+        log "heartbeat $prev_state -> $state not recorded; retrying next run"
+    fi
 }
 
 # Prints the integer a jq filter yields from $1, or fails (rc 1) when it cannot.
@@ -227,7 +265,7 @@ if [[ -z "$OPENCLAW" ]]; then
     exit 6
 fi
 
-list_json="$(timeout 60 "$OPENCLAW" plugins list --json 2>/dev/null)"
+list_json="$(run_openclaw plugins list --json 2>/dev/null)"
 list_rc=$?
 if ! loaded="$(json_count "$list_json" \
         '.plugins | if type == "array" then map(select(.status == "loaded")) | length
@@ -239,7 +277,7 @@ fi
 
 # `plugins doctor --json` exits 1 when it reports errors, so its rc is not the
 # readability test; the parse is.
-doctor_json="$(timeout 60 "$OPENCLAW" plugins doctor --json 2>/dev/null)"
+doctor_json="$(run_openclaw plugins doctor --json 2>/dev/null)"
 doctor_rc=$?
 if ! errors="$(json_count "$doctor_json" \
         '.pluginErrors | if type == "array" then length

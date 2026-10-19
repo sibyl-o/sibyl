@@ -52,6 +52,11 @@ pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the script p
 
 _HEARTBEAT_FAIL = "Embedded agent failed before reply: Prompt is too long"
 
+# An active gateway always has lines in a 3 h window: on gmk 2026-10-14 02:01 ..
+# 10-19 10:33 EDT, 5,274 lines with a largest gap of 168 s (0 gaps over 600 s).
+# A window with none is a read that saw nothing, not a quiet heartbeat.
+_QUIET = "2026-10-19T09:17:16.386-04:00 [ws] res channels.status 344ms\n"
+
 
 def _plugins_list(loaded: int, disabled: int = 32) -> str:
     """The `openclaw plugins list --json` shape measured on gmk (top-level keys
@@ -132,8 +137,9 @@ class Host:
             list_rc=0,
             doctor_out=_plugins_doctor([]),
             doctor_rc=0,
-            journal="",
+            journal=_QUIET,
             journal_rc=0,
+            notify_rc=0,
             enter_mono="0",
         )
         self.uptime.write_text("16455.53 1000.00\n")
@@ -202,6 +208,11 @@ exit 2
             self.tmp / "notify.sh",
             f"""#!/usr/bin/env bash
 {{ echo "SUBJECT: $1"; echo "$2"; echo "FAST=${{SIBYL_TELEGRAM_FAST:-unset}}"; echo "---"; }} >>{_q(str(self.sent))}
+rc="$(cat {_q(str(self.data))}/notify_rc)"
+# A list of rcs, one per call: pop the first; the last one sticks.
+set -- $rc
+[ $# -gt 1 ] && {{ shift; echo "$*" >{_q(str(self.data))}/notify_rc; }}
+exit "${{rc%% *}}"
 """,
         )
 
@@ -503,7 +514,7 @@ _T0 = 1_760_000_000
 def test_heartbeat_recovery_alerts_once_after_cooldown(host: Host) -> None:
     host.set(journal=_journal(3), now=_T0)
     host.run()
-    host.set(journal="", now=_T0 + 3599)
+    host.set(journal=_QUIET, now=_T0 + 3599)
     # Inside the 1 h cool-down: the recovery is held, not dropped.
     r = host.run()
     assert r.returncode == 0
@@ -530,7 +541,7 @@ def test_persistent_failure_does_not_realert_after_the_cooldown(host: Host) -> N
 def test_flapping_inside_the_cooldown_is_held_then_settles(host: Host) -> None:
     host.set(journal=_journal(3), now=_T0)
     host.run()
-    host.set(journal="", now=_T0 + 600)
+    host.set(journal=_QUIET, now=_T0 + 600)
     host.run()
     host.set(journal=_journal(3), now=_T0 + 1200)
     host.run()
@@ -596,5 +607,127 @@ def test_unreadable_gateway_journal_is_healthcheck_broken(host: Host) -> None:
     rs = host.run_n(3)
     for r in rs:
         assert r.returncode == 6, r.stdout + r.stderr
+    assert host.subjects() == ["OpenClaw healthcheck broken"]
+    assert "journal" in host.alerts()[0]
+
+
+# ── verify round 1 (2026-10-19): fold ───────────────────────────────────────
+
+
+def _hb_state(host: Host) -> str | None:
+    f = host.state / "openclaw-healthcheck-heartbeat"
+    return f.read_text() if f.exists() else None
+
+
+def test_a_failed_heartbeat_send_is_not_recorded_and_is_retried(host: Host) -> None:
+    """F1: notify failing must not record "failing" — the next run retries."""
+    host.set(journal=_journal(3), now=_T0, notify_rc="1 1 0")
+    r1 = host.run()
+    assert r1.returncode == 7
+    assert "telegram_notify failed" in r1.stdout
+    assert _hb_state(host) is None
+    host.set(now=_T0 + 120)
+    host.run()
+    assert _hb_state(host) is None
+    host.set(now=_T0 + 240)
+    host.run()
+    assert _hb_state(host) == f"failing {_T0 + 240}\n"
+    host.set(now=_T0 + 360)
+    host.run()
+    assert host.subjects() == ["OpenClaw agent heartbeat failing"] * 3
+
+
+def test_a_failed_recovery_send_keeps_the_failing_state(host: Host) -> None:
+    (host.state / "openclaw-healthcheck-heartbeat").write_text(f"failing {_T0}\n")
+    host.set(now=_T0 + 7200, notify_rc="1")
+    host.run()
+    assert _hb_state(host) == f"failing {_T0}\n"
+
+
+def test_an_unreadable_notifier_does_not_record_the_heartbeat_state(host: Host) -> None:
+    host.set(journal=_journal(3), now=_T0)
+    host.run({"OPENCLAW_HC_NOTIFY": str(host.tmp / "no-such-notify.sh")})
+    assert _hb_state(host) is None
+
+
+def test_a_failed_plugin_alert_send_still_arms_the_suppress_file(host: Host) -> None:
+    """Existing alert() behaviour is unchanged: a failed send still rate-limits."""
+    host.set(list_out=_plugins_list(1), notify_rc="1")
+    host.run_n(4)
+    assert (host.state / "openclaw-healthcheck-suppressed").exists()
+    assert host.subjects() == ["OpenClaw plugins degraded"]
+
+
+def _nvm_openclaw(host: Host, version: str, works: bool) -> Path:
+    """An nvm openclaw that, like the real `#!/usr/bin/env node` one, needs ITS
+    OWN directory's `node` on PATH (gmk's /usr/bin/node is v20, which it refuses)."""
+    nvm_bin = host.home / ".nvm" / "versions" / "node" / version / "bin"
+    nvm_bin.mkdir(parents=True)
+    _write(nvm_bin / "node", "#!/usr/bin/env bash\nexit 0\n")
+    body = (
+        f'[ "$(command -v node)" = {_q(str(nvm_bin / "node"))} ] || '
+        '{ echo "Node.js >=24.15.0 is required (current: v20.19.2)" >&2; exit 1; }\n'
+    )
+    if works:
+        body += f'exec {_q(str(host.openclaw))} "$@"\n'
+    else:
+        body += "exit 1\n"
+    return _write(nvm_bin / "openclaw", "#!/usr/bin/env bash\n" + body)
+
+
+def test_nvm_fallback_runs_with_its_own_node_on_path(host: Host) -> None:
+    """F2: gmk 10-19, ssh PATH: rc=1 "Node.js ... required (current: v20.19.2)"."""
+    host.openclaw_on_path = False
+    _nvm_openclaw(host, "v24.15.0", works=True)
+    r = host.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert host.alerts() == []
+
+
+def test_nvm_fallback_picks_the_highest_version_not_the_last_by_text(host: Host) -> None:
+    host.openclaw_on_path = False
+    _nvm_openclaw(host, "v24.15.0", works=True)
+    _nvm_openclaw(host, "v9.11.2", works=False)
+    r = host.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_the_last_failure_excerpt_is_cut_on_characters_not_bytes(host: Host) -> None:
+    """F3: GNU cut -c counts bytes; 300 bytes of "é" split a character (gmk)."""
+    line = f"2026-10-19T07:17:16.102-04:00 {_HEARTBEAT_FAIL} x" + "é" * 400
+    host.set(journal=f"{line}\n{line}\n")
+    host.run()
+    raw = host.sent.read_bytes()
+    text = raw.decode("utf-8")  # strict: a split character raises
+    last = text.split("Last: ", 1)[1].split("\nFAST=")[0]
+    assert len(last) == 300
+    assert last.endswith("é")
+
+
+def test_the_last_failure_excerpt_cannot_break_markdown(host: Host) -> None:
+    """telegram_notify posts parse_mode=Markdown; an unpaired _ * ` [ is a 400."""
+    line = f"2026-10-19T07:17:16Z {_HEARTBEAT_FAIL}: bad_tool *x `y [z"
+    host.set(journal=f"{line}\n{line}\n")
+    host.run()
+    last = host.alerts()[0].split("Last: ", 1)[1].splitlines()[0]
+    assert not set(last) & set("_*`[")
+    assert "bad tool  x  y  z" in last
+
+
+@pytest.mark.parametrize(
+    "journal",
+    ["", "No journal files were opened due to insufficient permissions.\n", "-- No entries --\n"],
+    ids=["empty", "no-permission", "no-entries"],
+)
+def test_a_journal_read_that_saw_no_gateway_lines_is_healthcheck_broken(
+    host: Host, journal: str
+) -> None:
+    """F4: rc 0 with nothing read is not "0 failures"."""
+    host.set(journal=journal)
+    rs = host.run_n(3)
+    for r in rs:
+        _no_bash_errors(r)
+        assert r.returncode == 6, r.stdout + r.stderr
+        assert "ok:" not in r.stdout
     assert host.subjects() == ["OpenClaw healthcheck broken"]
     assert "journal" in host.alerts()[0]
