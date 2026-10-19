@@ -389,7 +389,19 @@ A9_COMPUTING_MODULES: tuple[str, ...] = (
 #: (``docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md``;
 #: the same digest the prereg cites by its ``de1e0718…`` prefix in §2.5/§6.1.2).
 A7_CATALOG_REL = "scripts/rsi_a7_collect.py"
-A7_CATALOG_SHA256 = "de1e07189e3a0ab5734f4bf9f291b0596575427a69ba74ed320f6af32abb03df"
+#: The value the A7 freeze record registered (and the A9 prereg cites). Kept as
+#: history: the catalog was RE-RECORDED 2026-10-19 when its claude_cli.py entry
+#: was re-pinned for the CLI auth fix (see that entry's comment) — the only
+#: change to the catalog's bytes. A9 is not scheduled on gmk (its 2026-09-06
+#: attempt sealed a byte-identity refusal); a relaunch needs an amendment.
+A7_CATALOG_SHA256_FREEZE_RECORD = "de1e07189e3a0ab5734f4bf9f291b0596575427a69ba74ed320f6af32abb03df"
+A7_CATALOG_SHA256 = "83492ceab5bc28244e17a662fee23a108c809c19969c4580d6aa31212f863479"
+#: The ruling that authorizes running A9 against a RE-RECORDED catalog (one
+#: whose pin is not :data:`A7_CATALOG_SHA256_FREEZE_RECORD`). BLANK: the
+#: 2026-10-19 re-record keeps CI's byte pin honest, but a launch refuses at the
+#: freeze tripwire until the operator records an amendment ruling here — so the
+#: re-pin cannot quietly clear the tripwire the signed freeze record armed.
+A7_CATALOG_REPIN_RULING_REF = ""
 
 #: §6.1, hoisted so nothing generates before the non-generating checks pass.
 #: Preconditions ``--record-identity-baseline`` does NOT run, and why.
@@ -2708,6 +2720,17 @@ def _assert_catalog_owner(a7: ModuleType, root: Path) -> str:
             f"  want {A7_CATALOG_SHA256}\n  got  {got}\n"
             "Every frozen-surface hash is read out of this file, so a drifted catalog "
             "makes the tripwire vacuous",
+            precondition="freeze_tripwire",
+        )
+    if (
+        A7_CATALOG_SHA256 != A7_CATALOG_SHA256_FREEZE_RECORD
+        and not A7_CATALOG_REPIN_RULING_REF.strip()
+    ):
+        raise StructuralRefusal(
+            f"freeze tripwire: the freeze CATALOG was re-recorded ({A7_CATALOG_SHA256}) off the "
+            f"value the A7 freeze record signed ({A7_CATALOG_SHA256_FREEZE_RECORD}), and "
+            "A7_CATALOG_REPIN_RULING_REF is blank — a launch against a re-recorded catalog "
+            "needs a recorded amendment ruling",
             precondition="freeze_tripwire",
         )
     return got

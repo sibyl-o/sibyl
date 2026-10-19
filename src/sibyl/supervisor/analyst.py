@@ -32,6 +32,19 @@ logger = logging.getLogger(__name__)
 # (per-call billed). Claude Code Max covers the CLI path, so automated
 # supervisor digests no longer need per-call API credit.
 from sibyl.claude_cli import Anthropic as _ClaudeClient  # noqa: E402
+from sibyl.claude_cli import ClaudeCliAuthError  # noqa: E402
+
+#: Stable, greppable marker for a digest whose LLM call failed. Logged at ERROR
+#: for an auth failure (a credential that will not self-heal — 2026-10-19: the
+#: gmk digest wrote a heuristic for 5+ weeks behind a 401 with the unit green).
+LLM_FAILED_MARKER = "SUPERVISOR_DIGEST_LLM_FAILED"
+
+
+def _is_auth_exception(exc: BaseException) -> bool:
+    """CLI mode raises :class:`ClaudeCliAuthError`; API mode's SDK errors
+    carry an HTTP ``status_code``."""
+    return isinstance(exc, ClaudeCliAuthError) or getattr(exc, "status_code", None) in (401, 403)
+
 
 # _HAS_ANTHROPIC retained for callers that key on it — always true now
 # since the CLI-shim client doesn't require the anthropic SDK to exist.
@@ -261,22 +274,41 @@ class SupervisorAnalyst:
 
         # Try LLM (outside lock — can take seconds)
         digest: dict[str, Any] | None = None
+        llm_error: dict[str, str] | None = None
         if self._use_llm and self._client is not None:
             estimated_cost = 0.002  # ~$0.002 per Haiku call
             if self._budget is None or self._budget.can_spend(estimated_cost):
                 try:
                     digest = self._generate_llm(state_summary, track_record)
-                except Exception:
-                    logger.warning(
-                        "Claude analyst call failed, using heuristic",
-                        exc_info=True,
-                    )
+                except Exception as exc:
+                    detail = f"{type(exc).__name__}: {exc}"[:500]
+                    if _is_auth_exception(exc):
+                        # Will not heal on its own: ERROR + marker here, and
+                        # `sibyl supervisor digest` exits 1 after writing.
+                        llm_error = {"kind": "auth", "detail": detail}
+                        logger.error(
+                            "%s kind=auth — the claude CLI rejected its credential; "
+                            "writing the heuristic digest: %s",
+                            LLM_FAILED_MARKER,
+                            detail,
+                            exc_info=True,
+                        )
+                    else:
+                        # Transient (overload, timeout, unparseable reply):
+                        # recorded, but the digest is not failed for it.
+                        llm_error = {"kind": "error", "detail": detail}
+                        logger.warning(
+                            "Claude analyst call failed, using heuristic",
+                            exc_info=True,
+                        )
 
         if digest is None:
             digest = self._generate_heuristic_from_snapshot(
                 pending_snapshot,
                 state_summary,
             )
+        if llm_error is not None:
+            digest["llm_error"] = llm_error
 
         # Save digest
         digest["generated_at"] = datetime.now(UTC).isoformat()
@@ -291,18 +323,15 @@ class SupervisorAnalyst:
         # Append to log
         log_path = Path(self._config.log_path)
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_row: dict[str, Any] = {
+            "timestamp": datetime.now(UTC).isoformat(),
+            "event": "daily_digest",
+            "used_llm": digest.get("used_llm", False),
+        }
+        if llm_error is not None:
+            log_row["llm_error"] = llm_error["kind"]
         with log_path.open("a") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "timestamp": datetime.now(UTC).isoformat(),
-                        "event": "daily_digest",
-                        "used_llm": digest.get("used_llm", False),
-                    },
-                    default=str,
-                )
-                + "\n"
-            )
+            f.write(json.dumps(log_row, default=str) + "\n")
 
         return digest
 
@@ -343,6 +372,10 @@ class SupervisorAnalyst:
             text = text.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
 
         digest: dict[str, Any] = json.loads(text)
+        # llm_error is OUR failure record (set only when the call failed) and
+        # drives the digest unit's exit code; a key of that name in the
+        # model's reply is never trusted.
+        digest.pop("llm_error", None)
         digest["used_llm"] = True
         return digest
 
