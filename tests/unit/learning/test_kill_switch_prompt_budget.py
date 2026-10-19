@@ -386,3 +386,89 @@ class TestSectionBudget:
         hist = [{"ts": str(i), "equity_cents": i} for i in range(ksi._PNL_HISTORY_TAIL)]
         out = ksi._budget_packet_for_prompt({"paper_state": {"pnl_history": hist}})
         assert out["paper_state"]["pnl_history"] == hist
+
+
+# ── fold F1: an Ollama refusal reaches the operator by name ──────────
+
+
+class TestOllamaRefusalReachesTheOperator:
+    def test_claude_failure_plus_ollama_refusal_is_named(self, repo, artifact_dir, monkeypatch):
+        monkeypatch.chdir(repo)
+        # Over Ollama's window, well under the whole-prompt ceiling.
+        (repo / ".claude" / "rules" / "risk.md").write_text("r\n" * 15_000)
+        sub = KillSwitchInvestigatorSubscriber(
+            repo_dir=repo,
+            artifact_dir=artifact_dir,
+            db=None,
+            chat_actions=None,
+            telegram_lib_path=str(repo / "nope.sh"),
+            subprocess_runner=MagicMock(
+                return_value=subprocess.CompletedProcess([], 0, stdout="", stderr="")
+            ),
+            audit_jsonl_path=repo / "a.jsonl",
+            trade_log_path=repo / "t.jsonl",
+        )
+        with (
+            patch("sibyl.learning.claude_print_invoker.call_claude", return_value=None),
+            patch("urllib.request.urlopen") as mock_open,
+            patch.object(sub, "_notify_telegram") as notify,
+        ):
+            result = sub.handle(trip_id=4110, payload=_payload(), domain="nhl")
+        mock_open.assert_not_called()
+        assert result.status == "llm_unavailable"
+        assert result.note is not None
+        assert result.note.startswith("claude failed; ollama refused: prompt_exceeds_context")
+        assert notify.call_args.kwargs["status"] == "llm_unavailable"
+        assert notify.call_args.kwargs["note"] == result.note
+        body = (artifact_dir / "4110.response.md").read_text()
+        assert "provider=ollama_refused" in body
+        assert "prompt_exceeds_context" in body
+        assert "ollama both failed" not in body
+
+    def test_plain_failure_keeps_the_old_message(self, repo, artifact_dir):
+        # Control: both providers failing without a refusal is unchanged.
+        sub, _ = _subscriber(repo, artifact_dir, response=None)
+        with patch.object(sub, "_notify_telegram") as notify:
+            result = sub.handle(trip_id=4111, payload=_payload(), domain="nhl")
+        assert result.status == "llm_unavailable"
+        assert result.note is None
+        assert notify.call_args.kwargs.get("note") is None
+        body = (artifact_dir / "4111.response.md").read_text()
+        assert "claude --print AND ollama both failed" in body
+
+
+# ── fold F3: a text section is cut to its longest fitting suffix ──────
+
+
+def _wide_journal(ch: str) -> str:
+    # 2,000 lines of 56 raw chars: 112,000 chars, escape ratio >= 2 for ch.
+    return "".join(f"{ch * 50} line\n" for _ in range(2_000))
+
+
+class TestTextSectionIsMaximal:
+    @pytest.mark.parametrize("ch", ["日", "\U0001f534", "\x01", '"', "x"])
+    def test_keeps_the_longest_whole_line_suffix_that_fits(self, ch):
+        text = _wide_journal(ch)
+        budget = ksi._PROMPT_SECTION_BUDGET_CHARS["journalctl_tail"]
+        out = ksi._cap_text_section("journalctl_tail", text, budget)
+        lines = text.splitlines(keepends=True)
+        kept = len(out.splitlines(keepends=True))
+        assert kept > 0
+        assert text.endswith(out)
+        assert out == "".join(lines[-kept:])
+        assert ksi._section_chars("journalctl_tail", out) <= budget
+        # One more line would not fit: the cut is maximal, not an overshoot.
+        assert ksi._section_chars("journalctl_tail", "".join(lines[-(kept + 1) :])) > budget
+
+    def test_a_newest_line_larger_than_the_budget_still_gives_empty(self):
+        # Documented: whole lines only; a single oversized newest line is dropped.
+        text = "a\n" * 10 + "z" * 40_000 + "\n"
+        assert ksi._cap_text_section("journalctl_tail", text, 35_000) == ""
+
+    def test_a_suffix_exactly_at_the_budget_is_kept(self):
+        text = _wide_journal("日")
+        lines = text.splitlines(keepends=True)
+        exact = "".join(lines[-40:])
+        budget = ksi._section_chars("journalctl_tail", exact)
+        assert ksi._cap_text_section("journalctl_tail", text, budget) == exact
+        assert ksi._cap_text_section("journalctl_tail", text, budget - 1) == "".join(lines[-39:])

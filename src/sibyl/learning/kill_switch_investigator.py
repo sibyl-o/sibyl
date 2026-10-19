@@ -72,8 +72,10 @@ from typing import Any
 
 from sibyl.learning.claude_print_invoker import (
     CHARS_PER_TOKEN_FLOOR,
+    OLLAMA_REFUSED_PROVIDER,
     call_llm,
     estimate_prompt_tokens,
+    ollama_context_overflow,
 )
 from sibyl.optim.pr_writer import draft_pr_from_diff
 
@@ -427,7 +429,13 @@ class KillSwitchInvestigatorSubscriber:
             logger.warning("kill_switch_investigator: LLM call raised: %s", exc, exc_info=True)
             response, provider = None, "none"
 
-        self._write_response(trip_id, response, provider, prompt)
+        unavailable_note: str | None = None
+        if response is None and provider == OLLAMA_REFUSED_PROVIDER:
+            # claude failed and the Ollama guard refused the prompt: name it.
+            unavailable_note = "claude failed; ollama refused: " + (
+                ollama_context_overflow(prompt) or "prompt_exceeds_context"
+            )
+        self._write_response(trip_id, response, provider, prompt, note=unavailable_note)
         self._record_playbook_applications(playbooks, trip_id)
 
         if response is None:
@@ -437,12 +445,14 @@ class KillSwitchInvestigatorSubscriber:
                 domain=dom,
                 status="llm_unavailable",
                 pr_url=None,
+                note=unavailable_note,
                 artifact_path=str(artifact_path),
             )
             return InvestigationResult(
                 status="llm_unavailable",
                 trip_id=trip_id,
                 artifact_path=str(artifact_path),
+                note=unavailable_note,
             )
 
         patch = self._extract_unified_diff(response)
@@ -1900,13 +1910,22 @@ def _tail_list(key: str, items: list[Any], budget: int) -> list[Any]:
 
 
 def _cap_text_section(key: str, text: str, budget: int) -> str:
-    """Tail ``text`` until its serialized section fits ``budget``."""
-    raw = budget
-    out = _tail_str(text, raw)
-    while out and _section_chars(key, out) > budget:
-        raw -= _section_chars(key, out) - budget
-        out = _tail_str(text, max(raw, 0))
-    return out
+    """The longest newest-whole-lines suffix of ``text`` whose section fits ``budget``.
+
+    Binary search over the raw tail length: ``_tail_str`` is monotone in it,
+    and the serialized section is never shorter than the raw text, so the
+    search is bounded by ``budget``. A step that subtracts the serialized
+    excess overshoots to nothing when JSON escaping doubles the text (CJK,
+    emoji, control characters).
+    """
+    lo, hi = 0, min(len(text), budget)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _section_chars(key, _tail_str(text, mid)) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return _tail_str(text, lo)
 
 
 def _summarise_pnl_history(hist: list[Any]) -> dict[str, Any]:

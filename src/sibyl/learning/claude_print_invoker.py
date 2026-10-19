@@ -54,18 +54,38 @@ _DEFAULT_OLLAMA_URL = "http://localhost:11434"
 OLLAMA_NUM_CTX = 16384
 # Tokens kept free for the model's reply when checking a prompt against num_ctx.
 OLLAMA_OUTPUT_RESERVE_TOKENS = 2048
-# Calibrated lower bound on characters per token, used to over-estimate a
-# prompt's token count without a tokenizer. Measured on gmk, 2026-10-17 trip
-# 4099: a 1,274,388-char prompt (indent-2 JSON packet) was counted by Ollama's
-# qwen2.5 tokenizer as 696,477 tokens (``truncating input prompt limit=16384
-# prompt=696477``), i.e. 1.83 chars/token. English prose runs near 4. The floor
-# sits below the densest ratio observed, so the estimate errs high.
+# Average characters per token used for the kill-switch investigator's
+# whole-prompt ceiling (a budget heuristic, NOT a bound). Measured on gmk,
+# 2026-10-17 trip 4099: a 1,274,388-char prompt (indent-2 JSON packet) was
+# counted by Ollama's qwen2.5 tokenizer as 696,477 tokens (``truncating input
+# prompt limit=16384 prompt=696477``), i.e. 1.83 chars/token averaged over the
+# packet. Dense content runs lower: on the same packet's sections the
+# qwen2.5-7B tokenizer measured pnl_history indent-2 JSON at 1.45, compact
+# JSON at 1.34 and a digit run at 1.00 chars/token. The Ollama guard therefore
+# does not use this ratio; it counts UTF-8 bytes (:func:`max_prompt_tokens`).
 CHARS_PER_TOKEN_FLOOR = 1.5
+# Provider label ``call_llm`` returns when claude failed and the Ollama context
+# guard refused the prompt without calling Ollama.
+OLLAMA_REFUSED_PROVIDER = "ollama_refused"
 
 
 def estimate_prompt_tokens(prompt: str) -> int:
-    """Upper-bound estimate of ``prompt``'s token count (chars / calibrated floor)."""
+    """Average-ratio estimate of ``prompt``'s token count (chars / CHARS_PER_TOKEN_FLOOR).
+
+    Not an upper bound: digit-dense or compact-JSON text tokenizes denser.
+    """
     return math.ceil(len(prompt) / CHARS_PER_TOKEN_FLOOR)
+
+
+def max_prompt_tokens(prompt: str) -> int:
+    """Strict upper bound on a byte-level BPE token count: ``prompt``'s UTF-8 bytes.
+
+    Every byte-level BPE token (qwen2.5's tokenizer is one) covers at least one
+    byte, so the content can never tokenize to more tokens than it has bytes.
+    The chat template Ollama wraps around it is not counted; the reply reserve
+    absorbs it.
+    """
+    return len(prompt.encode("utf-8"))
 
 
 def ollama_context_overflow(prompt: str, *, num_ctx: int = OLLAMA_NUM_CTX) -> str | None:
@@ -76,12 +96,12 @@ def ollama_context_overflow(prompt: str, *, num_ctx: int = OLLAMA_NUM_CTX) -> st
     line is the only trace). A caller that cannot accept a truncated prompt
     checks here first.
     """
-    est = estimate_prompt_tokens(prompt)
+    bound = max_prompt_tokens(prompt)
     limit = num_ctx - OLLAMA_OUTPUT_RESERVE_TOKENS
-    if est > limit:
+    if bound > limit:
         return (
-            f"prompt_exceeds_context: est_tokens={est} > limit={limit} "
-            f"(num_ctx={num_ctx}, chars={len(prompt)})"
+            f"prompt_exceeds_context: max_tokens={bound} > limit={limit} "
+            f"(num_ctx={num_ctx}, bytes={bound}, chars={len(prompt)})"
         )
     return None
 
@@ -188,8 +208,9 @@ def call_ollama(
 
     ``refuse_over_context=True`` returns ``None`` WITHOUT calling Ollama when
     :func:`ollama_context_overflow` says the prompt will not fit, so the
-    server never silently truncates it. Off by default: the estimate is a
-    deliberate over-count and would refuse some prose prompts that fit.
+    server never silently truncates it. Off by default: the byte bound is a
+    deliberate over-count (prose runs ~4 chars/token) and would refuse some
+    prompts that fit.
     """
     import urllib.error
     import urllib.request
@@ -269,12 +290,16 @@ def call_llm(
 ) -> tuple[str | None, str]:
     """Try claude (Max plan subscription) first, fall back to local Ollama.
 
-    ``refuse_ollama_over_context`` is passed to :func:`call_ollama` as
-    ``refuse_over_context``.
+    ``refuse_ollama_over_context=True`` checks :func:`ollama_context_overflow`
+    after claude fails; an over-context prompt is not sent to Ollama and the
+    call returns ``(None, OLLAMA_REFUSED_PROVIDER)``, recorded as
+    ``ollama_refused`` (not as an Ollama failure). The caller can name the
+    reason with :func:`ollama_context_overflow` on the same prompt.
 
     Returns ``(text, provider_label)``. ``text`` is ``None`` only if BOTH
-    providers failed. ``provider_label`` is one of ``"claude"``,
-    ``"ollama"``, or ``"none"`` for the all-providers-failed case.
+    providers failed (or Ollama was refused). ``provider_label`` is one of
+    ``"claude"``, ``"ollama"``, ``"ollama_refused"``, or ``"none"`` for the
+    all-providers-failed case.
 
     Records each attempted call to ``data/llm_provider_stats.json`` for
     dashboard surfacing.
@@ -284,6 +309,13 @@ def call_llm(
         record_provider_use("claude", ok=True)
         return out, "claude"
     record_provider_use("claude", ok=False)
+
+    if refuse_ollama_over_context:
+        overflow = ollama_context_overflow(prompt)
+        if overflow is not None:
+            logger.warning("ollama call refused after claude failed: %s", overflow)
+            record_provider_use(OLLAMA_REFUSED_PROVIDER, ok=False)
+            return None, OLLAMA_REFUSED_PROVIDER
 
     out = call_ollama(prompt, timeout_s=timeout_s, refuse_over_context=refuse_ollama_over_context)
     if out is not None:
