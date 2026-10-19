@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import json
 import logging
-import math
 import os
 import shutil
 import subprocess
@@ -54,27 +53,16 @@ _DEFAULT_OLLAMA_URL = "http://localhost:11434"
 OLLAMA_NUM_CTX = 16384
 # Tokens kept free for the model's reply when checking a prompt against num_ctx.
 OLLAMA_OUTPUT_RESERVE_TOKENS = 2048
-# Average characters per token used for the kill-switch investigator's
-# whole-prompt ceiling (a budget heuristic, NOT a bound). Measured on gmk,
-# 2026-10-17 trip 4099: a 1,274,388-char prompt (indent-2 JSON packet) was
-# counted by Ollama's qwen2.5 tokenizer as 696,477 tokens (``truncating input
-# prompt limit=16384 prompt=696477``), i.e. 1.83 chars/token averaged over the
-# packet. Dense content runs lower: on the same packet's sections the
-# qwen2.5-7B tokenizer measured pnl_history indent-2 JSON at 1.45, compact
-# JSON at 1.34 and a digit run at 1.00 chars/token. The Ollama guard therefore
-# does not use this ratio; it counts UTF-8 bytes (:func:`max_prompt_tokens`).
-CHARS_PER_TOKEN_FLOOR = 1.5
+# Prompt sizes are bounded in UTF-8 bytes (:func:`max_prompt_tokens`), never by
+# an average chars-per-token ratio. On gmk, 2026-10-17 trip 4099, Ollama's
+# qwen2.5 tokenizer counted a 1,274,388-char prompt as 696,477 tokens
+# (``truncating input prompt limit=16384 prompt=696477``): 1.83 chars/token on
+# average. The packet's denser sections measured lower with the qwen2.5-7B
+# tokenizer: pnl_history as indent-2 JSON 1.45, as compact JSON 1.34, and a
+# run of digits 1.00 chars/token. So a ratio-based estimate under-counts.
 # Provider label ``call_llm`` returns when claude failed and the Ollama context
 # guard refused the prompt without calling Ollama.
 OLLAMA_REFUSED_PROVIDER = "ollama_refused"
-
-
-def estimate_prompt_tokens(prompt: str) -> int:
-    """Average-ratio estimate of ``prompt``'s token count (chars / CHARS_PER_TOKEN_FLOOR).
-
-    Not an upper bound: digit-dense or compact-JSON text tokenizes denser.
-    """
-    return math.ceil(len(prompt) / CHARS_PER_TOKEN_FLOOR)
 
 
 def max_prompt_tokens(prompt: str) -> int:
@@ -83,9 +71,10 @@ def max_prompt_tokens(prompt: str) -> int:
     Every byte-level BPE token (qwen2.5's tokenizer is one) covers at least one
     byte, so the content can never tokenize to more tokens than it has bytes.
     The chat template Ollama wraps around it is not counted; the reply reserve
-    absorbs it.
+    absorbs it. ``surrogatepass`` counts a lone surrogate (3 bytes) instead of
+    raising, so the guard never fails on the input it is checking.
     """
-    return len(prompt.encode("utf-8"))
+    return len(prompt.encode("utf-8", "surrogatepass"))
 
 
 def ollama_context_overflow(prompt: str, *, num_ctx: int = OLLAMA_NUM_CTX) -> str | None:
@@ -100,8 +89,8 @@ def ollama_context_overflow(prompt: str, *, num_ctx: int = OLLAMA_NUM_CTX) -> st
     limit = num_ctx - OLLAMA_OUTPUT_RESERVE_TOKENS
     if bound > limit:
         return (
-            f"prompt_exceeds_context: max_tokens={bound} > limit={limit} "
-            f"(num_ctx={num_ctx}, bytes={bound}, chars={len(prompt)})"
+            f"prompt_exceeds_context: bytes={bound} > limit={limit} "
+            f"(num_ctx={num_ctx}, chars={len(prompt)})"
         )
     return None
 

@@ -204,13 +204,14 @@ class TestOllamaContextGuard:
     analysed a 16k-token fragment until the 15-min timeout.
     """
 
-    def test_estimate_over_counts_the_observed_10_17_prompt(self):
+    def test_bound_over_counts_the_observed_10_17_prompt(self):
         # Observed: 1,274,388 prompt chars -> 696,477 qwen2.5 tokens.
-        assert cpi.estimate_prompt_tokens("x" * 1_274_388) >= 696_477
+        assert cpi.max_prompt_tokens("x" * 1_274_388) >= 696_477
 
-    def test_estimate_is_ceil_of_chars_over_floor(self):
-        assert cpi.estimate_prompt_tokens("") == 0
-        assert cpi.estimate_prompt_tokens("abc") == 2  # ceil(3 / 1.5)
+    def test_bound_is_utf8_bytes(self):
+        assert cpi.max_prompt_tokens("") == 0
+        assert cpi.max_prompt_tokens("abc") == 3
+        assert cpi.max_prompt_tokens("\u65e5") == 3
 
     def test_num_ctx_sent_is_the_module_constant(self):
         seen: list[dict] = []
@@ -296,8 +297,8 @@ class TestOllamaGuardIsAStrictBound:
     def test_reason_names_the_byte_bound(self):
         reason = cpi.ollama_context_overflow("7" * 20_000)
         assert reason is not None
-        assert reason.startswith("prompt_exceeds_context: max_tokens=20000 > limit=14336")
-        assert "bytes=20000" in reason
+        assert reason.startswith("prompt_exceeds_context: bytes=20000 > limit=14336")
+        assert "max_tokens" not in reason
 
 
 class TestOllamaRefusalIsNamed:
@@ -329,3 +330,11 @@ class TestOllamaRefusalIsNamed:
         assert (out, provider) == (None, "none")
         stats = json.loads((tmp_path / "data" / "llm_provider_stats.json").read_text())
         assert stats["by_provider"]["ollama"]["fail"] == 1
+
+
+class TestPanelR1Bound:
+    def test_a_lone_surrogate_is_counted_not_raised(self):
+        # Panel r1 (Kimi): strict utf-8 encoding raised UnicodeEncodeError
+        # inside call_llm on a lone surrogate; it now counts as 3 bytes.
+        assert cpi.max_prompt_tokens("\ud800") == 3
+        assert cpi.ollama_context_overflow("\ud800" * 5_000) is not None

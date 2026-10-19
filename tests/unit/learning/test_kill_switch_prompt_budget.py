@@ -187,7 +187,7 @@ class TestTheTenSeventeenPacket:
         assert result.status == "investigation_only"
         llm.assert_called_once()
         prompt = llm.call_args.args[0]
-        assert cpi.estimate_prompt_tokens(prompt) <= ksi._PROMPT_MAX_EST_TOKENS
+        assert cpi.max_prompt_tokens(prompt) <= ksi._PROMPT_MAX_BYTES
 
         sent = _packet_from_prompt(prompt)
         ps = sent["paper_state"]
@@ -222,8 +222,8 @@ class TestTheTenSeventeenPacket:
         assert "prompt_budget" not in on_disk
         # What was actually sent is what is saved as the prompt.
         assert (
-            cpi.estimate_prompt_tokens((artifact_dir / "4099.prompt.md").read_text())
-            <= ksi._PROMPT_MAX_EST_TOKENS
+            cpi.max_prompt_tokens((artifact_dir / "4099.prompt.md").read_text())
+            <= ksi._PROMPT_MAX_BYTES
         )
 
 
@@ -233,7 +233,7 @@ class TestTheTenSeventeenPacket:
 class TestOverBudgetIsRefused:
     def test_over_budget_prompt_never_reaches_the_llm(self, repo, artifact_dir):
         # A rules file the budget does not trim pushes the prompt over.
-        over_chars = int(ksi._PROMPT_MAX_EST_TOKENS * cpi.CHARS_PER_TOKEN_FLOOR) + 1
+        over_chars = ksi._PROMPT_MAX_BYTES + 1
         (repo / ".claude" / "rules" / "risk.md").write_text("r" * over_chars)
         sub, llm = _subscriber(repo, artifact_dir)
         result = sub.handle(trip_id=4100, payload=_payload(), domain="nhl")
@@ -249,7 +249,7 @@ class TestOverBudgetIsRefused:
         assert (artifact_dir / "4100.json").is_file()
 
     def test_refusal_is_announced_with_its_name(self, repo, artifact_dir):
-        over_chars = int(ksi._PROMPT_MAX_EST_TOKENS * cpi.CHARS_PER_TOKEN_FLOOR) + 1
+        over_chars = ksi._PROMPT_MAX_BYTES + 1
         (repo / ".claude" / "rules" / "risk.md").write_text("r" * over_chars)
         sub, _ = _subscriber(repo, artifact_dir)
         with patch.object(sub, "_notify_telegram") as notify:
@@ -261,8 +261,8 @@ class TestOverBudgetIsRefused:
     def test_prompt_exactly_at_the_budget_is_sent(self, repo, artifact_dir):
         sub, llm = _subscriber(repo, artifact_dir)
         base = sub._build_prompt(sub._build_packet(4102, _payload(), domain="nhl", created_at=None))
-        max_chars = int(ksi._PROMPT_MAX_EST_TOKENS * cpi.CHARS_PER_TOKEN_FLOOR)
-        pad = max_chars - len(base)
+        max_chars = ksi._PROMPT_MAX_BYTES
+        pad = max_chars - len(base.encode("utf-8"))
         risk = repo / ".claude" / "rules" / "risk.md"
         risk.write_text(risk.read_text() + "r" * pad)
         assert ksi._prompt_over_budget("x" * max_chars) is None
@@ -274,14 +274,13 @@ class TestOverBudgetIsRefused:
     def test_the_10_17_prompt_size_is_refused(self):
         # 1,274,388 chars is what trip 4099 actually sent.
         reason = ksi._prompt_over_budget("x" * 1_274_388)
-        assert reason is not None and "est_tokens=849592" in reason
+        assert reason is not None and "bytes=1274388" in reason
 
-    def test_ceiling_fits_claude_at_the_observed_ratio(self):
-        # At the measured 1.83 chars/token, the largest allowed prompt must still
-        # be under claude's 200k-token window.
-        max_chars = ksi._PROMPT_MAX_EST_TOKENS * cpi.CHARS_PER_TOKEN_FLOOR
-        assert max_chars / 1.83 < 200_000
-        assert ksi._PROMPT_MAX_EST_TOKENS == 150_000
+    def test_ceiling_leaves_reply_room_in_claudes_window(self):
+        # Panel r1: a byte bound, not an average ratio. Tokens <= bytes, so the
+        # largest allowed prompt leaves 10k tokens of claude's 200k window.
+        assert ksi._PROMPT_MAX_BYTES == 190_000
+        assert ksi._PROMPT_MAX_BYTES + 10_000 <= 200_000
 
     def test_ci_retry_prompt_is_budgeted(self, repo, artifact_dir):
         sub, _ = _subscriber(repo, artifact_dir)
@@ -300,12 +299,12 @@ class TestOverBudgetIsRefused:
             failed_checks="lint",
             attempt=1,
         )
-        assert cpi.estimate_prompt_tokens(prompt) <= ksi._PROMPT_MAX_EST_TOKENS
+        assert cpi.max_prompt_tokens(prompt) <= ksi._PROMPT_MAX_BYTES
         assert len(packet["paper_state"]["pnl_history"]) == 10_000  # input not mutated
 
     def test_ci_retry_over_budget_skips_the_llm(self, repo, artifact_dir):
         sub, llm = _subscriber(repo, artifact_dir)
-        over = "f" * (int(ksi._PROMPT_MAX_EST_TOKENS * cpi.CHARS_PER_TOKEN_FLOOR) + 1)
+        over = "f" * (ksi._PROMPT_MAX_BYTES + 1)
         with patch.object(sub, "_pr_head_ref", return_value="claude/x"):
             ok = sub._retry_fix_loop(
                 pr_url="https://example/pr/1",
@@ -472,3 +471,46 @@ class TestTextSectionIsMaximal:
         budget = ksi._section_chars("journalctl_tail", exact)
         assert ksi._cap_text_section("journalctl_tail", text, budget) == exact
         assert ksi._cap_text_section("journalctl_tail", text, budget - 1) == "".join(lines[-39:])
+
+
+# ── panel r1 fold ─────────────────────────────────────────────────────
+
+
+class TestPanelR1:
+    def test_whole_prompt_ceiling_is_a_byte_bound(self):
+        assert ksi._prompt_over_budget("7" * ksi._PROMPT_MAX_BYTES) is None
+        reason = ksi._prompt_over_budget("7" * (ksi._PROMPT_MAX_BYTES + 1))
+        assert reason is not None
+        assert reason.startswith(f"prompt_over_budget: bytes=190001 > max={ksi._PROMPT_MAX_BYTES}")
+        # The chars/1.5 ceiling admitted 225,000 digits (~225k tokens, over
+        # claude's 200k window) and 63,334 CJK chars counted as 42k tokens.
+        assert ksi._prompt_over_budget("7" * 225_000) is not None
+        assert ksi._prompt_over_budget("\u65e5" * (ksi._PROMPT_MAX_BYTES // 3 + 1)) is not None
+
+    def test_ci_retry_refusal_is_counted_once(self, repo, artifact_dir, monkeypatch):
+        # More than one attempt, so "once" is observable (the constant is 1 today).
+        monkeypatch.setattr(ksi, "_CI_RETRY_MAX_ATTEMPTS", 3)
+        sub, llm = _subscriber(repo, artifact_dir)
+        over = "f" * (ksi._PROMPT_MAX_BYTES + 1)
+        with patch.object(sub, "_pr_head_ref", return_value="claude/x"):
+            ok = sub._retry_fix_loop(
+                pr_url="https://example/pr/1",
+                trip_id=1,
+                reason="drawdown",
+                domain="nhl",
+                packet={"trip_id": 1},
+                base_response="prev",
+                failed_checks=over,
+            )
+        assert ok is False
+        llm.assert_not_called()
+        assert sub.prompt_refused_count == 1
+
+    def test_unsupported_over_budget_section_is_declared(self, monkeypatch):
+        monkeypatch.setitem(ksi._PROMPT_SECTION_BUDGET_CHARS, "related_events", 10)
+        value = {"a": "b" * 50}
+        out = ksi._budget_packet_for_prompt({"related_events": value})
+        assert out["related_events"] == value
+        detail = out["prompt_budget"]["trimmed"]["related_events"]
+        assert detail["kept"] == "untrimmed (unsupported type); whole-prompt ceiling applies"
+        assert detail["to_chars"] == detail["from_chars"]

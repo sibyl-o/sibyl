@@ -71,10 +71,9 @@ from pathlib import Path
 from typing import Any
 
 from sibyl.learning.claude_print_invoker import (
-    CHARS_PER_TOKEN_FLOOR,
     OLLAMA_REFUSED_PROVIDER,
     call_llm,
-    estimate_prompt_tokens,
+    max_prompt_tokens,
     ollama_context_overflow,
 )
 from sibyl.optim.pr_writer import draft_pr_from_diff
@@ -171,8 +170,8 @@ _RECENT_FILLS_MAX = 50
 # 16k-token fragment. Each section of the packet as it appears in the PROMPT is
 # capped (serialized chars, measured as ``json.dumps({key: value}, indent=2)``);
 # the full packet stays on disk. Packets claude answered before 10-17 were
-# 170k-250k chars, so the section caps sum to about that. The whole prompt is
-# then measured against _PROMPT_MAX_EST_TOKENS and refused, never sent, when
+# 170k-250k chars; the section caps sum to 160k. The whole prompt is
+# then measured against _PROMPT_MAX_BYTES and refused, never sent, when
 # it is still over (rules files, playbooks and the CI-retry inputs are not
 # capped per section).
 _PROMPT_SECTION_BUDGET_CHARS: dict[str, int] = {
@@ -187,11 +186,13 @@ _PROMPT_SECTION_BUDGET_CHARS: dict[str, int] = {
 # and any other list keeps its newest _PAPER_STATE_LIST_TAIL items.
 _PNL_HISTORY_TAIL = 50
 _PAPER_STATE_LIST_TAIL = 100
-# Estimated-token ceiling for the whole prompt (estimate = chars / the
-# calibrated CHARS_PER_TOKEN_FLOOR, an over-count). 150k leaves headroom under
-# claude's 200k-token window. Ollama's 16384 window is guarded separately, in
-# ``call_ollama(refuse_over_context=True)``.
-_PROMPT_MAX_EST_TOKENS = 150_000
+# Ceiling for the whole prompt, in UTF-8 bytes. A byte-level BPE tokenizer
+# never emits more tokens than bytes, so the prompt is at most 190k tokens and
+# leaves at least 10k of claude's 200k-token window for the reply (that
+# claude's tokenizer is byte-level is [UNVERIFIED]; qwen2.5's is). A
+# fully-budgeted packet renders at about 172k bytes. Ollama's 16384 window is
+# guarded separately, in ``call_ollama(refuse_over_context=True)``.
+_PROMPT_MAX_BYTES = 190_000
 _RELATED_WINDOW_BEFORE_S = 30 * 60
 _RELATED_WINDOW_AFTER_S = 5 * 60
 _TELEGRAM_LIB = "/home/sibyl/sibyl/scripts/lib/telegram_notify.sh"
@@ -1497,6 +1498,9 @@ class KillSwitchInvestigatorSubscriber:
             )
             over_budget = _prompt_over_budget(prompt)
             if over_budget is not None:
+                # Every attempt rebuilds the same packet and failed checks, so
+                # it would refuse the same way: count once and stop.
+                self.prompt_refused_count += 1
                 logger.warning(
                     "kill_switch_investigator: ci retry LLM call refused "
                     "(trip_id=%s attempt=%s): %s",
@@ -1504,7 +1508,7 @@ class KillSwitchInvestigatorSubscriber:
                     attempt,
                     over_budget,
                 )
-                continue
+                break
             try:
                 response, _provider = self._llm_caller(prompt, timeout_s=self._llm_timeout_s)  # type: ignore[call-arg]
             except TypeError:
@@ -1869,13 +1873,10 @@ def _call_llm_guarded(prompt: str, *, timeout_s: int = _CLAUDE_TIMEOUT_S) -> tup
 
 
 def _prompt_over_budget(prompt: str) -> str | None:
-    """Named reason when ``prompt`` exceeds _PROMPT_MAX_EST_TOKENS, else None."""
-    est = estimate_prompt_tokens(prompt)
-    if est > _PROMPT_MAX_EST_TOKENS:
-        return (
-            f"prompt_over_budget: est_tokens={est} > max={_PROMPT_MAX_EST_TOKENS} "
-            f"(chars={len(prompt)}, chars_per_token_floor={CHARS_PER_TOKEN_FLOOR})"
-        )
+    """Named reason when ``prompt`` exceeds _PROMPT_MAX_BYTES, else None."""
+    bound = max_prompt_tokens(prompt)
+    if bound > _PROMPT_MAX_BYTES:
+        return f"prompt_over_budget: bytes={bound} > max={_PROMPT_MAX_BYTES} (chars={len(prompt)})"
     return None
 
 
@@ -1997,6 +1998,13 @@ def _budget_packet_for_prompt(packet: dict[str, Any]) -> dict[str, Any]:
                 f"other lists newest {_PAPER_STATE_LIST_TAIL}"
             )
         else:
+            # Not trimmable here; the whole-prompt ceiling decides. Declared
+            # so the model is not told the section is complete when it is not.
+            trimmed[key] = {
+                "from_chars": before,
+                "kept": "untrimmed (unsupported type); whole-prompt ceiling applies",
+                "to_chars": before,
+            }
             continue
         out[key] = new_value
         detail["to_chars"] = _section_chars(key, new_value)
