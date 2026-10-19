@@ -669,6 +669,12 @@ _HOSTILE: list[tuple[str, Any, str]] = [
     # #2583: the reader marks a missing checkpoint unreadable too; the allowlist refuses
     # state_missing on its own.
     ("state-missing", _with(state_missing="checkpoint file absent (data/x.json)"), "b1"),
+    # #2607 F3: the clean side is key ABSENCE (the reader never writes the key on a clean
+    # row), so a present falsy value is not clean either.
+    ("state-missing-empty", _with(state_missing=""), "b1"),
+    ("state-missing-none", _with(state_missing=None), "b1"),
+    ("state-unreadable-empty", _with(state_unreadable=""), "b1"),
+    ("state-unreadable-none", _with(state_unreadable=None), "b1"),
     ("book-not-a-str", _with(book=7), "?"),
 ]
 

@@ -291,11 +291,11 @@ def test_the_retired_books_never_make_c4_unmeasured(client, project_root, monkey
 
 
 @pytest.mark.parametrize("horizon", [*LEDGERS_WITH_A_CHECKPOINT, "252d"])
-def test_a_horizon_with_only_its_residual_snapshot_reads_as_before(
+def test_a_horizon_with_only_its_residual_snapshot_and_its_checkpoint_reads_as_before(
     client, project_root, monkeypatch, horizon: str
 ):
-    """No ledger yet: the residual snapshot is the book's row, readable, as before #2583
-    (a ledger's own checkpoint present where its config sets one)."""
+    """No ledger yet: the residual snapshot is the book's row, readable, as before #2583,
+    with the ledger's own checkpoint PRESENT where its config sets one (252d sets none)."""
     seed_registry(project_root)
     key = f"equities_{horizon}"
     book = _book(key)
@@ -311,6 +311,71 @@ def test_a_horizon_with_only_its_residual_snapshot_reads_as_before(
     assert row["kill_switch_latch"] is (None if horizon == "252d" else False)
     _measured(_c4(client, project_root, monkeypatch))
     assert _halts(client) == {"halts": [], "count": 0, "available": True}
+
+
+@pytest.mark.parametrize("horizon", LEDGERS_WITH_A_CHECKPOINT)
+def test_a_residual_only_horizon_without_its_checkpoint_is_unread_by_name(
+    client, project_root, monkeypatch, horizon: str
+):
+    """#2607 F4: no ledger yet, the residual snapshot present, and the LiveTrader's own
+    checkpoint ABSENT. The residual is a readable state; the latch is not: the row names
+    the checkpoint, and both halt readers name the book (never #2589's latch None)."""
+    seed_registry(project_root)
+    key = f"equities_{horizon}"
+    book = _book(key)
+    (project_root / book.state_file).unlink()
+    (project_root / book.fallback_file).write_text(
+        json.dumps(
+            {"initial_equity_cents": 100_000, "cash_cents": 100_000, "realized_pnl_cents": 0}
+        )
+    )
+    (project_root / book.kill_switch_file).unlink()
+    row = _rows(project_root)[key]
+    assert row["state_missing"] == f"checkpoint file absent ({book.kill_switch_file})"
+    c4 = _c4(client, project_root, monkeypatch)
+    _unmeasured(c4)
+    assert c4["reason"].endswith(f"book checkpoint(s) not read: {key}")
+    body = _halts(client)
+    assert (body["available"], body["count"], body["unread_books"]) == (False, None, [key])
+
+
+def test_a_halted_book_whose_checkpoint_is_missing_is_listed_and_named(
+    client, project_root, monkeypatch, push_snapshot
+):
+    """#2607 F2/F5: equities_30d's own kill-switch checkpoint reads TRIPPED while its ledger
+    and residual snapshot are both absent. C4 is day 0 (its strictest verdict), and
+    halts/active lists the halt AND names the book: a lost ledger is never a fully read
+    halt set, even when the latch that did read is a halt."""
+    seed_registry(project_root, halted=("equities_30d",))
+    book = _book("equities_30d")
+    (project_root / book.state_file).unlink()
+    assert not (project_root / book.fallback_file).exists()
+    row = _rows(project_root)["equities_30d"]
+    assert row["state_missing"] == (
+        "checkpoint file absent (data/equities_value_30d_ledger.json;"
+        " residual data/paper_equities_30d_state.json)"
+    )
+    assert (row["kill_switch_latch"], row["kill_switch_active"]) == (True, True)
+    c4 = _c4(client, project_root, monkeypatch)
+    assert (c4["any_halt_active"], c4["days"], c4["ready"], c4["n_triggered"]) == (
+        True,
+        0,
+        False,
+        1,
+    )
+    body = _halts(client)
+    assert (body["available"], body["count"], body["unread_books"]) == (
+        False,
+        None,
+        ["equities_30d"],
+    )
+    assert [h["strategy"] for h in body["halts"]] == ["Equities 30d"]
+    snap = push_snapshot(project_root)
+    assert (snap["halt_count"], snap["halts_known"], snap["halt_unread_books"]) == (
+        None,
+        1,
+        ["equities_30d"],
+    )
 
 
 def test_the_gmk_census_shape_still_lists_its_one_halt(client, project_root, push_snapshot):

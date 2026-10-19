@@ -418,6 +418,10 @@ def test_a_dict_subclass_row_is_unread(collect):
         {"kill_switch_latch": "false"},
         {"kill_switch_latch": 0},
         {"state_missing": "checkpoint file absent (data/paper_economics_state.json)"},
+        {"state_missing": ""},
+        {"state_missing": None},
+        {"state_unreadable": ""},
+        {"state_unreadable": None},
     ],
     ids=[
         "book-empty",
@@ -428,6 +432,11 @@ def test_a_dict_subclass_row_is_unread(collect):
         "latch-str",
         "latch-0",
         "state-missing",  # #2583
+        # #2607 F3: the clean side is key absence; a present falsy value is not clean.
+        "state-missing-empty",
+        "state-missing-none",
+        "state-unreadable-empty",
+        "state-unreadable-none",
     ],
 )
 def test_a_malformed_row_is_unread(collect, over):

@@ -3736,8 +3736,10 @@ def _c4_book_row(st: Any) -> tuple[str, str]:
 
     An ALLOWLIST. Clean only when every field is exactly what the reader writes: a
     ``dict`` (by type, not a mapping), ``book`` a non-empty str (the book's key), no
-    ``state_unreadable`` or ``state_missing`` (#2583: a required book with no checkpoint;
-    the reader marks it unreadable too), ``kill_switch_active`` the bool ``False`` and
+    ``state_unreadable`` or ``state_missing`` KEY at all (#2583: a required book with no
+    checkpoint; the reader marks it unreadable too; the reader never writes either key on a
+    clean row, so a present falsy value is not clean, #2607), ``kill_switch_active`` the
+    bool ``False`` and
     ``kill_switch_latch`` present and exactly ``False`` (armed) or ``None`` (unknown, e.g.
     LATCH_UNPERSISTED). A halt is a dict whose
     ``kill_switch_active`` is the bool ``True`` (the reader writes ``latch is True``; a
@@ -3763,8 +3765,8 @@ def _c4_book_row(st: Any) -> tuple[str, str]:
         named
         and active is False
         and (latch is False or latch is None)
-        and not st.get("state_unreadable")
-        and not st.get("state_missing")
+        and "state_unreadable" not in st
+        and "state_missing" not in st
     ):
         return C4_CLEAN, name
     return C4_UNREAD, name
@@ -4877,6 +4879,9 @@ def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
     latch is not True, a row that is not a dict, a non-bool flag) leaves the halt set
     unread, so the payload is :func:`_halts_unavailable` naming the books, never
     ``count 0`` (#2582). A ``read_paper_states`` result that is not a list is unread too.
+    A book that requires a checkpoint and has none on disk (``state_missing``, #2583) is
+    named unread even when its own latch read halted (the halt is still listed, #2607), and
+    so is a required book with no row at all.
 
     Bundles the two blocking reads (``reader.read_paper_states()`` plus
     ``list_active_halts()``, which globs ``data/kill_switches/*.halted`` and
@@ -4900,7 +4905,10 @@ def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
     unread = _required_books_without_a_row(rows, (PAPER, BROKER_PAPER))
     for st in rows:
         verdict, name = _c4_book_row(st)
-        if verdict == C4_UNREAD:
+        # #2607: a required book with no checkpoint on disk is unread even when the latch
+        # that DID read (a value ledger's own checkpoint) is a halt: the halt is listed and
+        # the book named, so a lost ledger never reads as a fully read halt set.
+        if verdict == C4_UNREAD or (verdict == C4_HALTED and "state_missing" in st):
             unread.append(name)
     # Only real dicts reach list_active_halts (it calls ``.get``); a non-dict row is
     # already named unread above.
