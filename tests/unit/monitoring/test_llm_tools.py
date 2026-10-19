@@ -231,6 +231,34 @@ class TestRagSearch:
         assert out[0]["id"] == "abc"
         assert out[0]["score"] == pytest.approx(0.93)
 
+    def test_long_hit_text_is_capped_with_a_marker(self, llm_tools_module, tmp_path, monkeypatch):
+        """The chunked index can return a 100k-char doc; the chat prompt gets a bounded slice."""
+        from sibyl.research.rag_index import Document
+
+        cap = llm_tools_module.RAG_HIT_MAX_CHARS
+        at_cap = "a" * cap
+        over = "b" * (cap + 1)
+
+        class _FakeIdx:
+            def search(self, query, k):
+                return [
+                    (0.9, Document(id="over", source_type="commit", text=over)),
+                    (0.8, Document(id="at", source_type="report", text=at_cap)),
+                ]
+
+        idx_path = tmp_path / "idx.pkl"
+        idx_path.write_bytes(b"")
+        monkeypatch.setenv("SIBYL_RAG_INDEX_PATH", str(idx_path))
+        with patch("sibyl.research.rag_index.RAGIndex.load", return_value=_FakeIdx()):
+            out = llm_tools_module.rag_search("q", k=2)
+
+        assert cap == 8000
+        assert out[0]["text"].startswith("b" * cap)
+        assert "b" * (cap + 1) not in out[0]["text"]
+        assert out[0]["text"].endswith(f"[... truncated: first {cap} of {cap + 1} chars shown]")
+        assert out[1]["text"] == at_cap  # exactly at the cap: untouched
+        assert set(out[0].keys()) == {"id", "source_type", "text", "score"}
+
     def test_empty_query_returns_empty(self, llm_tools_module):
         assert llm_tools_module.rag_search("") == []
         assert llm_tools_module.rag_search("   ") == []
