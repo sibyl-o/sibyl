@@ -314,3 +314,37 @@ def test_a_session_a_non_superuser_cannot_see_still_refuses(db):
         with db.transaction() as admin:
             with admin.cursor() as cur:
                 cur.execute(f"DROP ROLE IF EXISTS {role}")
+
+
+def test_restore_refuses_a_foreign_domain_row_carrying_this_scripts_reason(db, seeded, capsys):
+    """A8 (E4): the restore scan filtered ``domain = economics``, so a crypto row carrying
+    REASON_CPI was never fetched and --restore exited 0 on rows it could not have written."""
+    ids, model_id, now = seeded["ids"], seeded["model_id"], seeded["now"]
+    foreign = str(uuid.uuid4())
+    db.execute(
+        _INSERT,
+        (
+            foreign,
+            model_id,
+            "crypto",
+            "KXCPI-26AUG-T0.2",
+            now - timedelta(hours=2),
+            False,
+            now,
+            now,
+            True,
+            True,
+            M.REASON_CPI,
+        ),
+    )
+    db.execute(
+        "UPDATE alpha_event_ledger SET quarantined = TRUE, quarantine_reason = %s "
+        "WHERE prediction_id = ANY(%s::uuid[])",
+        (M.REASON_CPI, [i for i in ids["in"][:2]]),
+    )
+    before = _state(db, ids["in"] + [foreign])
+    capsys.readouterr()
+    assert M.main(["--restore"]) == 1  # was 0
+    assert f"row {foreign} is outside domain economics" in capsys.readouterr().out
+    assert M.main(["--restore", "--apply"]) == 1
+    assert _state(db, ids["in"] + [foreign]) == before

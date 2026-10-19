@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -362,9 +364,11 @@ class _DB:
         self.old_xacts: list[tuple[Any, ...]] = []
         self.steps: list[str] = []
         self.params: list[Any] = []
+        self.fetch_params: list[Any] = []
 
-    def fetch_all(self, _sql, _params):
+    def fetch_all(self, _sql, params):
         self.reads += 1
+        self.fetch_params.append(params)
         return self.rows
 
     def fetch_one(self, sql, _params=None):
@@ -551,14 +555,77 @@ def test_the_required_verify_script_is_in_the_repo_read_only_and_on_the_same_sco
     assert f"contract_id ~ '{M.FED_PATTERN}'" in text
     assert "NOT COALESCE(is_backtest,false)" in text
     assert "LIKE 'economics #2593/#2594: %'" in text
+    # A7 (E2): a failed query or a non-zero "expect 0" count must fail the script.
+    assert "\nset -euo pipefail\n" in text
+    assert "psql -v ON_ERROR_STOP=1 " in text
+
+
+_STUB_DOCKER = r"""#!/usr/bin/env bash
+d="$STUB_DIR"
+n=$(( $(cat "$d/n" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$d/n"
+printf '%s\n' "$*" >> "$d/calls"
+if [ "${STUB_FAILAT:-0}" = "$n" ]; then
+  echo 0  # a count on stdout, yet the command failed: only the exit code can tell
+  echo "ERROR:  relation does not exist" >&2
+  exit 1
+fi
+v="STUB_OUT_$n"
+echo "${!v:-0}"
+"""
+
+
+def _run_verify(tmp_path, **env):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "docker"
+    stub.write_text(_STUB_DOCKER)
+    stub.chmod(0o755)
+    full = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    full |= {"STUB_DIR": str(tmp_path), **env}
+    proc = subprocess.run(
+        ["bash", str(VERIFY)], env=full, capture_output=True, text=True, timeout=30
+    )
+    calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
+    return proc, calls
+
+
+def test_the_verify_script_passes_when_every_expect_zero_count_is_zero(tmp_path):
+    proc, calls = _run_verify(tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len(calls) == 4 and all("-v ON_ERROR_STOP=1 " in c for c in calls), calls
+    assert "MISMATCH" not in proc.stdout
+
+
+@pytest.mark.parametrize("failat", [1, 2, 3, 4])
+def test_the_verify_script_fails_when_any_query_fails(tmp_path, failat):
+    # A7 (E2): failat=2 gave rc 0 with the ERROR under the "expect 0" heading.
+    proc, calls = _run_verify(tmp_path, STUB_FAILAT=str(failat))
+    assert proc.returncode != 0, proc.stdout
+    assert len(calls) == failat  # it stops at the failed query
+
+
+@pytest.mark.parametrize("call", [2, 4])
+def test_the_verify_script_fails_on_a_non_zero_expect_zero_count(tmp_path, call):
+    proc, calls = _run_verify(tmp_path, **{f"STUB_OUT_{call}": "1"})
+    assert proc.returncode != 0, proc.stdout
+    assert "MISMATCH: expected 0, got 1" in proc.stdout
+    assert len(calls) == call
+
+
+@pytest.mark.parametrize("call", [1, 3])
+def test_the_verify_script_does_not_assert_on_the_report_only_queries(tmp_path, call):
+    # Controls: the in-scope breakdown and the economics total are reports, not checks.
+    proc, _calls = _run_verify(tmp_path, **{f"STUB_OUT_{call}": "7"})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
 # --- restore ----------------------------------------------------------------------------
 
 
 def _ours():
-    # (prediction_id, contract_id, quarantined, reason, is_backtest)
-    return [(r[0], r[1], True, M.reason_for(r[1]), False) for r in _clean()]
+    # (prediction_id, contract_id, quarantined, reason, is_backtest, domain)
+    return [(r[0], r[1], True, M.reason_for(r[1]), False, M.DOMAIN) for r in _clean()]
 
 
 def test_restore_dry_run_writes_nothing():
@@ -574,7 +641,7 @@ def test_restore_reverses_every_row_by_reason_settled_or_not():
 
 
 def test_restore_refuses_a_reason_on_the_wrong_series():
-    rows = _ours() + [("x", CPI, True, M.REASON_FED, False)]
+    rows = _ours() + [("x", CPI, True, M.REASON_FED, False, M.DOMAIN)]
     db = _DB(rows)
     assert M.restore(db, apply=True) == 1
     assert db.updated == []
@@ -583,8 +650,21 @@ def test_restore_refuses_a_reason_on_the_wrong_series():
 @pytest.mark.parametrize(
     ("row", "why"),
     [
-        (("bt", CPI, True, M.REASON_CPI, True), "row bt is a backtest row"),
-        (("half", CPI, False, M.REASON_CPI, False), "row half carries the reason unquarantined"),
+        (("bt", CPI, True, M.REASON_CPI, True, M.DOMAIN), "row bt is a backtest row"),
+        (
+            ("half", CPI, False, M.REASON_CPI, False, M.DOMAIN),
+            "row half carries the reason unquarantined",
+        ),
+        # A8 (E4): a row outside economics carrying this script's reason (it never writes one).
+        (
+            ("pol", CPI, True, M.REASON_CPI, False, "politics"),
+            "row pol is outside domain economics",
+        ),
+        # The domain refusal comes first, whatever else is wrong with the row.
+        (
+            ("pol", CPI, False, M.REASON_FED, True, "politics"),
+            "row pol is outside domain economics",
+        ),
     ],
 )
 def test_restore_refuses_a_row_this_script_could_not_have_written(capsys, row, why):
@@ -599,9 +679,35 @@ def test_restore_refuses_a_row_this_script_could_not_have_written(capsys, row, w
 
 def test_the_restore_sql_reads_and_re_asserts_quarantined_and_not_backtest():
     check = " ".join(M._RESTORE_CHECK_SQL.split())
-    assert "COALESCE(quarantined, FALSE), quarantine_reason, COALESCE(is_backtest, FALSE)" in check
+    assert (
+        "COALESCE(quarantined, FALSE), quarantine_reason, COALESCE(is_backtest, FALSE), domain"
+        in check
+    )
     sql = " ".join(M._RESTORE_SQL.split())
     assert "AND COALESCE(quarantined, FALSE) AND NOT COALESCE(is_backtest, FALSE)" in sql
+    assert "AND domain = %s AND contract_id = %s" in sql  # the write stays pinned to economics
+
+
+def test_the_restore_scan_reads_every_domain():
+    # A8 (E4): the scan filtered domain = economics, so a foreign row never reached plan_restore.
+    for text in (M._RESTORE_CHECK_SQL, M._RESTORE_LOCK_SQL):
+        where = " ".join(text.split()).split(" WHERE ", 1)[1]
+        assert where.startswith("quarantine_reason = ANY(%s)"), where
+        assert "domain" not in where, where
+    db = _DB(_ours())
+    assert M.restore(db, apply=True) == 0
+    assert db.fetch_params == [(list(M.REASONS),)]
+    assert db.params[1] == (list(M.REASONS),)  # the FOR UPDATE re-read, after lock_timeout
+
+
+def test_restore_refuses_a_foreign_domain_row_carrying_this_scripts_reason(capsys):
+    rows = _ours() + [("pol", CPI, True, M.REASON_CPI, False, "politics")]
+    db = _DB(rows)
+    assert M.restore(db, apply=True) == 1
+    assert db.updated == [] and db.calls == []
+    out = capsys.readouterr().out
+    assert "BROKEN " + CPI + ": row pol is outside domain economics" in out
+    assert "REFUSED" in out
 
 
 def test_restore_refuses_when_the_locked_plan_differs():

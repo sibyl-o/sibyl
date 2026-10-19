@@ -41,10 +41,10 @@ DRY RUN by default. ``--apply`` refuses (exit 1, nothing written) on any drift. 
 already quarantined with THIS group's reason is skipped (idempotent). A row quarantined for
 any other reason is reported and never written. An UNquarantined row that carries a reason
 is a half-state this script neither writes nor skips, so it refuses the run. ``--restore``
-refuses any row carrying this script's reason that it could not have written (a backtest
-row, or one that is not quarantined). ``--apply`` and ``--restore --apply`` re-plan inside
-their write transaction, on the rows locked ``FOR UPDATE``, and refuse if that plan differs
-from the report just printed.
+refuses any row carrying this script's reason that it could not have written (a row
+outside economics, a backtest row, or one that is not quarantined). ``--apply`` and
+``--restore --apply`` re-plan inside their write transaction, on the rows locked
+``FOR UPDATE``, and refuse if that plan differs from the report just printed.
 
 LATE COMMITS. ``created_at`` is ``now()``, the WRITER's transaction start, and no row lock
 can see an uncommitted insert. So before its re-plan ``--apply`` takes ``SHARE`` on the
@@ -99,11 +99,13 @@ SELECT prediction_id::text, contract_id, created_at, COALESCE(quarantined, FALSE
  WHERE {_SCOPE}
 """
 _LOCK_SQL = _CHECK_SQL.rstrip() + "\n ORDER BY prediction_id\n   FOR UPDATE\n"
+# Every domain: a row outside economics carrying this script's reason is one it could not
+# have written, so it must reach plan_restore to be refused. The write keeps domain = %s.
 _RESTORE_CHECK_SQL = """
 SELECT prediction_id::text, contract_id, COALESCE(quarantined, FALSE), quarantine_reason,
-       COALESCE(is_backtest, FALSE)
+       COALESCE(is_backtest, FALSE), domain
   FROM alpha_event_ledger
- WHERE domain = %s AND quarantine_reason = ANY(%s)
+ WHERE quarantine_reason = ANY(%s)
 """
 _RESTORE_LOCK_SQL = _RESTORE_CHECK_SQL.rstrip() + "\n ORDER BY prediction_id\n   FOR UPDATE\n"
 LOCK_TIMEOUT = "5s"
@@ -377,11 +379,15 @@ def run(db: Any, *, apply: bool, pins: Pins, baseline: Pins) -> int:
 
 def plan_restore(rows: Sequence[Sequence[Any]]) -> dict[str, list[Any]]:
     """Group the rows carrying this script's reasons. A row this script could not have
-    written refuses: a reason on the wrong series, a backtest row, or an unquarantined row."""
+    written refuses: a row outside economics, a reason on the wrong series, a backtest row,
+    or an unquarantined row."""
     out: dict[str, list[Any]] = {"restore": [], "broken": []}
     by_cid: dict[str, list[str]] = {}
     for r in sorted(rows, key=lambda r: str(r[0])):
         pid, cid = str(r[0]), str(r[1])
+        if r[5] != DOMAIN:
+            out["broken"].append((cid, f"row {pid} is outside domain {DOMAIN}"))
+            continue
         if r[3] != reason_for(cid):
             out["broken"].append((cid, f"row {pid} carries the other group's reason"))
             continue
@@ -397,7 +403,7 @@ def plan_restore(rows: Sequence[Sequence[Any]]) -> dict[str, list[Any]]:
 
 
 def restore(db: Any, *, apply: bool) -> int:
-    params = (DOMAIN, list(REASONS))
+    params = (list(REASONS),)
     p = plan_restore(db.fetch_all(_RESTORE_CHECK_SQL, params))
     total = sum(len(ids) for _c, _r, ids in p["restore"])
     print(f"restore: {total} row(s) carry this script's reasons")
