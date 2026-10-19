@@ -53,10 +53,11 @@ amendment.
 1. **Step 0 has a committed verdict.** The §2 read has been run on gmk exactly as §2
    specifies, at its own checkpoints, and its payload and verdict are committed.
    - The read is never re-run under changed terms to suit this amendment.
-   - **[OPEN, for the operator]** Does a STOP under §4 also withhold this amendment? The
-     accepted proposal says only "after step 0's verdict". This draft's reading is that it
-     does not, because H3 and H4 are not the Phase 1-2 models that a STOP withholds. That
-     reading needs a ruling before the amendment is filed.
+   - **A STOP does not withhold this amendment.** The operator ruled on 2026-10-19 at
+     13:05 EDT, verbatim: "yes to the 11-09 checkpoint, no on the STOP question". The
+     question was whether a §4 STOP at step 0 also withholds this amendment, and the answer
+     is no: H3 and H4 are not the Phase 1-2 models that a STOP withholds. So the verdict's
+     direction does not matter; only its existence does.
 2. **ADR-032 (the hunt's error budget, PR #2610) is merged.** Every H3/H4 spec spends its
    validate α from that budget, and the charge is written **before** the read.
 3. **Frozen before forward data.** Each spec carries a content digest and a `decided_at`
