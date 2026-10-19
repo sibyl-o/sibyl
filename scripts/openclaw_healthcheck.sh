@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # OpenClaw gateway healthcheck.
 #
-# Pings the gateway and the doctor's plugin-loaded count, alerts via
-# Sibyl's native telegram path on failure (uses scripts/lib/telegram_notify.sh
-# with SIBYL_TELEGRAM_FAST=1 to skip the OpenClaw CLI — we'd be alerting
+# Pings the gateway, reads the plugin-loaded count and plugin load errors, and
+# watches the gateway's agent heartbeat. Alerts via Sibyl's native telegram
+# path on failure (uses scripts/lib/telegram_notify.sh with
+# SIBYL_TELEGRAM_FAST=1 to skip the OpenClaw CLI — we'd be alerting
 # *because* the gateway is down).
 #
 # Wired up by:
@@ -14,6 +15,19 @@
 #   /home/sibyl/sibyl/scripts/openclaw_healthcheck.sh
 #
 # Quiet exit on healthy. Non-zero + Telegram alert on degraded/down.
+#
+# Exit codes: 1 unit down, 2 HTTP unhealthy, 3 plugins degraded, 4 plugin load
+# errors, 5 sibyl-mcp broken, 6 this healthcheck cannot read OpenClaw's answer,
+# 7 the agent heartbeat is failing (everything else healthy).
+#
+# Plugin state comes from machine output: `openclaw plugins list --json`
+# (count of `status == "loaded"`) and `openclaw plugins doctor --json`
+# (`pluginErrors`), flags checked against OpenClaw 2026.9.2 (3928bad). The
+# old scrape of `│ Loaded:` out of the human `openclaw doctor` broke when
+# 2026.9.2 stopped printing that row, and the empty scrape defaulted to 0:
+# 131 false "loaded=0 < min=3" pages, 2026-10-14..19, with 34 plugins
+# loaded. An answer this script cannot read is "healthcheck broken" (exit 6),
+# never a measured zero.
 
 set -uo pipefail
 
@@ -22,35 +36,62 @@ log() { printf "[%s] %s\n" "$LOG_PREFIX" "$*"; }
 
 GATEWAY_URL="${OPENCLAW_GATEWAY_URL:-http://127.0.0.1:18789}"
 MIN_PLUGINS="${OPENCLAW_MIN_PLUGINS:-3}"   # anthropic + memory-lancedb + sibyl
-SUPPRESS_FILE="/tmp/openclaw-healthcheck-suppressed"
+STATE_DIR="${OPENCLAW_HC_STATE_DIR:-/tmp}"
+NOTIFY="${OPENCLAW_HC_NOTIFY:-/home/sibyl/sibyl/scripts/lib/telegram_notify.sh}"
+UPTIME_FILE="${OPENCLAW_HC_UPTIME_FILE:-/proc/uptime}"
+SUPPRESS_FILE="$STATE_DIR/openclaw-healthcheck-suppressed"
 SUPPRESS_SECS=3600                          # 1 hr between alerts
-FAIL_COUNTER_FILE="/tmp/openclaw-healthcheck-failcount"
+FAIL_COUNTER_FILE="$STATE_DIR/openclaw-healthcheck-failcount"
 REQUIRED_CONSECUTIVE_FAILS=3                # wait for 3 in a row before alerting
 GRACE_AFTER_RESTART=300                     # 5min silence after gateway restart
 
+# Agent heartbeat. The gateway runs its `main` agent about hourly and, when the
+# run fails, replies "Embedded agent failed before reply: <reason>" into the
+# chat on EVERY heartbeat (127 times 2026-10-14..19, "Prompt is too long").
+# Two or more in the window is a repeated failure. It alerts once per state
+# change (failing / recovered), at most once per cool-down, through its own
+# state file — never the shared suppress file above, which would let a plugin
+# alert swallow the heartbeat change or the reverse.
+HEARTBEAT_STATE_FILE="$STATE_DIR/openclaw-healthcheck-heartbeat"
+HEARTBEAT_WINDOW="${OPENCLAW_HEARTBEAT_WINDOW:-3h}"
+HEARTBEAT_FAIL_MIN="${OPENCLAW_HEARTBEAT_FAIL_MIN:-2}"
+HEARTBEAT_COOLDOWN_SECS="${OPENCLAW_HEARTBEAT_COOLDOWN_SECS:-3600}"
+HEARTBEAT_PATTERN="Embedded agent failed before reply"
+
 in_grace_window() {
     # Skip alerts during the GRACE_AFTER_RESTART window after the
-    # gateway came up. Picks up via systemd's ActiveEnterTimestamp.
-    local enter_ts
-    enter_ts="$(systemctl --user show openclaw-gateway.service \
+    # gateway came up. Picks up via systemd's ActiveEnterTimestampMonotonic.
+    # Whole seconds on both sides: awk printing `$1*1000000` went to exponent
+    # form (1.64555e+10), the arithmetic error aborted the caller's `if`, and
+    # 90 degraded runs logged "ok" (gmk journal, 2026-10-14..17).
+    local enter_us enter_s now_s
+    enter_us="$(systemctl --user show openclaw-gateway.service \
         -p ActiveEnterTimestampMonotonic --value 2>/dev/null || echo 0)"
-    [[ -z "$enter_ts" || "$enter_ts" == "0" ]] && return 1
-    local now_us
-    now_us="$(awk '{print $1*1000000}' /proc/uptime)"
-    local age_sec=$(( (now_us - enter_ts) / 1000000 ))
-    (( age_sec < GRACE_AFTER_RESTART ))
+    [[ "$enter_us" =~ ^[0-9]+$ ]] || return 1
+    (( enter_us == 0 )) && return 1
+    enter_s=$(( enter_us / 1000000 ))
+    now_s="$(awk '{ printf "%d", $1 }' "$UPTIME_FILE" 2>/dev/null)"
+    [[ "$now_s" =~ ^[0-9]+$ ]] || return 1
+    (( now_s - enter_s < GRACE_AFTER_RESTART ))
 }
 
 bump_failcount() {
     local count=0
     [[ -f "$FAIL_COUNTER_FILE" ]] && count=$(<"$FAIL_COUNTER_FILE")
+    [[ "$count" =~ ^[0-9]+$ ]] || count=0
     count=$((count + 1))
     echo "$count" > "$FAIL_COUNTER_FILE"
     echo "$count"
 }
 
-reset_failcount() {
-    rm -f "$FAIL_COUNTER_FILE"
+send() {
+    local subject="$1"
+    local body="$2"
+    log "ALERT: $subject"
+    log "  body: $body"
+    if [[ -r "$NOTIFY" ]]; then
+        SIBYL_TELEGRAM_FAST=1 "$NOTIFY" "$subject" "$body" || log "telegram_notify failed"
+    fi
 }
 
 alert() {
@@ -78,16 +119,83 @@ alert() {
         fi
     fi
 
-    log "ALERT: $subject"
-    log "  body: $body"
+    send "$subject" "$body"
+    touch "$SUPPRESS_FILE"
+}
 
-    if [[ -r /home/sibyl/sibyl/scripts/lib/telegram_notify.sh ]]; then
-        SIBYL_TELEGRAM_FAST=1 \
-            /home/sibyl/sibyl/scripts/lib/telegram_notify.sh \
-            "$subject" "$body" || log "telegram_notify failed"
+resolve_openclaw() {
+    # The unit puts the nvm bin on PATH; a manual run from an ssh shell may not.
+    if [[ -n "${OPENCLAW_BIN:-}" ]]; then
+        [[ -x "$OPENCLAW_BIN" ]] && printf '%s' "$OPENCLAW_BIN"
+        return 0
+    fi
+    local found cand
+    found="$(command -v openclaw 2>/dev/null)"
+    if [[ -n "$found" ]]; then
+        printf '%s' "$found"
+        return 0
+    fi
+    for cand in "$HOME"/.nvm/versions/node/*/bin/openclaw; do
+        [[ -x "$cand" ]] && found="$cand"   # the glob sorts; keep the last
+    done
+    printf '%s' "$found"
+}
+
+# Heartbeat state change, deduplicated. Sets HEARTBEAT_FAILING=1 when failing.
+# Returns 1 when the gateway journal cannot be read.
+HEARTBEAT_FAILING=0
+HEARTBEAT_READ_ERR=""
+check_heartbeat() {
+    local journal
+    if ! journal="$(journalctl --user -u openclaw-gateway.service \
+            --since "-$HEARTBEAT_WINDOW" --no-pager -o cat 2>&1)"; then
+        HEARTBEAT_READ_ERR="$(printf '%s\n' "$journal" | sed -n 1p)"
+        return 1
+    fi
+    local fails last now state
+    fails="$(printf '%s\n' "$journal" | grep -cF "$HEARTBEAT_PATTERN")"
+    last="$(printf '%s\n' "$journal" | grep -F "$HEARTBEAT_PATTERN" | sed -n '$p' | cut -c1-300)"
+    now="$(date +%s)"
+    if (( fails >= HEARTBEAT_FAIL_MIN )); then
+        state="failing"
+        HEARTBEAT_FAILING=1
+    else
+        state="ok"
     fi
 
-    touch "$SUPPRESS_FILE"
+    # No state file = "ok since the epoch": a healthy first run says nothing.
+    local prev_state="ok" prev_ts=0 line
+    if [[ -f "$HEARTBEAT_STATE_FILE" ]]; then
+        line="$(<"$HEARTBEAT_STATE_FILE")"
+        read -r prev_state prev_ts <<<"$line"
+        [[ "$prev_state" == "failing" ]] || prev_state="ok"
+        [[ "$prev_ts" =~ ^[0-9]+$ ]] || prev_ts=0
+    fi
+
+    if [[ "$state" == "$prev_state" ]]; then
+        log "heartbeat $state (failures=$fails in last $HEARTBEAT_WINDOW)"
+        return 0
+    fi
+    if (( now - prev_ts < HEARTBEAT_COOLDOWN_SECS )); then
+        log "heartbeat $prev_state -> $state held by cool-down ($(( now - prev_ts ))s < ${HEARTBEAT_COOLDOWN_SECS}s)"
+        return 0
+    fi
+    if [[ "$state" == "failing" ]]; then
+        send "OpenClaw agent heartbeat failing" \
+            "$fails failures in the last $HEARTBEAT_WINDOW (journalctl --user -u openclaw-gateway.service). Last: $last"
+    else
+        send "OpenClaw agent heartbeat recovered" \
+            "$fails failures in the last $HEARTBEAT_WINDOW (below $HEARTBEAT_FAIL_MIN)"
+    fi
+    printf '%s %s\n' "$state" "$now" > "$HEARTBEAT_STATE_FILE"
+}
+
+# Prints the integer a jq filter yields from $1, or fails (rc 1) when it cannot.
+json_count() {
+    local out
+    out="$(printf '%s' "$1" | jq -er "$2" 2>/dev/null)" || return 1
+    [[ "$out" =~ ^[0-9]+$ ]] || return 1
+    printf '%s' "$out"
 }
 
 # --- 1) systemd unit must be active ---
@@ -104,24 +212,55 @@ if [[ "$http_code" == "000" ]] || [[ "$http_code" -ge 500 ]]; then
     exit 2
 fi
 
-# --- 3) Doctor: plugins loaded count >= MIN_PLUGINS, errors == 0 ---
-doctor_out="$(timeout 60 openclaw doctor 2>&1 || true)"
-loaded=$(printf '%s\n' "$doctor_out" | grep -E '^\│ +Loaded:' | head -1 | awk '{print $3}')
-errors=$(printf '%s\n' "$doctor_out" | grep -E '^\│ +Errors:' | head -1 | awk '{print $3}')
+# --- 3) Agent heartbeat: repeated failures, once per state change ---
+if ! check_heartbeat; then
+    alert "OpenClaw healthcheck broken" \
+        "cannot read the openclaw-gateway journal: ${HEARTBEAT_READ_ERR:-no output}"
+    exit 6
+fi
 
-loaded="${loaded:-0}"
-errors="${errors:-0}"
+# --- 4) Plugins: loaded count >= MIN_PLUGINS, load errors == 0 ---
+OPENCLAW="$(resolve_openclaw)"
+if [[ -z "$OPENCLAW" ]]; then
+    alert "OpenClaw healthcheck broken" \
+        "openclaw binary not found (OPENCLAW_BIN, PATH, ~/.nvm/versions/node/*/bin)"
+    exit 6
+fi
 
-if [[ "$loaded" -lt "$MIN_PLUGINS" ]]; then
+list_json="$(timeout 60 "$OPENCLAW" plugins list --json 2>/dev/null)"
+list_rc=$?
+if ! loaded="$(json_count "$list_json" \
+        '.plugins | if type == "array" then map(select(.status == "loaded")) | length
+                    else error("no plugins array") end')"; then
+    alert "OpenClaw healthcheck broken" \
+        "cannot read 'openclaw plugins list --json' (rc=$list_rc, ${#list_json} chars)"
+    exit 6
+fi
+
+# `plugins doctor --json` exits 1 when it reports errors, so its rc is not the
+# readability test; the parse is.
+doctor_json="$(timeout 60 "$OPENCLAW" plugins doctor --json 2>/dev/null)"
+doctor_rc=$?
+if ! errors="$(json_count "$doctor_json" \
+        '.pluginErrors | if type == "array" then length
+                         else error("no pluginErrors array") end')"; then
+    alert "OpenClaw healthcheck broken" \
+        "cannot read 'openclaw plugins doctor --json' (rc=$doctor_rc, ${#doctor_json} chars)"
+    exit 6
+fi
+
+if (( loaded < MIN_PLUGINS )); then
     alert "OpenClaw plugins degraded" "loaded=$loaded < min=$MIN_PLUGINS"
     exit 3
 fi
-if [[ "$errors" -gt 0 ]]; then
-    alert "OpenClaw plugin errors" "errors=$errors (run: openclaw doctor)"
+if (( errors > 0 )); then
+    failing_ids="$(printf '%s' "$doctor_json" | jq -r '[.pluginErrors[] | .id // "?"] | join(", ")' 2>/dev/null)"
+    alert "OpenClaw plugin errors" \
+        "errors=$errors (${failing_ids:-ids unreadable}; run: openclaw plugins doctor)"
     exit 4
 fi
 
-# --- 4) sibyl-mcp must be runnable (the bridge to the Sibyl ops portal) ---
+# --- 5) sibyl-mcp must be runnable (the bridge to the Sibyl ops portal) ---
 if [[ -x /home/sibyl/sibyl/.venv/bin/sibyl-mcp ]]; then
     if ! /home/sibyl/sibyl/.venv/bin/sibyl-mcp --help >/dev/null 2>&1; then
         alert "sibyl-mcp broken" "/home/sibyl/sibyl/.venv/bin/sibyl-mcp --help failed"
@@ -132,5 +271,9 @@ fi
 # Healthy. Clear suppress marker + fail counter so the next outage
 # can alert immediately (after REQUIRED_CONSECUTIVE_FAILS new fails).
 rm -f "$SUPPRESS_FILE" "$FAIL_COUNTER_FILE"
+if (( HEARTBEAT_FAILING )); then
+    log "plugins ok: loaded=$loaded errors=$errors http=$http_code; agent heartbeat failing"
+    exit 7
+fi
 log "ok: loaded=$loaded errors=$errors http=$http_code"
 exit 0
