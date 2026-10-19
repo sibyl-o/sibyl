@@ -40,7 +40,7 @@ from sibyl.claude_cli import ClaudeCliAuthError  # noqa: E402
 LLM_FAILED_MARKER = "SUPERVISOR_DIGEST_LLM_FAILED"
 
 
-def _is_auth_failure(exc: BaseException) -> bool:
+def _is_auth_exception(exc: BaseException) -> bool:
     """CLI mode raises :class:`ClaudeCliAuthError`; API mode's SDK errors
     carry an HTTP ``status_code``."""
     return isinstance(exc, ClaudeCliAuthError) or getattr(exc, "status_code", None) in (401, 403)
@@ -282,7 +282,7 @@ class SupervisorAnalyst:
                     digest = self._generate_llm(state_summary, track_record)
                 except Exception as exc:
                     detail = f"{type(exc).__name__}: {exc}"[:500]
-                    if _is_auth_failure(exc):
+                    if _is_auth_exception(exc):
                         # Will not heal on its own: ERROR + marker here, and
                         # `sibyl supervisor digest` exits 1 after writing.
                         llm_error = {"kind": "auth", "detail": detail}
@@ -291,6 +291,7 @@ class SupervisorAnalyst:
                             "writing the heuristic digest: %s",
                             LLM_FAILED_MARKER,
                             detail,
+                            exc_info=True,
                         )
                     else:
                         # Transient (overload, timeout, unparseable reply):

@@ -57,6 +57,7 @@ import json
 import logging
 import os
 import random
+import re
 import signal
 import subprocess
 import time
@@ -99,18 +100,32 @@ class ClaudeCliAuthError(RuntimeError):
     it as an operator-visible failure."""
 
 
+#: A bare HTTP auth status in the CLI's own error text ("API Error: 403
+#: Forbidden"), which would otherwise rank as the overload pattern "api error".
+_CLI_AUTH_STATUS_RE = re.compile(r"\bapi error:?\s*40[13]\b")
+
+
 def _is_auth_failure(stdout: str, stderr: str) -> bool:
-    status: object = None
+    """True when a FAILED run's CLI-authored text says the credential was
+    rejected. Only CLI text is read: stderr, an ``is_error`` envelope's
+    ``result``, or stdout that is not a JSON envelope at all. A non-error
+    envelope's ``result`` is the model's own prose and is never scanned."""
     try:
-        env = json.loads(stdout.strip()) if stdout.strip() else None
+        envelope = json.loads(stdout.strip()) if stdout.strip() else None
     except (json.JSONDecodeError, ValueError):
-        env = None
-    if isinstance(env, dict):
-        status = env.get("api_error_status")
-    if status in (401, 403):
-        return True
-    text = f"{stdout} {stderr}".lower()
-    return _matches(text, _AUTH_PATTERNS) or any(p in text for p in _CLI_AUTH_PHRASES)
+        envelope = None
+    if isinstance(envelope, dict):
+        if envelope.get("api_error_status") in (401, 403, "401", "403"):
+            return True
+        cli_out = str(envelope.get("result") or "") if envelope.get("is_error") else ""
+    else:
+        cli_out = stdout
+    text = f"{cli_out} {stderr}".lower()
+    return (
+        _matches(text, _AUTH_PATTERNS)
+        or any(p in text for p in _CLI_AUTH_PHRASES)
+        or _CLI_AUTH_STATUS_RE.search(text) is not None
+    )
 
 
 @dataclass

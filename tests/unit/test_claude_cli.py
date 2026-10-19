@@ -887,3 +887,73 @@ class TestAuthErrorTyping:
             _create(client)
         assert popen.calls == 1
         assert sleeps == []
+
+
+# ── panel r1 fold (2026-10-19): the auth classifier reads CLI text, not prose ─
+
+
+class TestAuthClassifierScope:
+    def test_model_prose_in_a_NON_error_envelope_is_not_auth(self, monkeypatch):
+        """Must-not-page control: a failed run whose envelope is NOT an error
+        carries the model's own words in ``result``; a digest that mentions a
+        venue login must not fail the unit as a credential outage."""
+        env = (
+            '{"type":"result","is_error":false,'
+            '"result":"Kalshi feed: user not logged in; oauth access token rotated"}'
+        )
+        fake = _FakePopen(returncode=1, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(RuntimeError) as exc:
+            _create(ClaudeCliClient())
+        assert not isinstance(exc.value, ClaudeCliAuthError)
+
+    def test_cli_wording_in_an_ERROR_envelope_is_auth(self, monkeypatch):
+        """The other side of the scope: an is_error envelope's result IS the
+        CLI's text, so its auth wording still decides (no status field)."""
+        env = '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}'
+        fake = _FakePopen(returncode=1, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(ClaudeCliAuthError):
+            _create(ClaudeCliClient())
+
+    @pytest.mark.parametrize("stderr", ["API Error: 403 Forbidden", "api error 401"])
+    def test_a_bare_api_error_status_on_stderr_is_auth(self, monkeypatch, stderr):
+        """No gmk wording, only the status: still auth (it also matches the
+        overload pattern "api error", which must not win)."""
+        fake = _FakePopen(returncode=1, stdout="", stderr=stderr)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(ClaudeCliAuthError):
+            _create(ClaudeCliClient())
+
+    @pytest.mark.parametrize(
+        "stderr", ["API Error: 4010 weird", "API Error: 500", "API Error: 429", "API Error: 400"]
+    )
+    def test_a_non_auth_api_error_status_is_not_auth(self, monkeypatch, stderr):
+        fake = _FakePopen(returncode=1, stdout="", stderr=stderr)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(RuntimeError) as exc:
+            _create(ClaudeCliClient())
+        assert not isinstance(exc.value, ClaudeCliAuthError)
+
+    @pytest.mark.parametrize("status", ['"401"', '"403"'])
+    def test_a_string_typed_auth_status_is_auth(self, monkeypatch, status):
+        env = f'{{"type":"result","is_error":true,"api_error_status":{status},"result":"x"}}'
+        fake = _FakePopen(returncode=1, stdout=env)
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(ClaudeCliAuthError):
+            _create(ClaudeCliClient())
+
+    def test_exact_key_set_with_token_in_bare_mode(self, monkeypatch):
+        monkeypatch.setenv(_TOKEN, "tok")
+        monkeypatch.setenv("ALPACA_API_KEY", "secret")
+        for name in _API_KEY_NAMES:
+            monkeypatch.setenv(name, f"secret-{name}")
+        env = _captured_env(monkeypatch, bare=True)
+        assert set(env) == {"PATH", "HOME", "TERM", _TOKEN, "CLAUDE_CODE_DISABLE_AUTO_MEMORY"}
+
+    def test_non_json_stdout_is_cli_text_and_is_scanned(self, monkeypatch):
+        """Plain (non-envelope) stdout is the CLI talking, not the model."""
+        fake = _FakePopen(returncode=1, stdout="Failed to authenticate. API Error: 401", stderr="")
+        monkeypatch.setattr("subprocess.Popen", lambda *a, **kw: fake)
+        with pytest.raises(ClaudeCliAuthError):
+            _create(ClaudeCliClient())

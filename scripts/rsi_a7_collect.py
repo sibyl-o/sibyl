@@ -136,7 +136,7 @@ INSTRUMENT_HASHES = {
     # gmk (both systemd scopes + journal, 2026-10-19T14:24Z). This is the
     # deliberate re-freeze the CI ratchet asks for; a relaunch still drifts
     # driver_sha256 and needs a recorded ruling (SUPERSESSION_RULING_REF).
-    "src/sibyl/claude_cli.py": "db8b9282c49cf92bf84d76b6f8b290b69e95fdb715dcdcf9eabc690cb9288e36",
+    "src/sibyl/claude_cli.py": "138f494744b0d4d0379fc5eb607f85a5bad8845cb821a549bb9bcafa2d966985",
 }
 
 #: identity fields the collected ROWS are a function of — drift refuses;

@@ -1712,6 +1712,68 @@ def test_the_registered_catalog_sha_is_this_trees_catalog():
     }
 
 
+# ── 2026-10-19 re-record of the catalog pin (claude_cli.py auth fix) ───────
+#
+# The live pin moved off the value the A7 freeze record signed. CI still pins
+# the bytes (the test above); a LAUNCH additionally refuses until a ruling
+# authorizing the re-record is cited, so the re-pin cannot quietly clear the
+# A9 freeze tripwire for a relaunch (panel r1, DeepSeek + GLM).
+
+_TEST_REPIN_RULING = "test-only: orchestration tests run past the re-record gate"
+
+
+@pytest.fixture(autouse=True)
+def _cite_a_repin_ruling_for_orchestration_tests(monkeypatch):
+    monkeypatch.setattr(drv, "A7_CATALOG_REPIN_RULING_REF", _TEST_REPIN_RULING, raising=False)
+
+
+def test_the_shipped_repin_ruling_ref_is_blank():
+    """The tree ships with NO ruling: a real launch refuses (fixture aside)."""
+    import importlib.util as _ilu
+
+    spec = _ilu.spec_from_file_location("rsi_a9_c4_fresh", _SCRIPT)
+    assert spec is not None and spec.loader is not None
+    src = Path(spec.origin).read_text()
+    assert re.search(r'^A7_CATALOG_REPIN_RULING_REF = ""$', src, re.M)
+
+
+@pytest.mark.parametrize("blank", ["", "   "])
+def test_a_repinned_catalog_refuses_a_launch_without_a_ruling(tmp_path, monkeypatch, blank):
+    cfg, ov = _mini_env(tmp_path)
+    monkeypatch.setattr(drv, "A7_CATALOG_REPIN_RULING_REF", blank)
+    with pytest.raises(drv.StructuralRefusal) as exc:
+        drv._preflight(cfg, ov)
+    assert exc.value.precondition == "freeze_tripwire"
+    assert "A7_CATALOG_REPIN_RULING_REF" in str(exc.value)
+    assert drv.A7_CATALOG_SHA256_FREEZE_RECORD in str(exc.value)
+
+
+def test_an_unrecorded_catalog_needs_no_ruling(tmp_path, monkeypatch):
+    """Must-survive control: when the live pin IS the freeze record (no
+    re-record happened), a blank ruling ref is not a refusal."""
+    cfg, ov = _mini_env(tmp_path)
+    monkeypatch.setattr(drv, "A7_CATALOG_REPIN_RULING_REF", "")
+    monkeypatch.setattr(drv, "A7_CATALOG_SHA256_FREEZE_RECORD", drv.A7_CATALOG_SHA256)
+    a7 = drv.a7_driver()
+    assert drv._assert_catalog_owner(a7, drv.repo_root().resolve()) == drv.A7_CATALOG_SHA256
+
+
+def test_a_cited_ruling_lets_a_repinned_catalog_through(monkeypatch):
+    """The other side of the gate: once a ruling is recorded, the re-recorded
+    catalog passes (the byte pin above still binds it)."""
+    monkeypatch.setattr(drv, "A7_CATALOG_REPIN_RULING_REF", "docs/rulings/example.md")
+    assert drv.A7_CATALOG_SHA256 != drv.A7_CATALOG_SHA256_FREEZE_RECORD
+    a7 = drv.a7_driver()
+    assert drv._assert_catalog_owner(a7, drv.repo_root().resolve()) == drv.A7_CATALOG_SHA256
+
+
+def test_the_freeze_record_is_the_full_digest_the_a7_amendment_signed():
+    """Not just its prefix: the full value must appear in the signed A7
+    amendment, so the kept record cannot itself drift by a quiet edit."""
+    doc = drv.repo_root() / "docs/preregistration/DRAFT-2026-08-21-instrument-lane-amendment-a7.md"
+    assert f"`{drv.A7_CATALOG_SHA256_FREEZE_RECORD}`" in doc.read_text()
+
+
 def test_a_drifted_freeze_CATALOG_refuses_even_though_every_surface_matches(tmp_path, monkeypatch):
     """Every ``want`` the tripwire compares against is read out of the catalog's
     own tables, so an edited catalog makes the check pass by construction — it

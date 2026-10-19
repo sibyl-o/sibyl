@@ -305,6 +305,7 @@ class TestLlmFailureIsVisible:
         errors = [r for r in caplog.records if r.levelname == "ERROR"]
         assert len(errors) == 1
         assert f"{_MARKER} kind=auth" in errors[0].getMessage()
+        assert errors[0].exc_info is not None  # the traceback rides the ERROR
         on_disk = json.loads((tmp_path / "supervisor_digest.json").read_text())
         assert on_disk["used_llm"] is False
         assert on_disk["llm_error"]["kind"] == "auth"
