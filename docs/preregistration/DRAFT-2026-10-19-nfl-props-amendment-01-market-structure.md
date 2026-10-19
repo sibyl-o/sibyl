@@ -58,18 +58,25 @@ No other prop hypothesis is permitted by this amendment. A further one needs its
 
 1. **Step 0 has a committed verdict.** The §2 read has been run on gmk exactly as §2 specifies,
    and its payload and verdict are committed.
-   - **[PENDING the operator's answer]** Which read step 0 is: the first Kalshi paired read
-     (n = 19 game clusters) that §4's primary STOP names, or one read over every settled cluster
-     to date.
+   - **Step 0 is the first Kalshi paired read that §4's primary STOP names: the first 19
+     settled game clusters in kickoff order.** The operator chose, on 2026-10-19, verbatim:
+     "First 19, then week 6 (Recommended)". A separate week-6 look follows it. Neither the
+     week-6 look nor any later checkpoint gates this amendment.
+     - Limiting the read to its first 19 clusters is a scorer option with its own dated §5
+       entry in the observer document. The T-2h anchor is before kickoff, so the cutoff cannot
+       look ahead.
    - **A STOP does not withhold this amendment.** The operator ruled on 2026-10-19 at 13:05 EDT,
      verbatim: "yes to the 11-09 checkpoint, no on the STOP question". The question was whether
      a §4 STOP at step 0 also withholds this amendment, and the answer is no, because H3 and H4
      are not the Phase 1-2 models that a STOP withholds. So the verdict's direction does not
      matter; only its existence does.
-   - **[PENDING the operator's answer]** Whether that ruling also covers §4's secondary STOP
-     ("nothing trades on that stat family") and its tertiary STOP (under 50% of week-1/2 ladders
-     eligible at T-2h). Until it is answered, this text reads conservatively: a secondary STOP
-     withholds this amendment for its stat family, and a tertiary STOP withholds it entirely.
+   - **That ruling covers §4's primary STOP only.** Asked whether it also covers the secondary
+     and tertiary STOPs, the operator chose, on 2026-10-19, verbatim: "No, primary only
+     (Recommended)". So:
+     - a **secondary** STOP ("nothing trades on that stat family") withholds H4 on that stat
+       family;
+     - a **tertiary** STOP (under 50% of week-1/2 ladders market-eligible at T-2h) withholds
+       this amendment outright.
    - The read is never re-run under changed terms to suit this amendment.
 2. **ADR-032 (the hunt's error budget, PR #2610) is merged.** Every H4 spec spends its validate
    α from that budget, and the charge is written **before** the read.
