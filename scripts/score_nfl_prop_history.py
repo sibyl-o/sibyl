@@ -318,6 +318,11 @@ class LadderKey:
 
 
 _DB_TO_KALSHI = {"LA": "LAR", "JAX": "JAC", "WAS": "WSH"}  # inverse of teams._TO_DB (Task 5)
+#: DB codes a game_key may also spell as-is. Kalshi's own tickers spell Washington ``WAS``
+#: (``KXNFLPASSYDS-26OCT19WASSF-…``; 0 of 120 prop game_keys on gmk use ``WSH``, 2026-10-19),
+#: while the odds writer stamps ``WSH`` (``teams.FULL_NAME_TO_CODE``). A Washington game is
+#: indexed under both, so neither source's ladders are skipped as ``no_kickoff``.
+_ALSO_AS_DB = frozenset({"WAS"})
 _MON = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
 
 
@@ -430,18 +435,23 @@ def load_snapshots(db: Db, *, series: str) -> tuple[dict[LadderKey, list[Row]], 
 def kickoff_index(db: Db, *, season: int) -> dict[str, tuple[str, datetime]]:
     """game_key (Kalshi form '{cal_year}-{MON}{DD}-{AWAY}{HOME}', date in America/New_York) →
     (game_id, kickoff UTC). The ticker date is the LOCAL game date: a 20:20 ET kickoff is the
-    next UTC day."""
+    next UTC day. A team in ``_ALSO_AS_DB`` gets a key under each of its spellings."""
     et = ZoneInfo("America/New_York")
     out: dict[str, tuple[str, datetime]] = {}
     for g in db.fetch_all_dicts(_KICKOFF_SQL, (season,)):
         if g["kickoff"] is None:
             continue
         local = g["kickoff"].astimezone(et)
-        away = _DB_TO_KALSHI.get(g["away_team"], g["away_team"])
-        home = _DB_TO_KALSHI.get(g["home_team"], g["home_team"])
-        key = f"{local.year}-{_MON[local.month - 1]}{local.day:02d}-{away}{home}"
-        out[key] = (g["game_id"], g["kickoff"].astimezone(UTC))
+        day = f"{local.year}-{_MON[local.month - 1]}{local.day:02d}"
+        for away in _spellings(g["away_team"]):
+            for home in _spellings(g["home_team"]):
+                out[f"{day}-{away}{home}"] = (g["game_id"], g["kickoff"].astimezone(UTC))
     return out
+
+
+def _spellings(db_team: str) -> tuple[str, ...]:
+    kalshi = _DB_TO_KALSHI.get(db_team, db_team)
+    return (kalshi, db_team) if db_team in _ALSO_AS_DB else (kalshi,)
 
 
 def box_score_games(db: Db, *, season: int) -> frozenset[str]:
