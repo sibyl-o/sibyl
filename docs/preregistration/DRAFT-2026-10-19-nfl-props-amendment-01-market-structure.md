@@ -9,8 +9,8 @@ before it is filed.
 **NOT YET IN EFFECT.** It is drafted before the first Kalshi paired read and takes effect only
 after it, when every condition in §3 holds. It is then filed by appending a dated pointer to the
 observer document's §5 and dropping the `DRAFT-` prefix.
-**Merge order:** PR #2615 merges first. This document cites the 2026-10-19 §5 entry that #2615
-adds (§5 below).
+**Merge order:** PR #2615, then PR #2623, then this document. It cites the two 2026-10-19 §5
+entries those PRs add (§5 below).
 **Subject:** a forward-only, market-structure hunt on NFL props that uses no forecasting
 model.
 
@@ -48,7 +48,8 @@ this amendment:
 
 - The frozen rule's trade supply (hunt-h3-supply-v1, run 2026-10-19T16:58Z) is **0 of 92** seen
   REG games at the T-2h anchor and **0 of 92** at T-1h, with all 92 of 92 games joined.
-- The power table's H3 row with ≥3 ladders needs 173 of the at most 179 forward games.
+- The power table's H3 row with ≥3 ladders needs 173 of the at most 179 forward games, and its
+  one-ladder row needs 494.
 - Its graveyard row in `research_verdicts` is not yet written, because the ledger and its writer
   do not exist yet.
 
@@ -62,10 +63,10 @@ No other prop hypothesis is permitted by this amendment. A further one needs its
      settled game clusters in kickoff order.** The operator chose, on 2026-10-19, verbatim:
      "First 19, then week 6 (Recommended)". A separate week-6 look follows it. Neither the
      week-6 look nor any later checkpoint gates this amendment.
-     - Limiting the read to its first 19 clusters is a scorer option with its own dated §5
-       entry in the observer document. The T-2h anchor is before kickoff, so the cutoff cannot
-       look ahead.
-   - **A STOP does not withhold this amendment.** The operator ruled on 2026-10-19 at 13:05 EDT,
+     - The read is `scripts/score_nfl_prop_history.py --first-n-clusters 19`, recorded in the
+       observer document's 2026-10-19 "how the first look is cut" §5 entry, added by PR #2623.
+       The T-2h anchor is before kickoff, so the cut cannot look ahead.
+   - **A primary STOP does not withhold this amendment.** The operator ruled on 2026-10-19 at 13:05 EDT,
      verbatim: "yes to the 11-09 checkpoint, no on the STOP question". The question was whether
      a §4 STOP at step 0 also withholds this amendment, and the answer is no, because H3 and H4
      are not the Phase 1-2 models that a STOP withholds. So the verdict's direction does not
@@ -111,24 +112,27 @@ No other prop hypothesis is permitted by this amendment. A further one needs its
   first, because a pass there is more likely a scorer artifact than an edge. A tradeable
   cheap-tail rule would need its own amendment.
 - Paper or live routing of anything this amendment permits.
-  - The operator approved shadow-book entry for forward-PASS specs (PLAN §10.5, verbatim:
-    "approved to do anything you want with the shadow book, nothing works currently so nothing
-    to lose").
-  - For `nfl_props`, that entry needs a **separate §3 Mode amendment**, which registers
-    `nfl_props` and wires a paper book. It must be filed before any PASS is acted on.
+  - The operator's shadow-book approval (PLAN §10.5, verbatim: "approved to do anything you
+    want with the shadow book, nothing works currently so nothing to lose") applies to
+    `nfl_props` only through a **separate §3 Mode amendment**. That amendment registers
+    `nfl_props` and wires a paper book, and it must be filed before any PASS is acted on.
   - Live stays sign-off-only.
 
 ## 5. What this does not change
 
 - §1-§4 of the observer document, including §3 Mode: the observer stays record-only, and
   `nfl_props` stays unregistered as a trading domain.
-- Its §5 entries: the 2026-08-30 entry, and the 2026-10-19 instrument-fix entry added by PR #2615
-  (the kickoff join's Washington spelling, recorded before step 0).
+- Its §5 entries:
+  - the 2026-08-30 entry;
+  - the 2026-10-19 instrument-fix entry added by PR #2615 (the kickoff join's Washington
+    spelling, recorded before step 0);
+  - the 2026-10-19 "how the first look is cut" entry added by PR #2623 (`--first-n-clusters`,
+    `--through-week`, recorded before step 0).
 
 ## 6. Power, recorded before any forward data
 
-The sizes the frozen H4 specs are held to, quoted from the hunt's power table (sibyl-26,
-2026-10-19):
+The sizes the frozen H4 specs are held to, quoted from the hunt's power table
+(`power/POWER.md` rows 9-10, 2026-10-19):
 
 - **H4, one cell per game (3-7¢ YES):** "DECIDABLE at α_1 (125 ≤ 179 forward-usable). Not at α_2:
   it needs 180 against a forward cap of 179 (1 game kicks off before PR0). Not at α_3 (212)."
