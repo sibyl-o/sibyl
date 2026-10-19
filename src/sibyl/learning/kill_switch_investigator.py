@@ -70,7 +70,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sibyl.learning.claude_print_invoker import call_llm
+from sibyl.learning.claude_print_invoker import (
+    CHARS_PER_TOKEN_FLOOR,
+    call_llm,
+    estimate_prompt_tokens,
+)
 from sibyl.optim.pr_writer import draft_pr_from_diff
 
 logger = logging.getLogger(__name__)
@@ -159,6 +163,33 @@ _AUDIT_TAIL_MAX_LINES = 200
 _RELATED_EVENTS_MAX = 200
 _JOURNALCTL_TAIL_MAX_LINES = 500
 _RECENT_FILLS_MAX = 50
+# Prompt budget (#ksicap). On 2026-10-17 trip 4099 sent a 1,274,388-char
+# prompt: paper_state alone was 677,533 chars (10,000 pnl_history points) and
+# journalctl_tail 157,962. claude --print failed and Ollama truncated it to a
+# 16k-token fragment. Each section of the packet as it appears in the PROMPT is
+# capped (serialized chars, measured as ``json.dumps({key: value}, indent=2)``);
+# the full packet stays on disk. Packets claude answered before 10-17 were
+# 170k-250k chars, so the section caps sum to about that. The whole prompt is
+# then measured against _PROMPT_MAX_EST_TOKENS and refused, never sent, when
+# it is still over (rules files, playbooks and the CI-retry inputs are not
+# capped per section).
+_PROMPT_SECTION_BUDGET_CHARS: dict[str, int] = {
+    "related_events": 30_000,
+    "audit_tail": 35_000,
+    "paper_state": 35_000,
+    "journalctl_tail": 35_000,
+    "recent_fills": 25_000,
+}
+# paper_state reductions applied (only) when paper_state is over its budget:
+# pnl_history becomes a summary carrying its newest _PNL_HISTORY_TAIL points,
+# and any other list keeps its newest _PAPER_STATE_LIST_TAIL items.
+_PNL_HISTORY_TAIL = 50
+_PAPER_STATE_LIST_TAIL = 100
+# Estimated-token ceiling for the whole prompt (estimate = chars / the
+# calibrated CHARS_PER_TOKEN_FLOOR, an over-count). 150k leaves headroom under
+# claude's 200k-token window. Ollama's 16384 window is guarded separately, in
+# ``call_ollama(refuse_over_context=True)``.
+_PROMPT_MAX_EST_TOKENS = 150_000
 _RELATED_WINDOW_BEFORE_S = 30 * 60
 _RELATED_WINDOW_AFTER_S = 5 * 60
 _TELEGRAM_LIB = "/home/sibyl/sibyl/scripts/lib/telegram_notify.sh"
@@ -181,7 +212,8 @@ _DB_AUTORESOLVE = object()
 class InvestigationResult:
     """Outcome of a single ``handle()`` call."""
 
-    # status ∈ {filtered, deduped, llm_unavailable, investigation_only, pr_opened, error}
+    # status ∈ {filtered, deduped, prompt_over_budget, llm_unavailable,
+    #           investigation_only, pr_opened, error}
     status: str
     trip_id: int | None = None
     pr_url: str | None = None
@@ -271,7 +303,7 @@ class KillSwitchInvestigatorSubscriber:
         artifact_dir: Path | str = _ARTIFACT_DIR,
         audit_jsonl_path: Path | str = _TRADING_AUDIT_PATH,
         trade_log_path: Path | str = _TRADE_LOG_PATH,
-        llm_caller: Callable[[str], tuple[str | None, str]] = call_llm,
+        llm_caller: Callable[..., tuple[str | None, str]] | None = None,
         llm_timeout_s: int = _CLAUDE_TIMEOUT_S,
         db: Any | None = _DB_AUTORESOLVE,
         subprocess_runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
@@ -282,7 +314,7 @@ class KillSwitchInvestigatorSubscriber:
         self._artifact_dir = Path(artifact_dir)
         self._audit_jsonl_path = Path(audit_jsonl_path)
         self._trade_log_path = Path(trade_log_path)
-        self._llm_caller = llm_caller
+        self._llm_caller = llm_caller if llm_caller is not None else _call_llm_guarded
         self._llm_timeout_s = llm_timeout_s
         # ``db=None`` is an explicit opt-out; ``db=_DB_AUTORESOLVE`` (default)
         # triggers a lazy ``SibylDatabase.from_env()`` on first packet build.
@@ -308,6 +340,9 @@ class KillSwitchInvestigatorSubscriber:
         # OPS_TICKET was deliberately skipped (kept distinct from genuine
         # research gaps so the suppression is observable, not silent).
         self.benign_no_fix_count = 0
+        # Count of investigations whose prompt was over budget and was
+        # therefore never sent to an LLM (status ``prompt_over_budget``).
+        self.prompt_refused_count = 0
         # Count of gap-ticket enqueues skipped because an OPS_TICKET with the
         # same ``trip_id`` already existed (non-terminal or recent). Guards the
         # burst/replay fan-out: one trip can only ever mint ONE gap ticket.
@@ -358,6 +393,31 @@ class KillSwitchInvestigatorSubscriber:
 
         playbooks = self._lookup_playbooks(packet)
         prompt = self._build_prompt(packet, playbooks)
+        over_budget = _prompt_over_budget(prompt)
+        if over_budget is not None:
+            # Never send a prompt the model would truncate: refuse by name.
+            self.prompt_refused_count += 1
+            logger.warning(
+                "kill_switch_investigator: trip_id=%s LLM call refused: %s",
+                trip_id,
+                over_budget,
+            )
+            self._write_response(trip_id, None, "refused", prompt, note=over_budget)
+            self._notify_telegram(
+                trip_id=trip_id,
+                reason=reason,
+                domain=dom,
+                status="prompt_over_budget",
+                pr_url=None,
+                note=over_budget,
+                artifact_path=str(artifact_path),
+            )
+            return InvestigationResult(
+                status="prompt_over_budget",
+                trip_id=trip_id,
+                artifact_path=str(artifact_path),
+                note=over_budget,
+            )
         try:
             response, provider = self._llm_caller(prompt, timeout_s=self._llm_timeout_s)  # type: ignore[call-arg]
         except TypeError:
@@ -852,6 +912,8 @@ class KillSwitchInvestigatorSubscriber:
         response: str | None,
         provider: str,
         prompt: str,
+        *,
+        note: str | None = None,
     ) -> Path:
         self._artifact_dir.mkdir(parents=True, exist_ok=True)
         path = self._artifact_dir / f"{trip_id}.response.md"
@@ -859,7 +921,12 @@ class KillSwitchInvestigatorSubscriber:
             f"<!-- trip_id={trip_id} provider={provider} "
             f"generated_at={datetime.now(UTC).isoformat()} -->\n\n"
         )
-        body = response or "_LLM unavailable: claude --print AND ollama both failed._\n"
+        if response:
+            body = response
+        elif note:
+            body = f"_LLM call refused: {note}_\n"
+        else:
+            body = "_LLM unavailable: claude --print AND ollama both failed._\n"
         tmp = path.with_suffix(".md.tmp")
         tmp.write_text(header + body)
         tmp.replace(path)
@@ -1015,10 +1082,13 @@ class KillSwitchInvestigatorSubscriber:
         When ``playbooks`` is empty/None the prompt is byte-identical to
         the pre-playbook version (no-regression invariant): the section is
         inserted only when a prior playbook actually matches the signature.
+
+        The packet is passed through :func:`_budget_packet_for_prompt`: a
+        packet whose sections are all within budget is rendered unchanged.
         """
         risk_rules = self._read_rules_md("risk.md")
         kalshi_rules = self._read_rules_md("kalshi-betting.md")
-        packet_json = json.dumps(packet, indent=2, default=str)
+        packet_json = json.dumps(_budget_packet_for_prompt(packet), indent=2, default=str)
         playbook_section = ""
         if playbooks:
             playbook_section = PLAYBOOK_SECTION_TEMPLATE.format(
@@ -1415,6 +1485,16 @@ class KillSwitchInvestigatorSubscriber:
                 failed_checks=failed_checks,
                 attempt=attempt,
             )
+            over_budget = _prompt_over_budget(prompt)
+            if over_budget is not None:
+                logger.warning(
+                    "kill_switch_investigator: ci retry LLM call refused "
+                    "(trip_id=%s attempt=%s): %s",
+                    trip_id,
+                    attempt,
+                    over_budget,
+                )
+                continue
             try:
                 response, _provider = self._llm_caller(prompt, timeout_s=self._llm_timeout_s)  # type: ignore[call-arg]
             except TypeError:
@@ -1531,7 +1611,7 @@ class KillSwitchInvestigatorSubscriber:
         failed_checks: str,
         attempt: int,
     ) -> str:
-        packet_json = json.dumps(packet, indent=2, default=str)
+        packet_json = json.dumps(_budget_packet_for_prompt(packet), indent=2, default=str)
         return f"""You previously proposed a patch for kill-switch trip {trip_id},
 opened as {pr_url}.
 
@@ -1766,6 +1846,151 @@ If no safe patch is possible, omit the diff block.
 
 
 # ── helpers ───────────────────────────────────────────────────────────
+
+
+def _call_llm_guarded(prompt: str, *, timeout_s: int = _CLAUDE_TIMEOUT_S) -> tuple[str | None, str]:
+    """Default LLM caller: ``call_llm`` with the Ollama context guard on.
+
+    The investigator's prompt is far larger than Ollama's 16384-token window,
+    so the fallback refuses it by name instead of answering a truncated
+    fragment (10-17: 15 min, then ``llm_unavailable``).
+    """
+    return call_llm(prompt, timeout_s=timeout_s, refuse_ollama_over_context=True)
+
+
+def _prompt_over_budget(prompt: str) -> str | None:
+    """Named reason when ``prompt`` exceeds _PROMPT_MAX_EST_TOKENS, else None."""
+    est = estimate_prompt_tokens(prompt)
+    if est > _PROMPT_MAX_EST_TOKENS:
+        return (
+            f"prompt_over_budget: est_tokens={est} > max={_PROMPT_MAX_EST_TOKENS} "
+            f"(chars={len(prompt)}, chars_per_token_floor={CHARS_PER_TOKEN_FLOOR})"
+        )
+    return None
+
+
+def _section_chars(key: str, value: Any) -> int:
+    """Serialized size of one packet section, as it renders one level deep."""
+    return len(json.dumps({key: value}, indent=2, default=str))
+
+
+def _tail_str(text: str, max_chars: int) -> str:
+    """The newest whole lines of ``text`` that fit in ``max_chars`` raw chars."""
+    if len(text) <= max_chars:
+        return text
+    cut = len(text) - max_chars
+    if text[cut - 1] == "\n":
+        return text[cut:]
+    nl = text.find("\n", cut)
+    if nl == -1:
+        return ""
+    return text[nl + 1 :]
+
+
+def _tail_list(key: str, items: list[Any], budget: int) -> list[Any]:
+    """The longest suffix of ``items`` whose section fits ``budget`` (newest kept)."""
+    lo, hi = 0, len(items)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _section_chars(key, items[len(items) - mid :]) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return items[len(items) - lo :]
+
+
+def _cap_text_section(key: str, text: str, budget: int) -> str:
+    """Tail ``text`` until its serialized section fits ``budget``."""
+    raw = budget
+    out = _tail_str(text, raw)
+    while out and _section_chars(key, out) > budget:
+        raw -= _section_chars(key, out) - budget
+        out = _tail_str(text, max(raw, 0))
+    return out
+
+
+def _summarise_pnl_history(hist: list[Any]) -> dict[str, Any]:
+    equities = [
+        p["equity_cents"]
+        for p in hist
+        if isinstance(p, dict) and isinstance(p.get("equity_cents"), int | float)
+    ]
+    return {
+        "n_points": len(hist),
+        "first": hist[0],
+        "last": hist[-1],
+        "min_equity_cents": min(equities) if equities else None,
+        "max_equity_cents": max(equities) if equities else None,
+        "tail": hist[-_PNL_HISTORY_TAIL:],
+    }
+
+
+def _reduce_paper_state(state: dict[str, Any]) -> dict[str, Any]:
+    """Keep what an investigation reads; summarise the long histories.
+
+    Scalars, ``positions``, ``kill_switch`` (the latch and its reason) and
+    ``drawdown`` pass through. ``pnl_history`` becomes a summary (count,
+    first, last, min/max equity, newest points); other long lists keep their
+    newest items.
+    """
+    out: dict[str, Any] = {}
+    for k, v in state.items():
+        if k == "pnl_history" and isinstance(v, list) and len(v) > _PNL_HISTORY_TAIL:
+            out[k] = _summarise_pnl_history(v)
+        elif isinstance(v, list) and len(v) > _PAPER_STATE_LIST_TAIL:
+            out[k] = v[-_PAPER_STATE_LIST_TAIL:]
+        else:
+            out[k] = v
+    return out
+
+
+def _budget_packet_for_prompt(packet: dict[str, Any]) -> dict[str, Any]:
+    """Return the packet as it may appear in a prompt: every section within budget.
+
+    Sections within budget, and keys without a budget, are untouched, so a
+    small packet comes back equal (and renders byte-identical). Each trimmed
+    section is declared under ``prompt_budget`` so the model knows the
+    evidence was cut. The input is not mutated. A section that cannot be
+    brought under budget (e.g. ``positions`` alone too large) is left as
+    reduced; the whole-prompt check in ``_prompt_over_budget`` decides.
+    """
+    out = dict(packet)
+    trimmed: dict[str, dict[str, Any]] = {}
+    for key, budget in _PROMPT_SECTION_BUDGET_CHARS.items():
+        value = out.get(key)
+        if value is None:
+            continue
+        before = _section_chars(key, value)
+        if before <= budget:
+            continue
+        detail: dict[str, Any] = {"from_chars": before}
+        if isinstance(value, str):
+            new_value: Any = _cap_text_section(key, value, budget)
+            detail["kept"] = "newest whole lines"
+        elif isinstance(value, list):
+            new_value = _tail_list(key, value, budget)
+            detail["kept_items"] = len(new_value)
+            detail["of_items"] = len(value)
+        elif isinstance(value, dict) and key == "paper_state":
+            new_value = _reduce_paper_state(value)
+            detail["kept"] = (
+                "scalars, positions, kill_switch, drawdown; pnl_history summarised; "
+                f"other lists newest {_PAPER_STATE_LIST_TAIL}"
+            )
+        else:
+            continue
+        out[key] = new_value
+        detail["to_chars"] = _section_chars(key, new_value)
+        trimmed[key] = detail
+    if trimmed:
+        out["prompt_budget"] = {
+            "note": (
+                "sections trimmed to fit the model context; the full packet is "
+                "data/kill_switch_investigations/<trip_id>.json"
+            ),
+            "trimmed": trimmed,
+        }
+    return out
 
 
 def _read_last_lines(path: Path, *, max_lines: int) -> list[str]:

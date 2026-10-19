@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -48,6 +49,41 @@ _PINNED_CLAUDE_BIN = "/home/sibyl/.local/bin/claude"
 _DEFAULT_TIMEOUT_S = 600
 _DEFAULT_OLLAMA_MODEL = "qwen2.5:7b"
 _DEFAULT_OLLAMA_URL = "http://localhost:11434"
+
+# Context window sent as ``num_ctx`` on every ``/api/generate`` call.
+OLLAMA_NUM_CTX = 16384
+# Tokens kept free for the model's reply when checking a prompt against num_ctx.
+OLLAMA_OUTPUT_RESERVE_TOKENS = 2048
+# Calibrated lower bound on characters per token, used to over-estimate a
+# prompt's token count without a tokenizer. Measured on gmk, 2026-10-17 trip
+# 4099: a 1,274,388-char prompt (indent-2 JSON packet) was counted by Ollama's
+# qwen2.5 tokenizer as 696,477 tokens (``truncating input prompt limit=16384
+# prompt=696477``), i.e. 1.83 chars/token. English prose runs near 4. The floor
+# sits below the densest ratio observed, so the estimate errs high.
+CHARS_PER_TOKEN_FLOOR = 1.5
+
+
+def estimate_prompt_tokens(prompt: str) -> int:
+    """Upper-bound estimate of ``prompt``'s token count (chars / calibrated floor)."""
+    return math.ceil(len(prompt) / CHARS_PER_TOKEN_FLOOR)
+
+
+def ollama_context_overflow(prompt: str, *, num_ctx: int = OLLAMA_NUM_CTX) -> str | None:
+    """Return a named reason when ``prompt`` would not fit Ollama's context, else None.
+
+    Ollama does not reject an oversized prompt: it keeps the first few tokens
+    plus the last ``num_ctx`` and answers that fragment (a server-side log
+    line is the only trace). A caller that cannot accept a truncated prompt
+    checks here first.
+    """
+    est = estimate_prompt_tokens(prompt)
+    limit = num_ctx - OLLAMA_OUTPUT_RESERVE_TOKENS
+    if est > limit:
+        return (
+            f"prompt_exceeds_context: est_tokens={est} > limit={limit} "
+            f"(num_ctx={num_ctx}, chars={len(prompt)})"
+        )
+    return None
 
 
 def resolve_claude_bin() -> str:
@@ -137,6 +173,7 @@ def call_ollama(
     model: str | None = None,
     timeout_s: int = _DEFAULT_TIMEOUT_S,
     base_url: str | None = None,
+    refuse_over_context: bool = False,
 ) -> str | None:
     """Free local fallback when claude is unavailable.
 
@@ -148,6 +185,11 @@ def call_ollama(
 
     Returns ``None`` on any failure (ollama down, model not pulled,
     timeout, malformed response).
+
+    ``refuse_over_context=True`` returns ``None`` WITHOUT calling Ollama when
+    :func:`ollama_context_overflow` says the prompt will not fit, so the
+    server never silently truncates it. Off by default: the estimate is a
+    deliberate over-count and would refuse some prose prompts that fit.
     """
     import urllib.error
     import urllib.request
@@ -155,12 +197,18 @@ def call_ollama(
     base = base_url or os.environ.get("SIBYL_OLLAMA_URL", _DEFAULT_OLLAMA_URL)
     chosen_model = model or os.environ.get("SIBYL_OLLAMA_MODEL", _DEFAULT_OLLAMA_MODEL)
 
+    if refuse_over_context:
+        overflow = ollama_context_overflow(prompt)
+        if overflow is not None:
+            logger.warning("ollama call refused (model=%s): %s", chosen_model, overflow)
+            return None
+
     body = json.dumps(
         {
             "model": chosen_model,
             "prompt": prompt,
             "stream": False,
-            "options": {"temperature": 0.2, "num_ctx": 16384},
+            "options": {"temperature": 0.2, "num_ctx": OLLAMA_NUM_CTX},
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -213,8 +261,16 @@ def record_provider_use(provider: str, *, ok: bool) -> None:
         logger.debug("could not write provider counter", exc_info=True)
 
 
-def call_llm(prompt: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> tuple[str | None, str]:
+def call_llm(
+    prompt: str,
+    *,
+    timeout_s: int = _DEFAULT_TIMEOUT_S,
+    refuse_ollama_over_context: bool = False,
+) -> tuple[str | None, str]:
     """Try claude (Max plan subscription) first, fall back to local Ollama.
+
+    ``refuse_ollama_over_context`` is passed to :func:`call_ollama` as
+    ``refuse_over_context``.
 
     Returns ``(text, provider_label)``. ``text`` is ``None`` only if BOTH
     providers failed. ``provider_label`` is one of ``"claude"``,
@@ -229,7 +285,7 @@ def call_llm(prompt: str, *, timeout_s: int = _DEFAULT_TIMEOUT_S) -> tuple[str |
         return out, "claude"
     record_provider_use("claude", ok=False)
 
-    out = call_ollama(prompt, timeout_s=timeout_s)
+    out = call_ollama(prompt, timeout_s=timeout_s, refuse_over_context=refuse_ollama_over_context)
     if out is not None:
         record_provider_use("ollama", ok=True)
         return out, "ollama"
