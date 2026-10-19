@@ -472,10 +472,12 @@ def test_a_gap_fill_quoted_before_the_cutoff_is_written_even_when_processed_afte
 ):
     # The evidence is pre-cutoff; only the processing is late. Refusing it would drop a
     # leg the scorer should have.
+    # The pass sits 4 minutes before the quote, inside the late-quote bound below: a
+    # quote observed up to an hour after its pass was this test's input before that bound.
     t = _partial_then_retry(
         monkeypatch,
         ladder,
-        first=NY_CUTOFF - timedelta(hours=1),
+        first=NY_CUTOFF - timedelta(minutes=4),
         retry=NY_CUTOFF + timedelta(minutes=5),
         quote_at=NY_CUTOFF - US,
     )
@@ -499,13 +501,15 @@ def test_a_gap_fill_quoted_after_the_cutoff_is_refused_on_a_slow_recorder_clock(
 
 
 def test_a_pass_minted_at_the_cutoff_still_fills(monkeypatch, ladder):
-    # A pass stamped AT the cutoff is one the scorer already drops whole.
+    # A pass stamped AT the cutoff is one the scorer already drops whole, so a post-cutoff
+    # quote may join it. (The quote is 4 min after the pass, inside the late-quote bound,
+    # which holds on every pass whatever the cutoff.)
     t = _partial_then_retry(
         monkeypatch,
         ladder,
         first=NY_CUTOFF,
-        retry=NY_CUTOFF + timedelta(minutes=10),
-        quote_at=NY_CUTOFF + timedelta(minutes=9),
+        retry=NY_CUTOFF + timedelta(minutes=5),
+        quote_at=NY_CUTOFF + timedelta(minutes=4),
     )
     assert _written(t) == [CONTRACTS[0], CONTRACTS[2], SWALLOWED]
     assert {s.created_at for s in t.recorded} == {NY_CUTOFF}
@@ -652,7 +656,8 @@ def test_a_denver_gap_fill_is_judged_on_denvers_cutoff(monkeypatch, ladder):
         ladder,
         contracts=DEN,
         city="DEN",
-        first=DEN_CUTOFF - timedelta(hours=3),
+        # the pass 4 min before the quote (inside the late-quote bound)
+        first=NY_CUTOFF + timedelta(minutes=56),
         retry=DEN_CUTOFF + timedelta(minutes=30),
         quote_at=NY_CUTOFF + timedelta(hours=1),  # after New York's cutoff, before Denver's
     )
@@ -763,7 +768,10 @@ def test_one_events_failed_cutoff_check_never_stops_another_event(monkeypatch, l
     (failed,) = _failures(caplog)
     assert "'NY'" in failed
     (funnel,) = _funnel(caplog, 7)
-    assert funnel.endswith("refused_after_cutoff=0 cutoff_check_failed=3")
+    assert funnel.endswith(
+        "refused_after_cutoff=0 late_quote_substituted=0 late_quote_no_prior=0 "
+        "quote_on_time=3 cutoff_check_failed=3"
+    )
 
 
 def test_a_failed_cutoff_check_still_reports_the_empty_pass(monkeypatch, ladder, caplog):
@@ -1157,3 +1165,205 @@ class TestRecordOnceCollision:
         assert t._record_alpha_prediction(decision) is not None
         assert reg["metadata"] is decision.metadata
         assert reg["metadata"].get("prediction_id"), "the minted provenance must reach the join"
+
+
+# ── a late gap-fill quote (#2437 follow-up) ───────────────────────────────────
+#
+# A gap-filled leg keeps its pass's frozen predicted_at, but its quote is read on the
+# poll that fills it: measured on gmk (2026-10-19, read-only), 295 of 7,778 TRAIN rows
+# carry a quote observed after their predicted_at, p50 1,601 s and up to 21,964 s,
+# while on-time rows' quote age peaks at 212 s. A quote observed more than 300 s after
+# its pass is never written: the leg takes its latest touch observed AT OR BEFORE the
+# pass's predicted_at (stale, never look-ahead; variant B3 of the impact study moved
+# every v3 θ bound by at most 0.00022). With no such touch the leg is skipped and counted.
+
+FIRST = NY_CUTOFF - timedelta(hours=2)
+#: _partial_then_retry's first pass reads every leg's quote a minute before the pass.
+EARLIER = FIRST - timedelta(minutes=1)
+
+
+def _late_skips(caplog):
+    return [r.getMessage() for r in caplog.records if "with no earlier touch" in r.getMessage()]
+
+
+def _swallowed_row(t):
+    (sig,) = [s for s in t.recorded if s.contract_id == SWALLOWED]
+    return sig
+
+
+def test_a_late_gap_fill_quote_is_never_written(monkeypatch, ladder, caplog):
+    """The issue's red case: pass 1 at t0 writes A and C and loses B; pass 2 at t0 + 10 min
+    sees B's quote observed at t0 + 9 min under the same forecast. B is written with its
+    pass-1 touch, observed before t0, never the late one."""
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    t = _partial_then_retry(
+        monkeypatch,
+        ladder,
+        first=FIRST,
+        retry=FIRST + timedelta(minutes=10),
+        quote_at=FIRST + timedelta(minutes=9),
+    )
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2], SWALLOWED]
+    for sig in t.recorded:
+        assert lt._ledger_quote_fields(sig)[2] <= sig.created_at, "a late quote was written"
+    b = _swallowed_row(t)
+    assert b.created_at == FIRST, "the fill joins its pass"
+    assert lt._ledger_quote_fields(b)[2] == EARLIER
+    assert b.metadata["quote_substituted"] is True
+    assert all("quote_substituted" not in s.metadata for s in t.recorded if s is not b)
+    (funnel,) = _funnel(caplog, 8)
+    assert "late_quote_substituted=1 late_quote_no_prior=0 quote_on_time=0 " in funnel
+
+
+def test_a_gap_fill_quoted_within_the_bound_keeps_its_own_quote(monkeypatch, ladder, caplog):
+    """The must-survive control: a quote 4 min after the pass is the same market."""
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    t = _partial_then_retry(
+        monkeypatch,
+        ladder,
+        first=FIRST,
+        retry=FIRST + timedelta(minutes=5),
+        quote_at=FIRST + timedelta(minutes=4),
+    )
+    b = _swallowed_row(t)
+    assert lt._ledger_quote_fields(b)[2] == FIRST + timedelta(minutes=4)
+    assert "quote_substituted" not in b.metadata
+    (funnel,) = _funnel(caplog, 8)
+    assert "late_quote_substituted=0 late_quote_no_prior=0 quote_on_time=1 " in funnel
+
+
+@pytest.mark.parametrize(
+    ("after", "own"),
+    [
+        (timedelta(seconds=300), True),  # exactly the bound: its own quote
+        (timedelta(seconds=300, microseconds=1), False),
+        (timedelta(seconds=301), False),
+    ],
+    ids=["300s", "300s+1us", "301s"],
+)
+def test_the_late_quote_bound_is_pinned_from_both_sides(monkeypatch, ladder, after, own):
+    t = _partial_then_retry(
+        monkeypatch,
+        ladder,
+        first=FIRST,
+        retry=FIRST + timedelta(minutes=6),
+        quote_at=FIRST + after,
+    )
+    observed = lt._ledger_quote_fields(_swallowed_row(t))[2]
+    assert observed == (FIRST + after if own else EARLIER)
+
+
+def _no_quote_then(t, monkeypatch, ladder, *, quote_b, fresh_b=True, then):
+    """Pass 1 at FIRST: B (SWALLOWED) has ``quote_b`` (None: no quote) while A and C are
+    quoted and written. Then pass 2 at ``then``, same forecast, B quoted 1 min earlier."""
+    _at(monkeypatch, FIRST)
+
+    def info(cid):
+        if cid == SWALLOWED and quote_b is None:
+            return None
+        seen = quote_b if cid == SWALLOWED else EARLIER
+        return {
+            "source": "kalshi_live",
+            "bid_cents": 40,
+            "ask_cents": 45,
+            "updated_at": seen,
+            "age_s": 3.0,
+            "fresh": fresh_b if cid == SWALLOWED else True,
+        }
+
+    t._quote_quality_info = info
+    t._record_weather_baseline_observations()
+    assert _written(t) == [CONTRACTS[0], CONTRACTS[2]]
+    _memo(ladder, "NY", 8)
+    monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: 8, raising=False)
+    _at(monkeypatch, then)
+    _quotes(t, then - timedelta(minutes=1))
+    t._record_weather_baseline_observations()
+
+
+def test_a_late_gap_fill_with_no_earlier_touch_is_skipped_and_counted(monkeypatch, ladder, caplog):
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    t = _trader(monkeypatch, ladder=ladder)
+    _no_quote_then(t, monkeypatch, ladder, quote_b=None, then=FIRST + timedelta(minutes=10))
+    assert SWALLOWED not in _written(t)
+    (skip,) = _late_skips(caplog)
+    assert SWALLOWED in skip
+    (funnel,) = _funnel(caplog, 8)
+    assert "late_quote_substituted=0 late_quote_no_prior=1 quote_on_time=0 " in funnel
+    assert _no_observation_warnings(caplog) == [], "an all-skipped pass promised a retry"
+
+
+def test_a_skip_is_final_for_its_forecast(monkeypatch, ladder, caplog):
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    t = _trader(monkeypatch, ladder=ladder)
+    _no_quote_then(t, monkeypatch, ladder, quote_b=None, then=FIRST + timedelta(minutes=10))
+    _memo(ladder, "NY", 9)
+    monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: 9, raising=False)
+    _at(monkeypatch, FIRST + timedelta(minutes=15))
+    _quotes(t, FIRST + timedelta(minutes=14))
+    t._record_weather_baseline_observations()
+    assert SWALLOWED not in _written(t)
+    assert len(_late_skips(caplog)) == 1
+
+
+def test_a_touch_that_was_not_recordable_is_never_substituted(monkeypatch, ladder, caplog):
+    """B's pass-1 quote was NOT fresh, so the builder refused it (stale) and the writer did
+    not remember it: the late fill has no earlier touch and is skipped."""
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    t = _trader(monkeypatch, ladder=ladder)
+    _no_quote_then(
+        t, monkeypatch, ladder, quote_b=EARLIER, fresh_b=False, then=FIRST + timedelta(minutes=10)
+    )
+    assert SWALLOWED not in _written(t)
+    assert len(_late_skips(caplog)) == 1
+
+
+def test_the_late_quote_bound_is_the_builders_own():
+    from sibyl.domains.weather.baseline_observations import _MAX_QUOTE_AGE_S
+
+    assert lt._WX_MAX_QUOTE_AFTER_S == _MAX_QUOTE_AGE_S == 300.0
+    assert lt._WX_TOUCH_MEMORY == 128
+
+
+@pytest.mark.parametrize(
+    ("bid", "ask", "age_s", "fresh"),
+    [
+        (40, 45, 3.0, True),
+        (40, 45, 300.0, True),
+        (40, 45, 300.5, True),
+        (40, 45, 3.0, False),
+        (40, 45, None, True),
+        (0, 45, 3.0, True),
+        (40, 100, 3.0, True),
+        (46, 45, 3.0, True),
+    ],
+)
+def test_a_remembered_touch_is_exactly_what_the_builder_records(bid, ask, age_s, fresh):
+    """``is_recordable_touch`` and the builder agree on every quote, so the writer only
+    remembers what it would have written, and the builder's own freshness guard stays the
+    one rule for every caller (a stale non-substitute quote is still refused)."""
+    from sibyl.domains.weather.baseline_observations import (
+        ObservedQuote,
+        build_observation_signals,
+        is_recordable_touch,
+    )
+
+    q = ObservedQuote(bid=bid, ask=ask, observed_at=SEEN, age_s=age_s, source="t", fresh=fresh)
+    built, funnel = build_observation_signals(
+        contract_ids=[CONTRACTS[0]],
+        probability_for=lambda cid: 0.5,
+        quote_for=lambda cid: q,
+        now=SEEN,
+        snapshot_key="k",
+    )
+    assert bool(built) is is_recordable_touch(q)
+
+
+def test_the_substitute_is_the_newest_touch_at_or_before_the_pass():
+    from types import SimpleNamespace as Q
+
+    seen = [Q(observed_at=FIRST - timedelta(minutes=m)) for m in (30, 10, 0)]
+    seen.append(Q(observed_at=FIRST + timedelta(seconds=1)))  # after the pass: never
+    assert lt._wx_latest_touch(seen, FIRST).observed_at == FIRST  # at predicted_at counts
+    assert lt._wx_latest_touch(seen[:2], FIRST).observed_at == FIRST - timedelta(minutes=10)
+    assert lt._wx_latest_touch(seen[3:], FIRST) is None
