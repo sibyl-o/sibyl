@@ -387,13 +387,21 @@ class RAGIndex:
                     MAX_DOC_CHARS,
                 )
                 text = text[:MAX_DOC_CHARS]
-            pieces = [c for c in chunk_text(text, chunk_chars) if c.strip()] or [text]
+            # A blank doc has nothing to embed. It is a counted skip, so the
+            # rebuild's skip gate sees it; it is never a 0-chunk "embedded" doc
+            # (unsearchable, and dropped uncounted when alone in a batch).
+            pieces = [c for c in chunk_text(text, chunk_chars) if c.strip()]
             try:
                 vecs: list[np.ndarray] = []
                 for piece in pieces:
                     vecs.extend(self._embed_piece(piece, embedder, stats))
             except Exception:
                 logger.exception("Failed to embed doc id=%s -- skipping", doc.id)
+                stats.skipped += 1
+                stats.skipped_ids.append(doc.id)
+                continue
+            if not vecs:
+                logger.warning("Doc id=%s has no embeddable text -- skipping", doc.id)
                 stats.skipped += 1
                 stats.skipped_ids.append(doc.id)
                 continue

@@ -24,6 +24,10 @@ def llm_tools_module(tmp_path, monkeypatch):
     return llm_tools
 
 
+def _cap_hit_text_len(module, n: int) -> int:
+    return len(module._cap_hit_text("x" * n))
+
+
 # ---------------------------------------------------------------------------
 # PromQL whitelist
 # ---------------------------------------------------------------------------
@@ -252,7 +256,12 @@ class TestRagSearch:
         with patch("sibyl.research.rag_index.RAGIndex.load", return_value=_FakeIdx()):
             out = llm_tools_module.rag_search("q", k=2)
 
-        assert cap == 8000
+        # 8,410 chars is the longest commit measured (2026-10-19, live Ollama
+        # 0.40.4) that fit nomic's 2048 tokens and so was returnable before
+        # chunking; 8,183 is the next. The cap must leave both whole.
+        assert cap == 8500
+        assert _cap_hit_text_len(llm_tools_module, 8410) == 8410
+        assert _cap_hit_text_len(llm_tools_module, 8183) == 8183
         assert out[0]["text"].startswith("b" * cap)
         assert "b" * (cap + 1) not in out[0]["text"]
         assert out[0]["text"].endswith(f"[... truncated: first {cap} of {cap + 1} chars shown]")

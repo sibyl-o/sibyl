@@ -377,10 +377,13 @@ def _rag_index_path() -> Path:
 
 # A hit's ``text`` goes verbatim into the /sibyl ask chat prompt. Since the
 # index chunks long documents (2026-10-19) a hit can be a 100k-char commit or a
-# 21k-char weekly letter that used to be skipped; before that, an indexed doc
-# had to fit nomic-embed-text's 2048 tokens (~7.5k chars at the measured median
-# density), so this cap keeps every previously-returnable hit whole.
-RAG_HIT_MAX_CHARS = 8000
+# 21k-char weekly letter that used to be skipped. Before that, an indexed doc
+# had to fit nomic-embed-text's 2048 tokens; the longest such doc measured on
+# 2026-10-19 (live Ollama 0.40.4) is commit 42d16dc6caad, 8,410 chars / 1,993
+# tokens (next: 4959a33026bb, 8,183 / 1,970). 8,500 keeps both whole. It is a
+# measured bound on that corpus, not a guarantee: a sparser doc can fit 2048
+# tokens in more chars, and is then cut here with a marker.
+RAG_HIT_MAX_CHARS = 8500
 
 
 def _cap_hit_text(text: str) -> str:

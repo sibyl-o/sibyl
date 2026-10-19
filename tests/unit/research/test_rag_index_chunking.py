@@ -481,6 +481,79 @@ def test_max_doc_chars_bounds_one_document(monkeypatch: pytest.MonkeyPatch) -> N
     assert idx.search("yyyy", k=1, embed_fn=_bag_embed)[0][1].text.endswith("TAIL")
 
 
+@pytest.mark.parametrize(
+    "blank",
+    ["", " " * 5000, "\n" * 50, " \t\n" * 2000],
+    ids=["empty", "spaces-5000", "newlines-50", "mixed-6000"],
+)
+def test_a_blank_document_is_skipped_not_counted_embedded(blank: str) -> None:
+    """A doc with no non-whitespace text has nothing to embed: it is a SKIP the gate sees.
+
+    Before the fold a 5,000-char whitespace doc under a server that refuses
+    > 3,000 chars came back ``embedded=1, skipped=0, chunks=0``: alone it
+    vanished from the index uncounted; beside a real doc it was appended with
+    no chunk rows, so search could never return it.
+    """
+    embed = _server_limited(3000)
+    idx = RAGIndex()
+    added = idx.add_documents(
+        [
+            Document(id="ok", source_type="commit", text="hello world"),
+            Document(id="blank", source_type="report", text=blank),
+        ],
+        embed_fn=embed,
+    )
+    stats = idx.last_add_stats
+    assert added == 1
+    assert idx.doc_ids == ["ok"]
+    assert (stats.candidates, stats.embedded, stats.skipped) == (2, 1, 1)
+    assert stats.skipped_ids == ["blank"]
+    assert stats.chunks == 1
+    assert idx._chunk_doc.tolist() == [0]
+    assert embed.seen == [len("hello world")]  # type: ignore[attr-defined]
+
+
+def test_a_blank_document_alone_is_a_counted_skip() -> None:
+    idx = RAGIndex()
+    added = idx.add_documents(
+        [Document(id="blank", source_type="report", text=" " * 5000)],
+        embed_fn=_server_limited(3000),
+    )
+    assert added == 0
+    assert len(idx) == 0
+    stats = idx.last_add_stats
+    assert (stats.candidates, stats.embedded, stats.skipped) == (1, 0, 1)
+
+
+def test_a_huge_blank_document_never_reaches_the_embedder() -> None:
+    """``or [text]`` used to post a 200,000-char whitespace doc in ONE call."""
+    seen: list[int] = []
+
+    def embed(text: str) -> np.ndarray:
+        seen.append(len(text))
+        return _bag_embed(text)
+
+    idx = RAGIndex()
+    idx.add_documents(
+        [Document(id="big", source_type="report", text=" " * 200_000)], embed_fn=embed
+    )
+    assert seen == []
+    assert idx.last_add_stats.skipped == 1
+
+
+def test_a_document_that_yields_no_vectors_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whatever path yields zero vectors, the doc is a skip, never a 0-chunk embed."""
+    monkeypatch.setattr(RAGIndex, "_embed_piece", lambda self, piece, embedder, stats: [])
+    idx = RAGIndex()
+    added = idx.add_documents(
+        [Document(id="novec", source_type="report", text="real words")], embed_fn=_bag_embed
+    )
+    assert added == 0
+    stats = idx.last_add_stats
+    assert (stats.candidates, stats.embedded, stats.skipped, stats.chunks) == (1, 0, 1, 0)
+    assert stats.skipped_ids == ["novec"]
+
+
 def _write_v2(path: Path, chunk_rows: list[int], n_chunk_vecs: int) -> None:
     emb = np.vstack([_bag_embed(str(i)) for i in range(n_chunk_vecs)])
     with path.open("wb") as fh:
