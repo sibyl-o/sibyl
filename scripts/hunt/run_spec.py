@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
     if not args.validate:
         pre = hunt.preflight(
             spec, card, rule, train=train, train_outcomes=train_outcomes, cache=cache,
-            slot=args.slot,
+            slot=args.slot, rule_ref=args.rule,
         )  # fmt: skip
         out = {
             "mode": "preflight", "digest": pre.digest, "fingerprint": pre.fingerprint,
@@ -195,7 +195,14 @@ def main(argv: list[str] | None = None, *, db_factory: Callable[[], Any] = dev_d
     db = db_factory()
     try:
         receipt = hunt.freeze(
-            spec, card, rule, train=train, train_outcomes=train_outcomes, db=db, cache=cache
+            spec,
+            card,
+            rule,
+            train=train,
+            train_outcomes=train_outcomes,
+            db=db,
+            cache=cache,
+            rule_ref=args.rule,
         )
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "validate", "refused": exc.reason, "result": None}, indent=1))

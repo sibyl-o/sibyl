@@ -86,8 +86,8 @@ def files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "rules.py").write_text(RULES)
     (tmp_path / "spec.json").write_text(json.dumps(_spec()))
     (tmp_path / "card.json").write_text(json.dumps(CARD))
-    _write_slice(tmp_path, "train", 40, 1, t0=T0 - timedelta(days=30))  # before the holdout
-    truth = _write_slice(tmp_path, "holdout", 40, 3)
+    _write_slice(tmp_path, "train", 50, 1, t0=T0 - timedelta(days=30))  # before the holdout
+    truth = _write_slice(tmp_path, "holdout", 50, 3)
     train_truth = {
         json.loads(line)["ticker"]: json.loads(line)["settled_side"]
         for line in (tmp_path / "train_outcomes.jsonl").read_text().splitlines()
@@ -151,7 +151,7 @@ def test_validate_freezes_charges_then_reads_and_a_fail_prints_one_bit(
     assert rc == 0 and out["result"] == {"pass": False} and out["slot"] == 1
     assert [r["stage"] for r in db.hunt] == ["validate_charge", "validate"]
     # the TRAIN outcomes are read first; the holdout's only after the committed charge
-    assert db.log.index("write:validate_charge:ABANDONED") < db.log.index(
+    assert db.log.index("write:validate_charge:INSUFFICIENT") < db.log.index(
         "read:holdout_outcomes.jsonl"
     )
 
@@ -159,7 +159,7 @@ def test_validate_freezes_charges_then_reads_and_a_fail_prints_one_bit(
 def test_validate_passes_the_oracle(files, capsys, calibrated) -> None:
     rc = cli.main(_args(files, "oracle_from_file", "--validate"), db_factory=_Db)
     out = json.loads(capsys.readouterr().out)
-    assert rc == 0 and out["result"]["pass"] is True and out["result"]["n_clusters"] == 40
+    assert rc == 0 and out["result"]["pass"] is True and out["result"]["n_clusters"] == 50
 
 
 def test_a_refused_freeze_charges_nothing(files, capsys, monkeypatch) -> None:
@@ -169,7 +169,11 @@ def test_a_refused_freeze_charges_nothing(files, capsys, monkeypatch) -> None:
     monkeypatch.setattr(hunt, "calibrate", lambda *a, **k: bad)
     db = _Db()
     rc = cli.main(_args(files, "buy_yes", "--validate"), db_factory=lambda: db)
-    assert rc == 2 and db.hunt == [] and json.loads(capsys.readouterr().out)["refused"]
+    assert rc == 2 and json.loads(capsys.readouterr().out)["refused"]
+    # undecidable at freeze: the graveyard row, never a charge
+    assert [(r["stage"], r["reason_code"]) for r in db.hunt] == [
+        ("freeze", "UNDECIDABLE_AT_FREEZE")
+    ]
 
 
 class _NamedDb:

@@ -85,7 +85,17 @@ HUNT_DAY_BASIS = Basis.KALSHI_ET
 MAX_FORWARD_PER_SEASON = 10
 FORWARD_FAMILY_RETIRED = "FORWARD_FAMILY_RETIRED"
 #: The one reason every non-PASS hunt outcome carries (ADR-032 A13).
-NOT_PASSED = "not_passed"
+NOT_PASSED = "HUNT_NON_PASS"
+#: ADR-032 §8's default charge encoding: outcome INSUFFICIENT with this reason (a charge has
+#: no outcome yet); the ledger counts the charge STAGES, never this outcome.
+CHARGE_OUTCOME = "INSUFFICIENT"
+CHARGE_REASON = "BUDGET_CHARGED_PRE_READ"
+#: ADR-032 §6: a spec with no decidable n (or none at the cluster floor) is refused at
+#: freeze, spends no alpha, and goes to the graveyard with this reason and its table.
+UNDECIDABLE_AT_FREEZE = "UNDECIDABLE_AT_FREEZE"
+STAGE_FREEZE = "freeze"
+#: ADR-032 §6: a claim needs at least 50 independent units (clusters).
+CLUSTER_FLOOR = 50
 HOLDOUT_EXPOSED = "HOLDOUT_EXPOSED"
 #: ADR-032 A6: the closed domain set (an amendment adds one).
 HUNT_DOMAINS = frozenset(
@@ -293,21 +303,25 @@ class Fill:
     size: int
     ask: int
     fee_cents: int
+    #: The spec's slippage buffer, cents per contract (``trade_rule.slippage_c``, >= 1).
+    buffer: int = SLIPPAGE_BUFFER_CENTS
 
 
 def trade_pnl_cents(fill: Fill, settled_side: str) -> int:
     """Net cents of one fill held to settlement: ``size * (100 * won - ask) - fee(ask,
     size) - size * buffer``. The fee is charged ONCE on the order aggregate."""
     won = 1 if fill.side == settled_side else 0
-    return fill.size * (100 * won - fill.ask) - fill.fee_cents - fill.size * SLIPPAGE_BUFFER_CENTS
+    return fill.size * (100 * won - fill.ask) - fill.fee_cents - fill.size * fill.buffer
 
 
 def run_rule(
-    rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int]
-) -> list[Fill]:
+    rule: Rule, book: Book, *, quote_max_age_s: float, census: dict[str, int],
+    buffer: int = SLIPPAGE_BUFFER_CENTS, declared_size: int | None = None,
+) -> list[Fill]:  # fmt: skip
     """Every fill the rule's decisions produce. The rule may trade only a ticker it was
-    shown, on a side in SIDES, at a positive integer size; anything else refuses the run
-    (a rule bug is never a no-trade)."""
+    shown, on a side in SIDES, at a positive integer size (the spec's declared
+    ``trade_rule.size`` when given); anything else refuses the run (a rule bug is never a
+    no-trade)."""
     fills: list[Fill] = []
     for decision in book.decisions:
         rows = visible_rows(book, decision, quote_max_age_s=quote_max_age_s, census=census)
@@ -319,6 +333,10 @@ def run_rule(
                 raise SpecRefused(f"rule side {side!r} is not YES or NO")
             if type(size) is not int or size < 1:
                 raise SpecRefused(f"rule size {size!r} is not a positive int")
+            if declared_size is not None and size != declared_size:
+                raise SpecRefused(
+                    f"rule size {size} is not the spec's trade_rule.size {declared_size}"
+                )
             nxt = next_snapshot(book, ticker, decision.decision_ts)
             if nxt is None:
                 census["no_next_snapshot"] = census.get("no_next_snapshot", 0) + 1
@@ -339,6 +357,7 @@ def run_rule(
                     size,
                     ask,
                     kalshi_fee_cents(ask, size),
+                    buffer,
                 )
             )
     return fills
@@ -374,7 +393,7 @@ def cluster_costs(fills: Sequence[Fill], outcomes: Mapping[str, str]) -> dict[st
     out: dict[str, int] = {}
     for f in fills:
         if outcomes.get(f.ticker) in SIDES:
-            cost = f.size * f.ask + f.fee_cents + f.size * SLIPPAGE_BUFFER_CENTS
+            cost = f.size * f.ask + f.fee_cents + f.size * f.buffer
             out[f.cluster] = out.get(f.cluster, 0) + cost
     return out
 
@@ -492,12 +511,13 @@ def judge(
     lb_gt_c: float,
     quote_max_age_s: float,
     seed: int = 0,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
 ) -> Judgement:
     """Run ``rule`` over ``book`` and judge it at ``alpha``. PASS iff the bound exists and
     exceeds ``lb_gt_c``: cents PER CONTRACT for the bootstrap-t (the ratio statistic),
     per cluster for the exact bound. Zero-trade clusters are excluded and counted."""
     census: dict[str, int] = {}
-    fills = run_rule(rule, book, quote_max_age_s=quote_max_age_s, census=census)
+    fills = run_rule(rule, book, quote_max_age_s=quote_max_age_s, census=census, buffer=buffer)
     per = cluster_pnl(fills, outcomes, census)
     traded = {d.cluster for d in book.decisions}
     census["zero_trade_clusters"] = len(traded - set(per))
@@ -584,9 +604,12 @@ def spec_digest(spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule) ->
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def freeze_problems(spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule) -> list[str]:
+def freeze_problems(
+    spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, rule_ref: str | None = None
+) -> list[str]:
     """Why the harness refuses to freeze a spec (empty: it may be frozen). PLAN §4 and
-    ADR-032 §6, §1."""
+    ADR-032 §6, §1. ``rule_ref`` is the rule the caller actually loaded (the CLI's
+    ``--rule``): a spec naming ``signal.rule_ref`` is judged only with that rule."""
     problems: list[str] = []
     if spec.get("spec_version") != SPEC_VERSION:
         problems.append(f"spec_version is not {SPEC_VERSION}")
@@ -613,8 +636,32 @@ def freeze_problems(spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule
         if not isinstance(number, Mapping) or not number.get("cite"):
             problems.append(f"card number {number!r} is uncited")
     effects = spec.get("detectable_effect") or []
-    if not any(isinstance(e, Mapping) and e.get("decidable") is True for e in effects):
-        problems.append("detectable_effect has no decidable n")
+    if not any(
+        isinstance(e, Mapping) and e.get("decidable") is True
+        and int(e.get("n_clusters") or 0) >= CLUSTER_FLOOR
+        for e in effects
+    ):  # fmt: skip
+        problems.append(
+            f"{UNDECIDABLE_AT_FREEZE}: detectable_effect has no decidable n at the"
+            f" {CLUSTER_FLOOR}-cluster floor"
+        )
+    trade = spec.get("trade_rule") or {}
+    slip = trade.get("slippage_c", SLIPPAGE_BUFFER_CENTS)
+    if type(slip) is not int or slip < SLIPPAGE_BUFFER_CENTS:
+        problems.append(f"trade_rule.slippage_c must be an int >= {SLIPPAGE_BUFFER_CENTS} cents")
+    size = trade.get("size", 1)
+    if type(size) is not int or size < 1:
+        problems.append("trade_rule.size must be a positive int")
+    declared_ref = (spec.get("signal") or {}).get("rule_ref")
+    if declared_ref is not None and declared_ref != rule_ref:
+        problems.append(f"signal.rule_ref {declared_ref!r} is not the rule loaded ({rule_ref!r})")
+    for item in (spec.get("provenance") or {}).get("inspired_by_data_seen") or []:
+        if not (isinstance(item, Mapping) and item.get("start") and item.get("end")):
+            # M14: a free-text "data seen" entry cannot be checked against the holdout, so
+            # it is refused, never skipped (skipping it admitted PLAN §4's own example).
+            problems.append(
+                f"inspired_by_data_seen entry {item!r} is not a {{start, end}} date range"
+            )
     target = spec.get("target_effect_c")
     if (
         not isinstance(target, int | float)
@@ -637,13 +684,21 @@ def quote_max_age(spec: Mapping[str, Any]) -> float:
     return float(raw)
 
 
+def declared_size(spec: Mapping[str, Any]) -> int:
+    """``trade_rule.size``: the contracts every trade the rule makes must be (ADR-032 §6)."""
+    return int((spec.get("trade_rule") or {}).get("size", 1))
+
+
+def spec_buffer(spec: Mapping[str, Any]) -> int:
+    """``trade_rule.slippage_c``: the slippage buffer in cents per contract (default and
+    floor 1, the pre-registered buffer)."""
+    return int((spec.get("trade_rule") or {}).get("slippage_c", SLIPPAGE_BUFFER_CENTS))
+
+
 def declared_n(spec: Mapping[str, Any]) -> int:
-    """The first decidable ``detectable_effect`` row's ``n_clusters``: the n the spec is
-    judged (and its power checked) at."""
-    for e in spec.get("detectable_effect") or []:
-        if isinstance(e, Mapping) and e.get("decidable") is True:
-            return int(e["n_clusters"])
-    raise SpecRefused("detectable_effect has no decidable n")
+    """The smallest decidable ``detectable_effect`` n at the cluster floor (the default n a
+    calibration key is built at; freeze sizes the committed n with :func:`_size_n`)."""
+    return declared_ns(spec)[0]
 
 
 # ── controls (a) and (b): every invocation, on the TRAIN slice ─────────────────
@@ -692,17 +747,18 @@ class ControlResult:
 
 
 def controls_ab(
-    book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int
-) -> list[ControlResult]:
+    book: Book, outcomes: Mapping[str, str], *, quote_max_age_s: float, test: str, b: int,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> list[ControlResult]:  # fmt: skip
     """(a) the venue-identity spec makes 0 trades and FAILs; (b) the oracle PASSes. Both at
     alpha 0.05 on the TRAIN slice, with the spec's own test."""
     a = judge(
         venue_identity_rule, book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
-        quote_max_age_s=quote_max_age_s,
+        quote_max_age_s=quote_max_age_s, buffer=buffer,
     )  # fmt: skip
     o = judge(
         oracle_rule(outcomes), book, outcomes, test=test, alpha=0.05, b=b, lb_gt_c=0.0,
-        quote_max_age_s=quote_max_age_s,
+        quote_max_age_s=quote_max_age_s, buffer=buffer,
     )  # fmt: skip
     return [
         ControlResult(
@@ -749,10 +805,10 @@ def live_bound(
     return ratio_bootstrap_t_lb(gains, contracts, alpha, b=live_b(alpha), seed=LIVE_SEED)
 
 
-def breakeven_p(price: int, size: int) -> float:
+def breakeven_p(price: int, size: int, buffer: int = SLIPPAGE_BUFFER_CENTS) -> float:
     """The win probability at which buying at ``price`` (cents) for ``size`` contracts nets
     exactly 0 after the fee and the buffer: the boundary null's ``p*``."""
-    per = price + kalshi_fee_cents(price, size) / size + SLIPPAGE_BUFFER_CENTS
+    per = price + kalshi_fee_cents(price, size) / size + buffer
     return per / 100.0
 
 
@@ -765,6 +821,7 @@ def simulate_cluster_gains(
     size: int,
     p_win: float,
     rho: float,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``(gains, costs, contracts)`` per cluster of ``trades_per_cluster`` buys at ``price``,
     their wins Bernoulli(``p_win``) marginally, correlated within a cluster by a shared Gaussian
@@ -777,10 +834,10 @@ def simulate_cluster_gains(
     e = rng.standard_normal((n_clusters, trades_per_cluster))
     wins = (math.sqrt(rho) * z + math.sqrt(1 - rho) * e) < thresh
     fee = kalshi_fee_cents(price, size)
-    win_net = size * (100 - price) - fee - size * SLIPPAGE_BUFFER_CENTS
-    loss_net = -size * price - fee - size * SLIPPAGE_BUFFER_CENTS
+    win_net = size * (100 - price) - fee - size * buffer
+    loss_net = -size * price - fee - size * buffer
     gains = np.where(wins, win_net, loss_net).sum(axis=1).astype(np.float64)
-    cost = trades_per_cluster * (size * price + fee + size * SLIPPAGE_BUFFER_CENTS)
+    cost = trades_per_cluster * (size * price + fee + size * buffer)
     contracts = np.full(n_clusters, trades_per_cluster * size, dtype=np.float64)
     return gains, np.full(n_clusters, cost, dtype=np.float64), contracts
 
@@ -814,7 +871,7 @@ def size_limit(alpha: float) -> float:
 
 def _simulated_rate(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
-    alpha: float, p_win: float, reps: int, seed: int,
+    alpha: float, p_win: float, reps: int, seed: int, buffer: int = SLIPPAGE_BUFFER_CENTS,
 ) -> tuple[float, int]:  # fmt: skip
     """The live test's pass rate over ``reps`` simulated datasets. The test is a function
     of the sorted cluster gains, so it runs ONCE per distinct multiset (memoized): the
@@ -825,7 +882,7 @@ def _simulated_rate(
     for _ in range(reps):
         g, c, m = simulate_cluster_gains(
             rng, n_clusters=n, trades_per_cluster=trades_per_cluster, price=price, size=size,
-            p_win=p_win, rho=rho,
+            p_win=p_win, rho=rho, buffer=buffer,
         )  # fmt: skip
         order = np.lexsort((m, g))
         key = g[order].tobytes() + m[order].tobytes()
@@ -840,6 +897,7 @@ def _simulated_rate(
 def size_check(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
     alpha: float, reps: int | None = None, smoke: bool = False, seed: int = 0,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
 ) -> SimCheck:  # fmt: skip
     """(c) the LIVE test's size at ``alpha`` on boundary nulls (net EV exactly 0, Bernoulli
     with a shared latent), at the spec's declared n: observed size <= alpha*(1 + 2/sqrt(2000))
@@ -848,7 +906,7 @@ def size_check(
     reps = size_reps(alpha) if reps is None else reps
     rate, distinct = _simulated_rate(
         test=test, n=n, price=price, size=size, rho=rho, trades_per_cluster=trades_per_cluster,
-        alpha=alpha, p_win=breakeven_p(price, size), reps=reps, seed=seed,
+        alpha=alpha, p_win=breakeven_p(price, size, buffer), reps=reps, seed=seed, buffer=buffer,
     )  # fmt: skip
     limit = size_limit(alpha)
     return SimCheck("size_smoke" if smoke else "size", alpha, live_b(alpha), reps, rate, limit,
@@ -858,6 +916,7 @@ def size_check(
 def power_check(
     *, test: str, n: int, price: int, size: int, rho: float, trades_per_cluster: int,
     alpha: float, target_c: float, reps: int = POWER_REPS, seed: int = 1,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
 ) -> SimCheck:  # fmt: skip
     """(d) the spec's OWN capped target effect (``target_c`` cents per contract, <= 5¢,
     ADR-032 §6) planted at its declared n is recovered in at least 80% of ``reps`` at the
@@ -867,10 +926,10 @@ def power_check(
     if test == EXACT_TEST:
         p1 = 1.0
     else:
-        p1 = min(breakeven_p(price, size) + target_c / 100.0, 1.0)
+        p1 = min(breakeven_p(price, size, buffer) + target_c / 100.0, 1.0)
     rate, distinct = _simulated_rate(
         test=test, n=n, price=price, size=size, rho=rho, trades_per_cluster=trades_per_cluster,
-        alpha=alpha, p_win=p1, reps=reps, seed=seed,
+        alpha=alpha, p_win=p1, reps=reps, seed=seed, buffer=buffer,
     )  # fmt: skip
     return SimCheck("power", alpha, live_b(alpha), reps, rate, POWER_FLOOR, distinct,
                     rate >= POWER_FLOOR)  # fmt: skip
@@ -888,6 +947,7 @@ class CalibrationKey:
     #: The spec's cluster definition (``unit.cluster``) and payoff model (ADR-032 B5).
     cluster: str = ""
     payoff_digest: str = ""
+    buffer: int = SLIPPAGE_BUFFER_CENTS
 
     def text(self) -> str:
         return _canonical(self.__dict__)
@@ -920,14 +980,17 @@ class CalibrationCache:
         tmp.replace(self.path)
 
 
-def payoff_digest(price_band: tuple[int, int], size: int, trades_per_cluster: int) -> str:
+def payoff_digest(
+    price_band: tuple[int, int], size: int, trades_per_cluster: int,
+    buffer: int = SLIPPAGE_BUFFER_CENTS,
+) -> str:  # fmt: skip
     """The payoff model a calibration simulated: the price band, the size, the trades per
     cluster, the fee function's and the P&L function's source and the buffer."""
     from sibyl.learning import alpha_event_ledger as ael
 
     blob = _canonical({
         "band": price_band, "size": size, "tpc": trades_per_cluster,
-        "buffer": SLIPPAGE_BUFFER_CENTS, "fee": inspect.getsource(ael.kalshi_fee_cents),
+        "buffer": buffer, "fee": inspect.getsource(ael.kalshi_fee_cents),
         "pnl": inspect.getsource(trade_pnl_cents),
     })  # fmt: skip
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
@@ -940,9 +1003,12 @@ def declared_ns(spec: Mapping[str, Any]) -> list[int]:
         int(e["n_clusters"])
         for e in spec.get("detectable_effect") or []
         if isinstance(e, Mapping) and e.get("decidable") is True
-    )
+        and int(e["n_clusters"]) >= CLUSTER_FLOOR
+    )  # fmt: skip
     if not ns:
-        raise SpecRefused("detectable_effect has no decidable n")
+        raise SpecRefused(
+            f"detectable_effect has no decidable n at the {CLUSTER_FLOOR}-cluster floor"
+        )
     return ns
 
 
@@ -956,8 +1022,9 @@ def calibration_key(spec: Mapping[str, Any], n: int | None = None) -> Calibratio
     if not (isinstance(band, Sequence) and len(band) == 2):
         raise SpecRefused("calibration.price_band [lo, hi] is required")
     pb = (int(band[0]), int(band[1]))
-    size = int((spec.get("trade_rule") or {}).get("size", 1))
+    size = declared_size(spec)
     tpc = int(cal.get("trades_per_cluster", 1))
+    buffer = spec_buffer(spec)
     return CalibrationKey(
         statistic_digest=statistic_code_digest(),
         test=str((spec.get("bar") or {}).get("test")),
@@ -967,7 +1034,8 @@ def calibration_key(spec: Mapping[str, Any], n: int | None = None) -> Calibratio
         size=size,
         trades_per_cluster=tpc,
         cluster=str((spec.get("unit") or {}).get("cluster") or ""),
-        payoff_digest=payoff_digest(pb, size, tpc),
+        payoff_digest=payoff_digest(pb, size, tpc, buffer),
+        buffer=buffer,
     )
 
 
@@ -995,7 +1063,7 @@ def calibrate(
     price = (key.price_band[0] + key.price_band[1]) // 2
     common: dict[str, Any] = {
         "test": key.test, "n": key.n, "price": price, "size": key.size, "rho": key.rho,
-        "trades_per_cluster": key.trades_per_cluster,
+        "trades_per_cluster": key.trades_per_cluster, "buffer": key.buffer,
     }  # fmt: skip
     tag = f"{key.text()}|reps={reps_override}"
     return [
@@ -1011,7 +1079,9 @@ def calibrate(
 
 # ── the ledger: research_verdicts rows, by STAGE, read fail-closed ─────────────
 
-_LEDGER_COLUMNS = ("subject_fingerprint", "stage", "outcome", "reason_code", "reason_detail", "bar")
+_LEDGER_COLUMNS = (
+    "subject_fingerprint", "stage", "outcome", "reason_code", "reason_detail", "bar", "verdict_id",
+)  # fmt: skip
 _LEDGER_ROWS = f"""
     SELECT {", ".join(_LEDGER_COLUMNS)}
     FROM research_verdicts
@@ -1121,12 +1191,15 @@ def _insert(cur: Any, **fields: Any) -> int | None:
 
 
 def _not_passed_row(cur: Any, *, fp: str, name: str, domain: str, definition: Mapping[str, Any],
-                    stage: str, key: str, written_by: str) -> None:  # fmt: skip
-    """Every non-PASS outcome (FAIL, INSUFFICIENT, a crash) as ONE value: outcome FAIL,
-    reason_code NOT_PASSED, and nothing else (ADR-032 A13)."""
+                    stage: str, key: str, written_by: str, charge_id: Any) -> None:  # fmt: skip
+    """Every non-PASS outcome (FAIL, INSUFFICIENT, a shortfall, a crash) as ONE value:
+    outcome FAIL, reason_code ``HUNT_NON_PASS`` (ADR-032 §4), visible as that one value to
+    ``recent_failures``. The only detail is the charge it binds to (§8), which is the same
+    whatever happened; no bound, n, effect, runtime or B, in any column."""
     _insert(
         cur, subject_id=name, domain=domain, definition=definition, outcome="FAIL", stage=stage,
         reason_code=NOT_PASSED, idempotency_key=key, written_by=written_by,
+        reason_detail={"charge_verdict_id": charge_id},
     )  # fmt: skip
 
 
@@ -1247,6 +1320,35 @@ def _size_n(
     return None, last
 
 
+def _record_undecidable(
+    db: Any, spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, kind: str,
+    written_by: str, *, checks: list[SimCheck], slot: int | None,
+) -> None:  # fmt: skip
+    """ADR-032 §6: a spec with no decidable n spends no alpha and goes to the graveyard as
+    ABANDONED, ``UNDECIDABLE_AT_FREEZE``, with its ``detectable_effect`` table (and, when it
+    got that far, the checks at the candidate slot). TRAIN-only and simulation evidence:
+    nothing here depends on the holdout. Only a closed-set domain is written."""
+    domain = str(spec.get("domain") or "")
+    if domain not in HUNT_DOMAINS:
+        return
+    try:
+        fp = spec_fingerprint(spec, card, rule, kind)
+        definition = fingerprint_definition(spec, card, rule, kind)
+    except Exception:  # noqa: BLE001 — a spec too malformed to fingerprint has no row
+        return
+    with db.transaction() as conn, conn.cursor() as cur:
+        _insert(
+            cur, subject_id=str(spec.get("name") or fp[:12]), domain=domain,
+            definition=definition, outcome="ABANDONED", stage=STAGE_FREEZE,
+            reason_code=UNDECIDABLE_AT_FREEZE, written_by=written_by, write_trigger="freeze",
+            idempotency_key=f"hunt-undecidable:{fp}:{slot}",
+            reason_detail={
+                "detectable_effect": list(spec.get("detectable_effect") or []),
+                "slot": slot, "checks": [c.__dict__ for c in checks],
+            },
+        )  # fmt: skip
+
+
 def freeze(
     spec: Mapping[str, Any],
     card: Mapping[str, Any],
@@ -1258,6 +1360,7 @@ def freeze(
     cache: CalibrationCache | None,
     kind: str = "validate",
     today: date | None = None,
+    rule_ref: str | None = None,
     written_by: str = "hunt_harness",
     reps_override: int | None = None,
     power_reps: int = POWER_REPS,
@@ -1284,8 +1387,10 @@ def freeze(
     if kind not in ("validate", "forward"):
         raise ValueError(kind)
     today = today or hunt_today()
-    problems = freeze_problems(spec, card, rule)
+    problems = freeze_problems(spec, card, rule, rule_ref)
     if problems:
+        if any(p.startswith(UNDECIDABLE_AT_FREEZE) for p in problems):
+            _record_undecidable(db, spec, card, rule, kind, written_by, checks=[], slot=None)
         raise SpecRefused("; ".join(problems))
     domain = str(spec["domain"])
     window = str(card["window_id"])
@@ -1308,11 +1413,18 @@ def freeze(
         raise SpecRefused("inspired_by_data_seen overlaps the holdout: FORWARD only")
     test = str(spec["bar"]["test"])
     controls = controls_ab(
-        train, train_outcomes, quote_max_age_s=quote_max_age(spec), test=test, b=live_b(0.05)
-    )
+        train, train_outcomes, quote_max_age_s=quote_max_age(spec), test=test, b=live_b(0.05),
+        buffer=spec_buffer(spec),
+    )  # fmt: skip
     bad = [c.name for c in controls if not c.ok]
     if bad:
         raise SpecRefused("calibration failed: " + ", ".join(bad))
+    # The spec's OWN rule, once, on TRAIN: it must run and trade only the declared size
+    # (ADR-032 §6) BEFORE any charge, never discover a size bug after the alpha is spent.
+    run_rule(
+        rule, train, quote_max_age_s=quote_max_age(spec), census={},
+        buffer=spec_buffer(spec), declared_size=declared_size(spec),
+    )  # fmt: skip
     fp = spec_fingerprint(spec, card, rule, kind)
     digest = spec_digest(spec, card, rule)
     definition = fingerprint_definition(spec, card, rule, kind)
@@ -1342,7 +1454,8 @@ def freeze(
                             power_reps=power_reps)  # fmt: skip
         if n is None:
             failed = [f"{c.kind}@{c.alpha:.4g}" for c in checks if not c.ok]
-            raise SpecRefused("calibration failed: " + ", ".join(failed))
+            _record_undecidable(db, spec, card, rule, kind, written_by, checks=checks, slot=slot)
+            raise SpecRefused(f"{UNDECIDABLE_AT_FREEZE}: calibration failed: " + ", ".join(failed))
         with db.transaction() as conn, conn.cursor() as cur:
             cur.execute(_LOCK, (family,))
             again, _ = _next_slot(_read_ledger(cur, domain), kind=kind, window=window,
@@ -1353,7 +1466,8 @@ def freeze(
                 slot_key = f"hunt-charge:{domain}:{window}:{slot}"
                 detail: dict[str, Any] = {"alpha": a, "n": n, "window": window, "i": slot,
                                           "season": season}  # fmt: skip
-                bar: dict[str, Any] = {"window": {"start": lo, "end": hi}, "test": test}
+                bar: dict[str, Any] = {"alpha": a, "slot": slot, "test": test,
+                                       "window": {"start": lo, "end": hi}}  # fmt: skip
             else:
                 slot_key = f"hunt-fwd:{domain}:{season}:{slot}"
                 detail = {"alpha": a, "n": n, "season": season, "j": slot,
@@ -1361,9 +1475,9 @@ def freeze(
                 bar = {"season": season, "span": {"start": today.isoformat(), "end": clock},
                        "alpha": a, "slot": slot, "test": test}  # fmt: skip
             vid = _insert(
-                cur, subject_id=name, domain=domain, definition=definition, outcome="ABANDONED",
+                cur, subject_id=name, domain=domain, definition=definition, outcome=CHARGE_OUTCOME,
                 stage=STAGE_CHARGE if kind == "validate" else STAGE_FWD_CHARGE,
-                reason_code="alpha_charged", idempotency_key=slot_key, written_by=written_by,
+                reason_code=CHARGE_REASON, idempotency_key=slot_key, written_by=written_by,
                 write_trigger="freeze", reason_detail=detail, bar=bar,
             )  # fmt: skip
             if vid is None:
@@ -1457,7 +1571,10 @@ def _committed_charge(rows: Iterable[Mapping[str, Any]], fp: str, stage: str) ->
     mine = [r for r in rows if r.get("stage") == stage and str(r.get("subject_fingerprint")) == fp]
     if len(mine) != 1:
         raise SpecRefused(f"no committed {stage} row for this fingerprint ({len(mine)} found)")
-    return _json_field(mine[0].get("reason_detail"))
+    detail = _json_field(mine[0].get("reason_detail"))
+    # A result binds to its charge (ADR-032 §8): the row's id travels on the verdict.
+    detail["charge_verdict_id"] = mine[0].get("verdict_id")
+    return detail
 
 
 def _judge_once(
@@ -1499,7 +1616,10 @@ def _judge_once(
         outcomes = read_outcomes()
         bar = spec["bar"]
         census: dict[str, int] = {}
-        fills = run_rule(rule, book, quote_max_age_s=quote_max_age(spec), census=census)
+        fills = run_rule(
+            rule, book, quote_max_age_s=quote_max_age(spec), census=census,
+            buffer=spec_buffer(spec), declared_size=declared_size(spec),
+        )  # fmt: skip
         per = cluster_pnl(fills, outcomes, census)
         # Exactly the declared n (fixed at freeze): the first n clusters in decision order.
         order = list(dict.fromkeys(d.cluster for d in book.decisions))
@@ -1531,7 +1651,8 @@ def _judge_once(
             )  # fmt: skip
         else:
             _not_passed_row(cur, fp=fp, name=name, domain=domain, definition=definition,
-                            stage=stage, key=key, written_by=written_by)  # fmt: skip
+                            stage=stage, key=key, written_by=written_by,
+                            charge_id=charge.get("charge_verdict_id"))  # fmt: skip
     return verdict
 
 
@@ -1586,19 +1707,19 @@ class Preflight:
 def preflight(
     spec: Mapping[str, Any], card: Mapping[str, Any], rule: Rule, *, train: Book,
     train_outcomes: Mapping[str, str], cache: CalibrationCache | None, slot: int = 1,
-    reps_override: int | None = None, power_reps: int = POWER_REPS,
+    reps_override: int | None = None, power_reps: int = POWER_REPS, rule_ref: str | None = None,
 ) -> Preflight:  # fmt: skip
     """Freeze's checks without the ledger or the charge: the refusals, controls (a) and
     (b) on TRAIN, and (c)/(d) at ``alpha_i(slot)``. Read-only (nothing is written)."""
     digest = spec_digest(spec, card, rule)
-    problems = freeze_problems(spec, card, rule)
+    problems = freeze_problems(spec, card, rule, rule_ref)
     fp = spec_fingerprint(spec, card, rule) if not problems else ""
     a = alpha_i(slot)
     if problems:
         return Preflight(digest, fp, slot, a, [], [], "; ".join(problems))
     controls = controls_ab(
         train, train_outcomes, quote_max_age_s=quote_max_age(spec),
-        test=str(spec["bar"]["test"]), b=live_b(0.05),
+        test=str(spec["bar"]["test"]), b=live_b(0.05), buffer=spec_buffer(spec),
     )  # fmt: skip
     n, checks = _size_n(spec, alpha=a, cache=cache, reps_override=reps_override,
                         power_reps=power_reps)  # fmt: skip

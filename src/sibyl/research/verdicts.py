@@ -38,10 +38,13 @@ logger = logging.getLogger(__name__)
 VALID_OUTCOMES = frozenset({"PASS", "FAIL", "INSUFFICIENT", "ABANDONED"})
 
 #: The one ``subject_kind`` the RSI hunt harness (:mod:`sibyl.research.hunt`) writes. Its
-#: rows are an alpha ledger and one-bit verdicts (ADR-032), so :func:`recent_failures`
-#: never returns them: a FAIL's stage or reason fed to the weekly synthesis would be a
-#: side channel around "the pass bit only" (ADR-032 A13), and a charge row is no failure.
+#: verdict rows reach :func:`recent_failures` only as ADR-032 §4's ONE value (outcome FAIL,
+#: reason ``HUNT_NON_PASS``) plus its freeze graveyard rows; its ledger rows (charges,
+#: seasons, retirements, refusals) are not failures and are excluded (ADR-032 §8).
 HUNT_SUBJECT_KIND = "hunt_spec"
+#: The hunt stages :func:`recent_failures` may return: the one-bit verdicts and the
+#: TRAIN-only freeze graveyard (``UNDECIDABLE_AT_FREEZE``).
+HUNT_VISIBLE_STAGES = ("validate", "forward", "freeze")
 
 # ``decided_at`` is intentionally ABSENT from this statement: it is the database
 # DEFAULT now(). A writer able to supply it could choose which regime cell its
@@ -410,8 +413,9 @@ _SELECT_FAILURES = """
         FROM research_verdicts
         WHERE decided_at >= now() - make_interval(days => %s)
           AND (%s::text IS NULL OR domain = %s::text)
-          -- ADR-032 A13: the hunt's ledger and one-bit verdicts are never fed back.
-          AND subject_kind <> %s
+          -- ADR-032 §4/§8: a hunt row reaches the reader only as a verdict (its one value)
+          -- or a freeze graveyard row; the charge/season/retirement ledger never does.
+          AND (subject_kind <> %s OR stage = ANY(%s))
         -- verdict_id breaks the tie. `decided_at` defaults to now(), which is
         -- TRANSACTION-START time, so any batch writing several verdicts for one
         -- fingerprint in a single transaction produces exact ties — and Postgres
@@ -445,7 +449,8 @@ def recent_failures(
     """
     try:
         rows = db.fetch_all_dicts(
-            _SELECT_FAILURES, (days, domain, domain, HUNT_SUBJECT_KIND, limit)
+            _SELECT_FAILURES,
+            (days, domain, domain, HUNT_SUBJECT_KIND, list(HUNT_VISIBLE_STAGES), limit),
         )
     except Exception:  # noqa: BLE001 — the reader must never break a research cycle
         logger.warning("research_verdicts: failure read failed", exc_info=True)
