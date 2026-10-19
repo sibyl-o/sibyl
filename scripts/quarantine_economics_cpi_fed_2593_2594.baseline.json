@@ -1,0 +1,232 @@
+{
+ "issue": "#2593/#2594",
+ "cutoff": "2026-10-18T21:19:29Z",
+ "measured_at": "2026-10-18T21:20:29Z",
+ "measured_by": "read-only SELECT on gmk sibyl-db-1 (quar/m1.sh, quar/m2.sh)",
+ "contracts": {
+  "KXCPI-26AUG-T0.1": {
+   "count": 6,
+   "digest": "bb0808591b47c2ea803dc9626267cd615c319cd7d437ee614018d3f18354d86a",
+   "ids": [
+    "08106f4b-e3c4-40a9-a837-2dbcdecfacb5",
+    "7624313c-65e9-49e7-b579-b263c71f9ba8",
+    "96d3b869-154c-44a6-9acf-8f4d114532fd",
+    "d0ac3d54-39b4-4ca0-9a07-5bf48975978e",
+    "d5c14a18-3d02-4579-b7f9-dee6e96003b6",
+    "ff8fae6e-e427-4ae3-9a3a-e1e917272113"
+   ]
+  },
+  "KXCPI-26AUG-T0.2": {
+   "count": 34,
+   "digest": "340bda2abd925020fd7188a9ac0c5f310127b60cd401983a418500c79b69b002",
+   "ids": [
+    "020d07cb-bcec-4609-98fb-798b6358f5f3",
+    "0e3bdfe2-17a5-4a98-b524-8950da767244",
+    "0ebf06b1-cc34-4cf3-a4b4-794086bfdf8b",
+    "2280dd04-45ee-43f3-8c4b-79a7d35a991b",
+    "2835e2b3-333f-4025-829d-0c8485cf537e",
+    "2f97dc5f-9322-4648-a4ac-75944bcf2b99",
+    "3be7e962-43e1-470e-8656-f5f38c6475b4",
+    "3df7f3a8-71a8-4187-9044-e74476fdb0e9",
+    "4e18103d-d3e4-4eb0-a5b0-163e51e51db5",
+    "569558b8-3bd0-4031-ad52-396054403017",
+    "65a19f50-1f2d-40cf-8833-e8e5788047e1",
+    "6871a9ee-f61a-48f4-8e27-4c1c3fd44df3",
+    "709b2bdb-8385-419c-ad47-be40be5d44a6",
+    "7b69c64e-6c84-404a-981a-31dea4cbe140",
+    "82fde887-1123-430c-9cb4-525fafd8c886",
+    "8b1e612c-615a-41d1-9f05-db100c898f02",
+    "90c3e224-e80c-400e-b30c-9e79af461175",
+    "9de3b0d9-f1b6-49ff-93bc-f7efa3153535",
+    "a0e597e2-dcea-4f7b-abe5-613d2380945d",
+    "abad7be5-dc98-4d58-8756-b6901a2e8ad2",
+    "b11cf4c7-9a4b-49bb-962a-0eae7a6431d4",
+    "b5144594-b086-4774-9b2f-251a57a213a0",
+    "ba2726de-81da-4179-a10f-fac5b786913d",
+    "bf0fe493-021c-4b93-8678-f29e84ec6eb0",
+    "c4e31441-3737-4dd9-b3a3-c310768a7ad7",
+    "c76ba52a-f557-4000-9fbf-9eb57b0c8575",
+    "ca2ab07d-11d9-48d2-98c6-9396b7353122",
+    "cda9a1fd-0fd6-4a49-a3a6-f474af4d5034",
+    "d8a33b7b-8e35-469d-ac56-b584aa6a7d8e",
+    "d9b1cfbb-aad0-4961-89e2-ff4332b2667b",
+    "e04551b5-b1ab-4f11-817e-c139a9f9eda0",
+    "e138ca18-15c9-42b5-8edc-c5701a148606",
+    "e5f0fac1-4496-4c25-a1de-3617cfd6f644",
+    "f08c15ac-db5c-49aa-b044-42ae2ed34da5"
+   ]
+  },
+  "KXCPI-26AUG-T0.3": {
+   "count": 33,
+   "digest": "81412f7eeeec38a7d8870173b3983ca7489ea02bb60c188a5c1292cd35263f19",
+   "ids": [
+    "006be7bf-538e-43c5-b8f3-36ab41c9815b",
+    "0b47d654-1bc1-4c32-98b4-7c5ce6a9e961",
+    "0cc304f9-abfd-4c66-9ef8-fbd5dd33123b",
+    "0d143ccb-6237-4369-852d-98510534aecd",
+    "2264cfcd-06d6-4495-81d5-7679094dfeca",
+    "2f9d416c-ceea-458e-9479-64ff45110fb2",
+    "3017204a-49f9-4c29-97ff-b1d0e97619c1",
+    "40d21a6e-00a3-4002-8850-edb4ea801e3a",
+    "47e367d9-cadf-4541-b2ec-a9cc9a5d4cd2",
+    "502aa773-56e8-44a5-b412-e7a298644e1b",
+    "5110677b-09d5-4f58-b35c-1fce234ce81c",
+    "5950db02-93bb-4d4f-9226-0fc931cfe10b",
+    "5ac88e7a-19d3-439c-8e87-81cfdafd6989",
+    "61bda432-68a6-4ad9-bb42-045e3f245976",
+    "624c1a76-a90b-4fa0-b557-d7bc5e3be28c",
+    "7b32b20b-1188-45f3-8a1e-b37a9d8176ac",
+    "8135ea29-1593-4771-b7e6-ff560daa6377",
+    "971e7e20-3e30-4265-951a-c08b185e91db",
+    "99890140-727d-482b-92da-22e804b0f58f",
+    "a0cd1625-0a65-47ac-8a36-cffd63fc7d8b",
+    "a3d3148a-bc11-4743-b0a3-b2f7d328460e",
+    "ac2b3db5-47c8-4aae-a0ff-f99d6d8bcfe3",
+    "b56fc0ee-5e32-4456-8f38-2d9277862bcc",
+    "b67b12ef-2979-4053-b5cf-a34704e79d3e",
+    "c1ac5443-5d2c-43f0-8f35-2a55b625dd7d",
+    "ca70c869-2a52-42bd-84b1-d7dfa2d90d30",
+    "ce93a607-f95d-41d8-b768-f76c24ef7190",
+    "da0262ea-34e1-4917-8d5f-b4fb93879d5a",
+    "efcba089-283f-4822-b8bd-5c4f4a8f5a80",
+    "f5289d12-613f-492d-9842-997e71b498ed",
+    "f6d9bf79-d20f-4095-bc16-0fb339718ed2",
+    "f79f2397-f2bc-4f10-92b3-c99d086002f4",
+    "f7d98896-946c-48e3-9ce4-146c1005f361"
+   ]
+  },
+  "KXCPI-26OCT-T0.1": {
+   "count": 1,
+   "digest": "372ef13243eb51cb6c6f76f89459d89437899f3e29cc845e0b941f8d5560c2f7",
+   "ids": [
+    "e7dd1370-fcc6-440c-bf8e-6f5ee48f16be"
+   ]
+  },
+  "KXCPI-26OCT-T0.2": {
+   "count": 1,
+   "digest": "2d8c8e268f38077109c3781dce2125e288be9415fa507b7842d03da0fd70388f",
+   "ids": [
+    "65e08bff-65bf-4e32-84dd-03a6a927cf86"
+   ]
+  },
+  "KXFEDDECISION-26DEC-H25": {
+   "count": 14,
+   "digest": "fa87e4254e94994d18bc6d7266478cca373ce1bbd9edfe131a3d120ff82de9cd",
+   "ids": [
+    "0a96eb50-c1bf-420d-9e3d-930cf707a503",
+    "1d003a10-89fa-4142-9de4-351531cd3eca",
+    "1d99afc6-b01a-484c-846b-a778aeb280e8",
+    "36ed4147-5bf7-4aed-bbf7-fd58b1f5aba0",
+    "4cd7b58f-6eb4-4aa5-8a93-dc8cc8549691",
+    "534fc76b-a3c9-4345-a5e3-cbe133eb13a9",
+    "85104f01-32ce-4880-a458-d87635c766e4",
+    "9232ef75-46df-41df-b9d5-46273d984abe",
+    "9c48d3d0-b404-4e46-9b9b-6674eceaa777",
+    "a1940f05-dbc7-483d-a0c0-2e745ebc36f4",
+    "d6b236d5-25d5-4415-a8c0-409edae29a98",
+    "d86c82d1-c91c-4c9b-b3c0-c6860c161880",
+    "df49a49e-d698-414f-8d55-7a3999509b89",
+    "ff5cf20c-3ec3-4adb-a225-ee3d655ab24c"
+   ]
+  },
+  "KXFEDDECISION-26JUL-H0": {
+   "count": 16,
+   "digest": "353750f1a77dbb3a485ced1c4276e03de70755e58c05920dec3917eb88304a6c",
+   "ids": [
+    "0030dc3c-2a23-417f-8f11-d62d1c1611fe",
+    "1b3d60bd-bc73-4f1f-afbd-85e2f5aab625",
+    "404909da-c2ff-48d3-b4d1-dabc0b111f2d",
+    "63acdc8c-2440-4616-85bd-70eab2ec8773",
+    "719f08bd-c0d0-4427-ad3e-8feabfc20368",
+    "7c6c45d1-18bf-40a7-96e2-39715ca815d6",
+    "884bb876-3c9c-4db5-bb31-fc10ec83200c",
+    "8a94dfd2-7735-4ad2-a3e0-e5f4d1e46b31",
+    "9ba33498-606b-41ab-8ee2-d1b44300bf53",
+    "b0f32eae-5c3e-4612-89a5-4381711470bd",
+    "b7066334-57e6-4e17-a537-fcfc6fa3901d",
+    "b7967b80-d72e-4b37-ab9e-3a0717f949bb",
+    "ca22d3ce-5371-49fb-98b7-41b2b8ac2b9a",
+    "d8e57f88-b80e-43b6-acf4-3563ae0e329a",
+    "e4a18c3b-5401-4ba5-98d4-dbdae3c54389",
+    "ffa89e12-86a4-4f54-9070-8a670550fdae"
+   ]
+  },
+  "KXFEDDECISION-26OCT-H0": {
+   "count": 14,
+   "digest": "f444563ef857e3008e57a2664b81faf73e76a26f243063daa5153664e9927e25",
+   "ids": [
+    "2a62173e-36fc-4602-a07e-4b0f09923d4a",
+    "34dad96b-97e6-40a8-a4bd-dc0bc0aa692a",
+    "37562b0e-0152-4858-9782-2740c26bbfdf",
+    "3be8f83c-a8b6-4e41-945c-8e2be9a5f8e2",
+    "5933c912-018f-44ec-8704-9625f14f115b",
+    "5f0b75b0-0042-44f7-b8d5-c52d3538f3c1",
+    "6173dfe4-3674-4fa4-b1da-a7a679704ade",
+    "7a475af4-8e09-48c2-960f-19c2f10ce66c",
+    "7aaa0a55-e6f5-4086-a69e-246d72396ab4",
+    "86c4e37f-91e3-4d23-952f-4ae604776b89",
+    "98a24eae-4c1b-4f4c-af4f-b234ec56457b",
+    "bf2a49d9-457c-4740-a25d-d6516488acff",
+    "d9f04a3b-6385-483a-a161-c316ce3bcf48",
+    "f66a108c-1902-408a-932f-49364599d7f5"
+   ]
+  },
+  "KXFEDDECISION-26SEP-H0": {
+   "count": 24,
+   "digest": "bc9896c5dad40ce47b9995eb9c95bb643c524286b26cf8b4b1aea0f49eb9c663",
+   "ids": [
+    "005dfae0-cfe6-48cd-905f-5d76eba69189",
+    "0e8b8f49-1e13-45db-a029-a0e8bffc040f",
+    "319c72c8-6141-47af-b530-4ffb259103ed",
+    "352feddc-6fb7-4699-b422-694b3f0a4740",
+    "35a133db-8f71-491c-8fc6-b49905fd0557",
+    "46623017-10e0-4210-b8be-80fe464bf63e",
+    "5ed98b5f-b782-405c-a4b5-15a8eff064ac",
+    "69d4c6de-b27e-4857-ae89-d104a66cda2d",
+    "6e2e2dff-fe2d-438c-a06b-dc7aab07f7eb",
+    "6eb220cf-64db-400b-b6a9-0e7edd1dd44c",
+    "76301ff5-9515-4afd-a503-cd75f5bcb0c5",
+    "78649822-8a05-4159-8ff4-0ed78bb27101",
+    "795c87ee-89ea-4d60-9c4b-0486c9377722",
+    "94bff5fe-8ae8-4a29-bfad-73f9e083d5a4",
+    "af5705fb-596b-44bb-a4a3-41031c3ddc78",
+    "b83094bb-d78e-45ed-aa2c-24c5048494c7",
+    "c9e24f2b-657c-455d-bd86-a426fe4762da",
+    "cf80d9c9-7ab3-44a5-8ca4-ad2fe09d3d29",
+    "d47b8f85-f156-4d00-9f38-f2d745d93da1",
+    "dba20082-add6-4795-9e1f-aaf46aa37b31",
+    "ea2f2df2-be3f-4d0a-8d4f-0d3559f075fb",
+    "f35f94a2-28e2-4215-8f7c-d9d642acaf6e",
+    "f37088d9-9250-40f9-ae65-c77d5e4058df",
+    "fef1dbac-5581-47e2-8057-fea5bac25268"
+   ]
+  },
+  "KXFEDDECISION-26SEP-H25": {
+   "count": 21,
+   "digest": "5016816a5ea16c5d3bb423625e4b8a80245093db8b90173814ddeac1b06e95b1",
+   "ids": [
+    "00b52eee-3674-49ec-8894-6978410c699b",
+    "1c034731-e57e-49e0-b684-84e98cd118ce",
+    "33a34cd4-d63b-4572-9556-5fcb2c8db60e",
+    "4d33be54-9cf2-43c5-a494-3b371053129e",
+    "673b3763-5875-4ae1-bf25-09af6855d931",
+    "69d3a5b5-847f-47ea-bae4-0b8ee22adbd8",
+    "6c6d0191-b002-423e-baec-2eb3140a5658",
+    "6d742412-912d-46d8-a9b3-e4522077189a",
+    "724813ba-d792-48b5-8a59-ee3b8a29503e",
+    "75f2dcd5-7016-4127-8e88-a1cfe717d634",
+    "7604227c-6dfb-4c4f-8a96-ae26a6d1ab85",
+    "7eb8f2c2-1b76-432e-b365-25aa654bed66",
+    "7f09c5f0-47c7-4e77-ab87-fba74872363c",
+    "97b0d5be-9e3b-40d3-8c0c-93e69fd32486",
+    "a953af49-5c5f-4157-8111-221ca8d8646c",
+    "b409bb81-aec3-4180-9414-58e9d5a05674",
+    "b589b879-3071-4bb3-a6c2-eb48ac560223",
+    "c35d3de8-b689-44b9-b565-fad8abd9f47d",
+    "df47dec6-aa4f-439e-8b8e-3f8fa9eb124e",
+    "e21b6cf8-794f-4765-a3e3-ad87f48319cb",
+    "f7866431-7110-4b6c-b50b-0d51439e4562"
+   ]
+  }
+ }
+}
