@@ -6,6 +6,7 @@ import importlib.util
 import re
 import sys
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -542,19 +543,22 @@ class TestRun:
             not o.skipped and _strip_hash(o.challenger_name) == "hyp-43-ok" for o in outcomes
         )
 
-    def test_capacity_full_releases_and_stops_drain(self):
+    def test_capacity_full_releases_and_skips_the_domain(self):
         """register_failed:max_active must RELEASE the ticket (budget-free
-        requeue, no progress lost) AND break the drain — capacity is a
-        not-our-fault stop, so it must not consume the retry budget (re-audit
-        2026-06-10: fail(retry=True) dead-lettered the oldest convertible
-        hypothesis in ~3 days because the converter runs daily while slots only
-        free weekly)."""
+        requeue, no progress lost), never fail it: capacity is a not-our-fault
+        stop, so it must not consume the retry budget (re-audit 2026-06-10:
+        fail(retry=True) dead-lettered the oldest convertible hypothesis in ~3
+        days because the converter runs daily while slots only free weekly).
+        Since the 2026-10-19 unjam the drain no longer STOPS: the full domain's
+        later tickets are skipped without a registration attempt, and every one
+        is released at the end."""
         t = _fake_tournament()
         t.register_challenger.side_effect = ValueError(
             "max_active=10 challengers already registered (use deactivate first)"
         )
         q = _fake_queue()
-        # Three claimable; the drain must stop after the first capacity hit.
+        # Three claimable, all one domain: the first hits capacity, the other two are
+        # skipped for the rest of the drain (no second registration attempt).
         q.claim_next.side_effect = [
             _ticket(ticket_id=1, title="a"),
             _ticket(ticket_id=2, title="b"),
@@ -562,14 +566,15 @@ class TestRun:
             None,
         ]
         outcomes = mod.run(tournament=t, queue=q, max_spawn=10, rounds=8, dry_run=False)
-        assert len(outcomes) == 1  # stopped after the first capacity hit
-        assert q.claim_next.call_count == 1  # did NOT keep claiming
+        assert len(outcomes) == 3 and all(o.skipped for o in outcomes)
+        assert t.register_challenger.call_count == 1
+        assert [o.skip_reason.split(":", 1)[0] for o in outcomes[1:]] == [
+            mod.DOMAIN_AT_CAPACITY_SKIP
+        ] * 2
         # Released (budget-free), NOT failed (which would consume retry budget).
-        assert len(q.released) == 1
-        ticket_id, note = q.released[0]
-        assert ticket_id == 1
-        assert "max_active" in note
-        assert all(fid != 1 for fid, *_ in q.failed)  # never went through fail()
+        assert [tid for tid, _ in q.released] == [1, 2, 3]
+        assert all("max_active" in note for _, note in q.released)
+        assert q.failed == []  # never went through fail()
 
     def test_invalid_spec_terminal_fails(self):
         t = _fake_tournament()
@@ -957,3 +962,178 @@ class TestPaperIntakeDryRunAndCrash:
         with pytest.raises(RuntimeError):
             mod.run(tournament=t, queue=q, max_spawn=5, rounds=8, dry_run=False)
         assert [tid for tid, _n in q.released] == [53]
+
+
+# ===========================================================================
+# A full domain never stops the others (the unjam, 2026-10-19)
+# ===========================================================================
+
+
+class _StatefulQueue:
+    """The research queue's claim/release semantics, in memory: ``claim_next`` hands out
+    the oldest QUEUED ticket and marks it claimed; ``release`` puts it back to queued (the
+    real ``UPDATE ... SET status='queued'``), so a released ticket is claimable again in
+    the SAME drain; ``fail``/``complete`` are terminal."""
+
+    def __init__(self, tickets: list[Any]) -> None:
+        self.order = [t.ticket_id for t in tickets]
+        self.tickets = {t.ticket_id: t for t in tickets}
+        self.status = dict.fromkeys(self.order, "queued")
+        self.released: list[tuple[int, str]] = []
+        self.failed: list[tuple[int, str, bool]] = []
+        self.completed: list[int] = []
+        self.enqueued: list[tuple[str, dict]] = []
+        self.claims = 0
+
+    def claim_next(self, kinds=None, *, worker_id=None, payload_domain=None):
+        self.claims += 1
+        assert self.claims < 1_000, "the drain re-claims forever"
+        for tid in self.order:
+            if self.status[tid] == "queued":
+                self.status[tid] = "claimed"
+                return self.tickets[tid]
+        return None
+
+    def release(self, ticket_id, note=""):
+        self.released.append((ticket_id, note))
+        self.status[ticket_id] = "queued"
+
+    def fail(self, ticket_id, error_message, retry=False):
+        self.failed.append((ticket_id, error_message, retry))
+        self.status[ticket_id] = "queued" if retry else "failed"
+
+    def complete(self, ticket_id, outcome=None, **kwargs):
+        self.completed.append(ticket_id)
+        self.status[ticket_id] = "completed"
+
+    def enqueue(self, kind, payload, **kwargs):
+        self.enqueued.append((kind, payload))
+        return 5000 + len(self.enqueued)
+
+
+def _full_tournament():
+    """A domain's tournament at max_active: every registration raises, as
+    ``Tournament.register_challenger`` does (tournament.py)."""
+    t = _fake_tournament()
+    t.register_challenger.side_effect = ValueError(
+        "max_active=10 challengers already registered (use deactivate first or raise the cap)"
+    )
+    return t
+
+
+def _main(monkeypatch, queue: _StatefulQueue, tournaments: dict[str, Any], *argv: str) -> dict:
+    """Drive the CLI's main() over ``queue``, with ``tournaments`` per domain."""
+    import json as _json
+
+    import sibyl.research.queue as rq
+    import sibyl.research.tournament_registry as reg
+
+    monkeypatch.setattr(rq, "ResearchQueue", lambda *a, **k: queue)
+    monkeypatch.setattr(reg, "get_tournament_or_none", lambda domain: tournaments.get(domain))
+    monkeypatch.setattr(sys, "argv", ["hypothesis_to_tournament.py", *argv])
+    out: list[str] = []
+    monkeypatch.setattr("builtins.print", lambda *a, **k: out.append(" ".join(map(str, a))))
+    assert mod.main() == 0
+    summary = _json.loads(out[-1])
+    summary["_lines"] = out
+    return summary
+
+
+def test_a_full_crypto_roster_never_stops_the_equities_ticket_behind_it(monkeypatch, caplog):
+    """gmk 2026-10-17..19 (rsi_hunt/understand/machinery.md): crypto at 10/10 with ticket
+    2192 queued since 2026-07-11, oldest first, so every nightly drain released it and
+    BROKE: 0 challengers on each of the last 3 nights, every domain blocked. Now the full
+    domain is skipped for the rest of the run and the equities ticket materialises."""
+    crypto_t = _full_tournament()
+    eq_t = _fake_tournament()
+    q = _StatefulQueue(
+        [
+            _ticket(ticket_id=2192, title="crypto idea", domain="crypto"),
+            _ticket(ticket_id=3634, title="equities idea", domain="equities"),
+        ]
+    )
+    with caplog.at_level("INFO"):
+        summary = _main(monkeypatch, q, {"crypto": crypto_t, "equities": eq_t}, "--max-spawn", "5")
+    assert summary["n_materialized"] == 1
+    assert len(eq_t.registered) == 1 and q.completed == [3634]
+    # The crypto ticket waits for a slot: released once, budget-free, never failed.
+    assert q.released == [(2192, q.released[0][1])] and "max_active" in q.released[0][1]
+    assert q.failed == [] and q.status[2192] == "queued"
+    assert "crypto: 1 of 1 ticket(s) skipped, tournament at capacity" in caplog.text
+
+
+def test_a_full_domains_later_tickets_never_spend_the_spawn_budget(monkeypatch, caplog):
+    """Three crypto tickets ahead of one equities ticket, --max-spawn 1: the first crypto
+    ticket finds the roster full; the other two are skipped WITHOUT another registration
+    attempt and without spending the one spawn, so equities still materialises; all three
+    crypto tickets are released at the end, none failed."""
+    crypto_t = _full_tournament()
+    eq_t = _fake_tournament()
+    q = _StatefulQueue(
+        [
+            *(_ticket(ticket_id=i, title=f"crypto {i}", domain="crypto") for i in (1, 2, 3)),
+            _ticket(ticket_id=4, title="equities idea", domain="equities"),
+        ]
+    )
+    with caplog.at_level("INFO"):
+        summary = _main(monkeypatch, q, {"crypto": crypto_t, "equities": eq_t}, "--max-spawn", "1")
+    assert summary["n_materialized"] == 1 and q.completed == [4]
+    assert crypto_t.register_challenger.call_count == 1
+    assert sorted(t for t, _ in q.released) == [1, 2, 3] and q.failed == []
+    assert all(q.status[t] == "queued" for t in (1, 2, 3))
+    assert "crypto: 3 of 3 ticket(s) skipped, tournament at capacity" in caplog.text
+
+
+def test_two_full_domains_are_each_counted(monkeypatch, caplog):
+    crypto_t, nfl_t, eq_t = _full_tournament(), _full_tournament(), _fake_tournament()
+    q = _StatefulQueue(
+        [
+            _ticket(ticket_id=1, title="c1", domain="crypto"),
+            _ticket(ticket_id=2, title="n1", domain="nfl"),
+            _ticket(ticket_id=3, title="c2", domain="crypto"),
+            _ticket(ticket_id=4, title="e1", domain="equities"),
+        ]
+    )
+    with caplog.at_level("INFO"):
+        summary = _main(
+            monkeypatch, q, {"crypto": crypto_t, "nfl": nfl_t, "equities": eq_t}, "--max-spawn", "5"
+        )
+    assert summary["n_materialized"] == 1 and q.completed == [4]
+    assert "crypto: 2 of 2 ticket(s) skipped, tournament at capacity" in caplog.text
+    assert "nfl: 1 of 1 ticket(s) skipped, tournament at capacity" in caplog.text
+    assert sorted(t for t, _ in q.released) == [1, 2, 3]
+
+
+def test_a_domain_with_room_keeps_its_every_ticket(monkeypatch):
+    """Must-survive: no full domain, so every ticket within --max-spawn materialises and
+    nothing is released (the drain is unchanged when nothing is at capacity)."""
+    eq_t = _fake_tournament()
+    q = _StatefulQueue(
+        [_ticket(ticket_id=i, title=f"eq {i}", domain="equities") for i in (1, 2, 3)]
+    )
+    summary = _main(monkeypatch, q, {"equities": eq_t}, "--max-spawn", "2")
+    assert summary["n_materialized"] == 2 and q.completed == [1, 2]
+    assert q.released == [] and q.status[3] == "queued"
+
+
+def test_a_domain_that_fills_mid_drain_counts_only_its_skipped_tickets(monkeypatch, caplog):
+    """Crypto at 9 of 10: its first ticket takes the last slot, its second finds the roster
+    full, its third is skipped without a try. The log is "2 of 3": X skipped of N claimed."""
+    crypto_t = _fake_tournament()
+    real = crypto_t.register_challenger.side_effect
+
+    def _ninth_then_full(spec):
+        if crypto_t.registered:
+            raise ValueError("max_active=10 challengers already registered")
+        real(spec)
+
+    crypto_t.register_challenger.side_effect = _ninth_then_full
+    q = _StatefulQueue(
+        [_ticket(ticket_id=i, title=f"crypto {i}", domain="crypto") for i in (1, 2, 3)]
+    )
+    with caplog.at_level("INFO"):
+        summary = _main(monkeypatch, q, {"crypto": crypto_t}, "--max-spawn", "5")
+    assert summary["n_materialized"] == 1 and q.completed == [1]
+    assert crypto_t.register_challenger.call_count == 2
+    assert sorted(t for t, _ in q.released) == [2, 3]
+    assert "crypto: 2 of 3 ticket(s) skipped, tournament at capacity" in caplog.text
