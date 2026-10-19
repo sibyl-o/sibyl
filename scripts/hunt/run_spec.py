@@ -41,7 +41,7 @@ import importlib.util
 import json
 import sys
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -143,7 +143,7 @@ def open_season_main(argv: list[str], *, db_factory: Callable[[], Any]) -> int:
     try:
         s = hunt.open_season(
             db_factory(), domain=args.domain, season=args.season, clock_end=args.clock_end,
-            opened_by=args.opened_by, today=datetime.now(UTC).date(),
+            opened_by=args.opened_by, today=hunt.hunt_today(),
         )  # fmt: skip
     except hunt.SpecRefused as exc:
         print(json.dumps({"mode": "open_season", "refused": exc.reason}))

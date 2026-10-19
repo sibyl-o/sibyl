@@ -63,6 +63,7 @@ from typing import Any
 
 import numpy as np
 
+from sibyl.civil import Basis, civil_day
 from sibyl.learning.alpha_event_ledger import kalshi_fee_cents
 from sibyl.research import weather_paired_gate as _wpg
 from sibyl.research.verdicts import HUNT_SUBJECT_KIND, insert_verdict_on, subject_fingerprint
@@ -77,6 +78,9 @@ STAGE_VALIDATE = "validate"
 STAGE_FORWARD = "forward"
 STAGE_RETIRE = "window_retired"
 STAGE_SEASON = "season_open"
+#: The calendar every hunt date (a holdout range, a season clock, "today") is on: the
+#: Kalshi contract day (US Eastern), since the hunt's units are venue contract days.
+HUNT_DAY_BASIS = Basis.KALSHI_ET
 #: ADR-032 B1: a domain-season's forward family retires after its 10th forward charge.
 MAX_FORWARD_PER_SEASON = 10
 FORWARD_FAMILY_RETIRED = "FORWARD_FAMILY_RETIRED"
@@ -120,6 +124,16 @@ NO_FILL_REASONS = (
     "ask_size_short",  # the fill snapshot's ask size was below the declared size
     "unsettled",  # the ticker has no settled outcome
 )
+
+
+def hunt_day(instant: datetime) -> str:
+    """``instant``'s ISO day on :data:`HUNT_DAY_BASIS` (an aware instant only)."""
+    return civil_day(instant, HUNT_DAY_BASIS).isoformat()
+
+
+def hunt_today() -> date:
+    """Today on :data:`HUNT_DAY_BASIS`."""
+    return civil_day(datetime.now(UTC), HUNT_DAY_BASIS)
 
 
 def alpha_i(i: int) -> float:
@@ -1269,7 +1283,7 @@ def freeze(
     Every refusal raises SpecRefused before any charge."""
     if kind not in ("validate", "forward"):
         raise ValueError(kind)
-    today = today or datetime.now(UTC).date()
+    today = today or hunt_today()
     problems = freeze_problems(spec, card, rule)
     if problems:
         raise SpecRefused("; ".join(problems))
@@ -1280,9 +1294,7 @@ def freeze(
     if not season:
         raise SpecRefused("the card names no season_id (an operator-recorded season)")
     lo, hi = str(hold["start"]), str(hold["end"])
-    exposed = [
-        d.decision_id for d in train.decisions if lo <= d.decision_ts.date().isoformat() <= hi
-    ]
+    exposed = [d.decision_id for d in train.decisions if lo <= hunt_day(d.decision_ts) <= hi]
     if exposed:
         record_holdout_exposure(
             db, domain=domain, window=window, written_by=written_by,
@@ -1474,13 +1486,13 @@ def _judge_once(
     # holdout range; a forward look only those after its registration, through the clock.
     if receipt.kind == "validate":
         lo, hi = str(card["holdout"]["start"]), str(card["holdout"]["end"])
-        keep = [d for d in book.decisions if lo <= d.decision_ts.date().isoformat() <= hi]
+        keep = [d for d in book.decisions if lo <= hunt_day(d.decision_ts) <= hi]
     else:
         clock = str(charge["clock_end"])
         keep = [
             d for d in book.decisions
             if (after is None or d.decision_ts > after)
-            and d.decision_ts.date().isoformat() <= clock
+            and hunt_day(d.decision_ts) <= clock
         ]  # fmt: skip
     book = Book(keep, book.snapshots)
     try:

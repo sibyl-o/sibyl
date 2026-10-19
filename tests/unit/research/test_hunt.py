@@ -1301,3 +1301,15 @@ def test_the_live_bootstrap_is_the_ratio_statistic() -> None:
     live = hunt.live_bound("bootstrap_t", g, np.ones(30), m, a)
     assert live == hunt.ratio_bootstrap_t_lb(g, m, a, b=hunt.live_b(a), seed=hunt.LIVE_SEED)
     assert live != hunt.bootstrap_t_lb(g, a, b=hunt.live_b(a), seed=hunt.LIVE_SEED)
+
+
+def test_hunt_days_are_kalshi_contract_days() -> None:
+    """Holdout ranges and season clocks are Kalshi (US Eastern) contract days: 02:00 UTC on
+    10-21 is still 10-20 there, so it is INSIDE a holdout ending 10-20."""
+    from sibyl.civil import Basis
+
+    assert hunt.HUNT_DAY_BASIS is Basis.KALSHI_ET
+    assert hunt.hunt_day(datetime(2026, 10, 21, 2, 0, tzinfo=UTC)) == "2026-10-20"
+    assert hunt.hunt_day(datetime(2026, 10, 21, 5, 0, tzinfo=UTC)) == "2026-10-21"
+    with pytest.raises(ValueError):
+        hunt.hunt_day(datetime(2026, 10, 21, 2, 0))  # naive: refused
