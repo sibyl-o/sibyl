@@ -593,3 +593,84 @@ def test_load_accepts_a_valid_v2_map(tmp_path: Path) -> None:
     _write_v2(p, [0, 1, 1], 3)
     idx = RAGIndex.load(p)
     assert (len(idx), idx.n_chunks) == (2, 3)
+
+
+# ---------------------------------------------------------------------------
+# Panel r1 fold: degenerate embeddings and duplicate ids
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        np.full(DIM, np.nan, dtype=np.float32),
+        np.zeros(DIM, dtype=np.float32),
+        np.asarray(np.nan, dtype=np.float32),  # 0-dim: what {"embedding": null} becomes
+        np.zeros(0, dtype=np.float32),
+        np.ones((2, DIM), dtype=np.float32),
+        np.array([1.0, np.inf] + [0.0] * (DIM - 2), dtype=np.float32),
+    ],
+    ids=["nan", "zero", "scalar-nan", "empty", "2d", "inf"],
+)
+def test_a_degenerate_embedding_is_a_counted_skip(bad: np.ndarray) -> None:
+    """A vector that cannot be searched is a skip the gate sees, never an embed."""
+
+    def embed(text: str) -> np.ndarray:
+        return bad if "BAD" in text else _bag_embed(text)
+
+    idx = RAGIndex()
+    added = idx.add_documents(
+        [
+            Document(id="ok", source_type="commit", text="fine words"),
+            Document(id="bad", source_type="report", text="BAD words"),
+        ],
+        embed_fn=embed,
+    )
+    stats = idx.last_add_stats
+    assert added == 1
+    assert idx.doc_ids == ["ok"]
+    assert (stats.candidates, stats.embedded, stats.skipped) == (2, 1, 1)
+    assert stats.skipped_ids == ["bad"]
+    assert idx.n_chunks == 1
+
+
+def test_a_null_embedding_from_ollama_is_a_counted_skip(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Drive the real call path: {"embedding": null} used to be stored as a nan vector."""
+
+    def fake_post(url: str, json: dict[str, Any], timeout: float) -> httpx.Response:
+        req = httpx.Request("POST", url)
+        if "BAD" in json["prompt"]:
+            return httpx.Response(200, json={"embedding": None}, request=req)
+        return httpx.Response(200, json={"embedding": [1.0] + [0.0] * 7}, request=req)
+
+    monkeypatch.setattr(ri.httpx, "post", fake_post)
+    monkeypatch.setattr(ri.time, "sleep", lambda s: None)
+    idx = RAGIndex()
+    idx.add_documents(
+        [
+            Document(id="ok", source_type="commit", text="fine"),
+            Document(id="bad", source_type="commit", text="BAD"),
+        ]
+    )
+    assert idx.doc_ids == ["ok"]
+    assert idx.last_add_stats.skipped_ids == ["bad"]
+    assert np.isfinite(idx._embeddings).all()  # type: ignore[arg-type]
+
+
+def test_search_returns_a_duplicated_id_once(tmp_path: Path) -> None:
+    """The gmk index stores 3 ids twice; a query must not spend two of its k slots on one id."""
+    docs = [
+        Document(id="research:dup", source_type="research", text="rough volatility").to_dict(),
+        Document(id="research:dup", source_type="research", text="rough volatility").to_dict(),
+        Document(id="other", source_type="commit", text="kelly sizing").to_dict(),
+    ]
+    emb = np.vstack(
+        [_bag_embed("rough volatility"), _bag_embed("rough volatility"), _bag_embed("kelly")]
+    ).astype(np.float32)
+    p = tmp_path / "dup.pkl"
+    with p.open("wb") as fh:
+        pickle.dump(
+            {"version": 1, "model": "nomic-embed-text", "embeddings": emb, "docs": docs}, fh
+        )
+    hits = RAGIndex.load(p).search("rough volatility", k=2, embed_fn=_bag_embed)
+    assert [d.id for _, d in hits] == ["research:dup", "other"]

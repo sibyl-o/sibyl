@@ -314,12 +314,24 @@ class RAGIndex:
     # ------------------------------------------------------------------
 
     def _embed_piece(self, piece: str, embedder: Any, stats: AddStats) -> list[np.ndarray]:
-        """Embed one chunk; if the server says it is over the window, halve it."""
+        """Embed one chunk; if the server says it is over the window, halve it.
+
+        A vector that cannot be searched (not 1-D, non-finite, or zero-norm,
+        which covers an empty one; ``{"embedding": null}`` arrives as a 0-dim
+        nan) raises ``ValueError``, so the caller counts the document as
+        skipped instead of storing it.
+        """
         try:
-            return [np.asarray(embedder(piece), dtype=np.float32)]
+            vec = np.asarray(embedder(piece), dtype=np.float32)
         except ContextLengthExceeded:
             if len(piece) <= MIN_RESPLIT_CHARS:
                 raise
+        else:
+            if vec.ndim != 1 or not np.isfinite(vec).all():
+                raise ValueError(f"degenerate embedding: shape={vec.shape}")
+            if not float(np.linalg.norm(vec)) > 0.0:
+                raise ValueError("degenerate embedding: zero norm")
+            return [vec]
         stats.resplits += 1
         out: list[np.ndarray] = []
         for half in chunk_text(piece, (len(piece) + 1) // 2):
@@ -486,13 +498,15 @@ class RAGIndex:
         scores = self._embeddings @ q  # (M,)
         order = np.argsort(-scores, kind="stable")
         results: list[tuple[float, Document]] = []
-        seen: set[int] = set()
+        # Keyed by id, not row: a lower-scoring chunk of a doc already ranked,
+        # and a second stored copy of the same id (the gmk index holds 3), are
+        # both dropped.
+        seen: set[str] = set()
         for row in order:
-            doc_row = int(self._chunk_doc[int(row)])
-            if doc_row in seen:
-                continue  # a lower-scoring chunk of a doc already ranked
-            seen.add(doc_row)
-            doc = self._docs[doc_row]
+            doc = self._docs[int(self._chunk_doc[int(row)])]
+            if doc.id in seen:
+                continue
+            seen.add(doc.id)
             if source_types and doc.source_type not in source_types:
                 continue
             results.append((float(scores[int(row)]), doc))

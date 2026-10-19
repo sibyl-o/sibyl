@@ -447,7 +447,7 @@ def rag_search(query: str, k: int = 5) -> list[dict[str, Any]]:
             {
                 "id": doc.id,
                 "source_type": doc.source_type,
-                "text": _cap_hit_text(doc.text),
+                "text": _cap_hit_text(doc.text or ""),
                 "score": float(score),
             }
         )

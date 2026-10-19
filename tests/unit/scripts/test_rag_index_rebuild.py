@@ -173,3 +173,45 @@ def test_long_report_is_indexed_end_to_end(
     result = CliRunner().invoke(mod.app, ["--output", str(out)])
     assert result.exit_code == 0, result.output
     assert RAGIndex.load(out).doc_ids == ["report:autopilot_retro.md", "commit:x"]
+
+
+@pytest.mark.parametrize("share", ["-0.01", "1.01", "2"])
+def test_max_skip_share_outside_zero_one_is_rejected(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, share: str
+) -> None:
+    """``--max-skip-share 2`` (meaning 2%) would disable the gate; refuse it before embedding."""
+    rc, out = _drive(mod, monkeypatch, tmp_path, _corpus(47, 3), "--max-skip-share", share)
+    assert rc == 2  # typer usage error, before any embedding
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("share", [0.0, 1.0])
+def test_max_skip_share_bounds_are_accepted(
+    mod: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, share: float
+) -> None:
+    out = tmp_path / "v1.pkl"
+    docs = _corpus(2, 0)
+    rc = mod.run_rebuild(docs, out, incremental=False, max_skip_share=share, embed_fn=_vec)
+    assert rc == 0
+
+
+def test_run_rebuild_rejects_a_share_outside_zero_one(mod: ModuleType, tmp_path: Path) -> None:
+    out = tmp_path / "v1.pkl"
+    with pytest.raises(ValueError, match="max_skip_share"):
+        mod.run_rebuild(_corpus(2, 0), out, incremental=False, max_skip_share=1.5, embed_fn=_vec)
+    assert not out.exists()
+
+
+def test_verdict_line_reports_truncated_docs(
+    mod: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A doc cut at MAX_DOC_CHARS loses its tail; the run's one summary line must say so."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(ri, "MAX_DOC_CHARS", 10)
+    docs = [Document(id="long", source_type="commit", text="x" * 11)] + _corpus(1, 0)
+    rc, _ = _drive(mod, monkeypatch, tmp_path, docs)
+    assert rc == 0
+    assert "1 truncated at 10 chars" in caplog.text

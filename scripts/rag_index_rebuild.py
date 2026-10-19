@@ -38,6 +38,7 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT / "src"))
 
+from sibyl.research import rag_index  # noqa: E402
 from sibyl.research.rag_corpus_builder import build_corpus  # noqa: E402
 from sibyl.research.rag_index import AddStats, Document, RAGIndex  # noqa: E402
 
@@ -60,7 +61,8 @@ def skip_verdict(stats: AddStats, max_skip_share: float) -> tuple[bool, str]:
         f"Skipped {stats.skipped} of {stats.candidates} candidate documents "
         f"(threshold {max_skip_share:.1%}; embedded {stats.embedded} in "
         f"{stats.chunks} chunks, {stats.resplits} re-splits, "
-        f"{stats.already_present} already indexed)"
+        f"{stats.already_present} already indexed, "
+        f"{stats.truncated} truncated at {rag_index.MAX_DOC_CHARS} chars)"
     )
     if stats.skipped_ids:
         shown = ", ".join(stats.skipped_ids[:10])
@@ -78,6 +80,8 @@ def run_rebuild(
     embed_fn: Any | None = None,
 ) -> int:
     """Build or update the index from ``docs``, save it, return the exit code."""
+    if not 0.0 <= max_skip_share <= 1.0:
+        raise ValueError(f"max_skip_share must be in [0, 1], got {max_skip_share}")
     if incremental and output.is_file():
         logger.info("Loading existing index for incremental update: %s", output)
         index = RAGIndex.load(output)
@@ -91,9 +95,9 @@ def run_rebuild(
             # skip them anyway via the id check).
             existing_ids = set(index.doc_ids)
             filtered = [
-                d for d in docs
-                if d.id not in existing_ids
-                or (d.timestamp is not None and d.timestamp > watermark)
+                d
+                for d in docs
+                if d.id not in existing_ids or (d.timestamp is not None and d.timestamp > watermark)
             ]
             logger.info(
                 "Incremental filter: %d -> %d docs (watermark=%s)",
@@ -160,6 +164,8 @@ def rebuild(
     max_skip_share: float = typer.Option(
         DEFAULT_MAX_SKIP_SHARE,
         "--max-skip-share",
+        min=0.0,
+        max=1.0,
         help=(
             "Exit 1 (after saving) when more than this share of the candidate "
             "documents could not be embedded."

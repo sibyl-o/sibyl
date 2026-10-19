@@ -268,6 +268,21 @@ class TestRagSearch:
         assert out[1]["text"] == at_cap  # exactly at the cap: untouched
         assert set(out[0].keys()) == {"id", "source_type", "text", "score"}
 
+    def test_a_hit_with_no_text_does_not_raise(self, llm_tools_module, tmp_path, monkeypatch):
+        """rag_search never raises: a stored doc whose text is None comes back as ""."""
+        from sibyl.research.rag_index import Document
+
+        class _FakeIdx:
+            def search(self, query, k):
+                return [(0.9, Document(id="none", source_type="commit", text=None))]
+
+        idx_path = tmp_path / "idx.pkl"
+        idx_path.write_bytes(b"")
+        monkeypatch.setenv("SIBYL_RAG_INDEX_PATH", str(idx_path))
+        with patch("sibyl.research.rag_index.RAGIndex.load", return_value=_FakeIdx()):
+            out = llm_tools_module.rag_search("q", k=1)
+        assert out == [{"id": "none", "source_type": "commit", "text": "", "score": 0.9}]
+
     def test_empty_query_returns_empty(self, llm_tools_module):
         assert llm_tools_module.rag_search("") == []
         assert llm_tools_module.rag_search("   ") == []
