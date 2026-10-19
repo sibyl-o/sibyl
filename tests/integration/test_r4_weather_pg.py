@@ -468,14 +468,26 @@ B3_NO = "KXHIGHMIA-26APR11-T76"
 
 def _orphans_around_recording(sibyl_db: Any, ticker: str) -> tuple[int, int]:
     """The REAL orphan query (``_VENUE_SETTLED_SQL``) before and after the real store
-    records ``ticker``'s decoded archive record. No ledger row exists for it, so a
-    counted capture is an orphan. Counted as a DELTA: other rows in the window are not
-    this test's."""
+    records ``ticker``'s decoded archive record. Its ledger row is OPEN (never settled),
+    so a counted capture is an orphan; since 2026-10-18 a ticker with no ledger row at
+    all is not (verify_semantics F3: there is nothing for our settler to resolve).
+    Counted as a DELTA: other rows in the window are not this test's."""
     market = r4._listing(B3_EVENT, "archive_event")[ticker]
     sql = agreement_seam._mod()._VENUE_SETTLED_SQL
     since = datetime.now(UTC) - timedelta(hours=1)
     with _transaction(sibyl_db) as tx:
         _require_absent(tx, [ticker])
+        model_id = f"__itest_b3_{uuid.uuid4().hex[:10]}"  # rolled back with the rest
+        tx.execute(
+            "INSERT INTO model_registry (model_id, domain, version, path, status) "
+            "VALUES (%s, %s, 1, '/dev/null', 'candidate')",
+            (model_id, DOMAIN),
+        )
+        tx.execute(
+            "INSERT INTO alpha_event_ledger (prediction_id, model_id, model_version, domain, "
+            "contract_id, predicted_prob, predicted_at) VALUES (%s, %s, 1, %s, %s, 0.5, %s)",
+            (str(uuid.uuid4()), model_id, DOMAIN, ticker, datetime.now(UTC) - timedelta(days=1)),
+        )
         before = len(tx.fetch_all_dicts(sql, (DOMAIN, since)))
         _record(tx, r4._decode(market))
         after = len(tx.fetch_all_dicts(sql, (DOMAIN, since)))

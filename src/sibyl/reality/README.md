@@ -239,7 +239,7 @@ fills/positions record), not the market endpoint.
   settled row to find. The sweep offers the held contracts that have open rows in its
   domain to the capture directly (#2345). A held contract with NO row in that domain's
   ledger at all is asked by neither leg. The check reports `venue_settled_ledger_open` — venue-settled
-  markets with no settled row — but that count is **informational, not a verdict
+  markets our ledger holds (a non-backtest row) with no settled row — but that count is **informational, not a verdict
   state**, because in-flight settlements land there legitimately and a blanket fail
   would make the gate permanently red. Promoting it (with an expected-skip allowlist
   for families such as `KXWIND`) is an open operator decision.
@@ -247,6 +247,7 @@ fills/positions record), not the market endpoint.
   `sibyl doctor` column. Until one exists, every verdict above is a verdict that
   something must be asked for. That is ADR-031 §1.6 and it is not in this change.
 * **Economics is captured since 2026-10-12** (`_DETERMINATION_CAPTURE_DOMAINS` = weather + economics). Economics is in `_RESULT_RESOLVABLE_DOMAINS`, so its sweep reaches the capture; since 2026-10-14 its settler settles on the captured verdict through `settleable` (`cli/factory._make_economics_settler`); FRED (`_make_economics_fred_reader`) is only the realized scalar and the agreement check. The backfill's 45-day window does not reach a contract settled before it (e.g. `KXGDP-26JUL30-T1.5`, settled 2026-07-31).
+* **Economics also asks about its CONFIGURED contracts** (`_CONFIGURED_CAPTURE_DOMAINS`, 2026-10-18), not only its ledger contracts: a contract the book models and always SKIPs has no ledger row, so before this no arm asked about it (KXCPI-26SEP-T0.1/0.2/0.3 on gmk). That arm is last in priority and never settles or writes the ledger, and it is not in the agreement check's denominator (settled ledger rows). It DOES affect the check, by intent: a usable configured-only capture refreshes the domain-wide capture freshness (`_FRESHNESS_SQL` has no ledger join), and with it R1's stale/PASS read, because the venue's verdict on a market we model is a real reality contact. A restart does not re-ask a finalized one before its weekly re-ask (the arm reads `finalized_capture_timing`), so that refresh tracks the venue's answers, not deploys. It is NOT counted in `venue_settled_ledger_open`: since 2026-10-18 that query reads only tickers with a non-backtest ledger row, so the CAVEAT never names a market we never traded.
 * **No crypto determination is captured today, so no crypto scalar is stored today.**
   The column exists and the writer fills it, but the only caller of
   `LiveTrader._capture_venue_determinations` is `_sweep_forecast_domain`, which runs
