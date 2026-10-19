@@ -38,6 +38,7 @@ Cost and consistency:
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -91,14 +92,21 @@ _FROZEN_RUNNING = "round running; no stable snapshot"
 _FROZEN_UNKNOWN = "round clock unknown; no stable snapshot"
 
 #: The gate composite, content-addressed: a new state, registry or archived run is a new key.
-_GATE_CACHE = SingleFlightTTL(ttl_seconds=3600.0)
+GATE_TTL_S = 3600.0
+_GATE_CACHE = SingleFlightTTL(ttl_seconds=GATE_TTL_S)
 _ACQUIRE = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
 #: The operational sections (books, incidents, recorders, post-flip), each read once per
 #: ``ACQUIRE_TTL_S`` for every caller.
 _OPS = SingleFlightTTL(ttl_seconds=ACQUIRE_TTL_S)
-#: In-flight gate computations by cache key, with their event loop: a timed-out one is
-#: awaited again by the next request instead of being started twice.
-_COMPUTES: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future[Any]]] = {}
+#: Gate computations by cache key, with their event loop. One that timed out but has since
+#: finished serves the next request; one still running no longer holds the key: the next
+#: request starts a fresh computation in its place (#2576), within ``_MAX_OUTLIVING``.
+_COMPUTES: dict[str, _Compute] = {}
+#: Timed-out computations whose worker threads still run. They cannot be cancelled, so at most
+#: ``_MAX_OUTLIVING`` of them may exist before a request stops starting new ones: hung threads
+#: must never fill the worker pool every other ``to_thread`` read shares.
+_OUTLIVING: set[asyncio.Future[Any]] = set()
+_MAX_OUTLIVING = 2
 _LAST_STABLE: dict[str, Any] | None = None
 _LAST_STABLE_LOCK = threading.Lock()
 _SCRIPTS: dict[str, ModuleType] = {}
@@ -111,12 +119,14 @@ _CODE_SHA: str | None = None
 def _reset_rsi_cache(*, acquire_ttl_s: float | None = None) -> None:
     """Test helper — drop every RSI cache and the last stable snapshot (optionally with a
     different acquisition TTL: a negative one makes every read acquire afresh)."""
-    global _LAST_STABLE, _ACQUIRE, _OPS
+    global _LAST_STABLE, _GATE_CACHE, _ACQUIRE, _OPS
     ttl = ACQUIRE_TTL_S if acquire_ttl_s is None else acquire_ttl_s
-    _GATE_CACHE.clear()
+    # Rebuilt, never cleared: ``clear()`` leaves a pending load to land in the next test.
+    _GATE_CACHE = SingleFlightTTL(ttl_seconds=GATE_TTL_S)
     _ACQUIRE = SingleFlightTTL(ttl_seconds=ttl)
     _OPS = SingleFlightTTL(ttl_seconds=ttl)
     _COMPUTES.clear()
+    _OUTLIVING.clear()
     with _LAST_STABLE_LOCK:
         _LAST_STABLE = None
     with _KS_CACHE_LOCK:
@@ -1205,36 +1215,81 @@ def _gate_sections(project_root: Path, acq: dict[str, Any]) -> dict[str, Any]:
 
 
 class ComputeTimeout(Exception):
-    pass
+    """The gate read is unavailable for this request; the message says why."""
+
+
+@dataclasses.dataclass
+class _Compute:
+    """One generation of a key's computation. Once it has outlived a request while still
+    running, the next request replaces it with a fresh one, unless ``_MAX_OUTLIVING`` are
+    already running: then that request waits on it again."""
+
+    loop: asyncio.AbstractEventLoop
+    task: asyncio.Future[Any]
+    outlived: bool = False
+
+
+def _retrieve(task: asyncio.Future[Any]) -> None:
+    """Mark a finished computation's exception retrieved: a replaced one has no awaiter, and
+    asyncio would log "Task exception was never retrieved" when it is collected."""
+    if not task.cancelled():
+        task.exception()
+
+
+def _outlive(entry: _Compute) -> None:
+    """Count a still-running computation against ``_MAX_OUTLIVING`` until it finishes."""
+    if entry.outlived or entry.task.done():
+        return
+    entry.outlived = True
+    _OUTLIVING.add(entry.task)
+    entry.task.add_done_callback(_OUTLIVING.discard)
 
 
 async def _bounded_compute(project_root: Path, acq: dict[str, Any]) -> dict[str, Any]:
-    """The gate work in a worker thread, awaited for at most ``COMPUTE_TIMEOUT_S``. A
-    computation that times out keeps running; the next request with the same key awaits that
-    same computation (in the same event loop) instead of starting a second."""
+    """The gate work in a worker thread, awaited for at most ``COMPUTE_TIMEOUT_S``.
+
+    A computation that outlives its request keeps running (a thread cannot be cancelled). If
+    it has finished by the next request with the same key (in the same event loop), its result
+    serves that request; if it is still running, it holds nothing and the next request starts
+    a fresh one, up to ``_MAX_OUTLIVING`` still-running ones. Past that, a request waits on
+    its key's newest computation again, or, for a key with none, is refused outright: every
+    path that does not return a result raises ``ComputeTimeout`` (fail closed, #2576)."""
     key = acq["key"]
     loop = asyncio.get_running_loop()
     entry = _COMPUTES.get(key)
-    task: asyncio.Future[Any]
-    if entry is None or entry[0] is not loop:
-        task = asyncio.ensure_future(asyncio.to_thread(_gate_sections, project_root, acq))
-        _COMPUTES[key] = (loop, task)
-    else:
-        task = entry[1]
+    if entry is not None and entry.loop is not loop:
+        entry = None
+    if entry is None or (entry.outlived and not entry.task.done()):
+        if len(_OUTLIVING) >= _MAX_OUTLIVING:
+            if entry is None:
+                raise ComputeTimeout(
+                    f"unavailable: {len(_OUTLIVING)} earlier gate reads are still running"
+                )
+        else:
+            task = asyncio.ensure_future(asyncio.to_thread(_gate_sections, project_root, acq))
+            task.add_done_callback(_retrieve)
+            entry = _Compute(loop, task)
+            _COMPUTES[key] = entry
     for other in [
-        k for k, (lp, t) in _COMPUTES.items() if k != key and (t.done() or lp is not loop)
+        k for k, e in _COMPUTES.items() if k != key and (e.task.done() or e.loop is not loop)
     ]:
         _COMPUTES.pop(other, None)
     try:
         result: dict[str, Any] = await asyncio.wait_for(
-            asyncio.shield(task), timeout=COMPUTE_TIMEOUT_S
+            asyncio.shield(entry.task), timeout=COMPUTE_TIMEOUT_S
         )
     except TimeoutError:
-        raise ComputeTimeout from None
+        _outlive(entry)
+        raise ComputeTimeout(
+            f"timeout: the gate read did not finish in {COMPUTE_TIMEOUT_S:.0f} s"
+        ) from None
     except BaseException:
-        _COMPUTES.pop(key, None)
+        _outlive(entry)
+        if _COMPUTES.get(key) is entry and entry.task.done():
+            _COMPUTES.pop(key, None)
         raise
-    _COMPUTES.pop(key, None)
+    if _COMPUTES.get(key) is entry:
+        _COMPUTES.pop(key, None)
     return result
 
 
@@ -1914,9 +1969,9 @@ async def build_rsi_weather(project_root: Path, *, now: datetime | None = None) 
             sections = await _GATE_CACHE.get_or_load(
                 acq["key"], lambda: _bounded_compute(project_root, acq)
             )
-        except ComputeTimeout:
+        except ComputeTimeout as exc:
             sections = _error_sections(
-                f"timeout: the gate read did not finish in {COMPUTE_TIMEOUT_S:.0f} s",
+                str(exc),
                 {"state": acq["ident"], "cache_key": acq["key"], "acquired_at": acq["at"]},
             )
         else:
