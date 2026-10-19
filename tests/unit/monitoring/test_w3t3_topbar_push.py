@@ -22,6 +22,8 @@ from sibyl.monitoring.ops_dashboard import (
     _run_topbar_push_loop,
 )
 
+from ._book_registry import required_rows
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -47,9 +49,16 @@ class _FakeReader:
     ) -> None:
         self._rows = rows or []
 
-    def read_paper_states(self, *, venues: tuple[str, ...] = ("paper",)) -> list[Any]:
+    def read_paper_states(
+        self, *, venues: tuple[str, ...] = ("paper",), missing: bool = False
+    ) -> list[Any]:
         # The halt count reads both venues (#2582 fold-1), the NAV miss path the default.
-        return list(self._rows)
+        # The halt count's read (``missing``, #2583) holds a row for every book that
+        # requires a checkpoint: the books a test sets, the rest clean.
+        if not missing:
+            return list(self._rows)
+        have = tuple(r["book"] for r in self._rows)
+        return [*required_rows(but=have), *self._rows]
 
 
 def _book_row(key: str, *, tripped: bool) -> dict[str, Any]:
@@ -470,7 +479,9 @@ class TestTopbarPushOffLoop:
 
 
 class _UnreadableRiskReader(_FakeReader):
-    def read_paper_states(self, *, venues: tuple[str, ...] = ("paper",)) -> list[Any]:
+    def read_paper_states(
+        self, *, venues: tuple[str, ...] = ("paper",), missing: bool = False
+    ) -> list[Any]:
         raise OSError("book states unreadable")
 
 

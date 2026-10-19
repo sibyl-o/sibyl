@@ -3736,7 +3736,8 @@ def _c4_book_row(st: Any) -> tuple[str, str]:
 
     An ALLOWLIST. Clean only when every field is exactly what the reader writes: a
     ``dict`` (by type, not a mapping), ``book`` a non-empty str (the book's key), no
-    ``state_unreadable``, ``kill_switch_active`` the bool ``False`` and
+    ``state_unreadable`` or ``state_missing`` (#2583: a required book with no checkpoint;
+    the reader marks it unreadable too), ``kill_switch_active`` the bool ``False`` and
     ``kill_switch_latch`` present and exactly ``False`` (armed) or ``None`` (unknown, e.g.
     LATCH_UNPERSISTED). A halt is a dict whose
     ``kill_switch_active`` is the bool ``True`` (the reader writes ``latch is True``; a
@@ -3763,9 +3764,23 @@ def _c4_book_row(st: Any) -> tuple[str, str]:
         and active is False
         and (latch is False or latch is None)
         and not st.get("state_unreadable")
+        and not st.get("state_missing")
     ):
         return C4_CLEAN, name
     return C4_UNREAD, name
+
+
+def _required_books_without_a_row(rows: list[Any], venues: tuple[str, ...]) -> list[str]:
+    """The keys of the books on ``venues`` that must have a checkpoint and have no row in
+    ``rows`` (#2583), in registry order. The reader writes a row for every one of them, a
+    missing checkpoint included (``state_missing``), so a required book with no row is a
+    read that did not happen, never a book with nothing to say: zero rows while required
+    books exist is a failed read, not zero books. Judged by the rows' ``book`` key exactly
+    as :func:`_c4_book_row` names it."""
+    from sibyl.monitoring.books import required_books
+
+    seen = {st.get("book") for st in rows if type(st) is dict}
+    return [b.key for b in required_books(venues=venues) if b.key not in seen]
 
 
 def _read_failed_units() -> dict[str, Any]:
@@ -4874,14 +4889,15 @@ def _collect_active_halts(reader: DashboardDataReader) -> dict[str, Any]:
     from sibyl.monitoring.books import BROKER_PAPER, PAPER
     from sibyl.monitoring.decision_support import list_active_halts
 
-    rows = reader.read_paper_states(venues=(PAPER, BROKER_PAPER))
+    rows = reader.read_paper_states(venues=(PAPER, BROKER_PAPER), missing=True)
     if type(rows) is not list:
         halts = [c.to_dict() for c in list_active_halts(paper_states=[])]
         return _halts_unavailable(
             f"book states not read (read_paper_states returned {type(rows).__name__})",
             halts=halts,
         )
-    unread: list[str] = []
+    # A required book with no row at all is unread too (#2583), by name.
+    unread = _required_books_without_a_row(rows, (PAPER, BROKER_PAPER))
     for st in rows:
         verdict, name = _c4_book_row(st)
         if verdict == C4_UNREAD:
@@ -6951,14 +6967,17 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
           What "measured" cannot see (``streak_basis``: PG-visible trips): an OCaml trip
           that a clean shutdown clears (``graceful_shutdown`` writes no
           ``kill_switch_state``) and never reached PG, and a trip published while the
-          PgEventBus was degraded, and a book with no checkpoint file (the reader has
-          no row for it). C4 reads both venues' books (B1), so the broker-paper dx
+          PgEventBus was degraded. A book that requires a checkpoint and has none on disk
+          is the reader's named ``state_missing`` row (#2583), and a required book with no
+          row at all is unread too, so neither is measured. C4 reads both venues' books
+          (B1), so the broker-paper dx
           checkpoint (``data/dx_paper_alpaca_checkpoint.json``) is read. A known halt
           in any book is day 0; otherwise a row C4 cannot read clean leaves C4
           unmeasured, and ``reason`` names it. Clean is an allowlist
-          (``_c4_book_row``): a dict, ``book`` a non-empty str, no ``state_unreadable``,
-          ``kill_switch_active`` the bool False and ``kill_switch_latch`` exactly False
-          or None. A result that is not a list fails the whole read.
+          (``_c4_book_row``): a dict, ``book`` a non-empty str, no ``state_unreadable`` or
+          ``state_missing``, ``kill_switch_active`` the bool False and
+          ``kill_switch_latch`` exactly False or None, and a row for every book that
+          requires a checkpoint. A result that is not a list fails the whole read.
 
         * **C5** — 30-day no-P0/P1 soak since the v0.4.0 tag. The
           window starts at v0.4.0 (hard-coded — re-cut the constant
@@ -7001,9 +7020,12 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
             # clean; anything else is unread, by name.
             # A halt is a halt on either venue: the broker-paper books (B1: the OCaml dx
             # checkpoint, the Alpaca snapshot) are read too, as Risk and Settings read them.
-            rows = reader.read_paper_states(venues=(PAPER, BROKER_PAPER))
+            rows = reader.read_paper_states(venues=(PAPER, BROKER_PAPER), missing=True)
             if type(rows) is not list:
                 raise TypeError(f"read_paper_states returned {type(rows).__name__}")
+            # A book that requires a checkpoint and has no row is unread, by name (#2583):
+            # zero rows while required books exist is a failed read, never zero books.
+            unread_books.extend(_required_books_without_a_row(rows, (PAPER, BROKER_PAPER)))
             for st in rows:
                 verdict, name = _c4_book_row(st)
                 if verdict == C4_HALTED:
@@ -7093,8 +7115,8 @@ def build_router(*, project_root: Path):  # type: ignore[no-untyped-def]
                 c4_reason = (
                     "measured (PG-visible trips) from the operator's c4_reset_at anchor: no "
                     "kill_switch event in sibyl_events since it. Not seen: an OCaml trip a "
-                    "clean shutdown cleared, a trip published while the event bus was "
-                    "degraded, and a book with no checkpoint file"
+                    "clean shutdown cleared, and a trip published while the event bus was "
+                    "degraded"
                 )
 
         return {

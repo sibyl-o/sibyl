@@ -21,6 +21,8 @@ from typing import Any
 
 import pytest
 
+from ._book_registry import required_rows, seed_registry
+
 REPO = Path(__file__).resolve().parents[3]
 
 
@@ -36,7 +38,11 @@ def _ks_block(*, peak: int, current: int) -> dict[str, Any]:
 
 @pytest.fixture()
 def project_root(tmp_path: Path) -> Path:
+    """A healthy fleet: every registered book's checkpoint, armed (#2583: C4 reads a
+    required book with no checkpoint as unread, so an empty ``data/`` is no longer one).
+    Each test then writes, breaks or patches the books it is about."""
     (tmp_path / "data").mkdir()
+    seed_registry(tmp_path)
     return tmp_path
 
 
@@ -158,10 +164,14 @@ def test_a_book_without_a_kill_switch_block_is_not_a_halt(client, project_root) 
 
     _book(project_root, "weather_v2", None)
     rows = DashboardDataReader(project_root).read_paper_states(venues=(PAPER, BROKER_PAPER))
-    assert [(r["book"], r["kill_switch_latch"], r["kill_switch_active"]) for r in rows] == [
-        ("weather_v2", None, False)
-    ]
-    assert not rows[0].get("state_unreadable")
+    # The fleet beside it is the fixture's (#2583); weather_v2's own row is the subject.
+    (row,) = [r for r in rows if r["book"] == "weather_v2"]
+    assert (row["book"], row["kill_switch_latch"], row["kill_switch_active"]) == (
+        "weather_v2",
+        None,
+        False,
+    )
+    assert not row.get("state_unreadable")
     assert _clock(client)["c4"]["any_halt_active"] is False
 
 
@@ -311,7 +321,7 @@ def test_unread_checkpoints_are_unmeasured_never_ready(
         False,
     )
     assert "could not be read" in c4["reason"] and clock["all_ready"] is False
-    assert calls == [{"venues": ("paper", "broker_paper")}]
+    assert calls == [{"venues": ("paper", "broker_paper"), "missing": True}]
     assert "v1_release_clock paper_states read failed: data/ unreadable" in caplog.text
 
 
@@ -439,10 +449,10 @@ def _unreadable(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
 
     real = DashboardDataReader._read_book_state
 
-    def read(self: Any, book: Any) -> Any:
+    def read(self: Any, book: Any, **kw: Any) -> Any:
         if not keys or book.key in keys:
             raise OSError("checkpoint unreadable")
-        return real(self, book)
+        return real(self, book, **kw)
 
     monkeypatch.setattr(DashboardDataReader, "_read_book_state", read)
 
@@ -656,13 +666,21 @@ _HOSTILE: list[tuple[str, Any, str]] = [
     ("latch-nan", _with(kill_switch_latch=float("nan")), "b1"),
     ("latch-true-but-not-active", _with(kill_switch_latch=True), "b1"),
     ("state-unreadable", _with(state_unreadable="state unreadable (OSError)"), "b1"),
+    # #2583: the reader marks a missing checkpoint unreadable too; the allowlist refuses
+    # state_missing on its own.
+    ("state-missing", _with(state_missing="checkpoint file absent (data/x.json)"), "b1"),
     ("book-not-a-str", _with(book=7), "?"),
 ]
 
 
 def _rows(monkeypatch: pytest.MonkeyPatch, result: Any) -> None:
+    """``read_paper_states`` returns ``result``; a list gets a clean row for every book
+    that requires a checkpoint first (#2583: a required book with no row is unread), so
+    only the rows a test sets are judged."""
     from sibyl.monitoring.ops_dashboard import DashboardDataReader
 
+    if type(result) is list:
+        result = [*required_rows(), *result]
     monkeypatch.setattr(DashboardDataReader, "read_paper_states", lambda self, **kw: result)
 
 
@@ -688,15 +706,16 @@ def test_a_row_not_read_clean_is_unread_by_name(
         [_with(kill_switch_latch=None)],
         [dict(_CLEAN), _with(book="b2", kill_switch_latch=None)],
         [dict(_CLEAN, positions={}, label="Book 1", venue="paper")],
-        [],
     ],
-    ids=["armed", "unknown-latch", "both", "with-extra-fields", "no-books"],
+    # "no-books" (zero rows: the documented blind spot) is gone: zero rows while required
+    # books exist is a failed read (#2583, test_missing_checkpoint.py).
+    ids=["armed", "unknown-latch", "both", "with-extra-fields"],
 )
 def test_rows_read_clean_keep_the_streak_measured(
     client, project_root, monkeypatch, rows: list[Any]
 ) -> None:
     """Must-survive: rows exactly as the reader writes them (armed, or an unknown latch
-    such as LATCH_UNPERSISTED) are clean; zero books is the documented blind spot."""
+    such as LATCH_UNPERSISTED) are clean, beside a clean row for every required book."""
     _rows(monkeypatch, rows)
     _clean_anchor(project_root, monkeypatch)
     c4 = _clock(client)["c4"]
@@ -830,9 +849,14 @@ def test_an_unreadable_equities_snapshot_is_unmeasured_never_a_halt(
 
 
 def test_measured_names_the_books_it_cannot_see(client, project_root, monkeypatch) -> None:
-    """A book whose checkpoint file is absent has no row, so "measured" cannot see it: the
-    reason says so beside the PG caveats (here no book has a file at all)."""
+    """ "Measured" names the trips it cannot see (the PG caveats). A book with no checkpoint
+    file is no longer one of them (#2583: it is the reader's named ``state_missing`` row, so
+    C4 is unmeasured, test_missing_checkpoint.py); the reason no longer claims it."""
     _clean_anchor(project_root, monkeypatch)
     c4 = _clock(client)["c4"]
     assert (c4["ready"], c4["streak_measured"]) == (True, True)
-    assert "a book with no checkpoint file" in c4["reason"]
+    assert c4["reason"].endswith(
+        "Not seen: an OCaml trip a clean shutdown cleared, and a trip published while the"
+        " event bus was degraded"
+    )
+    assert "no checkpoint file" not in c4["reason"]

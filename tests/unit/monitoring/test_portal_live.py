@@ -22,12 +22,17 @@ from typing import Any
 
 import pytest
 
+from ._book_registry import seed_registry
+
 
 @pytest.fixture()
 def project_root(tmp_path: Path) -> Path:
+    """#2583: the halt readers read a required book with no checkpoint as unread, so a
+    healthy fleet's checkpoints are seeded, armed."""
     (tmp_path / "data").mkdir()
     (tmp_path / "data" / "kill_switches").mkdir()
     (tmp_path / "models").mkdir()
+    seed_registry(tmp_path)
     return tmp_path
 
 

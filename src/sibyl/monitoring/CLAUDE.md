@@ -27,7 +27,10 @@ narrative (6 changes + new endpoints/pages + WAD footers) is in
   "unblocked" only when it was read with 0 critical. Live triages failed units by `kind`
   (`FailedUnit`: systemd `Type=oneshot` is batch; anything else, a `systemd-run` transient
   daemon included, is a service), never by a name regex. `/api/portal/halts/active` fails
-  closed (`available: false`, an error, `count` null), never `{halts: [], count: 0}`; so does
+  closed (`available: false`, an error, `count` null), never `{halts: [], count: 0}`, and so
+  does C4: both read `read_paper_states(missing=True)`, where a book that requires a checkpoint
+  (`Book.requires_checkpoint`) and has none on disk is a named `state_missing` row, and a
+  required book with no row is unread (#2583; the default reader is unchanged); so does
   `/api/portal/units/failed` (`decision_support.scan_failed_units()` records the scopes it could
   not list), and a failed unit's time is read in the zone systemd prints (INC-2).
   Live and Tomorrow render under a per-poll generation AND a per-visit token (the router runs

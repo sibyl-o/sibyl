@@ -29,6 +29,8 @@ from typing import Any
 
 import pytest
 
+from ._book_registry import required_rows, seed_registry
+
 REPO = Path(__file__).resolve().parents[3]
 STATIC = REPO / "src/sibyl/monitoring/static/portal"
 
@@ -84,17 +86,21 @@ def _unreadable(monkeypatch: pytest.MonkeyPatch, *keys: str) -> None:
 
     real = DashboardDataReader._read_book_state
 
-    def read(self: Any, book: Any) -> Any:
+    def read(self: Any, book: Any, **kw: Any) -> Any:
         if not keys or book.key in keys:
             raise OSError("checkpoint unreadable")
-        return real(self, book)
+        return real(self, book, **kw)
 
     monkeypatch.setattr(DashboardDataReader, "_read_book_state", read)
 
 
 @pytest.fixture()
 def project_root(tmp_path: Path) -> Path:
+    """A healthy fleet: every registered book's checkpoint, armed (#2583: halts/active
+    reads a required book with no checkpoint as unread, so an empty ``data/`` is no longer
+    one). Each test then writes, breaks or patches the books it is about."""
     (tmp_path / "data").mkdir()
+    seed_registry(tmp_path)
     return tmp_path
 
 
@@ -287,12 +293,22 @@ def _row(key: str, latch: bool | None, **over: Any) -> dict[str, Any]:
 
 
 class _Reader:
+    """Returns ``rows``; a list gets a clean row first for every book that requires a
+    checkpoint and has none in it (#2583: a required book with no row is unread), so only
+    the rows a test sets are judged."""
+
     def __init__(self, rows: Any) -> None:
+        if type(rows) is list:
+            have = {r.get("book") for r in rows if type(r) is dict}
+            rows = [*required_rows(but=tuple(k for k in have if isinstance(k, str))), *rows]
         self.rows = rows
         self.venues: tuple[str, ...] | None = None
+        self.missing: bool | None = None
 
-    def read_paper_states(self, *, venues: tuple[str, ...] = ("paper",)) -> Any:
-        self.venues = venues
+    def read_paper_states(
+        self, *, venues: tuple[str, ...] = ("paper",), missing: bool = False
+    ) -> Any:
+        self.venues, self.missing = venues, missing
         return self.rows
 
 
@@ -326,6 +342,7 @@ def test_both_venues_are_read(collect):
 
     _, reader = collect([])
     assert reader.venues == (PAPER, BROKER_PAPER)
+    assert reader.missing is True  # #2583: a missing required checkpoint is a row
 
 
 def test_an_unreadable_book_is_named_and_count_is_none(collect):
@@ -400,6 +417,7 @@ def test_a_dict_subclass_row_is_unread(collect):
         {"kill_switch_active": None},
         {"kill_switch_latch": "false"},
         {"kill_switch_latch": 0},
+        {"state_missing": "checkpoint file absent (data/paper_economics_state.json)"},
     ],
     ids=[
         "book-empty",
@@ -409,6 +427,7 @@ def test_a_dict_subclass_row_is_unread(collect):
         "active-None",
         "latch-str",
         "latch-0",
+        "state-missing",  # #2583
     ],
 )
 def test_a_malformed_row_is_unread(collect, over):

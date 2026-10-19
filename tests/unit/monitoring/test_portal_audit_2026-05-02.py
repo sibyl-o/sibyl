@@ -41,6 +41,8 @@ from unittest.mock import patch
 
 import pytest
 
+from ._book_registry import seed_registry
+
 # ─────────────────────────────────────────────────────────────────────
 # Shared fixtures — mirror test_portal_routes.py / test_portal_chatops.py
 # ─────────────────────────────────────────────────────────────────────
@@ -251,6 +253,12 @@ def _write_audit_line(project_root: Path, evt: dict) -> None:
 
 class TestHaltsActive:
     """Reads kill_switches/*.halted + paper_*_state.json kill_switch flags."""
+
+    @pytest.fixture(autouse=True)
+    def _fleet(self, project_root: Path) -> None:
+        """A healthy fleet's checkpoints, armed (#2583: halts/active reads a required book
+        with no checkpoint as unread, so an empty ``data/`` is not a measured halt set)."""
+        seed_registry(project_root)
 
     def test_returns_empty_when_no_halts(self, client):
         r = client.get("/api/portal/halts/active")

@@ -1085,7 +1085,8 @@ components:
             True only when every book's halt latch on both venues (paper and broker_paper) was
             read. False (#2582) when a book is unreadable and its own latch is not tripped, a
             row is not a well-formed book row, the book read is not a list, or the read raised;
-            `halts` then lists only the halts that were read.
+            and (#2583) when a book that requires a checkpoint has none on disk (`state_missing`)
+            or no row at all. `halts` then lists only the halts that were read.
         unread_books:
           type: array
           items:
@@ -2183,13 +2184,15 @@ paths:
         broker_paper, B1), so the dx checkpoint (`data/dx_paper_alpaca_checkpoint.json`) is
         read. A known halt in any book is day 0; otherwise any row C4 cannot read clean
         leaves C4 unmeasured, `any_halt_active` null, and `c4.reason` names it. Clean is an
-        allowlist: a dict, `book` a non-empty string, no `state_unreadable`,
-        `kill_switch_active` the bool false and `kill_switch_latch` exactly false or null;
-        anything else (another type, a missing key, a non-bool such as "false", 1 or NaN)
-        is unread. A result that is not a list
+        allowlist: a dict, `book` a non-empty string, no `state_unreadable` or
+        `state_missing`, `kill_switch_active` the bool false and `kill_switch_latch` exactly
+        false or null; anything else (another type, a missing key, a non-bool such as
+        "false", 1 or NaN) is unread. A book that requires a checkpoint and has none on disk
+        is its named `state_missing` row, and a required book with no row at all is unread
+        too (#2583): zero rows is a failed read, never zero books. A result that is not a list
         fails the whole read (no names). "Measured" means PG-visible
-        trips (`c4.streak_basis`): it cannot see an OCaml trip a clean shutdown cleared, a
-        trip published while the PgEventBus was degraded, or a book with no checkpoint file.
+        trips (`c4.streak_basis`): it cannot see an OCaml trip a clean shutdown cleared, or a
+        trip published while the PgEventBus was degraded.
         `historical: true` and `shipped: {tag, at}` mark the shipped release.
       responses:
         '200':
