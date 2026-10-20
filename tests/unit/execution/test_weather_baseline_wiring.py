@@ -1173,9 +1173,10 @@ class TestRecordOnceCollision:
 # poll that fills it: measured on gmk (2026-10-19, read-only), 295 of 7,778 TRAIN rows
 # carry a quote observed after their predicted_at, p50 1,601 s and up to 21,964 s,
 # while on-time rows' quote age peaks at 212 s. A quote observed more than 300 s after
-# its pass is never written: the leg takes its latest touch observed AT OR BEFORE the
-# pass's predicted_at (stale, never look-ahead; variant B3 of the impact study moved
-# every v3 θ bound by at most 0.00022). With no such touch the leg is skipped and counted.
+# its pass is not written, so a written quote is at most 300 s after predicted_at: the
+# late leg takes its latest touch observed AT OR BEFORE the pass's predicted_at (stale,
+# not later than the pass; variant B3 of the impact study moved every v3 θ bound by at
+# most 0.00022). With no such touch the leg is skipped and counted.
 
 FIRST = NY_CUTOFF - timedelta(hours=2)
 #: _partial_then_retry's first pass reads every leg's quote a minute before the pass.
@@ -1367,3 +1368,124 @@ def test_the_substitute_is_the_newest_touch_at_or_before_the_pass():
     assert lt._wx_latest_touch(seen, FIRST).observed_at == FIRST  # at predicted_at counts
     assert lt._wx_latest_touch(seen[:2], FIRST).observed_at == FIRST - timedelta(minutes=10)
     assert lt._wx_latest_touch(seen[3:], FIRST) is None
+
+
+# ── the production substitution path, its restart residual, a naive quote time ──
+#
+# The swallowed-write tests above substitute inside one forecast. In production the
+# usual path is a MOVED forecast: every leg is pending again, the new pass has no quote
+# for one leg, and that leg's quote arrives late. Its substitute is the touch the writer
+# remembered on the SUPERSEDED pass (variant B3's own definition: the ticker's latest
+# two-sided quote at or before the pass, from an earlier pass), so it can be hours old.
+
+P1 = NY_CUTOFF - timedelta(hours=4)
+P2 = NY_CUTOFF - timedelta(hours=2)
+MOVED = (85.0, 3.2)
+
+
+def _info_for(observed_at_for):
+    """A quote-quality reader: ``observed_at_for(cid)`` is the leg's quote time, or None
+    for a book that has no quote for it."""
+
+    def info(cid):
+        seen = observed_at_for(cid)
+        if seen is None:
+            return None
+        return {
+            "source": "kalshi_live",
+            "bid_cents": 40,
+            "ask_cents": 45,
+            "updated_at": seen,
+            "age_s": 3.0,
+            "fresh": True,
+        }
+
+    return info
+
+
+def _pass(monkeypatch, ladder, t, *, generation, at, observed_at_for, forecast=MOVED):
+    _memo(ladder, "NY", generation, forecast=forecast)
+    monkeypatch.setattr(lt._wx_generation_source(), "generation", lambda: generation, raising=False)
+    _at(monkeypatch, at)
+    t._quote_quality_info = _info_for(observed_at_for)
+    t._record_weather_baseline_observations()
+
+
+def _first_pass_at_p1(monkeypatch, ladder, t):
+    """Pass 1 (generation 7, the fixture forecast) at P1 writes every leg, quoted at P1 - 1m."""
+    _at(monkeypatch, P1)
+    t._quote_quality_info = _info_for(lambda cid: P1 - timedelta(minutes=1))
+    t._record_weather_baseline_observations()
+    assert len(t.recorded) == 3
+
+
+def _moved_then_late(monkeypatch, ladder, t):
+    """The forecast moves: pass 2 at P2 has no quote for B and writes A and C. The next
+    poll (same moved forecast) brings B's quote at P2 + 9 min, past the 300 s bound."""
+    _pass(
+        monkeypatch,
+        ladder,
+        t,
+        generation=8,
+        at=P2,
+        observed_at_for=lambda cid: None if cid == SWALLOWED else P2 - timedelta(minutes=1),
+    )
+    assert [s.created_at for s in t.recorded if s.contract_id != SWALLOWED][-2:] == [P2, P2]
+    _pass(
+        monkeypatch,
+        ladder,
+        t,
+        generation=9,
+        at=P2 + timedelta(minutes=10),
+        observed_at_for=lambda cid: P2 + timedelta(minutes=9),
+    )
+
+
+def test_a_moved_forecasts_late_leg_takes_the_superseded_passs_touch(monkeypatch, ladder, caplog):
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    t = _trader(monkeypatch, ladder=ladder)
+    _first_pass_at_p1(monkeypatch, ladder, t)
+    _moved_then_late(monkeypatch, ladder, t)
+    (b,) = [s for s in t.recorded if s.contract_id == SWALLOWED and s.created_at == P2]
+    observed = lt._ledger_quote_fields(b)[2]
+    assert observed == P1 - timedelta(minutes=1), "the superseded pass's touch"
+    assert P2 - observed == timedelta(hours=2, minutes=1)
+    assert b.metadata["quote_substituted"] is True
+    (funnel,) = _funnel(caplog, 9)
+    assert "late_quote_substituted=1 late_quote_no_prior=0 quote_on_time=0 " in funnel
+    assert _late_skips(caplog) == []
+
+
+def test_after_a_restart_a_late_leg_has_no_touch_and_is_skipped(monkeypatch, ladder, caplog):
+    """The touch memory is process-local: a fresh trader (a restart) after pass 1 has no
+    touch for B, so the same late leg is skipped and counted, not written late."""
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    before = _trader(monkeypatch, ladder=ladder)
+    _first_pass_at_p1(monkeypatch, ladder, before)
+    t = _trader(monkeypatch, ladder=ladder)  # the restart
+    _moved_then_late(monkeypatch, ladder, t)
+    assert [s for s in t.recorded if s.contract_id == SWALLOWED] == []
+    (skip,) = _late_skips(caplog)
+    assert SWALLOWED in skip
+    (funnel,) = _funnel(caplog, 9)
+    assert "late_quote_substituted=0 late_quote_no_prior=1 quote_on_time=0 " in funnel
+
+
+def test_a_naive_quote_time_on_a_post_cutoff_pass_costs_no_other_event(monkeypatch, ladder, caplog):
+    """A pass at or after New York's cutoff takes every leg through the split, so a naive
+    quote time reaches the late-quote check. It cannot be placed against predicted_at:
+    the leg is kept as before the check (the scorer drops that pass whole) and is not
+    counted on time, and Denver's healthy event is recorded normally."""
+    caplog.set_level(logging.INFO, logger=lt.logger.name)
+    _memo(ladder, "DEN", 7)
+    t = _trader(monkeypatch, ladder=ladder, contract_ids=[*CONTRACTS, *DEN])
+    _at(monkeypatch, NY_CUTOFF + timedelta(minutes=1))
+    naive = datetime(2026, 8, 27, 14, 30)  # naive, and past the cutoff and the bound
+    t._quote_quality_info = _info_for(
+        lambda cid: naive if cid.startswith("KXHIGHNY-") else NY_CUTOFF
+    )
+    t._record_weather_baseline_observations()
+    assert set(DEN) <= set(_written(t))
+    assert _written(t) == [*CONTRACTS, *DEN]
+    (funnel,) = _funnel(caplog, 7)
+    assert "late_quote_substituted=0 late_quote_no_prior=0 quote_on_time=3 " in funnel

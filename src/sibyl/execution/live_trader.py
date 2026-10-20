@@ -461,13 +461,18 @@ def _wx_split_at_cutoff(
 
 #: A gap-filled leg keeps its pass's frozen ``predicted_at`` but takes the quote read on the
 #: poll that fills it, which can be hours later. A quote observed more than this long after
-#: the pass's ``predicted_at`` is never written (#2437 follow-up). The bound is the builder's
-#: own ``_MAX_QUOTE_AGE_S`` ("was the market there at this predicted_at"), pinned equal by a
-#: test; the builder is imported lazily, so the value is repeated here.
+#: the pass's ``predicted_at`` is not written (#2437 follow-up), so a written quote is at
+#: most 300 s after its predicted_at. (A naive quote time cannot be placed: the cutoff
+#: split refuses it before the cutoff, and the scorer drops a pass at or after it.) The
+#: bound is the builder's own ``_MAX_QUOTE_AGE_S`` ("was the market there at this
+#: predicted_at"), pinned equal by a test; the builder is imported lazily, so the value is
+#: repeated here.
 _WX_MAX_QUOTE_AFTER_S = 300.0
 #: Recordable touches remembered per leg, newest last: 128 polls is about 11.5 h at the
 #: ~5.4 min poll, past the 6.1 h maximum lag measured on gmk. Process-local, like the
-#: snapshot memory: a restart forgets it, and a restart also ends gap-filling.
+#: snapshot memory: a restart forgets it, and a restart also ends gap-filling. So after a
+#: restart a late leg with no recordable touch since then is skipped, not substituted:
+#: variant B1's cost, measured at 0.001-0.005 per round.
 _WX_TOUCH_MEMORY = 128
 
 
@@ -490,12 +495,19 @@ def _wx_resolve_late_quotes(
 
     A leg whose quote was observed more than ``_WX_MAX_QUOTE_AFTER_S`` after the pass's
     ``predicted_at`` takes, instead, that leg's latest remembered touch observed AT OR
-    BEFORE ``predicted_at`` (``prior_touch``): stale, never look-ahead. Measured on v3's
-    scored rounds (variant B3 of the late-quote impact study) it moves every θ's paired
-    lower bound by at most 0.00022 and flips nothing, where dropping the leg moved them by
-    0.001-0.005. With no such touch the leg is ``skipped``. A leg with no quote at all is
-    kept: the builder counts it ``no_quote`` and it retries. ``on_time`` counts legs whose
-    own quote is inside the bound. Runs after ``_wx_split_at_cutoff``."""
+    BEFORE ``predicted_at`` (``prior_touch``): stale, not later than the pass. Measured on
+    v3's scored rounds (variant B3 of the late-quote impact study) the substitution moves
+    every θ's paired lower bound by at most 0.00022 and flips nothing, where dropping the
+    leg moved them by 0.001-0.005. With no such touch the leg is ``skipped``. A kept leg's
+    own quote is at most ``_WX_MAX_QUOTE_AFTER_S`` (300 s) after ``predicted_at``, not
+    necessarily at or before it. A leg with no quote at all is
+    kept: the builder counts it ``no_quote`` and it retries. A leg whose quote time is not
+    tz-aware cannot be placed against ``predicted_at`` and is kept as before this check (the
+    cutoff split refuses it before the cutoff; the scorer drops a pass at or after it); it
+    is not counted on time. ``on_time`` counts legs whose own aware quote is inside the
+    bound. The touch memory behind ``prior_touch`` is process-local, so after a restart a
+    late leg with no recordable touch since then is skipped: variant B1's cost, measured at
+    0.001-0.005 per round. Runs after ``_wx_split_at_cutoff``."""
     bound = timedelta(seconds=_WX_MAX_QUOTE_AFTER_S)
     kept: list[str] = []
     substitutes: dict[str, Any] = {}
@@ -503,9 +515,13 @@ def _wx_resolve_late_quotes(
     on_time = 0
     for cid in contract_ids:
         quote = quote_for(cid)
-        if quote is None or quote.observed_at - predicted_at <= bound:
+        if (
+            quote is None
+            or not _wx_aware(quote.observed_at)
+            or quote.observed_at - predicted_at <= bound
+        ):
             kept.append(cid)
-            on_time += quote is not None
+            on_time += quote is not None and _wx_aware(quote.observed_at)
             continue
         prior = prior_touch(cid, predicted_at)
         if prior is None:
